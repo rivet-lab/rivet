@@ -1,6 +1,9 @@
-//! Source conformance (docs/source-conformance-matrix.yaml): every method of the `Source` trait
-//! called directly, with ONE body for the four SQL engines and one for MongoDB. What an engine
-//! answers differently is a named expectation of that engine below, never a second body.
+//! Source conformance (docs/source-conformance-matrix.yaml): every method of the `Source` and
+//! `Catalog` traits called directly, one cell per method and engine, with ONE body per method for the
+//! four SQL engines and one for MongoDB. What an engine answers differently is a named expectation of
+//! that engine below, never a second body.
+
+use std::cell::RefCell;
 
 use arrow::array::{Array, Int64Array};
 use arrow::datatypes::{DataType, SchemaRef, TimeUnit};
@@ -8,11 +11,76 @@ use arrow::record_batch::RecordBatch;
 
 use crate::common::need::{Mongo, needs};
 use crate::common::*;
-use rivet::config::SourceType;
-use rivet::source::{BatchSink, ExportRequest, Source};
-use rivet::tuning::SourceTuning;
-use rivet_core::facade::error::Result;
-use rivet_core::facade::sql::TableName;
+use rivet::config::{IncrementalCursorMode, SourceType};
+use rivet::source::catalog::Catalog;
+use rivet::source::cdc::ReadableColumns;
+use rivet::source::cursor_plan::IncrementalCursorPlan;
+use rivet::source::{BatchSink, ExportRequest, Source, TableIntrospection};
+use rivet::tuning::{SourceTuning, StatementLimits};
+use rivet::types::{ColumnOverrides, EngineTypes, TypeMapping};
+use rivet_core::facade::error::{Result, error_code};
+use rivet_core::facade::sql::{FoundRelation, NamePart, TableName};
+use rivet_scenarios::source_method::SourceMethod;
+
+/// A connected source that records which methods its caller asked.
+struct Noted {
+    source: Box<dyn Source>,
+    asked: RefCell<Vec<SourceMethod>>,
+}
+
+impl Noted {
+    /// The source of `kind` at `url`, nothing asked yet.
+    fn connect(kind: SourceType, url: &str) -> Noted {
+        Noted {
+            source: rivet::engines::connect(kind, url, None, None).expect("connect"),
+            asked: RefCell::default(),
+        }
+    }
+}
+
+/// Implements both traits for [`Noted`] from the list the matrix rows are made of: each method records itself and asks the source.
+macro_rules! note_methods {
+    (
+        Source { $($sv:ident: $sw:literal => fn $sn:ident($($ss:tt)*) -> $sr:ty;)+ }
+        Catalog { $($cv:ident: $cw:literal => fn $cn:ident($($cs:tt)*) -> $cr:ty;)+ }
+    ) => {
+        impl Source for Noted {
+            $(note_method!($sv $sn ($($ss)*) $sr; source);)+
+
+            fn catalog(&mut self) -> &mut dyn Catalog {
+                self
+            }
+        }
+
+        impl Catalog for Noted {
+            $(note_method!($cv $cn ($($cs)*) $cr; catalog);)+
+        }
+    };
+}
+
+/// One method of [`note_methods!`].
+macro_rules! note_method {
+    ($variant:ident $name:ident (&$self:ident) $ret:ty; source) => {
+        fn $name(&$self) -> $ret {
+            $self.asked.borrow_mut().push(SourceMethod::$variant);
+            $self.source.$name()
+        }
+    };
+    ($variant:ident $name:ident (&mut $self:ident $(, $arg:ident: $ty:ty)*) $ret:ty; source) => {
+        fn $name(&mut $self $(, $arg: $ty)*) -> $ret {
+            $self.asked.borrow_mut().push(SourceMethod::$variant);
+            $self.source.$name($($arg),*)
+        }
+    };
+    ($variant:ident $name:ident (&mut $self:ident $(, $arg:ident: $ty:ty)*) $ret:ty; catalog) => {
+        fn $name(&mut $self $(, $arg: $ty)*) -> $ret {
+            $self.asked.borrow_mut().push(SourceMethod::$variant);
+            $self.source.catalog().$name($($arg),*)
+        }
+    };
+}
+
+rivet_scenarios::source_methods!(note_methods);
 
 const ROWS: i64 = 40;
 const MONGO_PORT: u16 = 27017;
@@ -25,11 +93,12 @@ const COLUMNS: [&str; 6] = [
     "label",
 ];
 
-/// What one export handed its sink: each schema's column names, and the first column of every row.
+/// What one export handed its sink: each schema's column names, the type of the first column and its value in every row.
 #[derive(Default)]
 struct Collected {
     schemas: Vec<Vec<String>>,
     first_column: Vec<i64>,
+    first_type: Option<DataType>,
     rows: usize,
 }
 
@@ -41,6 +110,7 @@ impl BatchSink for Collected {
     fn on_schema(&mut self, schema: SchemaRef) -> Result<()> {
         self.schemas
             .push(schema.fields().iter().map(|f| f.name().clone()).collect());
+        self.first_type = Some(schema.field(0).data_type().clone());
         Ok(())
     }
     fn on_batch(&mut self, batch: &RecordBatch) -> Result<()> {
@@ -53,9 +123,13 @@ impl BatchSink for Collected {
     }
 }
 
-/// One whole read of `query` (of `relation`, for an engine that reads a collection by name).
-fn read(source: &mut dyn Source, query: &str, relation: Option<&str>) -> Collected {
-    let mut sink = Collected::default();
+/// Read `query` whole (of `relation`, for an engine that reads a collection by name) into `sink`.
+fn export(
+    source: &mut Noted,
+    query: &str,
+    relation: Option<&str>,
+    sink: &mut Collected,
+) -> Result<()> {
     let request = ExportRequest {
         query,
         catalog_hint_query: None,
@@ -70,9 +144,18 @@ fn read(source: &mut dyn Source, query: &str, relation: Option<&str>) -> Collect
         key_range: false,
         edge: None,
     };
-    source.export(&request, &mut sink).expect("export");
+    source.export(&request, sink)
+}
+
+/// What one whole read of `query` hands its sink.
+fn read(source: &mut Noted, query: &str, relation: Option<&str>) -> Collected {
+    let mut sink = Collected::default();
+    export(source, query, relation, &mut sink).expect("export");
     sink
 }
+
+/// The schema a bare name is found in and the read of the server's own number of a table.
+type Found = (&'static str, fn(&str) -> String);
 
 /// What an engine answers its own way.
 struct Ways {
@@ -93,6 +176,8 @@ struct Ways {
     empty_result_schemas: &'static [bool],
     /// A table body holding one timestamp finer than a microsecond and one coarser, with the finer one's name; none where the engine has no such type.
     finer_ddl: Option<(&'static str, &'static str)>,
+    /// Where a bare name is found; none where the URL names the database.
+    found: Option<Found>,
 }
 
 fn ways(engine: SqlEngine) -> Ways {
@@ -110,6 +195,7 @@ fn ways(engine: SqlEngine) -> Ways {
             int_is_integer: true,
             empty_result_schemas: &[false],
             finer_ddl: None,
+            found: Some(("public", |t| format!("SELECT '{t}'::regclass::oid::text"))),
         },
         SqlEngine::Mysql => Ways {
             source_type: SourceType::Mysql,
@@ -123,6 +209,7 @@ fn ways(engine: SqlEngine) -> Ways {
             int_is_integer: true,
             empty_result_schemas: &[true, false],
             finer_ddl: None,
+            found: None,
         },
         SqlEngine::Mssql => Ways {
             source_type: SourceType::Mssql,
@@ -139,6 +226,9 @@ fn ways(engine: SqlEngine) -> Ways {
                 "id INT PRIMARY KEY, t7 DATETIME2(7) NULL, t6 DATETIME2(6) NULL",
                 "t7",
             )),
+            found: Some(("dbo", |t| {
+                format!("SELECT CAST(OBJECT_ID('{t}') AS VARCHAR(11))")
+            })),
         },
         #[cfg(feature = "oracle")]
         SqlEngine::Oracle => Ways {
@@ -154,13 +244,18 @@ fn ways(engine: SqlEngine) -> Ways {
                 "id INT PRIMARY KEY, t9 TIMESTAMP(9) NULL, t6 TIMESTAMP(6) NULL",
                 "t9",
             )),
+            found: Some(("RIVET", |t| {
+                format!(
+                    "SELECT TO_CHAR(object_id) FROM user_objects WHERE object_name = UPPER('{t}')"
+                )
+            })),
         },
     }
 }
 
 /// The server context is a JSON object naming its engine and a version.
-fn context_names_the_engine(source: &mut dyn Source, label: &str) {
-    let text = source.server_context().expect("a server context");
+fn context_names_the_engine(s: &mut Noted, label: &str) {
+    let text = s.server_context().expect("a server context");
     let json: serde_json::Value = serde_json::from_str(&text).expect("server context is JSON");
     assert_eq!(json["engine"], label, "{text}");
     assert!(
@@ -170,8 +265,8 @@ fn context_names_the_engine(source: &mut dyn Source, label: &str) {
 }
 
 /// The harm counters are named after their engine, each once, and none is negative.
-fn counters_are_the_engines_own(source: &mut dyn Source, prefix: &str) {
-    let counters = source.harm_counters().expect("harm counters");
+fn counters_are_the_engines_own(s: &mut Noted, prefix: &str) {
+    let counters = s.harm_counters().expect("harm counters");
     assert!(!counters.is_empty());
     let names: std::collections::BTreeSet<&str> =
         counters.iter().map(|(n, _)| n.as_str()).collect();
@@ -189,73 +284,181 @@ fn counters_are_the_engines_own(source: &mut dyn Source, prefix: &str) {
     }
 }
 
-fn conforms(engine: SqlEngine) {
-    engine.alive();
-    let way = ways(engine);
-    let col = |name: &str| match engine.folds_upper() {
+/// What `method` answers on `kind`, asked of a live source; red as well when the body never asks it.
+fn a_source_answers(kind: SourceType, method: SourceMethod) {
+    let asked = match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => a_sql_engine_answers(engine, method),
+        LiveSource::Mongo => mongo_answers(method),
+    };
+    assert!(asked.contains(&method), "{method:?} was never asked");
+}
+
+/// The name `engine` gives the column written `name`.
+fn column(engine: SqlEngine, name: &str) -> String {
+    match engine.folds_upper() {
         true => name.to_uppercase(),
         false => name.to_string(),
-    };
-    let cols = |names: &[&str]| names.iter().map(|n| col(n)).collect::<Vec<_>>();
+    }
+}
+
+/// [`column`] of each of `names`.
+fn columns(engine: SqlEngine, names: &[&str]) -> Vec<String> {
+    names.iter().map(|n| column(engine, n)).collect()
+}
+
+/// The body of `method` on a SQL engine, over a table of the ids `1..=ROWS`; the methods it asked.
+fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMethod> {
+    engine.alive();
+    let way = &ways(engine);
     let (table, _guard) = engine.range_table("conf");
-    engine.insert(&table, 1..=ROWS, 5, Some(7));
-    engine.refresh_row_estimate(&table);
+    let table = table.as_str();
+    engine.insert(table, 1..=ROWS, 5, Some(7));
+    let mut noted = Noted::connect(way.source_type, engine.url());
+    let s = &mut noted;
+    match method {
+        SourceMethod::Types => names_its_engine(s, way.source_type),
+        SourceMethod::Export => exports_every_row_once(s, engine, table),
+        SourceMethod::PinIncarnation => {
+            s.pin_incarnation(table, &"00".repeat(16));
+            exports_every_row_once(s, engine, table);
+        }
+        SourceMethod::QueryScalar => answers_scalars(s, engine, table),
+        SourceMethod::QueryScalarWithin => {
+            super::live_keyset_parallel::assert_scalar_within_obeys_on(engine, s);
+        }
+        SourceMethod::LimitStatements => stops_at_the_lock_limit(s, engine),
+        SourceMethod::ReplicationSlotExists => tells_a_slot(s, engine),
+        SourceMethod::IntrospectForChunking => introspects(s, engine, table),
+        SourceMethod::RefuseUnstreamable => refuses_what_no_stream_captures(s, engine, table),
+        SourceMethod::SampleGovernorPressure => samples_the_servers_counter(s, engine),
+        SourceMethod::HarmCounters => counters_are_the_engines_own(s, way.counters),
+        SourceMethod::ServerContext => context_names_the_engine(s, way.label),
+        SourceMethod::TypeMappings => {
+            maps_every_column(s, engine, table, |c, q| {
+                c.type_mappings(q, &Default::default())
+            });
+        }
+        SourceMethod::StatementMappings => {
+            maps_every_column(s, engine, table, |c, q| {
+                c.statement_mappings(q, &Default::default())
+            });
+            types_a_literal_as_the_read_delivers_it(s, table);
+        }
+        SourceMethod::PrimaryKey => answers_the_key_in_key_order(s, engine, table),
+        SourceMethod::ReadableColumns => reads_every_column(s, engine, table),
+        SourceMethod::ColumnNullable => tells_nullable_columns(s, engine, table),
+        SourceMethod::FinerThanMicrosecondColumns => {
+            names_finer_columns(engine, table, |t| {
+                s.catalog()
+                    .finer_than_microsecond_columns(TableName::written(t))
+                    .unwrap()
+            });
+        }
+        SourceMethod::FinerThanMicrosecondInQuery => {
+            names_finer_columns(engine, table, |t| {
+                let query = format!("SELECT * FROM {t}");
+                s.catalog().finer_than_microsecond_in_query(&query).unwrap()
+            });
+        }
+        SourceMethod::RefuseRead => refuses_the_read_it_cannot_carry(s, engine, table),
+        SourceMethod::NativeColumnTypes => adds_native_types(s, way, table),
+        SourceMethod::CapturedRelations => resolves_captured_names(s, engine, table),
+        SourceMethod::SchemasOf => finds_schemas(s, way, table),
+    }
+    noted.asked.into_inner()
+}
+
+/// A lock limit of one second.
+const LOCK_LIMIT: StatementLimits = StatementLimits {
+    statement_timeout_s: 0,
+    lock_timeout_s: 1,
+};
+
+/// The columns of a table another session holds locked are refused at the lock limit, and those of a free table are read under it.
+fn stops_at_the_lock_limit(s: &mut Noted, engine: SqlEngine) {
+    let columns = format!(
+        "id {} PRIMARY KEY, payload INT NOT NULL",
+        engine.range_int()
+    );
+    let (table, _guard) = engine.create("conf_lock", &columns);
+    engine.insert_rows(&table, "id, payload", 1..=1, |i| format!("({i}, {i})"));
+    let query = format!("SELECT * FROM {table}");
+    let described = |s: &mut Noted| s.catalog().type_mappings(&query, &Default::default());
+    s.limit_statements(LOCK_LIMIT).unwrap();
+    assert_eq!(described(s).unwrap().len(), 2);
+    if let Some(_held) = super::live_stop_class::locked_against_readers(engine, &table) {
+        let started = std::time::Instant::now();
+        described(s).expect_err("the table is locked");
+        let waited = started.elapsed().as_millis();
+        assert!((500..15_000).contains(&waited), "waited {waited} ms");
+    }
+}
+
+/// The type table is the one of the engine the source reads.
+fn names_its_engine(s: &Noted, kind: SourceType) {
+    assert_eq!(
+        format!("{:?}", s.types().engine_name()),
+        format!("{kind:?}"),
+        "the engine it reads"
+    );
+}
+
+/// A number is its text and a NULL is none; Oracle's BINARY_FLOAT, BINARY_DOUBLE and BOOLEAN are text too.
+fn answers_scalars(s: &mut Noted, engine: SqlEngine, table: &str) {
+    let mut scalar = |sql: String| {
+        s.query_scalar(&sql)
+            .unwrap_or_else(|e| panic!("{sql}: {e:#}"))
+    };
+    assert_eq!(
+        scalar(format!("SELECT COUNT(*) FROM {table}")).as_deref(),
+        Some("40")
+    );
+    assert_eq!(
+        scalar(format!("SELECT MIN(id) FROM {table}")).as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        scalar(format!("SELECT MAX(time_spent) FROM {table} WHERE id < 0")),
+        None
+    );
+    if engine.folds_upper() {
+        for (of, want) in [
+            ("CAST(1.5 AS BINARY_FLOAT)", "1.5"),
+            ("CAST(-0.25 AS BINARY_DOUBLE)", "-0.25"),
+            ("TRUE", "true"),
+        ] {
+            assert_eq!(
+                scalar(format!("SELECT {of} FROM dual")).as_deref(),
+                Some(want),
+                "{of}"
+            );
+        }
+    }
+}
+
+/// The key columns in KEY order, none for a table without a key.
+fn answers_the_key_in_key_order(s: &mut Noted, engine: SqlEngine, table: &str) {
     let (two_key, _two) = engine.create(
         "conf_pk2",
         "a INT NOT NULL, b INT NOT NULL, v INT, PRIMARY KEY (b, a)",
     );
     let (keyless, _keyless) = engine.create("conf_nopk", "a INT");
-    let mut source =
-        rivet::engines::connect(way.source_type, engine.url(), None, None).expect("connect");
-    let s = source.as_mut();
-    assert_eq!(
-        format!("{:?}", s.types().engine_name()),
-        format!("{:?}", way.source_type),
-        "the engine it reads"
-    );
+    let mut key = |of: &str| s.catalog().primary_key(TableName::written(of)).unwrap();
+    assert_eq!(key(table), Some(columns(engine, &["id"])));
+    assert_eq!(key(&two_key), Some(columns(engine, &["b", "a"])));
+    assert_eq!(key(&keyless), None);
+}
 
-    // query_scalar: a number as text, a NULL as none.
-    let scalar = |s: &mut dyn Source, sql: String| s.query_scalar(&sql).expect("query_scalar");
-    assert_eq!(
-        scalar(s, format!("SELECT COUNT(*) FROM {table}")).as_deref(),
-        Some("40")
-    );
-    assert_eq!(
-        scalar(s, format!("SELECT MIN(id) FROM {table}")).as_deref(),
-        Some("1")
-    );
-    assert_eq!(
-        scalar(
-            s,
-            format!("SELECT MAX(time_spent) FROM {table} WHERE id < 0")
-        ),
-        None
-    );
-
-    // primary_key: the key columns in KEY order, none for a table without a key.
-    assert_eq!(
-        s.catalog().primary_key(TableName::written(&table)).unwrap(),
-        Some(cols(&["id"]))
-    );
-    assert_eq!(
-        s.catalog()
-            .primary_key(TableName::written(&two_key))
-            .unwrap(),
-        Some(cols(&["b", "a"]))
-    );
-    assert_eq!(
-        s.catalog()
-            .primary_key(TableName::written(&keyless))
-            .unwrap(),
-        None
-    );
-
-    // introspect_for_chunking: the integer key, the keyset keys with the primary key first, the row count.
+/// The integer key, the keyset keys with the primary key first, the row count; none of the keys for a keyless table.
+fn introspects(s: &mut Noted, engine: SqlEngine, table: &str) {
+    let way = ways(engine);
+    let (keyless, _keyless) = engine.create("conf_nopk", "a INT");
+    engine.refresh_row_estimate(table);
     let seen = s
-        .introspect_for_chunking(TableName::written(&table))
+        .introspect_for_chunking(TableName::written(table))
         .expect("introspect");
-    assert_eq!(seen.single_int_pk, Some(col("id")));
-    assert_eq!(seen.keyset_keys, cols(&["id", "ext_id"]));
+    assert_eq!(seen.single_int_pk, Some(column(engine, "id")));
+    assert_eq!(seen.keyset_keys, columns(engine, &["id", "ext_id"]));
     assert_eq!(seen.row_estimate, ROWS);
     assert_eq!(
         seen.avg_row_bytes.is_some_and(|b| b > 0),
@@ -267,7 +470,7 @@ fn conforms(engine: SqlEngine) {
         true => &["id", "ext_id", "time_spent"],
         false => &["id", "ext_id"],
     };
-    assert_eq!(ints, cols(want_ints).into_iter().collect());
+    assert_eq!(ints, columns(engine, want_ints).into_iter().collect());
     let bare = s
         .introspect_for_chunking(TableName::written(&keyless))
         .expect("introspect a keyless table");
@@ -275,14 +478,16 @@ fn conforms(engine: SqlEngine) {
         (bare.single_int_pk, bare.keyset_keys, bare.row_estimate),
         (None, vec![], 0)
     );
+}
 
-    // type_mappings: every column of the query, in order, with a native and an Arrow type.
-    let types = s
-        .catalog()
-        .type_mappings(&format!("SELECT * FROM {table}"), &Default::default())
-        .expect("type_mappings");
+/// One of the catalog's two answers to the columns of a query.
+type Maps = fn(&mut dyn Catalog, &str) -> Result<Vec<TypeMapping>>;
+
+/// Every column of the query, in order, with a native and an Arrow type.
+fn maps_every_column(s: &mut Noted, engine: SqlEngine, table: &str, maps: Maps) {
+    let types = maps(s.catalog(), &format!("SELECT * FROM {table}")).expect("the mappings");
     let names: Vec<&str> = types.iter().map(|t| t.column_name.as_str()).collect();
-    assert_eq!(names, cols(&COLUMNS));
+    assert_eq!(names, columns(engine, &COLUMNS));
     assert!(
         types.iter().all(|t| !t.source_native_type.is_empty()),
         "{names:?}"
@@ -293,11 +498,26 @@ fn conforms(engine: SqlEngine) {
         Some(DataType::Timestamp(TimeUnit::Microsecond, None))
     );
     assert_eq!(types[5].arrow_type, Some(DataType::Utf8));
+}
 
-    // native_column_types: full types where the wire lacks them, nothing elsewhere.
+/// An integer literal has the Arrow type its read hands the sink.
+fn types_a_literal_as_the_read_delivers_it(s: &mut Noted, table: &str) {
+    let query = &format!("SELECT 1 AS a FROM {table}");
+    let described = s
+        .catalog()
+        .statement_mappings(query, &Default::default())
+        .expect("statement_mappings");
+    let mut sink = Collected::default();
+    export(s, query, None, &mut sink).expect("the literal is read");
+    assert_eq!(described[0].arrow_type.as_ref(), sink.first_type.as_ref());
+    assert!(sink.first_type.is_some());
+}
+
+/// Full types where the wire lacks them, nothing elsewhere.
+fn adds_native_types(s: &mut Noted, way: &Ways, table: &str) {
     let native = s
         .catalog()
-        .native_column_types(TableName::written(&table))
+        .native_column_types(TableName::written(table))
         .expect("native_column_types");
     match way.adds_native_types {
         true => assert!(
@@ -307,62 +527,167 @@ fn conforms(engine: SqlEngine) {
         ),
         false => assert_eq!(native, vec![]),
     }
+}
 
+/// Every column for an account without column grants, and the `SELECT` that names them.
+fn reads_every_column(s: &mut Noted, engine: SqlEngine, table: &str) {
     let readable = s
         .catalog()
-        .readable_columns(TableName::written(&table))
+        .readable_columns(TableName::written(table))
         .expect("readable_columns")
         .expect("the engine says which columns are readable");
-    assert_eq!(readable.columns, cols(&COLUMNS));
+    assert_eq!(readable.columns, columns(engine, &COLUMNS));
     assert!(
-        readable.select.contains(&col("label")) && readable.select.contains(&table),
+        readable.select.contains(&column(engine, "label")) && readable.select.contains(table),
         "{}",
         readable.select
     );
+}
 
+/// The server's NOT NULL flag of a column, unknown for one the query lacks.
+fn tells_nullable_columns(s: &mut Noted, engine: SqlEngine, table: &str) {
     let probe = format!("SELECT * FROM {table}");
-    let nullable =
-        |s: &mut dyn Source, name: &str| s.catalog().column_nullable(&probe, &col(name)).unwrap();
-    assert_eq!(nullable(s, "id"), Some(false));
-    assert_eq!(nullable(s, "server_time"), Some(false));
-    assert_eq!(nullable(s, "updated_at"), Some(true));
-    assert_eq!(nullable(s, "no_such_column"), None);
-
-    assert_eq!(
-        s.catalog()
-            .finer_than_microsecond_columns(TableName::written(&table))
-            .unwrap(),
-        Vec::<String>::new()
-    );
-    assert_eq!(
-        s.catalog().finer_than_microsecond_in_query(&probe).unwrap(),
-        Vec::<String>::new()
-    );
-    if let Some((ddl, wide)) = way.finer_ddl {
-        let (finer, _finer_guard) = engine.create("conf_ns", ddl);
-        assert_eq!(
-            s.catalog()
-                .finer_than_microsecond_columns(TableName::written(&finer))
-                .unwrap(),
-            cols(&[wide])
-        );
-        assert_eq!(
-            s.catalog()
-                .finer_than_microsecond_in_query(&format!("SELECT * FROM {finer}"))
-                .unwrap(),
-            cols(&[wide])
-        );
+    for (name, want) in [
+        ("id", Some(false)),
+        ("server_time", Some(false)),
+        ("updated_at", Some(true)),
+        ("no_such_column", None),
+    ] {
+        let said = s.catalog().column_nullable(&probe, &column(engine, name));
+        assert_eq!(said.unwrap(), want, "{name}");
     }
+}
 
-    context_names_the_engine(s, way.label);
-    counters_are_the_engines_own(s, way.counters);
-    // sample_governor_pressure: the server's own counter, read between two direct reads of it.
+/// `finer` names no column of `table`, and the one finer than a microsecond of a table that has it.
+fn names_finer_columns(engine: SqlEngine, table: &str, mut finer: impl FnMut(&str) -> Vec<String>) {
+    assert_eq!(finer(table), Vec::<String>::new());
+    if let Some((ddl, wide)) = ways(engine).finer_ddl {
+        let (wide_table, _guard) = engine.create("conf_ns", ddl);
+        assert_eq!(finer(&wide_table), columns(engine, &[wide]));
+    }
+}
+
+/// A read of a whole table passes with and without a cursor; a cursor finer than a microsecond is refused by Oracle alone.
+fn refuses_the_read_it_cannot_carry(s: &mut Noted, engine: SqlEngine, table: &str) {
+    let mut code = |table: &str, cursor: Option<&str>| {
+        let plan = cursor.map(|name| IncrementalCursorPlan {
+            primary_column: column(engine, name),
+            fallback_column: None,
+            mode: IncrementalCursorMode::SingleColumn,
+            settle: None,
+        });
+        let read = s
+            .catalog()
+            .refuse_read(&format!("SELECT * FROM {table}"), plan.as_ref());
+        read.err().map(|e| error_code(&e))
+    };
+    assert_eq!(code(table, None), None);
+    assert_eq!(code(table, Some("id")), None);
+    if let Some((ddl, wide)) = ways(engine).finer_ddl {
+        let (wide_table, _guard) = engine.create("conf_nsread", ddl);
+        let refused = engine
+            .folds_upper()
+            .then_some(Some("RIVET_SOURCE_CURSOR_FINER_THAN_MICROSECOND"));
+        assert_eq!(code(&wide_table, Some(wide)), refused);
+        assert_eq!(code(&wide_table, None), None);
+    }
+}
+
+/// The relation a captured name stands for: found by PostgreSQL, spelled as Oracle's catalog spells it, left to the log elsewhere.
+fn resolves_captured_names(s: &mut Noted, engine: SqlEngine, table: &str) {
+    let absent = unique_name("conf_absent");
+    let exact = |parts: &[&str]| {
+        let part = |name: &&str| NamePart {
+            name: name.to_string(),
+            quoted: true,
+        };
+        Some(parts.iter().map(part).collect::<Vec<_>>())
+    };
+    let want = match engine {
+        SqlEngine::Pg => vec![exact(&["public", table]), None],
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => vec![
+            exact(&[&table.to_uppercase()]),
+            exact(&[&absent.to_uppercase()]),
+        ],
+        SqlEngine::Mysql | SqlEngine::Mssql => vec![],
+    };
+    let said = s
+        .catalog()
+        .captured_relations(&[table.to_string(), absent])
+        .unwrap();
+    assert_eq!(said, want);
+}
+
+/// The schema a bare name is found in and the server's own number of the table, none for a name that finds nothing.
+fn finds_schemas(s: &mut Noted, way: &Ways, table: &str) {
+    let bare = |name: String| {
+        vec![NamePart {
+            name,
+            quoted: false,
+        }]
+    };
+    let asked = [bare(table.to_string()), bare(unique_name("conf_absent"))];
+    let want = way.found.map_or(vec![], |(schema, number)| {
+        let number = s.query_scalar(&number(table)).unwrap();
+        assert!(number.is_some(), "the server numbers {table}");
+        let schema = schema.to_string();
+        vec![Some(FoundRelation { schema, number }), None]
+    });
+    assert_eq!(s.catalog().schemas_of(&asked).unwrap(), want);
+}
+
+/// A slot of the server is there and a name that is none is not; an engine without slots refuses by its code.
+fn tells_a_slot(s: &mut Noted, engine: SqlEngine) {
+    let SqlEngine::Pg = engine else {
+        return refuses_slots(s);
+    };
+    let slot = unique_name("conf_slot");
+    let mut session = pg_connect();
+    assert!(!s.replication_slot_exists(&slot).unwrap(), "no slot yet");
+    session
+        .execute(
+            "SELECT pg_create_physical_replication_slot($1, false, true)",
+            &[&slot],
+        )
+        .expect("a slot that ends with its session");
+    assert!(s.replication_slot_exists(&slot).unwrap(), "the slot");
+}
+
+/// The question about a replication slot is refused by its code.
+fn refuses_slots(s: &mut Noted) {
+    let refused = s
+        .replication_slot_exists("s")
+        .expect_err("the engine has no replication slot");
+    assert_eq!(
+        error_code(&refused),
+        Some("RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED"),
+        "{refused:#}"
+    );
+}
+
+/// A flat table streams; LogMiner does not give Oracle's CLOB, so a table with one is refused by the column's name.
+fn refuses_what_no_stream_captures(s: &mut Noted, engine: SqlEngine, table: &str) {
+    s.refuse_unstreamable(TableName::written(table))
+        .expect("a flat table streams");
+    if engine.folds_upper() {
+        let (lob, _lob) = engine.create("conf_lob", "id INT PRIMARY KEY, doc CLOB");
+        let refused = s
+            .refuse_unstreamable(TableName::written(&lob))
+            .expect_err("LogMiner does not give a CLOB");
+        assert!(format!("{refused:#}").contains("DOC"), "{refused:#}");
+    }
+}
+
+/// The sample is the server's own counter, read between two direct reads of it.
+fn samples_the_servers_counter(s: &mut Noted, engine: SqlEngine) {
     if let SqlEngine::Pg = engine {
         engine.exec("CHECKPOINT");
     }
-    let counter = |s: &mut dyn Source| {
+    let counter = |s: &mut Noted| {
         let read = |sql: &&str| s.query_scalar(sql).ok().flatten()?.parse::<u64>().ok();
-        way.pressure_sql
+        ways(engine)
+            .pressure_sql
             .iter()
             .find_map(read)
             .expect("the governor's counter")
@@ -372,10 +697,12 @@ fn conforms(engine: SqlEngine) {
         sampled.is_some_and(|v| before <= v && v <= after),
         "the sample {sampled:?} is the server's counter, {before} then {after}"
     );
+}
 
-    // export: every row once, under the query's columns.
+/// Every row once under the query's columns, and no row for an empty result.
+fn exports_every_row_once(s: &mut Noted, engine: SqlEngine, table: &str) {
     let all = read(s, &format!("SELECT * FROM {table}"), None);
-    assert_eq!(all.schemas, vec![cols(&COLUMNS)]);
+    assert_eq!(all.schemas, vec![columns(engine, &COLUMNS)]);
     let mut ids = all.first_column.clone();
     ids.sort_unstable();
     assert_eq!(
@@ -386,86 +713,17 @@ fn conforms(engine: SqlEngine) {
     let empty_shapes: Vec<bool> = none.schemas.iter().map(|names| !names.is_empty()).collect();
     assert_eq!(
         (none.rows, empty_shapes.as_slice()),
-        (0, way.empty_result_schemas)
+        (0, ways(engine).empty_result_schemas)
     );
     assert!(
         none.schemas
             .iter()
-            .all(|names| names.is_empty() || *names == cols(&COLUMNS))
+            .all(|names| names.is_empty() || *names == columns(engine, &COLUMNS))
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_source_answers_every_method_postgres() {
-    conforms(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_source_answers_every_method_mysql() {
-    conforms(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_source_answers_every_method_mssql() {
-    conforms(SqlEngine::Mssql);
-}
-
-/// Oracle's scalars that are no NUMBER or text, its missing replication slots, and a table LogMiner cannot stream.
-#[cfg(feature = "oracle")]
-fn oracle_answers_its_own_way() {
-    let mut source =
-        rivet::engines::connect(SourceType::Oracle, SqlEngine::Oracle.url(), None, None)
-            .expect("connect");
-    let mut scalar = |of: &str| {
-        source
-            .query_scalar(&format!("SELECT {of} FROM dual"))
-            .unwrap_or_else(|e| panic!("{of}: {e:#}"))
-    };
-    assert_eq!(
-        scalar("CAST(1.5 AS BINARY_FLOAT)").as_deref(),
-        Some("1.5"),
-        "a BINARY_FLOAT"
-    );
-    assert_eq!(
-        scalar("CAST(-0.25 AS BINARY_DOUBLE)").as_deref(),
-        Some("-0.25"),
-        "a BINARY_DOUBLE"
-    );
-    assert_eq!(scalar("TRUE").as_deref(), Some("true"), "a BOOLEAN");
-    let slot = source
-        .replication_slot_exists("s")
-        .expect_err("Oracle has no replication slot");
-    assert_eq!(
-        rivet_core::facade::error::error_code(&slot),
-        Some("RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED"),
-        "{slot:#}"
-    );
-    let (plain, _plain) = SqlEngine::Oracle.create("conf_flat", "id INT PRIMARY KEY");
-    let (lob, _lob) = SqlEngine::Oracle.create("conf_lob", "id INT PRIMARY KEY, doc CLOB");
-    source
-        .refuse_unstreamable(TableName::written(&plain))
-        .expect("a flat table streams");
-    let refused = source
-        .refuse_unstreamable(TableName::written(&lob))
-        .expect_err("LogMiner does not give a CLOB");
-    assert!(format!("{refused:#}").contains("DOC"), "{refused:#}");
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires the oracle service"]
-fn a_source_answers_every_method_oracle() {
-    conforms(SqlEngine::Oracle);
-    oracle_answers_its_own_way();
-    super::live_keyset_parallel::assert_oracle_scalar_within_obeys_its_budget();
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_source_answers_every_method_mongo() {
+/// The body of `method` on MongoDB, over a collection of the ids `1..=ROWS`; the methods it asked.
+fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
     let _mongo = needs::<Mongo>();
     let db = unique_name("conf");
     let _guard = MongoDbGuard {
@@ -474,79 +732,124 @@ fn a_source_answers_every_method_mongo() {
     };
     let m = MongoTest::connect(MONGO_PORT, &db);
     m.seed_int_id("t", ROWS);
-    m.create_empty_collection("none");
-    let mut source = rivet::engines::connect(
-        SourceType::Mongo,
-        &MongoTest::url(MONGO_PORT, &db),
-        None,
-        None,
-    )
-    .expect("connect");
-    let s = source.as_mut();
-    assert_eq!(
-        format!("{:?}", s.types().engine_name()),
-        "Mongo",
-        "the engine it reads"
-    );
-
-    // The reconcile count is the one scalar MongoDB answers; any other is none.
+    let mut noted = Noted::connect(SourceType::Mongo, &MongoTest::url(MONGO_PORT, &db));
+    let s = &mut noted;
     let count = "SELECT COUNT(*) FROM (SELECT * FROM t) AS _rivet_reconcile";
-    assert_eq!(s.query_scalar(count).unwrap().as_deref(), Some("40"));
-    assert_eq!(s.query_scalar("SELECT MIN(_id) FROM t").unwrap(), None);
-    assert_eq!(
-        s.catalog().primary_key(TableName::written("t")).unwrap(),
-        Some(vec!["_id".to_string()])
-    );
-    let refused = s
-        .introspect_for_chunking(TableName::written("t"))
-        .expect_err("no chunked mode");
-    assert!(
-        format!("{refused:#}").contains("chunked mode is not supported"),
-        "{refused:#}"
-    );
-    let types = s
-        .catalog()
-        .type_mappings("SELECT * FROM t", &Default::default())
-        .unwrap();
+    match method {
+        SourceMethod::Types => names_its_engine(s, SourceType::Mongo),
+        SourceMethod::Export => {
+            m.create_empty_collection("none");
+            exports_every_document_once(s);
+        }
+        SourceMethod::PinIncarnation => refuses_another_incarnation(s),
+        SourceMethod::QueryScalar => {
+            assert_eq!(s.query_scalar(count).unwrap().as_deref(), Some("40"));
+            assert_eq!(s.query_scalar("SELECT MIN(_id) FROM t").unwrap(), None);
+        }
+        SourceMethod::QueryScalarWithin => {
+            for budget in [0, 1] {
+                let said = s.query_scalar_within(count, budget).unwrap();
+                assert_eq!(said.as_deref(), Some("40"), "a budget of {budget} s");
+            }
+        }
+        SourceMethod::LimitStatements => {
+            s.limit_statements(LOCK_LIMIT).unwrap();
+            assert_eq!(s.query_scalar(count).unwrap().as_deref(), Some("40"));
+        }
+        SourceMethod::ReplicationSlotExists => refuses_slots(s),
+        SourceMethod::IntrospectForChunking => {
+            let refused = s
+                .introspect_for_chunking(TableName::written("t"))
+                .expect_err("no chunked mode");
+            assert!(
+                format!("{refused:#}").contains("chunked mode is not supported"),
+                "{refused:#}"
+            );
+        }
+        SourceMethod::RefuseUnstreamable => {
+            s.refuse_unstreamable(TableName::written("t"))
+                .expect("a collection streams");
+        }
+        SourceMethod::SampleGovernorPressure => assert_eq!(
+            s.sample_governor_pressure(),
+            None,
+            "MongoDB has no foreign-pressure counter"
+        ),
+        SourceMethod::HarmCounters => counters_are_the_engines_own(s, "mongo_"),
+        SourceMethod::ServerContext => context_names_the_engine(s, "mongodb"),
+        SourceMethod::TypeMappings => {
+            maps_the_document(s, |c, q| c.type_mappings(q, &Default::default()));
+        }
+        SourceMethod::StatementMappings => {
+            maps_the_document(s, |c, q| c.statement_mappings(q, &Default::default()));
+        }
+        SourceMethod::PrimaryKey => assert_eq!(
+            s.catalog().primary_key(TableName::written("t")).unwrap(),
+            Some(vec!["_id".to_string()])
+        ),
+        SourceMethod::ReadableColumns => {
+            let unreadable = s
+                .catalog()
+                .readable_columns(TableName::written("t"))
+                .expect_err("a collection with no column-grant view is refused");
+            assert_eq!(
+                error_code(&unreadable),
+                Some("RIVET_SOURCE_COLUMNS_UNREADABLE"),
+                "{unreadable:#}"
+            );
+        }
+        SourceMethod::ColumnNullable => {
+            assert_eq!(s.catalog().column_nullable("t", "_id").unwrap(), None);
+        }
+        SourceMethod::FinerThanMicrosecondColumns => assert_eq!(
+            s.catalog()
+                .finer_than_microsecond_columns(TableName::written("t"))
+                .unwrap(),
+            Vec::<String>::new()
+        ),
+        SourceMethod::FinerThanMicrosecondInQuery => assert_eq!(
+            s.catalog()
+                .finer_than_microsecond_in_query("SELECT * FROM t")
+                .unwrap(),
+            Vec::<String>::new()
+        ),
+        SourceMethod::RefuseRead => {
+            s.catalog().refuse_read("SELECT * FROM t", None).unwrap();
+            let refused = s.catalog().refuse_read("SELECT _id FROM t", None);
+            assert_eq!(
+                error_code(&refused.unwrap_err()),
+                Some("RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED")
+            );
+        }
+        SourceMethod::NativeColumnTypes => assert_eq!(
+            s.catalog()
+                .native_column_types(TableName::written("t"))
+                .unwrap(),
+            Vec::<(String, String)>::new()
+        ),
+        SourceMethod::CapturedRelations => assert_eq!(
+            s.catalog().captured_relations(&["t".to_string()]).unwrap(),
+            vec![]
+        ),
+        SourceMethod::SchemasOf => {
+            let (name, quoted) = ("t".to_string(), false);
+            let asked = [vec![NamePart { name, quoted }]];
+            assert_eq!(s.catalog().schemas_of(&asked).unwrap(), vec![]);
+        }
+    }
+    noted.asked.into_inner()
+}
+
+/// A collection is its `_id` and its document, both text.
+fn maps_the_document(s: &mut Noted, maps: Maps) {
+    let types = maps(s.catalog(), "SELECT * FROM t").unwrap();
     let names: Vec<&str> = types.iter().map(|t| t.column_name.as_str()).collect();
     assert_eq!(names, ["_id", "document"]);
     assert!(types.iter().all(|t| t.arrow_type == Some(DataType::Utf8)));
-    assert_eq!(
-        s.catalog()
-            .native_column_types(TableName::written("t"))
-            .unwrap(),
-        Vec::<(String, String)>::new()
-    );
-    let unreadable = s
-        .catalog()
-        .readable_columns(TableName::written("t"))
-        .expect_err("a collection with no column-grant view is refused");
-    assert_eq!(
-        rivet_core::facade::error::error_code(&unreadable),
-        Some("RIVET_SOURCE_COLUMNS_UNREADABLE"),
-        "{unreadable:#}"
-    );
-    assert_eq!(s.catalog().column_nullable("t", "_id").unwrap(), None);
-    assert_eq!(
-        s.catalog()
-            .finer_than_microsecond_columns(TableName::written("t"))
-            .unwrap(),
-        Vec::<String>::new()
-    );
-    assert_eq!(
-        s.catalog()
-            .finer_than_microsecond_in_query("SELECT * FROM t")
-            .unwrap(),
-        Vec::<String>::new()
-    );
-    context_names_the_engine(s, "mongodb");
-    counters_are_the_engines_own(s, "mongo_");
-    assert_eq!(
-        s.sample_governor_pressure(),
-        None,
-        "MongoDB has no foreign-pressure counter"
-    );
+}
 
+/// Every document of `t` once under `_id` and `document`, and no row for the empty collection `none`.
+fn exports_every_document_once(s: &mut Noted) {
     let document = vec!["_id".to_string(), "document".to_string()];
     let all = read(s, "SELECT * FROM t", Some("t"));
     assert_eq!(
@@ -556,3 +859,859 @@ fn a_source_answers_every_method_mongo() {
     let none = read(s, "SELECT * FROM none", Some("none"));
     assert_eq!((none.rows, none.schemas), (0, vec![document]));
 }
+
+/// A read of a collection pinned to a UUID it does not have stops by its code.
+fn refuses_another_incarnation(s: &mut Noted) {
+    s.pin_incarnation("t", &"00".repeat(16));
+    let refused = export(s, "SELECT * FROM t", Some("t"), &mut Collected::default())
+        .expect_err("the collection is not the pinned one");
+    assert_eq!(
+        error_code(&refused),
+        Some("RIVET_SOURCE_COLLECTION_NOT_FOUND"),
+        "{refused:#}"
+    );
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_types_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::Types)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_types_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::Types)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_types_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::Types)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_types_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::Types)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_types_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::Types)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_export_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::Export)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_export_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::Export)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_export_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::Export)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_export_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::Export)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_export_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::Export)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_pin_incarnation_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::PinIncarnation)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_pin_incarnation_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::PinIncarnation)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_pin_incarnation_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::PinIncarnation)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_pin_incarnation_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::PinIncarnation)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_pin_incarnation_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::PinIncarnation)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_query_scalar_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::QueryScalar)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_query_scalar_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::QueryScalar)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_query_scalar_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::QueryScalar)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_query_scalar_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::QueryScalar)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_query_scalar_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::QueryScalar)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_query_scalar_within_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::QueryScalarWithin)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_query_scalar_within_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::QueryScalarWithin)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_query_scalar_within_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::QueryScalarWithin)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_query_scalar_within_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::QueryScalarWithin)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_query_scalar_within_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::QueryScalarWithin)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_limit_statements_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::LimitStatements)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_limit_statements_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::LimitStatements)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_limit_statements_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::LimitStatements)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_limit_statements_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::LimitStatements)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_limit_statements_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::LimitStatements)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_replication_slot_exists_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::ReplicationSlotExists)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_replication_slot_exists_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::ReplicationSlotExists)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_replication_slot_exists_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::ReplicationSlotExists)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_replication_slot_exists_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::ReplicationSlotExists)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_replication_slot_exists_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::ReplicationSlotExists)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_introspect_for_chunking_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::IntrospectForChunking)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_introspect_for_chunking_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::IntrospectForChunking)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_introspect_for_chunking_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::IntrospectForChunking)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_introspect_for_chunking_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::IntrospectForChunking)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_introspect_for_chunking_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::IntrospectForChunking)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_refuse_unstreamable_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::RefuseUnstreamable)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_refuse_unstreamable_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::RefuseUnstreamable)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_refuse_unstreamable_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::RefuseUnstreamable)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_refuse_unstreamable_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::RefuseUnstreamable)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_refuse_unstreamable_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::RefuseUnstreamable)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_sample_governor_pressure_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::SampleGovernorPressure)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_sample_governor_pressure_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::SampleGovernorPressure)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_sample_governor_pressure_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::SampleGovernorPressure)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_sample_governor_pressure_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::SampleGovernorPressure)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_sample_governor_pressure_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::SampleGovernorPressure)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_harm_counters_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::HarmCounters)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_harm_counters_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::HarmCounters)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_harm_counters_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::HarmCounters)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_harm_counters_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::HarmCounters)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_harm_counters_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::HarmCounters)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_server_context_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::ServerContext)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_server_context_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::ServerContext)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_server_context_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::ServerContext)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_server_context_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::ServerContext)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_server_context_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::ServerContext)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_type_mappings_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::TypeMappings)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_type_mappings_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::TypeMappings)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_type_mappings_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::TypeMappings)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_type_mappings_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::TypeMappings)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_type_mappings_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::TypeMappings)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_statement_mappings_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::StatementMappings)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_statement_mappings_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::StatementMappings)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_statement_mappings_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::StatementMappings)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_statement_mappings_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::StatementMappings)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_statement_mappings_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::StatementMappings)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_primary_key_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::PrimaryKey)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_primary_key_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::PrimaryKey)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_primary_key_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::PrimaryKey)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_primary_key_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::PrimaryKey)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_primary_key_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::PrimaryKey)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_readable_columns_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::ReadableColumns)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_readable_columns_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::ReadableColumns)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_readable_columns_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::ReadableColumns)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_readable_columns_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::ReadableColumns)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_readable_columns_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::ReadableColumns)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_column_nullable_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::ColumnNullable)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_column_nullable_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::ColumnNullable)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_column_nullable_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::ColumnNullable)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_column_nullable_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::ColumnNullable)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_column_nullable_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::ColumnNullable)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_finer_than_microsecond_columns_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(
+        SourceType::Postgres,
+        SourceMethod::FinerThanMicrosecondColumns,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_finer_than_microsecond_columns_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::FinerThanMicrosecondColumns)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_finer_than_microsecond_columns_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::FinerThanMicrosecondColumns)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_finer_than_microsecond_columns_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(
+        SourceType::Oracle,
+        SourceMethod::FinerThanMicrosecondColumns,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_finer_than_microsecond_columns_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::FinerThanMicrosecondColumns)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_finer_than_microsecond_in_query_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(
+        SourceType::Postgres,
+        SourceMethod::FinerThanMicrosecondInQuery,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_finer_than_microsecond_in_query_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::FinerThanMicrosecondInQuery)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_finer_than_microsecond_in_query_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::FinerThanMicrosecondInQuery)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_finer_than_microsecond_in_query_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(
+        SourceType::Oracle,
+        SourceMethod::FinerThanMicrosecondInQuery,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_finer_than_microsecond_in_query_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::FinerThanMicrosecondInQuery)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_refuse_read_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::RefuseRead)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_refuse_read_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::RefuseRead)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_refuse_read_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::RefuseRead)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_refuse_read_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::RefuseRead)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_refuse_read_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::RefuseRead)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_native_column_types_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::NativeColumnTypes)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_native_column_types_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::NativeColumnTypes)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_native_column_types_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::NativeColumnTypes)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_native_column_types_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::NativeColumnTypes)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_native_column_types_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::NativeColumnTypes)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_captured_relations_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::CapturedRelations)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_captured_relations_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::CapturedRelations)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_captured_relations_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::CapturedRelations)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_captured_relations_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::CapturedRelations)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_captured_relations_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::CapturedRelations)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_schemas_of_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::SchemasOf)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_schemas_of_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::SchemasOf)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_schemas_of_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::SchemasOf)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_schemas_of_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::SchemasOf)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_schemas_of_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::SchemasOf)
+}
+
+// @generated end

@@ -142,7 +142,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         "crates/rivet-source-pg/src/source/postgres/cdc.rs::fill",
         1,
         1,
-        3,
+        2,
         1,
     ),
     // Excluded 2026-10-01; its transaction-group close moved out to `tx_buffer::close_runs`.
@@ -205,7 +205,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         2,
         1,
         1,
-        4,
+        3,
     ),
     // The Postgres release of a state lease (heartbeat stop + row delete): glue.
     (
@@ -307,15 +307,15 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         0,
         0,
         1,
-        2,
+        0,
     ),
     // 2026-11-11: mysql_run_export entered the in-diff scope with the zero-date count; its Ok(0) stub is live-guarded, its inline decisions are pre-existing; closes when they move to named predicates.
     (
         "crates/rivet-source-mysql/src/mysql/mod.rs::mysql_run_export",
-        1,
+        0,
         0,
         1,
-        2,
+        1,
     ),
     // 2026-12-13: the bare `replace run_chunked_*_checkpoint` exclusions became visible when the gate and live_only_cov.py moved to one reader; entered at their existing counts, closes when the decisions move to named predicates.
     (
@@ -440,7 +440,7 @@ fn read_exclusions(patterns: Option<&str>) -> Exclusions {
 
 /// Anchored whole-function exclusions (`^src/…: replace f -> T with …$`) the gate cannot grade.
 // Raised 0 -> 60 (2026-12-13): deferred grading gap; anchored whole-function `with .*$` and `-> T with V` shapes are not graded yet.
-const ANCHORED_UNGRADED_CEILING: usize = 57; // ratchet-pin: live-only-anchored-ungraded (review 2027-02-01)
+const ANCHORED_UNGRADED_CEILING: usize = 56; // ratchet-pin: live-only-anchored-ungraded (review 2027-02-01)
 
 /// The verdict on the ungraded anchored exclusions against their pin: growth fails, a shrink asks to lower the pin.
 fn anchored_ungraded_problem(found: &[String]) -> Option<String> {

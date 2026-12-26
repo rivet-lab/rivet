@@ -172,7 +172,7 @@ pub(crate) fn server_version_num(client: &mut Client) -> Result<i32> {
     Ok(v.parse().unwrap_or(0))
 }
 
-/// The first PostgreSQL version whose publications carry column lists and row filters.
+/// The first PostgreSQL version whose publications carry column lists, row filters and whole schemas.
 const NARROWED_FROM: i32 = 150_000;
 
 /// Read one publication from the catalog; `None` when it does not exist.
@@ -302,36 +302,102 @@ fn why_not_published(code: &SqlState) -> Option<&'static str> {
     }
 }
 
-/// Run `statement` and write `mark` on the publication, in one transaction; a refusal for want of rights names the statement.
-fn publish(client: &mut Client, name: &str, statement: &str, mark: &Mark) -> Result<()> {
-    let Err(e) = client.batch_execute(&format!("{statement}; {}", mark.statement(name))) else {
-        return Ok(());
-    };
-    let Some(why) = e.code().and_then(why_not_published) else {
-        return Err(e.into());
-    };
-    crate::rivet_bail!(
-        crate::error::codes::SOURCE_CDC_PREREQUISITE,
-        "pg cdc: the stream is read through publication '{name}', and {why}: {}. \
-         Have an account that may run `{statement}`, then re-run.",
-        e.as_db_error()
-            .map_or_else(|| e.to_string(), |d| d.message().to_string())
-    )
+/// What rivet has to publish before it can read a stream: the statement, and the mark it leaves.
+struct Pending {
+    statement: String,
+    /// The tables the statement names.
+    tables: Vec<PubTable>,
+    mark: Mark,
+    /// The statement creates the publication rather than adding to it.
+    creates: bool,
 }
 
-/// Make the publication of a slot about to be created carry `tables`; `true` when this call created it.
-pub(crate) fn publish_for_a_new_slot(client: &mut Client, at: SlotRef<'_>) -> Result<bool> {
+impl Pending {
+    /// Create publication `name` over `tables` for `slot`.
+    fn create(name: &str, slot: &str, tables: Vec<PubTable>) -> Self {
+        let mark = Mark {
+            slot: slot.to_string(),
+            tables: Vec::new(),
+        };
+        Self {
+            statement: create_statement(name, &tables),
+            mark: mark.with(&tables),
+            tables,
+            creates: true,
+        }
+    }
+
+    /// Add `tables` to publication `name`, which bears `mark`.
+    fn add(name: &str, mark: Mark, tables: Vec<PubTable>) -> Self {
+        Self {
+            statement: add_statement(name, &tables),
+            mark: mark.with(&tables),
+            tables,
+            creates: false,
+        }
+    }
+
+    /// The refusal when the server does not let rivet run the statement; `said` is the server's reason.
+    fn refused(&self, name: &str, why: &str, said: &str) -> anyhow::Error {
+        crate::error::coded(
+            crate::error::codes::SOURCE_CDC_PREREQUISITE,
+            format!(
+                "pg cdc: the stream is read through publication '{name}', and {why}: {said}. \
+                 Have an account that may run `{}`, then re-run.",
+                self.statement
+            ),
+        )
+    }
+
+    /// Run the statement and write the mark, in one transaction; a refusal for want of rights names the statement.
+    fn publish(&self, client: &mut Client, name: &str) -> Result<()> {
+        let both = format!("{}; {}", self.statement, self.mark.statement(name));
+        let Err(e) = client.batch_execute(&both) else {
+            return Ok(());
+        };
+        let Some(why) = e.code().and_then(why_not_published) else {
+            return Err(e.into());
+        };
+        let said = e
+            .as_db_error()
+            .map_or_else(|| e.to_string(), |d| d.message().to_string());
+        Err(self.refused(name, why, &said))
+    }
+
+    /// Refuse what the catalog already says the server will not let this account publish; writes nothing.
+    fn rehearse(&self, client: &mut Client, name: &str) -> Result<()> {
+        let quoted: Vec<String> = self.tables.iter().map(PubTable::quoted).collect();
+        let row = client.query_one(
+            "SELECT CASE \
+                WHEN current_setting('transaction_read_only')::pg_catalog.bool THEN '25006' \
+                WHEN $2 AND NOT has_database_privilege(current_database(), 'CREATE') THEN '42501' \
+                WHEN NOT $2 AND NOT (SELECT pg_has_role(pubowner, 'USAGE') FROM pg_publication WHERE pubname = $1) THEN '42501' \
+                WHEN o.names IS NOT NULL THEN '42501' END, \
+                CASE \
+                WHEN current_setting('transaction_read_only')::pg_catalog.bool THEN 'the session is read-only' \
+                WHEN $2 AND NOT has_database_privilege(current_database(), 'CREATE') \
+                  THEN 'no CREATE on database ' || current_database() \
+                WHEN o.names IS NOT NULL THEN 'not the owner of ' || o.names \
+                ELSE 'not the owner of publication ' || $1 END \
+             FROM (SELECT string_agg(t.name, ', ') AS names \
+                     FROM unnest($3::pg_catalog.text[]) AS t(name) \
+                     JOIN pg_class c ON c.oid = to_regclass(t.name) \
+                    WHERE NOT pg_has_role(c.relowner, 'USAGE')) o",
+            &[&name, &self.creates, &quoted],
+        )?;
+        let (code, said): (Option<String>, String) = (row.get(0), row.get(1));
+        let why = code.and_then(|c| why_not_published(&SqlState::from_code(&c)));
+        why.map_or(Ok(()), |why| Err(self.refused(name, why, &said)))
+    }
+}
+
+/// What a slot about to be created still needs published, `None` when its publication carries the tables; refused when it cannot.
+fn pending_for_a_new_slot(client: &mut Client, at: SlotRef<'_>) -> Result<Option<Pending>> {
     let name = at.publication;
     let desired = resolve_tables(client, at.tables)?;
     let Some(observed) = observe(client, name)? else {
         refuse_keyless(client, &desired)?;
-        let mark = Mark {
-            slot: at.slot.to_string(),
-            tables: Vec::new(),
-        };
-        let mark = mark.with(&desired);
-        publish(client, name, &create_statement(name, &desired), &mark)?;
-        return Ok(true);
+        return Ok(Some(Pending::create(name, at.slot, desired)));
     };
     let short = shortfall(&desired, &observed);
     if let Some(mark) = observed.ours
@@ -339,16 +405,31 @@ pub(crate) fn publish_for_a_new_slot(client: &mut Client, at: SlotRef<'_>) -> Re
         && !short.lacks.is_empty()
     {
         refuse_keyless(client, &short.lacks)?;
-        let mark = mark.with(&short.lacks);
-        publish(client, name, &add_statement(name, &short.lacks), &mark)?;
-        return Ok(false);
+        return Ok(Some(Pending::add(name, mark, short.lacks)));
     }
     refuse_shortfall(name, &short)?;
-    Ok(false)
+    Ok(None)
 }
 
-/// Check that the publication of an existing slot carries `tables`, adding a table new to a publication of rivet's own.
-pub(crate) fn publish_for_a_slot_in_use(client: &mut Client, at: SlotRef<'_>) -> Result<()> {
+/// Make the publication of a slot about to be created carry `tables`; `true` when this call created it.
+pub(crate) fn publish_for_a_new_slot(client: &mut Client, at: SlotRef<'_>) -> Result<bool> {
+    let Some(pending) = pending_for_a_new_slot(client, at)? else {
+        return Ok(false);
+    };
+    pending.publish(client, at.publication)?;
+    Ok(pending.creates)
+}
+
+/// Refuse what [`publish_for_a_new_slot`] would be refused; writes nothing.
+pub(crate) fn rehearse_for_a_new_slot(client: &mut Client, at: SlotRef<'_>) -> Result<()> {
+    match pending_for_a_new_slot(client, at)? {
+        Some(pending) => pending.rehearse(client, at.publication),
+        None => Ok(()),
+    }
+}
+
+/// What the publication of an existing slot still lacks, `None` when it carries the tables; refused when it cannot.
+fn pending_for_a_slot_in_use(client: &mut Client, at: SlotRef<'_>) -> Result<Option<Pending>> {
     let name = at.publication;
     let desired = resolve_tables(client, at.tables)?;
     let observed = observe(client, name)?.ok_or_else(|| absent(name, &desired))?;
@@ -357,19 +438,40 @@ pub(crate) fn publish_for_a_slot_in_use(client: &mut Client, at: SlotRef<'_>) ->
         && short.narrows.is_empty()
         && !short.lacks.is_empty()
     {
-        let added: Vec<String> = short.lacks.iter().map(PubTable::plain).collect();
-        if let Some(gone) = added.iter().find(|t| mark.tables.contains(t)) {
-            return Err(left_the_publication(at, gone));
+        let mut lacking = short.lacks.iter().map(PubTable::plain);
+        if let Some(gone) = lacking.find(|t| mark.tables.contains(t)) {
+            return Err(left_the_publication(at, &gone));
         }
         refuse_keyless(client, &short.lacks)?;
-        let mark = mark.with(&short.lacks);
-        publish(client, name, &add_statement(name, &short.lacks), &mark)?;
+        return Ok(Some(Pending::add(name, mark, short.lacks)));
+    }
+    refuse_shortfall(name, &short)?;
+    Ok(None)
+}
+
+/// Refuse a publication the stream of an existing slot cannot go on with; a table that is gone is left to the prerequisites.
+pub(crate) fn refuse_a_short_publication(client: &mut Client, at: SlotRef<'_>) -> Result<()> {
+    for table in at.tables {
+        if PgChangeStream::elect_relation(client, table, false)?.is_none() {
+            return Ok(());
+        }
+    }
+    match pending_for_a_slot_in_use(client, at)? {
+        Some(pending) => pending.rehearse(client, at.publication),
+        None => Ok(()),
+    }
+}
+
+/// Check that the publication of an existing slot carries `tables`, adding a table new to a publication of rivet's own.
+pub(crate) fn publish_for_a_slot_in_use(client: &mut Client, at: SlotRef<'_>) -> Result<()> {
+    let name = at.publication;
+    if let Some(pending) = pending_for_a_slot_in_use(client, at)? {
+        pending.publish(client, name)?;
+        let added: Vec<String> = pending.tables.iter().map(PubTable::plain).collect();
         log::warn!(target: "rivet::source::postgres::cdc",
             "pg cdc: added {} to publication '{name}'; changes written to it before now are not in this stream",
             added.join(", ")
         );
-    } else {
-        refuse_shortfall(name, &short)?;
     }
     wait_for_older_writers(client, name, WRITER_WAIT)
 }
@@ -469,7 +571,7 @@ pub(crate) fn changed_by(client: &mut Client) -> Result<String> {
     };
     let mut sql = "SELECT p.xmin AS x FROM pg_publication p WHERE p.pubname = $1".to_string();
     sql.push_str(&member("pg_publication_rel", "prpubid"));
-    if server_version_num(client)? >= 150_000 {
+    if server_version_num(client)? >= NARROWED_FROM {
         sql.push_str(&member("pg_publication_namespace", "pnpubid"));
     }
     Ok(sql)
@@ -644,6 +746,34 @@ mod tests {
         let text = format!("{:#}", refuse_shortfall("p", &narrowed).unwrap_err());
         assert!(text.contains("SET (publish"), "{text}");
         assert!(refuse_shortfall("p", &Shortfall::default()).is_ok());
+    }
+
+    /// What is left to publish names its own statement in the refusal, and marks the tables it adds beside those already there.
+    #[test]
+    fn what_is_left_to_publish_names_its_statement_and_marks_its_tables() {
+        let table = |t: &str| PubTable {
+            schema: "public".to_string(),
+            table: t.to_string(),
+        };
+        let new = Pending::create("p", "s", vec![table("a")]);
+        assert!(new.creates);
+        assert_eq!(new.mark.slot, "s");
+        assert_eq!(new.mark.tables, ["public.a"]);
+        let grown = Pending::add("p", new.mark, vec![table("b")]);
+        assert!(!grown.creates);
+        assert_eq!(grown.mark.tables, ["public.a", "public.b"]);
+        let refused = grown.refused("p", "why", "said");
+        assert_eq!(
+            crate::error::code_of(&refused),
+            Some(crate::error::codes::SOURCE_CDC_PREREQUISITE)
+        );
+        let refused = format!("{refused:#}");
+        for part in [
+            "why: said",
+            "`ALTER PUBLICATION \"p\" ADD TABLE ONLY \"public\".\"b\"`",
+        ] {
+            assert!(refused.contains(part), "{part} missing from {refused}");
+        }
     }
 
     /// Only a missing right and a read-only server are said to the operator as such.

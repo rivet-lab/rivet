@@ -26,6 +26,7 @@ pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
         unit: "commit SCN",
         label: "oracle-scn",
         repeats: "",
+        head: (usize::MAX, usize::MAX),
     };
 
 /// What an Oracle change stream does to a captured cell: a date or timestamp in a text column printed as the batch prints it.
@@ -35,6 +36,7 @@ pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
         reprints: is_stamp_type,
         text: batch_text,
         text_is_utf8: false,
+        retyped: |_, _, _| None,
     };
 
 /// Whether the native type is a date or a timestamp.
@@ -1415,6 +1417,14 @@ fn value_slot(j: usize, side: Side) -> usize {
         }
 }
 
+/// The column name `DBMS_LOGMNR` takes, quoted so that it matches the catalog's own spelling.
+fn mined_column(owner: &str, table: &str, column: &str) -> String {
+    if seeded!("logminer-folds-a-column-name", true, false) {
+        return format!("{owner}.{table}.{column}");
+    }
+    format!("\"{owner}\".\"{table}\".\"{column}\"")
+}
+
 /// The contents query's select list: the fixed columns, then three slots per column.
 fn contents_select(tables: &[Captured]) -> Vec<String> {
     let slots = tables.iter().map(|t| t.columns.len()).max().unwrap_or(0);
@@ -1430,7 +1440,7 @@ fn contents_select(tables: &[Captured]) -> Vec<String> {
             .iter()
             .filter_map(|t| {
                 let (c, _) = t.columns.get(j)?;
-                let spec = lit(&format!("{}.{}.{c}", t.owner, t.table));
+                let spec = lit(&mined_column(&t.owner, &t.table, c));
                 Some(format!(" WHEN {} THEN {}", is(t), f(&spec)))
             })
             .collect();
@@ -1605,6 +1615,31 @@ fn read_as_text(columns: &mut [(String, ColKind)], text: &std::collections::BTre
     }
 }
 
+/// Where the checkpoint `pos` of `path` resumes, refused when it is of another database.
+fn resumed_from(pos: &Position, path: &Path, identity: &OraIdentity) -> Result<Scns> {
+    identity_verdict(OraIdentity::from_position(pos).as_ref(), identity).enforce()?;
+    Scns::from_position(pos, &path.display().to_string())
+}
+
+/// Refuse a checkpoint of another database, or one whose redo the server no longer keeps, as the open of the stream does; writes nothing.
+pub(crate) fn refuse_a_lost_position(
+    url: &str,
+    tls: Option<&TlsConfig>,
+    pos: &Position,
+    path: &Path,
+) -> Result<()> {
+    let conn = connect(url, tls)?;
+    let (_, con_name, con_dbid) = container(&conn)?;
+    let identity = root_identity(&conn, con_name, con_dbid)?;
+    let from = resumed_from(pos, path, &identity)?;
+    let now = scn(&conn, "SELECT TO_CHAR(current_scn) FROM v$database")?;
+    if from.commit_scn >= now {
+        return Ok(());
+    }
+    let (archived, online) = list_logs(&conn, &identity.resetlogs)?;
+    plan_logs(&archived, &online, from.low_water, now).map(drop)
+}
+
 impl OracleChangeStream {
     /// This stream with the columns of `declared` read as the text a batch export delivers.
     pub(crate) fn reading_declared_text(
@@ -1655,11 +1690,7 @@ impl OracleChangeStream {
         let identity = root_identity(&conn, con_name, con_dbid)?;
         let frontier = pin_frontier(&conn, low_water)?;
         let from = match Position::load(checkpoint)? {
-            Some(pos) => {
-                let path = checkpoint.display().to_string();
-                identity_verdict(OraIdentity::from_position(&pos).as_ref(), &identity).enforce()?;
-                Scns::from_position(&pos, &path)?
-            }
+            Some(pos) => resumed_from(&pos, checkpoint, &identity)?,
             None => {
                 with_identity(&frontier.position(), &identity).save(checkpoint)?;
                 frontier
@@ -2199,8 +2230,8 @@ impl ChangeStream for OracleChangeStream {
         self.grants.as_ref()?.get(configured).cloned()
     }
 
-    fn row_image(&mut self, _tables: &[String]) -> crate::source::cdc::RowImage {
-        crate::source::cdc::RowImage::Whole
+    fn row_image(&mut self, _tables: &[String]) -> Result<crate::source::cdc::RowImage> {
+        Ok(crate::source::cdc::RowImage::Whole)
     }
 
     fn retention_warnings(&mut self) -> Vec<String> {
@@ -2333,6 +2364,7 @@ mod tests {
             ReadableColumns {
                 select: String::new(),
                 columns,
+                unreadable: Vec::new(),
             },
         )])
     }
@@ -2423,14 +2455,14 @@ mod tests {
         assert_eq!(select.len(), 12 + 3 * 3, "the widest table sizes the list");
         assert_eq!(select[..12], FIXED_COLUMNS);
         for (j, col) in ["ID", "NOTE", "AT"].iter().enumerate() {
-            let spec = format!("'APP.ORDERS.{col}'");
+            let spec = format!("'\"APP\".\"ORDERS\".\"{col}\"'");
             let wide = "CASE WHEN SEG_OWNER = 'APP' AND TABLE_NAME = 'ORDERS' THEN";
             let narrow = if j == 0 {
                 " WHEN SEG_OWNER = 'O''X' AND TABLE_NAME = 'T' THEN"
             } else {
                 ""
             };
-            let k = "'O''X.T.K'";
+            let k = "'\"O''X\".\"T\".\"K\"'";
             let arm = |f: &dyn Fn(&str) -> String| {
                 let tail = if j == 0 {
                     format!("{narrow} {}", f(k))

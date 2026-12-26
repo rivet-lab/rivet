@@ -87,6 +87,14 @@ scenarios:
     oracle: { test: validate_does_not_pass_a_part_whose_bytes_changed_oracle }
     mongo: { test: validate_does_not_pass_a_part_whose_bytes_changed_mongo }
 
+  - id: validate_part_without_a_checksum
+    what: "`rivet validate` over a manifest that records no fingerprint for a part passes and warns by RIVET_VERIFY_CHECKSUM_NOT_RECORDED how many parts were not compared, in text and in JSON; a manifest that records them all gives no warning"
+    postgres: { test: validate_names_the_parts_without_a_recorded_checksum_postgres }
+    mysql: { test: validate_names_the_parts_without_a_recorded_checksum_mysql }
+    mssql: { test: validate_names_the_parts_without_a_recorded_checksum_mssql }
+    oracle: { test: validate_names_the_parts_without_a_recorded_checksum_oracle }
+    mongo: { test: validate_names_the_parts_without_a_recorded_checksum_mongo }
+
   - id: validate_changed_cdc_part
     what: "`rivet validate` of a CDC export with one bit changed in the baseline's part or in a change part of an earlier run exits 3 by RIVET_VERIFY_PART_CHECKSUM_MISMATCH, and passes once the file is put back"
     postgres: { test: validate_does_not_pass_a_cdc_part_whose_bytes_changed_postgres }
@@ -185,6 +193,22 @@ scenarios:
     mysql: { test: run_validate_failure_holds_the_parallel_keyset_cursor_mysql }
     mssql: { test: run_validate_failure_holds_the_parallel_keyset_cursor_mssql }
     oracle: { test: run_validate_failure_holds_the_parallel_keyset_cursor_oracle }
+
+  - id: cursor_run_keeps_its_prefix
+    what: "issue 1350: a run that reads past its stored cursor (incremental, keyset_incremental, MongoDB resume) is not told to clear the prefix that holds the rows of its earlier runs"
+    postgres: { test: a_run_past_its_cursor_is_not_told_to_clear_its_prefix_postgres }
+    mysql: { test: a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mysql }
+    mssql: { test: a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mssql }
+    oracle: { test: a_run_past_its_cursor_is_not_told_to_clear_its_prefix_oracle }
+    mongo: { test: a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mongo }
+
+  - id: cursor_run_warns_of_late_rows
+    what: "a run that continues past its stored cursor or key (incremental on an id, keyset_incremental, MongoDB resume) says, as `check` does, that a row which appears late under a lower value is never exported; a whole re-read does not"
+    postgres: { test: a_run_past_its_cursor_warns_of_late_rows_postgres }
+    mysql: { test: a_run_past_its_cursor_warns_of_late_rows_mysql }
+    mssql: { test: a_run_past_its_cursor_warns_of_late_rows_mssql }
+    oracle: { test: a_run_past_its_cursor_warns_of_late_rows_oracle }
+    mongo: { test: a_run_past_its_cursor_warns_of_late_rows_mongo }
 
   - id: read_only_state
     what: "RESULTS 3: a run over a state it cannot write is refused before it exports (RIVET_STATE_NOT_WRITABLE, exit 1), and runs once the state is writable"
@@ -293,6 +317,15 @@ scenarios:
     mssql: { test: a_wave_retry_reruns_the_export_whose_last_run_never_connected_mssql }
     oracle: { test: a_wave_retry_reruns_the_export_whose_last_run_never_connected_oracle }
     mongo: { test: a_wave_retry_reruns_the_export_whose_last_run_never_connected_mongo }
+
+  - id: resume_after_a_run_on_another_host_failed
+    what: "`--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5) and `apply --resume` skips it when the export's newest failed run read another host: the failed run belongs to that source, not to this one"
+    code: [RIVET_DEST_ALREADY_COMPLETE]
+    postgres: { test: a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_postgres }
+    mysql: { test: a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mysql }
+    mssql: { test: a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mssql }
+    oracle: { test: a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_oracle }
+    mongo: { test: a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mongo }
 
   - id: resume_force_remedy
     what: "RESULTS 12: `--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5); `--resume --force` then runs as a plain run does, beside the complete export, as the refusal says, and `state reset-chunks` leaves the refusal"
@@ -607,6 +640,90 @@ scenarios:
     varies: none
     cell: { test: range_chunking_takes_a_number_19_key_and_refuses_one_past_64_bits_oracle }
 
+  - id: rule_on_a_missing_column_is_one_verdict
+    what: "2026-12-25 finding: a `quality` or `row_hash` rule on a column the export does not deliver: `check` and `doctor` said good and `run` refused; `check`, `doctor`, `plan` and `run` now give one refusal"
+    code: [RIVET_CONFIG_QUALITY_COLUMN_UNKNOWN, RIVET_CONFIG_ROW_HASH_INVALID]
+    postgres: { test: a_rule_on_a_missing_column_is_refused_by_every_command_postgres }
+    mysql: { test: a_rule_on_a_missing_column_is_refused_by_every_command_mysql }
+    mssql: { test: a_rule_on_a_missing_column_is_refused_by_every_command_mssql }
+    oracle: { test: a_rule_on_a_missing_column_is_refused_by_every_command_oracle }
+    mongo: { test: a_rule_on_a_missing_column_is_refused_by_every_command_mongo }
+
+  - id: rules_over_an_empty_table_pass
+    what: "2026-12-25 finding: `row_hash` and `quality` over the key of an EMPTY table: `run` refused `row_hash` on PostgreSQL and MySQL, whose readers describe no column of a result with no rows, and `check` passed; every command now passes"
+    postgres: { test: rules_over_an_empty_table_pass_every_command_postgres }
+    mysql: { test: rules_over_an_empty_table_pass_every_command_mysql }
+    mssql: { test: rules_over_an_empty_table_pass_every_command_mssql }
+    oracle: { test: rules_over_an_empty_table_pass_every_command_oracle }
+    mongo: { test: rules_over_an_empty_table_pass_every_command_mongo }
+
+  - id: read_the_table_cannot_carry_is_one_verdict
+    what: "2026-12-25 finding: a NULL `chunk_column`, `chunk_by_days` on an integer, a missing `time_column`, a source column `_rivet_row_hash` and a sparse chunk key: `check` and `doctor` said good and `run` refused; `check`, `doctor`, `plan` and `run` now give one answer"
+    code: [RIVET_PLAN_CHUNK_KEY_NULL, RIVET_PLAN_CHUNK_KEY_SPARSE, RIVET_CONFIG_META_COLUMN_COLLISION]
+    needs: [mode_incremental, mode_chunked, mode_time_window]
+    postgres: { test: a_read_the_table_cannot_carry_is_refused_by_every_command_postgres }
+    mysql: { test: a_read_the_table_cannot_carry_is_refused_by_every_command_mysql }
+    mssql: { test: a_read_the_table_cannot_carry_is_refused_by_every_command_mssql }
+    oracle: { test: a_read_the_table_cannot_carry_is_refused_by_every_command_oracle }
+
+  - id: incremental_read_is_one_verdict
+    what: "2026-12-25 finding: a `cursor_column` spelled in another case, a `settle.column` the table does not have and, on Oracle, a cursor finer than a microsecond: `check` and `doctor` said good, or gave another code, and `run` refused; `check`, `doctor`, `plan` and `run` now give one answer"
+    needs: [mode_incremental]
+    postgres: { test: an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_postgres }
+    mysql: { test: an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_mysql }
+    mssql: { test: an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_mssql }
+    oracle: { test: an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_oracle }
+
+  - id: stream_key_is_one_verdict
+    what: "2026-12-25 finding: a change stream whose `load.pk` names a column the table does not have: `check` and `doctor` said good and `run` refused; `check`, `doctor` and `run` now give one refusal"
+    code: [RIVET_LOAD_KEY_COLUMN_INVALID]
+    needs: [mode_cdc]
+    postgres: { test: a_stream_keyed_by_a_missing_column_is_refused_by_every_command_postgres }
+    mysql: { test: a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mysql }
+    mssql: { test: a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mssql }
+    oracle: { test: a_stream_keyed_by_a_missing_column_is_refused_by_every_command_oracle }
+    mongo: { test: a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mongo }
+
+  - id: first_stream_is_one_verdict
+    what: "2026-12-25 finding: a PostgreSQL change stream whose first run the server would refuse to start (a table without a replica identity, a publication of the operator's own that lacks the table or an operation, an account that may not publish or read a slot): `check` and `doctor` said good and `run` refused; all three now give one refusal and pass once it is cured. No other engine creates anything on the source when a stream starts"
+    code: [RIVET_SOURCE_CDC_PREREQUISITE]
+    varies: none
+    cell: { test: a_first_stream_postgres_cannot_start_is_refused_by_every_command }
+
+  - id: grown_stream_is_one_verdict
+    what: "2026-12-25 finding: a PostgreSQL change stream that grows by a table its account may not add to the publication: `check` and `doctor` said good and `run` refused; all three now give one refusal and pass once the account owns the table. No other engine reads its stream through an object that lists tables and that rivet alters"
+    code: [RIVET_SOURCE_CDC_PREREQUISITE]
+    varies: none
+    cell: { test: a_table_postgres_cannot_add_to_a_stream_is_refused_by_every_command }
+
+  - id: query_over_a_collection_is_one_verdict
+    what: "2026-12-25 finding: a MongoDB export with `query:` instead of `table:`: `check`, `doctor` and `plan` said good and `run` refused; all four now give one refusal"
+    varies: none
+    cell: { test: a_query_over_a_mongo_collection_is_refused_by_every_command }
+
+  - id: url_without_a_database_is_one_verdict
+    what: "2026-12-25 finding: a MySQL URL without a database over a bare `table:` in chunked mode: `check --strict` named a failed type report while `check`, `doctor`, `plan` and `run` named the URL; all five now give one refusal"
+    varies: none
+    cell: { test: a_mysql_url_without_a_database_is_refused_by_every_command_and_by_check_strict }
+
+  - id: stream_columns_are_one_verdict
+    what: "2026-12-25 finding: a change stream with a `row_hash` list naming a missing column, or over a table with a column `_rivet_row_hash` or `__op`: `check` and `doctor` said good and `run` refused, or wrote `_rivet_row_hash` twice in one file; `check`, `doctor` and `run` now give one refusal"
+    code: [RIVET_CONFIG_ROW_HASH_INVALID, RIVET_CONFIG_META_COLUMN_COLLISION, RIVET_LOAD_RESERVED_COLUMN]
+    needs: [mode_cdc]
+    postgres: { test: a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_postgres }
+    mysql: { test: a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_mysql }
+    mssql: { test: a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_mssql }
+    oracle: { test: a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_oracle }
+    mongo: { test: a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_mongo }
+
+  - id: stream_over_an_underscored_column
+    what: "2026-12-25 finding: an Oracle change stream over a table with a lower-case or underscored column was refused (ORA-00911, or RIVET_SOURCE_CDC_UNDECODABLE blaming the supplemental logging) after `check` said good, because LogMiner folds an unquoted name; the stream now delivers"
+    needs: [mode_cdc, mode_time_window]
+    postgres: { test: a_stream_over_an_underscored_column_is_delivered_postgres }
+    mysql: { test: a_stream_over_an_underscored_column_is_delivered_mysql }
+    mssql: { test: a_stream_over_an_underscored_column_is_delivered_mssql }
+    oracle: { test: a_stream_over_an_underscored_column_is_delivered_oracle }
+
   - id: decimal_chunk_column_verdict_follows_the_estimate
     what: "2026-10-09 finding: a `mode: chunked` config with a DECIMAL `chunk_column` is refused over 10 rows (chunk_size 4) and over 3: the shape is validated before the small-table escape"
     needs: [mode_chunked]
@@ -775,3 +892,11 @@ scenarios:
     what: "2026-11-04 finding MT-F-F (seam stop-class): a SQL Server read that waited past `tuning: lock_timeout_s` on a row lock another session holds ends with error 1222 and exits 2 (retryable), as the same wait on MySQL (1205) does; it exited 1 because the stringified SOURCE_QUERY_FAILED text did not name the lock. MySQL 1205 and PostgreSQL 55P03 are typed verdicts the retry classifier reads, covered offline; an Oracle read does not wait on a row lock, and MongoDB has none"
     varies: none
     cell: { test: an_mssql_read_blocked_past_its_lock_timeout_exits_retryable }
+
+  - id: time_limits_hold_for_every_statement
+    what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. An Oracle read waits for no lock, and MongoDB has neither"
+    needs: [mode_chunked]
+    postgres: { test: time_limits_hold_for_every_statement_postgres }
+    mysql: { test: time_limits_hold_for_every_statement_mysql }
+    mssql: { test: time_limits_hold_for_every_statement_mssql }
+    oracle: { test: time_limits_hold_for_every_statement_oracle }

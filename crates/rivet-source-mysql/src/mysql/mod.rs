@@ -13,6 +13,7 @@ pub use interface::MysqlEngine;
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) mod fake_server;
 mod folded_name;
+mod harmless_ddl;
 mod proxy;
 mod statement;
 #[cfg(test)]
@@ -142,18 +143,31 @@ impl MysqlSource {
     pub fn proxy_kind(&self) -> MysqlProxyKind {
         self.proxy_kind
     }
+    /// Run `read`, given the statement limit in seconds, on a connection under the lock limit, or as the pool hands it out when there are none.
+    fn within_limits<T>(
+        &self,
+        read: impl FnOnce(&mut mysql::PooledConn, u64) -> Result<T>,
+    ) -> Result<T> {
+        let limits = self.session.limits();
+        let mut conn = self.pool.get_conn()?;
+        if limits == crate::tuning::StatementLimits::default() {
+            return read(&mut conn, 0);
+        }
+        let lock = self.session.limits_within(0);
+        let mut guard = MysqlSessionGuard::apply(&mut conn, &self.session, lock)?;
+        read(guard.conn(), limits.statement_timeout_s)
+            .map_err(|e| timed_out(e, limits.statement_timeout_s))
+    }
+
     /// The first cell of `sql`'s first row under `max_execution_time` of `statement_timeout_s` seconds (0 = the server's).
     fn scalar_within(&mut self, sql: &str, statement_timeout_s: u64) -> Result<Option<String>> {
         let mut conn = self.pool.get_conn()?;
-        let max_exec_ms = max_execution_ms(statement_timeout_s);
-        let mut guard = MysqlSessionGuard::apply(&mut conn, &self.session, max_exec_ms)?;
-        let row: Option<mysql::Row> = guard.conn().query_first(sql).map_err(|e| {
-            if statement_timeout_s > 0 && is_statement_timeout(&e) {
-                super::StatementDurationTimeout::mysql(statement_timeout_s).into()
-            } else {
-                anyhow::Error::new(e)
-            }
-        })?;
+        let limits = self.session.limits_within(statement_timeout_s);
+        let mut guard = MysqlSessionGuard::apply(&mut conn, &self.session, limits)?;
+        let row: Option<mysql::Row> = guard
+            .conn()
+            .query_first(sql)
+            .map_err(|e| timed_out(e.into(), statement_timeout_s))?;
         match row {
             Some(r) => {
                 let val: Option<mysql::Value> = r.get(0);
@@ -231,16 +245,59 @@ fn correct_innodb_avg_row_length(raw_bytes: i64) -> i64 {
     }
 }
 
-/// The delivered type of every column of `query`, read from the server's description of the statement.
+/// The statement whose description names the columns of `query`, stopped by the server after `statement_timeout_s` seconds (0 = no limit); the hint leaves the session as it is.
+fn type_probe_sql(query: &str, statement_timeout_s: u64) -> String {
+    let limit = match statement_timeout_s {
+        0 => String::new(),
+        s => format!("/*+ MAX_EXECUTION_TIME({}) */ ", s.saturating_mul(1000)),
+    };
+    format!("SELECT {limit}* FROM ({query}) AS _rivet_type_probe LIMIT 0")
+}
+
+/// The columns of `query` read as a derived table, described within `statement_timeout_s` seconds.
+fn derived_columns(
+    conn: &mut mysql::PooledConn,
+    query: &str,
+    statement_timeout_s: u64,
+) -> Result<Vec<mysql::Column>> {
+    let result = conn.exec_iter(type_probe_sql(query, statement_timeout_s), ())?;
+    Ok(result.columns().as_ref().to_vec())
+}
+
+/// The delivered type of every column of a run that reads `query` as a derived table.
 pub fn type_mappings_on(
     conn: &mut mysql::PooledConn,
     query: &str,
     column_overrides: &ColumnOverrides,
+    statement_timeout_s: u64,
 ) -> Result<Vec<crate::types::TypeMapping>> {
-    let wrapped = format!("SELECT * FROM ({}) AS _rivet_type_probe LIMIT 0", query);
-    let result = conn.exec_iter(&wrapped, ())?;
-    let columns = result.columns().as_ref().to_vec();
-    drop(result);
+    mappings_of(
+        &derived_columns(conn, query, statement_timeout_s)?,
+        column_overrides,
+    )
+}
+
+/// The delivered type of every column of a run that sends `query` itself: a derived table stores a literal in a column of another type.
+fn statement_mappings_on(
+    conn: &mut mysql::PooledConn,
+    query: &str,
+    column_overrides: &ColumnOverrides,
+    statement_timeout_s: u64,
+) -> Result<Vec<crate::types::TypeMapping>> {
+    if seeded!("mysql-check-describes-a-derived-table", true, false) {
+        return type_mappings_on(conn, query, column_overrides, statement_timeout_s);
+    }
+    let statement = conn.prep(query)?;
+    let columns = statement.columns().to_vec();
+    conn.close(statement)?;
+    mappings_of(&columns, column_overrides)
+}
+
+/// The delivered type of each of the described `columns`.
+fn mappings_of(
+    columns: &[mysql::Column],
+    column_overrides: &ColumnOverrides,
+) -> Result<Vec<crate::types::TypeMapping>> {
     columns
         .iter()
         .map(|col| {
@@ -263,11 +320,9 @@ pub(crate) fn column_nullable_on(
     conn: &mut mysql::PooledConn,
     query: &str,
     column: &str,
+    statement_timeout_s: u64,
 ) -> Result<Option<bool>> {
-    let wrapped = format!("SELECT * FROM ({}) AS _rivet_type_probe LIMIT 0", query);
-    let result = conn.exec_iter(&wrapped, ())?;
-    let columns = result.columns().as_ref().to_vec();
-    drop(result);
+    let columns = derived_columns(conn, query, statement_timeout_s)?;
     Ok(columns.iter().find(|c| c.name_str() == column).map(|c| {
         !c.flags()
             .contains(mysql::consts::ColumnFlags::NOT_NULL_FLAG)
@@ -422,11 +477,6 @@ fn mysql_keyset_columns(rows: Vec<(String, String, String)>) -> Vec<(String, boo
         .collect()
 }
 
-/// `max_execution_time` in milliseconds for a statement timeout in seconds; none when the timeout is off.
-fn max_execution_ms(statement_timeout_s: u64) -> Option<u64> {
-    (statement_timeout_s > 0).then(|| statement_timeout_s * 1000)
-}
-
 fn build_mysql_ssl_opts(cfg: &TlsConfig) -> SslOpts {
     let mut ssl = SslOpts::default();
     if let Some(path) = &cfg.ca_file {
@@ -503,12 +553,32 @@ mod session_time_zone_tests {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ServerDefaults {
     sql_mode: String,
+    limits: SessionLimits,
+}
+
+/// The two time limits of a session, in the server's own units.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct SessionLimits {
     max_exec_ms: u64,
+    lock_wait_s: u64,
+}
+
+impl SessionLimits {
+    /// `limits` as this server takes them; one that is off is the server's own from `defaults`.
+    fn of(limits: crate::tuning::StatementLimits, defaults: Self) -> Self {
+        let or = |asked: u64, server: u64| if asked > 0 { asked } else { server };
+        Self {
+            max_exec_ms: or(
+                limits.statement_timeout_s.saturating_mul(1000),
+                defaults.max_exec_ms,
+            ),
+            lock_wait_s: or(limits.lock_timeout_s, defaults.lock_wait_s),
+        }
+    }
 }
 
 /// Reads the server's `sql_mode` and `max_execution_time` without a `@@` variable, whose read makes ProxySQL stop multiplexing the session.
-const SERVER_DEFAULTS: &str =
-    "SHOW GLOBAL VARIABLES WHERE Variable_name IN ('sql_mode', 'max_execution_time')";
+const SERVER_DEFAULTS: &str = "SHOW GLOBAL VARIABLES WHERE Variable_name IN ('sql_mode', 'max_execution_time', 'lock_wait_timeout')";
 
 /// The session clock's offset from UTC, read without a session variable so a multiplexing proxy keeps multiplexing.
 const SESSION_OFFSET: &str = "SELECT TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(6), NOW(6))";
@@ -519,12 +589,26 @@ struct SessionPlan {
     /// Whether the pool keeps a connection's session when it is handed back (rivet's own pool).
     keeps_session: bool,
     defaults: std::sync::OnceLock<ServerDefaults>,
-    given: std::sync::Mutex<std::collections::HashMap<u32, u64>>,
+    given: std::sync::Mutex<std::collections::HashMap<u32, SessionLimits>>,
+    limits: std::sync::Mutex<crate::tuning::StatementLimits>,
 }
 
 impl SessionPlan {
-    /// The `max_execution_time` connection `id` still holds, or `None` when it must be set from scratch.
-    fn given(&self, id: u32) -> Option<u64> {
+    /// The limits of the export this source plans; none until it is told.
+    fn limits(&self) -> crate::tuning::StatementLimits {
+        *self.limits.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// [`SessionPlan::limits`] with `statement_timeout_s` as the statement limit (0 = the server's).
+    fn limits_within(&self, statement_timeout_s: u64) -> crate::tuning::StatementLimits {
+        crate::tuning::StatementLimits {
+            statement_timeout_s,
+            ..self.limits()
+        }
+    }
+
+    /// The limits connection `id` still holds, or `None` when it must be set from scratch.
+    fn given(&self, id: u32) -> Option<SessionLimits> {
         if seeded!("mysql-session-set-per-chunk", true, !self.keeps_session) {
             return None;
         }
@@ -535,12 +619,12 @@ impl SessionPlan {
             .copied()
     }
 
-    /// Record that connection `id` was given `max_exec_ms`.
-    fn record(&self, id: u32, max_exec_ms: u64) {
+    /// Record that connection `id` was given `limits`.
+    fn record(&self, id: u32, limits: SessionLimits) {
         self.given
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(id, max_exec_ms);
+            .insert(id, limits);
     }
 
     /// The server defaults, read on `conn` the first time they are asked for.
@@ -554,11 +638,13 @@ impl SessionPlan {
                 .find(|(n, _)| n.eq_ignore_ascii_case(name))
                 .map(|(_, v)| v.clone())
         };
+        let number = |name: &str| value(name).and_then(|v| v.parse().ok()).unwrap_or(0);
         let read = ServerDefaults {
             sql_mode: value("sql_mode").unwrap_or_default(),
-            max_exec_ms: value("max_execution_time")
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0),
+            limits: SessionLimits {
+                max_exec_ms: number("max_execution_time"),
+                lock_wait_s: number("lock_wait_timeout"),
+            },
         };
         Ok(self.defaults.get_or_init(|| read).clone())
     }
@@ -574,13 +660,12 @@ fn wanted_sql_mode(global: &str) -> String {
         .join(",")
 }
 
-/// The literal SETs a connection needs: all three the first time (`given` is `None`), else only `max_execution_time` when this read wants another one than the connection was given.
+/// The literal SETs a connection needs: the clock and the mode the first time (`given` is `None`), and each limit this read wants other than the connection holds.
 fn session_sets(
     defaults: &ServerDefaults,
-    given: Option<u64>,
-    max_exec_ms: Option<u64>,
+    given: Option<SessionLimits>,
+    wanted: SessionLimits,
 ) -> Vec<String> {
-    let max = max_exec_ms.unwrap_or(defaults.max_exec_ms);
     let mut sets = Vec::new();
     if given.is_none() {
         sets.push("SET time_zone = '+00:00'".to_string());
@@ -591,8 +676,17 @@ fn session_sets(
                 .replace('\'', "''")
         ));
     }
-    if given != Some(max) {
-        sets.push(format!("SET SESSION max_execution_time = {max}"));
+    if given.map(|g| g.max_exec_ms) != Some(wanted.max_exec_ms) {
+        sets.push(format!(
+            "SET SESSION max_execution_time = {}",
+            wanted.max_exec_ms
+        ));
+    }
+    if given.unwrap_or(defaults.limits).lock_wait_s != wanted.lock_wait_s {
+        sets.push(format!(
+            "SET SESSION lock_wait_timeout = {}",
+            wanted.lock_wait_s
+        ));
     }
     sets
 }
@@ -607,17 +701,16 @@ impl<'a> MysqlSessionGuard<'a> {
     fn apply(
         conn: &'a mut mysql::PooledConn,
         plan: &SessionPlan,
-        max_exec_ms: Option<u64>,
+        limits: crate::tuning::StatementLimits,
     ) -> Result<Self> {
         let defaults = plan.defaults(conn)?;
+        let wanted = SessionLimits::of(limits, defaults.limits);
         let id = conn.connection_id();
-        let sets = session_sets(&defaults, plan.given(id), max_exec_ms);
+        let sets = session_sets(&defaults, plan.given(id), wanted);
         for set in &sets {
             conn.query_drop(set)?;
         }
-        if !sets.is_empty() {
-            plan.record(id, max_exec_ms.unwrap_or(defaults.max_exec_ms));
-        }
+        plan.record(id, wanted);
         let offset_s: i64 = conn.query_first(SESSION_OFFSET)?.unwrap_or(0);
         if offset_s != 0 {
             let zone: Option<String> = conn.query_first("SELECT @@session.time_zone")?;
@@ -694,29 +787,49 @@ mod session_set_tests {
     fn defaults() -> ServerDefaults {
         ServerDefaults {
             sql_mode: "STRICT_TRANS_TABLES,NO_BACKSLASH_ESCAPES".into(),
-            max_exec_ms: 0,
+            limits: SERVER,
         }
     }
 
-    /// A new connection gets three literal SETs; a reused one none, or one when its timeout changes.
+    /// The server's own limits: no statement timeout, a year for a metadata lock.
+    const SERVER: SessionLimits = SessionLimits {
+        max_exec_ms: 0,
+        lock_wait_s: 31_536_000,
+    };
+
+    /// The session limits of a read with these two settings.
+    fn limits(statement_timeout_s: u64, lock_timeout_s: u64) -> SessionLimits {
+        let asked = crate::tuning::StatementLimits {
+            statement_timeout_s,
+            lock_timeout_s,
+        };
+        SessionLimits::of(asked, SERVER)
+    }
+
+    /// A new connection gets three literal SETs and a lock limit; a reused one none, or one for each limit that changes.
     #[test]
-    fn a_connection_is_set_once_by_literals_and_again_only_for_another_timeout() {
+    fn a_connection_is_set_once_by_literals_and_again_only_for_another_limit() {
+        let held = Some(limits(300, 0));
         assert_eq!(
-            session_sets(&defaults(), None, Some(300_000)),
+            session_sets(&defaults(), None, limits(300, 0)),
             [
                 "SET time_zone = '+00:00'",
                 "SET SESSION sql_mode = 'STRICT_TRANS_TABLES'",
                 "SET SESSION max_execution_time = 300000",
             ]
         );
-        assert!(session_sets(&defaults(), Some(300_000), Some(300_000)).is_empty());
+        assert!(session_sets(&defaults(), held, limits(300, 0)).is_empty());
         assert_eq!(
-            session_sets(&defaults(), Some(300_000), None),
+            session_sets(&defaults(), held, limits(0, 0)),
             ["SET SESSION max_execution_time = 0"],
             "an export without a timeout gets the server's back, as a literal"
         );
-        assert!(session_sets(&defaults(), Some(0), None).is_empty());
-        for sql in session_sets(&defaults(), None, Some(1)) {
+        assert_eq!(
+            session_sets(&defaults(), held, limits(300, 30)),
+            ["SET SESSION lock_wait_timeout = 30"]
+        );
+        assert!(session_sets(&defaults(), Some(SERVER), limits(0, 0)).is_empty());
+        for sql in session_sets(&defaults(), None, limits(1, 1)) {
             assert!(!sql.contains('@'), "a literal, never an expression: {sql}");
         }
     }
@@ -749,8 +862,8 @@ mod session_set_tests {
             let plan = &source.session;
             assert_eq!(plan.keeps_session, keeps);
             assert_eq!(plan.given(7), None, "a new connection is set");
-            plan.record(7, 300_000);
-            let again = session_sets(&defaults(), plan.given(7), Some(300_000));
+            plan.record(7, limits(300, 30));
+            let again = session_sets(&defaults(), plan.given(7), limits(300, 30));
             assert_eq!(again.is_empty(), keeps, "keeps_session={keeps}: {again:?}");
         }
     }
@@ -766,7 +879,7 @@ mod session_set_tests {
     }
 }
 
-/// Execute the MySQL query and stream results to sink.
+/// Whether the server stopped the statement at its time limit.
 fn is_statement_timeout(e: &mysql::Error) -> bool {
     if let mysql::Error::MySqlError(db) = e
         && (db.code == 3024 || db.code == 1969)
@@ -779,6 +892,18 @@ fn is_statement_timeout(e: &mysql::Error) -> bool {
         || msg.contains("maximum statement execution time exceeded")
 }
 
+/// `e` as the typed statement timeout when the server stopped a read that ran under `statement_timeout_s`.
+fn timed_out(e: anyhow::Error, statement_timeout_s: u64) -> anyhow::Error {
+    let stopped = e
+        .downcast_ref::<mysql::Error>()
+        .is_some_and(is_statement_timeout);
+    if stopped && statement_timeout_s > 0 {
+        return super::StatementDurationTimeout::mysql(statement_timeout_s).into();
+    }
+    e
+}
+
+/// Execute the MySQL query and stream results to sink.
 fn mysql_run_export(
     conn: &mut mysql::PooledConn,
     sample_pool: Option<Pool>,
@@ -788,13 +913,7 @@ fn mysql_run_export(
     column_overrides: &ColumnOverrides,
     sink: &mut dyn super::BatchSink,
 ) -> Result<usize> {
-    let wrap_timeout = |e: mysql::Error| -> anyhow::Error {
-        if tuning.statement_timeout_s > 0 && is_statement_timeout(&e) {
-            super::StatementDurationTimeout::mysql(tuning.statement_timeout_s).into()
-        } else {
-            anyhow::Error::new(e)
-        }
-    };
+    let wrap_timeout = |e: mysql::Error| timed_out(e.into(), tuning.statement_timeout_s);
 
     let mut result = match cursor_param {
         Some(val) => conn.exec_iter(sql, (val,)).map_err(&wrap_timeout)?,
@@ -892,8 +1011,17 @@ impl Catalog for MysqlSource {
         query: &str,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<crate::types::TypeMapping>> {
-        let mut conn = self.pool.get_conn()?;
-        type_mappings_on(&mut conn, query, column_overrides)
+        self.within_limits(|conn, seconds| type_mappings_on(conn, query, column_overrides, seconds))
+    }
+
+    fn statement_mappings(
+        &mut self,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<crate::types::TypeMapping>> {
+        self.within_limits(|conn, seconds| {
+            statement_mappings_on(conn, query, column_overrides, seconds)
+        })
     }
 
     fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
@@ -909,7 +1037,8 @@ impl Catalog for MysqlSource {
             name.replace('\'', "''")
         );
         let mut conn = self.pool.get_conn()?;
-        let mut guard = MysqlSessionGuard::apply(&mut conn, &self.session, None)?;
+        let mut guard =
+            MysqlSessionGuard::apply(&mut conn, &self.session, self.session.limits_within(0))?;
         let cols: Vec<String> = guard.conn().query(sql)?;
         Ok(crate::source::split_key_list(Some(cols.join("\u{1f}"))))
     }
@@ -922,8 +1051,7 @@ impl Catalog for MysqlSource {
     }
 
     fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
-        let mut conn = self.pool.get_conn()?;
-        column_nullable_on(&mut conn, query, column)
+        self.within_limits(|conn, seconds| column_nullable_on(conn, query, column, seconds))
     }
 
     fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {
@@ -932,6 +1060,14 @@ impl Catalog for MysqlSource {
 
     fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
         Ok(Vec::new())
+    }
+
+    fn refuse_read(
+        &mut self,
+        _query: &str,
+        _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
+    ) -> Result<()> {
+        Ok(())
     }
 
     fn native_column_types(&mut self, table: TableName<'_>) -> Result<Vec<(String, String)>> {
@@ -964,6 +1100,15 @@ impl Catalog for MysqlSource {
 }
 
 impl super::Source for MysqlSource {
+    fn limit_statements(&mut self, limits: crate::tuning::StatementLimits) -> Result<()> {
+        *self
+            .session
+            .limits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = limits;
+        Ok(())
+    }
+
     fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
 
     fn replication_slot_exists(&mut self, _slot: &str) -> Result<bool> {
@@ -1006,8 +1151,8 @@ impl super::Source for MysqlSource {
 
         let mut conn = self.pool.get_conn()?;
 
-        let max_exec_ms = max_execution_ms(request.tuning.statement_timeout_s);
-        let mut guard = MysqlSessionGuard::apply(&mut conn, &self.session, max_exec_ms)?;
+        let limits = request.tuning.limits();
+        let mut guard = MysqlSessionGuard::apply(&mut conn, &self.session, limits)?;
 
         let sample_pool = if request.tuning.adaptive {
             Some(self.pool.clone())
@@ -1073,7 +1218,8 @@ impl super::Source for MysqlSource {
     fn server_context(&mut self) -> Option<String> {
         let rows: Vec<(String, String)> = (|| -> Result<Vec<(String, String)>> {
             let mut conn = self.pool.get_conn()?;
-            let mut guard = MysqlSessionGuard::apply(&mut conn, &self.session, None)?;
+            let mut guard =
+                MysqlSessionGuard::apply(&mut conn, &self.session, self.session.limits_within(0))?;
             Ok(guard.conn().query(
                 "SHOW GLOBAL VARIABLES WHERE Variable_name IN ('version', 'max_execution_time', \
                  'sql_mode', 'time_zone', 'wait_timeout', 'max_connections')",
@@ -1107,6 +1253,28 @@ fn read_no_rows(total_rows: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// A read takes the lock limit of the export and the statement limit it names itself.
+    #[test]
+    fn a_read_keeps_the_exports_lock_limit_under_its_own_statement_limit() {
+        use crate::tuning::StatementLimits;
+        let told = StatementLimits {
+            statement_timeout_s: 7,
+            lock_timeout_s: 3,
+        };
+        let plan = super::SessionPlan {
+            limits: std::sync::Mutex::new(told),
+            ..Default::default()
+        };
+        assert_eq!(plan.limits(), told);
+        for statement_timeout_s in [0, 5] {
+            let own = StatementLimits {
+                statement_timeout_s,
+                ..told
+            };
+            assert_eq!(plan.limits_within(statement_timeout_s), own);
+        }
+    }
+
     #[test]
     fn a_read_of_no_rows_gets_an_empty_schema_and_a_read_of_one_does_not() {
         assert!(super::read_no_rows(0));
@@ -1174,11 +1342,27 @@ mod tests {
     }
 
     #[test]
+    fn a_type_probe_carries_its_limit_as_a_hint_and_none_without_one() {
+        assert_eq!(
+            super::type_probe_sql("SELECT 1", 2),
+            "SELECT /*+ MAX_EXECUTION_TIME(2000) */ * FROM (SELECT 1) AS _rivet_type_probe LIMIT 0"
+        );
+        assert_eq!(
+            super::type_probe_sql("SELECT 1", 0),
+            "SELECT * FROM (SELECT 1) AS _rivet_type_probe LIMIT 0"
+        );
+    }
+
+    #[test]
     fn a_statement_timeout_becomes_milliseconds_and_zero_is_no_timeout() {
-        use super::max_execution_ms;
-        assert_eq!(max_execution_ms(0), None);
-        assert_eq!(max_execution_ms(1), Some(1_000));
-        assert_eq!(max_execution_ms(300), Some(300_000));
+        let ms = |statement_timeout_s| {
+            let asked = crate::tuning::StatementLimits {
+                statement_timeout_s,
+                lock_timeout_s: 0,
+            };
+            super::SessionLimits::of(asked, super::SessionLimits::default()).max_exec_ms
+        };
+        assert_eq!((ms(0), ms(1), ms(300)), (0, 1_000, 300_000));
     }
 
     /// The server's statement timeout is known by either error code or by any one of its three message spellings.

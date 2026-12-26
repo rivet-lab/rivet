@@ -10,6 +10,7 @@
 //! | I4 | Schema-wide MySQL init | Seeded table name appears in YAML; `source.type = mysql` |
 //! | I5 | Unreachable DB URL | Non-zero exit; stderr contains actionable message |
 
+use super::live_init_delta::rivet_ok_in;
 use crate::common::need::*;
 use crate::common::*;
 
@@ -636,5 +637,67 @@ fn a_sql_server_reader_without_server_grants_runs_without_permission_errors() {
     assert!(
         !stderr.contains("permission was denied"),
         "a denied server counter was queried: {stderr}"
+    );
+}
+
+/// `init`'s own config delivers the exact values of numbers declared with a scale past their precision or below zero, `as_text` among them when the engine has one no decimal of 38 digits holds.
+fn numbers_of_an_unusual_scale_survive_init(
+    e: SqlEngine,
+    as_text: Option<(&'static str, &'static str, &'static str)>,
+) {
+    e.alive();
+    let (table, _guard) = e.table("init_scale");
+    e.insert(&table, 1..=1, 180, None);
+    let mut numbers = vec![
+        ("past", "5,7", "-0.0012345"),
+        ("below", "5,-2", "1234500"),
+        ("tiny", "2,38", "0.00000000000000000000000000000000000099"),
+        ("huge", "36,-2", "15000000000000000000000000000000000000"),
+        ("plain", "7,7", "0.1234567"),
+    ];
+    numbers.extend(as_text);
+    let number = e.decimal(1, 0).replace("(1, 0)", "");
+    for &(column, scale, value) in &numbers {
+        e.exec(&format!(
+            "ALTER TABLE {table} ADD {column} {number}({scale})"
+        ));
+        e.exec(&format!("UPDATE {table} SET {column} = {value}"));
+    }
+    let dir = tempfile::tempdir().expect("config dir");
+    let rivet = |args: &[&str]| rivet_ok_in(dir.path(), args, &[("DATABASE_URL", e.url())]);
+    let init = ["init", "--source-env", "DATABASE_URL", "--table", &table];
+    rivet(&[&init[..], &["-o", "rivet.yaml"]].concat());
+    rivet(&["check", "-c", "rivet.yaml"]);
+    rivet(&["run", "-c", "rivet.yaml"]);
+    let parts = read_all_parts(&dir.path().join("output").join(&table));
+    let delivered = |column: &str| {
+        let schema = parts[0].schema();
+        let mut fields = schema.fields().iter();
+        let at = fields.position(|f| f.name().eq_ignore_ascii_case(column));
+        let cells = parts[0].column(at.expect("the column is delivered"));
+        arrow::util::display::array_value_to_string(cells, 0).expect("a cell as text")
+    };
+    for (column, _, value) in numbers {
+        assert_eq!(delivered(column), value, "{column}");
+    }
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn init_pg_writes_decimals_its_run_accepts() {
+    numbers_of_an_unusual_scale_survive_init(SqlEngine::Pg, None);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn init_oracle_writes_decimals_its_run_accepts() {
+    numbers_of_an_unusual_scale_survive_init(
+        SqlEngine::Oracle,
+        Some((
+            "finer",
+            "38,40",
+            "0.0000000000000000000000000000000000000001",
+        )),
     );
 }

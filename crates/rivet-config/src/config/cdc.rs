@@ -109,13 +109,16 @@ pub struct CdcExportConfig {
     /// `rollover`: a transaction is never split, so the run may overshoot N by
     /// the remainder of the transaction the cap landed in — a hard per-event
     /// stop cut transactions mid-flight and left the stream unable to advance
-    /// past them.
+    /// past them. MongoDB numbers every change of a transaction, so there the run
+    /// stops at exactly N, inside a transaction too, and the next run delivers
+    /// the rest.
     pub max_events: Option<usize>,
     /// Rows per output part file (default 100000). A part also rolls at a
-    /// transaction boundary, so it never splits a transaction. Larger ⇒ fewer,
-    /// bigger files but more drain memory — the PostgreSQL peek reads a part's
-    /// worth per batch, so drain RSS is O(rollover). Tune per workload: raise it
-    /// to cut file count, lower it to cap memory on a small extractor.
+    /// transaction boundary, so it never splits a transaction, except on MongoDB,
+    /// where it can roll after any change of one. Larger ⇒ fewer, bigger files but
+    /// more drain memory — the PostgreSQL peek reads a part's worth per batch, so
+    /// drain RSS is O(rollover). Tune per workload: raise it to cut file count,
+    /// lower it to cap memory on a small extractor.
     pub rollover: Option<usize>,
     /// Roll a part once its buffered changes reach this many MB, whichever comes
     /// first with `rollover`. Caps the in-memory buffer and the part file size by
@@ -124,9 +127,10 @@ pub struct CdcExportConfig {
     /// Defaults to 256 (MiB): the row count alone is a budget for one row width,
     /// and absence must not mean "no byte budget". The bytes are the buffered
     /// changes' RESIDENT cost (struct + commit position + values), not the part
-    /// file's size on disk. It bounds the buffer, not the process: a roll encodes
-    /// up to 16 tables' parts at once, each a columnar copy of its buffered rows,
-    /// so peak RSS sits above the budget (measured +31% on a 60-table stream).
+    /// file's size on disk. Rows leave the buffer for their table's open part in
+    /// portions of 5,000 rows or 16 MiB, so a few large tables stay well below the
+    /// budget and a stream of many small tables comes near it (measured 239 MB on
+    /// 60 tables).
     pub rollover_memory_mb: Option<usize>,
     /// MySQL replica server-id for the binlog connection (default 4271; must be
     /// distinct from the source's and any other replica).
@@ -206,6 +210,12 @@ pub fn cdc_captured_tables(export: &ExportConfig) -> Vec<String> {
         (None, Some(t)) => vec![t.clone()],
         (None, None) => Vec::new(),
     }
+}
+
+/// The resume slot of one `mode: cdc` export, by its default when `cdc.slot` is omitted.
+pub fn cdc_slot(export: &ExportConfig) -> &str {
+    let slot = export.cdc.as_ref().and_then(|cdc| cdc.slot.as_deref());
+    slot.unwrap_or(DEFAULT_PG_SLOT)
 }
 
 /// The bare relation name — the last dotted segment.

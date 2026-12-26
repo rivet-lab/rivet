@@ -25,7 +25,7 @@ Complete this checklist before running Rivet against a production database.
 - [ ] **`batch_size`**: start conservative (1,000-5,000) for wide tables; increase after monitoring memory
 - [ ] **`statement_timeout_s`**: set to prevent runaway queries (recommended: 60-300s)
 - [ ] **`lock_timeout_s`**: set to prevent lock contention (recommended: 10-30s)
-- [ ] **`throttle_ms`**: add 50-500ms between batches for busy databases
+- [ ] **`throttle_ms`**: a pause between the chunks of a `mode: chunked` export. Fewer `parallel` workers relieve a busy database more
 
 ## Export design
 

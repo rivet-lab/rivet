@@ -19,30 +19,34 @@ pub fn move_slot(engines: Engines, config_path: &str, export_name: &str) -> Resu
         );
     }
     let cdc = export.cdc.clone().unwrap_or_default();
-    let slot = cdc
-        .slot
-        .unwrap_or_else(|| crate::config::DEFAULT_PG_SLOT.to_string());
+    let slot = crate::config::cdc_slot(export);
     let (tables, _) = super::cdc_job::cdc_tables(export)?;
     let slots = super::cdc_release::EngineSlots::of(engines, &config)?;
     let source = config.source.state_key();
     let _lease =
         super::chunked::claim_export_progress(&state, export_name, &source, "move its slot")?;
-    let moved = slots.move_slot(&slot, cdc.publication.as_deref(), &tables)?;
-    println!("{}", said(export_name, &slot, moved));
+    let moved = match &slots {
+        Some(slots) => {
+            let moved = slots.move_slot(slot, cdc.publication.as_deref(), &tables)?;
+            Some((slots.new_plugin(), moved))
+        }
+        None => None,
+    };
+    println!("{}", said(export_name, slot, moved));
     Ok(())
 }
 
-/// What the command prints for `moved`.
-fn said(export: &str, slot: &str, moved: SlotMove) -> String {
+/// What the command prints for what became of the slot and the plugin a new one gets, `None` where the source keeps no slot.
+fn said(export: &str, slot: &str, moved: Option<(&str, SlotMove)>) -> String {
     match moved {
-        SlotMove::NoSlot => format!(
+        None => format!(
             "Export '{export}': only a PostgreSQL source keeps a replication slot; nothing changed."
         ),
-        SlotMove::Already => format!(
-            "Export '{export}': slot '{slot}' already uses the 'pgoutput' plugin; nothing changed."
+        Some((plugin, SlotMove::Already)) => format!(
+            "Export '{export}': slot '{slot}' already uses the '{plugin}' plugin; nothing changed."
         ),
-        SlotMove::Moved => format!(
-            "Export '{export}': slot '{slot}' now uses the 'pgoutput' plugin, at the position it held. The next run continues from it."
+        Some((plugin, SlotMove::Moved)) => format!(
+            "Export '{export}': slot '{slot}' now uses the '{plugin}' plugin, at the position it held. The next run continues from it."
         ),
     }
 }
@@ -55,9 +59,12 @@ mod tests {
     #[test]
     fn each_outcome_says_whether_the_slot_changed() {
         for (moved, part) in [
-            (SlotMove::NoSlot, "nothing changed"),
-            (SlotMove::Already, "nothing changed"),
-            (SlotMove::Moved, "slot 's' now uses the 'pgoutput' plugin"),
+            (None, "nothing changed"),
+            (Some(("new", SlotMove::Already)), "nothing changed"),
+            (
+                Some(("new", SlotMove::Moved)),
+                "slot 's' now uses the 'new' plugin",
+            ),
         ] {
             let text = said("orders", "s", moved);
             assert!(text.contains(part) && text.contains("'orders'"), "{text}");
