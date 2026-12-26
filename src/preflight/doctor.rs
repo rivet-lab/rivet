@@ -73,7 +73,7 @@ mod transient_tests {
         assert_eq!(slot, None);
         super::keep_first_transient(&mut slot, &transient);
         assert!(slot.as_ref().is_some_and(|(s, _)| s.contains("refused")));
-        super::keep_first_transient(
+        crate::preflight::doctor::keep_first_transient(
             &mut slot,
             &rivet_core::facade::test_stub::socket_failed(
                 std::io::ErrorKind::ConnectionReset,

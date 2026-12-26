@@ -2171,12 +2171,13 @@ mod setup_hint {
         for kind in [ConnectionReset, TimedOut] {
             let passing = crate::test_stub::socket_failed(kind, "the socket");
             let raw = format!("{passing:#}");
-            let said = super::with_setup_hint(passing, super::MSSQL_CDC_HINT);
+            let said =
+                crate::source::cdc::with_setup_hint(passing, crate::source::cdc::MSSQL_CDC_HINT);
             assert_eq!(format!("{said:#}"), raw);
         }
         let lasting = crate::test_stub::socket_failed(std::io::ErrorKind::NotFound, "the socket");
-        let said = super::with_setup_hint(lasting, super::MSSQL_CDC_HINT);
-        assert!(format!("{said:#}").starts_with(super::MSSQL_CDC_HINT));
+        let said = crate::source::cdc::with_setup_hint(lasting, crate::source::cdc::MSSQL_CDC_HINT);
+        assert!(format!("{said:#}").starts_with(crate::source::cdc::MSSQL_CDC_HINT));
     }
 
     #[test]

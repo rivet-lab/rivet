@@ -1519,14 +1519,19 @@ mod partition_budget_tests {
     #[test]
     fn a_part_the_disk_refused_names_the_temporary_directory() {
         let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
-        let named = format!("{:#}", super::unwritten_part(anyhow::Error::uncoded(full)));
+        let named = format!(
+            "{:#}",
+            crate::pipeline::cdc::sink::unwritten_part(anyhow::Error::uncoded(full))
+        );
         let dir = std::env::temp_dir().display().to_string();
         assert!(
             named.contains(&dir) && named.contains("TMPDIR"),
             "got: {named}"
         );
         assert!(named.ends_with("no storage space"), "got: {named}");
-        let other = super::unwritten_part(anyhow::Error::uncoded("x".parse::<i64>().unwrap_err()));
+        let other = crate::pipeline::cdc::sink::unwritten_part(anyhow::Error::uncoded(
+            "x".parse::<i64>().unwrap_err(),
+        ));
         assert_eq!(format!("{other:#}"), "invalid digit found in string");
     }
 

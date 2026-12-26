@@ -9,7 +9,6 @@ use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use serde_json::json;
 use tiberius::{ColumnData, Row};
 
-use super::MssqlClient;
 use super::arrow_convert::{
     cell_text, has_no_delete_image, numeric_to_decimal_string, renders_as_text, utf8_is_rendered,
 };
@@ -20,6 +19,7 @@ use super::partition_switch::{
 };
 use crate::config::TlsConfig;
 use crate::error::Result;
+use crate::mssql::MssqlClient;
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
 use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{

@@ -96,7 +96,7 @@ mod tests {
             .enable_all()
             .build()
             .expect("a runtime");
-        let failed = runtime.block_on(super::super::dial(config, "sqlserver://127.0.0.1"));
+        let failed = runtime.block_on(crate::mssql::dial(config, "sqlserver://127.0.0.1"));
         classify_exit(&failed.err().expect("the login must fail"))
     }
 

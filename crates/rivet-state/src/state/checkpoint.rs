@@ -361,7 +361,7 @@ impl StateStore {
                          RETURNING chunk_index, start_key, end_key",
                         &[&now, &run_id],
                     )
-                    .map_err(|e| super::pg_failed("state(pg): claim chunk", &e))?;
+                    .map_err(|e| crate::state::pg_failed("state(pg): claim chunk", &e))?;
                 Ok(rows.first().map(|row| (row.get(0), row.get(1), row.get(2))))
             }
         }

@@ -1715,7 +1715,7 @@ mod tests {
             Some("RIVET_PLAN_SOURCE_UNREADABLE")
         );
         assert_eq!(crate::error::classify_exit(&missing), 1);
-        let dropped = super::source_unreadable(
+        let dropped = crate::pipeline::plan_cmd::source_unreadable(
             "orders",
             crate::test_stub::socket_failed(
                 std::io::ErrorKind::ConnectionReset,

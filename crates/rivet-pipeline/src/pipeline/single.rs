@@ -388,7 +388,7 @@ pub(crate) fn attach_connect_hint(
 
 fn is_port_closed(e: &anyhow::Error) -> bool {
     use crate::error::UnreachableKind::{Refused, Unresolvable};
-    super::retry::is_address_dead(e)
+    crate::pipeline::retry::is_address_dead(e)
         || matches!(
             crate::error::unreachable_marker_kind(e),
             Some(Unresolvable | Refused)
