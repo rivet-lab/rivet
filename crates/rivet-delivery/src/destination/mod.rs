@@ -278,6 +278,19 @@ pub fn dest_for_table(
 
 #[cfg(test)]
 mod tests {
+    use super::trim_probe_error;
+
+    /// A store's answer loses its request and response, and a line of 1200 characters is the longest left whole.
+    #[test]
+    fn a_probe_error_is_cut_to_its_cause_and_to_1200_characters() {
+        let dump = test_anyhow!("denied at write, context: {{ uri: x, headers: {{ a }} }}");
+        assert_eq!(trim_probe_error(&dump), "denied at write");
+        for (len, said) in [(1200, 1200), (1201, 1201), (5000, 1201)] {
+            let out = trim_probe_error(&test_anyhow!("{}", "x".repeat(len)));
+            assert_eq!(out.chars().count(), said, "{len}");
+            assert_eq!(out.ends_with('…'), len > 1200, "{len}");
+        }
+    }
 
     /// One answer for "is there anything at rest here", asserted against the protocol every REAL destination reports.
     #[test]

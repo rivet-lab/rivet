@@ -46,14 +46,7 @@ impl RunnerFrame {
             .and_then(|dest| dest.head("manifest.json").map(|_| dest));
         match answered {
             Ok(dest) => crate::manifest::guard_manifest_mode(dest.as_ref(), mode),
-            Err(e) if is_absent_container(&e) => Err(e),
-            Err(e) => {
-                log::warn!(
-                    "the destination could not be checked: {}",
-                    crate::destination::trim_probe_error(&e)
-                );
-                Ok(())
-            }
+            Err(e) => refuse_an_absent_container(e),
         }
     }
 
@@ -82,10 +75,22 @@ impl RunnerFrame {
     }
 }
 
-/// Whether the store said that the bucket or container itself does not exist.
-fn is_absent_container(e: &anyhow::Error) -> bool {
-    crate::error::error_code(e) == Some(crate::error::codes::DEST_CONTAINER_NOT_FOUND.id)
-        && seeded!("check-skips-the-missing-bucket", false, true)
+/// The error `e` of a store asked ahead of the run, when it says that the bucket or container does not exist; any other is a warning.
+fn refuse_an_absent_container(e: anyhow::Error) -> Result<()> {
+    let absent = crate::error::codes::DEST_CONTAINER_NOT_FOUND.id;
+    if seeded!(
+        "check-skips-the-missing-bucket",
+        None,
+        crate::error::error_code(&e)
+    ) == Some(absent)
+    {
+        return Err(e);
+    }
+    log::warn!(
+        "the destination could not be checked: {}",
+        crate::destination::trim_probe_error(&e)
+    );
+    Ok(())
 }
 
 #[cfg(test)]
@@ -153,6 +158,21 @@ mod tests {
         crate::error::assert_coded(&err, "RIVET_DEST_PREFIX_MODE_MISMATCH", 5);
         dest.destination_type = crate::config::DestinationType::S3;
         RunnerFrame::rehearse_cross_shape_prefix(&dest, "batch").expect("no bucket to ask");
+    }
+
+    /// A store asked ahead of the run refuses by the absent bucket alone.
+    #[test]
+    fn only_an_absent_container_is_refused_ahead_of_the_run() {
+        use crate::error::{coded, codes};
+        let absent = coded(codes::DEST_CONTAINER_NOT_FOUND, "no such bucket");
+        let said = refuse_an_absent_container(absent).unwrap_err();
+        crate::error::assert_coded(&said, "RIVET_DEST_CONTAINER_NOT_FOUND", 1);
+        for other in [
+            coded(codes::DEST_PREFIX_MODE_MISMATCH, "another code"),
+            test_anyhow!("connection refused"),
+        ] {
+            refuse_an_absent_container(other).expect("a warning");
+        }
     }
 
     /// The frame's whole reason to exist: a destination obtained through it has ALREADY passed the cross-shape guard.
