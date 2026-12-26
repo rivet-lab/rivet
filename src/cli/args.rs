@@ -3,7 +3,7 @@
 use clap::{Parser, Subcommand};
 use clap_complete::Shell;
 
-pub use crate::pipeline::ValidateDepth;
+pub(crate) use crate::pipeline::ValidateDepth;
 
 #[derive(Parser)]
 #[command(

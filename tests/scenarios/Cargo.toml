@@ -13,5 +13,5 @@ path = "src/lib.rs"
 [dependencies]
 rivet = { package = "rivet-cli", path = "../..", default-features = false }
 
-[lints.rust]
-warnings = "deny"
+[lints]
+workspace = true

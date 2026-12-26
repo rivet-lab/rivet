@@ -271,7 +271,7 @@ pub(crate) fn publishable(client: &mut Client, tables: &[String]) -> Result<bool
 fn refuse_keyless(client: &mut Client, tables: &[PubTable]) -> Result<()> {
     let quoted: Vec<String> = tables.iter().map(PubTable::quoted).collect();
     let mut why = Vec::new();
-    for (table, image) in PgChangeStream::old_images_on(client, &quoted) {
+    for (table, image) in PgChangeStream::old_images_on(client, &quoted)? {
         if let OldImage::NoKey(cause) = image {
             let (cause, remedy) = no_old_key_cause(&table, cause);
             why.push(format!("table {table} {cause}. {remedy}"));

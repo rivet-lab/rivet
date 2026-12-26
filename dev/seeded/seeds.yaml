@@ -612,6 +612,19 @@ seeds:
       sqlite-state:
         cells: ["lib:a_migration_copies_the_old_state_beside_it_before_the_first_ddl"]
 
+  - name: state-migration-commit-dropped
+    class: a state schema migration whose COMMIT failed is reported as done, so the process goes on over a state that was not migrated and what it writes there is lost
+    history: "2026-12-26 on main 5ad186a9: a v39 SQLite state outside WAL with a reader open, `state finish-run` printed that the run was stamped, exit 0, and the row stayed `running`; `run` stopped as RIVET_STATE_NOT_WRITABLE with `cannot start a transaction within a transaction`"
+    scope: state
+    switch: state-migration-commit-dropped
+    engines:
+      postgres-state:
+        cells: ["lib:pg_a_migration_whose_commit_fails_is_refused_and_leaves_the_old_state"]
+      sqlite-state:
+        cells:
+          - "lib:a_migration_whose_commit_is_kept_out_by_a_reader_is_refused_and_runs_after_it"
+          - an_upgrade_beside_a_reader_of_a_state_outside_wal_is_refused_and_runs_after_it
+
   - name: migration-beside-a-live-lease
     class: "a rivet with a newer state schema migrates a state that a live run of the older release holds a lease on, even when it is then refused as busy, so the older release is refused RIVET_STATE_SCHEMA_NEWER on its next run"
     history: "0.32.2 pre-release gate on main 7fba31c4 after v38 (#650): the two previous-release cells of live_load_lease_keeper red at the rig oracle (`resume-point: export_load_spec` gained `source`) after this tree was refused `is writing` beside a 0.32.1 load holding the lease"
@@ -1184,6 +1197,30 @@ seeds:
       lib:
         cells:
           - "lib:a_repair_beside_a_live_run_is_refused_before_it_touches_anything"
+
+  - name: repair-completes-a-chunk-the-manifest-does-not-name
+    class: "a command records its work as done in the state before the manifest names it: `rivet repair --execute` marked the chunk repaired and then failed to update `manifest.json`, so `reconcile` and a second `repair` found nothing while the manifest kept the old rows"
+    history: "2026-12-26 - row of #1093 reproduced on main 5ad186a with an unwritable manifest.json: reconcile exit 0 and repair `nothing to repair` over a manifest of 45 rows for 44 in the source"
+    scope: source
+    switch: repair-completes-a-chunk-the-manifest-does-not-name
+    engines:
+      postgres:
+        cells:
+          - a_repair_the_manifest_does_not_name_is_still_owed_postgres
+      mysql:
+        cells:
+          - a_repair_the_manifest_does_not_name_is_still_owed_mysql
+      mssql:
+        cells:
+          - a_repair_the_manifest_does_not_name_is_still_owed_mssql
+      oracle:
+        cells:
+          - a_repair_the_manifest_does_not_name_is_still_owed_oracle
+      mongo:
+        na: "a MongoDB export has no range-chunk checkpoint to repair"
+      lib:
+        cells:
+          - "lib:a_chunk_is_repaired_only_once_the_manifest_names_its_part"
 
   - name: chunk-run-resumed-by-another-source
     class: an interrupted range-chunk run is looked up by export name alone and resumed by a same-named export of another source
@@ -9338,6 +9375,23 @@ seeds:
       mongo:
         na: "a document store has no literal column"
 
+  - name: check-skips-the-right-to-read-the-log
+    class: "check and doctor pass a change stream whose login may not read the change log, and run refuses it, on Oracle only once there is a change to mine"
+    history: "2026-12-25: `check` exit 0 on MySQL, MongoDB and Oracle; `run` refused without a code, with RIVET_SOURCE_QUERY_FAILED (Oracle) or as a log gap (SQL Server, outside the gating role)"
+    scope: source
+    switch: check-skips-the-right-to-read-the-log
+    engines:
+      postgres:
+        na: "the right to read a slot is asked with the first slot, seed check-skips-the-first-slot"
+      mysql:
+        cells: [a_stream_its_login_may_not_read_is_refused_by_every_command_mysql]
+      mssql:
+        cells: [a_stream_its_login_may_not_read_is_refused_by_every_command_mssql]
+      oracle:
+        cells: [a_stream_its_login_may_not_read_is_refused_by_every_command_oracle]
+      mongo:
+        cells: [a_stream_its_login_may_not_read_is_refused_by_every_command_mongo]
+
   - name: check-skips-the-first-slot
     class: "check and doctor pass a PostgreSQL change stream whose first run the server refuses to start: a table without a replica identity, a short publication of the operator's own, an account that may not publish or read a slot"
     history: "2026-12-25: `check` and `doctor` exit 0 and the first `run` refuses RIVET_SOURCE_CDC_PREREQUISITE, because the slot and the publication were asked about only when they were created"
@@ -11361,22 +11415,22 @@ seeds:
 
   - name: cdc-open-check-error-read-as-no
     class: "a check of the CDC open whose question the server did not answer counts as passed, so the run goes on without its guard"
-    history: "through v0.34.0 - SQL Server: the column-count and codepage checks read a failed query as an empty answer (seen with error 1205)"
+    history: "through v0.34.0 - SQL Server: the column-count and codepage checks read a failed query as an empty answer (seen with error 1205); PostgreSQL: a failed replica-identity read published a keyless table; MySQL: a failed read passed a replica that does not re-log"
     scope: source
     switch: cdc-open-check-error-read-as-no
     engines:
       postgres:
-        na: "the patched code is the SQL Server reader's open (crates/rivet-source-mssql/src/mssql/cdc.rs)"
+        cells: ["lib:live_a_replica_identity_read_the_server_cut_off_is_an_error_not_a_keyed_table"]
       mysql:
-        na: "the patched code is the SQL Server reader's open (crates/rivet-source-mssql/src/mssql/cdc.rs)"
+        cells: ["lib:live_no_question_of_the_open_reads_a_killed_session_as_a_no"]
       mssql:
         na: "since each read takes the locks of one table, no fixture makes the server fail exactly this read and answer the next ones; the unit cell hands the check a failed answer"
       mongo:
-        na: "the patched code is the SQL Server reader's open (crates/rivet-source-mssql/src/mssql/cdc.rs)"
+        na: "no check of this reader's open refuses a run on the server's answer to a question it may fail to answer"
       oracle:
-        na: "the patched code is the SQL Server reader's open (crates/rivet-source-mssql/src/mssql/cdc.rs)"
+        na: "no check of this reader's open refuses a run on the server's answer to a question it may fail to answer"
       lib:
-        cells: ["lib:the_partial_image_refusal_counts_columns_without_the_grants_policy_only"]
+        cells: ["lib:the_partial_image_refusal_counts_columns_without_the_grants_policy_only", "lib:an_open_check_the_server_cut_off_is_an_error_and_one_it_cannot_answer_is_unknown"]
 
   - name: cdc-setup-hint-on-a-passing-error
     class: "an error that clears on its own (a deadlock, a lost connection) is printed under the advice to set CDC up"

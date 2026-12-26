@@ -3089,11 +3089,21 @@ define_scenarios! {
     ChunkingSnapshotFullOracleEverySeededTable => {
         matrix: Chunking,
         id: "snapshot_full__oracle_every_seeded_table",
-        what: "Oracle: every seeded table exports with the Parquet row count equal to its COUNT(*); a repeated run is not graded.",
+        what: "Oracle: every seeded table but the two widest exports with the Parquet row count equal to its COUNT(*); a repeated run is not graded.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_oracle.rs",
             test: "every_seeded_oracle_table_exports_every_row",
+        }),
+    };
+    ChunkingSnapshotFullOracleWideSeededTables => {
+        matrix: Chunking,
+        id: "snapshot_full__oracle_wide_seeded_tables",
+        what: "Oracle: the two widest seeded tables export with the Parquet row count equal to its COUNT(*); a repeated run is not graded.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "every_wide_seeded_oracle_table_exports_every_row",
         }),
     };
     ChunkingIncrementalCursor => {
@@ -5688,6 +5698,18 @@ define_scenarios! {
             stem: "repair_settles_a_failed_run_reconcile",
         }),
     };
+    ContractRepairOwedUntilListed => {
+        matrix: OperatorContract,
+        id: "repair_owed_until_listed",
+        what: "a `repair --execute` that cannot update `manifest.json` leaves its chunk owed: `reconcile` still flags it and the repair run again lists what the source holds; MongoDB has no range chunks to repair",
+        codes: &[codes::DEST_CONTROL_ARTIFACT_INVALID],
+        needs: &[Capability::RangeSplit],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_repair_the_manifest_does_not_name_is_still_owed",
+            stem: "a_repair_the_manifest_does_not_name_is_still_owed",
+        }),
+    };
     ContractCdcBaselineUnderReconcile => {
         matrix: OperatorContract,
         id: "cdc_baseline_under_reconcile",
@@ -6617,6 +6639,18 @@ define_scenarios! {
             file: "tests/live/live_operator_contract.rs",
             body: "a_stream_keyed_by_a_missing_column_is_refused_by_every_command",
             stem: "a_stream_keyed_by_a_missing_column_is_refused_by_every_command",
+        }),
+    };
+    ContractLogRightsAreOneVerdict => {
+        matrix: OperatorContract,
+        id: "log_rights_are_one_verdict",
+        what: "2026-12-25 finding: a login without a right to read the change log (`REPLICATION`; `REPLICATION SLAVE` or `REPLICATION CLIENT`; SELECT on the `cdc` schema or the gating role; LOGMINING, `DBMS_LOGMNR` or the `V_$` views, which an earlier `run` with nothing to mine passed too; `changeStream`): `check` said good and `run` refused; `check`, `doctor` and `run` now give one refusal and pass once the right is granted",
+        codes: &[codes::SOURCE_CDC_PREREQUISITE],
+        needs: CDC,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_stream_its_login_may_not_read_is_refused_by_every_command",
+            stem: "a_stream_its_login_may_not_read_is_refused_by_every_command",
         }),
     };
     ContractFirstStreamIsOneVerdict => {
