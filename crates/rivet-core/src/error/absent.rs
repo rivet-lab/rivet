@@ -59,7 +59,7 @@ mod tests {
     use crate::error::{coded_flat, codes, recoded};
 
     fn mysql(code: u16) -> anyhow::Error {
-        anyhow::Error::new(mysql::Error::MySqlError(mysql::error::MySqlError {
+        anyhow::Error::uncoded(mysql::Error::MySqlError(mysql::error::MySqlError {
             state: "42S02".into(),
             message: "said".into(),
             code,

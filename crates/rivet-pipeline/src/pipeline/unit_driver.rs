@@ -1046,10 +1046,10 @@ mod tests {
                 std::sync::Arc::new(Schema::new(vec![Field::new("d", DataType::Date32, true)]));
             sink.on_schema(schema.clone())?;
             let days = arrow::array::Date32Array::from(vec![0, 1, 2]);
-            sink.on_batch(&arrow::record_batch::RecordBatch::try_new(
-                schema,
-                vec![std::sync::Arc::new(days)],
-            )?)
+            sink.on_batch(
+                &arrow::record_batch::RecordBatch::try_new(schema, vec![std::sync::Arc::new(days)])
+                    .map_err(anyhow::Error::uncoded)?,
+            )
         })
     }
 
@@ -1068,13 +1068,16 @@ mod tests {
                     Field::new("kind", DataType::Utf8, false),
                 ]));
                 sink.on_schema(schema.clone())?;
-                sink.on_batch(&arrow::record_batch::RecordBatch::try_new(
-                    schema,
-                    vec![
-                        std::sync::Arc::new(arrow::array::Int64Array::from(vec![1, 2])),
-                        std::sync::Arc::new(arrow::array::StringArray::from(vec!["a", "z"])),
-                    ],
-                )?)
+                sink.on_batch(
+                    &arrow::record_batch::RecordBatch::try_new(
+                        schema,
+                        vec![
+                            std::sync::Arc::new(arrow::array::Int64Array::from(vec![1, 2])),
+                            std::sync::Arc::new(arrow::array::StringArray::from(vec!["a", "z"])),
+                        ],
+                    )
+                    .map_err(anyhow::Error::uncoded)?,
+                )
             },
         )
     }
@@ -1215,10 +1218,10 @@ mod tests {
                 return Ok(());
             }
             let ids = Int64Array::from_iter_values(1..=n);
-            sink.on_batch(&arrow::record_batch::RecordBatch::try_new(
-                schema,
-                vec![Arc::new(ids)],
-            )?)
+            sink.on_batch(
+                &arrow::record_batch::RecordBatch::try_new(schema, vec![Arc::new(ids)])
+                    .map_err(anyhow::Error::uncoded)?,
+            )
         })
     }
 

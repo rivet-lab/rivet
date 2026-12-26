@@ -2,7 +2,7 @@
 
 pub use crate::destination::gcs::GcsStore;
 use crate::types::target::{TargetColumnSpec, TargetStatus};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::sync::Arc;
 
 pub(crate) mod cdc;
@@ -1198,7 +1198,12 @@ pub fn split_object_uri(uri: &str) -> Result<(&str, &str)> {
         .iter()
         .find_map(|s| uri.strip_prefix(s))
         .and_then(|rest| rest.split_once('/'))
-        .with_context(|| format!("not a `gs://`, `s3://` or `az://` bucket/path URI: {uri}"))?;
+        .ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                format!("not a `gs://`, `s3://` or `az://` bucket/path URI: {uri}"),
+            )
+        })?;
     if key.trim_matches('/').is_empty() {
         crate::rivet_bail!(
             crate::error::codes::LOAD_STAGING_PREFIX_INVALID,

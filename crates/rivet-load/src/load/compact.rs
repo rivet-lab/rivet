@@ -139,18 +139,24 @@ pub fn compact_order_of(
 ) -> Result<load::cdc::CompactOrder> {
     #[expect(clippy::wildcard_enum_match_arm)]
     match plan.mode {
-        load::plan::LoadMode::Cdc => Ok(load::cdc::CompactOrder::Cdc(
-            engine.context("a cdc plan needs its source engine to rank the buffer")?,
-        )),
+        load::plan::LoadMode::Cdc => Ok(load::cdc::CompactOrder::Cdc(engine.ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                "a cdc plan needs its source engine to rank the buffer",
+            )
+        })?)),
         _ => plan
             .cursor_column
             .as_deref()
             .map(|c| load::cdc::CompactOrder::Cursor(load::cdc::CursorKey::of(c, &plan.specs)))
-            .with_context(|| {
-                format!(
-                    "compacting `{}` needs the export's `cursor_column:` — the buffer's \
+            .ok_or_else(|| {
+                crate::error::coded(
+                    crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+                    format!(
+                        "compacting `{}` needs the export's `cursor_column:` — the buffer's \
                      latest-per-key ordering",
-                    plan.table
+                        plan.table
+                    ),
                 )
             }),
     }
@@ -342,18 +348,9 @@ pub fn several_failed(n: usize, attempted: usize, failures: &[anyhow::Error]) ->
     );
     let code = crate::error::representative_failure_idx(failures)
         .and_then(|i| failures.get(i))
-        .and_then(crate::error::code_of);
-    match code {
-        Some(code) => crate::error::coded(code, message),
-        None => {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "a multi-failure summary with no representative Code"
-            )]
-            let uncoded = anyhow::Error::msg(message);
-            uncoded
-        }
-    }
+        .and_then(crate::error::registered_code)
+        .unwrap_or(crate::error::codes::RUN_UNITS_FAILED);
+    crate::error::coded(code, message)
 }
 
 #[cfg(test)]

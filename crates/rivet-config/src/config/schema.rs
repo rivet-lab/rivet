@@ -1,5 +1,6 @@
 //! **Layer: Config support** (JSON Schema generation, v0.7.3 P0.1/P0.2)
 
+use anyhow::OrCode as _;
 use schemars::Schema;
 use schemars::generate::SchemaSettings;
 
@@ -23,7 +24,8 @@ pub(crate) fn generate_config_schema() -> Schema {
 /// Render the schema as a pretty-printed JSON string, terminated by a trailing newline (POSIX text-file convention.
 pub fn generate_config_schema_pretty() -> crate::error::Result<String> {
     let schema = generate_config_schema();
-    let mut s = serde_json::to_string_pretty(&schema)?;
+    let mut s = serde_json::to_string_pretty(&schema)
+        .or_code(&crate::error::codes::INTERNAL_RUN_INVARIANT)?;
     if !s.ends_with('\n') {
         s.push('\n');
     }

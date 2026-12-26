@@ -33,6 +33,8 @@ pub(crate) use rivet_core::facade::error;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::redact;
 pub(crate) use rivet_core::facade::secret;
+#[cfg(feature = "seeded")]
+pub(crate) use rivet_core::facade::seeded;
 pub(crate) use rivet_core::facade::sql;
 pub(crate) use rivet_core::facade::types;
 pub(crate) use rivet_core::facade::url_text;

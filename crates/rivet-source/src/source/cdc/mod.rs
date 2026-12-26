@@ -5,6 +5,8 @@
 pub(crate) mod checkpoint_identity;
 mod declared_text;
 pub(crate) mod drain;
+use crate::error::codes;
+use anyhow::OrCode as _;
 pub use declared_text::DeclaredText;
 pub(crate) mod identity;
 pub(crate) mod mysql_retype;
@@ -200,10 +202,10 @@ impl Position {
                 ))),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => {
-                Err(anyhow::Error::new(e)
-                    .context(format!("reading checkpoint '{}'", path.display())))
-            }
+            Err(e) => Err(
+                anyhow::Error::surfaced(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED, e)
+                    .context(format!("reading checkpoint '{}'", path.display())),
+            ),
         }
     }
 
@@ -214,6 +216,7 @@ impl Position {
             && !parent.as_os_str().is_empty()
         {
             std::fs::create_dir_all(parent)
+                .or_code(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED)
                 .with_context(|| format!("creating checkpoint directory '{}'", parent.display()))?;
         }
         let nanos = std::time::SystemTime::now()
@@ -221,9 +224,14 @@ impl Position {
             .map(|d| d.subsec_nanos())
             .unwrap_or(0);
         let tmp = path.with_extension(format!("tmp.{}.{nanos:x}", std::process::id()));
-        std::fs::write(&tmp, serde_json::to_vec(&self.0)?)
-            .with_context(|| format!("writing checkpoint '{}'", path.display()))?;
+        std::fs::write(
+            &tmp,
+            serde_json::to_vec(&self.0).or_code(&codes::INTERNAL_SOURCE_INVARIANT)?,
+        )
+        .or_code(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED)
+        .with_context(|| format!("writing checkpoint '{}'", path.display()))?;
         std::fs::rename(&tmp, path)
+            .or_code(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED)
             .with_context(|| format!("committing checkpoint '{}'", path.display()))?;
         Ok(())
     }
@@ -1587,7 +1595,7 @@ mod mod_decisions {
         let read = |code: u16, said: &'static str| {
             let mut src =
                 ScriptedSource::over(ScriptedCatalog::default().mapping_with(move |_, _| {
-                    Err(anyhow::Error::new(::mysql::Error::MySqlError(
+                    Err(anyhow::Error::uncoded(::mysql::Error::MySqlError(
                         ::mysql::MySqlError {
                             state: "42S02".to_string(),
                             message: said.to_string(),

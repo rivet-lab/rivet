@@ -1,7 +1,8 @@
 //! The first `__pos` values of a staged Parquet part, read from one column chunk by ranged GETs.
 
 use crate::destination::gcs::GcsStore;
-use anyhow::{Context, Result};
+use crate::error::codes;
+use anyhow::{Context, OrCode as _, Result};
 use arrow::array::{Array, StringArray};
 use arrow::datatypes::DataType;
 use bytes::Bytes;
@@ -108,22 +109,33 @@ pub fn head_positions(store: &GcsStore, key: &str, meta: &ParquetMetaData) -> Re
         bytes: Bytes::from(store.read_range(key, start, len)?),
     };
     let reader_meta =
-        ArrowReaderMetadata::try_new(Arc::new(meta.clone()), ArrowReaderOptions::new())?;
+        ArrowReaderMetadata::try_new(Arc::new(meta.clone()), ArrowReaderOptions::new())
+            .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?;
     let reader = ParquetRecordBatchReaderBuilder::new_with_metadata(chunk, reader_meta)
         .with_row_groups(vec![0])
         .with_projection(ProjectionMask::leaves(schema, [leaf]))
         .with_batch_size(HEAD_ROWS)
         .with_limit(HEAD_ROWS)
-        .build()?;
+        .build()
+        .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?;
     let Some(batch) = reader.into_iter().next() else {
         return Ok(Vec::new());
     };
-    let column = arrow::compute::cast(batch?.column(0), &DataType::Utf8)
-        .context("casting `__pos` to text")?;
+    let column = arrow::compute::cast(
+        batch.or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?.column(0),
+        &DataType::Utf8,
+    )
+    .or_code(&codes::INTERNAL_LOAD_INVARIANT)
+    .context("casting `__pos` to text")?;
     let text = column
         .as_any()
         .downcast_ref::<StringArray>()
-        .context("`__pos` is not text")?;
+        .ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                "`__pos` is not text",
+            )
+        })?;
     Ok(text.iter().flatten().map(str::to_string).collect())
 }
 

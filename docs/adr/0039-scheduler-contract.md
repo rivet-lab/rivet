@@ -59,6 +59,8 @@ Fixtures: [`error_object.json`](../../tests/fixtures/scheduler/error_object.json
 
 Honest limit: `clippy.toml` (`disallowed-macros`) refuses an uncoded `bail!`; the few `#[expect]` sites that stay uncoded leave `code`, `kind` and `action` `null`. `class` and `retryable` always exist.
 
+**Amended 2026-12-25 (owner): no failure is uncoded.** The error type of every crate is `rivet_error::Error` (`crates/rivet-error/src/lib.rs`), which a library error enters only with the code of the surface that met it, so an uncoded failure does not compile. `code` is therefore present in every line `--json-errors` prints, a crashed child excepted, and the uncoded shape of the fixtures stays for integrations that read older releases. The stops of `quality:`, `reconcile` and `on_schema_drift: fail` have codes of their own, and exit 4 has the registry kind `drift` (`ErrorKind::Drift`). What stays without a code is what rivet does not print itself: the argument parser's usage exits, a panic (exit 101) and a killed process.
+
 ### D2 — `--json-errors`: every failed unit, the integer `exit_class` kept
 
 One line on stderr, as today. Fixtures: [`json_errors.json`](../../tests/fixtures/scheduler/json_errors.json) (two failed exports in one process, the representative one coded), [`json_errors_uncoded.json`](../../tests/fixtures/scheduler/json_errors_uncoded.json), [`json_errors_crashed.json`](../../tests/fixtures/scheduler/json_errors_crashed.json) (one process child, killed), [`json_errors_mixed.json`](../../tests/fixtures/scheduler/json_errors_mixed.json) (two process children: one exited 5, one was killed), [`json_errors_load.json`](../../tests/fixtures/scheduler/json_errors_load.json) (`rivet load`, two failed tables).

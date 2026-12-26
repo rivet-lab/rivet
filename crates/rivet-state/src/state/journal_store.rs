@@ -1,12 +1,14 @@
 use crate::error::Result;
+use crate::error::codes;
 use crate::journal::RunJournal;
+use anyhow::OrCode as _;
 
 use super::StateStore;
 
 impl StateStore {
     /// Persist a completed `RunJournal` to the state DB.
     pub fn store_journal(&self, journal: &RunJournal) -> Result<()> {
-        let json = serde_json::to_string(journal)?;
+        let json = serde_json::to_string(journal).or_code(&codes::INTERNAL_STATE_INVARIANT)?;
         let now = chrono::Utc::now().to_rfc3339();
         self.execute(
             "INSERT INTO run_journal (run_id, export_name, finished_at, journal_json)
@@ -34,7 +36,7 @@ impl StateStore {
             |r| r.text(0),
         )?;
         Ok(match json {
-            Some(s) => Some(serde_json::from_str(&s)?),
+            Some(s) => Some(serde_json::from_str(&s).or_code(&codes::STATE_RECORD_UNREADABLE)?),
             None => None,
         })
     }
@@ -53,7 +55,7 @@ impl StateStore {
         )?;
         jsons
             .iter()
-            .map(|j| serde_json::from_str::<RunJournal>(j).map_err(Into::into))
+            .map(|j| serde_json::from_str::<RunJournal>(j).or_code(&codes::STATE_RECORD_UNREADABLE))
             .collect()
     }
 }

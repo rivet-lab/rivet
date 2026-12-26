@@ -1,6 +1,7 @@
 //! Partition/window reconciliation report types (Epic F).
 #![allow(dead_code)]
 
+use anyhow::OrCode as _;
 use serde::{Deserialize, Serialize};
 
 /// What kind of partition a row in the report describes.
@@ -123,7 +124,7 @@ impl ReconcileReport {
     }
 
     pub fn to_json_pretty(&self) -> crate::error::Result<String> {
-        Ok(serde_json::to_string_pretty(self)?)
+        serde_json::to_string_pretty(self).or_code(&crate::error::codes::INTERNAL_RUN_INVARIANT)
     }
 }
 
