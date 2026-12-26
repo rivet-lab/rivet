@@ -233,6 +233,7 @@ test(=live_three_cycles::cdc_into_bigquery_three_cycles_mssql) or
 test(=live_three_cycles::cdc_into_clickhouse_three_cycles_mssql) or
 test(=live_three_cycles::cdc_into_duckdb_three_cycles_mssql) or
 test(=live_three_cycles::cdc_into_snowflake_three_cycles_mssql) or
+test(=property_check_equals_run::the_live_matrix_agrees) or
 test(=soak_spill::soak_spill_mssql)
 '''
 test-group = 'mssql-cdc-queue'
