@@ -2436,8 +2436,9 @@ fn a_partition_token_without_partition_by_is_refused_by_every_command(kind: Sour
     );
 }
 
-/// An export into a bucket that does not exist: check, doctor, plan and run give one refusal, and check only warns about a store that refuses the credentials.
+/// A change stream or an export into a bucket that does not exist: check, doctor, plan and run give one refusal, and check only warns about a store that refuses the credentials.
 fn a_missing_bucket_is_refused_by_every_command(kind: SourceType) {
+    a_stream_into_a_missing_bucket_is_refused(kind);
     let minio = needs_source::<Minio>(kind);
     let bucket = unique_name("oc-nobucket").replace('_', "-");
     let (rig, _, _guard) = full_rig(kind, "oc_nobucket", 3);
@@ -2453,7 +2454,7 @@ fn a_missing_bucket_is_refused_by_every_command(kind: SourceType) {
 }
 
 /// A change stream with a change to read, moved into a bucket that does not exist: check, doctor and run give one refusal and the checkpoint stays.
-fn a_stream_into_a_missing_bucket_is_refused_by_every_command(kind: SourceType) {
+fn a_stream_into_a_missing_bucket_is_refused(kind: SourceType) {
     let minio = needs_stream::<Minio>(kind);
     let bucket = unique_name("oc-nobucket").replace('_', "-");
     let mut s = stream_with_column(kind, "oc_nobucketcdc", None, |r| r);
@@ -10856,42 +10857,6 @@ fn a_missing_bucket_is_refused_by_every_command_oracle() {
 fn a_missing_bucket_is_refused_by_every_command_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_missing_bucket_is_refused_by_every_command(SourceType::Mongo)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_stream_into_a_missing_bucket_is_refused_by_every_command_postgres() {
-    let _driven = Driven::stack(SourceType::Postgres);
-    a_stream_into_a_missing_bucket_is_refused_by_every_command(SourceType::Postgres)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_stream_into_a_missing_bucket_is_refused_by_every_command_mysql() {
-    let _driven = Driven::stack(SourceType::Mysql);
-    a_stream_into_a_missing_bucket_is_refused_by_every_command(SourceType::Mysql)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_stream_into_a_missing_bucket_is_refused_by_every_command_mssql() {
-    let _driven = Driven::stack(SourceType::Mssql);
-    a_stream_into_a_missing_bucket_is_refused_by_every_command(SourceType::Mssql)
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_stream_into_a_missing_bucket_is_refused_by_every_command_oracle() {
-    let _driven = Driven::stack(SourceType::Oracle);
-    a_stream_into_a_missing_bucket_is_refused_by_every_command(SourceType::Oracle)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_stream_into_a_missing_bucket_is_refused_by_every_command_mongo() {
-    let _driven = Driven::stack(SourceType::Mongo);
-    a_stream_into_a_missing_bucket_is_refused_by_every_command(SourceType::Mongo)
 }
 
 #[test]

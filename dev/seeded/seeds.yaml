@@ -10124,23 +10124,18 @@ seeds:
       postgres:
         cells:
           - a_missing_bucket_is_refused_by_every_command_postgres
-          - a_stream_into_a_missing_bucket_is_refused_by_every_command_postgres
       mysql:
         cells:
           - a_missing_bucket_is_refused_by_every_command_mysql
-          - a_stream_into_a_missing_bucket_is_refused_by_every_command_mysql
       mssql:
         cells:
           - a_missing_bucket_is_refused_by_every_command_mssql
-          - a_stream_into_a_missing_bucket_is_refused_by_every_command_mssql
       oracle:
         cells:
           - a_missing_bucket_is_refused_by_every_command_oracle
-          - a_stream_into_a_missing_bucket_is_refused_by_every_command_oracle
       mongo:
         cells:
           - a_missing_bucket_is_refused_by_every_command_mongo
-          - a_stream_into_a_missing_bucket_is_refused_by_every_command_mongo
 
   - name: check-skips-the-right-to-read-the-log
     class: "check and doctor pass a change stream whose login may not read the change log, and run refuses it, on Oracle only once there is a change to mine"
