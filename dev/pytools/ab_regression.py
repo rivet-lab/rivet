@@ -703,7 +703,7 @@ def compare(old: Path, new: Path) -> int:
             why = content_differs(parts_under(a["out"]), parts_under(b["out"]))
             if why:
                 regressions.append((name, "content", "previous", why))
-            print(f"{name:20} {'content':16} {'schema, metadata':>22} {'and rows by DuckDB':>22}  {'DIFFERS' if why else 'same'}")
+            print(f"{name:20} {'content':16} {'schema, storage':>22} {'and rows by DuckDB':>22}  {'DIFFERS' if why else 'same'}")
         if expect is not None and b["rows_readback"] != expect:
             regressions.append((name, "expected_rows", expect, b["rows_readback"]))
 
