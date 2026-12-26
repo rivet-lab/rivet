@@ -4,6 +4,7 @@
 
 pub(crate) mod checkpoint_identity;
 mod declared_text;
+pub(crate) mod drain;
 use crate::error::codes;
 use anyhow::OrCode as _;
 pub use declared_text::DeclaredText;
@@ -25,6 +26,7 @@ use serde_json::Value as Json;
 
 use crate::config::SourceType;
 use crate::error::Result;
+use drain::{Drain, Read};
 use value::RivetValue;
 
 /// The cap a `RIVET_CDC_MAX_TX_*` override resolves to — the pure half of [`max_tx_rows`] and [`max_tx_bytes`].
@@ -452,7 +454,7 @@ pub trait ChangeStream {
     fn engine(&self) -> SourceType;
 }
 
-/// The first declared key column the table does not have, matched as images match names.
+/// The resident bytes of the changes one buffer holds.
 #[derive(Debug, Default)]
 pub struct ResidentBytes {
     bytes: usize,
@@ -486,6 +488,7 @@ impl ResidentBytes {
     }
 }
 
+/// The first declared key column the table does not have, matched as images match names.
 pub fn undeclared_key_column<'k>(
     key: &'k [String],
     columns: &[crate::types::TypeMapping],
@@ -537,109 +540,55 @@ pub fn run(
     ) {
         return Err(open_partial_image_refusal(stream.engine(), &why));
     }
-    let mut last_commit: Option<Position> = None;
-    let drained = emit_ndjson(stream, &checkpoint, &tables, max_events, &mut last_commit);
-    let acked = last_commit.map_or(Ok(()), |p| {
-        seeded!("stdout-drain-never-acks", Ok(()), stream.ack(&p))
-    });
-    let end = drained?;
+    let eng = stream.engine();
+    let mut drain = Drain::new(stream, checkpoint.as_deref(), max_events);
+    let printed = emit_ndjson(&mut drain, eng, &tables);
+    let acked = seeded!("stdout-drain-never-acks", Ok(()), drain.ack());
+    printed?;
     acked?;
     let kept_behind = seeded!("stdout-drain-leaves-the-checkpoint-behind", true, false);
     if kept_behind {
         return Ok(());
     }
-    end_drain(stream, &tables, checkpoint.as_deref(), end)
+    drain.close(&tables).map(drop)
 }
 
-/// Where a drain without an error stopped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DrainEnd {
-    /// The stream had nothing more to hand out, and every commit it handed out is acknowledged.
-    Drained,
-    /// Changes may be left: the event cap stopped the drain, or a commit is not acknowledged yet.
-    Short,
-}
-
-/// Close a drain, for every output: refuse an image that went partial while it ran, then checkpoint past everything a drained stream read.
-pub fn end_drain(
-    stream: &mut dyn ChangeStream,
-    tables: &[String],
-    checkpoint: Option<&Path>,
-    end: DrainEnd,
-) -> Result<()> {
-    if let (true, RowImage::Partial { why }) = (
-        seeded!("cdc-hot-added-column-dropped", false, true),
-        stream.row_image(tables),
-    ) {
-        return Err(open_partial_image_refusal(stream.engine(), &why));
-    }
-    if end == DrainEnd::Drained
-        && let (Some(ck), Some(frontier)) = (checkpoint, stream.drained_frontier())
-    {
-        stream.checkpoint_of(&frontier).save(ck)?;
+/// The emit loop of [`run`]; the drain's last commit ends at the last commit boundary whose lines were all printed.
+fn emit_ndjson(drain: &mut Drain<'_>, eng: SourceType, tables: &[String]) -> Result<()> {
+    while let Read::Change(ev) = drain.read()? {
+        let captured = tables.is_empty()
+            || tables
+                .iter()
+                .any(|t| sink::table_matches(eng, t, &ev.schema, &ev.table));
+        if captured {
+            print_change(&ev)?;
+            drain.count(1);
+        }
+        if !ev.committed {
+            continue;
+        }
+        drain.save(&ev.position)?;
+        drain.commit(ev.position);
+        if captured && drain.stops_at_cap()? {
+            break;
+        }
     }
     Ok(())
 }
 
-/// The emit loop of [`run`]; `last_commit` ends at the last commit boundary whose lines were all printed.
-fn emit_ndjson(
-    stream: &mut dyn ChangeStream,
-    checkpoint: &Option<PathBuf>,
-    tables: &[String],
-    max_events: Option<usize>,
-    last_commit: &mut Option<Position>,
-) -> Result<DrainEnd> {
-    let mut emitted = 0usize;
-    let eng = stream.engine();
-    let mut txn_seq = TxnSeq::default();
-    while let Some(ev) = stream.next_change() {
-        let mut ev = ev?;
-        txn_seq.stamp(&mut ev);
-        let committed = ev.committed;
-        let filtered = !tables.is_empty()
-            && !tables
-                .iter()
-                .any(|t| sink::table_matches(eng, t, &ev.schema, &ev.table));
-        if filtered {
-            if committed {
-                if let Some(p) = checkpoint {
-                    stream.checkpoint_of(&ev.position).save(p)?;
-                }
-                *last_commit = Some(ev.position.clone());
-            }
-            continue;
-        }
-        ev.raise_poison()?;
-        ev.raise_before_poison()?;
-        if let Some((n, names)) = seeded!(
-            "cdc-stdout-partial-image",
-            None,
-            named_image_arity_mismatch(&ev)
-        ) {
-            return Err(partial_image_refusal(&ev.schema, &ev.table, n, names));
-        }
-        println!("{}", ndjson_line(&ev));
-        emitted += 1;
-        if committed {
-            if let Some(p) = checkpoint {
-                stream.checkpoint_of(&ev.position).save(p)?;
-            }
-            *last_commit = Some(ev.position.clone());
-        }
-        if committed && max_events.is_some_and(|m| emitted >= m) {
-            if seeded!("capped-run-skips-remainder", true, false) {
-                while let Some(Ok(rest)) = stream.next_change() {
-                    if rest.committed
-                        && let Some(p) = &checkpoint
-                    {
-                        stream.checkpoint_of(&rest.position).save(p)?;
-                    }
-                }
-            }
-            return Ok(DrainEnd::Short);
-        }
+/// Print one captured change, refused when its image cannot be trusted.
+fn print_change(ev: &ChangeEvent) -> Result<()> {
+    ev.raise_poison()?;
+    ev.raise_before_poison()?;
+    if let Some((n, names)) = seeded!(
+        "cdc-stdout-partial-image",
+        None,
+        named_image_arity_mismatch(ev)
+    ) {
+        return Err(partial_image_refusal(&ev.schema, &ev.table, n, names));
     }
-    Ok(DrainEnd::Drained)
+    println!("{}", ndjson_line(ev));
+    Ok(())
 }
 
 /// The columns a `columns_from: grants` run delivers for one table, and the `SELECT` that reads them.
@@ -649,6 +598,26 @@ pub struct ReadableColumns {
     pub columns: Vec<String>,
     /// A `SELECT` of exactly those columns, every identifier quoted.
     pub select: String,
+    /// The columns the server lists but does not let the account read; a server or a view that lists none leaves it empty.
+    pub unreadable: Vec<String>,
+}
+
+impl ReadableColumns {
+    /// What the run says of the columns of `table` it leaves out; `None` when the server named none.
+    pub fn left_out(&self, table: &str) -> Option<String> {
+        (!self.unreadable.is_empty()).then(|| {
+            format!(
+                "columns_from: grants - `{table}`: not delivered, because this account may not \
+                 SELECT them: {}. A value written before a GRANT covers its column is not \
+                 delivered later",
+                self.unreadable
+                    .iter()
+                    .map(|c| format!("`{c}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
+    }
 }
 
 /// What a capture run asks of its engine; the config and the command line fill every field, and an engine reads the ones it has a use for.
@@ -1708,7 +1677,20 @@ mod mod_decisions {
         ReadableColumns {
             columns: columns.iter().map(|c| c.to_string()).collect(),
             select: format!("SELECT {} FROM d.t", columns.join(", ")),
+            unreadable: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_run_names_the_columns_it_leaves_out_and_says_nothing_when_there_are_none() {
+        let mut t = readable(&["id"]);
+        assert_eq!(t.left_out("d.t"), None);
+        t.unreadable = vec!["pass".into(), "note".into()];
+        let said = t.left_out("d.t").expect("two columns are left out");
+        assert!(
+            said.contains("`d.t`: not delivered") && said.contains("`pass`, `note`."),
+            "{said}"
+        );
     }
 
     #[test]

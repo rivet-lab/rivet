@@ -118,7 +118,14 @@ pub(crate) fn readable_columns_of(
             &table,
             &columns,
         );
-        out.insert(cfg.clone(), ReadableColumns { columns, select });
+        out.insert(
+            cfg.clone(),
+            ReadableColumns {
+                columns,
+                select,
+                unreadable: Vec::new(),
+            },
+        );
     }
     Ok(out)
 }

@@ -63,6 +63,7 @@ fn a_denial_any_server_raised_is_coded_on_every_source_type() {
             let readable = ReadableColumns {
                 columns: vec!["id".to_string()],
                 select: "SELECT id FROM d.t".to_string(),
+                unreadable: Vec::new(),
             };
             let moved = schema_resolver(
                 crate::engines::ENGINES,
