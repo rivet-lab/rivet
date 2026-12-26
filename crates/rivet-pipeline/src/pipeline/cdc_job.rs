@@ -1468,8 +1468,9 @@ mod tests {
     #[test]
     fn a_stream_is_recorded_with_its_mode_and_format() {
         let export = crate::config::sample_export("orders");
-        let summary = super::cdc_summary("r1", &export, "success", 1, 1, 1, 1, 1, None);
-        let row = super::cdc_metric_row(&summary, None, None);
+        let summary =
+            crate::pipeline::cdc_job::cdc_summary("r1", &export, "success", 1, 1, 1, 1, 1, None);
+        let row = crate::pipeline::cdc_job::cdc_metric_row(&summary, None, None);
         assert_eq!(
             [summary.mode.as_str(), summary.format.as_str()],
             ["cdc", "parquet"]
