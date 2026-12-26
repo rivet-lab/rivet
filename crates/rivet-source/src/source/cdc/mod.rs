@@ -427,7 +427,11 @@ fn raise_deferred(poison: &Option<String>) -> Result<()> {
 
 /// The seam every engine reader satisfies: a blocking pull of canonical changes.
 pub trait ChangeStream {
+    /// The next change; `None` when the stream has ended, or waits for more log ([`ChangeStream::waiting`]).
     fn next_change(&mut self) -> Option<Result<ChangeEvent>>;
+
+    /// The wait a stream that stays up is in after it handed out nothing; `None` once it has ended.
+    fn waiting(&mut self) -> Option<&mut dyn Waiting>;
 
     /// What the capture can supply for `tables`, asked on this stream's own connection; a question the server did not answer is an error, never [`RowImage::Whole`].
     fn row_image(&mut self, _tables: &[String]) -> Result<RowImage>;
@@ -452,6 +456,15 @@ pub trait ChangeStream {
 
     /// Which engine this stream speaks — required, never defaulted.
     fn engine(&self) -> SourceType;
+}
+
+/// A stream that waits for more log, asked outside a transaction and with nothing left to hand out.
+pub trait Waiting {
+    /// Whether the stream has read the log up to where it ended at open.
+    fn caught_up(&self) -> bool;
+
+    /// End the stream where it stands, refused when what it read may no longer be trusted.
+    fn stop(&mut self) -> Result<()>;
 }
 
 /// The resident bytes of the changes one buffer holds.
@@ -542,7 +555,7 @@ pub fn run(
         return Err(open_partial_image_refusal(stream.engine(), &why));
     }
     let eng = stream.engine();
-    let mut drain = Drain::new(stream, checkpoint.as_deref(), max_events);
+    let mut drain = Drain::new(stream, &tables, checkpoint.as_deref(), max_events);
     let printed = emit_ndjson(&mut drain, eng, &tables);
     let acked = seeded!("stdout-drain-never-acks", Ok(()), drain.ack());
     printed?;
@@ -551,7 +564,7 @@ pub fn run(
     if kept_behind {
         return Ok(());
     }
-    drain.close(&tables).map(drop)
+    drain.close().map(drop)
 }
 
 /// The emit loop of [`run`]; the drain's last commit ends at the last commit boundary whose lines were all printed.
@@ -1793,6 +1806,9 @@ mod mod_decisions {
     fn an_adapter_that_resolves_no_identity_returns_none_not_a_fabricated_pair() {
         struct Unresolving;
         impl ChangeStream for Unresolving {
+            fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+                None
+            }
             fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
                 None
             }
@@ -2344,6 +2360,9 @@ mod tests {
                 SourceType::Postgres
             }
 
+            fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+                None
+            }
             fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
                 self.0.pop_front().map(Ok)
             }
@@ -2675,6 +2694,9 @@ mod tests {
             crate::config::SourceType::Postgres
         }
 
+        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+            None
+        }
         fn next_change(&mut self) -> Option<Result<cdc::ChangeEvent>> {
             self.0.take().map(Ok)
         }
@@ -2747,6 +2769,9 @@ mod tests {
     impl cdc::ChangeStream for Acked {
         fn engine(&self) -> crate::config::SourceType {
             crate::config::SourceType::Postgres
+        }
+        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+            None
         }
         fn next_change(&mut self) -> Option<Result<cdc::ChangeEvent>> {
             self.0.pop_front().map(Ok)
@@ -2903,6 +2928,9 @@ mod tests {
             crate::config::SourceType::Mysql
         }
 
+        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+            None
+        }
         fn next_change(&mut self) -> Option<Result<cdc::ChangeEvent>> {
             self.events.pop_front().map(Ok)
         }
@@ -2945,6 +2973,9 @@ mod tests {
 
         fn row_image(&mut self, _tables: &[String]) -> Result<cdc::RowImage> {
             Ok(self.1.clone())
+        }
+        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+            None
         }
         fn next_change(&mut self) -> Option<Result<cdc::ChangeEvent>> {
             self.0.pop_front().map(Ok)
@@ -3319,6 +3350,9 @@ mod tests {
             crate::config::SourceType::Postgres
         }
 
+        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+            None
+        }
         fn next_change(&mut self) -> Option<Result<cdc::ChangeEvent>> {
             panic!("run must not poll the stream when --max-events 0");
         }

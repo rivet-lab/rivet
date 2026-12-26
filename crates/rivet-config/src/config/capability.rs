@@ -357,7 +357,7 @@ pub trait EngineCapabilities {
     fn gained_nanoseconds(self) -> bool;
 
     /// What `until_current: false` means on this engine, said in the continuous-model warning.
-    fn continuous_shape(self) -> &'static str;
+    fn continuous_shape(self) -> String;
 
     /// Whether `cdc.publication` means anything on this engine.
     fn cdc_publication(self) -> Answer;
@@ -672,18 +672,20 @@ impl EngineCapabilities for SourceType {
         }
     }
 
-    fn continuous_shape(self) -> &'static str {
+    fn continuous_shape(self) -> String {
         match self {
-            SourceType::Mysql => "blocks on the binlog and stays up until stopped",
-            SourceType::Mongo => {
-                "blocks on the change stream awaiting events and stays up until stopped \
-                 (it ends only if the stream is invalidated or closed)"
-            }
+            SourceType::Mysql | SourceType::Mongo => format!(
+                "waits for changes and ends after {} seconds without a change of the captured \
+                 tables; run it under a supervisor that restarts it, or use the scheduler \
+                 model instead",
+                crate::config::CDC_SILENT_STOP.as_secs()
+            ),
             SourceType::Postgres | SourceType::Mssql | SourceType::Oracle => concat!(
                 "removes the open-time ceiling but STILL EXITS ON CATCH-UP — on ",
                 "this engine it is one unbounded pass, not a daemon; run it under ",
                 "a supervisor that restarts it, or use the scheduler model instead",
-            ),
+            )
+            .to_string(),
         }
     }
 
