@@ -6,6 +6,6 @@
   `sys.sp_cdc_enable_db`. `doctor` also passed over a dropped SQL Server table while its capture instance still stood.
   **What to do:** apply the statement the message names, then run again.
 - **Behaviour change: a CDC export over a table that does not exist ends as `RIVET_SOURCE_TABLE_NOT_FOUND` (exit 1)
-  in `check`, `doctor` and `run`**, on PostgreSQL, MySQL, SQL Server and Oracle. `check` already said so; `run` and
-  `doctor` said `RIVET_SOURCE_CDC_PREREQUISITE`. On Oracle a table the account may not read is answered the same way.
+  in `check`, `doctor` and `run`**, on PostgreSQL, MySQL, SQL Server and Oracle, as a batch export does. It
+  was `RIVET_SOURCE_CDC_PREREQUISITE`, the code of a server that is not set up for CDC. On Oracle a table the account may not read is answered the same way.
   **What to do:** a script that matches the old code for a missing table has to match the new one.
