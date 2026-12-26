@@ -304,8 +304,8 @@ struct Scope {
 impl Scope {
     /// The scope of `tables` on the server of `conn`.
     fn read(conn: &mut Conn, tables: Vec<String>) -> Result<Self> {
-        let own_db = MysqlChangeStream::own_db_on(conn);
-        let bare_db = MysqlChangeStream::bare_name_databases(conn, &own_db, &tables);
+        let own_db = MysqlChangeStream::own_db_on(conn)?;
+        let bare_db = MysqlChangeStream::bare_name_databases(conn, &own_db, &tables)?;
         let fold_names = MysqlChangeStream::folds_names_on(conn)?;
         let databases = captured_databases(&tables, &bare_db, &own_db);
         Ok(Self {
@@ -743,7 +743,7 @@ impl MysqlChangeStream {
     fn catalog_matches_of(
         conn: &mut mysql::Conn,
         table: &str,
-    ) -> Vec<crate::source::cdc::identity::CatalogMatch> {
+    ) -> Result<Vec<crate::source::cdc::identity::CatalogMatch>> {
         use mysql::prelude::Queryable as _;
         conn.exec_map(
             "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE \
@@ -762,7 +762,7 @@ impl MysqlChangeStream {
                 }
             },
         )
-        .unwrap_or_default()
+        .map_err(unanswered)
     }
 
     /// The database each BARE configured name means on this connection, by [`Self::bare_name_database`].
@@ -770,15 +770,15 @@ impl MysqlChangeStream {
         conn: &mut mysql::Conn,
         own_db: &str,
         configured: &[String],
-    ) -> HashMap<String, String> {
-        configured
-            .iter()
-            .filter(|c| !c.contains('.'))
-            .filter_map(|c| {
-                Self::bare_name_database(own_db, &Self::catalog_matches_of(conn, c))
-                    .map(|db| (c.clone(), db))
-            })
-            .collect()
+    ) -> Result<HashMap<String, String>> {
+        let mut databases = HashMap::new();
+        for c in configured.iter().filter(|c| !c.contains('.')) {
+            let matches = Self::catalog_matches_of(conn, c)?;
+            if let Some(db) = Self::bare_name_database(own_db, &matches) {
+                databases.insert(c.clone(), db);
+            }
+        }
+        Ok(databases)
     }
 
     /// The relation each configured name reads for its baseline.
@@ -787,15 +787,9 @@ impl MysqlChangeStream {
         tls: Option<&TlsConfig>,
         configured: &[String],
     ) -> Result<HashMap<String, String>> {
-        use mysql::prelude::Queryable as _;
         let mut conn = connect_conn(url, tls)?;
-        let own_db: String = conn
-            .query_first::<Option<String>, _>("SELECT DATABASE()")
-            .ok()
-            .flatten()
-            .flatten()
-            .unwrap_or_default();
-        Ok(Self::bare_name_databases(&mut conn, &own_db, configured)
+        let own_db = Self::own_db_on(&mut conn)?;
+        Ok(Self::bare_name_databases(&mut conn, &own_db, configured)?
             .into_iter()
             .map(|(cfg, db)| {
                 let read = format!("{db}.{cfg}");
@@ -862,7 +856,7 @@ impl MysqlChangeStream {
         )?;
         crate::source::cdc::refuse_a_partial_image(
             crate::config::SourceType::Mysql,
-            Self::row_image_on(&mut conn),
+            Self::row_image_on(&mut conn)?,
         )?;
         if columns_from_grants {
             return Ok(());
@@ -904,13 +898,8 @@ impl MysqlChangeStream {
     /// Refuse a table the schema probe could not read, by preparing the probe's own statement.
     fn refuse_absent_tables_on(conn: &mut mysql::Conn, configured_tables: &[String]) -> Result<()> {
         use mysql::prelude::Queryable as _;
-        let own_db: String = conn
-            .query_first::<Option<String>, _>("SELECT DATABASE()")
-            .ok()
-            .flatten()
-            .flatten()
-            .unwrap_or_default();
-        let bare_db = Self::bare_name_databases(conn, &own_db, configured_tables);
+        let own_db = Self::own_db_on(conn)?;
+        let bare_db = Self::bare_name_databases(conn, &own_db, configured_tables)?;
         for table in configured_tables {
             crate::source::cdc::validate_table_ident(table)?;
             let read = bare_db
@@ -923,12 +912,11 @@ impl MysqlChangeStream {
     }
 
     /// The binlog row-image verdict, asked on a connection the caller holds.
-    fn row_image_on(conn: &mut mysql::Conn) -> crate::source::cdc::RowImage {
+    fn row_image_on(conn: &mut mysql::Conn) -> Result<crate::source::cdc::RowImage> {
         use mysql::prelude::Queryable;
-        let image: Option<String> = conn
-            .query_first("SELECT @@global.binlog_row_image")
-            .unwrap_or(None);
-        Self::row_image_verdict(image.as_deref())
+        let image: Option<String> =
+            answer_or_unknown(conn.query_first("SELECT @@global.binlog_row_image"))?;
+        Ok(Self::row_image_verdict(image.as_deref()))
     }
 
     /// Live half: ask `information_schema` what each configured name IS, before the stream is read and long before any checkpoint advance.
@@ -937,12 +925,7 @@ impl MysqlChangeStream {
         configured: &[String],
     ) -> Result<()> {
         use mysql::prelude::Queryable as _;
-        let own_db_for_resolution: String = conn
-            .query_first::<Option<String>, _>("SELECT DATABASE()")
-            .ok()
-            .flatten()
-            .flatten()
-            .unwrap_or_default();
+        let own_db_for_resolution = Self::own_db_on(conn)?;
         for cfg in configured {
             let (schema, table) = match cfg.split_once('.') {
                 Some((s, t)) => (Some(s.to_string()), t.to_string()),
@@ -965,8 +948,8 @@ impl MysqlChangeStream {
                             }
                         },
                     )
-                    .unwrap_or_default(),
-                None => Self::catalog_matches_of(conn, &table),
+                    .map_err(unanswered)?,
+                None => Self::catalog_matches_of(conn, &table)?,
             };
             let resolved = if matches.is_empty() {
                 None
@@ -1010,21 +993,21 @@ impl MysqlChangeStream {
                          WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
                         (&r.schema, &r.table),
                     )
-                    .unwrap_or(None),
+                    .map_err(unanswered)?,
                 (None, Some(s)) => conn
                     .exec_first(
                         "SELECT TABLE_TYPE FROM information_schema.TABLES \
                          WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
                         (s, &table),
                     )
-                    .unwrap_or(None),
+                    .map_err(unanswered)?,
                 (None, None) => conn
                     .exec_first(
                         "SELECT TABLE_TYPE FROM information_schema.TABLES \
                          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
                         (&table,),
                     )
-                    .unwrap_or(None),
+                    .map_err(unanswered)?,
             };
             if let MysqlRoutingVerdict::Never(why) = classify_mysql_routing(cfg, row.as_deref()) {
                 crate::rivet_bail!(crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED, "{why}");
@@ -1073,8 +1056,8 @@ impl MysqlChangeStream {
                 "mysql cdc: `columns_from: grants` needs the captured tables named"
             );
         }
-        let own_db = Self::own_db_on(conn);
-        let bare_db = Self::bare_name_databases(conn, &own_db, configured);
+        let own_db = Self::own_db_on(conn)?;
+        let bare_db = Self::bare_name_databases(conn, &own_db, configured)?;
         super::column_grants::readable_columns_of(conn, configured, &own_db, &bare_db).map(Some)
     }
 
@@ -1083,10 +1066,10 @@ impl MysqlChangeStream {
         conn: &mut mysql::Conn,
         configured: &[String],
     ) -> Result<HashMap<String, crate::source::cdc::ReadableColumns>> {
-        let own_db = Self::own_db_on(conn);
+        let own_db = Self::own_db_on(conn)?;
         let bare = seeded!(
             "column-grants-batch-bare-name-read-by-the-stream-rule",
-            Self::bare_name_databases(conn, &own_db, configured),
+            Self::bare_name_databases(conn, &own_db, configured)?,
             HashMap::new()
         );
         super::column_grants::readable_columns_of(conn, configured, &own_db, &bare)
@@ -1106,8 +1089,8 @@ impl MysqlChangeStream {
             );
         }
         let mut conn = connect_conn(url, tls)?;
-        let own_db = Self::own_db_on(&mut conn);
-        let bare_db = Self::bare_name_databases(&mut conn, &own_db, configured);
+        let own_db = Self::own_db_on(&mut conn)?;
+        let bare_db = Self::bare_name_databases(&mut conn, &own_db, configured)?;
         super::column_grants::resolve_grants(&mut conn, configured, &own_db, &bare_db, declared)
             .map(std::sync::Arc::new)
     }
@@ -1154,13 +1137,13 @@ impl MysqlChangeStream {
     }
 
     /// `SELECT DATABASE()`, empty for a db-less URL.
-    fn own_db_on(conn: &mut mysql::Conn) -> String {
+    fn own_db_on(conn: &mut mysql::Conn) -> Result<String> {
         use mysql::prelude::Queryable as _;
-        conn.query_first::<Option<String>, _>("SELECT DATABASE()")
-            .ok()
+        Ok(conn
+            .query_first::<Option<String>, _>("SELECT DATABASE()")
+            .map_err(unanswered)?
             .flatten()
-            .flatten()
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
 
     /// Open the stream on `conn`: every question asked before the dump rides the connection that then dumps, so a bounded run costs the server ONE session.
@@ -1178,7 +1161,7 @@ impl MysqlChangeStream {
         } else {
             None
         };
-        let row_image = Self::row_image_on(&mut conn);
+        let row_image = Self::row_image_on(&mut conn)?;
         let scope = Scope::read(&mut conn, configured_tables)?;
         let utc = Self::keeps_utc(&mut conn)?;
         conn.query_drop(format!(
@@ -2060,18 +2043,53 @@ fn compressed_payload_refusal() -> anyhow::Error {
 
 /// Refuse to stream when the source packs transactions into `Transaction_payload_event` (MySQL 8.0.20+ `binlog_transaction_compression`).
 fn refuse_replica_without_relog(conn: &mut Conn) -> Result<()> {
-    let replicating = conn
-        .query_first::<mysql::Row, _>("SHOW REPLICA STATUS")
-        .or_else(|_| conn.query_first::<mysql::Row, _>("SHOW SLAVE STATUS"))
-        .ok()
-        .flatten()
-        .is_some();
-    let relog: Option<String> = conn
-        .query_first("SELECT @@global.log_replica_updates")
-        .or_else(|_| conn.query_first("SELECT @@global.log_slave_updates"))
-        .ok()
-        .flatten();
-    replica_relog_refusal(replicating, relog.as_deref())
+    let status: Option<mysql::Row> =
+        either_spelling(conn, "SHOW REPLICA STATUS", "SHOW SLAVE STATUS")?;
+    let relog: Option<String> = either_spelling(
+        conn,
+        "SELECT @@global.log_replica_updates",
+        "SELECT @@global.log_slave_updates",
+    )?;
+    replica_relog_refusal(status.is_some(), relog.as_deref())
+}
+
+/// Whether the server answered that it has no such name or statement (SQLSTATE 42xxx, 1193), or that this account may not ask.
+fn server_cannot_say(e: &mysql::Error) -> bool {
+    matches!(e, mysql::Error::MySqlError(e) if e.state.starts_with("42") || e.code == 1193)
+}
+
+/// The answer of an open check's read, `None` where [`server_cannot_say`]; a read that failed is an error.
+fn answer_or_unknown<T>(read: mysql::Result<Option<T>>) -> Result<Option<T>> {
+    match read {
+        Err(e)
+            if server_cannot_say(&e) || seeded!("cdc-open-check-error-read-as-no", true, false) =>
+        {
+            Ok(None)
+        }
+        read => read.map_err(unanswered),
+    }
+}
+
+/// A question of the open the server did not answer: the run stops, since going on would read it as a no.
+fn unanswered(e: mysql::Error) -> anyhow::Error {
+    crate::error::coded_driver(
+        crate::error::codes::SOURCE_QUERY_FAILED,
+        "mysql cdc: the server did not answer a question asked before the binlog is read",
+        e,
+    )
+}
+
+/// The first of two spellings of one question that this server knows; a read that failed is not asked again.
+fn either_spelling<T: mysql::prelude::FromRow>(
+    conn: &mut Conn,
+    new: &str,
+    old: &str,
+) -> Result<Option<T>> {
+    let read = match conn.query_first(new) {
+        Err(e) if server_cannot_say(&e) => conn.query_first(old),
+        read => read,
+    };
+    answer_or_unknown(read)
 }
 
 /// The server's error number of a driver error, when the server sent one.
@@ -2130,10 +2148,8 @@ fn replica_relog_refusal(replicating: bool, relog: Option<&str>) -> Result<()> {
 }
 
 fn refuse_compressed_binlog(conn: &mut Conn) -> Result<()> {
-    let raw: Option<String> = conn
-        .query_first("SELECT @@global.binlog_transaction_compression")
-        .ok()
-        .flatten();
+    let raw: Option<String> =
+        answer_or_unknown(conn.query_first("SELECT @@global.binlog_transaction_compression"))?;
     compression_refusal(raw.as_deref())
 }
 
@@ -5348,6 +5364,88 @@ mod tests {
         );
     }
 
+    /// A server or account that cannot say is an unknown; a read that was cut off is an error, never a no.
+    #[test]
+    fn an_open_check_the_server_cut_off_is_an_error_and_one_it_cannot_answer_is_unknown() {
+        let said = |code: u16, state: &str| {
+            answer_or_unknown::<String>(Err(mysql::Error::MySqlError(mysql::error::MySqlError {
+                state: state.into(),
+                message: "said".into(),
+                code,
+            })))
+        };
+        for (code, state) in [
+            (1064, "42000"),
+            (1227, "42000"),
+            (1142, "42000"),
+            (1193, "HY000"),
+        ] {
+            assert!(said(code, state).unwrap().is_none(), "{code}");
+        }
+        for (code, state) in [(3024, "HY000"), (1317, "70100"), (1205, "HY000")] {
+            let err = said(code, state).unwrap_err();
+            assert_eq!(
+                crate::error::error_code(&err),
+                Some(crate::error::codes::SOURCE_QUERY_FAILED.id),
+                "{code}"
+            );
+        }
+    }
+
+    /// The connection's own database is the server's answer, empty for a URL without one.
+    #[test]
+    fn the_own_database_is_what_the_server_says() {
+        for (answer, own_db) in [(Some("shop"), "shop"), (None, "")] {
+            let url = crate::mysql::fake_server::answering("DATABASE()", answer);
+            let mut conn = crate::mysql::dial_conn(&url, None).unwrap();
+            assert_eq!(MysqlChangeStream::own_db_on(&mut conn).unwrap(), own_db);
+        }
+    }
+
+    /// A bare name whose lookup the server does not answer is an error; a qualified one is not looked up.
+    #[test]
+    fn a_bare_name_the_server_does_not_look_up_is_an_error() {
+        let url = crate::mysql::fake_server::answering("nothing", None);
+        let mut conn = crate::mysql::dial_conn(&url, None).unwrap();
+        let mut databases =
+            |name: &str| MysqlChangeStream::bare_name_databases(&mut conn, "db", &[name.into()]);
+        assert!(databases("db.t").unwrap().is_empty());
+        assert!(databases("t").is_err());
+    }
+
+    /// Live: every question of the open, asked on a session the server has killed, stops the open.
+    #[test]
+    #[ignore = "live: requires docker compose mysql (binlog_format=ROW)"]
+    fn live_no_question_of_the_open_reads_a_killed_session_as_a_no() {
+        type Question = fn(&mut Conn) -> Result<()>;
+        let questions: [(&str, Question); 6] = [
+            ("row image", |c| {
+                MysqlChangeStream::row_image_on(c).map(drop)
+            }),
+            ("compression", refuse_compressed_binlog),
+            ("replica re-log", refuse_replica_without_relog),
+            ("own database", |c| {
+                MysqlChangeStream::own_db_on(c).map(drop)
+            }),
+            ("bare name", |c| {
+                MysqlChangeStream::catalog_matches_of(c, "t").map(drop)
+            }),
+            ("routing", |c| {
+                MysqlChangeStream::check_configured_tables_are_routable(c, &["rivet.t".into()])
+            }),
+        ];
+        let mut admin =
+            Conn::new(Opts::from_url("mysql://root:rivet@127.0.0.1:3307/rivet").unwrap()).unwrap();
+        for (name, ask) in questions {
+            let mut asked = Conn::new(Opts::from_url(URL).unwrap()).unwrap();
+            assert!(ask(&mut asked).is_ok(), "{name}: a live session answers");
+            admin
+                .query_drop(format!("KILL {}", asked.connection_id()))
+                .unwrap();
+            assert!(ask(&mut asked).is_err(), "{name}");
+        }
+    }
+
     #[test]
     #[ignore = "live: requires docker compose mysql (binlog_format=ROW)"]
     fn streams_typed_insert_update_delete() {
@@ -6974,7 +7072,7 @@ mod quiet_end_tests {
             ("binlog.000007".into(), 157),
             DrainMode::BoundedAtOpen,
             ("uuid".into(), String::new()),
-            vec!["t".into()],
+            vec!["db.t".into()],
         )
         .unwrap();
         stream.scope.bare_db = [("t".to_string(), "db".to_string())].into();
