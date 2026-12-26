@@ -83,6 +83,10 @@ impl EngineTypes for MysqlEngine {
     fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
         None
     }
+
+    fn stops_a_delete(&self, _native: &str) -> bool {
+        false
+    }
 }
 
 /// Whether a native type is MySQL `geometry`.
@@ -301,6 +305,7 @@ mod tests {
             assert!(!MysqlEngine.stream_refuses_unread_text(&src), "{src:?}");
         }
         assert!(MysqlEngine.unordered_text_cursor().is_none());
+        assert!(!MysqlEngine.stops_a_delete("text"));
     }
 
     /// The native types MySQL delivers, named as a mapping reports them.
