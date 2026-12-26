@@ -58,7 +58,7 @@ The exact state-write ordering is defined by **[ADR-0001 — State Update Invari
 
 ## Retry semantics
 
-Retries are classified by error type in [crates/rivet-core/src/error/retry.rs](https://github.com/rivet-lab/rivet/blob/main/src/error/retry.rs):
+Retries are decided by the type of the error, never by its words: a server's own error number or SQLSTATE, the kind of a socket error, or the verdict of the client that failed. The one classifier is [crates/rivet-core/src/error/retry.rs](https://github.com/rivet-lab/rivet/blob/main/crates/rivet-core/src/error/retry.rs):
 
 The classifier (`RetryClass`) has two outcomes — `Transient` (retry) and `Permanent` (propagate):
 

@@ -1,5 +1,7 @@
 //! MySQL → Arrow conversion machinery — twin of `postgres/arrow_convert.rs`.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -399,7 +401,8 @@ pub(super) fn rows_to_record_batch_typed(
             },
         );
     }
-    let batch = RecordBatch::try_new(schema.clone(), arrays)?;
+    let batch =
+        RecordBatch::try_new(schema.clone(), arrays).or_code(&codes::INTERNAL_TYPE_BUILDER)?;
     let a = crate::source::value_checksum::source_checksums(
         schema,
         &MysqlCellSource::for_schema(rows, schema),
@@ -1399,7 +1402,9 @@ fn mysql_decimal_to_decimal128(
         }
     }
     Ok(Arc::new(
-        b.finish().with_precision_and_scale(precision, scale)?,
+        b.finish()
+            .with_precision_and_scale(precision, scale)
+            .or_code(&codes::INTERNAL_TYPE_BUILDER)?,
     ))
 }
 
@@ -1472,7 +1477,9 @@ fn mysql_decimal_to_decimal256(
         }
     }
     Ok(Arc::new(
-        b.finish().with_precision_and_scale(precision, scale)?,
+        b.finish()
+            .with_precision_and_scale(precision, scale)
+            .or_code(&codes::INTERNAL_TYPE_BUILDER)?,
     ))
 }
 

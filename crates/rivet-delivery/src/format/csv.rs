@@ -1,3 +1,5 @@
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::io::{BufRead, Write};
 use std::path::Path;
 
@@ -44,7 +46,7 @@ impl super::Format for CsvFormat {
             .join(",");
         #[expect(clippy::as_conversions)]
         let header_bytes = header.len() as u64 + 1;
-        writeln!(writer, "{}", header)?;
+        writeln!(writer, "{}", header).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         Ok(Box::new(CsvFormatWriter {
             writer,
             bytes_written: header_bytes,
@@ -72,7 +74,9 @@ impl super::FormatWriter for CsvFormatWriter {
         #[expect(clippy::as_conversions)]
         let written = buf.len() as u64;
         self.bytes_written += written;
-        self.writer.write_all(&buf)?;
+        self.writer
+            .write_all(&buf)
+            .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         Ok(())
     }
 
@@ -155,7 +159,9 @@ fn write_lower_hex(writer: &mut dyn Write, bytes: &[u8]) -> Result<()> {
         for (pair, &b) in text.as_chunks_mut::<2>().0.iter_mut().zip(slab) {
             *pair = [digit(b >> 4), digit(b & 0x0f)];
         }
-        writer.write_all(text)?;
+        writer
+            .write_all(text)
+            .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     }
     Ok(())
 }
@@ -190,7 +196,8 @@ fn write_time64(
         (secs % 3600) / 60,
         secs % 60,
         abs % per_second
-    )?;
+    )
+    .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     Ok(())
 }
 
@@ -208,9 +215,9 @@ fn write_csv_value(writer: &mut dyn Write, array: &dyn Array, idx: usize) -> Res
     match array.data_type() {
         DataType::List(_) => write_list_cell(writer, array.as_list::<i32>(), idx),
         DataType::Utf8 => write_text_field(writer, array.as_string::<i32>().value(idx).as_bytes()),
-        DataType::Binary if array.as_binary::<i32>().value(idx).is_empty() => {
-            Ok(writer.write_all(empty_value())?)
-        }
+        DataType::Binary if array.as_binary::<i32>().value(idx).is_empty() => writer
+            .write_all(empty_value())
+            .or_code(&codes::RUN_PART_NOT_WRITTEN),
         _ => write_scalar_text(writer, array, idx),
     }
 }
@@ -218,19 +225,29 @@ fn write_csv_value(writer: &mut dyn Write, array: &dyn Array, idx: usize) -> Res
 /// A text field: an empty value as the quoted empty field, a value with a delimiter, quote or line break quoted with doubled quotes.
 fn write_text_field(writer: &mut dyn Write, val: &[u8]) -> Result<()> {
     if val.is_empty() {
-        return Ok(writer.write_all(empty_value())?);
+        return writer
+            .write_all(empty_value())
+            .or_code(&codes::RUN_PART_NOT_WRITTEN);
     }
     if !val.iter().any(|b| matches!(b, b',' | b'"' | b'\n' | b'\r')) {
-        return Ok(writer.write_all(val)?);
+        return writer.write_all(val).or_code(&codes::RUN_PART_NOT_WRITTEN);
     }
-    writer.write_all(b"\"")?;
+    writer
+        .write_all(b"\"")
+        .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     for (n, part) in val.split(|b| *b == b'"').enumerate() {
         if n > 0 {
-            writer.write_all(b"\"\"")?;
+            writer
+                .write_all(b"\"\"")
+                .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         }
-        writer.write_all(part)?;
+        writer
+            .write_all(part)
+            .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     }
-    Ok(writer.write_all(b"\"")?)
+    writer
+        .write_all(b"\"")
+        .or_code(&codes::RUN_PART_NOT_WRITTEN)
 }
 
 /// A list cell: the elements as one JSON array text in a single field.
@@ -270,7 +287,8 @@ fn write_json_element(out: &mut Vec<u8>, array: &dyn Array, idx: usize) -> Resul
         return Ok(());
     }
     serde_json::to_writer(&mut *out, String::from_utf8_lossy(&text).as_ref())
-        .map_err(std::io::Error::from)?;
+        .map_err(std::io::Error::from)
+        .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     Ok(())
 }
 
@@ -278,7 +296,8 @@ fn write_json_element(out: &mut Vec<u8>, array: &dyn Array, idx: usize) -> Resul
 fn write_scalar_text(writer: &mut dyn Write, array: &dyn Array, idx: usize) -> Result<()> {
     #[expect(clippy::wildcard_enum_match_arm)]
     match array.data_type() {
-        DataType::Boolean => write!(writer, "{}", array.as_boolean().value(idx))?,
+        DataType::Boolean => write!(writer, "{}", array.as_boolean().value(idx))
+            .or_code(&codes::RUN_PART_NOT_WRITTEN)?,
         DataType::Int16 => write_primitive::<Int16Type>(writer, array, idx)?,
         DataType::Int32 => write_primitive::<Int32Type>(writer, array, idx)?,
         DataType::Int64 => write_primitive::<Int64Type>(writer, array, idx)?,
@@ -287,18 +306,25 @@ fn write_scalar_text(writer: &mut dyn Write, array: &dyn Array, idx: usize) -> R
         DataType::Float64 => write_primitive::<Float64Type>(writer, array, idx)?,
         DataType::Decimal128(_, scale) => {
             let value = array.as_primitive::<Decimal128Type>().value(idx);
-            writer.write_all(scaled_i128_to_decimal_str(value, *scale).as_bytes())?;
+            writer
+                .write_all(scaled_i128_to_decimal_str(value, *scale).as_bytes())
+                .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         }
         DataType::Decimal256(_, scale) => {
             let value = array.as_primitive::<Decimal256Type>().value(idx);
-            writer.write_all(scaled_i256_to_decimal_str(value, *scale).as_bytes())?;
+            writer
+                .write_all(scaled_i256_to_decimal_str(value, *scale).as_bytes())
+                .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         }
-        DataType::Utf8 => writer.write_all(array.as_string::<i32>().value(idx).as_bytes())?,
+        DataType::Utf8 => writer
+            .write_all(array.as_string::<i32>().value(idx).as_bytes())
+            .or_code(&codes::RUN_PART_NOT_WRITTEN)?,
         DataType::Binary => write_lower_hex(writer, array.as_binary::<i32>().value(idx))?,
         DataType::FixedSizeBinary(16) => {
             let mut bytes = [0u8; 16];
             bytes.copy_from_slice(array.as_fixed_size_binary().value(idx));
-            write!(writer, "{}", uuid::Uuid::from_bytes(bytes).hyphenated())?;
+            write!(writer, "{}", uuid::Uuid::from_bytes(bytes).hyphenated())
+                .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         }
         DataType::Date32 => write_date32(writer, array.as_primitive::<Date32Type>().value(idx))?,
         DataType::Time64(unit) => write_time64(writer, array, idx, unit)?,
@@ -333,7 +359,8 @@ fn write_primitive<T: ArrowPrimitiveType>(
 where
     T::Native: std::fmt::Display,
 {
-    write!(writer, "{}", array.as_primitive::<T>().value(idx))?;
+    write!(writer, "{}", array.as_primitive::<T>().value(idx))
+        .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     Ok(())
 }
 
@@ -375,7 +402,7 @@ fn write_date32(writer: &mut dyn Write, days: i32) -> Result<()> {
             "a date {days} days from 1970-01-01"
         )));
     };
-    write!(writer, "{}", date)?;
+    write!(writer, "{}", date).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     Ok(())
 }
 
@@ -400,7 +427,9 @@ fn write_timestamp(
     };
     if nanos_per_unit == 1 {
         let text = crate::types::iso_timestamp_nanos(dt.naive_utc(), is_instant);
-        writer.write_all(text.as_bytes())?;
+        writer
+            .write_all(text.as_bytes())
+            .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         return Ok(());
     }
     use chrono::{Datelike as _, Timelike as _};
@@ -416,25 +445,29 @@ fn write_timestamp(
             dt.minute(),
             dt.second(),
             dt.nanosecond() / 1_000
-        )?;
+        )
+        .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     } else {
-        write!(writer, "{}", dt.format("%Y-%m-%dT%H:%M:%S%.6f"))?;
+        write!(writer, "{}", dt.format("%Y-%m-%dT%H:%M:%S%.6f"))
+            .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     }
     if is_instant {
-        writer.write_all(b"Z")?;
+        writer
+            .write_all(b"Z")
+            .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     }
     Ok(())
 }
 
 /// Counts RFC-4180 records by streaming the file.
 pub fn count_csv_records(path: &Path) -> Result<usize> {
-    let file = std::fs::File::open(path)?;
+    let file = std::fs::File::open(path).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     let mut reader = std::io::BufReader::new(file);
     let mut records = 0usize;
     let mut in_quotes = false;
     let mut pending = false;
     loop {
-        let buf = reader.fill_buf()?;
+        let buf = reader.fill_buf().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         if buf.is_empty() {
             break;
         }
@@ -1261,7 +1294,7 @@ mod out_of_range_tests {
         }
         use crate::format::Format as _;
         let mut w = CsvFormat.create_writer(&schema, Box::new(Tee(sink.clone())))?;
-        w.write_batch(&RecordBatch::try_new(schema, vec![array])?)?;
+        w.write_batch(&RecordBatch::try_new(schema, vec![array]).map_err(anyhow::Error::uncoded)?)?;
         let text = String::from_utf8(sink.lock().unwrap().clone()).unwrap();
         Ok(text)
     }
