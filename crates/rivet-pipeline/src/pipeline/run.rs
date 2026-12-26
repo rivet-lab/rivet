@@ -363,6 +363,12 @@ fn warn_force_without_resume(force: bool, resume: bool) {
     }
 }
 
+/// The length of the longest export name, in characters.
+fn longest_name(exports: &[&ExportConfig]) -> usize {
+    let lengths = exports.iter().map(|e| e.name.chars().count());
+    lengths.max().unwrap_or(0)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     engines: crate::source::engine_interface::Engines,
@@ -401,17 +407,16 @@ pub fn run(
     let opts = RunOptions {
         validate,
         reconcile,
+        resume,
+        force,
         params,
         parallel_snapshots,
         strict,
-        ..RunOptions::apply(engines, force, resume)
+        engines,
+        split_quality: None,
     };
 
-    let name_floor = exports
-        .iter()
-        .map(|e| e.name.chars().count())
-        .max()
-        .unwrap_or(0);
+    let name_floor = longest_name(&exports);
     let children_ok = run_set
         .run_child_processes(parallel_export_processes_cli)
         .unwrap_or_else(|why| {
@@ -2180,6 +2185,15 @@ mod pool_harm_tests {
             "the pool tail must attribute per export from the windows it \
              measured; `RunModes::uniform` here is the defect"
         );
+    }
+
+    /// The column of names is as wide as the longest one, counted in characters.
+    #[test]
+    fn the_longest_name_is_counted_in_characters() {
+        let named = ["ab", "élévé", "abc"].map(crate::config::sample_export);
+        let all: Vec<_> = named.iter().collect();
+        assert_eq!(super::longest_name(&all), 5);
+        assert_eq!(super::longest_name(&[]), 0);
     }
 
     /// `apply --parallel` that serialises the whole run must SAY so, at a level the operator sees.

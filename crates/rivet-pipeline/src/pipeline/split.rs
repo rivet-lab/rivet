@@ -1182,16 +1182,14 @@ mod tests {
                 let path = dir.path().join(format!("manifest-{}.json", m.run_id));
                 std::fs::write(path, serde_json::to_vec(m).unwrap()).unwrap();
             }
-            let realized = Realized {
+            std::fs::write(dir.path().join("manifest.json"), b"{}").unwrap();
+            let realized = Some(Realized {
                 dest: local_dest(dir.path()),
                 family: "orders".into(),
                 seeds: std::collections::BTreeMap::new(),
-            };
-            let quality = crate::pipeline::quality_readback::SplitQuality::new(
-                "orders".into(),
-                std::iter::empty(),
-                vec![earlier],
-            );
+            });
+            let quality = share_quality(&realized, &[], vec![earlier]).unwrap();
+            let realized = realized.unwrap();
             if refused {
                 quality.refuse();
             }
@@ -1201,7 +1199,8 @@ mod tests {
                 s
             });
             let state = StateStore::open_in_memory().unwrap();
-            fail_units_of_a_refused_export(&realized, &quality, &mut summaries, &state).unwrap();
+            settle(&realized, &quality, &mut summaries, &[true, true], &state).unwrap();
+            assert_eq!(dir.path().join("_SUCCESS").exists(), !refused);
             for run in ["r0", "r1"] {
                 let body = std::fs::read(dir.path().join(format!("manifest-{run}.json"))).unwrap();
                 let m: crate::manifest::RunManifest = serde_json::from_slice(&body).unwrap();
@@ -1215,7 +1214,7 @@ mod tests {
         }
     }
 
-    /// A unit whose latest run failed or was cut short is not complete, whatever an earlier run of it left.
+    /// A unit whose latest run failed or was cut short is not complete, whatever an earlier run of it left; a later run of another unit does not count.
     #[test]
     fn a_unit_tried_again_since_its_success_is_not_complete() {
         use crate::manifest::ManifestStatus::{Failed, Running, Success};
@@ -1227,6 +1226,7 @@ mod tests {
             ("b0", "orders#0", Failed, "2026-08-21T01:00:00Z"),
             ("b1", "orders#1", Running, "2026-08-21T01:00:00Z"),
             ("b2", "orders#2", Success, "2026-08-21T01:00:00Z"),
+            ("a3", "orders#3", Success, "2026-08-21T00:00:00Z"),
         ] {
             let mut m = unit_manifest(run, name, status);
             m.started_at = started.into();
@@ -1235,7 +1235,7 @@ mod tests {
         }
         let done = completed_units_in_prefix(&local_dest(dir.path()), "orders");
         let done: Vec<_> = done.values().map(|m| m.run_id.as_str()).collect();
-        assert_eq!(done, ["b2"]);
+        assert_eq!(done, ["b2", "a3"]);
     }
 
     #[test]

@@ -532,6 +532,27 @@ pub(crate) fn record_part(
 pub(crate) mod tests {
     use super::*;
 
+    /// The adopted parts are the ones this run recorded no commit unit for.
+    #[test]
+    fn a_part_without_a_commit_unit_of_this_run_is_adopted() {
+        let part = |part_id| crate::manifest::ManifestPart {
+            part_id,
+            path: format!("p{part_id}"),
+            rows: 1,
+            size_bytes: 1,
+            content_fingerprint: String::new(),
+            content_md5: String::new(),
+            status: crate::manifest::PartStatus::Committed,
+        };
+        let mut integrity = Integrity::default();
+        integrity.part_units.insert(2, UnitId::Chunk(0));
+        let parts = [part(1), part(2), part(3)];
+        let adopted: Vec<_> = adopted_parts(&parts, &integrity)
+            .map(|p| p.part_id)
+            .collect();
+        assert_eq!(adopted, [1, 3]);
+    }
+
     /// A part and its checksums go into the state and come back into a manifest; a row without them is declared without them.
     #[test]
     fn a_part_the_state_logged_is_declared_with_its_checksums() {
