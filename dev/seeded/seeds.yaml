@@ -9318,6 +9318,23 @@ seeds:
       mongo:
         na: "a document store has no literal column"
 
+  - name: check-skips-the-first-slot
+    class: "check and doctor pass a PostgreSQL change stream whose first run the server refuses to start: a table without a replica identity, a short publication of the operator's own, an account that may not publish or read a slot"
+    history: "2026-12-25: `check` and `doctor` exit 0 and the first `run` refuses RIVET_SOURCE_CDC_PREREQUISITE, because the slot and the publication were asked about only when they were created"
+    scope: source
+    switch: check-skips-the-first-slot
+    engines:
+      postgres:
+        cells: [a_first_stream_postgres_cannot_start_is_refused_by_every_command]
+      mysql:
+        na: "the first run creates nothing on the source, it notes a binlog position"
+      mssql:
+        na: "the first run creates nothing on the source: the capture instance is the operator's"
+      oracle:
+        na: "the first run creates nothing on the source, it notes an SCN"
+      mongo:
+        na: "the first run creates nothing on the source, it notes a resume token"
+
   - name: check-run-refusal-split
     class: "check, plan and doctor pass a batch export that run then refuses by code: a column the export's format cannot write (csv of a nested list; parquet of a negative-scale decimal) and a column no Arrow type carries and no `columns:` entry declares, because those two refusals were raised only where run opens its writer or converts a row"
     history: "issues #912 and #918; RED on main 2026-11-19 by the no_silent_null matrix CHECK_RUN_SPLIT verdict (batch full tier: mssql 10 pairs, mysql 19, oracle 19, postgres 24)"
