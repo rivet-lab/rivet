@@ -1357,7 +1357,7 @@ fn names_an_absent_table(err: &anyhow::Error) -> bool {
 /// The refusal of a configured table no relation answers to; `read_as` says how the server resolves a bare name.
 pub fn table_absent(tag: &str, table: &str, read_as: &str) -> anyhow::Error {
     crate::error::coded(
-        crate::error::codes::SOURCE_CDC_PREREQUISITE,
+        crate::error::codes::SOURCE_TABLE_NOT_FOUND,
         format!(
             "{tag} cdc: table `{table}` does not exist on this server ({read_as}), so no change to \
              it can be captured. Create the table, or fix `table:` in the export, then re-run. If \
@@ -1609,7 +1609,7 @@ mod mod_decisions {
             let e = read(code, gone);
             assert_eq!(
                 crate::error::error_code(&e),
-                Some("RIVET_SOURCE_CDC_PREREQUISITE")
+                Some("RIVET_SOURCE_TABLE_NOT_FOUND")
             );
             assert_eq!(
                 e.to_string(),

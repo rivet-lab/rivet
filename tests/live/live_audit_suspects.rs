@@ -106,7 +106,7 @@ fn drop_after_delivery_is_refused(scn: &mut CdcScenario) {
 /// The next run refuses the scenario's table, which is gone, by code and says what to do with its rows.
 fn assert_dropped_table_refused(scn: &CdcScenario) {
     let out = scn.rig.run();
-    assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_TABLE_NOT_FOUND", 1));
     let text = said(&out);
     assert!(
         text.contains(&format!("{}`", scn.table))

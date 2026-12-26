@@ -6573,7 +6573,7 @@ mod refusal_text_tests {
             let absent = table_probe_refusal("shop.orders", Some(code), "Table doesn't exist");
             assert_eq!(
                 crate::error::error_code(&absent),
-                Some("RIVET_SOURCE_CDC_PREREQUISITE"),
+                Some("RIVET_SOURCE_TABLE_NOT_FOUND"),
                 "{code}"
             );
             assert_eq!(
