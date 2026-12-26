@@ -38,7 +38,7 @@ The full text of the rules docs/dev/rules.md lists by id (design rule N is DN, R
 6. The per-row / per-value hot path allocates nothing per value and clones no value; a change there carries a benchmark against the previous release.
 7. `unsafe` only where listed in the lint config, each with a one-line `// SAFETY:` reason (the only comment beyond docstrings allowed).
 8. No blocking call inside async code; synchronous drivers go through `spawn_blocking`.
-9. Lints in `Cargo.toml` `[lints.clippy]` are deny; an old site carries `#[expect(clippy::<lint>)]` on the narrowest statement. New code adds no `#[allow]` and no `#[expect]`.
+9. Lints in the root `Cargo.toml` `[workspace.lints]` are deny in every package that inherits them; an old site carries `#[expect(clippy::<lint>)]` on the narrowest statement. New code adds no `#[allow]` and no `#[expect]`.
 
 ## Seam map
 One row per seam that exists on main. Find the row for your concern before writing code (design rule 17): the seam it names is what you call; a copy of what it does is a defect; no row means stop and report a candidate. `dev/pytools/seam_map.py` is the one reader of the table (`tests/offline/seam_map_guard.rs` runs it) and checks every path and item; the row grammar is in docs/dev/rule-tooling.md. A row leaves the map only in a PR whose body says `Seam map: removed <concern> (<reason>)` as a plain paragraph line, the reason naming the repository path or `ADR-NNNN` where the seam went (`make pr-ready`, the PR rules job).

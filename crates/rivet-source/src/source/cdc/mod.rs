@@ -860,6 +860,15 @@ pub fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
 }
 
 /// Setup/permission hints appended to a CDC start-up error.
+/// The refusal for a login the server does not let read its change log; `said` is what it lacks or the server's own words, `hint` the engine's list of rights.
+pub fn log_unreadable(engine: &str, said: &str, hint: &str) -> anyhow::Error {
+    let hint = hint.split_once(": ").map_or(hint, |(_, rights)| rights);
+    crate::error::coded(
+        crate::error::codes::SOURCE_CDC_PREREQUISITE,
+        format!("{engine} cdc: this login may not read the change log: {said}\n  Hint: {hint}"),
+    )
+}
+
 pub const MYSQL_CDC_HINT: &str = "if this is a permissions/setup error: MySQL CDC needs binlog_format=ROW plus a REPLICATION SLAVE + REPLICATION CLIENT grant (and SELECT on the table) — see the 'MySQL — the binlog grants' section of docs/reference/cdc.md";
 pub const PG_CDC_HINT: &str = "if this is a permissions/setup error: PostgreSQL CDC needs wal_level=logical and a role with the REPLICATION attribute — see the 'PostgreSQL — the logical slot' section of docs/reference/cdc.md";
 pub const MSSQL_CDC_HINT: &str = "if this is a permissions/setup error: SQL Server CDC must be enabled on the table (sys.sp_cdc_enable_table) with SQL Server Agent running, and the reader needs SELECT on the cdc schema — see the 'SQL Server — CDC change tables' section of docs/reference/cdc.md";
@@ -2048,6 +2057,28 @@ mod setup_hint_doc_pointers {
             assert!(doc.contains(var), "cdc.md must name {var}");
         }
         assert!(!doc.contains("Spilling oversized transactions to disk is roadmap"));
+    }
+
+    /// The refusal of an unreadable log carries its code, what the login lacks, and the hint without its "if this is".
+    #[test]
+    fn an_unreadable_log_names_what_the_login_lacks() {
+        for hint in [
+            crate::source::cdc::MYSQL_CDC_HINT,
+            crate::source::cdc::MONGO_CDC_HINT,
+        ] {
+            let refused = crate::source::cdc::log_unreadable("x", "no right", hint);
+            assert_eq!(
+                crate::error::code_of(&refused),
+                Some(crate::error::codes::SOURCE_CDC_PREREQUISITE)
+            );
+            let text = refused.to_string();
+            assert!(
+                text.contains("may not read the change log: no right"),
+                "{text}"
+            );
+            assert!(!text.contains("if this is"), "{text}");
+            assert!(text.contains("see the '"), "{text}");
+        }
     }
 
     /// Every setup hint names a docs section that exists as a heading in the file it names.

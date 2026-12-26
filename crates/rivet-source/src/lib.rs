@@ -1,7 +1,12 @@
 //! Rivet's source layer (ADR-0044): the `Source` trait, the shared source code, the engine readers and the connection seam.
 
 #![forbid(clippy::disallowed_macros, clippy::disallowed_types)]
-#![deny(clippy::disallowed_methods, clippy::print_stdout, clippy::print_stderr)]
+#![deny(
+    clippy::disallowed_methods,
+    clippy::print_stdout,
+    clippy::print_stderr,
+    unreachable_pub
+)]
 
 #[macro_use]
 extern crate rivet_core;

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Keeps the cron fallback of the nightly workflow from repeating a dispatched run, and names the last real green run.
+"""Keeps the daytime cron of the nightly workflow from repeating the commit the dispatched night run graded, and names the last real green run.
 
-    nightly_dedupe.py check    write `duplicate=true|false` to $GITHUB_OUTPUT (a schedule event a recent dispatched run of the branch covers, whatever its commit)
+    nightly_dedupe.py check    write `duplicate=true|false` to $GITHUB_OUTPUT (a schedule event whose commit a recent dispatched run covers)
     nightly_dedupe.py green    print the head sha of the newest run whose `Nightly verdict` job succeeded, or nothing
     nightly_dedupe.py --self-test
 
@@ -39,9 +39,9 @@ def covers(runs: list[dict]) -> bool:
                or (r["conclusion"] == "failure" and bool(r["jobs"]) and not lost(r["jobs"])) for r in runs)
 
 
-def decide(event: str, runs: list[dict]) -> bool:
-    """A duplicate is only ever a schedule event with a covering dispatch run."""
-    return event == "schedule" and covers(runs)
+def decide(event: str, sha: str, runs: list[dict]) -> bool:
+    """A duplicate is only ever a schedule event with a covering dispatch run of the same commit."""
+    return event == "schedule" and covers([r for r in runs if r["headSha"] == sha])
 
 
 def first_green(runs: list[dict], verdict: dict[int, str]) -> str:
@@ -71,13 +71,13 @@ def check() -> int:
         try:
             runs = json.loads(gh("run", "list", "--workflow", WORKFLOW, "--event", "workflow_dispatch",
                                  "--branch", os.environ["GITHUB_REF_NAME"],
-                                 "--created", f">={since}", "--json", "databaseId,status,conclusion", "--limit", "50"))
+                                 "--created", f">={since}", "--json", "databaseId,headSha,status,conclusion", "--limit", "50"))
             for r in runs:
                 r["jobs"] = jobs_of(r["databaseId"]) if r["conclusion"] == "failure" else []
         except RuntimeError as e:
             runs = []
             print(f"::warning title=Nightly dedupe::query failed, running anyway: {e}")
-    dup = decide(event, runs)
+    dup = decide(event, sha, runs)
     print(f"event={event} sha={sha[:9]} dispatched_runs={len(runs)} duplicate={str(dup).lower()}")
     with open(os.environ["GITHUB_OUTPUT"], "a") as f:
         f.write(f"duplicate={str(dup).lower()}\n")
@@ -109,22 +109,23 @@ def unguarded(workflow: dict) -> list[str]:
 
 def self_test() -> int:
     """The decision, the green pick and the workflow wiring each fail on the mutant they exist to catch."""
-    done = {"status": "completed", "conclusion": "success"}
-    live = {"status": "in_progress", "conclusion": ""}
+    done = {"headSha": "a", "status": "completed", "conclusion": "success"}
+    live = {"headSha": "a", "status": "in_progress", "conclusion": ""}
     ok = {"name": "ok", "conclusion": "success", "steps": [{"conclusion": "success"}]}
     failed = {"name": "failed", "conclusion": "failure", "steps": [{"conclusion": "failure"}, {"conclusion": "skipped"}]}
     gone = {"name": "gone", "conclusion": "failure", "steps": [{"conclusion": "success"}, {"conclusion": ""}]}
     cut = {"name": "cut", "conclusion": "failure", "steps": [{"conclusion": "cancelled"}, {"conclusion": "success"}]}
     stopped = {"name": "stopped", "conclusion": "cancelled", "steps": []}
     assert lost([ok, failed, gone, cut, stopped]) == ["gone", "cut", "stopped"]
-    graded = {"status": "completed", "conclusion": "failure", "jobs": [ok, failed]}
-    assert decide("schedule", [graded]) and not decide("workflow_dispatch", [graded])
-    assert not any(decide("schedule", [{**graded, "jobs": [ok, failed, j]}]) for j in (gone, cut, stopped))
-    red = {"status": "completed", "conclusion": "failure", "jobs": []}
-    cancelled = {"status": "completed", "conclusion": "cancelled"}
-    assert decide("schedule", [done]) and decide("schedule", [live]) and decide("schedule", [red, live])
-    assert not decide("schedule", []) and not decide("schedule", [red, cancelled])
-    assert not decide("workflow_dispatch", [done]) and not decide("push", [live])
+    graded = {"headSha": "a", "status": "completed", "conclusion": "failure", "jobs": [ok, failed]}
+    assert decide("schedule", "a", [graded]) and not decide("workflow_dispatch", "a", [graded])
+    assert not any(decide("schedule", "a", [{**graded, "jobs": [ok, failed, j]}]) for j in (gone, cut, stopped))
+    red = {"headSha": "a", "status": "completed", "conclusion": "failure", "jobs": []}
+    cancelled = {"headSha": "a", "status": "completed", "conclusion": "cancelled"}
+    assert decide("schedule", "a", [done]) and decide("schedule", "a", [live]) and decide("schedule", "a", [red, live])
+    assert not decide("schedule", "a", []) and not decide("schedule", "a", [red, cancelled])
+    assert not decide("workflow_dispatch", "a", [done]) and not decide("push", "a", [live])
+    assert not any(decide("schedule", "b", [r]) for r in (done, live, graded)), "a run of another commit covers nothing"
     runs = [{"databaseId": 3, "headSha": "skipped"}, {"databaseId": 2, "headSha": "real"}, {"databaseId": 1, "headSha": "old"}]
     assert first_green(runs, {3: "skipped", 2: "success", 1: "success"}) == "real"
     assert first_green(runs, {3: "", 2: "failure"}) == "" and first_green([], {}) == ""
@@ -137,7 +138,7 @@ def self_test() -> int:
     assert unguarded(chain) == ["a", "b", "c"]
     chain["jobs"]["a"]["needs"] = "start"
     assert unguarded(chain) == []
-    print("self-test ok: duplicate only on a schedule event with a covering dispatch, a lost job never covers; every job waits on start")
+    print("self-test ok: duplicate only on a schedule event with a covering dispatch of its commit, a lost job never covers; every job waits on start")
     return 0
 
 
