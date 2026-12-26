@@ -17,6 +17,7 @@ use super::partition_switch::{
 };
 use crate::config::TlsConfig;
 use crate::error::Result;
+use crate::mssql::computed_columns::{self, Captured};
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
 use crate::source::cdc::tx_buffer::Committed;
 use crate::source::cdc::value::RivetValue;
@@ -174,7 +175,49 @@ fn refuse_partial_with(
     )
 }
 
-/// Refuse a capture instance the run's open refuses: an absent one, one of another table or one with a partial image; asked on its own connection before any baseline is written.
+/// The types `sets` answers, refused when they name a computed column whose formula the login may not see.
+fn seen_types(sets: &[Vec<Row>], relation: &Relation) -> Result<Types> {
+    let types = types_in(sets);
+    let hidden = types.captured.hidden();
+    if hidden.is_empty() || seeded!("mssql-computed-column-read-as-stored", true, false) {
+        return Ok(types);
+    }
+    Err(computed_columns::hidden_refusal(
+        &relation.schema,
+        &relation.table,
+        &hidden,
+    ))
+}
+
+/// Refuse computed columns the login may not ask the server for; a login that may not read the capture catalog has none.
+fn refuse_uncomputable(session: &mut Session, relation: &Relation) -> Result<()> {
+    let ci = &relation.capture_instance;
+    let types = match session.sets(&types_sql(ci)) {
+        Ok(sets) => seen_types(&sets, relation)?,
+        Err(e) if is_denied(e.code()) => return refuse_unlisted_computed(session, relation),
+        Err(e) => return Err(with_setup_hint(e.into(), MSSQL_CDC_HINT)),
+    };
+    if types.captured.computed().is_empty() {
+        return Ok(());
+    }
+    read_computed(session, relation, &types.captured, |columns| {
+        computed_columns::rehearsal_sql(ci, columns)
+    })
+    .map(drop)
+}
+
+/// Refuse a table with computed columns when the login may not read which columns are captured.
+fn refuse_unlisted_computed(session: &mut Session, relation: &Relation) -> Result<()> {
+    let Relation { schema, table, .. } = relation;
+    let computed = session.first_column(&computed_columns::of_table_sql(schema, table))?;
+    if computed.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<&str> = computed.iter().map(String::as_str).collect();
+    Err(computed_columns::hidden_refusal(schema, table, &names))
+}
+
+/// Refuse a capture instance the run's open refuses: an absent one, one of another table, one with a partial image or with computed columns the server will not compute for this login; asked on its own connection before any baseline is written.
 pub(crate) fn refuse_unmet_prerequisites(
     url: &str,
     capture_instance: &str,
@@ -188,18 +231,21 @@ pub(crate) fn refuse_unmet_prerequisites(
     };
     let cfg = MssqlCdcConfig::of(url, capture_instance, fresh, tls)?;
     let mut session = Session::open(&cfg, tls)?;
-    captured_relation(&mut session, capture_instance, tables)?;
+    let relation = captured_relation(&mut session, capture_instance, tables)?;
     refuse_partial_with(
         &mut |sql| session.first_column(&sql),
         capture_instance,
         columns_from_grants,
-    )
+    )?;
+    refuse_uncomputable(&mut session, &relation)
 }
 
 /// Build one poll's T-SQL.
 struct Poll<'a> {
     /// The capture instance whose change function is read.
     ci: &'a str,
+    /// The select list of the read.
+    columns: &'a str,
     /// SQL expression yielding `@from` — the position to read AFTER.
     from_expr: &'a str,
     /// Row cap for one batch (`TOP (n)`).
@@ -268,9 +314,34 @@ fn poll_failure(e: tiberius::error::Error) -> anyhow::Error {
     }
 }
 
+/// The rows of the read `sql_of` gives for a select list, with the computed columns of `captured` in it; when only that list fails, the formulas are refused with the server's words.
+fn read_computed(
+    session: &mut Session,
+    relation: &Relation,
+    captured: &Captured,
+    sql_of: impl Fn(&str) -> String,
+) -> Result<Vec<Row>> {
+    let (server, failure) = match session.rows(&sql_of(&captured.select_list())) {
+        Ok(rows) => return Ok(rows),
+        Err(e) => (e.to_string(), poll_failure(e)),
+    };
+    let computed = captured.computed();
+    if computed.is_empty()
+        || crate::error::retry::is_transient(&failure)
+        || session.rows(&sql_of("*")).is_err()
+    {
+        return Err(failure);
+    }
+    let Relation { schema, table, .. } = relation;
+    Err(computed_columns::formula_refusal(
+        schema, table, &computed, &server,
+    ))
+}
+
 fn fill_sql(p: Poll<'_>) -> String {
     let Poll {
         ci,
+        columns,
         from_expr,
         batch,
         bound,
@@ -295,7 +366,7 @@ fn fill_sql(p: Poll<'_>) -> String {
                 FROM cdc.fn_cdc_get_all_changes_{ci}(@from, @max, N'all') \
                 ORDER BY __$start_lsn) q; \
          IF @to IS NOT NULL \
-            SELECT * FROM cdc.fn_cdc_get_all_changes_{ci}(@from, @to, N'all') \
+            SELECT {columns} FROM cdc.fn_cdc_get_all_changes_{ci}(@from, @to, N'all') \
             ORDER BY __$start_lsn, __$seqval;"
     )
 }
@@ -704,14 +775,15 @@ struct Window {
 }
 
 impl Window {
-    /// The statement that reads the next batch of `capture_instance`.
-    fn poll_sql(&self, capture_instance: &str) -> String {
+    /// The statement that reads `columns` of the next batch of `capture_instance`.
+    fn poll_sql(&self, capture_instance: &str, columns: &str) -> String {
         let from_expr = match &self.from_lsn {
             Some(hex) => after(hex),
             None => format!("sys.fn_cdc_get_min_lsn('{capture_instance}')"),
         };
         fill_sql(Poll {
             ci: capture_instance,
+            columns,
             from_expr: &from_expr,
             batch: self.batch_limit,
             bound: self.bound.as_deref(),
@@ -1041,12 +1113,21 @@ impl MssqlChangeStream {
     }
 
     /// The rows of one poll, read again until the change table holds them under the columns' types now.
-    fn read_settled(&mut self, sql: &str) -> Result<Vec<tiberius::Row>> {
+    fn read_settled(&mut self) -> Result<Vec<tiberius::Row>> {
         if self.types.seen.is_none() {
             self.types.seen = self.captured_types()?;
         }
         for _ in 0..STEPS {
-            let rows = self.session.rows(sql).map_err(poll_failure)?;
+            let captured = self
+                .types
+                .seen
+                .as_ref()
+                .map_or_else(Captured::default, |t| t.captured.clone());
+            let ci = &self.relation.capture_instance;
+            let window = &self.window;
+            let rows = read_computed(&mut self.session, &self.relation, &captured, |columns| {
+                window.poll_sql(ci, columns)
+            })?;
             if rows.is_empty() || self.types.unread {
                 return Ok(rows);
             }
@@ -1075,12 +1156,17 @@ impl MssqlChangeStream {
             return Ok(None);
         }
         let sql = types_sql(&self.relation.capture_instance);
-        match self.session.sets(&sql).map(|sets| types_in(&sets)) {
-            Ok(types) if !types.is_empty() => return Ok(Some(types)),
-            Err(e) if !is_denied(e.code()) => {
-                return Err(with_setup_hint(e.into(), MSSQL_CDC_HINT));
+        match self.session.sets(&sql) {
+            Ok(sets) => {
+                let types = seen_types(&sets, &self.relation)?;
+                if !types.is_empty() {
+                    return Ok(Some(types));
+                }
             }
-            Ok(_) | Err(_) => {}
+            Err(e) if is_denied(e.code()) => {
+                refuse_unlisted_computed(&mut self.session, &self.relation)?;
+            }
+            Err(e) => return Err(with_setup_hint(e.into(), MSSQL_CDC_HINT)),
         }
         self.types.unread = true;
         log::warn!(target: "rivet::source::mssql::cdc", "{}", crate::mssql::capture_lag::unread_warning(&self.relation.schema, &self.relation.table));
@@ -1090,8 +1176,7 @@ impl MssqlChangeStream {
     /// Poll ONE **bounded batch** of the change table into `held`.
     fn fill(&mut self) -> Result<()> {
         self.refuse_grants_moved()?;
-        let sql = self.window.poll_sql(&self.relation.capture_instance);
-        let rows = self.read_settled(&sql)?;
+        let rows = self.read_settled()?;
         self.refuse_a_partition_switch()?;
         let mut max_lsn: Option<String> = None;
         let mut batch =
@@ -1907,6 +1992,7 @@ mod tests {
     fn fill_sql_bounded_pins_max_and_daemon_chases_it() {
         let bounded = fill_sql(Poll {
             ci: "dbo_orders",
+            columns: "*",
             from_expr: "sys.fn_cdc_get_min_lsn('dbo_orders')",
             batch: 500,
             bound: Some("0000002f000004d80005"),
@@ -1924,6 +2010,7 @@ mod tests {
 
         let daemon = fill_sql(Poll {
             ci: "dbo_orders",
+            columns: "*",
             from_expr: "sys.fn_cdc_increment_lsn(0xabcd)",
             batch: 500,
             bound: None,
@@ -1939,6 +2026,7 @@ mod tests {
     fn a_position_below_the_low_watermark_always_reaches_the_refusal() {
         let sql = fill_sql(Poll {
             ci: "dbo_orders",
+            columns: "*",
             from_expr: "sys.fn_cdc_increment_lsn(0xabcd)",
             batch: 500,
             bound: None,
@@ -2258,11 +2346,11 @@ mod window_tests {
             batch_limit: 7,
             exhausted: false,
         };
-        let first = window.poll_sql("dbo_t");
+        let first = window.poll_sql("dbo_t", "*");
         assert!(first.contains("sys.fn_cdc_get_min_lsn('dbo_t')"), "{first}");
         assert!(first.contains("0x0f") && first.contains('7'), "{first}");
         window.advance(Some("0a".into()));
-        let next = window.poll_sql("dbo_t");
+        let next = window.poll_sql("dbo_t", "*");
         assert!(next.contains("sys.fn_cdc_increment_lsn(0x0a)"), "{next}");
         assert!(!window.exhausted);
         window.advance(None);
