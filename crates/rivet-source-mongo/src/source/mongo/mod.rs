@@ -15,12 +15,13 @@ use mongodb::options::{ClientOptions, CollectionOptions, ReadConcern};
 use tokio::runtime::Runtime;
 
 use crate::config::{MongoConfig, MongoJsonMode, MongoReadConcern, TlsConfig};
-use crate::error::Result;
+use crate::error::{Result, UnreachableKind};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::{BatchSink, CursorEdge, ExportRequest, Source};
 use crate::sql::TableName;
 use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
+use crate::unreachable::DialFailure;
 
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
@@ -75,8 +76,9 @@ impl MongoSession {
                 .enable_all()
                 .build(),
         )?;
-        let failed_heartbeat = Arc::new(std::sync::Mutex::new(None));
-        let heartbeat = Arc::clone(&failed_heartbeat);
+        let heartbeat = KeptHeartbeat::default();
+        let kept = Arc::clone(&heartbeat);
+        let mut heard = Heartbeat::default();
         let (client, db) = rt
             .block_on(async {
                 let mut opts = ClientOptions::parse(url)
@@ -86,7 +88,7 @@ impl MongoSession {
                 if let Some(cfg) = tls {
                     opts.tls = Some(tls_to_mongo(cfg));
                 }
-                opts.sdam_event_handler = Some(keep_failed_heartbeat(heartbeat));
+                opts.sdam_event_handler = Some(keep_heartbeat(kept));
                 let db = opts.default_database.clone().ok_or_else(|| {
                     crate::error::coded(
                         crate::error::codes::CONFIG_SOURCE_URL_INVALID,
@@ -95,21 +97,20 @@ impl MongoSession {
                     )
                 })?;
                 let client = Client::with_options(opts).or_code(&codes::SOURCE_QUERY_FAILED)?;
-                client
-                    .database(&db)
-                    .run_command(doc! { "ping": 1 })
-                    .await
-                    .or_code(&codes::SOURCE_QUERY_FAILED)?;
+                let pinged = client.database(&db).run_command(doc! { "ping": 1 }).await;
+                heard = told_so_far(&heartbeat);
+                pinged.or_code(&codes::SOURCE_QUERY_FAILED)?;
                 Ok::<_, anyhow::Error>((client, db))
             })
             .map_err(|e| {
-                let seen = failed_heartbeat
-                    .lock()
-                    .ok()
-                    .and_then(|mut kept| kept.take());
-                let met = match seen {
-                    Some(cause) => met_by_heartbeat(url, is_tls_on(tls), &cause),
-                    None => crate::unreachable::met_at_dial(url, &e),
+                let met = match heard {
+                    Heartbeat::Failed(cause) => met_by_heartbeat(url, is_tls_on(tls), &cause),
+                    Heartbeat::Unheard if is_server_selection(&e) => {
+                        Some(DialFailure::Unreachable(UnreachableKind::NoAnswer))
+                    }
+                    Heartbeat::Unheard | Heartbeat::Answered => {
+                        crate::unreachable::met_at_dial(url, &e)
+                    }
                 };
                 crate::source::describe_connect_met(url, e, met)
             })?;
@@ -128,20 +129,51 @@ impl MongoSession {
     }
 }
 
-/// The last heartbeat the driver could not complete: server selection reports it as text only.
-type FailedHeartbeat = Arc<std::sync::Mutex<Option<mongodb::error::Error>>>;
+/// What the driver's heartbeats told of the server: server selection reports it as text only.
+#[derive(Default)]
+enum Heartbeat {
+    /// None completed or failed yet.
+    #[default]
+    Unheard,
+    /// One was answered and none failed.
+    Answered,
+    /// The driver's error of the last one that failed.
+    Failed(mongodb::error::Error),
+}
 
-/// A handler that keeps the driver's error of the last failed heartbeat in `slot`.
-fn keep_failed_heartbeat(
-    slot: FailedHeartbeat,
+/// The slot the driver's event handler and the session share.
+type KeptHeartbeat = Arc<std::sync::Mutex<Heartbeat>>;
+
+/// What the heartbeats told until now; read while the client lives, because dropping it fails the heartbeat under way.
+fn told_so_far(heartbeat: &KeptHeartbeat) -> Heartbeat {
+    heartbeat
+        .lock()
+        .map(|mut kept| std::mem::take(&mut *kept))
+        .unwrap_or_default()
+}
+
+/// A handler that keeps in `slot` what the heartbeats told.
+fn keep_heartbeat(
+    slot: KeptHeartbeat,
 ) -> mongodb::event::EventHandler<mongodb::event::sdam::SdamEvent> {
+    use mongodb::event::sdam::SdamEvent;
     mongodb::event::EventHandler::callback(move |event| {
-        if let mongodb::event::sdam::SdamEvent::ServerHeartbeatFailed(failed) = event
-            && let Ok(mut kept) = slot.lock()
+        let Ok(mut kept) = slot.lock() else { return };
+        if let SdamEvent::ServerHeartbeatFailed(failed) = event {
+            *kept = Heartbeat::Failed(failed.failure);
+        } else if matches!(event, SdamEvent::ServerHeartbeatSucceeded(_))
+            && matches!(*kept, Heartbeat::Unheard)
         {
-            *kept = Some(failed.failure);
+            *kept = Heartbeat::Answered;
         }
     })
+}
+
+/// Whether the driver gave up waiting for a server it could use.
+fn is_server_selection(err: &anyhow::Error) -> bool {
+    err.chain()
+        .filter_map(|link| link.downcast_ref::<mongodb::error::Error>())
+        .any(|e| matches!(&*e.kind, mongodb::error::ErrorKind::ServerSelection { .. }))
 }
 
 /// Whether the session's connections are opened under TLS.
@@ -149,18 +181,21 @@ fn is_tls_on(tls: Option<&TlsConfig>) -> bool {
     tls.is_some_and(|cfg| matches!(tls_to_mongo(cfg), mongodb::options::Tls::Enabled(_)))
 }
 
-/// What the dial met, by the driver's error of its failed heartbeat: under TLS a peer that closes before its first answer failed the handshake.
-fn met_by_heartbeat(
-    url: &str,
-    tls: bool,
-    cause: &mongodb::error::Error,
-) -> Option<crate::unreachable::DialFailure> {
-    use std::io::ErrorKind::{InvalidData, UnexpectedEof};
-    if tls
-        && let mongodb::error::ErrorKind::Io(io) = &*cause.kind
-        && matches!(io.kind(), InvalidData | UnexpectedEof)
-    {
-        return Some(crate::unreachable::DialFailure::Tls);
+/// What the dial met, by the driver's error of its failed heartbeat: a peer that closes before its first answer gave none, and under TLS failed the handshake.
+fn met_by_heartbeat(url: &str, tls: bool, cause: &mongodb::error::Error) -> Option<DialFailure> {
+    use std::io::ErrorKind::{
+        BrokenPipe, ConnectionAborted, ConnectionReset, InvalidData, UnexpectedEof,
+    };
+    if let mongodb::error::ErrorKind::Io(io) = &*cause.kind {
+        if tls && matches!(io.kind(), InvalidData | UnexpectedEof) {
+            return Some(DialFailure::Tls);
+        }
+        if matches!(
+            io.kind(),
+            UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe
+        ) {
+            return Some(DialFailure::Unreachable(UnreachableKind::NoAnswer));
+        }
     }
     crate::unreachable::met_by_driver(url, cause)
 }
@@ -1143,11 +1178,14 @@ mod fake_server;
 mod tests {
     use super::*;
 
-    /// A connection closed before its first answer is a failed handshake under TLS alone, and a refused one is told by its kind.
+    /// A connection closed before its first answer is a failed handshake under TLS alone and no answer without it; a refused one is told by its kind.
     #[test]
     fn a_failed_heartbeat_is_a_handshake_only_under_tls() {
-        use crate::unreachable::DialFailure;
-        use std::io::ErrorKind::{ConnectionRefused, UnexpectedEof};
+        use crate::error::UnreachableKind::{NoAnswer, Refused};
+        use std::io::ErrorKind::{
+            BrokenPipe, ConnectionAborted, ConnectionRefused, ConnectionReset, InvalidData,
+            UnexpectedEof,
+        };
         let met = |tls: Option<&TlsConfig>, kind: std::io::ErrorKind| {
             let cause = mongodb::error::Error::from(std::io::Error::from(kind));
             met_by_heartbeat(
@@ -1158,9 +1196,46 @@ mod tests {
         };
         let on = TlsConfig::default();
         assert_eq!(met(Some(&on), UnexpectedEof), Some(DialFailure::Tls));
-        assert_eq!(met(None, UnexpectedEof), None);
-        let refused = met(Some(&on), ConnectionRefused);
-        assert!(matches!(refused, Some(DialFailure::Unreachable(_))));
+        assert_eq!(met(None, InvalidData), None);
+        let unreachable = |kind| Some(DialFailure::Unreachable(kind));
+        assert_eq!(met(None, UnexpectedEof), unreachable(NoAnswer));
+        for tls in [None, Some(&on)] {
+            for cut in [ConnectionReset, ConnectionAborted, BrokenPipe] {
+                assert_eq!(met(tls, cut), unreachable(NoAnswer), "{cut:?}");
+            }
+            assert_eq!(met(tls, ConnectionRefused), unreachable(Refused));
+        }
+    }
+
+    /// A server that keeps silent or only hangs up gave no answer; one that answered and does not fit the URL did.
+    #[test]
+    fn a_server_that_says_nothing_gave_no_answer() {
+        let said = |url: &str| {
+            let err = MongoSession::connect(url, None).err().expect("no session");
+            crate::error::assert_coded(&err, codes::SOURCE_CONNECT_FAILED.id, 2);
+            format!("{err:#}")
+        };
+        let silent = crate::test_stub::bind();
+        let port = silent.local_addr().unwrap().port();
+        let url = format!("mongodb://127.0.0.1:{port}/db?serverSelectionTimeoutMS=500");
+        let no_answer = format!("no answer from 127.0.0.1:{port}");
+        assert!(said(&url).contains(&no_answer));
+        std::thread::spawn(move || while silent.accept().is_ok() {});
+        assert!(said(&url).contains(&no_answer));
+        let fake = fake_server::FakeMongo::serving(&[1; 16], Vec::new());
+        let url = fake.url("db").replace("TimeoutMS=5000", "TimeoutMS=500");
+        let answered = said(&format!("{url}&replicaSet=other"));
+        assert!(!answered.contains("no answer from"), "{answered}");
+    }
+
+    /// A URL the driver cannot parse is refused before any server is asked, so nothing says a server gave no answer.
+    #[test]
+    fn a_url_the_driver_refuses_is_not_a_silent_server() {
+        let url = "mongodb://127.0.0.1:1/db?serverSelectionTimeoutMS=300&maxPoolSize=x";
+        let err = MongoSession::connect(url, None).err().expect("no session");
+        let said = format!("{err:#}");
+        assert!(said.contains("maxpoolsize"), "{said}");
+        assert!(!said.contains("no answer from"), "{said}");
     }
 
     /// A page starts after its cursor; an edge read takes one document, at the cursor or the newest.
