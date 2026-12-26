@@ -2059,8 +2059,11 @@ mod setup_hint_doc_pointers {
     /// The refusal of an unreadable log carries its code, what the login lacks, and the hint without its "if this is".
     #[test]
     fn an_unreadable_log_names_what_the_login_lacks() {
-        for hint in [super::MYSQL_CDC_HINT, super::MONGO_CDC_HINT] {
-            let refused = super::log_unreadable("x", "no right", hint);
+        for hint in [
+            crate::source::cdc::MYSQL_CDC_HINT,
+            crate::source::cdc::MONGO_CDC_HINT,
+        ] {
+            let refused = crate::source::cdc::log_unreadable("x", "no right", hint);
             assert_eq!(
                 crate::error::code_of(&refused),
                 Some(crate::error::codes::SOURCE_CDC_PREREQUISITE)

@@ -1239,7 +1239,7 @@ fn enter_the_root(conn: &Connection, con_name: &str) -> Result<()> {
     }
     let switched = conn.execute("ALTER SESSION SET CONTAINER = CDB$ROOT", &[]);
     switched.map(drop).ora().map_err(|e| {
-        if super::privilege_denied(&e) {
+        if crate::source::oracle::privilege_denied(&e) {
             crate::source::cdc::log_unreadable(
                 "oracle",
                 &format!("{e:#}"),

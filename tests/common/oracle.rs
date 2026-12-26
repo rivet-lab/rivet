@@ -176,12 +176,12 @@ impl OracleUser {
 
     /// A login of the pluggable database.
     pub fn create(prefix: &str, table: &str) -> Self {
-        Self::made(super::unique_name(prefix), ora_system_exec, table)
+        Self::made(crate::common::unique_name(prefix), ora_system_exec, table)
     }
 
     /// A common login, one that may be granted the rights to mine the redo.
     pub fn common(prefix: &str, table: &str) -> Self {
-        let name = format!("c##{}", super::unique_name(prefix));
+        let name = format!("c##{}", crate::common::unique_name(prefix));
         let user = Self::made(name, ora_root_exec, table);
         ora_root_exec(&format!(
             "GRANT CREATE SESSION, SET CONTAINER TO {} CONTAINER = ALL",

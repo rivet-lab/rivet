@@ -70,7 +70,7 @@ impl EngineInterface for MongoEngine {
         _capture_instance: Option<&str>,
         columns_from_grants: bool,
     ) -> Result<()> {
-        super::cdc::refuse_an_unreadable_log(url, tls)?;
+        crate::source::mongo::cdc::refuse_an_unreadable_log(url, tls)?;
         if columns_from_grants {
             super::column_grants::resolve_for_tables(url, tls, tables).map(|_| ())
         } else {

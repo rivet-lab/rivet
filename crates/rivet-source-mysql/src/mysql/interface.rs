@@ -92,7 +92,9 @@ impl EngineInterface for MysqlEngine {
                 Some(pos) => super::cdc::MysqlChangeStream::refuse_a_lost_position(
                     at.url, at.tls, &pos, ckpt,
                 ),
-                None => super::cdc::MysqlChangeStream::refuse_an_unknown_start(at.url, at.tls),
+                None => {
+                    crate::mysql::cdc::MysqlChangeStream::refuse_an_unknown_start(at.url, at.tls)
+                }
             }
         })
     }
