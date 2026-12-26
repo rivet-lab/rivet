@@ -41,8 +41,8 @@ fn mongo_wrong_password_fails_loud_and_writes_nothing() {
     let rig = Rig::mongo_batch("t").source_url(bad);
     let err = rig.run_expect_fail().to_lowercase();
     assert!(
-        err.contains("auth") || err.contains("scram") || err.contains("unauthorized"),
-        "the failure must NAME authentication, not a generic timeout: {err}"
+        err.contains("127.0.0.1:27020 refused the login"),
+        "the failure must NAME the refused login, not a generic timeout: {err}"
     );
     let parts = std::fs::read_dir(rig.out_dir())
         .map(|d| {
