@@ -931,50 +931,68 @@ fn captured_relation(cfg: &str) -> Vec<crate::sql::NamePart> {
     parts.into_iter().map(exact).collect()
 }
 
-/// The read of the owner each name of `relations` is found under, a synonym followed to the object it stands for, joined by `CHR(31)` in their order (empty for a name that finds nothing); `None` when nothing is asked.
-fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>]) -> Option<String> {
-    let lit = |part: &crate::sql::NamePart| {
-        let name = match part.quoted {
-            true => part.name.clone(),
-            false => part.name.to_uppercase(),
-        };
-        format!("'{}'", name.replace('\'', "''"))
-    };
-    let reads: Vec<String> = relations
-        .iter()
-        .map(|name| {
-            let (owner, table, public) = match name.as_slice() {
-                [table] => (
-                    "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')".to_string(),
-                    lit(table),
-                    true,
-                ),
-                [owner, table] => (lit(owner), lit(table), false),
-                _ => return "NULL".to_string(),
-            };
-            let synonym = |of: &str| {
-                format!(
-                    "(SELECT MIN(s.table_owner || NVL2(s.db_link, '@' || s.db_link, '') || CHR(30) || b.object_id) \
-                     FROM all_synonyms s LEFT JOIN all_objects b ON b.owner = s.table_owner \
-                     AND b.object_name = s.table_name AND b.object_type = 'TABLE' AND s.db_link IS NULL \
-                     WHERE s.owner = {of} AND s.synonym_name = {table})"
-                )
-            };
-            let public = if public {
-                format!(", {}", synonym("'PUBLIC'"))
-            } else {
-                String::new()
-            };
-            format!(
-                "COALESCE((SELECT NVL2(MIN(o.owner), MIN(o.owner) || CHR(30) \
-                 || MAX(DECODE(o.object_type, 'TABLE', o.object_id)), NULL) FROM all_objects o WHERE o.owner = {owner} \
-                 AND o.object_name = {table} \
-                 AND o.object_type IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW')), {}{public})",
-                synonym(&owner)
-            )
+/// Rows of a catalog read, every cell as text.
+type TextRows = Vec<Vec<Option<String>>>;
+
+/// Every row of the catalog read `sql` about the table `:tab` of `:own` (`None` is the session's schema); the names are bound, so the server parses one statement however many tables are asked.
+fn rows_about(conn: &Connection, sql: &str, owner: Option<&str>, table: &str) -> Result<TextRows> {
+    text_rows(
+        conn.query_named(sql, &[("own", &owner), ("tab", &table)])
+            .ora()?,
+    )
+}
+
+/// Every row of `cursor`, each cell as text.
+fn text_rows(cursor: oracledb::Cursor) -> Result<TextRows> {
+    let n = cursor.columns().len();
+    cursor
+        .map(|r| {
+            let r = r.ora()?;
+            (0..n).map(|i| r.get::<Option<String>>(i).ora()).collect()
         })
-        .collect();
-    (!reads.is_empty()).then(|| format!("SELECT {} FROM dual", reads.join(" || CHR(31) || ")))
+        .collect()
+}
+
+/// The columns of a table's primary (`P`) and foreign (`R`) keys as `(kind, column)`; one text for every caller, because the server spends most of a second parsing any read of `all_constraints`.
+const KEYS_SQL: &str = "SELECT c.constraint_type, cc.column_name \
+     FROM all_constraints c JOIN all_cons_columns cc \
+       ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name \
+     WHERE c.constraint_type IN ('P', 'R') AND c.table_name = :tab \
+       AND c.owner = NVL(:own, SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')) \
+     ORDER BY cc.position";
+
+/// The owner (`None` for a bare name) and table of `name` as the catalog spells them; `None` for a name of more parts.
+fn owner_and_table(name: &[crate::sql::NamePart]) -> Option<(Option<String>, String)> {
+    let spelled = |part: &crate::sql::NamePart| match part.quoted {
+        true => part.name.clone(),
+        false => part.name.to_uppercase(),
+    };
+    match name {
+        [table] => Some((None, spelled(table))),
+        [owner, table] => Some((Some(spelled(owner)), spelled(table))),
+        [] | [_, _, _, ..] => None,
+    }
+}
+
+/// The read of the owner a table is found under, a synonym followed to the object it stands for; a bare name is looked up among the public synonyms last.
+fn schema_of_sql() -> String {
+    let synonym = |of: &str| {
+        format!(
+            "(SELECT MIN(s.table_owner || NVL2(s.db_link, '@' || s.db_link, '') || CHR(30) || b.object_id) \
+             FROM all_synonyms s LEFT JOIN all_objects b ON b.owner = s.table_owner \
+             AND b.object_name = s.table_name AND b.object_type = 'TABLE' AND s.db_link IS NULL \
+             WHERE s.owner = {of} AND s.synonym_name = :tab)"
+        )
+    };
+    let owner = "NVL(:own, SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA'))";
+    format!(
+        "SELECT COALESCE((SELECT NVL2(MIN(o.owner), MIN(o.owner) || CHR(30) \
+         || MAX(DECODE(o.object_type, 'TABLE', o.object_id)), NULL) FROM all_objects o WHERE o.owner = {owner} \
+         AND o.object_name = :tab \
+         AND o.object_type IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW')), {}, {}) FROM dual",
+        synonym(owner),
+        synonym("NVL2(:own, NULL, 'PUBLIC')")
+    )
 }
 
 impl Catalog for OracleSource {
@@ -1001,15 +1019,15 @@ impl Catalog for OracleSource {
     }
 
     fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
-        let (owner, name) = crate::sql::oracle_catalog_preds(table);
-        let sql = format!(
-            "SELECT cc.column_name \
-             FROM all_constraints c JOIN all_cons_columns cc \
-               ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name \
-             WHERE c.constraint_type = 'P' AND c.table_name = {name} AND c.owner = {owner} \
-             ORDER BY cc.position"
-        );
-        Ok(crate::source::non_empty_keys(self.query_list(&sql)?))
+        let Some((owner, name)) = owner_and_table(&captured_relation(table.as_written())) else {
+            return Ok(None);
+        };
+        let key = rows_about(&self.conn, KEYS_SQL, owner.as_deref(), &name)?
+            .into_iter()
+            .filter(|r| r.first().is_some_and(|kind| kind.as_deref() == Some("P")))
+            .filter_map(|r| r.into_iter().nth(1).flatten())
+            .collect();
+        Ok(crate::source::non_empty_keys(key))
     }
 
     fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>> {
@@ -1071,11 +1089,18 @@ impl Catalog for OracleSource {
         &mut self,
         relations: &[Vec<crate::sql::NamePart>],
     ) -> Result<Vec<Option<crate::sql::FoundRelation>>> {
-        let Some(sql) = schemas_of_sql(relations) else {
-            return Ok(Vec::new());
-        };
-        let found = self.query_scalar(&sql)?.unwrap_or_default();
-        Ok(crate::sql::answers_of(&found))
+        let sql = schema_of_sql();
+        relations
+            .iter()
+            .map(|name| {
+                let Some((owner, table)) = owner_and_table(name) else {
+                    return Ok(None);
+                };
+                let rows = rows_about(&self.conn, &sql, owner.as_deref(), &table)?;
+                let found = rows.into_iter().flatten().flatten().next();
+                Ok(found.and_then(|f| crate::sql::answers_of(&f).pop().flatten()))
+            })
+            .collect()
     }
 }
 
@@ -1351,27 +1376,22 @@ fn introspect_oracle_on(
 
 #[cfg(test)]
 mod tests {
-    use super::{SeekBind, SeekKey, described_columns, schemas_of_sql, seek_bind};
+    use crate::source::oracle::{SeekBind, SeekKey, described_columns, owner_and_table, seek_bind};
 
-    /// A bare name is looked up in the session's schema and then among the public synonyms, a qualified one under its owner alone, unquoted parts in upper case.
+    /// A bare name has no owner, a qualified one its own, unquoted parts in upper case; a name of three parts is not asked.
     #[test]
-    fn the_schema_read_asks_for_each_name_of_the_query() {
+    fn the_schema_read_binds_each_name_of_the_query() {
         let names = crate::sql::relations_read("SELECT * FROM t, hr.\"O'x\", a.b.c");
-        let sql = schemas_of_sql(&names).unwrap();
-        for part in [
-            "o.owner = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') AND o.object_name = 'T'",
-            "s.owner = 'PUBLIC' AND s.synonym_name = 'T'",
-            "o.owner = 'HR' AND o.object_name = 'O''x'",
-            "s.owner = 'HR' AND s.synonym_name = 'O''x'",
-            "MAX(DECODE(o.object_type, 'TABLE', o.object_id))",
-            "b.object_type = 'TABLE' AND s.db_link IS NULL",
-        ] {
-            assert!(sql.contains(part), "{part}: {sql}");
-        }
-        assert_eq!(sql.matches("'PUBLIC'").count(), 1, "{sql}");
-        assert_eq!(sql.matches(" || CHR(31) || ").count(), 2, "{sql}");
-        assert!(sql.ends_with(" || CHR(31) || NULL FROM dual"), "{sql}");
-        assert_eq!(schemas_of_sql(&[]), None);
+        let bound: Vec<_> = names.iter().map(|n| owner_and_table(n)).collect();
+        let own = |s: &str| Some(s.to_string());
+        assert_eq!(
+            bound,
+            [
+                Some((None, "T".to_string())),
+                Some((own("HR"), "O'x".to_string())),
+                None
+            ]
+        );
     }
 
     /// A closed port's error keeps the socket's own reason, which the driver prints as a cause.
