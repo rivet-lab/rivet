@@ -79,7 +79,7 @@ from pathlib import Path
 
 from .shell import Fail, have, main as shell_main, run, tcp_open
 from .duckcli import ARGV as DUCKDB
-from .parquet_content import content_differs, content_self_test, parts_under
+from dev.release_oracle.parquet_content import content_differs, parts_under
 
 # ── the stand this harness talks to ────────────────────────────────────────────
 PG = os.environ.get("RIVET_AB_PG_URL", "postgresql://rivet:rivet@127.0.0.1:5432/rivet")
@@ -633,9 +633,6 @@ def _self_test() -> int:
         want("…and both binaries are run the same number of times",
              invocations.count(str(old)) == invocations.count(str(new)) == RIVET_RUNS_PER_SIDE,
              f"old={invocations.count(str(old))} new={invocations.count(str(new))}")
-
-        # ── a part is compared by its content, never by where its pages are cut ──
-        want(*content_self_test())
 
         # ── 3. every incremental scenario's cursor column is seeded NOT NULL ──
         seen: list[str] = []

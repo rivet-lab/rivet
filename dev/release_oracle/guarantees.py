@@ -25,8 +25,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable, NamedTuple
 
-from dev.pytools import parquet_content
-
+from . import parquet_content
 from .core import Ledger, SkipCause, rivet_bin, run, run_lanes
 
 __all__ = ["verify_flat_rss", "verify_byte_identical_parts"]

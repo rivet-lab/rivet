@@ -42,7 +42,7 @@ def parts_under(root: Path) -> list[str]:
     return sorted(map(str, root.rglob("*.parquet")))
 
 
-def content_self_test() -> tuple[str, bool, str]:
+def self_test() -> None:
     """Equal rows in other bytes are equal; another value, type, duplicate count, column order or footer entry is not."""
     import tempfile
 
@@ -69,4 +69,9 @@ def content_self_test() -> tuple[str, bool, str]:
                 wrong.append(name)
         if content_differs([str(was)], []) is None:
             wrong.append("no part on one side")
-    return "two parts are compared by schema, footer and rows, not by bytes", not wrong, f"{len(cases) + 1} cases; wrong: {wrong}"
+    assert not wrong, f"graded wrong: {wrong}"
+    print(f"parquet_content self-test ok: {len(cases) + 1} cases")
+
+
+if __name__ == "__main__":
+    self_test()
