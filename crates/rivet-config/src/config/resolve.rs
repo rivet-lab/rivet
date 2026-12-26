@@ -47,23 +47,19 @@ fn substitute(
     input: &str,
     mut value_of: impl FnMut(&str) -> crate::error::Result<String>,
 ) -> crate::error::Result<String> {
-    let mut result = input.to_string();
-    let mut search_from = 0;
-    while let Some(rel_start) = result[search_from..].find("${") {
-        let start = search_from + rel_start;
-        let Some(rel_end) = result[start..].find('}') else {
+    let mut result = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some((before, opened)) = rest.split_once("${") {
+        let Some((var_name, after)) = opened.split_once('}') else {
             break;
         };
-        let end = start + rel_end;
-        let var_name = &result[start + 2..end];
-        let value = if var_name.is_empty() {
-            String::new()
-        } else {
-            value_of(var_name)?
-        };
-        result = format!("{}{}{}", &result[..start], value, &result[end + 1..]);
-        search_from = start + value.len();
+        result.push_str(before);
+        if !var_name.is_empty() {
+            result.push_str(&value_of(var_name)?);
+        }
+        rest = after;
     }
+    result.push_str(rest);
     Ok(result)
 }
 

@@ -5,6 +5,7 @@ run-name: Gate hosted half ${{ github.ref_name }} (${{ github.event_name }})
 on:
   schedule:
     - cron: "30 0 * * *"
+    - cron: "0 9 * * *"
   workflow_dispatch:
     inputs:
       sha:

@@ -139,7 +139,9 @@ fn mysql_ckpt_verdict(export: &str, ckpt: MysqlCkpt, logs: &[(String, u64)]) -> 
             None,
         ),
         MysqlCkpt::Loaded { file, pos } => {
-            let Some(idx) = logs.iter().position(|(f, _)| *f == file) else {
+            let retained = logs.iter().skip_while(|(f, _)| *f != file);
+            let sizes: Vec<i64> = retained.map(|(_, size)| size.cast_signed()).collect();
+            let Some((own, newer)) = sizes.split_first() else {
                 return DoctorCheck::new(
                     name,
                     false,
@@ -153,11 +155,7 @@ fn mysql_ckpt_verdict(export: &str, ckpt: MysqlCkpt, logs: &[(String, u64)]) -> 
                     )),
                 );
             };
-            let lag: i64 = (logs[idx].1.cast_signed() - pos.cast_signed()).max(0)
-                + logs[idx + 1..]
-                    .iter()
-                    .map(|(_, s)| s.cast_signed())
-                    .sum::<i64>();
+            let lag: i64 = (own - pos.cast_signed()).max(0) + newer.iter().sum::<i64>();
             DoctorCheck::new(
                 name,
                 true,

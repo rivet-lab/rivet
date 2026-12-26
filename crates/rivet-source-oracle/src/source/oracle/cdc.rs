@@ -182,7 +182,8 @@ pub(crate) fn decode(kind: ColKind, text: &str) -> std::result::Result<RivetValu
             let (wall, offset) = text.trim().rsplit_once(' ').ok_or_else(bad)?;
             let wall = parse_datetime(wall).ok_or_else(bad)?;
             let secs = parse_offset(offset).ok_or_else(bad)?;
-            RivetValue::DateTime(wall - chrono::Duration::seconds(secs))
+            let utc = wall.checked_sub_signed(chrono::Duration::seconds(secs));
+            RivetValue::DateTime(utc.ok_or_else(bad)?)
         }
         ColKind::Text => RivetValue::Bytes(text.as_bytes().to_vec()),
         ColKind::Raw => RivetValue::Bytes(decode_hex(text.trim()).ok_or_else(bad)?),
@@ -191,13 +192,21 @@ pub(crate) fn decode(kind: ColKind, text: &str) -> std::result::Result<RivetValu
             let (wall, offset) = text.trim().rsplit_once(' ').ok_or_else(bad)?;
             let wall = stamp_fields(wall).ok_or_else(bad)?;
             let secs = parse_offset(offset).ok_or_else(bad)?;
-            wall.minus_seconds(secs).text()
+            wall.minus_seconds(secs).ok_or_else(bad)?.text()
         }
         ColKind::RawText => {
             decode_hex(text.trim()).ok_or_else(bad)?;
             RivetValue::Bytes(text.trim().to_ascii_uppercase().into_bytes())
         }
     })
+}
+
+/// The number of kinds `text` reads as a value of, for the fuzz target.
+pub fn read_any_text(text: &str) -> usize {
+    ColKind::ALL
+        .into_iter()
+        .filter(|kind| decode(*kind, text).is_ok())
+        .count()
 }
 
 /// The plain fields of a mined date or timestamp, on Oracle's own calendar (Julian before 1582-10-15, no year 0).
@@ -261,18 +270,26 @@ impl StampFields {
         )
     }
 
-    /// These fields `secs` earlier, a time-zone offset of less than one day.
-    fn minus_seconds(self, secs: i64) -> Self {
+    /// These fields `secs` earlier, a time-zone offset of less than one day; `None` when that is another day and these fields name none.
+    fn minus_seconds(self, secs: i64) -> Option<Self> {
         let moved = self.second_of_day - secs;
         let day = match moved.div_euclid(86_400) {
             0 => self,
+            _ if !self.is_a_day() => return None,
             ..0 => self.day_before(),
             _ => self.day_after(),
         };
-        Self {
+        Some(Self {
             second_of_day: moved.rem_euclid(86_400),
             ..day
-        }
+        })
+    }
+
+    /// Whether the year, month and day are a day of Oracle's calendar.
+    fn is_a_day(self) -> bool {
+        (-99_999..=99_999).contains(&self.year)
+            && (1..=12).contains(&self.month)
+            && (1..=days_in_month(self.year, self.month)).contains(&self.day)
     }
 
     /// The next day of Oracle's calendar, which goes from 1582-10-04 to 1582-10-15 and from year -1 to year 1.
@@ -341,6 +358,9 @@ fn decode_hex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// The largest power of ten of a mined NUMBER, which holds 1E-130 to 9.99E+125 in up to 40 digits.
+const MAX_NUMBER_EXPONENT: u64 = 170;
+
 /// Oracle's number text (`-.5`, `1.0E+125`) in the plain form the batch export writes (`-0.5`, `1` and 125 zeros).
 pub(crate) fn canonical_number(text: &str) -> Option<String> {
     let t = text.trim();
@@ -352,6 +372,9 @@ pub(crate) fn canonical_number(text: &str) -> Option<String> {
         Some((m, e)) => (m, e.parse::<i64>().ok()?),
         None => (t, 0),
     };
+    if exp.unsigned_abs() > MAX_NUMBER_EXPONENT {
+        return None;
+    }
     let (int, frac) = mant.split_once('.').unwrap_or((mant, ""));
     if int.is_empty() && frac.is_empty()
         || !int.bytes().chain(frac.bytes()).all(|b| b.is_ascii_digit())
@@ -418,15 +441,15 @@ pub(crate) fn parse_datetime(text: &str) -> Option<NaiveDateTime> {
     dt.checked_add_signed(chrono::Duration::nanoseconds(nanos.into()))
 }
 
-/// `+HH:MM` / `-HH:MM` as seconds east of UTC.
+/// `+HH:MM` / `-HH:MM` as seconds east of UTC, less than one day.
 fn parse_offset(text: &str) -> Option<i64> {
-    let (sign, rest) = match text.as_bytes().first()? {
-        b'+' => (1, &text[1..]),
-        b'-' => (-1, &text[1..]),
-        _ => return None,
+    let (sign, rest) = match text.strip_prefix('-') {
+        Some(rest) => (-1i64, rest),
+        None => (1, text.strip_prefix('+')?),
     };
     let (h, m) = rest.split_once(':')?;
-    Some(sign * (h.parse::<i64>().ok()? * 3600 + m.parse::<i64>().ok()? * 60))
+    let (h, m) = (h.parse::<u8>().ok()?, m.parse::<u8>().ok()?);
+    (h < 24 && m < 60).then(|| sign * (i64::from(h) * 3600 + i64::from(m) * 60))
 }
 
 /// The database a checkpoint belongs to; the container fields are empty on a non-CDB.
@@ -639,7 +662,12 @@ pub(crate) fn plan_logs(
     }
     let mut out = Vec::new();
     for (thread, files) in threads {
-        let oldest = &files[0];
+        let oldest = files.first().ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+                format!("oracle cdc: thread {thread} was listed with no redo log"),
+            )
+        })?;
         if oldest.first > start {
             return Err(log_gap(format!(
                 "oracle cdc: the oldest redo log still available for thread {thread} starts at SCN \
@@ -649,14 +677,14 @@ pub(crate) fn plan_logs(
                 crate::source::cdc::checkpoint_identity::RECOVER
             )));
         }
-        for w in files.windows(2) {
-            if w[1].sequence != w[0].sequence + 1 {
+        for [older, newer] in files.array_windows() {
+            if newer.sequence != older.sequence + 1 {
                 return Err(log_gap(format!(
                     "oracle cdc: redo sequence {} of thread {thread} is missing (have {} then {}) — \
                      the changes it held are LOST to this stream. Restore the archived log, or: {}",
-                    w[0].sequence + 1,
-                    w[0].sequence,
-                    w[1].sequence,
+                    older.sequence + 1,
+                    older.sequence,
+                    newer.sequence,
                     crate::source::cdc::checkpoint_identity::RECOVER
                 )));
             }
@@ -967,11 +995,15 @@ fn refuse_unmineable_rows(
     rows: &[Vec<Option<String>>],
     major: u32,
 ) -> Result<(String, String, Vec<CatalogColumn>)> {
-    let cell = |r: &Vec<Option<String>>, i: usize| r[i].clone().unwrap_or_default();
-    let (owner, table) = (cell(&rows[0], 0), cell(&rows[0], 1));
+    let [Some(owner), Some(table), ..] = rows.first().map_or(&[][..], Vec::as_slice) else {
+        crate::rivet_bail!(
+            crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+            "oracle cdc: the catalog answered no owner and table name for a captured table"
+        );
+    };
     let catalog: Vec<CatalogColumn> = rows.iter().map(|r| catalog_column(r)).collect();
-    refuse_unmineable(&owner, &table, &catalog, major)?;
-    Ok((owner, table, catalog))
+    refuse_unmineable(owner, table, &catalog, major)?;
+    Ok((owner.clone(), table.clone(), catalog))
 }
 
 /// Refuse `configured` when LogMiner cannot capture it whole, asked through the catalog reads of `read`; a table the catalog does not show is left to the run.
@@ -1232,19 +1264,34 @@ fn none_when_denied(read: Result<Option<String>>) -> Result<Option<String>> {
     }
 }
 
+/// Switch a session of the pluggable database `con_name` to the root; a database without containers has none.
+fn enter_the_root(conn: &Connection, con_name: &str) -> Result<()> {
+    if con_name.is_empty() {
+        return Ok(());
+    }
+    let switched = conn.execute("ALTER SESSION SET CONTAINER = CDB$ROOT", &[]);
+    switched.map(drop).ora().map_err(|e| {
+        if crate::source::oracle::privilege_denied(&e) {
+            crate::source::cdc::log_unreadable(
+                "oracle",
+                &format!("{e:#}"),
+                crate::source::cdc::ORACLE_CDC_HINT,
+            )
+        } else {
+            e.context(
+                "oracle cdc: the capture user must be a COMMON user (C##…) with SET \
+                 CONTAINER, LOGMINING and EXECUTE_CATALOG_ROLE granted CONTAINER=ALL",
+            )
+        }
+    })
+}
+
 /// Switch to the root and read the database identity; refuse a source that cannot be mined.
 fn root_identity(conn: &Connection, con_name: String, con_dbid: String) -> Result<OraIdentity> {
     let mut incarnation = None;
     if !con_name.is_empty() {
         incarnation = pdb_incarnation(conn)?;
-        conn.execute("ALTER SESSION SET CONTAINER = CDB$ROOT", &[])
-            .ora()
-            .map_err(|e| {
-                e.context(
-                    "oracle cdc: the capture user must be a COMMON user (C##…) with SET \
-                     CONTAINER, LOGMINING and EXECUTE_CATALOG_ROLE granted CONTAINER=ALL",
-                )
-            })?;
+        enter_the_root(conn, &con_name)?;
     }
     let r = rows(
         conn,
@@ -1446,23 +1493,19 @@ fn contents_select(tables: &[Captured]) -> Vec<String> {
             .collect();
         format!("CASE{arms} END")
     };
-    let mut select = vec![String::new(); presence_slot(slots)];
-    for (slot, fixed) in select.iter_mut().zip(FIXED_COLUMNS) {
-        *slot = fixed.into();
-    }
+    let mut select: Vec<String> = FIXED_COLUMNS.map(String::from).into();
     for j in 0..slots {
-        select[presence_slot(j)] = per_slot(j, &|s| {
+        select.push(per_slot(j, &|s| {
             format!(
                 "TO_CHAR(SYS.DBMS_LOGMNR.COLUMN_PRESENT(REDO_VALUE, {s}) * 2 \
                  + SYS.DBMS_LOGMNR.COLUMN_PRESENT(UNDO_VALUE, {s}))"
             )
-        });
-        select[value_slot(j, Side::Redo)] = per_slot(j, &|s| {
-            format!("SYS.DBMS_LOGMNR.MINE_VALUE(REDO_VALUE, {s})")
-        });
-        select[value_slot(j, Side::Undo)] = per_slot(j, &|s| {
-            format!("SYS.DBMS_LOGMNR.MINE_VALUE(UNDO_VALUE, {s})")
-        });
+        }));
+        for side in ["REDO_VALUE", "UNDO_VALUE"] {
+            select.push(per_slot(j, &|s| {
+                format!("SYS.DBMS_LOGMNR.MINE_VALUE({side}, {s})")
+            }));
+        }
     }
     select
 }
@@ -1729,6 +1772,7 @@ impl OracleChangeStream {
         };
         let low_water = low_water_here(&conn)?;
         let identity = root_identity(&conn, con_name, con_dbid)?;
+        refuse_an_unreadable_log(&conn)?;
         let frontier = pin_frontier(&conn, low_water)?;
         let from = match Position::load(checkpoint)? {
             Some(pos) => resumed_from(&pos, checkpoint, &identity)?,
@@ -2026,8 +2070,16 @@ impl OracleChangeStream {
         .position();
         let mut slots: Vec<Option<ChangeEvent>> =
             group.into_iter().map(|m| Some(m.event)).collect();
-        let mut events: Vec<ChangeEvent> =
-            order.into_iter().filter_map(|i| slots[i].take()).collect();
+        let mut events: Vec<ChangeEvent> = order
+            .into_iter()
+            .map(|i| slots.get_mut(i).and_then(Option::take))
+            .collect::<Option<_>>()
+            .ok_or_else(|| {
+                crate::error::coded(
+                    crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+                    format!("oracle cdc: the changes committed at SCN {commit} were not ordered"),
+                )
+            })?;
         TxnFramer::close_group(&mut events, &pos);
         seeded!(
             "committed-every-event",
@@ -2202,15 +2254,16 @@ pub(crate) fn joins_commit_group(commit: u64, next: u64) -> bool {
 pub(crate) fn commit_group_order(rows: &[(&str, u64)]) -> Vec<usize> {
     let mut run = 0usize;
     let mut keys = Vec::with_capacity(rows.len());
-    for (i, (xid, seq)) in rows.iter().enumerate() {
-        if i > 0 && rows[i - 1].0 != *xid {
+    let mut held = None;
+    for (xid, seq) in rows {
+        if held.replace(xid).is_some_and(|before| before != xid) {
             run += 1;
         }
         keys.push((run, *seq));
     }
-    let mut idx: Vec<usize> = (0..rows.len()).collect();
-    idx.sort_by_key(|&i| keys[i]);
-    idx
+    let mut order: Vec<_> = keys.into_iter().enumerate().collect();
+    order.sort_by_key(|(_, key)| *key);
+    order.into_iter().map(|(i, _)| i).collect()
 }
 
 impl Drop for OracleChangeStream {
@@ -2355,8 +2408,54 @@ pub(crate) fn refuse_unmet_prerequisites(
     tables: &[String],
 ) -> Result<()> {
     let conn = connect(url, tls)?;
-    container(&conn)?;
-    vetted_tables(&conn, tables, None).map(|_| ())
+    let (_, con_name, _) = container(&conn)?;
+    vetted_tables(&conn, tables, None)?;
+    seeded!(
+        "check-skips-the-right-to-read-the-log",
+        Ok(()),
+        enter_the_root(&conn, &con_name).and_then(|()| refuse_an_unreadable_log(&conn))
+    )
+}
+
+/// What the capture reads in the root, as the catalog names it; the login needs a right on each.
+const MINED_WITH: [&str; 8] = [
+    "DBMS_LOGMNR",
+    "V_$ARCHIVED_LOG",
+    "V_$DATABASE",
+    "V_$LOG",
+    "V_$LOGFILE",
+    "V_$LOGMNR_CONTENTS",
+    "V_$LOGMNR_LOGS",
+    "V_$TRANSACTION",
+];
+
+/// What `held` (the objects the login may use and its LOGMINING privilege) lacks to mine the redo.
+fn rights_missing(held: &[String]) -> Vec<&'static str> {
+    let needed = MINED_WITH.into_iter().chain(["LOGMINING"]);
+    needed.filter(|n| !held.iter().any(|h| h == n)).collect()
+}
+
+/// Refuse a login that may not mine in the root, where the session is.
+fn refuse_an_unreadable_log(conn: &Connection) -> Result<()> {
+    let named = MINED_WITH.map(|n| format!("'{n}'")).join(", ");
+    let held = rows(
+        conn,
+        &format!(
+            "SELECT object_name FROM all_objects \
+              WHERE owner = 'SYS' AND object_type IN ('VIEW', 'PACKAGE') AND object_name IN ({named}) \
+             UNION SELECT privilege FROM session_privs WHERE privilege = 'LOGMINING'"
+        ),
+    )?;
+    let held: Vec<String> = held.into_iter().flatten().flatten().collect();
+    let missing = rights_missing(&held);
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(crate::source::cdc::log_unreadable(
+        "oracle",
+        &format!("in CDB$ROOT it lacks {}", missing.join(", ")),
+        crate::source::cdc::ORACLE_CDC_HINT,
+    ))
 }
 
 pub(crate) fn pin_checkpoint_at_current(
@@ -2374,6 +2473,21 @@ pub(crate) fn pin_checkpoint_at_current(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Each right the capture mines with is missed by its own name, and a login that holds them all lacks nothing.
+    #[test]
+    fn a_login_lacks_exactly_the_rights_it_does_not_hold() {
+        let all: Vec<String> = MINED_WITH
+            .into_iter()
+            .chain(["LOGMINING"])
+            .map(String::from)
+            .collect();
+        assert!(rights_missing(&all).is_empty());
+        for gone in &all {
+            let held: Vec<String> = all.iter().filter(|h| *h != gone).cloned().collect();
+            assert_eq!(rights_missing(&held), [gone]);
+        }
+    }
+
     fn captured(owner: &str, table: &str, cols: &[&str]) -> Captured {
         Captured {
             owner: owner.into(),
@@ -2863,6 +2977,68 @@ mod tests {
     }
 
     #[test]
+    fn a_number_or_an_offset_no_oracle_value_has_is_refused() {
+        for (kind, mined) in [
+            (ColKind::Number, "1E9223372036854775807"),
+            (ColKind::Number, "1E-9223372036854775808"),
+            (ColKind::Number, "1E+000171"),
+            (
+                ColKind::TimestampTz,
+                "2024-01-01T00:00:00 +00:9223372036854775807",
+            ),
+            (
+                ColKind::TimestampTz,
+                "2024-01-01T00:00:00 +99999999999999:00",
+            ),
+            (ColKind::TimestampTz, "2024-01-01T00:00:00 +24:00"),
+            (ColKind::TimestampTz, "2024-01-01T00:00:00 +00:60"),
+            (ColKind::StampTzText, "2147483647-12-31T23:00:00 -02:00"),
+            (ColKind::StampTzText, "2024-00-01T00:00:00 +01:00"),
+            (ColKind::StampTzText, "2024-01-00T00:00:00 +01:00"),
+        ] {
+            assert_eq!(
+                decode(kind, mined),
+                Err(format!("unreadable {kind:?} value {mined:?}"))
+            );
+        }
+    }
+
+    #[test]
+    fn a_number_at_the_edge_of_oracles_range_is_read() {
+        let max = format!("9.{}E+125", "9".repeat(39));
+        for (mined, digits) in [("1E+125", 126), ("1E-130", 132), (max.as_str(), 126)] {
+            let read = decode(ColKind::Number, mined).unwrap();
+            assert!(
+                matches!(&read, RivetValue::Bytes(b) if b.len() == digits),
+                "{read:?}"
+            );
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn any_text_is_a_value_of_a_kind_or_an_error(
+            free in "\\PC{0,40}",
+            number in "[-+]?[0-9]{0,5}[.]?[0-9]{0,5}[eE][-+]?[0-9]{1,20}",
+            stamp in "-?[0-9]{1,10}-[0-9]{1,2}-[0-9]{1,2}T[0-9]{1,2}:[0-9]{1,2}:[0-9]{1,10}([.][0-9]{0,12})? [-+][0-9]{1,20}:[0-9]{1,20}",
+            near in "-?[0-9]{1,10}-[01]?[0-9]-[0-3]?[0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9] [-+][01][0-9]:[0-5][0-9]",
+        ) {
+            for text in [&free, &number, &stamp, &near] {
+                for kind in ColKind::ALL {
+                    let refusal = format!("unreadable {kind:?} value {text:?}");
+                    proptest::prop_assert!(decode(kind, text).map_or_else(|e| e == refusal, |_| true));
+                }
+            }
+        }
+    }
+
+    /// The fuzz entry reads its text as every kind: digits are more than one of them, a broken number is text alone.
+    #[test]
+    fn the_fuzz_entry_counts_the_kinds_that_read_a_text() {
+        assert_eq!([read_any_text("12"), read_any_text("1,5")], [7, 1]);
+    }
+
+    #[test]
     fn numbers_read_back_in_the_batch_exports_plain_form() {
         for (mined, plain) in [
             ("-.5", "-0.5"),
@@ -2880,6 +3056,9 @@ mod tests {
         ] {
             assert_eq!(canonical_number(mined).as_deref(), Some(plain), "{mined}");
         }
+        let widest = format!("1{}", "0".repeat(170));
+        assert_eq!(canonical_number("1E170"), Some(widest));
+        assert_eq!(canonical_number("1E171"), None);
         assert_eq!(canonical_number("1,5"), None);
         assert_eq!(canonical_number(""), None);
     }

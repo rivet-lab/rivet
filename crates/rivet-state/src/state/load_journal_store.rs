@@ -213,7 +213,7 @@ impl StateStore {
     ) -> Result<Vec<LoadRecord>> {
         const COLS: &str = "load_id, export_name, target_table, warehouse, mode, \
                             source_run_ids, rows_loaded, status, finished_at";
-        let build = |r: &dyn super::row::StateRow| LoadRecord {
+        let build = |r: &crate::state::row::StateRow<'_>| LoadRecord {
             source_ident: String::new(),
             load_id: r.text(0),
             export_name: r.text(1),

@@ -1846,6 +1846,22 @@ scenarios:
     mssql: { test: a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers_mssql }
     oracle: { test: a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers_oracle }
 
+  - id: dead_run_closed_by_the_operator
+    what: "a `mode: full` run dies with parts published and `rivet state finish-run` closes its row: the next full run still removes those parts, and the destination holds the source once"
+    postgres: { test: a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_postgres }
+    mysql: { test: a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_mysql }
+    mssql: { test: a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_mssql }
+    oracle: { test: a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_oracle }
+    mongo: { test: a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_mongo }
+
+  - id: dead_run_closed_by_a_time_window_run
+    what: "a `mode: full` run dies with parts published and a `mode: time_window` run of the export, which keeps them, closes its row: the next full run still removes those parts and keeps the delivery of the window"
+    needs: [mode_time_window]
+    postgres: { test: a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run_postgres }
+    mysql: { test: a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run_mysql }
+    mssql: { test: a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run_mssql }
+    oracle: { test: a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run_oracle }
+
   - id: sigkill_cdc_stream
     what: "SIGKILL of a `mode: cdc` run mid-drain: the next run closes the gap and the slot, capture position or checkpoint has one owner"
     varies: none
