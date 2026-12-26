@@ -841,6 +841,6 @@ pub(crate) fn a_stream_waits_for_each_right() {
         let on_the_server = |sql: &str| mssql_cdc_exec(&sql.replace("{login}", &login.0));
         on_the_server(taken);
         let rig = Rig::mssql_cdc(&table, &ci).source_url(&login.url());
-        refused_until(right, &rig, || on_the_server(given));
+        unreadable_until(right, &rig, || on_the_server(given));
     }
 }

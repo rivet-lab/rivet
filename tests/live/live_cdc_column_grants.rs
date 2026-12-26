@@ -3534,7 +3534,7 @@ pub(crate) fn a_stream_waits_for_each_right() {
         let on_the_server = |sql: String| root().query_drop(sql).unwrap();
         on_the_server(format!("REVOKE {right} ON *.* FROM '{}'@'%'", user.0));
         let rig = Rig::mysql_cdc(&table).source_url(&user.url());
-        refused_until(right, &rig, || {
+        unreadable_until(right, &rig, || {
             on_the_server(format!("GRANT {right} ON *.* TO '{}'@'%'", user.0))
         });
     }

@@ -4464,7 +4464,7 @@ pub(crate) fn a_stream_waits_for_each_right() {
     ))
     .unwrap();
     let rig = Rig::pg_cdc("t", &slot).source_url(&role.url(db.url()));
-    refused_until("REPLICATION", &rig, || {
+    unreadable_until("REPLICATION", &rig, || {
         c.batch_execute(&format!("ALTER ROLE {} REPLICATION", role.name))
             .unwrap()
     });

@@ -472,6 +472,6 @@ pub(crate) fn a_stream_waits_for_each_right() {
             user.name()
         ));
         let rig = Rig::oracle_cdc(table.name()).source_url(&user.url());
-        refused_until(right, &rig, || grant(right));
+        unreadable_until(right, &rig, || grant(right));
     }
 }
