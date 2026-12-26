@@ -7886,6 +7886,18 @@ define_scenarios! {
             stem: "export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once",
         }),
     };
+    ResiliencePausedRunReadsOn => {
+        matrix: Resilience,
+        id: "paused_run_reads_on",
+        what: "a run stopped by SIGSTOP and continued by SIGCONT while it waits for the source's next rows ends with exit 0 and delivers every source row exactly once",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_resume.rs",
+            body: "a_run_paused_while_it_waits_for_rows_delivers_each_once",
+            stem: "a_run_paused_while_it_waits_for_rows_delivers_each_once",
+        }),
+    };
     ResilienceStateStoreWriteFailLoud => {
         matrix: Resilience,
         id: "state_store_write_fail_loud",

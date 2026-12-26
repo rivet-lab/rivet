@@ -88,6 +88,13 @@ fn classify_io_kind(kind: std::io::ErrorKind) -> Option<RetryClass> {
     }
 }
 
+/// The retry class of the filesystem or socket error in the cause chain of `err`; `None` when it has none or its kind leaves the decision open.
+pub fn io_class(err: &(dyn std::error::Error + 'static)) -> Option<RetryClass> {
+    std::iter::successors(Some(err), |e| e.source())
+        .find_map(|e| e.downcast_ref::<std::io::Error>())
+        .and_then(|io| classify_io_kind(io.kind()))
+}
+
 /// A driver error that wraps the socket's `io::Error`: the kind decides, and a kind the table leaves open is a lost connection.
 fn classify_wire_io(err: &(dyn std::error::Error + 'static)) -> Option<RetryClass> {
     err.source()
@@ -199,11 +206,7 @@ pub fn classify_error(err: &anyhow::Error) -> RetryClass {
     // --- A filesystem or socket error: its kind decides, before a path in the text can ---
     // The text names paths and tables an operator chose; a temp dir named `.tmprDnsA7` read
     // as a `dns` failure and turned a missing directory into a retry (exit 2 for 1).
-    if let Some(class) = err
-        .chain()
-        .find_map(|e| e.downcast_ref::<std::io::Error>())
-        .and_then(|io| classify_io_kind(io.kind()))
-    {
+    if let Some(class) = io_class(err.as_ref()) {
         return class;
     }
 

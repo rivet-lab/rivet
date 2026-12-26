@@ -62,7 +62,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/cli/dispatch.rs::dispatch#1", 192),
     (
         "crates/rivet-core/src/error/retry.rs::classify_error#1",
-        187,
+        183,
     ),
     ("src/init/yaml_scaffold.rs::export_block_lines#1", 242),
     (

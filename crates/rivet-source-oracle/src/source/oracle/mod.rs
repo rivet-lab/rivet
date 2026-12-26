@@ -43,7 +43,13 @@ pub(crate) trait Ora<T> {
 
 impl<T> Ora<T> for std::result::Result<T, oracledb::Error> {
     fn ora(self) -> Result<T> {
-        self.map_err(|e| driver_failure(with_causes(&e), server_number(&e)))
+        self.map_err(|e| {
+            let stop = driver_stop(with_causes(&e), server_number(&e));
+            anyhow::Error::new(match socket_class(&e) {
+                Some(class) => stop.over(class),
+                None => stop,
+            })
+        })
     }
 }
 
@@ -71,8 +77,23 @@ fn server_number(e: &oracledb::Error) -> Option<usize> {
     }
 }
 
-/// The coded failure of a driver error `msg` whose server number is `number`, with a hint where rivet has measured the cause.
+/// The retry class of the socket error the driver raised `e` for, a read broken off by a signal among them; the driver does not repeat it.
+fn socket_class(e: &oracledb::Error) -> Option<crate::error::retry::RetryClass> {
+    seeded!(
+        "interrupted-source-read-not-retried",
+        crate::error::retry::io_class(e).filter(|_| false),
+        crate::error::retry::io_class(e)
+    )
+}
+
+/// [`driver_stop`] as an error.
+#[cfg(test)]
 fn driver_failure(msg: String, number: Option<usize>) -> anyhow::Error {
+    anyhow::Error::new(driver_stop(msg, number))
+}
+
+/// The coded failure of a driver error `msg` whose server number is `number`, with a hint where rivet has measured the cause.
+fn driver_stop(msg: String, number: Option<usize>) -> crate::error::CodedError {
     let code = driver_failure_code(&msg, number);
     let text = match known_failure_hint(&msg) {
         Some(hint) => format!("oracle: {msg}\n  hint: {hint}"),
@@ -84,12 +105,10 @@ fn driver_failure(msg: String, number: Option<usize>) -> anyhow::Error {
         Some(number) => stop.ruled(OraNumber(number)),
         None => stop,
     };
-    anyhow::Error::new(
-        match number.and_then(crate::error::retry::oracle_number_class) {
-            Some(class) => stop.over(class),
-            None => stop,
-        },
-    )
+    match number.and_then(crate::error::retry::oracle_number_class) {
+        Some(class) => stop.over(class),
+        None => stop,
+    }
 }
 
 /// Connect-time failures (listener, credentials, a connection closed during setup) against statement-time ones.
@@ -1959,6 +1978,22 @@ mod error_code_tests {
         assert!(!answer("v$system_event", 1031).unwrap());
         assert!(answer("v$sysstat", 1013).is_err());
         assert!(OracleSource::sample_harm_views("oracle://u:p@127.0.0.1:1/X", None).is_err());
+    }
+
+    /// A socket read a signal broke off is retried; bytes of the stream the driver cannot read are not.
+    #[test]
+    fn a_read_broken_off_by_a_signal_is_retried_and_an_undecodable_stream_is_not() {
+        use std::io::ErrorKind::{Interrupted, InvalidData};
+        for (kind, retried) in [(Interrupted, true), (InvalidData, false)] {
+            let failed: std::result::Result<(), _> =
+                Err(oracledb::Error::from(std::io::Error::from(kind)));
+            let err = failed.ora().unwrap_err();
+            assert_eq!(
+                crate::error::retry::classify_error(&err).is_transient(),
+                retried,
+                "{err:#}"
+            );
+        }
     }
 
     /// A malformed URL (usage), the driver's failures by phase (environment), an alias-less re-read column (usage) and an unsupported `tls.ca_file` (usage) carry their codes.

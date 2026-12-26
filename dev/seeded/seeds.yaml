@@ -7743,6 +7743,23 @@ seeds:
       oracle:
         na: "the Oracle source lifts oracledb errors into text read by is_oracle_lost_session, a different arm from the one this seed removes"
 
+  - name: interrupted-source-read-not-retried
+    class: "a signal that breaks off a socket read (a process stopped and continued) ends an Oracle export with exit 1 and its rows missing: the driver does not repeat the read, and rivet took the failure for a permanent one"
+    history: "2026-12-26 - Nightly Recall 51920178213, shard 5: a chunk lost with `oracle: stream operation failed: Interrupted system call (os error 4)`; reproduced on main 7f3077b18 with SIGSTOP and SIGCONT in full, chunked and incremental mode"
+    scope: source
+    switch: interrupted-source-read-not-retried
+    engines:
+      postgres:
+        na: "the driver reads through tokio, which waits on epoll and repeats an interrupted call; a_run_paused_while_it_waits_for_rows_delivers_each_once_postgres holds it"
+      mysql:
+        na: "mysql_common repeats a read that ends with Interrupted; a_run_paused_while_it_waits_for_rows_delivers_each_once_mysql holds it"
+      mssql:
+        na: "the driver reads through tokio, which waits on epoll and repeats an interrupted call; a_run_paused_while_it_waits_for_rows_delivers_each_once_mssql holds it"
+      oracle:
+        cells: [a_run_paused_while_it_waits_for_rows_delivers_each_once_oracle, "lib:a_read_broken_off_by_a_signal_is_retried_and_an_undecodable_stream_is_not"]
+      mongo:
+        na: "the driver reads through tokio, which waits on epoll and repeats an interrupted call; a_run_paused_while_it_waits_for_rows_delivers_each_once_mongo holds it"
+
   - name: mongo-sharded-cdc-requests-pre-images-below-6-0
     class: a MongoDB CDC stream asks the server for pre-images whatever its version, and a sharded cluster before 6.0 refuses that option (error 51771), so every run on a sharded 4.4 or 5.0 cluster stops before reading a change
     history: nightly Mongo matrix 2026-11-08 - the sharded cells failed on 4.4 and 5.0 and were left out of the workflow; reproduced on 4.4.30 and 5.0.33 sharded clusters

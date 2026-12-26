@@ -121,14 +121,14 @@ pub mod error {
         };
     }
     pub mod retry {
-        #[cfg(feature = "oracle")]
-        pub use crate::error::retry::oracle_number_class;
         pub use crate::error::retry::{
             Attempt, MAX_TRANSIENT_RETRIES, PERMANENT, RetryClass, StoreVerdict,
             TRANSIENT_RECONNECT, classify_error, is_transient, is_transient_status,
             is_value_conversion, opendal_error, should_back_off, should_retry, spent,
             store_verdict, wait_before,
         };
+        #[cfg(feature = "oracle")]
+        pub use crate::error::retry::{io_class, oracle_number_class};
     }
 }
 pub mod gcp_auth {
