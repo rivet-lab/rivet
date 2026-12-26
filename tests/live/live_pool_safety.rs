@@ -79,7 +79,7 @@ impl BatchSink for FailOnFirstBatch {
         Ok(())
     }
     fn on_batch(&mut self, _: &RecordBatch) -> Result<()> {
-        Err(anyhow::anyhow!("injected sink failure"))
+        Err(rivet_core::test_anyhow!("injected sink failure"))
     }
 }
 

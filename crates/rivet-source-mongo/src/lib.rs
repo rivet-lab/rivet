@@ -1,5 +1,9 @@
 //! Rivet's MongoDB source engine (ADR-0044): its session, document reader, catalog and change-stream reader, under its old path `source::mongo`.
 
+#![cfg_attr(
+    not(test),
+    deny(clippy::unreachable, clippy::indexing_slicing, clippy::string_slice)
+)]
 #![forbid(clippy::disallowed_macros, clippy::disallowed_types)]
 #![deny(
     clippy::disallowed_methods,
@@ -26,7 +30,10 @@ mod source {
 pub(crate) use rivet_config::facade::config;
 pub(crate) use rivet_config::facade::tuning;
 pub(crate) use rivet_core::facade::error;
+#[cfg(feature = "seeded")]
+pub(crate) use rivet_core::facade::seeded;
 pub(crate) use rivet_core::facade::sql;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_core::facade::types;
+pub(crate) use rivet_core::facade::unreachable;

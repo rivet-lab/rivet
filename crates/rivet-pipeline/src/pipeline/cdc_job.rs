@@ -11,6 +11,9 @@ use crate::error::Result;
 use crate::source::cdc::{CdcConfig, CdcOpts, DrainMode};
 use crate::state::StateStore;
 
+/// The mode a change-stream run is recorded with.
+pub(super) const MODE_LABEL: &str = "cdc";
+
 /// The byte-rollover budget one export runs under.
 pub fn cdc_rollover_memory_bytes(mb: Option<usize>) -> Option<usize> {
     mb.map(|mb| mb * 1024 * 1024)
@@ -129,7 +132,7 @@ pub(super) fn run_cdc_export(
                 0,
                 0,
                 started.elapsed().as_millis() as i64,
-                Some(crate::redact::redact_error(&e)),
+                Some(crate::redact::coded_line(&e)),
             );
             return (Err(e), summary);
         }
@@ -186,7 +189,7 @@ pub(super) fn run_cdc_export(
         duration_ms,
         outcome.as_ref().err().map(|e| match delivered {
             true => super::manifest_writer::unmarked_record(&format!("{e:#}")),
-            false => crate::redact::redact_error(e),
+            false => crate::redact::coded_line(e),
         }),
     );
     summary.peak_rss_mb = peak_rss_mb;
@@ -281,7 +284,7 @@ pub(super) fn refused_run(
     ) {
         log::warn!("{e:#}");
     }
-    let why = Some(crate::redact::redact_error(stopped));
+    let why = Some(crate::redact::coded_line(stopped));
     let mut summary = cdc_summary(&run_id, export, "failed", 0, 0, 0, 0, 0, why);
     publish_run(config_path, config, export, state, &mut summary, false);
     summary
@@ -725,7 +728,8 @@ pub(super) fn rejoins_over_a_baseline(
     tables: &[String],
     done: &[bool],
 ) -> Option<usize> {
-    (0..tables.len()).find(|&i| done[i] && crate::state::joins_capture(captured, &tables[i]))
+    let mut baselines = tables.iter().zip(done);
+    baselines.position(|(table, done)| *done && crate::state::joins_capture(captured, table))
 }
 
 pub(crate) use crate::destination::dest_for_table;
@@ -964,7 +968,7 @@ fn cdc_summary(
         error_message,
         tuning_profile: "cdc".into(),
         format: export.format.label().to_string(),
-        mode: "cdc".into(),
+        mode: MODE_LABEL.into(),
         destination_uri: export.destination.path.clone(),
         journal: crate::journal::RunJournal::new(run_id, &export.name),
         ..Default::default()
@@ -987,7 +991,7 @@ fn cdc_metric_row(
         error_message: summary.error_message.clone(),
         tuning_profile: Some("cdc".to_string()),
         format: Some(summary.format.clone()),
-        mode: Some("cdc".to_string()),
+        mode: Some(MODE_LABEL.to_string()),
         #[expect(clippy::as_conversions)]
         files_produced: summary.files_produced as i64,
         #[expect(clippy::as_conversions)]
@@ -1201,12 +1205,7 @@ mod tests {
                 config_path: &path,
             };
             let admitted = AdmittedStream::of(stream, Some(&state), None, asker);
-            admitted.map(|a| {
-                format!(
-                    "{:#}",
-                    a.first_refusal(std::io::Error::other("later").into())
-                )
-            })
+            admitted.map(|a| format!("{:#}", a.first_refusal(test_anyhow!("later"))))
         };
         let of_the_server = "the test engine reads nothing";
         write_checkpoint(dir.path());
@@ -1458,6 +1457,23 @@ mod tests {
         assert_eq!(
             ok_row.error_class, None,
             "a run with no error message must not invent a class"
+        );
+    }
+
+    /// The next batch run keeps or removes a dead run's parts by the mode a stream is recorded with.
+    #[test]
+    fn a_stream_is_recorded_with_its_mode_and_format() {
+        let export = crate::config::sample_export("orders");
+        let summary =
+            crate::pipeline::cdc_job::cdc_summary("r1", &export, "success", 1, 1, 1, 1, 1, None);
+        let row = crate::pipeline::cdc_job::cdc_metric_row(&summary, None, None);
+        assert_eq!(
+            [summary.mode.as_str(), summary.format.as_str()],
+            ["cdc", "parquet"]
+        );
+        assert_eq!(
+            [row.mode.as_deref(), row.format.as_deref()],
+            [Some("cdc"), Some("parquet")]
         );
     }
 

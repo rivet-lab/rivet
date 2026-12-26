@@ -1,5 +1,7 @@
 //! Oracle result metadata → Rivet/Arrow types, and fetched rows → Arrow batches.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -481,7 +483,7 @@ fn date_days(t: &Stamp, name: &str) -> Result<i32> {
          declare it `timestamp`, or select TRUNC({name}) in a `query:`"
         )
     }
-    i32::try_from(dt.and_utc().timestamp() / 86_400).map_err(Into::into)
+    i32::try_from(dt.and_utc().timestamp() / 86_400).or_code(&codes::INTERNAL_VALUE_CONVERTER)
 }
 
 /// Oracle's own `SYYYY-MM-DD"T"HH24:MI:SS.FF` text of a timestamp: 6 fractional digits, 9 when finer.
@@ -513,7 +515,7 @@ pub(super) fn is_number_infinity_text(text: &str) -> bool {
     digits.len() == 126
         && match negative {
             true => zeros(digits),
-            false => digits.starts_with('1') && zeros(&digits[1..]),
+            false => digits.strip_prefix('1').is_some_and(zeros),
         }
 }
 
@@ -655,6 +657,11 @@ fn date_column(rows: &[Row], idx: usize, name: &str, ltz: bool) -> Result<ArrayR
     Ok(Arc::new(b.finish()))
 }
 
+/// What Arrow's builder made, or its refusal as a bug of rivet.
+fn built<T>(made: std::result::Result<T, arrow::error::ArrowError>) -> Result<T> {
+    made.or_code(&codes::INTERNAL_TYPE_BUILDER)
+}
+
 /// One Arrow column from the fetched rows, typed by `dt`.
 fn build_column(
     rows: &[Row],
@@ -694,8 +701,8 @@ fn build_column(
             Arc::new(b.finish())
         }
         DataType::Decimal128(p, s) => {
-            let mut b =
-                Decimal128Builder::with_capacity(rows.len()).with_precision_and_scale(*p, *s)?;
+            let b = Decimal128Builder::with_capacity(rows.len());
+            let mut b = built(b.with_precision_and_scale(*p, *s))?;
             for r in rows {
                 match number(r)? {
                     Some(text) => {
@@ -857,7 +864,7 @@ pub(super) fn rows_to_batch(
             )
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(RecordBatch::try_new(Arc::clone(schema), columns)?)
+    RecordBatch::try_new(Arc::clone(schema), columns).or_code(&codes::INTERNAL_TYPE_BUILDER)
 }
 
 #[cfg(test)]

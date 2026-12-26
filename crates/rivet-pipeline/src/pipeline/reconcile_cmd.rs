@@ -33,8 +33,7 @@ pub fn run_reconcile_command(
         .parent()
         .unwrap_or_else(|| Path::new("."));
 
-    let run_set = crate::pipeline::run_set::RunSet::select(&config, Some(export_name))?;
-    let export = &run_set.declared()[0];
+    let export = &crate::pipeline::run_set::RunSet::one(&config, export_name)?;
 
     let plan = super::planning::build_plan_coded(engines, &config, export, config_dir, params)?;
     let plan = super::incarnation::bound_to_source(engines, &plan)?.unwrap_or(plan);
@@ -79,11 +78,13 @@ fn enforce_reconcile_exit(summary: &ReconcileSummary) -> Result<()> {
         );
     }
     if summary.mismatches > 0 {
-        return Err(crate::error::DataIntegrityError::new(format!(
-            "reconcile: {} of {} partition(s) disagree with the source — see the report above",
-            summary.mismatches, summary.total_partitions
-        ))
-        .into());
+        return Err(crate::error::coded(
+            crate::error::codes::RUN_RECONCILE_MISMATCH,
+            format!(
+                "reconcile: {} of {} partition(s) disagree with the source — see the report above",
+                summary.mismatches, summary.total_partitions
+            ),
+        ));
     }
     Ok(())
 }
@@ -249,7 +250,7 @@ where
             end,
             cp.by_days.is_some(),
             plan.sql_engine()?,
-        );
+        )?;
         let source_count = count_source(&chunk_query)?;
 
         out.push(PartitionResult::classify(

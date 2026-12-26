@@ -5,7 +5,8 @@ pub mod connect {
 }
 pub mod source {
     pub use crate::config::dial::{
-        TlsRequiredError, describe_connect_error, driver_runtime, require_tls_or_loopback,
+        TlsRequiredError, describe_connect_error, describe_connect_met, driver_runtime,
+        require_tls_or_loopback,
     };
     pub use crate::config::url::url_tls;
     pub use crate::error::StatementDurationTimeout;
@@ -142,13 +143,7 @@ pub mod source {
         };
     }
     pub mod partition_bucket {
-        pub use crate::source::partition_bucket::bucket_of;
-    }
-    pub mod pg_numeric_wire {
-        pub use crate::source::pg_numeric_wire::{
-            PgNumericWire, numeric_wire_plain_at_display_scale, numeric_wire_special_text,
-            wire_to_big_decimal,
-        };
+        pub use crate::source::partition_bucket::{bucket_of, range_index};
     }
     pub mod preflight {
         pub use crate::source::preflight::{

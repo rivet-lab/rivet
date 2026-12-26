@@ -5,6 +5,8 @@
 pub(crate) mod checkpoint_identity;
 mod declared_text;
 pub(crate) mod drain;
+use crate::error::codes;
+use anyhow::OrCode as _;
 pub use declared_text::DeclaredText;
 pub(crate) mod identity;
 pub(crate) mod mysql_retype;
@@ -200,10 +202,10 @@ impl Position {
                 ))),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => {
-                Err(anyhow::Error::new(e)
-                    .context(format!("reading checkpoint '{}'", path.display())))
-            }
+            Err(e) => Err(
+                anyhow::Error::surfaced(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED, e)
+                    .context(format!("reading checkpoint '{}'", path.display())),
+            ),
         }
     }
 
@@ -214,6 +216,7 @@ impl Position {
             && !parent.as_os_str().is_empty()
         {
             std::fs::create_dir_all(parent)
+                .or_code(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED)
                 .with_context(|| format!("creating checkpoint directory '{}'", parent.display()))?;
         }
         let nanos = std::time::SystemTime::now()
@@ -221,9 +224,14 @@ impl Position {
             .map(|d| d.subsec_nanos())
             .unwrap_or(0);
         let tmp = path.with_extension(format!("tmp.{}.{nanos:x}", std::process::id()));
-        std::fs::write(&tmp, serde_json::to_vec(&self.0)?)
-            .with_context(|| format!("writing checkpoint '{}'", path.display()))?;
+        std::fs::write(
+            &tmp,
+            serde_json::to_vec(&self.0).or_code(&codes::INTERNAL_SOURCE_INVARIANT)?,
+        )
+        .or_code(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED)
+        .with_context(|| format!("writing checkpoint '{}'", path.display()))?;
         std::fs::rename(&tmp, path)
+            .or_code(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED)
             .with_context(|| format!("committing checkpoint '{}'", path.display()))?;
         Ok(())
     }
@@ -522,8 +530,11 @@ pub(crate) fn ndjson_line(ev: &ChangeEvent) -> serde_json::Value {
         "pos": ev.position.json(),
         "seq": ev.seq,
     });
-    if let Some(names) = &ev.before_names {
-        line["before_columns"] = serde_json::json!(names.as_ref());
+    if let (Some(names), Some(fields)) = (&ev.before_names, line.as_object_mut()) {
+        fields.insert(
+            "before_columns".to_string(),
+            serde_json::json!(names.as_ref()),
+        );
     }
     line
 }
@@ -836,9 +847,9 @@ pub fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
         return e;
     }
     let rendered = format!("{e:#}");
-    if let Some(coded) = e.downcast_ref::<crate::error::CodedError>()
+    if let Some(code) = crate::error::registered_code(&e)
         && !matches!(
-            coded.kind(),
+            code.kind,
             crate::error::ErrorKind::Environment(crate::error::Retry::ByCause)
         )
     {
@@ -851,7 +862,7 @@ pub fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
     {
         return e;
     }
-    if crate::source::is_tls_handshake_failure(&rendered) {
+    if crate::source::is_tls_handshake_failure(&e) {
         return crate::unreachable::tls_handshake_failed(
             e,
             None,
@@ -968,7 +979,7 @@ pub fn create_change_stream(
 #[cfg(any(test, feature = "testkit"))]
 pub fn assert_names_refused_port(open: anyhow::Result<()>, hint: &'static str) {
     let Err(e) = open else {
-        panic!("nothing listens on 127.0.0.1:1, yet the open succeeded");
+        test_panic!("nothing listens on 127.0.0.1:1, yet the open succeeded");
     };
     let shown = format!("{:#}", crate::source::cdc::with_setup_hint(e, hint));
     assert!(
@@ -1597,7 +1608,7 @@ mod mod_decisions {
         let read = |code: u16, said: &'static str| {
             let mut src =
                 ScriptedSource::over(ScriptedCatalog::default().mapping_with(move |_, _| {
-                    Err(anyhow::Error::new(::mysql::Error::MySqlError(
+                    Err(anyhow::Error::uncoded(::mysql::Error::MySqlError(
                         ::mysql::MySqlError {
                             state: "42S02".to_string(),
                             message: said.to_string(),
@@ -2206,13 +2217,17 @@ mod setup_hint {
     /// An error the next run may not meet names no setup step.
     #[test]
     fn an_error_that_clears_on_its_own_does_not_get_the_setup_hint() {
-        for passing in ["deadlock detected", "connection reset by peer"] {
-            let said = format!(
-                "{:#}",
-                super::with_setup_hint(test_anyhow!("{passing}"), super::MSSQL_CDC_HINT)
-            );
-            assert_eq!(said, passing);
+        use std::io::ErrorKind::{ConnectionReset, TimedOut};
+        for kind in [ConnectionReset, TimedOut] {
+            let passing = crate::test_stub::socket_failed(kind, "the socket");
+            let raw = format!("{passing:#}");
+            let said =
+                crate::source::cdc::with_setup_hint(passing, crate::source::cdc::MSSQL_CDC_HINT);
+            assert_eq!(format!("{said:#}"), raw);
         }
+        let lasting = crate::test_stub::socket_failed(std::io::ErrorKind::NotFound, "the socket");
+        let said = crate::source::cdc::with_setup_hint(lasting, crate::source::cdc::MSSQL_CDC_HINT);
+        assert!(format!("{said:#}").starts_with(crate::source::cdc::MSSQL_CDC_HINT));
     }
 
     #[test]

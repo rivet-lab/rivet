@@ -12,7 +12,7 @@ name = "rivet_load_snowflake"
 path = "src/lib.rs"
 
 [dependencies]
-anyhow = "1"
+anyhow = { workspace = true }
 base64 = "0.23"
 jsonwebtoken = { version = "12", default-features = false, features = ["use_pem", "rust_crypto"] }
 rand = "0.10"

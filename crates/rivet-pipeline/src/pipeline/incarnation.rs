@@ -401,7 +401,7 @@ mod tests {
     }
 
     /// What `answers` make of a plan with `max_retries: 2` and no pause, and how many were asked for.
-    fn asked(answers: &[Option<&str>]) -> (Bound, u32) {
+    fn asked(answers: &[Option<std::io::ErrorKind>]) -> (Bound, u32) {
         let mut plan = sql_plan(crate::config::SourceType::Postgres, keyset(true, true));
         plan.tuning.max_retries = 2;
         plan.tuning.retry_backoff_ms = 0;
@@ -411,7 +411,7 @@ mod tests {
             asked += 1;
             match answers[usize::try_from(attempt).unwrap()] {
                 None => Ok(Some(plan.clone())),
-                Some(text) => Err(test_anyhow!("{text}")),
+                Some(kind) => Err(crate::test_stub::socket_failed(kind, &kind.to_string())),
             }
         });
         (bound, asked)
@@ -420,7 +420,7 @@ mod tests {
     /// A dropped connection is dialled again within the run's retry budget and each retry is recorded; a closed port and a refusal are not retried.
     #[test]
     fn the_question_is_retried_as_the_runs_own_connection_is() {
-        let reset = Some("connection reset by peer");
+        let reset = Some(std::io::ErrorKind::ConnectionReset);
         let (bound, times) = asked(&[reset, reset, None]);
         assert!(bound.plan.is_some() && bound.asked.error.is_none());
         assert_eq!((times, bound.asked.retries.len()), (3, 2));
@@ -433,12 +433,12 @@ mod tests {
         assert!(bound.asked.error.is_some());
         assert_eq!((times, bound.asked.retries.len()), (3, 2));
 
-        let (bound, times) = asked(&[Some("connection refused")]);
+        let (bound, times) = asked(&[Some(std::io::ErrorKind::ConnectionRefused)]);
         let said = format!("{:#}", bound.asked.error.unwrap());
         assert!(said.contains("rivet doctor -c c.yaml"), "{said}");
         assert_eq!((times, bound.asked.retries.len()), (1, 0));
 
-        let (bound, times) = asked(&[Some("permission denied for table t")]);
+        let (bound, times) = asked(&[Some(std::io::ErrorKind::PermissionDenied)]);
         assert!(bound.asked.error.is_some());
         assert_eq!((times, bound.asked.retries.len()), (1, 0));
     }
@@ -466,7 +466,7 @@ mod tests {
     /// Every retry of the binding question is on the run's record, and its error is what refuses the run.
     #[test]
     fn the_retries_of_the_question_are_on_the_runs_record() {
-        let reset = Some("connection reset by peer");
+        let reset = Some(std::io::ErrorKind::ConnectionReset);
         let mut summary = crate::pipeline::RunSummary::new(&test_plan());
         asked(&[reset, None]).0.asked.told_to(&mut summary).unwrap();
         assert_eq!((summary.retries, summary.reconnects), (1, 1));

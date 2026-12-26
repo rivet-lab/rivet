@@ -310,7 +310,7 @@ pub(super) fn read_chunk(
         chunk.end,
         cp.by_days.is_some(),
         plan.sql_engine()?,
-    );
+    )?;
     let tuning = plan.tuning.without_pauses();
     let request =
         source::ExportRequest::wrapped(&query, &plan.base_query, &tuning, &plan.column_overrides)
@@ -581,16 +581,6 @@ pub(crate) fn commit_page_debris(
 /// The page's high-water key rides only on its LAST part: the point the whole page is committed.
 fn page_part_cursor(pi: usize, n_parts: usize, high_water: &Option<String>) -> Option<String> {
     (pi + 1 == n_parts).then(|| high_water.clone()).flatten()
-}
-
-/// The kind a drained part is journaled under; every chunked part belongs to a chunk unit.
-pub(super) fn chunk_part_kind(unit: UnitId) -> PartKind {
-    match unit {
-        UnitId::Chunk(chunk_index) => PartKind::Chunk { chunk_index },
-        other @ (UnitId::Run | UnitId::Page(_) | UnitId::Range(_)) => {
-            unreachable!("chunked parts are recorded under a chunk unit, not {other:?}")
-        }
-    }
 }
 
 /// A row count as the `i64` the state store and the progress bar carry; a count past `i64::MAX` is refused by code.
@@ -1056,10 +1046,10 @@ mod tests {
                 std::sync::Arc::new(Schema::new(vec![Field::new("d", DataType::Date32, true)]));
             sink.on_schema(schema.clone())?;
             let days = arrow::array::Date32Array::from(vec![0, 1, 2]);
-            sink.on_batch(&arrow::record_batch::RecordBatch::try_new(
-                schema,
-                vec![std::sync::Arc::new(days)],
-            )?)
+            sink.on_batch(
+                &arrow::record_batch::RecordBatch::try_new(schema, vec![std::sync::Arc::new(days)])
+                    .map_err(anyhow::Error::uncoded)?,
+            )
         })
     }
 
@@ -1078,13 +1068,16 @@ mod tests {
                     Field::new("kind", DataType::Utf8, false),
                 ]));
                 sink.on_schema(schema.clone())?;
-                sink.on_batch(&arrow::record_batch::RecordBatch::try_new(
-                    schema,
-                    vec![
-                        std::sync::Arc::new(arrow::array::Int64Array::from(vec![1, 2])),
-                        std::sync::Arc::new(arrow::array::StringArray::from(vec!["a", "z"])),
-                    ],
-                )?)
+                sink.on_batch(
+                    &arrow::record_batch::RecordBatch::try_new(
+                        schema,
+                        vec![
+                            std::sync::Arc::new(arrow::array::Int64Array::from(vec![1, 2])),
+                            std::sync::Arc::new(arrow::array::StringArray::from(vec!["a", "z"])),
+                        ],
+                    )
+                    .map_err(anyhow::Error::uncoded)?,
+                )
             },
         )
     }
@@ -1225,10 +1218,10 @@ mod tests {
                 return Ok(());
             }
             let ids = Int64Array::from_iter_values(1..=n);
-            sink.on_batch(&arrow::record_batch::RecordBatch::try_new(
-                schema,
-                vec![Arc::new(ids)],
-            )?)
+            sink.on_batch(
+                &arrow::record_batch::RecordBatch::try_new(schema, vec![Arc::new(ids)])
+                    .map_err(anyhow::Error::uncoded)?,
+            )
         })
     }
 
@@ -1520,14 +1513,9 @@ mod tests {
             let fan = FanIn::default();
             landed.give_to_fan(&fan, 9);
             let _ = reached::take();
-            fan.finish(
-                &plan,
-                &mut summary,
-                None,
-                None,
-                |_, unit| chunk_part_kind(unit),
-                |errs| test_anyhow!("{errs:?}"),
-            )
+            fan.finish(&plan, &mut summary, None, None, PartKind::of_unit, |errs| {
+                test_anyhow!("{errs:?}")
+            })
             .unwrap();
             assert_eq!(
                 reached::take().contains(&UnitPhase::FileWrite),
@@ -1543,14 +1531,6 @@ mod tests {
                 recorded.then_some(&8u64)
             );
         }
-    }
-
-    #[test]
-    fn a_chunk_part_is_journaled_under_its_chunk() {
-        assert!(matches!(
-            chunk_part_kind(UnitId::Chunk(3)),
-            PartKind::Chunk { chunk_index: 3 }
-        ));
     }
 
     #[test]
@@ -1579,7 +1559,11 @@ mod tests {
             e.downcast_ref::<crate::error::CodedError>()
                 .map(|c| c.code())
         };
-        let conversion = || test_anyhow!("ORA-01722: invalid number");
+        let conversion = || {
+            let code = crate::error::codes::SOURCE_QUERY_FAILED;
+            let said = crate::error::CodedError::new(code, "ORA-01722: invalid number");
+            anyhow::Error::new(said.refusing_value(true))
+        };
         let refused = refuse_an_incomparable_cursor(conversion(), Some(&cursor), &plan);
         assert_eq!(code(&refused), Some("RIVET_STATE_CURSOR_INCOMPARABLE"));
         assert!(
@@ -1594,6 +1578,6 @@ mod tests {
         assert_eq!(code(&other), None);
         assert_eq!(other.to_string(), "ORA-00942: table or view does not exist");
         let first_run = refuse_an_incomparable_cursor(conversion(), None, &plan);
-        assert_eq!(code(&first_run), None);
+        assert_eq!(code(&first_run), Some("RIVET_SOURCE_QUERY_FAILED"));
     }
 }

@@ -5,7 +5,10 @@ use rusqlite::Connection;
 use crate::error::Result;
 
 /// Current schema version — always the last entry in `MIGRATIONS`.
-const SCHEMA_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].0;
+const SCHEMA_VERSION: i64 = match MIGRATIONS.last() {
+    Some(&(version, _)) => version,
+    None => panic!("rivet has no state migration"),
+};
 
 /// Each entry is `(version, sql)`.
 const MIGRATIONS: &[(i64, &str)] = &[
@@ -1073,7 +1076,7 @@ fn refuse_beside_a_live_lease(old: i64, held: Option<(String, String)>) -> Resul
 fn sqlite_lease_held(conn: &Connection) -> Result<Option<(String, String)>> {
     match conn.path().filter(|p| !p.is_empty()) {
         Some(db) => super::load_lease::sqlite_lease_held(std::path::Path::new(db))
-            .map_err(|e| leases_unreadable(db, &e)),
+            .map_err(|e| leases_unreadable(db, &e, &e)),
         None => Ok(None),
     }
 }
@@ -1105,13 +1108,18 @@ fn wait_while_a_lease_is_held(
 }
 
 /// The leases of the state `at` could not be read before a migration; nothing was migrated.
-fn leases_unreadable(at: &str, e: &dyn std::fmt::Display) -> anyhow::Error {
-    crate::error::coded(
+fn leases_unreadable(
+    at: &str,
+    said: &dyn std::fmt::Display,
+    e: &(dyn std::error::Error + 'static),
+) -> anyhow::Error {
+    crate::error::coded_from(
         crate::error::codes::STATE_BACKEND_FAILED,
         format!(
             "state: could not read the leases of `{at}` before migrating it to v{SCHEMA_VERSION} \
-             ({e}). Nothing was migrated; the state is as the previous rivet left it."
+             ({said}). Nothing was migrated; the state is as the previous rivet left it."
         ),
+        e,
     )
 }
 
@@ -1121,7 +1129,7 @@ fn created_table_names(sql: &str) -> std::collections::BTreeSet<String> {
     lower
         .match_indices("create table")
         .filter_map(|(i, kw)| {
-            let after = lower[i + kw.len()..].trim_start();
+            let after = lower.get(i + kw.len()..)?.trim_start();
             let after = after
                 .strip_prefix("if not exists")
                 .map_or(after, str::trim_start);
@@ -1137,16 +1145,13 @@ fn created_table_names(sql: &str) -> std::collections::BTreeSet<String> {
 /// The ladder step with its `DO $$` guard removed, so a replay runs the body again.
 #[cfg(feature = "seeded")]
 fn unguarded(sql: &str) -> String {
-    let (Some(start), Some(then), Some(end_if), Some(end)) = (
-        sql.find("DO $$ BEGIN"),
-        sql.find("THEN\n"),
-        sql.find("END IF;"),
-        sql.find("END $$;"),
-    ) else {
-        return sql.to_string();
-    };
-    let body = &sql[then + "THEN\n".len()..end_if];
-    format!("{}{}{}", &sql[..start], body, &sql[end + "END $$;".len()..])
+    let body = sql.split_once("DO $$ BEGIN").and_then(|(head, guard)| {
+        let (_, body) = guard.split_once("THEN\n")?;
+        let (body, rest) = body.split_once("END IF;")?;
+        let (_, tail) = rest.split_once("END $$;")?;
+        Some(format!("{head}{body}{tail}"))
+    });
+    body.unwrap_or_else(|| sql.to_string())
 }
 
 /// Every table the PostgreSQL ladder creates or renames to, plus the version table.
@@ -1156,7 +1161,9 @@ fn pg_state_table_names() -> Vec<String> {
         out.extend(created_table_names(sql));
         let lower = sql.to_lowercase();
         for (i, kw) in lower.match_indices("rename to ") {
-            let name: String = lower[i + kw.len()..]
+            let name: String = lower
+                .get(i + kw.len()..)
+                .unwrap_or_default()
                 .trim_start()
                 .chars()
                 .take_while(|c| c.is_alphanumeric() || *c == '_')
@@ -1178,7 +1185,7 @@ fn pg_backup_schema(old: i64) -> String {
 fn copy_pg_state_before_migration(client: &mut postgres::Transaction<'_>, old: i64) -> Result<()> {
     let schema = pg_backup_schema(old);
     let failed = |what: &str, e: &postgres::Error| {
-        crate::error::coded(
+        crate::error::coded_from(
             crate::error::codes::STATE_BACKUP_FAILED,
             format!(
                 "state(pg): could not write a copy of the v{old} state into schema `{schema}` \
@@ -1187,6 +1194,7 @@ fn copy_pg_state_before_migration(client: &mut postgres::Transaction<'_>, old: i
                  database (or free the space) and run again, or keep running the previous release.",
                 super::pg_detail(e)
             ),
+            e,
         )
     };
     let exists: bool = client
@@ -1564,63 +1572,44 @@ pub(super) fn migrate_pg(client: &mut postgres::Client) -> Result<()> {
     }
     if needs_copy(unlocked) {
         wait_while_a_lease_is_held(std::time::Duration::from_secs(super::lock_wait_s()), || {
-            super::load_lease::pg_lease_held(client)
-                .map_err(|e| leases_unreadable("the PostgreSQL state", &super::pg_detail(&e)))
+            crate::state::load_lease::pg_lease_held(client).map_err(|e| {
+                leases_unreadable("the PostgreSQL state", &crate::state::pg_detail(&e), &e)
+            })
         })?;
     }
-    let mut tx = client.transaction().map_err(|e| {
-        crate::error::coded(
-            crate::error::codes::STATE_BACKEND_FAILED,
-            format!("state(pg): begin migration: {}", super::pg_detail(&e)),
-        )
-    })?;
+    let mut tx = client
+        .transaction()
+        .map_err(|e| crate::state::pg_failed("state(pg): begin migration", &e))?;
     tx.batch_execute(&format!(
         "SELECT pg_advisory_xact_lock({PG_MIGRATION_LOCK});"
     ))
-    .map_err(|e| {
-        crate::error::coded(
-            crate::error::codes::STATE_BACKEND_FAILED,
-            format!("state(pg): take migration lock: {}", super::pg_detail(&e)),
-        )
-    })?;
+    .map_err(|e| crate::state::pg_failed("state(pg): take migration lock", &e))?;
     migrate_pg_locked(&mut tx)?;
     seeded!(
         "state-migration-commit-dropped",
         tx.commit().or_else(|_| Ok(())),
         tx.commit()
     )
-    .map_err(|e| {
-        crate::error::coded(
-            crate::error::codes::STATE_BACKEND_FAILED,
-            format!("state(pg): commit migration: {}", super::pg_detail(&e)),
-        )
-    })
+    .map_err(|e| crate::state::pg_failed("state(pg): commit migration", &e))
 }
 
 fn migrate_pg_locked(client: &mut postgres::Transaction<'_>) -> Result<()> {
-    client.batch_execute(PG_VERSION_DDL).map_err(|e| {
-        crate::error::coded(
-            crate::error::codes::STATE_BACKEND_FAILED,
-            format!("state(pg): create version table: {}", super::pg_detail(&e)),
-        )
-    })?;
+    client
+        .batch_execute(PG_VERSION_DDL)
+        .map_err(|e| crate::state::pg_failed("state(pg): create version table", &e))?;
 
     let current: i64 = client
         .query_one(
             "SELECT COALESCE(MAX(version), 0) FROM rivet_schema_version",
             &[],
         )
-        .map_err(|e| {
-            crate::error::coded(
-                crate::error::codes::STATE_BACKEND_FAILED,
-                format!("state(pg): read schema version: {}", super::pg_detail(&e)),
-            )
-        })?
+        .map_err(|e| crate::state::pg_failed("state(pg): read schema version", &e))?
         .get(0);
 
     if needs_copy(current) {
-        let held = super::load_lease::pg_lease_held(client)
-            .map_err(|e| leases_unreadable("the PostgreSQL state", &super::pg_detail(&e)))?;
+        let held = crate::state::load_lease::pg_lease_held(client).map_err(|e| {
+            leases_unreadable("the PostgreSQL state", &crate::state::pg_detail(&e), &e)
+        })?;
         refuse_beside_a_live_lease(current, held)?;
         seeded!(
             "migration-without-a-way-back",
@@ -1642,14 +1631,7 @@ fn migrate_pg_locked(client: &mut postgres::Transaction<'_>) -> Result<()> {
                 ver
             );
             client.batch_execute(&batch).map_err(|e| {
-                crate::error::coded(
-                    crate::error::codes::STATE_BACKEND_FAILED,
-                    format!(
-                        "state(pg): migration v{} failed: {}",
-                        ver,
-                        super::pg_detail(&e)
-                    ),
-                )
+                crate::state::pg_failed(&format!("state(pg): migration v{ver} failed"), &e)
             })?;
         }
     }
@@ -1659,27 +1641,14 @@ fn migrate_pg_locked(client: &mut postgres::Transaction<'_>) -> Result<()> {
             "DELETE FROM rivet_schema_version \
              WHERE version < (SELECT MAX(version) FROM rivet_schema_version);",
         )
-        .map_err(|e| {
-            crate::error::coded(
-                crate::error::codes::STATE_BACKEND_FAILED,
-                format!("state(pg): prune schema versions: {}", super::pg_detail(&e)),
-            )
-        })?;
+        .map_err(|e| crate::state::pg_failed("state(pg): prune schema versions", &e))?;
 
     let final_version: i64 = client
         .query_one(
             "SELECT COALESCE(MAX(version), 0) FROM rivet_schema_version",
             &[],
         )
-        .map_err(|e| {
-            crate::error::coded(
-                crate::error::codes::STATE_BACKEND_FAILED,
-                format!(
-                    "state(pg): read final schema version: {}",
-                    super::pg_detail(&e)
-                ),
-            )
-        })?
+        .map_err(|e| crate::state::pg_failed("state(pg): read final schema version", &e))?
         .get(0);
     if final_version > SCHEMA_VERSION {
         crate::rivet_bail!(
