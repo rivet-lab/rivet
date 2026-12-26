@@ -1617,20 +1617,41 @@ fn a_default_reaches_the_earlier_rows(
         db.0
     ));
     assert_eq!(held, "1 7\n2 7\n3 7\n4 7\n5 7\n6 7\n7 7\n8 7");
+    let gone = format!(
+        "SELECT ifNull(toString({d}), 'NULL') FROM {}.{view} WHERE {id} = 8 FORMAT TSVRaw",
+        db.0
+    );
+    assert_eq!(ch(&gone), "NULL", "row 8 never had the dropped column");
+    exec(&format!(
+        "ALTER TABLE {t} {}",
+        add("d", true).replace("DEFAULT 7", "DEFAULT 8")
+    ));
+    scn.insert(9);
+    exec(&format!("UPDATE {t} SET d = 9"));
+    run(&scn);
+    let conflict = Refused::by_code("RIVET_LOAD_TARGET_OBJECT_CONFLICT", 5);
+    let said = scn
+        .rig
+        .refuses_twice_then(&["load"], &loading, conflict, vec![]);
+    assert!(
+        said.contains("was there before the source added the column of that name"),
+        "{said}"
+    );
+    assert_eq!(ch(&gone), "NULL");
 }
 
-/// A column with a value of its own in every earlier row stops every command, twice: first until the operator keeps NULL there, then until the stream is re-baselined; `add` writes the statement that adds it.
+/// A column with a value of its own in every earlier row stops every command, twice: first until the operator keeps NULL there, then until the stream is re-baselined; `add` writes what adds it to a table.
 fn stops_until_accepted_or_re_baselined(
     mut scn: CdcScenario,
     exec: &dyn Fn(&str),
-    add: &dyn Fn(&str) -> String,
+    add: &dyn Fn(&str, &str) -> String,
 ) {
     let t = scn.table.clone();
     for id in 1..=3 {
         scn.insert(id);
     }
     scn.rig.run_ok();
-    exec(&format!("ALTER TABLE {t} {}", add("d")));
+    exec(&add(&t, "d"));
     scn.insert(5);
     for command in ["check", "doctor"] {
         scn.rig
@@ -1658,7 +1679,7 @@ fn stops_until_accepted_or_re_baselined(
         said.to_lowercase().contains("has column(s) d this stream"),
         "{said}"
     );
-    exec(&format!("ALTER TABLE {t} {}", add("e")));
+    exec(&add(&t, "e"));
     scn.insert(6);
     let said = scn
         .rig
@@ -1673,10 +1694,15 @@ fn stops_until_accepted_or_re_baselined(
     scn.rig.run_ok();
 }
 
-/// A default added while a run is open: that run goes on past it, and ClickHouse holds the value in the rows the run read before.
-fn an_open_run_takes_the_added_default(mut scn: CdcScenario, db: &Db, exec: &dyn Fn(&str)) {
+/// A default added while a run is open: that run goes on past it, and ClickHouse holds the value, its last space too, in the rows the run read before; `check` then refuses the stream, which has no baseline, over a column of per-row values that `per_row` adds.
+fn an_open_run_takes_the_added_default(
+    mut scn: CdcScenario,
+    db: &Db,
+    exec: &dyn Fn(&str),
+    per_row: &dyn Fn(&str, &str) -> String,
+) {
     let add = format!(
-        "ALTER TABLE {} ADD COLUMN c VARCHAR(16) DEFAULT 'none'",
+        "ALTER TABLE {} ADD COLUMN c VARCHAR(16) DEFAULT 'none '",
         scn.table
     );
     let (out, said) = run_while_a_column_is_added(&mut scn, exec, &add);
@@ -1689,7 +1715,10 @@ fn an_open_run_takes_the_added_default(mut scn: CdcScenario, db: &Db, exec: &dyn
         "SELECT concat_ws(' ', toString(id), ifNull(c, 'NULL')) FROM {}.{} ORDER BY id FORMAT TSVRaw",
         db.0, scn.table
     ));
-    assert_eq!(held, "1 none\n2 none\n3 none\n4 four\n5 five");
+    assert_eq!(held, "1 none \n2 none \n3 none \n4 four\n5 five");
+    exec(&per_row(&scn.table, "d"));
+    scn.rig
+        .refuses_twice_then(&["check"], &[], NOT_LOGGED, vec![]);
 }
 
 /// The CDC row `cdc_added_column_the_server_fills` on the source `kind`.
@@ -1723,16 +1752,17 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
                 let rows = connect().and_then(|mut c| c.query(&q, &[])).expect(&q);
                 rows.iter().map(|r| r.get(0)).collect()
             };
+            let per_row = |t: &str, name: &str| {
+                format!("ALTER TABLE {t} ADD COLUMN {name} DOUBLE PRECISION DEFAULT random()")
+            };
             let over: [fn(CdcScenario) -> CdcScenario; 2] = [|s| s, CdcScenario::on_text_slot];
             let on = |slot: fn(CdcScenario) -> CdcScenario| {
                 let scn = slot(CdcScenario::pg_with("add_dflt_pg", COLS, loaded));
                 a_default_reaches_the_earlier_rows(scn, &db, &exec, &add, &source);
                 let scn = slot(CdcScenario::pg_with("add_rows_pg", COLS, baselined));
-                stops_until_accepted_or_re_baselined(scn, &exec, &|name| {
-                    format!("ADD COLUMN {name} DOUBLE PRECISION DEFAULT random()")
-                });
+                stops_until_accepted_or_re_baselined(scn, &exec, &per_row);
                 let scn = slot(CdcScenario::pg_with("hot_dflt_pg", COLS, open));
-                an_open_run_takes_the_added_default(scn, &db, &exec);
+                an_open_run_takes_the_added_default(scn, &db, &exec, &per_row);
             };
             std::thread::scope(|threads| {
                 for slot in over {
@@ -1752,11 +1782,27 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
             let scn = CdcScenario::mysql_with("add_dflt_my", COLS, loaded);
             a_default_reaches_the_earlier_rows(scn, &db, &exec, &add, &source);
             let scn = CdcScenario::mysql_with("add_rows_my", COLS, baselined);
-            stops_until_accepted_or_re_baselined(scn, &exec, &|name| {
-                format!("ADD COLUMN {name} BIGINT AS (id * 2) STORED")
-            });
+            let per_row = |t: &str, name: &str| {
+                format!("ALTER TABLE {t} ADD COLUMN {name} BIGINT AS (id * 2) STORED")
+            };
+            stops_until_accepted_or_re_baselined(scn, &exec, &per_row);
+            let mut scn = CdcScenario::mysql_with("drop_dflt_my", COLS, baselined);
+            scn.insert(1);
+            scn.rig.run_ok();
+            let t = scn.table.clone();
+            exec(&format!(
+                "ALTER TABLE {t} ADD COLUMN c BIGINT, ALGORITHM=COPY"
+            ));
+            let check = scn.rig.cli(&["check"]);
+            assert!(check.status.success(), "a rebuilt table holds NULL in c");
+            exec(&format!(
+                "ALTER TABLE {t} ADD COLUMN d BIGINT DEFAULT 7, ALGORITHM=COPY"
+            ));
+            exec(&format!("ALTER TABLE {t} ALTER COLUMN d DROP DEFAULT"));
+            scn.rig
+                .refuses_twice_then(&["check"], &[], NOT_LOGGED, vec![]);
             let scn = CdcScenario::mysql_with("hot_dflt_my", COLS, open);
-            an_open_run_takes_the_added_default(scn, &db, &exec);
+            an_open_run_takes_the_added_default(scn, &db, &exec, &per_row);
         }
         LiveSource::Sql(SqlEngine::Mssql) => {
             let mut scn = CdcScenario::mssql_with("add_dflt_ms", COLS, baselined);
@@ -1774,8 +1820,8 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
         #[cfg(feature = "oracle")]
         LiveSource::Sql(SqlEngine::Oracle) => {
             let add = |name: &str, filled: bool| {
-                let default = if filled { " DEFAULT 7" } else { "" };
-                format!("ADD ({name} NUMBER(9){default})")
+                let default = if filled { "7" } else { "NULL" };
+                format!("ADD ({name} NUMBER(9) DEFAULT {default})")
             };
             let source = |t: &str| {
                 let rows = ora_text_rows(&format!(
@@ -1792,8 +1838,8 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
             let scn = CdcScenario::oracle_with("add_dflt_or", loaded);
             a_default_reaches_the_earlier_rows(scn, &db, &ora_exec, &add, &source);
             let scn = CdcScenario::oracle_with("add_rows_or", baselined);
-            stops_until_accepted_or_re_baselined(scn, &ora_exec, &|name| {
-                format!("ADD ({name} RAW(16) DEFAULT SYS_GUID())")
+            stops_until_accepted_or_re_baselined(scn, &ora_exec, &|t, name| {
+                format!("ALTER TABLE {t} ADD ({name} RAW(16) DEFAULT SYS_GUID())")
             });
         }
         LiveSource::Mongo => {
