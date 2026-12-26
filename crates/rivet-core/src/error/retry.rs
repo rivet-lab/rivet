@@ -230,11 +230,24 @@ fn classify_pg_error(pg: &postgres::Error) -> Option<RetryClass> {
     classify_wire_io(pg)
 }
 
+/// The verdict of a server number no arm names: final, or none in a seeded build that reads the words of such an error.
+fn final_number() -> Option<RetryClass> {
+    seeded!(
+        "stop-class-number",
+        None,
+        seeded!(
+            "retry-dns-bare-substring",
+            None,
+            seeded!("retry-resolver-phrase-in-text-arm", None, Some(PERMANENT))
+        )
+    )
+}
+
 /// The class of a SQL Server error number: a deadlock victim (1205), a lock request (1222) and a wait for query memory (8645) that timed out clear on their own; any other number is final.
 fn mssql_number_class(code: u32) -> Option<RetryClass> {
     match code {
         1205 | 1222 | 8645 => Some(TRANSIENT_SAME_CONN),
-        _ => seeded!("stop-class-number", None, Some(PERMANENT)),
+        _ => final_number(),
     }
 }
 
@@ -428,7 +441,7 @@ fn classify_mysql_error(err: &mysql::Error) -> Option<RetryClass> {
             1040 | 1053 => Some(transient(true, 15_000)),
             // ER_NET_READ_ERROR .. ER_NET_WRITE_INTERRUPTED, ER_CLIENT_INTERACTION_TIMEOUT
             1158..=1161 | 4031 => Some(TRANSIENT_RECONNECT),
-            _ => seeded!("stop-class-number", None, Some(PERMANENT)),
+            _ => final_number(),
         },
         mysql::Error::IoError(_) => Some(TRANSIENT_RECONNECT),
         mysql::Error::CodecError(codec) => classify_wire_io(codec),
