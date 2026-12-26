@@ -184,10 +184,8 @@ fn refuse_an_unmovable_slot(client: &mut Client, at: SlotRef<'_>) -> Result<()> 
             "a 'pgoutput' slot is read on PostgreSQL 14 and newer, and this server is {version}."
         )));
     }
-    if !publication::publishable(client, at.tables)? {
-        return Err(refused(
-            "the export captures a materialized view, which PostgreSQL cannot publish.",
-        ));
+    if let Some(why) = publication::unpublishable(client, at.tables)? {
+        return Err(refused(why));
     }
     let failover = version >= 170_000
         && client
