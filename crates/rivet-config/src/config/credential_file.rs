@@ -1,6 +1,5 @@
 use std::path::Path;
 
-use crate::config::destination;
 use crate::secret::SecretBytes;
 
 /// Anchor a relative `written` path to `config_dir`, so one config names one key file from every working directory.
@@ -8,7 +7,7 @@ pub(crate) fn anchor(config_dir: &Path, written: &str) -> String {
     if Path::new(written).is_absolute() {
         return written.to_string();
     }
-    destination::normalized(&config_dir.join(written))
+    super::destination::normalized(&config_dir.join(written))
         .to_string_lossy()
         .into_owned()
 }
@@ -56,7 +55,10 @@ pub fn google_key(field: &str, path: &str) -> crate::error::Result<SecretBytes> 
     if key.get("type").and_then(|t| t.as_str()) == Some(kind) {
         return Ok(bytes);
     }
-    key["type"] = kind.into();
+    let serde_json::Value::Object(fields) = &mut key else {
+        return Err(invalid("is not a JSON object".into()));
+    };
+    fields.insert("type".into(), kind.into());
     Ok(SecretBytes::from(key.to_string().into_bytes()))
 }
 

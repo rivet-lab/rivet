@@ -185,6 +185,11 @@ def server_text_graded(engine: str, delivery: str) -> bool:
     return engine == "postgres" and delivery == "server_text"
 
 
+def cell_text_graded(engine: str, col: Col, target: str) -> bool:
+    """Whether a cell is graded as `server_text_graded` says: not a decimal declared over a number, whose trailing zeros are the decimal's own scale."""
+    return server_text_graded(engine, col.delivery) and not (col.family == "decimal" and target.startswith("decimal("))
+
+
 def server_text_of(url: str, table: str, column: str, n_rows: int) -> list[str | None] | None:
     """The source's own output text of each seeded value by id (PostgreSQL `format('%s')`, with NULL read through `num_nonnulls`, so a composite ROW(NULL,NULL) is its text and an inet keeps its host form); None when unreadable."""
     p = cdc._psql(url, "-Atc", f"SELECT id, num_nonnulls({column}) = 0, format('%s', {column}) FROM {table} ORDER BY id")
@@ -1103,7 +1108,7 @@ def run_unit(engine: str, work: Path, url: str, col: Col, n_rows: int, mode: str
         if check.returncode == 0 and p.returncode != 0:
             check = recheck(check, cfg, env, d)
         want = frozenset(["id", col.name.lower(), *(["nsn_ts"] if mode == "time_window" else [])])
-        graded_as_text = server_text_graded(engine, col.delivery)
+        graded_as_text = cell_text_graded(engine, col, target)
         expect = server_text_of(url, col.table, col.name, n_rows) if graded_as_text else None
         if graded_as_text and expect is None:
             out.append(Result(cell, DELIVERED, NOT_GRADED, "the source's own text of the seeded values could not be read"))
@@ -1488,6 +1493,9 @@ def server_text_self_test() -> None:
     finally:
         cdc._psql = real
     assert got == ["(,)", None], got
+    number, name = Col("n", "NUMERIC(1000,0)", "server_text", "decimal", ("1",)), Col("m", "MACADDR", "server_text", "other", ("'08:00:2b:01:02:03'",))
+    assert not cell_text_graded("postgres", number, "decimal(9,2)"), "1.00 is the number 1 under a declared scale"
+    assert all(cell_text_graded("postgres", c, t) for c, t in ((number, "none"), (number, "text"), (name, "text"))), "a text delivery is the server's own text"
     assert "num_nonnulls(c) = 0" in sent[0] and "::text" not in sent[0] and "c IS NULL" not in sent[0], "a composite ROW(NULL,NULL) is a value: `IS NULL` is true for it and `::text` would extend an inet with a host mask"
 
 

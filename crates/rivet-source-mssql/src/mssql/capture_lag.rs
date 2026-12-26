@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::mssql::instance_catalog::{instance_objects, literal};
+use super::instance_catalog::{instance_objects, literal};
 
 /// How long a run waits for the capture job, one question a step.
 pub(super) const STEP: Duration = Duration::from_secs(1);

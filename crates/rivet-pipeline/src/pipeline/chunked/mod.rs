@@ -40,9 +40,8 @@ pub(crate) enum ChunkSource {
     Precomputed(Vec<(i64, i64)>),
 }
 
+use super::RunSummary;
 use crate::error::Result;
-use crate::pipeline::RunSummary;
-use crate::pipeline::schema_drift;
 use crate::plan::{ChunkedPlan, ExtractionStrategy, ResolvedRunPlan};
 use crate::state::StateStore;
 
@@ -71,9 +70,9 @@ pub(super) fn prepare_chunk_plan(
     state: Option<&StateStore>,
     summary: &mut RunSummary,
 ) -> Result<Vec<(i64, i64)>> {
-    let ranges = chunk_windows(src, plan, chunked_plan(plan))?;
+    let ranges = chunk_windows(src, plan, chunked_plan(plan)?)?;
     if let Some(st) = state {
-        schema_drift::check_from_type_mappings(src, st, plan, summary)?;
+        super::schema_drift::check_from_type_mappings(src, st, plan, summary)?;
     }
     Ok(ranges)
 }
@@ -86,7 +85,7 @@ pub(super) fn check_drift_only(
     summary: &mut RunSummary,
 ) -> Result<()> {
     let Some(st) = state else { return Ok(()) };
-    schema_drift::check_from_type_mappings(src, st, plan, summary)
+    super::schema_drift::check_from_type_mappings(src, st, plan, summary)
 }
 
 /// The ranges a resumed run plans again: the source's key span as it is now under `Detect`, none for a sealed plan.
@@ -144,14 +143,14 @@ pub(crate) fn stored_windows(
         windows.push((start, end));
     }
     windows.sort_unstable();
-    match windows.windows(2).find(|pair| {
-        pair[1].0 <= pair[0].1 && seeded!("resume-accepts-overlapping-windows", false, true)
-    }) {
-        Some(pair) => Err(format!(
-            "put keys {}..={} in two windows",
-            pair[1].0,
-            pair[0].1.min(pair[1].1)
-        )),
+    let shared = windows.windows(2).find_map(|pair| match pair {
+        [a, b] if b.0 <= a.1 && seeded!("resume-accepts-overlapping-windows", false, true) => {
+            Some((b.0, a.1.min(b.1)))
+        }
+        _ => None,
+    });
+    match shared {
+        Some((from, to)) => Err(format!("put keys {from}..={to} in two windows")),
         None => Ok(windows),
     }
 }
@@ -235,11 +234,16 @@ impl IdleSources {
 }
 
 /// Extract the `ChunkedPlan` from a `ResolvedRunPlan`.
-pub(super) fn chunked_plan(plan: &ResolvedRunPlan) -> &ChunkedPlan {
+pub(super) fn chunked_plan(plan: &ResolvedRunPlan) -> Result<&ChunkedPlan> {
     #[expect(clippy::wildcard_enum_match_arm)]
     match &plan.strategy {
-        ExtractionStrategy::Chunked(cp) => cp,
-        _ => unreachable!("chunked runner called with non-chunked plan"),
+        ExtractionStrategy::Chunked(cp) => Ok(cp),
+        _ => crate::rivet_bail!(
+            crate::error::codes::INTERNAL_RUN_INVARIANT,
+            "export '{}': the chunked runner was given a {} plan",
+            plan.export_name,
+            plan.strategy.mode_label()
+        ),
     }
 }
 
@@ -394,12 +398,11 @@ pub(crate) fn claim_run<'s>(
         state.newest_running_run(export, &source)?.as_deref(),
         plan.strategy.is_resumable(),
     );
-    if seeded!("live-run-refusal-without-a-code", true, false) {
-        #[expect(clippy::disallowed_methods, reason = "the seeded uncoded run refusal")]
-        let uncoded = anyhow::Error::msg(refusal);
-        return Err(uncoded);
-    }
-    crate::rivet_bail!(crate::error::codes::STATE_RUN_IN_PROGRESS, "{}", refusal)
+    Err(seeded!(
+        "live-run-refusal-without-a-code",
+        crate::seeded::uncoded(refusal),
+        crate::error::coded(crate::error::codes::STATE_RUN_IN_PROGRESS, refusal)
+    ))
 }
 
 /// Under the run lease, recover a chunk run whose process died.
@@ -727,13 +730,13 @@ mod tests {
 
     #[test]
     fn only_precomputed_ranges_that_read_rows_need_the_drift_gate() {
-        assert!(!chunked::precomputed_ranges_need_the_drift_gate(&[]));
-        assert!(chunked::precomputed_ranges_need_the_drift_gate(&[(1, 10)]));
+        assert!(!super::precomputed_ranges_need_the_drift_gate(&[]));
+        assert!(super::precomputed_ranges_need_the_drift_gate(&[(1, 10)]));
     }
 
     #[test]
     fn a_dead_owners_plan_resumes_unless_resume_was_asked_or_nothing_crashed() {
-        use crate::pipeline::chunked::{CrashedChunkRun::*, crashed_chunk_run_action};
+        use super::{CrashedChunkRun::*, crashed_chunk_run_action};
         for force in [false, true] {
             assert_eq!(crashed_chunk_run_action(false, true, force), Resume);
             assert_eq!(crashed_chunk_run_action(true, true, force), Nothing);
@@ -761,13 +764,13 @@ mod tests {
     #[test]
     fn a_live_owner_is_refused_without_a_remedy_that_touches_it() {
         assert_eq!(
-            chunked::live_run_refusal("t", Some("r1"), true),
+            super::live_run_refusal("t", Some("r1"), true),
             "export 't': chunk checkpoint run 'r1' still in progress in another live rivet \
              process (it holds the export's run lease); wait for it to finish — if it is \
              stopped instead, the next run resumes it"
         );
         assert_eq!(
-            chunked::live_run_refusal("t", None, false),
+            super::live_run_refusal("t", None, false),
             "export 't': a run still in progress in another live rivet process (it holds the \
              export's run lease); wait for it to finish — if it is stopped instead, the next \
              run starts over"
@@ -812,7 +815,6 @@ mod tests {
 
     use super::*;
 
-    use crate::pipeline::chunked;
     use crate::plan::test_support::test_plan;
     use crate::plan::{ChunkedPlan, ExtractionStrategy, ResolvedRunPlan};
 
@@ -1141,7 +1143,7 @@ mod tests {
     fn a_resume_extends_the_stored_plan_to_the_ranges_detected_now() {
         let state = StateStore::open_in_memory().unwrap();
         let mut plan = make_plan("orders");
-        let cp = chunked_plan(&plan).clone();
+        let cp = chunked_plan(&plan).unwrap().clone();
         let mut summary = make_summary(&plan, "run-1");
         let claim = state.claim(plan.progress_key()).unwrap();
         let mut ensure = |plan: &ResolvedRunPlan, chunks: &[(i64, i64)]| {
@@ -1219,7 +1221,7 @@ mod tests {
         let resumed = |export: &str, crashed_mid_chunk: bool| {
             let state = StateStore::open_in_memory().unwrap();
             let mut plan = make_plan(export);
-            let cp = chunked_plan(&plan).clone();
+            let cp = chunked_plan(&plan).unwrap().clone();
             let mut summary = make_summary(&plan, "run-1");
             let claim = state.claim(plan.progress_key()).unwrap();
             let mut ensure = |plan: &ResolvedRunPlan| {
@@ -1284,7 +1286,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = StateStore::open_at_path(&dir.path().join("state.db")).unwrap();
         let plan = make_plan("orders");
-        let cp = chunked_plan(&plan).clone();
+        let cp = chunked_plan(&plan).unwrap().clone();
         let mut summary = make_summary(&plan, "run-1");
         let progress = state.claim(plan.progress_key()).unwrap();
         ensure_chunk_checkpoint_plan(
@@ -1326,7 +1328,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = StateStore::open_at_path(&dir.path().join("state.db")).unwrap();
         let plan = make_plan("orders");
-        let cp = chunked_plan(&plan).clone();
+        let cp = chunked_plan(&plan).unwrap().clone();
         let mut summary = make_summary(&plan, "run-1");
         state.exec_for_test(
             "CREATE TRIGGER fail_task BEFORE INSERT ON chunk_task \
@@ -1505,9 +1507,8 @@ mod tests {
 
 #[cfg(test)]
 mod incomplete_run_tests {
+    use super::{chunk_failures, incomplete_run_check};
     use crate::error::{assert_coded, coded, codes};
-    use crate::pipeline::chunked;
-    use crate::pipeline::chunked::{chunk_failures, incomplete_run_check};
     use crate::state::ChunkTaskInfo;
 
     const REMEDY: &str = "2 chunk task(s) of export 'orders' not completed; fix the cause, then \
@@ -1544,7 +1545,7 @@ mod incomplete_run_tests {
             ("chunk 1".to_string(), test_anyhow!("never reached")),
         ];
         let (pending, tasks, kept) =
-            chunked::settle_after_reclaims(&s, "run_1", 2, failures).unwrap();
+            super::settle_after_reclaims(&s, "run_1", 2, failures).unwrap();
         assert_eq!((pending, tasks.len()), (1, 2));
         let kept: Vec<String> = kept.into_iter().map(|(label, _)| label).collect();
         assert_eq!(kept, ["chunk 1"]);
@@ -1564,7 +1565,7 @@ mod incomplete_run_tests {
             task(1, "failed", Some("still failed")),
             task(10, "failed", None),
         ];
-        let kept: Vec<String> = chunked::without_completed_chunks(failures, &tasks)
+        let kept: Vec<String> = super::without_completed_chunks(failures, &tasks)
             .into_iter()
             .map(|(label, _)| label)
             .collect();

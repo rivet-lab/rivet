@@ -3,9 +3,7 @@
 //! module owns: the FILE and the BUILDER never silently disagree (bughunt:
 //! three resume tests ran an un-patched config while looking patched).
 
-use crate::common::rig::invoke;
-
-use crate::common::rig::*;
+use super::*;
 
 impl Rig {
     /// Materialize this rig's config into a CALLER-owned directory and return
@@ -138,7 +136,7 @@ impl Rig {
         if self.mode != "cdc" || self.ckpt_override.is_none() {
             return;
         }
-        hand_over_checkpoint_record(&self.checkpoint(), cfg, invoke::has_live_child);
+        hand_over_checkpoint_record(&self.checkpoint(), cfg, super::invoke::has_live_child);
     }
 
     /// Append a `cdc:` entry over the same config path, for a second stage that gives the stream a knob it ran without.
@@ -277,8 +275,6 @@ fn hand_over_checkpoint_record(
 
 #[cfg(test)]
 mod hand_over_tests {
-    use crate::common::rig::materialize;
-
     /// A claim by another rig's `rig.yaml` is handed over, never while that rig runs; a claim by
     /// any other file, or by this rig, stays.
     #[test]
@@ -296,25 +292,16 @@ mod hand_over_tests {
             .unwrap()
         };
         claim(&dir.path().join("a/rig.yaml"));
-        assert!(materialize::hand_over_checkpoint_record(
-            &ckpt,
-            &mine,
-            |_| false
-        ));
+        assert!(super::hand_over_checkpoint_record(&ckpt, &mine, |_| false));
         assert!(!record.exists());
         for kept in [dir.path().join("other.yaml"), mine.clone()] {
             claim(&kept);
-            assert!(!materialize::hand_over_checkpoint_record(
-                &ckpt,
-                &mine,
-                |_| false
-            ));
+            assert!(!super::hand_over_checkpoint_record(&ckpt, &mine, |_| false));
             assert!(record.exists(), "{kept:?} keeps its claim");
         }
         claim(&dir.path().join("a/rig.yaml"));
-        let alive = std::panic::catch_unwind(|| {
-            materialize::hand_over_checkpoint_record(&ckpt, &mine, |_| true)
-        });
+        let alive =
+            std::panic::catch_unwind(|| super::hand_over_checkpoint_record(&ckpt, &mine, |_| true));
         assert!(
             alive.is_err(),
             "a live previous rig is never handed over from"

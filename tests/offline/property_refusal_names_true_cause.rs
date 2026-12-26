@@ -1,7 +1,7 @@
 //! Property P4: every refusal is coded and names the true cause, graded per code and per engine.
 
 use rivet::config::SourceType;
-use rivet_core::facade::error::codes;
+use rivet_core::facade::error::{codes, findings};
 use rivet_scenarios::attr::{Matrix, Scenario};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::ToSocketAddrs;
@@ -11,90 +11,6 @@ use std::time::Duration;
 
 const RIVET_BIN: &str = env!("CARGO_BIN_EXE_rivet");
 const MATRIX: &str = "refusal_names_true_cause";
-
-const R_VERIFY: &str = "2026-11-08: validate prints a second code vocabulary absent from errors.md; closes when it joins codes::ALL or the docs list it";
-
-const R_WORDING_GONE: &str = "2026-11-10: the lost-checkpoint remedy leads with a bare `run the export again` while exit 5 tells a scheduler not to retry; closes when the remedy names the operator's decision first or the exit becomes retryable";
-const R_READER_CODE: &str = "2026-11-10: metrics and journal repeat a stopped run's words without the code the run printed; closes when the run history records the refusal code beside its text";
-const R_WORD_CLASSIFY: &str = "2026-11-10: a missing MySQL table named after a classifier word is refused as that word's cause (STATEMENT_TIMEOUT for `max_execution_time`); closes when the classifier reads the server's error number, not words that echo the relation name";
-/// Accepted RED cells on main, each with the date and what closes it; a new RED or a stale entry fails.
-const ACCEPTED_RED: &[(&str, &str)] = &[
-    ("wording/RIVET_STATE_CHUNK_CHECKPOINT_GONE", R_WORDING_GONE),
-    ("source/RIVET_VERIFY_*", R_VERIFY),
-    (
-        "reader/live/RIVET_SOURCE_TABLE_NOT_FOUND/postgres/metrics",
-        R_READER_CODE,
-    ),
-    (
-        "reader/live/RIVET_SOURCE_TABLE_NOT_FOUND/postgres/metrics_json",
-        R_READER_CODE,
-    ),
-    (
-        "reader/live/RIVET_SOURCE_TABLE_NOT_FOUND/postgres/journal",
-        R_READER_CODE,
-    ),
-    (
-        "reader/live/RIVET_SOURCE_TABLE_NOT_FOUND/mysql/metrics",
-        R_READER_CODE,
-    ),
-    (
-        "reader/live/RIVET_SOURCE_TABLE_NOT_FOUND/mysql/metrics_json",
-        R_READER_CODE,
-    ),
-    (
-        "reader/live/RIVET_SOURCE_TABLE_NOT_FOUND/mysql/journal",
-        R_READER_CODE,
-    ),
-    (
-        "reader/live/RIVET_SOURCE_TABLE_NOT_FOUND/mssql/metrics",
-        R_READER_CODE,
-    ),
-    (
-        "reader/live/RIVET_SOURCE_TABLE_NOT_FOUND/mssql/metrics_json",
-        R_READER_CODE,
-    ),
-    (
-        "reader/live/RIVET_SOURCE_TABLE_NOT_FOUND/mssql/journal",
-        R_READER_CODE,
-    ),
-    (
-        "reader/live/RIVET_SOURCE_TABLE_NOT_FOUND/oracle/metrics",
-        R_READER_CODE,
-    ),
-    (
-        "reader/live/RIVET_SOURCE_TABLE_NOT_FOUND/oracle/metrics_json",
-        R_READER_CODE,
-    ),
-    (
-        "reader/live/RIVET_SOURCE_TABLE_NOT_FOUND/oracle/journal",
-        R_READER_CODE,
-    ),
-    ("reader/RIVET_SOURCE_CONNECT_FAILED/*", R_READER_CODE),
-    (
-        "reader/live/RIVET_SOURCE_COLLECTION_NOT_FOUND/mongo/metrics",
-        R_READER_CODE,
-    ),
-    (
-        "reader/live/RIVET_SOURCE_COLLECTION_NOT_FOUND/mongo/metrics_json",
-        R_READER_CODE,
-    ),
-    (
-        "reader/live/RIVET_SOURCE_COLLECTION_NOT_FOUND/mongo/journal",
-        R_READER_CODE,
-    ),
-    ("word/max_execution_time/mysql", R_WORD_CLASSIFY),
-];
-
-/// Cell families only the live mode emits; their ledger entries are not stale in an offline run.
-const STAND_AXES: &[&str] = &["word/", "reader/live/"];
-
-/// Whether a ledger key accepts a RED cell: an exact key, or a `prefix*` pattern.
-fn accepts(key: &str, cell: &str) -> bool {
-    match key.strip_suffix('*') {
-        Some(prefix) => cell.starts_with(prefix),
-        None => key == cell,
-    }
-}
 
 /// How a code's cause is injected.
 #[derive(Clone, Copy)]
@@ -407,6 +323,20 @@ const INJECTORS: &[(&str, Inj)] = &[
     ("RIVET_STATE_MIGRATION_LOCKED", Inj::Stand),
     ("RIVET_INTERNAL_DEST_INVARIANT", Inj::Internal),
     ("RIVET_INTERNAL_STATE_INVARIANT", Inj::Internal),
+    (
+        "RIVET_CONFIG_SOURCE_TLS_REQUIRED",
+        Inj::Offline(remote_without_tls),
+    ),
+    ("RIVET_SOURCE_CDC_CHECKPOINT_NOT_STORED", Inj::Stand),
+    ("RIVET_SOURCE_CDC_LOG_SET_CHANGED", Inj::Stand),
+    ("RIVET_STATE_RECORD_UNREADABLE", Inj::Stand),
+    ("RIVET_LOAD_WAREHOUSE_WAIT_EXPIRED", Inj::Stand),
+    ("RIVET_DEST_REQUEST_FAILED", Inj::Stand),
+    ("RIVET_RUN_PART_NOT_WRITTEN", Inj::Stand),
+    ("RIVET_RUN_RECONCILE_MISMATCH", Inj::Stand),
+    ("RIVET_RUN_QUALITY_FAILED", Inj::Stand),
+    ("RIVET_RUN_RETRY_WOULD_DUPLICATE", Inj::Stand),
+    ("RIVET_RUN_SCHEMA_DRIFT", Inj::Stand),
 ];
 
 const fn same(a: &str, b: &str) -> bool {
@@ -691,6 +621,14 @@ fn remote_plaintext_clickhouse(e: SourceType) -> Probe {
     p
 }
 
+fn remote_without_tls(e: SourceType) -> Probe {
+    let mut p = on(e, "", &export("a", QUERY), &["TLS required"]);
+    p.yaml = p.yaml.replace("127.0.0.1", "db.internal");
+    p.argv = cmd(&["run", "-c", "CFG"]);
+    p.absent = vec!["authentication", "connection refused"];
+    p
+}
+
 fn field_slack_plaintext(e: SourceType) -> Probe {
     let mut p = one_export(e);
     p.yaml += "notifications:\n  slack:\n    webhook_url: http://hooks.internal/services/T0/B0/X\n    on: [failure]\n";
@@ -865,6 +803,21 @@ fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Whether `id` is a registered code or a registered finding of `rivet validate`.
+fn named(id: &str) -> bool {
+    codes::ALL.iter().any(|c| c.id == id) || findings::ALL.iter().any(|f| f.id == id)
+}
+
+/// The findings of `rivet validate` that `docs/reference/errors.md` lists.
+fn doc_findings() -> BTreeSet<String> {
+    let text = std::fs::read_to_string(root().join("docs/reference/errors.md")).expect("errors.md");
+    text.lines()
+        .filter_map(|l| l.strip_prefix("| `RIVET_VERIFY_"))
+        .filter_map(|l| l.split_once('`'))
+        .map(|(name, _)| format!("RIVET_VERIFY_{name}"))
+        .collect()
+}
+
 /// Code-shaped names in `src` outside the registry: a message prefix `"RIVET_X:` or a `RIVET_VERIFY_X` token.
 fn literal_codes() -> BTreeSet<String> {
     let mut files = vec![];
@@ -888,7 +841,7 @@ fn literal_codes() -> BTreeSet<String> {
                 let tok = &tail[..end];
                 let quoted_prefix = rest[..i].ends_with('"') && tail[end..].starts_with(':');
                 let verify = tok.starts_with("RIVET_VERIFY_") && !tok.ends_with('_');
-                if (quoted_prefix || verify) && !codes::ALL.iter().any(|c| c.id == tok) {
+                if (quoted_prefix || verify) && !named(tok) {
                     out.insert(tok.to_string());
                 }
                 rest = &tail[end.max(1)..];
@@ -1873,7 +1826,7 @@ fn stand_on() -> bool {
 
 /// The stand URL of an engine's batch source: the dsn of the entry the stand marks `primary` for it.
 fn stand_url(e: SourceType) -> String {
-    let entry = match crate::stand::stand().primary_source(e) {
+    let entry = match super::stand::stand().primary_source(e) {
         Ok(entry) => entry,
         Err(err) => panic!("{err}"),
     };
@@ -2175,6 +2128,14 @@ fn cells() -> Vec<(String, Verdict)> {
         };
         out.push((format!("source/{id}"), v));
     }
+    let listed = doc_findings();
+    for f in findings::ALL {
+        let v = match listed.contains(f.id) {
+            true => Verdict::Pass("a finding in errors.md and findings::ALL".to_string()),
+            false => Verdict::Red("a finding, absent from errors.md".to_string()),
+        };
+        out.push((format!("source/{}", f.id), v));
+    }
     let mut jobs: Vec<Job> = vec![];
     for (id, inj) in INJECTORS {
         let Some(doc) = docs.get(*id) else { continue };
@@ -2322,47 +2283,17 @@ fn every_refusal_is_coded_and_names_the_true_cause() {
     let sink = Path::new(env!("CARGO_TARGET_TMPDIR")).join("refusal_names_true_cause_verdicts.txt");
     std::fs::write(&sink, &text).expect("write verdicts");
     print!("{text}");
-    let fresh: Vec<&String> = reds
-        .iter()
-        .filter(|r| !ACCEPTED_RED.iter().any(|(k, _)| accepts(k, r)))
-        .collect();
-    let stale: Vec<&str> = ACCEPTED_RED
-        .iter()
-        .map(|(k, _)| *k)
-        .filter(|k| stand_on() || !STAND_AXES.iter().any(|a| k.starts_with(a)))
-        .filter(|k| !reds.iter().any(|r| accepts(k, r)))
-        .collect();
-    assert_eq!(
-        fresh,
-        Vec::<&String>::new(),
-        "new RED cells not in ACCEPTED_RED"
-    );
-    assert_eq!(
-        stale,
-        Vec::<&str>::new(),
-        "ACCEPTED_RED entries no longer RED, remove them"
-    );
+    assert_eq!(reds, BTreeSet::new(), "RED cells");
 }
 
 #[test]
 fn the_engine_axis_is_every_source_type() {
-    let derived = crate::chunking_matrix_guard::source_engine_variants();
+    let derived = super::chunking_matrix_guard::source_engine_variants();
     let used: BTreeSet<String> = ENGINES
         .iter()
         .map(|e| engine_name(*e).to_string())
         .collect();
     assert_eq!(used, derived.into_iter().collect::<BTreeSet<_>>());
-}
-
-#[test]
-fn every_accepted_red_carries_a_dated_reason() {
-    for (key, why) in ACCEPTED_RED {
-        assert!(
-            why.starts_with("2026-"),
-            "{key}: the reason starts with its date"
-        );
-        assert!(why.len() > 16, "{key}: the reason says what closes it");
-    }
 }
 
 fn probe_with(witness: &[&str], absent: &[&'static str]) -> Probe {
@@ -2455,7 +2386,15 @@ fn the_uncoded_grader_refuses_a_coded_message_and_a_zero_exit() {
 fn the_literal_scan_sees_a_message_prefix_and_a_verify_token() {
     let lits = literal_codes();
     assert!(!lits.contains("RIVET_VALUE_TOO_LARGE"), "{lits:?}");
-    assert!(lits.contains("RIVET_VERIFY_PART_MISSING"), "{lits:?}");
+    assert!(
+        named("RIVET_VERIFY_PART_MISSING"),
+        "a finding is registered"
+    );
+    assert!(!lits.contains("RIVET_VERIFY_PART_MISSING"), "{lits:?}");
+    assert!(
+        !named("RIVET_VERIFY_NOT_THERE"),
+        "an unknown finding is not"
+    );
     assert!(
         !lits.contains("RIVET_STATE_URL"),
         "an env name is not a code"

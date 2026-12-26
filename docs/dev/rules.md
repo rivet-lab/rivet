@@ -14,7 +14,7 @@ Ids are stable: D = design rule and R = Rust rule (full text in docs/dev/design-
 | D22 | New or loosened debt needs the owner: pin, ceiling, floor, ledger row, exclusion, known-red, `#[ignore]`, lint config, what a counter scans. Otherwise rewrite so the count does not move. | A ratchet that moves freely measures nothing. |
 | D23 | An architecture PR changes no output, exit code, persisted value or source statement. Proof: `make split-parity-pr` old against new, quoted in the PR. A behaviour change is its own PR with a changelog fragment and owner review. | A move and a change in one diff cannot be reviewed. |
 | D24 | A guard counts what it claims in every workspace member and every non-Rust root; moving code changes no count. | A count that drops on a move is a false win. |
-| R1 | No `panic!`, `unreachable!`, slice index, byte-offset string cut or unchecked arithmetic on source or operator values. A dependency's panic is prevented before the call. (P4 P6 P25) | The product aborts on panic: exit 101, run left `running`. |
+| R1 | No unchecked arithmetic on source or operator values: a number that reaches data, a position, a count or a bound uses `checked_*` with a coded error. A dependency's panic is prevented before the call. (P4 P6 P25) | The product aborts on panic: exit 101, run left `running`. Release arithmetic wraps in silence. |
 | R6 | The per-value hot path allocates nothing and clones no value; a change there carries a benchmark against the previous release. | |
 | R8 | No blocking call inside async code. | |
 | E1 | A defect on one engine is a class: run the same input on every engine, target and state backend where the path exists; report a per-engine table. (P13 P21) | Reading the other engines' code has missed it before. |
@@ -31,7 +31,7 @@ Ids are stable: D = design rule and R = Rust rule (full text in docs/dev/design-
 | Id | Rule | Held by |
 |---|---|---|
 | D1 D5 D19 | An engine branch lives only in an interface home | `tests/offline/engine_interface_ratchets.rs` for a `match` or `==` on the engine enum under `src/` and `crates/`; a branch on an engine's name as text, and any branch in `tests/` or `dev/`, is yours to hold |
-| D3 R4 P24 | No uncoded `bail!` | `clippy.toml` disallowed macros, `make lint-ast` `no-uncoded-anyhow-macro` |
+| D3 R4 P24 | No error without a code | type `rivet_error::Error` (`anyhow` in every crate), `clippy.toml` disallowed macros, `make lint-ast` `no-uncoded-anyhow-macro` |
 | D3 R4 P24 | Classify by type, not by text | `tests/offline/invariant_ratchets.rs` in `redact.rs`, `error.rs` and `error/retry.rs` only; elsewhere it is yours to hold |
 | D6 | Layers point one way; engines do not import each other | the crate graph, cargo-deny bans generated from `workspace.metadata.layers`, `tests/offline/module_layer_guard.rs` |
 | D10 D12 D18 | Lists and test matrices are derived from code | `enum_with_all!`, the `*_matrix_guard.rs` tests, `scenario_matrix_guard.rs` |
@@ -39,10 +39,10 @@ Ids are stable: D = design rule and R = Rust rule (full text in docs/dev/design-
 | D15 D20 | One test body for all engines, no per-engine fn | `tests/offline/harness_census_ratchet.rs` |
 | D17 | Use the seam the map names | `seam_map_guard.rs`, `seam_bypass_guard.rs`, pr-ready row `seam map declared` |
 | R1 | No `unwrap`, `expect`, `todo!`, `unimplemented!` | clippy deny |
-| R1 | No `panic!` in the library code of config, delivery, load and its three loaders, plan, pipeline, env and the mongo, mssql, mysql, oracle and pg engines | clippy deny `panic` in those crates; core, source, state and the root package still hold sites |
+| R1 | No `panic!`, `unreachable!`, slice index, byte-offset string cut or `saturating_*` call | clippy deny, `panic` in every package, `unreachable`, `indexing_slicing` and `string_slice` at every crate root outside `cfg(test)`; `disallowed_methods` for the `saturating_*` family |
 | R2 | No numeric `as` | clippy `as_conversions` |
 | R3 | No wildcard arm over an enum | clippy `wildcard_enum_match_arm` |
-| R5 | `pub(crate)` by default | rustc `unreachable_pub` in every crate under `crates/`; nothing holds it in the root package |
+| R5 | `pub(crate)` by default | rustc `unreachable_pub` in every library, the root package's included |
 | R7 | `unsafe` is denied and documented | rustc `unsafe_code`, clippy `undocumented_unsafe_blocks` |
 | R9 | No new `#[allow]` or `#[expect]` of a denied clippy lint | pr-ready row `added lines`, `make lint-ast` `no-disallowed-lint-escape`; an `#[allow]` of a rustc lint such as `dead_code` is yours to hold |
 | | A credential is a `Secret` | `make lint-ast` `credential-field-is-secret` (config types) and `secret-named-field-is-secret` (fields with a plain secret name in every other product file), `secret_expose_ratchet.rs`; a credential outside the config under another name is yours to hold |

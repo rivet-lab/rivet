@@ -4,13 +4,11 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 use std::thread::Scope;
 
+use super::commit::{Observations, PartKind, PartRecord, UnitChecksums, UnitId, record_part};
+use super::governor::{GovernorHarness, WorkerFinished};
+use super::summary::RunSummary;
 use crate::error::Result;
 use crate::journal::RunEvent;
-use crate::pipeline::commit::{
-    Observations, PartKind, PartRecord, UnitChecksums, UnitId, record_part,
-};
-use crate::pipeline::governor::{GovernorHarness, WorkerFinished};
-use crate::pipeline::summary::RunSummary;
 use crate::plan::ResolvedRunPlan;
 use crate::state::StateStore;
 
@@ -190,7 +188,12 @@ pub(crate) fn unit_failures(
     let Some(i) = worst else {
         return on_err(&lines);
     };
-    lines.push(labels[i].clone());
+    lines.push(
+        labels
+            .get(i)
+            .cloned()
+            .unwrap_or_else(|| format!("unit {i}")),
+    );
     let message = format!("{:#}", on_err(&lines));
     causes.swap_remove(i).context(message)
 }

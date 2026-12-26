@@ -1,7 +1,7 @@
 //! Shrink-only census of the statements the cells and dev tools spell inline outside the seed files, and a ledger of their writes into a seed table (ADR-0043 H14 step 1).
 
-use crate::site_ledger::{hold, number, squash};
-use crate::stand::tracked_paths;
+use super::site_ledger::{hold, number, squash};
+use super::stand::tracked_paths;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -91,7 +91,8 @@ const INSERT_PIN: usize = 1455; // ratchet-pin: statement-insert (review 2027-02
 const DROP_PIN: usize = 791; // ratchet-pin: statement-drop (review 2027-02-01)
 
 // 0 -> 64 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 steps 2 and 4 move the fixed accounts into the one seed per engine.
-const CREATE_USER_PIN: usize = 64; // ratchet-pin: statement-create-user (review 2027-02-01)
+// 64 -> 63 (2026-12-26): the two Oracle accounts are made by one `OracleUser`.
+const CREATE_USER_PIN: usize = 63; // ratchet-pin: statement-create-user (review 2027-02-01)
 
 // 69 -> 67 (2026-12-17): the rivet database is created in one place for mssql-cdc and mssql-governor; H14 step 2 seeds the rest, step 4 removes ensure_fixture_schemas.
 // 67 -> 64 (2026-12-17): ADR-0043 H14 step 2, the SQL Server seed, the AG setup and the batch stand no longer spell CREATE DATABASE.
@@ -222,7 +223,7 @@ fn measure(files: &[(String, String)], kinds: &Regex, writes: &Regex) -> Census 
                 .collect();
             let site = format!("{} {name}", squash(verb.as_str())).to_lowercase();
             let within = if path.ends_with(".rs") {
-                crate::site_ledger::enclosing_fn(text, at.start())
+                super::site_ledger::enclosing_fn(text, at.start())
             } else {
                 "-".to_string()
             };
@@ -261,20 +262,20 @@ fn read_scope(seed_files: &BTreeSet<String>) -> Vec<(String, String)> {
 #[test]
 fn the_statement_census_never_grows() {
     let seed = seed();
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         seed.tables.len(),
         20,
         "seed tables",
         "stand_seed --tables lost the seeded entries",
     );
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         seed.qualifiers.len(),
         20,
         "seed databases and schemas",
         "stand_seed --tables lost the qualifiers of the seeded entries",
     );
     let files = read_scope(&seed.files);
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         files.len(),
         400,
         "cell and dev files read by the statement census",

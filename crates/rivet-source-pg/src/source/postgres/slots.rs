@@ -1,20 +1,16 @@
 //! The replication slots PostgreSQL keeps for a stream, as the shared pipeline asks about them.
 
+use super::cdc::SlotPlugin;
 use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::engine_interface::{CdcAnchor, CdcSlots, ReplacedTable, SlotMove};
-use crate::source::postgres;
-use crate::source::postgres::cdc;
-use crate::source::postgres::cdc::SlotPlugin;
-use crate::source::postgres::interface;
-use crate::source::postgres::slot_move;
 
 /// PostgreSQL's logical replication slots.
 pub(crate) struct PgSlots;
 
 impl CdcSlots for PgSlots {
     fn exists(&self, url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<bool> {
-        cdc::slot_exists(url, slot, tls)
+        super::cdc::slot_exists(url, slot, tls)
     }
 
     fn over_a_replaced_table(
@@ -23,12 +19,12 @@ impl CdcSlots for PgSlots {
         slot: &str,
         tls: Option<&TlsConfig>,
     ) -> Result<ReplacedTable> {
-        let plugin = cdc::slot_plugin_on(&mut postgres::connect_client(url, tls)?, slot)?;
+        let plugin = super::cdc::slot_plugin_on(&mut super::connect_client(url, tls)?, slot)?;
         Ok(read_through(plugin.as_ref(), slot))
     }
 
     fn drop_slot(&self, url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<()> {
-        cdc::drop_slot(url, slot, tls)
+        super::cdc::drop_slot(url, slot, tls)
     }
 
     fn drop_statement(&self, slot: &str) -> String {
@@ -40,9 +36,9 @@ impl CdcSlots for PgSlots {
     }
 
     fn move_to_new_plugin(&self, at: &CdcAnchor<'_>) -> Result<SlotMove> {
-        slot_move::move_slot(
-            &mut postgres::connect_client(at.url, at.tls)?,
-            interface::slot_of(at),
+        super::slot_move::move_slot(
+            &mut super::connect_client(at.url, at.tls)?,
+            super::interface::slot_of(at),
         )
     }
 }

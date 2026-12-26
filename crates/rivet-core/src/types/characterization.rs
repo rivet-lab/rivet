@@ -1,8 +1,8 @@
 //! Offline characterization of what each source engine does per native type.
 
+use super::override_table::override_is_read;
+use super::{Delivery, EngineTypes, RivetType, TimeUnit, TypeMapping};
 use crate::engine::SourceType;
-use crate::types::override_table::override_is_read;
-use crate::types::{Delivery, EngineTypes, RivetType, TimeUnit, TypeMapping};
 
 const KNOWN_RED: &str = "dev/release_oracle/known_red.py";
 
@@ -114,7 +114,7 @@ fn marks(case: &str, expect: &str) -> (String, Vec<String>) {
         match mark.strip_prefix("red:") {
             Some(names) if !names.is_empty() => red.extend(names.split(',').map(str::to_string)),
             _ if mark == "under-change" => {}
-            _ => panic!(
+            _ => test_panic!(
                 "{case}: unreadable mark `{mark}`; a mark is `red:CLASS[,CLASS]` or `under-change`"
             ),
         }
@@ -134,7 +134,7 @@ pub fn wrong_rows(types: &dyn EngineTypes, cases: &[Case]) -> Vec<String> {
             .join("../..")
             .join(KNOWN_RED),
     )
-    .unwrap_or_else(|e| panic!("{KNOWN_RED} is unreadable: {e}"));
+    .unwrap_or_else(|e| test_panic!("{KNOWN_RED} is unreadable: {e}"));
     let mut wrong = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for c in cases {

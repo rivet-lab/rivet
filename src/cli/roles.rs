@@ -1,6 +1,6 @@
 //! Command role registry: every clap leaf command has one role, and each role says which product invariants apply to it.
 
-use crate::cli::args::{Cli, Commands, SchemaKind, StateAction};
+use super::args::{Cli, Commands, SchemaKind, StateAction};
 
 /// What a leaf command is for; the role alone decides which invariants apply to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,7 +191,7 @@ impl Commands {
 }
 
 /// The registry as JSON: one object per leaf with its role, pair and applicable invariants.
-pub fn registry_json() -> serde_json::Value {
+pub(crate) fn registry_json() -> serde_json::Value {
     let leaves: Vec<serde_json::Value> = Leaf::ALL
         .iter()
         .map(|leaf| {
@@ -215,7 +215,7 @@ pub fn registry_json() -> serde_json::Value {
 }
 
 /// The text `rivet schema cli` prints: the Markdown reference, or the role registry with `--json`.
-pub fn schema_cli_text(json: bool) -> String {
+pub(crate) fn schema_cli_text(json: bool) -> String {
     if json {
         let mut text = serde_json::to_string_pretty(&registry_json()).unwrap_or_default();
         text.push('\n');

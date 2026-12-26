@@ -7,8 +7,8 @@ use rivet::capability_for_tests::{CapabilityCell, capability_cells};
 use rivet::cli_for_tests::Leaf;
 use rivet::config::SourceType;
 
-use crate::doc_commands_guard::{parsed_commands_of, user_pages};
-use crate::journey_registry::{Exit, Journey, Parsed, REGISTRY, Start, Step, Unhappy, read};
+use super::doc_commands_guard::{parsed_commands_of, user_pages};
+use super::journey_registry::{Exit, Journey, Parsed, REGISTRY, Start, Step, Unhappy, read};
 
 /// The text of the committed registry.
 fn committed_text() -> String {

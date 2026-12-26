@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::plan::{
+use super::{
     CampaignRecommendation, CostClass, ExportRecommendation, PrioritizationInputs,
     RecommendationReason, RecommendationReasonKind, RecommendedWave,
 };

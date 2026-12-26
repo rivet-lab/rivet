@@ -4,7 +4,8 @@ use std::hash::{BuildHasher, RandomState};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
-use anyhow::{Context, Result};
+use crate::error::codes;
+use anyhow::{Context, OrCode as _, Result};
 
 use crate::load::cdc;
 use crate::load::target::Warehouse;
@@ -181,6 +182,7 @@ impl ClickhouseLoader {
     fn password(&self) -> Result<crate::secret::Secret> {
         crate::host_env::operator_var(&self.password_env)
             .map(crate::secret::Secret::new)
+            .or_code(&codes::CONFIG_SECRET_UNSET)
             .with_context(|| {
                 format!(
                     "ClickHouse load: `password_env` names `{}`, which is not set",
@@ -193,7 +195,8 @@ impl ClickhouseLoader {
     fn post(&self, params: &[(&str, &str)], body: bytes::Bytes, repeat: Repeat) -> Result<String> {
         let pass = self.password()?;
         let client = self.client()?;
-        for attempt in 1..=MAX_ATTEMPTS {
+        let mut attempt = 1_u32;
+        loop {
             let (failure, err) = match self.send_once(client, &pass, params, body.clone()) {
                 Ok(text) => return Ok(text),
                 Err(e) => e,
@@ -205,13 +208,13 @@ impl ClickhouseLoader {
                     attempt,
                     0,
                 )));
+                attempt += 1;
                 continue;
             }
             return Err(err.context(format!(
                 "ClickHouse statement failed on attempt {attempt} of {MAX_ATTEMPTS}"
             )));
         }
-        unreachable!("retry_after refuses attempt {MAX_ATTEMPTS}, so the last attempt returns")
     }
 
     /// One HTTP attempt: the response text, or how it failed and why.
@@ -262,7 +265,8 @@ impl ClickhouseLoader {
         let text = resp.text().map_err(|e| {
             (
                 Failure::Transport,
-                anyhow::Error::new(e).context("reading the ClickHouse HTTP response"),
+                anyhow::Error::surfaced(&codes::LOAD_WAREHOUSE_UNAVAILABLE, e)
+                    .context("reading the ClickHouse HTTP response"),
             )
         })?;
         match status.is_success() {
@@ -350,7 +354,8 @@ impl ClickhouseLoader {
     /// A single `u64` from a `SELECT` returning one number.
     fn number(&self, sql: &str) -> Result<u64> {
         let out = self.query(sql)?;
-        out.parse()
+        out.parse::<u64>()
+            .or_code(&codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE)
             .with_context(|| format!("ClickHouse returned `{out}` for `{sql}`"))
     }
 
@@ -677,7 +682,8 @@ impl TargetLoader for ClickhouseLoader {
             "SELECT if(count() > 0, 'true', 'false') FROM {}{filter}",
             self.quoted(&changes)
         ))?;
-        out.parse()
+        out.parse::<bool>()
+            .or_code(&codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE)
             .with_context(|| format!("ClickHouse returned `{out}` for a prior-changes probe"))
     }
 
@@ -696,8 +702,11 @@ impl TargetLoader for ClickhouseLoader {
             if wanted.is_empty() { "''" } else { &wanted },
             self.system_filter(table, "table")
         ))?;
-        parse_pair(&out).with_context(|| {
-            format!("ClickHouse returned `{out}` for a column-overlap probe of `{table}`")
+        parse_pair(&out).ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                format!("ClickHouse returned `{out}` for a column-overlap probe of `{table}`"),
+            )
         })
     }
 
@@ -902,8 +911,10 @@ fn http_client(ca_file: Option<&str>) -> Result<reqwest::blocking::Client> {
     let mut extra = Vec::new();
     if let Some(path) = ca_file {
         let pem = std::fs::read(path)
+            .or_code(&codes::LOAD_TLS_CA_INVALID)
             .with_context(|| format!("ClickHouse load: cannot read `load.ca_file` {path}"))?;
         extra = reqwest::Certificate::from_pem_bundle(&pem)
+            .or_code(&codes::LOAD_TLS_CA_INVALID)
             .with_context(|| format!("ClickHouse load: `load.ca_file` {path} is not PEM"))?;
         if extra.is_empty() {
             crate::rivet_bail!(
@@ -912,10 +923,12 @@ fn http_client(ca_file: Option<&str>) -> Result<reqwest::blocking::Client> {
             );
         }
     }
-    crate::http::blocking_client(extra)?
+    crate::http::blocking_client(extra)
+        .or_code(&codes::INTERNAL_LOAD_INVARIANT)?
         .timeout(HTTP_TIMEOUT)
         .pool_max_idle_per_host(0)
         .build()
+        .or_code(&codes::INTERNAL_LOAD_INVARIANT)
         .context("building the ClickHouse HTTP client")
 }
 
@@ -1549,23 +1562,33 @@ fn refuse_unholdable_temporals(
 fn parquet_footer(file: &[u8]) -> Result<parquet::file::metadata::ParquetMetaData> {
     use parquet::file::metadata::{FooterTail, ParquetMetaDataReader};
     const TAIL: usize = 8;
-    let tail: [u8; TAIL] = file
-        .get(file.len().saturating_sub(TAIL)..)
-        .and_then(|t| t.try_into().ok())
-        .context("too short to be a Parquet file")?;
-    let len = FooterTail::try_new(&tail)?.metadata_length();
-    let start = file
+    let tail = file.last_chunk::<TAIL>().ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::LOAD_STAGING_OBJECT_UNSAFE,
+            "too short to be a Parquet file",
+        )
+    })?;
+    let len = FooterTail::try_new(tail)
+        .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?
+        .metadata_length();
+    let footer = file
         .len()
         .checked_sub(TAIL + len)
-        .context("the Parquet footer is longer than the file")?;
-    Ok(ParquetMetaDataReader::decode_metadata(
-        &file[start..file.len() - TAIL],
-    )?)
+        .and_then(|start| file.get(start..file.len() - TAIL))
+        .ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::LOAD_STAGING_OBJECT_UNSAFE,
+                "the Parquet footer is longer than the file",
+            )
+        })?;
+    ParquetMetaDataReader::decode_metadata(footer).or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)
 }
 
 /// The row count a Parquet footer declares.
 fn footer_rows(meta: &parquet::file::metadata::ParquetMetaData) -> Result<u64> {
-    u64::try_from(meta.file_metadata().num_rows()).context("a negative Parquet row count")
+    u64::try_from(meta.file_metadata().num_rows())
+        .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)
+        .context("a negative Parquet row count")
 }
 
 /// The head of a ClickHouse error, without its stack trace.

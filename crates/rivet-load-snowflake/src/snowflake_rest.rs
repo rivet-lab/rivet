@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::secret::Secret;
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, OrCode as _, Result};
 use rsa::pkcs1::DecodeRsaPrivateKey;
 use rsa::pkcs8::{DecodePrivateKey, EncodePublicKey};
 use serde_json::{Map, Number, Value, json};
@@ -203,10 +203,12 @@ fn shared_http() -> Result<reqwest::blocking::Client> {
     if let Some(http) = HTTP.get() {
         return Ok(http.clone());
     }
-    let built = crate::http::blocking_client(Vec::new())?
+    let built = crate::http::blocking_client(Vec::new())
+        .or_code(&codes::INTERNAL_LOAD_INVARIANT)?
         .timeout(HTTP_TIMEOUT)
         .user_agent(concat!("rivet/", env!("CARGO_PKG_VERSION")))
         .build()
+        .or_code(&codes::INTERNAL_LOAD_INVARIANT)
         .context("building the Snowflake HTTP client")?;
     Ok(HTTP.get_or_init(|| built).clone())
 }
@@ -318,7 +320,8 @@ impl SnowflakeApi {
     fn settle(&self, first: Reply, budget: Duration) -> Result<Value> {
         let started = std::time::Instant::now();
         let mut reply = first;
-        for attempt in 0.. {
+        let mut attempt = 0_u32;
+        loop {
             match reply.status {
                 200 => return parse_json(&reply.body),
                 202 => {
@@ -336,12 +339,12 @@ impl SnowflakeApi {
                         .into());
                     }
                     wait_before(attempt);
+                    attempt += 1;
                     reply = self.get_statement(&handle, None)?;
                 }
                 status => return Err(statement_error(status, &reply.body)),
             }
         }
-        unreachable!("the poll loop only exits through an answer, an error or the budget")
     }
 
     /// One request, with the transient failures retried and a refused token minted again once.
@@ -390,8 +393,8 @@ impl SnowflakeApi {
                     }
                 }
                 Err(e) => {
-                    last =
-                        anyhow::Error::new(e).context(format!("Snowflake {what} request failed"));
+                    last = anyhow::Error::surfaced(&codes::LOAD_WAREHOUSE_UNAVAILABLE, e)
+                        .context(format!("Snowflake {what} request failed"));
                 }
             }
             attempt += 1;
@@ -414,8 +417,8 @@ pub(crate) fn statement_body(sql: &str, context: &Context) -> Value {
         ("schema", Some(context.schema.as_str())),
         ("role", context.role.as_deref()),
     ] {
-        if let Some(v) = value.filter(|v| !v.is_empty()) {
-            body[key] = Value::String(v.to_string());
+        if let (Some(v), Some(fields)) = (value.filter(|v| !v.is_empty()), body.as_object_mut()) {
+            fields.insert(key.to_string(), Value::String(v.to_string()));
         }
     }
     body
@@ -584,8 +587,8 @@ fn typed_cell(kind: &CellKind, cell: &Value) -> Value {
 /// A loopback Snowflake that answers from a script, for the tests of every layer above it.
 #[cfg(test)]
 pub(crate) mod stand {
+    use super::{Account, Context, KeyPairSigner, SnowflakeApi};
     use crate::secret::Secret;
-    use crate::snowflake_rest::{Account, Context, KeyPairSigner, SnowflakeApi};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::sync::{Arc, Mutex};
 
@@ -670,7 +673,7 @@ pub(crate) mod stand {
         pub(crate) fn api(&self) -> SnowflakeApi {
             SnowflakeApi {
                 endpoint: self.endpoint.clone(),
-                http: crate::snowflake_rest::shared_http().expect("the shared client"),
+                http: super::shared_http().expect("the shared client"),
                 signer: Arc::new(test_signer()),
                 context: Context {
                     database: "DB".into(),
@@ -743,10 +746,10 @@ pub(crate) mod stand {
 
 #[cfg(test)]
 mod tests {
+    use super::stand::{Seen, Stand, test_signer};
     use super::*;
     use crate::error::{codes, error_code};
     use crate::gcp_auth::TEST_RSA_PKCS8_PEM;
-    use crate::snowflake_rest::stand::{Seen, Stand, test_signer};
 
     /// The SHA-256 fingerprint of the test key's public half, computed with `openssl` and not by this module.
     const FINGERPRINT: &str = "SHA256:d2NBmwH552sXWCQPWGmKNzUj0TZo2HKZ0AMrBo4LxO4=";
@@ -817,8 +820,8 @@ mod tests {
                 "exp": T0 + 3300,
             })
         );
-        assert_eq!(crate::snowflake_rest::JWT_LIFETIME_SECS, 3300);
-        const _: () = assert!(crate::snowflake_rest::JWT_LIFETIME_SECS <= 3600);
+        assert_eq!(super::JWT_LIFETIME_SECS, 3300);
+        const _: () = assert!(super::JWT_LIFETIME_SECS <= 3600);
     }
 
     #[test]
@@ -841,13 +844,9 @@ mod tests {
 
     #[test]
     fn the_clock_and_the_poll_budget_are_the_ones_the_loader_documents() {
-        assert!(
-            crate::snowflake_rest::unix_now() > 1_700_000_000,
-            "{}",
-            crate::snowflake_rest::unix_now()
-        );
+        assert!(super::unix_now() > 1_700_000_000, "{}", super::unix_now());
         assert_eq!(
-            crate::snowflake_rest::STATEMENT_POLL_DEADLINE,
+            super::STATEMENT_POLL_DEADLINE,
             std::time::Duration::from_secs(4 * 3600)
         );
     }

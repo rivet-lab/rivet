@@ -1,13 +1,12 @@
+use crate::error::codes;
+use anyhow::OrCode as _;
 use opendal::Operator;
 use opendal::services::Gcs;
 use std::sync::Arc;
 
+use super::cloud::{CloudBackend, CloudDestination};
+use super::transport::{GoogleIdentity, through_rivet_http};
 use crate::config::{DestinationConfig, DestinationCredential};
-use crate::destination::azure;
-use crate::destination::cloud;
-use crate::destination::cloud::{CloudBackend, CloudDestination};
-use crate::destination::s3;
-use crate::destination::transport::{GoogleIdentity, through_rivet_http};
 use crate::error::Result;
 use crate::gcp_auth;
 
@@ -15,8 +14,8 @@ use crate::gcp_auth;
 pub(crate) fn operator_for(config: &DestinationConfig) -> Result<Operator> {
     #[expect(clippy::wildcard_enum_match_arm)]
     match config.destination_type {
-        crate::config::DestinationType::S3 => s3::S3Backend::build_operator(config),
-        crate::config::DestinationType::Azure => azure::AzureBackend::build_operator(config),
+        crate::config::DestinationType::S3 => super::s3::S3Backend::build_operator(config),
+        crate::config::DestinationType::Azure => super::azure::AzureBackend::build_operator(config),
         _ => GcsBackend::build_operator(config),
     }
 }
@@ -70,13 +69,14 @@ impl GcsStore {
     }
 
     fn wrap(async_op: Operator) -> Result<Self> {
-        let runtime = cloud::io_runtime()?;
+        let runtime = super::cloud::io_runtime()?;
         let _guard = runtime.enter();
         let async_op = async_op.layer(crate::destination::cloud::retry_layer(
             LOAD_STORE_RETRIES,
             &crate::error::retry::spent,
         ));
-        let op = opendal::blocking::Operator::new(async_op.clone())?;
+        let op = opendal::blocking::Operator::new(async_op.clone())
+            .or_code(&codes::DEST_REQUEST_FAILED)?;
         Ok(Self {
             _runtime: runtime,
             op,
@@ -87,13 +87,16 @@ impl GcsStore {
     /// Bucket-root-relative keys of every FILE recursively under `path`.
     pub fn list_files(&self, path: &str) -> Result<Vec<String>> {
         let dir = dir_boundary(path);
-        let listed = self.op.list_options(
-            &dir,
-            opendal::options::ListOptions {
-                recursive: true,
-                ..Default::default()
-            },
-        )?;
+        let listed = self
+            .op
+            .list_options(
+                &dir,
+                opendal::options::ListOptions {
+                    recursive: true,
+                    ..Default::default()
+                },
+            )
+            .or_code(&codes::DEST_REQUEST_FAILED)?;
         Ok(listed
             .into_iter()
             .filter(|e| e.metadata().mode() == opendal::EntryMode::FILE)
@@ -103,12 +106,20 @@ impl GcsStore {
 
     /// Byte size of the single object at the bucket-relative `path`.
     pub fn stat_size(&self, path: &str) -> Result<u64> {
-        Ok(self.op.stat(path)?.content_length())
+        Ok(self
+            .op
+            .stat(path)
+            .or_code(&codes::DEST_REQUEST_FAILED)?
+            .content_length())
     }
 
     /// Raw bytes of the object at the bucket-relative `path`.
     pub fn read(&self, path: &str) -> Result<Vec<u8>> {
-        Ok(self.op.read(path)?.to_vec())
+        Ok(self
+            .op
+            .read(path)
+            .or_code(&codes::DEST_REQUEST_FAILED)?
+            .to_vec())
     }
 
     /// `parse(path, body)` over each object in `paths`, in order, 16 in flight.
@@ -133,10 +144,17 @@ impl GcsStore {
                     let Some(reader) = unless_gone(op.reader(p).await)? else {
                         return Ok(None);
                     };
-                    let mut chunks = reader.into_bytes_stream(..).await?;
+                    let mut chunks = reader
+                        .into_bytes_stream(..)
+                        .await
+                        .or_code(&codes::DEST_REQUEST_FAILED)?;
                     #[expect(clippy::as_conversions)]
                     let mut buf = Vec::with_capacity(size as usize);
-                    while let Some(chunk) = chunks.try_next().await? {
+                    while let Some(chunk) = chunks
+                        .try_next()
+                        .await
+                        .or_code(&codes::DEST_REQUEST_FAILED)?
+                    {
                         if let Some(over) = push_within(&mut buf, &chunk, cap) {
                             return parse(p, Err(over)).map(Some);
                         }
@@ -155,19 +173,26 @@ impl GcsStore {
             range: (start..start + len).into(),
             ..Default::default()
         };
-        Ok(self.op.read_options(path, opts)?.to_vec())
+        Ok(self
+            .op
+            .read_options(path, opts)
+            .or_code(&codes::DEST_REQUEST_FAILED)?
+            .to_vec())
     }
 
     /// Delete the single object at the bucket-relative `path`.
     pub fn remove(&self, path: &str) -> Result<()> {
-        self.op.delete(path)?;
+        self.op.delete(path).or_code(&codes::DEST_REQUEST_FAILED)?;
         Ok(())
     }
 
     /// A store backed by a local filesystem root.
     #[cfg(any(test, feature = "testkit"))]
     pub fn open_fs(root: &str) -> Result<Self> {
-        Self::wrap(Operator::new(opendal::services::Fs::default().root(root))?)
+        Self::wrap(
+            Operator::new(opendal::services::Fs::default().root(root))
+                .or_code(&codes::DEST_REQUEST_FAILED)?,
+        )
     }
 
     /// The runtime this store drives its operator on.
@@ -179,7 +204,9 @@ impl GcsStore {
     /// Write `bytes` to the bucket-relative `path`.
     #[cfg(any(test, feature = "testkit"))]
     pub fn put(&self, path: &str, bytes: &[u8]) -> Result<()> {
-        self.op.write(path, bytes.to_vec())?;
+        self.op
+            .write(path, bytes.to_vec())
+            .or_code(&codes::DEST_REQUEST_FAILED)?;
         Ok(())
     }
 }
@@ -237,7 +264,10 @@ impl CloudBackend for GcsBackend {
             );
         }
 
-        through_rivet_http(Operator::new(builder)?, identity)
+        through_rivet_http(
+            Operator::new(builder).or_code(&codes::DEST_REQUEST_FAILED)?,
+            identity,
+        )
     }
 }
 
@@ -245,7 +275,7 @@ impl CloudBackend for GcsBackend {
 fn unless_gone<T>(r: opendal::Result<T>) -> Result<Option<T>> {
     match r {
         Err(e) if e.kind() == opendal::ErrorKind::NotFound => Ok(None),
-        other => Ok(Some(other?)),
+        other => Ok(Some(other.or_code(&codes::DEST_REQUEST_FAILED)?)),
     }
 }
 
@@ -546,7 +576,6 @@ mod tests {
 
 #[cfg(test)]
 mod token_endpoint_tests {
-    use crate::destination::gcs;
     use crate::destination::transport::{GoogleIdentity, through_rivet_http};
     use crate::gcp_auth::AdcCredentials;
     use crate::test_stub::http::{
@@ -586,7 +615,7 @@ mod token_endpoint_tests {
                 .unwrap();
             rt.block_on(op.write("k", vec![1u8]))
                 .map(|_| ())
-                .map_err(anyhow::Error::from)
+                .map_err(anyhow::Error::uncoded)
         })
     }
 
@@ -614,14 +643,14 @@ mod token_endpoint_tests {
             credentials_file: Some(key.display().to_string()),
             ..Default::default()
         };
-        let op = gcs::operator_for(&cfg).unwrap();
+        let op = super::operator_for(&cfg).unwrap();
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         let err = rt.block_on(op.write("k", vec![1u8])).unwrap_err();
         assert!(
-            format!("{:#}", anyhow::Error::from(err)).contains("loading credential"),
+            format!("{:#}", anyhow::Error::uncoded(err)).contains("loading credential"),
             "the cause is the credential"
         );
         assert_eq!(stand.asked("/"), 0);

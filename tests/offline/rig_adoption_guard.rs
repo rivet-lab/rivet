@@ -60,7 +60,7 @@ fn bespoke_runner_sites_never_grow_per_file() {
     let mut over: Vec<String> = Vec::new();
     let mut unknown: Vec<String> = Vec::new();
     let mut scanned = 0usize;
-    for e in std::fs::read_dir(crate::nonvacuity::repo_root().join("tests/live"))
+    for e in std::fs::read_dir(super::nonvacuity::repo_root().join("tests/live"))
         .expect("read tests/live")
         .flatten()
     {
@@ -80,7 +80,7 @@ fn bespoke_runner_sites_never_grow_per_file() {
     // The live tree IS this ratchet's subject: a scan that finds no live files
     // reports "nothing grew" for the same reason it reports nothing at all. 98
     // files today, so the floor catches a moved directory, not a deleted test.
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         scanned,
         40,
         "`.rs` files scanned under tests/live",
@@ -104,7 +104,7 @@ fn the_baseline_matches_reality_downward_too() {
     let baseline: BTreeMap<&str, usize> = BASELINE.iter().copied().collect();
     let mut slack: Vec<String> = Vec::new();
     for (name, &cap) in &baseline {
-        let p = crate::nonvacuity::repo_root().join("tests/live").join(name);
+        let p = super::nonvacuity::repo_root().join("tests/live").join(name);
         if !p.exists() {
             slack.push(format!("{name}: listed but deleted — drop the entry"));
             continue;

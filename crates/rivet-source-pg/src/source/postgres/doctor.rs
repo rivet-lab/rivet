@@ -1,25 +1,27 @@
 //! The PostgreSQL answers to `rivet doctor`: source auth and the replication-slot health of a change stream.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::path::Path;
 
-use crate::config::{Config, DEFAULT_PG_SLOT, ExportConfig, MongoConfig, TlsConfig};
-use crate::error::Result;
-use crate::source::postgres;
-use crate::source::postgres::cdc;
-use crate::source::postgres::slot_retention::{
+use super::slot_retention::{
     PG_RETAINED_WAL_FAIL_BYTES, pg_foreign_slots_warning, pg_retained_wal_warning,
 };
+use crate::config::{Config, DEFAULT_PG_SLOT, ExportConfig, MongoConfig, TlsConfig};
+use crate::error::Result;
 use crate::source::preflight::{DoctorCheck, EngineDoctor, HarmNote, mib};
 
-impl EngineDoctor for postgres::PostgresEngine {
+impl EngineDoctor for super::PostgresEngine {
     fn check_source_auth(
         &self,
         url: &str,
         tls: Option<&TlsConfig>,
         _mongo: Option<&MongoConfig>,
     ) -> Result<()> {
-        let mut client = postgres::connect_client(url, tls)?;
-        client.simple_query("SELECT 1")?;
+        let mut client = super::connect_client(url, tls)?;
+        client
+            .simple_query("SELECT 1")
+            .or_code(&codes::SOURCE_QUERY_FAILED)?;
         Ok(())
     }
 
@@ -56,7 +58,7 @@ fn pg_slot_verdict(
         None if resume_ckpt => DoctorCheck::new(
             name,
             false,
-            Some(cdc::pg_slot_missing_refusal(
+            Some(super::cdc::pg_slot_missing_refusal(
                 slot,
                 crate::source::cdc::PriorRun {
                     checkpoint: true,
@@ -130,7 +132,7 @@ fn pg_checks(
     config_dir: &Path,
     checks: &mut Vec<DoctorCheck>,
 ) -> Result<()> {
-    let mut client = postgres::connect_client(url, tls)?;
+    let mut client = super::connect_client(url, tls)?;
     let mut ours: Vec<String> = Vec::new();
     for e in exports {
         let slot = e
@@ -142,7 +144,7 @@ fn pg_checks(
             "SELECT active, COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn), 0)::pg_catalog.int8 \
              FROM pg_replication_slots WHERE slot_name = $1",
             &[&slot],
-        )?;
+        ).or_code(&codes::SOURCE_QUERY_FAILED)?;
         let state = row.map(|r| PgSlot {
             active: r.get(0),
             retained_bytes: r.get(1),
@@ -162,7 +164,7 @@ fn pg_checks(
                 slot_type \
          FROM pg_replication_slots WHERE NOT active AND slot_name <> ALL($1)",
         &[&ours],
-    )?;
+    ).or_code(&codes::SOURCE_QUERY_FAILED)?;
     let foreign: Vec<(String, i64, String)> = rows
         .iter()
         .map(|r| (r.get(0), r.get(1), r.get(2)))

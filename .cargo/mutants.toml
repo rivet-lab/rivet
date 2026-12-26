@@ -68,7 +68,7 @@ exclude_re = [
     # under both forms, measured through the stub store of
     # `a_listing_is_recursive_under_the_prefix_and_hands_back_relative_file_keys`
     # (which kills the two `recursive` mutants beside it).
-    "replace \\|\\| with && in <impl crate::destination::Destination for CloudDestination<B>>::list_prefix$",
+    "replace \\|\\| with && in <impl super::Destination for CloudDestination<B>>::list_prefix$",
 
     # Display-only arithmetic and output, each the only operator of its kind in its
     # function (checked with `cargo mutants --list -F`): the chunk progress bar's
@@ -253,7 +253,7 @@ exclude_re = [
     #   parallel run re-samples instead of reloading (parallel_keyset_crash_recovery_postgres RED).
     # - print_chunked_recovery writes stderr only; its block is graded through
     #   write_chunked_recovery / chunked_recovery_text (the print_pool_estimate precedent).
-    "replace <impl crate::source::Source for PostgresSource>::query_scalar ->",
+    "replace <impl super::Source for PostgresSource>::query_scalar ->",
     "replace row_estimate_mssql ->",
     "delete match arm \\(Some\\(rid\\), Some\\(st\\)\\) in run_keyset_parallel",
     "replace print_chunked_recovery with \\(\\)",
@@ -348,15 +348,6 @@ exclude_re = [
     # it fails plan_refuses_a_table_that_does_not_exist_mongo and
     # check_refuses_a_collection_that_does_not_exist_as_run_does_mongo.
     "replace MongoSession::require_collection -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
-    # NOTE the `$`: cargo-mutants names a mutant `<path>:<line>:<col>: <what> in
-    # <fn>`, so an UNANCHORED `in check` also matches every `check_*` function.
-    # Written without it, this entry removed 13 further mutants in six unrelated
-    # files — quality.rs::check_null_ratios / check_uniqueness,
-    # resource.rs::check_memory, cli/dispatch.rs::check_export_selection /
-    # check_plan_compatibility, plan/analysis.rs::check_* — all of which
-    # have offline tests and are exactly what the gate exists to grade. Anchored
-    # it matches the three preflight/mod.rs::check sites and nothing else.
-    "replace == with != in check$",
     # overlay_measured_rows: `est != before && est.is_some()` guards a RECOMPUTE
     # that is IDEMPOTENT when the estimate is unchanged (recomputing verdict/
     # profile from the same number yields the same values). `est` is None only
@@ -941,14 +932,14 @@ exclude_re = [
     #   'ORA_PKMV_…'", status failed, rows 0). Only this stub is excluded: the body's refusal
     #   decisions stay in the corpus.
     "replace resolve_tables -> Result<Vec<Captured>> with Ok\\(vec!\\[\\]\\)$",
-    # - PgChangeStream::old_images_on -> vec![] (Postgres `&mut Client`) reads no replica
+    # - PgChangeStream::old_images_on -> Ok(vec![]) (Postgres `&mut Client`) reads no replica
     #   identity, so the run-start warning is never said:
     #   pg_cdc_warns_about_a_table_whose_changes_carry_no_old_image fails `want "postgres cdc:
     #   table … has a DEFERRABLE primary key, …" in:` (8 passed -> 7 passed, 1 failed -> passed).
     #   The other seven pg_cdc_ key-move tests stay green under it: the stub feeds warnings only,
     #   the split reads the event's own old image. Its decisions are the unit-tested old_image,
     #   no_old_key_warning and row_image_verdict; the row mapping needs a `postgres::Row`.
-    "replace PgChangeStream::old_images_on -> Vec<\\(String, OldImage\\)> with vec!\\[\\]$",
+    "replace PgChangeStream::old_images_on -> Result<Vec<\\(String, OldImage\\)>> with Ok\\(vec!\\[\\]\\)$",
     # - copy_pg_state_before_migration (state/migrations.rs) is the PostgreSQL pre-migration
     #   copy: CREATE SCHEMA + CREATE TABLE (LIKE …) + INSERT … SELECT through a live
     #   `postgres::Transaction`, so its stub is unkillable OFFLINE. Its decisions are the
@@ -965,9 +956,8 @@ exclude_re = [
     "replace MongoSource::id_span -> Result<Option<\\(Document, Document\\)>> with Ok\\(",
     # 2026-11-11: MongoChangeStream::next_change is the live change-stream pump over a server cursor, its keyed-_id decision lives in id_types::admit_change (unit-tested); live cell a_mongo_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source fails the None stub (the stream ends with no event, the view stays at the snapshot); closes with an offline MongoDB fake.
     "replace <impl ChangeStream for MongoChangeStream>::next_change -> Option<Result<ChangeEvent>> with None$",
-    # 2026-11-14: a `seeded!` match guard whose good arm is `false` is that constant in the shipped build (stop_class, load_block, keyset_key_refusal); the stub to it is the code as shipped, and dev/seeded/recall.py grades the switch; closes never.
-    "replace match guard seeded!\\(.*, false ?\\) with false in stop_class$",
-    "replace match guard seeded!\\(.*, false ?\\) with false in load_block$",
+    # 2026-11-14: a `seeded!` match guard whose good arm is `false` is that constant in the shipped build (kind_class, keyset_key_refusal); the stub to it is the code as shipped, and dev/seeded/recall.py grades the switch; closes never.
+    "replace match guard seeded!\\(.*, false ?\\) with false in kind_class$",
     "replace match guard seeded!\\(.*, false ?\\) with false in keyset_key_refusal$",
     # 2026-11-21: a `seeded!` match guard whose good arm is `false` is that constant in the shipped build (flag_value); the stub to it is the code as shipped, and dev/seeded/recall.py grades cdc-bool-cell-any-nonzero-true; closes never.
     "replace match guard seeded!\\(.*, false ?\\) with false in flag_value$",
@@ -1012,8 +1002,8 @@ exclude_re = [
     "delete match arm Some\\(EventData::QueryEvent\\(qe\\)\\) in grants_re_read_due$",
     "delete match arm Some\\(EventData::TableMapEvent\\(_\\) \\| EventData::RowsEvent\\(_\\) \\| EventData::XidEvent\\(_\\)\\) in grants_re_read_due$",
     # 2026-12-09: PostgresSource::export and MysqlSource::export open a live connection, unkillable under --lib --bins; the `Ok(())` stub is RED by hand on live_keyset_composite::composite_key_pages_every_row_once_postgres and _mysql (the oracle grade panics, rivet's own verdict was exit 0); closes never.
-    "replace <impl crate::source::Source for PostgresSource>::export -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
-    "replace <impl crate::Source for MysqlSource>::export -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    "replace <impl super::Source for PostgresSource>::export -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    "replace <impl super::Source for MysqlSource>::export -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     # 2026-12-09: probe_and_synthesize reads the key span through a live source; both Ok(None) and Ok(Some(vec![])) stubs are RED by hand on chunking_stand::stand_pool_split_gappy_key_postgres (no split / no units, the oracle grade fails); its NULL-probe gate is `probes_null_keys`, unit-tested; closes never.
     "replace probe_and_synthesize -> Result<Option<Vec<ExportConfig>>> with Ok\\(None\\)$",
     "replace probe_and_synthesize -> Result<Option<Vec<ExportConfig>>> with Ok\\(Some\\(vec!\\[\\]\\)\\)$",

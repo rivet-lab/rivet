@@ -2,7 +2,7 @@
 
 use tiberius::Row;
 
-use crate::mssql::MssqlClient;
+use super::MssqlClient;
 
 /// How often a read is run again after the server ended it as a deadlock victim.
 const VICTIM_RERUNS: usize = 5;
@@ -72,8 +72,7 @@ pub(super) fn captured_names(instance: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::mssql::instance_catalog;
-    use crate::mssql::{capture_lag, cdc, column_grants};
+    use super::super::{capture_lag, cdc, column_grants};
 
     /// Every read starts at the instance's own row, and no statement of it names two of the tables the capture job writes.
     #[test]
@@ -84,7 +83,7 @@ mod tests {
             cdc::row_image_sql("dbo_t", Some(2)),
             cdc::lossy_columns_sql("dbo_t"),
             column_grants::captured_sql(),
-            crate::mssql::instance_state_sql(),
+            super::super::instance_state_sql(),
         ];
         for sql in &reads {
             assert!(sql.contains("FROM cdc.change_tables"), "{sql}");
@@ -110,17 +109,17 @@ mod tests {
             let answer = tokio::runtime::Builder::new_current_thread()
                 .build()
                 .unwrap()
-                .block_on(instance_catalog::read_again(read, |code| Some(*code)));
+                .block_on(super::read_again(read, |code| Some(*code)));
             (answer, asked)
         };
         assert_eq!(run(&[Ok(7)]), (Ok(7), 1));
         assert_eq!(run(&[Err(1205), Err(1205), Ok(7)]), (Ok(7), 3));
         assert_eq!(run(&[Err(229), Ok(7)]), (Err(229), 1));
-        assert_eq!(run(&[]), (Err(1205), instance_catalog::VICTIM_RERUNS + 1));
+        assert_eq!(run(&[]), (Err(1205), super::VICTIM_RERUNS + 1));
     }
 
     #[test]
     fn a_quote_in_an_instance_name_is_doubled() {
-        assert_eq!(instance_catalog::literal("a'b"), "'a''b'");
+        assert_eq!(super::literal("a'b"), "'a''b'");
     }
 }

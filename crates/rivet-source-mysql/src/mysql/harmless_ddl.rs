@@ -1,7 +1,7 @@
 //! Which statements naming a captured table a `columns_from: grants` stream reads on through: those that rename, drop, retype or hide no column and change no stored value.
 
-use crate::mysql::cdc::{significant, table_name_at, word_is};
-use crate::mysql::statement::{SqlMode, Tok};
+use super::cdc::{significant, table_name_at, word_is};
+use super::statement::{SqlMode, Tok};
 
 /// The words that open an index or a constraint after `ADD`; the server reserves them all, so none is a bare column name.
 const INDEX_WORDS: [&str; 5] = ["index", "key", "unique", "fulltext", "spatial"];
@@ -124,7 +124,7 @@ fn past_group(toks: &[Tok<'_>], at: usize) -> Option<usize> {
         if *tok == Tok::Punct('(') {
             depth += 1;
         } else if *tok == Tok::Punct(')') {
-            depth = depth.saturating_sub(1);
+            depth -= 1;
             if depth == 0 {
                 return Some(i + 1);
             }

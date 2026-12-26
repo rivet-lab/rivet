@@ -8,7 +8,7 @@ use rivet::types::{RivetType, parse_type_str};
 
 use crate::common::{Autoload, autoload_type, clickhouse_server_version};
 
-use crate::helpers::pg_matrix_report;
+use super::helpers::pg_matrix_report;
 
 /// Whether a column reported as `rivet_type` is read as `kind`; a decimal's digits are the column's own, an interval is no type an override can name.
 fn is_of(kind: CommonKind, rivet_type: &str) -> bool {

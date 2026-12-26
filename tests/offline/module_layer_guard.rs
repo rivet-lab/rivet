@@ -12,6 +12,7 @@ const LAYERS: &[(&str, &str)] = &[
         "host_env",
         "EnvVar, every env name the product reads, and the one module that reads the environment",
     ),
+    ("test_fail", "the one way test support fails a test"),
     ("error", "error type, exit codes and the bail macros"),
     (
         "seeded",
@@ -143,7 +144,7 @@ const EXCEPTIONS: &[&str] = &[
     // ratchet-pin: module-layer-exceptions (review 2027-02-01) strings
     // 2026-12-12: error calls the `#[macro_use]` seeded macros and seeded.rs uses error (seeded.rs:39-40, :73); both move to rivet-core at step 1; closes when both seeded.rs uses are cut (ADR-0044)
     "error -> seeded::seeded",
-    "error -> seeded::seeded_resolver_text_arm",
+    "error -> seeded::seeded_words_say_retry",
     "notify -> pipeline::RunSummary",
 ]; // ratchet-pin: end
 
@@ -398,7 +399,7 @@ pub(crate) fn closer_of(t: &[(Tok, usize)], open: usize) -> usize {
         match x {
             Tok::Punct('(' | '[' | '{') => depth += 1,
             Tok::Punct(')' | ']' | '}') => {
-                depth = depth.saturating_sub(1);
+                depth -= usize::from(depth > 0);
                 if depth == 0 {
                     return k;
                 }
@@ -540,7 +541,7 @@ fn cfg_attr_payload(attr: &[(Tok, usize)]) -> Option<Vec<&[(Tok, usize)]>> {
         for k in open + 1..close {
             match tok(attr, k) {
                 Some(Tok::Punct('(' | '[' | '{')) => depth += 1,
-                Some(Tok::Punct(')' | ']' | '}')) => depth = depth.saturating_sub(1),
+                Some(Tok::Punct(')' | ']' | '}')) => depth -= usize::from(depth > 0),
                 Some(Tok::Punct(',')) if depth == 0 => {
                     parts.push(&attr[from..k]);
                     from = k + 1;
@@ -641,10 +642,10 @@ fn generic_list_end(t: &[(Tok, usize)], open: usize) -> usize {
     for k in open..t.len() {
         match tok(t, k) {
             Some(Tok::Punct('(' | '[' | '{')) => nest += 1,
-            Some(Tok::Punct(')' | ']' | '}')) => nest = nest.saturating_sub(1),
+            Some(Tok::Punct(')' | ']' | '}')) => nest -= usize::from(nest > 0),
             Some(Tok::Punct('<')) if nest == 0 => angle += 1,
             Some(Tok::Punct('>')) if nest == 0 && tok(t, k - 1) != Some(&Tok::Punct('-')) => {
-                angle = angle.saturating_sub(1);
+                angle -= usize::from(angle > 0);
                 if angle == 0 {
                     return k;
                 }
@@ -1118,7 +1119,7 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                 groups.pop();
                 if *close == '}' {
                     unbalanced |= depth == 0;
-                    depth = depth.saturating_sub(1);
+                    depth -= usize::from(depth > 0);
                     if mods.last().is_some_and(|m| m.1 == depth) {
                         mods.pop();
                     }
@@ -1925,7 +1926,7 @@ fn extracted_crates() -> Vec<String> {
 /// The placement rows of ADR-0044 in the tree.
 fn tree_placements() -> Vec<(String, String)> {
     let adr = std::fs::read_to_string(
-        crate::nonvacuity::repo_root().join("docs/adr/0044-layered-crates-in-one-workspace.md"),
+        super::nonvacuity::repo_root().join("docs/adr/0044-layered-crates-in-one-workspace.md"),
     )
     .expect("read ADR-0044");
     adr_placements(&adr)
@@ -1954,7 +1955,7 @@ pub(crate) fn read_rust_files(root: &Path, dir: &Path, out: &mut Vec<(String, St
 
 /// The `src/` directories of the workspace's product crates, repo-relative: the `rivet` package and every crate under `crates/`.
 pub(crate) fn src_roots() -> Vec<String> {
-    let repo = crate::nonvacuity::repo_root();
+    let repo = super::nonvacuity::repo_root();
     let mut roots = vec!["src".to_string()];
     let mut crates: Vec<String> = std::fs::read_dir(repo.join("crates"))
         .expect("read crates/")
@@ -1969,7 +1970,7 @@ pub(crate) fn src_roots() -> Vec<String> {
 
 /// The files of every product crate's `src/`, as (repo-relative path, text), sorted.
 pub(crate) fn src_files() -> Vec<(String, String)> {
-    let repo = crate::nonvacuity::repo_root();
+    let repo = super::nonvacuity::repo_root();
     let mut files = Vec::new();
     read_rust_files(&repo, &repo.join("src"), &mut files);
     for root in src_roots().iter().skip(1) {
@@ -2033,7 +2034,7 @@ fn src_references_only_point_down_except_the_listed_ones() {
         "every layer says what it is for"
     );
     let (refs, _) = references(&files);
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         refs.len(),
         1000,
         "product references between top-level modules of src/",
@@ -2135,8 +2136,8 @@ fn engine_edge_verdict(edges: &[PathEdge], engines: &[String]) -> Vec<String> {
 #[test]
 fn no_shared_source_code_or_other_engine_names_an_engine_module() {
     let files = module_files();
-    let engines = crate::engine_interface_ratchets::engine_module_names(&files);
-    crate::nonvacuity::require_enumerated(
+    let engines = super::engine_interface_ratchets::engine_module_names(&files);
+    super::nonvacuity::require_enumerated(
         engines.len(),
         5,
         "engine modules under source",
@@ -2144,7 +2145,7 @@ fn no_shared_source_code_or_other_engine_names_an_engine_module() {
     );
     let (_, edges, unread) = scan_tree(&files, lex_for_modules);
     assert_eq!(unread, Vec::<String>::new());
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         edges
             .iter()
             .filter(|e| engine_of(&e.from, &engines).is_some())
@@ -2223,7 +2224,7 @@ fn every_extracted_crate_holds_exactly_its_rows_of_the_placement_table() {
     let placements = tree_placements();
     let files = module_files();
     let crates = extracted_crates();
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         crates.len(),
         3,
         "extracted crates under crates/",
@@ -2248,7 +2249,7 @@ fn every_extracted_crate_holds_exactly_its_rows_of_the_placement_table() {
             "a {krate} module is still under src/"
         );
     }
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         every,
         15,
         "top-level modules of the extracted crates",
@@ -2259,7 +2260,7 @@ fn every_extracted_crate_holds_exactly_its_rows_of_the_placement_table() {
 #[test]
 fn every_module_has_exactly_one_row_in_the_adr_placement_table() {
     let placements = tree_placements();
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         placements.len(),
         30,
         "rows of the ADR-0044 placement table",
@@ -2615,7 +2616,7 @@ fn a_cycle_row_with_no_date_or_out_of_order_fails() {
 fn the_testing_reference_names_the_same_order() {
     let order: Vec<&str> = LAYERS.iter().map(|(m, _)| *m).collect();
     let line = format!("`{}`", order.join(" < "));
-    let doc = crate::nonvacuity::subject_text("docs/reference/testing.md");
+    let doc = super::nonvacuity::subject_text("docs/reference/testing.md");
     assert!(
         doc.contains(&line),
         "docs/reference/testing.md, \"Module layers\", must name the order of LAYERS:\n{line}"
@@ -3032,7 +3033,7 @@ fn spelling_every_name_raw_changes_no_verdict_on_the_tree() {
     let files = module_files();
     let plain = verdict_lines(all_references_with(&files, lex_for_modules));
     let raw = verdict_lines(all_references_with(&files, spelled_raw));
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         plain.len(),
         1000,
         "references the guard reads from src/",

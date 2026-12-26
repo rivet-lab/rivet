@@ -1,4 +1,4 @@
-use crate::config::{credential_file, destination};
+use super::{credential_file, destination};
 use std::path::{Path, PathBuf};
 
 /// The one place a path a config names resolves.

@@ -1,6 +1,6 @@
 //! Compression-profile (`fast`/`balanced`/`compact`/`none`) preset parsing.
 
-use crate::config::tests::*;
+use super::*;
 
 #[test]
 fn compression_profile_none_maps_to_uncompressed() {

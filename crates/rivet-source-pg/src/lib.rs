@@ -1,7 +1,17 @@
 //! Rivet's PostgreSQL source engine (ADR-0044): its reader, decoders, CDC reader, catalog SQL text and the pinned PostgreSQL reads.
 
+#![cfg_attr(
+    not(test),
+    deny(clippy::unreachable, clippy::indexing_slicing, clippy::string_slice)
+)]
 #![forbid(clippy::disallowed_macros, clippy::disallowed_types)]
-#![deny(clippy::disallowed_methods, clippy::print_stdout, clippy::print_stderr)]
+#![deny(
+    clippy::disallowed_methods,
+    clippy::print_stdout,
+    clippy::print_stderr,
+    clippy::panic,
+    unreachable_pub
+)]
 
 #[macro_use]
 extern crate rivet_core;
@@ -17,6 +27,7 @@ mod connect {
 
 /// The PostgreSQL source engine beside the shared source code it builds on.
 mod source {
+    pub(crate) mod pg_numeric_wire;
     pub(crate) mod postgres;
 
     pub(crate) use rivet_source::facade::source::*;

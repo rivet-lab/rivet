@@ -343,8 +343,9 @@ Notes:
 - **`REPLICATION SLAVE` is server-wide by design.** You cannot grant binlog
   access for one database only — the binlog is a single server-wide stream. Scope
   data exposure with `--table` (rivet filters client-side) and the `SELECT` grant.
-- **A stale `server_id` collision silently kills the stream.** Give rivet a
-  `--server-id` no other replica uses.
+- **A `server_id` has one reader.** The server ends the older stream when another reader connects
+  with its id; rivet stops with `RIVET_SOURCE_CDC_PREREQUISITE`, exit 1, and the next run resumes
+  from the checkpoint. Give rivet a `--server-id` no other replica uses.
 - **Connect CDC *directly* to MySQL — not through ProxySQL / MaxScale.** The binlog
   stream is `COM_BINLOG_DUMP`, a replication protocol query proxies don't carry; the
   batch path can go through a pooler, CDC cannot. Rivet probes the connection and
@@ -590,9 +591,10 @@ Notes:
   `SELECT pg_drop_replication_slot('rivet_slot');`.
 - **The slot's plugin.** On PostgreSQL 14 and newer a slot rivet creates uses `pgoutput`, which
   sends typed binary values and only the captured tables. On 12 and 13 it uses `test_decoding`,
-  and so does a stream PostgreSQL cannot publish: one that captures a materialized view, or one
-  that names no table and so captures the whole database. Neither plugin needs an extension. A slot
-  that exists keeps its plugin: a `test_decoding` slot is read as before on every version, a
+  and so does a stream PostgreSQL cannot publish whole: one that captures a materialized view, one
+  that captures a table with a stored generated column on 14 to 17 (`pgoutput` sends its value only
+  from 18 on), or one that names no table and so captures the whole database. Neither plugin needs
+  an extension. A slot that exists keeps its plugin: a `test_decoding` slot is read as before on every version, a
   `pgoutput` slot on 14 and newer (refused on 12 and 13).
   [`rivet state move-slot`](cli.md#rivet-state-move-slot) moves an old slot to `pgoutput` at the
   position it holds, with no re-baseline. A slot with any other plugin
@@ -618,6 +620,11 @@ Notes:
   - **A table with no replica identity.** PostgreSQL refuses the application's `UPDATE` and
     `DELETE` on such a table once it is published. rivet does not publish it, and asks for
     `ALTER TABLE <t> REPLICA IDENTITY FULL` (or a primary key) first.
+  - **Stored generated columns.** On PostgreSQL 18 rivet creates its publication `WITH
+    (publish_generated_columns = stored)`. One you made without it is refused when a captured table
+    has such a column, naming the `ALTER PUBLICATION` to run. On 14 to 17 a table that gets such a
+    column while a `pgoutput` slot reads it stops the stream the same way: drop the slot and
+    re-baseline, and the new slot is a `test_decoding` one.
   - **A table added to `tables:` later** joins rivet's own publication on the next run. In a
     publication you made, add it yourself first.
   - **Open transactions.** Rows of a transaction that was open while a table joined the
@@ -1276,6 +1283,8 @@ If rivet is offline long enough that the saved binlog position is **purged**
 (`binlog_expire_logs_seconds` / `PURGE BINARY LOGS`), the resume read fails with
 MySQL **ERROR 1236** (the requested binlog file is gone). The position is
 unrecoverable — [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream. Size binlog retention comfortably above your CDC cadence.
+A binlog that ends before the saved position (the server crashed and lost the end of its log, or was
+restored or reset) is refused the same way: `RIVET_SOURCE_CDC_LOG_GAP`, exit 5.
 
 ### SQL Server — the checkpoint fell below retention
 

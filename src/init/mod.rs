@@ -6,12 +6,13 @@ mod catalog_replay;
 mod yaml_scaffold;
 
 use crate::config::capability::EngineCapabilities as _;
+use anyhow::OrCode as _;
 pub(crate) use artifact::{
     ChunkCandidate, CursorCandidate, CursorCandidateReason, DiscoveryArtifact, TableDiscovery,
 };
 
 use crate::error::Result;
-pub use crate::source::init::TableFilter;
+pub(crate) use crate::source::init::TableFilter;
 pub(crate) use crate::source::init::is_coarse_stamp_type;
 pub(crate) use crate::source::init::{ColumnInfo, TableInfo};
 use crate::source::init::{is_integer_type, is_timestamp_type};
@@ -364,7 +365,7 @@ pub(super) fn source_type_of(source_url: &str) -> Result<crate::config::SourceTy
 
 /// Output format for `rivet init` (Epic B).
 #[derive(Debug, Clone, Copy)]
-pub enum InitFormat {
+pub(crate) enum InitFormat {
     /// YAML scaffold (default — backward compatible).
     Yaml,
     /// JSON discovery artifact for machine consumers (`rivet init --discover`).
@@ -373,7 +374,7 @@ pub enum InitFormat {
 
 /// Optional cloud destination for YAML scaffolds (`--gcs-bucket` / `--s3-bucket` on `rivet init`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct InitYamlDestination {
+pub(crate) struct InitYamlDestination {
     pub gcs_bucket: Option<String>,
     /// If set, scaffold includes `credentials_file:`; if `None`, use ADC (no key line in YAML).
     pub gcs_credentials_file: Option<String>,
@@ -396,7 +397,7 @@ pub struct InitYamlDestination {
 
 /// The Azure Blob container a scaffold stages in, its storage account, and an explicit endpoint (Azurite's `http://127.0.0.1:10000/devstoreaccount1`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct InitAzureTarget {
+pub(crate) struct InitAzureTarget {
     pub container: String,
     pub account: String,
     pub endpoint: Option<String>,
@@ -404,7 +405,7 @@ pub struct InitAzureTarget {
 
 /// The values a Snowflake `load:` block needs — every one but the role is required by the loader.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct InitSnowflakeTarget {
+pub(crate) struct InitSnowflakeTarget {
     /// The account identifier: `myorg-myaccount`, or a locator such as `xy12345.us-east-1`.
     pub account: String,
     pub user: String,
@@ -443,7 +444,7 @@ impl InitYamlDestination {
         }
     }
 
-    pub fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         let buckets = [
             self.gcs_bucket.is_some(),
             self.s3_bucket.is_some(),
@@ -466,7 +467,7 @@ impl InitYamlDestination {
 
 /// Entry point for `rivet init`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SourceProvenance {
+pub(crate) enum SourceProvenance {
     /// `--source <url>`: typed inline.
     Inline,
     /// `--source-env <NAME>`: write `url_env: NAME`.
@@ -476,7 +477,7 @@ pub enum SourceProvenance {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn init(
+pub(crate) fn init(
     source_url: &str,
     provenance: &SourceProvenance,
     table: Option<&str>,
@@ -854,7 +855,8 @@ fn introspect_single_table(
 /// Whether the PostgreSQL server at `source_url` answers that it is in recovery (a standby).
 fn pg_in_recovery(source_url: &str, tls: Option<&crate::config::TlsConfig>) -> bool {
     let probe = crate::source::postgres::connect_client(source_url, tls).and_then(|mut c| {
-        Ok(c.query_one("SELECT pg_is_in_recovery()", &[])?
+        Ok(c.query_one("SELECT pg_is_in_recovery()", &[])
+            .or_code(&crate::error::codes::SOURCE_QUERY_FAILED)?
             .get::<_, bool>(0))
     });
     seeded!(
@@ -877,7 +879,7 @@ fn init_yaml(
     mode_override: Option<&str>,
 ) -> Result<(yaml_scaffold::Scaffold, Vec<crate::state::StrategySnapshot>)> {
     if let Some(t) = table {
-        let (st, info) = introspect_single_table(
+        let (st, mut info) = introspect_single_table(
             engine,
             tls,
             source_url,
@@ -885,14 +887,16 @@ fn init_yaml(
             schema,
             probes_mineability(mode_override),
         )?;
-        let mut infos = vec![info];
-        read_source_keys(&mut infos, st, dest, mode_override, |kind| {
-            crate::engines::connect(kind, source_url, tls, None)
-        });
-        let info = &infos[0];
-        let snaps = vec![snapshot_of(info, mode_override, st)];
+        read_source_keys(
+            std::slice::from_mut(&mut info),
+            st,
+            dest,
+            mode_override,
+            |kind| crate::engines::connect(kind, source_url, tls, None),
+        );
+        let snaps = vec![snapshot_of(&info, mode_override, st)];
         let scaffold =
-            yaml_scaffold::scaffold_table(info, st, provenance, dest, mode_override, tls)?;
+            yaml_scaffold::scaffold_table(&info, st, provenance, dest, mode_override, tls)?;
         return Ok((scaffold, snaps));
     }
     let st = known(engine, source_url)?;
@@ -1490,7 +1494,7 @@ mod tests {
         let all = init_discovery_json(engine, None, url, None, None, &TableFilter::default());
         assert!(all.is_err(), "{all:?}");
     }
-    use crate::init::yaml_scaffold::ScaffoldDecisions;
+    use super::yaml_scaffold::ScaffoldDecisions;
 
     /// Recording primary keys must not re-load and re-VALIDATE the config.
     #[test]
@@ -1761,10 +1765,10 @@ mod tests {
             ("mssql://h/db", SourceType::Mssql),
             ("mongodb://h/db", SourceType::Mongo),
         ] {
-            assert_eq!(crate::init::source_type_of(url).unwrap(), want, "{url}");
+            assert_eq!(super::source_type_of(url).unwrap(), want, "{url}");
         }
         assert!(
-            crate::init::source_type_of("redis://h").is_err(),
+            super::source_type_of("redis://h").is_err(),
             "an unsupported scheme must not silently resolve to an engine"
         );
     }
@@ -1783,22 +1787,22 @@ mod tests {
             "date",
         ] {
             assert!(
-                crate::init::is_timestamp_type(t),
+                super::is_timestamp_type(t),
                 "{t} must be a cursor candidate"
             );
         }
-        assert!(!crate::init::is_timestamp_type("rowversion"));
+        assert!(!super::is_timestamp_type("rowversion"));
         for t in ["bigint", "int", "varchar", "uniqueidentifier", "time"] {
-            assert!(!crate::init::is_timestamp_type(t), "{t} must not be");
+            assert!(!super::is_timestamp_type(t), "{t} must not be");
         }
     }
 
     /// `next_steps_block` is a pure string builder reached only via the init command's `eprint!` (live/CLI-only), so its `-> String::new()` / `"xyzzy"` stubs survive `cargo mutants -- --lib --bins`.
     #[test]
     fn next_steps_block_for_cdc_schedules_the_run_not_a_plan() {
-        let s = crate::init::next_steps_block(
+        let s = super::next_steps_block(
             "rivet.yaml",
-            &crate::init::SourceProvenance::Env("X".into()),
+            &super::SourceProvenance::Env("X".into()),
             Some("cdc"),
             &ScaffoldDecisions {
                 has_baseline: true,
@@ -1814,9 +1818,9 @@ mod tests {
             s.contains("rivet run   -c rivet.yaml") && s.contains("through its recipe"),
             "block:\n{s}"
         );
-        let s = crate::init::next_steps_block(
+        let s = super::next_steps_block(
             "rivet.yaml",
-            &crate::init::SourceProvenance::Env("X".into()),
+            &super::SourceProvenance::Env("X".into()),
             Some("cdc"),
             &ScaffoldDecisions::default(),
         );
@@ -1831,9 +1835,9 @@ mod tests {
     #[test]
     fn next_steps_block_prescribes_compact_only_for_a_base_and_buffer_scaffold() {
         let block = |has_compact: bool| {
-            crate::init::next_steps_block(
+            super::next_steps_block(
                 "rivet.yaml",
-                &crate::init::SourceProvenance::Env("X".into()),
+                &super::SourceProvenance::Env("X".into()),
                 None,
                 &ScaffoldDecisions {
                     has_load: true,
@@ -1855,9 +1859,9 @@ mod tests {
                 && !overwriting.contains("rivet compact"),
             "block:\n{overwriting}"
         );
-        let appending = crate::init::next_steps_block(
+        let appending = super::next_steps_block(
             "rivet.yaml",
-            &crate::init::SourceProvenance::Env("X".into()),
+            &super::SourceProvenance::Env("X".into()),
             Some("cdc"),
             &ScaffoldDecisions {
                 has_load: true,
@@ -1870,9 +1874,9 @@ mod tests {
                 && !appending.contains("rivet compact"),
             "block:\n{appending}"
         );
-        let no_load = crate::init::next_steps_block(
+        let no_load = super::next_steps_block(
             "rivet.yaml",
-            &crate::init::SourceProvenance::Env("X".into()),
+            &super::SourceProvenance::Env("X".into()),
             Some("cdc"),
             &ScaffoldDecisions {
                 has_delta: true,
@@ -1887,9 +1891,9 @@ mod tests {
 
     #[test]
     fn next_steps_block_shows_read_only_plan_then_annotate() {
-        let s = crate::init::next_steps_block(
+        let s = super::next_steps_block(
             "rivet.yaml",
-            &crate::init::SourceProvenance::Env("X".into()),
+            &super::SourceProvenance::Env("X".into()),
             None,
             &ScaffoldDecisions::default(),
         );
@@ -2267,8 +2271,7 @@ mod tests {
         assert_eq!(info.best_cursor_column(), Some("ModifiedDate"));
         assert_eq!(info.best_partition_column(), Some("CreatedDate"));
         assert!(
-            crate::init::is_mutation_stamp("LAST_UPDATED")
-                && crate::init::is_creation_stamp("DateCreated")
+            super::is_mutation_stamp("LAST_UPDATED") && super::is_creation_stamp("DateCreated")
         );
     }
 
@@ -2450,7 +2453,7 @@ mod tests {
             let yaml = yaml_scaffold::generate_config(
                 &info,
                 "postgresql://localhost/db",
-                &crate::init::SourceProvenance::Inline,
+                &super::SourceProvenance::Inline,
                 &Default::default(),
                 None,
                 None,
@@ -2515,7 +2518,7 @@ mod tests {
             let yaml = yaml_scaffold::generate_config(
                 &info,
                 &format!("{}://localhost/db", kind.key_name()),
-                &crate::init::SourceProvenance::Inline,
+                &super::SourceProvenance::Inline,
                 &InitYamlDestination::default(),
                 None,
                 None,
@@ -2569,7 +2572,7 @@ mod tests {
         let yaml = yaml_scaffold::generate_config(
             &info,
             "postgresql://localhost/db",
-            &crate::init::SourceProvenance::Inline,
+            &super::SourceProvenance::Inline,
             &InitYamlDestination::default(),
             None,
             None,
@@ -2603,7 +2606,7 @@ mod tests {
         let yaml = yaml_scaffold::generate_config(
             &info,
             "mysql://localhost/db",
-            &crate::init::SourceProvenance::Inline,
+            &super::SourceProvenance::Inline,
             &InitYamlDestination::default(),
             None,
             None,
@@ -2641,7 +2644,7 @@ mod tests {
         let yaml = yaml_scaffold::generate_schema_config(
             &[a, b],
             "postgresql://localhost/db",
-            &crate::init::SourceProvenance::Inline,
+            &super::SourceProvenance::Inline,
             r#"schema "public" (2)"#,
             &InitYamlDestination::default(),
             None,
@@ -2684,7 +2687,7 @@ mod tests {
         let yaml = yaml_scaffold::generate_config(
             &info,
             "postgresql://localhost/db",
-            &crate::init::SourceProvenance::Inline,
+            &super::SourceProvenance::Inline,
             &dest,
             None,
             None,
@@ -2703,7 +2706,7 @@ mod tests {
         yaml_scaffold::scaffold_table(
             info,
             crate::config::SourceType::Postgres,
-            &crate::init::SourceProvenance::Inline,
+            &super::SourceProvenance::Inline,
             &InitYamlDestination::default(),
             mode,
             None,
@@ -2842,7 +2845,7 @@ mod tests {
         let yaml = yaml_scaffold::generate_config(
             &info,
             "postgresql://localhost/db",
-            &crate::init::SourceProvenance::Inline,
+            &super::SourceProvenance::Inline,
             &dest,
             None,
             None,
@@ -2877,7 +2880,7 @@ mod tests {
         let yaml = yaml_scaffold::generate_config(
             &info,
             "postgresql://localhost/db",
-            &crate::init::SourceProvenance::Inline,
+            &super::SourceProvenance::Inline,
             &dest,
             None,
             None,
@@ -2917,7 +2920,7 @@ mod tests {
         let yaml = yaml_scaffold::generate_config(
             &info,
             "postgresql://localhost/db",
-            &crate::init::SourceProvenance::Inline,
+            &super::SourceProvenance::Inline,
             &dest,
             None,
             None,
@@ -2970,7 +2973,7 @@ mod tests {
             let yaml = yaml_scaffold::generate_config(
                 &info,
                 "postgresql://localhost/db",
-                &crate::init::SourceProvenance::Inline,
+                &super::SourceProvenance::Inline,
                 dest,
                 None,
                 None,
@@ -3135,7 +3138,7 @@ mod tests {
         let yaml = yaml_scaffold::generate_config(
             &info,
             "postgresql://localhost/db",
-            &crate::init::SourceProvenance::Inline,
+            &super::SourceProvenance::Inline,
             &dest,
             None,
             None,
@@ -3166,7 +3169,7 @@ mod tests {
         let yaml = yaml_scaffold::generate_config(
             &info,
             "postgresql://localhost/db",
-            &crate::init::SourceProvenance::Inline,
+            &super::SourceProvenance::Inline,
             &dest,
             None,
             None,
@@ -3194,7 +3197,7 @@ mod tests {
         let yaml = yaml_scaffold::generate_config(
             &info,
             "postgresql://localhost/db",
-            &crate::init::SourceProvenance::Inline,
+            &super::SourceProvenance::Inline,
             &dest,
             None,
             None,
@@ -3284,7 +3287,7 @@ mod tests {
     #[test]
     fn a_forced_mode_mongo_cannot_run_is_refused_in_the_loaders_words() {
         for m in ["incremental", "chunked", "time_window", "bogus"] {
-            let err = crate::init::refuse_unsupported_forced_mode(
+            let err = super::refuse_unsupported_forced_mode(
                 crate::config::SourceType::from_url_scheme("mongodb://h/db"),
                 Some(m),
             )
@@ -3302,7 +3305,7 @@ mod tests {
         }
         for m in [None, Some("full"), Some("cdc")] {
             assert!(
-                crate::init::refuse_unsupported_forced_mode(
+                super::refuse_unsupported_forced_mode(
                     crate::config::SourceType::from_url_scheme("mongodb://h/db"),
                     m
                 )
@@ -3310,7 +3313,7 @@ mod tests {
             );
         }
         assert!(
-            crate::init::refuse_unsupported_forced_mode(
+            super::refuse_unsupported_forced_mode(
                 crate::config::SourceType::from_url_scheme("postgresql://h/db"),
                 Some("chunked")
             )
@@ -3480,9 +3483,9 @@ mod explicit_state_tests {
     fn init_asks_a_named_state_only() {
         let gone = "/nonexistent-rivet-init-dir/c.yaml";
         if !crate::state::StateStore::names_a_server() {
-            assert!(crate::init::require_explicit_state(gone, true).is_err());
+            assert!(super::require_explicit_state(gone, true).is_err());
         }
-        crate::init::require_explicit_state(gone, false).unwrap();
+        super::require_explicit_state(gone, false).unwrap();
     }
 }
 
@@ -3503,24 +3506,24 @@ mod cdc_names_taken_tests {
         let dir = tempfile::tempdir().unwrap();
         let at = |f: &str| dir.path().join(f).display().to_string();
         let mine = cdc_yaml("./cdc/b.ckpt", "./output/b/");
-        assert!(crate::init::refuse_cdc_names_taken(&at("b.yaml"), &mine).is_ok());
+        assert!(super::refuse_cdc_names_taken(&at("b.yaml"), &mine).is_ok());
         std::fs::write(at("a.yaml"), cdc_yaml("./cdc/b.ckpt", "./output/a/")).unwrap();
-        let shared_ckpt = crate::init::refuse_cdc_names_taken(&at("b.yaml"), &mine).unwrap_err();
+        let shared_ckpt = super::refuse_cdc_names_taken(&at("b.yaml"), &mine).unwrap_err();
         std::fs::write(at("a.yaml"), cdc_yaml("./cdc/a.ckpt", "./output/b/")).unwrap();
-        let shared_dest = crate::init::refuse_cdc_names_taken(&at("b.yaml"), &mine).unwrap_err();
+        let shared_dest = super::refuse_cdc_names_taken(&at("b.yaml"), &mine).unwrap_err();
         std::fs::write(at("a.yaml"), cdc_yaml("./cdc/a.ckpt", "./output/a/")).unwrap();
-        assert!(crate::init::refuse_cdc_names_taken(&at("b.yaml"), &mine).is_ok());
+        assert!(super::refuse_cdc_names_taken(&at("b.yaml"), &mine).is_ok());
         std::fs::write(at("c.yml"), cdc_yaml("./cdc/b.ckpt", "./output/c/")).unwrap();
-        let yml = crate::init::refuse_cdc_names_taken(&at("b.yaml"), &mine).unwrap_err();
+        let yml = super::refuse_cdc_names_taken(&at("b.yaml"), &mine).unwrap_err();
         assert!(format!("{yml:#}").contains("c.yml"), "{yml:#}");
         std::fs::remove_file(at("c.yml")).unwrap();
         std::fs::write(at("c.txt"), cdc_yaml("./cdc/b.ckpt", "./output/c/")).unwrap();
         std::fs::write(at("b.yaml"), &mine).unwrap();
-        assert!(crate::init::refuse_cdc_names_taken(&at("b.yaml"), &mine).is_ok());
+        assert!(super::refuse_cdc_names_taken(&at("b.yaml"), &mine).is_ok());
         std::fs::remove_file(at("b.yaml")).unwrap();
         std::fs::create_dir_all(dir.path().join("cdc")).unwrap();
         std::fs::write(dir.path().join("cdc/b.ckpt"), "{}").unwrap();
-        let exists = crate::init::refuse_cdc_names_taken(&at("b.yaml"), &mine).unwrap_err();
+        let exists = super::refuse_cdc_names_taken(&at("b.yaml"), &mine).unwrap_err();
         for (err, says) in [
             (shared_ckpt, "share its CDC checkpoint"),
             (shared_dest, "share its CDC destination"),

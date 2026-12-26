@@ -3,19 +3,11 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use super::super::{RunSummary, progress::ChunkProgress};
+use super::{ChunkSource, chunked_plan, config_hint, ensure_chunk_checkpoint_plan};
 use crate::error::Result;
-use crate::pipeline::chunked;
-use crate::pipeline::chunked::attempt;
-use crate::pipeline::chunked::{
-    ChunkSource, chunked_plan, config_hint, ensure_chunk_checkpoint_plan,
-};
-use crate::pipeline::commit;
-use crate::pipeline::commit::{PartRecord, UnitId};
-use crate::pipeline::run_store;
-use crate::pipeline::unit_driver::{
-    ChunkDest, ChunkSpec, Fingerprint, chunk_part_kind, drive_chunk,
-};
-use crate::pipeline::{RunSummary, progress::ChunkProgress};
+use crate::pipeline::commit::{PartKind, PartRecord, UnitId};
+use crate::pipeline::unit_driver::{ChunkDest, ChunkSpec, Fingerprint, drive_chunk};
 use crate::plan::ResolvedRunPlan;
 use crate::resource;
 use crate::state::StateStore;
@@ -33,19 +25,19 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
     progress: &crate::state::ProgressClaim<'_>,
 ) -> Result<()> {
     summary.state_backed = true;
-    let cp = chunked_plan(plan);
+    let cp = chunked_plan(plan)?;
 
     let chunks = if plan.resume {
-        chunked::resumed_chunk_plan(meta.require()?, plan, state, summary, &chunk_source)?
+        super::resumed_chunk_plan(meta.require()?, plan, state, summary, &chunk_source)?
     } else {
         match chunk_source {
             ChunkSource::Detect => {
-                chunked::prepare_chunk_plan(meta.require()?, plan, Some(state), summary)?
+                super::prepare_chunk_plan(meta.require()?, plan, Some(state), summary)?
             }
             ChunkSource::Precomputed(ranges) => {
                 summary.chunks_precomputed = true;
-                if chunked::precomputed_ranges_need_the_drift_gate(&ranges) {
-                    chunked::check_drift_only(meta.require()?, plan, Some(state), summary)?;
+                if super::precomputed_ranges_need_the_drift_gate(&ranges) {
+                    super::check_drift_only(meta.require()?, plan, Some(state), summary)?;
                 }
                 ranges
             }
@@ -56,7 +48,7 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
         ensure_chunk_checkpoint_plan(state, plan, cp, summary, &chunks, config_path, progress)?;
 
     if plan.resume {
-        let stats = chunked::apply_m8_resume_decisions(state, &run_id, plan, summary)?;
+        let stats = super::apply_m8_resume_decisions(state, &run_id, plan, summary)?;
         summary.resumed = stats.adopted_prior_work();
     }
 
@@ -75,8 +67,8 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
     let state_ref = state.state_ref().clone();
     let run_id_arc = std::sync::Arc::new(run_id.clone());
     let streamed_rows = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
-    let tally = attempt::RetryTally::default();
-    let idle_sources = chunked::IdleSources::new(meta.engines());
+    let tally = super::attempt::RetryTally::default();
+    let idle_sources = super::IdleSources::new(meta.engines());
     let fan = crate::pipeline::fan_in::FanIn::default();
     let shared_fingerprint: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
@@ -161,11 +153,11 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
                     };
 
                     let mut debris: Vec<PartRecord> = Vec::new();
-                    let result = attempt::run_with_retries(
+                    let result = super::attempt::run_with_retries(
                         &plan_w,
                         chunk_index,
                         tally,
-                        |a| attempt::open_for_attempt(idle_sources, &plan_w.source, a),
+                        |a| super::attempt::open_for_attempt(idle_sources, &plan_w.source, a),
                         |thread_src| {
                             drive_chunk(
                                 &mut **thread_src,
@@ -273,17 +265,15 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
         summary.schema_fingerprint = Some(fp);
     }
 
-    let failures = fan.drain(plan, summary, None, Some(governor), |_, unit| {
-        chunk_part_kind(unit)
-    });
+    let failures = fan.drain(plan, summary, None, Some(governor), PartKind::of_unit);
     pb_cp.finish(summary.total_rows);
 
     let (pending, tasks, failures) =
-        chunked::settle_after_reclaims(state, &run_id, planned, failures)?;
+        super::settle_after_reclaims(state, &run_id, planned, failures)?;
     let drained = crate::pipeline::fan_in::settle_units(plan, summary, failures, |errs| {
-        chunked::chunk_failures(&plan.export_name, RUNNER, errs)
+        super::chunk_failures(&plan.export_name, RUNNER, errs)
     });
-    chunked::incomplete_run_check(
+    super::incomplete_run_check(
         &plan.export_name,
         RUNNER,
         pending,
@@ -292,10 +282,10 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
         drained,
     )?;
 
-    chunked::prune_superseded_attempts(summary, &tasks);
+    super::prune_superseded_attempts(summary, &tasks);
     state.finalize_chunk_run_completed(&run_id)?;
-    run_store::RunStore::finalize(state, plan, summary)
-        .with_progression(run_store::Progression::Chunked)
+    super::super::run_store::RunStore::finalize(state, plan, summary)
+        .with_progression(super::super::run_store::Progression::Chunked)
         .commit()?;
     log::info!(
         "export '{}': chunk checkpoint parallel run completed",
@@ -308,7 +298,7 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
 fn record_durable_parts(
     store: &StateStore,
     template: crate::state::DurablePart<'_>,
-    parts: &[commit::PartRecord],
+    parts: &[super::super::commit::PartRecord],
 ) {
     for rec in parts {
         #[expect(clippy::as_conversions)]
@@ -330,8 +320,6 @@ fn record_durable_parts(
 
 #[cfg(test)]
 mod tests {
-    use crate::pipeline::chunked::parallel_checkpoint;
-
     #[test]
     fn every_durable_part_gets_its_own_file_log_row() {
         use crate::pipeline::commit::PartRecord;
@@ -345,7 +333,7 @@ mod tests {
             fingerprint: String::new(),
             md5: String::new(),
         };
-        parallel_checkpoint::record_durable_parts(
+        super::record_durable_parts(
             &store,
             crate::state::DurablePart {
                 run_id: "r1",

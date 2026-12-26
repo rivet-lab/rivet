@@ -1,7 +1,6 @@
 //! CDC health probes for `rivet doctor` — automates the monitoring the CDC reference tells operators to do by hand (docs/reference/cdc.md):
 
 use crate::config::{Config, ExportConfig, ExportMode};
-use crate::preflight::doctor;
 use crate::source::preflight::DoctorCheck;
 
 /// The text and typed verdict of the error a probe stopped at.
@@ -13,7 +12,7 @@ fn probe_failed(e: &anyhow::Error) -> DoctorCheck {
     DoctorCheck::new(
         "CDC health probe".into(),
         false,
-        Some(doctor::trim_probe_error(e)),
+        Some(super::doctor::trim_probe_error(e)),
         Some(
             "the CDC probe stopped at this error — fix what it reports; any CDC checks listed \
              above this line already ran and still apply"

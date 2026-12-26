@@ -2,9 +2,10 @@
 
 use std::path::Path;
 
+use super::live_cdc_oracledb::cdc_table;
 use crate::common::need::*;
 use crate::common::*;
-use crate::live_cdc_oracledb::cdc_table;
+use crate::live_cdc_column_grants::a_hidden_cursor_or_chunk_column_is_refused;
 
 const SECRET: &str = "SECRET-";
 const BOUNDARY_TEXT: &str = "columns_from: grants - batch reads are enforced by the server (a column the \
@@ -249,10 +250,10 @@ fn an_invisible_column_is_never_read_in_every_batch_mode_oracle() {
             .source_line("columns_from: grants")
             .into_full_batch()
             .restage(mode, lines);
-        let check = rig.cli(&["check"]);
+        let check = rig.cli(&["check", "--strict"]);
         assert!(
             check.status.success(),
-            "{mode}: check under the policy:\n{}",
+            "{mode}: check --strict under the policy:\n{}",
             said_by(&check)
         );
         rig.run_ok();
@@ -402,27 +403,7 @@ fn an_unreadable_key_is_refused_by_code_before_the_anchor_oracle() {
 fn a_hidden_cursor_or_chunk_column_is_refused_by_code_before_the_read_oracle() {
     let _oracle = needs::<InTurn<Oracle>>();
     let t = invisible_table("ogr_cur", HIDDEN_PASS);
-    for (what, mode, lines) in [
-        ("cursor_column", "incremental", &["cursor_column: PASS"][..]),
-        (
-            "chunk_by_key",
-            "chunked",
-            &["chunk_by_key: PASS", "chunk_size: 1"][..],
-        ),
-    ] {
-        let rig = Rig::oracle_cdc(t.name())
-            .source_line("columns_from: grants")
-            .into_full_batch()
-            .restage(mode, lines);
-        let out = rig.run();
-        let said = said_by(&out);
-        assert_refused(&out, Refused::by_code("RIVET_SOURCE_COLUMNS_UNREADABLE", 1));
-        assert!(
-            said.contains("`PASS`") && said.contains(what),
-            "{what}: the refusal names the column and the setting:\n{said}"
-        );
-        assert_refused_before_any_write(&rig.out_dir(), &rig.checkpoint());
-    }
+    a_hidden_cursor_or_chunk_column_is_refused("PASS", || Rig::oracle_cdc(t.name()));
 }
 
 #[test]
@@ -455,4 +436,23 @@ fn the_policy_says_what_it_does_not_guarantee_at_check_and_at_the_start_of_a_run
         !said_by(&off.cli(&["check"])).contains(BOUNDARY_TEXT),
         "a config without the policy says nothing about it"
     );
+}
+
+/// Refuses a stream until its login holds each right to read the log.
+pub(crate) fn a_stream_waits_for_each_right() {
+    let _oracle = needs::<Oracle>();
+    let table = cdc_table("cg_rights", "id NUMBER(18) PRIMARY KEY");
+    let user = OracleUser::common("cg_miner", table.name());
+    let rights = ["LOGMINING", "EXECUTE_CATALOG_ROLE", "SELECT_CATALOG_ROLE"];
+    let grant =
+        |right: &str| ora_root_exec(&format!("GRANT {right} TO {} CONTAINER = ALL", user.name()));
+    rights.into_iter().for_each(grant);
+    for right in rights {
+        ora_root_exec(&format!(
+            "REVOKE {right} FROM {} CONTAINER = ALL",
+            user.name()
+        ));
+        let rig = Rig::oracle_cdc(table.name()).source_url(&user.url());
+        refused_until(right, &rig, || grant(right));
+    }
 }

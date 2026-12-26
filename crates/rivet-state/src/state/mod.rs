@@ -1,3 +1,5 @@
+use crate::error::codes;
+use anyhow::OrCode as _;
 use rusqlite::Connection;
 
 use crate::error::Result;
@@ -22,7 +24,7 @@ use migrations::{migrate, migrate_pg};
 /// The role of each state table, read by the failed-run oracle of the scenario harness (not an API).
 #[doc(hidden)]
 pub(crate) mod for_tests {
-    pub use crate::state::migrations::{TABLE_ROLES, TableRole};
+    pub use super::migrations::{TABLE_ROLES, TableRole};
 }
 mod progression;
 mod row;
@@ -62,17 +64,11 @@ const STATE_DB_NAME: &str = ".rivet_state.db";
 
 /// Convert SQLite `?N` placeholders to PostgreSQL `$N` style.
 pub(super) fn pg_sql(sql: &str) -> String {
-    let bytes = sql.as_bytes();
     let mut out = String::with_capacity(sql.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'?' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
-            out.push('$');
-        } else {
-            #[expect(clippy::as_conversions)]
-            out.push(bytes[i] as char);
-        }
-        i += 1;
+    let mut chars = sql.chars().peekable();
+    while let Some(c) = chars.next() {
+        let numbered = c == '?' && chars.peek().is_some_and(char::is_ascii_digit);
+        out.push(if numbered { '$' } else { c });
     }
     out
 }
@@ -164,6 +160,12 @@ pub(super) fn pg_detail(e: &dyn std::error::Error) -> String {
         Some(cause) => format!("{e}: {cause}"),
         None => e.to_string(),
     }
+}
+
+/// `RIVET_STATE_BACKEND_FAILED` for the PostgreSQL state statement `what`, over the server's own verdict.
+pub(super) fn pg_failed(what: &str, e: &postgres::Error) -> anyhow::Error {
+    let message = format!("{what}: {}", pg_detail(e));
+    crate::error::coded_from(crate::error::codes::STATE_BACKEND_FAILED, message, e)
 }
 
 pub(crate) const SQLITE_BUSY_TIMEOUT_MS: i64 = 10_000;
@@ -416,13 +418,12 @@ impl StateStore {
         {
             let mut client = connect_pg(url)?;
             client.simple_query("SELECT 1").map_err(|e| {
-                crate::error::coded(
-                    crate::error::codes::STATE_BACKEND_FAILED,
-                    format!(
-                        "state(pg): '{}' took the connection and not `SELECT 1`: {}",
-                        crate::redact::redact_secrets(url),
-                        pg_detail(&e)
+                pg_failed(
+                    &format!(
+                        "state(pg): '{}' took the connection and not `SELECT 1`",
+                        crate::redact::redact_secrets(url)
                     ),
+                    &e,
                 )
             })?;
             return Ok(format!(
@@ -537,7 +538,7 @@ impl StateStore {
     /// In-memory SQLite store for unit tests.
     #[allow(dead_code)]
     pub fn open_in_memory() -> Result<Self> {
-        let conn = Connection::open_in_memory()?;
+        let conn = Connection::open_in_memory().or_code(&codes::STATE_BACKEND_FAILED)?;
         migrate(&conn)?;
         Ok(Self {
             conn: StateConn::Sqlite(conn),
@@ -552,15 +553,18 @@ impl StateStore {
             return Ok(None);
         };
         let size = || -> Result<i64> {
-            Ok(c.query_row(
+            c.query_row(
                 "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
                 [],
                 |r| r.get(0),
-            )?)
+            )
+            .or_code(&codes::STATE_BACKEND_FAILED)
         };
         let before = size()?;
-        c.execute_batch("VACUUM;")?;
-        c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        c.execute_batch("VACUUM;")
+            .or_code(&codes::STATE_BACKEND_FAILED)?;
+        c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .or_code(&codes::STATE_BACKEND_FAILED)?;
         Ok(Some((before, size()?)))
     }
 
@@ -568,7 +572,8 @@ impl StateStore {
     #[cfg(any(test, feature = "testkit"))]
     pub fn exec_for_test(&self, sql: &str) {
         if let StateConn::Sqlite(c) = &self.conn {
-            c.execute_batch(sql).unwrap_or_else(|e| panic!("{e:?}"));
+            c.execute_batch(sql)
+                .unwrap_or_else(|e| test_panic!("{e:?}"));
         }
     }
 
@@ -592,7 +597,7 @@ fn is_plaintext_remote(url: &str) -> bool {
 
 #[cfg(test)]
 mod vacuum {
-    use crate::state::StateStore;
+    use super::StateStore;
 
     #[test]
     fn vacuum_returns_the_free_pages_and_keeps_every_row() {
@@ -618,7 +623,7 @@ mod vacuum {
 
 #[cfg(test)]
 mod plaintext_remote_warning {
-    use crate::state::is_plaintext_remote;
+    use super::is_plaintext_remote;
 
     #[test]
     fn only_a_remote_host_without_tls_is_plaintext_remote() {
@@ -790,23 +795,24 @@ mod tests {
 
     use super::*;
 
-    /// A state host that does not resolve exits as the source host does, by the verdict the connect seam gave, on any resolver's words.
+    /// A state host that does not resolve exits as the source host does, by the verdict the connect seam gave.
     #[test]
     fn a_state_host_that_cannot_resolve_exits_as_a_source_host_does() {
         let url = "postgres://u:p@db.invalid:5432/d";
-        for driver in [
-            "error connecting to server: failed to lookup address information: nodename nor servname provided, or not known",
-            "error connecting to server: failed to lookup address information: Temporary failure in name resolution",
-            "error connecting to server: failed to lookup address information: Name or service not known",
+        let lookup = "error connecting to server: failed to lookup address information";
+        for kind in [
+            std::io::ErrorKind::Other,
+            std::io::ErrorKind::ConnectionRefused,
         ] {
-            let source = crate::config::dial::describe_connect_error(url, test_anyhow!("{driver}"));
+            let failed = rivet_core::facade::test_stub::socket_failed(kind, lookup);
+            let source = crate::config::dial::describe_connect_error(url, failed);
             let state = state_connect_failed(url, &source);
-            assert_eq!(crate::error::classify_exit(&source), 2, "{driver}");
-            assert_eq!(crate::error::classify_exit(&state), 2, "{driver}");
+            assert_eq!(crate::error::classify_exit(&source), 2, "{kind:?}");
+            assert_eq!(crate::error::classify_exit(&state), 2, "{kind:?}");
             assert_eq!(
                 crate::error::error_code(&state),
                 Some("RIVET_STATE_BACKEND_FAILED"),
-                "{driver}"
+                "{kind:?}"
             );
         }
     }
@@ -816,8 +822,6 @@ mod tests {
     fn a_state_connect_that_failed_otherwise_exits_as_the_source_side_does() {
         let url = "postgres://u:p@db.example:5432/d";
         for driver in [
-            "error connecting to server: Connection refused (os error 111)",
-            "error connecting to server: connection timed out",
             "db error: FATAL: password authentication failed for user \"u\"",
             "db error: FATAL: database \"d\" does not exist",
         ] {
@@ -938,7 +942,7 @@ mod tests {
 
 #[cfg(test)]
 mod probe_tests {
-    use crate::state::StateStore;
+    use super::StateStore;
 
     /// `probe` names the SQLite file beside the config, and refuses one it cannot read or a directory that does not exist, creating nothing.
     #[test]
@@ -986,8 +990,8 @@ mod probe_tests {
 
 #[cfg(test)]
 mod state_url_tls_tests {
+    use super::state_url_tls;
     use crate::config::TlsMode;
-    use crate::state::state_url_tls;
 
     #[test]
     fn a_remote_state_url_without_sslmode_is_refused_with_the_state_remedies() {
@@ -1049,7 +1053,7 @@ mod state_url_tls_tests {
 
 #[cfg(test)]
 mod names_a_server_tests {
-    use crate::state::StateStore;
+    use super::StateStore;
 
     #[test]
     fn a_server_is_named_by_any_set_url_but_a_sqlite_file() {
@@ -1199,7 +1203,7 @@ mod sqlite_state_url_tests {
 
 #[cfg(test)]
 mod open_refusal {
-    use crate::state::StateStore;
+    use super::StateStore;
 
     #[test]
     fn an_unopenable_sqlite_file_stops_with_state_not_writable() {

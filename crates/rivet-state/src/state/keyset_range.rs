@@ -2,7 +2,7 @@
 
 use crate::error::Result;
 
-use crate::state::StateStore;
+use super::StateStore;
 
 /// One persisted range of a parallel keyset run.
 #[derive(Debug, Clone)]

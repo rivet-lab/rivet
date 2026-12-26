@@ -2,16 +2,13 @@
 
 use crate::config::capability::{TableNames, table_names};
 use crate::error::Result;
-use crate::pipeline::commit;
-use crate::pipeline::manifest_writer;
-use crate::pipeline::prefix_gate;
-use crate::pipeline::schema_drift;
-use crate::pipeline::validate_manifest;
+use crate::error::codes;
 use crate::plan::ResolvedRunPlan;
 use crate::state::StateStore;
+use anyhow::OrCode as _;
 
-use crate::pipeline::manifest_writer::{Commit, Delivery, Marker, write_manifest_as};
-use crate::pipeline::summary::{FailedAfterDelivery, RunSummary};
+use super::manifest_writer::{Commit, Delivery, Marker, write_manifest_as};
+use super::summary::{FailedAfterDelivery, RunSummary};
 
 /// ADR-0028: THE export tail — the one place the per-export post-write features are applied, called by the dispatcher (`job.rs`) on runner success, before `finalize_manifest`.
 pub(super) fn finalize_export(
@@ -22,12 +19,12 @@ pub(super) fn finalize_export(
     let ledger = std::mem::take(&mut summary.ledger);
 
     if let Some(schema) = &ledger.observed.drift_schema {
-        manifest_writer::record_run_schema_fingerprint(summary, schema);
+        super::manifest_writer::record_run_schema_fingerprint(summary, schema);
     }
-    commit::harvest_column_checksums(summary, ledger.integrity);
+    super::commit::harvest_column_checksums(summary, ledger.integrity);
 
     if let (Some(schema), Some(st)) = (&ledger.observed.drift_schema, state) {
-        schema_drift::check_from_sink_schema(
+        super::schema_drift::check_from_sink_schema(
             st,
             &plan.export_name,
             schema,
@@ -109,13 +106,10 @@ fn apply_quality_gate(
     if fails.is_empty() {
         return Ok(());
     }
-    Err(
-        crate::error::DataIntegrityError::new(crate::quality::failure_message(
-            &plan.export_name,
-            &fails,
-        ))
-        .into(),
-    )
+    Err(crate::error::coded(
+        crate::error::codes::RUN_QUALITY_FAILED,
+        crate::quality::failure_message(&plan.export_name, &fails),
+    ))
 }
 
 /// The parts the manifest declares: every part the run committed.
@@ -124,7 +118,7 @@ fn declared_parts(
 ) -> impl Iterator<Item = &crate::manifest::ManifestPart> {
     let kept = seeded!(
         "last-part-left-out-of-the-manifest",
-        parts.len().saturating_sub(1),
+        parts.len().max(1) - 1,
         parts.len()
     );
     parts.iter().take(kept)
@@ -134,9 +128,9 @@ fn declared_parts(
 pub(super) fn finalize_export_records(summary: &mut RunSummary) {
     let ledger = std::mem::take(&mut summary.ledger);
     if let Some(schema) = &ledger.observed.drift_schema {
-        manifest_writer::record_run_schema_fingerprint(summary, schema);
+        super::manifest_writer::record_run_schema_fingerprint(summary, schema);
     }
-    commit::harvest_column_checksums(summary, ledger.integrity);
+    super::commit::harvest_column_checksums(summary, ledger.integrity);
 }
 
 /// Write `.rivet/runs/<run_id>/{summary.md,summary.json}` and surface a stderr hint pointing at the report (plus a resume command, when applicable).
@@ -609,7 +603,10 @@ fn manifest_at(
         return Ok(None);
     }
     let bytes = dest.read(name)?;
-    Ok(Some((serde_json::from_slice(&bytes)?, bytes)))
+    Ok(Some((
+        serde_json::from_slice(&bytes).or_code(&codes::DEST_CONTROL_ARTIFACT_INVALID)?,
+        bytes,
+    )))
 }
 
 /// Make the manifest `name` at `dest` hold `bytes`.
@@ -618,8 +615,8 @@ fn put_manifest(
     name: &str,
     bytes: &[u8],
 ) -> Result<()> {
-    let tmp = tempfile::NamedTempFile::new()?;
-    std::fs::write(tmp.path(), bytes)?;
+    let tmp = tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+    std::fs::write(tmp.path(), bytes).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     dest.write(tmp.path(), name)?;
     Ok(())
 }
@@ -667,7 +664,9 @@ fn prefix_of_run(
     let Some((prefix, started)) = state.where_run_wrote(run)? else {
         return Ok(None);
     };
-    let started = chrono::DateTime::parse_from_rfc3339(&started)?.to_utc();
+    let started = chrono::DateTime::parse_from_rfc3339(&started)
+        .or_code(&codes::STATE_RECORD_UNREADABLE)?
+        .to_utc();
     let day = started.date_naive();
     Ok([Some(day), day.pred_opt()]
         .into_iter()
@@ -745,8 +744,8 @@ pub(super) fn check_success_gate_for_resume(
     state: &StateStore,
     force: bool,
 ) -> Result<()> {
-    use crate::pipeline::prefix_gate::{refusal_error, resume_verdict};
-    use crate::pipeline::prefix_verdict::{Refusal, ResumeAction};
+    use super::prefix_gate::{refusal_error, resume_verdict};
+    use super::prefix_verdict::{Refusal, ResumeAction};
 
     if plan.is_split_unit {
         return Ok(());
@@ -877,7 +876,7 @@ pub(crate) fn needs_run(
     who: &str,
     state: &StateStore,
 ) -> bool {
-    use crate::pipeline::prefix_verdict::{ModeClass, VerdictKind};
+    use super::prefix_verdict::{ModeClass, VerdictKind};
 
     if !resume {
         return true;
@@ -885,11 +884,11 @@ pub(crate) fn needs_run(
     let ctx = crate::destination::placeholder::PlaceholderContext::for_today(&export.name);
     let expanded =
         crate::destination::placeholder::expand_destination(export.destination.clone(), &ctx);
-    let v = prefix_gate::resume_verdict(config, &expanded, export, state, false);
+    let v = super::prefix_gate::resume_verdict(config, &expanded, export, state, false);
     let finished = v.state_error.is_none()
         && v.inspection.verdict.kind() == VerdictKind::Complete
         && matches!(
-            prefix_gate::mode_class(config, export),
+            super::prefix_gate::mode_class(config, export),
             ModeClass::Snapshot | ModeClass::CheckpointedPaging
         );
     if finished {
@@ -923,10 +922,10 @@ pub(super) fn last_success_cursor_high(
     if !d.capabilities().commit_protocol.leaves_objects_at_rest() {
         return None;
     }
-    let bytes = validate_manifest::read_capped(
+    let bytes = super::validate_manifest::read_capped(
         &*d,
         MANIFEST_FILENAME,
-        validate_manifest::MANIFEST_MAX_BYTES,
+        super::validate_manifest::MANIFEST_MAX_BYTES,
     )
     .ok()?;
     let m: RunManifest = serde_json::from_slice(&bytes).ok()?;
@@ -939,8 +938,8 @@ pub(super) fn success_manifests(
     dest: &crate::config::DestinationConfig,
     export: &str,
 ) -> Vec<crate::manifest::RunManifest> {
+    use super::validate_manifest::{MANIFEST_MAX_BYTES, read_capped};
     use crate::manifest::{ManifestStatus, RunManifest};
-    use crate::pipeline::validate_manifest::{MANIFEST_MAX_BYTES, read_capped};
     let Ok(d) = crate::destination::create_destination(dest) else {
         return Vec::new();
     };
@@ -1070,7 +1069,6 @@ pub(crate) use crate::manifest::destination_uri_for_manifest;
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use crate::pipeline::finalize;
     use crate::plan::test_support::test_plan;
 
     /// A cloud run PUTs its `running` marker at start; checked against a stub S3 endpoint.
@@ -1138,7 +1136,7 @@ pub(crate) mod tests {
             secret_key_env: Some("PATH".into()),
             ..Default::default()
         };
-        finalize::write_running_manifest(&plan, "orders", "run_mark_1", "2026-09-29T00:00:00Z");
+        super::write_running_manifest(&plan, "orders", "run_mark_1", "2026-09-29T00:00:00Z");
         let seen = seen.lock().unwrap().clone();
         assert!(
             seen.iter()
@@ -1152,7 +1150,7 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let cfg = d.path().join("rivet.yaml");
         let summary = crate::pipeline::RunSummary::stub_for_testing("run_fin_1", "orders");
-        finalize::finalize_run_report(cfg.to_str().unwrap(), &summary, "export");
+        super::finalize_run_report(cfg.to_str().unwrap(), &summary, "export");
         let dir = d.path().join(".rivet/runs/run_fin_1");
         assert!(dir.join("summary.json").is_file());
         assert!(dir.join("summary.md").is_file());
@@ -1433,8 +1431,7 @@ pub(crate) mod tests {
         let mut summary = RunSummary::default();
         let err = finalize_export(&plan, None, &mut summary).expect_err("3 < 100 must fail");
         assert!(
-            err.downcast_ref::<crate::error::DataIntegrityError>()
-                .is_some(),
+            crate::error::code_of(&err) == Some(crate::error::codes::RUN_QUALITY_FAILED),
             "a quality failure is a typed data-integrity error"
         );
         assert_eq!(crate::error::classify_exit(&err), 3);
@@ -2147,9 +2144,9 @@ pub(crate) mod tests {
         let mut summary = RunSummary::stub_for_testing(run_id, String::from("orders"));
         summary.status = status.into();
         state
-            .record_metric_full(&crate::pipeline::job::build_metric_row(
-                &summary, &plan, "balanced",
-            ))
+            .record_metric_full(
+                &crate::pipeline::job::build_metric_row(&summary, &plan, "balanced").unwrap(),
+            )
             .unwrap();
     }
 

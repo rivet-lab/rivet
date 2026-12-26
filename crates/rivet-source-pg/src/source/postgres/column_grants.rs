@@ -1,5 +1,7 @@
 //! `source.columns_from: grants` on PostgreSQL: the columns an account may `SELECT`, asked of the server.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -54,7 +56,7 @@ fn read_columns(
          WHERE c.oid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped \
          ORDER BY a.attnum",
         &[&configured],
-    )?;
+    ).or_code(&codes::SOURCE_QUERY_FAILED)?;
     let Some(first) = rows.first() else {
         return Ok(None);
     };
@@ -141,11 +143,10 @@ impl KeyCatalog for PgKeys<'_> {
         let joined: Option<String> = self
             .client
             .query_one(
-                &crate::source::postgres::primary_key_sql(crate::sql::TableName::written(
-                    configured,
-                )),
+                &super::primary_key_sql(crate::sql::TableName::written(configured)),
                 &[],
-            )?
+            )
+            .or_code(&codes::SOURCE_QUERY_FAILED)?
             .get(0);
         Ok(crate::source::split_key_list(joined).unwrap_or_default())
     }
@@ -161,7 +162,7 @@ impl KeyCatalog for PgKeys<'_> {
                 !row.get::<_, bool>(0)
             )),
             Err(e) if e.code() == Some(&SqlState::UNDEFINED_COLUMN) => Ok(false),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)),
         }
     }
 }
@@ -197,7 +198,7 @@ pub(crate) fn resolve_grants(
             "postgres cdc: `columns_from: grants` needs the captured tables named"
         );
     }
-    let mut client = crate::source::postgres::connect_client(url, tls)?;
+    let mut client = super::connect_client(url, tls)?;
     resolve_grants_on(&mut client, configured, declared).map(Arc::new)
 }
 

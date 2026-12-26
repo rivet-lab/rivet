@@ -22,7 +22,7 @@ pub(super) fn signed_year(text: &str) -> std::borrow::Cow<'_, str> {
 
 #[cfg(test)]
 mod tests {
-    use crate::source::postgres::date_text::signed_year;
+    use super::signed_year;
 
     /// Only a `BC` year or one of more than four digits is rewritten.
     #[test]

@@ -9,7 +9,7 @@ use rivet_core::facade::types::{
 };
 use serde::Deserialize;
 
-use crate::helpers::load_fixture;
+use super::helpers::load_fixture;
 
 #[derive(Debug, Deserialize)]
 struct ContractsFile {

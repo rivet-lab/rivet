@@ -29,7 +29,7 @@ const MATRIX: &str = "docs/attestation-matrix.yaml";
 const UNVERIFIED_RATCHET: usize = 0; // ratchet-pin: unverified-claims (review 2027-02-01)
 
 fn claims() -> Vec<Value> {
-    let s = crate::nonvacuity::subject_text(MATRIX);
+    let s = super::nonvacuity::subject_text(MATRIX);
     let doc: Value = serde_yaml_ng::from_str(&s).unwrap_or_else(|e| panic!("parse {MATRIX}: {e}"));
     let out: Vec<Value> = doc
         .get("claims")
@@ -40,7 +40,7 @@ fn claims() -> Vec<Value> {
     // five guards below iterate it, so zero rows means five green tests over a
     // ledger asserting nothing — and this is the ledger whose rows read as
     // GUARANTEES. 16 claims today.
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         out.len(),
         10,
         &format!("`claims:` rows in {MATRIX}"),

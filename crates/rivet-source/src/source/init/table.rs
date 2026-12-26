@@ -1,7 +1,6 @@
 //! A source table as `rivet init` reads it from the catalog, and the steps every engine's introspection shares.
 
 use crate::error::Result;
-use crate::source::init::density;
 
 /// Column metadata fetched from information_schema.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -39,7 +38,7 @@ pub struct TableInfo {
     pub columns: Vec<ColumnInfo>,
     /// First-run density probe (#148): when present, `row_estimate` above HAS BEEN REPLACED by the sampled figure (the catalog's original lives in `probe.catalog_rows`), so every downstream decision stands on the measured number automatically.
     #[serde(skip, default)]
-    pub density: Option<density::DensityProbe>,
+    pub density: Option<super::density::DensityProbe>,
     /// The SQL Server CDC capture instance `cdc.change_tables` holds for this table (the newest when two), read at init time.
     #[serde(skip, default)]
     pub cdc_capture_instance: Option<String>,
@@ -274,11 +273,12 @@ fn glob_match(pattern: &str, name: &str) -> bool {
     let txt: Vec<char> = name.chars().collect();
     let (mut p, mut t) = (0usize, 0usize);
     let (mut star, mut star_t) = (None, 0usize);
-    while t < txt.len() {
-        if p < pat.len() && (pat[p] == '?' || pat[p] == txt[t]) {
+    while let Some(&c) = txt.get(t) {
+        let wanted = pat.get(p).copied();
+        if wanted == Some('?') || wanted == Some(c) {
             p += 1;
             t += 1;
-        } else if p < pat.len() && pat[p] == '*' {
+        } else if wanted == Some('*') {
             star = Some(p);
             star_t = t;
             p += 1;
@@ -290,7 +290,7 @@ fn glob_match(pattern: &str, name: &str) -> bool {
             return false;
         }
     }
-    while p < pat.len() && pat[p] == '*' {
+    while pat.get(p) == Some(&'*') {
         p += 1;
     }
     p == pat.len()

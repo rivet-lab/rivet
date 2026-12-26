@@ -87,7 +87,7 @@ fn ledger_count() -> usize {
 #[test]
 fn every_known_red_entry_carries_a_dated_reason() {
     let (open, rows, nightly) = entries(&ledger());
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         open.len() + rows.len() + nightly.len(),
         2,
         "known-red entries",
@@ -172,7 +172,7 @@ fn the_known_red_horizon_moves_only_with_this_guard() {
 #[test]
 fn every_open_entry_names_a_live_cell_that_exists() {
     let (open, _, nightly) = entries(&ledger());
-    let tests = crate::chunking_matrix_guard::all_test_fn_names();
+    let tests = super::chunking_matrix_guard::all_test_fn_names();
     let missing: Vec<&String> = open
         .iter()
         .filter(|cell| {

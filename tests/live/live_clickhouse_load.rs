@@ -4998,6 +4998,67 @@ fn a_postgres_re_baseline_after_a_dropped_slot_loads_only_after_the_printed_trun
     );
 }
 
+/// A stored generated column keeps its value in every inserted, updated and deleted row, as a plain column and as the key; over the slot rivet makes and a `test_decoding` one.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_postgres_stored_generated_column_loads_as_the_source_has_it() {
+    let (_clickhouse, _gcs, _pg_cdc) = needs::<(ClickHouse, FakeGcs, PostgresCdc)>();
+    ensure_gcs_bucket(BUCKET);
+    for text in [false, true] {
+        for key in ["id", "x"] {
+            a_stored_generated_column_loads(text, key);
+        }
+    }
+}
+
+/// The body of the cell above for a table keyed by `key`, on a slot made here as a text one or by the first run.
+fn a_stored_generated_column_loads(text: bool, key: &str) {
+    let db = Db::new("rivet_chtest");
+    let line = load_line(CLICKHOUSE_HTTP_URL.get(), &db, "").replace("[id]", &format!("[{key}]"));
+    let cols = format!(
+        "id BIGINT NOT NULL, v BIGINT, x BIGINT GENERATED ALWAYS AS (id * 100) STORED, \
+         s BIGINT GENERATED ALWAYS AS (v + 1) STORED, PRIMARY KEY ({key})"
+    );
+    let shape = |r: Rig, _: &str| staged_at(r, &unique_name("chgen")).top_line(&line);
+    let made = CdcScenario::pg_with("rivet_ch_pggen", &cols, shape);
+    let mut scn = if text {
+        made.on_text_slot()
+    } else {
+        made.without_slot().0
+    };
+    scn.insert_together(&[1, 2, 3]);
+    scn.rig.run_ok();
+    load(&scn.rig);
+    scn.update(1);
+    scn.insert(4);
+    scn.delete(3);
+    scn.rig.run_ok();
+    load(&scn.rig);
+    let row = "concat_ws(' ', id::text, v::text, x::text, s::text)";
+    let source: String = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+        .expect("pg")
+        .query_one(
+            &format!(
+                "SELECT string_agg({row}, ', ' ORDER BY id) FROM {}",
+                scn.table
+            ),
+            &[],
+        )
+        .expect("read source")
+        .get(0);
+    let view = format!("{}.{}", db.0, scn.table);
+    let live = ch(&format!(
+        "SELECT concat_ws(' ', toString(id), ifNull(toString(v), 'NULL'), ifNull(toString(x), 'NULL'), \
+                ifNull(toString(s), 'NULL')) FROM {view} WHERE NOT __is_deleted ORDER BY id FORMAT TSVRaw"
+    ));
+    let live = live.lines().collect::<Vec<_>>().join(", ");
+    assert_eq!(live, source, "text slot {text}, key {key}");
+    let gone = ch(&format!(
+        "SELECT {key} FROM {view} WHERE __is_deleted FORMAT TSV"
+    ));
+    assert_eq!(gone, if key == "x" { "300" } else { "3" });
+}
+
 /// A PostgreSQL unresolved-label refusal on a warehouse-loaded stream: the printed remedy followed literally, truncate included, loads the source; without the truncate the load is refused. Over both slot kinds.
 #[test]
 #[ignore = "live: requires docker compose stand"]

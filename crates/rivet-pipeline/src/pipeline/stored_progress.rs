@@ -2,10 +2,6 @@
 
 use crate::config::Config;
 use crate::error::Result;
-use crate::pipeline::incarnation;
-use crate::pipeline::lost_state;
-use crate::pipeline::refilled;
-use crate::pipeline::renamed;
 use crate::plan::ResolvedRunPlan;
 use crate::source::Source;
 use crate::state::{ProgressClaim, ProgressKey, StateStore};
@@ -44,10 +40,10 @@ fn admit(
     key: &ProgressKey,
 ) -> Result<()> {
     if let Some(config) = config {
-        renamed::refuse_renamed_export(config, state, key)?;
+        super::renamed::refuse_renamed_export(config, state, key)?;
     }
     let loaded = config.is_some_and(|c| c.load.is_some());
-    lost_state::refuse_lost_state(Some(state), plan, loaded)
+    super::lost_state::refuse_lost_state(Some(state), plan, loaded)
 }
 
 /// A planned export that met every refusal of its run over stored progress; only [`Rehearsed::of`] makes one.
@@ -82,15 +78,15 @@ fn refuse_what_run_refuses(
         return Ok(());
     }
     let Some(state) = state else {
-        return lost_state::refuse_lost_state(None, plan, config.load.is_some());
+        return super::lost_state::refuse_lost_state(None, plan, config.load.is_some());
     };
     let Some(src) = src else {
         return rehearse(state, config, plan);
     };
-    let bound = incarnation::bound_to_schemas(plan, src)?;
+    let bound = super::incarnation::bound_to_schemas(plan, src)?;
     let plan = bound.as_ref().unwrap_or(plan);
     rehearse(state, config, plan)?;
-    refilled::refuse_progress_past_the_source(state, plan, src)
+    super::refilled::refuse_progress_past_the_source(state, plan, src)
 }
 
 /// The claim, the admission and the cursor read of a run of `plan`, in that order, with nothing kept.

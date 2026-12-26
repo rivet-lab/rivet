@@ -1,8 +1,8 @@
 //! SQL Server introspection for `rivet init` (parity with the PostgreSQL and MySQL engines).
 
+use super::MssqlSource;
 use crate::config::SourceType;
 use crate::error::Result;
-use crate::mssql::MssqlSource;
 use crate::source::Source;
 use crate::source::catalog::Catalog;
 
@@ -111,9 +111,9 @@ fn introspect(conn: &mut MssqlSource, schema: &str, table: &str) -> Result<init:
         &ColumnOverrides::default(),
     );
     let unreadable = init::probe_keyset_refusals(SourceType::Mssql, &mut columns, probe, || {
-        crate::mssql::finer_than_microsecond_columns(
+        super::finer_than_microsecond_columns(
             conn,
-            crate::sql::TableName::written(&crate::mssql::bracketed([schema, table])),
+            crate::sql::TableName::written(&super::bracketed([schema, table])),
         )
     })?;
 
@@ -137,17 +137,17 @@ fn parse_columns_agg(agg: &str) -> Vec<ColumnInfo> {
         .filter(|rec| !rec.is_empty())
         .filter_map(|rec| {
             let f: Vec<&str> = rec.split(US).collect();
-            if f.len() != 7 {
+            let [name, data_type, key, nullable, precision, scale, indexed] = f.as_slice() else {
                 return None;
-            }
+            };
             Some(ColumnInfo {
-                is_indexed: f[2] == "1" || f[6] == "1",
-                name: f[0].to_string(),
-                data_type: catalog_type(f[1]),
-                is_primary_key: f[2] == "1",
-                is_nullable: f[3].eq_ignore_ascii_case("YES"),
-                numeric_precision: f[4].parse::<u32>().ok(),
-                numeric_scale: f[5].parse::<i32>().ok(),
+                is_indexed: *key == "1" || *indexed == "1",
+                name: name.to_string(),
+                data_type: catalog_type(data_type),
+                is_primary_key: *key == "1",
+                is_nullable: nullable.eq_ignore_ascii_case("YES"),
+                numeric_precision: precision.parse::<u32>().ok(),
+                numeric_scale: scale.parse::<i32>().ok(),
                 ..Default::default()
             })
         })
@@ -403,18 +403,14 @@ mod list_tables_tests {
     /// The listing asks for the schema's tables and views without the shipped ones, and returns every name the server sent.
     #[test]
     fn the_listing_leaves_out_shipped_objects_and_returns_every_name() {
-        let rs = crate::mssql::init::RS.to_string();
+        let rs = super::RS.to_string();
         let (mut src, asked) = listing(Some(["orders", "o'brien", ""].join(&rs)));
-        let names = crate::mssql::init::list_tables(&mut src, "sa'les").unwrap();
+        let names = super::list_tables(&mut src, "sa'les").unwrap();
         assert_eq!(names, vec!["orders".to_string(), "o'brien".to_string()]);
         let sql = &asked.lock().unwrap()[0];
         assert!(sql.contains("'IsMSShipped') = 0"), "{sql}");
         assert!(sql.contains("TABLE_SCHEMA = N'sa''les'"), "{sql}");
         let (mut empty, _) = listing(None);
-        assert!(
-            crate::mssql::init::list_tables(&mut empty, "dbo")
-                .unwrap()
-                .is_empty()
-        );
+        assert!(super::list_tables(&mut empty, "dbo").unwrap().is_empty());
     }
 }

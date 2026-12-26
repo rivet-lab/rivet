@@ -1,38 +1,24 @@
 use std::path::Path;
 
+use super::cdc_admission::{AdmittedStream, Asker, Stream};
+use super::stored_progress::AdmittedProgress;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
-use crate::pipeline::aggregate;
-use crate::pipeline::cdc_admission::{AdmittedStream, Asker, Stream};
-use crate::pipeline::cdc_job;
-use crate::pipeline::cdc_release;
-use crate::pipeline::dead_parts;
-use crate::pipeline::finalize;
-use crate::pipeline::frame;
-use crate::pipeline::incarnation;
-use crate::pipeline::load_spec;
-use crate::pipeline::manifest_writer;
-use crate::pipeline::planning;
-use crate::pipeline::refilled;
-use crate::pipeline::run;
-use crate::pipeline::schema_drift;
-use crate::pipeline::stored_progress::AdmittedProgress;
-use crate::pipeline::summary;
 use crate::plan::{DiagnosticLevel, ExtractionStrategy, ResolvedRunPlan, validate_plan};
 use crate::source::mysql_wire::zero_date_warning;
 use crate::state::{ProgressClaim, StateStore};
 
-use crate::journal::RunEvent;
-use crate::pipeline::BatchRunner;
-use crate::pipeline::RunOptions;
-use crate::pipeline::chunked::{self, run_chunked_parallel_checkpoint};
-use crate::pipeline::dead_parts::{publish_under_lease, settle_run_lease};
-use crate::pipeline::manifest_writer::Delivery;
-use crate::pipeline::single::{
+use super::BatchRunner;
+use super::RunOptions;
+use super::chunked::{self, run_chunked_parallel_checkpoint};
+use super::dead_parts::{publish_under_lease, settle_run_lease};
+use super::manifest_writer::Delivery;
+use super::single::{
     commit_incremental_cursor, refuse_a_cursor_past_the_manifest, run_with_reconnect,
 };
-use crate::pipeline::summary::{FailedAfterDelivery, RunSummary};
-use crate::pipeline::unit_driver::runner_of;
+use super::summary::{FailedAfterDelivery, RunSummary};
+use super::unit_driver::runner_of;
+use crate::journal::RunEvent;
 
 /// Classify a raw error message into a stable `error_class` for failure grouping.
 pub(crate) fn classify_error_message(msg: &str) -> Option<&'static str> {
@@ -107,14 +93,16 @@ fn strategy_key_column(plan: &ResolvedRunPlan) -> Option<(&'static str, &str)> {
 /// A compact JSON descriptor of the resolved strategy's KEY.
 fn key_descriptor_json(plan: &ResolvedRunPlan, key_native_type: Option<&str>) -> Option<String> {
     let (strategy, key) = strategy_key_column(plan)?;
-    let mut obj = serde_json::json!({ "strategy": strategy, "key": key });
+    let mut obj = serde_json::Map::new();
+    obj.insert("strategy".to_string(), serde_json::json!(strategy));
+    obj.insert("key".to_string(), serde_json::json!(key));
     if let Some(t) = key_native_type {
-        obj["db_type"] = serde_json::Value::String(t.to_string());
+        obj.insert("db_type".to_string(), serde_json::json!(t));
         if t.to_ascii_lowercase().contains("unsigned") {
-            obj["unsigned"] = serde_json::Value::Bool(true);
+            obj.insert("unsigned".to_string(), serde_json::json!(true));
         }
     }
-    Some(obj.to_string())
+    Some(serde_json::Value::Object(obj).to_string())
 }
 
 /// Capture failure-forensics context at run OPEN, best-effort; a failed column probe is returned coded as `rivet check` codes it.
@@ -156,12 +144,12 @@ fn capture_open_forensics(
                         &plan.export_name,
                     );
             }
-            schema_drift::migrate_baseline(
+            super::schema_drift::migrate_baseline(
                 state,
                 &mut summary.pending_baselines,
                 &summary.export_name,
                 &mappings,
-                schema_drift::AbsentColumns::Drift,
+                super::schema_drift::AbsentColumns::Drift,
             );
             let cols: Vec<crate::state::SchemaColumn> = mappings
                 .iter()
@@ -347,7 +335,7 @@ fn unsettled_timestamp_warning(
 ) -> Option<String> {
     let coalesced = inc.mode == crate::config::IncrementalCursorMode::Coalesce;
     let fallback = inc.fallback_column.as_deref().filter(|_| coalesced);
-    let native = std::iter::once(inc.primary_column.as_str())
+    let natives = std::iter::once(inc.primary_column.as_str())
         .chain(fallback)
         .map(|c| {
             mappings
@@ -361,7 +349,8 @@ fn unsettled_timestamp_warning(
                 })
                 .map(|m| m.source_native_type.as_str())
         })
-        .collect::<Option<Vec<_>>>()?[0];
+        .collect::<Option<Vec<_>>>()?;
+    let native = natives.first()?;
     Some(format!(
         "export '{}': incremental cursor `{}` is a {native} column and `settle` is not set — a \
          row committed late, or re-stamped with a value equal to or older than the stored cursor, \
@@ -373,27 +362,43 @@ fn unsettled_timestamp_warning(
     ))
 }
 
+/// Store the `export_metrics` row of the finished run.
+fn record_metrics(
+    state: &StateStore,
+    summary: &RunSummary,
+    plan: &ResolvedRunPlan,
+    tuning_class: &str,
+) -> Result<()> {
+    state.record_metric_full(&build_metric_row(summary, plan, tuning_class)?)
+}
+
 /// Assemble the full `export_metrics` row (v9) from the finished run summary + plan.
 pub(super) fn build_metric_row(
     summary: &RunSummary,
     plan: &ResolvedRunPlan,
     tuning_class: &str,
-) -> crate::state::MetricRow {
+) -> Result<crate::state::MetricRow> {
+    let rows = |chunk_size: usize| {
+        i64::try_from(chunk_size).map_err(|_| {
+            crate::error::coded(
+                crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
+                format!("chunk_size {chunk_size} is past the largest count a run record holds"),
+            )
+        })
+    };
     #[expect(clippy::wildcard_enum_match_arm)]
     let (chunk_size, parallel) = match &plan.strategy {
         #[expect(clippy::as_conversions)]
-        crate::plan::ExtractionStrategy::Chunked(cp) => (
-            Some(crate::config::quantity::Knob::saturating_i64(cp.chunk_size)),
-            Some(cp.parallel as i64),
-        ),
+        crate::plan::ExtractionStrategy::Chunked(cp) => {
+            (Some(rows(cp.chunk_size)?), Some(cp.parallel as i64))
+        }
         #[expect(clippy::as_conversions)]
-        crate::plan::ExtractionStrategy::Keyset(kp) => (
-            Some(crate::config::quantity::Knob::saturating_i64(kp.chunk_size)),
-            Some(kp.parallel.max(1) as i64),
-        ),
+        crate::plan::ExtractionStrategy::Keyset(kp) => {
+            (Some(rows(kp.chunk_size)?), Some(kp.parallel.max(1) as i64))
+        }
         _ => (None, None),
     };
-    crate::state::MetricRow {
+    Ok(crate::state::MetricRow {
         export_name: summary.export_name.clone(),
         run_id: summary.run_id.clone(),
         duration_ms: summary.duration_ms,
@@ -443,7 +448,7 @@ pub(super) fn build_metric_row(
         key_descriptor_json: key_descriptor_json(plan, summary.key_native_type.as_deref()),
         offending_value: summary.offending_value.clone(),
         server_context_json: summary.server_context_json.clone(),
-    }
+    })
 }
 
 /// The PostgreSQL temp-spill counter carried in a harm snapshot; `None` for other engines.
@@ -609,9 +614,11 @@ impl HarmBracket {
         ) {
             let delta = pg_temp_bytes_delta(before, now);
             summary.pg_temp_bytes_delta = Some(delta);
-            if let Some(line) =
-                pg_temp_bytes_warning(&summary.export_name, delta, run::multi_export_concurrent())
-            {
+            if let Some(line) = pg_temp_bytes_warning(
+                &summary.export_name,
+                delta,
+                super::run::multi_export_concurrent(),
+            ) {
                 log::warn!("{line}");
             }
         }
@@ -804,7 +811,7 @@ fn validate_then_publish_marker(
     }
     finalize_validate_manifest(plan, summary, kind);
     let pass = validate_run_gate(summary).is_ok();
-    finalize::release_held_marker(plan, summary, delivery, pass, kind)
+    super::finalize::release_held_marker(plan, summary, delivery, pass, kind)
 }
 
 /// Exit gate for `run --validate`.
@@ -839,14 +846,15 @@ fn validate_run_gate(summary: &RunSummary) -> crate::error::Result<()> {
 
 /// The failure of a run whose rows and manifest are durable and whose incremental cursor was not stored.
 fn cursor_not_stored(kind: &str, export_name: &str, cause: &anyhow::Error) -> anyhow::Error {
-    anyhow::Error::new(crate::error::CodedError::new(
+    crate::error::coded_over(
         crate::error::codes::STATE_CURSOR_NOT_STORED,
         format!(
             "{kind} '{export_name}': the rows are delivered and the manifest is written, but \
              the incremental cursor could not be stored ({cause:#}), so the next run delivers \
              the same rows again. Repair the state database before the next run."
         ),
-    ))
+        cause,
+    )
 }
 
 fn reconcile_run_gate(
@@ -854,13 +862,15 @@ fn reconcile_run_gate(
     could_not_verify: Option<&str>,
 ) -> crate::error::Result<()> {
     if summary.reconciled == Some(false) {
-        return Err(crate::error::DataIntegrityError::new(format!(
-            "reconcile MISMATCH for '{}': the exported dataset disagrees with the source \
+        return Err(crate::error::coded(
+            crate::error::codes::RUN_RECONCILE_MISMATCH,
+            format!(
+                "reconcile MISMATCH for '{}': the exported dataset disagrees with the source \
              count {} — see the reconcile log above",
-            summary.export_name,
-            summary.source_count.unwrap_or(-1),
-        ))
-        .into());
+                summary.export_name,
+                summary.source_count.unwrap_or(-1),
+            ),
+        ));
     }
     if let Some(reason) = could_not_verify {
         crate::rivet_bail!(
@@ -998,7 +1008,7 @@ fn reconcile_source_count(
 
 /// Synthesize a stand-in `RunSummary` for failures that occur **before** a real summary can be created (plan-build errors, plan-validation rejection).
 pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -> RunSummary {
-    let run_id = summary::fresh_run_id(export_name);
+    let run_id = super::summary::fresh_run_id(export_name);
     let journal = crate::journal::RunJournal::new(&run_id, export_name);
     RunSummary {
         bytes_read: 0,
@@ -1024,7 +1034,7 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
         files_produced: 0,
         bytes_written: 0,
         files_committed: 0,
-        files_adopted: 0,
+        adopted: Default::default(),
         duration_ms: 0,
         peak_rss_mb: 0,
         retries: 0,
@@ -1034,7 +1044,7 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
         validated: None,
         schema_changed: None,
         quality_passed: None,
-        error_message: Some(crate::redact::redact_error(err)),
+        error_message: Some(crate::redact::coded_line(err)),
         tuning_profile: "balanced (default)".into(),
         batch_size: 0,
         batch_size_memory_mb: None,
@@ -1164,7 +1174,7 @@ fn commit_baselines_of_a_clean_run(
     if clean
         || result
             .as_ref()
-            .is_err_and(manifest_writer::is_unmarked_stop)
+            .is_err_and(super::manifest_writer::is_unmarked_stop)
     {
         summary.pending_baselines.commit(state);
     }
@@ -1212,7 +1222,7 @@ pub(super) fn ledger_begin_run(
     destination: &crate::config::DestinationConfig,
     run_id: &str,
 ) -> Result<String> {
-    let prefix = finalize::destination_uri_for_manifest(destination);
+    let prefix = super::finalize::destination_uri_for_manifest(destination);
     let started_at = chrono::Utc::now().to_rfc3339();
     if let Err(e) =
         state.begin_run_under_lease(run_id, export_name, source_key, &prefix, &started_at)
@@ -1263,7 +1273,7 @@ pub(super) fn begin_batch_run(
     seeded!(
         "dead-parts-read-after-their-row-closes",
         (),
-        dead_parts::remove_dead_parts(state, plan, continued)?
+        super::dead_parts::remove_dead_parts(state, plan, continued)?
     );
     let started_at = ledger_begin_run(
         state,
@@ -1274,10 +1284,10 @@ pub(super) fn begin_batch_run(
     )?;
     seeded!(
         "dead-parts-read-after-their-row-closes",
-        dead_parts::remove_dead_parts(state, plan, continued)?,
+        super::dead_parts::remove_dead_parts(state, plan, continued)?,
         ()
     );
-    finalize::write_running_manifest(plan, export_family, run_id, &started_at);
+    super::finalize::write_running_manifest(plan, export_family, run_id, &started_at);
     Ok(())
 }
 
@@ -1304,7 +1314,7 @@ fn cdc_run_lease<'s>(
 
 /// The refusal of a run whose state store did not take its first write.
 fn state_not_writable(export_name: &str, cause: &anyhow::Error) -> anyhow::Error {
-    anyhow::Error::new(crate::error::CodedError::new(
+    crate::error::coded_over(
         crate::error::codes::STATE_NOT_WRITABLE,
         format!(
             "export '{export_name}': the state database did not take this run's first write \
@@ -1312,7 +1322,8 @@ fn state_not_writable(export_name: &str, cause: &anyhow::Error) -> anyhow::Error
              the next run, so the export did not start and nothing was written to the \
              destination. Make the state database writable and run again."
         ),
-    ))
+        cause,
+    )
 }
 
 /// Transition a run to its terminal status in the run-status ledger at finalize.
@@ -1435,7 +1446,8 @@ fn promotes_to_success(current_status: &str) -> bool {
 /// Fail `summary` for the manifest gap `why`.
 fn fail_for_manifest_gap(summary: &mut RunSummary, why: &str) {
     summary.status = "failed".into();
-    summary.error_message = Some(crate::redact::redact_secrets(why));
+    let code = crate::error::codes::DEST_MANIFEST_NOT_WRITTEN.id;
+    summary.error_message = Some(format!("[{code}] {}", crate::redact::redact_secrets(why)));
 }
 
 /// Record on the run why its prefix lacks a manifest (`gap`, a failed run) or only its marker (a delivery that keeps the reason).
@@ -1444,7 +1456,7 @@ fn record_what_the_prefix_lacks(summary: &mut RunSummary, gap: Option<&str>, del
         fail_for_manifest_gap(summary, why);
     }
     if let Some(why) = delivery.marker_missing() {
-        summary.error_message = Some(manifest_writer::unmarked_record(why));
+        summary.error_message = Some(super::manifest_writer::unmarked_record(why));
     }
 }
 
@@ -1459,7 +1471,7 @@ pub(super) fn report_an_unmarked_delivery_failed(summary: &mut RunSummary, unmar
 /// Mark the run failed by `e`, logging the error with its credentials masked.
 fn mark_failed(summary: &mut RunSummary, kind: &str, e: &anyhow::Error) {
     summary.status = "failed".into();
-    let redacted = crate::redact::redact_error(e);
+    let redacted = crate::redact::coded_line(e);
     summary.error_message = Some(redacted.clone());
     log::error!("{kind} '{}' failed: {redacted}", summary.export_name);
 }
@@ -1537,15 +1549,15 @@ fn claim_export_run<'s>(
     Option<ResolvedRunPlan>,
 )> {
     let lease =
-        chunked::claim_run(state, plan).map_err(|e| match crate::error::error_code(&e) {
+        chunked::claim_run(state, plan).map_err(|e| match crate::error::named_code(&e) {
             Some(_) => e,
             None => state_not_writable(&plan.export_name, &e),
         })?;
     let claim = state.claim(plan.progress_key())?;
     let progress = AdmittedProgress::of(state, tail.config, plan, claim)?;
     let recovered = chunked::recover_checkpoint_run(plan, &progress, tail.force)?;
-    let marked = finalize::mark_unmarked_runs(state, plan, tail.family);
-    finalize::may_replace_the_manifest(&plan.export_name, &marked)?;
+    let marked = super::finalize::mark_unmarked_runs(state, plan, tail.family);
+    super::finalize::may_replace_the_manifest(&plan.export_name, &marked)?;
     seeded!(
         "cursor-past-manifest-continued",
         (),
@@ -1661,12 +1673,14 @@ fn refuse_an_empty_read_of_a_refilled_source(
     if stored.last_cursor_value.is_none() {
         return Ok(());
     }
-    let held = meta.get().map(|src| refilled::behind(src, plan, &stored));
+    let held = meta
+        .get()
+        .map(|src| super::refilled::behind(src, plan, &stored));
     let behind = match held {
         Some(Ok(answer)) => answer,
-        _ => refilled::behind(meta.reopen()?, plan, &stored)?,
+        _ => super::refilled::behind(meta.reopen()?, plan, &stored)?,
     };
-    let refused = refilled::refuse_when_behind(plan, behind);
+    let refused = super::refilled::refuse_when_behind(plan, behind);
     if refused.is_err() {
         summary.cursor_high = None;
         state.forget_run_shape(&summary.run_id)?;
@@ -1680,12 +1694,12 @@ fn refused_before_reading(
     summary: &mut RunSummary,
     strict: bool,
     unresolved: Option<anyhow::Error>,
-    asked: incarnation::Asked,
+    asked: super::incarnation::Asked,
 ) -> Result<()> {
     let answered = asked.told_to(summary);
     warn_then_check_settle(plan, summary.open_mappings.as_deref())
         .and_then(|()| plan_open_columns(plan, &mut summary.open_mappings, strict, unresolved))
-        .and_then(|()| frame::RunnerFrame::refuse_cross_shape_prefix(plan))
+        .and_then(|()| super::frame::RunnerFrame::refuse_cross_shape_prefix(plan))
         .and(answered)
 }
 
@@ -1702,7 +1716,7 @@ fn execute_resolved_plan(
         let summary = synthetic_failed_summary(&plan.export_name, &e);
         return (Err(e), summary);
     }
-    let bound = match incarnation::bound_for_the_run(plan, &mut meta, tail.config_path) {
+    let bound = match super::incarnation::bound_for_the_run(plan, &mut meta, tail.config_path) {
         Ok(bound) => bound,
         Err(e) => {
             let summary = synthetic_failed_summary(&plan.export_name, &e);
@@ -1759,9 +1773,9 @@ fn execute_resolved_plan(
     });
     let data_complete = result.is_ok();
     let result = match result {
-        Ok(()) => finalize::finalize_export(plan, Some(state), &mut summary),
+        Ok(()) => super::finalize::finalize_export(plan, Some(state), &mut summary),
         Err(e) => {
-            finalize::finalize_export_records(&mut summary);
+            super::finalize::finalize_export_records(&mut summary);
             Err(coded_read_failure(e, plan, tail.cdc_leg, &meta))
         }
     };
@@ -1779,7 +1793,11 @@ fn execute_resolved_plan(
     let failed = result.is_err();
     settle_summary_status(plan, &mut summary, tail.kind, &result);
 
-    if let Some(line) = run_diagnosis(&summary, &harm_delta_vec, run::multi_export_concurrent()) {
+    if let Some(line) = run_diagnosis(
+        &summary,
+        &harm_delta_vec,
+        super::run::multi_export_concurrent(),
+    ) {
         log::warn!("{line}");
     }
 
@@ -1790,7 +1808,7 @@ fn execute_resolved_plan(
     };
 
     let published = if lease_lost {
-        Ok(finalize::Finalized::nothing_written())
+        Ok(super::finalize::Finalized::nothing_written())
     } else {
         publish_under_lease(&run_lease, state, plan, &summary.run_id, || {
             finalize_manifest(plan, tail.family, state, &summary, tail.kind)
@@ -1803,11 +1821,16 @@ fn execute_resolved_plan(
             if let (false, Err(e)) = (failed, &result) {
                 mark_failed(&mut summary, tail.kind, e);
             }
-            (finalize::Finalized::nothing_written(), result, true, false)
+            (
+                super::finalize::Finalized::nothing_written(),
+                result,
+                true,
+                false,
+            )
         }
     };
     if marker_outlived_its_run(finalized.left_alone, &ledger_run_id, &summary.run_id) {
-        finalize::retire_running_marker(plan, &ledger_run_id);
+        super::finalize::retire_running_marker(plan, &ledger_run_id);
     }
     let delivery = validate_then_publish_marker(plan, &mut summary, finalized.delivery, tail.kind);
     let early_gap: Option<&str> = seeded!("journal-manifest-gap", None, delivery.not_delivered());
@@ -1844,7 +1867,7 @@ fn execute_resolved_plan(
     {
         log::warn!("{warning}");
     }
-    if let Err(e) = state.record_metric_full(&build_metric_row(&summary, plan, &tuning_class)) {
+    if let Err(e) = record_metrics(state, &summary, plan, &tuning_class) {
         log::warn!(
             "{} '{}': metrics write failed (run outcome not stored): {:#}",
             tail.kind,
@@ -1882,8 +1905,8 @@ pub(super) fn run_export_job(
     config_dir: &Path,
     opts: &RunOptions<'_>,
 ) -> (Result<()>, RunSummary) {
-    if let Err(e) = load_spec::declared_overrides(config, export).and_then(|overrides| {
-        load_spec::refuse_recorded_microseconds(
+    if let Err(e) = super::load_spec::declared_overrides(config, export).and_then(|overrides| {
+        super::load_spec::refuse_recorded_microseconds(
             opts.engines,
             config,
             export,
@@ -1902,10 +1925,10 @@ pub(super) fn run_export_job(
     let delivered = seeded!(
         "unmarked-delivery-keeps-the-old-load-spec",
         result.is_ok(),
-        manifest_writer::landed(&result)
+        super::manifest_writer::landed(&result)
     );
     if delivered {
-        load_spec::record_after_run(
+        super::load_spec::record_after_run(
             opts.engines,
             config,
             export,
@@ -1931,22 +1954,22 @@ fn cdc_outcome_with_legs(
 ) -> (Result<()>, RunSummary) {
     let entries = legs
         .iter()
-        .map(|(_, leg)| aggregate::entry_from_summary(leg))
+        .map(|(_, leg)| super::aggregate::entry_from_summary(leg))
         .collect();
     let failed_leg = legs
         .into_iter()
         .filter_map(|(res, leg)| res.err().map(|e| (e, leg.run_id)))
-        .min_by_key(|(e, _)| manifest_writer::is_unmarked_stop(e));
+        .min_by_key(|(e, _)| super::manifest_writer::is_unmarked_stop(e));
     let (result, mut summary) = match failed_leg {
         Some((e, run_id)) => {
             if seeded!("failed-baseline-stream-runs-anyway", true, false) {
                 let _ = stream();
             }
             let mut failed = synthetic_failed_summary(export_name, &e);
-            failed.mode = "cdc".into();
+            failed.mode = crate::pipeline::cdc_job::MODE_LABEL.into();
             failed.run_id = run_id;
             failed.failed_after_delivery =
-                manifest_writer::is_unmarked_stop(&e).then_some(FailedAfterDelivery::Marker);
+                super::manifest_writer::is_unmarked_stop(&e).then_some(FailedAfterDelivery::Marker);
             (Err(e), failed)
         }
         None => stream(),
@@ -1984,7 +2007,7 @@ fn baseline_landed(result: &Result<()>) -> bool {
     seeded!(
         "unmarked-baseline-is-retaken",
         result.is_ok(),
-        manifest_writer::landed(result)
+        super::manifest_writer::landed(result)
     )
 }
 
@@ -2000,17 +2023,17 @@ fn run_snapshot_legs(
 ) -> Vec<(Result<()>, RunSummary)> {
     let engines = opts.engines;
     if snapshot_legs_fan_out(opts.parallel_snapshots, pending.len()) {
-        let _flags = run::RenderFlags::set(run::multi_export_mode(), Some(true));
-        let (harm, _) = run::RunHarmBracket::open(engines, &config.source);
+        let _flags = super::run::RenderFlags::set(super::run::multi_export_mode(), Some(true));
+        let (harm, _) = super::run::RunHarmBracket::open(engines, &config.source);
         let legs: Vec<&ExportConfig> = pending.iter().collect();
-        let (outcomes, workers) = run::run_export_pool(config_path, &legs, |synth, own| {
+        let (outcomes, workers) = super::run::run_export_pool(config_path, &legs, |synth, own| {
             let outcome = run_export_job(config_path, config, synth, own, config_dir, opts);
             if baseline_landed(&outcome.0) {
                 record_snapshot_done(own, export_name, synth, &outcome.1);
             }
             outcome
         });
-        harm.close_and_warn(run::HarmWindow::Parallel { exports: workers });
+        harm.close_and_warn(super::run::HarmWindow::Parallel { exports: workers });
         outcomes
     } else {
         let mut done = Vec::with_capacity(pending.len());
@@ -2033,10 +2056,10 @@ fn run_snapshot_legs(
 fn stop_around_baseline(
     stream: Stream<'_>,
     state: &StateStore,
-    first_run: Option<cdc_release::FirstRun>,
+    first_run: Option<super::cdc_release::FirstRun>,
     e: anyhow::Error,
 ) -> (Result<()>, RunSummary) {
-    let summary = cdc_job::refused_run(stream, state, &e);
+    let summary = super::cdc_job::refused_run(stream, state, &e);
     let stopped = Err(e);
     if let Some(first) = first_run {
         first.release_after(stream.config, state, &stopped);
@@ -2054,9 +2077,11 @@ pub fn run_export_job_inner(
     opts: &RunOptions<'_>,
 ) -> (Result<()>, RunSummary) {
     if dispatches_to_cdc_runner(export.mode) {
-        if let Some(msg) =
-            cdc_job::cdc_ignored_run_flags_warning(&export.name, opts.validate, opts.reconcile)
-        {
+        if let Some(msg) = super::cdc_job::cdc_ignored_run_flags_warning(
+            &export.name,
+            opts.validate,
+            opts.reconcile,
+        ) {
             log::warn!("{msg}");
         }
         let _run_lease = if seeded!("cdc-run-without-lease", true, false) {
@@ -2072,12 +2097,12 @@ pub fn run_export_job_inner(
                 },
             )
         };
-        if let Err(e) = cdc_job::claim_checkpoint(config_path, export) {
+        if let Err(e) = super::cdc_job::claim_checkpoint(config_path, export) {
             let summary = synthetic_failed_summary(&export.name, &e);
             return (Err(e), summary);
         }
         let mut meta = opts.engines.create_source(&config.source).ok();
-        let first_run = cdc_release::FirstRun::of(
+        let first_run = super::cdc_release::FirstRun::of(
             opts.engines,
             config,
             export,
@@ -2110,9 +2135,16 @@ pub fn run_export_job_inner(
         );
         let first_run = first_run.and_then(|first| first.unless_a_leg_wrote_parts(&outcomes));
         let outcome = cdc_outcome_with_legs(&export.name, outcomes, || {
-            let outcome =
-                cdc_job::run_cdc_export(config_path, config, export, state, opts, &admitted, meta);
-            cdc_job::record_file_anchor(config, export, state, config_path, &outcome.0);
+            let outcome = super::cdc_job::run_cdc_export(
+                config_path,
+                config,
+                export,
+                state,
+                opts,
+                &admitted,
+                meta,
+            );
+            super::cdc_job::record_file_anchor(config, export, state, config_path, &outcome.0);
             admitted.keep(state, &outcome.0);
             outcome
         });
@@ -2150,13 +2182,13 @@ pub fn run_export_job_inner(
         meta.get()
     };
     #[expect(clippy::as_conversions)]
-    let planned = match planning::plan_batch_export(
+    let planned = match super::planning::plan_batch_export(
         opts.engines,
         probe.map(|s| s as &mut dyn crate::source::Source),
         config,
         export,
         config_dir,
-        planning::PlanFlags::of_run(opts),
+        super::planning::PlanFlags::of_run(opts),
         opts.params,
     ) {
         Ok(p) => p,
@@ -2221,7 +2253,7 @@ pub fn run_export_job_inner(
     )
 }
 
-use crate::pipeline::finalize::{
+use super::finalize::{
     check_success_gate_for_resume, finalize_manifest, finalize_run_report,
     finalize_validate_manifest, warn_if_prefix_has_completed_run,
 };
@@ -2296,9 +2328,6 @@ pub(super) fn unexpanded_partition_error(plan: &ResolvedRunPlan) -> Option<anyho
 
 #[cfg(test)]
 mod snapshot_leg_tests {
-    use crate::pipeline::aggregate;
-    use crate::pipeline::incarnation;
-
     use super::*;
 
     /// A plan with the `{partition}` token left in its path or prefix is refused before any state is written.
@@ -2414,7 +2443,7 @@ mod snapshot_leg_tests {
             key_rest: Vec::new(),
         });
         let mut meta = MetaConn::empty(&plan.source);
-        let bound = incarnation::bound_for_the_run(&plan, &mut meta, "c.yaml");
+        let bound = super::super::incarnation::bound_for_the_run(&plan, &mut meta, "c.yaml");
         assert!(refused(&plan, bound.unwrap().asked).is_err());
     }
 
@@ -2475,7 +2504,7 @@ mod snapshot_leg_tests {
             cdc_outcome_with_legs("pg_cdc", legs, || wrote("pg_cdc", "success", 3, 1));
         assert!(result.is_ok());
         assert_eq!((summary.total_rows, summary.files_produced), (3, 1));
-        let e = aggregate::entry_from_summary(&summary);
+        let e = super::super::aggregate::entry_from_summary(&summary);
         assert_eq!(
             (
                 e.export_name.as_str(),
@@ -2503,7 +2532,7 @@ mod snapshot_leg_tests {
             format!("{:#}", result.expect_err("the export fails")),
             "pg_cdc__snapshot_b broke"
         );
-        let e = aggregate::entry_from_summary(&summary);
+        let e = super::super::aggregate::entry_from_summary(&summary);
         assert_eq!(
             (
                 e.export_name.as_str(),
@@ -2541,7 +2570,7 @@ mod snapshot_leg_tests {
         let (result, summary) =
             cdc_outcome_with_legs("pg_cdc", Vec::new(), || wrote("pg_cdc", "success", 7, 2));
         assert!(result.is_ok());
-        let e = aggregate::entry_from_summary(&summary);
+        let e = super::super::aggregate::entry_from_summary(&summary);
         assert_eq!((e.rows, e.files, e.bytes, e.bytes_read), (7, 2, 70, 140));
     }
 
@@ -2573,17 +2602,16 @@ mod snapshot_leg_tests {
 
 #[cfg(test)]
 mod tests {
-    use crate::pipeline::job;
     use crate::plan::test_support::test_plan;
 
     /// The summary keeps the largest of the three sizes, and a size past `i64::MAX` saturates instead of wrapping negative.
     #[test]
     fn peak_rss_is_the_largest_size_and_saturates() {
-        assert_eq!(job::peak_rss_mb(10, 20, 5), 20);
-        assert_eq!(job::peak_rss_mb(30, 20, 5), 30);
-        assert_eq!(job::peak_rss_mb(10, 20, 50), 50);
-        assert_eq!(job::peak_rss_mb(0, 0, 0), 0);
-        assert_eq!(job::peak_rss_mb(usize::MAX, 1, 1), i64::MAX);
+        assert_eq!(super::peak_rss_mb(10, 20, 5), 20);
+        assert_eq!(super::peak_rss_mb(30, 20, 5), 30);
+        assert_eq!(super::peak_rss_mb(10, 20, 50), 50);
+        assert_eq!(super::peak_rss_mb(0, 0, 0), 0);
+        assert_eq!(super::peak_rss_mb(usize::MAX, 1, 1), i64::MAX);
     }
 
     /// A passing `--validate` publishes the held `_SUCCESS`, reports no gap and records the marker consistent.
@@ -2594,13 +2622,14 @@ mod tests {
         plan.validate = true;
         plan.destination.path = Some(dir.path().display().to_string());
         let state = crate::state::StateStore::open_in_memory().unwrap();
-        let mut summary = job::RunSummary::new(&plan);
+        let mut summary = super::RunSummary::new(&plan);
         summary.status = "success".into();
         let done =
             crate::pipeline::finalize::finalize_manifest(&plan, "e", &state, &summary, "export");
         let marker = dir.path().join("_SUCCESS");
         assert!(!marker.exists(), "no _SUCCESS before the verdict");
-        let after = job::validate_then_publish_marker(&plan, &mut summary, done.delivery, "export");
+        let after =
+            super::validate_then_publish_marker(&plan, &mut summary, done.delivery, "export");
         assert_eq!(
             after,
             Delivery::Delivered {
@@ -2640,7 +2669,12 @@ mod tests {
             (summary.export_name.as_str(), summary.status.as_str()),
             ("orders", "failed")
         );
-        assert!(state.get_metrics(Some("orders"), 1).unwrap().is_empty());
+        assert!(
+            state
+                .get_metrics(Some(crate::state::RunScope::new("orders", "pg://a/db")), 1)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// A stream whose source cannot be opened fails its run under its own name.
@@ -3179,8 +3213,7 @@ mod tests {
         };
         let err = reconcile_run_gate(&s, None).unwrap_err();
         assert!(
-            err.downcast_ref::<crate::error::DataIntegrityError>()
-                .is_some(),
+            crate::error::code_of(&err) == Some(crate::error::codes::RUN_RECONCILE_MISMATCH),
             "a reconcile mismatch must carry the data-integrity marker"
         );
         assert_eq!(
@@ -3197,8 +3230,7 @@ mod tests {
         let err = reconcile_run_gate(&s, Some("could not connect to the source"))
             .expect_err("a could-not-verify reconcile must gate non-zero");
         assert!(
-            err.downcast_ref::<crate::error::DataIntegrityError>()
-                .is_none(),
+            crate::error::code_of(&err) != Some(crate::error::codes::RUN_RECONCILE_MISMATCH),
             "could-not-verify must NOT be data-integrity (exit 3)"
         );
         assert_eq!(
@@ -3214,7 +3246,7 @@ mod tests {
     /// The reconcile gate's full truth table.
     #[test]
     fn plan_rejection_error_refuses_only_a_rejected_plan_and_names_every_reason() {
-        use crate::pipeline::job::plan_rejection_error;
+        use super::plan_rejection_error;
         assert!(
             plan_rejection_error("orders", &[]).is_none(),
             "a plan with no REJECTED diagnostics must run"
@@ -3240,7 +3272,7 @@ mod tests {
 
     #[test]
     fn log_plan_diagnostics_refuses_on_every_rejection_and_passes_warnings() {
-        use crate::pipeline::job::log_plan_diagnostics;
+        use super::log_plan_diagnostics;
         use crate::plan::DiagnosticLevel;
         use crate::plan::validate::Diagnostic;
         let d = |level, message: &str| Diagnostic {
@@ -3265,7 +3297,7 @@ mod tests {
     /// A successful run promotes ONLY the transient status it was built with.
     #[test]
     fn only_a_still_running_status_is_promoted_to_success() {
-        use crate::pipeline::job::promotes_to_success;
+        use super::promotes_to_success;
         assert!(
             promotes_to_success("running"),
             "the transient status promotes"
@@ -3281,7 +3313,7 @@ mod tests {
     /// The schema baseline a run held reaches the state only when the run ended Ok as a success or a skip.
     #[test]
     fn a_held_baseline_is_stored_only_by_a_run_that_ended_clean() {
-        use crate::pipeline::job::commit_baselines_of_a_clean_run;
+        use super::commit_baselines_of_a_clean_run;
         let held = vec![crate::state::SchemaColumn {
             name: "id".into(),
             data_type: "Int64".into(),
@@ -3324,14 +3356,14 @@ mod tests {
     fn a_run_reads_past_a_cursor_only_when_the_state_holds_one_for_its_mode() {
         let st = StateStore::open_in_memory().unwrap();
         let plan = cursor_plan();
-        assert!(!job::reads_past_a_cursor(&st, &plan), "the first run");
+        assert!(!super::reads_past_a_cursor(&st, &plan), "the first run");
         st.update_with_column(&plan.progress_key(), "2026-05-30T12:00:00Z")
             .unwrap();
-        assert!(job::reads_past_a_cursor(&st, &plan));
+        assert!(super::reads_past_a_cursor(&st, &plan));
         let mut full = plan;
         full.strategy = crate::plan::ExtractionStrategy::Snapshot;
         assert!(
-            !job::reads_past_a_cursor(&st, &full),
+            !super::reads_past_a_cursor(&st, &full),
             "a full run reads all"
         );
     }
@@ -3339,7 +3371,7 @@ mod tests {
     /// The incremental cursor moves only for a successful run whose manifest landed, and a failed store stops the run.
     #[test]
     fn settle_incremental_cursor_advances_only_a_run_that_succeeded_with_its_manifest() {
-        use crate::pipeline::job::settle_incremental_cursor;
+        use super::settle_incremental_cursor;
         let stored = |status: &str, gap: Option<&str>| {
             let st = crate::state::StateStore::open_in_memory().unwrap();
             let plan = cursor_plan();
@@ -3365,7 +3397,7 @@ mod tests {
 
     #[test]
     fn settle_incremental_cursor_raises_the_stop_of_a_cursor_that_could_not_be_stored() {
-        use crate::pipeline::job::settle_incremental_cursor;
+        use super::settle_incremental_cursor;
         let st = crate::state::StateStore::open_in_memory().unwrap();
         let plan = chunked_plan_with_quality(None);
         let mut summary = RunSummary::stub_for_testing("run-1", "orders");
@@ -3383,7 +3415,7 @@ mod tests {
 
     #[test]
     fn skip_empty_skips_only_a_run_that_delivered_nothing() {
-        use crate::pipeline::job::ok_status;
+        use super::ok_status;
         assert_eq!(ok_status(true, 0, 0), "skipped");
         assert_eq!(
             ok_status(false, 0, 0),
@@ -3405,7 +3437,7 @@ mod tests {
 
     #[test]
     fn only_a_skipped_run_carries_a_skip_reason() {
-        use crate::pipeline::job::ok_outcome;
+        use super::ok_outcome;
         let full = ExtractionStrategy::Snapshot;
         assert_eq!(
             ok_outcome(true, 0, 0, &full),
@@ -3417,7 +3449,7 @@ mod tests {
 
     #[test]
     fn skip_reason_names_the_cursor_when_there_is_one() {
-        use crate::pipeline::job::skip_reason;
+        use super::skip_reason;
         assert_eq!(
             skip_reason(Some("updated_at")),
             "no new rows since cursor 'updated_at'"
@@ -3427,7 +3459,7 @@ mod tests {
 
     #[test]
     fn a_marker_outlives_a_run_that_left_the_prefix_alone_or_a_resume_under_another_id() {
-        use crate::pipeline::job::marker_outlived_its_run;
+        use super::marker_outlived_its_run;
         assert!(
             marker_outlived_its_run(true, "r2", "r2"),
             "no terminal manifest"
@@ -3444,8 +3476,8 @@ mod tests {
 
     #[test]
     fn a_keyset_incremental_run_waits_on_its_key_a_full_keyset_on_nothing() {
+        use super::awaited_column;
         use crate::config::IncrementalCursorMode;
-        use crate::pipeline::job::awaited_column;
         use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, KeysetPlan};
         let keyset = |incremental| {
             ExtractionStrategy::Keyset(KeysetPlan {
@@ -3480,7 +3512,7 @@ mod tests {
     /// The rerun warning applies only to a plain run.
     #[test]
     fn rerun_warning_applies_only_without_resume_force_and_a_stored_cursor() {
-        use crate::pipeline::job::rerun_warning_applies;
+        use super::rerun_warning_applies;
         assert!(rerun_warning_applies(false, false, false));
         assert!(!rerun_warning_applies(true, false, false));
         assert!(!rerun_warning_applies(false, true, false));
@@ -3491,8 +3523,8 @@ mod tests {
     /// The CDC dispatch fork.
     #[test]
     fn only_cdc_mode_dispatches_to_the_cdc_runner() {
+        use super::dispatches_to_cdc_runner;
         use crate::config::ExportMode;
-        use crate::pipeline::job::dispatches_to_cdc_runner;
         assert!(dispatches_to_cdc_runner(ExportMode::Cdc));
         for m in [ExportMode::Full, ExportMode::Incremental] {
             assert!(
@@ -3504,7 +3536,7 @@ mod tests {
 
     #[test]
     fn should_reconcile_requires_permission_request_and_success() {
-        use crate::pipeline::job::should_reconcile;
+        use super::should_reconcile;
         assert!(should_reconcile(true, true, false));
 
         assert!(
@@ -3541,8 +3573,8 @@ mod tests {
 
     #[test]
     fn resolve_final_result_surfaces_reconcile_mismatch_when_export_succeeded() {
-        use crate::error::DataIntegrityError;
-        let gate: crate::error::Result<()> = Err(DataIntegrityError::new("mismatch").into());
+        use crate::error::{coded, codes};
+        let gate: crate::error::Result<()> = Err(coded(codes::RUN_RECONCILE_MISMATCH, "mismatch"));
         let out = resolve_final_result(
             false,
             Ok(()),
@@ -3555,7 +3587,7 @@ mod tests {
         );
         assert_eq!(crate::error::classify_exit(&out.unwrap_err()), 3);
 
-        let qfail: crate::error::Result<()> = Err(DataIntegrityError::new("quality").into());
+        let qfail: crate::error::Result<()> = Err(coded(codes::RUN_QUALITY_FAILED, "quality"));
         let gate: crate::error::Result<()> = Err(test_anyhow!("a gate"));
         let out = resolve_final_result(
             true,
@@ -3986,11 +4018,15 @@ mod tests {
     fn the_temp_spill_rides_the_harm_snapshot_and_is_not_recorded_twice() {
         let key = crate::source::PG_TEMP_BYTES_KEY;
         let snap = vec![("pg_temp_files".to_string(), 3), (key.to_string(), 7)];
-        assert_eq!(job::temp_bytes_of(Some(&snap)), Some(7));
-        assert_eq!(job::temp_bytes_of(Some(&snap[..1])), None, "another engine");
-        assert_eq!(job::temp_bytes_of(None), None);
+        assert_eq!(super::temp_bytes_of(Some(&snap)), Some(7));
         assert_eq!(
-            job::recorded_harm(snap),
+            super::temp_bytes_of(Some(&snap[..1])),
+            None,
+            "another engine"
+        );
+        assert_eq!(super::temp_bytes_of(None), None);
+        assert_eq!(
+            super::recorded_harm(snap),
             vec![("pg_temp_files".to_string(), 3)],
             "the spill already has its own summary field"
         );
@@ -4284,21 +4320,21 @@ mod tests {
 
         let claim = state.claim(key.clone()).unwrap();
         let landed = Delivery::nothing_owed();
-        let ended = |failed| job::RunOutcome {
+        let ended = |failed| super::RunOutcome {
             failed,
             data_complete: !failed,
             delivery: &landed,
         };
 
-        job::finalize_keyset_anchor(&state, &claim, &plan, "run_1", &ended(true));
+        super::finalize_keyset_anchor(&state, &claim, &plan, "run_1", &ended(true));
         assert_eq!(
             anchored().as_deref(),
             Some("run_1"),
             "a run that broke off keeps it"
         );
-        job::finalize_keyset_anchor(&state, &claim, &chunked, "run_1", &ended(false));
+        super::finalize_keyset_anchor(&state, &claim, &chunked, "run_1", &ended(false));
         assert_eq!(anchored().as_deref(), Some("run_1"), "not a keyset finish");
-        job::finalize_keyset_anchor(&state, &claim, &plan, "run_1", &ended(false));
+        super::finalize_keyset_anchor(&state, &claim, &plan, "run_1", &ended(false));
         assert_eq!(anchored(), None);
         assert!(!state.has_keyset_ranges(name, "run_1", None).unwrap());
         assert!(
@@ -4391,7 +4427,7 @@ mod tests {
             key_descriptor_json,
             offending_value,
             server_context_json,
-        } = build_metric_row(&summary, &plan, "safe");
+        } = build_metric_row(&summary, &plan, "safe").unwrap();
 
         assert_eq!(export_name, "orders");
         assert_eq!(run_id, "run-bmr");
@@ -4456,7 +4492,7 @@ mod tests {
         plan.strategy = ExtractionStrategy::Snapshot;
         let summary = RunSummary::stub_for_testing("run-snap", "orders");
 
-        let row = build_metric_row(&summary, &plan, "balanced");
+        let row = build_metric_row(&summary, &plan, "balanced").unwrap();
 
         assert!(row.chunk_size.is_none(), "snapshot has no chunk_size");
         assert!(row.parallel.is_none(), "snapshot has no parallel");
@@ -4788,6 +4824,7 @@ mod tests {
                 &plan,
                 "balanced",
             )
+            .unwrap()
         };
         let row = keyset(4);
         assert_eq!((row.chunk_size, row.parallel), (Some(250), Some(4)));
@@ -5066,9 +5103,9 @@ mod tests {
     fn a_missing_marker_is_recorded_without_failing_the_delivery() {
         use crate::pipeline::manifest_writer::{Delivery, Marker, unmarked_record};
         let recorded = |gap: Option<&str>, marker: Marker| {
-            let mut summary = job::RunSummary::stub_for_testing("r1", "orders");
+            let mut summary = super::RunSummary::stub_for_testing("r1", "orders");
             summary.status = "success".into();
-            job::record_what_the_prefix_lacks(&mut summary, gap, &Delivery::Delivered { marker });
+            super::record_what_the_prefix_lacks(&mut summary, gap, &Delivery::Delivered { marker });
             (summary.status, summary.error_message)
         };
         let missing = || Marker::Missing("denied".into());
@@ -5077,7 +5114,10 @@ mod tests {
         assert_eq!(recorded(None, Marker::Written), ("success".into(), None));
         assert_eq!(
             recorded(Some("no manifest"), Marker::Written),
-            ("failed".into(), Some("no manifest".into()))
+            (
+                "failed".into(),
+                Some("[RIVET_DEST_MANIFEST_NOT_WRITTEN] no manifest".into())
+            )
         );
     }
 
@@ -5089,7 +5129,7 @@ mod tests {
         assert_eq!(summary.status, "failed");
         assert_eq!(
             summary.error_message.as_deref(),
-            Some("manifest gap: part 3 missing")
+            Some("[RIVET_DEST_MANIFEST_NOT_WRITTEN] manifest gap: part 3 missing")
         );
     }
 
@@ -5118,8 +5158,8 @@ mod tests {
 
 #[cfg(test)]
 mod harm_bracket_tests {
+    use super::super::run::{HarmWindow, RunHarmBracket};
     use crate::config::{MongoConfig, SourceType, TlsConfig};
-    use crate::pipeline::run::{HarmWindow, RunHarmBracket};
     use crate::source::cdc::ReadableColumns;
     use crate::source::cdc::{CdcConfig, ChangeStream, DrainMode, PeekBound};
     use crate::source::engine_interface::{

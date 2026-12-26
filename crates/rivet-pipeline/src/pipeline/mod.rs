@@ -45,9 +45,9 @@ pub(crate) mod report;
 mod resume_decisions;
 /// The runners' names for the retry classifier in `error` and the backoff in `tuning`.
 pub(crate) mod retry {
-    pub(crate) use crate::error::retry::is_transient;
     pub(crate) use crate::error::retry::{Attempt, should_retry};
     pub use crate::error::retry::{RetryClass, classify_error};
+    pub(crate) use crate::error::retry::{is_address_dead, is_transient};
     pub(crate) use crate::tuning::retry_backoff_ms;
 }
 pub(crate) mod run;
@@ -91,22 +91,22 @@ pub(crate) use single::attach_connect_hint;
 
 #[doc(hidden)]
 pub mod for_tests {
-    pub use crate::pipeline::chunked::generate_chunks;
-    pub use crate::pipeline::manifest_writer::{
+    pub use super::chunked::generate_chunks;
+    pub use super::manifest_writer::{
         Commit, Delivery, ManifestBuilder, Marker, write_manifest, write_manifest_as,
     };
-    pub use crate::pipeline::prefix_verdict::{
+    pub use super::prefix_verdict::{
         Foreign, GonePart, ModeClass, PartRange, PrefixEvidence, PrefixInspection, PrefixVerdict,
         Read, ReadStep, Refusal, ResumeAction, StateView, VerdictKind, inspect, resume_action,
     };
-    pub use crate::pipeline::report::{RunReport, report_dir, write_run_report};
-    pub use crate::pipeline::resume_decisions::{
+    pub use super::report::{RunReport, report_dir, write_run_report};
+    pub use super::resume_decisions::{
         PartDecision, QuarantineReason, ResumeDecision, ResumePlan, UntrackedDecision,
         build_resume_plan,
     };
-    pub use crate::pipeline::retry::{RetryClass, classify_error};
-    pub use crate::pipeline::validate::validate_output;
-    pub use crate::pipeline::validate_manifest::{
+    pub use super::retry::{RetryClass, classify_error};
+    pub use super::validate::validate_output;
+    pub use super::validate_manifest::{
         Failure as ManifestVerificationFailure, ManifestVerification, verify_at_destination,
     };
     pub use crate::plan::build_time_window_query;
@@ -162,9 +162,11 @@ pub(crate) use crate::config::resolve::format_bytes;
 
 /// Strip the trailing recovery-hint portion of a chunked-pipeline error message produced by `pipeline::chunked`.
 pub fn strip_chunked_recovery_hint(msg: &str) -> (&str, bool) {
-    let cut = msg.rfind("`rivet ").and_then(|last| msg[..last].find("; "));
+    let cut = msg
+        .rfind("`rivet ")
+        .and_then(|last| msg.get(..last)?.split_once("; "));
     match cut {
-        Some(at) => (&msg[..at], true),
+        Some((head, _)) => (head, true),
         None => (msg, false),
     }
 }
@@ -177,7 +179,7 @@ pub(crate) fn clamp_line(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         return s.to_string();
     }
-    let keep = max_chars.saturating_sub(1);
+    let keep = max_chars - 1;
     let mut out: String = s.chars().take(keep).collect();
     out.push('…');
     out

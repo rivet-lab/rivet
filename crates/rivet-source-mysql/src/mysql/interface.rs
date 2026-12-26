@@ -5,10 +5,6 @@ use std::path::Path;
 
 use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
 use crate::error::Result;
-use crate::mysql::cdc;
-use crate::mysql::column_grants;
-use crate::mysql::init;
-use crate::mysql::preflight;
 use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
@@ -35,7 +31,7 @@ impl EngineInterface for MysqlEngine {
     }
 
     fn init(&self) -> crate::source::init::InitEngine {
-        init::answers()
+        super::init::answers()
     }
 
     fn connect(
@@ -44,13 +40,11 @@ impl EngineInterface for MysqlEngine {
         tls: Option<&TlsConfig>,
         _mongo: Option<&MongoConfig>,
     ) -> Result<Box<dyn Source>> {
-        Ok(Box::new(crate::mysql::MysqlSource::connect_with_tls(
-            url, tls,
-        )?))
+        Ok(Box::new(super::MysqlSource::connect_with_tls(url, tls)?))
     }
 
     fn columns_from_grants_boundary(&self) -> &'static str {
-        column_grants::BOUNDARY
+        super::column_grants::BOUNDARY
     }
 
     fn resolve_column_grants(
@@ -61,11 +55,11 @@ impl EngineInterface for MysqlEngine {
         declared: &HashMap<String, Vec<String>>,
         _capture_instance: Option<&str>,
     ) -> Result<ColumnGrants> {
-        cdc::MysqlChangeStream::resolve_grants(url, tls, tables, declared)
+        super::cdc::MysqlChangeStream::resolve_grants(url, tls, tables, declared)
     }
 
     fn column_denied_by_server(&self, err: &anyhow::Error) -> Option<String> {
-        column_grants::denied_by_server(err)
+        super::column_grants::denied_by_server(err)
     }
 
     fn refuse_unmet_cdc_prerequisites(
@@ -73,38 +67,46 @@ impl EngineInterface for MysqlEngine {
         url: &str,
         tls: Option<&TlsConfig>,
         tables: &[String],
-        _drain: DrainMode,
+        drain: DrainMode,
         _capture_instance: Option<&str>,
         columns_from_grants: bool,
     ) -> Result<()> {
-        cdc::MysqlChangeStream::refuse_unmet_prerequisites(url, tls, tables, columns_from_grants)
+        super::cdc::MysqlChangeStream::refuse_unmet_prerequisites(
+            url,
+            tls,
+            tables,
+            drain,
+            columns_from_grants,
+        )
     }
 
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
         ensure_checkpoint_anchor(SourceType::Mysql, anchor.checkpoint, anchor.prior, |ckpt| {
-            cdc::MysqlChangeStream::pin_checkpoint_at_current(anchor.url, ckpt, anchor.tls)
+            super::cdc::MysqlChangeStream::pin_checkpoint_at_current(anchor.url, ckpt, anchor.tls)
         })
     }
 
     fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
         at.checkpoint.map_or(Ok(()), |ckpt| {
             match resumes_from(SourceType::Mysql, ckpt, at.prior)? {
-                Some(pos) => {
-                    cdc::MysqlChangeStream::refuse_a_lost_position(at.url, at.tls, &pos, ckpt)
+                Some(pos) => super::cdc::MysqlChangeStream::refuse_a_lost_position(
+                    at.url, at.tls, &pos, ckpt,
+                ),
+                None => {
+                    crate::mysql::cdc::MysqlChangeStream::refuse_an_unknown_start(at.url, at.tls)
                 }
-                None => Ok(()),
             }
         })
     }
 
     fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()> {
         at.checkpoint.map_or(Ok(()), |ckpt| {
-            cdc::MysqlChangeStream::refuse_a_removed_capture(at.url, at.tls, ckpt, at.tables)
+            super::cdc::MysqlChangeStream::refuse_a_removed_capture(at.url, at.tls, ckpt, at.tables)
         })
     }
 
     fn cdc_cell_rules(&self) -> &'static CellRules {
-        &cdc::CELL_RULES
+        &super::cdc::CELL_RULES
     }
 
     fn open_change_stream(
@@ -116,10 +118,13 @@ impl EngineInterface for MysqlEngine {
         let opts = &cfg.opts;
         if let Some(p) = cfg.checkpoint.as_deref() {
             let pos = Position::load(std::path::Path::new(p))?;
-            cdc::MysqlChangeStream::resume_from_checkpoint(pos.as_ref(), &p.display().to_string())?;
+            super::cdc::MysqlChangeStream::resume_from_checkpoint(
+                pos.as_ref(),
+                &p.display().to_string(),
+            )?;
         }
         Ok(Box::new(
-            cdc::MysqlChangeStream::open_or_resume(
+            super::cdc::MysqlChangeStream::open_or_resume(
                 url,
                 opts.server_id,
                 cfg.checkpoint.as_deref(),
@@ -149,7 +154,7 @@ impl EngineInterface for MysqlEngine {
         tables: &[String],
         _capture_instance: Option<&str>,
     ) -> Result<HashMap<String, String>> {
-        cdc::MysqlChangeStream::baseline_reads(url, tls, tables)
+        super::cdc::MysqlChangeStream::baseline_reads(url, tls, tables)
     }
 
     fn cdc_slots(&self) -> Option<&'static dyn CdcSlots> {
@@ -188,7 +193,7 @@ impl EngineInterface for MysqlEngine {
     }
 
     fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>> {
-        preflight::open(source)
+        super::preflight::open(source)
     }
 
     fn refuse_uncapturable_cdc_tables(
@@ -206,7 +211,7 @@ impl EngineInterface for MysqlEngine {
         tls: Option<&TlsConfig>,
         tables: &[String],
     ) -> Result<HashMap<String, ReadableColumns>> {
-        cdc::MysqlChangeStream::readable_columns_at(url, tls, tables)
+        super::cdc::MysqlChangeStream::readable_columns_at(url, tls, tables)
     }
 
     fn capture_instance_relation(

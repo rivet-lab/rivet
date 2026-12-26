@@ -146,6 +146,15 @@ scenarios:
     mssql: { test: repair_settles_a_failed_run_reconcile_mssql }
     oracle: { test: repair_settles_a_failed_run_reconcile_oracle }
 
+  - id: repair_owed_until_listed
+    what: "a `repair --execute` that cannot update `manifest.json` leaves its chunk owed: `reconcile` still flags it and the repair run again lists what the source holds; MongoDB has no range chunks to repair"
+    code: [RIVET_DEST_CONTROL_ARTIFACT_INVALID]
+    needs: [range_split]
+    postgres: { test: a_repair_the_manifest_does_not_name_is_still_owed_postgres }
+    mysql: { test: a_repair_the_manifest_does_not_name_is_still_owed_mysql }
+    mssql: { test: a_repair_the_manifest_does_not_name_is_still_owed_mssql }
+    oracle: { test: a_repair_the_manifest_does_not_name_is_still_owed_oracle }
+
   - id: cdc_baseline_under_reconcile
     what: "`run --reconcile` on a CDC stream does not count the baseline: a row deleted while the first run reads the table fails neither that run nor the next, and the stream delivers the delete"
     postgres: { test: a_cdc_baseline_under_reconcile_is_not_counted_postgres }
@@ -326,6 +335,14 @@ scenarios:
     mssql: { test: a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mssql }
     oracle: { test: a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_oracle }
     mongo: { test: a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mongo }
+
+  - id: delivery_of_another_host
+    what: "`validate` calls a delivery lost (RIVET_VERIFY_DELIVERY_ABSENT, exit 3) only when a run of the config's own source recorded it: a run another host made under the same export name is not this source's, while `metrics`, `state files` and `journal` list the runs of both"
+    postgres: { test: validate_calls_a_delivery_lost_only_for_its_own_source_postgres }
+    mysql: { test: validate_calls_a_delivery_lost_only_for_its_own_source_mysql }
+    mssql: { test: validate_calls_a_delivery_lost_only_for_its_own_source_mssql }
+    oracle: { test: validate_calls_a_delivery_lost_only_for_its_own_source_oracle }
+    mongo: { test: validate_calls_a_delivery_lost_only_for_its_own_source_mongo }
 
   - id: resume_force_remedy
     what: "RESULTS 12: `--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5); `--resume --force` then runs as a plain run does, beside the complete export, as the refusal says, and `state reset-chunks` leaves the refusal"
@@ -683,6 +700,16 @@ scenarios:
     mssql: { test: a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mssql }
     oracle: { test: a_stream_keyed_by_a_missing_column_is_refused_by_every_command_oracle }
     mongo: { test: a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mongo }
+
+  - id: log_rights_are_one_verdict
+    what: "2026-12-25 finding: a login without a right to read the change log (`REPLICATION`; `REPLICATION SLAVE` or `REPLICATION CLIENT`; SELECT on the `cdc` schema or the gating role; LOGMINING, `DBMS_LOGMNR` or the `V_$` views, which an earlier `run` with nothing to mine passed too; `changeStream`): `check` said good and `run` refused; `check`, `doctor` and `run` now give one refusal and pass once the right is granted"
+    code: [RIVET_SOURCE_CDC_PREREQUISITE]
+    needs: [mode_cdc]
+    postgres: { test: a_stream_its_login_may_not_read_is_refused_by_every_command_postgres }
+    mysql: { test: a_stream_its_login_may_not_read_is_refused_by_every_command_mysql }
+    mssql: { test: a_stream_its_login_may_not_read_is_refused_by_every_command_mssql }
+    oracle: { test: a_stream_its_login_may_not_read_is_refused_by_every_command_oracle }
+    mongo: { test: a_stream_its_login_may_not_read_is_refused_by_every_command_mongo }
 
   - id: first_stream_is_one_verdict
     what: "2026-12-25 finding: a PostgreSQL change stream whose first run the server would refuse to start (a table without a replica identity, a publication of the operator's own that lacks the table or an operation, an account that may not publish or read a slot): `check` and `doctor` said good and `run` refused; all three now give one refusal and pass once it is cured. No other engine creates anything on the source when a stream starts"

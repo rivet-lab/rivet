@@ -1,3 +1,4 @@
+use anyhow::OrCode as _;
 use std::sync::Arc;
 
 use futures_util::FutureExt;
@@ -9,9 +10,9 @@ use reqsign::aws::{
     SharedConfig, StaticCredentialProvider,
 };
 
+use super::cloud::{CloudBackend, CloudDestination};
+use super::transport::{credential_context, through_rivet_http};
 use crate::config::{DestinationConfig, DestinationCredential};
-use crate::destination::cloud::{CloudBackend, CloudDestination};
-use crate::destination::transport::{credential_context, through_rivet_http};
 use crate::error::Result;
 
 /// S3 object-store destination.
@@ -166,20 +167,22 @@ impl CloudBackend for S3Backend {
             | DestinationCredential::AzureSas { .. } => {}
         }
 
-        through_rivet_http(Operator::new(builder)?, None)
+        through_rivet_http(
+            Operator::new(builder).or_code(&crate::error::codes::DEST_REQUEST_FAILED)?,
+            None,
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::destination::s3;
     use futures_util::FutureExt as _;
 
     /// The access key, secret key and session token `identity` answers with, asked without a runtime.
     fn keys_of(
-        identity: &std::sync::Arc<dyn s3::ProvideCredentialDyn<Credential = s3::Credential>>,
+        identity: &std::sync::Arc<dyn super::ProvideCredentialDyn<Credential = super::Credential>>,
     ) -> (String, String, Option<String>) {
-        let ctx = s3::credential_context();
+        let ctx = super::credential_context();
         let got = identity.provide_credential_dyn(&ctx).now_or_never();
         let key = got.unwrap().unwrap().unwrap();
         (key.access_key_id, key.secret_access_key, key.session_token)
@@ -188,12 +191,12 @@ mod tests {
     /// The env-key identity carries exactly the access key, the secret key and the session token it was given.
     #[test]
     fn the_static_identity_carries_all_three_parts() {
-        let with_token = s3::static_identity("k", "s", Some("t"));
+        let with_token = super::static_identity("k", "s", Some("t"));
         assert_eq!(
             keys_of(&with_token),
             ("k".into(), "s".into(), Some("t".into()))
         );
-        let without = s3::static_identity("k", "s", None);
+        let without = super::static_identity("k", "s", None);
         assert_eq!(keys_of(&without), ("k".into(), "s".into(), None));
     }
 
@@ -208,15 +211,15 @@ mod tests {
         )
         .unwrap();
         let identity = |name: &str| {
-            let loaded = s3::SharedConfig::new()
+            let loaded = super::SharedConfig::new()
                 .with_config_file(dir.path().join("none").display().to_string())
                 .with_credentials_file(file.display().to_string())
                 .with_profile(name)
-                .load(&s3::credential_context())
+                .load(&super::credential_context())
                 .now_or_never()
                 .unwrap()
                 .unwrap();
-            s3::profile_identity(&loaded)
+            super::profile_identity(&loaded)
         };
         assert_eq!(
             keys_of(&identity("keys").unwrap()),
@@ -270,7 +273,7 @@ session_token_env: AWS_SESSION_TOKEN
     fn read_credential_env_missing_var_errors_with_label() {
         let name = "RIVET_TEST_S3_TOKEN_DEFINITELY_UNSET_XYZ";
         crate::host_env::remove(name);
-        let err = s3::read_credential_env(name, "session token").unwrap_err();
+        let err = super::read_credential_env(name, "session token").unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains(name), "missing env var name in error: {msg}");
         assert!(
@@ -283,7 +286,7 @@ session_token_env: AWS_SESSION_TOKEN
     fn read_credential_env_reads_value_into_zeroizing() {
         let name = "RIVET_TEST_S3_TOKEN_PRESENT_XYZ";
         crate::host_env::set(name, "fake-token-value");
-        let zeroizing = s3::read_credential_env(name, "session token").unwrap();
+        let zeroizing = super::read_credential_env(name, "session token").unwrap();
         assert_eq!(zeroizing.expose(), "fake-token-value");
         crate::host_env::remove(name);
     }

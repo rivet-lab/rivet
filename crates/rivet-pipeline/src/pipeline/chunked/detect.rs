@@ -1,10 +1,8 @@
 //! Chunk boundary detection.
 
+use super::math::{generate_chunks, generate_chunks_checked, strip_simple_projection_from};
 use crate::config::quantity::Knob;
 use crate::error::Result;
-use crate::pipeline::chunked::math::{
-    generate_chunks, generate_chunks_checked, strip_simple_projection_from,
-};
 use crate::scalar::{parse_date_flexible, parse_scalar_i64};
 use crate::source::Source;
 
@@ -240,7 +238,7 @@ fn sparse_chunk_action(
         Some(rows) => {
             #[expect(clippy::as_conversions)]
             let row_windows = (rows as usize).div_ceil(cs).max(1);
-            if chunk_count < row_windows.saturating_mul(4) {
+            if chunk_count / 4 < row_windows {
                 return None;
             }
             #[expect(clippy::as_conversions)]

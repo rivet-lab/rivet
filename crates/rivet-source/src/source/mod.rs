@@ -11,7 +11,6 @@ pub(crate) mod key_landing;
 pub(crate) mod keyset_key;
 pub(crate) mod mysql_wire;
 pub(crate) mod partition_bucket;
-pub(crate) mod pg_numeric_wire;
 pub(crate) mod preflight;
 pub(crate) mod query;
 #[cfg(any(test, feature = "testkit"))]
@@ -447,7 +446,7 @@ pub fn code_a_missing_relation(
 
 /// An uncoded read failure as `RIVET_SOURCE_QUERY_FAILED`, the code `rivet check` gives a refused statement, with the failure kept in the chain for its retry verdict; a coded one passes unchanged.
 pub fn code_read_failure(err: anyhow::Error) -> anyhow::Error {
-    let coded = crate::error::error_code(&err).is_some();
+    let coded = crate::error::named_code(&err).is_some();
     if seeded!("refused-read-uncoded-on-run", true, coded) {
         return err;
     }
@@ -527,6 +526,12 @@ impl std::fmt::Display for ProbeDone {
 }
 
 impl std::error::Error for ProbeDone {}
+
+impl crate::error::Coded for ProbeDone {
+    fn code(&self) -> crate::error::Code {
+        crate::error::codes::INTERNAL_SOURCE_INVARIANT
+    }
+}
 
 /// A sink that ends the export after the first converted batch.
 struct FirstBatchProbe;
@@ -655,6 +660,23 @@ pub fn value_within_ceiling(
     Ok(())
 }
 
+/// The refusal of a value of `column` that `decimal(precision,scale)` cannot hold exactly.
+pub fn unheld_decimal(
+    column: &str,
+    value: impl std::fmt::Display,
+    precision: u8,
+    scale: i8,
+) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
+        format!(
+            "column `{column}` holds {value}, which decimal({precision},{scale}) cannot hold \
+             exactly — rivet refuses rather than rounding it or writing NULL. Declare a \
+             `decimal(p,s)` with more digits, or remove the override."
+        ),
+    )
+}
+
 /// Refuses a batch whose decimal column holds a value wider than the column's declared precision, naming the column and the decimal.
 pub fn refuse_decimal_overflow(batch: &RecordBatch) -> Result<()> {
     use arrow::array::{Decimal128Array, Decimal256Array};
@@ -761,7 +783,7 @@ mod driver_runtime_tests {
 
 #[cfg(test)]
 mod keyset_key_order_tests {
-    use crate::source::keyset_keys_primary_first;
+    use super::keyset_keys_primary_first;
 
     #[test]
     fn the_primary_key_comes_first_and_a_column_is_listed_once() {
@@ -794,7 +816,7 @@ mod keyset_key_order_tests {
 
 #[cfg(test)]
 mod key_list_tests {
-    use crate::source::split_key_list;
+    use super::split_key_list;
 
     #[test]
     fn a_joined_key_splits_in_key_order_and_an_empty_one_is_no_key() {
@@ -813,7 +835,7 @@ mod key_list_tests {
 
 #[cfg(test)]
 mod value_ceiling_tests {
-    use crate::source::value_within_ceiling;
+    use super::value_within_ceiling;
 
     #[test]
     fn sec_value_ceiling_pre_alloc_over_limit_errors() {
@@ -860,8 +882,8 @@ pub(crate) use crate::config::url::host_is_loopback;
 
 #[cfg(test)]
 mod tls_nudge_tests {
+    use super::warn_if_tls_disabled;
     use crate::config::SourceConfig;
-    use crate::source::warn_if_tls_disabled;
     use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
 
     fn source(host: &str, tls: &str) -> SourceConfig {
@@ -908,7 +930,7 @@ pub fn verify_wire_columns(expected: &[&str], wire: &[&str]) -> anyhow::Result<(
 
 #[cfg(test)]
 mod wire_guard_tests {
-    use crate::source::verify_wire_columns;
+    use super::verify_wire_columns;
 
     #[test]
     fn verify_wire_columns_catches_every_drift_shape() {
@@ -925,7 +947,7 @@ mod wire_guard_tests {
 
 #[cfg(test)]
 mod introspection_tests {
-    use crate::source::TableIntrospection;
+    use super::TableIntrospection;
 
     #[test]
     fn is_integer_column_is_case_insensitive() {
@@ -960,8 +982,8 @@ mod error_code_tests {
 
 #[cfg(test)]
 mod missing_relation_tests {
+    use super::{code_a_missing_relation, names_a_missing_relation};
     use crate::error::{AbsentObject, CodedError, codes};
-    use crate::source::{code_a_missing_relation, names_a_missing_relation};
 
     /// A real `postgres::Error` carrying `sqlstate`, from a server that answers every statement with it.
     fn pg_error(sqlstate: &'static str) -> anyhow::Error {
@@ -973,11 +995,11 @@ mod missing_relation_tests {
             .expect_err("the server refuses every statement");
         drop(client);
         drop(queries);
-        anyhow::Error::new(err)
+        anyhow::Error::uncoded(err)
     }
 
     fn mysql_error(code: u16, message: &str) -> anyhow::Error {
-        anyhow::Error::new(::mysql::Error::MySqlError(::mysql::MySqlError {
+        anyhow::Error::uncoded(::mysql::Error::MySqlError(::mysql::MySqlError {
             state: "42S02".to_string(),
             message: message.to_string(),
             code,
@@ -1315,8 +1337,8 @@ mod override_probe_tests {
 
 #[cfg(test)]
 mod composite_key_read_tests {
+    use super::TableIntrospection;
     use crate::config::SourceType;
-    use crate::source::TableIntrospection;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
     use crate::types::ColumnOverrides;
 
@@ -1359,7 +1381,7 @@ mod composite_key_read_tests {
 
 #[cfg(test)]
 mod json_declared_tests {
-    use crate::source::refuse_non_json;
+    use super::refuse_non_json;
     use arrow::array::{ArrayRef, LargeStringArray, StringArray};
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::record_batch::RecordBatch;
@@ -1449,9 +1471,9 @@ mod json_declared_tests {
 
 #[cfg(test)]
 mod read_export_tests {
+    use super::catalog::scripted::ScriptedSource;
     use super::*;
     use crate::error::{CodedError, codes};
-    use crate::source::catalog::scripted::ScriptedSource;
     use arrow::datatypes::Schema;
     use std::sync::Arc;
 
@@ -1503,7 +1525,7 @@ mod read_export_tests {
     #[test]
     fn a_dropped_connection_keeps_its_transient_exit_under_the_code() {
         let err = read(
-            || anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
+            || anyhow::Error::uncoded(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
             "",
         );
         crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 2);

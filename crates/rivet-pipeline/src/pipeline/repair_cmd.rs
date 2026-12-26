@@ -1,26 +1,22 @@
 //! `rivet repair` — targeted re-export of reconcile mismatches (Epic H).
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::collections::HashMap;
 use std::path::Path;
 
 use crate::config::Config;
 use crate::error::Result;
 use crate::manifest::{MANIFEST_FILENAME, ManifestPart, ManifestStatus, PartStatus, RunManifest};
-use crate::pipeline::chunked;
-use crate::pipeline::commit;
-use crate::pipeline::finalize;
-use crate::pipeline::incarnation;
-use crate::pipeline::manifest_writer;
-use crate::pipeline::planning;
 use crate::plan::{
     ExtractionStrategy, ReconcileReport, RepairAction, RepairOutcome, RepairPlan, RepairReport,
     ResolvedRunPlan,
 };
 use crate::state::StateStore;
 
-use crate::pipeline::RunSummary;
-use crate::pipeline::chunked::{ChunkSource, run_chunked_sequential};
-use crate::pipeline::reconcile_cmd;
+use super::RunSummary;
+use super::chunked::{ChunkSource, run_chunked_sequential};
+use super::reconcile_cmd;
 
 /// Output format for the repair plan / report.
 pub enum RepairOutputFormat {
@@ -52,10 +48,9 @@ pub fn run_repair_command(
         .parent()
         .unwrap_or_else(|| Path::new("."));
 
-    let run_set = crate::pipeline::run_set::RunSet::select(&config, Some(export_name))?;
-    let export = &run_set.declared()[0];
+    let export = &crate::pipeline::run_set::RunSet::one(&config, export_name)?;
 
-    let mut plan = planning::build_plan_coded(engines, &config, export, config_dir, params)?;
+    let mut plan = super::planning::build_plan_coded(engines, &config, export, config_dir, params)?;
     if !matches!(plan.strategy, ExtractionStrategy::Chunked(_)) {
         crate::rivet_bail!(
             crate::error::codes::CLI_OPTION_UNSUPPORTED,
@@ -66,14 +61,14 @@ pub fn run_repair_command(
 
     let reads_the_source = execute || matches!(report_source, RepairReportSource::Auto);
     if reads_the_source {
-        plan = incarnation::bound_to_source(engines, &plan)?.unwrap_or(plan);
+        plan = super::incarnation::bound_to_source(engines, &plan)?.unwrap_or(plan);
     }
     let state_path = config_dir.join(".rivet_state.db");
     let state = StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))?;
 
     reconcile_cmd::latest_chunk_run_under_this_plan(&plan, &state, "repair", config_path)?;
     if execute {
-        finalize::mark_unmarked_runs(&state, &plan, export_name).stop()?;
+        super::finalize::mark_unmarked_runs(&state, &plan, export_name).stop()?;
     }
     let reconcile_report =
         load_or_build_reconcile(engines, &plan, &state, report_source, config_path)?;
@@ -109,7 +104,7 @@ fn require_finished_export(
     dest: &dyn crate::destination::Destination,
 ) -> Result<()> {
     if let Some((run_id, _)) = state.claim(plan.progress_key())?.chunk_run()? {
-        return Err(chunked::chunk_run_unfinished(
+        return Err(super::chunked::chunk_run_unfinished(
             &plan.export_name,
             &run_id,
             config_path,
@@ -180,7 +175,7 @@ pub fn execute_repair(
         Vec::with_capacity(repair_plan.actions.len());
 
     let _run_lease = if seeded!("repair-rewrites-chunks-beside-a-live-run", false, true) {
-        Some(chunked::claim_export_progress(
+        Some(super::chunked::claim_export_progress(
             state,
             &plan.export_name,
             &plan.source.state_key(),
@@ -225,8 +220,11 @@ pub fn execute_repair(
         match outcome {
             Ok(()) => {
                 let rows = summary.total_rows - rows_before;
-                let mut chunk_parts: Vec<ManifestPart> =
-                    summary.manifest_parts[parts_before..].to_vec();
+                let mut chunk_parts: Vec<ManifestPart> = summary
+                    .manifest_parts
+                    .get(parts_before..)
+                    .ok_or_else(|| missing_part(parts_before, summary.manifest_parts.len()))?
+                    .to_vec();
 
                 for p in &mut chunk_parts {
                     if let Some(renamed) = relabel_repair_chunk_index(&p.path, a.chunk_index) {
@@ -245,25 +243,6 @@ pub fn execute_repair(
                     }
                 }
 
-                if let Some(rid) = &run_id {
-                    let file_name = chunk_parts.last().map(|p| p.path.as_str());
-                    if let Err(e) = state.complete_chunk_task(rid, a.chunk_index, rows, file_name) {
-                        log::warn!(
-                            "repair: chunk {} re-exported but chunk_task update failed — \
-                             reconcile will still report the old mismatch: {:#}",
-                            a.chunk_index,
-                            e
-                        );
-                    }
-                } else {
-                    log::warn!(
-                        "repair: chunk {} re-exported but no chunk run is recorded for export \
-                         '{}' — chunk_task could not be updated; reconcile will not converge",
-                        a.chunk_index,
-                        plan.export_name
-                    );
-                }
-
                 repaired.push((a.chunk_index, chunk_parts));
                 results.push((a.clone(), RepairOutcome::Executed { rows_written: rows }));
             }
@@ -275,14 +254,13 @@ pub fn execute_repair(
     }
 
     if !repaired.is_empty() {
-        finish_repair_manifest(
-            &plan.destination,
+        settle_repair(
+            plan,
+            state,
             &repaired,
             run_id.as_deref(),
-            &summary.ledger.integrity.column_checksums,
-            summary.ledger.integrity.checksum_key_column.as_deref(),
-        )
-        .inspect_err(|e| finalize::note_an_unmarked_prefix(state, &plan.destination, e))?;
+            &summary.ledger.integrity,
+        )?;
     }
 
     Ok(RepairReport::new(
@@ -290,6 +268,61 @@ pub fn execute_repair(
         format!("repair-{}", chrono::Utc::now().format("%Y%m%dT%H%M%S")),
         results,
     ))
+}
+
+/// Record the repair in the manifest and only then in the chunk state, so a repair the manifest does not name is still owed.
+fn settle_repair(
+    plan: &ResolvedRunPlan,
+    state: &StateStore,
+    repaired: &[(i64, Vec<ManifestPart>)],
+    chunk_run_id: Option<&str>,
+    integrity: &crate::pipeline::commit::Integrity,
+) -> Result<()> {
+    let recorded = finish_repair_manifest(
+        &plan.destination,
+        repaired,
+        chunk_run_id,
+        &integrity.column_checksums,
+        integrity.checksum_key_column.as_deref(),
+    );
+    if crate::pipeline::manifest_writer::landed(&recorded)
+        || seeded!(
+            "repair-completes-a-chunk-the-manifest-does-not-name",
+            true,
+            false
+        )
+    {
+        complete_repaired_chunks(state, chunk_run_id, &plan.export_name, repaired);
+    }
+    recorded.inspect_err(|e| {
+        crate::pipeline::finalize::note_an_unmarked_prefix(state, &plan.destination, e)
+    })
+}
+
+/// Record the repaired chunks as done with the rows their new parts hold, which is what `reconcile` compares with the source.
+fn complete_repaired_chunks(
+    state: &StateStore,
+    chunk_run_id: Option<&str>,
+    export: &str,
+    repaired: &[(i64, Vec<ManifestPart>)],
+) {
+    for (chunk, parts) in repaired {
+        let Some(rid) = chunk_run_id else {
+            log::warn!(
+                "repair: chunk {chunk} re-exported but no chunk run is recorded for export \
+                 '{export}' — chunk_task could not be updated; reconcile will not converge"
+            );
+            continue;
+        };
+        let rows = parts.iter().map(|p| p.rows).sum();
+        let file_name = parts.last().map(|p| p.path.as_str());
+        if let Err(e) = state.complete_chunk_task(rid, *chunk, rows, file_name) {
+            log::warn!(
+                "repair: chunk {chunk} re-exported but chunk_task update failed — \
+                 reconcile will still report the old mismatch: {e:#}"
+            );
+        }
+    }
 }
 
 /// Record the repair parts in the manifest; a failure is a coded error, never a reported success.
@@ -307,7 +340,7 @@ fn finish_repair_manifest(
         repair_checksums,
         repair_key,
     )
-    .map_err(|e| match manifest_writer::is_unmarked_stop(&e) {
+    .map_err(|e| match super::manifest_writer::is_unmarked_stop(&e) {
         true => e,
         false => manifest_update_failure(e, repaired.len()),
     })
@@ -317,9 +350,9 @@ fn finish_repair_manifest(
 fn manifest_update_failure(e: anyhow::Error, chunks: usize) -> anyhow::Error {
     let message = format!(
         "repair: {chunks} chunk(s) were re-exported and their parts are durable at the \
-         destination, but manifest.json could not be updated, so they are untracked; the \
-         chunk state was marked repaired where a chunk run is recorded, so `rivet \
-         reconcile` may no longer flag them and only `rivet validate` will: {e:#}"
+         destination, but manifest.json could not be updated, so they are untracked and the \
+         chunks still count as not repaired: once the cause below is gone, run `rivet repair \
+         --execute` again: {e:#}"
     );
     let coded = |code| {
         anyhow::Error::new(
@@ -367,10 +400,19 @@ fn record_repair_parts_in_manifest(
     let superseded = superseded_parts(&manifest, repaired, chunk_run_id);
     let removed = superseded_checksums(&*dest, &manifest, &superseded);
     for &i in &superseded {
-        manifest.parts[i].status = PartStatus::Superseded;
+        let held = manifest.parts.len();
+        let part = manifest.parts.get_mut(i);
+        part.ok_or_else(|| missing_part(i, held))?.status = PartStatus::Superseded;
     }
 
-    let next_id = manifest.parts.iter().map(|p| p.part_id).max().unwrap_or(0) + 1;
+    let unusable = |why: crate::manifest::ManifestInconsistency| {
+        crate::error::coded(
+            crate::error::codes::DEST_CONTROL_ARTIFACT_INVALID,
+            format!("destination manifest.json cannot take the repaired parts: {why}"),
+        )
+    };
+    let last_id = manifest.parts.iter().map(|p| p.part_id).max().unwrap_or(0);
+    let next_id = crate::manifest::part_id_after(last_id).map_err(unusable)?;
     for (part_id, p) in (next_id..).zip(repaired.iter().flat_map(|(_, parts)| parts)) {
         manifest.parts.push(ManifestPart {
             part_id,
@@ -383,7 +425,7 @@ fn record_repair_parts_in_manifest(
         });
     }
 
-    manifest.row_count = manifest.committed_rows();
+    manifest.row_count = manifest.committed_rows().map_err(unusable)?;
     #[expect(clippy::as_conversions)]
     let part_count = manifest.committed_part_count() as u32;
     manifest.part_count = part_count;
@@ -408,14 +450,14 @@ fn clear_a_settled_reconcile_failure(manifest: &mut RunManifest) {
         .as_ref()
         .and_then(|x| x.source_row_count);
     match (manifest.status, counted) {
-        (ManifestStatus::Failed, Some(count)) if count == manifest.committed_rows() => {
+        (ManifestStatus::Failed, Some(count)) if count == manifest.row_count => {
             manifest.status = ManifestStatus::Success;
         }
         (ManifestStatus::Failed, _) => log::warn!(
             "repair: run {} stays recorded failed, so `rivet load` does not read it: {} rows are committed and its \
              `--reconcile` counted {}; run the export again",
             manifest.run_id,
-            manifest.committed_rows(),
+            manifest.row_count,
             counted.map_or_else(|| "nothing".to_string(), |c| c.to_string())
         ),
         (ManifestStatus::Success | ManifestStatus::Interrupted | ManifestStatus::Running, _) => {}
@@ -445,7 +487,7 @@ fn superseded_parts(
     let chunk_of = |path: &str| -> Option<i64> {
         let base = path.rsplit('/').next().unwrap_or(path);
         base.strip_prefix(&own_prefix)?;
-        commit::chunk_index_of(base)?.parse().ok()
+        super::commit::chunk_index_of(base)?.parse().ok()
     };
     let committed = || {
         manifest
@@ -479,6 +521,14 @@ fn superseded_parts(
         .collect()
 }
 
+/// The refusal of a repair that points at the part `at` of a list of `held`.
+fn missing_part(at: usize, held: usize) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::INTERNAL_RUN_INVARIANT,
+        format!("repair: part {at} is not among the {held} parts held"),
+    )
+}
+
 /// The superseded parts' Form-B contribution, re-read with the manifest's own render and key.
 fn superseded_checksums(
     dest: &dyn crate::destination::Destination,
@@ -492,11 +542,11 @@ fn superseded_checksums(
     }
     let mut tmps = Vec::with_capacity(superseded.len());
     for &i in superseded {
-        let path = &manifest.parts[i].path;
+        let path = &manifest.parts.get(i)?.path;
         let written = dest.read(path).and_then(|body| {
-            let mut tmp = tempfile::NamedTempFile::new()?;
-            tmp.write_all(&body)?;
-            tmp.flush()?;
+            let mut tmp = tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+            tmp.write_all(&body).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+            tmp.flush().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
             Ok(tmp)
         });
         match written {
@@ -579,14 +629,8 @@ fn relabel_repair_chunk_index(path: &str, original_chunk_index: i64) -> Option<S
     if original_chunk_index == 0 {
         return None;
     }
-    let token = "_chunk0_";
-    let at = path.rfind(token)?;
-    Some(format!(
-        "{}_chunk{}_{}",
-        &path[..at],
-        original_chunk_index,
-        &path[at + token.len()..],
-    ))
+    let (head, tail) = path.rsplit_once("_chunk0_")?;
+    Some(format!("{head}_chunk{original_chunk_index}_{tail}"))
 }
 
 fn emit_plan(plan: &RepairPlan, format: &RepairOutputFormat) -> Result<()> {
@@ -699,11 +743,13 @@ pub mod test_support {
                 std::sync::Arc::new(Int64Array::from(ids)),
                 std::sync::Arc::new(StringArray::from(vs)),
             ],
-        )?;
-        let f = std::fs::File::create(dir.join(name))?;
-        let mut w = parquet::arrow::ArrowWriter::try_new(f, schema, None)?;
-        w.write(&batch)?;
-        w.close()?;
+        )
+        .or_code(&crate::error::codes::INTERNAL_TYPE_BUILDER)?;
+        let f = std::fs::File::create(dir.join(name)).map_err(anyhow::Error::uncoded)?;
+        let mut w = parquet::arrow::ArrowWriter::try_new(f, schema, None)
+            .map_err(anyhow::Error::uncoded)?;
+        w.write(&batch).map_err(anyhow::Error::uncoded)?;
+        w.close().map_err(anyhow::Error::uncoded)?;
         Ok(crate::source::value_checksum::arrow_batch_checksums_keyed(
             &batch, 0,
         ))
@@ -714,7 +760,9 @@ pub mod test_support {
             .map(|c| {
                 parts
                     .iter()
-                    .fold(0u64, |a, p| a.wrapping_add(p[c]))
+                    .fold(0u64, |a, p| {
+                        a.wrapping_add(p.get(c).copied().unwrap_or_default())
+                    })
                     .to_string()
             })
             .collect()
@@ -742,9 +790,9 @@ pub mod test_support {
 
     pub fn fixture() -> Result<Fixture> {
         use crate::source::value_checksum::CHECKSUM_RENDER_ID;
-        let dir = tempfile::tempdir()?;
+        let dir = tempfile::tempdir().map_err(anyhow::Error::uncoded)?;
         let exp = dir.path().join("exp");
-        std::fs::create_dir_all(&exp)?;
+        std::fs::create_dir_all(&exp).map_err(anyhow::Error::uncoded)?;
         let chunk0 = chunk_part_filename(0, "orders", 0, "parquet");
         let chunk1 = chunk_part_filename(0, "orders", 1, "parquet");
         let sums0 = write_part(&exp, &chunk0, 1..=3)?;
@@ -795,7 +843,8 @@ pub mod test_support {
         pub fn repair(&self, run: &str, name: Option<String>) -> Result<(String, Vec<u64>)> {
             let name = name.unwrap_or_else(|| chunk_part_filename(0, "orders", 1, "parquet"));
             let sums = write_part(&self.exp(), &name, 4..=6)?;
-            let repair = [("id".to_string(), sums[0]), ("v".to_string(), sums[1])].into();
+            let names = ["id", "v"].map(str::to_string);
+            let repair = names.into_iter().zip(sums.iter().copied()).collect();
             record_repair_parts_in_manifest(
                 &dest_cfg(&self.exp()),
                 &[(1, vec![mpart(0, &name, 3)])],
@@ -806,9 +855,11 @@ pub mod test_support {
             Ok((name, sums))
         }
         pub fn manifest(&self) -> Result<RunManifest> {
-            Ok(serde_json::from_slice(&std::fs::read(
-                self.exp().join(MANIFEST_FILENAME),
-            )?)?)
+            serde_json::from_slice(
+                &std::fs::read(self.exp().join(MANIFEST_FILENAME))
+                    .map_err(anyhow::Error::uncoded)?,
+            )
+            .or_code(&crate::error::codes::INTERNAL_RUN_INVARIANT)
         }
         pub fn status_of(&self, path: &str) -> Result<PartStatus> {
             self.manifest()?
@@ -816,9 +867,7 @@ pub mod test_support {
                 .iter()
                 .find(|p| p.path == path)
                 .map(|p| p.status)
-                .ok_or_else(|| {
-                    std::io::Error::other(format!("no part {path} in the manifest")).into()
-                })
+                .ok_or_else(|| test_anyhow!("no part {path} in the manifest"))
         }
     }
 
@@ -828,7 +877,7 @@ pub mod test_support {
         finished: bool,
     ) -> Result<(ResolvedRunPlan, StateStore, std::path::PathBuf)> {
         let prefix = dir.join("prefix");
-        std::fs::create_dir_all(&prefix)?;
+        std::fs::create_dir_all(&prefix).map_err(anyhow::Error::uncoded)?;
         let state = StateStore::open_at_path(&dir.join("state.db"))?;
         let mut plan = crate::plan::test_support::test_plan();
         plan.destination = dest_cfg(&prefix);
@@ -867,10 +916,9 @@ pub mod test_support {
 
 #[cfg(test)]
 mod tests {
+    use super::test_support::*;
     use super::*;
-    use crate::pipeline::chunked;
     use crate::pipeline::commit::chunk_part_filename;
-    use crate::pipeline::repair_cmd::test_support::*;
     use crate::plan::{PartitionKind, PartitionResult, ReconcileReport};
 
     /// The command refuses an export the config does not name, before any report, source or state is opened.
@@ -922,7 +970,7 @@ mod tests {
             actions: Vec::new(),
             skipped: Vec::new(),
         };
-        let held = chunked::try_run_lease(&run, &export, &plan.source.state_key())
+        let held = super::super::chunked::try_run_lease(&run, &export, &plan.source.state_key())
             .unwrap()
             .expect("the live run's lease");
         let err = execute_repair(
@@ -1077,6 +1125,7 @@ mod tests {
             let mut m = formb_manifest(None, None);
             m.status = status;
             m.parts = vec![mpart(1, "a.parquet", 3), mpart(2, "b.parquet", 4)];
+            m.row_count = 7;
             m.source.extraction = Some(crate::manifest::ExtractionMetadata {
                 strategy: "chunked".into(),
                 cursor_column: None,
@@ -1107,18 +1156,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn repair_updates_the_run_unique_manifest_copy_not_just_the_canonical() {
-        use crate::config::{DestinationConfig, DestinationType};
-        use crate::manifest::{
-            MANIFEST_VERSION, ManifestDestination, ManifestSource, ManifestStatus,
-            run_unique_manifest_name,
-        };
-
-        let dir = tempfile::tempdir().unwrap();
-        let dpath = dir.path().to_str().unwrap().to_string();
-        let run_id = "orders_20260722T120000.000";
-        let part = |id: u32, rows: i64| ManifestPart {
+    /// A committed part of `rows` rows.
+    fn orders_part(id: u32, rows: i64) -> ManifestPart {
+        ManifestPart {
             part_id: id,
             path: format!("orders_{id}.parquet"),
             rows,
@@ -1126,8 +1166,13 @@ mod tests {
             content_fingerprint: "xxh3:0000000000000000".into(),
             content_md5: String::new(),
             status: PartStatus::Committed,
-        };
-        let manifest = RunManifest {
+        }
+    }
+
+    /// The manifest of a successful chunked run `run_id` that holds `parts`.
+    fn orders_manifest(run_id: &str, parts: Vec<ManifestPart>) -> RunManifest {
+        use crate::manifest::{MANIFEST_VERSION, ManifestDestination, ManifestSource};
+        RunManifest {
             split_window: None,
             checksum_render: None,
             row_hash: None,
@@ -1147,17 +1192,32 @@ mod tests {
             },
             destination: ManifestDestination {
                 kind: "local".into(),
-                uri: dpath.clone(),
+                uri: "out".into(),
             },
             format: "parquet".into(),
             compression: "zstd".into(),
             schema_fingerprint: "xxh3:0123456789abcdef".into(),
-            row_count: 20,
-            part_count: 2,
-            parts: vec![part(1, 10), part(2, 10)],
+            row_count: 0,
+            part_count: 0,
+            parts,
             column_checksums: None,
             checksum_key_column: None,
             nulled_cells: None,
+        }
+    }
+
+    #[test]
+    fn repair_updates_the_run_unique_manifest_copy_not_just_the_canonical() {
+        use crate::config::{DestinationConfig, DestinationType};
+        use crate::manifest::run_unique_manifest_name;
+
+        let dir = tempfile::tempdir().unwrap();
+        let dpath = dir.path().to_str().unwrap().to_string();
+        let run_id = "orders_20260722T120000.000";
+        let manifest = RunManifest {
+            row_count: 20,
+            part_count: 2,
+            ..orders_manifest(run_id, vec![orders_part(1, 10), orders_part(2, 10)])
         };
         let bytes = serde_json::to_vec_pretty(&manifest).unwrap();
         std::fs::write(dir.path().join(MANIFEST_FILENAME), &bytes).unwrap();
@@ -1170,7 +1230,7 @@ mod tests {
         };
         record_repair_parts_in_manifest(
             &dest_cfg,
-            &[(3, vec![part(8, 3), part(9, 4)])],
+            &[(3, vec![orders_part(8, 3), orders_part(9, 4)])],
             Some(run_id),
             &Default::default(),
             None,
@@ -1195,6 +1255,29 @@ mod tests {
             "run-unique row_count must reflect the recovered rows (20 + 7)"
         );
         assert_eq!(read(MANIFEST_FILENAME.to_string()).parts.len(), 4);
+    }
+
+    /// A manifest with no id or no count left for the repaired part is refused, and stays as it was.
+    #[test]
+    fn a_repair_refuses_a_manifest_with_no_room_for_the_repaired_part() {
+        use crate::config::{DestinationConfig, DestinationType};
+        for held in [orders_part(u32::MAX, 10), orders_part(1, i64::MAX)] {
+            let dir = tempfile::tempdir().unwrap();
+            let at = dir.path().join(MANIFEST_FILENAME);
+            let bytes = serde_json::to_vec_pretty(&orders_manifest("r1", vec![held])).unwrap();
+            std::fs::write(&at, &bytes).unwrap();
+            let dest = DestinationConfig {
+                destination_type: DestinationType::Local,
+                path: Some(dir.path().to_str().unwrap().to_string()),
+                ..Default::default()
+            };
+            let repaired = [(3, vec![orders_part(8, 3)])];
+            let err =
+                record_repair_parts_in_manifest(&dest, &repaired, None, &Default::default(), None)
+                    .unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_DEST_CONTROL_ARTIFACT_INVALID", 5);
+            assert_eq!(std::fs::read(&at).unwrap(), bytes);
+        }
     }
 
     #[test]
@@ -1524,7 +1607,7 @@ mod tests {
         dry(report(Some(9))).unwrap();
     }
 
-    /// A failed manifest update keeps a non-retryable coded inner error's code and gives an uncoded or retryable one DEST_MANIFEST_NOT_WRITTEN, all saying the chunk state was marked repaired where a run is recorded, and none exiting 2.
+    /// A failed manifest update keeps a non-retryable coded inner error's code and gives an uncoded or retryable one DEST_MANIFEST_NOT_WRITTEN, all naming the repair to run again, and none exiting 2.
     #[test]
     fn a_manifest_update_failure_keeps_inner_codes_codes_the_rest_and_is_never_retryable() {
         let coded = crate::error::coded(
@@ -1546,7 +1629,7 @@ mod tests {
             (token_down, "RIVET_DEST_MANIFEST_NOT_WRITTEN"),
             (uncoded, "RIVET_DEST_MANIFEST_NOT_WRITTEN"),
             (
-                anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::TimedOut)),
+                anyhow::Error::uncoded(std::io::Error::from(std::io::ErrorKind::TimedOut)),
                 "RIVET_DEST_MANIFEST_NOT_WRITTEN",
             ),
         ] {
@@ -1559,11 +1642,38 @@ mod tests {
                 "{said}"
             );
             assert!(
-                said.contains("`rivet reconcile` may no longer flag them"),
+                said.contains("run `rivet repair --execute` again"),
                 "{said}"
             );
-            assert!(said.contains("only `rivet validate` will"), "{said}");
         }
+    }
+
+    /// A chunk counts as repaired only once the manifest names its new part: a failed update leaves the chunk task as it was, and the repair run again settles both.
+    #[test]
+    fn a_chunk_is_repaired_only_once_the_manifest_names_its_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let (plan, state, prefix) = repair_setup(dir.path(), true).unwrap();
+        let task = || {
+            let tasks = state.list_chunk_tasks_for_run("run2").unwrap();
+            (tasks[0].status.clone(), tasks[0].rows_written)
+        };
+        let before = task();
+        let repaired = vec![(
+            0,
+            vec![
+                mpart(0, "orders_chunk0_a.parquet", 3),
+                mpart(1, "orders_chunk0_b.parquet", 4),
+            ],
+        )];
+        let settle = || settle_repair(&plan, &state, &repaired, Some("run2"), &Default::default());
+        let manifest = prefix.join(MANIFEST_FILENAME);
+        std::fs::write(&manifest, b"{not a manifest").unwrap();
+        settle().unwrap_err();
+        assert_eq!(task(), before, "the manifest does not name the new parts");
+        let fx = fixture().unwrap();
+        std::fs::copy(fx.exp().join(MANIFEST_FILENAME), &manifest).unwrap();
+        settle().unwrap();
+        assert_eq!(task(), ("completed".to_string(), Some(7)));
     }
 
     #[test]
@@ -1578,7 +1688,7 @@ mod tests {
             finish_repair_manifest(&dest_cfg(&prefix), &parts, None, &empty, None).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_DEST_CONTROL_ARTIFACT_INVALID", 5);
         let said = format!("{err:#}");
-        assert!(said.contains("untracked") && said.contains("only `rivet validate` will"));
+        assert!(said.contains("untracked") && said.contains("run `rivet repair --execute` again"));
         std::fs::remove_file(prefix.join(MANIFEST_FILENAME)).unwrap();
         let err =
             finish_repair_manifest(&dest_cfg(&prefix), &parts, None, &empty, None).unwrap_err();

@@ -1,3 +1,4 @@
+use anyhow::OrCode as _;
 use std::sync::Arc;
 
 use arrow::array::{ArrayRef, Int64Array, TimestampMicrosecondArray};
@@ -172,7 +173,8 @@ pub fn enrich_batch(
         columns.push(row_hash_array(batch, &names)?);
     }
 
-    Ok(RecordBatch::try_new(enriched_schema.clone(), columns)?)
+    RecordBatch::try_new(enriched_schema.clone(), columns)
+        .or_code(&crate::error::codes::INTERNAL_TYPE_BUILDER)
 }
 
 /// The columns `_rivet_row_hash` covers, in projection order for `row_hash: true`; a declared name outside the projection is refused.
@@ -246,11 +248,11 @@ fn write_leaf(
     array: &dyn arrow::array::Array,
     fmt: &arrow::util::display::ArrayFormatter,
     row: usize,
-) {
+) -> Result<()> {
     use std::io::Write as IoWrite;
     if array.is_null(row) {
         buf.push(TAG_NULL);
-        return;
+        return Ok(());
     }
     buf.push(TAG_PRESENT);
     let len_at = buf.len();
@@ -258,7 +260,14 @@ fn write_leaf(
     let _ = write!(buf, "{}", fmt.value(row));
     #[expect(clippy::as_conversions)]
     let len = (buf.len() - len_at - 4) as u32;
-    buf[len_at..len_at + 4].copy_from_slice(&len.to_le_bytes());
+    let slot = buf.get_mut(len_at..).and_then(<[u8]>::first_chunk_mut);
+    *slot.ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_RUN_INVARIANT,
+            format!("row_hash: no room for a cell length at byte {len_at}"),
+        )
+    })? = len.to_le_bytes();
+    Ok(())
 }
 
 /// Which gate is canonicalizing a cell; it decides the refusal's label and remedy.
@@ -331,10 +340,7 @@ impl<'a> CanonColumn<'a> {
     /// Append one cell's canonical bytes to `buf`.
     pub(crate) fn write(&self, buf: &mut Vec<u8>, row: usize) -> Result<()> {
         match &self.top {
-            Top::Scalar(fmt) => {
-                write_leaf(buf, self.array, fmt, row);
-                Ok(())
-            }
+            Top::Scalar(fmt) => write_leaf(buf, self.array, fmt, row),
             Top::Container => write_canon(buf, self.array, row, self.who, &CANON_OPTIONS),
         }
     }
@@ -352,8 +358,7 @@ fn write_canon(
 
     if !is_container(array.data_type()) {
         let fmt = leaf_formatter(array, who, options)?;
-        write_leaf(buf, array, &fmt, row);
-        return Ok(());
+        return write_leaf(buf, array, &fmt, row);
     }
     if array.is_null(row) {
         buf.push(TAG_NULL);
@@ -414,7 +419,7 @@ fn write_elements(
     }
     let fmt = leaf_formatter(elements, who, options)?;
     for i in 0..elements.len() {
-        write_leaf(buf, elements, &fmt, i);
+        write_leaf(buf, elements, &fmt, i)?;
     }
     Ok(())
 }
@@ -1289,9 +1294,9 @@ mod error_code_tests {
         )]));
         let batch =
             arrow::record_batch::RecordBatch::try_new(schema, vec![Arc::new(union)]).unwrap();
-        let err = crate::enrich::row_hash_array(&batch, &["u".to_string()]).unwrap_err();
+        let err = super::row_hash_array(&batch, &["u".to_string()]).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_CONFIG_CANON_TYPE_UNSUPPORTED", 1);
-        let err = crate::enrich::row_hash_array(&batch, &["gone".to_string()]).unwrap_err();
+        let err = super::row_hash_array(&batch, &["gone".to_string()]).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_INTERNAL_RUN_INVARIANT", 6);
     }
 }

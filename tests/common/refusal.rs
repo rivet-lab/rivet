@@ -13,8 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::common::runner;
-use crate::common::state_db::StateAt;
+use super::state_db::StateAt;
 pub use rivet_scenarios::leftover::{FAILED_RUN_LEAVES_ENV, Leftover};
 use rivet_scenarios::leftover::{Role, STATE_TABLES, role_of};
 
@@ -145,7 +144,7 @@ impl Snapshot {
 
 /// Every file under `root` with its fingerprint; the state DB's own files are not destination content.
 fn tree(root: &Path) -> Result<BTreeMap<PathBuf, Print>, String> {
-    let files = runner::files_under(root);
+    let files = super::runner::files_under(root);
     if files.len() > MAX_FILES {
         return Err(format!(
             "{} holds more than {MAX_FILES} files",
@@ -440,7 +439,10 @@ pub(crate) fn live_rivet(pid: u32) -> bool {
         .unwrap_or_else(|why| {
             panic!("harness: cannot ask /bin/ps whether pid {pid} is a live rivet run (Debian/Ubuntu: install procps): {why}")
         });
-    names_rivet(&String::from_utf8_lossy(&out.stdout), runner::rivet_bin())
+    names_rivet(
+        &String::from_utf8_lossy(&out.stdout),
+        super::runner::rivet_bin(),
+    )
 }
 
 /// Whether the command name `ps` printed is rivet's or `bin`'s own file name (Linux cuts it to 15 bytes, macOS prints the path).

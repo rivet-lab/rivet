@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::config::{Config, DestinationType, ExportConfig, SourceConfig};
 use crate::error::Result;
 
-use crate::pipeline::partition_expand;
+use super::partition_expand;
 
 /// Proof that a run set may go to `--parallel-export-processes` children.
 #[derive(Clone, Copy, Debug)]
@@ -37,6 +37,17 @@ impl RunSet {
         Ok(Self {
             declared,
             config_asks_children: config.parallel_export_processes,
+        })
+    }
+
+    /// The one declared export named `export_name`.
+    pub(crate) fn one(config: &Config, export_name: &str) -> Result<ExportConfig> {
+        let selected = Self::select(config, Some(export_name))?.declared;
+        selected.into_iter().next().ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_RUN_INVARIANT,
+                format!("export '{export_name}' was selected and holds no declaration"),
+            )
         })
     }
 

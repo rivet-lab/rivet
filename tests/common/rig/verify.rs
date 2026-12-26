@@ -2,7 +2,7 @@
 //! one more caller of the config-derived path; it only adds an opt-out, a strict
 //! known-defect marker and a key for a keyless relation.
 
-use crate::common::rig::*;
+use super::*;
 
 impl Rig {
     /// Opt this rig out of the default oracle; the reason is required and counted by an offline ceiling.

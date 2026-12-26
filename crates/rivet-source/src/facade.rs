@@ -5,7 +5,8 @@ pub mod connect {
 }
 pub mod source {
     pub use crate::config::dial::{
-        TlsRequiredError, describe_connect_error, driver_runtime, require_tls_or_loopback,
+        TlsRequiredError, describe_connect_error, describe_connect_met, driver_runtime,
+        require_tls_or_loopback,
     };
     pub use crate::config::url::url_tls;
     pub use crate::error::StatementDurationTimeout;
@@ -14,8 +15,8 @@ pub mod source {
         code_a_missing_relation, code_read_failure, keyset_keys_primary_first,
         missing_relation_refusal, names_a_missing_relation, non_empty_keys, oracle_feature_missing,
         read_export, refuse_decimal_overflow, refuse_non_json, refuse_override_wire_mismatch,
-        refuse_unbuildable_override, split_key_list, unsafe_mapping_refusal, value_within_ceiling,
-        verify_wire_columns, warn_if_tls_disabled,
+        refuse_unbuildable_override, split_key_list, unheld_decimal, unsafe_mapping_refusal,
+        value_within_ceiling, verify_wire_columns, warn_if_tls_disabled,
     };
     pub mod batch_controller {
         pub use crate::source::batch_controller::{
@@ -39,13 +40,13 @@ pub mod source {
             ORACLE_CDC_HINT, PG_CDC_HINT, PORTION, PeekBound, Position, PriorRun, ReadableColumns,
             ResidentBytes, RowImage, TxnFramer, TxnSeq, create_change_stream,
             enrich_schema_and_table, ensure_checkpoint_anchor, grants_moved_mid_resolve,
-            lob_delete_refusal, max_tx_bytes, max_tx_rows, named_image_arity_mismatch,
-            open_partial_image_refusal, partial_image_refusal, refuse_a_partial_image,
-            refuse_by_override_table, refuse_reserved_columns, resolve_cdc_columns,
-            resolve_checkpoint, resumes_from, retype_for_stream, run, schema_read_error,
-            source_type_from_url, spill_dir_for, spill_dir_unless_off, stream_override_refusal,
-            table_absent, table_unreadable, undeclared_key_column, validate_table_ident,
-            with_setup_hint,
+            lob_delete_refusal, log_unreadable, max_tx_bytes, max_tx_rows,
+            named_image_arity_mismatch, open_partial_image_refusal, partial_image_refusal,
+            refuse_a_partial_image, refuse_by_override_table, refuse_reserved_columns,
+            resolve_cdc_columns, resolve_checkpoint, resumes_from, retype_for_stream, run,
+            schema_read_error, source_type_from_url, spill_dir_for, spill_dir_unless_off,
+            stream_override_refusal, table_absent, table_unreadable, undeclared_key_column,
+            validate_table_ident, with_setup_hint,
         };
         pub mod checkpoint_identity {
             pub use crate::source::cdc::checkpoint_identity::{
@@ -116,7 +117,7 @@ pub mod source {
         pub mod density {
             pub use crate::source::init::density::{
                 DensityProbe, EstimateMethod, PROBE_K, PROBE_W, catalog_claim_trusted,
-                estimate_from_windows, probe_trustworthy, stratified_offsets,
+                estimate_from_windows, key_span, probe_trustworthy, stratified_offsets, window_end,
             };
         }
     }
@@ -142,13 +143,7 @@ pub mod source {
         };
     }
     pub mod partition_bucket {
-        pub use crate::source::partition_bucket::bucket_of;
-    }
-    pub mod pg_numeric_wire {
-        pub use crate::source::pg_numeric_wire::{
-            PgNumericWire, numeric_wire_plain_at_display_scale, numeric_wire_special_text,
-            wire_to_big_decimal,
-        };
+        pub use crate::source::partition_bucket::{bucket_of, range_index};
     }
     pub mod preflight {
         pub use crate::source::preflight::{

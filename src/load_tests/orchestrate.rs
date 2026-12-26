@@ -14,8 +14,6 @@ use crate::state::{LoadRecord, StateStore};
 use rivet_load::facade::load::orchestrate::*;
 
 mod load_ledger_tests {
-    use crate::load_tests::orchestrate::live_only_decisions;
-
     use super::*;
 
     #[test]
@@ -215,6 +213,18 @@ mod load_ledger_tests {
         );
     }
 
+    /// A row count the ledger cannot hold writes no row, rather than a smaller number.
+    #[test]
+    fn a_row_count_past_the_ledger_is_not_recorded_as_another_number() {
+        let s = StateStore::open_in_memory().unwrap();
+        let most = u64::try_from(i64::MAX).unwrap();
+        ctx(&s, "L1").record_success(&["r1".into()], most + 1);
+        assert!(s.recent_loads(Some(TARGET), 10).unwrap().is_empty());
+        ctx(&s, "L2").record_success(&["r1".into()], most);
+        let loads = s.recent_loads(Some(TARGET), 10).unwrap();
+        assert_eq!(loads[0].rows_loaded, i64::MAX);
+    }
+
     #[test]
     fn record_success_marks_its_run_even_at_zero_rows() {
         let s = StateStore::open_in_memory().unwrap();
@@ -344,7 +354,7 @@ mod load_ledger_tests {
             |_, _, _, _: &mut LegLedger<'_>| -> Result<(u64, ())> {
                 panic!("nothing is staged under the prefix — the run closure must not run")
             },
-            |_, _| {},
+            |_, _, _| {},
         )
         .expect("an up-to-date load is not an error");
         assert!(out.is_none(), "an up-to-date load reports no work");
@@ -400,7 +410,7 @@ mod load_ledger_tests {
             ("r3", "orders#2", None, Some("300")),
         ] {
             let part = format!("{run}.parquet");
-            let mut m = live_only_decisions::success_manifest(run, &part);
+            let mut m = super::live_only_decisions::success_manifest(run, &part);
             m.export_name = unit.into();
             m.mode = "batch".into();
             m.split_window = Some(crate::manifest::SplitWindow {
@@ -408,8 +418,8 @@ mod load_ledger_tests {
                 lo: lo.map(str::to_string),
                 hi: hi.map(str::to_string),
             });
-            live_only_decisions::write_at(&dir, &format!("p/{part}"), b"x");
-            live_only_decisions::write_at(
+            super::live_only_decisions::write_at(&dir, &format!("p/{part}"), b"x");
+            super::live_only_decisions::write_at(
                 &dir,
                 &format!("p/manifest-{run}.json"),
                 &serde_json::to_vec(&m).unwrap(),
@@ -425,7 +435,7 @@ mod load_ledger_tests {
                 |_, _, _, _| -> Result<(u64, ())> {
                     panic!("a mixed generation must stop before the run closure")
                 },
-                |_, _| {},
+                |_, _, _| {},
             )
             .err()
             .unwrap_or_else(|| panic!("cycle {cycle}: the mixed generation is refused"));
@@ -455,11 +465,11 @@ mod load_ledger_tests {
         let plan = cdc_plan(&dir, "orders_idle");
         for run in ["r-idle-1", "r-idle-2"] {
             finished_row(&state, run);
-            let mut m = live_only_decisions::success_manifest(run, "unused.parquet");
+            let mut m = super::live_only_decisions::success_manifest(run, "unused.parquet");
             m.parts.clear();
             m.part_count = 0;
             m.row_count = 0;
-            live_only_decisions::write_at(
+            super::live_only_decisions::write_at(
                 &dir,
                 &format!("p/manifest-{run}.json"),
                 &serde_json::to_vec(&m).unwrap(),
@@ -487,11 +497,11 @@ mod load_ledger_tests {
         let state = StateStore::open_in_memory().unwrap();
         let mut plan = cdc_plan(&dir, "orders_emptied");
         plan.mode = load::plan::LoadMode::Full;
-        let mut m = live_only_decisions::success_manifest("r-empty", "unused.parquet");
+        let mut m = super::live_only_decisions::success_manifest("r-empty", "unused.parquet");
         m.parts.clear();
         m.part_count = 0;
         m.row_count = 0;
-        live_only_decisions::write_at(
+        super::live_only_decisions::write_at(
             &dir,
             "p/manifest-r-empty.json",
             &serde_json::to_vec(&m).unwrap(),
@@ -507,7 +517,7 @@ mod load_ledger_tests {
                 reached.set(true);
                 Ok((0, ()))
             },
-            |_, _| {},
+            |_, _, _| {},
         );
         assert!(
             reached.get(),
@@ -556,13 +566,13 @@ mod load_ledger_tests {
                     note: None,
                     cast_sql: None,
                 }];
-                let m = live_only_decisions::success_manifest("r-d", "part-0.parquet");
-                live_only_decisions::write_at(
+                let m = super::live_only_decisions::success_manifest("r-d", "part-0.parquet");
+                super::live_only_decisions::write_at(
                     &dir,
                     "p/manifest-r-d.json",
                     &serde_json::to_vec(&m).unwrap(),
                 );
-                live_only_decisions::write_at(&dir, "p/part-0.parquet", &part(days));
+                super::live_only_decisions::write_at(&dir, "p/part-0.parquet", &part(days));
                 let reached = std::cell::Cell::new(false);
                 let mut job = cdc_job(&dir, &state, &plan);
                 job.mode = mode;
@@ -573,7 +583,7 @@ mod load_ledger_tests {
                         reached.set(true);
                         Ok((1, ()))
                     },
-                    |_, _| {},
+                    |_, _, _| {},
                 );
                 assert_eq!(reached.get(), !refused, "{mode:?} {days}: {out:?}");
                 match (refused, out) {
@@ -663,13 +673,13 @@ mod load_ledger_tests {
                 } else {
                     vec![]
                 };
-                let m = live_only_decisions::success_manifest("r-l", "part-0.parquet");
-                live_only_decisions::write_at(
+                let m = super::live_only_decisions::success_manifest("r-l", "part-0.parquet");
+                super::live_only_decisions::write_at(
                     &dir,
                     "p/manifest-r-l.json",
                     &serde_json::to_vec(&m).unwrap(),
                 );
-                live_only_decisions::write_at(&dir, "p/part-0.parquet", bytes);
+                super::live_only_decisions::write_at(&dir, "p/part-0.parquet", bytes);
                 let reached = std::cell::Cell::new(false);
                 let mut job = cdc_job(&dir, &state, &plan);
                 job.mode = mode;
@@ -680,7 +690,7 @@ mod load_ledger_tests {
                         reached.set(true);
                         Ok((1, ()))
                     },
-                    |_, _| {},
+                    |_, _, _| {},
                 );
                 assert_eq!(reached.get(), !refused, "{name} {mode:?}: {out:?}");
                 match (refused, out) {
@@ -708,13 +718,13 @@ mod load_ledger_tests {
         let dir = tempfile::tempdir().expect("a temp prefix");
         let state = StateStore::open_in_memory().unwrap();
         let plan = cdc_plan(&dir, "orders_busy");
-        let m = live_only_decisions::success_manifest("r-busy", "part-0.parquet");
-        live_only_decisions::write_at(
+        let m = super::live_only_decisions::success_manifest("r-busy", "part-0.parquet");
+        super::live_only_decisions::write_at(
             &dir,
             "p/manifest-r-busy.json",
             &serde_json::to_vec(&m).unwrap(),
         );
-        live_only_decisions::write_at(&dir, "p/part-0.parquet", b"PAR1");
+        super::live_only_decisions::write_at(&dir, "p/part-0.parquet", b"PAR1");
         let reached = std::cell::Cell::new(false);
         let out = execute_load(
             cdc_job(&dir, &state, &plan),
@@ -723,7 +733,7 @@ mod load_ledger_tests {
                 reached.set(true);
                 Ok((1, ()))
             },
-            |_, _| {},
+            |_, _, _| {},
         );
         assert!(
             reached.get(),
@@ -738,13 +748,13 @@ mod load_ledger_tests {
         let state = StateStore::open_in_memory().unwrap();
         let mut plan = cdc_plan(&dir, "orders_retry");
         plan.mode = load::plan::LoadMode::Full;
-        let m = live_only_decisions::success_manifest("r-1", "part-0.parquet");
-        live_only_decisions::write_at(
+        let m = super::live_only_decisions::success_manifest("r-1", "part-0.parquet");
+        super::live_only_decisions::write_at(
             &dir,
             "p/manifest-r-1.json",
             &serde_json::to_vec(&m).unwrap(),
         );
-        live_only_decisions::write_at(&dir, "p/part-0.parquet", b"PAR1");
+        super::live_only_decisions::write_at(&dir, "p/part-0.parquet", b"PAR1");
 
         let mut first = cdc_job(&dir, &state, &plan);
         first.mode = load::plan::LoadMode::Full;
@@ -754,7 +764,7 @@ mod load_ledger_tests {
             |_, _, _, _| -> Result<(u64, ())> {
                 test_bail!("the insert into the swap table failed")
             },
-            |_, _| {},
+            |_, _, _| {},
         );
         assert!(failed.is_err(), "the first load fails: {failed:?}");
         assert_eq!(
@@ -774,7 +784,7 @@ mod load_ledger_tests {
             |_, _, _, _| -> Result<(u64, ())> {
                 panic!("a table rivet never loaded must be refused before the write")
             },
-            |_, _| {},
+            |_, _, _| {},
         )
         .expect_err("the foreign table is refused");
         crate::error::assert_coded(&err, "RIVET_LOAD_TARGET_NOT_RIVETS", 5);
@@ -787,19 +797,19 @@ mod load_ledger_tests {
     /// Stage one successful run with one part under the plan's `p/` prefix.
     fn stage_run(dir: &tempfile::TempDir, run: &str, mode: &str) {
         let part = format!("part-{run}.parquet");
-        let mut m = live_only_decisions::success_manifest(run, &part);
+        let mut m = super::live_only_decisions::success_manifest(run, &part);
         m.mode = mode.into();
-        live_only_decisions::write_at(
+        super::live_only_decisions::write_at(
             dir,
             &format!("p/manifest-{run}.json"),
             &serde_json::to_vec(&m).unwrap(),
         );
-        live_only_decisions::write_at(dir, &format!("p/{part}"), b"x");
+        super::live_only_decisions::write_at(dir, &format!("p/{part}"), b"x");
     }
 
     /// Stage CDC run `run` as a `Success` manifest holding exactly `parts`, the way each roll rewrites it.
     fn stage_cdc_parts(dir: &tempfile::TempDir, run: &str, started_at: &str, parts: &[&str]) {
-        let mut m = live_only_decisions::success_manifest(run, parts[0]);
+        let mut m = super::live_only_decisions::success_manifest(run, parts[0]);
         m.mode = "cdc".into();
         m.started_at = started_at.into();
         m.finished_at = started_at.into();
@@ -819,9 +829,9 @@ mod load_ledger_tests {
         m.part_count = u32::try_from(parts.len()).unwrap();
         m.row_count = i64::try_from(parts.len()).unwrap();
         for part in parts {
-            live_only_decisions::write_at(dir, &format!("p/{part}"), b"x");
+            super::live_only_decisions::write_at(dir, &format!("p/{part}"), b"x");
         }
-        live_only_decisions::write_at(
+        super::live_only_decisions::write_at(
             dir,
             &format!("p/manifest-{run}.json"),
             &serde_json::to_vec(&m).unwrap(),
@@ -850,7 +860,7 @@ mod load_ledger_tests {
                 );
                 Ok((u64::try_from(inputs.uris.len()).unwrap(), ()))
             },
-            |_, _| {},
+            |_, _, _| {},
         )
         .expect("the load cycle succeeds");
         delivered.into_inner()
@@ -966,7 +976,7 @@ mod load_ledger_tests {
         started_at: &str,
         status: crate::manifest::ManifestStatus,
     ) -> (String, crate::manifest::RunManifest) {
-        let mut m = live_only_decisions::success_manifest(run, "part.parquet");
+        let mut m = super::live_only_decisions::success_manifest(run, "part.parquet");
         m.mode = mode.into();
         m.export_family = family.into();
         m.started_at = started_at.into();
@@ -1124,7 +1134,7 @@ mod load_ledger_tests {
         let mut job = cdc_job(dir, state, plan);
         job.load_id = load_id;
         job.loader = Box::new(fake);
-        let err = load_one_cdc_base(job, &["id".to_string()], false, Some(state)).err();
+        let err = load_one_cdc_base(job, &["id".to_string()], false).err();
         Cycle::observed(err, &writes, state, &format!("db.{}", plan.table))
     }
 
@@ -1137,7 +1147,7 @@ mod load_ledger_tests {
         stage_run(&dir, "r-base", "full");
         let mut job = cdc_job(&dir, &state, &plan);
         job.loader = Box::new(crate::load_tests::fake_loader(1));
-        let report = load_one_cdc_base(job, &["id".to_string()], false, Some(&state))
+        let report = load_one_cdc_base(job, &["id".to_string()], false)
             .unwrap()
             .expect("the baseline loads");
         let work: Work = cdc_work(&report);
@@ -1158,7 +1168,7 @@ mod load_ledger_tests {
         stage_run(&dir, "r-cdc", "cdc");
         let mut job = cdc_job(&dir, &state, &plan);
         job.loader = Box::new(crate::load_tests::fake_loader(1));
-        let report = load_one_cdc_base(job, &["id".to_string()], false, Some(&state))
+        let report = load_one_cdc_base(job, &["id".to_string()], false)
             .unwrap()
             .expect("both legs load");
         let work: Work = cdc_work(&report);
@@ -1180,10 +1190,10 @@ mod load_ledger_tests {
         stage_run(&dir, "r-base", "full");
         let mut job = cdc_job(&dir, &state, &plan);
         job.loader = Box::new(crate::load_tests::fake_loader(1));
-        let report = load_one_cdc_base(job, &["id".to_string()], false, Some(&state))
+        let report = load_one_cdc_base(job, &["id".to_string()], false)
             .unwrap()
             .expect("the baseline loads");
-        assert!(report.baseline.as_ref().is_some_and(|b| b.source_cleaned));
+        assert!(report.baseline.is_some() && report.source_cleaned);
         assert!(!dir.path().join("p/part-r-base.parquet").exists());
         assert!(
             cdc_ok_line(&report).ends_with(" (source cleaned)"),
@@ -1192,9 +1202,9 @@ mod load_ledger_tests {
         );
     }
 
-    /// A baseline whose stream also buffers leaves the cleanup to the buffer leg, which reports it.
+    /// A baseline whose stream also buffers is cleaned once, after both legs.
     #[test]
-    fn a_baseline_followed_by_a_buffer_leg_leaves_the_cleanup_to_that_leg() {
+    fn a_baseline_and_its_buffer_leg_are_cleaned_once_after_both() {
         let dir = tempfile::tempdir().unwrap();
         let state = StateStore::open_in_memory().unwrap();
         let mut plan = base_plan(&dir, "buffer_cleans");
@@ -1206,21 +1216,21 @@ mod load_ledger_tests {
         stage_run(&dir, "r-cdc", "cdc");
         let mut job = cdc_job(&dir, &state, &plan);
         job.loader = Box::new(crate::load_tests::fake_loader(1));
-        let report = load_one_cdc_base(job, &["id".to_string()], false, Some(&state))
+        let report = load_one_cdc_base(job, &["id".to_string()], false)
             .unwrap()
             .expect("both legs load");
-        assert!(report.baseline.as_ref().is_some_and(|b| !b.source_cleaned));
-        assert!(report.source_cleaned);
+        assert!(report.baseline.is_some() && report.source_cleaned);
+        assert_eq!(left_in(&dir.path().join("p")), Vec::<String>::new());
     }
 
     /// Stage a successful baseline leg that exported no rows and wrote no part.
     fn stage_empty_baseline(dir: &tempfile::TempDir, run: &str) {
-        let mut m = live_only_decisions::success_manifest(run, "unused.parquet");
+        let mut m = super::live_only_decisions::success_manifest(run, "unused.parquet");
         m.mode = "full".into();
         m.parts.clear();
         m.part_count = 0;
         m.row_count = 0;
-        live_only_decisions::write_at(
+        super::live_only_decisions::write_at(
             dir,
             &format!("p/manifest-{run}.json"),
             &serde_json::to_vec(&m).unwrap(),
@@ -1484,7 +1494,7 @@ mod load_ledger_tests {
         use load::plan::{CdcLayout, LoadMode};
         let dir = tempfile::tempdir().unwrap();
         let run = |mode: &str| {
-            let mut m = live_only_decisions::success_manifest("r", "p.parquet");
+            let mut m = super::live_only_decisions::success_manifest("r", "p.parquet");
             m.mode = mode.into();
             vec![("k".to_string(), m)]
         };
@@ -1540,7 +1550,7 @@ mod load_ledger_tests {
         job.mode = load::plan::LoadMode::Incremental;
         job.loader = Box::new(fake);
         let report: Result<Option<IncrementalReport>> =
-            load_incremental_job(job, &["id".to_string()], "id", false, false, Some(state));
+            load_incremental_job(job, &["id".to_string()], "id", false, false);
         let err = report.err();
         Cycle::observed(err, &writes, state, &format!("db.{}", plan.table))
     }
@@ -1571,7 +1581,7 @@ mod load_ledger_tests {
     fn only_an_emptied_table_gets_the_note() {
         use load::ObjectKind::{Absent, Table, View};
         use load::plan::{CdcLayout, LoadMode};
-        let mut delta = live_only_decisions::success_manifest("r-1", "p.parquet");
+        let mut delta = super::live_only_decisions::success_manifest("r-1", "p.parquet");
         delta.mode = "cdc".into();
         let delta = [("k".to_string(), delta)];
         let noted = |layout, table, rows, changes, changed, runs: &[_]| {
@@ -1638,7 +1648,7 @@ mod load_ledger_tests {
         let mut earlier = ctx(state, &load_id);
         earlier.target_fqtn = target;
         earlier.export_name = &plan.table;
-        earlier.record_success(&[run.to_string()], rows);
+        earlier.record_success(&[run.to_string()], u64::try_from(rows).unwrap());
     }
 
     /// A table an earlier load wrote and the warehouse no longer has stops every load that brings only what changed since, in both layouts and modes, with something new to load or nothing, and also when the earlier load wrote another database.
@@ -1815,16 +1825,16 @@ mod load_ledger_tests {
     /// Stage a run of one part whose manifest holds `extraction`.
     fn stage_run_over(dir: &tempfile::TempDir, run: &str, at: &str, extraction: serde_json::Value) {
         let part = format!("part-{run}.parquet");
-        let mut m = live_only_decisions::success_manifest(run, &part);
+        let mut m = super::live_only_decisions::success_manifest(run, &part);
         m.mode = "incremental".into();
         m.started_at = at.into();
         m.source.extraction = Some(serde_json::from_value(extraction).unwrap());
-        live_only_decisions::write_at(
+        super::live_only_decisions::write_at(
             dir,
             &format!("p/manifest-{run}.json"),
             &serde_json::to_vec(&m).unwrap(),
         );
-        live_only_decisions::write_at(dir, &format!("p/{part}"), b"x");
+        super::live_only_decisions::write_at(dir, &format!("p/{part}"), b"x");
     }
 
     /// A plan of `mode` and `layout` for `table`, with one column and nothing staged.
@@ -1873,7 +1883,7 @@ mod load_ledger_tests {
                 let (table, specs, uris) = (&plan.table, &plan.specs, &inputs.uris);
                 let rows = match plan.mode {
                     LoadMode::Full => {
-                        load::run_load(loader, table, specs, uris, None, None, inputs.ownership)?
+                        load::run_load(loader, table, specs, uris, None, inputs.ownership)?
                             .rows_loaded
                     }
                     LoadMode::Incremental => {
@@ -1885,7 +1895,6 @@ mod load_ledger_tests {
                                 uris,
                                 pk: &pk,
                                 expected_delta: None,
-                                cleanup: None,
                                 ownership: inputs.ownership,
                                 outranks_held: false,
                             },
@@ -1902,8 +1911,10 @@ mod load_ledger_tests {
                                 specs,
                                 uris,
                                 pk: &pk,
-                                expected_delta: None,
-                                cleanup: None,
+                                expected_delta: plan
+                                    .load
+                                    .cleanup_source
+                                    .then_some(inputs.integrity.file_rows),
                                 ownership: inputs.ownership,
                                 outranks_held: false,
                             },
@@ -1915,7 +1926,7 @@ mod load_ledger_tests {
                 };
                 Ok((rows, ()))
             },
-            |_, _| {},
+            |_, _, _| {},
         );
         Cycle::observed(out.err(), &writes, state, &target)
     }
@@ -2471,9 +2482,7 @@ mod load_ledger_tests {
             let mut job = cdc_job(&dir, &state, &plan);
             job.load_id = load_id;
             job.loader = Box::new(fake);
-            let err = load_one_cdc_base(job, &pk, false, Some(&state))
-                .map(|_| ())
-                .err();
+            let err = load_one_cdc_base(job, &pk, false).map(|_| ()).err();
             (
                 err.as_ref().map(|e| format!("{e:#}")).unwrap_or_default(),
                 writes.borrow().clone(),
@@ -2530,9 +2539,7 @@ mod load_ledger_tests {
             let mut job = cdc_job(&dir, &state, &plan);
             job.load_id = load_id;
             job.loader = Box::new(fake);
-            let err = load_one_cdc_base(job, &pk, false, Some(&state))
-                .map(|_| ())
-                .unwrap_err();
+            let err = load_one_cdc_base(job, &pk, false).map(|_| ()).unwrap_err();
             seen.push((
                 format!("{err:#}").contains("refusing to land a whole-table pass"),
                 err.is::<load::Refused>(),
@@ -2715,7 +2722,7 @@ mod load_ledger_tests {
     fn commit_run(prefix: &std::path::Path, run: &str, part: &str) {
         std::fs::create_dir_all(prefix).unwrap();
         std::fs::write(prefix.join(part), b"rows").unwrap();
-        let manifest = live_only_decisions::success_manifest(run, part);
+        let manifest = super::live_only_decisions::success_manifest(run, part);
         let bytes = serde_json::to_vec_pretty(&manifest).unwrap();
         std::fs::write(prefix.join(crate::manifest::MANIFEST_FILENAME), &bytes).unwrap();
         std::fs::write(
@@ -2769,11 +2776,11 @@ mod load_ledger_tests {
         execute_load(
             job,
             |_| {},
-            |loader, store, inputs, _| {
+            |loader, _, inputs, _| {
                 armed.set(true);
-                full_leg(&plan, Some(&state), loader, store, inputs)
+                full_leg(&plan, loader, inputs)
             },
-            |_, _| {},
+            |_, _, _| {},
         )
         .expect("the load succeeds")
         .expect("r1 was staged");
@@ -2835,6 +2842,352 @@ mod load_ledger_tests {
             .unwrap_or_default();
         names.sort();
         names
+    }
+
+    /// What one load of a cleanup test finds staged and which production path lands it.
+    #[derive(Debug, Clone, Copy)]
+    enum Staged {
+        Full,
+        WholePass,
+        WholePassAndDelta,
+        Delta,
+        BufferedDelta,
+        Stream,
+        Baseline,
+        BaselineAndStream,
+    }
+
+    const STAGED: [Staged; 8] = [
+        Staged::Full,
+        Staged::WholePass,
+        Staged::WholePassAndDelta,
+        Staged::Delta,
+        Staged::BufferedDelta,
+        Staged::Stream,
+        Staged::Baseline,
+        Staged::BaselineAndStream,
+    ];
+
+    impl Staged {
+        /// Stage this shape's finished runs and return its `cleanup_source` plan for `table`, whose name the leases of one process share, and the run ids.
+        fn plan(
+            self,
+            dir: &tempfile::TempDir,
+            state: &StateStore,
+            table: &str,
+        ) -> (load::plan::LoadPlan, Vec<&'static str>) {
+            use load::plan::{CdcLayout, LoadMode};
+            let whole = |run| stage_incremental_run(dir, run, "2026-08-21T00:00:00Z", None);
+            let delta = |run| stage_incremental_run(dir, run, "2026-08-22T00:00:00Z", Some("3"));
+            let (mode, layout, runs) = match self {
+                Self::Full => {
+                    stage_run(dir, "r-1", "full");
+                    (LoadMode::Full, CdcLayout::LogAndView, vec!["r-1"])
+                }
+                Self::WholePass => {
+                    whole("r-1");
+                    (LoadMode::Incremental, CdcLayout::LogAndView, vec!["r-1"])
+                }
+                Self::WholePassAndDelta | Self::BufferedDelta => {
+                    whole("r-1");
+                    delta("r-2");
+                    let layout = match matches!(self, Self::BufferedDelta) {
+                        true => CdcLayout::BaseAndBuffer,
+                        false => CdcLayout::LogAndView,
+                    };
+                    (LoadMode::Incremental, layout, vec!["r-1", "r-2"])
+                }
+                Self::Delta => {
+                    delta("r-1");
+                    (LoadMode::Incremental, CdcLayout::LogAndView, vec!["r-1"])
+                }
+                Self::Stream => {
+                    stage_run(dir, "r-1", "cdc");
+                    (LoadMode::Cdc, CdcLayout::LogAndView, vec!["r-1"])
+                }
+                Self::Baseline => {
+                    stage_run(dir, "r-1", "full");
+                    (LoadMode::Cdc, CdcLayout::BaseAndBuffer, vec!["r-1"])
+                }
+                Self::BaselineAndStream => {
+                    stage_run(dir, "r-1", "full");
+                    stage_run(dir, "r-2", "cdc");
+                    (LoadMode::Cdc, CdcLayout::BaseAndBuffer, vec!["r-1", "r-2"])
+                }
+            };
+            for run in &runs {
+                finished_row(state, run);
+            }
+            let mut plan = plan_of(dir, table, mode, layout);
+            plan.gcs_prefix = format!("gs://{table}/p/");
+            plan.load.cleanup_source = true;
+            (plan, runs)
+        }
+
+        /// One load of this shape through its production path.
+        fn load(
+            self,
+            dir: &tempfile::TempDir,
+            state: &StateStore,
+            plan: &load::plan::LoadPlan,
+            load_id: &str,
+            fake: crate::load_tests::FakeLoader,
+        ) -> Cycle {
+            match self {
+                Self::Stream => cycle(dir, state, plan, load_id, fake),
+                Self::Baseline | Self::BaselineAndStream => {
+                    cdc_base_cycle(dir, state, plan, load_id, fake)
+                }
+                Self::WholePass | Self::WholePassAndDelta | Self::Delta | Self::BufferedDelta => {
+                    incremental_cycle(dir, state, plan, load_id, fake)
+                }
+                Self::Full => {
+                    let writes = fake.writes();
+                    let mut job = cdc_job(dir, state, plan);
+                    job.load_id = load_id;
+                    job.mode = load::plan::LoadMode::Full;
+                    job.loader = Box::new(fake);
+                    let out = execute_load(
+                        job,
+                        |_| {},
+                        |loader, _, inputs, _| full_leg(plan, loader, inputs),
+                        |_, _, _| {},
+                    );
+                    Cycle::observed(out.err(), &writes, state, &format!("db.{}", plan.table))
+                }
+            }
+        }
+    }
+
+    /// The parts still staged under `dir`'s prefix.
+    fn parts_left(dir: &tempfile::TempDir) -> usize {
+        left_in(&dir.path().join("p"))
+            .iter()
+            .filter(|n| n.ends_with(".parquet"))
+            .count()
+    }
+
+    /// A load whose ledger row is lost keeps its staged files, and once the object it left is dropped the next load delivers them all again and cleans.
+    #[test]
+    fn a_lost_ledger_row_keeps_the_staged_files_for_the_load_that_follows() {
+        for staged in STAGED {
+            for lost in ["1 = 1", "NEW.source_run_id = 'r-1'"] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = StateStore::open_in_memory().unwrap();
+                let (plan, runs) = staged.plan(&dir, &state, "lost_row");
+                state.exec_for_test(&format!(
+                    "CREATE TRIGGER lost BEFORE INSERT ON loaded_source_run WHEN {lost} \
+                     BEGIN SELECT RAISE(ABORT, 'injected'); END;"
+                ));
+                let first = staged.load(&dir, &state, &plan, "L1", fake_one());
+                assert_eq!(first.refusal, None, "{staged:?} [{lost}]");
+                assert!(!first.writes.is_empty(), "{staged:?}: fixture is inert");
+                assert_eq!(
+                    parts_left(&dir),
+                    runs.len(),
+                    "{staged:?} [{lost}]: files the ledger does not hold as loaded were deleted"
+                );
+                state.exec_for_test("DROP TRIGGER lost;");
+                if first.next == load::Ownership::Own {
+                    continue;
+                }
+                let again = staged.load(&dir, &state, &plan, "L2", fake_one());
+                assert_eq!(
+                    (again.refusal, again.writes, again.next),
+                    (None, first.writes, load::Ownership::Own),
+                    "{staged:?} [{lost}]: (refusal, writes, ownership) of the load that follows"
+                );
+                assert_eq!(left_in(&dir.path().join("p")), Vec::<String>::new());
+                let loaded = state.loaded_source_run_ids("db.lost_row").unwrap();
+                assert_eq!(loaded.len(), runs.len(), "{staged:?}: {loaded:?}");
+            }
+        }
+    }
+
+    /// A fake warehouse whose every write counts one row.
+    fn fake_one() -> crate::load_tests::FakeLoader {
+        crate::load_tests::fake_loader(1)
+    }
+
+    /// What a load left whose ledger row was lost is refused by its true cause on every cycle, not as someone else's table.
+    #[test]
+    fn a_load_that_never_finished_is_refused_by_that_cause_on_every_cycle() {
+        for (staged, kind) in [
+            (Staged::Full, load::ObjectKind::Table),
+            (Staged::WholePass, load::ObjectKind::Table),
+            (Staged::Delta, load::ObjectKind::View),
+            (Staged::Stream, load::ObjectKind::View),
+            (Staged::Baseline, load::ObjectKind::Table),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let (plan, _) = staged.plan(&dir, &state, "unfinished");
+            state.exec_for_test(
+                "CREATE TRIGGER lost BEFORE INSERT ON loaded_source_run \
+                 BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+            );
+            let first = staged.load(&dir, &state, &plan, "L1", fake_one());
+            assert_eq!(
+                (first.next, first.ledger),
+                (load::Ownership::Unfinished, vec!["writing".to_string()]),
+                "{staged:?}"
+            );
+            state.exec_for_test("DROP TRIGGER lost;");
+            for load_id in ["L2", "L3"] {
+                let fake = fake_one().with_kind("unfinished", kind);
+                let next = staged.load(&dir, &state, &plan, load_id, fake);
+                let said = next.refusal.unwrap_or_default();
+                assert!(
+                    said.contains("started writing and is not recorded as finished"),
+                    "{staged:?} {load_id}: {said}"
+                );
+                assert_eq!(next.exit, Some((5, Some("RIVET_LOAD_TARGET_NOT_RIVETS"))));
+                assert_eq!((next.writes.len(), parts_left(&dir)), (0, 1), "{staged:?}");
+            }
+        }
+    }
+
+    /// A load that lands and is recorded cleans its files on every path, and spares a run that committed while the jobs ran.
+    #[test]
+    fn every_path_cleans_its_own_runs_and_spares_one_committed_during_the_jobs() {
+        for staged in STAGED {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let (plan, _) = staged.plan(&dir, &state, "racing_run");
+            let prefix = dir.path().join("p");
+            let racing = prefix.clone();
+            let fake = fake_one().writing(move |_| commit_run(&racing, "r-new", "new.parquet"));
+            let done = staged.load(&dir, &state, &plan, "L1", fake);
+            assert_eq!(done.refusal, None, "{staged:?}");
+            assert_eq!(
+                left_in(&prefix),
+                [
+                    "_SUCCESS",
+                    "manifest-r-new.json",
+                    "manifest.json",
+                    "new.parquet"
+                ],
+                "{staged:?}"
+            );
+        }
+    }
+
+    /// A load of a whole-table leg and a change leg keeps the first on the ledger when the second fails, and closes with the rows of the load.
+    #[test]
+    fn each_leg_of_a_load_is_recorded_as_it_lands() {
+        for (staged, rows) in [
+            (Staged::WholePassAndDelta, 1),
+            (Staged::BaselineAndStream, 2),
+        ] {
+            for append_fails in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = StateStore::open_in_memory().unwrap();
+                let (plan, runs) = staged.plan(&dir, &state, "two_legs");
+                let fake = match append_fails {
+                    true => fake_one().failing_appends(),
+                    false => fake_one(),
+                };
+                let done = staged.load(&dir, &state, &plan, "L1", fake);
+                assert_eq!(done.refusal.is_some(), append_fails, "{staged:?}");
+                let mut held: Vec<String> = state
+                    .loaded_source_run_ids("db.two_legs")
+                    .unwrap()
+                    .into_iter()
+                    .collect();
+                held.sort();
+                let (landed, closing) = match append_fails {
+                    true => (&runs[..1], ("failed", 0)),
+                    false => (&runs[..], ("success", rows)),
+                };
+                assert_eq!(held, landed, "{staged:?}, append fails: {append_fails}");
+                let last = state.recent_loads(Some("db.two_legs"), 1).unwrap();
+                assert_eq!(
+                    (last[0].status.as_str(), last[0].rows_loaded),
+                    closing,
+                    "{staged:?}"
+                );
+            }
+        }
+    }
+
+    /// A run that finished only after the load read the prefix is loaded, stays unrecorded and staged, and does not hold back the cleanup of the others.
+    #[test]
+    fn a_run_that_finished_after_the_fetch_stays_and_the_others_are_cleaned() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let (plan, _) = Staged::Stream.plan(&dir, &state, "late_run");
+        stage_run(&dir, "r-late", "cdc");
+        state
+            .begin_run_under_lease(
+                "r-late",
+                "orders",
+                "src",
+                "gs://late_run/p/",
+                "2026-08-21T00:06:00Z",
+            )
+            .unwrap();
+        let mut job = cdc_job(&dir, &state, &plan);
+        job.loader = Box::new(fake_one());
+        let cleaned = std::cell::Cell::new(false);
+        execute_load(
+            job,
+            |_| {
+                state
+                    .finish_run("r-late", "success", "2026-08-21T00:07:00Z")
+                    .unwrap()
+            },
+            |_, _, _, _| Ok((2, ())),
+            |_, _, done| cleaned.set(done),
+        )
+        .expect("the load succeeds");
+        assert!(cleaned.get());
+        assert_eq!(
+            left_in(&dir.path().join("p")),
+            ["manifest-r-late.json", "part-r-late.parquet"]
+        );
+        let loaded = state.loaded_source_run_ids("db.late_run").unwrap();
+        assert_eq!(loaded, ["r-1".to_string()].into());
+    }
+
+    /// An incremental load's report says that the staged files were deleted, and only then.
+    #[test]
+    fn an_incremental_load_says_whether_its_files_were_deleted() {
+        for staged in [Staged::WholePass, Staged::Delta] {
+            for cleans in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = StateStore::open_in_memory().unwrap();
+                let (mut plan, _) = staged.plan(&dir, &state, "says_cleaned");
+                plan.load.cleanup_source = cleans;
+                let mut job = cdc_job(&dir, &state, &plan);
+                job.mode = load::plan::LoadMode::Incremental;
+                job.loader = Box::new(fake_one());
+                let report = load_incremental_job(job, &["id".to_string()], "id", false, false)
+                    .unwrap()
+                    .expect("the run loads");
+                let says = match &report {
+                    IncrementalReport::Table(r) => r.source_cleaned,
+                    IncrementalReport::Changelog(r) => r.source_cleaned,
+                };
+                assert_eq!(says, cleans, "{staged:?}");
+            }
+        }
+    }
+
+    /// A load that fails its row count deletes nothing on any path.
+    #[test]
+    fn a_failed_count_keeps_the_staged_files_on_every_path() {
+        for staged in STAGED {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let (plan, runs) = staged.plan(&dir, &state, "failed_count");
+            let failed = staged.load(&dir, &state, &plan, "L1", crate::load_tests::fake_loader(7));
+            assert_eq!(
+                failed.exit.map(|(_, code)| code),
+                Some(Some("RIVET_LOAD_COUNT_MISMATCH")),
+                "{staged:?}"
+            );
+            assert_eq!(parts_left(&dir), runs.len(), "{staged:?}");
+        }
     }
 
     /// A cleaned run's own canonical pair still goes with it.
@@ -2964,7 +3317,6 @@ mod live_only_decisions {
         CleanupVerdict, cleanup_target, cleanup_verdict, ledger_says_active, prefix_has_active_run,
         prefix_is_active,
     };
-    use crate::load_tests::orchestrate;
     use load::plan::{CdcLayout, LoadMode, LoadPlan};
 
     /// `ledger_status`: a `Refused` stop, however deep under context, is `refused`; anything else is `failed`.
@@ -3149,7 +3501,7 @@ mod live_only_decisions {
         ctx.record_failed(&["run-1".to_string()]);
         assert_eq!(
             ownership(&state),
-            load::Ownership::Foreign,
+            load::Ownership::Unfinished,
             "a first load that failed owns nothing, so a table that appeared since is refused"
         );
 
@@ -3195,9 +3547,9 @@ mod live_only_decisions {
     /// The identity guard reads the SAME population the recorder writes.
     #[test]
     fn an_idle_drain_leaves_nothing_to_buffer() {
-        assert_eq!(orchestrate::buffer_uris(Vec::new()), None);
+        assert_eq!(super::buffer_uris(Vec::new()), None);
         assert_eq!(
-            orchestrate::buffer_uris(vec!["gs://b/p/a.parquet".to_string()]),
+            super::buffer_uris(vec!["gs://b/p/a.parquet".to_string()]),
             Some(vec!["gs://b/p/a.parquet".to_string()])
         );
     }
@@ -3208,14 +3560,11 @@ mod live_only_decisions {
         let mut drain = success_manifest("r1", "cdc-000.parquet");
         drain.export_name = "t".into();
         drain.export_family = "users".into();
-        assert!(
-            !orchestrate::is_baseline_leg(&drain),
-            "mode: cdc is the stream"
-        );
+        assert!(!super::is_baseline_leg(&drain), "mode: cdc is the stream");
         let mut leg = drain.clone();
         leg.mode = "batch".into();
         assert!(
-            orchestrate::is_baseline_leg(&leg),
+            super::is_baseline_leg(&leg),
             "a batch run under the prefix is a leg"
         );
     }
@@ -3238,16 +3587,16 @@ mod live_only_decisions {
         let none = std::collections::HashSet::new();
         let loaded: std::collections::HashSet<String> = ["r1".to_string()].into();
         assert!(
-            orchestrate::empty_prefix_note("t", "gs://b/p/", true, &none)
+            super::empty_prefix_note("t", "gs://b/p/", true, &none)
                 .is_some_and(|n| n.contains("check the prefix for typos"))
         );
         assert_eq!(
-            orchestrate::empty_prefix_note("t", "gs://b/p/", true, &loaded),
+            super::empty_prefix_note("t", "gs://b/p/", true, &loaded),
             None,
             "loaded then cleaned by cleanup_source is not a typo"
         );
         assert_eq!(
-            orchestrate::empty_prefix_note("t", "gs://b/p/", false, &none),
+            super::empty_prefix_note("t", "gs://b/p/", false, &none),
             None
         );
     }
@@ -3255,12 +3604,12 @@ mod live_only_decisions {
     #[test]
     fn an_empty_newest_run_empties_a_full_load_and_is_a_no_op_for_an_append() {
         assert!(
-            !orchestrate::nothing_to_load(true, true),
+            !super::nothing_to_load(true, true),
             "the table is now empty"
         );
-        assert!(orchestrate::nothing_to_load(false, true));
-        assert!(!orchestrate::nothing_to_load(false, false));
-        assert!(!orchestrate::nothing_to_load(true, false));
+        assert!(super::nothing_to_load(false, true));
+        assert!(!super::nothing_to_load(false, false));
+        assert!(!super::nothing_to_load(true, false));
     }
 
     #[test]
@@ -3727,9 +4076,6 @@ mod live_only_decisions {
         };
         let passes = [pass("a", false), pass("b", true), pass("c", true)];
         let (specs, pk) = (Vec::new(), ["id".to_string()]);
-        let dir = tempfile::tempdir().unwrap();
-        let store = crate::destination::gcs::GcsStore::open_fs(&dir.path().display().to_string());
-        let (store, staged) = (store.unwrap(), load::staging::Cleanup::plain(Vec::new()));
         let whole = load::Append {
             loader: &fake,
             table: "t",
@@ -3737,15 +4083,13 @@ mod live_only_decisions {
             uris: &[],
             pk: &pk,
             expected_delta: None,
-            cleanup: Some((&store, &staged)),
             ownership: load::Ownership::Foreign,
             outranks_held: false,
         };
         let seen = std::cell::RefCell::new(Vec::new());
         let asked_as = std::cell::RefCell::new(Vec::new());
         let landed = append_passes(whole, &passes, |a| {
-            let cleans = a.cleanup.is_some();
-            let asked = (a.uris[0].clone(), a.outranks_held, a.expected_delta, cleans);
+            let asked = (a.uris[0].clone(), a.outranks_held, a.expected_delta);
             seen.borrow_mut().push(asked);
             asked_as.borrow_mut().push(a.ownership);
             Ok(load::CdcLoadReport {
@@ -3761,10 +4105,10 @@ mod live_only_decisions {
         assert_eq!(landed.rows_appended, 9);
         use load::Ownership::{Foreign, Own};
         assert_eq!(asked_as.into_inner(), [Foreign, Own, Own]);
-        let want = [("a", false, false), ("b", true, false), ("c", true, true)];
+        let want = [("a", false), ("b", true), ("c", true)];
         assert_eq!(
             seen.into_inner(),
-            want.map(|(uri, outranks, cleans)| (uri.to_string(), outranks, Some(3), cleans))
+            want.map(|(uri, outranks)| (uri.to_string(), outranks, Some(3)))
         );
     }
 

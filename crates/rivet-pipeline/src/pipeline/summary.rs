@@ -1,11 +1,9 @@
 //! **Layer: Observability**
 
+use super::ipc::{self, ChildEvent};
+use super::{format_bytes, multi_export_mode, strip_chunked_recovery_hint};
 use crate::journal::{PlanSnapshot, RunEvent, RunJournal};
 use crate::manifest::ManifestPart;
-use crate::pipeline::ipc::{self, ChildEvent};
-use crate::pipeline::keyset;
-use crate::pipeline::parent_ui;
-use crate::pipeline::{format_bytes, multi_export_mode, strip_chunked_recovery_hint};
 use crate::plan::ResolvedRunPlan;
 
 /// Build a `PlanSnapshot` from a `ResolvedRunPlan`.
@@ -63,8 +61,8 @@ pub struct RunSummary {
     pub nulled_cells: Vec<(String, u64)>,
     /// Incremented after each successful `dest.write()`.
     pub files_committed: usize,
-    /// Parts adopted from a prior run on resume (included in `files_committed`).
-    pub files_adopted: usize,
+    /// The paths of the parts adopted from a prior run on resume, each counted in `files_committed`.
+    pub adopted: std::collections::BTreeSet<String>,
     pub duration_ms: i64,
     pub peak_rss_mb: i64,
     pub retries: u32,
@@ -90,7 +88,7 @@ pub struct RunSummary {
     /// ADR-0029: WHY the coverage was short, when it was.
     pub column_checksums_short_cover: bool,
     /// ADR-0028: the run-wide tail ledger the runners FEED as they commit (schema seen, per-part checksums, shape bytes) and that `finalize::finalize_export`.
-    pub(crate) ledger: crate::pipeline::commit::CommitLedger,
+    pub(crate) ledger: super::commit::CommitLedger,
     /// Cursor range this run covered (incremental strategies).
     pub cursor_column: Option<String>,
     pub cursor_low: Option<String>,
@@ -208,13 +206,16 @@ pub(crate) fn run_part_prefix(run_id: &str, export_name: &str) -> String {
 impl RunSummary {
     /// Record the key a keyset run starts after, and whether that is the table's first page.
     pub(super) fn keyset_starts_after(&mut self, incremental: bool, after: Option<String>) {
-        self.from_first_key = Some(keyset::reads_from_first_key(incremental, after.as_deref()));
+        self.from_first_key = Some(super::keyset::reads_from_first_key(
+            incremental,
+            after.as_deref(),
+        ));
         self.cursor_low = after;
     }
 
     /// Parts this run committed itself — not the ones a resume adopted.
     pub(super) fn files_committed_here(&self) -> usize {
-        self.files_committed.saturating_sub(self.files_adopted)
+        self.files_committed - self.adopted.len()
     }
 
     pub(super) fn new(plan: &ResolvedRunPlan) -> Self {
@@ -240,7 +241,7 @@ impl RunSummary {
             bytes_read: 0,
             nulled_cells: Vec::new(),
             files_committed: 0,
-            files_adopted: 0,
+            adopted: Default::default(),
             duration_ms: 0,
             peak_rss_mb: 0,
             retries: 0,
@@ -311,7 +312,7 @@ impl RunSummary {
             bytes_read: 0,
             nulled_cells: Vec::new(),
             files_committed: 0,
-            files_adopted: 0,
+            adopted: Default::default(),
             duration_ms: 0,
             peak_rss_mb: 0,
             retries: 0,
@@ -442,7 +443,7 @@ impl RunSummary {
         };
 
         use std::io::Write;
-        let mut buf = parent_ui::sanitize_terminal(&block);
+        let mut buf = super::parent_ui::sanitize_terminal(&block);
         buf.push('\n');
         let stderr = std::io::stderr();
         let mut handle = stderr.lock();
@@ -827,19 +828,15 @@ fn dest_retries_row() -> Option<Row> {
 }
 
 fn summarize_parallel_chunk_errors(raw: &str) -> Option<String> {
-    let header_pos = raw.find("parallel checkpoint worker errors:")?;
-    let prefix = raw[..header_pos].trim_end_matches(": ").trim_end();
-    let tail = &raw[header_pos + "parallel checkpoint worker errors:".len()..];
+    let (before, tail) = raw.split_once("parallel checkpoint worker errors:")?;
+    let prefix = before.trim_end_matches(": ").trim_end();
 
     let chunk_lines: Vec<&str> = tail
         .lines()
         .map(str::trim)
         .filter(|l| l.starts_with("chunk "))
         .collect();
-    if chunk_lines.is_empty() {
-        return None;
-    }
-    let first_chunk_full = chunk_lines[0];
+    let first_chunk_full = chunk_lines.first()?;
     let first_chunk_short = clamp_chars(first_chunk_full, 140);
     let prefix = if prefix.is_empty() {
         String::new()
@@ -861,7 +858,7 @@ fn clamp_chars(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         return s.to_string();
     }
-    let keep = max_chars.saturating_sub(1);
+    let keep = max_chars - 1;
     let mut out: String = s.chars().take(keep).collect();
     out.push('…');
     out
@@ -874,7 +871,7 @@ fn format_block(name: &str, rows: &[(&str, String)]) -> String {
 
     let prefix = format!("── {} ", name);
     let prefix_chars = prefix.chars().count();
-    let dashes = HEADER_WIDTH.saturating_sub(prefix_chars);
+    let dashes = HEADER_WIDTH - prefix_chars.min(HEADER_WIDTH);
     let mut out = String::with_capacity(HEADER_WIDTH * (rows.len() + 3));
     out.push('\n');
     out.push_str(&prefix);

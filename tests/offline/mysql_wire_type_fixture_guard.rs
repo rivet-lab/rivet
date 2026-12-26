@@ -46,7 +46,7 @@ const UNREACHABLE: &[(&str, &str)] = &[(
 )];
 
 fn source() -> String {
-    crate::nonvacuity::subject_text(SRC)
+    super::nonvacuity::subject_text(SRC)
 }
 
 /// Every `MYSQL_TYPE_*` token inside `fn <name>`, up to the next top-level `}`.
@@ -105,7 +105,7 @@ fn required() -> BTreeSet<String> {
     ] {
         r.extend(types_named_by_fn(&src, name));
     }
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         r.len(),
         20,
         &format!("MYSQL_TYPE_* branches parsed out of the mapper functions in {SRC}"),

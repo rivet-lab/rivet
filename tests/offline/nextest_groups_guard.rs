@@ -11,7 +11,7 @@ fn retrying_lines(toml: &str) -> Vec<String> {
 
 #[test]
 fn no_nextest_profile_retries_a_failed_test() {
-    let root = crate::nonvacuity::repo_root();
+    let root = super::nonvacuity::repo_root();
     let toml = std::fs::read_to_string(root.join(".config/nextest.toml")).expect("nextest.toml");
     assert_eq!(
         retrying_lines(&toml),
@@ -77,7 +77,7 @@ fn budget_secs(body: &str) -> Option<u64> {
 
 #[test]
 fn a_per_test_budget_is_declared_once_in_the_default_profile() {
-    let root = crate::nonvacuity::repo_root();
+    let root = super::nonvacuity::repo_root();
     let toml = std::fs::read_to_string(root.join(".config/nextest.toml")).expect("nextest.toml");
     assert_eq!(
         shadowing_budgets(&toml),
@@ -105,7 +105,7 @@ fn a_per_test_budget_is_declared_once_in_the_default_profile() {
 
 #[test]
 fn every_live_suite_test_gets_the_pr_budget_unless_an_earlier_override_names_a_larger_one() {
-    let root = crate::nonvacuity::repo_root();
+    let root = super::nonvacuity::repo_root();
     let toml = std::fs::read_to_string(root.join(".config/nextest.toml")).expect("nextest.toml");
     let budgets: Vec<(String, u64)> = tables(&toml)
         .into_iter()
@@ -136,7 +136,7 @@ const NO_DEBRIS_MATRIX_MEASURED_SECS: u64 = 1178;
 
 #[test]
 fn every_no_debris_matrix_engine_has_a_budget_over_its_measured_run() {
-    let root = crate::nonvacuity::repo_root();
+    let root = super::nonvacuity::repo_root();
     let toml = std::fs::read_to_string(root.join(".config/nextest.toml")).expect("nextest.toml");
     let (_, block) = tables(&toml)
         .into_iter()

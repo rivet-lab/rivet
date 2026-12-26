@@ -1,11 +1,12 @@
 //! `rivet state copy`: a config's SQLite state into an empty PostgreSQL state, every table, in one transaction, each table's row count checked before the commit.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::path::Path;
 
 use rusqlite::types::ValueRef;
 
 use crate::error::Result;
-use crate::state::migrations;
 
 /// Tables a copy never carries: each backend's own schema version, and leases of live processes.
 const NOT_COPIED: &[&str] = &["schema_version", "rivet_schema_version", "state_lease"];
@@ -24,7 +25,7 @@ pub fn endpoints(
     config: &str,
     to: Option<crate::secret::Secret>,
 ) -> Result<(std::path::PathBuf, crate::secret::Secret)> {
-    endpoints_in(config, to, crate::state::state_url_var())
+    endpoints_in(config, to, super::state_url_var())
 }
 
 /// [`endpoints`] over the value of `RIVET_STATE_URL`.
@@ -36,7 +37,7 @@ fn endpoints_in(
     let target = match to {
         Some(url) => url,
         None => match env.as_ref() {
-            Some(url) if crate::state::postgres_state_url(url.expose())?.is_some() => url.clone(),
+            Some(url) if super::postgres_state_url(url.expose())?.is_some() => url.clone(),
             _ => crate::rivet_bail!(
                 crate::error::codes::STATE_COPY_TARGET_MISSING,
                 "`rivet state copy` needs the PostgreSQL state to copy into: pass \
@@ -44,7 +45,7 @@ fn endpoints_in(
             ),
         },
     };
-    if crate::state::postgres_state_url(target.expose())?.is_none() {
+    if super::postgres_state_url(target.expose())?.is_none() {
         crate::rivet_bail!(
             crate::error::codes::STATE_COPY_TARGET_MISSING,
             "`--to` names a SQLite state; `rivet state copy` copies into a PostgreSQL state \
@@ -53,8 +54,8 @@ fn endpoints_in(
     }
     let source = env
         .as_ref()
-        .and_then(|url| crate::state::sqlite_state_path(url.expose(), config))
-        .unwrap_or_else(|| crate::state::config_dir_of(config).join(crate::state::STATE_DB_NAME));
+        .and_then(|url| super::sqlite_state_path(url.expose(), config))
+        .unwrap_or_else(|| super::config_dir_of(config).join(super::STATE_DB_NAME));
     Ok((source, target))
 }
 
@@ -96,7 +97,7 @@ pub fn done_note(
 
 /// Copy the SQLite state at `source` into the PostgreSQL state at `target_url`, which must hold no rows.
 pub fn copy_sqlite_to_postgres(source: &Path, target_url: &str) -> Result<CopyReport> {
-    if crate::state::state_file_rows(source)? == 0 {
+    if super::state_file_rows(source)? == 0 {
         crate::rivet_bail!(
             crate::error::codes::STATE_COPY_SOURCE_EMPTY,
             "`{}` holds no state to copy (no cursor and no run): name the config whose \
@@ -105,11 +106,11 @@ pub fn copy_sqlite_to_postgres(source: &Path, target_url: &str) -> Result<CopyRe
         );
     }
     let from = in_memory_copy(source)?;
-    migrations::migrate(&from)?;
-    drop(crate::state::StateStore::open_at_ref(
-        &crate::state::StateRef::Postgres(target_url.into()),
-    )?);
-    let mut client = crate::state::connect_pg(target_url)?;
+    super::migrations::migrate(&from)?;
+    drop(super::StateStore::open_at_ref(&super::StateRef::Postgres(
+        target_url.into(),
+    ))?);
+    let mut client = super::connect_pg(target_url)?;
     let mut tx = client.transaction().map_err(|e| pg_failed("begin", &e))?;
     let tables = sqlite_tables(&from)?;
     refuse_a_target_with_rows(&mut tx, target_url)?;
@@ -134,7 +135,8 @@ fn in_memory_copy(source: &Path) -> Result<rusqlite::Connection> {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
             | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
             | rusqlite::OpenFlags::SQLITE_OPEN_URI,
-    )?;
+    )
+    .or_code(&codes::STATE_BACKEND_FAILED)?;
     mem.execute("ATTACH DATABASE ?1 AS src", [read_only_uri(source)])
         .map_err(read_failed)?;
     let objects: Vec<(String, String, String)> = {
@@ -163,7 +165,7 @@ fn in_memory_copy(source: &Path) -> Result<rusqlite::Connection> {
     if seeded!(
         "state-copy-reads-the-path-as-a-uri",
         false,
-        !crate::state::state_rows(&mem).is_ok_and(|n| n > 0)
+        !super::state_rows(&mem).is_ok_and(|n| n > 0)
     ) {
         crate::rivet_bail!(
             crate::error::codes::STATE_COPY_SOURCE_EMPTY,
@@ -192,13 +194,17 @@ fn read_only_uri(path: &Path) -> String {
 
 /// The state tables of a SQLite state, in name order.
 fn sqlite_tables(conn: &rusqlite::Connection) -> Result<Vec<String>> {
-    let mut stmt = conn.prepare(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
+    let mut stmt = conn
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
          ORDER BY name",
-    )?;
+        )
+        .or_code(&codes::STATE_BACKEND_FAILED)?;
     let names = stmt
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+        .query_map([], |r| r.get::<_, String>(0))
+        .or_code(&codes::STATE_BACKEND_FAILED)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .or_code(&codes::STATE_BACKEND_FAILED)?;
     Ok(names
         .into_iter()
         .filter(|n| !NOT_COPIED.contains(&n.as_str()))
@@ -254,10 +260,11 @@ fn copy_table(
     tx: &mut postgres::Transaction<'_>,
     table: &str,
 ) -> Result<u64> {
-    let source_rows: i64 =
-        from.query_row(&format!("SELECT COUNT(*) FROM \"{table}\""), [], |r| {
+    let source_rows: i64 = from
+        .query_row(&format!("SELECT COUNT(*) FROM \"{table}\""), [], |r| {
             r.get(0)
-        })?;
+        })
+        .or_code(&codes::STATE_BACKEND_FAILED)?;
     let target = target_columns(tx, table)?;
     let source = sqlite_columns(from, table)?;
     if target.is_empty() {
@@ -271,11 +278,13 @@ fn copy_table(
         match target.iter().find(|c| &c.name == name) {
             Some(c) => columns.push(c),
             None => {
-                let filled: i64 = from.query_row(
-                    &format!("SELECT COUNT(*) FROM \"{table}\" WHERE \"{name}\" IS NOT NULL"),
-                    [],
-                    |r| r.get(0),
-                )?;
+                let filled: i64 = from
+                    .query_row(
+                        &format!("SELECT COUNT(*) FROM \"{table}\" WHERE \"{name}\" IS NOT NULL"),
+                        [],
+                        |r| r.get(0),
+                    )
+                    .or_code(&codes::STATE_BACKEND_FAILED)?;
                 if filled > 0 {
                     return Err(no_place(table, &format!("column `{name}`")));
                 }
@@ -287,13 +296,20 @@ fn copy_table(
         .map(|c| format!("\"{}\"", c.name))
         .collect::<Vec<_>>()
         .join(", ");
-    let mut stmt = from.prepare(&format!("SELECT {list} FROM \"{table}\""))?;
-    let mut rows = stmt.query([])?;
+    let mut stmt = from
+        .prepare(&format!("SELECT {list} FROM \"{table}\""))
+        .or_code(&codes::STATE_BACKEND_FAILED)?;
+    let mut rows = stmt.query([]).or_code(&codes::STATE_BACKEND_FAILED)?;
     let mut batch: Vec<Option<String>> = Vec::new();
     let mut copied = 0u64;
-    while let Some(row) = rows.next()? {
+    while let Some(row) = rows.next().or_code(&codes::STATE_BACKEND_FAILED)? {
         for (i, c) in columns.iter().enumerate() {
-            batch.push(text_of(row.get_ref(i)?, &c.cast, table, &c.name)?);
+            batch.push(text_of(
+                row.get_ref(i).or_code(&codes::STATE_BACKEND_FAILED)?,
+                &c.cast,
+                table,
+                &c.name,
+            )?);
         }
         if batch.len() == BATCH * columns.len() {
             copied += insert(tx, table, &list, &columns, &batch)?;
@@ -349,10 +365,14 @@ fn target_columns(tx: &mut postgres::Transaction<'_>, table: &str) -> Result<Vec
 
 /// The columns of a SQLite table, in their order.
 fn sqlite_columns(conn: &rusqlite::Connection, table: &str) -> Result<Vec<String>> {
-    let mut stmt = conn.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))?;
+    let mut stmt = conn
+        .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+        .or_code(&codes::STATE_BACKEND_FAILED)?;
     let names = stmt
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+        .query_map([], |r| r.get::<_, String>(0))
+        .or_code(&codes::STATE_BACKEND_FAILED)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .or_code(&codes::STATE_BACKEND_FAILED)?;
     Ok(names)
 }
 
@@ -446,12 +466,13 @@ fn resume_sequences(
 
 /// A PostgreSQL failure during the copy; nothing was committed.
 fn pg_failed(what: &str, e: &postgres::Error) -> anyhow::Error {
-    crate::error::coded(
+    crate::error::coded_from(
         crate::error::codes::STATE_BACKEND_FAILED,
         format!(
             "state copy: {what}: {}; nothing was committed",
-            crate::state::pg_detail(e)
+            super::pg_detail(e)
         ),
+        e,
     )
 }
 
@@ -529,7 +550,7 @@ mod tests {
         const MARK: &str = "rivet_state_url_child_marker";
         if std::env::args().any(|a| a == MARK) {
             assert_eq!(
-                crate::state::state_url_var()
+                super::super::state_url_var()
                     .as_ref()
                     .map(crate::secret::Secret::expose),
                 Some("postgresql://u@h/db")

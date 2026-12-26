@@ -1,12 +1,14 @@
 //! The `_id` BSON types a keyed MongoDB CDC collection has delivered, persisted in the checkpoint.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use mongodb::bson::{Bson, Document, doc};
 
+use super::{MongoSession, id_bracket};
 use crate::error::Result;
 use crate::source::cdc::Position;
-use crate::source::mongo::{MongoSession, id_bracket};
 use crate::types::TypeFidelity;
 
 /// The checkpoint key holding the seen `_id` brackets per collection.
@@ -195,8 +197,16 @@ pub(crate) fn id_span_on(
         .database(session.db())
         .collection::<Document>(collection);
     session.block_on(async {
-        let lo = coll.find_one(doc! {}).sort(doc! { "_id": 1 }).await?;
-        let hi = coll.find_one(doc! {}).sort(doc! { "_id": -1 }).await?;
+        let lo = coll
+            .find_one(doc! {})
+            .sort(doc! { "_id": 1 })
+            .await
+            .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        let hi = coll
+            .find_one(doc! {})
+            .sort(doc! { "_id": -1 })
+            .await
+            .or_code(&codes::SOURCE_QUERY_FAILED)?;
         Ok::<_, anyhow::Error>(lo.zip(hi))
     })
 }

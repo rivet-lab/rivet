@@ -92,7 +92,7 @@ fn skip_ws(b: &[u8], i: &mut usize) {
 }
 
 fn literal(b: &[u8], i: &mut usize, word: &[u8]) -> bool {
-    let hit = b[*i..].starts_with(word);
+    let hit = b.get(*i..).is_some_and(|tail| tail.starts_with(word));
     if hit {
         *i += word.len();
     }
@@ -162,10 +162,7 @@ fn hex4(b: &[u8], i: &mut usize) -> Option<u32> {
 fn unicode_escape(b: &[u8], i: &mut usize) -> bool {
     match hex4(b, i) {
         Some(0xD800..=0xDBFF) => {
-            b[*i..].starts_with(b"\\u") && {
-                *i += 2;
-                matches!(hex4(b, i), Some(0xDC00..=0xDFFF))
-            }
+            literal(b, i, b"\\u") && { matches!(hex4(b, i), Some(0xDC00..=0xDFFF)) }
         }
         Some(0xDC00..=0xDFFF) | None => false,
         Some(_) => true,
@@ -203,7 +200,7 @@ fn string(b: &[u8], i: &mut usize) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::source::json_text::is_json_text;
+    use super::is_json_text;
     use proptest::prelude::*;
 
     /// serde_json's verdict with a number past f64 read as the number it is: the error stops serde at the number and hides what follows.

@@ -2,7 +2,7 @@
 
 use crate::error::Result;
 
-use crate::types::{ColumnOverrides, RivetType, TypeFidelity, TypeMapping};
+use super::{ColumnOverrides, RivetType, TypeFidelity, TypeMapping};
 
 /// #32 (column-applicability): downgrade every overridden column whose override *narrows* what the source holds to [`TypeFidelity::Lossy`]: a decimal that loses digits, a time type that keeps fewer fraction digits than a result column finer than a microsecond.
 pub fn downgrade_narrowing_overrides(

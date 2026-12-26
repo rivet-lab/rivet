@@ -1,10 +1,11 @@
 //! The PostgreSQL client dial, shared by the source engines and the state store.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use postgres::{Client, NoTls};
 
+use super::tls::build_native_tls;
 use crate::config::TlsConfig;
-use crate::config::dial;
-use crate::config::dial::tls::build_native_tls;
 use crate::error::Result;
 
 /// `url` as a `postgres::Config` with `ssl_mode(Require)` forced over the URL's own `sslmode`, so an enforced `tls:` block always reaches its connector.
@@ -43,7 +44,7 @@ fn connect_with(
     tls: Option<&TlsConfig>,
     set: impl FnOnce(&mut postgres::Config),
 ) -> Result<Client> {
-    dial::require_tls_or_loopback(url, tls)?;
+    super::require_tls_or_loopback(url, tls)?;
     if seeded!("postgres-dial-runtime-unwrapped", false, true) {
         require_a_runtime(
             tokio::runtime::Builder::new_current_thread()
@@ -57,9 +58,12 @@ fn connect_with(
             let make_tls = postgres_native_tls::MakeTlsConnector::new(connector);
             let mut config = pg_config_ssl_forced(url)?;
             set(&mut config);
-            config
-                .connect(make_tls)
-                .map_err(|e| dial::describe_connect_error(url, e.into()))
+            config.connect(make_tls).map_err(|e| {
+                crate::config::dial::describe_connect_error(
+                    url,
+                    anyhow::Error::surfaced(&codes::SOURCE_CONNECT_FAILED, e),
+                )
+            })
         }
         _ => url
             .parse::<postgres::Config>()
@@ -67,14 +71,21 @@ fn connect_with(
                 set(&mut config);
                 config.connect(NoTls)
             })
-            .map_err(|e| dial::describe_connect_error(url, e.into())),
+            .map_err(|e| {
+                crate::config::dial::describe_connect_error(
+                    url,
+                    anyhow::Error::surfaced(&codes::SOURCE_CONNECT_FAILED, e),
+                )
+            }),
     }?;
     if seeded!("session-set-on-a-pooled-connection", true, false) {
         let mut client = client;
-        client.batch_execute(
-            "SET TimeZone = 'UTC'; SET DateStyle = 'ISO, MDY'; \
+        client
+            .batch_execute(
+                "SET TimeZone = 'UTC'; SET DateStyle = 'ISO, MDY'; \
              SET IntervalStyle = 'postgres'; SET bytea_output = 'hex'",
-        )?;
+            )
+            .or_code(&codes::SOURCE_CONNECT_FAILED)?;
         return Ok(client);
     }
     Ok(client)
@@ -82,18 +93,16 @@ fn connect_with(
 
 /// The environment stop for a process that cannot start a runtime, read off a probe build: `postgres::Config::connect` unwraps its own runtime build (postgres 0.19 `src/config.rs`), so an `EMFILE` there would abort the process instead of failing with a code.
 fn require_a_runtime(built: std::io::Result<tokio::runtime::Runtime>) -> Result<()> {
-    dial::driver_runtime("postgres", built).map(drop)
+    super::driver_runtime("postgres", built).map(drop)
 }
 
 #[cfg(test)]
 mod runtime_tests {
-    use crate::config::dial::postgres;
-
     /// A process out of descriptors is refused by the source-runtime code before the driver can unwrap its own runtime build; a runtime that builds lets the dial go on.
     #[test]
     fn a_dial_refuses_by_code_when_the_process_cannot_start_a_runtime() {
         let emfile = std::io::Error::from_raw_os_error(24);
-        let err = postgres::require_a_runtime(Err(emfile)).unwrap_err();
+        let err = super::require_a_runtime(Err(emfile)).unwrap_err();
         assert_eq!(
             crate::error::error_code(&err),
             Some("RIVET_SOURCE_RUNTIME_UNAVAILABLE")
@@ -109,13 +118,13 @@ mod runtime_tests {
             crate::error::classify_exit(&err)
         );
         let rt = tokio::runtime::Builder::new_current_thread().build();
-        assert!(postgres::require_a_runtime(rt).is_ok());
+        assert!(super::require_a_runtime(rt).is_ok());
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::config::dial::postgres::pg_config_ssl_forced;
+    use super::pg_config_ssl_forced;
 
     /// Under an enforced `tls:` block every `sslmode` the URL names comes out as Require, and a malformed URL is a parse error.
     #[test]
@@ -150,12 +159,9 @@ mod tests {
             accept_invalid_certs: false,
             accept_invalid_hostnames: false,
         };
-        let err = crate::config::dial::postgres::connect_client(
-            "postgresql://u:p@127.0.0.1:1/db",
-            Some(&off),
-        )
-        .err()
-        .expect("nothing listens on port 1");
+        let err = super::connect_client("postgresql://u:p@127.0.0.1:1/db", Some(&off))
+            .err()
+            .expect("nothing listens on port 1");
         let shown = format!("{err:#}");
         assert_eq!(
             shown.split(" \u{2014} ").next(),
@@ -197,7 +203,7 @@ mod tests {
         };
         let url = format!("postgresql://u:p@127.0.0.1:{port}/db");
         assert!(
-            crate::config::dial::postgres::connect_client(&url, Some(&on)).is_err(),
+            super::connect_client(&url, Some(&on)).is_err(),
             "the server declined TLS"
         );
         assert_eq!(

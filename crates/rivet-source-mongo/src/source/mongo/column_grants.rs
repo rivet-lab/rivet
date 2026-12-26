@@ -5,10 +5,9 @@ use std::collections::{BTreeMap, HashMap};
 use futures_util::TryStreamExt;
 use mongodb::bson::{Bson, Document, doc};
 
+use super::MongoSession;
 use crate::error::{Result, codes};
 use crate::source::cdc::ReadableColumns;
-use crate::source::mongo;
-use crate::source::mongo::MongoSession;
 
 /// What `columns_from: grants` guarantees on MongoDB, said once at `rivet check` and at the start of a change-stream run.
 pub(crate) const BOUNDARY: &str = "columns_from: grants - MongoDB has no column privileges: the fields an \
@@ -163,14 +162,14 @@ pub(crate) fn readable_columns_of_view(
         Ok::<_, mongodb::error::Error>(rows)
     });
     let listed = listed.map_err(|e| {
-        if mongo::not_allowed(&e) {
+        if super::not_allowed(&e) {
             refusal(
                 db,
                 base,
                 "could not list the views of this database: the account lacks `listCollections` on it",
             )
         } else {
-            anyhow::Error::new(e).context(format!(
+            anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e).context(format!(
                 "listing the views of MongoDB collection `{db}.{base}` failed"
             ))
         }
@@ -259,7 +258,8 @@ fn auth_info(session: &MongoSession) -> Result<Document> {
                 .await
         })
         .map_err(|e| {
-            anyhow::Error::new(e).context("reading the privileges of the MongoDB connection failed")
+            anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
+                .context("reading the privileges of the MongoDB connection failed")
         })?;
     Ok(reply.get_document("authInfo").cloned().unwrap_or_default())
 }

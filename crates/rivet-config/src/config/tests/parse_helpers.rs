@@ -1,6 +1,6 @@
 //! Tests for placeholder/env-var resolution and `parse_file_size`.
 
-use crate::config::tests::*;
+use super::*;
 
 #[test]
 fn resolve_vars_multiple_vars_in_one_string() {

@@ -15,12 +15,6 @@ use crate::source::cdc::{
 use crate::source::engine_interface::{
     CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, KeyRange, RecordedKeyTypes,
 };
-use crate::source::mongo;
-use crate::source::mongo::cdc;
-use crate::source::mongo::column_grants;
-use crate::source::mongo::id_types;
-use crate::source::mongo::init;
-use crate::source::mongo::preflight;
 use crate::source::preflight::{ExportProbe, ProbedSource};
 
 /// The MongoDB engine, as the shared source code asks it.
@@ -36,7 +30,7 @@ impl EngineInterface for MongoEngine {
     }
 
     fn init(&self) -> crate::source::init::InitEngine {
-        init::answers()
+        super::init::answers()
     }
 
     fn connect(
@@ -45,11 +39,11 @@ impl EngineInterface for MongoEngine {
         tls: Option<&TlsConfig>,
         mongo: Option<&MongoConfig>,
     ) -> Result<Box<dyn Source>> {
-        Ok(Box::new(mongo::MongoSource::connect(url, tls, mongo)?))
+        Ok(Box::new(super::MongoSource::connect(url, tls, mongo)?))
     }
 
     fn columns_from_grants_boundary(&self) -> &'static str {
-        column_grants::BOUNDARY
+        super::column_grants::BOUNDARY
     }
 
     fn resolve_column_grants(
@@ -60,7 +54,7 @@ impl EngineInterface for MongoEngine {
         _declared: &HashMap<String, Vec<String>>,
         _capture_instance: Option<&str>,
     ) -> Result<ColumnGrants> {
-        column_grants::resolve_for_tables(url, tls, tables).map(std::sync::Arc::new)
+        super::column_grants::resolve_for_tables(url, tls, tables).map(std::sync::Arc::new)
     }
 
     fn column_denied_by_server(&self, _err: &anyhow::Error) -> Option<String> {
@@ -76,9 +70,9 @@ impl EngineInterface for MongoEngine {
         _capture_instance: Option<&str>,
         columns_from_grants: bool,
     ) -> Result<()> {
-        cdc::refuse_a_standalone(url, tls)?;
+        crate::source::mongo::cdc::refuse_an_unreadable_log(url, tls)?;
         if columns_from_grants {
-            column_grants::resolve_for_tables(url, tls, tables).map(|_| ())
+            super::column_grants::resolve_for_tables(url, tls, tables).map(|_| ())
         } else {
             Ok(())
         }
@@ -86,7 +80,7 @@ impl EngineInterface for MongoEngine {
 
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
         ensure_checkpoint_anchor(SourceType::Mongo, anchor.checkpoint, anchor.prior, |ckpt| {
-            cdc::pin_checkpoint_at_current(anchor.url, anchor.tls, ckpt)
+            super::cdc::pin_checkpoint_at_current(anchor.url, anchor.tls, ckpt)
         })
     }
 
@@ -99,7 +93,7 @@ impl EngineInterface for MongoEngine {
     fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()> {
         let position = at.checkpoint.map(Position::load).transpose()?.flatten();
         position.map_or(Ok(()), |position| {
-            cdc::refuse_a_removed_capture(at.url, at.tls, &position, at.tables)
+            super::cdc::refuse_a_removed_capture(at.url, at.tls, &position, at.tables)
         })
     }
 
@@ -118,7 +112,7 @@ impl EngineInterface for MongoEngine {
             Position::load(std::path::Path::new(p))?;
         }
         Ok(Box::new(
-            cdc::MongoChangeStream::open(
+            super::cdc::MongoChangeStream::open(
                 url,
                 cfg.tls.as_ref(),
                 cfg.checkpoint.as_deref(),
@@ -129,7 +123,7 @@ impl EngineInterface for MongoEngine {
                 opts.resolved_grants.as_deref(),
             )
             .map_err(|e| {
-                if cdc::error_names_its_own_cause(&e) {
+                if super::cdc::error_names_its_own_cause(&e) {
                     e
                 } else {
                     with_setup_hint(e, MONGO_CDC_HINT)
@@ -144,7 +138,7 @@ impl EngineInterface for MongoEngine {
         collection: &str,
     ) -> Result<()> {
         let checkpoint = checkpoint.map(|raw| resolve_checkpoint(raw, config_dir));
-        id_types::persisted(checkpoint.as_deref())?.refuse_if_mixed(collection)
+        super::id_types::persisted(checkpoint.as_deref())?.refuse_if_mixed(collection)
     }
 
     fn cdc_baseline_reads(
@@ -163,7 +157,7 @@ impl EngineInterface for MongoEngine {
     }
 
     fn cdc_keyed_tables(&self, config: &Config, export: &ExportConfig) -> Vec<String> {
-        id_types::keyed_tables(config, export)
+        super::id_types::keyed_tables(config, export)
     }
 
     fn recorded_cdc_key_types(
@@ -171,7 +165,7 @@ impl EngineInterface for MongoEngine {
         checkpoint: Option<&Path>,
         keyed: &[String],
     ) -> Result<Box<dyn RecordedKeyTypes>> {
-        let known = id_types::persisted(checkpoint)?;
+        let known = super::id_types::persisted(checkpoint)?;
         keyed
             .iter()
             .try_for_each(|collection| known.refuse_if_mixed(collection))?;
@@ -187,7 +181,7 @@ impl EngineInterface for MongoEngine {
         tls: Option<&TlsConfig>,
         collection: &str,
     ) -> Result<Option<String>> {
-        mongo::MongoSession::connect(url, tls)?.collection_incarnation(collection)
+        super::MongoSession::connect(url, tls)?.collection_incarnation(collection)
     }
 
     fn split_key_ranges(
@@ -199,7 +193,7 @@ impl EngineInterface for MongoEngine {
         parallel: usize,
     ) -> Result<Vec<Box<dyn KeyRange>>> {
         let mut probe =
-            mongo::MongoSource::connect(url, source.tls.as_ref(), source.mongo.as_ref())?;
+            super::MongoSource::connect(url, source.tls.as_ref(), source.mongo.as_ref())?;
         if let Some(incarnation) = incarnation {
             probe.pin_incarnation(collection, incarnation);
         }
@@ -221,7 +215,7 @@ impl EngineInterface for MongoEngine {
     }
 
     fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>> {
-        Ok(preflight::open(source))
+        Ok(super::preflight::open(source))
     }
 
     fn refuse_uncapturable_cdc_tables(
@@ -235,11 +229,11 @@ impl EngineInterface for MongoEngine {
 
     fn readable_columns(
         &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
-        _tables: &[String],
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
     ) -> Result<HashMap<String, ReadableColumns>> {
-        Ok(HashMap::new())
+        crate::source::mongo::column_grants::resolve_for_tables(url, tls, tables)
     }
 
     fn capture_instance_relation(
@@ -254,15 +248,15 @@ impl EngineInterface for MongoEngine {
 
 /// The `_id` types a checkpoint records for the keyed collections of a run.
 struct KnownIdTypes {
-    known: id_types::IdTypes,
+    known: super::id_types::IdTypes,
     keyed: Vec<String>,
 }
 
 impl RecordedKeyTypes for KnownIdTypes {
     fn refuse_mixed_on_source(self: Box<Self>, url: &str, tls: Option<&TlsConfig>) -> Result<()> {
-        let session = mongo::MongoSession::connect(url, tls)?;
-        id_types::guard_keyed(self.known, &self.keyed, |c| {
-            id_types::id_span_on(&session, c)
+        let session = super::MongoSession::connect(url, tls)?;
+        super::id_types::guard_keyed(self.known, &self.keyed, |c| {
+            super::id_types::id_span_on(&session, c)
         })
         .map(|_| ())
     }
@@ -279,7 +273,7 @@ struct IdRange {
 
 impl KeyRange for IdRange {
     fn open(self: Box<Self>, url: &str) -> Result<Box<dyn Source>> {
-        let src = mongo::MongoSource::connect(url, self.tls.as_ref(), self.mongo.as_ref())?
+        let src = super::MongoSource::connect(url, self.tls.as_ref(), self.mongo.as_ref())?
             .with_id_range(self.lo, self.hi);
         Ok(Box::new(seeded!(
             "mongo-parallel-worker-pins-its-own-uuid",
@@ -293,17 +287,16 @@ impl KeyRange for IdRange {
 mod load_probe_tests {
     use super::*;
 
-    /// A MongoDB source reads no grants and names no capture-instance relation.
+    /// A MongoDB source that cannot be reached refuses the grants read and names no capture-instance relation.
     #[test]
     fn the_load_probe_answers_of_this_engine() {
-        let readable = MongoEngine
+        MongoEngine
             .readable_columns(
                 "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300",
                 None,
                 &["t".to_string()],
             )
-            .expect("a MongoDB source reads no grants");
-        assert!(readable.is_empty(), "{readable:?}");
+            .expect_err("the grants are read from the server");
         assert!(
             MongoEngine
                 .capture_instance_relation(

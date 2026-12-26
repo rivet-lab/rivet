@@ -1,7 +1,6 @@
 //! Offline replay harness for the strategy-decision logic — the **first-init anchor**.
 
-use crate::init::yaml_scaffold;
-use crate::init::{TableInfo, TableStrategy as _};
+use super::{TableInfo, TableStrategy as _};
 
 /// The strategy `rivet init` would scaffold for `info`, as a compact label.
 pub(crate) fn scaffold_strategy(info: &TableInfo) -> String {
@@ -27,7 +26,7 @@ pub(crate) fn scaffold_full(info: &TableInfo, engine: crate::config::SourceType)
                 Some(pk) => format!("keyset({pk}, size={size}, parallel=1, checkpoint)"),
                 None => {
                     let col = info.best_chunk_column().unwrap_or("id");
-                    let p = yaml_scaffold::suggest_parallel(
+                    let p = super::yaml_scaffold::suggest_parallel(
                         info.row_estimate,
                         info.avg_row_bytes(),
                         engine,

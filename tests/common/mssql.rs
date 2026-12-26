@@ -11,14 +11,14 @@ use tiberius::{AuthMethod, Client, Config, EncryptionLevel};
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
-use crate::common::need::{self, Sole};
-use crate::common::unique_name;
+use super::need::{self, Sole};
+use super::unique_name;
 use rivet::config::SourceType;
 
 /// Connect to a SQL Server instance on `port` — `:1433` is the shared `mssql`
 /// service, `:1434` is the CDC-configured `mssql-cdc` (cdc profile).
 async fn try_connect_at(port: u16) -> Result<Client<Compat<TcpStream>>, String> {
-    crate::common::drove(SourceType::Mssql);
+    super::drove(SourceType::Mssql);
     let mut config = Config::new();
     config.host("127.0.0.1");
     config.port(port);
@@ -475,7 +475,7 @@ fn seed_mssql_numeric_table_at(port: u16, row_count: i64) -> MssqlTable {
                 }
                 sql.push_str(&format!(
                     "({i}, 'row_{i}', {:.2}, DATEADD(SECOND, -{}, SYSUTCDATETIME()))",
-                    crate::common::f64_of(i) * 1.5,
+                    super::f64_of(i) * 1.5,
                     row_count - i
                 ));
             }
@@ -566,7 +566,7 @@ pub fn mssql_seed_one_transaction_wide(
     pad: usize,
 ) {
     let (lo, hi) = (*ids.start(), *ids.end());
-    let n = hi.saturating_sub(lo) + 1;
+    let n = hi - lo + 1;
     mssql_cdc_exec(&format!(
         "INSERT INTO dbo.{table} (id, v, pad) \
          SELECT {lo} + q.n - 1, {lo} + q.n - 1, REPLICATE(CAST('x' AS VARCHAR(MAX)), {pad}) \
@@ -604,6 +604,16 @@ pub fn enable_cdc(table: &str, ci: &str) {
 
 const HAS_A_MAX_LSN: &str = "SELECT CASE WHEN sys.fn_cdc_get_max_lsn() IS NULL THEN 0 ELSE 1 END";
 
+/// Create the one-column table `dbo.{table}` with its capture instance, unless it is there.
+fn capture_a_row_counter(table: &str) {
+    mssql_cdc_exec(&format!(
+        "IF OBJECT_ID('dbo.{table}') IS NULL BEGIN \
+         CREATE TABLE dbo.{table} (id INT IDENTITY PRIMARY KEY); \
+         EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', @source_name=N'{table}', \
+         @role_name=NULL, @capture_instance=N'dbo_{table}'; END"
+    ));
+}
+
 /// Block until the database has a max LSN: for some seconds after CDC is first enabled, until the capture job's first scan, it has none and a baseline is refused.
 pub fn wait_for_a_max_lsn() {
     let asked = std::time::Instant::now();
@@ -617,13 +627,7 @@ pub fn wait_for_a_max_lsn() {
         if waited > std::time::Duration::from_secs(15) {
             if !warmed {
                 resume_capture_job();
-                mssql_cdc_exec(
-                    "IF OBJECT_ID('dbo.rivet_cdc_warm') IS NULL BEGIN \
-                     CREATE TABLE dbo.rivet_cdc_warm (id INT IDENTITY PRIMARY KEY); \
-                     EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', \
-                     @source_name=N'rivet_cdc_warm', @role_name=NULL, \
-                     @capture_instance=N'dbo_rivet_cdc_warm'; END",
-                );
+                capture_a_row_counter("rivet_cdc_warm");
                 warmed = true;
             }
             mssql_cdc_exec("INSERT INTO dbo.rivet_cdc_warm DEFAULT VALUES");
@@ -652,21 +656,52 @@ const CAPTURE_JOB_RUNNING: &str = "SELECT COUNT(*) FROM msdb.dbo.sysjobactivity 
        AND ja.start_execution_date IS NOT NULL \
        AND ja.stop_execution_date IS NULL";
 
-/// The `mssql-cdc` database's one capture job held stopped; dropping it starts the job again.
-pub struct CaptureJobStalled(std::time::Instant);
+/// The `mssql-cdc` database's one capture job held stopped, beside a captured table that keeps the cleanup job from emptying the LSN map; dropping it starts the job again.
+pub struct CaptureJobStalled {
+    since: std::time::Instant,
+    _oldest: super::rig::MssqlCdcTable,
+}
+
+/// A captured table the capture job has reached: the cleanup job keeps every LSN from its start on, so the max LSN outlives a stalled capture.
+fn a_reached_capture_instance() -> super::rig::MssqlCdcTable {
+    let table = super::unique_name("rivet_cdc_stalled");
+    let ci = format!("dbo_{table}");
+    let held = super::rig::MssqlCdcTable {
+        table: table.clone(),
+        ci: ci.clone(),
+    };
+    capture_a_row_counter(&table);
+    wait_for_a_max_lsn();
+    resume_capture_job();
+    let asked = std::time::Instant::now();
+    while mssql_cdc_query_i64(&format!(
+        "SELECT COUNT(*) FROM cdc.change_tables \
+         WHERE capture_instance = N'{ci}' AND start_lsn <= sys.fn_cdc_get_max_lsn()"
+    )) == 0
+    {
+        assert!(
+            asked.elapsed() < std::time::Duration::from_secs(60),
+            "fixture: the capture job did not reach {ci} within 60s"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    held
+}
 
 /// Stop the capture job of the server the cell holds alone and keep the Agent from restarting it.
 pub fn stall_capture_job(_alone: &Sole<need::MssqlCdc>) -> CaptureJobStalled {
-    enable_cdc_db();
-    wait_for_a_max_lsn();
-    let stalled = CaptureJobStalled(std::time::Instant::now());
+    let oldest = a_reached_capture_instance();
+    let stalled = CaptureJobStalled {
+        since: std::time::Instant::now(),
+        _oldest: oldest,
+    };
     mssql_cdc_try_exec(
         "EXEC msdb.dbo.sp_update_job @job_name = N'cdc.rivet_capture', @enabled = 0",
     );
     while mssql_cdc_query_i64(CAPTURE_JOB_RUNNING) > 0 {
         mssql_cdc_try_exec("EXEC sys.sp_cdc_stop_job @job_type = N'capture'");
         assert!(
-            stalled.0.elapsed() < std::time::Duration::from_secs(60),
+            stalled.since.elapsed() < std::time::Duration::from_secs(60),
             "fixture: the capture job did not stop within 60s"
         );
         std::thread::sleep(std::time::Duration::from_millis(250));
@@ -684,7 +719,7 @@ pub fn resume_capture_job() {
 
 impl Drop for CaptureJobStalled {
     fn drop(&mut self) {
-        let stalled = self.0.elapsed();
+        let stalled = self.since.elapsed();
         resume_capture_job();
         if std::thread::panicking() {
             return;

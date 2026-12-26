@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::error::Result;
 
-use crate::state::StateStore;
+use super::StateStore;
 
 /// One column whose observed max byte length grew beyond the configured threshold.
 pub struct ShapeWarning {

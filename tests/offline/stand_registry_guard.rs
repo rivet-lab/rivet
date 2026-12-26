@@ -8,8 +8,8 @@ pub(crate) mod env;
 pub(crate) use driven::{drove, reach_second_service};
 #[path = "../common/registry.rs"]
 mod registry;
-use crate::need::ENTRIES;
-use crate::{need, stand};
+use super::need::ENTRIES;
+use super::{need, stand};
 
 use std::path::Path;
 

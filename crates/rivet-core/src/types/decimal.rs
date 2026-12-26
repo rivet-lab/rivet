@@ -5,9 +5,7 @@ use arrow::datatypes::i256;
 /// Format a scaled `Decimal128` value as exact decimal text (no float).
 pub fn scaled_i128_to_decimal_str(value: i128, scale: i8) -> String {
     if scale < 0 {
-        #[expect(clippy::as_conversions)]
-        let factor = 10i128.pow(scale.unsigned_abs() as u32);
-        return (value * factor).to_string();
+        return crate::types::decimal_plain(value, scale);
     }
     #[expect(clippy::as_conversions)]
     let scale_u = scale as u32;
@@ -34,11 +32,9 @@ pub fn decimal_str_to_scaled_i128(s: &str, scale: i8) -> Option<i128> {
         return None;
     }
 
-    let negative = s.starts_with('-');
-    let s = if negative {
-        &s[1..]
-    } else {
-        s.trim_start_matches('+')
+    let (negative, s) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s.trim_start_matches('+')),
     };
 
     if scale < 0 {
@@ -62,11 +58,7 @@ pub fn decimal_str_to_scaled_i128(s: &str, scale: i8) -> Option<i128> {
     #[expect(clippy::as_conversions)]
     let scale_u = scale as u32;
 
-    let (int_part, frac_part) = if let Some(dot) = s.find('.') {
-        (&s[..dot], &s[dot + 1..])
-    } else {
-        (s, "")
-    };
+    let (int_part, frac_part) = s.split_once('.').unwrap_or((s, ""));
 
     let int_val: i128 = if int_part.is_empty() {
         0
@@ -113,11 +105,9 @@ pub fn decimal_str_to_scaled_i256(s: &str, scale: i8) -> Option<i256> {
     if s.is_empty() {
         return None;
     }
-    let negative = s.starts_with('-');
-    let s = if negative {
-        &s[1..]
-    } else {
-        s.trim_start_matches('+')
+    let (negative, s) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s.trim_start_matches('+')),
     };
 
     if scale < 0 {
@@ -130,10 +120,7 @@ pub fn decimal_str_to_scaled_i256(s: &str, scale: i8) -> Option<i256> {
 
     #[expect(clippy::as_conversions)]
     let scale_u = scale as u32;
-    let (int_part, frac_part) = match s.find('.') {
-        Some(dot) => (&s[..dot], &s[dot + 1..]),
-        None => (s, ""),
-    };
+    let (int_part, frac_part) = s.split_once('.').unwrap_or((s, ""));
     let int_val = if int_part.is_empty() {
         i256::ZERO
     } else {
@@ -238,10 +225,9 @@ pub const F64_DECIMAL_DIGITS: u8 = 15;
 /// The sign, significant digits and base-10 exponent of the leading digit of plain or `e` decimal text; `None` for any other text.
 fn decimal_parts(s: &str) -> Option<(bool, String, i64)> {
     let s = s.trim();
-    let (neg, s) = match s.as_bytes().first()? {
-        b'-' => (true, &s[1..]),
-        b'+' => (false, &s[1..]),
-        _ => (false, s),
+    let (neg, s) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
     };
     let (mantissa, exp) = match s.split_once(['e', 'E']) {
         Some((m, e)) => (m, e.parse::<i64>().ok()?),
@@ -258,7 +244,8 @@ fn decimal_parts(s: &str) -> Option<(bool, String, i64)> {
         return Some((false, digits, 0));
     }
     let point = i64::try_from(int.len()).ok()?;
-    Some((neg, digits, point - i64::try_from(lead).ok()? - 1 + exp))
+    let first = point.checked_sub(i64::try_from(lead).ok()?)?;
+    Some((neg, digits, first.checked_sub(1)?.checked_add(exp)?))
 }
 
 /// Largest integer magnitude up to which a `float8` holds every integer (2^53).
@@ -354,8 +341,7 @@ pub(crate) fn rounded_f64_refusal(column: &str, text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::types::decimal;
-    use crate::types::decimal::{i256, scaled_i256_to_decimal_str};
+    use super::{i256, scaled_i256_to_decimal_str};
 
     /// An integer reads as a float up to the last one every neighbour of which the float still tells apart, on both signs.
     #[test]
@@ -377,6 +363,7 @@ mod tests {
             exact_f64_of_int(9_007_199_254_740_991),
             Some(9_007_199_254_740_991.0)
         );
+        assert_eq!(exact_f32_of_int(-7), Some(-7.0));
         assert_eq!(exact_f32_of_int(16_777_215), Some(16_777_215.0));
     }
 
@@ -395,9 +382,7 @@ mod tests {
         assert_eq!(scaled_i256_to_decimal_str(i256::from_i128(-7), 3), "-0.007");
     }
 
-    use crate::types::decimal::{
-        decimal_str_to_scaled_i128, decimal_text_to_float, whole_int_text,
-    };
+    use super::{decimal_str_to_scaled_i128, decimal_text_to_float, whole_int_text};
 
     #[test]
     fn whole_int_text_accepts_only_a_whole_cell_integer() {
@@ -430,18 +415,18 @@ mod tests {
     /// A plus sign is read like no sign: signed text that would round is `Rounded`, never mistaken for a non-number.
     #[test]
     fn a_plus_signed_decimal_that_would_round_is_rounded() {
-        use crate::types::decimal::{DecimalAsF64::*, decimal_text_to_f64_exact as f};
+        use super::{DecimalAsF64::*, decimal_text_to_f64_exact as f};
         assert_eq!(f("+9007199254740993"), Rounded);
         assert_eq!(f("+0.1234567890123456789"), Rounded);
         assert_eq!(f("+2.5"), Exact(2.5));
-        assert_eq!(decimal::decimal_parts("+25"), Some((false, "25".into(), 1)));
-        assert_eq!(decimal::decimal_parts("-25"), Some((true, "25".into(), 1)));
+        assert_eq!(super::decimal_parts("+25"), Some((false, "25".into(), 1)));
+        assert_eq!(super::decimal_parts("-25"), Some((true, "25".into(), 1)));
     }
 
     /// The exponent of the leading digit counts integer digits, minus leading zeros, minus one, plus the written exponent.
     #[test]
     fn decimal_parts_places_the_leading_digit() {
-        use crate::types::decimal::decimal_parts as p;
+        use super::decimal_parts as p;
         for (text, digits, exp) in [
             ("123.45", "12345", 2),
             ("5", "5", 0),
@@ -459,7 +444,7 @@ mod tests {
     /// A float8 holds decimal text exactly when it prints back the same digits; text it would round is `Rounded`, words are `NotANumber`.
     #[test]
     fn decimal_text_is_a_float8_exactly_only_when_it_prints_back_the_same_digits() {
-        use crate::types::decimal::{DecimalAsF64::*, decimal_text_to_f64_exact as f};
+        use super::{DecimalAsF64::*, decimal_text_to_f64_exact as f};
         for (text, want) in [
             ("1.5", 1.5),
             ("-12345.67", -12345.67),
@@ -542,6 +527,10 @@ mod tests {
     #[test]
     fn scaled_to_str_roundtrip_financial() {
         assert_eq!(scaled_i128_to_decimal_str(10, 2), "0.10");
+        assert_eq!(scaled_i128_to_decimal_str(-12, -2), "-1200");
+        let wide = "9".repeat(38);
+        let value: i128 = wide.parse().expect("38 digits fit");
+        assert_eq!(scaled_i128_to_decimal_str(value, -2), format!("{wide}00"));
         assert_eq!(scaled_i128_to_decimal_str(12345, 2), "123.45");
         assert_eq!(scaled_i128_to_decimal_str(-123, 2), "-1.23");
         assert_eq!(scaled_i128_to_decimal_str(10_123_456, 6), "10.123456");

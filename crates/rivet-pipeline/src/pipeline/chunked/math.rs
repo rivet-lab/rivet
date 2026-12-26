@@ -140,7 +140,7 @@ mod tests {
             "names an escape hatch: {msg}"
         );
         crate::error::assert_coded(&err, "RIVET_PLAN_CHUNK_KEY_SPARSE", 1);
-        let just_over = i64::try_from(MAX_CHUNK_WINDOWS).unwrap().saturating_mul(2);
+        let just_over = i64::try_from(MAX_CHUNK_WINDOWS).unwrap() * 2;
         assert!(generate_chunks_checked(0, just_over, 1).is_err());
     }
 
@@ -234,8 +234,9 @@ mod tests {
             i64::MIN..=(i64::MIN + edge),
         ];
         proptest!(|(min in min, size in 1i64..=1_000_000_000_000, windows in 0i64..=200)| {
-            let max = min.saturating_add(size.saturating_mul(windows)).saturating_sub(1);
-            prop_assume!(max >= min);
+            let max = i64::try_from(i128::from(min) + i128::from(size * windows) - 1);
+            prop_assume!(max.is_ok_and(|max| max >= min));
+            let max = max.unwrap();
             let chunks = generate_chunks(min, max, size);
             assert_chunk_invariants(min, max, size, &chunks);
         });

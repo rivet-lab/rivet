@@ -18,7 +18,7 @@ use mysql::prelude::Queryable;
 use crate::common::need::{DuckDb, Held, Mysql, needs};
 use crate::common::*;
 
-use crate::edge_bodies::*;
+use super::edge_bodies::*;
 
 /// Create a MySQL table from inline DDL, export it as zstd Parquet into a shared DuckDB workdir, and return the container glob and the raw `Output`.
 fn mysql_edge_export(

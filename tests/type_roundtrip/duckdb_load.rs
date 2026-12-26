@@ -25,12 +25,12 @@ use crate::common::*;
 
 use rivet::types::target::ExportTarget;
 
-use crate::helpers::{
+use super::helpers::{
     MssqlCleanup, MysqlCleanup, PgCleanup, run_mssql_matrix_export, run_mysql_matrix_export,
     run_pg_matrix_export, setup_mssql_matrix_table, setup_mysql_matrix_table,
     setup_pg_matrix_table,
 };
-use crate::kind_load::assert_every_kind_is_read_as_reported;
+use super::kind_load::assert_every_kind_is_read_as_reported;
 
 // ─── PostgreSQL matrix → Parquet → DuckDB ──────────────────────────────────
 
@@ -534,7 +534,7 @@ fn duckdb_mysql_matrix_per_column_null_profile_matches_source() {
     let distinct: std::collections::HashSet<&str> = ["id", "c_int", "amount", "label", "uid"]
         .into_iter()
         .collect();
-    let profile: Vec<(String, i64, Option<i64>)> = crate::helpers::MYSQL_MATRIX_COLUMNS
+    let profile: Vec<(String, i64, Option<i64>)> = super::helpers::MYSQL_MATRIX_COLUMNS
         .split(',')
         .map(|s| s.trim())
         .map(|col| {
@@ -577,7 +577,7 @@ fn duckdb_mssql_matrix_per_column_null_profile_matches_source() {
     let distinct: std::collections::HashSet<&str> = ["id", "c_int", "amount", "label", "uid"]
         .into_iter()
         .collect();
-    let profile: Vec<(String, i64, Option<i64>)> = crate::helpers::MSSQL_MATRIX_COLUMNS
+    let profile: Vec<(String, i64, Option<i64>)> = super::helpers::MSSQL_MATRIX_COLUMNS
         .split(',')
         .map(|s| s.trim())
         .map(|col| {

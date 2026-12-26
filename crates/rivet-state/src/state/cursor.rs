@@ -1,16 +1,15 @@
 use crate::error::Result;
-use crate::state::checkpoint;
 use crate::types::CursorState;
 
-use crate::state::row::StateParam;
-use crate::state::run_shape::table_of_field;
-use crate::state::{RunShape, StateStore};
+use super::row::StateParam;
+use super::run_shape::table_of_field;
+use super::{RunShape, StateStore};
 
 /// How many exports one `reset_all` statement names.
 const RESET_BATCH: usize = 100;
 
 /// `?from, ?from+1, ...` for `count` bound values.
-fn placeholders(from: usize, count: usize) -> String {
+pub(super) fn placeholders(from: usize, count: usize) -> String {
     (from..from + count)
         .map(|i| format!("?{i}"))
         .collect::<Vec<_>>()
@@ -240,15 +239,17 @@ fn fills(template: &str, text: &str) -> bool {
 
 /// Whether `text` is `parts` in order with some text between each two.
 fn joins(parts: &[String], text: &str) -> bool {
-    let (first, last) = (&parts[0], &parts[parts.len() - 1]);
+    let [first, inner @ .., last] = parts else {
+        return false;
+    };
     let between = text.strip_prefix(first.as_str());
     let Some(between) = between.and_then(|t| t.strip_suffix(last.as_str())) else {
         return false;
     };
-    let mut inner = parts[1..parts.len() - 1].iter();
     inner
+        .iter()
         .try_fold(between, |rest, part| {
-            rest.find(part.as_str()).map(|at| &rest[at + part.len()..])
+            rest.split_once(part.as_str()).map(|(_, tail)| tail)
         })
         .is_some()
 }
@@ -1404,16 +1405,16 @@ impl StateStore {
         Ok(())
     }
 
-    /// Whether this export name holds an in-progress run_id in any scope.
-    pub(crate) fn has_resume_run_id_in_any_scope(&self, export_name: &str) -> Result<bool> {
-        Ok(self
-            .query_opt(
-                "SELECT COUNT(*) FROM export_state WHERE export_name = ?1 AND resume_run_id IS NOT NULL",
-                &[export_name.into()],
-                |r| r.i64(0),
-            )?
-            .unwrap_or(0)
-            > 0)
+    /// The sources `export_name` holds an in-progress run_id under; `None` for a row that recorded none.
+    pub(super) fn sources_with_a_resume_run_id(
+        &self,
+        export_name: &str,
+    ) -> Result<Vec<Option<String>>> {
+        self.query(
+            "SELECT prefix FROM export_state WHERE export_name = ?1 AND resume_run_id IS NOT NULL",
+            &[export_name.into()],
+            |r| Some(r.text(0)).filter(|p| !p.is_empty()),
+        )
     }
 
     /// Null ONLY the persisted keyset high-water mark (`last_cursor_value`), leaving `resume_run_id` and the progression boundary intact.
@@ -1461,7 +1462,7 @@ impl StateStore {
         let mut chunked_here: std::collections::BTreeMap<String, bool> = Default::default();
         for (name, stored) in chunk_runs {
             *chunked_here.entry(name).or_default() |=
-                checkpoint::chunk_run_is_of(source, stored.as_deref());
+                super::checkpoint::chunk_run_is_of(source, stored.as_deref());
         }
         let mut names: std::collections::BTreeSet<String> = cursor_of
             .iter()
@@ -1537,7 +1538,7 @@ impl StateStore {
                         "DELETE FROM export_progression WHERE export_name IN ({})",
                         placeholders(1, batch.len())
                     ),
-                    &params[1..],
+                    params.get(1..).unwrap_or_default(),
                 )?;
             }
             Ok(())
@@ -3970,14 +3971,15 @@ mod tests {
     }
 
     #[test]
-    fn a_resume_run_id_in_any_scope_is_seen_until_every_scope_is_cleared() {
+    fn a_resume_run_id_is_listed_with_its_source_until_every_scope_is_cleared() {
         let s = store();
-        assert!(!s.has_resume_run_id_in_any_scope("orders").unwrap());
+        let held = |export: &str| s.sources_with_a_resume_run_id(export).unwrap();
+        assert!(held("orders").is_empty());
         anchor(&s, "orders", "pg/out", "r1", "").unwrap();
-        assert!(s.has_resume_run_id_in_any_scope("orders").unwrap());
-        assert!(!s.has_resume_run_id_in_any_scope("other").unwrap());
+        assert_eq!(held("orders"), [Some("pg/out".to_string())]);
+        assert!(held("other").is_empty());
         s.clear_resume_run_id_every_scope("orders").unwrap();
-        assert!(!s.has_resume_run_id_in_any_scope("orders").unwrap());
+        assert!(held("orders").is_empty());
     }
 
     #[test]

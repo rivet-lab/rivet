@@ -2,7 +2,6 @@
 
 use crate::config::ExportConfig;
 use crate::error::Result;
-use crate::source::mongo;
 use crate::source::preflight::{ExportProbe, ProbeFacts, ProbedSource, Reading};
 
 /// MongoDB's preflight probe: each export is read over connections of its own.
@@ -27,12 +26,12 @@ impl ExportProbe for MongoProbe<'_> {
             url, tls, mongo, ..
         } = self.0;
         if let Some(collection) = batch_collection(export) {
-            mongo::MongoSession::connect(url, tls)?.require_collection(collection)?;
+            super::MongoSession::connect(url, tls)?.require_collection(collection)?;
         }
         let row_estimate = export
             .table
             .as_deref()
-            .and_then(|coll| mongo::estimated_count(url, tls, coll));
+            .and_then(|coll| super::estimated_count(url, tls, coll));
         let page_size = mongo.and_then(|m| m.page_size);
         Ok(ProbeFacts {
             reading: Reading::WholeCollection { page_size },
@@ -44,15 +43,15 @@ impl ExportProbe for MongoProbe<'_> {
             scan_type: Some("collection scan (full)".to_string()),
             plan_uses_index: page_size.is_some(),
             catalog_index: None,
-            db_max_connections: mongo::max_connections(url, tls),
+            db_max_connections: super::max_connections(url, tls),
         })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::batch_collection;
     use crate::config::ExportMode;
-    use crate::source::mongo::preflight::batch_collection;
 
     /// A batch export's collection must exist before it is diagnosed; a CDC stream's may not exist yet.
     #[test]

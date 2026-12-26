@@ -439,7 +439,7 @@ fn defined_symbols(
         if open.is_empty() && !wants_defs {
             continue;
         }
-        let Some(text) = crate::source_tree::text(&file) else {
+        let Some(text) = super::source_tree::text(&file) else {
             continue;
         };
         let named = named_in(text, &open);

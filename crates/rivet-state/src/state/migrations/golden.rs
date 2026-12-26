@@ -3,9 +3,8 @@
 use rusqlite::Connection;
 use rusqlite::types::ValueRef;
 
+use super::{MIGRATIONS, PG_MIGRATIONS, ensure_schema_version_table};
 use crate::config::Config;
-use crate::state::migrations;
-use crate::state::migrations::{MIGRATIONS, PG_MIGRATIONS, ensure_schema_version_table};
 use crate::state::{Landing, ProgressKey, StateStore};
 
 /// The text this test compares the bytes with.
@@ -44,7 +43,7 @@ fn digest(lines: &[String]) -> String {
 /// One line per ladder version: the digest of the SQLite schema it leaves and of the Postgres text it runs.
 fn ladder_lines() -> Vec<String> {
     let conn = Connection::open_in_memory().unwrap();
-    ensure_schema_version_table(&conn);
+    ensure_schema_version_table(&conn).unwrap();
     let mut out = Vec::new();
     for ((ver, sql), (pg_ver, pg_sql)) in MIGRATIONS.iter().zip(PG_MIGRATIONS) {
         conn.execute_batch(&format!(
@@ -175,7 +174,7 @@ exports:
 #[test]
 fn the_persisted_state_is_the_recorded_bytes() {
     let last = Connection::open_in_memory().unwrap();
-    migrations::migrate(&last).unwrap();
+    super::migrate(&last).unwrap();
     let actual = [
         vec!["# ladder".to_string()],
         ladder_lines(),

@@ -12,12 +12,12 @@ const ROOT: (&str, &str) = ("root", "rootpass");
 const PASSWORD: &str = "viewpw";
 
 /// A role, a user and a view of `base` in `db`, created as root and dropped with the fixture.
-struct ViewAccount {
-    admin: MongoTest,
+pub(crate) struct ViewAccount {
+    pub(crate) admin: MongoTest,
     db: String,
     base: String,
     user: String,
-    role: String,
+    pub(crate) role: String,
 }
 
 impl ViewAccount {
@@ -25,7 +25,7 @@ impl ViewAccount {
         mongo_auth_rs_url(ROOT.0, ROOT.1, db)
     }
 
-    fn new(db: &str, base: &str) -> Self {
+    pub(crate) fn new(db: &str, base: &str) -> Self {
         let _mongo = needs::<MongoAuthRs>();
         let admin = MongoTest::connect_url(&Self::admin_url(db), db);
         let account = Self {
@@ -39,7 +39,7 @@ impl ViewAccount {
         account
     }
 
-    fn on_admin(&self, command: Document) {
+    pub(crate) fn on_admin(&self, command: Document) {
         self.admin
             .run_command_on("admin", command.clone())
             .unwrap_or_else(|e| panic!("{command:?}: {e}"));
@@ -54,14 +54,14 @@ impl ViewAccount {
             .unwrap_or_else(|e| panic!("create view {name}: {e}"));
     }
 
-    fn privilege(&self, collection: &str, actions: &[&str]) -> Document {
+    pub(crate) fn privilege(&self, collection: &str, actions: &[&str]) -> Document {
         doc! {
             "resource": { "db": &self.db, "collection": collection },
             "actions": actions.to_vec(),
         }
     }
 
-    fn grant(&self, privileges: Vec<Document>) {
+    pub(crate) fn grant(&self, privileges: Vec<Document>) {
         self.on_admin(doc! { "createRole": &self.role, "privileges": privileges, "roles": [] });
         self.on_admin(doc! {
             "createUser": &self.user,
@@ -84,7 +84,7 @@ impl ViewAccount {
         ]);
     }
 
-    fn url(&self) -> String {
+    pub(crate) fn url(&self) -> String {
         mongo_auth_rs_url(&self.user, PASSWORD, &self.db)
     }
 }
@@ -192,7 +192,7 @@ fn a_view_account_delivers_no_hidden_field_by_name_or_value_in_batch_mongo() {
     account.view_only("people_public");
 
     let rig = batch_rig(&account);
-    let check = rig.cli(&["check"]);
+    let check = rig.cli(&["check", "--strict"]);
     assert!(
         check.status.success(),
         "check under a view grant:\n{}",
@@ -241,6 +241,13 @@ fn refused_batch(account: &ViewAccount, url: &str, words: &[&str]) {
     let rig = Rig::mongo_batch(&account.base)
         .source_url(url)
         .source_line("columns_from: grants");
+    let checked = rig.cli(&["check", "--strict"]);
+    assert_eq!(
+        checked.status.code(),
+        Some(1),
+        "check --strict refuses what the run refuses:\n{}",
+        said_by(&checked)
+    );
     let out = rig.cli(&["run"]);
     assert_refused(&out, Refused::by_code("RIVET_SOURCE_COLUMNS_UNREADABLE", 1));
     let said = said_by(&out);
@@ -417,7 +424,7 @@ fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mongo() {
     let pre_images = account.admin.enable_pre_images("people");
 
     let rig = cdc_rig(&account);
-    let check = rig.cli(&["check"]);
+    let check = rig.cli(&["check", "--strict"]);
     assert!(check.status.success(), "check:\n{}", said_by(&check));
     rig.run_ok();
 
@@ -568,4 +575,16 @@ fn a_cdc_stream_without_the_policy_delivers_every_field_as_before_mongo() {
         got[0].2.contains(&format!("{SECRET}x")),
         "every field is delivered without the policy: {got:?}"
     );
+}
+
+/// Refuses a stream until its login holds each right to read the log.
+pub(crate) fn a_stream_waits_for_each_right() {
+    let account = ViewAccount::new(&unique_name("cg_rights"), "base");
+    account.admin.seed_int_id("base", 1);
+    account.grant(vec![account.privilege("", &["listCollections", "find"])]);
+    let rig = Rig::mongo_cdc("base").source_url(&account.url());
+    refused_until("changeStream", &rig, || {
+        let whole = account.privilege("", &["listCollections", "find", "changeStream"]);
+        account.on_admin(doc! { "updateRole": &account.role, "privileges": [whole] });
+    });
 }

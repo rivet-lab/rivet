@@ -16,11 +16,6 @@ use crate::source::engine_interface::{
     CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes,
     no_key_ranges,
 };
-use crate::source::oracle;
-use crate::source::oracle::cdc;
-use crate::source::oracle::column_grants;
-use crate::source::oracle::init;
-use crate::source::oracle::preflight;
 use crate::source::preflight::{ExportProbe, ProbedSource};
 
 /// The Oracle engine, as the shared source code asks it.
@@ -36,7 +31,7 @@ impl EngineInterface for OracleEngine {
     }
 
     fn init(&self) -> crate::source::init::InitEngine {
-        init::answers()
+        super::init::answers()
     }
 
     fn connect(
@@ -45,11 +40,11 @@ impl EngineInterface for OracleEngine {
         tls: Option<&TlsConfig>,
         _mongo: Option<&MongoConfig>,
     ) -> Result<Box<dyn Source>> {
-        Ok(Box::new(oracle::OracleSource::connect_with_tls(url, tls)?))
+        Ok(Box::new(super::OracleSource::connect_with_tls(url, tls)?))
     }
 
     fn columns_from_grants_boundary(&self) -> &'static str {
-        column_grants::BOUNDARY
+        super::column_grants::BOUNDARY
     }
 
     fn resolve_column_grants(
@@ -60,7 +55,7 @@ impl EngineInterface for OracleEngine {
         declared: &HashMap<String, Vec<String>>,
         _capture_instance: Option<&str>,
     ) -> Result<ColumnGrants> {
-        column_grants::resolve_grants(url, tls, tables, declared)
+        super::column_grants::resolve_grants(url, tls, tables, declared)
     }
 
     fn column_denied_by_server(&self, _err: &anyhow::Error) -> Option<String> {
@@ -76,7 +71,7 @@ impl EngineInterface for OracleEngine {
         _capture_instance: Option<&str>,
         _columns_from_grants: bool,
     ) -> Result<()> {
-        cdc::refuse_unmet_prerequisites(url, tls, tables)
+        super::cdc::refuse_unmet_prerequisites(url, tls, tables)
     }
 
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
@@ -84,14 +79,14 @@ impl EngineInterface for OracleEngine {
             SourceType::Oracle,
             anchor.checkpoint,
             anchor.prior,
-            |ckpt| cdc::pin_checkpoint_at_current(anchor.url, anchor.tls, ckpt),
+            |ckpt| super::cdc::pin_checkpoint_at_current(anchor.url, anchor.tls, ckpt),
         )
     }
 
     fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
         at.checkpoint.map_or(Ok(()), |ckpt| {
             match resumes_from(SourceType::Oracle, ckpt, at.prior)? {
-                Some(pos) => cdc::refuse_a_lost_position(at.url, at.tls, &pos, ckpt),
+                Some(pos) => super::cdc::refuse_a_lost_position(at.url, at.tls, &pos, ckpt),
                 None => Ok(()),
             }
         })
@@ -102,7 +97,7 @@ impl EngineInterface for OracleEngine {
     }
 
     fn cdc_cell_rules(&self) -> &'static CellRules {
-        &cdc::CELL_RULES
+        &super::cdc::CELL_RULES
     }
 
     fn open_change_stream(
@@ -116,7 +111,7 @@ impl EngineInterface for OracleEngine {
             Position::load(p)?;
         }
         Ok(Box::new(
-            cdc::OracleChangeStream::open(
+            super::cdc::OracleChangeStream::open(
                 url,
                 cfg.tls.as_ref(),
                 cfg.checkpoint.as_deref(),
@@ -183,7 +178,7 @@ impl EngineInterface for OracleEngine {
     }
 
     fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>> {
-        preflight::open(source)
+        super::preflight::open(source)
     }
 
     fn refuse_uncapturable_cdc_tables(
@@ -195,7 +190,7 @@ impl EngineInterface for OracleEngine {
         if tables.is_empty() {
             return Ok(());
         }
-        cdc::refuse_uncapturable_tables(url, tls, tables)
+        super::cdc::refuse_uncapturable_tables(url, tls, tables)
     }
 
     fn readable_columns(
@@ -204,7 +199,7 @@ impl EngineInterface for OracleEngine {
         tls: Option<&TlsConfig>,
         tables: &[String],
     ) -> Result<HashMap<String, ReadableColumns>> {
-        let mut src = oracle::OracleSource::connect_with_tls(url, tls)?;
+        let mut src = super::OracleSource::connect_with_tls(url, tls)?;
         crate::source::column_grants::readable_through_source(&mut src, tables)
     }
 

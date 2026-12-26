@@ -6,8 +6,8 @@ use std::sync::Arc;
 use mysql::binlog::events::{OptionalMetaExtractor, OptionalMetadataField, TableMapEvent};
 use mysql::consts::ColumnType;
 
-use crate::mysql::column_charset::{BINARY_COLLATION, Charset};
-use crate::mysql::folded_name::Spelling;
+use super::column_charset::{BINARY_COLLATION, Charset};
+use super::folded_name::Spelling;
 use crate::source::cdc::mysql_retype::LOCAL_ZONE;
 use crate::source::cdc::value::WireLabels;
 
@@ -97,9 +97,11 @@ pub(super) fn of(
 
 /// `tme`'s ENUM and SET columns, named by `names`.
 fn enum_set_columns(tme: &TableMapEvent<'_>, names: &[String]) -> Vec<EnumSetColumn> {
-    let kinds: Vec<(usize, bool)> = (0..names.len())
-        .filter_map(|i| match tme.get_column_type(i) {
-            Ok(Some(t)) if t.is_enum_or_set_type() => Some((i, t.is_set_type())),
+    let kinds: Vec<(&String, bool)> = names
+        .iter()
+        .enumerate()
+        .filter_map(|(i, name)| match tme.get_column_type(i) {
+            Ok(Some(t)) if t.is_enum_or_set_type() => Some((name, t.is_set_type())),
             Ok(_) | Err(_) => None,
         })
         .collect();
@@ -138,7 +140,7 @@ fn enum_set_columns(tme: &TableMapEvent<'_>, names: &[String]) -> Vec<EnumSetCol
     kinds
         .iter()
         .enumerate()
-        .map(|(k, &(i, set))| {
+        .map(|(k, &(name, set))| {
             let (list, n) = if set {
                 (&sets, &mut next_set)
             } else {
@@ -147,7 +149,7 @@ fn enum_set_columns(tme: &TableMapEvent<'_>, names: &[String]) -> Vec<EnumSetCol
             let labels = list.as_ref().and_then(|l| l.get(*n)).cloned();
             *n += 1;
             EnumSetColumn {
-                name: names[i].clone(),
+                name: name.clone(),
                 charset: charsets.get(k).copied().flatten(),
                 labels,
             }

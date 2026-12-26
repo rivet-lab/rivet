@@ -1,3 +1,5 @@
+use crate::error::codes;
+use anyhow::OrCode as _;
 use postgres::Client;
 
 use crate::config::{SourceType, TlsConfig};
@@ -21,12 +23,14 @@ fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Client> {
 
 /// Tables and views in a PostgreSQL schema (`information_schema`).
 fn list_tables(client: &mut Client, schema: &str) -> Result<Vec<String>> {
-    let rows = client.query(
-        "SELECT table_name FROM information_schema.tables
+    let rows = client
+        .query(
+            "SELECT table_name FROM information_schema.tables
          WHERE table_schema = $1 AND table_type IN ('BASE TABLE', 'VIEW')
          ORDER BY table_name",
-        &[&schema],
-    )?;
+            &[&schema],
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     Ok(rows.into_iter().map(|r| r.get::<_, String>(0)).collect())
 }
 
@@ -45,11 +49,13 @@ const LEADING_BTREE_KEY_SQL: &str = "SELECT a.attname
 
 /// Whether the bare name of `schema.table` finds another relation for this login, or none.
 fn hidden(client: &mut Client, schema: &str, table: &str) -> Result<bool> {
-    let row = client.query_one(
-        "SELECT to_regclass(quote_ident($1)) \
+    let row = client
+        .query_one(
+            "SELECT to_regclass(quote_ident($1)) \
              IS DISTINCT FROM to_regclass(quote_ident($2) || '.' || quote_ident($1))",
-        &[&table, &schema],
-    )?;
+            &[&table, &schema],
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     Ok(row.get(0))
 }
 
@@ -76,7 +82,7 @@ fn declared_column(
 /// The scale of a `numeric(p,s)` as declared: PostgreSQL 15 and later report a negative one as an 11-bit value (-2 as 2046), and no declared scale exceeds 1000.
 fn declared_scale(reported: i32) -> i32 {
     match reported {
-        1001..=2047 => reported.saturating_sub(2048),
+        1001..=2047 => reported - 2048,
         _ => reported,
     }
 }
@@ -89,7 +95,8 @@ fn introspect(client: &mut Client, schema: &str, table: &str) -> Result<init::In
                  SELECT oid FROM pg_namespace WHERE nspname = $2
              )",
             &[&table, &schema],
-        )?
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?
         .and_then(|row| row.get::<_, Option<i64>>(0))
         .unwrap_or(0)
         .max(0);
@@ -106,30 +113,36 @@ fn introspect(client: &mut Client, schema: &str, table: &str) -> Result<init::In
         .and_then(|row| row.get::<_, Option<i64>>(0))
         .filter(|v| *v > 0);
 
-    let pk_rows = client.query(
-        "SELECT a.attname
+    let pk_rows = client
+        .query(
+            "SELECT a.attname
          FROM pg_index i
          JOIN pg_attribute a ON a.attrelid = i.indrelid
              AND a.attnum = ANY(i.indkey)
          WHERE i.indrelid = to_regclass(quote_ident($1) || '.' || quote_ident($2))
            AND i.indrelid IS NOT NULL
            AND i.indisprimary",
-        &[&schema, &table],
-    )?;
+            &[&schema, &table],
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     let pk_cols: std::collections::HashSet<String> =
         pk_rows.iter().map(|r| r.get::<_, String>(0)).collect();
 
-    let indexed_rows = client.query(LEADING_BTREE_KEY_SQL, &[&schema, &table])?;
+    let indexed_rows = client
+        .query(LEADING_BTREE_KEY_SQL, &[&schema, &table])
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     let indexed_cols: std::collections::HashSet<String> =
         indexed_rows.iter().map(|r| r.get::<_, String>(0)).collect();
 
-    let col_rows = client.query(
-        "SELECT column_name, data_type, is_nullable, numeric_precision, numeric_scale
+    let col_rows = client
+        .query(
+            "SELECT column_name, data_type, is_nullable, numeric_precision, numeric_scale
          FROM information_schema.columns
          WHERE table_schema = $1 AND table_name = $2
          ORDER BY ordinal_position",
-        &[&schema, &table],
-    )?;
+            &[&schema, &table],
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
 
     if col_rows.is_empty() {
         return Err(init::table_not_found(&format!("{schema}.{table}")));
@@ -228,7 +241,7 @@ fn density_probe(client: &mut Client, info: &mut init::TableInfo) {
     }
     let mut counts = Vec::with_capacity(offsets.len());
     for off in &offsets {
-        let hi = off.saturating_add(PROBE_W - 1);
+        let hi = window_end(*off, PROBE_W);
         match client.query_one(
             &format!("SELECT COUNT(*) FROM {rel} WHERE {kq} BETWEEN {off} AND {hi}"),
             &[],
@@ -319,19 +332,13 @@ pub(super) fn answers() -> init::InitEngine {
 
 #[cfg(test)]
 mod tests {
-    use crate::source::postgres::init::LEADING_BTREE_KEY_SQL;
+    use super::LEADING_BTREE_KEY_SQL;
 
     /// A catalog row keeps its name, type, nullability and declared digits.
     #[test]
     fn a_catalog_row_is_the_column_it_describes() {
         let of = |nullable, digits, keys| {
-            crate::source::postgres::init::declared_column(
-                "amount".into(),
-                "numeric".into(),
-                nullable,
-                digits,
-                keys,
-            )
+            super::declared_column("amount".into(), "numeric".into(), nullable, digits, keys)
         };
         let c = of("YES", (Some(5), Some(2046)), (true, false));
         assert_eq!(
@@ -348,7 +355,7 @@ mod tests {
     /// A scale PostgreSQL reports in 11 bits is read back as the negative one it was declared with.
     #[test]
     fn a_reported_scale_is_the_declared_one() {
-        let declared = [0, 7, 1000, 2046, 1048].map(crate::source::postgres::init::declared_scale);
+        let declared = [0, 7, 1000, 2046, 1048].map(super::declared_scale);
         assert_eq!(declared, [0, 7, 1000, -2, -1000]);
     }
 

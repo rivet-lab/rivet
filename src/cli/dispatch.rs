@@ -1,13 +1,13 @@
 //! Subcommand dispatch: route parsed [`Cli`] commands into pipeline / init / preflight entry points.
 
+use anyhow::OrCode as _;
 use clap::CommandFactory;
 
-use crate::cli::args::{
+use super::args::{
     Cli, Commands, PlanFormat, ReconcileFormat, SchemaKind, StateAction, ValidateFormat,
 };
-use crate::cli::params::{parse_params, resolve_init_source};
-use crate::cli::roles;
-use crate::cli::validate::validate_cli;
+use super::params::{parse_params, resolve_init_source};
+use super::validate::validate_cli;
 use crate::config::Config;
 use crate::engines::ENGINES;
 use crate::error::Result;
@@ -325,7 +325,7 @@ fn dispatch_schema(what: SchemaKind) -> Result<()> {
             Ok(())
         }
         SchemaKind::Cli { json } => {
-            print!("{}", roles::schema_cli_text(json));
+            print!("{}", super::roles::schema_cli_text(json));
             Ok(())
         }
         SchemaKind::Errors => {
@@ -589,12 +589,10 @@ fn refuse_after_errors(errors: usize) -> Result<()> {
 
 #[cfg(test)]
 mod check_error_tests {
-    use crate::cli::dispatch;
-
     #[test]
     fn check_refuses_after_one_error_line_and_not_before() {
-        dispatch::refuse_after_errors(0).unwrap();
-        let err = dispatch::refuse_after_errors(1).unwrap_err();
+        super::refuse_after_errors(0).unwrap();
+        let err = super::refuse_after_errors(1).unwrap_err();
         assert_eq!(
             crate::error::error_code(&err),
             Some("RIVET_CLI_CHECK_REPORTED_ERRORS")
@@ -702,7 +700,7 @@ fn stop_of(probe: anyhow::Error, plans: Vec<BatchPlan>) -> (anyhow::Error, Optio
     let refused = plans
         .into_iter()
         .find_map(|(_, plan)| plan.err())
-        .filter(|refusal| crate::error::error_code(refusal).is_some())
+        .filter(|refusal| crate::error::named_code(refusal).is_some())
         .filter(|_| seeded!("check-probe-hides-the-refusal", false, true));
     let Some(refusal) = refused else {
         return (probe, None);
@@ -1118,7 +1116,11 @@ fn show_runs(config: &str, running_only: bool, last: usize, json: bool) -> Resul
                 })
             })
             .collect();
-        println!("{}", serde_json::to_string_pretty(&arr)?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&arr)
+                .or_code(&crate::error::codes::INTERNAL_RUN_INVARIANT)?
+        );
         return Ok(());
     }
     if rows.is_empty() {
@@ -1276,7 +1278,7 @@ fn show_loads(config: &str, target: Option<&str>, last: usize) -> Result<()> {
 
 #[cfg(test)]
 mod state_accept_dispatch_tests {
-    use crate::cli::dispatch::{StateAction, dispatch_state};
+    use super::{StateAction, dispatch_state};
 
     /// `rivet state accept` reaches its command with its params.
     #[test]
@@ -1296,7 +1298,7 @@ mod state_accept_dispatch_tests {
 
 #[cfg(test)]
 mod loads_listing_tests {
-    use crate::cli::dispatch::empty_loads_message;
+    use super::empty_loads_message;
 
     #[test]
     fn empty_loads_message_distinguishes_zero_request_and_filter_miss() {
@@ -1316,7 +1318,6 @@ mod loads_listing_tests {
 
 #[cfg(test)]
 mod check_plan_report_tests {
-    use crate::cli::dispatch;
     use crate::pipeline::planning::test_support::admitted;
     use crate::pipeline::planning::{AdmittedExport, PlannedExport};
     use crate::plan::DiagnosticLevel;
@@ -1325,8 +1326,8 @@ mod check_plan_report_tests {
     /// `check --strict` plans strict and a bare `check` does not.
     #[test]
     fn check_plans_strict_only_under_the_strict_flag() {
-        assert!(dispatch::check_plan_flags(true).strict);
-        assert!(!dispatch::check_plan_flags(false).strict);
+        assert!(super::check_plan_flags(true).strict);
+        assert!(!super::check_plan_flags(false).strict);
     }
 
     fn planned(diags: Vec<Diagnostic>) -> AdmittedExport {
@@ -1349,7 +1350,7 @@ mod check_plan_report_tests {
     fn a_refused_plan_is_printed_in_text_mode_only_and_refuses_in_both() {
         for json in [false, true] {
             let plans = vec![("orders".to_string(), Err(test_anyhow!("no table")))];
-            let (lines, refused) = dispatch::plan_report(plans, json);
+            let (lines, refused) = super::plan_report(plans, json);
             let want: &[&str] = if json {
                 &[]
             } else {
@@ -1370,8 +1371,7 @@ mod check_plan_report_tests {
                 diag(DiagnosticLevel::Degraded, "d1"),
             ]
         };
-        let (lines, refused) =
-            dispatch::plan_report(vec![("a".into(), Ok(planned(diags())))], false);
+        let (lines, refused) = super::plan_report(vec![("a".into(), Ok(planned(diags())))], false);
         assert_eq!(
             lines,
             [
@@ -1381,16 +1381,13 @@ mod check_plan_report_tests {
             ]
         );
         assert!(refused.is_none());
-        let (lines, refused) =
-            dispatch::plan_report(vec![("a".into(), Ok(planned(diags())))], true);
+        let (lines, refused) = super::plan_report(vec![("a".into(), Ok(planned(diags())))], true);
         assert!(lines.is_empty() && refused.is_none());
     }
 }
 
 #[cfg(test)]
 mod check_plan_compatibility_tests {
-    use crate::cli::dispatch;
-
     /// A plan that fails to build is a blocking `check` finding, never a skip.
     #[test]
     fn a_plan_that_does_not_build_fails_the_check() {
@@ -1403,9 +1400,9 @@ mod check_plan_compatibility_tests {
              \x20   format: parquet\n    destination:\n      type: local\n      path: ./out\n",
         )
         .unwrap();
-        let plans = dispatch::batch_plans(cfg.to_str().unwrap(), None, None, false).unwrap();
-        assert!(dispatch::planned_strategies(&plans).is_empty());
-        let err = dispatch::report_plan_compatibility(plans, false)
+        let plans = super::batch_plans(cfg.to_str().unwrap(), None, None, false).unwrap();
+        assert!(super::planned_strategies(&plans).is_empty());
+        let err = super::report_plan_compatibility(plans, false)
             .expect_err("an unbuildable plan must fail `check`");
         let text = format!("{err:#}");
         assert!(text.contains("No such file"), "{text}");
@@ -1414,8 +1411,7 @@ mod check_plan_compatibility_tests {
 
 #[cfg(test)]
 mod init_tls_tests {
-    use crate::cli::dispatch;
-    use crate::cli::dispatch::resolve_init_tls;
+    use super::resolve_init_tls;
     use crate::config::TlsMode;
 
     /// Both directions of the pure resolver — an over-strict and an under-strict `--tls-ca` handling are the same bug from opposite sides.
@@ -1443,7 +1439,7 @@ mod init_tls_tests {
     /// The TLS gate's remedy, as `rivet init` sees it.
     #[test]
     fn init_against_a_remote_host_names_the_flag_not_the_config_block() {
-        let err = dispatch::dispatch_init(
+        let err = super::dispatch_init(
             Some("mysql://u:p@203.0.113.9:3306/db".into()),
             None,
             None,
@@ -1464,7 +1460,7 @@ mod init_tls_tests {
             None,
             None,
             "default".into(),
-            dispatch::InitSnowflakeFlags {
+            super::InitSnowflakeFlags {
                 account: None,
                 user: None,
                 private_key_path: None,
@@ -1491,7 +1487,7 @@ mod init_tls_tests {
 
 #[cfg(test)]
 mod cdc_stream_polarity_tests {
-    use crate::cli::dispatch::cdc_until_current;
+    use super::cdc_until_current;
 
     /// `--stream` and `until_current` are exact opposites.
     #[test]
@@ -1512,12 +1508,11 @@ mod subcommand_error_tests {
     use clap::Parser;
 
     use crate::cli::args::Cli;
-    use crate::cli::dispatch;
 
     /// `run` and `cdc` hand their subcommand's failure back, never a silent success.
     #[test]
     fn run_and_cdc_return_the_subcommand_error() {
-        let dispatch = |argv: &[&str]| dispatch::dispatch(Cli::try_parse_from(argv).unwrap());
+        let dispatch = |argv: &[&str]| super::dispatch(Cli::try_parse_from(argv).unwrap());
         let run = dispatch(&["rivet", "run", "--config", "/nonexistent/rivet.yaml"]);
         assert!(run.is_err(), "run over a missing config succeeded");
         let cdc = dispatch(&["rivet", "cdc", "--source", "nosuch://h/db", "--table", "t"]);
@@ -1542,11 +1537,11 @@ mod subcommand_error_tests {
         )
         .unwrap();
         let path = cfg.to_str().unwrap();
-        let plans = dispatch::batch_plans(path, None, None, false).unwrap();
+        let plans = super::batch_plans(path, None, None, false).unwrap();
         let names: Vec<&str> = plans.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["ranged", "whole", "stream"]);
         assert!(plans[2].1.is_err());
-        let strategies = dispatch::planned_strategies(&plans);
+        let strategies = super::planned_strategies(&plans);
         assert!(matches!(
             strategies.get("ranged"),
             Some(crate::plan::ExtractionStrategy::Chunked(c)) if c.column == "id"
@@ -1555,9 +1550,9 @@ mod subcommand_error_tests {
             strategies.get("whole"),
             Some(crate::plan::ExtractionStrategy::Snapshot)
         ));
-        let refused = dispatch::report_plan_compatibility(plans, false).unwrap_err();
+        let refused = super::report_plan_compatibility(plans, false).unwrap_err();
         assert!(format!("{refused:#}").contains("127.0.0.1"), "{refused:#}");
-        let one = dispatch::batch_plans(path, Some("whole"), None, false).unwrap();
+        let one = super::batch_plans(path, Some("whole"), None, false).unwrap();
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].0, "whole");
     }
@@ -1578,19 +1573,18 @@ mod subcommand_error_tests {
         )
         .unwrap();
         let built = |name: &str| {
-            let plans =
-                dispatch::batch_plans(cfg.to_str().unwrap(), Some(name), None, false).unwrap();
+            let plans = super::batch_plans(cfg.to_str().unwrap(), Some(name), None, false).unwrap();
             plans.into_iter().next().unwrap()
         };
         let refusal = || ("shared".to_string(), Err(test_anyhow!("override refused")));
         let both = [built("kept"), built("shared"), refusal()];
         let both_reversed = [refusal(), built("shared"), built("kept")];
         for plans in [&both[..], &both_reversed[..]] {
-            let strategies = dispatch::planned_strategies(plans);
+            let strategies = super::planned_strategies(plans);
             assert!(strategies.contains_key("kept"), "{strategies:?}");
             assert!(!strategies.contains_key("shared"), "{strategies:?}");
         }
-        assert!(dispatch::planned_strategies(&[built("shared")]).contains_key("shared"));
+        assert!(super::planned_strategies(&[built("shared")]).contains_key("shared"));
     }
 
     /// A whole-config `check` plans the exports a run runs and asks a CDC export its prerequisites, and leaves a backfill recipe out.
@@ -1612,14 +1606,14 @@ mod subcommand_error_tests {
         )
         .unwrap();
         let path = cfg.to_str().unwrap();
-        let names = |plans: &[dispatch::BatchPlan]| -> Vec<String> {
+        let names = |plans: &[super::BatchPlan]| -> Vec<String> {
             plans.iter().map(|(n, _)| n.clone()).collect()
         };
-        let whole = dispatch::batch_plans(path, None, None, false).unwrap();
+        let whole = super::batch_plans(path, None, None, false).unwrap();
         assert_eq!(names(&whole), ["whole", "stream"]);
-        let refused = dispatch::report_plan_compatibility(whole, false).unwrap_err();
+        let refused = super::report_plan_compatibility(whole, false).unwrap_err();
         assert!(format!("{refused:#}").contains("127.0.0.1"), "{refused:#}");
-        let named = dispatch::batch_plans(path, Some("base"), None, false).unwrap();
+        let named = super::batch_plans(path, Some("base"), None, false).unwrap();
         assert_eq!(names(&named), ["base"]);
     }
 
@@ -1641,11 +1635,11 @@ mod subcommand_error_tests {
             .unwrap();
             cfg.to_str().unwrap().to_string()
         };
-        let names = |plans: &[dispatch::BatchPlan]| -> Vec<String> {
+        let names = |plans: &[super::BatchPlan]| -> Vec<String> {
             plans.iter().map(|(n, _)| n.clone()).collect()
         };
         let pending = write("{ initial: snapshot, checkpoint: ./c.ckpt }", "a.yaml");
-        let plans = dispatch::batch_plans(&pending, None, None, false).unwrap();
+        let plans = super::batch_plans(&pending, None, None, false).unwrap();
         assert_eq!(names(&plans), ["s"]);
         let config = crate::config::Config::load_with_params(&pending, None).unwrap();
         let none = crate::pipeline::planning::plan_run(
@@ -1654,18 +1648,18 @@ mod subcommand_error_tests {
             &pending,
             None,
             None,
-            dispatch::check_plan_flags(false),
+            super::check_plan_flags(false),
             false,
         )
         .unwrap();
         assert!(none.is_empty());
         let stream_only = write("{ slot: s, checkpoint: ./c.ckpt }", "b.yaml");
-        let asked = dispatch::batch_plans(&stream_only, None, None, false).unwrap();
+        let asked = super::batch_plans(&stream_only, None, None, false).unwrap();
         assert_eq!(names(&asked), ["s"]);
         std::fs::create_dir_all(dir.path().join("out/snapshot")).unwrap();
         std::fs::write(dir.path().join("out/snapshot/_SUCCESS"), b"{}").unwrap();
         let done = write("{ initial: snapshot, checkpoint: ./c.ckpt }", "c.yaml");
-        let asked = dispatch::batch_plans(&done, None, None, false).unwrap();
+        let asked = super::batch_plans(&done, None, None, false).unwrap();
         assert_eq!(names(&asked), ["s"]);
     }
 
@@ -1683,7 +1677,7 @@ mod subcommand_error_tests {
         )
         .unwrap();
         let path = cfg.to_str().unwrap().to_string();
-        let err = dispatch::dispatch_check(path, None, vec![], false, false, false, None)
+        let err = super::dispatch_check(path, None, vec![], false, false, false, None)
             .expect_err("a config the planner refuses must fail `check`");
         assert_eq!(
             crate::error::error_code(&err),
@@ -1699,12 +1693,14 @@ mod subcommand_error_tests {
         let stop = |refusal: Option<anyhow::Error>| {
             let probe = coded(codes::CLI_PREFLIGHT_FAILED, "the probe");
             let plans = refusal.map(|e| ("orders".to_string(), Err(e)));
-            let (stop, beside) = dispatch::stop_of(probe, plans.into_iter().collect());
+            let (stop, beside) = super::stop_of(probe, plans.into_iter().collect());
             (crate::error::error_code(&stop), beside.is_some())
         };
         let own = (Some(codes::CLI_PREFLIGHT_FAILED.id), false);
         assert_eq!(stop(None), own);
-        assert_eq!(stop(Some(std::io::Error::other("no code").into())), own);
+        let library = std::io::Error::other("a library's words");
+        let met = anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, library);
+        assert_eq!(stop(Some(met)), own);
         let run = Some(codes::CONFIG_YAML_INVALID.id);
         let refusal = |words| Some(coded(codes::CONFIG_YAML_INVALID, words));
         assert_eq!(stop(refusal("no")), (run, true));
@@ -1722,8 +1718,8 @@ mod subcommand_error_tests {
                  \x20   destination: {{ type: local, path: ./out }}\n    verify: {verify}\n"
             ))
             .unwrap();
-            let unvalidatable = dispatch::warn_unvalidatable_exports(&cfg.exports);
-            dispatch::closing_hint(true, false, "r.yaml", unvalidatable).unwrap()
+            let unvalidatable = super::warn_unvalidatable_exports(&cfg.exports);
+            super::closing_hint(true, false, "r.yaml", unvalidatable).unwrap()
         };
         let clean = offered("size");
         assert!(clean.contains("Looks good. Next: rivet run -c r.yaml"));
@@ -1732,33 +1728,31 @@ mod subcommand_error_tests {
         assert!(unmeetable.contains("Looks good. Next: rivet run -c r.yaml"));
         assert!(!unmeetable.contains("--validate"), "{unmeetable}");
         for (clean, json) in [(false, false), (false, true), (true, true)] {
-            assert_eq!(dispatch::closing_hint(clean, json, "r.yaml", false), None);
+            assert_eq!(super::closing_hint(clean, json, "r.yaml", false), None);
         }
     }
 }
 
 #[cfg(test)]
 mod error_code_tests {
-    use crate::cli::dispatch;
-
     #[test]
     fn an_unknown_run_id_and_an_unknown_target_are_refused_by_code() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = dir.path().join("rivet.yaml");
         std::fs::write(&cfg, "exports: []\n").unwrap();
-        let err = dispatch::finish_run_cmd(cfg.to_str().unwrap(), "no-such-run").unwrap_err();
+        let err = super::finish_run_cmd(cfg.to_str().unwrap(), "no-such-run").unwrap_err();
         crate::error::assert_coded(&err, "RIVET_CLI_RUN_ID_UNKNOWN", 1);
-        let err = dispatch::parse_cli_target("nope").unwrap_err();
+        let err = super::parse_cli_target("nope").unwrap_err();
         crate::error::assert_coded(&err, "RIVET_CONFIG_TARGET_UNKNOWN", 1);
     }
 
     #[test]
     fn a_date_flag_parses_one_iso_day_and_refuses_the_rest_by_code() {
         assert_eq!(
-            dispatch::parse_iso_date("--date", "2026-05-21").unwrap(),
+            super::parse_iso_date("--date", "2026-05-21").unwrap(),
             chrono::NaiveDate::from_ymd_opt(2026, 5, 21).unwrap()
         );
-        let err = dispatch::parse_iso_date("--date", "21/05/2026").unwrap_err();
+        let err = super::parse_iso_date("--date", "21/05/2026").unwrap_err();
         crate::error::assert_coded(&err, "RIVET_CLI_VALUE_INVALID", 1);
         assert!(format!("{err:#}").contains("invalid --date '21/05/2026'"));
     }
@@ -1766,7 +1760,7 @@ mod error_code_tests {
 
 #[cfg(test)]
 mod init_snowflake_flags_tests {
-    use crate::cli::dispatch::InitSnowflakeFlags;
+    use super::InitSnowflakeFlags;
 
     fn flags(v: [Option<&str>; 8]) -> InitSnowflakeFlags {
         let [
@@ -1866,26 +1860,22 @@ mod init_snowflake_flags_tests {
 
 #[cfg(test)]
 mod load_report_tests {
-    use crate::cli::dispatch;
-
     /// `--json` and `--summary-output` reach the report as written.
     #[test]
     fn the_load_report_carries_both_flags() {
-        let r = dispatch::load_report(true, Some("out/s.json".into()));
+        let r = super::load_report(true, Some("out/s.json".into()));
         assert!(r.json);
         assert_eq!(
             r.summary_output,
             Some(std::path::PathBuf::from("out/s.json"))
         );
-        let r = dispatch::load_report(false, None);
+        let r = super::load_report(false, None);
         assert!(!r.json && r.summary_output.is_none());
     }
 }
 
 #[cfg(test)]
 mod doctor_run_plan_tests {
-    use crate::cli::dispatch;
-
     /// `doctor` plans each batch export, then asks each CDC stream its capture prerequisites (an unreachable source refuses) and its override check, each under its own export name.
     #[test]
     fn doctor_plans_a_batch_export_then_a_cdc_stream_each_under_its_name() {
@@ -1901,7 +1891,7 @@ mod doctor_run_plan_tests {
              \x20   destination: {{ type: local, path: {out:?} }}\n"
         ))
         .unwrap();
-        let verdicts = dispatch::doctor_run_plan(&config, "rivet.yaml").unwrap();
+        let verdicts = super::doctor_run_plan(&config, "rivet.yaml").unwrap();
         let seen: Vec<_> = verdicts
             .iter()
             .map(|(n, v)| (n.as_str(), v.is_ok()))

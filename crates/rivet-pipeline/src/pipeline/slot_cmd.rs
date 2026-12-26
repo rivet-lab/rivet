@@ -2,21 +2,15 @@
 
 use crate::config::{Config, ExportMode};
 use crate::error::Result;
-use crate::pipeline::cdc_job;
-use crate::pipeline::cdc_release;
-use crate::pipeline::chunked;
-use crate::pipeline::cli;
-use crate::pipeline::run_set;
 use crate::source::engine_interface::{Engines, SlotMove};
 use crate::state::StateStore;
 
 /// Move the slot of `export_name` under its run lease and print what became of it.
 pub fn move_slot(engines: Engines, config_path: &str, export_name: &str) -> Result<()> {
     let config = Config::load_with_params(config_path, None)?;
-    cli::require_known_export(&config, config_path, export_name)?;
+    super::cli::require_known_export(&config, config_path, export_name)?;
     let state = StateStore::open(config_path)?;
-    let run_set = run_set::RunSet::select(&config, Some(export_name))?;
-    let export = &run_set.declared()[0];
+    let export = &crate::pipeline::run_set::RunSet::one(&config, export_name)?;
     if export.mode != ExportMode::Cdc {
         crate::rivet_bail!(
             crate::error::codes::CONFIG_MODE_SETTING_INVALID,
@@ -25,10 +19,11 @@ pub fn move_slot(engines: Engines, config_path: &str, export_name: &str) -> Resu
     }
     let cdc = export.cdc.clone().unwrap_or_default();
     let slot = crate::config::cdc_slot(export);
-    let (tables, _) = cdc_job::cdc_tables(export)?;
-    let slots = cdc_release::EngineSlots::of(engines, &config)?;
+    let (tables, _) = super::cdc_job::cdc_tables(export)?;
+    let slots = super::cdc_release::EngineSlots::of(engines, &config)?;
     let source = config.source.state_key();
-    let _lease = chunked::claim_export_progress(&state, export_name, &source, "move its slot")?;
+    let _lease =
+        super::chunked::claim_export_progress(&state, export_name, &source, "move its slot")?;
     let moved = match &slots {
         Some(slots) => {
             let moved = slots.move_slot(slot, cdc.publication.as_deref(), &tables)?;

@@ -16,7 +16,7 @@ pub fn files(rel: &str, ext: &str) -> &'static [PathBuf] {
         .entry((rel.to_string(), ext.to_string()))
         .or_insert_with(|| {
             let mut out = Vec::new();
-            let mut stack = vec![crate::nonvacuity::repo_root().join(rel)];
+            let mut stack = vec![super::nonvacuity::repo_root().join(rel)];
             while let Some(dir) = stack.pop() {
                 for p in std::fs::read_dir(&dir)
                     .into_iter()

@@ -12,7 +12,7 @@ pub(super) fn try_parse_pg_simple_from_regclass_literal(query: &str) -> Option<S
 
 #[cfg(test)]
 mod tests {
-    use crate::source::postgres::from_parse::try_parse_pg_simple_from_regclass_literal;
+    use super::try_parse_pg_simple_from_regclass_literal;
 
     #[test]
     fn parse_simple_from_unqualified_table_alias_where() {

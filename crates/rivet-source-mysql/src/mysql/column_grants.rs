@@ -1,5 +1,7 @@
 //! `source.columns_from: grants`: the columns a MySQL account may `SELECT`, asked of the server.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::collections::HashMap;
 
 use mysql::prelude::Queryable as _;
@@ -38,18 +40,20 @@ pub(crate) fn readable_columns(
     db: &str,
     table: &str,
 ) -> Result<Vec<String>> {
-    let names: Vec<String> = conn.exec(
-        seeded!(
-            "column-grants-invisible-columns-read",
-            "SELECT COLUMN_NAME FROM information_schema.COLUMNS \
+    let names: Vec<String> = conn
+        .exec(
+            seeded!(
+                "column-grants-invisible-columns-read",
+                "SELECT COLUMN_NAME FROM information_schema.COLUMNS \
          WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? \
          ORDER BY ORDINAL_POSITION",
-            "SELECT COLUMN_NAME FROM information_schema.COLUMNS \
+                "SELECT COLUMN_NAME FROM information_schema.COLUMNS \
          WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND EXTRA NOT LIKE '%INVISIBLE%' \
          ORDER BY ORDINAL_POSITION"
-        ),
-        (db, table),
-    )?;
+            ),
+            (db, table),
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     let mut readable = Vec::with_capacity(names.len());
     for name in names {
         let sql = projection_sql(
@@ -60,11 +64,11 @@ pub(crate) fn readable_columns(
         );
         match conn.prep(&sql) {
             Ok(stmt) => {
-                conn.close(stmt)?;
+                conn.close(stmt).or_code(&codes::SOURCE_QUERY_FAILED)?;
                 readable.push(name);
             }
             Err(mysql::Error::MySqlError(e)) if DENIED.contains(&e.code) => {}
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)),
         }
     }
     if readable.is_empty() {
@@ -128,11 +132,11 @@ pub(crate) fn readable_columns_of(
 
 /// The primary key of `db.table`, in key order; empty for a table without one.
 fn primary_key_of(conn: &mut mysql::Conn, db: &str, table: &str) -> Result<Vec<String>> {
-    Ok(conn.exec(
+    conn.exec(
         "SELECT COLUMN_NAME FROM information_schema.STATISTICS \
          WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' ORDER BY SEQ_IN_INDEX",
         (db, table),
-    )?)
+    ).or_code(&codes::SOURCE_QUERY_FAILED)
 }
 
 /// The MySQL catalog reads behind the key-readability check.
@@ -171,11 +175,11 @@ impl KeyCatalog for MysqlKeys<'_> {
             self.conn.prep(&sql)
         ) {
             Ok(stmt) => {
-                self.conn.close(stmt)?;
+                self.conn.close(stmt).or_code(&codes::SOURCE_QUERY_FAILED)?;
                 Ok(false)
             }
             Err(mysql::Error::MySqlError(e)) => Ok(DENIED.contains(&e.code)),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)),
         }
     }
 }
@@ -207,12 +211,11 @@ pub(crate) fn resolve_grants(
 
 #[cfg(test)]
 pub(crate) fn server_said(code: u16) -> anyhow::Error {
-    mysql::Error::MySqlError(mysql::MySqlError {
+    anyhow::Error::uncoded(mysql::Error::MySqlError(mysql::MySqlError {
         state: "42000".into(),
         message: "SELECT command denied to user 'u'@'h' for column 'pass' in table 't'".into(),
         code,
-    })
-    .into()
+    }))
 }
 
 #[cfg(test)]
@@ -232,7 +235,7 @@ mod tests {
         let wrapped = server_said(1143).context("while reading the page");
         assert!(denied_by_server(&wrapped).is_some(), "found down the chain");
         assert!(
-            denied_by_server(&anyhow::Error::from(std::io::Error::other(
+            denied_by_server(&anyhow::Error::uncoded(std::io::Error::other(
                 "ERROR 1143 in the text"
             )))
             .is_none()

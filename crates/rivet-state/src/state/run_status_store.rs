@@ -2,7 +2,9 @@ use crate::error::Result;
 
 use std::collections::HashSet;
 
-use crate::state::StateStore;
+use super::StateStore;
+use crate::state::cursor::placeholders;
+use crate::state::row::StateParam;
 
 /// The `run_status` ledger — a best-effort ADVISORY record of each export run's lifecycle.
 pub struct RunStatusRow {
@@ -78,6 +80,34 @@ fn scoped_metrics(runs: &str) -> String {
     )
 }
 
+/// A table that holds rows of a run and names the run but not its source.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum RunTable {
+    Metrics,
+    Files,
+    CdcSnapshots,
+}
+
+impl RunTable {
+    /// The table's name in the state database.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Metrics => "export_metrics",
+            Self::Files => "file_log",
+            Self::CdcSnapshots => "cdc_snapshot",
+        }
+    }
+}
+
+/// Whether a row recorded under the source `stored` belongs to `scope`; a row of no source belongs to every source, and a scope of no source holds every row.
+pub(super) fn is_of_scope(scope: RunScope<'_>, stored: Option<&str>) -> bool {
+    seeded!(
+        "run-history-read-by-export-name",
+        true,
+        scope.source.is_empty() || crate::state::checkpoint::chunk_run_is_of(scope.source, stored)
+    )
+}
+
 /// One export of one source: the key a run lease, a dead run's row and a prefix verdict read the run history by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunScope<'a> {
@@ -102,13 +132,13 @@ impl StateStore {
         started_at: &str,
     ) -> Result<()> {
         let (stamp, status_slot, mut params) = match &self.state_ref {
-            crate::state::StateRef::Postgres(_) => (
+            super::StateRef::Postgres(_) => (
                 "to_char(clock_timestamp() AT TIME ZONE 'UTC', \
                  'YYYY-MM-DD\"T\"HH24:MI:SS.US\"+00:00\"')",
                 "?4",
                 vec![run_id.into(), export_name.into(), prefix.into()],
             ),
-            crate::state::StateRef::Sqlite(_) => (
+            super::StateRef::Sqlite(_) => (
                 "?4",
                 "?5",
                 vec![
@@ -251,18 +281,65 @@ impl StateStore {
             .is_some())
     }
 
-    /// Whether a run of `export` finished `success` at the destination `uri`.
-    pub fn has_recorded_success(&self, export: &str, uri: &str) -> Result<bool> {
+    /// The condition that drops from `table` the rows of `scope.export` whose run another source made, with its parameters numbered from `first`; empty when no other source used the name.
+    pub(super) fn drop_other_sources(
+        &self,
+        table: RunTable,
+        scope: RunScope<'_>,
+        first: usize,
+    ) -> Result<(String, Vec<StateParam>)> {
+        let table = table.name();
+        let others: Vec<String> = self
+            .query(
+                &format!(
+                    "SELECT DISTINCT s.source FROM {table} t JOIN run_status s ON s.run_id = t.run_id \
+                     WHERE t.export_name = ?1 AND s.source IS NOT NULL"
+                ),
+                &[scope.export.into()],
+                |r| r.text(0),
+            )?
+            .into_iter()
+            .filter(|stored| !is_of_scope(scope, Some(stored)))
+            .collect();
+        if others.is_empty() {
+            return Ok((String::new(), Vec::new()));
+        }
+        let marks = placeholders(first, others.len());
+        Ok((
+            format!(
+                " AND NOT EXISTS (SELECT 1 FROM run_status s \
+                 WHERE s.run_id = {table}.run_id AND s.source IN ({marks}))"
+            ),
+            others.into_iter().map(StateParam::from).collect(),
+        ))
+    }
+
+    /// The source `run_id` recorded, or `None` for a run of no source and one the ledger never saw.
+    pub(super) fn source_of_run(&self, run_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .query_opt(
+                "SELECT source FROM run_status WHERE run_id = ?1",
+                &[run_id.into()],
+                |r| r.opt_text(0),
+            )?
+            .flatten())
+    }
+
+    /// Whether a run of `scope` finished `success` at the destination `uri`.
+    pub fn has_recorded_success(&self, scope: RunScope<'_>, uri: &str) -> Result<bool> {
         let recorded = self.query(
-            "SELECT DISTINCT prefix FROM run_status WHERE export_name = ?1 AND status = 'success'",
-            &[export.into()],
-            |r| r.text(0),
+            "SELECT DISTINCT prefix, source FROM run_status WHERE export_name = ?1 AND status = 'success'",
+            &[scope.export.into()],
+            |r| (r.text(0), r.opt_text(1)),
         )?;
         let want = uri.trim_end_matches('/');
-        Ok(recorded.iter().any(|p| {
-            let p = p.trim_end_matches('/');
-            p == want || crate::config::destination::anchors(p, want)
-        }))
+        Ok(recorded
+            .iter()
+            .filter(|(_, stored)| is_of_scope(scope, stored.as_deref()))
+            .any(|(p, _)| {
+                let p = p.trim_end_matches('/');
+                p == want || crate::config::destination::anchors(p, want)
+            }))
     }
 
     /// The destination prefix one run recorded at its start, or `None` when the ledger never saw it.
@@ -391,6 +468,62 @@ impl StateStore {
                 run_id: r.text(0),
                 on_lease_loss: OnLeaseLoss::from_column(r.opt_i64(1)),
             },
+        )
+    }
+
+    /// The runs of `scope` closed as dead at the destination `prefix`, by another run or by `rivet state finish-run`, from the newest run there of a mode outside `keeps_parts` on: that run removed the parts of every dead run before it.
+    pub fn dead_runs_nobody_cleaned_after(
+        &self,
+        scope: RunScope<'_>,
+        prefix: &str,
+        keeps_parts: &[&str],
+    ) -> Result<Vec<RecordedRun>> {
+        let closed = self.query(
+            &format!(
+                "SELECT run_id, stops_on_lost_lease, started_at FROM run_status \
+                 WHERE {} AND prefix = ?3 AND status = 'interrupted'",
+                own_runs()
+            ),
+            &[scope.export.into(), scope.source.into(), prefix.into()],
+            |r| {
+                let run = RecordedRun {
+                    run_id: r.text(0),
+                    on_lease_loss: OnLeaseLoss::from_column(r.opt_i64(1)),
+                };
+                (run, r.text(2))
+            },
+        )?;
+        if closed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let cleaned = self.newest_run_outside(scope, prefix, keeps_parts)?;
+        Ok(closed
+            .into_iter()
+            .filter(|(_, started)| cleaned.as_ref().is_none_or(|at| started >= at))
+            .map(|(run, _)| run)
+            .collect())
+    }
+
+    /// When the newest run of `scope` at `prefix` whose recorded mode is not among `modes` started.
+    fn newest_run_outside(
+        &self,
+        scope: RunScope<'_>,
+        prefix: &str,
+        modes: &[&str],
+    ) -> Result<Option<String>> {
+        let mut params = vec![scope.export.into(), scope.source.into(), prefix.into()];
+        params.extend(modes.iter().map(|mode| (*mode).into()));
+        let listed: String = (4..).zip(modes).map(|(n, _)| format!(", ?{n}")).collect();
+        self.query_opt(
+            &format!(
+                "SELECT s.started_at FROM export_metrics m \
+                 JOIN (SELECT run_id, started_at FROM run_status WHERE {} AND prefix = ?3) s \
+                 ON s.run_id = m.run_id \
+                 WHERE m.export_name = ?1 AND m.mode NOT IN (''{listed}) ORDER BY m.id DESC LIMIT 1",
+                own_runs()
+            ),
+            &params,
+            |r| r.text(0),
         )
     }
 
@@ -534,7 +667,7 @@ impl StateStore {
         }
         Some(
             Self::open_at_ref(&crate::state::StateRef::Postgres(url.into()))
-                .unwrap_or_else(|e| panic!("open the Postgres test state: {e:?}")),
+                .unwrap_or_else(|e| test_panic!("open the Postgres test state: {e:?}")),
         )
     }
 }
@@ -542,6 +675,121 @@ impl StateStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every reader of a run history answers for one source; a row of no source, of no recorded run, and of the same source spelled without its port, counts.
+    #[test]
+    fn every_history_reader_leaves_out_the_runs_of_another_source() {
+        const A: &str = "postgres://a:5432/db";
+        const B: &str = "postgres://b:5432/db";
+        let s = StateStore::open_in_memory().unwrap();
+        let log = |run: &str, source: Option<&str>, prefix: &str| {
+            if let Some(source) = source {
+                s.begin_run(run, "orders", prefix, "2026-01-01T00:00:00Z")
+                    .unwrap();
+                s.finish_run(run, "success", "2026-01-01T00:01:00Z")
+                    .unwrap();
+                if !source.is_empty() {
+                    s.record_run_source(run, source).unwrap();
+                }
+            }
+            s.record_metric_full(&crate::state::MetricRow {
+                export_name: "orders".into(),
+                run_id: run.into(),
+                status: "success".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        };
+        log("own", Some(A), "file:///a");
+        log("own_no_port", Some("postgres://a/db"), "file:///a");
+        log("no_source", Some(""), "file:///n");
+        log("no_run", None, "");
+        log("other", Some(B), "file:///b");
+
+        let mine = ["no_run", "no_source", "own", "own_no_port"];
+        let theirs = ["no_run", "no_source", "other"];
+        for (source, want) in [(A, &mine[..]), (B, &theirs[..])] {
+            let scope = RunScope::new("orders", source);
+            let sorted = |mut runs: Vec<String>| {
+                runs.sort();
+                runs
+            };
+            let metrics = s.get_metrics(Some(scope), 10).unwrap();
+            let metrics = metrics.into_iter().filter_map(|m| m.run_id).collect();
+            assert_eq!(sorted(metrics), want, "metrics of {source}");
+        }
+        let newest = |source| {
+            s.get_last_success_metric(RunScope::new("orders", source))
+                .unwrap()
+                .and_then(|m| m.run_id)
+        };
+        assert_eq!(newest(A).as_deref(), Some("no_run"));
+        assert_eq!(newest(B).as_deref(), Some("other"));
+        let beside = |run| {
+            s.last_success_beside("orders", run)
+                .unwrap()
+                .and_then(|m| m.run_id)
+        };
+        assert_eq!(beside("no_run").as_deref(), Some("other"));
+        assert_eq!(beside("own").as_deref(), Some("no_run"));
+        let recorded = |source, uri| {
+            s.has_recorded_success(RunScope::new("orders", source), uri)
+                .unwrap()
+        };
+        assert!(recorded(A, "file:///a") && recorded(A, "file:///n"));
+        assert!(!recorded(A, "file:///b") && recorded(B, "file:///b"));
+        assert_eq!(s.get_metrics(None, 10).unwrap().len(), 5);
+        assert_eq!(
+            s.get_metrics(Some(RunScope::new("orders", "")), 10)
+                .unwrap()
+                .len(),
+            5,
+            "a scope of no source holds every row"
+        );
+    }
+
+    /// A delivery and a checkpoint another source left under the export's name are not this source's.
+    #[test]
+    fn a_delivery_and_a_checkpoint_belong_to_their_source() {
+        const A: &str = "postgres://a:5432/db";
+        const B: &str = "postgres://b:5432/db";
+        let s = StateStore::open_in_memory().unwrap();
+        let (a, b) = (RunScope::new("orders", A), RunScope::new("orders", B));
+        s.begin_run("rb", "orders", "file:///b", "2026-01-01T00:00:00Z")
+            .unwrap();
+        s.record_run_source("rb", B).unwrap();
+        s.execute(
+            "INSERT INTO cdc_snapshot (export_name, table_name, run_id, completed_at) VALUES ('orders', 't', 'rb', '')",
+            &[],
+        )
+        .unwrap();
+        assert!(s.cdc_delivery_recorded(b).unwrap() && !s.cdc_delivery_recorded(a).unwrap());
+        s.begin_run("rc", "orders", "file:///c", "2026-01-01T00:00:00Z")
+            .unwrap();
+        s.record_run_source("rc", "postgres://c:5432/db").unwrap();
+        s.execute(
+            "INSERT INTO file_log (run_id, export_name, file_name, row_count, bytes, format, created_at) VALUES ('rc', 'orders', 'p', 1, 1, 'parquet', '')",
+            &[],
+        )
+        .unwrap();
+        assert!(
+            !s.cdc_delivery_recorded(a).unwrap(),
+            "a snapshot of one source and a part of another are neither this source's"
+        );
+        for insert in [
+            "INSERT INTO chunk_run (run_id, export_name, plan_hash, status, created_at, updated_at, source) VALUES ('rb', 'orders', '', 'in_progress', '', '', 'postgres://b:5432/db')",
+            "INSERT INTO export_state (export_name, prefix, resume_run_id) VALUES ('orders', 'postgres://b:5432/db', 'rb')",
+        ] {
+            s.execute(insert, &[]).unwrap();
+            assert!(
+                s.has_resumable_checkpoint(b).unwrap() && !s.has_resumable_checkpoint(a).unwrap()
+            );
+            s.execute("DELETE FROM chunk_run", &[]).unwrap();
+        }
+        s.execute("UPDATE export_state SET prefix = ''", &[])
+            .unwrap();
+        assert!(s.has_resumable_checkpoint(a).unwrap());
+    }
 
     /// A run begun by this release records that it stops on a lost lease, a row an older release wrote reads as no record, and a re-begun row takes the mark of the release that begins it again.
     #[test]
@@ -1369,6 +1617,61 @@ mod tests {
             .unwrap()
             .as_nanos();
         format!("{kind}_{}_{nanos}", std::process::id())
+    }
+
+    /// Begin `run` of `export` at `prefix`, record `mode` as its metric when given, and close it as `status`.
+    fn closed_run(s: &StateStore, run: &str, export: &str, prefix: &str, mode: &str, status: &str) {
+        s.begin_run(
+            run,
+            export,
+            prefix,
+            &format!("2026-01-0{}T00:00:00Z", &run[run.len() - 1..]),
+        )
+        .unwrap();
+        s.record_run_source(run, "pg://a/db").unwrap();
+        if !mode.is_empty() {
+            s.project_running_aggregate(run, export, mode, "parquet")
+                .unwrap();
+        }
+        s.finish_run(run, status, "2026-01-09T00:00:00Z").unwrap();
+    }
+
+    /// Closed dead runs are named until a run of a mode that removes parts begins at their destination, and from the newest such run on.
+    fn assert_closed_dead_runs_are_named_until_a_run_removes_their_parts(s: &StateStore, t: &str) {
+        let (here, there) = (format!("file:///{t}/a"), format!("file:///{t}/b"));
+        let run = |n: u8| format!("{t}_{n}");
+        let named = |prefix: &str| -> Vec<String> {
+            let scope = RunScope::new(t, "pg://a/db");
+            let runs = s
+                .dead_runs_nobody_cleaned_after(scope, prefix, &["timewindow", "cdc"])
+                .unwrap();
+            runs.into_iter().map(|r| r.run_id).collect()
+        };
+        closed_run(s, &run(1), t, &here, "", "interrupted");
+        closed_run(s, &run(2), t, &here, "timewindow", "success");
+        closed_run(s, &run(3), t, &here, "cdc", "success");
+        closed_run(s, &run(4), t, &there, "full", "success");
+        assert_eq!(named(&here), [run(1)]);
+        assert!(named(&there).is_empty());
+        closed_run(s, &run(5), t, &here, "chunked", "interrupted");
+        closed_run(s, &run(6), t, &here, "timewindow", "success");
+        assert_eq!(named(&here), [run(5)]);
+        closed_run(s, &run(7), t, &here, "full", "failed");
+        assert!(named(&here).is_empty());
+    }
+
+    #[test]
+    fn sqlite_state_names_closed_dead_runs_until_a_run_removes_their_parts() {
+        let s = StateStore::open_in_memory().unwrap();
+        assert_closed_dead_runs_are_named_until_a_run_removes_their_parts(&s, &unique_tag("dead"));
+    }
+
+    #[test]
+    fn postgres_state_names_closed_dead_runs_until_a_run_removes_their_parts() {
+        let Some(s) = StateStore::postgres_for_test() else {
+            return;
+        };
+        assert_closed_dead_runs_are_named_until_a_run_removes_their_parts(&s, &unique_tag("dead"));
     }
 
     #[test]

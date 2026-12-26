@@ -62,7 +62,7 @@ fn endless_interval(months: i32, days: i32, microseconds: i64) -> Option<&'stati
 
 #[cfg(test)]
 mod interval_render_tests {
-    use crate::source::interval_iso::pg_interval_to_iso8601;
+    use super::pg_interval_to_iso8601;
 
     /// Only the all-maximum and the all-minimum fields are infinite; one field short of them is a duration.
     #[test]

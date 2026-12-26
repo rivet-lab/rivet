@@ -1,6 +1,6 @@
 //! Validation tests — invalid YAML combinations, error-message shape, query_file checks.
 
-use crate::config::tests::*;
+use super::*;
 
 #[test]
 fn misplaced_batch_size_in_source_rejected() {

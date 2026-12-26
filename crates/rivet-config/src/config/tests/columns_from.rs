@@ -1,6 +1,6 @@
 //! `source.columns_from: grants` is accepted on every engine, in every mode, read back through `Config::from_yaml`.
 
-use crate::config::tests::*;
+use super::*;
 
 const ENGINES: [(&str, &str); 5] = [
     ("postgres", "postgresql://u:p@localhost/test"),

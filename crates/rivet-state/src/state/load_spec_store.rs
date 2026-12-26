@@ -1,10 +1,11 @@
-use anyhow::Context;
+use crate::error::codes;
+use anyhow::{Context, OrCode as _};
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
 use crate::types::{RivetType, TypeFidelity, TypeMapping, rivet_type_to_arrow};
 
-use crate::state::StateStore;
+use super::StateStore;
 
 /// One column of a recorded load spec: the type the extractor resolved and wrote.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -94,8 +95,12 @@ impl StateStore {
         primary_key: Option<&[String]>,
         run_id: &str,
     ) -> Result<()> {
-        let columns_json = serde_json::to_string(columns)?;
-        let primary_key_json = primary_key.map(serde_json::to_string).transpose()?;
+        let columns_json =
+            serde_json::to_string(columns).or_code(&codes::INTERNAL_STATE_INVARIANT)?;
+        let primary_key_json = primary_key
+            .map(serde_json::to_string)
+            .transpose()
+            .or_code(&codes::INTERNAL_STATE_INVARIANT)?;
         let key_origin = primary_key_json.as_ref().map(|_| "run".to_string());
         let now = chrono::Utc::now().to_rfc3339();
         self.transaction(|| {
@@ -186,12 +191,15 @@ impl StateStore {
         Ok(Some(LoadSpec {
             export_name: export_name.to_string(),
             unit: unit.map(str::to_string),
-            columns: serde_json::from_str(&columns_json).with_context(|| {
-                format!("export '{export_name}' run '{run_id}': unreadable load spec columns")
-            })?,
+            columns: serde_json::from_str(&columns_json)
+                .or_code(&codes::STATE_RECORD_UNREADABLE)
+                .with_context(|| {
+                    format!("export '{export_name}' run '{run_id}': unreadable load spec columns")
+                })?,
             primary_key: primary_key_json
                 .map(|p| serde_json::from_str(&p))
                 .transpose()
+                .or_code(&codes::STATE_RECORD_UNREADABLE)
                 .with_context(|| {
                     format!(
                         "export '{export_name}' run '{run_id}': unreadable load spec primary key"
@@ -237,9 +245,11 @@ impl StateStore {
         init_key
             .flatten()
             .map(|json| {
-                serde_json::from_str(&json).with_context(|| {
-                    format!("export '{export_name}': unreadable init-recorded primary key")
-                })
+                serde_json::from_str(&json)
+                    .or_code(&codes::STATE_RECORD_UNREADABLE)
+                    .with_context(|| {
+                        format!("export '{export_name}': unreadable init-recorded primary key")
+                    })
             })
             .transpose()
     }
@@ -264,7 +274,9 @@ impl StateStore {
             &[
                 export_name.into(),
                 unit.unwrap_or("").into(),
-                serde_json::to_string(primary_key)?.into(),
+                serde_json::to_string(primary_key)
+                    .or_code(&codes::INTERNAL_STATE_INVARIANT)?
+                    .into(),
                 now.into(),
                 seeded!(
                     "load-spec-last-writer-of-one-name",
@@ -338,12 +350,14 @@ impl StateStore {
         };
         let columns = match columns_json {
             Some(c) => serde_json::from_str(&c)
+                .or_code(&codes::STATE_RECORD_UNREADABLE)
                 .with_context(|| format!("export '{export_name}': unreadable load spec columns"))?,
             None => Vec::new(),
         };
         let primary_key: Option<Vec<String>> = primary_key_json
             .map(|p| serde_json::from_str(&p))
             .transpose()
+            .or_code(&codes::STATE_RECORD_UNREADABLE)
             .with_context(|| format!("export '{export_name}': unreadable load spec primary key"))?;
         let primary_key = match primary_key {
             Some(k) => Some(k),

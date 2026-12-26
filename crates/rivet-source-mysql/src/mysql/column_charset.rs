@@ -1,13 +1,15 @@
 //! UTF-8 text of a column kept in another character set: the binlog carries the column's own bytes, the batch export the server's conversion of them.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use mysql::binlog::events::{OptionalMetaExtractor, TableMapEvent};
 use mysql::prelude::Queryable;
 
+use super::folded_name::Spelling;
 use crate::error::Result;
-use crate::mysql::folded_name::Spelling;
 use crate::source::cdc::value::RivetValue;
 
 /// The collations of `ascii`, whose bytes are UTF-8 as they are.
@@ -78,12 +80,14 @@ pub(super) fn held_now(
     schema: &str,
     table: &str,
 ) -> Result<HashMap<String, HeldNow>> {
-    let columns: Vec<(String, String, Option<u16>)> = conn.exec(
-        "SELECT c.COLUMN_NAME, LOWER(c.DATA_TYPE), l.ID FROM information_schema.COLUMNS c \
+    let columns: Vec<(String, String, Option<u16>)> = conn
+        .exec(
+            "SELECT c.COLUMN_NAME, LOWER(c.DATA_TYPE), l.ID FROM information_schema.COLUMNS c \
          LEFT JOIN information_schema.COLLATIONS l ON l.COLLATION_NAME = c.COLLATION_NAME \
          WHERE c.TABLE_SCHEMA = ? AND c.TABLE_NAME = ?",
-        (schema, table),
-    )?;
+            (schema, table),
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     let held = |(name, kind, collation): (String, String, _)| {
         HeldNow::of(&kind, collation).map(|now| (name, now))
     };
@@ -147,7 +151,7 @@ impl Charset {
              JOIN information_schema.CHARACTER_SETS s ON s.CHARACTER_SET_NAME = c.CHARACTER_SET_NAME \
              WHERE c.ID = ?",
             (id,),
-        )?;
+        ).or_code(&codes::SOURCE_QUERY_FAILED)?;
         let Some((name, longest)) = named else {
             crate::rivet_bail!(
                 crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
@@ -159,7 +163,9 @@ impl Charset {
         }
         let mut characters = HashMap::new();
         for pattern in code_patterns(&name, longest) {
-            let rows: Vec<(Vec<u8>, String)> = conn.query(characters_query(&name, pattern))?;
+            let rows: Vec<(Vec<u8>, String)> = conn
+                .query(characters_query(&name, pattern))
+                .or_code(&codes::SOURCE_QUERY_FAILED)?;
             characters.extend(rows);
         }
         Ok(Self::Table(characters))

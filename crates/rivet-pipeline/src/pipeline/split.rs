@@ -1,8 +1,6 @@
 //! Range sub-export synthesis for `apply --pool --split` (#167).
 
 use crate::config::capability::EngineCapabilities as _;
-use crate::pipeline::keyset;
-use crate::pipeline::planning;
 use std::path::Path;
 
 use std::collections::HashMap;
@@ -116,7 +114,7 @@ pub fn probe_and_synthesize(
     let Some(key) = splittable_key(giant) else {
         return Ok(None);
     };
-    let plan = planning::build_plan_coded(engines, config, giant, config_dir, None)?;
+    let plan = super::planning::build_plan_coded(engines, config, giant, config_dir, None)?;
     let mut src = engines.create_source(&plan.source)?;
     if probes_null_keys(giant) {
         let probe = crate::sql::null_key_probe_sql(plan.sql_engine()?, &key, &plan.base_query);
@@ -133,7 +131,7 @@ pub fn probe_and_synthesize(
             );
         }
     }
-    let bounds = keyset::sample_key_boundaries(src.as_mut(), &plan, &key, n, n, None, None)?;
+    let bounds = super::keyset::sample_key_boundaries(src.as_mut(), &plan, &key, n, n, None, None)?;
     if bounds.is_empty() {
         return Ok(None);
     }
@@ -242,12 +240,14 @@ pub(crate) fn completed_units_tile(
         .values()
         .map(|m| m.split_window.clone().expect("filtered Some"))
         .collect();
-    if windows[0].lo.is_some() || windows[n - 1].hi.is_some() {
+    if windows.first().is_some_and(|w| w.lo.is_some())
+        || windows.last().is_some_and(|w| w.hi.is_some())
+    {
         return false;
     }
     windows
         .windows(2)
-        .all(|w| w[0].hi.is_some() && w[0].hi == w[1].lo)
+        .all(|w| matches!(w, [a, b] if a.hi.is_some() && a.hi == b.lo))
 }
 
 /// The Success unit names under the split prefix — the per-unit resume skip set.
@@ -284,7 +284,7 @@ pub(crate) fn reconstruct_units_from_prefix(
     giant: &ExportConfig,
 ) -> anyhow::Result<Option<Vec<ExportConfig>>> {
     let keyed = list_split_prefix(dest_config, family).map_err(|e| {
-        crate::error::coded(
+        crate::error::coded_over(
             crate::error::codes::DEST_PREFIX_UNLISTABLE,
             format!(
                 "apply --pool --split --resume: cannot LIST the split prefix to reconstruct \
@@ -292,6 +292,7 @@ pub(crate) fn reconstruct_units_from_prefix(
              unreadable prefix (that is how a resume silently gaps). Retry when the \
              destination is reachable."
             ),
+            &e,
         )
     })?;
     let manifests = keyed.into_iter().map(|(_, m)| m).collect();
@@ -539,12 +540,17 @@ pub(crate) fn skip_completed(
 }
 
 /// A split unit resumes only when it has a checkpoint to resume; any other export keeps the run-wide flag.
-pub(crate) fn unit_resume(export: &ExportConfig, resume: bool, state: &StateStore) -> bool {
+pub(crate) fn unit_resume(
+    export: &ExportConfig,
+    source: &str,
+    resume: bool,
+    state: &StateStore,
+) -> bool {
     match export.split {
         Some(_) => {
             resume
                 && state
-                    .has_resumable_checkpoint(&export.name)
+                    .has_resumable_checkpoint(crate::state::RunScope::new(&export.name, source))
                     .unwrap_or(false)
         }
         None => resume,
@@ -642,15 +648,18 @@ mod tests {
         giant.mode = ExportMode::Chunked;
         giant.chunk_by_key = Some("id".into());
         let unit = synthesize(&giant, "id", &["10".into()]).remove(0);
-        assert!(unit_resume(&plain, true, &state));
-        assert!(!unit_resume(&plain, false, &state));
+        assert!(unit_resume(&plain, "pg://a/db", true, &state));
+        assert!(!unit_resume(&plain, "pg://a/db", false, &state));
         assert!(
-            !unit_resume(&unit, true, &state),
+            !unit_resume(&unit, "pg://a/db", true, &state),
             "a never-started unit runs fresh"
         );
         state.create_chunk_run("r0", &unit.name, "h", 3).unwrap();
-        assert!(unit_resume(&unit, true, &state), "a crashed unit resumes");
-        assert!(!unit_resume(&unit, false, &state));
+        assert!(
+            unit_resume(&unit, "pg://a/db", true, &state),
+            "a crashed unit resumes"
+        );
+        assert!(!unit_resume(&unit, "pg://a/db", false, &state));
     }
 
     /// A unit forced fresh (or re-sampled) must not leave its crashed chunk run in_progress.

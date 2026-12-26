@@ -1,9 +1,9 @@
 //! What the override table asks of one source engine (ADR-0042): each engine answers in its own crate.
 
+use super::RivetType;
+use super::kind::CommonKind;
+use super::override_table::Kind;
 use crate::engine::SourceType;
-use crate::types::RivetType;
-use crate::types::kind::CommonKind;
-use crate::types::override_table::Kind;
 
 /// What one source engine knows about its own column types.
 pub trait EngineTypes: Sync {

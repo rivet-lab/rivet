@@ -18,8 +18,8 @@
 use std::collections::HashMap;
 use std::process::Command;
 
-use crate::common::env::DUCKDB_CONTAINER;
-use crate::common::state::state_attach_sql;
+use super::env::DUCKDB_CONTAINER;
+use super::state::state_attach_sql;
 
 /// The `server_text` render the type ledger declares for `engine`.
 fn ledger_server_text(engine: &str) -> &'static str {
@@ -38,8 +38,8 @@ fn ledger_server_text(engine: &str) -> &'static str {
 /// Re-exported under the historical `duckdb_*` names so existing call sites
 /// keep working. The implementations live in [`super::env`] because both
 /// the DuckDB and ClickHouse helpers point at the same bind mount.
-pub use crate::common::env::live_container_path as duckdb_container_path;
-pub use crate::common::env::live_shared_workdir as duckdb_shared_workdir;
+pub use super::env::live_container_path as duckdb_container_path;
+pub use super::env::live_shared_workdir as duckdb_shared_workdir;
 
 /// Run a single DuckDB query inside the container and return its rows as JSON
 /// (a `Vec` of objects keyed by column name). The DuckDB driver is created

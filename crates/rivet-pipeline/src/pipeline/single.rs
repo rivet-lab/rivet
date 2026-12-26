@@ -2,21 +2,14 @@
 
 use std::time::Duration;
 
+use super::BatchRunner;
+use super::RunSummary;
+use super::chunked::{run_chunked_sequential, run_chunked_sequential_checkpoint};
+use super::retry::{RetryClass, classify_error};
+use super::unit_driver::runner_of;
 use crate::config::capability::EngineCapabilities as _;
-use crate::error::{DataIntegrityError, Result};
+use crate::error::Result;
 use crate::journal::RunEvent;
-use crate::pipeline::BatchRunner;
-use crate::pipeline::RunSummary;
-use crate::pipeline::chunked;
-use crate::pipeline::chunked::{run_chunked_sequential, run_chunked_sequential_checkpoint};
-use crate::pipeline::finalize;
-use crate::pipeline::keyset;
-use crate::pipeline::mongo_parallel;
-use crate::pipeline::retry;
-use crate::pipeline::retry::{RetryClass, classify_error};
-use crate::pipeline::run_store;
-use crate::pipeline::unit_driver;
-use crate::pipeline::unit_driver::runner_of;
 use crate::plan::ResolvedRunPlan;
 use crate::source::{self, Source};
 use crate::state::StateStore;
@@ -28,7 +21,7 @@ pub(crate) fn run_with_reconnect(
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     config_path: &str,
-    chunk_source: chunked::ChunkSource,
+    chunk_source: super::chunked::ChunkSource,
 ) -> Result<()> {
     let mut last_err: Option<anyhow::Error> = None;
     let before_first_attempt = summary.clone();
@@ -43,9 +36,9 @@ pub(crate) fn run_with_reconnect(
                 .map(classify_error)
                 .unwrap_or(RetryClass::Permanent);
             if class.needs_reconnect() {
-                summary.reconnects = summary.reconnects.saturating_add(1);
+                summary.reconnects += 1;
             }
-            let backoff = retry::retry_backoff_ms(
+            let backoff = super::retry::retry_backoff_ms(
                 plan.tuning.retry_backoff_ms,
                 attempt,
                 class.extra_delay_ms(),
@@ -91,7 +84,7 @@ pub(crate) fn run_with_reconnect(
                 if should_fail_fast_on_connect(attempt, &e) {
                     return Err(cannot_reach(e, config_path));
                 }
-                if retry::should_retry(retry::Attempt {
+                if super::retry::should_retry(super::retry::Attempt {
                     attempt,
                     max_retries: plan.tuning.max_retries,
                     error: &e,
@@ -189,15 +182,15 @@ fn decide_export_retry(
         return ExportRetry::BailOriginal;
     }
     if files_committed > 0 {
-        return ExportRetry::BailDuplicateGuard(
-            DataIntegrityError::new(format!(
+        return ExportRetry::BailDuplicateGuard(crate::error::coded(
+            crate::error::codes::RUN_RETRY_WOULD_DUPLICATE,
+            format!(
                 "export '{}': transient error after {} file(s) written to destination \
                  — cannot safely retry (would duplicate rows). \
                  Run `rivet reconcile` to verify state. Original error: {:#}",
                 export_name, files_committed, err
-            ))
-            .into(),
-        );
+            ),
+        ));
     }
     ExportRetry::Retry
 }
@@ -215,7 +208,7 @@ pub(crate) fn run_export(
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     config_path: &str,
-    chunk_source: chunked::ChunkSource,
+    chunk_source: super::chunked::ChunkSource,
 ) -> Result<()> {
     summary.state_backed = true;
 
@@ -235,13 +228,20 @@ pub(crate) fn run_export(
             return run_chunked_sequential(src, plan, summary, Some(state), chunk_source);
         }
         BatchRunner::MongoParallel => {
-            return mongo_parallel::run_mongo_parallel(engines, plan, summary, state);
+            return super::mongo_parallel::run_mongo_parallel(engines, plan, summary, state);
         }
         BatchRunner::KeysetParallel => {
-            return keyset::run_keyset_parallel(engines, src, plan, summary, Some(state), progress);
+            return super::keyset::run_keyset_parallel(
+                engines,
+                src,
+                plan,
+                summary,
+                Some(state),
+                progress,
+            );
         }
         BatchRunner::KeysetSequential => {
-            return keyset::run_keyset(src, plan, summary, Some(state), progress);
+            return super::keyset::run_keyset(src, plan, summary, Some(state), progress);
         }
         BatchRunner::Single => {}
     }
@@ -279,7 +279,7 @@ pub(super) fn refuse_a_cursor_past_the_manifest(
         return Ok(());
     };
     let export = &plan.export_name;
-    let Some(high) = finalize::last_success_cursor_high(&plan.destination, export) else {
+    let Some(high) = super::finalize::last_success_cursor_high(&plan.destination, export) else {
         return Ok(());
     };
     if cursor_is_past(&stored, &high) != Some(true) {
@@ -333,7 +333,7 @@ pub(super) fn run_single_export(
         cursor
     ));
 
-    let Some(sealed) = unit_driver::drive_unit(src, plan, summary, state, &request)? else {
+    let Some(sealed) = super::unit_driver::drive_unit(src, plan, summary, state, &request)? else {
         return Ok(());
     };
 
@@ -365,9 +365,9 @@ pub(super) fn commit_incremental_cursor(
         .clone()
         .filter(|_| seeded!("incremental-cursor-never-committed", false, true))
     {
-        run_store::RunStore::finalize(state, plan, summary)
+        super::run_store::RunStore::finalize(state, plan, summary)
             .with_cursor(cursor.clone())
-            .with_progression(run_store::Progression::Incremental { last_value: cursor })
+            .with_progression(super::run_store::Progression::Incremental { last_value: cursor })
             .commit()?;
     }
     Ok(())
@@ -387,20 +387,17 @@ pub(crate) fn attach_connect_hint(
 }
 
 fn is_port_closed(e: &anyhow::Error) -> bool {
-    let m = format!("{e:#}").to_ascii_lowercase();
-    m.contains("connection refused")
-        || m.contains("no route to host")
-        || m.contains("network unreachable")
+    use crate::error::UnreachableKind::{Refused, Unresolvable};
+    crate::pipeline::retry::is_address_dead(e)
         || matches!(
             crate::error::unreachable_marker_kind(e),
-            Some(crate::error::UnreachableKind::Unresolvable)
+            Some(Unresolvable | Refused)
         )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pipeline::single;
     use crate::plan::test_support::test_plan;
     use arrow::array::Int64Array;
     use arrow::datatypes::{DataType, Field, Schema};
@@ -459,7 +456,7 @@ mod tests {
         let mut s = base.clone();
         s.total_rows = 1000;
         s.files_committed = 3;
-        s.files_adopted = 3;
+        s.adopted = ["p", "q", "r"].map(String::from).into();
         s.manifest_parts.push(crate::manifest::ManifestPart {
             part_id: 0,
             path: "p".into(),
@@ -476,9 +473,9 @@ mod tests {
             backoff_ms: 0,
         });
         let events = s.journal.entries.len();
-        single::reset_for_retry(&mut s, &base);
+        super::reset_for_retry(&mut s, &base);
         assert_eq!(
-            (s.total_rows, s.files_committed, s.files_adopted),
+            (s.total_rows, s.files_committed, s.adopted.len()),
             (0, 0, 0)
         );
         assert!(s.manifest_parts.is_empty());
@@ -490,7 +487,7 @@ mod tests {
     fn adopted_parts_are_not_parts_this_run_committed() {
         let mut s = RunSummary {
             files_committed: 3,
-            files_adopted: 3,
+            adopted: ["p", "q", "r"].map(String::from).into(),
             ..Default::default()
         };
         assert_eq!(s.files_committed_here(), 0);
@@ -537,7 +534,7 @@ mod tests {
     /// The phases a unit passes, in order: the source read, then the part's file, then its manifest row.
     #[test]
     fn a_unit_reaches_its_phases_in_the_order_the_driver_owns() {
-        use crate::pipeline::{UnitPhase, unit_driver::reached};
+        use super::super::{UnitPhase, unit_driver::reached};
         let out = tempfile::tempdir().unwrap();
         let mut plan = minimal_plan();
         plan.destination.path = Some(out.path().to_string_lossy().into_owned());
@@ -562,7 +559,10 @@ mod tests {
     }
 
     fn transient_err() -> anyhow::Error {
-        test_anyhow!("connection reset by peer")
+        crate::test_stub::socket_failed(
+            std::io::ErrorKind::ConnectionReset,
+            "connection reset by peer",
+        )
     }
 
     fn permanent_err() -> anyhow::Error {
@@ -572,7 +572,10 @@ mod tests {
     /// The CONNECT decisions, which `is_port_closed`'s own test does not reach.
     #[test]
     fn a_dead_endpoint_bails_on_the_first_attempt_and_a_blip_still_retries() {
-        let dead = test_anyhow!("connection refused");
+        let dead = crate::test_stub::socket_failed(
+            std::io::ErrorKind::ConnectionRefused,
+            "connection refused",
+        );
 
         assert!(
             should_fail_fast_on_connect(0, &dead),
@@ -631,20 +634,18 @@ mod tests {
                 panic!("expected BailDuplicateGuard, got {other:?}")
             }
         };
-        assert!(
-            synth.downcast_ref::<DataIntegrityError>().is_some(),
-            "duplicate-guard bail must carry the DataIntegrityError marker"
-        );
-        assert_eq!(crate::error::classify_exit(&synth), 3);
+        crate::error::assert_coded(&synth, "RIVET_RUN_RETRY_WOULD_DUPLICATE", 3);
     }
 
     #[test]
     fn decide_retry_a_quality_stop_named_like_a_timeout_bails_original() {
-        let err: anyhow::Error = DataIntegrityError::new(crate::quality::failure_message(
-            "session_timeouts",
-            &["column 'timeout_ms': 3 duplicate values"],
-        ))
-        .into();
+        let err: anyhow::Error = crate::error::coded(
+            crate::error::codes::RUN_QUALITY_FAILED,
+            crate::quality::failure_message(
+                "session_timeouts",
+                &["column 'timeout_ms': 3 duplicate values"],
+            ),
+        );
         let d = decide_export_retry(0, 3, 0, "session_timeouts", &err);
         assert!(matches!(d, ExportRetry::BailOriginal), "got: {d:?}");
     }
@@ -675,33 +676,28 @@ mod tests {
 
     #[test]
     fn is_port_closed_fast_bails_dead_endpoints_not_transient_blips() {
-        assert!(is_port_closed(&test_anyhow!(
-            "error connecting to server: Connection refused (os error 61)"
-        )));
-        assert!(is_port_closed(&test_anyhow!(
-            "No route to host (os error 65)"
-        )));
+        use std::io::ErrorKind as K;
+        let failed = |kind| crate::test_stub::socket_failed(kind, "x");
+        for dead in [
+            K::ConnectionRefused,
+            K::HostUnreachable,
+            K::NetworkUnreachable,
+        ] {
+            assert!(is_port_closed(&failed(dead)), "{dead:?}");
+        }
         let unresolved = crate::unreachable::describe_unreachable(
             "postgresql://rivet-no-such-host.invalid:5432/db",
             crate::unreachable::Surface::Source,
-            test_anyhow!(
-                "dns error: failed to lookup address information: Name or service not known"
-            ),
+            failed(K::Other),
         );
         assert!(is_port_closed(&unresolved), "{unresolved:#}");
+        for blip in [K::ConnectionReset, K::BrokenPipe, K::Other] {
+            assert!(!is_port_closed(&failed(blip)), "{blip:?}");
+        }
         assert!(
-            !is_port_closed(&test_anyhow!(
-                "dns error: failed to lookup address information: Name or service not known"
-            )),
-            "the seam's marker, not the words of an error, says the host did not resolve"
+            !is_port_closed(&test_anyhow!("Connection refused (os error 61)")),
+            "the type of the error, not its words, says nothing listens"
         );
-        assert!(!is_port_closed(&test_anyhow!(
-            "connection reset by peer (os error 54)"
-        )));
-        assert!(!is_port_closed(&test_anyhow!("broken pipe")));
-        assert!(!is_port_closed(&test_anyhow!(
-            "db error: FATAL: the database system is starting up"
-        )));
     }
 
     #[test]
@@ -734,7 +730,7 @@ mod tests {
 
     #[test]
     fn no_success_manifest_means_no_cursor_high_to_compare_with() {
-        use crate::pipeline::finalize::last_success_cursor_high;
+        use super::super::finalize::last_success_cursor_high;
         let dir = tempfile::tempdir().unwrap();
         let dest = crate::config::DestinationConfig {
             destination_type: crate::config::DestinationType::Local,

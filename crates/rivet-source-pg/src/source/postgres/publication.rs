@@ -1,6 +1,7 @@
 //! The publication a `pgoutput` slot is read through: created and extended by rivet when it may, otherwise named in a refusal.
 
-use anyhow::Context;
+use crate::error::codes;
+use anyhow::{Context, OrCode as _};
 use postgres::Client;
 use postgres::error::SqlState;
 
@@ -49,6 +50,8 @@ pub(crate) struct Carried {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ObservedPublication {
     pub(crate) every_operation: bool,
+    /// It sends the values of stored generated columns.
+    pub(crate) generated: bool,
     pub(crate) carried: Vec<Carried>,
     /// What rivet recorded on it, when rivet created it.
     pub(crate) ours: Option<Mark>,
@@ -106,10 +109,21 @@ fn quoted_name(name: &str) -> String {
     crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Postgres, name)
 }
 
-/// The statement that creates the publication over `tables`.
-pub(crate) fn create_statement(name: &str, tables: &[PubTable]) -> String {
+/// The first PostgreSQL version whose publications can send the values of stored generated columns.
+const GENERATED_FROM: i32 = 180_000;
+
+/// The option under which a publication sends them.
+const SENDS_GENERATED: &str = "publish_generated_columns = stored";
+
+/// The statement that creates the publication over `tables` on a server of `version`.
+pub(crate) fn create_statement(name: &str, tables: &[PubTable], version: i32) -> String {
+    let with = if version >= GENERATED_FROM {
+        format!(" WITH ({SENDS_GENERATED})")
+    } else {
+        String::new()
+    };
     format!(
-        "CREATE PUBLICATION {} FOR TABLE {}",
+        "CREATE PUBLICATION {} FOR TABLE {}{with}",
         quoted_name(name),
         members(tables)
     )
@@ -167,7 +181,8 @@ impl Mark {
 /// The server's version as `server_version_num`.
 pub(crate) fn server_version_num(client: &mut Client) -> Result<i32> {
     let v: String = client
-        .query_one("SELECT current_setting('server_version_num')", &[])?
+        .query_one("SELECT current_setting('server_version_num')", &[])
+        .or_code(&codes::SOURCE_QUERY_FAILED)?
         .get(0);
     Ok(v.parse().unwrap_or(0))
 }
@@ -175,45 +190,58 @@ pub(crate) fn server_version_num(client: &mut Client) -> Result<i32> {
 /// The first PostgreSQL version whose publications carry column lists, row filters and whole schemas.
 const NARROWED_FROM: i32 = 150_000;
 
-/// Read one publication from the catalog; `None` when it does not exist.
+/// Read one publication from the catalog, each of its tables looked up by oid so the read does not grow with the database's other tables; `None` when it does not exist.
 fn observe(client: &mut Client, name: &str) -> Result<Option<ObservedPublication>> {
-    let Some(head) = client.query_opt(
-        "SELECT pubinsert AND pubupdate AND pubdelete AND pubtruncate, \
-                obj_description(oid, 'pg_publication') \
-           FROM pg_publication WHERE pubname = $1",
-        &[&name],
-    )?
+    let version = server_version_num(client)?;
+    let generated = if version >= GENERATED_FROM {
+        "pubgencols = 's'"
+    } else {
+        "false"
+    };
+    let Some(head) = client
+        .query_opt(
+            &format!(
+                "SELECT pubinsert AND pubupdate AND pubdelete AND pubtruncate, \
+                    obj_description(oid, 'pg_publication'), {generated} \
+               FROM pg_publication WHERE pubname = $1"
+            ),
+            &[&name],
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?
     else {
         return Ok(None);
     };
-    let narrowed = if server_version_num(client)? >= NARROWED_FROM {
-        "EXISTS (SELECT 1 FROM pg_publication_rel r JOIN pg_publication p ON p.oid = r.prpubid \
-                  WHERE p.pubname = t.pubname AND r.prattrs IS NOT NULL \
-                    AND (r.prrelid = c.oid OR r.prrelid IN (SELECT relid FROM pg_partition_ancestors(c.oid)))), \
-         t.rowfilter IS NOT NULL"
+    let narrowed = if version >= NARROWED_FROM {
+        "EXISTS (SELECT 1 FROM (SELECT c.oid UNION ALL SELECT relid FROM pg_partition_ancestors(c.oid)) a(relid) \
+                  WHERE a.relid IN (SELECT r.prrelid FROM pg_publication_rel r JOIN pg_publication q ON q.oid = r.prpubid \
+                                     WHERE q.pubname = $1 AND r.prattrs IS NOT NULL)), \
+         t.qual IS NOT NULL"
     } else {
         "false, false"
     };
-    let by_schema = if server_version_num(client)? >= NARROWED_FROM {
-        "AND NOT EXISTS (SELECT 1 FROM pg_publication_namespace s WHERE s.pnpubid = p.oid AND s.pnnspid = n.oid)"
+    let by_schema = if version >= NARROWED_FROM {
+        "AND NOT EXISTS (SELECT 1 FROM pg_publication_namespace s WHERE s.pnpubid = p.oid AND s.pnnspid = c.relnamespace)"
     } else {
         ""
     };
     let rows = client.query(
         &format!(
-            "SELECT t.schemaname::pg_catalog.text, t.tablename::pg_catalog.text, {narrowed}, \
-                    EXISTS (SELECT 1 FROM pg_publication p WHERE p.pubname = t.pubname AND NOT p.puballtables \
-                              AND NOT EXISTS (SELECT 1 FROM pg_publication_rel m WHERE m.prpubid = p.oid AND m.prrelid = c.oid) \
-                              {by_schema}) \
-               FROM pg_publication_tables t \
-               JOIN pg_namespace n ON n.nspname = t.schemaname \
-               JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = t.tablename \
-              WHERE t.pubname = $1"
+            "SELECT c.nspname::pg_catalog.text, c.relname::pg_catalog.text, {narrowed}, \
+                    NOT p.puballtables \
+                      AND NOT EXISTS (SELECT 1 FROM pg_publication_rel m WHERE m.prpubid = p.oid AND m.prrelid = c.oid) \
+                      {by_schema} \
+               FROM pg_publication p, \
+                    LATERAL pg_get_publication_tables(p.pubname::pg_catalog.text) t, \
+                    LATERAL (SELECT k.oid, k.relname, k.relnamespace, \
+                                    (SELECT n.nspname FROM pg_namespace n WHERE n.oid = k.relnamespace) AS nspname \
+                               FROM pg_class k WHERE k.oid = t.relid OFFSET 0) c \
+              WHERE p.pubname = $1"
         ),
         &[&name],
-    )?;
+    ).or_code(&codes::SOURCE_QUERY_FAILED)?;
     Ok(Some(ObservedPublication {
         every_operation: head.get(0),
+        generated: head.get(2),
         ours: Mark::read(head.get(1)),
         carried: rows
             .iter()
@@ -255,23 +283,118 @@ pub(crate) fn quoted_tables(client: &mut Client, tables: &[String]) -> Result<Ve
     Ok(resolved.iter().map(PubTable::quoted).collect())
 }
 
-/// Whether every table of `tables` can be in a publication; a materialized view cannot.
-pub(crate) fn publishable(client: &mut Client, tables: &[String]) -> Result<bool> {
-    let quoted = quoted_tables(client, tables)?;
-    Ok(client
+/// Why a stream over `tables` cannot be read through a publication, if anything stands in the way.
+pub(crate) fn unpublishable(
+    client: &mut Client,
+    tables: &[String],
+) -> Result<Option<&'static str>> {
+    let desired = resolve_tables(client, tables)?;
+    let quoted: Vec<String> = desired.iter().map(PubTable::quoted).collect();
+    let view: bool = client
         .query_one(
-            "SELECT NOT EXISTS (SELECT 1 FROM unnest($1::pg_catalog.text[]) AS t(name) \
+            "SELECT EXISTS (SELECT 1 FROM unnest($1::pg_catalog.text[]) AS t(name) \
                JOIN pg_class c ON c.oid = to_regclass(t.name) WHERE c.relkind = 'm')",
             &[&quoted],
-        )?
-        .get(0))
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?
+        .get(0);
+    if view {
+        return Ok(Some(
+            "the export captures a materialized view, which PostgreSQL cannot publish.",
+        ));
+    }
+    let unsent = server_version_num(client)? < GENERATED_FROM
+        && !stored_generated(client, &desired)?.is_empty();
+    Ok(unsent.then_some(
+        "the export captures a table with a stored generated column, whose value 'pgoutput' sends \
+         only from PostgreSQL 18 on.",
+    ))
+}
+
+/// The stored generated columns of `tables`, as `schema.table.column`.
+fn stored_generated(client: &mut Client, tables: &[PubTable]) -> Result<Vec<String>> {
+    let quoted: Vec<String> = tables.iter().map(PubTable::quoted).collect();
+    let rows = client
+        .query(
+            "SELECT n.nspname || '.' || c.relname || '.' || a.attname \
+           FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \
+           JOIN pg_namespace n ON n.oid = c.relnamespace \
+          WHERE c.oid IN (SELECT to_regclass(t) FROM unnest($1::pg_catalog.text[]) AS t) \
+            AND a.attgenerated = 's' AND NOT a.attisdropped ORDER BY 1",
+            &[&quoted],
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+    let named = rows.iter().map(|r| r.get(0)).collect();
+    Ok(seeded!(
+        "pgoutput-leaves-generated-columns-out",
+        Vec::new(),
+        named
+    ))
+}
+
+/// Refuse to read `desired` through a publication that leaves the values of its stored generated columns out; `in_use` when a slot already holds changes without them.
+fn refuse_unsent_columns(
+    client: &mut Client,
+    at: SlotRef<'_>,
+    desired: &[PubTable],
+    observed: &ObservedPublication,
+    in_use: bool,
+) -> Result<()> {
+    if observed.generated {
+        return Ok(());
+    }
+    let columns = stored_generated(client, desired)?;
+    if columns.is_empty() {
+        return Ok(());
+    }
+    let can_send = server_version_num(client)? >= GENERATED_FROM;
+    Err(unsent_columns(at, &columns, can_send, in_use))
+}
+
+/// The refusal for stored generated `columns` the publication leaves out, on a server that `can_send` them or not.
+fn unsent_columns(
+    at: SlotRef<'_>,
+    columns: &[String],
+    can_send: bool,
+    in_use: bool,
+) -> anyhow::Error {
+    let name = at.publication;
+    let slot = at.slot;
+    let change = format!(
+        "`ALTER PUBLICATION {} SET ({SENDS_GENERATED})`",
+        quoted_name(name)
+    );
+    let remedy = if in_use {
+        let first = if can_send {
+            format!("Run {change}")
+        } else {
+            "This server cannot send them to a 'pgoutput' slot (PostgreSQL 18 can), so rivet reads \
+             such a table through a 'test_decoding' slot, which it creates by itself"
+                .to_string()
+        };
+        format!(
+            "{first}. The changes slot '{slot}' holds lack them: drop it \
+             (`SELECT pg_drop_replication_slot('{slot}')`), then: {}",
+            crate::source::cdc::checkpoint_identity::RECOVER
+        )
+    } else {
+        format!("Run {change}, then re-run; no slot was created.")
+    };
+    crate::error::coded(
+        crate::error::codes::SOURCE_CDC_PREREQUISITE,
+        format!(
+            "pg cdc: publication '{name}' does not send the stored generated column(s) {}, so every \
+             change would carry NULL there. {remedy}",
+            columns.join(", "),
+        ),
+    )
 }
 
 /// Refuse to publish a table with no replica identity: PostgreSQL would then fail the application's UPDATE and DELETE on it.
 fn refuse_keyless(client: &mut Client, tables: &[PubTable]) -> Result<()> {
     let quoted: Vec<String> = tables.iter().map(PubTable::quoted).collect();
     let mut why = Vec::new();
-    for (table, image) in PgChangeStream::old_images_on(client, &quoted) {
+    for (table, image) in PgChangeStream::old_images_on(client, &quoted)? {
         if let OldImage::NoKey(cause) = image {
             let (cause, remedy) = no_old_key_cause(&table, cause);
             why.push(format!("table {table} {cause}. {remedy}"));
@@ -313,14 +436,14 @@ struct Pending {
 }
 
 impl Pending {
-    /// Create publication `name` over `tables` for `slot`.
-    fn create(name: &str, slot: &str, tables: Vec<PubTable>) -> Self {
+    /// Create publication `name` over `tables` for `slot` on a server of `version`.
+    fn create(name: &str, slot: &str, tables: Vec<PubTable>, version: i32) -> Self {
         let mark = Mark {
             slot: slot.to_string(),
             tables: Vec::new(),
         };
         Self {
-            statement: create_statement(name, &tables),
+            statement: create_statement(name, &tables, version),
             mark: mark.with(&tables),
             tables,
             creates: true,
@@ -356,7 +479,7 @@ impl Pending {
             return Ok(());
         };
         let Some(why) = e.code().and_then(why_not_published) else {
-            return Err(e.into());
+            return Err(anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e));
         };
         let said = e
             .as_db_error()
@@ -384,7 +507,7 @@ impl Pending {
                      JOIN pg_class c ON c.oid = to_regclass(t.name) \
                     WHERE NOT pg_has_role(c.relowner, 'USAGE')) o",
             &[&name, &self.creates, &quoted],
-        )?;
+        ).or_code(&codes::SOURCE_QUERY_FAILED)?;
         let (code, said): (Option<String>, String) = (row.get(0), row.get(1));
         let why = code.and_then(|c| why_not_published(&SqlState::from_code(&c)));
         why.map_or(Ok(()), |why| Err(self.refused(name, why, &said)))
@@ -397,8 +520,10 @@ fn pending_for_a_new_slot(client: &mut Client, at: SlotRef<'_>) -> Result<Option
     let desired = resolve_tables(client, at.tables)?;
     let Some(observed) = observe(client, name)? else {
         refuse_keyless(client, &desired)?;
-        return Ok(Some(Pending::create(name, at.slot, desired)));
+        let version = server_version_num(client)?;
+        return Ok(Some(Pending::create(name, at.slot, desired, version)));
     };
+    refuse_unsent_columns(client, at, &desired, &observed, false)?;
     let short = shortfall(&desired, &observed);
     if let Some(mark) = observed.ours
         && short.narrows.is_empty()
@@ -432,7 +557,10 @@ pub(crate) fn rehearse_for_a_new_slot(client: &mut Client, at: SlotRef<'_>) -> R
 fn pending_for_a_slot_in_use(client: &mut Client, at: SlotRef<'_>) -> Result<Option<Pending>> {
     let name = at.publication;
     let desired = resolve_tables(client, at.tables)?;
-    let observed = observe(client, name)?.ok_or_else(|| absent(name, &desired))?;
+    let Some(observed) = observe(client, name)? else {
+        return Err(absent(name, &desired, server_version_num(client)?));
+    };
+    refuse_unsent_columns(client, at, &desired, &observed, true)?;
     let short = shortfall(&desired, &observed);
     if let Some(mark) = observed.ours
         && short.narrows.is_empty()
@@ -490,7 +618,7 @@ pub(crate) fn refuse_a_table_that_left(
                              WHERE pt.pubname = $1 AND c.oid = to_regclass(t.name)) \
           LIMIT 1",
         &[&at.publication, &quoted],
-    )?;
+    ).or_code(&codes::SOURCE_QUERY_FAILED)?;
     match left {
         Some(row) => Err(left_the_publication(at, row.get(0))),
         None => Ok(()),
@@ -498,14 +626,14 @@ pub(crate) fn refuse_a_table_that_left(
 }
 
 /// The refusal for a `pgoutput` slot whose publication does not exist.
-fn absent(name: &str, desired: &[PubTable]) -> anyhow::Error {
+fn absent(name: &str, desired: &[PubTable], version: i32) -> anyhow::Error {
     crate::error::coded(
         crate::error::codes::SOURCE_CDC_PREREQUISITE,
         format!(
             "pg cdc: publication '{name}' does not exist, and a 'pgoutput' slot is read through one. \
              Set `cdc.publication` to the publication the slot was made for. A publication created now \
              (`{}`) covers only later changes, so it needs a new slot too.",
-            create_statement(name, desired)
+            create_statement(name, desired, version)
         ),
     )
 }
@@ -591,7 +719,10 @@ pub(crate) fn wait_for_older_writers(
     let since = std::time::Instant::now();
     let mut said = false;
     loop {
-        let settled: bool = client.query_one(&sql, &[&name])?.get(0);
+        let settled: bool = client
+            .query_one(&sql, &[&name])
+            .or_code(&codes::SOURCE_QUERY_FAILED)?
+            .get(0);
         if settled {
             return Ok(());
         }
@@ -619,12 +750,13 @@ pub(crate) fn drop_ours(client: &mut Client, slot: &str) -> Result<()> {
     let rows = client.query(
         "SELECT pubname::pg_catalog.text, obj_description(oid, 'pg_publication') FROM pg_publication",
         &[],
-    )?;
+    ).or_code(&codes::SOURCE_QUERY_FAILED)?;
     for row in rows {
         if Mark::read(row.get(1)).is_some_and(|m| m.slot == slot) {
             let statement = format!("DROP PUBLICATION {}", quoted_name(row.get(0)));
             client
                 .batch_execute(&statement)
+                .or_code(&codes::SOURCE_QUERY_FAILED)
                 .with_context(|| format!("`{statement}` failed"))?;
         }
     }
@@ -645,6 +777,7 @@ mod tests {
     fn seen(tables: Vec<PubTable>) -> ObservedPublication {
         ObservedPublication {
             every_operation: true,
+            generated: false,
             ours: None,
             carried: tables
                 .into_iter()
@@ -693,8 +826,12 @@ mod tests {
     fn the_statements_quote_names_and_leave_children_out() {
         let tables = [t("my\"s", "Ord"), t("public", "b")];
         assert_eq!(
-            create_statement("p\"1", &tables),
+            create_statement("p\"1", &tables, 170_009),
             "CREATE PUBLICATION \"p\"\"1\" FOR TABLE ONLY \"my\"\"s\".\"Ord\", ONLY \"public\".\"b\""
+        );
+        assert_eq!(
+            create_statement("p", &tables[1..], 180_000),
+            "CREATE PUBLICATION \"p\" FOR TABLE ONLY \"public\".\"b\" WITH (publish_generated_columns = stored)"
         );
         assert_eq!(
             add_statement("p", &tables[1..]),
@@ -748,6 +885,35 @@ mod tests {
         assert!(refuse_shortfall("p", &Shortfall::default()).is_ok());
     }
 
+    /// A publication that leaves generated values out is refused with the statement that adds them, or with a new slot where the server has none.
+    #[test]
+    fn unsent_generated_columns_are_refused_with_the_way_out() {
+        let at = SlotRef::from("s");
+        let said = |can_send, in_use| {
+            let e = unsent_columns(at, &["public.a.x".to_string()], can_send, in_use);
+            crate::error::assert_coded(&e, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
+            format!("{e:#}")
+        };
+        let alter = "`ALTER PUBLICATION \"s\" SET (publish_generated_columns = stored)`";
+        let fresh = said(true, false);
+        assert!(
+            fresh.contains("public.a.x") && fresh.contains(alter),
+            "{fresh}"
+        );
+        assert!(!fresh.contains("Re-baseline"), "{fresh}");
+        let held = said(true, true);
+        assert!(
+            held.contains(alter) && held.contains("Re-baseline"),
+            "{held}"
+        );
+        let old = said(false, true);
+        assert!(!old.contains("ALTER PUBLICATION"), "{old}");
+        assert!(
+            old.contains("pg_drop_replication_slot('s')") && old.contains("'test_decoding' slot"),
+            "{old}"
+        );
+    }
+
     /// What is left to publish names its own statement in the refusal, and marks the tables it adds beside those already there.
     #[test]
     fn what_is_left_to_publish_names_its_statement_and_marks_its_tables() {
@@ -755,7 +921,7 @@ mod tests {
             schema: "public".to_string(),
             table: t.to_string(),
         };
-        let new = Pending::create("p", "s", vec![table("a")]);
+        let new = Pending::create("p", "s", vec![table("a")], 170_000);
         assert!(new.creates);
         assert_eq!(new.mark.slot, "s");
         assert_eq!(new.mark.tables, ["public.a"]);

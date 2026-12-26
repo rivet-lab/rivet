@@ -100,11 +100,11 @@ pub fn strip_simple_projection_from(base_query: &str) -> Option<&str> {
     // table's FROM (a subquery's `from` would sit behind a `(`; a column named
     // `from` would need quoting) — never one inside a literal or derived table.
     let from_at = find_from_keyword(after_select)?;
-    let projection = after_select[..from_at].trim();
+    let projection = after_select.get(..from_at)?.trim();
     if !is_plain_column_list(projection) {
         return None;
     }
-    parse_bare_table_ident(after_select[from_at + "from".len()..].trim_start())
+    parse_bare_table_ident(after_select.get(from_at + "from".len()..)?.trim_start())
 }
 
 /// Byte offset of the first whitespace/boundary-delimited `from` keyword
@@ -117,16 +117,23 @@ fn find_from_keyword(s: &str) -> Option<usize> {
     while i + 4 <= bytes.len() {
         if seeded!(
             "projection-scan-cut-mid-character",
-            s[i..i + 4].eq_ignore_ascii_case("from"), // allow-byte-slice
-            bytes[i..i + 4].eq_ignore_ascii_case(b"from")  // allow-byte-slice
-        ) && (i == 0 || bytes[i - 1].is_ascii_whitespace())
-            && (i + 4 == bytes.len() || bytes[i + 4].is_ascii_whitespace())
+            s.split_at(i).1.split_at(4).0.eq_ignore_ascii_case("from"),
+            bytes
+                .get(i..(i + 4))
+                .is_some_and(|word| word.eq_ignore_ascii_case(b"from"))
+        ) && byte_before(bytes, i).is_none_or(|b| b.is_ascii_whitespace())
+            && bytes.get(i + 4).is_none_or(u8::is_ascii_whitespace)
         {
             return Some(i);
         }
         i += 1;
     }
     None
+}
+
+/// The byte of `bytes` before the offset `at`; `None` at the start.
+fn byte_before(bytes: &[u8], at: usize) -> Option<u8> {
+    bytes.get(..at)?.last().copied()
 }
 
 /// A comma-separated list whose every item is ONE bare column reference (`col`, `t.col`, `*`); a second token in an item is an alias or a row limiter (`a AS b`, `a b`, `DISTINCT a`, `TOP 5 a`), and the query is then not the table.
@@ -152,7 +159,7 @@ fn parse_bare_table_ident(after_from: &str) -> Option<&str> {
     let end = rest
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
         .unwrap_or(rest.len());
-    let ident = &rest[..end];
+    let (ident, tail) = rest.split_at_checked(end)?;
     let parts: Vec<&str> = ident.split('.').collect();
     if !(1..=2).contains(&parts.len()) {
         return None;
@@ -169,7 +176,7 @@ fn parse_bare_table_ident(after_from: &str) -> Option<&str> {
         }
     }
     // No trailing payload allowed (WHERE/JOIN/etc.).
-    if !rest[end..].trim().is_empty() {
+    if !tail.trim().is_empty() {
         return None;
     }
     Some(ident)
@@ -339,10 +346,11 @@ fn comment_len(rest: &[u8]) -> usize {
     }
     let (mut i, mut open) = (2, 1usize);
     while i < rest.len() && open > 0 {
-        if rest[i..].starts_with(b"*/") {
+        let tail = rest.get(i..).unwrap_or_default();
+        if tail.starts_with(b"*/") {
             open -= 1;
             i += 2;
-        } else if rest[i..].starts_with(b"/*") {
+        } else if tail.starts_with(b"/*") {
             open += 1;
             i += 2;
         } else {
@@ -367,14 +375,14 @@ fn skip_blank(rest: &str) -> &str {
 fn outer_keyword(query: &str, keyword: &str) -> Option<usize> {
     let (b, kw) = (query.as_bytes(), keyword.as_bytes());
     let (mut depth, mut quote, mut i) = (0usize, None, 0);
-    while i < b.len() {
-        let c = b[i];
+    while let Some(&c) = b.get(i) {
         if let Some(end) = quote {
             quote = Some(end).filter(|&e| e != c);
             i += 1;
             continue;
         }
-        let comment = comment_len(&b[i..]);
+        let tail = b.get(i..).unwrap_or_default();
+        let comment = comment_len(tail);
         if comment > 0 {
             i += comment;
             continue;
@@ -382,10 +390,10 @@ fn outer_keyword(query: &str, keyword: &str) -> Option<usize> {
         quote = quote_closer(c);
         match c {
             b'(' => depth += 1,
-            b')' => depth = depth.saturating_sub(1),
+            b')' => depth -= usize::from(depth > 0),
             _ => {}
         }
-        if depth == 0 && keyword_at(&b[i..], kw) && (i == 0 || !ident_byte(b[i - 1])) {
+        if depth == 0 && keyword_at(tail, kw) && !byte_before(b, i).is_some_and(ident_byte) {
             return Some(i);
         }
         i += 1;
@@ -395,8 +403,8 @@ fn outer_keyword(query: &str, keyword: &str) -> Option<usize> {
 
 /// Whether `rest` starts with `keyword`, in any letter case, as a whole word.
 fn keyword_at(rest: &[u8], keyword: &[u8]) -> bool {
-    rest.len() >= keyword.len()
-        && rest[..keyword.len()].eq_ignore_ascii_case(keyword)
+    rest.get(..keyword.len())
+        .is_some_and(|word| word.eq_ignore_ascii_case(keyword))
         && rest.get(keyword.len()).is_none_or(|&n| !ident_byte(n))
 }
 
@@ -640,10 +648,16 @@ pub fn table_from_simple_query(query: &str) -> Option<std::borrow::Cow<'_, str>>
 pub fn row_set(query: &str) -> String {
     let q = query.trim_matches(|c: char| c.is_whitespace() || c == ';');
     let rows = match (outer_keyword(q, "select"), outer_keyword(q, "from")) {
-        (Some(select), Some(from)) if select < from => match outer_relation(q) {
-            Some((_, at)) => format!("{}{}?{}", &q[..select], &q[from..at.start], &q[at.end..]),
-            None => format!("{}{}", &q[..select], &q[from..]),
-        },
+        (Some(select), Some(from)) if select < from => {
+            let head = q.get(..select).unwrap_or_default();
+            let tail = q.get(from..).unwrap_or_default();
+            let cut = outer_relation(q)
+                .and_then(|(_, at)| Some((q.get(from..at.start)?, q.get(at.end..)?)));
+            match cut {
+                Some((before, after)) => format!("{head}{before}?{after}"),
+                None => format!("{head}{tail}"),
+            }
+        }
         _ => q.to_string(),
     };
     let (mut out, mut quote, mut gap) = (String::with_capacity(rows.len()), None, false);
@@ -681,14 +695,10 @@ fn outer_relation(query: &str) -> Option<(String, std::ops::Range<usize>)> {
     loop {
         let first = *rest.as_bytes().first()?;
         let (part, tail) = match closer(first).filter(|_| first != b'\'') {
-            Some(end) => {
-                #[expect(clippy::as_conversions)]
-                let close = rest[1..].find(end as char)? + 1;
-                (&rest[1..close], &rest[close + 1..])
-            }
+            Some(end) => rest.get(1..)?.split_once(char::from(end))?,
             None => {
                 let end = rest.bytes().position(|c| !ident(c)).unwrap_or(rest.len());
-                (&rest[..end], &rest[end..])
+                rest.split_at_checked(end)?
             }
         };
         if part.is_empty() {
@@ -720,22 +730,22 @@ fn split_select_list(list: &str) -> Vec<&str> {
         }
         if let Some(end) = quote {
             quote = Some(end).filter(|&e| e != c);
-        } else if let n @ 1.. = comment_len(&b[i..]) {
+        } else if let n @ 1.. = comment_len(b.get(i..).unwrap_or_default()) {
             resume = i + n;
         } else {
             quote = quote_closer(c);
             match c {
                 b'(' => depth += 1,
-                b')' => depth = depth.saturating_sub(1),
+                b')' => depth -= usize::from(depth > 0),
                 b',' if depth == 0 => {
-                    items.push(&list[start..i]);
+                    items.extend(list.get(start..i));
                     start = i + 1;
                 }
                 _ => {}
             }
         }
     }
-    items.push(&list[start..]);
+    items.extend(list.get(start..));
     items
 }
 
@@ -1175,6 +1185,7 @@ mod tests {
             Some("name".to_string())
         );
         assert_eq!(split_select_list("a, /* x, y */ b"), ["a", " /* x, y */ b"]);
+        assert_eq!(split_select_list("a), (b, c), d"), ["a)", " (b, c)", " d"]);
     }
 
     #[test]
@@ -1291,7 +1302,7 @@ mod tests {
     /// [`find_from_keyword`] as 0.31.0 spelled it: defined for ASCII text only.
     fn find_from_keyword_before(s: &str) -> Option<usize> {
         let bytes = s.as_bytes();
-        (0..bytes.len().saturating_sub(3)).find(|&i| {
+        (0..bytes.len().max(3) - 3).find(|&i| {
             s[i..i + 4].eq_ignore_ascii_case("from")
                 && (i == 0 || bytes[i - 1].is_ascii_whitespace())
                 && (i + 4 == bytes.len() || bytes[i + 4].is_ascii_whitespace())

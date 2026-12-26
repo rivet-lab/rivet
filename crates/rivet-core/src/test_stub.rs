@@ -8,6 +8,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+/// A socket's own error of `kind` that says `text`, as a driver hands it on.
+pub fn socket_failed(kind: io::ErrorKind, text: &str) -> anyhow::Error {
+    anyhow::Error::uncoded(io::Error::new(kind, text))
+}
+
 /// A listener on a fresh loopback port whose accepts give up once the thread that bound it has ended.
 pub struct Listener {
     inner: Arc<TcpListener>,
@@ -38,7 +43,8 @@ thread_local! {
 /// A listener on a free loopback port, ended with the calling thread.
 pub fn bind() -> Listener {
     let inner = Arc::new(
-        TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("bind a loopback stub: {e:?}")),
+        TcpListener::bind("127.0.0.1:0")
+            .unwrap_or_else(|e| test_panic!("bind a loopback stub: {e:?}")),
     );
     let ended = Arc::new(AtomicBool::new(false));
     BOUND.with(|bound| {
@@ -118,7 +124,7 @@ pub(crate) mod http {
         });
         rx.recv_timeout(std::time::Duration::from_secs(120))
             .unwrap_or_else(|e| {
-                panic!("the grant never ended: its retry loop does not terminate: {e:?}")
+                test_panic!("the grant never ended: its retry loop does not terminate: {e:?}")
             })
     }
 
@@ -135,12 +141,12 @@ pub(crate) mod http {
     impl Stand {
         /// Serve `script`, which is handed each request and how many earlier requests had the same method and path.
         pub fn start(script: impl Fn(&Seen, usize) -> (u16, String) + Send + 'static) -> Self {
-            let listener = crate::test_stub::bind();
+            let listener = super::bind();
             let endpoint = format!(
                 "http://{}",
                 listener
                     .local_addr()
-                    .unwrap_or_else(|e| panic!("the stand's port: {e:?}"))
+                    .unwrap_or_else(|e| test_panic!("the stand's port: {e:?}"))
             );
             let seen = Arc::new(Mutex::new(Vec::<Seen>::new()));
             let log = Arc::clone(&seen);
@@ -151,7 +157,7 @@ pub(crate) mod http {
                         continue;
                     };
                     let nth = {
-                        let mut log = log.lock().unwrap_or_else(|e| panic!("{e:?}"));
+                        let mut log = log.lock().unwrap_or_else(|e| test_panic!("{e:?}"));
                         let same = |r: &&Seen| r.method == request.method && r.path == request.path;
                         let nth = log.iter().filter(same).count();
                         log.push(request.clone());
@@ -178,7 +184,10 @@ pub(crate) mod http {
 
         /// Every request so far, in order.
         pub fn seen(&self) -> Vec<Seen> {
-            self.seen.lock().unwrap_or_else(|e| panic!("{e:?}")).clone()
+            self.seen
+                .lock()
+                .unwrap_or_else(|e| test_panic!("{e:?}"))
+                .clone()
         }
 
         /// How many requests had `fragment` in their path.

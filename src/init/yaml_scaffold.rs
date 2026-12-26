@@ -6,7 +6,7 @@ use crate::config::load::LoadTargetKind;
 use crate::error::Result;
 use crate::tuning::memory::{DEFAULT_MEM_BUDGET_MB, estimate_peak_rss_mb, per_worker_rss_mb};
 
-use crate::init::{InitYamlDestination, TableInfo, TableStrategy as _};
+use super::{InitYamlDestination, TableInfo, TableStrategy as _};
 use crate::source::init::{CdcBaseline, CdcStream, Unquoted};
 
 /// Split "schema.table" or just "table" into (schema, table).
@@ -57,14 +57,14 @@ pub(crate) struct Scaffold {
 pub(super) fn generate_config(
     info: &TableInfo,
     source_url: &str,
-    provenance: &crate::init::SourceProvenance,
+    provenance: &super::SourceProvenance,
     dest: &InitYamlDestination,
     mode_override: Option<&str>,
     tls: Option<&crate::config::TlsConfig>,
 ) -> Result<String> {
     Ok(scaffold_table(
         info,
-        crate::init::source_type_of(source_url)?,
+        super::source_type_of(source_url)?,
         provenance,
         dest,
         mode_override,
@@ -78,7 +78,7 @@ pub(super) fn generate_config(
 pub(super) fn generate_schema_config(
     infos: &[TableInfo],
     source_url: &str,
-    provenance: &crate::init::SourceProvenance,
+    provenance: &super::SourceProvenance,
     scope_label: &str,
     dest: &InitYamlDestination,
     mode_override: Option<&str>,
@@ -86,7 +86,7 @@ pub(super) fn generate_schema_config(
 ) -> Result<String> {
     Ok(scaffold_schema(
         infos,
-        crate::init::source_type_of(source_url)?,
+        super::source_type_of(source_url)?,
         provenance,
         scope_label,
         dest,
@@ -121,7 +121,7 @@ pub(super) fn for_source(
 pub(super) fn scaffold_table(
     info: &TableInfo,
     st: SourceType,
-    provenance: &crate::init::SourceProvenance,
+    provenance: &super::SourceProvenance,
     dest: &InitYamlDestination,
     mode_override: Option<&str>,
     tls: Option<&crate::config::TlsConfig>,
@@ -176,7 +176,7 @@ pub(super) fn scaffold_table(
 pub(super) fn scaffold_schema(
     infos: &[TableInfo],
     st: SourceType,
-    provenance: &crate::init::SourceProvenance,
+    provenance: &super::SourceProvenance,
     scope_label: &str,
     dest: &InitYamlDestination,
     mode_override: Option<&str>,
@@ -267,7 +267,7 @@ pub(super) fn scaffold_schema(
             false,
             infos.len() == 1,
             ordinal,
-            Some(&idents[ordinal]),
+            idents.get(ordinal).map(String::as_str),
             &mut d,
         ));
     }
@@ -373,21 +373,21 @@ fn wrap_comments(yaml: &str) -> String {
 fn comment_split(line: &str) -> Option<(&str, &str)> {
     let trimmed = line.trim_start();
     if let Some(rest) = trimmed.strip_prefix('#') {
-        let prefix = &line[..line.len() - trimmed.len()];
+        let prefix = line.strip_suffix(trimmed).unwrap_or_default();
         return Some((prefix, rest.trim_start()));
     }
     let (mut in_s, mut in_d, mut in_bt, mut brackets) = (false, false, false, 0usize);
     let bytes = line.as_bytes();
-    for i in 0..bytes.len() {
+    for (i, &c) in bytes.iter().enumerate() {
         let quoted = in_s || in_d || in_bt || brackets > 0;
-        match bytes[i] {
+        match c {
             b'\'' if !in_d && !in_bt => in_s = !in_s,
             b'"' if !in_s && !in_bt => in_d = !in_d,
             b'`' if !in_s && !in_d => in_bt = !in_bt,
             b'[' if !in_s && !in_d && !in_bt => brackets += 1,
-            b']' if !in_s && !in_d && !in_bt => brackets = brackets.saturating_sub(1),
-            b'#' if !quoted && i > 0 && bytes[i - 1] == b' ' => {
-                return Some((&line[..i], line[i + 1..].trim_start()));
+            b']' if !in_s && !in_d && !in_bt => brackets -= usize::from(brackets > 0),
+            b'#' if !quoted && line.get(..i).is_some_and(|head| head.ends_with(' ')) => {
+                return Some((line.get(..i)?, line.get(i + 1..)?.trim_start()));
             }
             _ => {}
         }
@@ -421,7 +421,7 @@ fn config_header_lines(
     source_type: SourceType,
     title_line: &str,
     unbounded_decimal_note: bool,
-    provenance: &crate::init::SourceProvenance,
+    provenance: &super::SourceProvenance,
     tls: Option<&crate::config::TlsConfig>,
 ) -> Vec<String> {
     let mut lines = vec![
@@ -463,18 +463,18 @@ fn tls_line(t: &crate::config::TlsConfig) -> String {
 }
 
 /// The `source:` connection line for the scaffold, matching how the user supplied the URL so the prescribed next steps inherit a working connection.
-fn source_url_line(provenance: &crate::init::SourceProvenance) -> String {
+fn source_url_line(provenance: &super::SourceProvenance) -> String {
     match provenance {
-        crate::init::SourceProvenance::Inline => {
+        super::SourceProvenance::Inline => {
             "  url_env: DATABASE_URL  # export DATABASE_URL='<your-url>' before running".to_string()
         }
-        crate::init::SourceProvenance::Env(var) => {
+        super::SourceProvenance::Env(var) => {
             format!(
                 "  url_env: {}  # reads the variable you already exported",
                 yaml_quote_if_needed(var)
             )
         }
-        crate::init::SourceProvenance::File(path) => {
+        super::SourceProvenance::File(path) => {
             format!(
                 "  url_file: {}  # reads the URL from this file (keep it out of version control)",
                 yaml_quote_if_needed(path)
@@ -602,7 +602,11 @@ fn needs_yaml_quoting(v: &str) -> bool {
         if matches!(c, '[' | ']' | '{' | '}' | ',' | '"' | '\'' | '\\' | '\t') {
             return true;
         }
-        if *c == '#' && i > 0 && bytes[i - 1].is_whitespace() {
+        let after_blank = bytes
+            .get(..i)
+            .and_then(<[char]>::last)
+            .is_some_and(|p| p.is_whitespace());
+        if *c == '#' && after_blank {
             return true;
         }
         if *c == ':' {
@@ -1138,7 +1142,7 @@ fn export_block_lines(
                     "    cursor_column: {}",
                     yaml_quote_if_needed(&cursor)
                 ));
-                if !crate::init::is_mutation_stamp(&cursor) {
+                if !super::is_mutation_stamp(&cursor) {
                     d.insert_only.push(info.table.clone());
                     lines.push(format!(
                         "    # {INIT_INSERT_ONLY_MARKER} — '{}' does not change when a row \
@@ -1324,7 +1328,7 @@ fn decimal_holding(precision: u32, scale: i32) -> Option<String> {
     match u32::try_from(scale) {
         Ok(s) if s <= precision => fits(precision, s, 76),
         Ok(s) => fits(s, s, 38),
-        Err(_) => fits(precision.saturating_add(scale.unsigned_abs()), 0, 38),
+        Err(_) => fits(precision + scale.unsigned_abs(), 0, 38),
     }
 }
 
@@ -1363,7 +1367,7 @@ fn cdc_multiplex_export_lines(
 ) -> Vec<String> {
     d.has_delta = true;
     d.has_baseline = true;
-    let schema = &infos[0].schema;
+    let schema = infos.first().map_or("", |i| i.schema.as_str());
     let name = if schema.is_empty() {
         "cdc".to_string()
     } else {
@@ -1710,7 +1714,8 @@ fn memory_capped_parallel(suggested: usize, avg_row_bytes: i64, budget_mb: u64) 
     const PROCESS_BASE_MB: u64 = 16;
     let per_worker = per_worker_rss_mb(avg_row_bytes).max(1);
     #[expect(clippy::as_conversions)]
-    let max_by_mem = (budget_mb.saturating_sub(PROCESS_BASE_MB) / per_worker).max(1) as usize;
+    let max_by_mem =
+        ((budget_mb.max(PROCESS_BASE_MB) - PROCESS_BASE_MB) / per_worker).max(1) as usize;
     suggested.min(max_by_mem)
 }
 
@@ -1897,6 +1902,9 @@ mod tests {
         assert_eq!(memory_capped_parallel(4, 4096, 256), 2);
         assert_eq!(memory_capped_parallel(4, 4096, 2048), 4);
         assert_eq!(memory_capped_parallel(4, 65_536, 1), 1);
+        let two = 2 * per_worker_rss_mb(4096) + 16;
+        assert_eq!(memory_capped_parallel(4, 4096, two), 2);
+        assert_eq!(memory_capped_parallel(4, 4096, two - 1), 1);
     }
 
     /// A `public` table that the login does not find by its bare name is written with its schema in every mode.
@@ -2054,7 +2062,7 @@ mod tests {
                     .collect();
                 let single = scaffold_table(
                     &infos[0],
-                    crate::init::source_type_of(url).unwrap(),
+                    super::super::source_type_of(url).unwrap(),
                     &crate::init::SourceProvenance::Inline,
                     dest,
                     Some("cdc"),
@@ -2063,7 +2071,7 @@ mod tests {
                 .unwrap();
                 let schema_wide = scaffold_schema(
                     &infos,
-                    crate::init::source_type_of(url).unwrap(),
+                    super::super::source_type_of(url).unwrap(),
                     &crate::init::SourceProvenance::Inline,
                     "db",
                     dest,
@@ -2209,7 +2217,7 @@ mod tests {
             |info: &TableInfo, url: &str, dest: &InitYamlDestination, mode: Option<&str>| {
                 scaffold_table(
                     info,
-                    crate::init::source_type_of(url).unwrap(),
+                    super::super::source_type_of(url).unwrap(),
                     &inline,
                     dest,
                     mode,
@@ -2220,7 +2228,7 @@ mod tests {
         let schema = |infos: &[TableInfo], url: &str, dest: &InitYamlDestination, mode| {
             scaffold_schema(
                 infos,
-                crate::init::source_type_of(url).unwrap(),
+                super::super::source_type_of(url).unwrap(),
                 &inline,
                 "db",
                 dest,
@@ -2888,7 +2896,7 @@ mod tests {
         let scaffold = |mode: Option<&str>| {
             scaffold_schema(
                 &[blob.clone(), plain.clone()],
-                crate::init::source_type_of(url).unwrap(),
+                super::super::source_type_of(url).unwrap(),
                 &crate::init::SourceProvenance::Inline,
                 "schema APP",
                 &InitYamlDestination::default(),
@@ -2947,7 +2955,7 @@ mod tests {
         let schema = |infos: &[TableInfo]| {
             scaffold_schema(
                 infos,
-                crate::init::source_type_of(url).unwrap(),
+                super::super::source_type_of(url).unwrap(),
                 &crate::init::SourceProvenance::Inline,
                 "schema APP",
                 &InitYamlDestination::default(),
@@ -2958,7 +2966,7 @@ mod tests {
         };
         let one = scaffold_table(
             &blob,
-            crate::init::source_type_of(url).unwrap(),
+            super::super::source_type_of(url).unwrap(),
             &crate::init::SourceProvenance::Inline,
             &InitYamlDestination::default(),
             Some("cdc"),
@@ -2989,7 +2997,7 @@ mod tests {
         coll.table = "my-coll".into();
         let mongo = scaffold_table(
             &coll,
-            crate::init::source_type_of("mongodb://u@localhost/db").unwrap(),
+            super::super::source_type_of("mongodb://u@localhost/db").unwrap(),
             &crate::init::SourceProvenance::Inline,
             &InitYamlDestination::default(),
             None,
@@ -3023,7 +3031,7 @@ mod tests {
         let one = |url: &str, t: &TableInfo, mode: Option<&str>| {
             scaffold_table(
                 t,
-                crate::init::source_type_of(url).unwrap(),
+                super::super::source_type_of(url).unwrap(),
                 &crate::init::SourceProvenance::Inline,
                 &InitYamlDestination::default(),
                 mode,
@@ -3083,7 +3091,7 @@ mod tests {
         ];
         let mixed = scaffold_schema(
             &tables,
-            crate::init::source_type_of(url).unwrap(),
+            super::super::source_type_of(url).unwrap(),
             &crate::init::SourceProvenance::Inline,
             "schema x",
             &InitYamlDestination::default(),
@@ -3108,7 +3116,7 @@ mod tests {
         plain.table = "ORDERS".into();
         let out = scaffold_schema(
             &[bad, plain],
-            crate::init::source_type_of(url).unwrap(),
+            super::super::source_type_of(url).unwrap(),
             &crate::init::SourceProvenance::Inline,
             "schema APP",
             &InitYamlDestination::default(),
@@ -3818,7 +3826,7 @@ mod tests {
         };
         let out = scaffold_schema(
             &[mk("2024_orders"), mk("2025_orders")],
-            crate::init::source_type_of("mysql://rivet:rivet@localhost/app").unwrap(),
+            super::super::source_type_of("mysql://rivet:rivet@localhost/app").unwrap(),
             &crate::init::SourceProvenance::Inline,
             "MySQL database \"app\"",
             &InitYamlDestination::default(),
@@ -3863,6 +3871,15 @@ mod tests {
             yaml.contains("slot: rivet_orders") && !yaml.contains("rivet_Orders"),
             "{yaml}"
         );
+    }
+
+    /// A `#` inside brackets is text, and one after them, closed or unmatched, starts the comment.
+    #[test]
+    fn a_comment_starts_after_the_brackets_it_follows() {
+        let at = |line| crate::init::yaml_scaffold::comment_split(line);
+        assert_eq!(at("a: [1 # 2] # note"), Some(("a: [1 # 2] ", "note")));
+        assert_eq!(at("a: 1] # note"), Some(("a: 1] ", "note")));
+        assert_eq!(at("a: [1 # 2"), None);
     }
 
     /// The comment wrapper must not read a ` #` inside an engine's identifier quotes as a YAML comment.
@@ -4797,8 +4814,6 @@ pub(crate) fn decided_strategy(
 
 #[cfg(test)]
 mod load_block_tests {
-    use crate::init::yaml_scaffold::tests;
-
     use super::*;
 
     /// The `load:` block appears only when a warehouse was NAMED, and it carries the values an operator is expected to review rather than a silent default.
@@ -4907,16 +4922,16 @@ mod load_block_tests {
             hidden: false,
             cdc_unmineable: None,
             table: "orders".into(),
-            ..tests::make_table(vec![
-                tests::pk("id", "bigint"),
-                tests::col("created_at", "timestamp"),
-                tests::col("updated_at", "timestamp"),
+            ..super::tests::make_table(vec![
+                super::tests::pk("id", "bigint"),
+                super::tests::col("created_at", "timestamp"),
+                super::tests::col("updated_at", "timestamp"),
             ])
         };
         for mode in ["full", "incremental", "cdc"] {
             let s = scaffold_table(
                 &info,
-                crate::init::source_type_of("postgresql://u:p@localhost/db").unwrap(),
+                super::super::source_type_of("postgresql://u:p@localhost/db").unwrap(),
                 &crate::init::SourceProvenance::Inline,
                 &dest,
                 Some(mode),
@@ -5012,11 +5027,11 @@ mod load_block_tests {
         let info = TableInfo {
             cdc_capture_instance: None,
             table: "snapshot".into(),
-            ..tests::make_table(vec![tests::pk("id", "bigint")])
+            ..super::tests::make_table(vec![super::tests::pk("id", "bigint")])
         };
         let s = scaffold_table(
             &info,
-            crate::init::source_type_of("postgresql://u:p@localhost/db").unwrap(),
+            super::super::source_type_of("postgresql://u:p@localhost/db").unwrap(),
             &crate::init::SourceProvenance::Inline,
             &dest,
             Some("cdc"),
@@ -5057,9 +5072,9 @@ mod load_block_tests {
 
 #[cfg(test)]
 mod init_baseline_tests {
+    use super::tests::{col, make_table, pk};
     use super::*;
     use crate::init::ColumnInfo;
-    use crate::init::yaml_scaffold::tests::{col, make_table, pk};
 
     /// The table every case below varies: one key column and an update stamp.
     fn keyed_table(schema: &str, table: &str, rows: i64) -> TableInfo {
@@ -5219,7 +5234,7 @@ mod init_baseline_tests {
     fn a_schema_scaffold_of_one_table_takes_the_sole_table_baseline() {
         let one = scaffold_schema(
             &[keyed_table("public", "orders", 5_000_000)],
-            crate::init::source_type_of("postgresql://u:p@h/db").unwrap(),
+            super::super::source_type_of("postgresql://u:p@h/db").unwrap(),
             &crate::init::SourceProvenance::Inline,
             "s",
             &InitYamlDestination::default(),

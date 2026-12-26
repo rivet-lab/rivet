@@ -1,7 +1,6 @@
+use super::diagnostic::HealthVerdict;
 use crate::config::quantity::Knob;
 use crate::config::{ExportConfig, ExportMode};
-use crate::plan::diagnostic;
-use crate::plan::diagnostic::HealthVerdict;
 pub(crate) use crate::plan::diagnostic::{Severity, Warning};
 use crate::source::preflight::{ProbeFacts, Reading, auto_resolved_chunk_pk};
 
@@ -117,9 +116,10 @@ fn measured_this_source(
 }
 
 pub fn overlay_measured_rows(
-    diag: &mut diagnostic::ExportDiagnostic,
+    diag: &mut super::diagnostic::ExportDiagnostic,
     export: &ExportConfig,
     source: crate::config::SourceType,
+    source_key: &str,
     state: &crate::state::StateStore,
 ) {
     if !is_whole_table_mode(&diag.mode) {
@@ -127,7 +127,10 @@ pub fn overlay_measured_rows(
         return;
     }
     let measured = state
-        .get_metrics(Some(&diag.export_name), 25)
+        .get_metrics(
+            Some(crate::state::RunScope::new(&diag.export_name, source_key)),
+            25,
+        )
         .ok()
         .and_then(|ms| {
             ms.into_iter()
@@ -317,26 +320,24 @@ pub(crate) fn check_oversized_chunk(
     }
 
     #[expect(clippy::as_conversions)]
-    let rows_per_chunk: i64 = if export.chunk_by_key.is_some() {
-        Knob::saturating_i64(export.chunk_size)
+    let rows_per_chunk: i128 = if export.chunk_by_key.is_some() {
+        Knob::wide(export.chunk_size)
     } else {
         let min_i: i64 = cursor_min?.parse().ok()?;
         let max_i: i64 = cursor_max?.parse().ok()?;
         let info = chunk_sparsity_from_counts(rows, min_i, max_i, export.chunk_size);
-        (info.density * export.chunk_size as f64).round() as i64
+        (info.density * export.chunk_size as f64).round() as i128
     };
-    let rows_per_chunk = rows_per_chunk.clamp(1, rows);
+    let rows_per_chunk = rows_per_chunk.clamp(1, rows.into());
 
-    let bytes_per_chunk = rows_per_chunk.saturating_mul(bytes_per_row);
-    if bytes_per_chunk <= MAX_CHUNK_SCAN_BYTES {
+    let most = i128::from(MAX_CHUNK_SCAN_BYTES);
+    let bytes_per_chunk = rows_per_chunk * i128::from(bytes_per_row);
+    if bytes_per_chunk <= most {
         return None;
     }
 
-    let suggested = Knob::saturating_i64(export.chunk_size)
-        .saturating_mul(MAX_CHUNK_SCAN_BYTES)
-        .saturating_div(bytes_per_chunk)
-        .max(1);
-    let mb = |b: i64| b / (1024 * 1024);
+    let suggested = (Knob::wide(export.chunk_size) * most / bytes_per_chunk).max(1);
+    let mb = |b: i128| b / (1024 * 1024);
     Some(format!(
         "Heavy chunk: chunk_size={} makes each chunk query scan ~{} MB (~{} rows × ~{} B/row), \
          holding one statement — and its snapshot/locks — open that long (the source-harm a \
@@ -346,7 +347,7 @@ pub(crate) fn check_oversized_chunk(
         rows_per_chunk,
         bytes_per_row,
         suggested,
-        mb(MAX_CHUNK_SCAN_BYTES),
+        mb(most),
     ))
 }
 
@@ -386,7 +387,7 @@ pub fn check_connection_limit(parallel: usize, db_max_connections: Option<u32>) 
             "parallel={parallel} meets or exceeds DB max_connections={max_conn} — \
              workers will compete for connections and some may fail. \
              Reduce parallel to at most {} (leave headroom for other connections).",
-            max_conn.saturating_sub(CONNECTION_HEADROOM).max(1),
+            max_conn.max(CONNECTION_HEADROOM + 1) - CONNECTION_HEADROOM,
         )),
         _ => None,
     }
@@ -679,7 +680,7 @@ pub fn build_suggestion(
 pub(crate) fn assemble_diagnostic(
     export: &ExportConfig,
     facts: ProbeFacts,
-) -> diagnostic::ExportDiagnostic {
+) -> super::diagnostic::ExportDiagnostic {
     let ProbeFacts {
         reading,
         auto_pk,
@@ -732,7 +733,7 @@ pub(crate) fn assemble_diagnostic(
         )
     };
 
-    diagnostic::ExportDiagnostic {
+    super::diagnostic::ExportDiagnostic {
         row_source: None,
         export_name: export.name.clone(),
         strategy,
@@ -778,7 +779,6 @@ mod tests {
 
     use super::*;
     use crate::config::ExportConfig;
-    use crate::plan::diagnostic;
 
     fn cfg(extra_yaml: &str) -> ExportConfig {
         let yaml = format!(
@@ -849,8 +849,8 @@ mod tests {
         assert_eq!(src, "catalog estimate");
     }
 
-    fn scope_diag() -> diagnostic::ExportDiagnostic {
-        diagnostic::ExportDiagnostic {
+    fn scope_diag() -> super::super::diagnostic::ExportDiagnostic {
+        super::super::diagnostic::ExportDiagnostic {
             export_name: "rivet_type_matrix".into(),
             strategy: "full-scan".into(),
             mode: "full".into(),
@@ -862,7 +862,7 @@ mod tests {
             cursor_max: None,
             scan_type: None,
             uses_index: false,
-            verdict: diagnostic::HealthVerdict::Degraded,
+            verdict: super::super::diagnostic::HealthVerdict::Degraded,
             warnings: Vec::new(),
             recommended_profile: "balanced",
             recommended_parallel: (1, "test"),
@@ -907,6 +907,7 @@ mod tests {
             &mut diag,
             &export,
             crate::config::SourceType::Mssql,
+            "pg://a/db",
             &scope_state("postgres", None),
         );
         assert_eq!(
@@ -922,7 +923,13 @@ mod tests {
         let export = cfg("table: rivet_type_matrix\nmode: full\n");
         let mut diag = scope_diag();
         let state = scope_state("mssql", Some("file:///elsewhere/rivet_type_matrix/"));
-        overlay_measured_rows(&mut diag, &export, crate::config::SourceType::Mssql, &state);
+        overlay_measured_rows(
+            &mut diag,
+            &export,
+            crate::config::SourceType::Mssql,
+            "pg://a/db",
+            &state,
+        );
         assert_eq!(diag.row_estimate, None, "{:?}", diag.row_source);
     }
 
@@ -936,6 +943,7 @@ mod tests {
             &mut diag,
             &export,
             crate::config::SourceType::Mssql,
+            "pg://a/db",
             &scope_state("mssql", Some(&want)),
         );
         assert_eq!(diag.row_estimate, Some(4));
@@ -955,7 +963,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let mut diag = diagnostic::ExportDiagnostic {
+        let mut diag = super::super::diagnostic::ExportDiagnostic {
             export_name: "versioned_giant".into(),
             strategy: "chunked(id, size=100000)".into(),
             mode: "chunked (column: id, size: 100000)".into(),
@@ -967,7 +975,7 @@ mod tests {
             cursor_max: None,
             scan_type: None,
             uses_index: true,
-            verdict: diagnostic::HealthVerdict::Efficient,
+            verdict: super::super::diagnostic::HealthVerdict::Efficient,
             warnings: Vec::new(),
             recommended_profile: "balanced",
             recommended_parallel: (1, "test"),
@@ -982,6 +990,7 @@ mod tests {
             &mut diag,
             &export,
             crate::config::SourceType::Postgres,
+            "pg://a/db",
             &state,
         );
         assert_eq!(diag.row_estimate, Some(835_700_000), "measured must win");
@@ -1015,7 +1024,7 @@ mod tests {
             .unwrap();
         let export =
             cfg("table: t\nmode: chunked\nchunk_column: id\nchunk_size: 100000\nparallel: 4\n");
-        let mut diag = diagnostic::ExportDiagnostic {
+        let mut diag = super::super::diagnostic::ExportDiagnostic {
             export_name: "big_chunked".into(),
             strategy: "chunked(id, size=100000)".into(),
             mode: "chunked (column: id, size: 100000)".into(),
@@ -1027,7 +1036,7 @@ mod tests {
             cursor_max: None,
             scan_type: None,
             uses_index: true,
-            verdict: diagnostic::HealthVerdict::Efficient,
+            verdict: super::super::diagnostic::HealthVerdict::Efficient,
             warnings: Vec::new(),
             recommended_profile: "fast",
             recommended_parallel: (4, "test"),
@@ -1040,6 +1049,7 @@ mod tests {
             &mut diag,
             &export,
             crate::config::SourceType::Postgres,
+            "pg://a/db",
             &state,
         );
         assert_eq!(diag.row_estimate, Some(10_000_000));
@@ -1066,7 +1076,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let mut diag = diagnostic::ExportDiagnostic {
+        let mut diag = super::super::diagnostic::ExportDiagnostic {
             export_name: "mongo_coll".into(),
             strategy: "full".into(),
             mode: "full".into(),
@@ -1078,7 +1088,7 @@ mod tests {
             cursor_max: None,
             scan_type: None,
             uses_index: false,
-            verdict: diagnostic::HealthVerdict::Degraded,
+            verdict: super::super::diagnostic::HealthVerdict::Degraded,
             warnings: Vec::new(),
             recommended_profile: "safe",
             recommended_parallel: (1, "test"),
@@ -1092,6 +1102,7 @@ mod tests {
             &mut diag,
             &export,
             crate::config::SourceType::Postgres,
+            "pg://a/db",
             &state,
         );
         assert_eq!(
@@ -1124,7 +1135,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let mut diag = diagnostic::ExportDiagnostic {
+        let mut diag = super::super::diagnostic::ExportDiagnostic {
             export_name: "big_incremental".into(),
             strategy: "incremental".into(),
             mode: "incremental (cursor: updated_at)".into(),
@@ -1136,7 +1147,7 @@ mod tests {
             cursor_max: None,
             scan_type: None,
             uses_index: true,
-            verdict: diagnostic::HealthVerdict::Efficient,
+            verdict: super::super::diagnostic::HealthVerdict::Efficient,
             warnings: Vec::new(),
             recommended_profile: "balanced",
             recommended_parallel: (1, "test"),
@@ -1150,6 +1161,7 @@ mod tests {
             &mut diag,
             &export,
             crate::config::SourceType::Postgres,
+            "pg://a/db",
             &state,
         );
         assert_eq!(
@@ -1499,6 +1511,20 @@ mod tests {
             w.contains("chunk_size around"),
             "advises a smaller size: {w}"
         );
+    }
+
+    /// The warning names the bytes and rows of one chunk and the chunk size that brings it under the limit.
+    #[test]
+    fn check_oversized_chunk_names_what_a_chunk_reads_and_the_size_that_fits() {
+        let e = cfg("mode: chunked\nchunk_column: id\nchunk_size: 1000000\n");
+        let w = check_oversized_chunk(&e, Some(10_000_000), Some(512), Some("0"), Some("9999999"))
+            .unwrap();
+        for said in [
+            "scan ~488 MB (~1000000 rows × ~512 B/row)",
+            "chunk_size around 524288 to keep each chunk under ~256 MB",
+        ] {
+            assert!(w.contains(said), "{w}");
+        }
     }
 
     #[test]

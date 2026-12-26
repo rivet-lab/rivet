@@ -1,7 +1,8 @@
 //! One verdict for "does this checkpoint belong to this source".
 
 use crate::error::Result;
-use crate::source::cdc;
+use crate::error::codes;
+use anyhow::OrCode as _;
 
 /// The re-baseline remedy every CDC data-loss message ends with, in the order the product runs it.
 pub const RECOVER: &str = "Re-baseline the stream in one run: delete the checkpoint \
@@ -16,13 +17,11 @@ pub const RECOVER: &str = "Re-baseline the stream in one run: delete the checkpo
 
 /// A refusal of `code` whose text is `why`.
 fn refusal(code: crate::error::Code, why: impl Into<String>) -> anyhow::Error {
-    if seeded!("cdc-refusal-without-a-code", true, false) {
-        let text: String = why.into();
-        #[expect(clippy::disallowed_methods, reason = "the seeded uncoded refusal")]
-        let uncoded = anyhow::Error::msg(text);
-        return uncoded;
-    }
-    anyhow::Error::new(crate::error::CodedError::new(code, why))
+    seeded!(
+        "cdc-refusal-without-a-code",
+        crate::seeded::uncoded(why),
+        crate::error::coded(code, why)
+    )
 }
 
 /// The way to deliver every change written under a type its column no longer has.
@@ -154,7 +153,7 @@ fn still_reads(owner: &CheckpointOwner, ckpt: &std::path::Path) -> bool {
             && e.cdc
                 .as_ref()
                 .and_then(|c| c.checkpoint.as_deref())
-                .is_some_and(|raw| same(&cdc::resolve_checkpoint(raw, dir)))
+                .is_some_and(|raw| same(&super::resolve_checkpoint(raw, dir)))
     })
 }
 
@@ -209,9 +208,13 @@ pub fn claim_checkpoint(ckpt: &std::path::Path, me: &CheckpointOwner) -> Result<
         return Ok(());
     }
     if let Some(dir) = record.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir)?;
+        std::fs::create_dir_all(dir).or_code(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED)?;
     }
-    std::fs::write(&record, serde_json::to_vec(me)?)?;
+    std::fs::write(
+        &record,
+        serde_json::to_vec(me).or_code(&codes::INTERNAL_SOURCE_INVARIANT)?,
+    )
+    .or_code(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED)?;
     Ok(())
 }
 

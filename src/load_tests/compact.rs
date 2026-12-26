@@ -8,8 +8,6 @@ use crate::load::{ObjectKind, Ownership};
 use rivet_load::facade::load::compact::*;
 
 mod tests {
-    use crate::load_tests::compact;
-
     use super::*;
 
     /// Compact's pre-merge stops are journaled as refusals, never as failures.
@@ -70,7 +68,7 @@ mod tests {
     fn compact_passes_by_everything_but_a_base_and_buffer_cdc_table() {
         use crate::load::plan::{CdcLayout, LoadMode};
         assert_eq!(
-            compact::compact_skip_reason(
+            super::compact_skip_reason(
                 &LoadMode::Cdc,
                 &CdcLayout::BaseAndBuffer,
                 BaseSupport::Derived
@@ -78,7 +76,7 @@ mod tests {
             None
         );
         assert!(
-            compact::compact_skip_reason(
+            super::compact_skip_reason(
                 &LoadMode::Cdc,
                 &CdcLayout::LogAndView,
                 BaseSupport::Derived
@@ -89,7 +87,7 @@ mod tests {
                 && !w.contains("initial:"))
         );
         assert!(
-            compact::compact_skip_reason(
+            super::compact_skip_reason(
                 &LoadMode::Full,
                 &CdcLayout::LogAndView,
                 BaseSupport::Derived
@@ -97,7 +95,7 @@ mod tests {
             .is_some_and(|(word, w)| word == "full_load" && w.contains("overwrites its table"))
         );
         assert_eq!(
-            compact::compact_skip_reason(
+            super::compact_skip_reason(
                 &LoadMode::Incremental,
                 &CdcLayout::BaseAndBuffer,
                 BaseSupport::Derived
@@ -105,7 +103,7 @@ mod tests {
             None
         );
         assert!(
-            compact::compact_skip_reason(
+            super::compact_skip_reason(
                 &LoadMode::Incremental,
                 &CdcLayout::LogAndView,
                 BaseSupport::Derived
@@ -114,7 +112,7 @@ mod tests {
         );
         for mode in [LoadMode::Cdc, LoadMode::Incremental] {
             let (word, why) =
-                compact::compact_skip_reason(&mode, &CdcLayout::LogAndView, BaseSupport::Default)
+                super::compact_skip_reason(&mode, &CdcLayout::LogAndView, BaseSupport::Default)
                     .expect("skipped");
             assert_eq!(word, "log_view");
             assert!(
@@ -125,7 +123,7 @@ mod tests {
             );
         }
         assert_eq!(
-            compact::compact_skip_reason(
+            super::compact_skip_reason(
                 &LoadMode::Cdc,
                 &CdcLayout::BaseAndBuffer,
                 BaseSupport::Default
@@ -134,7 +132,7 @@ mod tests {
         );
         for mode in [LoadMode::Cdc, LoadMode::Incremental] {
             let (word, why) =
-                compact::compact_skip_reason(&mode, &CdcLayout::LogAndView, BaseSupport::Never)
+                super::compact_skip_reason(&mode, &CdcLayout::LogAndView, BaseSupport::Never)
                     .expect("skipped");
             assert_eq!(word, "warehouse_never_compacts");
             assert!(
@@ -146,13 +144,11 @@ mod tests {
 }
 
 mod base_rows_tests {
-    use crate::load_tests::compact;
-
     /// The base's count after a merge is the loader's own count of it.
     #[test]
     fn the_base_rows_after_a_merge_are_the_loaders_count() {
         let loader = crate::load_tests::fake_loader_holding("orders", 7);
-        assert_eq!(compact::base_rows_after(&loader, "orders"), Some(7));
+        assert_eq!(super::base_rows_after(&loader, "orders"), Some(7));
     }
 }
 
@@ -301,8 +297,11 @@ mod compact_gate_tests {
             crate::error::error_code(&e),
             Some("RIVET_LOAD_COMPACT_BASE_MISSING")
         );
-        let uncoded = several_failed(1, 2, &failures[..1]);
-        assert_eq!(crate::error::error_code(&uncoded), None);
+        let by_words = several_failed(1, 2, &failures[..1]);
+        assert_eq!(
+            crate::error::error_code(&by_words),
+            Some("RIVET_RUN_UNITS_FAILED")
+        );
     }
 
     /// The VIEW refusal names the layout lever that actually DECIDES.

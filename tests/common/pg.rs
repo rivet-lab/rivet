@@ -4,17 +4,16 @@
 
 use postgres::{Client as PgClient, NoTls};
 
-use crate::common::env;
-use crate::common::env::POSTGRES_URL;
-use crate::common::need::{self, Sole};
-use crate::common::unique_name;
+use super::env::POSTGRES_URL;
+use super::need::{self, Sole};
+use super::unique_name;
 use rivet::config::SourceType;
 
 /// Open a fresh Postgres connection to the primary instance.  Panics on
 /// failure with the driver's message — callers declare `needs::<Postgres>()`
 /// first to get an actionable error if the stack is down.
 pub fn pg_connect() -> PgClient {
-    crate::common::drove(SourceType::Postgres);
+    super::drove(SourceType::Postgres);
     PgClient::connect(POSTGRES_URL, NoTls).expect("connect to postgres")
 }
 
@@ -107,14 +106,14 @@ impl Drop for PgTable {
 
 /// The stand server's `postgres` database: a second source beside `rivet` for a same-named table.
 pub fn pg_other_database_url() -> String {
-    crate::common::drove(SourceType::Postgres);
+    super::drove(SourceType::Postgres);
     let (server, _) = POSTGRES_URL.rsplit_once('/').expect("a database path");
     format!("{server}/postgres")
 }
 
 /// Create `table` in the `SqlEngine::table` shape with ids `1..=rows` in the database at `url`, with its drop guard.
 pub fn pg_same_table_on(url: &str, table: &str, rows: i64) -> PgTable {
-    crate::common::drove_url(url);
+    super::drove_url(url);
     PgClient::connect(url, NoTls)
         .expect("connect to the other database")
         .batch_execute(&format!(
@@ -157,7 +156,7 @@ pub fn seed_pg_numeric_table(row_count: i64) -> PgTable {
             // has something deterministic to walk.
             sql.push_str(&format!(
                 "({i}, 'row_{i}', {:.2}, now() - ({} || ' seconds')::interval)",
-                crate::common::f64_of(i) * 1.5,
+                super::f64_of(i) * 1.5,
                 row_count - i
             ));
         }
@@ -222,7 +221,7 @@ impl PgRole {
     pub fn on(url: &str, label: &str, attributes: &str) -> Self {
         let role = Self {
             server: url.to_string(),
-            name: crate::common::unique_name(label),
+            name: super::unique_name(label),
         };
         role.as_owner(&format!(
             "CREATE ROLE {} LOGIN PASSWORD 'rivet' {attributes}",
@@ -264,13 +263,11 @@ pub struct Slot {
 impl Slot {
     /// Guard `name` on the CDC stand; build it BEFORE the first command that can create the slot.
     pub fn new(name: impl Into<String>) -> Self {
-        Self::on(env::postgres_cdc_url(), name)
+        Self::on(super::env::postgres_cdc_url(), name)
     }
 
     /// Guard the slot a `rivet cdc` without `--slot` makes on the CDC stand, one name for every such run: a cell takes the server in turn for it, and what a killed one left goes first.
-    pub fn the_default(
-        in_turn: &crate::common::need::Held<crate::common::need::PostgresCdc>,
-    ) -> Self {
+    pub fn the_default(in_turn: &super::need::Held<super::need::PostgresCdc>) -> Self {
         let slot = || Self {
             name: rivet::config::DEFAULT_PG_SLOT.to_string(),
             url: in_turn.url(),
@@ -283,7 +280,7 @@ impl Slot {
     pub fn on(url: &str, name: impl Into<String>) -> Self {
         let name = name.into();
         assert!(
-            crate::common::minted_here(&name),
+            super::minted_here(&name),
             "slot `{name}` is not a name `unique_name` minted in this process: a killed run would leave it where no sweep can judge its owner"
         );
         Self {
@@ -330,7 +327,7 @@ pub fn publish_tables(client: &mut postgres::Client, slot: &str, tables: &[&str]
 
 /// Publish `table` on the cdc-standby primary for a slot on its standby, and wait until the standby holds the publication; the guard drops it.
 pub fn publish_for_the_standby(slot: &str, table: &str) -> Slot {
-    use crate::common::env::{PG_STANDBY_PRIMARY_URL, PG_STANDBY_URL};
+    use super::env::{PG_STANDBY_PRIMARY_URL, PG_STANDBY_URL};
     let connect = |url| postgres::Client::connect(url, postgres::NoTls).expect("connect the pair");
     let guard = Slot::on(PG_STANDBY_PRIMARY_URL, slot.to_string());
     publish_tables(&mut connect(PG_STANDBY_PRIMARY_URL), slot, &[table]);
@@ -380,7 +377,7 @@ fn make_slot(client: &mut postgres::Client, slot: &str, plugin: &str) {
 
 /// The `(lsn, line)` of every change the slot still holds, in the server's own text whatever the slot's plugin; the slot does not move.
 pub fn slot_lines(client: &mut postgres::Client, slot: &str) -> Vec<(String, String)> {
-    let copy = crate::common::unique_name("rivet_peek_copy");
+    let copy = super::unique_name("rivet_peek_copy");
     client
         .execute(
             "SELECT pg_copy_logical_replication_slot($1, $2, true, 'test_decoding')",
@@ -401,7 +398,7 @@ pub fn slot_lines(client: &mut postgres::Client, slot: &str) -> Vec<(String, Str
 
 /// The query for the position of the first commit after the last TRUNCATE of `table` the slot holds, where its owner advances the slot to; read through a temporary `test_decoding` copy.
 pub fn past_the_truncate_sql(slot: &str, table: &str) -> String {
-    let copy = crate::common::unique_name("rivet_peek_copy");
+    let copy = super::unique_name("rivet_peek_copy");
     format!(
         "WITH c AS MATERIALIZED (SELECT * FROM pg_copy_logical_replication_slot('{slot}', '{copy}', true, 'test_decoding')), \
               p AS MATERIALIZED (SELECT x.lsn, x.data FROM c, LATERAL pg_logical_slot_peek_changes(c.slot_name, NULL, NULL) x) \
@@ -497,11 +494,11 @@ impl Drop for PgSetting {
 }
 
 fn url() -> String {
-    env::postgres_cdc_url().to_string()
+    super::env::postgres_cdc_url().to_string()
 }
 
 fn connect() -> postgres::Client {
-    crate::common::drove(SourceType::Postgres);
+    super::drove(SourceType::Postgres);
     postgres::Client::connect(&url(), postgres::NoTls).expect("connect postgres-cdc")
 }
 
@@ -673,6 +670,6 @@ mod slot_name_tests {
             assert!(built.is_err(), "`{name}` was guarded");
         }
         drop(Slot::on(NOWHERE, unique_name("rivet_init_delta_slot")));
-        drop(Slot::on(NOWHERE, crate::common::host_unique_name("x_slot")));
+        drop(Slot::on(NOWHERE, super::super::host_unique_name("x_slot")));
     }
 }

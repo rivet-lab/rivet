@@ -3,10 +3,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::instance_catalog::{captured_names, read_again};
+use super::{MssqlClient, MssqlSource};
 use crate::config::TlsConfig;
 use crate::error::Result;
-use crate::mssql::instance_catalog::{captured_names, read_again};
-use crate::mssql::{MssqlClient, MssqlSource};
 use crate::source::cdc::ReadableColumns;
 use crate::source::column_grants::{KeyCatalog, NamesMatch, projection_sql, require_readable_keys};
 use crate::sql::quote_ident;
@@ -348,12 +348,25 @@ pub(crate) fn resolve_grants(
             continue;
         };
         if seeded!("cdc-capture-wider-than-grants-accepted", false, true)
-            && let Some(why) = capture_refusal(c, &readable[cfg].columns)
+            && let Some(why) = capture_refusal(c, readable_columns_of(&readable, cfg)?)
         {
             crate::rivet_bail!(crate::error::codes::SOURCE_CDC_PREREQUISITE, "{why}");
         }
     }
     Ok(Arc::new(readable))
+}
+
+/// The columns this login may read of the configured table `cfg`.
+fn readable_columns_of<'a>(
+    readable: &'a HashMap<String, ReadableColumns>,
+    cfg: &str,
+) -> Result<&'a [String]> {
+    readable.get(cfg).map(|r| &r.columns[..]).ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+            format!("mssql cdc: the column grants of `{cfg}` were not read"),
+        )
+    })
 }
 
 #[cfg(test)]
@@ -371,6 +384,20 @@ mod tests {
             table: "t".into(),
             columns: s(columns),
         }
+    }
+
+    /// The grants read for a table are the ones it is checked against, and a table whose grants were not read is refused.
+    #[test]
+    fn a_table_is_checked_against_its_own_grants_or_refused() {
+        let own = ReadableColumns {
+            columns: s(&["id", "name"]),
+            select: String::new(),
+            unreadable: Vec::new(),
+        };
+        let read = HashMap::from([("dbo.t".to_string(), own)]);
+        assert_eq!(readable_columns_of(&read, "dbo.t").unwrap(), ["id", "name"]);
+        let err = readable_columns_of(&read, "dbo.other").unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_SOURCE_INVARIANT", 6);
     }
 
     #[test]

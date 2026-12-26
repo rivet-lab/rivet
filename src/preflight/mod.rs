@@ -1,4 +1,6 @@
+use crate::error::codes;
 use crate::plan::analysis;
+use anyhow::OrCode as _;
 pub(crate) mod cdc_health;
 mod doctor;
 pub use rivet_load::facade::key_admission;
@@ -134,6 +136,24 @@ fn exports_as_planned(
         .collect()
 }
 
+/// Lay what the last run of each described export measured over its diagnostic; a state that cannot be opened changes nothing.
+fn overlay_history(
+    diagnostics: &mut [ExportDiagnostic],
+    described: &[&ExportConfig],
+    config: &Config,
+    config_path: &str,
+) {
+    let Ok(state) = crate::state::StateStore::open(config_path) else {
+        return;
+    };
+    let source = config.source.state_key();
+    for d in diagnostics {
+        if let Some(e) = described.iter().find(|e| e.name == d.export_name) {
+            analysis::overlay_measured_rows(d, e, config.source.source_type, &source, &state);
+        }
+    }
+}
+
 /// The `Mode:` line of a `mode: chunked` export the planner runs as one unchunked pass; `None` for any other.
 fn one_pass_note(
     export: &ExportConfig,
@@ -232,13 +252,7 @@ pub fn check(
     let described: Vec<&ExportConfig> = planned.iter().collect();
     let mut diagnostics =
         crate::plan::preflight::diagnose_exports(crate::engines::ENGINES, &config, &described)?;
-    if let Ok(state) = crate::state::StateStore::open(config_path) {
-        for d in &mut diagnostics {
-            if let Some(e) = described.iter().find(|e| e.name == d.export_name) {
-                analysis::overlay_measured_rows(d, e, config.source.source_type, &state);
-            }
-        }
-    }
+    overlay_history(&mut diagnostics, &described, &config, config_path);
     for (d, raw) in diagnostics.iter_mut().zip(&exports) {
         if let Some(note) = one_pass_note(raw, strategies.get(&raw.name)) {
             d.mode = note;
@@ -260,7 +274,7 @@ pub fn check(
         }
     } else if !show_type_report {
         for diag in &diagnostics {
-            println!("{}", serde_json::to_string(diag)?);
+            println!("{}", json_line(diag)?);
         }
     }
     let diag_by_export: std::collections::HashMap<&str, &ExportDiagnostic> = if json_output {
@@ -425,6 +439,11 @@ fn refuse_unknown_target(export_name: &str, target: Option<&str>) -> Result<()> 
     Ok(())
 }
 
+/// `value` as one line of JSON.
+fn json_line<T: serde::Serialize>(value: &T) -> Result<String> {
+    serde_json::to_string(value).or_code(&codes::INTERNAL_RUN_INVARIANT)
+}
+
 /// Write the JSON diagnostic of an export whose type report could not be built, when the run prints JSON.
 fn write_unbuilt_diagnostic(
     out: &mut dyn std::io::Write,
@@ -432,7 +451,7 @@ fn write_unbuilt_diagnostic(
     name: &str,
 ) -> Result<()> {
     if let Some(diag) = by_export.get(name) {
-        writeln!(out, "{}", serde_json::to_string(diag)?)?;
+        writeln!(out, "{}", json_line(diag)?).or_code(&codes::CLI_OUTPUT_UNWRITABLE)?;
     }
     Ok(())
 }
@@ -467,11 +486,14 @@ fn print_report_json_with_diagnostic(
     report: &type_report::ExportTypeReport,
     diag: Option<&ExportDiagnostic>,
 ) -> Result<()> {
-    let mut value = serde_json::to_value(report)?;
+    let mut value = serde_json::to_value(report).or_code(&codes::INTERNAL_RUN_INVARIANT)?;
     if let (Some(obj), Some(diag)) = (value.as_object_mut(), diag) {
-        obj.insert("diagnostic".to_string(), serde_json::to_value(diag)?);
+        obj.insert(
+            "diagnostic".to_string(),
+            serde_json::to_value(diag).or_code(&codes::INTERNAL_RUN_INVARIANT)?,
+        );
     }
-    println!("{}", serde_json::to_string(&value)?);
+    println!("{}", json_line(&value)?);
     Ok(())
 }
 
@@ -539,9 +561,8 @@ mod tests {
         use crate::error::{coded, codes};
         let by_export = std::collections::HashMap::new();
         let mut failed = 0usize;
-        let mut settle = |e: anyhow::Error| {
-            crate::preflight::warn_unbuilt_report(e, "x", &by_export, &mut failed)
-        };
+        let mut settle =
+            |e: anyhow::Error| super::warn_unbuilt_report(e, "x", &by_export, &mut failed);
         let stopped = settle(coded(codes::SOURCE_CDC_TABLE_UNSUPPORTED, "no")).unwrap_err();
         assert_eq!(
             crate::error::code_of(&stopped),
@@ -576,9 +597,9 @@ mod tests {
 
     #[test]
     fn strict_fails_on_unbuilt_reports_only_under_strict() {
-        assert!(crate::preflight::strict_fails_on_unbuilt_reports(true, 1));
-        assert!(!crate::preflight::strict_fails_on_unbuilt_reports(true, 0));
-        assert!(!crate::preflight::strict_fails_on_unbuilt_reports(false, 3));
+        assert!(super::strict_fails_on_unbuilt_reports(true, 1));
+        assert!(!super::strict_fails_on_unbuilt_reports(true, 0));
+        assert!(!super::strict_fails_on_unbuilt_reports(false, 3));
     }
 
     /// The preflight must refuse exactly what the planner refuses — no more.
@@ -644,6 +665,76 @@ mod tests {
             },
             ..crate::config::sample_export(name)
         }
+    }
+
+    /// A check of a source that cannot be reached is an error, never a verdict.
+    #[test]
+    fn a_check_of_an_unreachable_source_gives_no_verdict() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rivet.yaml");
+        std::fs::write(
+            &path,
+            "source: { type: postgres, url: \"postgresql://u@127.0.0.1:1/app\" }\nexports:\n  - { name: a, table: a, mode: full, format: parquet, destination: { type: local, path: ./a } }\n",
+        )
+        .unwrap();
+        let checked = crate::preflight::check(
+            path.to_str().unwrap(),
+            None,
+            None,
+            false,
+            false,
+            false,
+            None,
+            &Default::default(),
+        );
+        crate::error::assert_coded(&checked.unwrap_err(), "RIVET_SOURCE_CONNECT_FAILED", 2);
+    }
+
+    /// The measured row count of a run lands on the diagnostic of its own export and on no other.
+    #[test]
+    fn a_measured_run_is_laid_over_its_own_export_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("rivet.yaml");
+        let config_path = config_path.to_str().unwrap();
+        let export = |name: &str| {
+            format!(
+                "  - {{ name: {name}, table: {name}, mode: full, format: parquet, destination: {{ type: local, path: ./{name} }} }}\n"
+            )
+        };
+        let config = Config::from_yaml(&format!(
+            "source: {{ type: postgres, url: \"postgresql://h/d\" }}\nexports:\n{}{}",
+            export("a"),
+            export("b")
+        ))
+        .unwrap();
+        crate::state::StateStore::open(config_path)
+            .unwrap()
+            .record_metric_full(&crate::state::MetricRow {
+                source_type: Some("postgres".into()),
+                export_name: "b".into(),
+                run_id: "r1".into(),
+                total_rows: 60,
+                status: "success".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut diagnostics = [sample_diagnostic("a"), sample_diagnostic("b")];
+        for d in &mut diagnostics {
+            d.mode = "full".into();
+            d.row_estimate = Some(7);
+        }
+        super::overlay_history(
+            &mut diagnostics,
+            &[&config.exports[1]],
+            &config,
+            config_path,
+        );
+        assert_eq!(
+            diagnostics
+                .each_ref()
+                .map(|d| (d.row_estimate, d.row_source.is_some())),
+            [(Some(7), false), (Some(60), true)]
+        );
     }
 
     /// A representative incremental diagnostic for the `--json` serialization tests.
@@ -1123,8 +1214,11 @@ mod tests {
     #[test]
     fn source_dns_translate_host_is_connectivity() {
         let seen = crate::connect::describe_connect_error(
-            "postgresql://u:p@db.bad:5432/db",
-            test_anyhow!("could not translate host name \"db.bad\" to address"),
+            "postgresql://u:p@db.invalid:5432/db",
+            rivet_core::facade::test_stub::socket_failed(
+                std::io::ErrorKind::Other,
+                "could not translate host name",
+            ),
         );
         assert_eq!(categorize_source_error(&seen), "connectivity error");
     }
@@ -1132,8 +1226,11 @@ mod tests {
     #[test]
     fn source_name_not_known_is_connectivity() {
         let seen = crate::connect::describe_connect_error(
-            "postgresql://u:p@db.bad:5432/db",
-            test_anyhow!("Name or service not known"),
+            "postgresql://u:p@db.invalid:5432/db",
+            rivet_core::facade::test_stub::socket_failed(
+                std::io::ErrorKind::Other,
+                "Name or service not known",
+            ),
         );
         assert_eq!(categorize_source_error(&seen), "connectivity error");
     }
@@ -1811,21 +1908,18 @@ mod tests {
     fn check_reprobes_only_what_the_plan_did_not_admit() {
         use crate::config::ExportMode;
         use crate::plan::ExtractionStrategy;
-        let strategies: crate::preflight::PlannedStrategies =
+        let strategies: super::PlannedStrategies =
             [("planned".to_string(), ExtractionStrategy::Snapshot)].into();
         let planned = crate::config::sample_export("planned");
         let unplanned = crate::config::sample_export("refused");
         let mut stream = crate::config::sample_export("planned");
         stream.mode = ExportMode::Cdc;
-        assert!(crate::preflight::admitted_by_plan(&planned, &strategies));
-        assert!(!crate::preflight::admitted_by_plan(&unplanned, &strategies));
-        assert!(!crate::preflight::admitted_by_plan(&stream, &strategies));
+        assert!(super::admitted_by_plan(&planned, &strategies));
+        assert!(!super::admitted_by_plan(&unplanned, &strategies));
+        assert!(!super::admitted_by_plan(&stream, &strategies));
         let mut partitioned = crate::config::sample_export("planned");
         partitioned.partition_by = Some("d".to_string());
-        assert!(!crate::preflight::admitted_by_plan(
-            &partitioned,
-            &strategies
-        ));
+        assert!(!super::admitted_by_plan(&partitioned, &strategies));
     }
 
     /// The source-decided refusals read the source for an export the plan did not admit and skip it for one the plan admitted.
@@ -1869,17 +1963,11 @@ exports:
             [&config.exports[0], &config.exports[1], &config.exports[2]];
         let dir = std::path::Path::new(".");
         let run = |exports: &[&ExportConfig], planned: &[&str]| {
-            let strategies: crate::preflight::PlannedStrategies = planned
+            let strategies: super::PlannedStrategies = planned
                 .iter()
                 .map(|n| (n.to_string(), crate::plan::ExtractionStrategy::Snapshot))
                 .collect();
-            crate::preflight::refuse_source_decided_exports(
-                &config,
-                exports,
-                dir,
-                None,
-                &strategies,
-            )
+            super::refuse_source_decided_exports(&config, exports, dir, None, &strategies)
         };
         let unadmitted = run(&[overridden], &[]).unwrap_err();
         assert!(
@@ -1912,27 +2000,24 @@ exports:
         let mut unplanned = crate::config::sample_export("stream");
         unplanned.mode = ExportMode::Chunked;
         unplanned.chunk_column = Some("id".into());
-        let strategies: crate::preflight::PlannedStrategies =
+        let strategies: super::PlannedStrategies =
             [("small".to_string(), ExtractionStrategy::Snapshot)].into();
 
-        let planned = crate::preflight::exports_as_planned(&[&chunked, &unplanned], &strategies);
+        let planned = super::exports_as_planned(&[&chunked, &unplanned], &strategies);
         assert_eq!(planned[0].mode, ExportMode::Full);
         assert_eq!(planned[1].mode, ExportMode::Chunked);
         assert_eq!(planned[1].chunk_column.as_deref(), Some("id"));
 
         assert_eq!(
-            crate::preflight::one_pass_note(&chunked, strategies.get("small")).as_deref(),
+            super::one_pass_note(&chunked, strategies.get("small")).as_deref(),
             Some(
                 "full (`mode: chunked` runs as one pass: the table's row estimate fits one chunk)"
             )
         );
-        assert_eq!(crate::preflight::one_pass_note(&unplanned, None), None);
+        assert_eq!(super::one_pass_note(&unplanned, None), None);
         let mut full = chunked.clone();
         full.mode = ExportMode::Full;
-        assert_eq!(
-            crate::preflight::one_pass_note(&full, strategies.get("small")),
-            None
-        );
+        assert_eq!(super::one_pass_note(&full, strategies.get("small")), None);
         let keyset = ExtractionStrategy::Keyset(crate::plan::KeysetPlan {
             key_column: "id".into(),
             chunk_size: 10,
@@ -1941,9 +2026,6 @@ exports:
             parallel: 1,
             key_rest: Vec::new(),
         });
-        assert_eq!(
-            crate::preflight::one_pass_note(&chunked, Some(&keyset)),
-            None
-        );
+        assert_eq!(super::one_pass_note(&chunked, Some(&keyset)), None);
     }
 }

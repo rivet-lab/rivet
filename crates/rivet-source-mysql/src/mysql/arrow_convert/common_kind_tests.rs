@@ -3,8 +3,7 @@
 use mysql::consts::ColumnFlags;
 use mysql::consts::ColumnType::{self, *};
 
-use crate::mysql::arrow_convert;
-use crate::mysql::arrow_convert::{
+use super::{
     BIT_INT64_MAX_WIDTH, is_blob_wire, mysql_common_kind, mysql_decimal, mysql_engine_type,
     mysql_type_to_rivet,
 };
@@ -571,7 +570,7 @@ fn no_column_shape_outside_the_common_kinds_is_delivered_as_a_common_type() {
         .map(|(label, _, kind, t)| (label.to_string(), kind, t));
     crate::types::kind::assert_engine_only_rows_are_declared(
         crate::config::SourceType::Mysql,
-        &arrow_convert::common_kinds(),
+        &super::common_kinds(),
         rows,
     );
 }
@@ -622,9 +621,8 @@ fn an_override_wins_over_the_kind() {
     let col = column((MYSQL_TYPE_LONG, UTF8, 11, ColumnFlags::empty(), 0));
     let target = dec(18, 2);
     let overrides = ColumnOverrides::from([("c".to_string(), target.clone())]);
-    let (schema, _) =
-        arrow_convert::mysql_schema_and_arrow_types(std::slice::from_ref(&col), &overrides)
-            .expect("int to decimal is read");
+    let (schema, _) = super::mysql_schema_and_arrow_types(std::slice::from_ref(&col), &overrides)
+        .expect("int to decimal is read");
     assert_eq!(
         schema.field(0).data_type(),
         &arrow::datatypes::DataType::Decimal128(18, 2)

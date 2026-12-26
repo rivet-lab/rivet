@@ -1,6 +1,6 @@
 //! Cross-flag validation that clap cannot express declaratively.
 
-use crate::cli::args::{Commands, PlanFormat, ReconcileFormat, ValidateFormat};
+use super::args::{Commands, PlanFormat, ReconcileFormat, ValidateFormat};
 use crate::error::Result;
 
 /// Validate cross-flag invariants on the parsed [`Commands`].

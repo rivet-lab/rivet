@@ -5,9 +5,6 @@ use std::path::Path;
 
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
-use crate::pipeline::chunked;
-use crate::pipeline::incarnation;
-use crate::pipeline::planning;
 use crate::plan::{
     ExtractionStrategy, PartitionKind, PartitionResult, ReconcileReport, ReconcileSummary,
     ResolvedRunPlan,
@@ -36,11 +33,10 @@ pub fn run_reconcile_command(
         .parent()
         .unwrap_or_else(|| Path::new("."));
 
-    let run_set = crate::pipeline::run_set::RunSet::select(&config, Some(export_name))?;
-    let export = &run_set.declared()[0];
+    let export = &crate::pipeline::run_set::RunSet::one(&config, export_name)?;
 
-    let plan = planning::build_plan_coded(engines, &config, export, config_dir, params)?;
-    let plan = incarnation::bound_to_source(engines, &plan)?.unwrap_or(plan);
+    let plan = super::planning::build_plan_coded(engines, &config, export, config_dir, params)?;
+    let plan = super::incarnation::bound_to_source(engines, &plan)?.unwrap_or(plan);
 
     let state_path = config_dir.join(".rivet_state.db");
     let state = StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))?;
@@ -82,11 +78,13 @@ fn enforce_reconcile_exit(summary: &ReconcileSummary) -> Result<()> {
         );
     }
     if summary.mismatches > 0 {
-        return Err(crate::error::DataIntegrityError::new(format!(
-            "reconcile: {} of {} partition(s) disagree with the source — see the report above",
-            summary.mismatches, summary.total_partitions
-        ))
-        .into());
+        return Err(crate::error::coded(
+            crate::error::codes::RUN_RECONCILE_MISMATCH,
+            format!(
+                "reconcile: {} of {} partition(s) disagree with the source — see the report above",
+                summary.mismatches, summary.total_partitions
+            ),
+        ));
     }
     Ok(())
 }
@@ -127,7 +125,7 @@ pub(crate) fn latest_chunk_run_under_this_plan(
             let _ = (cp, &stored_hash, action, config_path);
             state.refuse_changed_run_shape(&plan.progress_key(), &run_id)?;
         } else {
-            chunked::refuse_changed_chunk_plan(
+            super::chunked::refuse_changed_chunk_plan(
                 state,
                 plan,
                 &run_id,
@@ -252,7 +250,7 @@ where
             end,
             cp.by_days.is_some(),
             plan.sql_engine()?,
-        );
+        )?;
         let source_count = count_source(&chunk_query)?;
 
         out.push(PartitionResult::classify(
@@ -346,7 +344,6 @@ fn format_status_note(p: &PartitionResult) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pipeline::chunked;
     use crate::plan::test_support::test_plan;
 
     /// The command refuses an export the config does not name, before any source or state is opened.
@@ -606,7 +603,7 @@ mod tests {
         };
         let mut by_other_id = cp.clone();
         by_other_id.column = "other_id".into();
-        let stored = chunked::chunk_plan_hash(&plan, &by_other_id);
+        let stored = super::super::chunked::chunk_plan_hash(&plan, &by_other_id);
         state
             .create_chunk_run("run_1", "orders", &stored, 3)
             .unwrap();
@@ -622,7 +619,7 @@ mod tests {
         ] {
             assert!(said.contains(want), "{want} in {said}");
         }
-        let same = chunked::chunk_plan_hash(&plan, cp);
+        let same = super::super::chunked::chunk_plan_hash(&plan, cp);
         let state = StateStore::open_in_memory().unwrap();
         state.create_chunk_run("run_2", "orders", &same, 3).unwrap();
         let err =
@@ -645,7 +642,7 @@ mod tests {
         let mut was = plan.clone();
         was.compression = crate::config::CompressionType::Snappy;
         assert_ne!(was.compression, plan.compression, "the fixture differs");
-        let hash = chunked::chunk_plan_hash(&plan, cp);
+        let hash = super::super::chunked::chunk_plan_hash(&plan, cp);
         let state = StateStore::open_in_memory().unwrap();
         state
             .open_chunk_run(&was.progress_key(), "run_1", &hash, 3, &[(1, 10)])
