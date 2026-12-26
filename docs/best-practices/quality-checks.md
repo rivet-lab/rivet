@@ -7,6 +7,17 @@ chunked, keyset, parallel) is graded the same way, once, after its last part is
 written; a failing check exits 3 and the parts already written stay in place,
 described by the `failed` manifest.
 
+- **A run continued after a crash** is graded over every part, those of the
+  stopped run too. Under `null_ratio_max` or `unique_columns` Rivet reads the
+  earlier Parquet parts back from the destination, only the columns the rules
+  name. CSV does not tell NULL from an empty string, so there a continued run
+  ends with `RIVET_RUN_QUALITY_UNVERIFIED` and no `_SUCCESS`: run the export
+  again from the start. `row_count_min` and `row_count_max` need no read-back.
+- **`rivet apply --pool --split`** grades the whole export once, when its last
+  unit finishes. If a rule fails, every unit's manifest says `failed` and the
+  prefix gets no `_SUCCESS`, so `rivet load` reads none of them and the next
+  run, with `--resume` or without, exports all units again.
+
 ---
 
 ## Available checks
