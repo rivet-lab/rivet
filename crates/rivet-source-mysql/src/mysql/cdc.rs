@@ -6486,7 +6486,48 @@ mod refusal_text_tests {
         assert!(unknown.ends_with(RECOVER), "{unknown}");
     }
 
-    /// ERROR 1236 is a log gap only under the two purge wordings.
+    /// The older statement is asked only of a server that does not know the newer one; a login without the right is refused, by the engine's question too.
+    #[test]
+    fn only_an_unknown_statement_falls_back_to_the_older_one() {
+        use crate::mysql::fake_server::{Reply, scripted};
+        use crate::source::engine_interface::EngineInterface as _;
+        const OLDER: (&str, Reply) = ("SHOW MASTER STATUS", Ok(&["binlog.000007", "157"]));
+        const NO_PROXY: (&str, Reply) = ("PROXYSQL", Err(UNKNOWN_STATEMENT));
+        let old = scripted(&[
+            NO_PROXY,
+            ("SHOW BINARY LOG STATUS", Err(UNKNOWN_STATEMENT)),
+            OLDER,
+        ]);
+        let mut conn = connect_conn(&old, None).unwrap();
+        let at = MysqlChangeStream::current_coordinates(&mut conn).unwrap();
+        assert_eq!(at, ("binlog.000007".to_string(), 157));
+
+        let denied = scripted(&[
+            NO_PROXY,
+            ("SHOW BINARY LOG STATUS", Err(PRIVILEGE_MISSING)),
+            OLDER,
+            ("binlog_row_metadata", Ok(&["FULL"])),
+        ]);
+        let refused = crate::mysql::MysqlEngine
+            .refuse_unmet_cdc_prerequisites(
+                &denied,
+                None,
+                &[],
+                DrainMode::BoundedAtOpen,
+                None,
+                true,
+            )
+            .unwrap_err();
+        assert_eq!(
+            crate::error::error_code(&refused),
+            Some("RIVET_SOURCE_CDC_PREREQUISITE")
+        );
+        assert!(
+            format!("{refused:#}").contains("REPLICATION CLIENT"),
+            "{refused:#}"
+        );
+    }
+
     /// A login without a right gets the coded refusal in the server's words; any other failure stays the server's own.
     #[test]
     fn only_a_missing_privilege_is_an_unreadable_log() {
@@ -6506,6 +6547,7 @@ mod refusal_text_tests {
         assert_eq!(crate::error::error_code(&said(1205)), None);
     }
 
+    /// ERROR 1236 is a log gap only under the two purge wordings.
     #[test]
     fn a_purged_binlog_is_a_log_gap_and_another_1236_is_not() {
         const BY_FILE: &str = "Could not find first log file name in binary log index file";
