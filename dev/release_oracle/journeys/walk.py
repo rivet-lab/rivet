@@ -138,9 +138,9 @@ class Walk:
             self.rc, self.out, self.said = p.returncode, p.stdout, f"{p.stderr}\n{p.stdout}"
         except subprocess.TimeoutExpired as e:
             self.rc, self.out, self.said = "timeout", "", str(e)
-        with open(self.dir / "log.txt", "a", encoding="utf-8") as log:
+        with open(f"{self.dir}.log", "a", encoding="utf-8") as log:
             log.write(f"\n$ rivet {args}\n[exit {self.rc}]\n{self.said}\n")
-        if self.graded:
+        if self.graded and "RIVET_TEST_PANIC_AT" not in (env or {}):
             note_invariant_violations(argv, self.said)
         wants = [want] if isinstance(want, int) else want
         ok = (wants is None or self.rc in wants) and code in self.said
@@ -290,6 +290,7 @@ def walk(name: str, journey: Journey, engine: str, rivet: Path, older: Path | No
     where = root / f"{name}_{engine}"
     shutil.rmtree(where, ignore_errors=True)
     where.mkdir(parents=True)
+    Path(f"{where}.log").unlink(missing_ok=True)
     with Walk(name, ENGINES[engine], rivet, older, where, journey.cdc, graded) as w:
         try:
             journey.script(w)
