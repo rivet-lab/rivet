@@ -1,10 +1,11 @@
 //! The partitions a load touches, estimated from the Parquet footers it is about to load.
 
 use crate::destination::gcs::GcsStore;
+use crate::error::codes;
 use crate::load;
 use crate::load::plan::{Granularity, PartitionKey, TablePartition};
 use crate::types::target::{TemporalKind, ValueRange};
-use anyhow::{Context, Result};
+use anyhow::{Context, OrCode as _, Result};
 use chrono::{DateTime, Datelike};
 use parquet::basic::{LogicalType, TimeUnit, TimestampType, Type as PhysicalType};
 use parquet::file::FOOTER_SIZE;
@@ -41,7 +42,8 @@ struct Part {
 
 /// The partitions a file or batch writes: its span's buckets, one more for the NULL partition, and never more than its rows.
 fn budgeted(key: &PartitionKey, span: Span, rows: i64, has_nulls: bool) -> i64 {
-    (partitions_touched(key, span) + i64::from(has_nulls)).min(rows)
+    i64::try_from(partitions_touched(key, span) + i128::from(has_nulls))
+        .map_or(rows, |n| n.min(rows))
 }
 
 /// Refuse a load one of whose files alone spans more partitions than one BigQuery job may write.
@@ -178,9 +180,12 @@ fn read_footer_guessing(store: &GcsStore, key: &str, guess: u64) -> Result<Parqu
         .get(end.len().saturating_sub(FOOTER_SIZE)..)
         .unwrap_or_default()
         .try_into()
+        .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)
         .context("the Parquet footer tail is not 8 bytes")?;
     #[expect(clippy::as_conversions)]
-    let len = FooterTail::try_new(&tail)?.metadata_length() as u64;
+    let len = FooterTail::try_new(&tail)
+        .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?
+        .metadata_length() as u64;
     if size < tail_len + len {
         crate::rivet_bail!(
             crate::error::codes::LOAD_STAGING_OBJECT_UNSAFE,
@@ -188,10 +193,11 @@ fn read_footer_guessing(store: &GcsStore, key: &str, guess: u64) -> Result<Parqu
         );
     }
     if let Some(metadata) = metadata_in(&end, len) {
-        return Ok(ParquetMetaDataReader::decode_metadata(metadata)?);
+        return ParquetMetaDataReader::decode_metadata(metadata)
+            .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE);
     }
     let bytes = store.read_range(key, size - tail_len - len, len)?;
-    Ok(ParquetMetaDataReader::decode_metadata(&bytes)?)
+    ParquetMetaDataReader::decode_metadata(&bytes).or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)
 }
 
 /// The `len` metadata bytes that sit before the 8-byte tail of `end`, an object's last bytes.
@@ -359,20 +365,21 @@ fn to_seconds(v: i64, unit: Unit) -> i64 {
 }
 
 /// How many partitions of `key` the values in `span` fall into.
-fn partitions_touched(key: &PartitionKey, span: Span) -> i64 {
+fn partitions_touched(key: &PartitionKey, span: Span) -> i128 {
     match key {
-        PartitionKey::Time { granularity, .. } => buckets_between(
+        PartitionKey::Time { granularity, .. } => i128::from(buckets_between(
             *granularity,
             to_seconds(span.lo, span.unit),
             to_seconds(span.hi, span.unit),
-        ),
+        )),
         PartitionKey::Range {
             start,
             end,
             interval,
             ..
         } => {
-            let bucket = |v: i64| (v - start).div_euclid(*interval);
+            let bucket =
+                |v: i64| crate::source::partition_bucket::range_index(v, *start, *interval);
             let inside = |v: i64| v >= *start && v < *end;
             let (lo, hi) = (span.lo.max(*start), span.hi.min(end - 1));
             let within = if lo <= hi {
@@ -380,7 +387,7 @@ fn partitions_touched(key: &PartitionKey, span: Span) -> i64 {
             } else {
                 0
             };
-            let outside = i64::from(!inside(span.lo) || !inside(span.hi));
+            let outside = i128::from(!inside(span.lo) || !inside(span.hi));
             within + outside
         }
     }
@@ -1302,6 +1309,25 @@ mod tests {
         );
         assert!(err.contains("widen `range.interval`"), "{err}");
         assert!(check(dir.path(), &["n.parquet"], &range(2)).is_ok());
+    }
+
+    /// A range wider than an `i64` counts its partitions, and more of them than an `i64` holds are bounded by the rows.
+    #[test]
+    fn a_range_wider_than_an_i64_is_counted() {
+        let key = |interval| PartitionKey::Range {
+            column: "n".into(),
+            start: i64::MIN,
+            end: i64::MAX,
+            interval,
+        };
+        let span = Span {
+            lo: i64::MIN,
+            hi: i64::MAX - 1,
+            unit: Unit::Plain,
+        };
+        assert_eq!(budgeted(&key(1 << 62), span, 1_000, false), 4);
+        assert_eq!(budgeted(&key(1 << 62), span, 1_000, true), 5);
+        assert_eq!(budgeted(&key(1), span, 1_000, true), 1_000);
     }
 
     /// A narrower integer column (PG `integer`, MySQL `int`) is stored as INT32 with the same statistics.

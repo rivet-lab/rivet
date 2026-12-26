@@ -2,8 +2,10 @@
 
 use crate::destination::Destination;
 use crate::error::Result;
+use crate::error::codes;
 use crate::manifest::{MANIFEST_FILENAME, RunManifest, join_key};
 use crate::pipeline::value_readback::{AlteredPart, read_part};
+use anyhow::OrCode as _;
 use rivet_core::facade::change_order::{Key, key};
 
 /// Outcome of a `__pos` continuity check over one CDC run's output.
@@ -37,13 +39,18 @@ fn read_pos_column(body: Vec<u8>) -> Result<Vec<String>> {
     use arrow::array::{Array, StringArray};
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
-    let mut tmp = tempfile::NamedTempFile::new()?;
-    tmp.write_all(&body)?;
-    tmp.flush()?;
-    let reader = ParquetRecordBatchReaderBuilder::try_new(tmp.reopen()?)?.build()?;
+    let mut tmp = tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+    tmp.write_all(&body).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+    tmp.flush().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+    let reader = ParquetRecordBatchReaderBuilder::try_new(
+        tmp.reopen().or_code(&codes::RUN_PART_NOT_WRITTEN)?,
+    )
+    .or_code(&codes::RUN_PART_NOT_WRITTEN)?
+    .build()
+    .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     let mut out = Vec::new();
     for batch in reader {
-        let batch = batch?;
+        let batch = batch.or_code(&codes::INTERNAL_TYPE_BUILDER)?;
         let idx = batch.schema().index_of("__pos").map_err(|_| {
             crate::error::coded(
                 crate::error::codes::VALIDATE_UNVERIFIED,
@@ -83,7 +90,8 @@ pub(crate) fn check_positions(dest: &dyn Destination, prefix: &str) -> Result<Po
             continue;
         }
         if crate::manifest::census::is_copy_key(rel) {
-            let parsed: RunManifest = serde_json::from_slice(&dest.read(&m.key)?)?;
+            let parsed: RunManifest = serde_json::from_slice(&dest.read(&m.key)?)
+                .or_code(&codes::DEST_CONTROL_ARTIFACT_INVALID)?;
             copies.push((m.key, parsed));
         }
     }
@@ -94,7 +102,10 @@ pub(crate) fn check_positions(dest: &dyn Destination, prefix: &str) -> Result<Po
         .map(|run| run.manifest.clone())
         .collect();
     if manifests.is_empty() && dest.head(&manifest_key)?.is_some() {
-        manifests.push(serde_json::from_slice(&dest.read(&manifest_key)?)?);
+        manifests.push(
+            serde_json::from_slice(&dest.read(&manifest_key)?)
+                .or_code(&codes::DEST_CONTROL_ARTIFACT_INVALID)?,
+        );
     }
     if manifests.is_empty() {
         return Ok(PositionCheck::default());

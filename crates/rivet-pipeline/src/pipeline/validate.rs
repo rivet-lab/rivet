@@ -1,5 +1,7 @@
 //! **Layer: Execution**
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::path::Path;
 
 use crate::error::Result;
@@ -10,9 +12,10 @@ pub fn validate_output(path: &Path, format: FormatType, expected_rows: usize) ->
     let actual = match format {
         #[expect(clippy::as_conversions)]
         FormatType::Parquet => {
-            let file = std::fs::File::open(path)?;
+            let file = std::fs::File::open(path).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
             let builder =
-                parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file)?;
+                parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file)
+                    .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
             builder.metadata().file_metadata().num_rows() as usize
         }
         FormatType::Csv => count_csv_records(path)?.saturating_sub(1),

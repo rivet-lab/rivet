@@ -250,14 +250,17 @@ fn redaction_needles_are_each_listed() {
     );
 }
 
+/// The retry classifier and the error type search no text, in code of a release build.
 #[test]
-fn retry_text_needles_are_each_listed() {
-    let mut needles = needles_in("crates/rivet-core/src/error/retry.rs");
-    needles.extend(needles_in("crates/rivet-core/src/error.rs"));
-    hold(
-        "retry-text-needles",
-        &needles,
-        "a new retry or exit verdict is decided by the error's type or code before its text, not by one more `msg.contains` (ADR 0040 I4)",
+fn no_retry_or_exit_verdict_reads_the_text_of_an_error() {
+    let read: Vec<String> = ["error/retry.rs", "error.rs"]
+        .into_iter()
+        .flat_map(|file| needles_in(&format!("crates/rivet-core/src/{file}")))
+        .collect();
+    assert_eq!(
+        read,
+        Vec::<String>::new(),
+        "a retry or exit verdict is decided by the error's type or code, never by its text (ADR 0040 I4)"
     );
 }
 

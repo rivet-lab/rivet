@@ -6,6 +6,7 @@ mod catalog_replay;
 mod yaml_scaffold;
 
 use crate::config::capability::EngineCapabilities as _;
+use anyhow::OrCode as _;
 pub(crate) use artifact::{
     ChunkCandidate, CursorCandidate, CursorCandidateReason, DiscoveryArtifact, TableDiscovery,
 };
@@ -854,7 +855,8 @@ fn introspect_single_table(
 /// Whether the PostgreSQL server at `source_url` answers that it is in recovery (a standby).
 fn pg_in_recovery(source_url: &str, tls: Option<&crate::config::TlsConfig>) -> bool {
     let probe = crate::source::postgres::connect_client(source_url, tls).and_then(|mut c| {
-        Ok(c.query_one("SELECT pg_is_in_recovery()", &[])?
+        Ok(c.query_one("SELECT pg_is_in_recovery()", &[])
+            .or_code(&crate::error::codes::SOURCE_QUERY_FAILED)?
             .get::<_, bool>(0))
     });
     seeded!(
@@ -877,7 +879,7 @@ fn init_yaml(
     mode_override: Option<&str>,
 ) -> Result<(yaml_scaffold::Scaffold, Vec<crate::state::StrategySnapshot>)> {
     if let Some(t) = table {
-        let (st, info) = introspect_single_table(
+        let (st, mut info) = introspect_single_table(
             engine,
             tls,
             source_url,
@@ -885,14 +887,16 @@ fn init_yaml(
             schema,
             probes_mineability(mode_override),
         )?;
-        let mut infos = vec![info];
-        read_source_keys(&mut infos, st, dest, mode_override, |kind| {
-            crate::engines::connect(kind, source_url, tls, None)
-        });
-        let info = &infos[0];
-        let snaps = vec![snapshot_of(info, mode_override, st)];
+        read_source_keys(
+            std::slice::from_mut(&mut info),
+            st,
+            dest,
+            mode_override,
+            |kind| crate::engines::connect(kind, source_url, tls, None),
+        );
+        let snaps = vec![snapshot_of(&info, mode_override, st)];
         let scaffold =
-            yaml_scaffold::scaffold_table(info, st, provenance, dest, mode_override, tls)?;
+            yaml_scaffold::scaffold_table(&info, st, provenance, dest, mode_override, tls)?;
         return Ok((scaffold, snaps));
     }
     let st = known(engine, source_url)?;

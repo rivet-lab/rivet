@@ -8,6 +8,8 @@
 //! All tools are read-only — no writes, no DDL.
 
 use crate::connect::postgres::read_pinned;
+use crate::error::codes;
+use anyhow::OrCode as _;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
@@ -22,7 +24,7 @@ pub fn run_stdio(pg_url: Option<&str>, mysql_url: Option<&str>) -> anyhow::Resul
     let mut stdout = std::io::stdout();
 
     for line in stdin.lock().lines() {
-        let line = line?;
+        let line = line.or_code(&codes::CLI_INPUT_UNREADABLE)?;
         if line.trim().is_empty() {
             continue;
         }
@@ -49,8 +51,13 @@ pub fn run_stdio(pg_url: Option<&str>, mysql_url: Option<&str>) -> anyhow::Resul
             }),
         };
 
-        writeln!(stdout, "{}", serde_json::to_string(&envelope)?)?;
-        stdout.flush()?;
+        writeln!(
+            stdout,
+            "{}",
+            serde_json::to_string(&envelope).or_code(&codes::INTERNAL_RUN_INVARIANT)?
+        )
+        .or_code(&codes::CLI_OUTPUT_UNWRITABLE)?;
+        stdout.flush().or_code(&codes::CLI_OUTPUT_UNWRITABLE)?;
     }
     Ok(())
 }
@@ -283,10 +290,10 @@ fn pg_val(row: &postgres::Row, idx: usize) -> String {
 }
 
 fn pg_rows_to_table(rows: &[postgres::Row]) -> String {
-    if rows.is_empty() {
+    let Some(first) = rows.first() else {
         return "(no rows)".into();
-    }
-    let headers: Vec<String> = rows[0]
+    };
+    let headers: Vec<String> = first
         .columns()
         .iter()
         .map(|c| c.name().to_string())
@@ -300,16 +307,18 @@ fn pg_rows_to_table(rows: &[postgres::Row]) -> String {
 
 fn pg_active_sessions(url: &str) -> anyhow::Result<String> {
     let mut client = pg_connect(url)?;
-    let rows = client.query(
-        "SELECT pid::text, state, COALESCE(wait_event_type,'') AS wait_type,
+    let rows = client
+        .query(
+            "SELECT pid::text, state, COALESCE(wait_event_type,'') AS wait_type,
                 COALESCE(wait_event,'') AS wait_event,
                 LEFT(COALESCE(query,''),100) AS query_snippet,
                 usename, application_name
          FROM pg_stat_activity
          WHERE state IS DISTINCT FROM 'idle'
          ORDER BY state, pid",
-        &[],
-    )?;
+            &[],
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     Ok(format!(
         "Active sessions ({})\n\n{}",
         rows.len(),
@@ -319,15 +328,17 @@ fn pg_active_sessions(url: &str) -> anyhow::Result<String> {
 
 fn pg_checkpoint_pressure(url: &str) -> anyhow::Result<String> {
     let mut client = pg_connect(url)?;
-    let rows = client.query(
-        "SELECT checkpoints_timed, checkpoints_req,
+    let rows = client
+        .query(
+            "SELECT checkpoints_timed, checkpoints_req,
                 ROUND(checkpoint_write_time) AS write_ms,
                 ROUND(checkpoint_sync_time) AS sync_ms,
                 buffers_checkpoint, buffers_clean, buffers_backend,
                 maxwritten_clean
          FROM pg_stat_bgwriter",
-        &[],
-    )?;
+            &[],
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     Ok(format!("pg_stat_bgwriter\n\n{}", pg_rows_to_table(&rows)))
 }
 
@@ -363,8 +374,11 @@ fn pg_table_stats(url: &str, schema: Option<&str>) -> anyhow::Result<String> {
     let mut client = pg_connect(url)?;
     let sql = pg_table_stats_sql(schema);
     let rows = match schema {
-        Some(s) => read_pinned(&mut client, |c| c.query(sql, &[&s]))?,
-        None => read_pinned(&mut client, |c| c.query(sql, &[]))?,
+        Some(s) => read_pinned(&mut client, |c| c.query(sql, &[&s]))
+            .or_code(&codes::SOURCE_QUERY_FAILED)?,
+        None => {
+            read_pinned(&mut client, |c| c.query(sql, &[])).or_code(&codes::SOURCE_QUERY_FAILED)?
+        }
     };
     Ok(format!(
         "Table stats (top 20)\n\n{}",
@@ -374,14 +388,16 @@ fn pg_table_stats(url: &str, schema: Option<&str>) -> anyhow::Result<String> {
 
 fn pg_locks(url: &str) -> anyhow::Result<String> {
     let mut client = pg_connect(url)?;
-    let rows = client.query(
-        "SELECT l.pid::text, c.relname AS relation, l.mode, l.granted::text
+    let rows = client
+        .query(
+            "SELECT l.pid::text, c.relname AS relation, l.mode, l.granted::text
          FROM pg_locks l
          LEFT JOIN pg_class c ON c.oid = l.relation
          WHERE l.relation IS NOT NULL
          ORDER BY l.granted, l.pid",
-        &[],
-    )?;
+            &[],
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     if rows.is_empty() {
         return Ok("No relation-level locks held.".into());
     }
@@ -408,15 +424,17 @@ fn pg_top_queries_by_io(url: &str) -> anyhow::Result<String> {
              Run: CREATE EXTENSION IF NOT EXISTS pg_stat_statements;"
             .into());
     }
-    let rows = client.query(
-        "SELECT LEFT(query, 80) AS query, calls,
+    let rows = client
+        .query(
+            "SELECT LEFT(query, 80) AS query, calls,
                 ROUND(blk_read_time + blk_write_time) AS io_ms,
                 ROUND(total_exec_time) AS total_exec_ms
          FROM pg_stat_statements
          ORDER BY blk_read_time + blk_write_time DESC
          LIMIT 10",
-        &[],
-    )?;
+            &[],
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     Ok(format!(
         "Top 10 queries by I/O time\n\n{}",
         pg_rows_to_table(&rows)
@@ -445,8 +463,10 @@ fn mysql_rows_to_table(rows: &[Vec<String>], headers: &[String]) -> String {
 fn mysql_processlist(url: &str) -> anyhow::Result<String> {
     use mysql::prelude::*;
     let pool = mysql_pool(url)?;
-    let mut conn = pool.get_conn()?;
-    let mut result = conn.exec_iter("SHOW PROCESSLIST", ())?;
+    let mut conn = pool.get_conn().or_code(&codes::SOURCE_CONNECT_FAILED)?;
+    let mut result = conn
+        .exec_iter("SHOW PROCESSLIST", ())
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     let cols: Vec<String> = result
         .columns()
         .as_ref()
@@ -483,7 +503,7 @@ fn mysql_processlist(url: &str) -> anyhow::Result<String> {
 fn mysql_key_metrics(url: &str) -> anyhow::Result<String> {
     use mysql::prelude::*;
     let pool = mysql_pool(url)?;
-    let mut conn = pool.get_conn()?;
+    let mut conn = pool.get_conn().or_code(&codes::SOURCE_CONNECT_FAILED)?;
     let metrics = [
         "Innodb_log_waits",
         "Innodb_row_lock_waits",
@@ -505,7 +525,7 @@ fn mysql_key_metrics(url: &str) -> anyhow::Result<String> {
          FROM information_schema.global_status \
          WHERE variable_name IN ({in_clause})"
     );
-    let rows: Vec<(String, String)> = conn.query(sql)?;
+    let rows: Vec<(String, String)> = conn.query(sql).or_code(&codes::SOURCE_QUERY_FAILED)?;
     if rows.is_empty() {
         return Ok("(no metrics returned)".into());
     }
@@ -545,11 +565,15 @@ fn mysql_table_stats_sql(schema: Option<&str>) -> &'static str {
 fn mysql_table_stats(url: &str, schema: Option<&str>) -> anyhow::Result<String> {
     use mysql::prelude::*;
     let pool = mysql_pool(url)?;
-    let mut conn = pool.get_conn()?;
+    let mut conn = pool.get_conn().or_code(&codes::SOURCE_CONNECT_FAILED)?;
     let sql = mysql_table_stats_sql(schema);
     let mut result = match schema {
-        Some(s) => conn.exec_iter(sql, (s,))?,
-        None => conn.exec_iter(sql, ())?,
+        Some(s) => conn
+            .exec_iter(sql, (s,))
+            .or_code(&codes::SOURCE_QUERY_FAILED)?,
+        None => conn
+            .exec_iter(sql, ())
+            .or_code(&codes::SOURCE_QUERY_FAILED)?,
     };
     let cols: Vec<String> = result
         .columns()
@@ -596,20 +620,19 @@ fn pgbouncer_query(sql: &str) -> anyhow::Result<String> {
             )
         })?;
     let mut client = pg_connect(&admin_url)?;
-    let rows = client.query(sql, &[])?;
+    let rows = client
+        .query(sql, &[])
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     Ok(pg_rows_to_table(&rows))
 }
 
 // ─── ASCII table formatter ─────────────────────────────────────────────────
 
 fn ascii_table(headers: &[impl AsRef<str>], rows: &[Vec<String>]) -> String {
-    let ncols = headers.len();
     let mut widths: Vec<usize> = headers.iter().map(|h| h.as_ref().len()).collect();
     for row in rows {
-        for (i, cell) in row.iter().enumerate() {
-            if i < ncols {
-                widths[i] = widths[i].max(cell.len());
-            }
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.len());
         }
     }
 

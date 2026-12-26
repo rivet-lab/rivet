@@ -1,4 +1,5 @@
 use crate::error::Result;
+use anyhow::OrCode as _;
 
 use super::{ProgressKey, StateStore};
 
@@ -119,7 +120,9 @@ impl StateStore {
                 key.export_name.as_str().into(),
                 key.source.as_str().into(),
                 destination.into(),
-                serde_json::to_string(numbers)?.into(),
+                serde_json::to_string(numbers)
+                    .or_code(&crate::error::codes::INTERNAL_STATE_INVARIANT)?
+                    .into(),
                 key.stream.as_str().into(),
             ],
         )?;

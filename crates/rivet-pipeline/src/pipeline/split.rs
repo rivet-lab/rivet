@@ -240,12 +240,14 @@ pub(crate) fn completed_units_tile(
         .values()
         .map(|m| m.split_window.clone().expect("filtered Some"))
         .collect();
-    if windows[0].lo.is_some() || windows[n - 1].hi.is_some() {
+    if windows.first().is_some_and(|w| w.lo.is_some())
+        || windows.last().is_some_and(|w| w.hi.is_some())
+    {
         return false;
     }
     windows
         .windows(2)
-        .all(|w| w[0].hi.is_some() && w[0].hi == w[1].lo)
+        .all(|w| matches!(w, [a, b] if a.hi.is_some() && a.hi == b.lo))
 }
 
 /// The Success unit names under the split prefix — the per-unit resume skip set.
@@ -282,7 +284,7 @@ pub(crate) fn reconstruct_units_from_prefix(
     giant: &ExportConfig,
 ) -> anyhow::Result<Option<Vec<ExportConfig>>> {
     let keyed = list_split_prefix(dest_config, family).map_err(|e| {
-        crate::error::coded(
+        crate::error::coded_over(
             crate::error::codes::DEST_PREFIX_UNLISTABLE,
             format!(
                 "apply --pool --split --resume: cannot LIST the split prefix to reconstruct \
@@ -290,6 +292,7 @@ pub(crate) fn reconstruct_units_from_prefix(
              unreadable prefix (that is how a resume silently gaps). Retry when the \
              destination is reachable."
             ),
+            &e,
         )
     })?;
     let manifests = keyed.into_iter().map(|(_, m)| m).collect();

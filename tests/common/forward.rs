@@ -28,9 +28,21 @@ pub struct TcpForward {
     stop: Arc<AtomicBool>,
     accepted: Arc<AtomicUsize>,
     sent: Arc<Mutex<Vec<u8>>>,
+    budget: Arc<AtomicUsize>,
 }
 
 impl TcpForward {
+    /// Close each connection once the server has sent `bytes` on it.
+    pub fn cut_after(&self, bytes: u64) {
+        self.budget
+            .store(usize::try_from(bytes).expect("a byte budget"), SeqCst);
+    }
+
+    /// Relay without a budget again.
+    pub fn lift(&self) {
+        self.budget.store(usize::MAX, SeqCst);
+    }
+
     /// `url` with its `host:port` replaced by this forwarder's address.
     pub fn respell(&self, url: &str) -> String {
         let (scheme, rest) = url.split_once("://").expect("a URL with a scheme");
@@ -56,6 +68,8 @@ impl TcpForward {
         let counted = accepted.clone();
         let sent = Arc::new(Mutex::new(Vec::new()));
         let sink = sent.clone();
+        let budget = Arc::new(AtomicUsize::new(usize::MAX));
+        let granted = budget.clone();
         std::thread::spawn(move || {
             for client in listener.incoming().flatten() {
                 if stopped.load(SeqCst) {
@@ -69,8 +83,9 @@ impl TcpForward {
                     client.try_clone().expect("clone"),
                     server.try_clone().expect("clone"),
                     Some(sink.clone()),
+                    None,
                 );
-                relay(server, client, None);
+                relay(server, client, None, Some(granted.clone()));
             }
         });
         TcpForward {
@@ -78,6 +93,7 @@ impl TcpForward {
             stop,
             accepted,
             sent,
+            budget,
         }
     }
 
@@ -105,11 +121,23 @@ impl Drop for TcpForward {
     }
 }
 
-/// Copy `from` into `to` on its own thread, recording what it carries into `tap`, then close both directions.
-fn relay(mut from: TcpStream, mut to: TcpStream, tap: Option<Arc<Mutex<Vec<u8>>>>) {
+/// Copy `from` into `to` on its own thread, recording what it carries into `tap`, then close both directions; past `budget` bytes the rest is dropped and the connection closed.
+fn relay(
+    mut from: TcpStream,
+    mut to: TcpStream,
+    tap: Option<Arc<Mutex<Vec<u8>>>>,
+    budget: Option<Arc<AtomicUsize>>,
+) {
     std::thread::spawn(move || {
         let mut buf = [0u8; 16384];
+        let mut carried = 0;
         while let Ok(n) = std::io::Read::read(&mut from, &mut buf) {
+            let left = budget.as_ref().map_or(usize::MAX, |b| b.load(SeqCst));
+            if n > left.saturating_sub(carried) {
+                let _ = std::io::Write::write_all(&mut to, &buf[..left.saturating_sub(carried)]);
+                break;
+            }
+            carried += n;
             if n == 0 || std::io::Write::write_all(&mut to, &buf[..n]).is_err() {
                 break;
             }
@@ -201,6 +229,7 @@ impl StoreFront {
                 relay(
                     server.try_clone().expect("clone"),
                     client.try_clone().expect("clone"),
+                    None,
                     None,
                 );
                 let (denies, refused, written) = (denies.clone(), refused.clone(), written.clone());

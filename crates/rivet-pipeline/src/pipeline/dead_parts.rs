@@ -8,7 +8,7 @@ use crate::manifest::{
     MANIFEST_FILENAME, ManifestStatus, RunManifest, SUCCESS_FILENAME, run_unique_manifest_name,
 };
 use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
-use crate::state::{LoadLease, OnLeaseLoss, RecordedRun, StateStore};
+use crate::state::{LoadLease, OnLeaseLoss, RecordedRun, RunScope, StateStore};
 
 /// Why a part of a dead run stays at the destination.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,11 +73,11 @@ struct Evidence {
     unreadable_runs: BTreeMap<String, Unreadable>,
 }
 
-/// Whether the run a removal belongs to stays recorded as `running`, so that a later run looks again for what stays.
+/// Whether the run a removal belongs to stays recorded as unfinished, so that a later run looks again for what stays.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum Recorded {
     #[default]
-    StillRunning,
+    Unfinished,
     Closed,
 }
 
@@ -85,8 +85,8 @@ impl Recorded {
     /// What happens to a part that stays, in words, for the refusal that names it.
     fn left_over(self) -> &'static str {
         match self {
-            Self::StillRunning => {
-                "the dead run stays recorded as running, so the next run looks again"
+            Self::Unfinished => {
+                "the dead run stays recorded as unfinished, so the next run looks again"
             }
             Self::Closed => "the next run does not look for them again, so delete them by hand",
         }
@@ -379,6 +379,26 @@ fn reads_a_dead_runs_rows_again(strategy: &ExtractionStrategy) -> bool {
     }
 }
 
+/// The labels of the modes whose run leaves a dead run's parts where they are: a time window and a change stream.
+const KEEP_A_DEAD_RUNS_PARTS: [&str; 2] = [
+    ExtractionStrategy::TIME_WINDOW_LABEL,
+    crate::pipeline::cdc_job::MODE_LABEL,
+];
+
+/// The runs of the plan's export that died and whose parts no run has looked for since: those still recorded as running, and those a run that keeps parts or an operator closed.
+fn dead_runs(state: &StateStore, plan: &ResolvedRunPlan) -> Result<Vec<RecordedRun>> {
+    let source = plan.source.state_key();
+    let mut dead = state.dead_runs(&plan.export_name, &source)?;
+    if !seeded!("dead-run-closed-by-another-forgotten", true, false) {
+        dead.extend(state.dead_runs_nobody_cleaned_after(
+            RunScope::new(&plan.export_name, &source),
+            &crate::manifest::destination_uri_for_manifest(&plan.destination),
+            &KEEP_A_DEAD_RUNS_PARTS,
+        )?);
+    }
+    Ok(dead)
+}
+
 /// Remove the unpublished parts of the dead runs, before this run's row closes theirs, so a refusal leaves them recorded as running; the parts of `continued`, the run this one goes on with, stay.
 pub(super) fn remove_dead_parts(
     state: &StateStore,
@@ -397,13 +417,11 @@ fn plan_dead_parts_removal(
     if !reads_a_dead_runs_rows_again(&plan.strategy) {
         return Ok(Debris::default());
     }
-    let dead = state
-        .dead_runs(&plan.export_name, &plan.source.state_key())
-        .map_err(|e| {
+    let dead = dead_runs(state, plan).map_err(|e| {
             crate::error::coded_over(
                 crate::error::codes::STATE_BACKEND_FAILED,
                 format!(
-                    "export '{}': the runs the state records as running could not be read ({e:#}); nothing was removed or delivered",
+                    "export '{}': the runs the state records as dead could not be read ({e:#}); nothing was removed or delivered",
                     plan.export_name
                 ),
                 &e,
@@ -413,7 +431,7 @@ fn plan_dead_parts_removal(
         .into_iter()
         .filter(|run| Some(run.run_id.as_str()) != continued)
         .collect();
-    Debris::of_runs(plan, &dead, Recorded::StillRunning)
+    Debris::of_runs(plan, &dead, Recorded::Unfinished)
 }
 
 /// The parts a run that lost its lease wrote and never published, to remove; a checkpointed run's stay, because the run that took over goes on with them.
@@ -760,6 +778,94 @@ mod tests {
         assert_eq!(names(dir.path()), vec![part]);
     }
 
+    /// A plan of `strategy` into `dir`.
+    fn plan_of(dir: &std::path::Path, strategy: ExtractionStrategy) -> ResolvedRunPlan {
+        ResolvedRunPlan {
+            strategy,
+            ..plan_into(dir)
+        }
+    }
+
+    fn time_window() -> ExtractionStrategy {
+        ExtractionStrategy::TimeWindow {
+            column: "at".into(),
+            column_type: crate::config::TimeColumnType::Timestamp,
+            days_window: 7,
+        }
+    }
+
+    /// Start `run_id` of `plan`, record the metric of its mode, and end it as `status`.
+    fn whole_run(state: &StateStore, plan: &ResolvedRunPlan, run_id: &str, status: &str) {
+        start(state, plan, run_id).unwrap();
+        state
+            .project_running_aggregate(
+                run_id,
+                &plan.export_name,
+                plan.strategy.mode_label(),
+                "parquet",
+            )
+            .unwrap();
+        state
+            .finish_run(run_id, status, "2026-01-01T00:00:01Z")
+            .unwrap();
+    }
+
+    #[test]
+    fn the_parts_of_a_dead_run_another_closed_are_removed_by_the_next_re_reading_run() {
+        for strategy in re_reading_strategies()
+            .into_iter()
+            .chain([ExtractionStrategy::Snapshot])
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let window = plan_of(dir.path(), time_window());
+            let state = StateStore::open_in_memory().unwrap();
+            let dead = "orders_20260101T000000.123_4242";
+            let plan = plan_of(dir.path(), strategy);
+            start(&state, &plan, dead).unwrap();
+            let part = part_of(dead, &plan, "1a2b3c4d5e6f7a8b");
+            std::fs::write(dir.path().join(&part), b"x").unwrap();
+
+            whole_run(&state, &window, "orders_w1", "success");
+            whole_run(&state, &window, "orders_w2", "success");
+            assert!(dead_ids(&state, &plan).is_empty(), "fixture: a closed row");
+            assert_eq!(names(dir.path()), [part], "a window keeps the parts");
+
+            remove(&state, &plan).unwrap();
+            assert!(names(dir.path()).is_empty(), "{:?}", plan.strategy);
+        }
+    }
+
+    #[test]
+    fn a_dead_run_closed_before_a_re_reading_run_is_not_looked_for_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let state = StateStore::open_in_memory().unwrap();
+        start(&state, &plan, "orders_dead").unwrap();
+        state.finish_run_checked("orders_dead", "t").unwrap();
+        let ids = |state: &StateStore| -> Vec<String> {
+            let runs = dead_runs(state, &plan).unwrap();
+            runs.into_iter().map(|r| r.run_id).collect()
+        };
+        assert_eq!(ids(&state), ["orders_dead"]);
+        whole_run(&state, &plan, "orders_next", "success");
+        assert!(ids(&state).is_empty());
+        whole_run(&state, &plan, "orders_later", "interrupted");
+        assert_eq!(ids(&state), ["orders_later"]);
+    }
+
+    #[test]
+    fn a_dead_run_closed_at_another_destination_is_looked_for_where_it_wrote() {
+        let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (plan, moved) = (plan_into(here.path()), plan_into(there.path()));
+        let state = StateStore::open_in_memory().unwrap();
+        start(&state, &plan, "orders_dead").unwrap();
+        whole_run(&state, &moved, "orders_moved", "success");
+        assert!(dead_runs(&state, &moved).unwrap().is_empty());
+        let runs = dead_runs(&state, &plan).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].run_id, "orders_dead");
+    }
+
     #[test]
     fn a_key_under_the_quarantine_prefix_is_not_a_part() {
         assert!(is_quarantined("_quarantine/r/orders_1.parquet"));
@@ -836,7 +942,7 @@ mod tests {
         assert!(err.to_string().contains(&part), "{err:#}");
         assert!(
             err.to_string()
-                .contains("the dead run stays recorded as running, so the next run looks again"),
+                .contains("the dead run stays recorded as unfinished, so the next run looks again"),
             "{err:#}"
         );
         assert_eq!(dead_ids(&state, &plan), vec![dead.to_string()]);

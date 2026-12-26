@@ -51,8 +51,7 @@ pub fn pack(items: &[PackItem], rss_budget_mb: i64) -> Vec<PackedWave> {
         while i < members.len() {
             let mut group: Vec<&PackItem> = Vec::new();
             let mut rss = 0i64;
-            while i < members.len() {
-                let m = members[i];
+            while let Some(&m) = members.get(i) {
                 let k = group
                     .iter()
                     .map(|g| k_for(g.cost_class))
