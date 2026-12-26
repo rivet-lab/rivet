@@ -129,14 +129,15 @@ fn a_fingerprint_on_an_event_whose_text_is_not_utf8_is_refused_by_code() {
         (vec![0xffu8, 0xfe, 0x80, 0xc3],),
     )
     .expect("a statement whose logged text is not UTF-8");
-    let events: Vec<(u64, Vec<u8>, u64, Vec<u8>)> = root
-        .query_map(
-            format!("SHOW BINLOG EVENTS IN '{file}'"),
+    let events: Vec<(u64, Vec<u8>, u64, Vec<u8>)> = mysql_binlog_events(&mut root, &file, "")
+        .into_iter()
+        .map(mysql::from_row)
+        .map(
             |(_, pos, kind, _, end, info): (Vec<u8>, u64, Vec<u8>, u64, u64, Vec<u8>)| {
                 (pos, kind, end, info)
             },
         )
-        .expect("binlog events");
+        .collect();
     let (at, _, end, _) = events
         .into_iter()
         .find(|(_, kind, _, info)| kind == b"Query" && std::str::from_utf8(info).is_err())

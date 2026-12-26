@@ -1016,22 +1016,12 @@ fn a_qualified_table_does_not_capture_a_table_named_by_its_qualified_string_in_a
 
 /// The binlog `(file, position)` at the end of the last commit after `start` that wrote `table`.
 fn commit_end_after(start: &(String, u64), table: &str) -> (String, u64) {
-    let mut c = root();
-    let events: Vec<(u64, String, u64, Vec<u8>)> = c
-        .query_map(
-            format!("SHOW BINLOG EVENTS IN '{}' FROM {}", start.0, start.1),
-            |r: mysql::Row| {
-                (
-                    r.get::<u64, _>(1).unwrap_or(0),
-                    r.get::<String, _>(2).unwrap_or_default(),
-                    r.get::<u64, _>(4).unwrap_or(0),
-                    r.get::<Vec<u8>, _>(5).unwrap_or_default(),
-                )
-            },
-        )
-        .unwrap();
+    let events = mysql_binlog_events(&mut root(), &start.0, &format!("FROM {}", start.1));
     let (mut wrote, mut last) = (false, None);
-    for (_, kind, end, info) in events {
+    for event in events {
+        let kind: String = event.get(2).unwrap_or_default();
+        let end: u64 = event.get(4).unwrap_or(0);
+        let info: Vec<u8> = event.get(5).unwrap_or_default();
         wrote |= kind == "Table_map"
             && String::from_utf8_lossy(&info).contains(&format!("(rivet.{table})"));
         if kind == "Xid" {
