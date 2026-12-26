@@ -155,6 +155,23 @@ scenarios:
     mssql: { test: a_repair_the_manifest_does_not_name_is_still_owed_mssql }
     oracle: { test: a_repair_the_manifest_does_not_name_is_still_owed_oracle }
 
+  - id: quality_continued
+    what: "a run stopped part-way and continued with `--resume` grades `quality:` on every part, the stopped run's too: a repeated value and a NULL in them fail it (exit 3, no `_SUCCESS`), clean data passes, and CSV parts, where empty and NULL look alike, stop it; MongoDB's two columns cannot be NULL or repeat"
+    code: [RIVET_RUN_QUALITY_UNVERIFIED]
+    needs: [range_split]
+    postgres: { test: a_continued_run_is_graded_on_every_part_postgres }
+    mysql: { test: a_continued_run_is_graded_on_every_part_mysql }
+    mssql: { test: a_continued_run_is_graded_on_every_part_mssql }
+    oracle: { test: a_continued_run_is_graded_on_every_part_oracle }
+
+  - id: quality_under_split
+    what: "`apply --pool --split` grades `quality:` over the whole export: `row_count_min` of the whole passes, and a value repeated in two units fails the run and leaves no `_SUCCESS`, also under `--resume`"
+    needs: [range_split]
+    postgres: { test: a_split_export_is_graded_as_one_postgres }
+    mysql: { test: a_split_export_is_graded_as_one_mysql }
+    mssql: { test: a_split_export_is_graded_as_one_mssql }
+    oracle: { test: a_split_export_is_graded_as_one_oracle }
+
   - id: cdc_baseline_under_reconcile
     what: "`run --reconcile` on a CDC stream does not count the baseline: a row deleted while the first run reads the table fails neither that run nor the next, and the stream delivers the delete"
     postgres: { test: a_cdc_baseline_under_reconcile_is_not_counted_postgres }

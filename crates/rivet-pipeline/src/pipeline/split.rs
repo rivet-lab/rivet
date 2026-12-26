@@ -251,16 +251,32 @@ pub(crate) fn completed_units_tile(
         .all(|w| matches!(w, [a, b] if a.hi.is_some() && a.hi == b.lo))
 }
 
-/// The Success unit names under the split prefix — the per-unit resume skip set.
+/// The manifest of each unit under the split prefix whose latest run is a Success, by unit name — the per-unit resume skip set.
 pub(crate) fn completed_units_in_prefix(
     dest_config: &crate::config::DestinationConfig,
     family: &str,
-) -> std::collections::BTreeSet<String> {
+) -> std::collections::BTreeMap<String, crate::manifest::RunManifest> {
     let keyed = list_split_prefix(dest_config, family).unwrap_or_default();
-    crate::manifest::census::ManifestCensus::new(&keyed)
+    let census = crate::manifest::census::ManifestCensus::new(&keyed);
+    let began =
+        |m: &crate::manifest::RunManifest| chrono::DateTime::parse_from_rfc3339(&m.started_at).ok();
+    let tried_again = |done: &crate::manifest::RunManifest| {
+        census.runs().iter().any(|run| {
+            run.manifest.export_name == done.export_name && began(run.manifest) > began(done)
+        })
+    };
+    census
         .completed(family)
         .into_iter()
-        .map(|run| run.manifest.export_name.clone())
+        .map(|run| run.manifest)
+        .filter(|done| {
+            seeded!(
+                "split-resume-skips-a-unit-that-failed-since",
+                true,
+                !tried_again(done)
+            )
+        })
+        .map(|done| (done.export_name.clone(), done.clone()))
         .collect()
 }
 
@@ -514,19 +530,22 @@ pub(crate) fn realize(
     }
 }
 
-/// Drop the split units whose Success manifest copy is already in the shared prefix.
+/// Drop the split units whose Success manifest copy is already in the shared prefix, and return those manifests.
 pub(crate) fn skip_completed(
     config: &crate::config::Config,
     realized: Option<&Realized>,
     effective: &mut Vec<ExportConfig>,
     state: &crate::state::StateStore,
-) {
-    let completed_units = realized
+) -> Vec<crate::manifest::RunManifest> {
+    let mut completed_units = realized
         .map(|r| completed_units_in_prefix(&r.dest, &r.family))
         .unwrap_or_default();
+    let mut skipped = Vec::new();
     effective.retain(|e| match &e.split {
         Some(_) => {
-            let done = completed_units.contains(&e.name);
+            let manifest = completed_units.remove(&e.name);
+            let done = manifest.is_some();
+            skipped.extend(manifest);
             if done {
                 log::info!(
                     "apply --pool --split: skipping unit '{}' — already complete (its \
@@ -538,6 +557,21 @@ pub(crate) fn skip_completed(
         }
         None => crate::pipeline::finalize::needs_run(config, e, true, "apply --pool", state),
     });
+    skipped
+}
+
+/// The quality measurements the units of `realized` in `effective` share, with the units `done` earlier.
+pub(crate) fn share_quality(
+    realized: &Option<Realized>,
+    effective: &[ExportConfig],
+    done: Vec<crate::manifest::RunManifest>,
+) -> Option<crate::pipeline::quality_readback::SplitQuality> {
+    let units = effective.iter().filter(|e| e.split.is_some());
+    Some(crate::pipeline::quality_readback::SplitQuality::new(
+        realized.as_ref()?.family.clone(),
+        units.map(|e| e.name.clone()),
+        done,
+    ))
 }
 
 /// A split unit resumes only when it has a checkpoint to resume; any other export keeps the run-wide flag.
@@ -562,6 +596,72 @@ pub(crate) fn unit_resume(
 pub(crate) fn unit_failed(unit_prefix: Option<&str>, summary: &RunSummary, ok: bool) -> bool {
     unit_prefix.is_some_and(|p| summary.export_name.starts_with(p))
         && !(ok && summary.status == "success")
+}
+
+/// Once the whole export did not pass `quality`, record every unit of it failed, those an earlier attempt completed too: `rivet load` reads none and `--resume` runs all again.
+fn fail_units_of_a_refused_export(
+    realized: &Realized,
+    quality: &crate::pipeline::quality_readback::SplitQuality,
+    summaries: &mut [RunSummary],
+    state: &StateStore,
+) -> Result<()> {
+    if !quality.refused() || seeded!("split-refused-by-quality-keeps-its-units", true, false) {
+        return Ok(());
+    }
+    let unit_prefix = format!("{}#", realized.family);
+    let mut runs: Vec<String> = quality.done.iter().map(|m| m.run_id.clone()).collect();
+    for unit in summaries
+        .iter_mut()
+        .filter(|s| s.status == "success" && s.export_name.starts_with(&unit_prefix))
+    {
+        unit.status = "failed".into();
+        unit.error_message = Some(format!(
+            "export '{}' did not pass its `quality:` rules",
+            quality.export
+        ));
+        runs.push(unit.run_id.clone());
+    }
+    let ctx = crate::destination::placeholder::PlaceholderContext::for_today(&realized.family);
+    let expanded = crate::destination::placeholder::expand_destination(realized.dest.clone(), &ctx);
+    for run in runs {
+        state.finish_run(&run, "failed", &chrono::Utc::now().to_rfc3339())?;
+        mark_manifest_failed(&expanded, &run).map_err(|e| {
+            crate::error::recoded(
+                &e,
+                crate::error::codes::DEST_MANIFEST_NOT_WRITTEN,
+                format!(
+                    "export '{}' did not pass its `quality:` rules, but the manifest of its run \
+                     {run} still says success, so `rivet load` may read it: {e:#}",
+                    quality.export
+                ),
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// Rewrite the manifest of the unit run `run` at `dest` as failed.
+fn mark_manifest_failed(dest: &crate::config::DestinationConfig, run: &str) -> Result<()> {
+    use crate::error::OrCode;
+    use crate::pipeline::manifest_writer::{Commit, write_manifest_as};
+    let dest = crate::destination::create_destination(dest)?;
+    let copy = crate::manifest::run_unique_manifest_name(run);
+    let mut manifest: crate::manifest::RunManifest = serde_json::from_slice(&dest.read(&copy)?)
+        .or_code(&crate::error::codes::DEST_CONTROL_ARTIFACT_INVALID)?;
+    manifest.status = crate::manifest::ManifestStatus::Failed;
+    write_manifest_as(&*dest, &manifest, Commit::SplitUnit).map(|_| ())
+}
+
+/// End a split whose units all ran: fail them all when its `quality:` rules refused it, else [`seal`] it.
+pub(crate) fn settle(
+    realized: &Realized,
+    quality: &crate::pipeline::quality_readback::SplitQuality,
+    summaries: &mut [RunSummary],
+    oks: &[bool],
+    state: &StateStore,
+) -> Result<()> {
+    fail_units_of_a_refused_export(realized, quality, summaries, state)?;
+    seal(realized, summaries.iter().zip(oks.iter().copied()))
 }
 
 /// Write the ONE prefix `_SUCCESS` the units suppressed, once every unit of the giant succeeded; the coded stop when it cannot be written.
@@ -1065,9 +1165,77 @@ mod tests {
             "2026-08-21T00:09:00Z",
         );
         let done: Vec<String> = completed_units_in_prefix(&dest, "orders")
-            .into_iter()
+            .into_keys()
             .collect();
         assert_eq!(done, vec!["orders#0".to_string()]);
+    }
+
+    /// An export that its `quality:` rules refuse keeps no unit as a success, in the prefix, the summaries or the ledger, whichever attempt completed it; an accepted one keeps all.
+    #[test]
+    fn an_export_its_rules_refuse_keeps_no_unit_as_a_success() {
+        use crate::manifest::ManifestStatus::{Failed, Success};
+        for (refused, want) in [(false, Success), (true, Failed)] {
+            let dir = tempfile::tempdir().unwrap();
+            let earlier = unit_manifest("r0", "orders#0", Success);
+            let this_run = unit_manifest("r1", "orders#1", Success);
+            for m in [&earlier, &this_run] {
+                let path = dir.path().join(format!("manifest-{}.json", m.run_id));
+                std::fs::write(path, serde_json::to_vec(m).unwrap()).unwrap();
+            }
+            std::fs::write(dir.path().join("manifest.json"), b"{}").unwrap();
+            let split = || Realized {
+                dest: local_dest(dir.path()),
+                family: "orders".into(),
+                seeds: std::collections::BTreeMap::new(),
+            };
+            let quality = share_quality(&Some(split()), &[], vec![earlier]).unwrap();
+            let realized = split();
+            if refused {
+                quality.refuse();
+            }
+            let mut summaries = [("r1", "orders#1"), ("r2", "other")].map(|(run, name)| {
+                let mut s = RunSummary::stub_for_testing(run, name);
+                s.status = "success".into();
+                s
+            });
+            let state = StateStore::open_in_memory().unwrap();
+            settle(&realized, &quality, &mut summaries, &[true, true], &state).unwrap();
+            assert_eq!(dir.path().join("_SUCCESS").exists(), !refused);
+            for run in ["r0", "r1"] {
+                let body = std::fs::read(dir.path().join(format!("manifest-{run}.json"))).unwrap();
+                let m: crate::manifest::RunManifest = serde_json::from_slice(&body).unwrap();
+                assert_eq!(m.status, want, "{run}, refused {refused}");
+            }
+            let unit = if refused { "failed" } else { "success" };
+            assert_eq!(
+                summaries.each_ref().map(|s| s.status.as_str()),
+                [unit, "success"]
+            );
+        }
+    }
+
+    /// A unit whose latest run failed or was cut short is not complete, whatever an earlier run of it left; a later run of another unit does not count.
+    #[test]
+    fn a_unit_tried_again_since_its_success_is_not_complete() {
+        use crate::manifest::ManifestStatus::{Failed, Running, Success};
+        let dir = tempfile::tempdir().unwrap();
+        for (run, name, status, started) in [
+            ("a0", "orders#0", Success, "2026-08-21T00:00:00Z"),
+            ("a1", "orders#1", Success, "2026-08-21T00:00:00Z"),
+            ("a2", "orders#2", Success, "2026-08-21T00:00:00Z"),
+            ("b0", "orders#0", Failed, "2026-08-21T01:00:00Z"),
+            ("b1", "orders#1", Running, "2026-08-21T01:00:00Z"),
+            ("b2", "orders#2", Success, "2026-08-21T01:00:00Z"),
+            ("a3", "orders#3", Success, "2026-08-21T00:00:00Z"),
+        ] {
+            let mut m = unit_manifest(run, name, status);
+            m.started_at = started.into();
+            let path = dir.path().join(format!("manifest-{run}.json"));
+            std::fs::write(path, serde_json::to_vec(&m).unwrap()).unwrap();
+        }
+        let done = completed_units_in_prefix(&local_dest(dir.path()), "orders");
+        let done: Vec<_> = done.values().map(|m| m.run_id.as_str()).collect();
+        assert_eq!(done, ["b2", "a3"]);
     }
 
     #[test]

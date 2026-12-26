@@ -44,6 +44,16 @@ pub(in crate::pipeline) fn adopt_part(
     Ok(true)
 }
 
+/// The parts of `parts` a prior run committed: those `integrity` records no commit unit of this run for.
+pub(in crate::pipeline) fn adopted_parts<'a>(
+    parts: &'a [crate::manifest::ManifestPart],
+    integrity: &Integrity,
+) -> impl Iterator<Item = &'a crate::manifest::ManifestPart> {
+    parts
+        .iter()
+        .filter(|p| !integrity.part_units.contains_key(&p.part_id))
+}
+
 /// A part the state logged, as a manifest declares it: its checksums are the ones rivet took when it wrote the part, empty on a row older than v41.
 pub(in crate::pipeline) fn logged_part(
     part_id: u32,
@@ -521,6 +531,27 @@ pub(crate) fn record_part(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// The adopted parts are the ones this run recorded no commit unit for.
+    #[test]
+    fn a_part_without_a_commit_unit_of_this_run_is_adopted() {
+        let part = |part_id| crate::manifest::ManifestPart {
+            part_id,
+            path: format!("p{part_id}"),
+            rows: 1,
+            size_bytes: 1,
+            content_fingerprint: String::new(),
+            content_md5: String::new(),
+            status: crate::manifest::PartStatus::Committed,
+        };
+        let mut integrity = Integrity::default();
+        integrity.part_units.insert(2, UnitId::Chunk(0));
+        let parts = [part(1), part(2), part(3)];
+        let adopted: Vec<_> = adopted_parts(&parts, &integrity)
+            .map(|p| p.part_id)
+            .collect();
+        assert_eq!(adopted, [1, 3]);
+    }
 
     /// A part and its checksums go into the state and come back into a manifest; a row without them is declared without them.
     #[test]
