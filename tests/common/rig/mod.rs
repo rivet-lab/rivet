@@ -1211,7 +1211,7 @@ impl CdcScenario {
         let ScnExec::Pg(client) = &mut scn.exec else {
             panic!("only a PostgreSQL scenario has a slot")
         };
-        super::pg::text_slot(client, &slot);
+        crate::common::pg::text_slot(client, &slot);
         scn
     }
 
@@ -1220,7 +1220,7 @@ impl CdcScenario {
         let argv = self.rig.cdc_cli_argv(false);
         let at = argv.iter().position(|a| a == "--slot").expect("--slot");
         let slot = argv[at + 1].clone();
-        drop(super::pg::Slot::new(slot.clone()));
+        drop(crate::common::pg::Slot::new(slot.clone()));
         (self, slot)
     }
 
