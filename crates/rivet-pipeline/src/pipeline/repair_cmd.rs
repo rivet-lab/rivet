@@ -272,7 +272,7 @@ fn settle_repair(
     state: &StateStore,
     repaired: &[(i64, Vec<ManifestPart>)],
     chunk_run_id: Option<&str>,
-    integrity: &super::commit::Integrity,
+    integrity: &crate::pipeline::commit::Integrity,
 ) -> Result<()> {
     let recorded = finish_repair_manifest(
         &plan.destination,
@@ -281,7 +281,7 @@ fn settle_repair(
         &integrity.column_checksums,
         integrity.checksum_key_column.as_deref(),
     );
-    if super::manifest_writer::landed(&recorded)
+    if crate::pipeline::manifest_writer::landed(&recorded)
         || seeded!(
             "repair-completes-a-chunk-the-manifest-does-not-name",
             true,
@@ -290,7 +290,9 @@ fn settle_repair(
     {
         complete_repaired_chunks(state, chunk_run_id, &plan.export_name, repaired);
     }
-    recorded.inspect_err(|e| super::finalize::note_an_unmarked_prefix(state, &plan.destination, e))
+    recorded.inspect_err(|e| {
+        crate::pipeline::finalize::note_an_unmarked_prefix(state, &plan.destination, e)
+    })
 }
 
 /// Record the repaired chunks as done with the rows their new parts hold, which is what `reconcile` compares with the source.
