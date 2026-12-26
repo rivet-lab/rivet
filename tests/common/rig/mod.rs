@@ -1216,12 +1216,11 @@ impl CdcScenario {
     }
 
     /// The PostgreSQL scenario with its slot and publication gone, so that the first run makes them; the slot's name.
-    pub fn without_slot(mut self) -> (Self, String) {
+    pub fn without_slot(self) -> (Self, String) {
         let argv = self.rig.cdc_cli_argv(false);
         let at = argv.iter().position(|a| a == "--slot").expect("--slot");
         let slot = argv[at + 1].clone();
         drop(super::pg::Slot::new(slot.clone()));
-        self.sql(&format!("DROP PUBLICATION IF EXISTS {slot}"));
         (self, slot)
     }
 
