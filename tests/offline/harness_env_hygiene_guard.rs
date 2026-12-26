@@ -246,7 +246,7 @@ fn hook_fns() -> Vec<String> {
 }
 
 /// `"file kind argument"` → `file:line` for every test-hook call under `src/` and `crates/`.
-fn product_env_surface() -> BTreeMap<String, String> {
+pub(super) fn product_env_surface() -> BTreeMap<String, String> {
     let hooks = hook_fns();
     assert!(
         hooks.len() >= 5,

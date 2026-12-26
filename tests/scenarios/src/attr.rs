@@ -127,6 +127,10 @@ define_matrix! {
         slug: "cdc-cli-surface",
         header: "# CDC command matrix: every flag of `rivet cdc`, mapped to the live test whose command line holds it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `CdcFlag::ALL` of tests/scenarios/src/cdc_flag.rs).\n#\n# Columns = `SourceType::ALL`. A row is a flag of the clap tree (tests/offline/scenario_matrix_guard.rs compares the two). A cell drives `rivet cdc` on its engine\n# (tests/live/live_cdc_cli_surface.rs) and is red when a flag it stands for was in no command line of it. A row with `only:` is an option of one engine's stream and has that engine's cell only:\n# the command accepts the option on every other engine and does not read it. The same stream through a config is docs/cdc-matrix.yaml.\n\n"
     };
+    CdcAxis => {
+        slug: "cdc-axis",
+        header: "# CDC axis matrix: every field of a config's `cdc:` block, every crash point of a stream and every promise about its records, mapped to the live test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `CdcField::ALL`, `CdcHook::ALL`, `CdcPromise::ALL` and `ELSEWHERE` of tests/scenarios/src/cdc_axis.rs).\n#\n# Columns = `SourceType::ALL`. The fields are those of the config's JSON schema and the crash points those the product calls (tests/offline/scenario_matrix_guard.rs compares both).\n# A cell drives one stream by its config (tests/live/live_cdc_axis.rs); the rig oracle also grades every run of it against the source. A row with `only:` is a field of one engine's stream.\n\n"
+    };
 }
 
 /// What a row varies over, read off its body: nothing, or the columns of a product enum.
@@ -261,7 +265,8 @@ pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
         | Matrix::CdcTypeFidelity
         | Matrix::SourceConformance
         | Matrix::Fuzz
-        | Matrix::CdcCliSurface => ("SourceType", Axis::Source.columns()),
+        | Matrix::CdcCliSurface
+        | Matrix::CdcAxis => ("SourceType", Axis::Source.columns()),
     }
 }
 
