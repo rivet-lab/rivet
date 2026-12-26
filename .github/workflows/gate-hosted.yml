@@ -29,7 +29,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: never
   NO_COLOR: "1"
-  LIVE_SLICES: "10"
+  LIVE_SLICES: "11"
 
 jobs:
   plan:
@@ -180,7 +180,7 @@ jobs:
           PREBUILT_SHA256: ${{ needs.build.outputs.sha256 }}
         run: |
           set +e
-          make release-oracle-hosted-half ARGS="--live-shard $SLICE/$LIVE_SLICES --prebuilt $PREBUILT --prebuilt-sha256 $PREBUILT_SHA256" 2>&1 | tee out/gate.log
+          make release-oracle-hosted-half ARGS="--live-shard $SLICE/$LIVE_SLICES --prebuilt $PREBUILT --prebuilt-sha256 $PREBUILT_SHA256 --engine-parallel 2 --version-parallel 2" 2>&1 | tee out/gate.log
           rc=${PIPESTATUS[0]}
           [ -s dev/release-oracle/timings.jsonl ] && tail -n 1 dev/release-oracle/timings.jsonl > out/record.json
           echo "$rc" > out/exit-code.txt

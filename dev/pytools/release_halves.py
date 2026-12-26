@@ -308,7 +308,7 @@ REPO = "rivet-lab/rivet"
 RUN_ID = 43625455951
 
 
-def green(slices: int = 6, sha: str = SHA, path: str = WORKFLOW) -> dict:
+def green(slices: int = 7, sha: str = SHA, path: str = WORKFLOW) -> dict:
     """A green pair of halves of `sha` as plain data: the devbox gate line and the hosted verdict, run of the workflow `path` and job list, with the stages the real selector cuts."""
     from dev.pytools import release
 
@@ -395,7 +395,7 @@ def mutants() -> list[tuple[str, str, Callable[[dict], None]]]:
         ("verdict holds no record list", "SLICE_MISSING", lambda d: d["verdict"].update(records=None)),
         ("slice record missing", "SLICE_MISSING", lambda d: d["verdict"]["records"].pop(2)),
         ("slice record empty", "SLICE_MISSING", lambda d: d["verdict"]["records"][1].update(record=None)),
-        ("slice holds another shard's record", "SLICE_MISSING", lambda d: rec(d, 2).update(shard="1/6")),
+        ("slice holds another shard's record", "SLICE_MISSING", lambda d: rec(d, 2).update(shard="1/7")),
         ("a slice job never ran", "SLICE_MISSING", lambda d: d["jobs"]["jobs"].pop(3)),
         ("the verdict job never ran", "SLICE_MISSING", lambda d: d["jobs"]["jobs"].pop()),
         ("slice gate exited non-zero", "SLICE_FAILED", lambda d: d["verdict"]["records"][3].update(exit_code=2)),

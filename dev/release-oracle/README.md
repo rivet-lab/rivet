@@ -360,7 +360,7 @@ a seed on the devbox, every other seed is hosted); the island keeps its own reco
 workflow (below), not in the gate's hosted half, which reports its seeded-recall row as a design skip. The full no-silent-null tier is one
 hosted stage per engine; under `--live-shard i/n` those stages are dealt over the live slices beside the live modules. The last slices are the
 runners with a stand of their own (`OWN_RUNNERS`): `replicas` (the PostgreSQL standby, the MySQL replicas, the SQL Server availability group, the
-MongoDB pair and the live tests that name them), `engines` (the engine matrix) and `coverage` (the offline battery under cargo-llvm-cov); slice 0 runs the rest.
+MongoDB pair and the live tests that name them), `engines` (the engine matrix), `coverage` (the offline battery under cargo-llvm-cov) and `upgrades` (the upgrade cells that need no cloud); slice 0 runs the rest.
 
 ```
 make release-oracle-full ARGS="--half hosted"     # python -m dev.release_oracle --with-seeded-recall --half hosted

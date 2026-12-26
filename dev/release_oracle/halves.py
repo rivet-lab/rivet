@@ -45,8 +45,10 @@ STAGE_HALF: dict[str, str] = {
     "cdc e2e": HOSTED,
     "cdc differential": HOSTED,
     "live-only coverage": HOSTED,
-    "upgrade continuity": DEVBOX,
-    "upgrade from a field state": DEVBOX,
+    "upgrade continuity": HOSTED,
+    "upgrade continuity cloud": DEVBOX,
+    "upgrade from a field state": HOSTED,
+    "upgrade from a field state cloud": DEVBOX,
     "same-content parts": HOSTED,
     "state backend parity": HOSTED,
     "shared state": DEVBOX,
@@ -74,11 +76,12 @@ NEED_HALF: dict[str, str] = {
     "Timing": DEVBOX,
 }
 
-#: The hosted runners with a stand of their own, in slice order after the live slices: the stand stack each starts and the stages it runs.
+#: The hosted runners beside the live slices, in slice order after the live slices: the stand stack each starts and the stages it runs.
 OWN_RUNNERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "replicas": ("replicas", ("cdc standby", "replica read", "live modules replicas")),
     "engines": ("engines", ("engine matrix",)),
     "coverage": ("offline", ("live-only coverage",)),
+    "upgrades": ("lean", ("upgrade continuity", "upgrade from a field state")),
 }
 
 #: The topology a live test's `#[ignore = "..."]` reason names that no call in the test says (a gate-only stand, a replica or availability-group pair, a standby, a latin1 server).

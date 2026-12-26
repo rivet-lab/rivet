@@ -109,6 +109,7 @@ def _upgrade_self_test() -> None:
         for name in legs:
             st.enter_context(mock.patch.object(upgrade, name, leg(name)))
         upgrade.verify_upgrade_continuity(led)
+        upgrade.verify_upgrade_continuity_cloud(led)
     want = {f"upgrade postgres {store} {name.strip('_')}" for store in ("sqlite", "pg") for name in legs}
     want |= {"upgrade postgres load", "upgrade cdc postgres"}
     assert set(_names(led, "upgrade ")) == want and len(_names(led, "upgrade ")) == len(want), led._splits

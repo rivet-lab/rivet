@@ -250,7 +250,7 @@ def fix_picks() -> set[Pick]:
 def needs_of(stages: Sequence, *, build: Sequence = (), live_parts: Mapping[str, tuple[str, tuple[int, int] | None]],
              engines: list[str], seed_cells: Iterable[str], state_url: str, replicas: bool,
              environ: Mapping[str, str] | None = None) -> tuple[set[Pick], dict[str, list[str]]]:
-    """(cells, service -> who opens it) of a run of `stages` after `build`: `live_parts` names the live-modules stages with their part and slice. A stage of `OWN_RUNNERS` declares every server it opens, so the URL variables are not read for it."""
+    """(cells, service -> who opens it) of a run of `stages` after `build`: `live_parts` names the live-modules stages with their part and slice. A stage of a runner without the lean stand declares every server it opens, so the URL variables are not read for it."""
     environ = os.environ if environ is None else environ
     known = {spelled for module, name, _ in live_modules.live_test_table() for spelled in (name, f"{module}::{name}")}
     picked: set[Pick] = {("", cell) for cell in seed_cells if cell in known}
@@ -274,7 +274,7 @@ def needs_of(stages: Sequence, *, build: Sequence = (), live_parts: Mapping[str,
             picked |= fix_picks()
         for file, function in functions:
             picked |= live_modules.stage_rows(file, function)
-    own = {name for _, names in OWN_RUNNERS.values() for name in names}
+    own = {name for stack, names in OWN_RUNNERS.values() if stack != "lean" for name in names}
     variables = url_servers(environ) if any(s.name not in live_parts and s.name not in own for s in stages) else {}
     if state_url.startswith(("postgres://", "postgresql://")):
         for service, names in url_servers({"RIVET_GATE_STATE_URL": state_url}).items():

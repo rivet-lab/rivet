@@ -84,7 +84,7 @@ from .regression import _require_prev_binary
 from .upgrade_cdc_load import cdc_load_lane_cells
 from .upgrade_matrix import matrix_lane_cells
 
-__all__ = ["verify_upgrade_continuity"]
+__all__ = ["verify_upgrade_continuity", "verify_upgrade_continuity_cloud"]
 
 SCEN = "upgrade_continuity"
 ROWS = 5000
@@ -914,12 +914,6 @@ def verify_upgrade_continuity(led: Ledger) -> None:
     led.phase("Upgrade continuity — the previous release's config, cursor and crash, carried on")
     root = Path(tempfile.mkdtemp(prefix="rivet-oracle-upgrade-"))
     engine_legs(led, prev, _migration_carrier(led), root)
-    if os.environ.get("RIVET_ORACLE_POSTGRES_URL"):
-        with led.split("upgrade postgres load"):
-            _load_leg(led, prev, root, os.environ["RIVET_ORACLE_POSTGRES_URL"])
-    else:
-        led.skipped("postgres", "-", SCEN, "load", "upgrade[postgres/load]: no RIVET_ORACLE_POSTGRES_URL", "no url", cause=SkipCause.ENV)
-    run_lanes(led, warehouse_lane_cells(prev, root))
     for engine in CDC_ENGINES:
         cvar = CDC_URL_VARS.get(engine, f"RIVET_CDC_{engine.upper()}_URL")
         curl = os.environ.get(cvar, "")
@@ -928,6 +922,21 @@ def verify_upgrade_continuity(led: Ledger) -> None:
             continue
         with led.split(f"upgrade cdc {engine}"):
             _cdc_leg(led, prev, engine, curl)
+
+
+def verify_upgrade_continuity_cloud(led: Ledger) -> None:
+    """The legs that stage on GCS or load into BigQuery: the previous release's loaded tables, carried on by this binary."""
+    prev = _require_prev_binary(led, "all", "-", SCEN, "warehouse", "upgrade continuity cloud")
+    if prev is None:
+        return
+    led.phase("Upgrade continuity in the cloud — the previous release's loaded tables, carried on")
+    root = Path(tempfile.mkdtemp(prefix="rivet-oracle-upgrade-cloud-"))
+    if os.environ.get("RIVET_ORACLE_POSTGRES_URL"):
+        with led.split("upgrade postgres load"):
+            _load_leg(led, prev, root, os.environ["RIVET_ORACLE_POSTGRES_URL"])
+    else:
+        led.skipped("postgres", "-", SCEN, "load", "upgrade[postgres/load]: no RIVET_ORACLE_POSTGRES_URL", "no url", cause=SkipCause.ENV)
+    run_lanes(led, warehouse_lane_cells(prev, root))
 
 
 def engine_legs(led: Ledger, prev: Path, carrier: Path | None, root: Path) -> None:
