@@ -43,7 +43,8 @@ thread_local! {
 /// A listener on a free loopback port, ended with the calling thread.
 pub fn bind() -> Listener {
     let inner = Arc::new(
-        TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("bind a loopback stub: {e:?}")),
+        TcpListener::bind("127.0.0.1:0")
+            .unwrap_or_else(|e| test_panic!("bind a loopback stub: {e:?}")),
     );
     let ended = Arc::new(AtomicBool::new(false));
     BOUND.with(|bound| {
@@ -123,7 +124,7 @@ pub(crate) mod http {
         });
         rx.recv_timeout(std::time::Duration::from_secs(120))
             .unwrap_or_else(|e| {
-                panic!("the grant never ended: its retry loop does not terminate: {e:?}")
+                test_panic!("the grant never ended: its retry loop does not terminate: {e:?}")
             })
     }
 
@@ -145,7 +146,7 @@ pub(crate) mod http {
                 "http://{}",
                 listener
                     .local_addr()
-                    .unwrap_or_else(|e| panic!("the stand's port: {e:?}"))
+                    .unwrap_or_else(|e| test_panic!("the stand's port: {e:?}"))
             );
             let seen = Arc::new(Mutex::new(Vec::<Seen>::new()));
             let log = Arc::clone(&seen);
@@ -156,7 +157,7 @@ pub(crate) mod http {
                         continue;
                     };
                     let nth = {
-                        let mut log = log.lock().unwrap_or_else(|e| panic!("{e:?}"));
+                        let mut log = log.lock().unwrap_or_else(|e| test_panic!("{e:?}"));
                         let same = |r: &&Seen| r.method == request.method && r.path == request.path;
                         let nth = log.iter().filter(same).count();
                         log.push(request.clone());
@@ -183,7 +184,10 @@ pub(crate) mod http {
 
         /// Every request so far, in order.
         pub fn seen(&self) -> Vec<Seen> {
-            self.seen.lock().unwrap_or_else(|e| panic!("{e:?}")).clone()
+            self.seen
+                .lock()
+                .unwrap_or_else(|e| test_panic!("{e:?}"))
+                .clone()
         }
 
         /// How many requests had `fragment` in their path.

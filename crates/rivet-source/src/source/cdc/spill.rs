@@ -1124,10 +1124,10 @@ struct Cur<'a> {
 
 impl<'a> Cur<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        let end = self
+        let (out, end) = self
             .at
             .checked_add(n)
-            .filter(|e| *e <= self.b.len())
+            .and_then(|end| Some((self.b.get(self.at..end)?, end)))
             .ok_or_else(|| {
                 anyhow::Error::new(crate::error::CodedError::new(
                     crate::error::codes::INTERNAL_SPILL,
@@ -1138,13 +1138,18 @@ impl<'a> Cur<'a> {
                     ),
                 ))
             })?;
-        let out = &self.b[self.at..end];
         self.at = end;
         Ok(out)
     }
 
     fn u8(&mut self) -> Result<u8> {
-        Ok(self.take(1)?[0])
+        let [byte] = self.take(1)? else {
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_SPILL,
+                "cdc spill: a read of one byte returned another length"
+            );
+        };
+        Ok(*byte)
     }
 
     fn len(&mut self) -> Result<usize> {

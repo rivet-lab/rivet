@@ -268,7 +268,7 @@ pub fn build_export_query(
                 upper.as_deref(),
                 limit,
                 engine,
-            )
+            )?
         }
         (Some(limit), Some(plan)) => {
             let cursor = request.cursor.and_then(|c| c.last_cursor_value.as_deref());
@@ -312,7 +312,7 @@ pub(crate) fn build_tuple_keyset_query(
     upper: Option<&[String]>,
     limit: usize,
     engine: SqlEngine,
-) -> BuiltQuery {
+) -> anyhow::Result<BuiltQuery> {
     let cols: Vec<String> = key.iter().map(|k| quote_ident(engine, k)).collect();
     let order = cols.join(", ");
     let lits = |vals: &[String]| -> Vec<String> {
@@ -328,8 +328,11 @@ pub(crate) fn build_tuple_keyset_query(
             .collect()
     };
     let preds: Vec<String> = [
-        last.map(|v| tuple_after(cols.get(..v.len()).unwrap_or_default(), &lits(v))),
-        upper.map(|v| tuple_at_most(cols.get(..v.len()).unwrap_or_default(), &lits(v))),
+        last.map(|v| tuple_after(cols.get(..v.len()).unwrap_or_default(), &lits(v)))
+            .transpose()?,
+        upper
+            .map(|v| tuple_at_most(cols.get(..v.len()).unwrap_or_default(), &lits(v)))
+            .transpose()?,
     ]
     .into_iter()
     .flatten()
@@ -339,34 +342,46 @@ pub(crate) fn build_tuple_keyset_query(
     } else {
         format!(" WHERE {}", preds.join(" AND "))
     };
-    BuiltQuery::without_param(format!(
+    Ok(BuiltQuery::without_param(format!(
         "SELECT * FROM ({base}) {from_rivet}{filter} ORDER BY {order} {page}",
         from_rivet = derived(engine, "_rivet"),
         base = base_query,
         page = page_limit(engine, limit),
-    ))
+    )))
+}
+
+/// The refusal of a tuple compare whose columns and values do not pair up.
+fn unpaired_key(cols: &[String], lits: &[String]) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::INTERNAL_RUN_INVARIANT,
+        format!(
+            "a keyset page compares {} key column(s) with {} value(s)",
+            cols.len(),
+            lits.len()
+        ),
+    )
 }
 
 /// `(c1, .., cn) > (v1, .., vn)` spelled so a leading-column index range bounds the scan on every engine.
-fn tuple_after(cols: &[String], lits: &[String]) -> String {
-    match (cols, lits) {
+fn tuple_after(cols: &[String], lits: &[String]) -> anyhow::Result<String> {
+    Ok(match (cols, lits) {
         ([c], [v]) => format!("{c} > {v}"),
         ([c, cs @ ..], [v, vs @ ..]) => {
-            format!("{c} >= {v} AND ({c} > {v} OR ({}))", tuple_after(cs, vs))
+            format!("{c} >= {v} AND ({c} > {v} OR ({}))", tuple_after(cs, vs)?)
         }
-        _ => unreachable!("tuple_after: key and cursor arity are checked by key_tuple_values"),
-    }
+        _ => return Err(unpaired_key(cols, lits)),
+    })
 }
 
 /// `(c1, .., cn) <= (v1, .., vn)` spelled so a leading-column index range bounds the scan on every engine.
-fn tuple_at_most(cols: &[String], lits: &[String]) -> String {
-    match (cols, lits) {
+fn tuple_at_most(cols: &[String], lits: &[String]) -> anyhow::Result<String> {
+    Ok(match (cols, lits) {
         ([c], [v]) => format!("{c} <= {v}"),
         ([c, cs @ ..], [v, vs @ ..]) => {
-            format!("{c} <= {v} AND ({c} < {v} OR ({}))", tuple_at_most(cs, vs))
+            format!("{c} <= {v} AND ({c} < {v} OR ({}))", tuple_at_most(cs, vs)?)
         }
-        _ => unreachable!("tuple_at_most: key and bound arity are checked by key_tuple_values"),
-    }
+        _ => return Err(unpaired_key(cols, lits)),
+    })
 }
 
 /// Build one keyset (seek) pagination page (OPT-4).
@@ -518,7 +533,8 @@ mod tests {
             None,
             10,
             SqlEngine::Postgres,
-        );
+        )
+        .unwrap();
         assert_eq!(
             first.sql,
             r#"SELECT * FROM (SELECT * FROM t) AS _rivet ORDER BY "id", "kind" LIMIT 10"#
@@ -531,12 +547,26 @@ mod tests {
             None,
             10,
             SqlEngine::Postgres,
-        );
+        )
+        .unwrap();
         assert_eq!(
             next.sql,
             "SELECT * FROM (SELECT * FROM t) AS _rivet WHERE \"a\" >= E'5' AND (\"a\" > E'5' OR \
              (\"b\" >= E'b\\'x' AND (\"b\" > E'b\\'x' OR (\"c\" > E'9')))) ORDER BY \"a\", \"b\", \"c\" LIMIT 10"
         );
+    }
+
+    /// A tuple compare that does not pair its columns with its values is refused by code.
+    #[test]
+    fn a_tuple_compare_that_does_not_pair_up_is_refused() {
+        let s = |n: usize| vec!["x".to_string(); n];
+        for compare in [tuple_after, tuple_at_most] {
+            for (cols, lits) in [(0, 0), (1, 2), (3, 2)] {
+                let e = compare(&s(cols), &s(lits)).unwrap_err();
+                crate::error::assert_coded(&e, "RIVET_INTERNAL_RUN_INVARIANT", 6);
+            }
+            assert!(compare(&s(2), &s(2)).is_ok());
+        }
     }
 
     /// A request carrying the rest of a composite key builds the tuple page, not the single-column one.

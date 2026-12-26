@@ -152,18 +152,15 @@ fn scalar_serializable(dt: &DataType) -> bool {
 
 /// Lowercase hex-encode `bytes` into `writer`.
 fn write_lower_hex(writer: &mut dyn Write, bytes: &[u8]) -> Result<()> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digit = |nibble: u8| nibble + if nibble < 10 { b'0' } else { b'a' - 10 };
     let mut chunk = [0u8; 1024];
     for slab in bytes.chunks(chunk.len() / 2) {
-        let mut n = 0;
-        #[expect(clippy::as_conversions)]
-        for &b in slab {
-            chunk[n] = HEX[(b >> 4) as usize];
-            chunk[n + 1] = HEX[(b & 0x0f) as usize];
-            n += 2;
+        let (text, _) = chunk.split_at_mut(slab.len() * 2);
+        for (pair, &b) in text.as_chunks_mut::<2>().0.iter_mut().zip(slab) {
+            *pair = [digit(b >> 4), digit(b & 0x0f)];
         }
         writer
-            .write_all(&chunk[..n])
+            .write_all(text)
             .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     }
     Ok(())

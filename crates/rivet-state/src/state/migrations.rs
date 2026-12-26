@@ -5,7 +5,10 @@ use rusqlite::Connection;
 use crate::error::Result;
 
 /// Current schema version — always the last entry in `MIGRATIONS`.
-const SCHEMA_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].0;
+const SCHEMA_VERSION: i64 = match MIGRATIONS.last() {
+    Some(&(version, _)) => version,
+    None => panic!("rivet has no state migration"),
+};
 
 /// Each entry is `(version, sql)`.
 const MIGRATIONS: &[(i64, &str)] = &[
@@ -1126,7 +1129,7 @@ fn created_table_names(sql: &str) -> std::collections::BTreeSet<String> {
     lower
         .match_indices("create table")
         .filter_map(|(i, kw)| {
-            let after = lower[i + kw.len()..].trim_start();
+            let after = lower.get(i + kw.len()..)?.trim_start();
             let after = after
                 .strip_prefix("if not exists")
                 .map_or(after, str::trim_start);
@@ -1142,16 +1145,13 @@ fn created_table_names(sql: &str) -> std::collections::BTreeSet<String> {
 /// The ladder step with its `DO $$` guard removed, so a replay runs the body again.
 #[cfg(feature = "seeded")]
 fn unguarded(sql: &str) -> String {
-    let (Some(start), Some(then), Some(end_if), Some(end)) = (
-        sql.find("DO $$ BEGIN"),
-        sql.find("THEN\n"),
-        sql.find("END IF;"),
-        sql.find("END $$;"),
-    ) else {
-        return sql.to_string();
-    };
-    let body = &sql[then + "THEN\n".len()..end_if];
-    format!("{}{}{}", &sql[..start], body, &sql[end + "END $$;".len()..])
+    let body = sql.split_once("DO $$ BEGIN").and_then(|(head, guard)| {
+        let (_, body) = guard.split_once("THEN\n")?;
+        let (body, rest) = body.split_once("END IF;")?;
+        let (_, tail) = rest.split_once("END $$;")?;
+        Some(format!("{head}{body}{tail}"))
+    });
+    body.unwrap_or_else(|| sql.to_string())
 }
 
 /// Every table the PostgreSQL ladder creates or renames to, plus the version table.
@@ -1161,7 +1161,9 @@ fn pg_state_table_names() -> Vec<String> {
         out.extend(created_table_names(sql));
         let lower = sql.to_lowercase();
         for (i, kw) in lower.match_indices("rename to ") {
-            let name: String = lower[i + kw.len()..]
+            let name: String = lower
+                .get(i + kw.len()..)
+                .unwrap_or_default()
                 .trim_start()
                 .chars()
                 .take_while(|c| c.is_alphanumeric() || *c == '_')

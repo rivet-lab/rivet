@@ -495,7 +495,9 @@ pub mod test_support {
     }
 
     pub fn stream_leg(config: &Config) -> ExportConfig {
-        let mut export = config.exports[0].clone();
+        let Some(mut export) = config.exports.first().cloned() else {
+            rivet_core::test_panic!("the config declares no export");
+        };
         export.snapshot_parent = Some("parent".into());
         export
     }
