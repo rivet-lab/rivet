@@ -17,7 +17,7 @@ exports:
     format: parquet
     destination:
       type: local
-      path: ./out_mysql
+      path: ./out_mysql/{export}
 
   - name: audit_log
     source_group: replica_primary
@@ -32,7 +32,7 @@ exports:
     format: parquet
     destination:
       type: local
-      path: ./out_mysql
+      path: ./out_mysql/{export}
 
   - name: sessions
     source_group: replica_primary
@@ -42,7 +42,7 @@ exports:
     format: parquet
     destination:
       type: local
-      path: ./out_mysql
+      path: ./out_mysql/{export}
 
   # --- source_group: replica_analytics ---
   - name: metric_samples
@@ -55,7 +55,7 @@ exports:
     format: parquet
     destination:
       type: local
-      path: ./out_mysql
+      path: ./out_mysql/{export}
 
   - name: logs_archive
     source_group: replica_analytics
@@ -67,7 +67,7 @@ exports:
     format: parquet
     destination:
       type: local
-      path: ./out_mysql
+      path: ./out_mysql/{export}
 
   # --- ungrouped ---
   - name: orders_coalesce
@@ -79,7 +79,7 @@ exports:
     format: parquet
     destination:
       type: local
-      path: ./out_mysql
+      path: ./out_mysql/{export}
 
   - name: product_catalog
     query: "SELECT sku, name, category, price, active, updated_at FROM product_catalog"
@@ -87,7 +87,7 @@ exports:
     format: parquet
     destination:
       type: local
-      path: ./out_mysql
+      path: ./out_mysql/{export}
 
   - name: email_queue
     query: "SELECT id, to_email, subject, status, scheduled_at FROM email_queue"
@@ -95,4 +95,4 @@ exports:
     format: parquet
     destination:
       type: local
-      path: ./out_mysql
+      path: ./out_mysql/{export}

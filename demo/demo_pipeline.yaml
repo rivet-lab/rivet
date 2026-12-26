@@ -26,7 +26,7 @@ exports:
     format: parquet
     destination:
       type: local
-      path: ./out
+      path: ./out/{export}
 
   - name: audit_log
     source_group: replica_primary
@@ -41,7 +41,7 @@ exports:
     format: parquet
     destination:
       type: local
-      path: ./out
+      path: ./out/{export}
 
   - name: sessions
     source_group: replica_primary
@@ -51,7 +51,7 @@ exports:
     format: parquet
     destination:
       type: local
-      path: ./out
+      path: ./out/{export}
 
   # --- source_group: replica_analytics ---
   - name: metric_samples
@@ -64,7 +64,7 @@ exports:
     format: parquet
     destination:
       type: local
-      path: ./out
+      path: ./out/{export}
 
   - name: logs_archive
     source_group: replica_analytics
@@ -76,7 +76,7 @@ exports:
     format: parquet
     destination:
       type: local
-      path: ./out
+      path: ./out/{export}
 
   # --- ungrouped ---
   - name: events
@@ -86,7 +86,7 @@ exports:
     format: parquet
     destination:
       type: local
-      path: ./out
+      path: ./out/{export}
 
   - name: orders_coalesce
     query: "SELECT id, product, quantity, price, updated_at, created_at FROM orders_coalesce"
@@ -97,7 +97,7 @@ exports:
     format: parquet
     destination:
       type: local
-      path: ./out
+      path: ./out/{export}
 
   - name: page_views
     query: "SELECT id, session_id, user_id, url, country_code, device_type, browser, created_at FROM page_views"
@@ -108,7 +108,7 @@ exports:
     format: parquet
     destination:
       type: local
-      path: ./out
+      path: ./out/{export}
 
   - name: product_catalog
     query: "SELECT sku, name, category, price, active, updated_at FROM product_catalog"
@@ -116,7 +116,7 @@ exports:
     format: parquet
     destination:
       type: local
-      path: ./out
+      path: ./out/{export}
 
   - name: users
     query: "SELECT id, name, email, age, balance, is_active, created_at, updated_at FROM users"
@@ -124,7 +124,7 @@ exports:
     format: parquet
     destination:
       type: local
-      path: ./out
+      path: ./out/{export}
 
   - name: email_queue
     query: "SELECT id, to_email, subject, status, scheduled_at FROM email_queue"
@@ -132,7 +132,7 @@ exports:
     format: parquet
     destination:
       type: local
-      path: ./out
+      path: ./out/{export}
 
   - name: orders_sparse
     query: "SELECT id, payload FROM orders_sparse"
@@ -140,4 +140,4 @@ exports:
     format: parquet
     destination:
       type: local
-      path: ./out
+      path: ./out/{export}
