@@ -4323,6 +4323,22 @@ seeds:
         cells: ["a_incremental_run_killed_at_each_point_recovers_oracle", "a_range_run_killed_at_each_point_recovers_oracle", "a_keyset_run_killed_at_each_point_recovers_oracle", "a_stopped_export_leaves_no_debris_and_an_equal_rerun_oracle", "lib:every_re_reading_strategy_removes_the_parts_of_a_dead_run_but_not_of_the_run_it_continues"]
       mongo:
         cells: ["lib:every_re_reading_strategy_removes_the_parts_of_a_dead_run_but_not_of_the_run_it_continues"]
+  - name: dead-run-closed-by-another-forgotten
+    class: "a run that died with parts published has its row closed by a run that keeps parts (a time window, a change stream, a run into another destination) or by `rivet state finish-run`; no later run looks for its parts, so they stay beside every later delivery"
+    history: "2026-12-26 - #1452 (a killed full run, a time_window run, a full run: 40 rows in the destination that no manifest names); fixed by looking for the parts of closed dead runs too, from the newest run there that removes them on"
+    scope: source
+    switch: dead-run-closed-by-another-forgotten
+    engines:
+      postgres:
+        cells: ["a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_postgres", "a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run_postgres", "lib:the_parts_of_a_dead_run_another_closed_are_removed_by_the_next_re_reading_run", "lib:a_dead_run_closed_at_another_destination_is_looked_for_where_it_wrote"]
+      mysql:
+        cells: ["a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_mysql", "a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run_mysql", "lib:the_parts_of_a_dead_run_another_closed_are_removed_by_the_next_re_reading_run", "lib:a_dead_run_closed_at_another_destination_is_looked_for_where_it_wrote"]
+      mssql:
+        cells: ["a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_mssql", "a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run_mssql", "lib:the_parts_of_a_dead_run_another_closed_are_removed_by_the_next_re_reading_run", "lib:a_dead_run_closed_at_another_destination_is_looked_for_where_it_wrote"]
+      mongo:
+        cells: ["a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_mongo", "lib:the_parts_of_a_dead_run_another_closed_are_removed_by_the_next_re_reading_run", "lib:a_dead_run_closed_at_another_destination_is_looked_for_where_it_wrote"]
+      oracle:
+        cells: ["a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_oracle", "a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run_oracle", "lib:the_parts_of_a_dead_run_another_closed_are_removed_by_the_next_re_reading_run", "lib:a_dead_run_closed_at_another_destination_is_looked_for_where_it_wrote"]
   - name: resume-keeps-a-part-of-an-unfinished-chunk
     class: "a resumed checkpoint run reads an unfinished chunk again and leaves the part the crashed run wrote for it in the prefix, so a reader that globs the prefix counts the chunk twice"
     history: "2026-12-24 - #1477 (a run killed after a chunk's file was written, then --resume: 121 rows in the prefix for 101)"

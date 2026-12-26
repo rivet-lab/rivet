@@ -11,6 +11,9 @@ use crate::error::Result;
 use crate::source::cdc::{CdcConfig, CdcOpts, DrainMode};
 use crate::state::StateStore;
 
+/// The mode a change-stream run is recorded with.
+pub(super) const MODE_LABEL: &str = "cdc";
+
 /// The byte-rollover budget one export runs under.
 pub fn cdc_rollover_memory_bytes(mb: Option<usize>) -> Option<usize> {
     mb.map(|mb| mb * 1024 * 1024)
@@ -964,7 +967,7 @@ fn cdc_summary(
         error_message,
         tuning_profile: "cdc".into(),
         format: export.format.label().to_string(),
-        mode: "cdc".into(),
+        mode: MODE_LABEL.into(),
         destination_uri: export.destination.path.clone(),
         journal: crate::journal::RunJournal::new(run_id, &export.name),
         ..Default::default()
@@ -987,7 +990,7 @@ fn cdc_metric_row(
         error_message: summary.error_message.clone(),
         tuning_profile: Some("cdc".to_string()),
         format: Some(summary.format.clone()),
-        mode: Some("cdc".to_string()),
+        mode: Some(MODE_LABEL.to_string()),
         #[expect(clippy::as_conversions)]
         files_produced: summary.files_produced as i64,
         #[expect(clippy::as_conversions)]

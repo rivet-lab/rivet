@@ -1942,7 +1942,7 @@ fn cdc_outcome_with_legs(
                 let _ = stream();
             }
             let mut failed = synthetic_failed_summary(export_name, &e);
-            failed.mode = "cdc".into();
+            failed.mode = crate::pipeline::cdc_job::MODE_LABEL.into();
             failed.run_id = run_id;
             failed.failed_after_delivery =
                 super::manifest_writer::is_unmarked_stop(&e).then_some(FailedAfterDelivery::Marker);

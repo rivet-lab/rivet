@@ -782,6 +782,9 @@ const CHUNKED_AND_INCREMENTAL: &[Capability] = &[
     Capability::Mode(ExportMode::Incremental),
 ];
 
+/// What a row over a time window needs.
+const TIME_WINDOW: &[Capability] = &[Capability::Mode(ExportMode::TimeWindow)];
+
 /// What a row that switches from a time window to a cursor needs.
 const TIME_WINDOW_AND_INCREMENTAL: &[Capability] = &[
     Capability::Mode(ExportMode::TimeWindow),
@@ -9709,6 +9712,21 @@ define_scenarios! {
         codes: &[],
         needs: CHUNKED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers", stem: "a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers" }),
+    };
+    SabotageDeadRunClosedByTheOperator => {
+        matrix: Sabotage,
+        id: "dead_run_closed_by_the_operator",
+        what: "a `mode: full` run dies with parts published and `rivet state finish-run` closes its row: the next full run still removes those parts, and the destination holds the source once",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/property_no_debris_after_stop_published.rs", body: "a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run", stem: "a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run" }),
+    };
+    SabotageDeadRunClosedByATimeWindowRun => {
+        matrix: Sabotage,
+        id: "dead_run_closed_by_a_time_window_run",
+        what: "a `mode: full` run dies with parts published and a `mode: time_window` run of the export, which keeps them, closes its row: the next full run still removes those parts and keeps the delivery of the window",
+        codes: &[],
+        needs: TIME_WINDOW,
+        body: Body::LiveSource(LiveBody { file: "tests/live/property_no_debris_after_stop_published.rs", body: "a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run", stem: "a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run" }),
     };
     SabotageSigkillCdcStream => {
         matrix: Sabotage,
