@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use super::instance_catalog::{instance_objects, literal};
+
 /// How long a run waits for the capture job, one question a step.
 pub(super) const STEP: Duration = Duration::from_secs(1);
 pub(super) const STEPS: u32 = 60;
@@ -15,38 +17,67 @@ pub(super) struct Types {
     all: Vec<String>,
 }
 
-/// The query for the captured columns of an instance: name, type in the table, type in the change table. A rowversion is kept as the bytes it is.
+/// The system type of a `rowversion` column, kept in the change table as the bytes it is.
+const ROWVERSION: i32 = 189;
+
+/// What a row of the answer describes: a column of the source table, one of the change table, or a captured column.
+const SOURCE: &str = "s";
+const CHANGES: &str = "c";
+const CAPTURED: &str = "i";
+
+/// The four reads behind [`Types::of`], each of one table and in its own statement.
 pub(super) fn types_sql(capture_instance: &str) -> String {
-    let spelled = |c: &str| {
+    let types_of = |side: &str, object: &str| {
         format!(
-            "CONCAT({c}.system_type_id, ':', {c}.max_length, ':', {c}.precision, ':', {c}.scale)"
+            "SELECT '{side}', name, column_id, CAST(system_type_id AS int), \
+                    CONCAT(system_type_id, ':', max_length, ':', precision, ':', scale) \
+               FROM sys.columns WHERE object_id = {object};"
         )
     };
     format!(
-        "SELECT cc.column_name, {table}, \
-                CASE WHEN s.system_type_id = 189 THEN {table} ELSE {stored} END \
-           FROM cdc.change_tables ct \
-           JOIN cdc.captured_columns cc ON cc.object_id = ct.object_id \
-           JOIN sys.columns s ON s.object_id = ct.source_object_id AND s.column_id = cc.column_id \
-           JOIN sys.columns c ON c.object_id = ct.object_id AND c.name = cc.column_name \
-          WHERE ct.capture_instance = '{ci}' ORDER BY cc.column_ordinal",
-        table = spelled("s"),
-        stored = spelled("c"),
-        ci = capture_instance.replace('\'', "''"),
+        "{} {} {} \
+         SELECT '{CAPTURED}', column_name, column_id, 0, '' FROM cdc.captured_columns \
+          WHERE object_id = @changes ORDER BY column_ordinal;",
+        instance_objects(&literal(capture_instance)),
+        types_of(SOURCE, "@source"),
+        types_of(CHANGES, "@changes"),
     )
 }
 
+/// One row of the answer of [`types_sql`].
+#[derive(Debug, Clone)]
+pub(super) struct Column {
+    pub(super) side: String,
+    pub(super) name: String,
+    pub(super) id: i32,
+    pub(super) system_type: i32,
+    /// The type with its length, precision and scale.
+    pub(super) spelled: String,
+}
+
 impl Types {
-    /// The answer of [`types_sql`]: each column's name, its type and its stored type.
-    pub(super) fn of(rows: impl Iterator<Item = (String, String, String)>) -> Self {
+    /// The type of each captured column in the source table, found by its id, and in the change table, found by its name; a column one side does not show is left out.
+    pub(super) fn of(rows: &[Column]) -> Self {
+        let on = |side: &'static str| rows.iter().filter(move |c| c.side == side);
         let (mut behind, mut all) = (Vec::new(), Vec::new());
-        for (name, table, stored) in rows {
-            all.push(format!("{name} {table}"));
-            if table != stored {
-                behind.push(name);
+        for Column { name, id, .. } in on(CAPTURED) {
+            let (Some(table), Some(stored)) = (
+                on(SOURCE).find(|c| c.id == *id),
+                on(CHANGES).find(|c| c.name == *name),
+            ) else {
+                continue;
+            };
+            all.push(format!("{name} {}", table.spelled));
+            if table.system_type != ROWVERSION && table.spelled != stored.spelled {
+                behind.push(name.clone());
             }
         }
         Self { behind, all }
+    }
+
+    /// Whether no captured column was shown.
+    pub(super) fn is_empty(&self) -> bool {
+        self.all.is_empty()
     }
 }
 
@@ -82,17 +113,47 @@ mod tests {
 
     #[test]
     fn only_a_column_whose_two_types_differ_is_behind() {
-        let row = |n: &str, a: &str, b: &str| (n.to_string(), a.to_string(), b.to_string());
-        let caught_up = Types::of([row("id", "56", "56"), row("v", "167", "167")].into_iter());
-        let behind = Types::of([row("id", "56", "56"), row("v", "167", "56")].into_iter());
+        let side = |side: &str, v: i32| {
+            [("id", 1, 56), ("v", 2, v)].map(|(name, id, system_type)| Column {
+                side: side.to_string(),
+                name: name.to_string(),
+                id,
+                system_type,
+                spelled: format!("{system_type}:4:10:0"),
+            })
+        };
+        let types = |source: i32, stored: i32| {
+            Types::of(
+                &[
+                    side(SOURCE, source),
+                    side(CHANGES, stored),
+                    side(CAPTURED, 0),
+                ]
+                .concat(),
+            )
+        };
+        let (caught_up, behind) = (types(167, 167), types(167, 56));
         assert_eq!(caught_up.behind, Vec::<String>::new());
         assert_eq!(behind.behind, ["v"]);
         assert_eq!(behind.all, caught_up.all);
-        let retyped = Types::of([row("id", "56", "56"), row("v", "56", "56")].into_iter());
         assert_ne!(
-            retyped, caught_up,
+            types(56, 56),
+            caught_up,
             "a retype caught up between two polls is seen"
         );
+        assert_eq!(
+            types(ROWVERSION, 173).behind,
+            Vec::<String>::new(),
+            "a rowversion is stored as its bytes"
+        );
+        assert!(!behind.is_empty());
+        for shown in [SOURCE, CHANGES] {
+            let rows = [side(shown, 56), side(CAPTURED, 0)].concat();
+            assert!(
+                Types::of(&rows).is_empty(),
+                "a side the login may not see says nothing"
+            );
+        }
     }
 
     #[test]

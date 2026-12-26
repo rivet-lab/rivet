@@ -1,5 +1,6 @@
 //! A buffered source transaction and its overflow, in one place for every engine that buffers.
 
+use std::collections::VecDeque;
 use std::fmt::Display;
 use std::path::PathBuf;
 
@@ -309,6 +310,42 @@ impl SpooledTail {
         match &self.rows {
             Spooled::One(t) => t.remaining(),
             Spooled::Groups(g) => g.remaining(),
+        }
+    }
+}
+
+/// Committed changes not handed out yet: the rows in memory, then the tail on disk.
+#[derive(Default)]
+pub struct Committed {
+    head: VecDeque<ChangeEvent>,
+    tail: Option<SpooledTail>,
+}
+
+impl Committed {
+    /// Whether everything was handed out.
+    pub fn is_empty(&self) -> bool {
+        self.head.is_empty() && self.tail.is_none()
+    }
+
+    /// Take a closed buffer: its `head` and the `tail` that follows it.
+    pub fn hold(&mut self, head: Vec<ChangeEvent>, tail: Option<SpooledTail>) {
+        self.head.extend(head);
+        self.tail = tail;
+    }
+
+    /// The next change in memory, without handing it out.
+    pub fn first(&self) -> Option<&ChangeEvent> {
+        self.head.front()
+    }
+
+    /// The next change; `None` when everything was handed out.
+    pub fn next(
+        &mut self,
+        decode: impl Fn(&[u8]) -> Result<ChangeEvent>,
+    ) -> Option<Result<ChangeEvent>> {
+        match self.head.pop_front() {
+            Some(ev) => Some(Ok(ev)),
+            None => replay(&mut self.tail, decode).transpose(),
         }
     }
 }
