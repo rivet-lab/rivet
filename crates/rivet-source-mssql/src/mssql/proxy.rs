@@ -2,7 +2,7 @@
 
 use tokio::runtime::Runtime;
 
-use super::{MssqlClient, scalar_to_string};
+use crate::mssql::{MssqlClient, scalar_to_string};
 
 /// What the SQL Server connection is actually talking to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,7 +114,7 @@ pub(super) fn warn_proxy_kind(kind: MssqlProxyKind) {
 
 #[cfg(test)]
 mod tests {
-    use super::{MssqlProxyKind, classify_mssql_proxy};
+    use crate::mssql::proxy::{MssqlProxyKind, classify_mssql_proxy};
 
     #[test]
     fn classify_direct_when_no_signals() {

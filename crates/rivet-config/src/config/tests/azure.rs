@@ -1,6 +1,6 @@
 //! Azure Blob Storage destination config — v0.7.2 P0.4 validation rules.
 
-use super::*;
+use crate::config::tests::*;
 
 const AZURE_BASE: &str = r#"
 source:

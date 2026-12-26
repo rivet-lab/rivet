@@ -1,6 +1,6 @@
 //! Cursor and chunk candidate ranking (Epic B).
 
-use super::{
+use crate::init::{
     ChunkCandidate, CursorCandidate, CursorCandidateReason, TableInfo, TableStrategy as _,
     is_integer_type, is_mutation_stamp, is_timestamp_type,
 };
@@ -13,7 +13,7 @@ pub(super) fn cursor_candidates(info: &TableInfo) -> Vec<CursorCandidate> {
         let mut reasons: Vec<CursorCandidateReason> = Vec::new();
         let mut score: i32 = 0;
 
-        if super::is_tombstone_stamp(&col.name) || col.not_cursor {
+        if crate::init::is_tombstone_stamp(&col.name) || col.not_cursor {
             continue;
         }
         if is_timestamp_type(&col.data_type) {
@@ -30,7 +30,7 @@ pub(super) fn cursor_candidates(info: &TableInfo) -> Vec<CursorCandidate> {
         if is_mutation_stamp(&col.name) {
             reasons.push(CursorCandidateReason::NameSuggestsUpdated);
             score += 40;
-        } else if super::is_creation_stamp(&col.name) {
+        } else if crate::init::is_creation_stamp(&col.name) {
             reasons.push(CursorCandidateReason::NameSuggestsCreated);
             score += 20;
         }
@@ -63,7 +63,7 @@ pub(super) fn suggest_cursor_fallback(info: &TableInfo) -> Option<String> {
     let primary = info
         .cursor_candidates()
         .into_iter()
-        .find(|c| !super::is_coarse_stamp_type(&c.data_type))?;
+        .find(|c| !crate::init::is_coarse_stamp_type(&c.data_type))?;
     if !primary.is_nullable {
         return None;
     }
@@ -73,7 +73,7 @@ pub(super) fn suggest_cursor_fallback(info: &TableInfo) -> Option<String> {
             !c.is_nullable
                 && !c.not_cursor
                 && is_timestamp_type(&c.data_type)
-                && !super::is_coarse_stamp_type(&c.data_type)
+                && !crate::init::is_coarse_stamp_type(&c.data_type)
                 && c.name != primary.column
         })
         .map(|c| c.name.clone())

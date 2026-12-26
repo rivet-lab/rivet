@@ -14,10 +14,12 @@ use crate::types::target::{BqType, ChType, SfType, TargetType};
 
 #[cfg(test)]
 mod tests {
+    use crate::load_tests::cdc;
+
     /// The re-baseline's tombstones: each live base row with no buffer row for its key, under its last values.
     #[test]
     fn the_rebaseline_tombstones_are_the_live_base_rows_the_buffer_does_not_hold() {
-        let sql = super::absent_as_deleted_sql(
+        let sql = cdc::absent_as_deleted_sql(
             &crate::bigquery::BigQuery,
             "p.d.t",
             "p.d.t__changes",

@@ -1,7 +1,7 @@
 //! Parser for column type override strings (`decimal(18,2)`, `timestamp_tz`, `json`) of the `columns:` map.
 
-use super::{RivetType, TimeUnit};
 use crate::error::Result;
+use crate::types::{RivetType, TimeUnit};
 
 /// Parse a user-supplied column type string into a [`RivetType`], case-insensitively.
 pub fn parse_type_str(s: &str) -> Result<RivetType> {
@@ -423,6 +423,8 @@ mod tests {
 
 #[cfg(test)]
 mod error_code_tests {
+    use crate::types::override_type;
+
     #[test]
     fn an_unparseable_override_type_is_refused_by_code_through_the_export_wrapper() {
         for s in [
@@ -432,11 +434,11 @@ mod error_code_tests {
             "decimal(x,1)",
             "decimal(5)",
         ] {
-            let err = super::parse_type_str(s).unwrap_err();
+            let err = override_type::parse_type_str(s).unwrap_err();
             crate::error::assert_coded(&err, "RIVET_CONFIG_COLUMN_OVERRIDE_TYPE_INVALID", 1);
         }
         let raw = std::collections::BTreeMap::from([("c".to_string(), "nope".to_string())]);
-        let err = super::parse_column_overrides(&raw, "orders").unwrap_err();
+        let err = override_type::parse_column_overrides(&raw, "orders").unwrap_err();
         crate::error::assert_coded(&err, "RIVET_CONFIG_COLUMN_OVERRIDE_TYPE_INVALID", 1);
         assert!(
             err.to_string()

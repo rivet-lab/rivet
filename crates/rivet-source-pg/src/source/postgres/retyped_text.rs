@@ -5,12 +5,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use postgres::Client;
 use postgres::types::Type;
 
-use super::pgoutput::{Cell, retyped_refusal};
-use super::retyped::{Asked, Cast, TypeNow, place, print_casts};
-use super::td_line::{Line, LineOp, RawColumn, split_qualified_ident, tokenize};
 use crate::connect::postgres::read_pinned_text;
 use crate::error::{Result, codes};
 use crate::source::cdc::ChangeEvent;
+use crate::source::postgres::pgoutput::{Cell, retyped_refusal};
+use crate::source::postgres::retyped::{Asked, Cast, TypeNow, place, print_casts};
+use crate::source::postgres::td_line::{Line, LineOp, RawColumn, split_qualified_ident, tokenize};
 use anyhow::OrCode as _;
 
 /// The columns of `$1`.`$2` as the catalog holds them, each with the label a log line gives its type.

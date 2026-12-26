@@ -1,9 +1,9 @@
 //! The override compatibility table: for one engine, may a `columns:` override retype a column it did not autodetect.
 
-use super::engine_types::EngineTypes;
-use super::kind::CommonKind;
-use super::{ColumnOverrides, RivetType, TimeUnit, TypeMapping};
 use crate::error::{Result, codes};
+use crate::types::engine_types::EngineTypes;
+use crate::types::kind::CommonKind;
+use crate::types::{ColumnOverrides, RivetType, TimeUnit, TypeMapping};
 
 /// The kind of a `RivetType` as an engine's override table reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,7 +221,7 @@ pub fn is_never_json_mapping(types: &dyn EngineTypes, m: &TypeMapping) -> bool {
         || (m.rivet_type == RivetType::Binary
             || types.is_never_json_bytes(&m.source_native_type, &m.rivet_type))
             && seeded!("json-override-skips-bytes-routing", false, true)
-        || m.delivery == super::Delivery::Text(super::TextForm::TimeBeyondDay)
+        || m.delivery == crate::types::Delivery::Text(crate::types::TextForm::TimeBeyondDay)
 }
 
 /// Whether the engine converts a column it autodetects as `src` (native type `native`) to the overridden `tgt`.
@@ -426,9 +426,9 @@ fn shared_refusal(
 
 #[cfg(test)]
 mod tests {
-    use super::super::engine_types::UnreadTypes;
     use super::*;
     use crate::engine::SourceType;
+    use crate::types::engine_types::UnreadTypes;
     use crate::types::kind::CommonKind;
 
     /// Only the columns whose target is text are named.

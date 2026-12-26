@@ -269,7 +269,7 @@ pub(super) fn mysql_schema_and_arrow_types(
     for col in columns {
         let native = mysql_native_type_name(col);
         let rivet = crate::types::resolve_column(
-            &super::MysqlEngine,
+            &crate::mysql::MysqlEngine,
             column_overrides,
             col.name_str().as_ref(),
             &native,
@@ -1462,7 +1462,7 @@ mod type_table;
 
 #[cfg(test)]
 mod time_parse_tests {
-    use super::parse_time_str_to_micros;
+    use crate::mysql::arrow_convert::parse_time_str_to_micros;
 
     /// `parse_time_str_to_micros` had NO direct test.
     #[test]
@@ -1490,7 +1490,7 @@ mod time_parse_tests {
 
 #[cfg(test)]
 mod scale_int_overflow_tests {
-    use super::{derive_decimal_ps, narrow, scale_int_to_i128};
+    use crate::mysql::arrow_convert::{derive_decimal_ps, narrow, scale_int_to_i128};
 
     #[test]
     fn negative_scale_is_rejected() {
@@ -1556,7 +1556,7 @@ mod scale_int_overflow_tests {
 
 #[cfg(test)]
 mod utf8_fast_path_tests {
-    use super::bytes_to_str;
+    use crate::mysql::arrow_convert::bytes_to_str;
 
     /// The simdutf8 fast path reads valid UTF-8 as `String::from_utf8_lossy` does and reads nothing else.
     #[test]
@@ -1578,7 +1578,7 @@ mod utf8_fast_path_tests {
 
 #[cfg(test)]
 mod int64_bytes_dispatch_tests {
-    use super::{int64_from_bytes, uint64_from_bytes};
+    use crate::mysql::arrow_convert::{int64_from_bytes, uint64_from_bytes};
 
     #[test]
     fn bit_bytes_decode_big_endian_even_when_ascii_digits() {
@@ -1641,8 +1641,9 @@ mod int64_bytes_dispatch_tests {
 
 #[cfg(test)]
 mod roast_mysql_bit_decode_tests {
-    use super::RivetType;
-    use super::{
+    use crate::mysql::arrow_convert;
+    use crate::mysql::arrow_convert::RivetType;
+    use crate::mysql::arrow_convert::{
         MysqlCellSource, TimeUnit, build_array, mysql_native_type_name, mysql_type_to_rivet,
     };
     use crate::types::TimeUnit as RivetTimeUnit;
@@ -1661,7 +1662,7 @@ mod roast_mysql_bit_decode_tests {
             ("datetime", utc()),
             ("timestamp", utc()),
         ] {
-            let m = super::mysql_mapping(&SourceColumn::simple("c", native, true), t);
+            let m = arrow_convert::mysql_mapping(&SourceColumn::simple("c", native, true), t);
             assert_eq!(m.fidelity, TypeFidelity::Compatible, "{native}");
         }
         for (native, t) in [
@@ -1672,7 +1673,7 @@ mod roast_mysql_bit_decode_tests {
         ] {
             let same =
                 TypeMapping::from_source(&SourceColumn::simple("c", native, true), t.clone());
-            let m = super::mysql_mapping(&SourceColumn::simple("c", native, true), t);
+            let m = arrow_convert::mysql_mapping(&SourceColumn::simple("c", native, true), t);
             assert_eq!(m.fidelity, same.fidelity, "{native}");
         }
     }
@@ -1698,7 +1699,7 @@ mod roast_mysql_bit_decode_tests {
         );
         let column = rows[0].columns_ref()[0].clone();
         let source = crate::types::SourceColumn::simple("c", mysql_native_type_name(&column), true);
-        let mapping = super::mysql_mapping(&source, mysql_type_to_rivet(&column));
+        let mapping = arrow_convert::mysql_mapping(&source, mysql_type_to_rivet(&column));
         assert_eq!(
             mapping.delivery,
             crate::types::Delivery::Text(crate::types::TextForm::TimeBeyondDay)
@@ -1750,7 +1751,9 @@ mod roast_mysql_bit_decode_tests {
     use mysql::prelude::Queryable;
     use mysql::{Conn, OptsBuilder, Value};
 
-    use super::{mysql_schema_and_arrow_types, nulled_dates, rows_to_record_batch_typed};
+    use crate::mysql::arrow_convert::{
+        mysql_schema_and_arrow_types, nulled_dates, rows_to_record_batch_typed,
+    };
     use crate::mysql::fake_server::{
         column_definition, handshake_greeting, lenc_bytes, read_packet, write_packet,
     };
@@ -3157,7 +3160,7 @@ mod roast_mysql_bit_decode_tests {
             Arc::from(vec![mysql::Column::new(ColumnType::MYSQL_TYPE_VAR_STRING)]);
         let flags = |text: &str| {
             let row = mysql_common::row::new_row(vec![Value::Bytes(text.into())], columns.clone());
-            super::build_flags(0, &[row], false, "c")
+            arrow_convert::build_flags(0, &[row], false, "c")
         };
         for (text, want) in [("0", false), ("1", true)] {
             let arr = flags(text).expect(text);
@@ -3302,7 +3305,7 @@ mod roast_mysql_bit_decode_tests {
             let rows = [mysql_common::row::new_row(vec![value], columns)];
             let is_bit = matches!(column_type, ColumnType::MYSQL_TYPE_BIT);
             let checksum = MysqlCellSource::plain(&rows).boolean(0, 0);
-            match super::build_flags(0, &rows, is_bit, "c") {
+            match arrow_convert::build_flags(0, &rows, is_bit, "c") {
                 Ok(arr) => {
                     let arr = arr
                         .as_any()
@@ -3328,10 +3331,12 @@ mod roast_mysql_bit_decode_tests {
 
 #[cfg(test)]
 mod error_code_tests {
+    use crate::mysql::arrow_convert;
+
     /// A value past the declared column width is refused as unrepresentable (exit 5).
     #[test]
     fn a_value_overflowing_its_declared_width_is_refused_by_code() {
-        let err = super::narrow::<i32>(1 << 40, "INT").unwrap_err();
+        let err = arrow_convert::narrow::<i32>(1 << 40, "INT").unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
     }
     /// A refused cell names the kind of value MySQL sent; NULL is not refused.
@@ -3345,11 +3350,11 @@ mod error_code_tests {
             (Value::Bytes(b"x".to_vec()), "MySQL sends text or bytes"),
             (Value::Double(1.0), "MySQL sends a DOUBLE"),
         ] {
-            let err = super::null_or_refuse("c", &DataType::Int32, Some(&v)).unwrap_err();
+            let err = arrow_convert::null_or_refuse("c", &DataType::Int32, Some(&v)).unwrap_err();
             crate::error::assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
             assert!(err.to_string().contains(kind), "{kind}: {err}");
         }
-        assert!(super::null_or_refuse("c", &DataType::Int32, Some(&Value::NULL)).is_ok());
+        assert!(arrow_convert::null_or_refuse("c", &DataType::Int32, Some(&Value::NULL)).is_ok());
     }
 }
 

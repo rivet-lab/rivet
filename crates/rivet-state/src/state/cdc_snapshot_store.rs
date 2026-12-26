@@ -1,14 +1,13 @@
 use crate::error::Result;
+use crate::state::cursor;
 use anyhow::OrCode as _;
 
-use super::{ProgressKey, StateStore};
 use crate::state::run_status_store::{RunScope, RunTable};
+use crate::state::{ProgressKey, StateStore};
 
 /// Whether `table` is none of the `captured` tables (a bare name may be the qualified one).
 pub fn joins_capture(captured: &[String], table: &str) -> bool {
-    captured
-        .iter()
-        .all(|c| super::cursor::streams_differ(c, table))
+    captured.iter().all(|c| cursor::streams_differ(c, table))
 }
 
 impl StateStore {

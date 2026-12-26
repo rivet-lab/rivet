@@ -5,11 +5,13 @@ use std::path::Path;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::IncrementalCursorMode;
-use super::cdc::CdcExportConfig;
-use super::destination::DestinationConfig;
-use super::format::{CompressionProfile, CompressionType, FormatType, ParquetConfig};
-use super::resolve::{parse_file_size, resolve_vars};
+use crate::config::IncrementalCursorMode;
+use crate::config::cdc::CdcExportConfig;
+use crate::config::destination::DestinationConfig;
+use crate::config::format;
+use crate::config::format::{CompressionProfile, CompressionType, FormatType, ParquetConfig};
+use crate::config::quantity;
+use crate::config::resolve::{parse_file_size, resolve_vars};
 use crate::tuning::TuningConfig;
 
 /// A keyset key: one column, or a composite primary key's columns in order.
@@ -141,11 +143,11 @@ impl VerifyMode {
     }
 
     /// Whether no validation can meet this mode on `destination`, whose listing carries no part MD5.
-    pub fn unmeetable_on(self, destination: super::DestinationType) -> bool {
+    pub fn unmeetable_on(self, destination: crate::config::DestinationType) -> bool {
         self.requires_content()
             && matches!(
                 destination,
-                super::DestinationType::Local | super::DestinationType::S3
+                crate::config::DestinationType::Local | crate::config::DestinationType::S3
             )
     }
 }
@@ -235,7 +237,7 @@ pub struct ExportConfig {
     /// Change-data-capture settings, required when `mode: cdc`. Reuses the
     /// export's `table`, `destination`, and `format`; carries only the
     /// CDC-specific knobs (resume checkpoint, per-engine stream params).
-    #[serde(default, deserialize_with = "super::cdc::read_cdc_block")]
+    #[serde(default, deserialize_with = "crate::config::cdc::read_cdc_block")]
     pub cdc: Option<CdcExportConfig>,
     pub cursor_column: Option<String>,
     /// Secondary column for [`IncrementalCursorMode::Coalesce`] only (see ADR-0007).
@@ -522,7 +524,7 @@ impl ExportConfig {
         if let Some(profile) = self.compression_profile {
             let explicit_codec =
                 (self.compression != CompressionType::default()).then_some(self.compression);
-            if let Some(msg) = super::format::compression_profile_override_warning(
+            if let Some(msg) = format::compression_profile_override_warning(
                 profile,
                 explicit_codec,
                 self.compression_level,
@@ -861,7 +863,7 @@ fn default_mode() -> ExportMode {
 }
 
 pub(crate) fn default_chunk_size() -> usize {
-    super::quantity::DEFAULT_COUNT
+    quantity::DEFAULT_COUNT
 }
 
 /// Whether `parallel` workers fan a read out: the one predicate behind every fan-out decision.
@@ -1426,7 +1428,7 @@ mod tests {
 
 #[cfg(test)]
 mod wrappable_query_tests {
-    use super::wrappable_query;
+    use crate::config::export::wrappable_query;
 
     #[test]
     fn wrappable_query_drops_the_semicolon_and_ends_a_trailing_comment() {

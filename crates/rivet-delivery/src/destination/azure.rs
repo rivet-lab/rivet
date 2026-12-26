@@ -3,9 +3,9 @@ use chrono::{DateTime, Utc};
 use opendal::Operator;
 use opendal::services::Azblob;
 
-use super::cloud::{CloudBackend, CloudDestination};
-use super::transport::through_rivet_http;
 use crate::config::{DestinationConfig, DestinationCredential};
+use crate::destination::cloud::{CloudBackend, CloudDestination};
+use crate::destination::transport::through_rivet_http;
 use crate::error::Result;
 
 /// Threshold under which a SAS token is considered "near expiry" and a warning is logged.

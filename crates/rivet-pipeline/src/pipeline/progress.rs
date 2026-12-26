@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 
-use super::ipc::{self, ChildEvent};
+use crate::pipeline::ipc::{self, ChildEvent};
 
 /// Chunk progress bar shown during chunked export runs.
 pub(crate) struct ChunkProgress {

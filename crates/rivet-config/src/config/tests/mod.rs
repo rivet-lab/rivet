@@ -13,7 +13,7 @@ mod source_state_key_authority;
 mod source_state_key_golden;
 mod validation;
 
-use super::*;
+use crate::config::*;
 
 const MINIMAL_YAML: &str = r#"
 source:
