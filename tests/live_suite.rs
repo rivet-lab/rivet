@@ -83,6 +83,8 @@ mod live_binary_to_string_override;
 mod live_catalog_hints;
 #[path = "live/live_cdc.rs"]
 mod live_cdc;
+#[path = "live/live_cdc_axis.rs"]
+mod live_cdc_axis;
 #[path = "live/live_cdc_backfill.rs"]
 mod live_cdc_backfill;
 #[path = "live/live_cdc_batch_values.rs"]

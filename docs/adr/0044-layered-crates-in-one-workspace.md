@@ -210,6 +210,7 @@ Each row is the lowest crate that holds the module's code dependencies and that 
 | `error.rs` | `rivet-core` | `categorize_source_error` and `source_error_hint` move in from `preflight`; the `#[cfg(test)]` `error::assert_coded` moves behind the testkit seam | crate table (*Decision*) | 1 |
 | `engine.rs` | `rivet-core` | none | crate table (`SourceType` and its pure methods) | 1 |
 | `change_order.rs` | `rivet-core` | moved from `source/cdc/order.rs` | code edges: none; read by `config/capability.rs` (layer 2) and by the target crates, which name no source module for it | ADR-0042 closing (2026-12-22) |
+| `durable.rs` | `rivet-core` | none | code edge `seeded`; read by the local destination (layer 5) and by the CDC position in `source/cdc/mod.rs` (layer 4) | 1 |
 | `scalar.rs` | `rivet-core` | none | crate table | 1 |
 | `secret.rs` | `rivet-core` | none | crate table (`Secret`); it uses `redact` and `url_text` (their rows) | 1 |
 | `sql.rs` | `rivet-core` | none | crate table (the SQL dialect); `sql/dialect.rs` imports `SourceType` from `engine` | 1 |

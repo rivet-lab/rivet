@@ -1494,6 +1494,40 @@ fn anchor_is_own(parallel_runner: bool, anchor_has_ranges: bool) -> bool {
     parallel_runner == anchor_has_ranges
 }
 
+/// Refuse to read in parallel over the interrupted run `rid` of a sequential `keyset_incremental` export, whose cursor moved past pages no manifest names.
+fn refuse_a_sequential_anchor(st: &StateStore, export_name: &str, rid: &str) -> Result<()> {
+    if st.has_keyset_ranges(export_name, rid, None)? {
+        return Ok(());
+    }
+    crate::rivet_bail!(
+        crate::error::codes::STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED,
+        "export '{export_name}': interrupted run {rid} was a sequential `keyset_incremental` \
+             run whose cursor already moved past pages no manifest names — a parallel run would \
+             seek past them and lose them. Re-run once with `parallel: 1` to finish run {rid}, \
+             then raise `parallel:`."
+    )
+}
+
+/// The refusal a run of `plan` meets over the interrupted keyset run its progress is anchored on, with nothing cleared.
+pub(super) fn refuse_unresumable_anchor(
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    progress: &crate::state::ProgressClaim<'_>,
+) -> Result<()> {
+    let kp = keyset_plan(plan)?;
+    let parallel = matches!(
+        crate::pipeline::unit_driver::runner_of(plan),
+        crate::pipeline::BatchRunner::KeysetParallel
+    );
+    if !kp.checkpoint || !kp.incremental || !parallel {
+        return Ok(());
+    }
+    match progress.resume_run_id()? {
+        Some(rid) => refuse_a_sequential_anchor(state, &plan.export_name, &rid),
+        None => Ok(()),
+    }
+}
+
 /// Whether the stored ranges of a crashed run cover its key span once and agree with the parts they logged (`with_parts`): numbered from 0, each starting where the one before it ends, open at both ends on a full pass, from `floor` on an incremental one.
 fn ranges_cover_the_span(
     ranges: &[crate::state::KeysetRangeRow],
@@ -1561,14 +1595,8 @@ fn resume_anchor(
     if own && whole {
         return Ok(Some(rid));
     }
-    if parallel_runner && incremental && !st.has_keyset_ranges(export_name, &rid, None)? {
-        crate::rivet_bail!(
-            crate::error::codes::STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED,
-            "export '{export_name}': interrupted run {rid} was a sequential `keyset_incremental` \
-             run whose cursor already moved past pages no manifest names — a parallel run would \
-             seek past them and lose them. Re-run once with `parallel: 1` to finish run {rid}, \
-             then raise `parallel:`."
-        );
+    if parallel_runner && incremental {
+        refuse_a_sequential_anchor(st, export_name, &rid)?;
     }
     let why = if own {
         "has stored key ranges that do not cover the whole table (the state was edited or damaged)"

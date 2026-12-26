@@ -272,10 +272,25 @@ pub(super) fn refuse_a_cursor_past_the_manifest(
     plan: &ResolvedRunPlan,
     progress: &crate::state::ProgressClaim<'_>,
 ) -> Result<()> {
+    refuse_past_the_manifest(plan, continued_cursor(progress)?)
+}
+
+/// The stored cursor a clean run of `progress` goes on from, `None` when it continues an interrupted run or none is stored.
+pub(super) fn continued_cursor(
+    progress: &crate::state::ProgressClaim<'_>,
+) -> Result<Option<String>> {
     if !progress.key().continues_high_water || progress.resume_run_id()?.is_some() {
-        return Ok(());
+        return Ok(None);
     }
-    let Some(stored) = progress.cursor()?.last_cursor_value else {
+    Ok(progress.cursor()?.last_cursor_value)
+}
+
+/// Refuse to go on from `stored` when it is past what the destination's last success manifest names.
+pub(super) fn refuse_past_the_manifest(
+    plan: &ResolvedRunPlan,
+    stored: Option<String>,
+) -> Result<()> {
+    let Some(stored) = stored else {
         return Ok(());
     };
     let export = &plan.export_name;
