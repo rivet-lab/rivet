@@ -986,7 +986,7 @@ pub fn active_run_note(active_runs: usize, prefix: &str) -> Option<String> {
 
 impl LoadCtx<'_> {
     /// Best-effort ledger write — a state-DB failure warns but never fails a load.
-    pub fn record(&self, source_run_ids: &[String], rows_loaded: i64, status: &str) {
+    pub fn record(&self, source_run_ids: &[String], rows_loaded: u64, status: &str) {
         if let Err(e) = self.try_record(source_run_ids, rows_loaded, status) {
             eprintln!(
                 "  warning: load ledger write failed (load itself proceeded): {}",
@@ -996,7 +996,7 @@ impl LoadCtx<'_> {
     }
 
     /// One ledger row; the error is the caller's to judge.
-    fn try_record(&self, source_run_ids: &[String], rows_loaded: i64, status: &str) -> Result<()> {
+    fn try_record(&self, source_run_ids: &[String], rows_loaded: u64, status: &str) -> Result<()> {
         let Some(s) = self.state else { return Ok(()) };
         let Some(mut active) = writers_at_record(
             self.state,
@@ -1026,7 +1026,7 @@ impl LoadCtx<'_> {
             warehouse: self.warehouse.to_string(),
             mode: self.mode.ledger_str().to_string(),
             source_run_ids: source_run_ids.to_vec(),
-            rows_loaded,
+            rows_loaded: i64::try_from(rows_loaded)?,
             status: status.to_string(),
             finished_at: chrono::Utc::now().to_rfc3339(),
         };
@@ -1052,7 +1052,7 @@ impl LoadCtx<'_> {
         self.record(run_ids, 0, LoadStatus::Failed.as_str());
     }
     /// The load appended/loaded `rows` from `run_ids`.
-    pub fn record_success(&self, run_ids: &[String], rows: i64) {
+    pub fn record_success(&self, run_ids: &[String], rows: u64) {
         self.record(run_ids, rows, LoadStatus::Success.as_str());
     }
 }
@@ -1229,7 +1229,7 @@ pub fn execute_load<R>(
     };
     let remaining = remaining_run_ids(&inputs.source_run_ids, &legs.consumed);
     if closing_record_applies(&remaining, &legs.consumed) {
-        ctx.record_success(&remaining, i64::try_from(rows).unwrap_or(i64::MAX));
+        ctx.record_success(&remaining, rows);
     }
     job.journal
         .consumed(inputs.uris.len(), inputs.source_run_ids.len(), rows);
@@ -1487,8 +1487,7 @@ pub struct LegLedger<'a> {
 impl LegLedger<'_> {
     /// Record `run_ids` as loaded with `rows`, ahead of the load's closing record.
     fn landed(&mut self, run_ids: &[String], rows: u64) {
-        self.ctx
-            .record_success(run_ids, i64::try_from(rows).unwrap_or(i64::MAX));
+        self.ctx.record_success(run_ids, rows);
         self.consumed.extend(run_ids.iter().cloned());
     }
 }
