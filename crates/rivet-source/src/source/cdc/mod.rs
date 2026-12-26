@@ -209,13 +209,14 @@ impl Position {
         }
     }
 
-    /// Persist atomically (temp file + rename) so a crash never leaves a torn checkpoint that would resume from a corrupt position.
+    /// Persist atomically and durably (temp file, sync, rename) so neither a crash nor a power loss leaves a torn checkpoint or none.
     pub fn save(&self, path: &Path) -> Result<()> {
         use anyhow::Context as _;
+        use std::io::Write as _;
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent)
+            crate::durable::create_dir_all(parent)
                 .or_code(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED)
                 .with_context(|| format!("creating checkpoint directory '{}'", parent.display()))?;
         }
@@ -224,13 +225,12 @@ impl Position {
             .map(|d| d.subsec_nanos())
             .unwrap_or(0);
         let tmp = path.with_extension(format!("tmp.{}.{nanos:x}", std::process::id()));
-        std::fs::write(
-            &tmp,
-            serde_json::to_vec(&self.0).or_code(&codes::INTERNAL_SOURCE_INVARIANT)?,
-        )
-        .or_code(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED)
-        .with_context(|| format!("writing checkpoint '{}'", path.display()))?;
-        std::fs::rename(&tmp, path)
+        let bytes = serde_json::to_vec(&self.0).or_code(&codes::INTERNAL_SOURCE_INVARIANT)?;
+        let staged = std::fs::File::create(&tmp)
+            .and_then(|mut f| f.write_all(&bytes).map(|()| f))
+            .or_code(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED)
+            .with_context(|| format!("writing checkpoint '{}'", path.display()))?;
+        crate::durable::publish(&staged, &tmp, path)
             .or_code(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED)
             .with_context(|| format!("committing checkpoint '{}'", path.display()))?;
         Ok(())
@@ -2493,6 +2493,22 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// The source is told of a position only after the disk holds it.
+    #[test]
+    fn a_saved_checkpoint_is_on_the_disk_when_save_returns() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("o.ckpt");
+        let pos = Position::new(serde_json::json!({"lsn": "0/10"}));
+        let steps = crate::durable::steps_of(|| pos.save(&path).unwrap());
+        let [bytes, name, names] = &steps[..] else {
+            panic!("{steps:?}");
+        };
+        assert_eq!(bytes.0, "sync");
+        assert_ne!(bytes.1, path, "the bytes are synced before the rename");
+        assert_eq!(name, &("rename", path.clone()));
+        assert_eq!(names, &("sync", d.path().to_path_buf()));
     }
 
     #[test]

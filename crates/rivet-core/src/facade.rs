@@ -13,6 +13,11 @@ pub mod change_order {
         clickhouse_legacy_refusal, clickhouse_version_expr, key,
     };
 }
+pub mod durable {
+    #[cfg(any(test, feature = "testkit"))]
+    pub use crate::durable::steps_of;
+    pub use crate::durable::{create_dir_all, publish};
+}
 pub mod engine {
     pub use crate::engine::SourceType;
     pub use crate::{enum_with_all, enum_with_variant_names};

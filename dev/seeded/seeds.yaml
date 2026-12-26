@@ -4366,6 +4366,22 @@ seeds:
         cells: ["a_stopped_export_leaves_no_debris_and_an_equal_rerun_mongo", "lib:a_staging_file_nobody_holds_is_swept_before_the_first_write"]
       oracle:
         cells: ["a_stopped_export_leaves_no_debris_and_an_equal_rerun_oracle", "lib:a_staging_file_nobody_holds_is_swept_before_the_first_write"]
+  - name: published-file-not-synced
+    class: "a local part, manifest or CDC checkpoint is renamed into place without a sync, while the cursor or position stored after it is durable: a power loss leaves an empty part and the next run continues past its rows at exit 0"
+    history: "2026-12-26 - found by reading the code, then run on main 8b8f2dd: ext4 and xfs stopped without writing their caches after a run, 100 of 300 rows lost on all five engines, mode cdc and mode incremental"
+    scope: source
+    switch: published-file-not-synced
+    engines:
+      postgres:
+        cells: ["lib:a_published_file_is_synced_before_its_name_and_its_name_after", "lib:a_write_returns_after_the_disk_holds_the_file_and_its_name", "lib:a_saved_checkpoint_is_on_the_disk_when_save_returns"]
+      mysql:
+        cells: ["lib:a_published_file_is_synced_before_its_name_and_its_name_after", "lib:a_write_returns_after_the_disk_holds_the_file_and_its_name", "lib:a_saved_checkpoint_is_on_the_disk_when_save_returns"]
+      mssql:
+        cells: ["lib:a_published_file_is_synced_before_its_name_and_its_name_after", "lib:a_write_returns_after_the_disk_holds_the_file_and_its_name", "lib:a_saved_checkpoint_is_on_the_disk_when_save_returns"]
+      mongo:
+        cells: ["lib:a_published_file_is_synced_before_its_name_and_its_name_after", "lib:a_write_returns_after_the_disk_holds_the_file_and_its_name", "lib:a_saved_checkpoint_is_on_the_disk_when_save_returns"]
+      oracle:
+        cells: ["lib:a_published_file_is_synced_before_its_name_and_its_name_after", "lib:a_write_returns_after_the_disk_holds_the_file_and_its_name", "lib:a_saved_checkpoint_is_on_the_disk_when_save_returns"]
   - name: dead-snapshot-parts-kept
     class: "a `mode: full` run that died after publishing a part leaves the part in the destination, and the next run delivers every row again beside it"
     history: "2026-12-08 - open defect (matrix cell no_debris_after_stop, rows:duplicate: the re-run holds 80 rows for 40 source ids, a known red since 2026-11-10); fixed by the run that proves the dead one dead removing its parts before it writes"

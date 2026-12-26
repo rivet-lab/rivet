@@ -51,6 +51,7 @@ mach2 = "0.6"
 anyhow = { workspace = true, features = ["uncoded"] }
 mysql_common = { version = "0.37", default-features = false, features = ["binlog"] }
 proptest = "1"
+tempfile = "3"
 rivet-env = { workspace = true, features = ["testkit"] }
 rustix = { version = "1.1", default-features = false, features = ["std", "process", "system", "time"] }
 

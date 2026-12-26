@@ -39,6 +39,7 @@ const LAYERS: &[(&str, &str)] = &[
         "loopback stub listeners that end with the test thread that bound them",
     ),
     ("scalar", "source scalar text parsed into typed bounds"),
+    ("durable", "files that outlive a power loss"),
     ("resource", "process memory sampling and limits"),
     ("workers", "the bounded executor every pool runs on"),
     (
