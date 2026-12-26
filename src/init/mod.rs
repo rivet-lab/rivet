@@ -11,7 +11,7 @@ pub(crate) use artifact::{
 };
 
 use crate::error::Result;
-pub use crate::source::init::TableFilter;
+pub(crate) use crate::source::init::TableFilter;
 pub(crate) use crate::source::init::is_coarse_stamp_type;
 pub(crate) use crate::source::init::{ColumnInfo, TableInfo};
 use crate::source::init::{is_integer_type, is_timestamp_type};
@@ -364,7 +364,7 @@ pub(super) fn source_type_of(source_url: &str) -> Result<crate::config::SourceTy
 
 /// Output format for `rivet init` (Epic B).
 #[derive(Debug, Clone, Copy)]
-pub enum InitFormat {
+pub(crate) enum InitFormat {
     /// YAML scaffold (default — backward compatible).
     Yaml,
     /// JSON discovery artifact for machine consumers (`rivet init --discover`).
@@ -373,7 +373,7 @@ pub enum InitFormat {
 
 /// Optional cloud destination for YAML scaffolds (`--gcs-bucket` / `--s3-bucket` on `rivet init`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct InitYamlDestination {
+pub(crate) struct InitYamlDestination {
     pub gcs_bucket: Option<String>,
     /// If set, scaffold includes `credentials_file:`; if `None`, use ADC (no key line in YAML).
     pub gcs_credentials_file: Option<String>,
@@ -396,7 +396,7 @@ pub struct InitYamlDestination {
 
 /// The Azure Blob container a scaffold stages in, its storage account, and an explicit endpoint (Azurite's `http://127.0.0.1:10000/devstoreaccount1`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct InitAzureTarget {
+pub(crate) struct InitAzureTarget {
     pub container: String,
     pub account: String,
     pub endpoint: Option<String>,
@@ -404,7 +404,7 @@ pub struct InitAzureTarget {
 
 /// The values a Snowflake `load:` block needs — every one but the role is required by the loader.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct InitSnowflakeTarget {
+pub(crate) struct InitSnowflakeTarget {
     /// The account identifier: `myorg-myaccount`, or a locator such as `xy12345.us-east-1`.
     pub account: String,
     pub user: String,
@@ -443,7 +443,7 @@ impl InitYamlDestination {
         }
     }
 
-    pub fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         let buckets = [
             self.gcs_bucket.is_some(),
             self.s3_bucket.is_some(),
@@ -466,7 +466,7 @@ impl InitYamlDestination {
 
 /// Entry point for `rivet init`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SourceProvenance {
+pub(crate) enum SourceProvenance {
     /// `--source <url>`: typed inline.
     Inline,
     /// `--source-env <NAME>`: write `url_env: NAME`.
@@ -476,7 +476,7 @@ pub enum SourceProvenance {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn init(
+pub(crate) fn init(
     source_url: &str,
     provenance: &SourceProvenance,
     table: Option<&str>,
