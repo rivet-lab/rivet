@@ -2831,10 +2831,12 @@ fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
         let next = std::cell::RefCell::new(&mut s);
         rs.roll_the_oplog(&|| {
             both_outputs_drain(&next.borrow().rig, &printed, 0);
+            let mut tick = 0;
             let path = open.cdc_source_url().rsplit('/').next().unwrap();
             let other = MongoTest::connect(rs.port, path.split('?').next().unwrap());
             let at = a_continuous_run_ends_over_a_silent_table(&open, || {
-                other.insert_many("oc_busy", vec![mongodb::bson::doc! { "v": 1 }]);
+                tick += 1;
+                other.append_int_id("oc_busy", tick, 1);
             });
             next.borrow_mut().insert(4);
             moved_to.set(at).unwrap();
@@ -2893,11 +2895,13 @@ fn mysql_binlogs_purged_past_the_checkpoint(after_a_changes_run: bool) {
         crate::live_cdc_replica::ensure_replication();
     }
     let table = unique_name("oc_purge");
-    let _table = ReplicatedTable(table.clone());
-    p.query_drop(format!(
-        "CREATE TABLE {table} (id BIGINT PRIMARY KEY, v BIGINT)"
-    ))
-    .unwrap();
+    let tables = [table.clone(), format!("{table}_busy")].map(ReplicatedTable);
+    for ReplicatedTable(name) in &tables {
+        p.query_drop(format!(
+            "CREATE TABLE {name} (id BIGINT PRIMARY KEY, v BIGINT)"
+        ))
+        .unwrap();
+    }
     let mut seen = 0;
     let mut write = |p: &mut mysql::Conn, r: &mut mysql::Conn, id: i64| {
         p.query_drop(format!("INSERT INTO {table} VALUES ({id}, {id})"))
@@ -2939,21 +2943,15 @@ fn mysql_binlogs_purged_past_the_checkpoint(after_a_changes_run: bool) {
         write(&mut p, &mut r, 2);
         drain(1);
         let mut moved_to = String::new();
-        let busy = ReplicatedTable(format!("{table}_busy"));
-        p.query_drop(format!(
-            "CREATE TABLE {} (id BIGINT PRIMARY KEY, v BIGINT)",
-            busy.0
-        ))
-        .unwrap();
-        let busy_write = format!(
-            "INSERT INTO {} VALUES (1, 1) ON DUPLICATE KEY UPDATE v = v + 1",
-            busy.0
-        );
         purge(&mut r, &mut |r| {
             drain(0);
             let mut other = mysql::Conn::new(REPLICA_PRIMARY).unwrap();
+            let mut tick = 0;
             moved_to = a_continuous_run_ends_over_a_silent_table(&open, || {
-                other.query_drop(&busy_write).unwrap();
+                tick += 1;
+                other
+                    .query_drop(format!("REPLACE INTO {} VALUES (1, {tick})", tables[1].0))
+                    .unwrap();
             });
             write(&mut p, r, 4);
         });
