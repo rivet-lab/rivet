@@ -5922,7 +5922,7 @@ seeds:
       mssql:
         cells:
           - a_sql_server_computed_column_loads_as_the_source_has_it
-          - a_computed_column_is_refused_without_its_formula_and_delivered_after_the_printed_grant
+          - a_stream_its_login_may_not_read_is_refused_by_every_command_mssql
           - "lib:only_a_table_with_a_computed_column_is_polled_by_name"
       postgres:
         na: "no change table: a stored generated column is sent in the row image or read through test_decoding, a separate defect"

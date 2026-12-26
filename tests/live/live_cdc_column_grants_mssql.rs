@@ -460,10 +460,8 @@ fn a_login_that_may_read_every_column_delivers_every_column_under_the_policy_mss
     );
 }
 
-/// Under the policy a computed column whose formula reads a column the instance leaves out is refused by `check` and `run` before a baseline, never delivered as NULL.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_computed_column_over_a_column_left_out_of_the_capture_is_refused() {
+/// Under the policy a computed column whose formula reads a column the instance leaves out is refused by `check`, `doctor` and `run` before a baseline, never delivered as NULL.
+pub(crate) fn a_computed_column_over_a_column_left_out_of_the_capture_is_refused() {
     let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = seeded_table("cg_over");
     mssql_cdc_exec(&format!(
@@ -484,7 +482,7 @@ fn a_computed_column_over_a_column_left_out_of_the_capture_is_refused() {
         .source_url(&user.url())
         .cdc("initial: snapshot")
         .source_line("columns_from: grants");
-    for out in [rig.cli(&["check"]), rig.run()] {
+    for out in [rig.cli(&["check"]), rig.cli(&["doctor"]), rig.run()] {
         assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
         let said = said_by(&out);
         assert!(
@@ -498,10 +496,9 @@ fn a_computed_column_over_a_column_left_out_of_the_capture_is_refused() {
     );
 }
 
-/// A login that may not see the formula of a computed column is refused by `check` and by `run`, before a baseline, with the grant that lets the stream deliver the value.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_computed_column_is_refused_without_its_formula_and_delivered_after_the_printed_grant() {
+/// A login that may not see the formula of a computed column is refused by `check`, `doctor` and `run`, before a baseline, with the grant that lets the stream deliver the value.
+pub(crate) fn a_computed_column_is_refused_without_its_formula_and_delivered_after_the_printed_grant()
+ {
     let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = seeded_table("cg_comp");
     mssql_cdc_exec(&format!("ALTER TABLE dbo.{table} ADD twice AS (id * 2)"));
@@ -524,7 +521,9 @@ fn a_computed_column_is_refused_without_its_formula_and_delivered_after_the_prin
             "{denied}: {said}"
         );
     };
-    refused(&rig.cli(&["check"]), "check");
+    for command in ["check", "doctor"] {
+        refused(&rig.cli(&[command]), command);
+    }
     refused(&rig.run(), "run");
     let changes_only = Rig::mssql_cdc(&table, &ci).source_url(&user.url());
     let on_table = format!("VIEW DEFINITION ON dbo.{table}");
