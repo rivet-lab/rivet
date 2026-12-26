@@ -379,7 +379,7 @@ pub(super) fn build_metric_row(
     tuning_class: &str,
 ) -> Result<crate::state::MetricRow> {
     let rows = |chunk_size: usize| {
-        i64::try_from(chunk_size).map_err(|_| {
+        i64::try_from(chunk_size).map_err(|_too_big| {
             crate::error::coded(
                 crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
                 format!("chunk_size {chunk_size} is past the largest count a run record holds"),
