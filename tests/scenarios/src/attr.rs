@@ -5688,6 +5688,18 @@ define_scenarios! {
             stem: "repair_settles_a_failed_run_reconcile",
         }),
     };
+    ContractRepairOwedUntilListed => {
+        matrix: OperatorContract,
+        id: "repair_owed_until_listed",
+        what: "a `repair --execute` that cannot update `manifest.json` leaves its chunk owed: `reconcile` still flags it and the repair run again lists what the source holds; MongoDB has no range chunks to repair",
+        codes: &[codes::DEST_CONTROL_ARTIFACT_INVALID],
+        needs: &[Capability::RangeSplit],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_repair_the_manifest_does_not_name_is_still_owed",
+            stem: "a_repair_the_manifest_does_not_name_is_still_owed",
+        }),
+    };
     ContractCdcBaselineUnderReconcile => {
         matrix: OperatorContract,
         id: "cdc_baseline_under_reconcile",

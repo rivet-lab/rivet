@@ -3660,6 +3660,47 @@ fn repair_settles_a_failed_run_reconcile(kind: SourceType) {
     );
 }
 
+/// A `repair --execute` that could not update `manifest.json` leaves its chunk owed: `reconcile` still flags it, and the repair run again lists what the source holds.
+fn a_repair_the_manifest_does_not_name_is_still_owed(kind: SourceType) {
+    let e = sql(kind);
+    let (table, _guard) = range_table(e, "oc_repair_owed", 40);
+    let rig = e
+        .rig(&table)
+        .mode("chunked")
+        .export_line("chunk_column: id")
+        .export_line("chunk_size: 20")
+        .export_line("chunk_checkpoint: true");
+    rig.run_ok();
+    e.exec(&format!("DELETE FROM {table} WHERE {} = 5", e.col("id")));
+    let cli = |args: &[&str]| rig.cli(&[args, &["--export", rig.export_name()]].concat());
+    let manifest = rig.out_dir().join("manifest.json");
+    let whole = std::fs::read(&manifest).expect("a manifest");
+    std::fs::write(&manifest, b"{not a manifest").expect("damage the manifest");
+    let refused = cli(&["repair", "--execute"]);
+    std::fs::write(&manifest, whole).expect("restore the manifest");
+    let said = text(&refused);
+    assert_eq!(refused.status.code(), Some(5), "{said}");
+    for (step, args, code) in [
+        ("reconcile still flags the chunk", &["reconcile"][..], 3),
+        ("the repair run again", &["repair", "--execute"], 0),
+        ("reconcile after it", &["reconcile"], 0),
+    ] {
+        let out = cli(args);
+        assert_eq!(out.status.code(), Some(code), "{step}:\n{}", text(&out));
+    }
+    for want in [
+        "[RIVET_DEST_CONTROL_ARTIFACT_INVALID]",
+        "run `rivet repair --execute` again",
+    ] {
+        assert!(said.contains(want), "{want} in\n{said}");
+    }
+    assert_eq!(
+        ids_of(&rig.read_declared_parts()),
+        (1..=40).filter(|id| *id != 5).collect::<Vec<_>>(),
+        "the listed parts hold every source row once"
+    );
+}
+
 /// The export line that makes a run log its first batch at debug level.
 const LOGS_ITS_FIRST_BATCH: &str = "parquet: {row_group_strategy: auto}";
 
@@ -8363,6 +8404,35 @@ fn repair_settles_a_failed_run_reconcile_mssql() {
 fn repair_settles_a_failed_run_reconcile_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     repair_settles_a_failed_run_reconcile(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_the_manifest_does_not_name_is_still_owed_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_repair_the_manifest_does_not_name_is_still_owed(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_the_manifest_does_not_name_is_still_owed_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_repair_the_manifest_does_not_name_is_still_owed(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_the_manifest_does_not_name_is_still_owed_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_repair_the_manifest_does_not_name_is_still_owed(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_the_manifest_does_not_name_is_still_owed_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_repair_the_manifest_does_not_name_is_still_owed(SourceType::Oracle)
 }
 
 #[test]
