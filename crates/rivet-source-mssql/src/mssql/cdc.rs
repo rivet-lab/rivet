@@ -189,11 +189,14 @@ fn seen_types(sets: &[Vec<Row>], relation: &Relation) -> Result<Types> {
     ))
 }
 
-/// What the server answered, `None` when the login may not ask it; any other failure stays one, with the setup hint.
-fn unless_denied<T>(asked: tiberius::Result<T>) -> Result<Option<T>> {
+/// What the server answered, `None` when `code` reads its error as a right the login lacks; any other failure stays one, with the setup hint.
+fn unless_denied<T, E: Into<anyhow::Error>>(
+    asked: std::result::Result<T, E>,
+    code: impl Fn(&E) -> Option<u32>,
+) -> Result<Option<T>> {
     match asked {
         Ok(answer) => Ok(Some(answer)),
-        Err(e) if is_denied(e.code()) => Ok(None),
+        Err(e) if is_denied(code(&e)) => Ok(None),
         Err(e) => Err(with_setup_hint(e.into(), MSSQL_CDC_HINT)),
     }
 }
@@ -201,7 +204,8 @@ fn unless_denied<T>(asked: tiberius::Result<T>) -> Result<Option<T>> {
 /// Refuse computed columns the login may not ask the server for; a login that may not read the capture catalog has none.
 fn refuse_uncomputable(session: &mut Session, relation: &Relation) -> Result<()> {
     let ci = &relation.capture_instance;
-    let Some(sets) = unless_denied(session.sets(&types_sql(ci)))? else {
+    let Some(sets) = unless_denied(session.sets(&types_sql(ci)), tiberius::error::Error::code)?
+    else {
         return refuse_unlisted_computed(session, relation);
     };
     let types = seen_types(&sets, relation)?;
@@ -1207,7 +1211,7 @@ impl MssqlChangeStream {
             return Ok(None);
         }
         let sql = types_sql(&self.relation.capture_instance);
-        match unless_denied(self.session.sets(&sql))? {
+        match unless_denied(self.session.sets(&sql), tiberius::error::Error::code)? {
             Some(sets) => {
                 let types = seen_types(&sets, &self.relation)?;
                 if !types.is_empty() {
@@ -2389,10 +2393,14 @@ mod computed_read_tests {
     /// Only the server's refusal of the right to ask is no answer; a failed read stays a failure.
     #[test]
     fn a_failed_catalog_read_is_not_a_missing_right() {
-        assert_eq!(unless_denied(Ok(7)).unwrap(), Some(7));
-        let cut: tiberius::Result<i32> = Err(Error::Protocol("cut short".into()));
-        let said = format!("{:#}", unless_denied(cut).unwrap_err());
-        assert!(said.contains("cut short"), "{said}");
+        let ask = |asked: Result<i32, Error>, code: Option<u32>| unless_denied(asked, |_| code);
+        let failed = || Err(Error::Protocol("cut short".into()));
+        assert_eq!(ask(Ok(7), None).unwrap(), Some(7));
+        assert_eq!(ask(failed(), Some(229)).unwrap(), None);
+        for code in [None, Some(1205)] {
+            let said = format!("{:#}", ask(failed(), code).unwrap_err());
+            assert!(said.contains("cut short"), "{code:?}: {said}");
+        }
     }
 
     /// The formulas are blamed only for a lasting failure that the same read without them does not have.
