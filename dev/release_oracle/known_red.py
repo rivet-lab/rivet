@@ -547,7 +547,7 @@ def nightly_classes(entries: tuple[KnownRed, ...] | None = None) -> dict[str, Kn
 
 
 def lane_of(key: str, island: re.Pattern[str]) -> str:
-    """The run that grades a failure message: the nightly workflow for a `nightly[...]` class, the weekly island for what the gate table's measured stages print (`island`) and the full tier, the offline CLI test for the offline tier, else the per-run gate."""
+    """The run that grades a failure message: the nightly workflow for a `nightly[...]` class, the weekly island for what the gate table's measured stages print (`island`), the offline CLI test for the offline tier, else the per-run gate."""
     if _NIGHTLY_KEY.match(key):
         return NIGHTLY
     if island.search(key):

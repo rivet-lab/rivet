@@ -49,7 +49,7 @@ from .core import DEVBOX, cleared_rivet_env, GATE_FAILURES, HALVES, HOSTED, Ledg
 from ..pytools.release import CANONICAL_CONFIG, ISLAND_GATE, binary_is_tree
 from ..pytools.shell import find_keg_tools, loopback_publish, mysql_client
 from . import seed_charset, typed_seed
-from .halves import LIVE_DEVBOX_STAGE, LIVE_HOSTED_STAGE, half_seeds, parse_live_shard, stage_half
+from .halves import FULL_TIER, LIVE_DEVBOX_STAGE, LIVE_HOSTED_STAGE, half_seeds, parse_live_shard, stage_half, stage_slices
 from . import (
     bigquery,
     blessed_flow,
@@ -1030,9 +1030,13 @@ def _halves_self_test() -> None:
             f"the halves drop a stage: {sorted(set(per_run) - set(cuts[HOSTED]) - set(cuts[DEVBOX]))}"
         assert all(cuts[h] == [n for n in per_run if n in cuts[h]] for h in HALVES), "a half does not keep the table's order"
         slices = [[st.name for st in selected_stages(parse_args([*argv, "--half", HOSTED, "--live-shard", f"{i}/3"]), table)] for i in range(4)]
-        assert sorted(slices[0] + slices[1]) == sorted(cuts[HOSTED]), "slice 0 and a live slice do not re-form the hosted half"
-        assert slices[0] == [n for n in cuts[HOSTED] if n != LIVE_HOSTED_STAGE] and all(sl == [LIVE_HOSTED_STAGE] for sl in slices[1:]), \
-            "slice 0 is every hosted stage but the live modules and each other slice is the live modules alone"
+        assert all(LIVE_HOSTED_STAGE in sl for sl in slices[1:]), "a live slice runs no live modules"
+        assert sorted([LIVE_HOSTED_STAGE, *(n for sl in slices for n in sl if n != LIVE_HOSTED_STAGE)]) == sorted(cuts[HOSTED]), \
+            "the slices do not re-form the hosted half, each stage but the live modules in exactly one"
+        full = [n for n in cuts[HOSTED] if n.startswith(FULL_TIER)]
+        assert full == [FULL_TIER + e for e in property_no_silent_null.STAND], f"the full no-silent-null tier lost an engine: {full}"
+        assert slices[0] == [n for n in cuts[HOSTED] if n != LIVE_HOSTED_STAGE and n not in full], \
+            "slice 0 is not every hosted stage but the live modules and the full no-silent-null tier"
         if not argv:
             assert stage_names() == per_run and stage_names(["--half", HOSTED]) == cuts[HOSTED] and stage_names(["--half", DEVBOX]) == cuts[DEVBOX], \
                 "stage_names, which the two-halves tag reads, is not the cut a run makes"
@@ -2008,18 +2012,19 @@ def _self_test() -> int:
     cloud_red = cloud_legs.ledger_message("check_equals_run_cloud", "cloud", "CHECK_RUN_SPLIT", [])
     island = island_keys(gate_stages(parse_args([])))
     assert [kr.lane_of(m, island) for m in (smoke_red, full_red, offline_red, cloud_red, "no_silent_null_cdc[mysql]: X")] == \
-        [kr.GATE, kr.ISLAND, kr.OFFLINE, kr.GATE, kr.GATE], "a tier tag names the run that grades it"
+        [kr.GATE, kr.GATE, kr.OFFLINE, kr.GATE, kr.GATE], "a tier tag names the run that grades it"
     kr.KNOWN_RED = (kr.KnownRed(kr.RedKey.parse(full_red), kr.Cause.PRODUCT, "self-test", "2099-01-01", kr._dt.date(2026, 1, 1)), kr.KnownRed(kr.RedKey.parse(smoke_red), kr.Cause.PRODUCT, "self-test", "2099-01-01", kr._dt.date(2026, 1, 1)),
                     kr.KnownRed(kr.RedKey.parse(offline_red), kr.Cause.PRODUCT, "self-test", "2099-01-01", kr._dt.date(2026, 1, 1), alt=(kr.RedKey.parse(cloud_red),)))
     gate_run, island_run = Ledger(colour=False), Ledger(colour=False)
     gate_run.failed("-", "-", "s", "-", cloud_red)
     gate_run.failed("-", "-", "s", "-", smoke_red)
+    gate_run.passed("mysql", "-", "no_silent_null", "-", property_no_silent_null.label("mysql", "full", "no_silent_null") + ": 9 cells graded")
     gate_run.close_known_red(kr.GATE, island)
-    assert not gate_run.red and gate_run.cells[0].status is Status.KNOWN, "the gate owes smoke and cloud, never full or offline"
-    island_run.passed("mysql", "-", "no_silent_null", "-", property_no_silent_null.label("mysql", "full", "no_silent_null") + ": 9 cells graded")
+    assert gate_run.cells[0].status is Status.KNOWN, "the gate owes smoke and cloud"
     island_run.close_known_red(kr.ISLAND, island)
-    assert [c.detail for c in island_run.cells if c.scenario == "known_red"] == [
-        f"known-red entry `{full_red}` matched no failure: its cell PASSED this run — it is fixed; remove it from dev/release_oracle/known_red.py"], "the island owes exactly the full tier"
+    assert not [c for c in island_run.cells if c.scenario == "known_red"], "the island owes no tier of the property"
+    assert [c.detail for c in gate_run.cells if c.scenario == "known_red" and c.status is Status.FAIL] == [
+        f"known-red entry `{full_red}` matched no failure: its cell PASSED this run — it is fixed; remove it from dev/release_oracle/known_red.py"], "the gate owes the full tier, never offline"
     kr.KNOWN_RED = real_reds
     from . import core as _c
     saved_env, saved_bless = dict(os.environ), dict(_c._BLESSING)
@@ -2230,7 +2235,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
              "there) and record a `release-oracle-full-<half>` verdict line; no --half is the whole gate and its `release-oracle-full` line.")
     ap.add_argument(
         "--live-shard", default="", metavar="i/n",
-        help="with `--half hosted`: i=0 runs every hosted stage but the live modules, 1<=i<=n runs the i-th of n slices of the live modules alone; "
+        help="with `--half hosted`: 1<=i<=n runs the i-th of n slices of the live modules and of the full no-silent-null tier, i=0 every other hosted stage; "
              "each slice writes a `release-oracle-full-hosted-shard` line, never the half's own")
     ap.add_argument("--list-stages", action="store_true", help="print the stages and seeded-recall seeds this run would execute, then exit")
     ap.add_argument("--images-file", default="",
@@ -2447,12 +2452,13 @@ def island_plan(argv: Sequence[str] = ()) -> list[str]:
 
 
 def selected_stages(ns: argparse.Namespace, table: Sequence[Stage]) -> list[Stage]:
-    """What this run executes of the table: only the island's measured stages under `--island`, else everything, of one half under `--half`; under `--live-shard i/n` slice 0 is every stage but the live modules and slice i>=1 is the live modules alone."""
+    """What this run executes of the table: only the island's measured stages under `--island`, else everything, of one half under `--half`; under `--live-shard i/n` slice i>=1 is its share of the live modules and of the full no-silent-null tier, and slice 0 is every other stage."""
     shard = live_shard(ns)
+    dealt = stage_slices([st.name for st in table], shard[1]) if shard else {}
     if ns.island and not island_runs(ns, MEASURED_SHARE):
         return []
     return [st for st in table if (ALONE in st.needs) is ns.island and (not ns.half or stage_half(st.name) == ns.half)
-            and (shard is None or (st.name == LIVE_HOSTED_STAGE) is (shard[0] > 0))]
+            and (shard is None or (shard[0] > 0 if st.name == LIVE_HOSTED_STAGE else dealt.get(st.name, 0) == shard[0]))]
 
 
 def stage_names(argv: Sequence[str] = ()) -> list[str]:
@@ -2551,6 +2557,8 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
                *at(*property_no_silent_null_cdc.CDC_STAND.values())),
         serial("no silent null load", lambda led: property_no_silent_null_load.verify_no_silent_null_load(led),
                *nsn, *at(property_no_silent_null_load.CH_URL, property_no_silent_null_load.GCS)),
+        *(serial(FULL_TIER + e, lambda led, e=e: property_no_silent_null.verify_no_silent_null_full(led, e),
+                 *at(url, *(property_no_silent_null.SPATIAL_STANDS if e == "mysql" else ()))) for e, url in property_no_silent_null.STAND.items()),
         serial("cdc e2e", lambda led: cdc.verify_cdc_e2e(led)),
         serial("cdc differential", lambda led: cdc.verify_cdc_differential(led),
                *at(*(property_no_silent_null_cdc.CDC_STAND[e] for e in cdc.DIFFERENTIAL_ENGINES))),
@@ -2566,7 +2574,6 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         measured("field symptom replay", regression.verify_field_symptom_replay, r"^field replay", "mysql"),
         measured("scale memory", regression.verify_scale_memory, r"^scale\["),
         measured("flat rss", guarantees.verify_flat_rss, r"^flat-rss\["),
-        measured("no silent null full", property_no_silent_null.verify_no_silent_null_full, r"\] full: ", *nsn),
         measured("memory within budget", memory_within_budget.verify_memory_within_budget, memory_within_budget.KEYS),
         serial("byte-identical parts", lambda led: guarantees.verify_byte_identical_parts(led)),
         serial("state backend parity", lambda led: state_parity.verify_state_backend_parity(led, **state), *state_and_source),

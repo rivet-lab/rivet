@@ -37,6 +37,11 @@ STAGE_HALF: dict[str, str] = {
     "no silent null grants": HOSTED,
     "no silent null cdc": HOSTED,
     "no silent null load": HOSTED,
+    "no silent null full postgres": HOSTED,
+    "no silent null full mysql": HOSTED,
+    "no silent null full mssql": HOSTED,
+    "no silent null full oracle": HOSTED,
+    "no silent null full mongo": HOSTED,
     "cdc e2e": HOSTED,
     "cdc differential": HOSTED,
     "live-only coverage": DEVBOX,
@@ -75,6 +80,10 @@ DEVBOX_TOPOLOGY = re.compile(r"gate-only|--profile replica|replica-profile|repli
 LIVE_HOSTED_STAGE, LIVE_DEVBOX_STAGE = "live modules", "live modules devbox"
 
 
+#: What the name of each engine's full no-silent-null stage starts with.
+FULL_TIER = "no silent null full "
+
+
 def devbox_only(reason: str, needs: Iterable[str] = ()) -> bool:
     """Whether a live test runs in the devbox half: its `#[ignore]` reason names a topology only the devbox holds, or its call graph carries a need `NEED_HALF` places there."""
     return DEVBOX_TOPOLOGY.search(reason) is not None or any(NEED_HALF[n] == DEVBOX for n in needs)
@@ -92,8 +101,13 @@ def parse_live_shard(spec: str) -> tuple[int, int]:
     """`i/n` as (i, n) with 0 <= i <= n and n >= 1; anything else raises ValueError."""
     m = re.fullmatch(r"(\d+)/(\d+)", spec)
     if not m or not (0 <= int(m[1]) <= int(m[2])) or int(m[2]) < 1:
-        raise ValueError(f"--live-shard wants i/n with 0 <= i <= n and n >= 1 (0 = the hosted stages but the live modules, 1..n = a slice of them), got {spec!r}")
+        raise ValueError(f"--live-shard wants i/n with 0 <= i <= n and n >= 1 (0 = the hosted stages but the live modules and the full no-silent-null tier, 1..n = a slice of them), got {spec!r}")
     return int(m[1]), int(m[2])
+
+
+def stage_slices(names: Sequence[str], n: int) -> dict[str, int]:
+    """The slice 1..`n` that runs each full-tier stage of `names` beside its live modules, dealt round in table order; a hosted stage not in the answer runs in slice 0."""
+    return {name: i % n + 1 for i, name in enumerate(s for s in names if s.startswith(FULL_TIER))}
 
 
 def slice_modules(weights: Mapping[str, float], n: int, anchored: Collection[str] | None = None) -> list[list[str]]:
