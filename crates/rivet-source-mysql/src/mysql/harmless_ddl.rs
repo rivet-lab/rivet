@@ -124,7 +124,7 @@ fn past_group(toks: &[Tok<'_>], at: usize) -> Option<usize> {
         if *tok == Tok::Punct('(') {
             depth += 1;
         } else if *tok == Tok::Punct(')') {
-            depth -= usize::from(depth > 0);
+            depth -= 1;
             if depth == 0 {
                 return Some(i + 1);
             }

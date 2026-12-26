@@ -495,3 +495,22 @@ pub(crate) fn print_casts(
     }
     Ok(done)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A run is full at its cell count or at its bytes, whichever comes first, and no cell is lost.
+    #[test]
+    fn a_run_of_casts_is_cut_at_its_cells_and_at_its_bytes() {
+        let runs = |sizes: Vec<usize>| -> Vec<usize> {
+            let cells = sizes.into_iter().map(|n| (0, false, vec![b'1'; n]));
+            chunks(cells.collect()).iter().map(Vec::len).collect()
+        };
+        assert_eq!(runs(vec![1; CAST_CHUNK + 1]), [CAST_CHUNK, 1]);
+        let half = CAST_BYTES / 2;
+        assert_eq!(runs(vec![half, half, 1]), [2, 1]);
+        assert_eq!(runs(vec![CAST_BYTES + 1, 1]), [1, 1]);
+        assert!(runs(Vec::new()).is_empty());
+    }
+}
