@@ -1,0 +1,460 @@
+name: Runner loss probe 4 (temporary)
+'on':
+  push:
+    branches:
+    - claude/runner-loss-probe-*
+permissions:
+  contents: read
+jobs:
+  stmt-noswap:
+    name: stmt noswap ${{ matrix.n }}
+    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
+    steps:
+    - id: aws
+      run: grep -qi amazon /sys/class/dmi/id/sys_vendor && echo yes=1 >> "$GITHUB_OUTPUT" || true
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+      if: steps.aws.outputs.yes
+    - uses: ./.github/actions/free-disk
+      with:
+        swap: ${{ 'false' }}
+      if: steps.aws.outputs.yes
+    - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+      with:
+        toolchain: '1.100'
+      if: steps.aws.outputs.yes
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      if: steps.aws.outputs.yes
+    - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457
+      with:
+        tool: cargo-nextest,uv
+      if: steps.aws.outputs.yes
+    - name: Sample the runner off the runner
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        SAMPLER_SHA: ${{ github.sha }}
+        RUN_ID: ${{ github.run_id }}.${{ github.run_attempt }}
+      run: python3 .github/scripts/runner_sampler.py start "stmt noswap ${{ matrix.n }}" "$RUNNER_TEMP/sampler"
+      if: steps.aws.outputs.yes
+    - name: Start the statement-truth stand
+      run: uv run --frozen python -m dev.release_oracle.stand_stacks up mysql-stmt
+      if: steps.aws.outputs.yes
+    - name: Regenerate the corpus from the servers and diff it against the fixtures
+      run: python3 dev/pytools/statement_truth.py mysql check
+      if: steps.aws.outputs.yes
+    - name: Run the statement-seam cells against each stand
+      run: "for stand in mysql-stmt-80 mysql-stmt-84 mysql-stmt-84-lctn1; do\n  RIVET_TEST_MYSQL_STMT_STAND=\"$stand\" \\\n    cargo nextest run --run-ignored ignored-only --no-fail-fast \\\n    -E 'binary(live_suite) and test(live_cdc_mysql_statement_seam::)'\ndone\n"
+      if: steps.aws.outputs.yes
+    - name: Dump stand logs on failure
+      if: (failure()) && steps.aws.outputs.yes
+      run: docker compose --profile mysql-stmt logs --no-color --tail 100
+    - name: Stop the stand
+      if: (always()) && steps.aws.outputs.yes
+      run: python3 dev/pytools/statement_truth.py mysql down
+    - name: Stop the sampler
+      if: (always()) && steps.aws.outputs.yes
+      run: python3 .github/scripts/runner_sampler.py stop "$RUNNER_TEMP/sampler"
+    strategy:
+      fail-fast: false
+      max-parallel: 15
+      matrix:
+        n: &id001
+        - 1
+        - 2
+        - 3
+        - 4
+        - 5
+        - 6
+        - 7
+        - 8
+        - 9
+        - 10
+        - 11
+        - 12
+        - 13
+        - 14
+        - 15
+        - 16
+        - 17
+        - 18
+        - 19
+        - 20
+        - 21
+        - 22
+        - 23
+        - 24
+        - 25
+        - 26
+        - 27
+        - 28
+        - 29
+        - 30
+        - 31
+        - 32
+        - 33
+        - 34
+        - 35
+        - 36
+        - 37
+        - 38
+        - 39
+        - 40
+        - 41
+        - 42
+        - 43
+        - 44
+        - 45
+        - 46
+        - 47
+        - 48
+        - 49
+        - 50
+        - 51
+        - 52
+        - 53
+        - 54
+        - 55
+        - 56
+        - 57
+        - 58
+        - 59
+        - 60
+  stmt-swap:
+    name: stmt swap ${{ matrix.n }}
+    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
+    steps:
+    - id: aws
+      run: grep -qi amazon /sys/class/dmi/id/sys_vendor && echo yes=1 >> "$GITHUB_OUTPUT" || true
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+      if: steps.aws.outputs.yes
+    - uses: ./.github/actions/free-disk
+      with:
+        swap: ${{ 'true' }}
+      if: steps.aws.outputs.yes
+    - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+      with:
+        toolchain: '1.100'
+      if: steps.aws.outputs.yes
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      if: steps.aws.outputs.yes
+    - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457
+      with:
+        tool: cargo-nextest,uv
+      if: steps.aws.outputs.yes
+    - name: Sample the runner off the runner
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        SAMPLER_SHA: ${{ github.sha }}
+        RUN_ID: ${{ github.run_id }}.${{ github.run_attempt }}
+      run: python3 .github/scripts/runner_sampler.py start "stmt swap ${{ matrix.n }}" "$RUNNER_TEMP/sampler"
+      if: steps.aws.outputs.yes
+    - name: Start the statement-truth stand
+      run: uv run --frozen python -m dev.release_oracle.stand_stacks up mysql-stmt
+      if: steps.aws.outputs.yes
+    - name: Regenerate the corpus from the servers and diff it against the fixtures
+      run: python3 dev/pytools/statement_truth.py mysql check
+      if: steps.aws.outputs.yes
+    - name: Run the statement-seam cells against each stand
+      run: "for stand in mysql-stmt-80 mysql-stmt-84 mysql-stmt-84-lctn1; do\n  RIVET_TEST_MYSQL_STMT_STAND=\"$stand\" \\\n    cargo nextest run --run-ignored ignored-only --no-fail-fast \\\n    -E 'binary(live_suite) and test(live_cdc_mysql_statement_seam::)'\ndone\n"
+      if: steps.aws.outputs.yes
+    - name: Dump stand logs on failure
+      if: (failure()) && steps.aws.outputs.yes
+      run: docker compose --profile mysql-stmt logs --no-color --tail 100
+    - name: Stop the stand
+      if: (always()) && steps.aws.outputs.yes
+      run: python3 dev/pytools/statement_truth.py mysql down
+    - name: Stop the sampler
+      if: (always()) && steps.aws.outputs.yes
+      run: python3 .github/scripts/runner_sampler.py stop "$RUNNER_TEMP/sampler"
+    strategy:
+      fail-fast: false
+      max-parallel: 15
+      matrix:
+        n: *id001
+  scout-noswap:
+    name: scout ${{ matrix.tag }} ${{ matrix.n }}
+    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 15
+      matrix:
+        include:
+        - engine: mysql
+          tag: '8.4'
+          env: MYSQL_CDC_TAG
+          n: 1
+        - engine: postgres
+          tag: '13'
+          env: POSTGRES_CDC_TAG
+          n: 1
+        - engine: postgres
+          tag: '17'
+          env: POSTGRES_CDC_TAG
+          n: 1
+        - engine: mysql
+          tag: '8.4'
+          env: MYSQL_CDC_TAG
+          n: 2
+        - engine: postgres
+          tag: '13'
+          env: POSTGRES_CDC_TAG
+          n: 2
+        - engine: postgres
+          tag: '17'
+          env: POSTGRES_CDC_TAG
+          n: 2
+        - engine: mysql
+          tag: '8.4'
+          env: MYSQL_CDC_TAG
+          n: 3
+        - engine: postgres
+          tag: '13'
+          env: POSTGRES_CDC_TAG
+          n: 3
+        - engine: postgres
+          tag: '17'
+          env: POSTGRES_CDC_TAG
+          n: 3
+        - engine: mysql
+          tag: '8.4'
+          env: MYSQL_CDC_TAG
+          n: 4
+        - engine: postgres
+          tag: '13'
+          env: POSTGRES_CDC_TAG
+          n: 4
+        - engine: postgres
+          tag: '17'
+          env: POSTGRES_CDC_TAG
+          n: 4
+        - engine: mysql
+          tag: '8.4'
+          env: MYSQL_CDC_TAG
+          n: 5
+        - engine: postgres
+          tag: '13'
+          env: POSTGRES_CDC_TAG
+          n: 5
+        - engine: postgres
+          tag: '17'
+          env: POSTGRES_CDC_TAG
+          n: 5
+        - engine: mysql
+          tag: '8.4'
+          env: MYSQL_CDC_TAG
+          n: 6
+        - engine: postgres
+          tag: '13'
+          env: POSTGRES_CDC_TAG
+          n: 6
+        - engine: postgres
+          tag: '17'
+          env: POSTGRES_CDC_TAG
+          n: 6
+        - engine: mysql
+          tag: '8.4'
+          env: MYSQL_CDC_TAG
+          n: 7
+        - engine: postgres
+          tag: '13'
+          env: POSTGRES_CDC_TAG
+          n: 7
+        - engine: postgres
+          tag: '17'
+          env: POSTGRES_CDC_TAG
+          n: 7
+        - engine: mysql
+          tag: '8.4'
+          env: MYSQL_CDC_TAG
+          n: 8
+        - engine: postgres
+          tag: '13'
+          env: POSTGRES_CDC_TAG
+          n: 8
+        - engine: postgres
+          tag: '17'
+          env: POSTGRES_CDC_TAG
+          n: 8
+        - engine: mysql
+          tag: '8.4'
+          env: MYSQL_CDC_TAG
+          n: 9
+        - engine: postgres
+          tag: '13'
+          env: POSTGRES_CDC_TAG
+          n: 9
+        - engine: postgres
+          tag: '17'
+          env: POSTGRES_CDC_TAG
+          n: 9
+        - engine: mysql
+          tag: '8.4'
+          env: MYSQL_CDC_TAG
+          n: 10
+        - engine: postgres
+          tag: '13'
+          env: POSTGRES_CDC_TAG
+          n: 10
+        - engine: postgres
+          tag: '17'
+          env: POSTGRES_CDC_TAG
+          n: 10
+        - engine: mysql
+          tag: '8.4'
+          env: MYSQL_CDC_TAG
+          n: 11
+        - engine: postgres
+          tag: '13'
+          env: POSTGRES_CDC_TAG
+          n: 11
+        - engine: postgres
+          tag: '17'
+          env: POSTGRES_CDC_TAG
+          n: 11
+        - engine: mysql
+          tag: '8.4'
+          env: MYSQL_CDC_TAG
+          n: 12
+        - engine: postgres
+          tag: '13'
+          env: POSTGRES_CDC_TAG
+          n: 12
+        - engine: postgres
+          tag: '17'
+          env: POSTGRES_CDC_TAG
+          n: 12
+        - engine: mysql
+          tag: '8.4'
+          env: MYSQL_CDC_TAG
+          n: 13
+        - engine: postgres
+          tag: '13'
+          env: POSTGRES_CDC_TAG
+          n: 13
+        - engine: postgres
+          tag: '17'
+          env: POSTGRES_CDC_TAG
+          n: 13
+        - engine: mysql
+          tag: '8.4'
+          env: MYSQL_CDC_TAG
+          n: 14
+        - engine: postgres
+          tag: '13'
+          env: POSTGRES_CDC_TAG
+          n: 14
+        - engine: postgres
+          tag: '17'
+          env: POSTGRES_CDC_TAG
+          n: 14
+        - engine: mysql
+          tag: '8.4'
+          env: MYSQL_CDC_TAG
+          n: 15
+        - engine: postgres
+          tag: '13'
+          env: POSTGRES_CDC_TAG
+          n: 15
+        - engine: postgres
+          tag: '17'
+          env: POSTGRES_CDC_TAG
+          n: 15
+        - engine: mysql
+          tag: '8.4'
+          env: MYSQL_CDC_TAG
+          n: 16
+        - engine: postgres
+          tag: '13'
+          env: POSTGRES_CDC_TAG
+          n: 16
+        - engine: postgres
+          tag: '17'
+          env: POSTGRES_CDC_TAG
+          n: 16
+        - engine: mysql
+          tag: '8.4'
+          env: MYSQL_CDC_TAG
+          n: 17
+        - engine: postgres
+          tag: '13'
+          env: POSTGRES_CDC_TAG
+          n: 17
+        - engine: postgres
+          tag: '17'
+          env: POSTGRES_CDC_TAG
+          n: 17
+        - engine: mysql
+          tag: '8.4'
+          env: MYSQL_CDC_TAG
+          n: 18
+        - engine: postgres
+          tag: '13'
+          env: POSTGRES_CDC_TAG
+          n: 18
+        - engine: postgres
+          tag: '17'
+          env: POSTGRES_CDC_TAG
+          n: 18
+    steps:
+    - id: aws
+      run: grep -qi amazon /sys/class/dmi/id/sys_vendor && echo yes=1 >> "$GITHUB_OUTPUT" || true
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+      if: steps.aws.outputs.yes
+    - uses: ./.github/actions/free-disk
+      with:
+        swap: ${{ 'false' }}
+      if: steps.aws.outputs.yes
+    - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+      with:
+        toolchain: stable
+      if: steps.aws.outputs.yes
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      if: steps.aws.outputs.yes
+    - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457
+      with:
+        tool: cargo-nextest,uv
+      if: steps.aws.outputs.yes
+    - name: Start the CDC stack at the scouted tag
+      run: 'export ${{ matrix.env }}=${{ matrix.tag }}
+
+        echo "${{ matrix.env }}=${{ matrix.tag }}" >> "$GITHUB_ENV"
+
+        mkdir -p tests/.live-tmp
+
+        uv run --frozen python -m dev.release_oracle.stand_stacks up cdc-scout
+
+        uv run --frozen python -m dev.release_oracle.stand_stacks up reader
+
+        sudo chmod -R 0777 tests/.live-tmp
+
+        '
+      if: steps.aws.outputs.yes
+    - name: MySQL 5.7 is refused (no binlog_row_metadata), the expected outcome
+      if: (matrix.engine == 'mysql' && matrix.tag == '5.7') && steps.aws.outputs.yes
+      run: 'cargo build --bin rivet
+
+        dev/cdc/scout_mysql57_refusal.sh target/debug/rivet
+
+        '
+    - name: Conformance subset
+      if: (matrix.engine != 'mysql' || matrix.tag != '5.7') && steps.aws.outputs.yes
+      run: "if [ \"${{ matrix.engine }}\" = \"mysql\" ]; then\n  FILTER=\"(test(live_cdc::cdc_) and not test(cdc_table_removed_and_put_back)) or test(=live_cdc::mysql_cdc_crash_before_the_ack_is_reread_on_resume) or test(=live_cdc::mysql_cdc_idle_first_run_then_change_is_captured) or test(=live_cdc::mysql_cdc_initial_snapshot_covers_preexisting_rows) or test(=live_cdc::mysql_cdc_orders_the_changes_of_one_transaction) or test(=live_cdc::mysql_cdc_delivers_a_column_added_to_the_source) or test(=live_cdc::mysql_cdc_resume_captures_only_new_changes) or test(=live_cdc::mysql_cdc_log_gone_before_the_first_changes_run_is_refused)\"\nelse\n  FILTER=\"test(live_cdc::pg_cdc_) or test(=live_cdc::postgres_cdc_delivers_a_column_added_to_the_source) or test(=live_cdc::postgres_cdc_crash_before_the_ack_is_reread_on_resume) or test(=live_cdc::postgres_cdc_idle_first_run_then_change_is_captured) or test(=live_cdc::postgres_cdc_initial_snapshot_covers_preexisting_rows) or test(=live_cdc::postgres_cdc_orders_the_changes_of_one_transaction) or test(=live_cdc::postgres_cdc_resume_captures_only_new_changes) or test(=live_cdc::postgres_cdc_steady_state_run_opens_no_extra_source_connection)\"\nfi\n# `from_a_standby` and `failover_to_the_standby` need the PG 16 primary/standby pair\n# (dev/pytools/cdc_stand), which this lane does not start; the e2e job skips both for\n# the same reason (the failover cell was red here every night from 2026-10-13).\ncargo nextest run --run-ignored ignored-only --no-fail-fast \\\n  -E \"binary(live_suite) and ($FILTER) and not (test(gcs) or test(toxiproxy) or test(from_a_standby) or test(failover_to_the_standby))\"\n"
+    - name: Stop services
+      if: (always()) && steps.aws.outputs.yes
+      run: docker compose down -v
+env:
+  CARGO_TERM_COLOR: always
