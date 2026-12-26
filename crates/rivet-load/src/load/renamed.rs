@@ -335,3 +335,28 @@ pub(crate) fn only_group(table: &str, groups: Vec<PartGroup>) -> Result<Option<P
         )),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group(uri: &str) -> PartGroup {
+        PartGroup {
+            uris: vec![uri.into()],
+            specs: Vec::new(),
+        }
+    }
+
+    /// The parts of one baseline hold their columns under one set of names, or the load stops.
+    #[test]
+    fn a_baseline_is_one_group_or_refused() {
+        let one = only_group("t", vec![group("a")]).unwrap().unwrap();
+        assert_eq!(one.uris, ["a"]);
+        assert!(only_group("t", Vec::new()).unwrap().is_none());
+        let two = only_group("t", vec![group("a"), group("b")]);
+        let Err(refused) = two else {
+            panic!("two groups make no single table")
+        };
+        crate::error::assert_coded(&refused, "RIVET_LOAD_RUN_NOT_LOADABLE", 5);
+    }
+}
