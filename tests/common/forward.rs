@@ -172,8 +172,9 @@ fn relay(
         let mut carried = 0;
         while let Ok(n) = std::io::Read::read(&mut from, &mut buf) {
             let left = gate.as_ref().map_or(usize::MAX, |g| g.budget.load(SeqCst));
-            if n > left.saturating_sub(carried) {
-                let _ = std::io::Write::write_all(&mut to, &buf[..left.saturating_sub(carried)]);
+            let room = left - carried.min(left);
+            if n > room {
+                let _ = std::io::Write::write_all(&mut to, &buf[..room]);
                 break;
             }
             carried += n;

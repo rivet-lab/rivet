@@ -293,7 +293,7 @@ impl TargetLoader for SnowflakeLoader {
                 "CDC load ran but the post-append count (AFTER_) could not be read",
             )
         })?;
-        Ok(after.saturating_sub(before))
+        crate::load::rows_added(&format!("{table}__changes"), before, after)
     }
 
     fn changes_has_prior_changes(&self, table: &str) -> Result<bool> {
@@ -377,7 +377,7 @@ impl TargetLoader for SnowflakeLoader {
                 "tombstones ran but the post-insert count (AFTER_) could not be read",
             )
         })?;
-        Ok(after.saturating_sub(before))
+        crate::load::rows_added(&format!("{table}__changes"), before, after)
     }
 
     fn compact(
@@ -1967,12 +1967,11 @@ mod tests {
         assert!(sent[0].contains(held), "{}", sent[0]);
         assert!(sent[1].contains("BEFORE_"), "{}", sent[1]);
         let lost = Stand::scripted(&[("BEFORE_", 0, &answer(r#"{"BEFORE_":14,"AFTER_":10}"#), "")]);
-        assert_eq!(
-            lost.loader()
-                .append_changelog("t", &specs, &uris, &[], None)
-                .unwrap(),
-            0
-        );
+        let err = lost
+            .loader()
+            .append_changelog("t", &specs, &uris, &[], None)
+            .unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_LOAD_COUNT_MISMATCH", 3);
         let unread = Stand::scripted(&[("BEFORE_", 0, &answer(r#"{"AFTER_":10}"#), "")]);
         let err = unread
             .loader()
