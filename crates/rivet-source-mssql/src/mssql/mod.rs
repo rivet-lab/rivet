@@ -1684,7 +1684,11 @@ mod tls_posture_tests {
             (false, "SELECT * FROM dbo.t", false),
             (true, "SELECT id, amount * 2 AS twice FROM dbo.t", false),
         ] {
-            assert_eq!(catalog_types_every_column(found, query), whole, "{query}");
+            assert_eq!(
+                crate::mssql::catalog_types_every_column(found, query),
+                whole,
+                "{query}"
+            );
         }
     }
 

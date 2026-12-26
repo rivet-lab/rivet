@@ -364,9 +364,12 @@ fn a_join_of_decimals_and_fine_times_reads_no_drift_mssql() {
         rig.run_ok();
         for part in read_all_parts(&rig.out_dir()) {
             let schema = part.schema();
-            let scale = |name: &str| match schema.field_with_name(name).unwrap().data_type() {
-                arrow::datatypes::DataType::Decimal128(_, scale) => *scale,
-                other => panic!("{mode}: {name} is {other}"),
+            let scale = |name: &str| {
+                let read = schema.field_with_name(name).unwrap().data_type();
+                let arrow::datatypes::DataType::Decimal128(_, scale) = read else {
+                    panic!("{mode}: {name} is {read}");
+                };
+                *scale
             };
             assert_eq!(
                 (scale("amount"), scale("none")),
