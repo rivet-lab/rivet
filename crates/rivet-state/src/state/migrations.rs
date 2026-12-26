@@ -3015,6 +3015,12 @@ mod tests {
     /// A schema version that cannot be read, or old version rows that cannot be deleted, stop the migration by code.
     #[test]
     fn a_failed_statement_on_the_schema_version_stops_the_migration() {
+        let schema = |c: &Connection| -> String {
+            c.query_row("SELECT group_concat(sql) FROM sqlite_master", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
         for (break_it, said) in [
             (
                 "UPDATE schema_version SET version = 'x';",
@@ -3030,13 +3036,11 @@ mod tests {
             let db = dir.path().join(".rivet_state.db");
             let conn = stage_sqlite(&db, SCHEMA_VERSION - 1);
             conn.execute_batch(break_it).unwrap();
+            let before = schema(&conn);
             let e = migrate(&conn).unwrap_err();
             crate::error::assert_coded(&e, "RIVET_STATE_BACKEND_FAILED", 1);
             assert!(e.to_string().contains(said), "{e}");
-            assert!(
-                !has_column(&conn, "run_status", "stops_on_lost_lease"),
-                "no step of the ladder stays"
-            );
+            assert_eq!(schema(&conn), before, "no step of the ladder stays");
         }
     }
 
