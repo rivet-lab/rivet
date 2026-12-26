@@ -2325,3 +2325,71 @@ mod array_element_tests {
         assert_eq!(non_empty_text("1.50".into()), Some("1.50".into()));
     }
 }
+
+#[cfg(test)]
+mod numeric_cell_tests {
+    use crate::connect::postgres::connect_client;
+    use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server};
+    use arrow::array::{Array, Decimal128Array, Decimal256Array};
+    use postgres::Row;
+
+    /// One `numeric` cell as the wire writes it: weight 0, `sign`, `scale` and the base-10000 `digits`.
+    fn cell(sign: u16, scale: u16, digits: &[u16]) -> Option<Vec<u8>> {
+        let count = u16::try_from(digits.len()).unwrap();
+        let head = [count, 0, sign, scale];
+        Some(
+            head.iter()
+                .chain(digits)
+                .flat_map(|n| n.to_be_bytes())
+                .collect(),
+        )
+    }
+
+    /// The rows a server answers with these cells of one `numeric` column named `c`.
+    fn rows_of(cells: Vec<Option<Vec<u8>>>) -> Vec<Row> {
+        let (url, _queries) = answering_server(Answer::Scripted(vec![Script {
+            statement: "SELECT",
+            params: vec![],
+            columns: vec![1700],
+            rows: cells.into_iter().map(|c| vec![c]).collect(),
+        }]));
+        let mut client = connect_client(&url, None).unwrap();
+        client.query("SELECT c FROM t", &[]).unwrap()
+    }
+
+    #[test]
+    fn a_numeric_cell_reads_as_its_exact_decimal_and_null_as_null() {
+        let rows = rows_of(vec![cell(0, 2, &[1, 2500]), None, cell(0x4000, 2, &[3])]);
+        let narrow = super::pg_numeric_to_decimal128(10, 2, 0, &rows).unwrap();
+        let narrow = narrow.as_any().downcast_ref::<Decimal128Array>().unwrap();
+        assert_eq!(
+            narrow.iter().collect::<Vec<_>>(),
+            [Some(125), None, Some(-300)]
+        );
+        let wide = super::pg_numeric_to_decimal256(60, 2, 0, &rows).unwrap();
+        let wide = wide.as_any().downcast_ref::<Decimal256Array>().unwrap();
+        let wide: Vec<_> = wide.iter().map(|v| v.map(|v| v.as_i128())).collect();
+        assert_eq!(wide, [Some(125), None, Some(-300)]);
+    }
+
+    #[test]
+    fn a_numeric_cell_no_decimal_holds_is_refused_naming_its_column() {
+        for (sent, said) in [
+            (
+                cell(0, 3, &[1, 50]),
+                "column `c` holds 1.005, which decimal(",
+            ),
+            (cell(0xC000, 0, &[]), "column `c` holds NaN or an infinity"),
+        ] {
+            let rows = rows_of(vec![sent]);
+            for read in [
+                super::pg_numeric_to_decimal128(10, 2, 0, &rows),
+                super::pg_numeric_to_decimal256(60, 2, 0, &rows),
+            ] {
+                let err = read.unwrap_err();
+                crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+                assert!(err.to_string().contains(said), "{err}");
+            }
+        }
+    }
+}
