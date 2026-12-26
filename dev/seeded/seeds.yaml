@@ -1867,6 +1867,23 @@ seeds:
       oracle:
         cells: [validate_does_not_pass_over_a_run_copy_the_store_withholds_oracle, "lib:an_unread_run_copy_is_could_not_verify"]
 
+  - name: resumed-part-declared-without-its-checksum
+    class: "a run continued after a crash declares the parts written before it with an empty content_md5 and content_fingerprint, so a changed part of the right size passes `rivet validate`"
+    history: "see #1349 and #1471 - the state's file_log kept only name, rows and size; range chunks and keyset with `chunk_checkpoint: true` and MongoDB with `resume: true`, every destination"
+    scope: source
+    switch: resumed-part-declared-without-its-checksum
+    engines:
+      postgres:
+        cells: [a_range_checkpoint_run_killed_at_each_point_recovers_postgres, a_keyset_checkpoint_run_killed_at_each_point_recovers_postgres, a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_postgres, "lib:a_part_the_state_logged_is_declared_with_its_checksums"]
+      mysql:
+        cells: [a_range_checkpoint_run_killed_at_each_point_recovers_mysql, a_keyset_checkpoint_run_killed_at_each_point_recovers_mysql, a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_mysql, "lib:a_part_the_state_logged_is_declared_with_its_checksums"]
+      mssql:
+        cells: [a_range_checkpoint_run_killed_at_each_point_recovers_mssql, a_keyset_checkpoint_run_killed_at_each_point_recovers_mssql, a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_mssql, "lib:a_part_the_state_logged_is_declared_with_its_checksums"]
+      mongo:
+        cells: [mongo_resume_crash_after_keyset_page_recovers_manifest_driven, "lib:a_part_the_state_logged_is_declared_with_its_checksums"]
+      oracle:
+        cells: [a_range_checkpoint_run_killed_at_each_point_recovers_oracle, a_keyset_checkpoint_run_killed_at_each_point_recovers_oracle, a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_oracle, "lib:a_part_the_state_logged_is_declared_with_its_checksums"]
+
   - name: vanished-entry-fails-the-local-listing
     class: "a listing of a local destination fails when one of its files is removed or renamed between the read of the directory and the look at the file, so a run beside another writer stops with RIVET_DEST_DEAD_RUN_PART_UNREMOVABLE, exit 1, though the file is gone as intended"
     history: "2026-12-25 - Nightly Recall run 51787727541, stand_pool_split_keyset_recovers_a_crash_postgres: two units of one `apply --pool --split` share a directory, one removes its dead run's part while the other lists; S3, GCS and Azure list with the metadata in one answer and have no such window"

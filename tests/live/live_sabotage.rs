@@ -1706,6 +1706,7 @@ fn the_prefix_holds_each_declared_row_once(rig: &Rig, point: &str) {
         present, declared,
         "after a kill at {point} the prefix holds {present} rows and its manifests declare {declared}"
     );
+    rig.assert_every_part_records_its_checksums(&format!("after a kill at {point}"));
 }
 
 /// [`killed_at`] for a `mode: full` MongoDB export.

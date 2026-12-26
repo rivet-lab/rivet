@@ -726,6 +726,8 @@ impl TableSink<'_> {
                 compression: Some(part_compression(format).label()),
                 mode: "cdc",
                 cursor_high: None,
+                content_fingerprint: &part.fingerprint,
+                content_md5: &part.md5,
             })
         {
             log::warn!(
