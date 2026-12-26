@@ -1,8 +1,8 @@
 # ADR-0041: One Verdict for What a Destination Prefix Holds, and One `--resume` Table
 
-- **Status:** Proposed. Owner decisions 1 to 6 taken on 2026-12-04 as recommended (see that section). Design only: no code changes with this ADR.
+- **Status:** Partly implemented (2026-12-26): the verdict, the table and the `--resume` gate of batch exports are on main; `split`, `validate`, the chunked and keyset preambles, CDC and the check of a plain cursor run are not moved (*State on main*). Owner decisions 1 to 8 taken on 2026-12-04.
 - **Date:** 2026-12-04
-- **Context:** Several commands answer "what is already at this destination prefix, and what may `--resume` do about it?", each from its own evidence. They disagree, and where the evidence is thin the answer is exit 0 over rows that were never delivered (#1342, #1359). The code below was read at `aacbf36` (`main`); nothing here was run by the author of this ADR unless a line says so.
+- **Context:** Several commands answer "what is already at this destination prefix, and what may `--resume` do about it?", each from its own evidence. They disagree, and where the evidence is thin the answer is exit 0 over rows that were never delivered (#1342, #1359). The code below was read at `aacbf36` (`main`); nothing here was run by the author of this ADR unless a line says so. The *Context* below is that older code; its paths moved to `crates/rivet-pipeline/src/pipeline/` with ADR-0044.
 
 ---
 
@@ -74,7 +74,7 @@ What a part's range can be named from differs by mode, and is partly not recorde
 
 So `CompleteGone` names a part's range for range `chunked` and sequential keyset (a read change, no schema change), and for parallel keyset and `incremental` names the run's range and says the part's range is not recorded. Recording it for those two would be a state write change and belongs to #1364 with owner review, not to this seam. Re-extraction of a range stays #1364's own scope.
 
-Placement: a new decision-layer module `src/pipeline/prefix_verdict.rs` (Planning layer, ADR-0003: the listing is read by the caller and passed in, so the classification is pure and unit-testable). No new dependency, no SQL parsing.
+Placement: a new decision-layer module `crates/rivet-pipeline/src/pipeline/prefix_verdict.rs` (Planning layer, ADR-0003: the listing is read by the caller and passed in, so the classification is pure and unit-testable). No new dependency, no SQL parsing.
 
 ### D2 - One table: verdict x mode class -> action
 
@@ -89,7 +89,7 @@ Mode classes (an export belongs to exactly one):
 | D CDC | every `cdc` source |
 | U split unit | one unit of `--split` (class of its own export, window pinned) |
 
-Actions: **Run** (a plain run), **Continue** (skip what is present, redo what is missing), **Delta** (run to deliver rows past the cursor), **Skip** (nothing to do, say so), **Refuse(code)** (exit 5 unless stated).
+Actions: **Run** (a plain run), **Continue** (skip what is present, redo what is missing), **Delta** (run to deliver rows past the cursor), **Skip** (nothing to do, say so), **Refuse(code)** (exit 5, except `CLI_OPTION_UNSUPPORTED`, exit 1, and `DEST_PREFIX_UNLISTABLE`, exit 2 when its cause is transient and 1 otherwise).
 
 | Verdict | S | P | N | C | D | U |
 |---|---|---|---|---|---|---|
@@ -129,6 +129,32 @@ Each step is one PR, with the defect RED on `main` first.
 
 ---
 
+## State on main (2026-12-26, `5ad186a9`)
+
+| Part | State | Where, or what is left |
+|---|---|---|
+| D1 verdict, D2 table with R1 and R5 | done | `prefix_verdict.rs` (`PrefixVerdict`, `resume_action`); the unit test `the_resume_table_is_the_adrs` holds every cell of the table |
+| D4 step 2: `run --resume`, `apply --resume`, `apply --pool --resume` of batch exports | done | `prefix_gate.rs`, `check_success_gate_for_resume` and `needs_run` in `finalize.rs` |
+| D4 step 2: chunked and keyset preambles | open | the gate refuses before them, but they list the prefix a second time (`docs/seams.yaml`, seam `prefix-verdict`) |
+| D4 step 2: `split`, `validate`, CDC | open | each still reads the prefix itself; CDC keeps its own checkpoint and guards |
+| Owner decisions 1, 2, 3, 6, 7 | done | 6 and 7 read in the code, 1 to 3 run, below |
+| Owner decision 5 (`validate` after a run killed after its first part) | **open** | `validate --depth full` still exits 0 with `legacy_run` |
+| Owner decision 8 (a plain run of a cursor export checks the last run's parts) | **open** | the plain run exits 0 and delivers the delta; the removed part is not named |
+| D3 live cells generated from the table, D4 step 3 matrix re-run | open | no generator reads the table |
+
+Run on PostgreSQL 16 with a local parquet destination, 100 rows:
+
+| Export | `--resume` after a finished run | `--resume` with a part of the last run removed | plain run with that part removed |
+|---|---|---|---|
+| `full` | exit 5 `DEST_ALREADY_COMPLETE` (`apply --resume`: skipped, exit 0) | exit 5 `DEST_COMMITTED_PART_GONE` | exit 0, a full pass |
+| `incremental` | exit 0, the delta | exit 5 `DEST_COMMITTED_PART_GONE` | exit 0, the delta only |
+| range or keyset with `chunk_checkpoint` | exit 5 `DEST_ALREADY_COMPLETE` | exit 5 `DEST_COMMITTED_PART_GONE` | exit 0, a full pass |
+| range or keyset without it | exit 1 `CLI_OPTION_UNSUPPORTED` | exit 1 `CLI_OPTION_UNSUPPORTED` | exit 0, a full pass |
+
+A listing the file system refuses: exit 1 `DEST_PREFIX_UNLISTABLE`. `validate` with the part removed: exit 3 in all six. The other engines and cloud destinations were not run for this table.
+
+---
+
 ## Owner decisions (2026-12-04)
 
 Decisions 1 to 6 were taken as recommended. Decisions 7 and 8 were taken later the same day.
@@ -149,7 +175,7 @@ Decisions 1 to 6 were taken as recommended. Decisions 7 and 8 were taken later t
 ## Compatibility and rollback
 
 - **State and config:** no schema change, no new key. A state database or config of the previous release runs unchanged; an older binary reads what a newer one wrote, because nothing persisted is added by this ADR. (#1347's schema v40 `split_apply` is its own change and is independent of the seam.)
-- **Exit codes:** every refusal uses an existing code (`DEST_ALREADY_COMPLETE`, `DEST_COMMITTED_PART_GONE`, `DEST_PREFIX_UNLISTABLE`, `DEST_PREFIX_MODE_MISMATCH`, `CLI_OPTION_UNSUPPORTED`), except one new refusal code, `RIVET_DEST_PREFIX_FOREIGN_EXPORT` (exit 5, owner decision 6). A `Lost` delivery under `--resume` carries `DEST_COMMITTED_PART_GONE`: `RIVET_VERIFY_DELIVERY_ABSENT` is a `validate` verdict, not an error code of `run`. New situations that now refuse (owner decisions 1, 2, 3 and 5) were exit 0 or "not fatal" before; each needs a `changelog.d` fragment with its remedy.
+- **Exit codes:** every refusal uses an existing code with its existing exit code (`DEST_ALREADY_COMPLETE`, `DEST_COMMITTED_PART_GONE`, `DEST_PREFIX_UNLISTABLE`, `DEST_PREFIX_MODE_MISMATCH`, `CLI_OPTION_UNSUPPORTED`), except one new refusal code, `RIVET_DEST_PREFIX_FOREIGN_EXPORT` (exit 5, owner decision 6). A `Lost` delivery under `--resume` carries `DEST_COMMITTED_PART_GONE`: `RIVET_VERIFY_DELIVERY_ABSENT` is a `validate` verdict, not an error code of `run`. New situations that now refuse (owner decisions 1, 2, 3 and 5) were exit 0 or "not fatal" before; each needs a `changelog.d` fragment with its remedy.
 - **Rollback:** revert the PR; no data written by the seam needs undoing.
 - **Out of scope:** re-extracting a removed range (#1364 item 2), `rivet load` and `compact` restarts, any CDC checkpoint format.
 
@@ -163,11 +189,6 @@ Decisions 1 to 6 were taken as recommended. Decisions 7 and 8 were taken later t
 
 | Claim | Command |
 |---|---|
-| Table of today's behaviour above is read from code at `aacbf36`, not run | per row: the entry command in a fixture with the named evidence removed; the matrix scenario "a part removed between the interrupted run and `--resume`" (backlog item 4) is the generator |
-| Keyset without checkpoint exits 0 with a WARN | `rivet run -c <keyset-no-checkpoint.yaml> --resume` on a prefix with an interrupted run; read exit and stderr |
-| `RIVET_DEST_COMMITTED_PART_GONE` is not reached for a completed keyset run with `chunk_checkpoint` | #1342 B steps on `main`; expected exit 0 today |
-| `needs_run` treats a failed `create_destination` as "no `_SUCCESS`" | read `destination_has_success` (`finalize.rs:634`: `let Ok(d) = ... else { return false }`); live: an unreachable bucket with `apply --pool --resume` |
-| SQL Server shows the same classes | the matrix run on SQL Server, still open |
-| `validate --depth full` after a run killed after its first part exits 0 as `legacy_run` | matrix scenario on `test/scenario-behaviour-matrix`; by hand: kill `rivet run` after the first part file appears, then `rivet validate -c <cfg> --depth full; echo $?` |
-| The ADR's reading of `_SUCCESS` write timing holds after #1341 / #1352 land (they move it after the verdict) | re-read `finalize.rs` on `main` after the merge; the table does not depend on when `_SUCCESS` is written, only on its presence, but the code references will move |
+| SQL Server, MySQL, Oracle and MongoDB give the table of *State on main* | the same six exports on each engine |
 | Cloud destinations (S3, GCS) return the same verdicts as local | one cell per class on the object-store fixtures; listing semantics differ and were not read for this ADR |
+| A bucket that cannot be reached under `apply --pool --resume` is `Unreadable`, not empty | `rivet apply <cfg.yaml> --pool 2 --resume` against a stopped MinIO |
