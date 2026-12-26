@@ -2547,12 +2547,19 @@ fn run_prior_batch_cell(
     }
 }
 
-/// A batch export of a fixture table that `run` refuses by `code`: its lines, and the SQL that changes the table after a first run that delivers.
+/// What a [`CatalogCase`] does between a first run and the graded one.
+enum Between {
+    NoFirstRun,
+    ColumnAdded,
+    TableDropped,
+}
+
+/// A batch export of a fixture table that `run` refuses by `code`: its lines, and what happens to the table after a first run that delivers.
 struct CatalogCase {
     mode: &'static str,
     key: &'static str,
     lines: String,
-    after_a_run: Option<fn(&str) -> String>,
+    between: Between,
     code: &'static str,
 }
 
@@ -2565,21 +2572,21 @@ fn catalog_cases(e: SourceType) -> [CatalogCase; 3] {
             mode: "full",
             key: recipe_key(Recipe::ColumnAdded),
             lines: "on_schema_drift: fail".to_string(),
-            after_a_run: Some(|t| format!("ALTER TABLE {t} ADD extra INT")),
+            between: Between::ColumnAdded,
             code: "RIVET_RUN_SCHEMA_DRIFT",
         },
         CatalogCase {
             mode: "incremental",
             key: "prior-table-dropped",
             lines: format!("cursor_column: {id}"),
-            after_a_run: Some(|t| format!("DROP TABLE {t}")),
+            between: Between::TableDropped,
             code: "RIVET_SOURCE_TABLE_NOT_FOUND",
         },
         CatalogCase {
             mode: "full",
             key: "override-key-other-case",
             lines: format!("columns: {{ {other_case}: int64 }}"),
-            after_a_run: None,
+            between: Between::NoFirstRun,
             code: "RIVET_CONFIG_COLUMN_OVERRIDE_CASE",
         },
     ]
@@ -2607,12 +2614,22 @@ fn run_catalog_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: Source
                 dir.join("out").display()
             );
             let h = raw_harness(yaml, dir.clone(), Some(live_url(e)));
-            if let Some(change) = case.after_a_run {
+            if !matches!(case.between, Between::NoFirstRun) {
                 let v = guarded(|| (h.run)());
                 assert_eq!(v.exit, 0, "the prior run failed: {}", v.first);
-                eng.exec(&change(&fx.table));
             }
-            (h, fx)
+            let kept = match case.between {
+                Between::NoFirstRun => Some(fx),
+                Between::ColumnAdded => {
+                    eng.exec(&format!("ALTER TABLE {} ADD extra INT", fx.table));
+                    Some(fx)
+                }
+                Between::TableDropped => {
+                    drop(fx);
+                    None
+                }
+            };
+            (h, kept)
         });
         let (h, _fx) = match made {
             Ok(made) => made,
