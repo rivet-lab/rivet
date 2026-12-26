@@ -86,9 +86,7 @@ fn an_unreachable_postgres_baseline_leg_with_an_override_is_refused_as_not_admit
     let mut config = one_export_config("postgres", "").unwrap();
     config.exports[0].columns = [("id".to_string(), "string".to_string())].into();
     let leg = named_leg(&config, "agree_int_only");
-    let mut src = crate::engines::ENGINES
-        .create_source(&config.source)
-        .map_err(|e| format!("{e:#}"));
+    let mut src = crate::engines::ENGINES.create_source(&config.source);
     assert!(src.is_err(), "the fixture source must be unreachable");
     let err = plan_and_admit(
         Probe {
@@ -239,7 +237,7 @@ fn cursor_verdict(
     let probe = ScriptedSource::over(catalog)
         .exports_nothing()
         .typed(crate::engines::of(config.source.source_type).types());
-    let mut src: std::result::Result<Box<dyn Source>, String> = Ok(Box::new(probe));
+    let mut src: std::result::Result<Box<dyn Source>, anyhow::Error> = Ok(Box::new(probe));
     plan_and_admit(
         Probe {
             engines: crate::engines::ENGINES,

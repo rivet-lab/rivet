@@ -170,6 +170,8 @@ mod live_cross_config;
 mod live_cross_db_parity;
 #[path = "live/live_cursor_admission.rs"]
 mod live_cursor_admission;
+#[path = "live/live_cut_mid_read.rs"]
+mod live_cut_mid_read;
 #[path = "live/live_decimal_to_float_override.rs"]
 mod live_decimal_to_float_override;
 #[path = "live/live_density_probe.rs"]

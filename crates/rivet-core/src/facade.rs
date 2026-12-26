@@ -25,12 +25,12 @@ pub mod error {
         JobWaitTimeout, ManifestInconsistency, PreclassifiedExit, Refused, Result, Retry,
         StatementDurationTimeout, TlsHandshakeFailed, UnreachableKind, UnreachableTarget,
         absent_object, categorize_source_error, classify_exit, code_of, coded, coded_driver,
-        coded_flat, coded_io, coded_over, codes_markdown, error_code, named_code, recoded,
-        registered_code, representative_failure_idx, rule_of, source_error_hint, states_code,
-        unreachable_marker_kind, values_unread_note, worst_typed_failure_idx,
+        coded_flat, coded_from, coded_io, coded_over, codes_markdown, error_code, named_code,
+        recoded, registered_code, representative_failure_idx, rule_of, source_error_hint,
+        states_code, unreachable_marker_kind, values_unread_note, worst_typed_failure_idx,
     };
     #[cfg(any(test, feature = "testkit"))]
-    pub use crate::error::{assert_coded, test_error, test_failed};
+    pub use crate::error::{assert_coded, test_error};
     pub use anyhow::{Context, OrCode};
     pub mod codes {
         pub use crate::error::codes::{
@@ -124,14 +124,14 @@ pub mod error {
         };
     }
     pub mod retry {
-        #[cfg(feature = "oracle")]
-        pub use crate::error::retry::oracle_number_class;
         pub use crate::error::retry::{
             Attempt, MAX_TRANSIENT_RETRIES, PERMANENT, RetryClass, StoreVerdict,
-            TRANSIENT_RECONNECT, classify_error, is_transient, is_transient_status,
-            is_value_conversion, opendal_error, should_back_off, should_retry, spent,
-            store_verdict, wait_before,
+            TRANSIENT_RECONNECT, classify_driver, classify_error, is_address_dead, is_transient,
+            is_transient_status, is_value_conversion, opendal_error, should_back_off, should_retry,
+            spent, store_verdict, wait_before,
         };
+        #[cfg(feature = "oracle")]
+        pub use crate::error::retry::{oracle_number_class, oracle_refuses_a_value};
     }
 }
 pub mod gcp_auth {
@@ -214,8 +214,12 @@ pub mod test_num {
     pub use crate::test_num::f64_of;
 }
 #[cfg(any(test, feature = "testkit"))]
+pub mod test_fail {
+    pub use crate::test_fail::test_failed;
+}
+#[cfg(any(test, feature = "testkit"))]
 pub mod test_stub {
-    pub use crate::test_stub::{Listener, bind};
+    pub use crate::test_stub::{Listener, bind, socket_failed};
     pub mod http {
         pub use crate::test_stub::http::{
             SECRET_ECHO, Seen, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
@@ -289,8 +293,8 @@ pub mod types {
 }
 pub mod unreachable {
     pub use crate::unreachable::{
-        Surface, describe_http_error, describe_unreachable, is_tls_handshake_failure,
-        tls_handshake_failed, url_host_port,
+        DialFailure, Surface, describe_http_error, describe_met, describe_unreachable,
+        is_tls_handshake_failure, met_at_dial, met_by_driver, tls_handshake_failed, url_host_port,
     };
 }
 pub mod url_text {

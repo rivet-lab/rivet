@@ -24,27 +24,6 @@ macro_rules! test_anyhow {
     };
 }
 
-/// Fail the running test with `args` and the caller printed and as the unwind payload, the one home behind `test_panic!`.
-#[cfg(any(test, feature = "testkit"))]
-#[track_caller]
-pub fn test_failed(args: std::fmt::Arguments<'_>) -> ! {
-    let at = std::panic::Location::caller();
-    let _ = std::io::Write::write_fmt(
-        &mut std::io::stderr(),
-        format_args!("test support failed at {at}: {args}\n"),
-    );
-    std::panic::resume_unwind(Box::new(std::fmt::format(args)))
-}
-
-/// Fail the running test from test support, as `panic!` does.
-#[cfg(any(test, feature = "testkit"))]
-#[macro_export]
-macro_rules! test_panic {
-    ($($arg:tt)+) => {
-        $crate::facade::error::test_failed(format_args!($($arg)+))
-    };
-}
-
 /// Return an uncoded error, as `bail!` does.
 #[cfg(any(test, feature = "testkit"))]
 #[macro_export]
@@ -342,35 +321,6 @@ impl std::fmt::Display for UnreachableTarget {
     }
 }
 
-/// Whether lowercase driver text says the host name did not resolve, by any resolver's words.
-pub(crate) fn names_unresolved_host(text: &str) -> bool {
-    [
-        "failed to lookup address",
-        "nodename nor servname",
-        "name or service not known",
-        "could not translate host",
-        "no such host",
-        "name resolution",
-        "dns resolution",
-        "dns error",
-    ]
-    .iter()
-    .any(|p| text.contains(p))
-}
-
-/// Why the lowercase driver text of a failed connect says the server was never reached, if it does.
-pub(crate) fn unreachable_kind(text: &str) -> Option<UnreachableKind> {
-    if names_unresolved_host(text) {
-        Some(UnreachableKind::Unresolvable)
-    } else if text.contains("connection refused") {
-        Some(UnreachableKind::Refused)
-    } else if text.contains("timed out") || text.contains("timeout") {
-        Some(UnreachableKind::NoAnswer)
-    } else {
-        None
-    }
-}
-
 /// A warehouse job rivet stopped WAITING for, having waited out its budget.
 ///
 /// Deliberately NOT a [`Refused`]: that one means "stopped before touching the
@@ -530,6 +480,7 @@ pub struct CodedError {
     message: String,
     cause: Option<retry::RetryClass>,
     absent: Option<AbsentObject>,
+    value_refused: bool,
     rule: Option<Box<dyn std::any::Any + Send + Sync>>,
 }
 
@@ -541,6 +492,7 @@ impl CodedError {
             message: message.into(),
             cause: None,
             absent: None,
+            value_refused: false,
             rule: None,
         }
     }
@@ -566,6 +518,17 @@ impl CodedError {
     pub fn naming(mut self, absent: Option<AbsentObject>) -> Self {
         self.absent = absent;
         self
+    }
+
+    /// This stop over a cause that is (`refused`) the server's refusal to convert a value.
+    pub fn refusing_value(mut self, refused: bool) -> Self {
+        self.value_refused = refused;
+        self
+    }
+
+    /// Whether the cause of this stop is the server's refusal to convert a value.
+    pub(crate) fn refuses_value(&self) -> bool {
+        self.value_refused
     }
 
     /// The object the cause of this stop named as absent, when the site that raised it kept one.
@@ -621,8 +584,18 @@ pub fn coded_over(code: Code, message: impl Into<String>, cause: &anyhow::Error)
     anyhow::Error::new(
         CodedError::new(code, message)
             .over(retry::classify_error(cause))
-            .naming(absent_object(cause)),
+            .naming(absent_object(cause))
+            .refusing_value(retry::is_value_conversion(cause)),
     )
+}
+
+/// [`coded`] over the borrowed driver error `cause`, whose typed verdict the stop keeps.
+pub fn coded_from(
+    code: Code,
+    message: impl Into<String>,
+    cause: &(dyn std::error::Error + 'static),
+) -> anyhow::Error {
+    anyhow::Error::new(CodedError::new(code, message).over(retry::classify_driver(cause)))
 }
 
 /// [`coded_over`] a driver error `cause`, the message `what: cause`.
@@ -2203,7 +2176,7 @@ pub fn codes_markdown() -> String {
          prefix on the text error line. The KIND decides the exit code. An environment code is \
          exit 1 (a fact), exit 2 (its remedy is to run again), or exit 2 only when the typed \
          verdict of the failure it wraps is transient (a driver error number, an io kind or a \
-         SQLSTATE); a wrapper raised without a typed cause reads the words of its message.\n\n\
+         SQLSTATE); without one it is exit 1, and the words of a message never decide.\n\n\
          | exit | meaning |\n|---|---|\n\
          | 1 | usage — fix the config or the command; retrying fails the same way |\n\
          | 2 | a transient failure, or busy (another live rivet process holds the lease or lock \
@@ -2400,8 +2373,8 @@ mod tests {
 
     #[test]
     fn transient_error_classifies_to_2_syntax_error_to_1() {
-        // Transient (string fallback in retry::classify_error) → retryable.
-        let transient = test_anyhow!("connection reset by peer");
+        let transient =
+            anyhow::Error::uncoded(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
         assert_eq!(
             classify_exit(&transient),
             2,
@@ -2707,7 +2680,10 @@ mod representative_failure_tests {
             )
             .into()
         };
-        let failures = vec![refused(), test_anyhow!("connection reset by peer")];
+        let failures = vec![
+            refused(),
+            anyhow::Error::uncoded(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
+        ];
         assert_eq!(classify_exit(&failures[1]), ExitClass::Retryable.code());
         let idx = representative_failure_idx(&failures).unwrap();
         assert_eq!(classify_exit(&failures[idx]), ExitClass::Refusal.code());
@@ -2720,7 +2696,12 @@ mod representative_failure_tests {
     #[test]
     fn the_worst_typed_failure_is_picked_by_code_class_or_decided_exit() {
         use super::{PreclassifiedExit, worst_typed_failure_idx};
-        let transient = || test_anyhow!("connection reset by peer");
+        let transient = || {
+            anyhow::Error::uncoded(std::io::Error::new(
+                std::io::ErrorKind::ConnectionReset,
+                "connection reset by peer",
+            ))
+        };
         assert_eq!(worst_typed_failure_idx(&[transient(), transient()]), None);
         let typed: [fn() -> anyhow::Error; 3] = [
             || crate::error::coded(crate::error::codes::RUN_UNITS_FAILED, "permanent"),

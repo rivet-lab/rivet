@@ -849,7 +849,7 @@ pub fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
     {
         return e;
     }
-    if crate::source::is_tls_handshake_failure(&rendered) {
+    if crate::source::is_tls_handshake_failure(&e) {
         return crate::unreachable::tls_handshake_failed(
             e,
             None,
@@ -2201,13 +2201,17 @@ mod setup_hint {
     /// An error the next run may not meet names no setup step.
     #[test]
     fn an_error_that_clears_on_its_own_does_not_get_the_setup_hint() {
-        for passing in ["deadlock detected", "connection reset by peer"] {
-            let said = format!(
-                "{:#}",
-                super::with_setup_hint(test_anyhow!("{passing}"), super::MSSQL_CDC_HINT)
-            );
-            assert_eq!(said, passing);
+        use std::io::ErrorKind::{ConnectionReset, TimedOut};
+        for kind in [ConnectionReset, TimedOut] {
+            let passing = crate::test_stub::socket_failed(kind, "the socket");
+            let raw = format!("{passing:#}");
+            let said =
+                crate::source::cdc::with_setup_hint(passing, crate::source::cdc::MSSQL_CDC_HINT);
+            assert_eq!(format!("{said:#}"), raw);
         }
+        let lasting = crate::test_stub::socket_failed(std::io::ErrorKind::NotFound, "the socket");
+        let said = crate::source::cdc::with_setup_hint(lasting, crate::source::cdc::MSSQL_CDC_HINT);
+        assert!(format!("{said:#}").starts_with(crate::source::cdc::MSSQL_CDC_HINT));
     }
 
     #[test]

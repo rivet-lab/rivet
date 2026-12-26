@@ -997,34 +997,26 @@ fn a_killed_childs_entry_is_the_target_shape_until_the_parent_fills_it() {
     }
 }
 
+/// An error with no type and no code is final whatever its text names: an export called `orders_timeout`, a fold that quotes a lost connection.
 #[test]
-fn today_the_exit_of_an_untyped_fold_follows_its_text_documents_two_requirements() {
+fn the_exit_of_an_untyped_error_never_follows_its_text() {
     let killed = |name: &str| {
         classify_exit(&rivet_core::test_anyhow!(
             "export '{name}' exited with status signal"
         ))
     };
-    assert_eq!(killed("events"), 1);
-    assert_eq!(killed("dns_events"), 1);
-    assert_eq!(killed("orders_timeout"), 2);
-
+    for name in ["events", "dns_events", "orders_timeout"] {
+        assert_eq!(killed(name), 1, "{name}");
+    }
     let load = fixture("json_errors_load.json");
-    let text = |i: usize| load["failures"][i]["message"].as_str().unwrap().to_string();
-    assert_eq!(classify_exit(&rivet_core::test_anyhow!("{}", text(1))), 2);
-    let folded = rivet_core::test_anyhow!("{}", text(1)).context(format!(
-        "2 load(s) failed; representative error follows (also: {})",
-        text(0)
-    ));
-    assert_eq!(
-        format!("{folded:#}"),
-        load["error"],
-        "this is the text aggregate_load_failures builds"
-    );
-    assert_eq!(
-        classify_exit(&folded),
-        1,
-        "the OTHER failure's text decided the exit; the contract says 2"
-    );
+    for failure in load["failures"].as_array().expect("the failures") {
+        let text = failure["message"].as_str().expect("a message");
+        assert_eq!(
+            classify_exit(&rivet_core::test_anyhow!("{text}")),
+            1,
+            "{text}"
+        );
+    }
 }
 
 #[test]

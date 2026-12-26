@@ -5,7 +5,8 @@ pub mod connect {
 }
 pub mod source {
     pub use crate::config::dial::{
-        TlsRequiredError, describe_connect_error, driver_runtime, require_tls_or_loopback,
+        TlsRequiredError, describe_connect_error, describe_connect_met, driver_runtime,
+        require_tls_or_loopback,
     };
     pub use crate::config::url::url_tls;
     pub use crate::error::StatementDurationTimeout;

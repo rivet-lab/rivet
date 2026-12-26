@@ -37,4 +37,5 @@ pub(crate) use rivet_core::facade::secret;
 pub(crate) use rivet_core::facade::seeded;
 pub(crate) use rivet_core::facade::sql;
 pub(crate) use rivet_core::facade::types;
+pub(crate) use rivet_core::facade::unreachable;
 pub(crate) use rivet_core::facade::url_text;

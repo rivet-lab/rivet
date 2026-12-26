@@ -36,3 +36,4 @@ pub(crate) use rivet_core::facade::sql;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_core::facade::types;
+pub(crate) use rivet_core::facade::unreachable;

@@ -63,14 +63,23 @@ fn keep_first_transient(slot: &mut Option<Transient>, e: &anyhow::Error) {
 mod transient_tests {
     #[test]
     fn the_first_transient_failure_is_kept_and_a_permanent_one_is_not() {
-        let transient = test_anyhow!("connection refused (os error 111)");
+        let transient = rivet_core::facade::test_stub::socket_failed(
+            std::io::ErrorKind::ConnectionRefused,
+            "connection refused",
+        );
         let permanent = test_anyhow!("permission denied for table orders");
         let mut slot = None;
         super::keep_first_transient(&mut slot, &permanent);
         assert_eq!(slot, None);
         super::keep_first_transient(&mut slot, &transient);
         assert!(slot.as_ref().is_some_and(|(s, _)| s.contains("refused")));
-        super::keep_first_transient(&mut slot, &test_anyhow!("timed out, then connection reset"));
+        crate::preflight::doctor::keep_first_transient(
+            &mut slot,
+            &rivet_core::facade::test_stub::socket_failed(
+                std::io::ErrorKind::ConnectionReset,
+                "connection reset by peer",
+            ),
+        );
         assert!(
             slot.as_ref().is_some_and(|(s, _)| s.contains("refused")),
             "the first is kept"

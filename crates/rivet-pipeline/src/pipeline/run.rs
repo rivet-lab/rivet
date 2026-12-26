@@ -2477,7 +2477,10 @@ pub(crate) mod run_tail_tests {
         ];
         assert_eq!(classify_exit(&fold_failures(permanent, "").unwrap_err()), 1);
         let retryable = vec![
-            test_anyhow!("connection reset by peer"),
+            crate::test_stub::socket_failed(
+                std::io::ErrorKind::ConnectionReset,
+                "connection reset by peer",
+            ),
             test_anyhow!("permission denied on table x"),
         ];
         assert_eq!(classify_exit(&fold_failures(retryable, "").unwrap_err()), 2);

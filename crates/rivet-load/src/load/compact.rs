@@ -439,7 +439,10 @@ mod document_tests {
                 entry(
                     "events",
                     "events",
-                    Err(test_anyhow!("table 'events': connection reset by peer")),
+                    Err(rivet_core::facade::test_stub::socket_failed(
+                        std::io::ErrorKind::ConnectionReset,
+                        "table 'events': connection reset by peer",
+                    )),
                 ),
             ],
         };

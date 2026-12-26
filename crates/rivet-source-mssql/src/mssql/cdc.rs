@@ -5,9 +5,7 @@ use crate::error::codes;
 use anyhow::OrCode as _;
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use serde_json::json;
-use tiberius::{Client, ColumnData, Row};
-use tokio::net::TcpStream;
-use tokio_util::compat::Compat;
+use tiberius::{ColumnData, Row};
 
 use super::arrow_convert::{
     cell_text, has_no_delete_image, numeric_to_decimal_string, renders_as_text, utf8_is_rendered,
@@ -19,6 +17,7 @@ use super::partition_switch::{
 };
 use crate::config::TlsConfig;
 use crate::error::Result;
+use crate::mssql::MssqlClient;
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
 use crate::source::cdc::tx_buffer::Committed;
 use crate::source::cdc::value::RivetValue;
@@ -404,7 +403,7 @@ pub(crate) fn identity_verdict(
 }
 
 /// The connected database's identity, or `None` when the login cannot see it.
-async fn db_identity(client: &mut Client<Compat<TcpStream>>) -> Result<Option<DbIdentity>> {
+async fn db_identity(client: &mut MssqlClient) -> Result<Option<DbIdentity>> {
     let row = client
         .query(
             "SELECT CONVERT(varchar(36), family_guid), CONVERT(varchar(36), recovery_fork_guid) \
@@ -673,7 +672,7 @@ pub(crate) struct MssqlChangeStream {
 /// The stream's connection and the runtime that drives it.
 struct Session {
     rt: tokio::runtime::Runtime,
-    client: Client<Compat<TcpStream>>,
+    client: MssqlClient,
 }
 
 impl Session {
@@ -1484,10 +1483,7 @@ fn cell_fallthrough(data: &ColumnData<'_>) -> Result<RivetValue> {
     )
 }
 
-async fn connect(
-    cfg: &MssqlCdcConfig,
-    tls: Option<&TlsConfig>,
-) -> Result<Client<Compat<TcpStream>>> {
+async fn connect(cfg: &MssqlCdcConfig, tls: Option<&TlsConfig>) -> Result<MssqlClient> {
     let config = crate::mssql::tiberius_config(
         &cfg.host,
         cfg.port,

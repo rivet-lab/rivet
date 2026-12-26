@@ -7929,28 +7929,12 @@ define_scenarios! {
     ResilienceSourceConnectionCutMidRowRetried => {
         matrix: Resilience,
         id: "source_connection_cut_mid_row_retried",
-        what: "a source connection cut while a row is being read is retried on a fresh connection and the export delivers every source row exactly once",
+        what: "a source connection cut while the rows are being read is retried on a fresh connection and the export delivers every source row exactly once",
         codes: &[],
-        gaps: &[
-            (
-                SourceType::Mssql,
-                "no live cut cell yet: the SQL Server source lifts a tiberius streaming error into text (crates/rivet-source-mssql/src/mssql/mod.rs, SOURCE_QUERY_FAILED), so a peer closing the socket inside a token reads 'bytes remaining on stream' and the retry classifier has no type to read; not reproduced live on 2026-11-06",
-            ),
-            (
-                SourceType::Mongo,
-                "graded under a name this row does not read: mongo_export_recovers_after_mid_stream_connection_cut_with_retries (tests/live/live_mongo_retry_and_faults.rs) cuts a MongoDB reply and requires a retry and every document once",
-            ),
-            (
-                SourceType::Oracle,
-                "no live mid-stream cut cell: the Oracle source lifts oracledb errors into text read by is_oracle_lost_session; not reproduced live on 2026-11-06",
-            ),
-        ],
-        body: Body::ExternalSourceFirst(ExternalPerSource {
-            files: &[
-                "tests/live/live_retry_and_faults.rs",
-                "tests/live/live_mysql_retry_and_faults.rs",
-            ],
-            stem: "export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once",
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cut_mid_read.rs",
+            body: "a_connection_cut_mid_read_is_retried",
+            stem: "a_connection_cut_mid_read_is_retried",
         }),
     };
     ResilienceStateStoreWriteFailLoud => {

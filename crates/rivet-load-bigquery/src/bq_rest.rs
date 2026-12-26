@@ -2248,7 +2248,7 @@ mod tests {
         }
     }
 
-    /// Next to a transient reason: a rejection keeps BigQuery's words exactly, only `errorResult.reason` is read (not `errors[]`), and the text of a rejection still decides its exit as it did.
+    /// Next to a transient reason: a rejection keeps BigQuery's words exactly, only `errorResult.reason` is read (not `errors[]`), and no word of a rejection makes it retryable.
     #[test]
     fn the_neighbours_of_a_transient_reason_keep_their_verdict() {
         let message = "Error encountered during execution. Retrying may solve the problem.";
@@ -2281,7 +2281,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             code_and_exit(&e),
-            (Some("RIVET_LOAD_WAREHOUSE_REJECTED"), 2),
+            (Some("RIVET_LOAD_WAREHOUSE_REJECTED"), 1),
             "{e:#}"
         );
     }
