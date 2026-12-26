@@ -169,11 +169,11 @@ pub enum Commands {
         #[arg(long, value_name = "INSTANCE")]
         capture_instance: Option<String>,
         /// Stream continuously instead of the DEFAULT bounded "read to the log end
-        /// and exit" drain. What "continuously" means is per engine: MySQL (a
-        /// blocking binlog dump) and MongoDB (a change stream that blocks awaiting
-        /// events) stay up until stopped; PostgreSQL and SQL Server are poll
-        /// adapters that STILL EXIT ON CATCH-UP — there this is one unbounded pass,
-        /// not a daemon, so run it under a supervisor that restarts it. Omit it for
+        /// and exit" drain. What "continuously" means is per engine: MySQL and
+        /// MongoDB stay up while changes arrive and end once the captured tables fell
+        /// silent (docs/reference/cdc.md says after how long); PostgreSQL and SQL Server are poll
+        /// adapters that STILL EXIT ON CATCH-UP — there this is one unbounded pass.
+        /// Run it under a supervisor that restarts it. Omit it for
         /// the scheduler-friendly bounded run (the default). For MySQL the
         /// bounded run is a non-blocking binlog dump; PostgreSQL / SQL Server drain
         /// their backlog and exit.

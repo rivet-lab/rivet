@@ -19,6 +19,9 @@ pub const DEFAULT_PG_SLOT: &str = "rivet_slot";
 /// Default MySQL replica `server_id` when `cdc.server_id` is omitted (see [`DEFAULT_PG_SLOT`] for why this is a shared const).
 pub const DEFAULT_MYSQL_SERVER_ID: u32 = 4271;
 
+/// How long a continuous stream that read the log to its end waits for a change of its tables before it ends.
+pub const CDC_SILENT_STOP: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// A server-side resource one CDC export holds alone, with the value it holds.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum CdcResource {
@@ -97,11 +100,10 @@ pub struct CdcExportConfig {
     /// non-blocking binlog dump; PostgreSQL / SQL Server already drain-and-exit.
     /// **Defaults to `true`** (bounded): the OSS model is scheduler-driven, and
     /// omitting this must NOT silently start a never-terminating stream. Setting
-    /// `false` opts into the continuous model, which is engine-specific: a true
-    /// daemon on MySQL (blocking binlog dump) and MongoDB (the change stream
-    /// blocks awaiting events; ends only if the stream is invalidated/closed);
-    /// PostgreSQL / SQL Server still exit on catch-up — one unbounded pass, run
-    /// it under a supervisor. Oracle refuses `false`: LogMiner is always a
+    /// `false` opts into the continuous model, which is engine-specific: MySQL and
+    /// MongoDB stay up while changes arrive and end once the captured tables fell
+    /// silent (docs/reference/cdc.md says after how long); PostgreSQL / SQL Server still exit on
+    /// catch-up — one unbounded pass. Run it under a supervisor. Oracle refuses `false`: LogMiner is always a
     /// bounded drain to the SCN current at open.
     #[serde(default = "default_true")]
     pub until_current: bool,

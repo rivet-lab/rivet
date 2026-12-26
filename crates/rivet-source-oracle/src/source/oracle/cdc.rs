@@ -2300,6 +2300,9 @@ impl Drop for OracleChangeStream {
 }
 
 impl ChangeStream for OracleChangeStream {
+    fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+        None
+    }
     fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
         if self.queue.is_empty()
             && let Some(why) = &self.truncated

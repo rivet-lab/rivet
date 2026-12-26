@@ -3318,6 +3318,40 @@ seeds:
       oracle:
         na: "save_frontier already moves the checkpoint to the position pinned at the open on every drained run"
 
+  - name: continuous-cdc-never-ends-over-a-silent-table
+    class: "a run in continuous mode that stays up never ends over a silent table: a change below the rollover stays in memory and is never delivered, and the checkpoint stays behind, so a restart is refused as a log gap once the server drops the older log"
+    history: "2026-12-25, the part #1777 and #1843 left out: `--stream` and `until_current: false` on MySQL and MongoDB on main; the owner's choice is to end the run"
+    scope: source
+    switch: continuous-cdc-never-ends-over-a-silent-table
+    engines:
+      postgres:
+        na: "an unbounded run exits on catch-up"
+      mysql:
+        cells: [retained_changes_removed_after_a_changes_run_are_refused_by_code_mysql]
+      mongo:
+        cells: [retained_changes_removed_after_a_changes_run_are_refused_by_code_mongo]
+      mssql:
+        na: "an unbounded run exits on catch-up"
+      oracle:
+        na: "continuous mode is refused: RIVET_CONFIG_CDC_CONTINUOUS_UNSUPPORTED"
+
+  - name: continuous-cdc-quiet-table-leaves-the-checkpoint-behind
+    class: "an unbounded run that exits on catch-up leaves the checkpoint at the last change of a table that fell silent, so the next run is refused as a log gap once the server drops the older log"
+    history: "2026-12-25, the part #1777 and #1843 left out: `--stream` and `until_current: false` on SQL Server on main"
+    scope: source
+    switch: continuous-cdc-quiet-table-leaves-the-checkpoint-behind
+    engines:
+      postgres:
+        na: "the slot itself keeps the log, and an unbounded run releases it through release_empty_frontier"
+      mysql:
+        na: "an unbounded run ends through the seed continuous-cdc-never-ends-over-a-silent-table"
+      mongo:
+        na: "an unbounded run ends through the seed continuous-cdc-never-ends-over-a-silent-table"
+      mssql:
+        cells: [mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap]
+      oracle:
+        na: "continuous mode is refused: RIVET_CONFIG_CDC_CONTINUOUS_UNSUPPORTED"
+
   - name: stdout-drain-leaves-the-checkpoint-behind
     class: "one of two outputs of the same stream misses a fix of the other: `rivet cdc` to stdout read the log to its end and left the checkpoint at the last change it printed, so a quiet source was refused as a log gap once the server dropped the older log"
     history: "2026-12-25, found by the search for one decision written twice: #1777 moved the checkpoint in the file output only; MySQL, MongoDB and SQL Server on main"
