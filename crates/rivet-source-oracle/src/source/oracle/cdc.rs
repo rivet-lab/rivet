@@ -3424,6 +3424,8 @@ mod owed_tests {
             position: at(scn),
             committed,
             image_names: None,
+            image_labels: None,
+            image_types: None,
             seq: 0,
             poison: None,
             row_id: None,

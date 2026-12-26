@@ -536,13 +536,7 @@ impl GrantWatch {
             ()
         );
         let now = read.unwrap_or_default();
-        let columns = |r: &HashMap<_, crate::source::cdc::ReadableColumns>, t: &String| {
-            r.get(t).map(|c| c.columns.clone())
-        };
-        let Some(table) = configured
-            .iter()
-            .find(|t| columns(before, t) != columns(&now, t))
-        else {
+        let Some(table) = regranted(configured, before, &now) else {
             return Ok(());
         };
         crate::rivet_bail!(
@@ -560,6 +554,17 @@ impl GrantWatch {
             file
         );
     }
+}
+
+/// The first `configured` table whose readable columns are not `now` what they were `before`.
+fn regranted<'c>(
+    configured: &'c [String],
+    before: &HashMap<String, crate::source::cdc::ReadableColumns>,
+    now: &HashMap<String, crate::source::cdc::ReadableColumns>,
+) -> Option<&'c String> {
+    configured
+        .iter()
+        .find(|t| before.get(*t).map(|c| &c.columns) != now.get(*t).map(|c| &c.columns))
 }
 
 /// The current transaction, held until its commit marker so it is released atomically with the commit position.
@@ -6831,7 +6836,7 @@ mod quiet_end_tests {
     /// A grant change met in the log is not passed over when the server cannot be asked again; with none met, or no grants to hold to, nothing is asked.
     #[test]
     fn a_met_grant_change_stops_the_stream_when_the_grants_cannot_be_read_again() {
-        use crate::source::cdc::{DrainMode, ReadableColumns};
+        use crate::source::cdc::{ChangeStream, DrainMode, ReadableColumns};
         let url = crate::mysql::fake_server::dumping_quiet_files(
             ("binlog.000007", "400"),
             &[("binlog.000007", 60)],
@@ -6846,6 +6851,9 @@ mod quiet_end_tests {
             vec!["t".into()],
         )
         .unwrap();
+        stream.scope.bare_db = [("t".to_string(), "db".to_string())].into();
+        let means = Some(("db".to_string(), "t".to_string()));
+        assert_eq!(stream.resolved_identity("t"), means);
         let met = Some(("binlog.000007".to_string(), 200));
         stream.grants.pending = met.clone();
         assert!(stream.refuse_changed_grants().is_ok(), "no grants to hold");
@@ -6854,7 +6862,10 @@ mod quiet_end_tests {
             select: String::new(),
             unreadable: Vec::new(),
         };
+        assert!(stream.readable_columns("t").is_none());
         stream.grants.readable = Some([("t".to_string(), readable)].into());
+        let told = stream.readable_columns("t").expect("the resolved columns");
+        assert_eq!(told.columns, ["id"]);
         assert!(stream.refuse_changed_grants().is_ok(), "no change met");
         stream.grants.pending = met;
         assert!(stream.refuse_changed_grants().is_err(), "a change met");
@@ -6941,7 +6952,7 @@ mod quiet_end_tests {
 
 #[cfg(test)]
 mod scope_and_place_tests {
-    use super::{GrantWatch, LogPlace, QuietEnd, Scope};
+    use super::{GrantWatch, LogPlace, QuietEnd, Scope, regranted};
     use crate::source::cdc::ReadableColumns;
 
     /// The first commit past the open-time ceiling ends the drain and marks it whole.
@@ -7006,6 +7017,32 @@ mod scope_and_place_tests {
             Some(Some(vec![0, 2]))
         );
         assert_eq!(watch.kept(&ours, ("db", "other"), &names), Some(None));
+    }
+
+    /// The table named is the first whose readable columns differ or are gone.
+    #[test]
+    fn the_first_table_with_other_columns_is_named() {
+        let of = |tables: &[(&str, &str)]| {
+            let readable = |column: &str| ReadableColumns {
+                columns: vec![column.into()],
+                select: String::new(),
+                unreadable: Vec::new(),
+            };
+            tables
+                .iter()
+                .map(|(t, c)| (t.to_string(), readable(c)))
+                .collect()
+        };
+        let ours = ["a", "b"].map(String::from);
+        let before = of(&[("a", "id"), ("b", "id")]);
+        for (now, named) in [
+            (of(&[("a", "id"), ("b", "id")]), None),
+            (of(&[("a", "id"), ("b", "note")]), Some("b")),
+            (of(&[("b", "id")]), Some("a")),
+        ] {
+            let found = regranted(&ours, &before, &now).map(String::as_str);
+            assert_eq!(found, named);
+        }
     }
 }
 
