@@ -456,3 +456,22 @@ fn the_policy_says_what_it_does_not_guarantee_at_check_and_at_the_start_of_a_run
         "a config without the policy says nothing about it"
     );
 }
+
+/// Refuses a stream until its login holds each right to read the log.
+pub(crate) fn a_stream_waits_for_each_right() {
+    let _oracle = needs::<Oracle>();
+    let table = cdc_table("cg_rights", "id NUMBER(18) PRIMARY KEY");
+    let user = OracleUser::common("cg_miner", table.name());
+    let rights = ["LOGMINING", "EXECUTE_CATALOG_ROLE", "SELECT_CATALOG_ROLE"];
+    let grant =
+        |right: &str| ora_root_exec(&format!("GRANT {right} TO {} CONTAINER = ALL", user.name()));
+    rights.into_iter().for_each(grant);
+    for right in rights {
+        ora_root_exec(&format!(
+            "REVOKE {right} FROM {} CONTAINER = ALL",
+            user.name()
+        ));
+        let rig = Rig::oracle_cdc(table.name()).source_url(&user.url());
+        refused_until(right, &rig, || grant(right));
+    }
+}

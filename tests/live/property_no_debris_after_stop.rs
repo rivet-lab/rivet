@@ -62,6 +62,14 @@ pub(crate) enum Src {
 }
 
 impl Src {
+    /// The source `kind` drives.
+    pub(crate) fn of(kind: SourceType) -> Self {
+        match LiveSource::of(kind) {
+            LiveSource::Sql(engine) => Src::Sql(engine),
+            LiveSource::Mongo => Src::Mongo,
+        }
+    }
+
     /// Declare the source alone as the cell's need.
     pub(crate) fn alive(self) {
         needs_source::<()>(self.kind());
@@ -563,7 +571,7 @@ fn refused_until_abandoned(
 }
 
 /// The run id of the export's `running` run_status row, by `rivet state runs --running --json`.
-fn running_run_id(rig: &Rig, envs: &[(&str, &str)]) -> Option<String> {
+pub(crate) fn running_run_id(rig: &Rig, envs: &[(&str, &str)]) -> Option<String> {
     let out = rig.cli_env(&["state", "runs", "--running", "--json"], envs);
     let v: Value = serde_json::from_slice(&out.stdout).ok()?;
     v.as_array()?
