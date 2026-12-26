@@ -218,6 +218,8 @@ mod live_keyset_parallel;
 mod live_load_key_admission;
 #[path = "live/live_load_lease_keeper.rs"]
 mod live_load_lease_keeper;
+#[path = "live/live_load_lost_ledger_row.rs"]
+mod live_load_lost_ledger_row;
 #[path = "live/live_load_missing_part.rs"]
 mod live_load_missing_part;
 #[path = "live/live_load_missing_table.rs"]

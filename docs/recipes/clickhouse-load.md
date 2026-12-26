@@ -43,6 +43,11 @@ load:
   cleanup_source: true
 ```
 
+`cleanup_source: true` deletes the staged files only after the state database has recorded
+their runs as loaded. When that record cannot be written, the load warns and keeps the files, and
+the next load delivers those runs again. If it was the first load, the next one stops with
+`RIVET_LOAD_TARGET_NOT_RIVETS` and names what to drop first.
+
 ## One cycle is `run` + `load` — no compact step
 
 ```bash
