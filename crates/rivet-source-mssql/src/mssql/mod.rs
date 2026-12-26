@@ -4,6 +4,7 @@ mod arrow_convert;
 mod capture_lag;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
+mod computed_columns;
 mod doctor;
 mod engine_types;
 mod init;
