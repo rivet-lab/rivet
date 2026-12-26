@@ -348,11 +348,11 @@ impl TargetLoader for SnowflakeLoader {
             (merging_table(table), "the leftover of a merge"),
         ];
         let mut found = [false; 2];
-        for (i, (name, what)) in kinds.iter().enumerate() {
+        for ((name, what), is_table) in kinds.iter().zip(&mut found) {
             #[expect(clippy::wildcard_enum_match_arm)]
             match crate::load::before_write(self.object_kind(name))? {
                 crate::load::ObjectKind::Absent => {}
-                crate::load::ObjectKind::Table => found[i] = true,
+                crate::load::ObjectKind::Table => *is_table = true,
                 _ => {
                     return Err(crate::load::refused(
                         crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
@@ -2038,7 +2038,6 @@ mod tests {
                 uris: &[],
                 pk: &[],
                 expected_delta: None,
-                cleanup: None,
                 ownership: crate::load::Ownership::Own,
                 outranks_held: false,
             },

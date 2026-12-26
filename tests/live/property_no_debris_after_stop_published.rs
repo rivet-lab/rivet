@@ -2,8 +2,9 @@
 
 use crate::common::need::{PostgresState, needs_source};
 use crate::common::*;
-use crate::property_no_debris_after_stop::{Src, delivered_ids};
+use crate::property_no_debris_after_stop::{Src, delivered_ids, running_run_id};
 use crate::property_no_debris_after_stop_axes as axes;
+use rivet::config::SourceType;
 use std::path::Path;
 
 const MANY_PARTS: &str = "max_file_size: 200B";
@@ -291,6 +292,97 @@ fn a_dead_run_without_the_lease_stop_mark_keeps_its_parts(src: Src) {
     assert_named_hold_the_source(&out, src, &ids);
 }
 
+/// A full run stopped by a fault with parts published, on a fresh table of `src`: its rig, the parts it left, the source ids and the drop guard.
+fn a_dead_full_run(src: Src) -> (Rig, Vec<String>, Vec<i64>, Box<dyn std::any::Any>) {
+    src.alive();
+    let (rig, _table, ids, guard) = src.seed();
+    let rig = src.staged(rig, axes::Shape::Full, &[MANY_PARTS]);
+    let dead = rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", "after_file_write")]);
+    assert!(
+        !dead.status.success(),
+        "fixture: the first run must stop at its fault"
+    );
+    let left = part_names(&rig.out_dir());
+    assert!(!left.is_empty(), "fixture: the killed run left no part");
+    (rig, left, ids, guard)
+}
+
+/// The next full run of `rig` removes every part of `left` and publishes the source once.
+fn the_next_full_run_removes(rig: &Rig, src: Src, left: &[String], ids: &[i64]) {
+    let out = rig.out_dir();
+    let held = part_names(&out);
+    assert!(
+        left.iter().all(|n| held.contains(n)),
+        "fixture: the parts of the dead run went before the next full run: {held:?}"
+    );
+    assert!(
+        running_run_id(rig, &[]).is_none(),
+        "fixture: the dead run is still recorded running"
+    );
+    let next = rig.run_args_env(&[], &[]);
+    let said = String::from_utf8_lossy(&next.stderr).into_owned();
+    assert!(next.status.success(), "the next run must succeed:\n{said}");
+    let held = part_names(&out);
+    let kept: Vec<&String> = left.iter().filter(|n| held.contains(n)).collect();
+    assert!(
+        kept.is_empty(),
+        "the parts {kept:?} of the dead run stand beside the next delivery:\n{said}"
+    );
+    assert_named_hold_the_source(&out, src, ids);
+}
+
+/// The sabotage row `dead_run_closed_by_the_operator` on the source `kind`.
+fn a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run(kind: SourceType) {
+    let src = Src::of(kind);
+    let (rig, left, ids, _guard) = a_dead_full_run(src);
+    let run = running_run_id(&rig, &[]).expect("fixture: the dead run is recorded running");
+    let closed = rig.cli_env(&["state", "finish-run", "--run-id", &run], &[]);
+    assert!(
+        closed.status.success(),
+        "state finish-run: {}",
+        String::from_utf8_lossy(&closed.stderr)
+    );
+    assert_eq!(
+        part_names(&rig.out_dir()),
+        left,
+        "state finish-run closes the row and touches no part"
+    );
+    the_next_full_run_removes(&rig, src, &left, &ids);
+    assert_whole(&rig, src, &ids, "after the next full run");
+}
+
+/// The sabotage row `dead_run_closed_by_a_time_window_run` on the source `kind`.
+fn a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run(
+    kind: SourceType,
+) {
+    let engine = sql(kind);
+    let src = Src::Sql(engine);
+    let (rig, left, ids, _guard) = a_dead_full_run(src);
+    let rig = engine.staged(
+        rig,
+        "time_window",
+        &["time_column: server_time", "days_window: 3650"],
+    );
+    let window = rig.run_args_env(&[], &[]);
+    assert!(
+        window.status.success(),
+        "the time window run must succeed:\n{}",
+        String::from_utf8_lossy(&window.stderr)
+    );
+    let of_window = manifest_names(&rig.out_dir());
+    assert!(
+        !of_window.is_empty(),
+        "fixture: the window delivered nothing"
+    );
+    let rig = src.staged(rig, axes::Shape::Full, &[MANY_PARTS]);
+    the_next_full_run_removes(&rig, src, &left, &ids);
+    let held = part_names(&rig.out_dir());
+    assert!(
+        of_window.iter().all(|n| held.contains(n)),
+        "the delivery of the window lost a part: {of_window:?} against {held:?}"
+    );
+}
+
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn a_finished_run_recorded_running_keeps_its_parts_postgres() {
@@ -397,3 +489,80 @@ fn a_dead_run_without_the_lease_stop_mark_keeps_its_parts_mongo() {
 fn a_lease_lost_while_the_run_counts_its_source_publishes_nothing_postgres() {
     a_lease_lost_while_the_run_counts_its_source_publishes_nothing();
 }
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run(
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run(
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run(
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run(
+        SourceType::Oracle,
+    )
+}
+
+// @generated end

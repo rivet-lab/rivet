@@ -198,15 +198,11 @@ pub fn time_beyond_day(micros: i64) -> String {
 
 /// Lowercase 8-4-4-4-12 UUID text.
 pub fn uuid36(bytes: &[u8; 16]) -> String {
-    let h = hex_bytes(bytes);
-    format!(
-        "{}-{}-{}-{}-{}",
-        &h[..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..]
-    )
+    let mut text = hex_bytes(bytes);
+    for at in [20, 16, 12, 8] {
+        text.insert(at, '-');
+    }
+    text
 }
 
 /// Lowercase hex, no prefix.

@@ -932,7 +932,6 @@ fn bigquery_live_load_round_trips() {
         &specs,
         &[uri],
         None,
-        None,
         crate::load::Ownership::Own,
     );
     let read_back = loader.row_count(&table);
@@ -988,7 +987,6 @@ fn bigquery_live_a_miscounted_load_leaves_the_table_and_its_policy() {
         &[typed("id", BqType::Int64)],
         &[short],
         Some(5),
-        None,
         crate::load::Ownership::Own,
     );
     let after_miscount = (loader.row_count(&table), policies());
@@ -1061,7 +1059,6 @@ fn bigquery_live_a_full_load_keeps_the_tables_labels_and_descriptions() {
             &[typed("id", BqType::Int64)],
             std::slice::from_ref(&uri),
             Some(2),
-            None,
             crate::load::Ownership::Own,
         );
         let after = props();
@@ -1109,7 +1106,6 @@ fn bigquery_live_a_full_load_keeps_the_row_access_policies() {
             &[typed("id", BqType::Int64)],
             std::slice::from_ref(&uri),
             Some(3),
-            None,
             crate::load::Ownership::Own,
         )
     };
@@ -1276,7 +1272,6 @@ fn bigquery_live_cdc_view_dedups_at_least_once() {
             uris: std::slice::from_ref(&uri),
             pk: &pk_cols,
             expected_delta: None,
-            cleanup: None,
             ownership: crate::load::Ownership::Own,
             outranks_held: false,
         },
@@ -1292,7 +1287,6 @@ fn bigquery_live_cdc_view_dedups_at_least_once() {
             uris: &[uri],
             pk: &pk_cols,
             expected_delta: None,
-            cleanup: None,
             ownership: crate::load::Ownership::Own,
             outranks_held: false,
         },
@@ -1385,7 +1379,6 @@ fn bigquery_live_adopts_a_full_load_table_as_the_changelog_baseline() {
             uris: &[],
             pk: &[],
             expected_delta: None,
-            cleanup: None,
             ownership: crate::load::Ownership::Own,
             outranks_held: false,
         },

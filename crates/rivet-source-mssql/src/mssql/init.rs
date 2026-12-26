@@ -137,17 +137,17 @@ fn parse_columns_agg(agg: &str) -> Vec<ColumnInfo> {
         .filter(|rec| !rec.is_empty())
         .filter_map(|rec| {
             let f: Vec<&str> = rec.split(US).collect();
-            if f.len() != 7 {
+            let [name, data_type, key, nullable, precision, scale, indexed] = f.as_slice() else {
                 return None;
-            }
+            };
             Some(ColumnInfo {
-                is_indexed: f[2] == "1" || f[6] == "1",
-                name: f[0].to_string(),
-                data_type: catalog_type(f[1]),
-                is_primary_key: f[2] == "1",
-                is_nullable: f[3].eq_ignore_ascii_case("YES"),
-                numeric_precision: f[4].parse::<u32>().ok(),
-                numeric_scale: f[5].parse::<i32>().ok(),
+                is_indexed: *key == "1" || *indexed == "1",
+                name: name.to_string(),
+                data_type: catalog_type(data_type),
+                is_primary_key: *key == "1",
+                is_nullable: nullable.eq_ignore_ascii_case("YES"),
+                numeric_precision: precision.parse::<u32>().ok(),
+                numeric_scale: scale.parse::<i32>().ok(),
                 ..Default::default()
             })
         })

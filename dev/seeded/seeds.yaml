@@ -1198,6 +1198,30 @@ seeds:
         cells:
           - "lib:a_repair_beside_a_live_run_is_refused_before_it_touches_anything"
 
+  - name: repair-completes-a-chunk-the-manifest-does-not-name
+    class: "a command records its work as done in the state before the manifest names it: `rivet repair --execute` marked the chunk repaired and then failed to update `manifest.json`, so `reconcile` and a second `repair` found nothing while the manifest kept the old rows"
+    history: "2026-12-26 - row of #1093 reproduced on main 5ad186a with an unwritable manifest.json: reconcile exit 0 and repair `nothing to repair` over a manifest of 45 rows for 44 in the source"
+    scope: source
+    switch: repair-completes-a-chunk-the-manifest-does-not-name
+    engines:
+      postgres:
+        cells:
+          - a_repair_the_manifest_does_not_name_is_still_owed_postgres
+      mysql:
+        cells:
+          - a_repair_the_manifest_does_not_name_is_still_owed_mysql
+      mssql:
+        cells:
+          - a_repair_the_manifest_does_not_name_is_still_owed_mssql
+      oracle:
+        cells:
+          - a_repair_the_manifest_does_not_name_is_still_owed_oracle
+      mongo:
+        na: "a MongoDB export has no range-chunk checkpoint to repair"
+      lib:
+        cells:
+          - "lib:a_chunk_is_repaired_only_once_the_manifest_names_its_part"
+
   - name: chunk-run-resumed-by-another-source
     class: an interrupted range-chunk run is looked up by export name alone and resumed by a same-named export of another source
     history: "2026-10-06 - config A crashed after chunk 0, same-named config B of another database ran: exit 0, 'resuming it', 1000 of 5000 rows (v0.31.0)"
@@ -4336,6 +4360,22 @@ seeds:
         cells: ["a_incremental_run_killed_at_each_point_recovers_oracle", "a_range_run_killed_at_each_point_recovers_oracle", "a_keyset_run_killed_at_each_point_recovers_oracle", "a_stopped_export_leaves_no_debris_and_an_equal_rerun_oracle", "lib:every_re_reading_strategy_removes_the_parts_of_a_dead_run_but_not_of_the_run_it_continues"]
       mongo:
         cells: ["lib:every_re_reading_strategy_removes_the_parts_of_a_dead_run_but_not_of_the_run_it_continues"]
+  - name: dead-run-closed-by-another-forgotten
+    class: "a run that died with parts published has its row closed by a run that keeps parts (a time window, a change stream, a run into another destination) or by `rivet state finish-run`; no later run looks for its parts, so they stay beside every later delivery"
+    history: "2026-12-26 - #1452 (a killed full run, a time_window run, a full run: 40 rows in the destination that no manifest names); fixed by looking for the parts of closed dead runs too, from the newest run there that removes them on"
+    scope: source
+    switch: dead-run-closed-by-another-forgotten
+    engines:
+      postgres:
+        cells: ["a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_postgres", "a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run_postgres", "lib:the_parts_of_a_dead_run_another_closed_are_removed_by_the_next_re_reading_run", "lib:a_dead_run_closed_at_another_destination_is_looked_for_where_it_wrote"]
+      mysql:
+        cells: ["a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_mysql", "a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run_mysql", "lib:the_parts_of_a_dead_run_another_closed_are_removed_by_the_next_re_reading_run", "lib:a_dead_run_closed_at_another_destination_is_looked_for_where_it_wrote"]
+      mssql:
+        cells: ["a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_mssql", "a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run_mssql", "lib:the_parts_of_a_dead_run_another_closed_are_removed_by_the_next_re_reading_run", "lib:a_dead_run_closed_at_another_destination_is_looked_for_where_it_wrote"]
+      mongo:
+        cells: ["a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_mongo", "lib:the_parts_of_a_dead_run_another_closed_are_removed_by_the_next_re_reading_run", "lib:a_dead_run_closed_at_another_destination_is_looked_for_where_it_wrote"]
+      oracle:
+        cells: ["a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_oracle", "a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run_oracle", "lib:the_parts_of_a_dead_run_another_closed_are_removed_by_the_next_re_reading_run", "lib:a_dead_run_closed_at_another_destination_is_looked_for_where_it_wrote"]
   - name: resume-keeps-a-part-of-an-unfinished-chunk
     class: "a resumed checkpoint run reads an unfinished chunk again and leaves the part the crashed run wrote for it in the prefix, so a reader that globs the prefix counts the chunk twice"
     history: "2026-12-24 - #1477 (a run killed after a chunk's file was written, then --resume: 121 rows in the prefix for 101)"
@@ -6710,6 +6750,82 @@ seeds:
       snowflake:
         na: "the seed edits the orchestrated pre-write check (refuse_unholdable_parts), which checks only a BigQuery plan: Snowflake holds a NULL list as a NULL"
 
+  - name: cleanup-deletes-what-the-ledger-lost
+    class: "`cleanup_source` deletes the staged files of a load whose ledger row was not written: the ledger counts its runs as not loaded, and nothing is left to load them from, exit 0"
+    history: "found 2026-12-26 on main 5ad186a9: a first load whose ledger write failed left 0 staged files, and the printed remedy (drop the table, load again) served 20 of 40 rows into ClickHouse, exit 0"
+    scope: source
+    switch: cleanup-deletes-what-the-ledger-lost
+    engines:
+      postgres:
+        cells:
+          - a_full_load_whose_first_ledger_row_was_lost_postgres
+          - an_incremental_load_whose_first_ledger_row_was_lost_postgres
+          - a_keyset_incremental_load_whose_first_ledger_row_was_lost_postgres
+          - a_stream_load_whose_first_ledger_row_was_lost_postgres
+      mysql:
+        cells:
+          - a_full_load_whose_first_ledger_row_was_lost_mysql
+          - an_incremental_load_whose_first_ledger_row_was_lost_mysql
+          - a_keyset_incremental_load_whose_first_ledger_row_was_lost_mysql
+          - a_stream_load_whose_first_ledger_row_was_lost_mysql
+      mssql:
+        cells:
+          - a_full_load_whose_first_ledger_row_was_lost_mssql
+          - an_incremental_load_whose_first_ledger_row_was_lost_mssql
+          - a_keyset_incremental_load_whose_first_ledger_row_was_lost_mssql
+          - a_stream_load_whose_first_ledger_row_was_lost_mssql
+      mongo:
+        cells:
+          - a_full_load_whose_first_ledger_row_was_lost_mongo
+          - a_stream_load_whose_first_ledger_row_was_lost_mongo
+          - a_resume_load_whose_first_ledger_row_was_lost
+      oracle:
+        cells:
+          - a_full_load_whose_first_ledger_row_was_lost_oracle
+          - an_incremental_load_whose_first_ledger_row_was_lost_oracle
+          - a_keyset_incremental_load_whose_first_ledger_row_was_lost_oracle
+          - a_stream_load_whose_first_ledger_row_was_lost_oracle
+      lib:
+        cells: ["lib:a_lost_ledger_row_keeps_the_staged_files_for_the_load_that_follows"]
+
+  - name: unfinished-first-load-reads-as-foreign
+    class: "a table left by a rivet load whose ledger row was lost or never finished is refused as one the ledger knows nothing about, so the refusal does not name its cause"
+    history: "found 2026-12-26 on main 5ad186a9: the ledger held the `writing` row of the load, and the refusal said it had no record of it"
+    scope: source
+    switch: unfinished-first-load-reads-as-foreign
+    engines:
+      postgres:
+        cells:
+          - a_full_load_whose_first_ledger_row_was_lost_postgres
+          - an_incremental_load_whose_first_ledger_row_was_lost_postgres
+          - a_keyset_incremental_load_whose_first_ledger_row_was_lost_postgres
+          - a_stream_load_whose_first_ledger_row_was_lost_postgres
+      mysql:
+        cells:
+          - a_full_load_whose_first_ledger_row_was_lost_mysql
+          - an_incremental_load_whose_first_ledger_row_was_lost_mysql
+          - a_keyset_incremental_load_whose_first_ledger_row_was_lost_mysql
+          - a_stream_load_whose_first_ledger_row_was_lost_mysql
+      mssql:
+        cells:
+          - a_full_load_whose_first_ledger_row_was_lost_mssql
+          - an_incremental_load_whose_first_ledger_row_was_lost_mssql
+          - a_keyset_incremental_load_whose_first_ledger_row_was_lost_mssql
+          - a_stream_load_whose_first_ledger_row_was_lost_mssql
+      mongo:
+        cells:
+          - a_full_load_whose_first_ledger_row_was_lost_mongo
+          - a_stream_load_whose_first_ledger_row_was_lost_mongo
+          - a_resume_load_whose_first_ledger_row_was_lost
+      oracle:
+        cells:
+          - a_full_load_whose_first_ledger_row_was_lost_oracle
+          - an_incremental_load_whose_first_ledger_row_was_lost_oracle
+          - a_keyset_incremental_load_whose_first_ledger_row_was_lost_oracle
+          - a_stream_load_whose_first_ledger_row_was_lost_oracle
+      lib:
+        cells: ["lib:a_load_that_never_finished_is_refused_by_that_cause_on_every_cycle"]
+
   - name: cleanup-removes-a-pointer-that-changed-hands
     class: "`cleanup_source` removes a directory's canonical manifest.json and _SUCCESS on the strength of a read taken before the warehouse jobs ran, so an extract that commits during the jobs loses its markers and the dataset reads as not whole, exit 0"
     history: "found 2026-11-01 by a rivet-verifier probe of cleanup_target_leased (canonical_run_id read once, maybe_cleanup removes unconditionally); RED on main 2026-11-01 (lib cell: r2's canonical manifest.json absent after the load cleaned r1)"
@@ -6717,7 +6833,7 @@ seeds:
     switch: cleanup-removes-a-pointer-that-changed-hands
     engines:
       postgres:
-        na: "the load driver never reads the source engine: one code path (maybe_cleanup), graded by the lib cells"
+        na: "the load driver never reads the source engine: one code path (StagedCleanup::run), graded by the lib cells"
       mysql:
         na: "the load driver never reads the source engine: one code path (maybe_cleanup), graded by the lib cells"
       mssql:
@@ -6729,7 +6845,7 @@ seeds:
       lib:
         cells:
           - "lib:a_run_committed_during_the_jobs_keeps_its_canonical_markers_through_cleanup"
-          - "lib:every_driver_leaves_a_canonical_pointer_that_changed_hands_during_the_jobs"
+          - "lib:every_path_cleans_its_own_runs_and_spares_one_committed_during_the_jobs"
           - "lib:a_stateless_cleanup_keeps_a_pair_committed_after_the_plan"
           - "lib:a_canonical_unreadable_at_delete_time_stays_with_its_marker"
 
@@ -11356,22 +11472,22 @@ seeds:
 
   - name: cdc-open-check-error-read-as-no
     class: "a check of the CDC open whose question the server did not answer counts as passed, so the run goes on without its guard"
-    history: "through v0.34.0 - SQL Server: the column-count and codepage checks read a failed query as an empty answer (seen with error 1205)"
+    history: "through v0.34.0 - SQL Server: the column-count and codepage checks read a failed query as an empty answer (seen with error 1205); PostgreSQL: a failed replica-identity read published a keyless table; MySQL: a failed read passed a replica that does not re-log"
     scope: source
     switch: cdc-open-check-error-read-as-no
     engines:
       postgres:
-        na: "the patched code is the SQL Server reader's open (crates/rivet-source-mssql/src/mssql/cdc.rs)"
+        cells: ["lib:live_a_replica_identity_read_the_server_cut_off_is_an_error_not_a_keyed_table"]
       mysql:
-        na: "the patched code is the SQL Server reader's open (crates/rivet-source-mssql/src/mssql/cdc.rs)"
+        cells: ["lib:live_no_question_of_the_open_reads_a_killed_session_as_a_no"]
       mssql:
         na: "since each read takes the locks of one table, no fixture makes the server fail exactly this read and answer the next ones; the unit cell hands the check a failed answer"
       mongo:
-        na: "the patched code is the SQL Server reader's open (crates/rivet-source-mssql/src/mssql/cdc.rs)"
+        na: "no check of this reader's open refuses a run on the server's answer to a question it may fail to answer"
       oracle:
-        na: "the patched code is the SQL Server reader's open (crates/rivet-source-mssql/src/mssql/cdc.rs)"
+        na: "no check of this reader's open refuses a run on the server's answer to a question it may fail to answer"
       lib:
-        cells: ["lib:the_partial_image_refusal_counts_columns_without_the_grants_policy_only"]
+        cells: ["lib:the_partial_image_refusal_counts_columns_without_the_grants_policy_only", "lib:an_open_check_the_server_cut_off_is_an_error_and_one_it_cannot_answer_is_unknown"]
 
   - name: cdc-setup-hint-on-a-passing-error
     class: "an error that clears on its own (a deadlock, a lost connection) is printed under the advice to set CDC up"
