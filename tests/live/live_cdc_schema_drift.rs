@@ -169,8 +169,13 @@ fn mssql_cdc_retyped_column_refuses_under_fail_and_defers_not_drops() {
     duckdb_assert_deferred_changes_landed(&rig.out_dir(), 20);
 }
 
-const KEY_ID: &str = "load: { target: clickhouse, url: \"http://127.0.0.1:1\", database: d, user: u, password_env: P, pk: [id] }";
-const KEY_MISSING: &str = "load: { target: clickhouse, url: \"http://127.0.0.1:1\", database: d, user: u, password_env: P, pk: [nope] }";
+/// The `load:` line of an export into ClickHouse keyed by `column`.
+fn keyed_by(column: &str) -> String {
+    format!(
+        "load: {{ target: clickhouse, url: \"{CLICKHOUSE_HTTP_URL}\", database: d, user: u, \
+         password_env: {PASSWORD_ENV}, pk: [{column}] }}"
+    )
+}
 
 /// Whether the stored baseline of the rig's export records `v` with the given Arrow type.
 fn stored_v_is(rig: &Rig, arrow: &str) -> bool {
@@ -182,11 +187,11 @@ fn stored_v_is(rig: &Rig, arrow: &str) -> bool {
 
 /// A CDC run that drifted under the default policy and is then refused after the drift check leaves the stored baseline as it found it; the retry that ends clean moves it.
 fn a_refused_cdc_run_leaves_the_stored_baseline_as_it_found_it(rig: Rig, retype: &dyn Fn()) {
-    let mut rig = rig.top_line(KEY_ID);
+    let mut rig = rig.top_line(&keyed_by("id"));
     rig.run_ok();
     assert!(stored_v_is(&rig, "Int32"));
     retype();
-    rig.replace_top_line("load:", KEY_MISSING);
+    rig.replace_top_line("load:", &keyed_by("nope"));
     let refused = rig.run_expect_fail();
     assert!(
         refused.contains("RIVET_LOAD_KEY_COLUMN_INVALID"),
@@ -196,7 +201,7 @@ fn a_refused_cdc_run_leaves_the_stored_baseline_as_it_found_it(rig: Rig, retype:
         stored_v_is(&rig, "Int32") && !stored_v_is(&rig, "Int64"),
         "a refused run must not store the schema it observed"
     );
-    rig.replace_top_line("load:", KEY_ID);
+    rig.replace_top_line("load:", &keyed_by("id"));
     rig.run_ok();
     assert!(
         stored_v_is(&rig, "Int64"),
