@@ -2192,8 +2192,8 @@ mod pool_harm_tests {
     fn the_longest_name_is_counted_in_characters() {
         let named = ["ab", "élévé", "abc"].map(crate::config::sample_export);
         let all: Vec<_> = named.iter().collect();
-        assert_eq!(super::longest_name(&all), 5);
-        assert_eq!(super::longest_name(&[]), 0);
+        assert_eq!(crate::pipeline::run::longest_name(&all), 5);
+        assert_eq!(crate::pipeline::run::longest_name(&[]), 0);
     }
 
     /// `apply --parallel` that serialises the whole run must SAY so, at a level the operator sees.
