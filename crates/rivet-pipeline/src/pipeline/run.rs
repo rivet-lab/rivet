@@ -28,6 +28,8 @@ pub struct RunOptions<'a> {
     pub strict: bool,
     /// The engine assembly the bin hands to the run.
     pub engines: crate::source::engine_interface::Engines,
+    /// The quality measurements the units of a split export share.
+    pub(crate) split_quality: Option<&'a crate::pipeline::quality_readback::SplitQuality>,
 }
 
 impl RunOptions<'_> {
@@ -46,6 +48,7 @@ impl RunOptions<'_> {
             parallel_snapshots: false,
             strict: false,
             engines,
+            split_quality: None,
         }
     }
 }
@@ -360,6 +363,12 @@ fn warn_force_without_resume(force: bool, resume: bool) {
     }
 }
 
+/// The length of the longest export name, in characters.
+fn longest_name(exports: &[&ExportConfig]) -> usize {
+    let lengths = exports.iter().map(|e| e.name.chars().count());
+    lengths.max().unwrap_or(0)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     engines: crate::source::engine_interface::Engines,
@@ -404,13 +413,10 @@ pub fn run(
         parallel_snapshots,
         strict,
         engines,
+        split_quality: None,
     };
 
-    let name_floor = exports
-        .iter()
-        .map(|e| e.name.chars().count())
-        .max()
-        .unwrap_or(0);
+    let name_floor = longest_name(&exports);
     let children_ok = run_set
         .run_child_processes(parallel_export_processes_cli)
         .unwrap_or_else(|why| {
@@ -1205,6 +1211,7 @@ struct PoolWorker<'a> {
     config: &'a Config,
     config_dir: &'a Path,
     opts: RunOptions<'a>,
+    split_quality: Option<&'a crate::pipeline::quality_readback::SplitQuality>,
     resume: bool,
     started_at: chrono::DateTime<chrono::Utc>,
     queue: &'a std::sync::Mutex<std::collections::VecDeque<&'a ExportConfig>>,
@@ -1219,6 +1226,7 @@ fn pool_worker(w: &PoolWorker<'_>) {
         config,
         config_dir,
         opts,
+        split_quality,
         resume,
         started_at,
         queue,
@@ -1262,12 +1270,9 @@ fn pool_worker(w: &PoolWorker<'_>) {
         let pair = match StateStore::open(config_path) {
             Ok(st) => {
                 let mut unit_opts = opts;
-                unit_opts.resume = crate::pipeline::split::unit_resume(
-                    export,
-                    &config.source.state_key(),
-                    resume,
-                    &st,
-                );
+                unit_opts.resume =
+                    split::unit_resume(export, &config.source.state_key(), resume, &st);
+                unit_opts.split_quality = split_quality;
                 job::run_export_job(config_path, config, export, &st, config_dir, &unit_opts)
             }
             Err(e) => {
@@ -1459,8 +1464,9 @@ pub(crate) fn run_pool(
         },
     )?;
 
+    let mut done_units = Vec::new();
     if per_unit_skip_applies(split, resume) {
-        split::skip_completed(&config, realized.as_ref(), &mut effective, &state);
+        done_units = split::skip_completed(&config, realized.as_ref(), &mut effective, &state);
         if effective.is_empty() {
             if let Some(r) = &realized {
                 finalize::repair_missing_split_marker(&r.dest, &r.family)?;
@@ -1470,13 +1476,11 @@ pub(crate) fn run_pool(
         }
     }
 
-    let (order, predicted_secs) = predict_and_announce_pool(
-        &state,
-        &config.source.state_key(),
-        &effective,
-        realized.as_ref(),
-        m,
-    );
+    let split_quality = split::share_quality(&realized, &effective, done_units);
+
+    let source = config.source.state_key();
+    let (order, predicted_secs) =
+        predict_and_announce_pool(&state, &source, &effective, realized.as_ref(), m);
 
     let pending: Vec<&ExportConfig> = effective.iter().collect();
     {
@@ -1506,6 +1510,7 @@ pub(crate) fn run_pool(
         config: &config,
         config_dir: &config_dir,
         opts,
+        split_quality: split_quality.as_ref(),
         resume,
         started_at,
         queue: &queue,
@@ -1533,14 +1538,14 @@ pub(crate) fn run_pool(
 
     #[expect(clippy::unwrap_used)]
     let PoolTally {
-        summaries,
+        mut summaries,
         mut failures,
         pool_windows,
         oks,
     } = PoolTally::from_outcomes(collected.into_inner().unwrap());
-    if let Some(r) = &realized {
-        let outcomes = summaries.iter().zip(oks.iter().copied());
-        failures.extend(split::seal(r, outcomes).err());
+    if let (Some(r), Some(quality)) = (&realized, &split_quality) {
+        let settled = split::settle(r, quality, &mut summaries, &oks, &state);
+        failures.extend(settled.err());
     }
     let entries = summaries
         .iter()
@@ -2180,6 +2185,15 @@ mod pool_harm_tests {
             "the pool tail must attribute per export from the windows it \
              measured; `RunModes::uniform` here is the defect"
         );
+    }
+
+    /// The column of names is as wide as the longest one, counted in characters.
+    #[test]
+    fn the_longest_name_is_counted_in_characters() {
+        let named = ["ab", "élévé", "abc"].map(crate::config::sample_export);
+        let all: Vec<_> = named.iter().collect();
+        assert_eq!(crate::pipeline::run::longest_name(&all), 5);
+        assert_eq!(crate::pipeline::run::longest_name(&[]), 0);
     }
 
     /// `apply --parallel` that serialises the whole run must SAY so, at a level the operator sees.

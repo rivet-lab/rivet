@@ -1844,6 +1844,12 @@ pub(crate) mod codes {
             Retry::ByCause,
             "run the export again, or drop `--reconcile`; the parts are at the destination, but the run is recorded failed and `rivet load` does not read them",
         );
+        /// A `quality:` rule could not be graded over the rows an earlier attempt wrote.
+        pub const RUN_QUALITY_UNVERIFIED: Code = environment(
+            "RIVET_RUN_QUALITY_UNVERIFIED",
+            Retry::ByCause,
+            "run the export again from the start, without `--resume`; the run is recorded failed and `rivet load` does not read it",
+        );
         /// A run invariant did not hold.
         pub const INTERNAL_RUN_INVARIANT: Code = internal(
             "RIVET_INTERNAL_RUN_INVARIANT",

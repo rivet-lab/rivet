@@ -1273,6 +1273,102 @@ seeds:
         cells:
           - "lib:a_chunk_is_repaired_only_once_the_manifest_names_its_part"
 
+  - name: resume-grades-only-its-own-rows
+    class: "a run continued after a crash grades `quality:` only over the rows it read itself, so a repeated value or a NULL in the parts of the stopped run ends in `quality: pass`, exit 0 and `_SUCCESS`"
+    history: "2026-12-26 - found on main 5ad186a: killed and continued runs passed `unique_columns` and `null_ratio_max` on PostgreSQL, MySQL, SQL Server and Oracle"
+    scope: source
+    switch: resume-grades-only-its-own-rows
+    engines:
+      postgres:
+        cells:
+          - a_continued_run_is_graded_on_every_part_postgres
+      mysql:
+        cells:
+          - a_continued_run_is_graded_on_every_part_mysql
+      mssql:
+        cells:
+          - a_continued_run_is_graded_on_every_part_mssql
+      oracle:
+        cells:
+          - a_continued_run_is_graded_on_every_part_oracle
+      mongo:
+        na: "a MongoDB export is not split into ranges, and its two columns are never NULL or repeated"
+      lib:
+        cells:
+          - "lib:a_part_read_back_measures_as_its_own_run_did"
+
+  - name: split-unit-grades-itself
+    class: "`apply --pool --split` grades the rules of the whole export on each unit: a value repeated in two units and `row_count_max` pass, `row_count_min` fails"
+    history: "2026-12-26 - reproduced on main 5ad186a on PostgreSQL with 200000 rows in two units"
+    scope: source
+    switch: split-unit-grades-itself
+    engines:
+      postgres:
+        cells:
+          - a_split_export_is_graded_as_one_postgres
+      mysql:
+        cells:
+          - a_split_export_is_graded_as_one_mysql
+      mssql:
+        cells:
+          - a_split_export_is_graded_as_one_mssql
+      oracle:
+        cells:
+          - a_split_export_is_graded_as_one_oracle
+      mongo:
+        na: "a MongoDB export is not split into ranges, and its two columns are never NULL or repeated"
+      lib:
+        cells:
+          - "lib:finalize_export_grades_a_split_once_over_the_whole"
+
+  - name: split-resume-skips-a-unit-that-failed-since
+    class: "`apply --pool --split --resume` skips a unit whose latest run failed because an earlier run of it succeeded, and writes `_SUCCESS`"
+    history: "2026-12-26 - found by a_split_export_is_graded_as_one: exit 0 with 20 of 40 rows delivered after a failed `quality:` gate"
+    scope: source
+    switch: split-resume-skips-a-unit-that-failed-since
+    engines:
+      postgres:
+        cells:
+          - a_split_export_is_graded_as_one_postgres
+      mysql:
+        cells:
+          - a_split_export_is_graded_as_one_mysql
+      mssql:
+        cells:
+          - a_split_export_is_graded_as_one_mssql
+      oracle:
+        cells:
+          - a_split_export_is_graded_as_one_oracle
+      mongo:
+        na: "a MongoDB export is not split into ranges, and its two columns are never NULL or repeated"
+      lib:
+        cells:
+          - "lib:a_unit_tried_again_since_its_success_is_not_complete"
+
+  - name: split-refused-by-quality-keeps-its-units
+    class: "`apply --pool --split` whose whole export fails `quality:` leaves the units that finished before the verdict as successes, and `rivet load` mixes them with the units of an older split"
+    history: "2026-12-26 - found on the way: ClickHouse got 60000 rows with the repeated value from one new unit and one old one, exit 0"
+    scope: source
+    switch: split-refused-by-quality-keeps-its-units
+    engines:
+      postgres:
+        cells:
+          - a_split_export_is_graded_as_one_postgres
+      mysql:
+        cells:
+          - a_split_export_is_graded_as_one_mysql
+      mssql:
+        cells:
+          - a_split_export_is_graded_as_one_mssql
+      oracle:
+        cells:
+          - a_split_export_is_graded_as_one_oracle
+      mongo:
+        na: "a MongoDB export is not split into ranges, and its two columns are never NULL or repeated"
+      lib:
+        cells:
+          - "lib:an_export_its_rules_refuse_keeps_no_unit_as_a_success"
+
   - name: chunk-run-resumed-by-another-source
     class: an interrupted range-chunk run is looked up by export name alone and resumed by a same-named export of another source
     history: "2026-10-06 - config A crashed after chunk 0, same-named config B of another database ran: exit 0, 'resuming it', 1000 of 5000 rows (v0.31.0)"

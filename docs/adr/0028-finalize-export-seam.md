@@ -188,6 +188,20 @@ uniqueness reach every runner; a runner with no `quality:` block is graded by
 nothing. The cost, accepted: `single` now fails after its parts are durable, as
 the drift gate already does, with the `failed` manifest describing them.
 
+## Amendment 2026-12-26: the gate grades the whole export
+
+A sink measures only the rows it writes, so two kinds of run were graded on a part of the
+export: a run that adopted the parts of a stopped one, and a unit of `apply --pool --split`.
+Before it grades, `finalize_export` now measures the adopted parts (those with no commit unit
+of this run) by reading the named columns back from the destination; parts that cannot be
+measured, CSV ones included, end the run by `RIVET_RUN_QUALITY_UNVERIFIED`. The units of a
+split hand their measurements to one `SplitQuality`, and the last unit to finish grades the
+whole, reading back the units an earlier attempt completed. When the
+whole does not pass, every unit is recorded failed, in its manifest and in the state, and the
+prefix gets no `_SUCCESS`: the units finished before the verdict was known, and a load must not
+mix them with units of an older split. The cost, accepted: a
+continued run reads its earlier parts once more, and only under a rule over their rows.
+
 ## Amendment 2026-09-26: the seam covers the batch runners, not CDC
 
 `mode: cdc` returns from the dispatcher before `execute_resolved_plan`. Its drain writes its
