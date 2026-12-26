@@ -1204,7 +1204,9 @@ carries one that is gone, the log cannot tell a `RENAME` from a `DROP` and an
 To deliver every change, add the old column back with the type it had, run the
 export until it has caught up, then drop it again: each value lands under the
 name it was written by. To rename a captured column without a stop, let the
-export catch up right before the `RENAME`, with no writes between the two.
+export catch up right before the `RENAME`, with no writes between the two; what the rows
+delivered before then hold is told in
+[its own section](#a-column-renamed-replaced-or-rewritten).
 A column ADDED while a run is open
 (a continuous run, `until_current: false`) shows up in the first change that carries it: the run
 closes the table's part under the old schema, reads the table's columns again, stops if its earlier rows hold
@@ -1232,7 +1234,8 @@ column has now, so a run after an `ALTER` and a batch export of the table agree:
 
 - **PostgreSQL**: the server casts the value, by the same cast `ALTER COLUMN ... TYPE` uses
   when it has no `USING` of its own. A custom `USING` expression is not in the log, so the
-  values it computed are not either. A text the server prints by the session's settings
+  values it computed are not either; the rows delivered before are the subject of
+  [the section on a renamed, replaced or rewritten column](#a-column-renamed-replaced-or-rewritten). A text the server prints by the session's settings
   (`TimeZone`, `DateStyle`) is printed in UTC and ISO.
 - **MySQL**: rivet makes the conversions it can reproduce exactly (`ENUM` and `SET` labels
   are the ones the column had at the write; a date, a time, a `FLOAT` or a `DOUBLE` turned
@@ -1392,6 +1395,41 @@ Limits:
 - A column dropped and added again under one name between two runs is not noticed; neither is one filled by
   `ALTER COLUMN x TYPE ... USING <value>` on PostgreSQL, nor one that took another's place by `RENAME`.
 - `_rivet_row_hash` of a row delivered before the column was added does not cover it.
+
+### A column renamed, replaced or rewritten
+
+A rename, a column dropped and added again under its name, and a type change that writes every value anew leave no
+change of a row in the log. On PostgreSQL rivet keeps the catalog's number of each column (`pg_attribute.attnum`, which a
+rename keeps and a new column never takes) and the version of its rows, and compares them when a run starts and when
+an open run meets new columns.
+
+| What happened on PostgreSQL | What the run does |
+|---|---|
+| `RENAME COLUMN w TO x` | Goes on. The manifest names it in `renamed_columns` (`[{"from": "w", "to": "x"}]`) and `rivet load` renames the column of the loaded ClickHouse or BigQuery table, then reads the parts written before under their old name. |
+| `DROP COLUMN w`, then `ADD COLUMN w`, or two names exchanged | Stops: the delivered rows hold the values of another column. |
+| `ALTER COLUMN w TYPE ...` that rewrote the table, with or without `USING` | Stops where nothing after the run would notice: the warehouse keeps the type of the column, or has a type that takes both. Where `rivet load` refuses the new type, the run goes on and the load stops with its remedy. A change that writes no row, such as `varchar(10)` to `varchar(20)`, passes. |
+
+Each stop is `RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED` (exit 5), by `run`, `check` and `doctor`, with nothing past the last
+delivered change acknowledged. The way on is to [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the
+stream, or `rivet state accept -c <config> --export <name>` when what the delivered rows hold is right: the stream
+goes on, and each row not changed since keeps what it held.
+
+- A reader of the files renames too: every part of the manifests before, and the first `parts_before` parts of this
+  one where a run was open, hold the old name.
+- `rivet load` stops (`RIVET_LOAD_TARGET_OBJECT_CONFLICT`) when it cannot rename: the column is part of the
+  table's sorting key, partitioning or clustering, or the new name is taken by an older column of the table.
+- The export of a load into Snowflake stops at a rename: that load does not rename a column yet.
+- A change made before the rename and read after it is refused as `RIVET_SOURCE_CDC_UNDECODABLE`, as told above.
+- Any other edit of a column (its statistics target, for example) followed by a `VACUUM FULL` or `CLUSTER` between
+  two runs looks like a rewrite and stops the stream once; `state accept` is right there.
+- State written by an earlier rivet has no column numbers. The first run after the upgrade records them; when that
+  run also finds one column gone and another new, it stops, since nothing tells whether they are one.
+
+SQL Server refuses to rename a captured column. A column dropped and added again under its name is not captured by the
+instance that was there, so the run stops with `RIVET_SOURCE_CDC_PREREQUISITE` (exit 1): enable a new capture instance,
+point `cdc.capture_instance` at it and re-baseline the stream. **MySQL and Oracle do not notice any of this yet**: after
+a rename, a replaced column or a type change that alters values, re-baseline the stream. MongoDB delivers whole
+documents and logs each one an update touches.
 
 ### Another table under a captured name
 

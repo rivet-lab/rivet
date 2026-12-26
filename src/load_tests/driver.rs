@@ -165,9 +165,33 @@ pub(crate) struct FakeLoader {
     on_write: Option<ProbeHook>,
     /// The dialect the fake speaks; BigQuery when unset.
     dialect: Option<&'static dyn target::Warehouse>,
+    /// The columns of each table, for a warehouse that renames them.
+    columns: std::collections::HashMap<String, Vec<renamed::HeldColumn>>,
+}
+
+impl renamed::RenameControl for FakeLoader {
+    fn tables_with_rows(&self, table: &str) -> Vec<String> {
+        vec![format!("{table}__changes"), table.to_string()]
+    }
+    fn held_columns(&self, table: &str) -> Result<Vec<renamed::HeldColumn>> {
+        Ok(self.columns.get(table).cloned().unwrap_or_default())
+    }
+    fn rename_column(&self, table: &str, from: &str, to: &str) -> Result<()> {
+        self.wrote(format!("rename {table} {from} {to}"));
+        Ok(())
+    }
+    fn same_column(&self, a: &str, b: &str) -> bool {
+        a == b
+    }
 }
 
 impl FakeLoader {
+    /// Hold `table` with `columns`, in a warehouse that renames them.
+    pub(crate) fn with_columns(mut self, table: &str, columns: Vec<renamed::HeldColumn>) -> Self {
+        self.columns.insert(table.into(), columns);
+        self
+    }
+
     /// A loader whose metadata probe will not ANSWER — a 503, a quota error, an expired credential.
     pub(crate) fn with_kind(self, table: &str, kind: ObjectKind) -> Self {
         self.kinds.borrow_mut().insert(table.into(), kind);
@@ -260,6 +284,14 @@ impl ShapeControl for FakeLoader {
 impl TargetLoader for FakeLoader {
     fn shape(&self) -> Option<&dyn ShapeControl> {
         if self.shapeless { None } else { Some(self) }
+    }
+
+    fn renames(&self) -> Option<&dyn renamed::RenameControl> {
+        if self.columns.is_empty() {
+            None
+        } else {
+            Some(self)
+        }
     }
 
     fn fqtn(&self, table: &str) -> String {
@@ -424,6 +456,7 @@ fn a_whole_pass_is_ranked_over_the_rows_its_log_holds() {
             expected_delta: Some(3),
             ownership: Ownership::Own,
             outranks_held,
+            renames: &Default::default(),
         };
         run_load_buffer(append, "incremental").unwrap();
         run_load_incremental(append, "id", false).unwrap();
@@ -460,6 +493,7 @@ fn load_incremental_with(
             expected_delta: Some(3),
             ownership,
             outranks_held: false,
+            renames: &Default::default(),
         },
         "id",
         rebuild,
@@ -583,6 +617,7 @@ fn a_stop_before_the_write_is_typed_and_a_failure_after_it_is_not() {
                     expected_delta: None,
                     ownership: Ownership::Own,
                     outranks_held: false,
+                    renames: &Default::default(),
                 },
                 "updated_at",
                 false,
@@ -856,6 +891,7 @@ fn a_full_load_table_is_adopted_on_the_cdc_path_too() {
             expected_delta: Some(3),
             ownership: Ownership::Own,
             outranks_held: false,
+            renames: &Default::default(),
         },
         crate::config::SourceType::Mysql,
         false,
@@ -1095,6 +1131,10 @@ fn a_rename_that_loses_rows_is_reported() {
         fn shape(&self) -> Option<&dyn ShapeControl> {
             None
         }
+
+        fn renames(&self) -> Option<&dyn renamed::RenameControl> {
+            None
+        }
     }
     let f = ShortCopy(full_load_left(5));
     let append = Append {
@@ -1106,6 +1146,7 @@ fn a_rename_that_loses_rows_is_reported() {
         expected_delta: None,
         ownership: Ownership::Own,
         outranks_held: false,
+        renames: &Default::default(),
     };
     let e = adopt_full_load_table(&append, false).unwrap_err();
     assert_eq!(
@@ -1177,6 +1218,7 @@ fn appends_over(
             expected_delta: Some(3),
             ownership,
             outranks_held: false,
+            renames: &Default::default(),
         },
         crate::config::SourceType::Mysql,
         false,
@@ -1329,6 +1371,7 @@ fn a_buffer_append_onto_a_base_or_buffer_the_ledger_has_no_record_of_is_refused(
                 expected_delta: Some(3),
                 ownership,
                 outranks_held: false,
+                renames: &Default::default(),
             },
             "CDC",
         )
@@ -1481,6 +1524,7 @@ pub(crate) fn run_manifest(run: &str, part: &str) -> crate::manifest::RunManifes
         checksum_key_column: None,
         nulled_cells: None,
         filled_columns: None,
+        renamed_columns: None,
         row_hash: None,
         split_window: None,
     }
@@ -1500,6 +1544,7 @@ fn spec(status: TargetStatus) -> Vec<TargetColumnSpec> {
         note: None,
         cast_sql: None,
         fill: None,
+        read_from: None,
     }]
 }
 fn uris() -> Vec<String> {
@@ -1645,6 +1690,7 @@ fn cdc_delta_mismatch_bails_without_view() {
             expected_delta: Some(5),
             ownership: Ownership::Own,
             outranks_held: false,
+            renames: &Default::default(),
         },
         crate::config::SourceType::Mysql,
         false,
@@ -1679,6 +1725,7 @@ fn a_buffer_count_mismatch_exits_as_integrity_even_on_a_table_named_like_a_netwo
             expected_delta: Some(5),
             ownership: Ownership::Own,
             outranks_held: false,
+            renames: &Default::default(),
         },
         "incremental",
     )
@@ -1709,6 +1756,7 @@ fn buffer_delta_mismatch_bails_and_an_exact_delta_reports() {
             expected_delta: Some(5),
             ownership: Ownership::Own,
             outranks_held: false,
+            renames: &Default::default(),
         },
         "CDC",
     )
@@ -1730,6 +1778,7 @@ fn buffer_delta_mismatch_bails_and_an_exact_delta_reports() {
             expected_delta: Some(3),
             ownership: Ownership::Own,
             outranks_held: false,
+            renames: &Default::default(),
         },
         "CDC",
     )
@@ -1757,6 +1806,7 @@ fn cdc_match_builds_the_view() {
             expected_delta: Some(5),
             ownership: Ownership::Own,
             outranks_held: false,
+            renames: &Default::default(),
         },
         crate::config::SourceType::Mysql,
         false,
@@ -1843,6 +1893,7 @@ fn cdc_empty_pk_bails() {
                 expected_delta: None,
                 ownership: Ownership::Own,
                 outranks_held: false,
+                renames: &Default::default(),
             },
             crate::config::SourceType::Mysql,
             false
@@ -1891,6 +1942,7 @@ fn a_uri_with_a_quote_backslash_or_control_char_bails_before_the_driver_runs() {
                     expected_delta: Some(1),
                     ownership: Ownership::Own,
                     outranks_held: false,
+                    renames: &Default::default(),
                 },
                 crate::config::SourceType::Mysql,
                 false
@@ -1919,6 +1971,7 @@ fn incremental_cursor_not_in_specs_bails_before_append() {
             expected_delta: None,
             ownership: Ownership::Own,
             outranks_held: false,
+            renames: &Default::default(),
         },
         "updated_at",
         false,
@@ -1948,6 +2001,7 @@ fn incremental_hostile_pk_is_refused_before_the_view_splice() {
             expected_delta: None,
             ownership: Ownership::Own,
             outranks_held: false,
+            renames: &Default::default(),
         },
         "id",
         false,
@@ -2079,6 +2133,7 @@ fn each_append_stop_carries_its_code() {
                 expected_delta: Some(3),
                 ownership: Ownership::Own,
                 outranks_held: false,
+                renames: &Default::default(),
             },
             crate::config::SourceType::Postgres,
             false,
@@ -2102,6 +2157,7 @@ fn each_append_stop_carries_its_code() {
             expected_delta: Some(3),
             ownership: Ownership::Own,
             outranks_held: false,
+            renames: &Default::default(),
         },
         "updated_at",
         false,

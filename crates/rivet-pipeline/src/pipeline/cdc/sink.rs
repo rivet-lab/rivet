@@ -15,7 +15,7 @@ use crate::config::{CompressionType, FormatType, SourceType};
 use crate::destination::Destination;
 use crate::error::Result;
 use crate::manifest::{
-    ColumnFill, MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource,
+    ColumnFill, ColumnRename, MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource,
     ManifestStatus, PartStatus, RunManifest, file_token,
 };
 use crate::pipeline::commit::{PartRecord, write_part_file};
@@ -52,9 +52,11 @@ pub(crate) struct TableOutput<'a> {
     pub overridden: std::collections::HashSet<String>,
 }
 
-/// Added columns whose value in every row older than the column is known.
+/// Added columns whose value in every row older than the column is known, and the columns that row holds under another name.
 #[derive(Default)]
 pub(crate) struct Fills {
+    /// The columns renamed since the stream last read the table, in the order of the renames.
+    renamed: Vec<ColumnRename>,
     /// Each with the cell the stream would read of it in such a row.
     cells: Vec<(String, RivetValue)>,
     /// Each with the value a part would hold, as the manifest states it.
@@ -101,9 +103,24 @@ impl Fills {
             });
         }
         Ok(Self {
+            renamed: Vec::new(),
             cells: held,
             stated,
         })
+    }
+
+    /// These fills with the columns `renamed` since the stream last read the table.
+    pub(crate) fn under_new_names(self, renamed: Vec<ColumnRename>) -> Self {
+        Self { renamed, ..self }
+    }
+
+    /// These fills after the ones of `before`, under which the first `parts` parts of the run were written.
+    fn after(mut self, before: Self, parts: usize) -> Self {
+        for rename in &mut self.renamed {
+            rename.parts_before = (parts > 0).then_some(parts);
+        }
+        self.renamed = [before.renamed, self.renamed].concat();
+        self
     }
 }
 
@@ -542,7 +559,8 @@ impl TableSink<'_> {
     /// Reads the rest of the stream under `columns`.
     fn continue_under(&mut self, (columns, fills): Reread) {
         self.out.columns = columns;
-        self.out.fills = fills;
+        let before = std::mem::take(&mut self.out.fills);
+        self.out.fills = fills.after(before, self.delivered.parts.len());
         self.shape.completed = None;
         self.shape.schema = None;
         self.shape.gone.clear();
@@ -1610,6 +1628,7 @@ fn build_manifest(
         ),
         checksum_key_column: None,
         filled_columns: (!out.fills.stated.is_empty()).then(|| out.fills.stated.clone()),
+        renamed_columns: (!out.fills.renamed.is_empty()).then(|| out.fills.renamed.clone()),
         nulled_cells: (!nulled.is_empty())
             .then(|| nulled.iter().map(|(c, n)| (c.clone(), *n)).collect()),
     }

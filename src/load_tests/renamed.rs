@@ -1,0 +1,241 @@
+//! Columns the source renamed: what each part is read as, and what the loaded tables take.
+
+use crate::load::plan::{LoadMode, LoadPlan, LoadTarget};
+use crate::load_tests::driver::{FakeLoader, run_manifest};
+use crate::manifest::{ColumnRename, RunManifest};
+use crate::types::target::{FileColumn, TargetColumnSpec};
+use rivet_load::facade::load::renamed::{HeldColumn, Renames};
+
+type Run = (String, RunManifest);
+
+/// The run `id` that ended in minute `at` and says `renames`, as (from, to, parts before).
+fn run(id: &str, at: u32, parts: &[&str], renames: &[(&str, &str, Option<usize>)]) -> Run {
+    let mut run = run_manifest(id, "x.parquet");
+    let one = run.parts.remove(0);
+    let named = |path: &&str| crate::manifest::ManifestPart {
+        path: (*path).into(),
+        ..one.clone()
+    };
+    run.parts = parts.iter().map(named).collect();
+    run.finished_at = format!("2026-12-26T10:{at:02}:00+00:00");
+    run.mode = "cdc".into();
+    let stated = |&(from, to, parts_before): &(&str, &str, Option<usize>)| ColumnRename {
+        from: from.into(),
+        to: to.into(),
+        parts_before,
+    };
+    run.renamed_columns = (!renames.is_empty()).then(|| renames.iter().map(stated).collect());
+    (format!("p/manifest-{id}.json"), run)
+}
+
+/// A plan of a change stream whose table has `columns` now.
+fn plan(columns: &[&str]) -> LoadPlan {
+    let mut plan = crate::load_tests::test_plan(LoadMode::Cdc, "gs://b/p/");
+    let spec = crate::load_tests::driver::spec_ok().remove(0);
+    let named = |c: &&str| TargetColumnSpec {
+        column_name: (*c).into(),
+        ..spec.clone()
+    };
+    plan.specs = columns.iter().map(named).collect();
+    plan
+}
+
+/// Per group of `parts`, its files and where they hold each column of `plan`.
+fn read_as(plan: &LoadPlan, runs: &[Run], parts: &[&str]) -> Vec<(Vec<String>, Vec<String>)> {
+    let uris: Vec<String> = parts.iter().map(|p| format!("gs://b/p/{p}")).collect();
+    let groups = Renames::of(plan, runs).unwrap();
+    let groups = groups.groups(&plan.specs, &uris).unwrap();
+    let held = |s: &TargetColumnSpec| match &s.read_from {
+        None => s.column_name.clone(),
+        Some(FileColumn::Named(held)) => format!("{}<{held}", s.column_name),
+        Some(FileColumn::Absent) => format!("{}-", s.column_name),
+    };
+    groups
+        .iter()
+        .map(|g| (g.uris.clone(), g.specs.iter().map(held).collect()))
+        .collect()
+}
+
+fn owned(names: &[&str]) -> Vec<String> {
+    names.iter().map(ToString::to_string).collect()
+}
+
+/// The runs are told apart by when they ended, not by their place in the listing, and a part before a rename inside its own run by its place in it.
+#[test]
+fn each_part_is_read_under_the_names_it_was_written_with() {
+    let runs = [
+        run("c", 3, &["c1", "c2"], &[("x", "y", Some(1))]),
+        run("a", 1, &["a1"], &[]),
+        run("b", 2, &["b1"], &[("w", "x", None)]),
+    ];
+    let read = read_as(&plan(&["id", "y"]), &runs, &["a1", "b1", "c1", "c2"]);
+    let want = [
+        (owned(&["gs://b/p/a1"]), owned(&["id", "y<w"])),
+        (
+            owned(&["gs://b/p/b1", "gs://b/p/c1"]),
+            owned(&["id", "y<x"]),
+        ),
+        (owned(&["gs://b/p/c2"]), owned(&["id", "y"])),
+    ];
+    assert_eq!(read, want);
+}
+
+/// A new column under a name another one gave up is no column of a part written before.
+#[test]
+fn a_name_given_up_and_taken_again_is_two_columns() {
+    let runs = [
+        run("a", 1, &["a1"], &[]),
+        run("b", 2, &["b1"], &[("w", "x", None)]),
+    ];
+    let read = read_as(&plan(&["x", "w"]), &runs, &["a1", "b1"]);
+    assert_eq!(read[0].1, owned(&["x<w", "w-"]));
+    assert_eq!(read[1].1, owned(&["x", "w"]));
+}
+
+/// A name back where it was is read as it is, and no run without a rename groups anything.
+#[test]
+fn a_rename_taken_back_and_no_rename_read_every_part_as_it_is() {
+    let back = [
+        run("a", 1, &["a1"], &[]),
+        run("b", 2, &["b1"], &[("w", "x", None)]),
+        run("c", 3, &["c1"], &[("x", "w", None)]),
+    ];
+    let read = read_as(&plan(&["w"]), &back, &["a1", "b1", "c1"]);
+    let names: Vec<_> = read.iter().map(|(_, names)| names[0].as_str()).collect();
+    assert_eq!(names, ["w", "w<x", "w"]);
+    let none = read_as(&plan(&["w"]), &back[..1], &["a1"]);
+    assert_eq!(none, [(owned(&["gs://b/p/a1"]), owned(&["w"]))]);
+}
+
+/// A told value follows its column to the name it has now.
+#[test]
+fn a_run_names_a_column_as_it_was_when_the_run_ended() {
+    let runs = [
+        run("a", 1, &[], &[]),
+        run("b", 2, &[], &[("w", "x", None)]),
+        run("c", 3, &[], &[("x", "y", None)]),
+    ];
+    let renames = Renames::of(&plan(&["y"]), &runs).unwrap();
+    let now = |id: &str, column: &str| renames.name_now(&format!("p/manifest-{id}.json"), column);
+    assert_eq!(
+        (now("a", "w"), now("b", "x"), now("c", "y"), now("c", "x")),
+        ("y".into(), "y".into(), "y".into(), "x".into())
+    );
+}
+
+/// One rename of a table: the table, the name before and the name after.
+type Step = (String, String, String);
+
+/// What the tables `held` owe for a rename of `w` to `x`, or the code and the words of the refusal.
+fn owed(plan: &LoadPlan, held: &[(&str, &[(&str, bool)])]) -> Result<Vec<Step>, (String, String)> {
+    let loader = held
+        .iter()
+        .fold(FakeLoader::default(), |loader, (t, cols)| {
+            let column = |&(name, lays_out): &(&str, bool)| HeldColumn {
+                name: name.into(),
+                lays_out,
+            };
+            loader.with_columns(t, cols.iter().map(column).collect())
+        });
+    let runs = [run("a", 1, &[], &[("w", "x", None)])];
+    let renames = Renames::of(plan, &runs).unwrap();
+    renames.owed(plan, &loader).map_err(|e| {
+        let code = crate::error::error_code(&e).unwrap_or_default().to_string();
+        (code, format!("{e:#}"))
+    })
+}
+
+fn step(table: &str) -> (String, String, String) {
+    (table.into(), "w".into(), "x".into())
+}
+
+/// Every table that still has the old name owes the rename; one that has the new name, or neither, owes nothing.
+#[test]
+fn a_table_owes_the_rename_until_it_has_it() {
+    let now = plan(&["id", "x"]);
+    let t = now.table.clone();
+    let log = format!("{t}__changes");
+    let old: &[(&str, bool)] = &[("id", true), ("w", false)];
+    let new: &[(&str, bool)] = &[("id", true), ("x", false)];
+    assert_eq!(
+        owed(&now, &[(&log, old), (&t, old)]),
+        Ok(vec![step(&log), step(&t)])
+    );
+    assert_eq!(owed(&now, &[(&log, new), (&t, old)]), Ok(vec![step(&t)]));
+    assert_eq!(owed(&now, &[(&log, &[("id", true)])]), Ok(vec![]));
+}
+
+/// A table that cannot take the name stops the load by code: laid out by the column, or with another column of that name.
+#[test]
+fn a_rename_the_table_cannot_take_is_refused() {
+    const CONFLICT: &str = "RIVET_LOAD_TARGET_OBJECT_CONFLICT";
+    let now = plan(&["id", "x"]);
+    let log = format!("{}__changes", now.table);
+    for (held, says) in [
+        (
+            &[("id", false), ("w", true)][..],
+            "is sorted, clustered or partitioned by `w`",
+        ),
+        (&[("x", false), ("w", false)], "already holds a column `x`"),
+        (&[("w", false), ("x", false)], "already holds a column `x`"),
+    ] {
+        let (code, said) = owed(&now, &[(&log, held)]).unwrap_err();
+        assert_eq!(code, CONFLICT);
+        assert!(
+            said.contains(says) && said.contains("Nothing was written"),
+            "{said}"
+        );
+    }
+    let unsafe_name = plan(&["id", "x"]);
+    let runs = [run("a", 1, &[], &[("w", "x y", None)])];
+    let renames = Renames::of(&unsafe_name, &runs).unwrap();
+    let held = HeldColumn {
+        name: "w".into(),
+        lays_out: false,
+    };
+    let loader = FakeLoader::default().with_columns(&log, vec![held]);
+    let err = renames.owed(&unsafe_name, &loader).unwrap_err();
+    crate::error::assert_coded(&err, "RIVET_LOAD_IDENTIFIER_UNSAFE", 1);
+    let cannot = renames
+        .owed(&unsafe_name, &FakeLoader::default())
+        .unwrap_err();
+    crate::error::assert_coded(&cannot, CONFLICT, 5);
+}
+
+/// Where the source has a new column under the old name, a table with the old name after the new one took the rename in an earlier load.
+#[test]
+fn a_table_with_both_names_took_the_rename_when_the_old_one_was_added_after() {
+    let both = plan(&["id", "x", "w"]);
+    let log = format!("{}__changes", both.table);
+    let taken = owed(
+        &both,
+        &[(&log, &[("id", false), ("x", false), ("w", false)])],
+    );
+    assert_eq!(taken, Ok(vec![]));
+    assert!(owed(&both, &[(&log, &[("w", false), ("x", false)])]).is_err());
+}
+
+/// BigQuery's look-alike letters are made Latin in the table's names and looked up by the file's own.
+#[test]
+fn a_renamed_column_spelled_with_lookalikes_is_read_and_renamed_by_its_two_names() {
+    let mut now = plan(&["comment"]);
+    now.load.target = LoadTarget::Bigquery {
+        project: "p".into(),
+        dataset: "d".into(),
+    };
+    now.renames = vec![("\u{441}omment".to_string(), "comment".to_string())];
+    let runs = [
+        run("a", 1, &["a1"], &[]),
+        run("b", 2, &[], &[("n\u{43e}te", "\u{441}omment", None)]),
+    ];
+    let read = read_as(&now, &runs, &["a1"]);
+    assert_eq!(read[0].1, owned(&["comment<n\u{43e}te"]));
+    let held = HeldColumn {
+        name: "note".into(),
+        lays_out: false,
+    };
+    let loader = FakeLoader::default().with_columns(&now.table, vec![held]);
+    let renames = Renames::of(&now, &runs).unwrap();
+    let owes = renames.owed(&now, &loader).unwrap();
+    assert_eq!(owes, [(now.table.clone(), "note".into(), "comment".into())]);
+}

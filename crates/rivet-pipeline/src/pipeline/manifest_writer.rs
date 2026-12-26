@@ -196,6 +196,7 @@ impl ManifestBuilder {
             checksum_key_column: self.checksum_key_column,
             nulled_cells: self.nulled_cells,
             filled_columns: None,
+            renamed_columns: None,
             row_hash: self.row_hash,
             split_window: self.split_window,
         }
@@ -1537,11 +1538,13 @@ mod tests {
                 name: "id".into(),
                 data_type: format!("{:?}", DataType::Int64),
                 fill: None,
+                mark: None,
             },
             crate::state::SchemaColumn {
                 name: "email".into(),
                 data_type: format!("{:?}", DataType::Utf8),
                 fill: None,
+                mark: None,
             },
         ];
         assert_eq!(

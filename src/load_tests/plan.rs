@@ -251,6 +251,7 @@ mod tests {
             note: None,
             cast_sql: None,
             fill: None,
+            read_from: None,
         })
     }
 
@@ -264,6 +265,7 @@ mod tests {
             note: None,
             cast_sql: None,
             fill: None,
+            read_from: None,
         })
     }
 
@@ -1443,6 +1445,7 @@ load:
             note: None,
             cast_sql: None,
             fill: None,
+            read_from: None,
         }
     }
 
@@ -1872,6 +1875,7 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
             note: None,
             cast_sql: None,
             fill: None,
+            read_from: None,
         }
     }
 

@@ -821,6 +821,7 @@ pub mod test_support {
             checksum_key_column: Some("id".into()),
             nulled_cells: None,
             filled_columns: None,
+            renamed_columns: None,
             ..RunManifest::for_test("r1", &[(&chunk0, 3), (&chunk1, 2)])
         };
         crate::pipeline::manifest_writer::write_manifest(
@@ -1212,6 +1213,7 @@ mod tests {
             checksum_key_column: None,
             nulled_cells: None,
             filled_columns: None,
+            renamed_columns: None,
         }
     }
 

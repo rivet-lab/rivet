@@ -171,6 +171,57 @@ seeds:
       mongo:
         na: "MongoDB has no column default, and an update that fills a field is logged for each document (an_added_column_the_server_fills_reaches_the_earlier_rows_mongo)"
 
+  - name: cdc-stale-column-read-on
+    class: "a captured column dropped and added again under its name, or rewritten by ALTER TYPE ... USING, is read on: the rows not changed since keep the old values in the destination, exit 0"
+    history: "found 2026-12-25 while the value of an added default was brought to the earlier rows; RED on main 4349b816 (PostgreSQL into ClickHouse)"
+    scope: source
+    switch: cdc-stale-column-read-on
+    engines:
+      postgres:
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_postgres, "lib:a_rewritten_column_stops_the_stream_where_the_load_would_not"]
+      mysql:
+        na: "rivet does not read a column's move from the binlog yet: the switch sits on what PostgreSQL's catalog tells"
+      oracle:
+        na: "rivet does not read a column's move from the redo log yet: the switch sits on what PostgreSQL's catalog tells"
+      mssql:
+        na: "a replaced column is refused before a change is read, by the capture instance (an_added_column_the_server_fills_reaches_the_earlier_rows_mssql); a type change is met by `rivet load`"
+      mongo:
+        na: "a MongoDB change event carries the whole document, and an update that renames a field is logged for each one"
+
+  - name: load-leaves-a-renamed-column
+    class: "the load of a stream whose manifest names a renamed column adds the new name beside the old one: every row not changed since holds NULL under it, exit 0"
+    history: "found 2026-12-25 while the value of an added default was brought to the earlier rows; RED on main 4349b816 (PostgreSQL into ClickHouse)"
+    scope: source
+    switch: load-leaves-a-renamed-column
+    engines:
+      postgres:
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_postgres]
+      mysql:
+        na: "rivet does not read a column's move from the binlog yet: the switch sits on what PostgreSQL's catalog tells"
+      oracle:
+        na: "rivet does not read a column's move from the redo log yet: the switch sits on what PostgreSQL's catalog tells"
+      mssql:
+        na: "SQL Server refuses to rename a captured column (Msg 4928)"
+      mongo:
+        na: "a MongoDB change event carries the whole document, and an update that renames a field is logged for each one"
+
+  - name: cdc-rename-passes-where-no-load-carries-it
+    class: "a run reads on over a renamed column though the warehouse it loads into cannot rename one: the rows not changed since hold NULL under the new name, exit 0"
+    history: "2026-12-26: Snowflake cannot take the rename yet, so the run is what stops"
+    scope: source
+    switch: cdc-rename-passes-where-no-load-carries-it
+    engines:
+      postgres:
+        cells: ["lib:a_rename_is_stated_and_refused_only_where_no_load_carries_it"]
+      mysql:
+        na: "rivet does not read a column's move from the binlog yet: the switch sits on what PostgreSQL's catalog tells"
+      oracle:
+        na: "rivet does not read a column's move from the redo log yet: the switch sits on what PostgreSQL's catalog tells"
+      mssql:
+        na: "SQL Server refuses to rename a captured column (Msg 4928)"
+      mongo:
+        na: "a MongoDB change event carries the whole document, and an update that renames a field is logged for each one"
+
   - name: cdc-retype-under-an-open-run-unseen
     class: "a column retyped while a CDC run is open keeps the type the run opened with: text written after the change is read as the old integer ('007' lands as 7), exit 0"
     history: "found 2026-12-24 while the class of #1406 was run on every engine; RED on main 2026-12-24 (PostgreSQL, MySQL and SQL Server deliver 7 for '007')"
@@ -3254,6 +3305,23 @@ seeds:
         na: "the MySQL binlog row image is a server setting, not a column list kept per table"
       mssql:
         cells: ["lib:the_row_image_query_counts_the_tables_columns_the_instance_carries_by_name", a_column_added_after_another_was_dropped_is_refused_by_check_doctor_and_run_mssql]
+      mongo:
+        na: "a MongoDB change event carries the whole document; there is no capture instance"
+      oracle:
+        na: "Oracle supplemental logging is declared per table, not as a column list the table can drift from"
+
+  - name: mssql-replaced-column-taken-for-the-captured-one
+    class: "a capture instance is judged whole by the names of its columns, so a column dropped and added again under its name passes though the change table never gets a value of it"
+    history: "2026-12-26 - found while a renamed column was carried: after DROP COLUMN w and ADD w the run went on, exit 0, and no later value of w arrived; the query now compares column_id too"
+    scope: source
+    switch: mssql-replaced-column-taken-for-the-captured-one
+    engines:
+      postgres:
+        na: "logical decoding sends the whole row; there is no capture instance to drift from the table"
+      mysql:
+        na: "the MySQL binlog row image is a server setting, not a column list kept per table"
+      mssql:
+        cells: ["lib:the_row_image_query_counts_the_tables_columns_the_instance_carries_by_name", an_added_column_the_server_fills_reaches_the_earlier_rows_mssql]
       mongo:
         na: "a MongoDB change event carries the whole document; there is no capture instance"
       oracle:

@@ -762,6 +762,7 @@ pub mod test_support {
             checksum_key_column: None,
             nulled_cells: None,
             filled_columns: None,
+            renamed_columns: None,
         })
     }
 

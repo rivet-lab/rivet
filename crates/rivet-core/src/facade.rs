@@ -293,8 +293,8 @@ pub mod types {
     pub mod target {
         pub use crate::types::target::{
             BIGQUERY_TEMPORAL_RANGES, BqType, CLICKHOUSE_TEMPORAL_RANGES,
-            CLICKHOUSE_TIMESTAMP_ZONE, ChType, ExportTarget, SfType, TargetColumnSpec, TargetInput,
-            TargetStatus, TargetType, TemporalKind, ValueRange,
+            CLICKHOUSE_TIMESTAMP_ZONE, ChType, ExportTarget, FileColumn, SfType, TargetColumnSpec,
+            TargetInput, TargetStatus, TargetType, TemporalKind, ValueRange,
         };
     }
 }

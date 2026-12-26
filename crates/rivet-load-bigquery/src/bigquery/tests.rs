@@ -12,6 +12,7 @@ fn spec(name: &str, cast: Option<&str>, status: TargetStatus) -> TargetColumnSpe
         note: None,
         cast_sql: cast.map(String::from),
         fill: None,
+        read_from: None,
     }
 }
 
@@ -522,6 +523,7 @@ fn typed(name: &str, target_type: BqType) -> TargetColumnSpec {
         note: None,
         cast_sql: None,
         fill: None,
+        read_from: None,
     }
 }
 
@@ -1276,6 +1278,7 @@ fn bigquery_live_cdc_view_dedups_at_least_once() {
             expected_delta: None,
             ownership: crate::load::Ownership::Own,
             outranks_held: false,
+            renames: &Default::default(),
         },
         crate::config::SourceType::Mysql,
         false,
@@ -1291,6 +1294,7 @@ fn bigquery_live_cdc_view_dedups_at_least_once() {
             expected_delta: None,
             ownership: crate::load::Ownership::Own,
             outranks_held: false,
+            renames: &Default::default(),
         },
         crate::config::SourceType::Mysql,
         false,
@@ -1383,6 +1387,7 @@ fn bigquery_live_adopts_a_full_load_table_as_the_changelog_baseline() {
             expected_delta: None,
             ownership: crate::load::Ownership::Own,
             outranks_held: false,
+            renames: &Default::default(),
         },
         false,
     );
@@ -2233,4 +2238,62 @@ fn the_current_view_is_sent_as_the_shared_builder_spells_it() {
         &crate::load::cdc::CursorKey::of("ts", &[]),
     );
     assert_eq!(statements(&stand), [want]);
+}
+
+/// Parts written before a rename load under the names they hold, and one whose name another column had is refused before a write.
+#[test]
+fn an_append_reads_a_part_under_the_names_it_holds() {
+    let held = |held: FileColumn| TargetColumnSpec {
+        read_from: Some(held),
+        ..typed("x", BqType::Int64)
+    };
+    let stand = world(
+        &[("t__changes", r#"{"type":"TABLE","numRows":"2"}"#)],
+        |_| Job::Scalar(0),
+    );
+    let specs = [
+        typed("id", BqType::Int64),
+        held(FileColumn::Named("w".into())),
+    ];
+    let pk = ["id".to_string()];
+    on(&stand)
+        .append_changelog("t", &specs, &uris(), &pk, None)
+        .unwrap();
+    let sent = statements(&stand);
+    let load = sent.iter().find(|s| s.starts_with("LOAD DATA")).unwrap();
+    assert!(
+        load.contains("`w` INT64") && !load.contains("`x`"),
+        "{load}"
+    );
+    let rename = "ALTER TABLE `p.d.t__changes__staging` RENAME COLUMN `w` TO `x`;";
+    assert!(sent.iter().any(|s| s == rename), "{sent:#?}");
+
+    let stand = world(&[], |_| Job::Scalar(0));
+    let specs = [typed("id", BqType::Int64), held(FileColumn::Absent)];
+    let refused = on(&stand).append_changelog("t", &specs, &uris(), &pk, None);
+    let refused = refused.unwrap_err();
+    crate::error::assert_coded(&refused, "RIVET_LOAD_RUN_NOT_LOADABLE", 5);
+    assert!(statements(&stand).is_empty());
+}
+
+/// The tables a rename must reach, each column with whether the table is laid out by it, and the statement that renames one.
+#[test]
+fn a_column_is_renamed_unless_the_table_is_laid_out_by_it() {
+    const TABLE: &str = r#"{"type":"TABLE","timePartitioning":{"type":"DAY","field":"at"},"clustering":{"fields":["id"]},
+        "schema":{"fields":[{"name":"id"},{"name":"at"},{"name":"w"}]}}"#;
+    let stand = world(&[("t", TABLE)], |_| Job::Scalar(0));
+    let loader = on(&stand);
+    let control = loader.renames().unwrap();
+    assert_eq!(
+        control.tables_with_rows("t"),
+        ["t__changes", "t__changes__merging", "t"]
+    );
+    let held = control.held_columns("t").unwrap();
+    let held: Vec<_> = held.iter().map(|c| (c.name.as_str(), c.lays_out)).collect();
+    assert_eq!(held, [("id", true), ("at", true), ("w", false)]);
+    assert!(control.held_columns("t__changes").unwrap().is_empty());
+    control.rename_column("t", "w", "x").unwrap();
+    let sent = statements(&stand);
+    assert_eq!(sent, ["ALTER TABLE `p.d.t` RENAME COLUMN `w` TO `x`;"]);
+    assert!(control.same_column("Name", "name") && !control.same_column("a", "b"));
 }

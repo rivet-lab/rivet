@@ -5,9 +5,11 @@ use std::collections::BTreeMap;
 use crate::config::capability::EngineCapabilities as _;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
-use crate::pipeline::cdc_release;
+use crate::pipeline::{cdc_added, cdc_release};
 use crate::source::Source;
+use crate::source::catalog::ColumnMark;
 use crate::source::engine_interface::{Engines, ReplacedTable};
+use crate::sql::TableName;
 use crate::state::{ProgressKey, StateStore};
 
 /// The numbers the catalog gives the captured tables of one stream now, and where they are recorded.
@@ -17,6 +19,8 @@ pub(super) struct CapturedNumbers {
     /// Whether the server holds the position of this stream, so no checkpoint file records its capture.
     pinned: bool,
     now: BTreeMap<String, String>,
+    /// The marks of the columns of each table whose baseline this run takes.
+    marks: Vec<(String, Vec<ColumnMark>)>,
 }
 
 /// A captured name that stood for another table on the last run.
@@ -60,35 +64,41 @@ fn numbers_of(source: &mut dyn Source, captured: &[String]) -> Result<Vec<Option
 }
 
 impl CapturedNumbers {
-    /// The numbers of the tables `export` captures as the last run recorded them and as the catalog gives them now, asked over `meta`, or over a connection of its own when a run recorded some.
+    /// The numbers of the tables `export` captures as the last run recorded them and as the catalog gives them now, asked over `meta`, or over a connection of its own when a run recorded some, with the column marks of the tables whose baseline is `pending`.
     pub(super) fn read(
         engines: Engines,
         config: &Config,
         export: &ExportConfig,
         state: &StateStore,
         meta: Option<&mut (dyn Source + 'static)>,
+        pending: &[&str],
     ) -> Result<(BTreeMap<String, String>, Self)> {
-        let unasked = Self::ask(config, export, None)?;
+        let unasked = Self::ask(config, export, None, &[])?;
         let was = state.captured_numbers(&unasked.key, &unasked.destination)?;
         let mut own = match (&meta, was.is_empty()) {
             (None, false) => Some(engines.create_source(&config.source)?),
             _ => None,
         };
-        let now = Self::ask(config, export, meta.or(own.as_deref_mut()))?;
+        let now = Self::ask(config, export, meta.or(own.as_deref_mut()), pending)?;
         Ok((was, now))
     }
 
-    /// Ask `source` for the numbers of the tables `export` captures; an engine whose log tells a replaced table has none.
+    /// Ask `source` for the numbers of the tables `export` captures and the column marks of the `pending` ones; an engine whose log tells a replaced table has no numbers.
     fn ask(
         config: &Config,
         export: &ExportConfig,
         source: Option<&mut (dyn Source + 'static)>,
+        pending: &[&str],
     ) -> Result<Self> {
         let tables = crate::config::cdc_captured_tables(export);
-        let numbers = match source {
-            Some(source) => numbers_of(source, &tables)?,
-            None => Vec::new(),
-        };
+        let (mut numbers, mut marks) = (Vec::new(), Vec::new());
+        if let Some(source) = source {
+            numbers = numbers_of(source, &tables)?;
+            for table in pending {
+                let of_table = source.catalog().column_marks(TableName::written(table))?;
+                marks.push(((*table).to_string(), of_table));
+            }
+        }
         let key = ProgressKey::cdc(&export.name, &config.source.state_key(), &tables);
         let known = tables.into_iter().zip(numbers);
         Ok(Self {
@@ -96,6 +106,7 @@ impl CapturedNumbers {
             destination: export.destination.state_key(),
             pinned: config.source.source_type.pins_log_for_reader(),
             now: known.filter_map(|(t, n)| Some((t, n?))).collect(),
+            marks,
         })
     }
 
@@ -105,6 +116,13 @@ impl CapturedNumbers {
             return Ok(());
         }
         state.record_captured_numbers(&self.key, &self.destination, &self.now)
+    }
+
+    /// Record the marks the columns of each table have before the run reads its baseline.
+    pub(super) fn record_marks(&self, state: &StateStore) -> Result<()> {
+        self.marks.iter().try_for_each(|(table, marks)| {
+            cdc_added::keep_baseline_marks(state, &self.key.export_name, table, marks)
+        })
     }
 
     /// Record the numbers after a run that succeeded, and the capture itself where no checkpoint file does.
@@ -161,11 +179,12 @@ pub(super) fn refuse_replaced_tables(
     meta: Option<&mut (dyn Source + 'static)>,
     pending: &[ExportConfig],
 ) -> Result<CapturedNumbers> {
-    let (was, numbers) = CapturedNumbers::read(engines, config, export, state, meta)?;
-    let taken_again = |table: &str| {
-        let label = |leg: &ExportConfig| leg.snapshot_label.as_deref() == Some(table);
-        pending.iter().any(label)
-    };
+    let pending: Vec<&str> = pending
+        .iter()
+        .filter_map(|leg| leg.snapshot_label.as_deref())
+        .collect();
+    let (was, numbers) = CapturedNumbers::read(engines, config, export, state, meta, &pending)?;
+    let taken_again = |table: &str| pending.contains(&table);
     if let Some(moved) = replaced(&was, &numbers.now, taken_again)
         && seeded!("cdc-replaced-table-read-on", false, true)
     {
@@ -288,7 +307,7 @@ mod tests {
 
     /// The numbers the state holds for the stream.
     fn held((config, state): &(Config, StateStore)) -> Vec<(String, String)> {
-        let of = CapturedNumbers::ask(config, &config.exports[0], None).unwrap();
+        let of = CapturedNumbers::ask(config, &config.exports[0], None, &[]).unwrap();
         let held = state.captured_numbers(&of.key, &of.destination).unwrap();
         held.into_iter().collect()
     }
@@ -373,7 +392,7 @@ mod tests {
         start(&mysql, [None, None], &[])
             .unwrap()
             .keep(&mysql.1, &Ok(()));
-        let of = CapturedNumbers::ask(&mysql.0, &mysql.0.exports[0], None).unwrap();
+        let of = CapturedNumbers::ask(&mysql.0, &mysql.0.exports[0], None, &[]).unwrap();
         let captured = mysql.1.captured_tables(&of.key, &of.destination).unwrap();
         assert_eq!(
             captured, None,
@@ -397,7 +416,7 @@ mod tests {
     fn a_run_with_recorded_numbers_and_no_open_connection_asks_over_its_own() {
         let s = postgres();
         let export = &s.0.exports[0];
-        let read = || CapturedNumbers::read(TEST_ENGINES, &s.0, export, &s.1, None);
+        let read = || CapturedNumbers::read(TEST_ENGINES, &s.0, export, &s.1, None, &[]);
         read().expect("nothing recorded, so the source is not asked");
         start(&s, [Some("1"), Some("2")], &[])
             .unwrap()
@@ -418,7 +437,8 @@ mod tests {
                 let mut source = ScriptedSource::over(ScriptedCatalog::default().numbers(&numbers));
                 let meta: &mut (dyn Source + 'static) = &mut source;
                 let (was, now) =
-                    CapturedNumbers::read(TEST_ENGINES, &s.0, export, &s.1, Some(meta)).unwrap();
+                    CapturedNumbers::read(TEST_ENGINES, &s.0, export, &s.1, Some(meta), &[])
+                        .unwrap();
                 now.accept(TEST_ENGINES, &was, &s.0, export, &s.1, "c.yaml")
             };
             assert_eq!(accept([Some("1"), Some("2")]).unwrap(), None);

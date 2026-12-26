@@ -4,7 +4,8 @@ use crate::bq_rest::BigQueryApi;
 use crate::config::capability::EngineCapabilities as _;
 use crate::load::TargetLoader;
 use crate::load::plan::{Clustering, Granularity, PartitionForm, PartitionKey, TablePartition};
-use crate::types::target::{BqType, TargetColumnSpec, TargetType};
+use crate::load::renamed::{HeldColumn, RenameControl};
+use crate::types::target::{BqType, FileColumn, TargetColumnSpec, TargetType};
 use anyhow::{Context as _, Result};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -93,17 +94,39 @@ impl BigQueryLoader {
         self
     }
 
-    /// Append `batches` to `changes` one job at a time.
+    /// The columns the files of `specs` hold under another name, as (file name, warehouse name).
+    fn file_renames(&self, specs: &[TargetColumnSpec]) -> Result<Vec<crate::load::plan::Rename>> {
+        let mut renames = self.renames.clone();
+        for spec in specs {
+            let column = &spec.column_name;
+            match &spec.read_from {
+                None => {}
+                Some(FileColumn::Named(held)) => {
+                    renames.retain(|(_, name)| name != column);
+                    if !held.eq_ignore_ascii_case(column) {
+                        renames.push((held.clone(), column.clone()));
+                    }
+                }
+                Some(FileColumn::Absent) => {
+                    return Err(crate::load::renamed::name_taken_over(column));
+                }
+            }
+        }
+        Ok(renames)
+    }
+
+    /// Append `batches` to `changes` one job at a time, `renames` from the names in the files.
     fn append_renamed(
         &self,
         changes: &str,
         specs: &[TargetColumnSpec],
+        renames: &[crate::load::plan::Rename],
         batches: &[Vec<String>],
         partition: Option<&TablePartition>,
     ) -> Result<()> {
         let staging = append_staging(changes);
         let staging_fqtn = self.fqtn(&staging);
-        let schema = build_file_schema(specs, &self.renames);
+        let schema = build_file_schema(specs, renames);
         let partition_expr = partition.map(|p| p.expr.as_str());
         let drop = format!("DROP TABLE IF EXISTS `{staging_fqtn}`;");
         for batch in batches {
@@ -118,7 +141,7 @@ impl BigQueryLoader {
                 batch,
             );
             self.run_sql(&load, "load", changes)?;
-            if let Some(rename) = build_rename_columns_sql(&staging_fqtn, &self.renames) {
+            if let Some(rename) = build_rename_columns_sql(&staging_fqtn, renames) {
                 self.run_sql(&rename, "load", changes)?;
             }
             self.api()?.copy_append(
@@ -309,6 +332,10 @@ impl TargetLoader for BigQueryLoader {
         Some(self)
     }
 
+    fn renames(&self) -> Option<&dyn RenameControl> {
+        Some(self)
+    }
+
     fn materialize(
         &self,
         table: &str,
@@ -322,7 +349,8 @@ impl TargetLoader for BigQueryLoader {
         let existing = meta.as_ref().map(parse_table_shape);
         let before = meta.as_ref().map(parse_table_props);
         let kept = before.clone().unwrap_or_default();
-        let schema = build_kept_file_schema(specs, &self.renames, &kept);
+        let renames = self.file_renames(specs)?;
+        let schema = build_kept_file_schema(specs, &renames, &kept);
         let cluster = table_clustering(&self.clustering, existing.as_ref());
         check_cluster_columns(cluster)?;
         if uris.is_empty() {
@@ -381,7 +409,7 @@ impl TargetLoader for BigQueryLoader {
             };
             self.run_sql(&sql, "load", table)?;
         }
-        if let Some(rename) = build_rename_columns_sql(&staging_fqtn, &self.renames) {
+        if let Some(rename) = build_rename_columns_sql(&staging_fqtn, &renames) {
             self.run_sql(&rename, "load", table)?;
         }
         let staged = self.count_rows(&staging)?;
@@ -415,6 +443,7 @@ impl TargetLoader for BigQueryLoader {
         over_held: Option<i64>,
     ) -> Result<u64> {
         self.check_cluster_by()?;
+        let renames = crate::load::before_write(self.file_renames(specs))?;
         let mut full = crate::load::cdc::meta_column_specs(&crate::bigquery::BigQuery);
         full.extend(
             specs
@@ -486,14 +515,14 @@ impl TargetLoader for BigQueryLoader {
                 crate::load::partition_budget::MAX_PARTITIONS_PER_JOB
             );
         }
-        if self.renames.is_empty() {
+        if renames.is_empty() {
             for batch in &batches {
                 let load =
                     build_load_data_sql(&changes_fqtn, false, &schema, None, &[], None, batch);
                 self.run_sql(&load, "load", &changes)?;
             }
         } else {
-            self.append_renamed(&changes, &full, &batches, log_partition_decl)?;
+            self.append_renamed(&changes, &full, &renames, &batches, log_partition_decl)?;
         }
         let after = self.count_rows(&changes)?;
         crate::load::rows_added(&changes, before, after)
@@ -699,6 +728,33 @@ impl BigQueryLoader {
                 declared_cluster,
             )
         }))
+    }
+}
+
+impl RenameControl for BigQueryLoader {
+    fn tables_with_rows(&self, table: &str) -> Vec<String> {
+        vec![
+            format!("{table}__changes"),
+            merging_table(table),
+            table.to_string(),
+        ]
+    }
+
+    fn held_columns(&self, table: &str) -> Result<Vec<HeldColumn>> {
+        let meta = self.api()?.table_metadata(&self.dataset, table)?;
+        Ok(meta.as_ref().map(parse_columns).unwrap_or_default())
+    }
+
+    fn rename_column(&self, table: &str, from: &str, to: &str) -> Result<()> {
+        let step = [(from.to_string(), to.to_string())];
+        match build_rename_columns_sql(&self.fqtn(table), &step) {
+            Some(rename) => self.run_sql(&rename, "load", table),
+            None => Ok(()),
+        }
+    }
+
+    fn same_column(&self, a: &str, b: &str) -> bool {
+        a.eq_ignore_ascii_case(b)
     }
 }
 

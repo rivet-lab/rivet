@@ -17,6 +17,7 @@ pub(crate) mod pin;
 pub(crate) mod plan;
 pub(crate) mod pool;
 pub(crate) mod reconcile;
+pub(crate) mod renamed;
 pub(crate) mod result;
 pub(crate) mod staging;
 pub(crate) mod target;
@@ -194,6 +195,9 @@ pub trait TargetLoader {
 
     /// The warehouse's shape control, when it has one.
     fn shape(&self) -> Option<&dyn ShapeControl>;
+
+    /// The warehouse's way to rename a column, when it has one.
+    fn renames(&self) -> Option<&dyn renamed::RenameControl>;
 }
 
 /// Build the current-state view `<table>` over `<table>__changes` on `loader`.
@@ -887,6 +891,20 @@ pub struct Append<'a> {
     pub ownership: Ownership,
     /// The rows may be another version of ones the log holds: at an equal cursor value they win.
     pub outranks_held: bool,
+    /// The renames some of the parts were written before.
+    pub renames: &'a renamed::Renames,
+}
+
+/// Append the parts of `a`, each read under the names its file holds; the rows added.
+fn append_parts(a: &Append<'_>, over_held: Option<i64>) -> Result<u64> {
+    a.renames
+        .groups(a.specs, a.uris)?
+        .iter()
+        .map(|g| {
+            a.loader
+                .append_changelog(a.table, &g.specs, &g.uris, a.pk, over_held)
+        })
+        .sum()
 }
 
 /// The mark that ranks the rows of `a` over the ones its log holds, when they may be other versions of them.
@@ -917,6 +935,7 @@ fn append_and_view(
         expected_delta,
         ownership: _,
         outranks_held: _,
+        renames: _,
     } = a;
     before_write(append_preflight(loader, table, specs, uris, pk, label))?;
 
@@ -934,7 +953,7 @@ fn append_and_view(
     settle_changelog_shape(loader, table, rebuild_changelog)?;
     let over_held = mark_over_held(&a)?;
 
-    let rows_appended = loader.append_changelog(table, specs, uris, pk, over_held)?;
+    let rows_appended = append_parts(&a, over_held)?;
 
     if let Some(expected) = expected_delta
         && rows_appended != expected
@@ -1144,6 +1163,7 @@ pub fn run_load_buffer(a: Append<'_>, label: &str) -> Result<CdcLoadReport> {
         expected_delta,
         ownership,
         outranks_held: _,
+        renames: _,
     } = a;
     before_write(append_preflight(loader, table, specs, uris, pk, label))?;
     seeded!(
@@ -1152,7 +1172,7 @@ pub fn run_load_buffer(a: Append<'_>, label: &str) -> Result<CdcLoadReport> {
         before_write(ensure_target_own(loader, table, true, ownership))
     )?;
     let over_held = mark_over_held(&a)?;
-    let rows_appended = loader.append_changelog(table, specs, uris, pk, over_held)?;
+    let rows_appended = append_parts(&a, over_held)?;
     if let Some(expected) = expected_delta
         && rows_appended != expected
     {

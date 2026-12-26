@@ -1085,6 +1085,13 @@ impl Catalog for OracleSource {
         added_columns::filled_without_a_change(self, table, added)
     }
 
+    fn column_marks(
+        &mut self,
+        _table: TableName<'_>,
+    ) -> Result<Vec<crate::source::catalog::ColumnMark>> {
+        Ok(Vec::new())
+    }
+
     fn captured_relations(
         &mut self,
         captured: &[String],

@@ -1156,6 +1156,13 @@ impl Catalog for MysqlSource {
         added_columns::filled_without_a_change(conn.as_mut(), table, added)
     }
 
+    fn column_marks(
+        &mut self,
+        _table: TableName<'_>,
+    ) -> Result<Vec<crate::source::catalog::ColumnMark>> {
+        Ok(Vec::new())
+    }
+
     fn captured_relations(
         &mut self,
         _captured: &[String],

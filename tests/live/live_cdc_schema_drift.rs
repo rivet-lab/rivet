@@ -1533,12 +1533,15 @@ fn a_value_written_before_a_type_change_lands_as_written(kind: SourceType) {
 /// What a run says over a column whose earlier values the log never carried.
 const NOT_LOGGED: Refused = Refused::by_code("RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED", 5);
 
-/// Keep NULL in the rows not changed since the column was added.
-fn accept_null_in_the_earlier_rows(rig: &mut Rig) {
+/// What `state accept` says of the rows not changed since a column was added.
+const NULL_STAYS: &str = "NULL in every row not changed since they were";
+
+/// Keep what the rows not changed since the columns moved hold, as `says`.
+fn accept_the_earlier_rows(rig: &mut Rig, says: &str) {
     let kept = rig.cli(&["state", "accept", "--export", rig.export_name()]);
     let said = String::from_utf8_lossy(&kept.stdout).into_owned();
     assert!(
-        kept.status.success() && said.contains("NULL in every row not changed since they were"),
+        kept.status.success() && said.contains(says),
         "{said}{}",
         String::from_utf8_lossy(&kept.stderr)
     );
@@ -1641,18 +1644,28 @@ fn a_default_reaches_the_earlier_rows(
     assert_eq!(ch(&gone), "NULL");
 }
 
-/// A column with a value of its own in every earlier row stops every command, twice: first until the operator keeps NULL there, then until the stream is re-baselined; `add` writes what adds it to a table.
+/// What changes a table, by the table's name.
+type Statement<'a> = &'a dyn Fn(&str) -> String;
+
+/// Two changes of a table whose earlier rows hold values the log never carried, each as its statement and what the refusal says of it, and what `state accept` says of the first.
+struct Unlogged<'a> {
+    changes: [(Statement<'a>, &'a str); 2],
+    accepted: &'a str,
+}
+
+/// A value of its own in every earlier row stops every command, twice: first until the operator keeps what those rows hold, then until the stream is re-baselined.
 fn stops_until_accepted_or_re_baselined(
     mut scn: CdcScenario,
     exec: &dyn Fn(&str),
-    add: &dyn Fn(&str, &str) -> String,
+    unlogged: Unlogged<'_>,
 ) {
     let t = scn.table.clone();
+    let [(first, first_said), (second, second_said)] = unlogged.changes;
     for id in 1..=3 {
         scn.insert(id);
     }
     scn.rig.run_ok();
-    exec(&add(&t, "d"));
+    exec(&first(&t));
     scn.insert(5);
     for command in ["check", "doctor"] {
         scn.rig
@@ -1665,34 +1678,42 @@ fn stops_until_accepted_or_re_baselined(
             r.replace_export_line("on_schema_drift", "on_schema_drift: continue");
         },
     );
-    let accepts = Remedy::new(
-        "If NULL in those rows is right",
-        Then::DeliversTheSource,
-        |r| {
-            accept_null_in_the_earlier_rows(r);
-            exec(&format!("UPDATE {t} SET v = v + 1"));
-        },
-    );
+    let accepts = Remedy::new("run `rivet state accept", Then::DeliversTheSource, |r| {
+        accept_the_earlier_rows(r, unlogged.accepted);
+        exec(&format!("UPDATE {t} SET v = v + 1"));
+    });
     let said =
         scn.rig
             .refuses_twice_and_walks_out(&["run"], &[], NOT_LOGGED, vec![goes_on, accepts]);
-    assert!(
-        said.to_lowercase().contains("has column(s) d this stream"),
-        "{said}"
-    );
-    exec(&add(&t, "e"));
+    assert!(said.to_lowercase().contains(first_said), "{said}");
+    exec(&second(&t));
     scn.insert(6);
     let said = scn
         .rig
         .refuses_twice_then(&["run"], &[], NOT_LOGGED, vec![]);
     assert!(
-        said.contains(REBASELINE_REMEDY)
-            && said.to_lowercase().contains("has column(s) e this stream"),
+        said.contains(REBASELINE_REMEDY) && said.to_lowercase().contains(second_said),
         "{said}"
     );
     follow_rebaseline_remedy(&mut scn.rig, true);
     scn.insert(7);
     scn.rig.run_ok();
+}
+
+/// [`stops_until_accepted_or_re_baselined`] over two columns `add` gives a table with a value of its own in every row.
+fn stops_at_two_added_columns(
+    scn: CdcScenario,
+    exec: &dyn Fn(&str),
+    add: &dyn Fn(&str, &str) -> String,
+) {
+    let unlogged = Unlogged {
+        changes: [
+            (&|t| add(t, "d"), "has column(s) d this stream"),
+            (&|t| add(t, "e"), "has column(s) e this stream"),
+        ],
+        accepted: NULL_STAYS,
+    };
+    stops_until_accepted_or_re_baselined(scn, exec, unlogged);
 }
 
 /// A default added while a run is open: that run goes on past it, and ClickHouse holds the value, its last space too, in the rows the run read before.
@@ -1712,6 +1733,171 @@ fn an_open_run_takes_the_added_default(mut scn: CdcScenario, db: &Db, exec: &dyn
         db.0, scn.table
     ));
     assert_eq!(held, "1 none \n2 none \n3 none \n4 four\n5 five");
+}
+
+/// SQL Server: the capture instance goes on without a word over a column dropped and added again under its name, so the run stops, twice, until the capture is enabled again and the stream re-baselined.
+fn a_column_added_under_a_dropped_name_stops_the_capture_instance(mut scn: CdcScenario) {
+    scn.insert(1);
+    scn.settle();
+    scn.rig.run_ok();
+    let t = scn.table.clone();
+    mssql_cdc_exec(&format!("ALTER TABLE dbo.{t} DROP COLUMN w"));
+    mssql_cdc_exec(&format!(
+        "ALTER TABLE dbo.{t} ADD w VARCHAR(16) NOT NULL DEFAULT 'new'"
+    ));
+    let prerequisite = Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1);
+    let said = scn
+        .rig
+        .refuses_twice_then(&["run"], &[], prerequisite, vec![]);
+    assert!(said.contains("dropped and added again"), "{said}");
+    let again = format!("{t}_again");
+    enable_cdc(&t, &again);
+    let _second = MssqlCdcTable {
+        table: t.clone(),
+        ci: again.clone(),
+    };
+    scn.rig
+        .replace_cdc_line("capture_instance", &format!("capture_instance: {again}"));
+    let gone = Refused::by_code("RIVET_SOURCE_CDC_LOG_GAP", 5);
+    scn.rig.refuses_twice_then(&["run"], &[], gone, vec![]);
+    follow_rebaseline_remedy(&mut scn.rig, true);
+}
+
+/// The rows of a table of `source` and of its ClickHouse table, whose columns are `cols` by now, are the same.
+fn loaded_table_equals_the_source(
+    scn: &CdcScenario,
+    db: &Db,
+    cols: &[&str],
+    source: &dyn Fn(&str) -> Vec<String>,
+) {
+    load(&scn.rig);
+    let shown = |null: &dyn Fn(&str) -> String| {
+        let cells: Vec<String> = cols.iter().map(|c| null(c)).collect();
+        cells.join(", ")
+    };
+    let t = &scn.table;
+    let held = ch(&format!(
+        "SELECT concat_ws(' ', {}) FROM {}.{t} ORDER BY id FORMAT TSVRaw",
+        shown(&|c| format!("ifNull(toString({c}), 'NULL')")),
+        db.0
+    ));
+    let want = source(&format!(
+        "SELECT concat_ws(' ', {}) FROM {t} ORDER BY id",
+        shown(&|c| format!("coalesce({c}::text, 'NULL')")),
+    ));
+    assert_eq!(held.lines().collect::<Vec<_>>(), want, "{cols:?}");
+}
+
+/// A renamed column holds its values in the rows not changed since: read by a run between the renames or not, loaded or not, its old name taken by a new column, no row changed after it, and its own fill kept.
+fn a_rename_reaches_the_earlier_rows(
+    mut scn: CdcScenario,
+    db: &Db,
+    exec: &dyn Fn(&str),
+    source: &dyn Fn(&str) -> Vec<String>,
+) {
+    let t = scn.table.clone();
+    let alter = |what: &str| exec(&format!("ALTER TABLE {t} {what}"));
+    for id in 1..=3 {
+        scn.insert(id);
+    }
+    exec(&format!("UPDATE {t} SET w = 'one'"));
+    scn.rig.run_ok();
+    loaded_table_equals_the_source(&scn, db, &["id", "v", "w"], source);
+    exec(&format!("UPDATE {t} SET w = 'late' WHERE id = 2"));
+    scn.rig.run_ok();
+    alter("RENAME COLUMN w TO x");
+    exec(&format!("UPDATE {t} SET x = 'new' WHERE id = 3"));
+    scn.rig.run_ok();
+    alter("RENAME COLUMN x TO y");
+    alter("ADD COLUMN w INT DEFAULT 7");
+    scn.insert(4);
+    scn.rig.run_ok();
+    loaded_table_equals_the_source(&scn, db, &["id", "v", "y", "w"], source);
+    alter("RENAME COLUMN w TO q");
+    scn.rig.run_ok();
+    loaded_table_equals_the_source(&scn, db, &["id", "v", "y", "q"], source);
+    scn.insert(5);
+    exec(&format!("UPDATE {t} SET y = 'last' WHERE id = 1"));
+    scn.rig.run_ok();
+    loaded_table_equals_the_source(&scn, db, &["id", "v", "y", "q"], source);
+}
+
+/// A column renamed while a run is open: the rows that run read before the rename and those after it stand under the new name.
+fn an_open_run_takes_the_new_name(
+    mut scn: CdcScenario,
+    db: &Db,
+    exec: &dyn Fn(&str),
+    source: &dyn Fn(&str) -> Vec<String>,
+) {
+    let t = scn.table.clone();
+    let (child, _) = park_an_open_run(&mut scn);
+    exec(&format!("ALTER TABLE {t} RENAME COLUMN v TO x"));
+    for id in 4..=5 {
+        exec(&insert_into(&t, "id, x", &format!("{id}, {id}")));
+    }
+    let out = child.wait_with_output().expect("reap the open run");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    scn.rig
+        .replace_cdc_line("until_current", "until_current: true");
+    scn.rig.run_ok();
+    loaded_table_equals_the_source(&scn, db, &["id", "x"], source);
+}
+
+/// Run `q` on the CDC PostgreSQL server.
+fn pg_exec(q: &str) {
+    postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+        .and_then(|mut c| c.batch_execute(q))
+        .expect(q);
+}
+
+/// PostgreSQL over the slot `slot` gives a scenario: a renamed column is carried, between runs and under an open one, and a replaced or rewritten column stops the stream.
+fn a_moved_column_is_carried_or_stops(
+    db: &Db,
+    exec: &dyn Fn(&str),
+    slot: fn(CdcScenario) -> CdcScenario,
+) {
+    const TEXT: &str = "id BIGINT PRIMARY KEY, v BIGINT, w VARCHAR(16)";
+    let source = |q: &str| -> Vec<String> {
+        let rows = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+            .and_then(|mut c| c.query(q, &[]))
+            .expect(q);
+        rows.iter().map(|r| r.get(0)).collect()
+    };
+    let loaded = |r: Rig, _: &str| into_clickhouse(r, db);
+    let open = |r: Rig, _: &str| into_clickhouse(equal_arity_shape(r), db);
+    let baselined = |r: Rig, _: &str| r.cdc("initial: snapshot").export_line(DRIFT_WARN);
+    let scn = slot(CdcScenario::pg_with("mv_name_pg", TEXT, loaded));
+    a_rename_reaches_the_earlier_rows(scn, db, exec, &source);
+    let scn = slot(CdcScenario::pg_with(
+        "mv_open_pg",
+        "id BIGINT PRIMARY KEY, v BIGINT",
+        open,
+    ));
+    an_open_run_takes_the_new_name(scn, db, exec, &source);
+    let replaced = |t: &str| {
+        format!("ALTER TABLE {t} DROP COLUMN w; ALTER TABLE {t} ADD COLUMN w VARCHAR(16)")
+    };
+    let rewritten =
+        |t: &str| format!("ALTER TABLE {t} ALTER COLUMN w TYPE VARCHAR(16) USING upper(w) || '!'");
+    let unlogged = Unlogged {
+        changes: [
+            (
+                &replaced,
+                "column `w` stands under a name another column had",
+            ),
+            (
+                &rewritten,
+                "column `w` was altered and the values of every row were written anew",
+            ),
+        ],
+        accepted: "every row not changed since keeps what it held",
+    };
+    let scn = slot(CdcScenario::pg_with("mv_stop_pg", TEXT, baselined));
+    stops_until_accepted_or_re_baselined(scn, exec, unlogged);
 }
 
 /// The CDC row `cdc_added_column_the_server_fills` on the source `kind`.
@@ -1736,7 +1922,7 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
             let connect = || postgres::Client::connect(postgres_cdc_url(), postgres::NoTls);
-            let exec = |q: &str| connect().and_then(|mut c| c.batch_execute(q)).expect(q);
+            let exec = pg_exec;
             let source = |t: &str| {
                 let q = format!(
                     "SELECT concat_ws(' ', id, coalesce(c::text, 'NULL'), coalesce(d::text, 'NULL')) \
@@ -1753,14 +1939,15 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
                 let scn = slot(CdcScenario::pg_with("add_dflt_pg", COLS, loaded));
                 a_default_reaches_the_earlier_rows(scn, &db, &exec, &add, &source);
                 let scn = slot(CdcScenario::pg_with("add_rows_pg", COLS, baselined));
-                stops_until_accepted_or_re_baselined(scn, &exec, &per_row);
+                stops_at_two_added_columns(scn, &exec, &per_row);
                 let scn = slot(CdcScenario::pg_with("hot_dflt_pg", COLS, open));
                 an_open_run_takes_the_added_default(scn, &db, &exec);
             };
             std::thread::scope(|threads| {
                 for slot in over {
-                    let on = &on;
+                    let (on, db) = (&on, &db);
                     threads.spawn(move || on(slot));
+                    threads.spawn(move || a_moved_column_is_carried_or_stops(db, &pg_exec, slot));
                 }
             });
         }
@@ -1778,7 +1965,7 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
             let per_row = |t: &str, name: &str| {
                 format!("ALTER TABLE {t} ADD COLUMN {name} BIGINT AS (id * 2) STORED")
             };
-            stops_until_accepted_or_re_baselined(scn, &exec, &per_row);
+            stops_at_two_added_columns(scn, &exec, &per_row);
             let mut without_process = None;
             let mut scn = CdcScenario::mysql_with("drop_dflt_my", COLS, |r, t| {
                 let user = without_process.insert(GrantUser::whole_table(t));
@@ -1814,6 +2001,10 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
             let prerequisite = Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1);
             scn.rig
                 .refuses_twice_then(&["run"], &[], prerequisite, vec![]);
+            let cols = "id BIGINT PRIMARY KEY, v BIGINT, w VARCHAR(16)";
+            a_column_added_under_a_dropped_name_stops_the_capture_instance(
+                CdcScenario::mssql_with("mv_stop_ms", cols, baselined),
+            );
         }
         #[cfg(feature = "oracle")]
         LiveSource::Sql(SqlEngine::Oracle) => {
@@ -1836,7 +2027,7 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
             let scn = CdcScenario::oracle_with("add_dflt_or", loaded);
             a_default_reaches_the_earlier_rows(scn, &db, &ora_exec, &add, &source);
             let scn = CdcScenario::oracle_with("add_rows_or", baselined);
-            stops_until_accepted_or_re_baselined(scn, &ora_exec, &|t, name| {
+            stops_at_two_added_columns(scn, &ora_exec, &|t, name| {
                 format!("ALTER TABLE {t} ADD ({name} RAW(16) DEFAULT SYS_GUID())")
             });
         }
