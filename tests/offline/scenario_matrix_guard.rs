@@ -171,7 +171,7 @@ fn the_cdc_axis_rows_are_the_fields_and_the_crash_points_of_a_stream() {
         .collect();
     let rows: BTreeSet<&str> = CdcField::ALL.iter().map(|f| f.id()).collect();
     assert_eq!(rows, fields);
-    let surface = super::harness_env_hygiene_guard::product_env_surface();
+    let surface = crate::harness_env_hygiene_guard::product_env_surface();
     let points: BTreeSet<&str> = surface
         .keys()
         .filter_map(|site| {
