@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One verdict for a night's parts: red only on a red class the ledger does not know, a lost part, an exit nothing explains, or an expired entry.
 
-    nightly_delta.py --workflow FILE --job NAME --parts DIR [--prefix gate-part-] [--json FILE] [--today YYYY-MM-DD]
+    nightly_delta.py --workflow FILE --job NAME --parts DIR [--part NAME] [--prefix gate-part-] [--json FILE] [--today YYYY-MM-DD]
     nightly_delta.py --self-test
 
 The parts are the matrix names of `jobs.NAME.strategy.matrix.part` in FILE, read from the workflow and never listed here.
@@ -13,7 +13,9 @@ dev/release_oracle/known_red.py (`nightly_classes`), with its reason and its exp
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
+import io
 import json
 import re
 import sys
@@ -258,9 +260,13 @@ def self_test() -> int:
         (root / f"gate-part-{names[-1]}").mkdir()
         (root / f"gate-part-{names[-1]}" / "exit-code.txt").write_text("0\n")
         assert verdict(names, root, "gate-part-", today)["verdict"] == "green"
+        alone = lambda n: main(["--workflow", str(ROOT / ".github" / "workflows" / "nightly-gate.yml"), "--job", "part", "--parts", t, "--part", n])  # noqa: E731
+        (root / f"gate-part-{names[0]}" / "exit-code.txt").write_text("2\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert (alone(names[0]), alone(names[1])) == (1, 0), "a part graded alone is red on its own unexplained exit only"
     wf = (ROOT / ".github" / "workflows" / "nightly-gate.yml").read_text()
     assert names == re.findall(r"- \{ name: ([\w-]+),", wf), "every part the workflow's matrix defines is graded, in its order"
-    assert "nightly_delta.py" in wf, "the nightly gate verdict job must call the delta verdict"
+    assert wf.count("nightly_delta.py") == 2 and '--part "$PART"' in wf, "each part's job and the verdict job must call the delta verdict"
     table = render({"parts": {}, "verdict": "green"}, base)
     assert f"the {sum(h == DEVBOX for h in STAGE_HALF.values())} devbox-half stages" in table and "--half devbox" in table, "the table does not say where the devbox half is graded"
     print(f"self-test ok: {len(names)} parts read from the workflow; acknowledged, new, lost, unexplained, crashed and expired each decide")
@@ -274,6 +280,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--workflow", type=Path)
     ap.add_argument("--job")
     ap.add_argument("--parts", type=Path)
+    ap.add_argument("--part", help="grade this part alone, in its own job; the verdict job grades them all")
     ap.add_argument("--prefix", default="gate-part-")
     ap.add_argument("--json", type=Path)
     ap.add_argument("--today", default=dt.datetime.now(dt.timezone.utc).date().isoformat())
@@ -282,7 +289,10 @@ def main(argv: list[str]) -> int:
         return self_test()
     if not (ns.workflow and ns.job and ns.parts):
         ap.error("--workflow, --job and --parts are required")
-    night = verdict(parts_of(ns.workflow, ns.job), ns.parts, ns.prefix, dt.date.fromisoformat(ns.today))
+    names = parts_of(ns.workflow, ns.job)
+    if ns.part and ns.part not in names:
+        ap.error(f"{ns.workflow} has no part {ns.part!r}")
+    night = verdict([ns.part] if ns.part else names, ns.parts, ns.prefix, dt.date.fromisoformat(ns.today))
     print(render(night, known_red.nightly_classes()))
     if ns.json:
         ns.json.write_text(json.dumps(night, indent=1, sort_keys=True) + "\n")

@@ -122,6 +122,14 @@ jobs:
           path: out/
           if-no-files-found: warn
 
+      - name: Red when the part holds a red nobody acknowledged
+        env:
+          PART: ${{ matrix.part.name }}
+        run: |
+          mkdir -p graded-alone
+          cp -r out "graded-alone/gate-part-$PART"
+          python3 .github/scripts/nightly_delta.py --workflow .github/workflows/nightly-gate.yml --job part --parts graded-alone --part "$PART"
+
       - name: Disk after the part
         if: always()
         run: df -h / && free -m
