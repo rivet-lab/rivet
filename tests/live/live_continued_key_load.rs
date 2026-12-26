@@ -1,5 +1,6 @@
 //! A run that continues past its last key (Mongo `source.mongo.resume`) loads into BigQuery by append.
 
+use crate::common::need::{Mongo, needs};
 use crate::common::*;
 
 const MONGO_PORT: u16 = 27017;
@@ -11,8 +12,12 @@ fn a_mongo_resume_export_into_bigquery_accumulates_every_run() {
     let Some(bq) = BqLive::from_env("bqmresume") else {
         return;
     };
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let mdb = unique_name("bqmresume");
+    let _db = MongoDbGuard {
+        port: MONGO_PORT,
+        db: mdb.clone(),
+    };
     let m = MongoTest::connect(MONGO_PORT, &mdb);
     m.seed_objectid("t", 2000);
     let rig = Rig::mongo_batch("t")

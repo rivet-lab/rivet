@@ -1,10 +1,10 @@
 //! no_debris_after_stop axes (no debris after a stop, and a re-run equals an uninterrupted run): every axis is read from the code, never typed here.
-//! Hooks come from `src/` call sites and the `src/test_hook.rs` table, engines and modes from their enums; per-value data is a `match` with no `_` arm.
+//! Hooks come from `src/` call sites and the `crates/rivet-core/src/test_hook.rs` table, engines and modes from their enums; per-value data is a `match` with no `_` arm.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-/// A `src/test_hook.rs` primitive.
+/// A `crates/rivet-core/src/test_hook.rs` primitive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     PanicAt,
@@ -29,7 +29,7 @@ impl Kind {
         Kind::BlockAt,
     ];
 
-    /// The primitive's function name in `src/test_hook.rs`.
+    /// The primitive's function name in `crates/rivet-core/src/test_hook.rs`.
     pub fn function(self) -> &'static str {
         match self {
             Kind::PanicAt => "maybe_panic_at",
@@ -90,6 +90,7 @@ pub const ENGINES: [&str; 5] = ["mysql", "pg", "mssql", "oracle", "mongo"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Family {
     Commit,
+    Read,
     Single,
     Chunked,
     Keyset,
@@ -233,6 +234,14 @@ impl Family {
                 Shape::Keyset,
                 Shape::MongoFull,
             ],
+            Family::Read => &[
+                Shape::Full,
+                Shape::Incremental,
+                Shape::TimeWindow,
+                Shape::Range,
+                Shape::Keyset,
+                Shape::MongoFull,
+            ],
             Family::Single => &[
                 Shape::Full,
                 Shape::Incremental,
@@ -260,6 +269,7 @@ impl Family {
             Family::PgSource => Some("pg"),
             Family::MysqlCdc => Some("mysql"),
             Family::Commit
+            | Family::Read
             | Family::Single
             | Family::Chunked
             | Family::Keyset
@@ -273,18 +283,52 @@ impl Family {
 /// The family of a product file (path under the repo root), else `None`.
 pub fn family_of(rel: &str) -> Option<Family> {
     const TABLE: &[(&str, Family)] = &[
-        ("src/pipeline/commit.rs", Family::Commit),
-        ("src/pipeline/run_store.rs", Family::Commit),
-        ("src/pipeline/unit_driver.rs", Family::Commit),
-        ("src/destination/local.rs", Family::Commit),
-        ("src/pipeline/single.rs", Family::Single),
-        ("src/pipeline/chunked/", Family::Chunked),
-        ("src/pipeline/keyset.rs", Family::Keyset),
-        ("src/pipeline/cdc/", Family::Cdc),
-        ("src/source/mysql/cdc.rs", Family::MysqlCdc),
+        (
+            "crates/rivet-pipeline/src/pipeline/commit.rs",
+            Family::Commit,
+        ),
+        (
+            "crates/rivet-pipeline/src/pipeline/run_store.rs",
+            Family::Commit,
+        ),
+        (
+            "crates/rivet-pipeline/src/pipeline/unit_driver.rs",
+            Family::Commit,
+        ),
+        (
+            "crates/rivet-delivery/src/destination/local.rs",
+            Family::Commit,
+        ),
+        (
+            "crates/rivet-pipeline/src/pipeline/single.rs",
+            Family::Single,
+        ),
+        (
+            "crates/rivet-pipeline/src/pipeline/chunked/",
+            Family::Chunked,
+        ),
+        (
+            "crates/rivet-pipeline/src/pipeline/keyset.rs",
+            Family::Keyset,
+        ),
+        ("crates/rivet-pipeline/src/pipeline/cdc/", Family::Cdc),
+        (
+            "crates/rivet-source-mysql/src/mysql/cdc.rs",
+            Family::MysqlCdc,
+        ),
+        ("crates/rivet-load/src/", Family::Load),
+        ("crates/rivet-load-bigquery/src/", Family::Load),
+        ("crates/rivet-load-clickhouse/src/", Family::Load),
+        ("crates/rivet-load-snowflake/src/", Family::Load),
         ("src/load/", Family::Load),
-        ("src/pipeline/mongo_parallel.rs", Family::Mongo),
-        ("src/source/postgres/", Family::PgSource),
+        (
+            "crates/rivet-pipeline/src/pipeline/mongo_parallel.rs",
+            Family::Mongo,
+        ),
+        (
+            "crates/rivet-source-pg/src/source/postgres/",
+            Family::PgSource,
+        ),
     ];
     TABLE
         .iter()
@@ -292,27 +336,27 @@ pub fn family_of(rel: &str) -> Option<Family> {
         .map(|(_, f)| *f)
 }
 
-/// The product file that defines `UnitPhase` and its hook names.
-pub const UNIT_PHASE_FILE: &str = "src/pipeline/unit_driver.rs";
+/// The product file that fires the hook of every `UnitPhase`.
+pub const UNIT_PHASE_FILE: &str = "crates/rivet-pipeline/src/pipeline/unit_driver.rs";
 
-/// Where each `UnitPhase` is reached: variant, file, enclosing fn, and the family its hook belongs to (the source read is `single`'s alone, a commit phase is every committing runner's).
+/// Where each `UnitPhase` is reached: variant, file, enclosing fn, and the family its hook belongs to (the source read is every runner that reads through the unit driver's, a commit phase is every committing runner's).
 pub const PHASE_SITES: [(&str, &str, &str, Family); 4] = [
-    ("SourceRead", UNIT_PHASE_FILE, "drive_unit", Family::Single),
+    ("SourceRead", UNIT_PHASE_FILE, "finish_read", Family::Read),
     (
         "FileWrite",
-        "src/pipeline/commit.rs",
+        "crates/rivet-pipeline/src/pipeline/commit.rs",
         "record_part",
         Family::Commit,
     ),
     (
         "ManifestUpdate",
-        "src/pipeline/commit.rs",
+        "crates/rivet-pipeline/src/pipeline/commit.rs",
         "record_part",
         Family::Commit,
     ),
     (
         "CursorCommit",
-        "src/pipeline/run_store.rs",
+        "crates/rivet-pipeline/src/pipeline/run_store.rs",
         "commit",
         Family::Commit,
     ),
@@ -345,6 +389,7 @@ pub fn phase_reach_sites(root: &Path) -> BTreeSet<(String, String, String)> {
     .expect("fn pattern");
     let mut files = vec![];
     rs_files(&root.join("src"), &mut files);
+    rs_files(&root.join("crates"), &mut files);
     let mut out = BTreeSet::new();
     for f in files {
         let rel = f
@@ -388,30 +433,12 @@ pub fn phase_reach_sites(root: &Path) -> BTreeSet<(String, String, String)> {
     out
 }
 
-/// The `UnitPhase::<variant> => <value>` arms of `const fn <name>` in the unit driver's `text`, string values unquoted.
-pub fn unit_phase_arms(text: &str, name: &str) -> BTreeMap<String, String> {
-    let head = text
-        .find(&format!("fn {name}("))
-        .unwrap_or_else(|| panic!("no fn {name} in the unit driver"));
-    let body = &text[head..];
-    let body = &body[..body.find("\n    }\n").expect("end of the fn")];
-    let arm = regex::Regex::new(r#"UnitPhase::(\w+)\s*=>\s*(?:"([^"]+)"|(true|false))"#)
-        .expect("arm pattern");
-    arm.captures_iter(body)
-        .map(|c| {
-            let value = c.get(2).or_else(|| c.get(3)).map_or("", |m| m.as_str());
-            (c[1].to_string(), value.to_string())
-        })
-        .collect()
-}
-
-/// The hooks of the unit driver's phases from its `text`: every phase's, or only the phases that park the run.
-pub fn phase_hooks_of(text: &str, parking_only: bool) -> Vec<String> {
-    let blocks = unit_phase_arms(text, "blocks");
-    unit_phase_arms(text, "hook")
-        .into_iter()
-        .filter(|(variant, _)| !parking_only || blocks.get(variant).is_some_and(|b| b == "true"))
-        .map(|(_, hook)| hook)
+/// The hooks of the unit driver's phases, read from `UnitPhase::ALL`: every phase's, or only the phases that park the run.
+pub fn phase_hooks_of(parking_only: bool) -> Vec<String> {
+    rivet::pipeline::UnitPhase::ALL
+        .iter()
+        .filter(|p| !parking_only || p.blocks())
+        .map(|p| p.hook().to_string())
         .collect()
 }
 
@@ -424,7 +451,7 @@ pub fn family_at(rel: &str, name: &str) -> Option<Family> {
         .or_else(|| family_of(rel))
 }
 
-/// The families that can reach the phase `site`: its file's, or for a driver fn the files that call it.
+/// The families that can reach the phase `site`: its file's, or for a driver fn the families of the files that call it, directly or through another free driver fn.
 pub fn phase_families_from_code(
     root: &Path,
     site: &(&str, &str, &str, Family),
@@ -432,10 +459,10 @@ pub fn phase_families_from_code(
     if site.1 != UNIT_PHASE_FILE {
         return family_of(site.1).into_iter().collect();
     }
-    let call = format!("{}(", site.2);
     let mut files = vec![];
     rs_files(&root.join("src"), &mut files);
-    files
+    rs_files(&root.join("crates"), &mut files);
+    let texts: Vec<(String, String)> = files
         .iter()
         .filter_map(|f| {
             let rel = f
@@ -443,12 +470,44 @@ pub fn phase_families_from_code(
                 .ok()?
                 .to_string_lossy()
                 .replace('\\', "/");
-            let text = blank_literals(&std::fs::read_to_string(f).ok()?);
-            let calls = text
-                .match_indices(&call)
-                .any(|(i, _)| !text[..i].trim_end().ends_with("fn"));
-            (rel != UNIT_PHASE_FILE && calls).then(|| family_of(&rel))?
+            Some((rel, blank_literals(&std::fs::read_to_string(f).ok()?)))
         })
+        .collect();
+    let calls = |text: &str, name: &str| -> Vec<usize> {
+        let call = format!("{name}(");
+        text.match_indices(&call)
+            .map(|(i, _)| i)
+            .filter(|&i| !text[..i].trim_end().ends_with("fn"))
+            .collect()
+    };
+    let fn_head = regex::Regex::new(
+        r"(?m)^(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)",
+    )
+    .expect("fn pattern");
+    let driver = texts
+        .iter()
+        .find(|(rel, _)| rel == UNIT_PHASE_FILE)
+        .map(|(_, t)| t.as_str())
+        .unwrap_or_default();
+    let mut names: BTreeSet<String> = BTreeSet::from([site.2.to_string()]);
+    loop {
+        let before = names.len();
+        for name in names.clone() {
+            for at in calls(driver, &name) {
+                if let Some(h) = fn_head.captures_iter(&driver[..at]).last() {
+                    names.insert(h[1].to_string());
+                }
+            }
+        }
+        if names.len() == before {
+            break;
+        }
+    }
+    texts
+        .iter()
+        .filter(|(rel, _)| rel != UNIT_PHASE_FILE)
+        .filter(|(_, text)| names.iter().any(|n| !calls(text, n).is_empty()))
+        .filter_map(|(rel, _)| family_of(rel))
         .collect()
 }
 
@@ -516,7 +575,12 @@ impl Hook {
             Kind::PauseAt => format!("{}:{ms}", self.name),
             Kind::BlockAt => self.name.clone(),
             _ if self.indexed => format!("{}:0", self.name),
-            _ => self.name.clone(),
+            Kind::PanicAt
+            | Kind::PanicAtChunk
+            | Kind::ExitAtIndex
+            | Kind::FailAt
+            | Kind::ErrorAtIndex
+            | Kind::TransientOnce => self.name.clone(),
         }
     }
 }
@@ -556,9 +620,10 @@ fn first_literal(text: &str, at: usize) -> Option<(String, bool)> {
     ))
 }
 
-/// The names of the `src/test_hook.rs` doc table (`//! | \`name\` | ...`), `:{N}` stripped.
+/// The names of the `crates/rivet-core/src/test_hook.rs` doc table (`//! | \`name\` | ...`), `:{N}` stripped.
 pub fn documented(root: &Path) -> BTreeSet<String> {
-    let text = std::fs::read_to_string(root.join("src/test_hook.rs")).expect("read test_hook.rs");
+    let text = std::fs::read_to_string(root.join("crates/rivet-core/src/test_hook.rs"))
+        .expect("read test_hook.rs");
     text.lines()
         .filter_map(|l| l.strip_prefix("//! | `"))
         .filter_map(|l| l.split('`').next())
@@ -570,6 +635,7 @@ pub fn documented(root: &Path) -> BTreeSet<String> {
 pub fn hooks(root: &Path) -> Vec<Hook> {
     let mut files = vec![];
     rs_files(&root.join("src"), &mut files);
+    rs_files(&root.join("crates"), &mut files);
     files.sort();
     let mut found: BTreeSet<Hook> = BTreeSet::new();
     let mut texts = vec![];
@@ -579,7 +645,7 @@ pub fn hooks(root: &Path) -> Vec<Hook> {
             .unwrap()
             .to_string_lossy()
             .replace('\\', "/");
-        if rel == "src/test_hook.rs" {
+        if rel == "crates/rivet-core/src/test_hook.rs" {
             continue;
         }
         let text = std::fs::read_to_string(f).expect("read a source file");
@@ -597,7 +663,7 @@ pub fn hooks(root: &Path) -> Vec<Hook> {
                             .trim_start()
                             .starts_with("self.hook()") =>
                     {
-                        phase_hooks_of(&text, kind == Kind::BlockAt)
+                        phase_hooks_of(kind == Kind::BlockAt)
                             .into_iter()
                             .map(|n| (n, false))
                             .collect()
@@ -855,11 +921,15 @@ impl Axis {
                 .iter()
                 .map(|w| w.label().to_string())
                 .collect(),
-            Axis::Mutation => enum_variants(root, "src/source/cdc/mod.rs", "ChangeOp")
-                .iter()
-                .map(|v| snake(v))
-                .chain(SCHEMA_MUTATIONS.iter().map(|m| m.to_string()))
-                .collect(),
+            Axis::Mutation => enum_variants(
+                root,
+                "crates/rivet-source/src/source/cdc/mod.rs",
+                "ChangeOp",
+            )
+            .iter()
+            .map(|v| snake(v))
+            .chain(SCHEMA_MUTATIONS.iter().map(|m| m.to_string()))
+            .collect(),
             Axis::Refusal => codes_of_kind(root, "busy"),
             Axis::RunEnd => vec!["failure_webhook".into()],
             Axis::Entry => enum_variants(root, "src/cli/args.rs", "Commands")
@@ -867,7 +937,7 @@ impl Axis {
                 .map(|v| snake(v))
                 .filter(|v| v != "run")
                 .collect(),
-            Axis::State => enum_variants(root, "src/state/mod.rs", "StateRef")
+            Axis::State => enum_variants(root, "crates/rivet-state/src/state/mod.rs", "StateRef")
                 .iter()
                 .map(|v| snake(v))
                 .filter(|v| v != "sqlite")
@@ -882,13 +952,15 @@ impl Axis {
                     vec![]
                 }
             }
-            Axis::Destination => {
-                enum_variants(root, "src/config/destination.rs", "DestinationType")
-                    .iter()
-                    .map(|v| snake(v))
-                    .filter(|v| v != "local")
-                    .collect()
-            }
+            Axis::Destination => enum_variants(
+                root,
+                "crates/rivet-config/src/config/destination.rs",
+                "DestinationType",
+            )
+            .iter()
+            .map(|v| snake(v))
+            .filter(|v| v != "local")
+            .collect(),
         }
     }
 
@@ -956,11 +1028,16 @@ impl Axis {
             },
             Axis::Parallel => match cell.shape {
                 Shape::Range | Shape::Keyset => None,
-                _ => Some("parallel fans out range and keyset chunks only"),
+                Shape::Full
+                | Shape::Incremental
+                | Shape::TimeWindow
+                | Shape::Cdc
+                | Shape::Load
+                | Shape::MongoFull => Some("parallel fans out range and keyset chunks only"),
             },
             Axis::Destination => match value {
                 "stdout" => Some("a stdout destination keeps nothing to grade"),
-                _ if cell.hook.file == "src/destination/local.rs" => Some(
+                _ if cell.hook.file == "crates/rivet-delivery/src/destination/local.rs" => Some(
                     "the hook is in the local destination; a cloud destination never reaches it",
                 ),
                 "s3" | "gcs" | "azure" => None,
@@ -1158,8 +1235,8 @@ pub fn term_worse_than_kill(term: &Left, kill: &Left) -> Option<String> {
     };
     more(
         "staged .tmp file(s)",
-        term.staged as i64,
-        kill.staged as i64,
+        i64::try_from(term.staged).unwrap(),
+        i64::try_from(kill.staged).unwrap(),
     )
     .or_else(|| more("running run_status row(s)", term.running, kill.running))
     .or_else(|| more("run lease row(s)", term.leases, kill.leases))
@@ -1175,29 +1252,9 @@ pub struct KnownRed {
 /// The accepted REDs of this matrix; a RED no entry covers fails the matrix, and so does an entry no RED meets in a whole run.
 pub const KNOWN_RED: &[KnownRed] = &[
     KnownRed {
-        keys: "pg/incremental/*",
-        finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed (#1447).",
-    },
-    KnownRed {
-        keys: "pg/keyset/*",
-        finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed (#1447).",
-    },
-    KnownRed {
         keys: "pg/*",
         finding: "run_end:success_rows_exceed_clean_exits",
         reason: "2026-11-10: PR-RUN-END NODEBRIS-SUCCESS-ROWS (HS-C4, EP-3), the state holds more success run_status rows than invocations that exited 0; closes when only an exit-0 run is recorded success.",
-    },
-    KnownRed {
-        keys: "mysql/incremental/*",
-        finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed (#1447).",
-    },
-    KnownRed {
-        keys: "mysql/keyset/*",
-        finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed (#1447).",
     },
     KnownRed {
         keys: "mysql/*",
@@ -1205,29 +1262,9 @@ pub const KNOWN_RED: &[KnownRed] = &[
         reason: "2026-11-10: PR-RUN-END NODEBRIS-SUCCESS-ROWS (HS-C4, EP-3), the state holds more success run_status rows than invocations that exited 0; closes when only an exit-0 run is recorded success.",
     },
     KnownRed {
-        keys: "mssql/incremental/*",
-        finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed (#1447).",
-    },
-    KnownRed {
-        keys: "mssql/keyset/*",
-        finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed (#1447).",
-    },
-    KnownRed {
         keys: "mssql/*",
         finding: "run_end:success_rows_exceed_clean_exits",
         reason: "2026-11-10: PR-RUN-END NODEBRIS-SUCCESS-ROWS (HS-C4, EP-3), the state holds more success run_status rows than invocations that exited 0; closes when only an exit-0 run is recorded success.",
-    },
-    KnownRed {
-        keys: "oracle/incremental/*",
-        finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed (#1447).",
-    },
-    KnownRed {
-        keys: "oracle/keyset/*",
-        finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed (#1447).",
     },
     KnownRed {
         keys: "oracle/*",

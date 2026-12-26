@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import tempfile
+from enum import Enum
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,13 +33,15 @@ KINDS = (
 )
 #: The source engines, which the release gate's `--engines` also names.
 SOURCE_ENGINES = tuple(KINDS[0])
+#: Every owner a red line may name first in its bracket (source, warehouse or destination) as a type: an unknown one is a ValueError where it is named.
+Engine = Enum("Engine", {o.upper(): o for kind in KINDS for o in kind})
 #: A test function and its body, up to the next item at column 0.
 TEST_FN = re.compile(r"^#\[test\][^\n]*\n(?:#\[[^\n]*\n)*(?:pub )?fn ([a-z0-9_]+)\(\)[^\n]*\n(.*?)(?=^\S)", re.M | re.S)
 
 
 def name_token(alts: str) -> str:
     """A regex for any of `alts` as a whole `_`-separated word of a test's full name."""
-    return f"(?:^|_|::)(?:{alts})(?:_|$)"
+    return f"(?:^|_|::)(?:{alts})(?:_|::(?:sqlite|postgres)$|$)"
 
 
 def foreign_names(owners: set[str]) -> str | None:
@@ -88,15 +91,27 @@ def narrow_foreign(picked: str, chosen: list[str], owners: set[str]) -> str:
     return f"({picked} - (test(/{foreign}/) - test(/{own_names(set(owners))}/)){back})"
 
 
+def kept(tests: list[str], chosen: list[str], owners: set[str]) -> list[str]:
+    """`narrow_foreign` as a list: the `tests` (full names) of `chosen` it leaves running."""
+    foreign = foreign_names(set(owners))
+    if not foreign:
+        return list(tests)
+    back = set(kept_by_body(chosen, set(owners)))
+    return [t for t in tests if not re.search(foreign, t) or re.search(own_names(set(owners)), t) or t in back]
+
+
 def self_test() -> None:
     """The name rule keeps what it must, kept_by_body reads bodies, and the module files are the live_suite modules."""
     foreign = re.compile(foreign_names({"mysql"}))
     own = re.compile(own_names({"mysql"}))
     keep = lambda n: not foreign.search(n) or bool(own.search(n))
-    assert keep("live_cdc::x_mysql") and keep("live_cdc::engine_agnostic") and keep("live_x::y_gcs")
-    assert not keep("live_cdc::x_mssql") and not keep("live_cdc::pg_cdc_x") and not keep("live_x::y_mongo")
+    assert keep("live_x::x_mysql") and keep("live_x::engine_agnostic") and keep("live_x::y_gcs")
+    assert not keep("live_x::x_mssql") and not keep("live_cdc::pg_cdc_x") and not keep("live_x::y_mongo")
     assert keep("live_x::upgrade_continues"), "a word inside another word is not a token"
     assert keep("live_x::from_pg_to_mysql"), "a test naming the changed owner stays"
+    assert keep("live_x::y_mysql::postgres") and not keep("live_x::y_mssql::sqlite"), "the engine before a cell label is a token"
+    names = ["live_x::x_mysql", "live_x::x_mssql", "live_x::engine_agnostic"]
+    assert kept(names, [], {"mysql"}) == ["live_x::x_mysql", "live_x::engine_agnostic"] and kept(names, [], set()) == names
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / "tests" / "live").mkdir(parents=True)
         (Path(d) / "tests" / "live" / "m.rs").write_text(

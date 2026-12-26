@@ -1,6 +1,8 @@
 //! A keyed load's key and order columns are admitted by the type they land as (docs/operator-contract-matrix.yaml, load_key_columns_admitted_by_landed_type): an incremental cursor that lands as text, and a primary-key column that lands finer-collapsed, are refused by code before the warehouse is touched, and the named remedy delivers the source.
 
+use crate::common::need::*;
 use crate::common::*;
+use rivet::config::SourceType;
 
 const INEXACT: Refused = Refused::by_code("RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT", 5);
 
@@ -26,7 +28,7 @@ fn rebaseline(rig: &Rig) {
 #[cfg(feature = "oracle")]
 fn oracle_number_cursor_is_refused(kind: WarehouseKind) {
     let e = SqlEngine::Oracle;
-    e.alive();
+    kind.needs_source::<()>(e.source_type());
     let Some(mut w) = Warehouse::of(kind, "kadm") else {
         return;
     };
@@ -101,7 +103,7 @@ fn oracle_neighbour_cursor_is_admitted(
     want: i64,
 ) {
     let e = SqlEngine::Oracle;
-    e.alive();
+    kind.needs_source::<()>(e.source_type());
     let Some(mut w) = Warehouse::of(kind, "kadmn") else {
         return;
     };
@@ -131,7 +133,7 @@ fn oracle_neighbour_cursor_is_admitted(
 /// An MSSQL `datetime2(7)` primary-key column with no declaration lands at nanoseconds, so the load is admitted and keeps both rows that differ below a microsecond; declared as microsecond `timestamp` the load is refused twice and by `check`, the warehouse is unchanged, and `timestamp_ns` then keeps both rows that differ below a microsecond, read back by the second client (the rig oracle reads the source at microseconds).
 fn mssql_sub_microsecond_key(kind: WarehouseKind, declared: bool, via_query: bool) {
     let e = SqlEngine::Mssql;
-    e.alive();
+    kind.needs_source::<()>(e.source_type());
     let Some(mut w) = Warehouse::of(kind, "kadmk") else {
         return;
     };
@@ -210,6 +212,13 @@ fn mssql_sub_microsecond_key(kind: WarehouseKind, declared: bool, via_query: boo
     );
 }
 
+/// `rig`, whose key is declared as microsecond `timestamp`, run without the default oracle.
+fn in_microseconds(rig: Rig) -> Rig {
+    rig.no_oracle(
+        "the declared microsecond landing drops what the source's key holds below a microsecond, which the oracle reads the source at",
+    )
+}
+
 /// An MSSQL CDC export keyed on a `datetime2(7)` column lands at nanoseconds and is admitted by `check` and `load`; declared as microsecond `timestamp`, `check` refuses it by the code `load` refuses it by, and the load refuses twice.
 fn mssql_cdc_sub_microsecond_key_check_agrees_with_load(kind: WarehouseKind, declared: bool) {
     let Some(mut w) = Warehouse::of(kind, "kadmc") else {
@@ -221,9 +230,7 @@ fn mssql_cdc_sub_microsecond_key_check_agrees_with_load(kind: WarehouseKind, dec
         |rig, _| {
             let rig = w.shape(rig.cdc("initial: snapshot"), "dev, ts");
             if declared {
-                rig.export_line("columns: { ts: timestamp }").no_oracle(
-                    "the declared microsecond landing differs from the datetime2(7) source below a microsecond, which the oracle reads the source at",
-                )
+                in_microseconds(rig.export_line("columns: { ts: timestamp }"))
             } else {
                 rig
             }
@@ -235,8 +242,13 @@ fn mssql_cdc_sub_microsecond_key_check_agrees_with_load(kind: WarehouseKind, dec
         "INSERT INTO dbo.{table} (dev, ts, seq) VALUES (1, '2024-01-01 00:00:00.1234561', 1)"
     ));
     scn.settle();
+    check_agrees_with_load(&w, &scn, declared);
+}
+
+/// One run of `scn`, then `check` and `load` both refuse its key as landing inexactly when `inexact`, and both admit it otherwise.
+fn check_agrees_with_load(w: &Warehouse, scn: &CdcScenario, inexact: bool) {
     scn.rig.run_ok();
-    if declared {
+    if inexact {
         assert_refused(&scn.rig.cli_env(&["load"], &w.load_envs()), INEXACT);
         assert_refused(&scn.rig.cli(&["check"]), INEXACT);
         return;
@@ -249,11 +261,45 @@ fn mssql_cdc_sub_microsecond_key_check_agrees_with_load(kind: WarehouseKind, dec
     assert!(load.status.success(), "the load: {load:?}");
 }
 
+/// Row `seq` of the Oracle table `table`, its key `nanos` nanoseconds past a microsecond.
+#[cfg(feature = "oracle")]
+fn insert_fine_key(table: &str, nanos: u32, seq: i64) {
+    SqlEngine::Oracle.exec(&format!(
+        "INSERT INTO {table} (dev, ts, seq) VALUES (1, TIMESTAMP '2024-01-01 00:00:00.123456{nanos}', {seq})"
+    ));
+}
+
+/// An Oracle CDC export keyed on a `TIMESTAMP(9)` column: declared as microsecond `timestamp` it is refused by `check` and by `load`, declared as `timestamp_ns` both admit it.
+#[cfg(feature = "oracle")]
+fn oracle_cdc_sub_microsecond_key_check_agrees_with_load(kind: WarehouseKind) {
+    for (declared, inexact) in [("timestamp", true), ("timestamp_ns", false)] {
+        let Some(mut w) = Warehouse::of(kind, "kadmc") else {
+            return;
+        };
+        let scn = CdcScenario::oracle_cols_with(
+            "kadmc",
+            "dev NUMBER(10) NOT NULL, ts TIMESTAMP(9) NOT NULL, seq NUMBER(10) NOT NULL, PRIMARY KEY (dev, ts)",
+            |rig, _| {
+                let rig = w
+                    .shape(rig.cdc("initial: snapshot"), "DEV, TS")
+                    .export_line(&format!("columns: {{ TS: {declared} }}"));
+                match inexact {
+                    true => in_microseconds(rig),
+                    false => rig,
+                }
+            },
+        );
+        w.adopt(&scn.landed());
+        insert_fine_key(&scn.table, 100, 1);
+        check_agrees_with_load(&w, &scn, inexact);
+    }
+}
+
 /// An Oracle `TIMESTAMP(9)` primary-key column declared as microsecond `timestamp`: the load is refused twice and by `check`, the warehouse is unchanged, and `timestamp_ns` then keeps both rows that differ below a microsecond.
 #[cfg(feature = "oracle")]
 fn oracle_sub_microsecond_key_is_refused(kind: WarehouseKind, via_query: bool) {
     let e = SqlEngine::Oracle;
-    e.alive();
+    kind.needs_source::<()>(e.source_type());
     let Some(mut w) = Warehouse::of(kind, "kadmo") else {
         return;
     };
@@ -262,9 +308,7 @@ fn oracle_sub_microsecond_key_is_refused(kind: WarehouseKind, via_query: bool) {
         "dev NUMBER(10) NOT NULL, ts TIMESTAMP(9) NOT NULL, seq NUMBER(10) NOT NULL",
     );
     w.adopt(&table);
-    e.exec(&format!(
-        "INSERT INTO {table} (dev, ts, seq) VALUES (1, TIMESTAMP '2024-01-01 00:00:00.123456100', 1)"
-    ));
+    insert_fine_key(&table, 100, 1);
     let source = if via_query {
         e.rig(&table)
             .query(&format!("SELECT dev, ts, seq FROM {table}"))
@@ -284,9 +328,7 @@ fn oracle_sub_microsecond_key_is_refused(kind: WarehouseKind, via_query: bool) {
             "the TIMESTAMP(9) rows differ below a microsecond, which the oracle reads the delivered column at; the view is read back by the second client",
         );
     rig.run_ok();
-    e.exec(&format!(
-        "INSERT INTO {table} (dev, ts, seq) VALUES (1, TIMESTAMP '2024-01-01 00:00:00.123456900', 2)"
-    ));
+    insert_fine_key(&table, 900, 2);
     rig.run_ok();
     let before = w.fingerprint(&rig, &table);
 
@@ -323,23 +365,26 @@ fn oracle_sub_microsecond_key_is_refused(kind: WarehouseKind, via_query: bool) {
     );
 }
 
-/// An MSSQL primary-key column at or under a microsecond loads as it did before the admission, one view row per source row.
-fn mssql_exact_key_is_admitted(kind: WarehouseKind) {
-    let e = SqlEngine::Mssql;
-    e.alive();
+/// A primary-key column of type `ty`, at most a microsecond fine, read through `query:` when `via_query`, is admitted by `check` and `load` and keeps both rows that differ by one microsecond.
+fn a_microsecond_key_is_admitted(e: SqlEngine, ty: &str, kind: WarehouseKind, via_query: bool) {
+    kind.needs_source::<()>(e.source_type());
     let Some(mut w) = Warehouse::of(kind, "kadmx") else {
         return;
     };
     let (table, _guard) = e.create(
         "kadmx",
-        "dev INT NOT NULL, ts DATETIME2(6) NOT NULL, seq INT NOT NULL",
+        &format!("dev INT NOT NULL, ts {ty} NOT NULL, seq INT NOT NULL"),
     );
     w.adopt(&table);
     e.exec(&format!(
         "INSERT INTO {table} (dev, ts, seq) VALUES (1, '2024-01-01 00:00:00.123456', 1)"
     ));
-    let rig = incremental(e, &w, &table, "seq", "dev, ts");
+    let mut rig = incremental(e, &w, &table, "seq", "dev, ts");
+    if via_query {
+        rig = rig.query(&format!("SELECT dev, ts, seq FROM {table}"));
+    }
     rig.run_ok();
+    assert!(rig.cli(&["check"]).status.success(), "check admits the key");
     w.load(&rig);
     e.exec(&format!(
         "INSERT INTO {table} (dev, ts, seq) VALUES (1, '2024-01-01 00:00:00.123457', 2)"
@@ -355,15 +400,17 @@ fn mssql_exact_key_is_admitted(kind: WarehouseKind) {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle + clickhouse + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn an_oracle_number_cursor_is_refused_into_clickhouse() {
+    let (_oracle, _clickhouse, _gcs) = needs::<(Oracle, ClickHouse, FakeGcs)>();
     oracle_number_cursor_is_refused(WarehouseKind::ClickHouse);
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle + clickhouse + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn an_oracle_integer_cursor_is_admitted_into_clickhouse() {
+    let (_oracle, _clickhouse, _gcs) = needs::<(Oracle, ClickHouse, FakeGcs)>();
     oracle_neighbour_cursor_is_admitted(
         WarehouseKind::ClickHouse,
         "NUMBER(10,0)",
@@ -376,8 +423,9 @@ fn an_oracle_integer_cursor_is_admitted_into_clickhouse() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle + clickhouse + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn an_oracle_text_cursor_is_admitted_into_clickhouse() {
+    let (_oracle, _clickhouse, _gcs) = needs::<(Oracle, ClickHouse, FakeGcs)>();
     oracle_neighbour_cursor_is_admitted(
         WarehouseKind::ClickHouse,
         "VARCHAR2(10)",
@@ -388,58 +436,191 @@ fn an_oracle_text_cursor_is_admitted_into_clickhouse() {
     );
 }
 
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle + clickhouse + fake-gcs"]
-fn an_oracle_sub_microsecond_key_is_refused_into_clickhouse() {
-    oracle_sub_microsecond_key_is_refused(WarehouseKind::ClickHouse, false);
+/// The operator-contract row `load_primary_key_landing_finer_than_microsecond` on the source `kind`.
+fn a_sub_microsecond_key_is_refused_into_clickhouse(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(SqlEngine::Pg) => {
+            a_microsecond_key_is_admitted(
+                SqlEngine::Pg,
+                "TIMESTAMP(6)",
+                WarehouseKind::ClickHouse,
+                false,
+            );
+        }
+        LiveSource::Sql(SqlEngine::Mysql) => {
+            a_microsecond_key_is_admitted(
+                SqlEngine::Mysql,
+                "DATETIME(6)",
+                WarehouseKind::ClickHouse,
+                false,
+            );
+        }
+        LiveSource::Sql(SqlEngine::Mssql) => {
+            mssql_sub_microsecond_key(WarehouseKind::ClickHouse, true, false);
+        }
+        #[cfg(feature = "oracle")]
+        LiveSource::Sql(SqlEngine::Oracle) => {
+            oracle_sub_microsecond_key_is_refused(WarehouseKind::ClickHouse, false);
+        }
+        LiveSource::Mongo => no_cell(kind),
+    }
 }
 
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle + clickhouse + fake-gcs"]
-fn an_oracle_sub_microsecond_query_key_is_refused_into_clickhouse() {
-    oracle_sub_microsecond_key_is_refused(WarehouseKind::ClickHouse, true);
+/// MongoDB has no `query:` export whose key could land: the run refuses the option by code, quoting the query.
+fn mongo_refuses_a_query_export() {
+    let _mongo = needs::<Mongo>();
+    let sql = "SELECT ts FROM kadmq";
+    let rig = Rig::mongo_batch("kadmq")
+        .source_url(&mongo_url(SourceType::Mongo, "rivet"))
+        .query(sql);
+    let out = rig.run();
+    assert_refused(
+        &out,
+        Refused::by_code("RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED", 1),
+    );
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains(sql), "the refusal quotes the query:\n{said}");
+}
+
+/// The operator-contract row `load_key_landing_of_a_query_export` on the source `kind`.
+fn a_sub_microsecond_query_key_is_refused_into_clickhouse(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(SqlEngine::Pg) => {
+            a_microsecond_key_is_admitted(
+                SqlEngine::Pg,
+                "TIMESTAMP(6)",
+                WarehouseKind::ClickHouse,
+                true,
+            );
+        }
+        LiveSource::Sql(SqlEngine::Mysql) => {
+            a_microsecond_key_is_admitted(
+                SqlEngine::Mysql,
+                "DATETIME(6)",
+                WarehouseKind::ClickHouse,
+                true,
+            );
+        }
+        LiveSource::Sql(SqlEngine::Mssql) => {
+            mssql_sub_microsecond_key(WarehouseKind::ClickHouse, true, true);
+        }
+        #[cfg(feature = "oracle")]
+        LiveSource::Sql(SqlEngine::Oracle) => {
+            oracle_sub_microsecond_key_is_refused(WarehouseKind::ClickHouse, true);
+        }
+        LiveSource::Mongo => mongo_refuses_a_query_export(),
+    }
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql + clickhouse + fake-gcs"]
-fn an_mssql_sub_microsecond_key_declared_timestamp_is_refused_into_clickhouse() {
-    mssql_sub_microsecond_key(WarehouseKind::ClickHouse, true, false);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql + clickhouse + fake-gcs"]
-fn an_mssql_sub_microsecond_query_key_declared_timestamp_is_refused_into_clickhouse() {
-    mssql_sub_microsecond_key(WarehouseKind::ClickHouse, true, true);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql + clickhouse + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn an_mssql_sub_microsecond_key_lands_at_its_precision_into_clickhouse() {
+    let (_mssql, _clickhouse, _gcs) = needs::<(Mssql, ClickHouse, FakeGcs)>();
     mssql_sub_microsecond_key(WarehouseKind::ClickHouse, false, false);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql + clickhouse + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn an_mssql_sub_microsecond_query_key_lands_at_its_precision_into_clickhouse() {
+    let (_mssql, _clickhouse, _gcs) = needs::<(Mssql, ClickHouse, FakeGcs)>();
     mssql_sub_microsecond_key(WarehouseKind::ClickHouse, false, true);
 }
 
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + mssql-cdc with SQL Server Agent"]
 fn an_mssql_cdc_sub_microsecond_key_declared_timestamp_check_agrees_with_load_into_clickhouse() {
+    let (_mssql_cdc, _clickhouse, _gcs) = needs::<(InTurn<MssqlCdc>, ClickHouse, FakeGcs)>();
     mssql_cdc_sub_microsecond_key_check_agrees_with_load(WarehouseKind::ClickHouse, true);
 }
 
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + mssql-cdc with SQL Server Agent"]
 fn an_mssql_cdc_sub_microsecond_key_is_admitted_at_its_precision_into_clickhouse() {
+    let (_mssql_cdc, _clickhouse, _gcs) = needs::<(InTurn<MssqlCdc>, ClickHouse, FakeGcs)>();
     mssql_cdc_sub_microsecond_key_check_agrees_with_load(WarehouseKind::ClickHouse, false);
 }
 
+#[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose mssql + clickhouse + fake-gcs"]
-fn an_mssql_microsecond_key_is_admitted_into_clickhouse() {
-    mssql_exact_key_is_admitted(WarehouseKind::ClickHouse);
+#[ignore = "live: requires docker compose stand"]
+fn an_oracle_stream_keyed_finer_than_a_microsecond_is_refused_by_check_as_by_load() {
+    let (_oracle, _clickhouse, _gcs) = needs::<(InTurn<Oracle>, ClickHouse, FakeGcs)>();
+    oracle_cdc_sub_microsecond_key_check_agrees_with_load(WarehouseKind::ClickHouse);
 }
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_mssql_microsecond_key_is_admitted_into_clickhouse() {
+    let (_mssql, _clickhouse, _gcs) = needs::<(Mssql, ClickHouse, FakeGcs)>();
+    let (e, kind) = (SqlEngine::Mssql, WarehouseKind::ClickHouse);
+    a_microsecond_key_is_admitted(e, "DATETIME2(6)", kind, false);
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_sub_microsecond_key_is_refused_into_clickhouse_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_sub_microsecond_key_is_refused_into_clickhouse(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_sub_microsecond_key_is_refused_into_clickhouse_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_sub_microsecond_key_is_refused_into_clickhouse(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_sub_microsecond_key_is_refused_into_clickhouse_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_sub_microsecond_key_is_refused_into_clickhouse(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_sub_microsecond_key_is_refused_into_clickhouse_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_sub_microsecond_key_is_refused_into_clickhouse(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_sub_microsecond_query_key_is_refused_into_clickhouse_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_sub_microsecond_query_key_is_refused_into_clickhouse(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_sub_microsecond_query_key_is_refused_into_clickhouse_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_sub_microsecond_query_key_is_refused_into_clickhouse(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_sub_microsecond_query_key_is_refused_into_clickhouse_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_sub_microsecond_query_key_is_refused_into_clickhouse(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_sub_microsecond_query_key_is_refused_into_clickhouse_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_sub_microsecond_query_key_is_refused_into_clickhouse(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_sub_microsecond_query_key_is_refused_into_clickhouse_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_sub_microsecond_query_key_is_refused_into_clickhouse(SourceType::Mongo)
+}
+
+// @generated end

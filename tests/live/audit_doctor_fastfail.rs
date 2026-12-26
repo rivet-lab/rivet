@@ -18,6 +18,7 @@
 //! check fails fast, offline, via `resolve_url`) and the destination is a
 //! closed loopback port (no MinIO / fake-gcs needed).
 
+use crate::common::need::*;
 use crate::common::*;
 
 use std::time::{Duration, Instant};
@@ -29,6 +30,7 @@ use std::time::{Duration, Instant};
 #[test]
 #[ignore = "live: none"]
 fn audit_doctor_fastfails_against_unreachable_cloud_endpoint() {
+    needs::<()>();
     // Port 9 (discard) is closed on loopback in this environment → an
     // immediate connection-refused, with no docker dependency.
     let s3_endpoint = "http://127.0.0.1:9";
@@ -38,10 +40,6 @@ fn audit_doctor_fastfails_against_unreachable_cloud_endpoint() {
     // the behavior under test. A unique name keeps this race-free under
     // `--test-threads=N`.
     let unset_url_env = unique_name("RIVET_FASTFAIL_UNSET_URL_ENV").to_uppercase();
-    // Defensive: ensure it really is unset (a stray export must not pre-pass
-    // the source check and change which branches doctor walks).
-    // SAFETY: test-only; the var is uniquely named so no other thread touches it.
-    unsafe { std::env::remove_var(&unset_url_env) };
 
     let rig = Rig::pg_batch("fastfail")
         .query("SELECT 1")

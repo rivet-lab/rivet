@@ -17,7 +17,12 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from dev.pytools.ledger_cells import ledger_axis, row_cells  # noqa: E402
+
 MATRIX = "refusal_names_true_cause"
+SABOTAGE = "docs/sabotage-matrix.yaml"
 VERDICT = re.compile(rf"^{MATRIX} (\S+) (PASS|RED|NOT_GRADED) (.*)$")
 
 
@@ -54,13 +59,13 @@ def run_offline(stand: bool) -> list[str]:
 
 
 def sabotage_cells(doc: dict) -> list[tuple[str, str, dict]]:
-    """Every (row id, engine, cell) of the refusal rows, in file order."""
+    """Every (code, `<row id>.<column>`, cell) of the rows that name a code, in file order; a column a `needs:` row leaves absent is an `na` the capability seam derives."""
     cells = []
     for row in doc["scenarios"]:
-        if not str(row["id"]).startswith("refusal_"):
-            continue
-        for engine in doc["engines"]:
-            cells.append((row["id"], engine, row[engine]))
+        got = dict(row_cells(doc["engines"], row, ledger_axis(SABOTAGE, doc)))
+        derived = {"na": f"the engine capability seam refuses {row.get('needs')}"}
+        columns = list(got) if row.get("varies") == "none" else doc["engines"]
+        cells += [(code, f"{row['id']}.{c}", got[c] if c in got or "needs" not in row else derived) for code in row.get("code", []) for c in columns]
     return cells
 
 
@@ -99,9 +104,9 @@ def run_live_cell(test: str) -> tuple[str, str]:
     return verdict, f"{test}: {tail}"
 
 
-def cause_key(row: str, engine: str) -> str:
-    """The offline cause key of a refusal row, so the live verdict replaces the stand NOT_GRADED line."""
-    return f"cause/RIVET_{row.removeprefix('refusal_').upper()}/{engine}"
+def cause_key(code: str, column: str) -> str:
+    """The offline cause key of a refusal code on the row and column `column`, so the live verdict replaces the stand NOT_GRADED line."""
+    return f"cause/{code}/{column}"
 
 
 def run_live() -> list[str]:
@@ -109,8 +114,8 @@ def run_live() -> list[str]:
     doc = yaml.safe_load((ROOT / "docs/sabotage-matrix.yaml").read_text())
     tests = live_tests()
     lines = []
-    for row, engine, cell in sabotage_cells(doc):
-        key = cause_key(row, engine)
+    for code, column, cell in sabotage_cells(doc):
+        key = cause_key(code, column)
         if "test" in cell:
             paths = tests.get(cell["test"], [])
             if len(paths) == 1:
@@ -143,14 +148,15 @@ def self_test() -> int:
     assert grade_live(False, True) == "RED"
     assert grade_live(True, False) == "NOT_GRADED", "a filter that ran nothing is not green"
     engines = ["postgres", "oracle"]
-    doc = {"engines": engines, "scenarios": [{"id": "refusal_a", **{e: {"na": "x"} for e in engines}}, {"id": "other_b", **{e: {} for e in engines}}]}
-    assert [c[:2] for c in sabotage_cells(doc)] == [("refusal_a", e) for e in engines]
+    doc = {"engines": engines, "scenarios": [{"id": "a", "code": ["RIVET_A"], **{e: {"na": "x"} for e in engines}}, {"id": "other_b", **{e: {} for e in engines}}]}
+    assert [c[:2] for c in sabotage_cells(doc)] == [("RIVET_A", f"a.{e}") for e in engines]
+    derived = {"engines": engines, "scenarios": [{"id": "c", "code": ["RIVET_C"], "needs": ["mode_chunked"], "postgres": {"test": "t"}}]}
+    assert [c[2] for c in sabotage_cells(derived)] == [{"test": "t"}, {"na": "the engine capability seam refuses ['mode_chunked']"}], sabotage_cells(derived)
     live = yaml.safe_load((ROOT / "docs/sabotage-matrix.yaml").read_text())
     assert sabotage_cells(live), "the sabotage ledger has refusal rows"
     listing = "a::b::t_one: test\nc::t_one: test\nd::t_two: test\n2 tests, 0 benchmarks\n"
     assert test_paths(listing) == {"t_one": ["a::b::t_one", "c::t_one"], "t_two": ["d::t_two"]}, test_paths(listing)
-    assert cause_key("refusal_source_cdc_grants_changed", "mysql") == "cause/RIVET_SOURCE_CDC_GRANTS_CHANGED/mysql"
-    stand = f"{MATRIX} cause/RIVET_A/- NOT_GRADED needs the live stand; sabotage row refusal_a injects it"
+    stand = f"{MATRIX} cause/RIVET_A/- NOT_GRADED needs the live stand; a sabotage row names the code, kind refusal"
     other = f"{MATRIX} cause/RIVET_B/- NOT_GRADED needs the live stand; no sabotage row refusal_b"
     row = f"{MATRIX} cause/RIVET_A/postgres PASS t: test result: ok. 1 passed"
     assert merge_live([ok, stand, other], [row]) == [ok, other, row]

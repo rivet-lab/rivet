@@ -59,7 +59,7 @@ CELLS = {
     "a_load_over_https_trusts_a_private_ca_only_through_ca_file": "tls:ca-file",
 }
 
-# The loader's own live tests: `#[ignore]` lib tests in src/load/clickhouse.rs, which
+# The loader's own live tests: `#[ignore]` lib tests in crates/rivet-load-clickhouse/src/clickhouse.rs, which
 # .cargo/mutants.toml cites as the kill for mutants the lib-only mutation gate cannot see.
 LIB_CELLS = {
     "the_change_log_keeps_the_latest_source_position_whatever_the_insert_order": "lib:version-order",
@@ -75,15 +75,11 @@ def verify_clickhouse_load(led: Ledger) -> None:
         cell=CELLS.__getitem__,
         msg=lambda n: f"clickhouse[{CELLS[n]}] · {n.replace('_', ' ')}",
         cloud=False,
-        services=(("clickhouse", 8123), ("fake-gcs", 4443), ("minio", 9000), ("azurite", 10000),
-                  ("postgres", 5432), ("postgres-cdc", 5434), ("mysql-cdc", 3307),
-                  ("mssql-cdc", 1434)),
     )
     run_rig_tests(
         led, "clickhouse", tuple(LIB_CELLS),
         cell=LIB_CELLS.__getitem__,
         msg=lambda n: f"clickhouse[{LIB_CELLS[n]}] · {n.replace('_', ' ')}",
         cloud=False,
-        services=(("clickhouse", 8123), ("minio", 9000)),
         target=("--lib",),
     )

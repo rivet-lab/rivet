@@ -1,8 +1,8 @@
 //! Cursor and chunk candidate ranking (Epic B).
 
 use super::{
-    ChunkCandidate, CursorCandidate, CursorCandidateReason, TableInfo, is_integer_type,
-    is_mutation_stamp, is_timestamp_type,
+    ChunkCandidate, CursorCandidate, CursorCandidateReason, TableInfo, TableStrategy as _,
+    is_integer_type, is_mutation_stamp, is_timestamp_type,
 };
 
 /// Rank every plausible cursor candidate.
@@ -40,6 +40,7 @@ pub(super) fn cursor_candidates(info: &TableInfo) -> Vec<CursorCandidate> {
             score -= 10;
         }
 
+        #[expect(clippy::as_conversions)]
         let position_bonus = (info.columns.len() as i32 - idx as i32).clamp(0, 5);
         score += position_bonus;
 
@@ -122,6 +123,7 @@ mod tests {
     fn table(cols: Vec<ColumnInfo>) -> TableInfo {
         TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: "public".into(),
@@ -130,6 +132,34 @@ mod tests {
             total_bytes: None,
             columns: cols,
         }
+    }
+
+    #[test]
+    fn init_cursors_only_columns_the_oracle_run_accepts() {
+        let refused = |name: &str| ColumnInfo {
+            not_cursor: true,
+            ..col(name, "timestamp(9)", false, false)
+        };
+        let id = || col("ID", "varchar2", true, false);
+        let info = table(vec![id(), refused("UPDATED_AT")]);
+        assert_eq!(
+            info.chosen_cursor_column(),
+            None,
+            "a TIMESTAMP(9) cursor is refused at run"
+        );
+        assert_eq!(info.best_cursor_column(), None);
+        let info = table(vec![
+            col("UPDATED_AT", "timestamp(6)", false, true),
+            refused("CREATED_AT"),
+        ]);
+        assert_eq!(
+            suggest_cursor_fallback(&info),
+            None,
+            "a TIMESTAMP(9) coalesce fallback is refused at run too"
+        );
+        let tstz = col("UPDATED_AT", "timestamp(6) with time zone", false, false);
+        let info = table(vec![id(), tstz]);
+        assert_eq!(info.chosen_cursor_column().as_deref(), Some("UPDATED_AT"));
     }
 
     #[test]

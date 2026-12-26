@@ -9,8 +9,8 @@
 //! See docs/adr/0026-first-party-extension-seam.md for the full seam table.
 
 use rivet::google_auth::{AdcUserTokenLoader, try_authorized_user_loader};
-use rivet::types::TypeMapping;
-use rivet::types::target::{ExportTarget, TargetColumnSpec, TargetInput};
+use rivet_core::facade::types::TypeMapping;
+use rivet_core::facade::types::target::{ExportTarget, TargetColumnSpec, TargetInput};
 
 // ExportTarget::resolve_table(self, &[TypeMapping]) -> Vec<TargetColumnSpec>
 fn seam_resolve_table(t: ExportTarget, mappings: &[TypeMapping]) -> Vec<TargetColumnSpec> {
@@ -33,14 +33,17 @@ fn seam_variants() -> [ExportTarget; 4] {
 }
 
 /// The ADC loader's shape, compile-locked: a fallible probe returning an
-/// optional loader that implements reqsign's `GoogleTokenLoad` — the only
-/// property a consumer needs, since it is plugged into
-/// `GoogleTokenLoader::with_customized_token_loader`.
+/// optional loader that implements reqsign's `ProvideCredential` for a Google
+/// credential — the only property a consumer needs, since it is what a
+/// `reqsign::Signer` is built with.
 fn seam_adc_loader() -> anyhow::Result<Option<AdcUserTokenLoader>> {
     let loaded = try_authorized_user_loader()?;
-    fn assert_token_load<T: reqsign::GoogleTokenLoad>(_: &T) {}
+    fn assert_provides<T: reqsign::ProvideCredential<Credential = reqsign::google::Credential>>(
+        _: &T,
+    ) {
+    }
     if let Some(l) = &loaded {
-        assert_token_load(l);
+        assert_provides(l);
     }
     Ok(loaded)
 }

@@ -1,17 +1,6 @@
-//! ROAST-RED live-mssql-scale-freeze: SQL Server decimal scale must not freeze
-//! at 0 when the first streamed batch is all NULL.
-//!
-//! tiberius drops a decimal column's declared precision/scale, so the MSSQL
-//! source defaults `Decimaln`/`Numericn` to `Decimal{38,0}` and recovers the
-//! real scale via `decimal_scale_from_rows` over the FIRST emitted batch only
-//! (the `PROBE_BATCH_SIZE = 500` probe). When those rows are all NULL the
-//! schema freezes at scale 0 and every later non-null value goes through
-//! `rescale_i128`'s silent integer division: 123.45 exports as 123 — cents
-//! gone, no error (`src/source/mssql/arrow_convert.rs`, `mod.rs`).
-//!
-//! This test seeds 600 leading-NULL rows (> the 500-row probe) followed by one
-//! `123.45` and asserts the exported Parquet still carries exactly 123.45.
+//! ROAST-RED live-mssql-scale-freeze: SQL Server decimal scale must not freeze at 0 when the first streamed batch is all NULL.
 
+use crate::common::need::{Mssql, needs};
 use crate::common::*;
 use arrow::array::types::Decimal128Type;
 use arrow::array::{Array, AsArray, RecordBatch};
@@ -42,9 +31,9 @@ impl Drop for MssqlCleanup {
 // DECIMAL(10,2) 123.45 exports as 123.
 // Asserts CORRECT behavior; expected to FAIL until the fix lands.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_mssql_decimal_scale_survives_all_null_first_batch() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
 
     // 600 leading NULLs > PROBE_BATCH_SIZE (500): the schema-freezing first
     // batch contains no non-null decimal to infer the scale from, regardless
@@ -91,9 +80,13 @@ fn roast_mssql_decimal_scale_survives_all_null_first_batch() {
     assert_eq!(files.len(), 1, "full export must emit one parquet");
     let (schema, batches) = read_parquet_batches(&files[0]);
 
-    let scale = match schema.field_with_name("amount").unwrap().data_type() {
-        DataType::Decimal128(_, s) => *s,
-        dt => panic!("amount DECIMAL(10,2) must stay Decimal128, got {dt:?}"),
+    let scale = {
+        let dt = schema.field_with_name("amount").unwrap().data_type();
+        if let DataType::Decimal128(_, s) = dt {
+            *s
+        } else {
+            panic!("amount DECIMAL(10,2) must stay Decimal128, got {dt:?}")
+        }
     };
 
     // Exactly one non-null amount was seeded; locate it across all batches.
@@ -143,9 +136,9 @@ fn roast_mssql_decimal_scale_survives_all_null_first_batch() {
 // ... as NaiveDateTime"). Asserts CORRECT behavior: the export succeeds and the
 // column keeps its UTC instant, tz-typed. RED before the FixedOffset fallback.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_batch_datetimeoffset_exports_the_utc_instant() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table_name = unique_name("dto_batch");
     mssql_drop_table(&table_name);
     mssql_exec(&format!(
@@ -192,9 +185,9 @@ fn mssql_batch_datetimeoffset_exports_the_utc_instant() {
 
 /// A query over `datetime2(7)` and `datetimeoffset(7)` columns with a tick past every microsecond delivers the tick, and the rig oracle reads the source query at the same precision.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_query_over_datetime2_7_and_datetimeoffset_7_is_graded_at_the_tick_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table_name = unique_name("dt7_query");
     mssql_drop_table(&table_name);
     mssql_exec(&format!(

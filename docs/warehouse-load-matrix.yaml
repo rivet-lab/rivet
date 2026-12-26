@@ -1,143 +1,286 @@
-# Warehouse-load coverage matrix — the OTHER axis from type-fidelity: not
-# "does the type survive source→Parquet" but "does it survive Parquet→WAREHOUSE
-# AUTOLOAD". Columns are the four ExportTarget variants (src/types/target.rs), not
-# source engines. Cell = { test } | { gap } | { na }.
+# Warehouse-load matrix: a warehouse reads a column off rivet's Parquet file as the type rivet says it reads, mapped to the test that grades it.
+# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`
+# (dev/pytools/scenario_matrix.py over `CommonKind::ALL` and `Scenario::ALL` of tests/scenarios/src).
 #
-# SCOPE, stated because the file name invites the wrong reading: this grades the
-# type resolver's claims (offline, src/types/target.rs tests) and each warehouse's OWN
-# autoload (the cited live tests drive `bq load`, the `snow` CLI, ClickHouse `file()`
-# and DuckDB `read_parquet` directly). It does NOT grade `rivet load`, which declares
-# the schema from `target_type` instead of autoloading (src/load/bigquery/ddl.rs).
-#
-# The bug class this guards (the process rules "Remediation hints must recover from the
-# degraded state" + its native/autoload-truth extension): the resolver must never
-# claim a native type the warehouse cannot hold, autoload_type must be the EMPIRICAL
-# autoload, and any lossy divergence gets cast_sql only where recovery is real. This
-# matrix caught 3 such bugs (Snowflake decimal>38 falsely Ok; DuckDB decimal>38
-# mislabeled DECIMAL instead of DOUBLE; ClickHouse decimal>76 falsely Ok) — all fixed.
-#
-# Coverage depth note: DuckDB/ClickHouse/BigQuery have live round-trip validators for
-# PG/MySQL/MSSQL; Snowflake has a live PostgreSQL matrix validator plus a live MySQL
-# UInt64-overflow test (the one type PG can't produce — the overflow class is now
-# live-proven, not offline-only). Cells marked with an offline resolver/oracle test
-# (all_types_oracle.rs, target.rs mod tests) are
-# CONTRACT-verified but not always live-round-tripped — a deliberate ratchet target for
-# later live Snowflake(MySQL) coverage, tracked in the inventory. The resolver-only
-# defensive arms (List<Unsupported>, Interval, negative-scale decimal — unreachable via a
-# real Parquet write today) are pinned by offline unit tests so a future arm edit can't
-# silently drop them.
+# Columns = `ExportTarget::ALL`. A `type_*` row with `reads:` is a kind of `CommonKind::ALL` and has a cell per warehouse whose `TargetOutcome` for it is not `Refused`
+# (tests/scenarios/src/kind.rs). One test per warehouse loads a PostgreSQL column of every such kind and compares the type the warehouse read with
+# `rivet check --target`; it goes red when a kind has no column. The BigQuery and Snowflake tests skip without an account.
+# Every other row runs once: it names one test and claims only what it asserts, so a new warehouse does not force a test for it.
+# This grades the plain load of each warehouse, not `rivet load`, which declares the schema (docs/type-capability-matrix.yaml).
 
+axis: ExportTarget
 engines: [duckdb, bigquery, snowflake, clickhouse]
 
 scenarios:
-  - id: standard_scalars
-    what: "bool / int / float / date / string / binary — the clean-autoload baseline"
-    duckdb:     { test: duckdb_validates_postgres_type_matrix_parquet }
-    bigquery:   { test: bq_standard_scalars_ok }
-    snowflake:  { test: snowflake_validates_postgres_type_matrix_parquet }
-    clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet }
+  - id: type_bool
+    what: "a column read as `bool` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
+    reads: bool
+    duckdb: { test: duckdb_validates_postgres_type_matrix_parquet, oracle: independent }
+    bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
+    snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
+    clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
 
-  - id: uint64
-    what: "unsigned 64-bit: overflow class — BQ/SF degrade to a load-schema note, DuckDB/CH hold it natively"
-    duckdb:     { test: duckdb_reads_everything_natively }
-    bigquery:   { test: bq_uint64_recommends_numeric_warns_overflow }
-    snowflake:  { test: snowflake_validates_mysql_uint64_overflow_survives_via_decimal_override }
-    clickhouse: { test: clickhouse_holds_uint64_and_naive_timestamp_natively }
+  - id: type_int16
+    what: "a column read as `int16` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
+    reads: int16
+    duckdb: { test: duckdb_validates_postgres_type_matrix_parquet, oracle: independent }
+    bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
+    snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
+    clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
 
-  - id: decimal_normal
-    what: "decimal(p,s) within every target's precision — native NUMBER/NUMERIC/DECIMAL"
-    duckdb:     { test: duckdb_native_type_names }
-    bigquery:   { test: bq_decimal_within_numeric_is_numeric }
-    snowflake:  { test: snowflake_autoload_degradations_and_native_casts }
-    clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet }
+  - id: type_int32
+    what: "a column read as `int32` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
+    reads: int32
+    duckdb: { test: duckdb_validates_postgres_type_matrix_parquet, oracle: independent }
+    bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
+    snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
+    clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
 
-  - id: decimal_over_ceiling
-    what: "decimal precision past the target's ceiling — must NOT falsely claim Ok (the bug this matrix caught, 3 engines)"
-    duckdb:     { test: duckdb_decimal_over_38_autoloads_as_double_not_a_false_native_decimal }
-    bigquery:   { test: bq_decimal_limit_boundaries }
-    snowflake:  { test: snowflake_decimal_over_38_fails_not_falsely_ok }
-    clickhouse: { test: clickhouse_decimal_over_76_fails }
+  - id: type_int64
+    what: "a column read as `int64` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
+    reads: int64
+    duckdb: { test: duckdb_validates_postgres_type_matrix_parquet, oracle: independent }
+    bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
+    snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
+    clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
 
-  - id: time_of_day
-    what: "Time64 — no native warehouse TIME type on SF/CH (autoloads as NUMBER/Int64)"
-    duckdb:     { test: duckdb_validates_postgres_type_matrix_parquet }
-    bigquery:   { test: bigquery_validates_postgres_type_matrix_parquet }
-    snowflake:  { test: snowflake_autoload_degradations_and_native_casts }
-    clickhouse: { test: clickhouse_time_loads_as_decimal_seconds_of_day }
+  - id: type_float32
+    what: "a column read as `float32` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
+    reads: float32
+    duckdb: { test: duckdb_validates_postgres_type_matrix_parquet, oracle: independent }
+    bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
+    snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
+    clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
 
-  - id: timestamp_naive
-    what: "naive timestamp — BQ/SF autoload as INT64/NUMBER (recover via cast), DuckDB/CH native"
-    duckdb:     { test: duckdb_reads_everything_natively }
-    bigquery:   { test: bq_naive_timestamp_is_datetime_native_timestamp_autoload }
-    snowflake:  { test: snowflake_autoload_degradations_and_native_casts }
-    clickhouse: { test: clickhouse_holds_uint64_and_naive_timestamp_natively }
+  - id: type_float64
+    what: "a column read as `float64` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
+    reads: float64
+    duckdb: { test: duckdb_validates_postgres_type_matrix_parquet, oracle: independent }
+    bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
+    snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
+    clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
 
-  - id: timestamp_tz
-    what: "tz timestamp — carries the UTC instant; SF needs a session-TZ note"
-    duckdb:     { test: duckdb_validates_postgres_type_matrix_parquet }
-    bigquery:   { test: bq_tz_timestamp_is_timestamp_ok }
-    snowflake:  { test: snowflake_validates_postgres_type_matrix_parquet }
-    clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet }
+  - id: type_decimal
+    what: "a column read as `decimal` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
+    reads: decimal
+    duckdb: { test: duckdb_validates_postgres_type_matrix_parquet, oracle: independent }
+    bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
+    snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
+    clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
 
-  - id: timestamp_nanosecond
-    what: "nanosecond timestamp (datetime2(7) / timestamp_ns override) — the ns autoload truth per target"
-    duckdb:     { test: duckdb_nanosecond_timestamp_is_native_timestamp_ns }
-    bigquery:   { test: bq_nanosecond_timestamp_autoloads_as_int64 }
-    snowflake:  { test: snowflake_nanosecond_timestamp_recovers_losslessly_at_scale_9 }
-    clickhouse: { test: clickhouse_nanosecond_timestamp_is_datetime64_9 }
+  - id: type_date
+    what: "a column read as `date` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
+    reads: date
+    duckdb: { test: duckdb_validates_postgres_type_matrix_parquet, oracle: independent }
+    bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
+    snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
+    clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
 
-  - id: json
-    what: "JSON — DuckDB/CH hold it, BQ/SF autoload as bytes/string and recover via PARSE_JSON"
-    duckdb:     { test: duckdb_reads_everything_natively }
-    bigquery:   { test: bq_json_native_is_json_autoload_is_bytes }
-    snowflake:  { test: snowflake_autoload_degradations_and_native_casts }
-    clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet }
+  - id: type_timestamp
+    what: "a column read as `timestamp` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
+    reads: timestamp
+    duckdb: { test: duckdb_validates_postgres_type_matrix_parquet, oracle: independent }
+    bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
+    snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
+    clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
 
-  - id: uuid
-    what: "UUID — autoloads as bytes on BQ/SF/CH, recover via TO_HEX/toUUID; DuckDB native"
-    duckdb:     { test: duckdb_reads_everything_natively }
-    bigquery:   { test: bq_uuid_lands_as_the_bytes_it_autoloads_as }
-    snowflake:  { test: snowflake_autoload_degradations_and_native_casts }
-    clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet }
+  - id: type_timestamp_tz
+    what: "a column read as `timestamp_tz` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
+    reads: timestamp_tz
+    duckdb: { test: duckdb_validates_postgres_type_matrix_parquet, oracle: independent }
+    bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
+    snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
+    clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
 
-  - id: list_scalar
-    what: "array of a scalar — a LOADABLE ARRAY<STRUCT<item T>> DDL per target (BigQuery loads it as REPEATED RECORD{item}), flatten note where the shape nests"
-    duckdb:     { test: duckdb_reads_everything_natively }
-    bigquery:   { test: bq_list_declares_loadable_array_struct_item_ddl }
-    snowflake:  { test: snowflake_autoload_degradations_and_native_casts }
-    clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet }
+  - id: type_text
+    what: "a column read as `text` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
+    reads: text
+    duckdb: { test: duckdb_validates_postgres_type_matrix_parquet, oracle: independent }
+    bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
+    snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
+    clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
 
-  - id: enum
-    what: "enum labels ride as text (VARCHAR/String) — no divergence"
-    duckdb:     { test: duckdb_validates_postgres_type_matrix_parquet }
-    bigquery:   { test: bq_standard_scalars_ok }
-    snowflake:  { test: snowflake_enum_autoloads_as_text }
-    clickhouse: { test: clickhouse_enum_autoloads_as_text }
+  - id: type_binary
+    what: "a column read as `binary` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
+    reads: binary
+    duckdb: { test: duckdb_validates_postgres_type_matrix_parquet, oracle: independent }
+    bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
+    snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
+    clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
 
-  - id: unsupported
-    what: "a source type with no target mapping is a Fail row, not a panic; the generic remediation contract holds"
-    duckdb:     { test: resolver_remediation_contract_holds_across_all_targets }
-    bigquery:   { test: bq_unsupported_is_fail_row_not_panic }
-    snowflake:  { test: resolver_remediation_contract_holds_across_all_targets }
-    clickhouse: { test: resolver_remediation_contract_holds_across_all_targets }
+  - id: type_json
+    what: "a column read as `json` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
+    reads: json
+    duckdb: { test: duckdb_validates_postgres_type_matrix_parquet, oracle: independent }
+    bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
+    snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
+    clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
 
-  - id: interval
-    what: "interval maps to a text/native type per target (BQ STRING / DuckDB INTERVAL / SF TEXT / CH String), never silently dropped to Fail"
-    duckdb:     { test: interval_resolves_to_a_text_or_native_type_per_target }
-    bigquery:   { test: interval_resolves_to_a_text_or_native_type_per_target }
-    snowflake:  { test: interval_resolves_to_a_text_or_native_type_per_target }
-    clickhouse: { test: interval_resolves_to_a_text_or_native_type_per_target }
+  - id: type_time
+    what: "a column read as `time` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
+    reads: time
+    duckdb: { test: duckdb_validates_postgres_type_matrix_parquet, oracle: independent }
+    bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
+    snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
+    clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
 
-  - id: list_of_unsupported
-    what: "a list whose element type has no mapping must be a Fail row — not a panic, not a dropped column (the nested-fail arm, per target)"
-    duckdb:     { test: list_of_unsupported_element_fails_on_every_target }
-    bigquery:   { test: list_of_unsupported_element_fails_on_every_target }
-    snowflake:  { test: list_of_unsupported_element_fails_on_every_target }
-    clickhouse: { test: list_of_unsupported_element_fails_on_every_target }
+  - id: type_uuid
+    what: "a column read as `uuid` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
+    reads: uuid
+    duckdb: { test: duckdb_validates_postgres_type_matrix_parquet, oracle: independent }
+    bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
+    snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
+    clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
+
+  - id: type_interval
+    what: "a column read as `interval` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
+    reads: interval
+    duckdb: { test: duckdb_validates_postgres_type_matrix_parquet, oracle: independent }
+    bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
+    snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
+    clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
+
+  - id: standard_scalars_bigquery
+    what: "BigQuery: bool, integers, floats, date, text, binary and enum resolve to their native type and a plain load reads that type"
+    varies: none
+    cell: { test: bq_standard_scalars_ok }
+
+  - id: uint64_bigquery
+    what: "BigQuery: an unsigned 64-bit integer is declared NUMERIC, with a warning that a plain load reads INT64"
+    varies: none
+    cell: { test: bq_uint64_recommends_numeric_warns_overflow }
+
+  - id: uint64_snowflake
+    what: "Snowflake: the largest unsigned 64-bit MySQL integer lands whole as NUMBER through the `decimal(20,0)` override"
+    varies: none
+    cell: { test: snowflake_validates_mysql_uint64_overflow_survives_via_decimal_override, oracle: independent }
+
+  - id: native_on_clickhouse
+    what: "ClickHouse: an unsigned 64-bit integer and a naive timestamp need no recovery cast"
+    varies: none
+    cell: { test: clickhouse_holds_uint64_and_naive_timestamp_natively }
+
+  - id: native_on_duckdb
+    what: "DuckDB: JSON, uuid, unsigned 64-bit, naive timestamp and list columns are read as their native type"
+    varies: none
+    cell: { test: duckdb_reads_everything_natively }
+
+  - id: native_names_duckdb
+    what: "DuckDB: JSON, uuid, unsigned 64-bit, decimal and list columns are named as DuckDB spells them"
+    varies: none
+    cell: { test: duckdb_native_type_names }
+
+  - id: decimal_numeric_bigquery
+    what: "BigQuery: a decimal that fits NUMERIC is NUMERIC"
+    varies: none
+    cell: { test: bq_decimal_within_numeric_is_numeric }
+
+  - id: decimal_ceiling_bigquery
+    what: "BigQuery: a decimal past BIGNUMERIC's precision, scale or whole digits is refused at the exact limit"
+    varies: none
+    cell: { test: bq_decimal_limit_boundaries }
+
+  - id: decimal_ceiling_duckdb
+    what: "DuckDB: a decimal past 38 digits is reported as read as DOUBLE, with no cast that claims to recover it"
+    varies: none
+    cell: { test: duckdb_decimal_over_38_autoloads_as_double_not_a_false_native_decimal }
+
+  - id: decimal_ceiling_snowflake
+    what: "Snowflake: a decimal past 38 digits is refused"
+    varies: none
+    cell: { test: snowflake_decimal_over_38_fails_not_falsely_ok }
+
+  - id: decimal_ceiling_clickhouse
+    what: "ClickHouse: a decimal past 76 digits is refused"
+    varies: none
+    cell: { test: clickhouse_decimal_over_76_fails }
 
   - id: decimal_negative_scale
-    what: "negative-scale decimal (resolver-only — the Parquet writer rejects it today, but the arm is live code): BQ fails, DuckDB/SF/CH warn + declared schema"
-    duckdb:     { test: decimal_negative_scale_is_handled_not_dropped_per_target }
-    bigquery:   { test: decimal_negative_scale_is_handled_not_dropped_per_target }
-    snowflake:  { test: decimal_negative_scale_is_handled_not_dropped_per_target }
-    clickhouse: { test: decimal_negative_scale_is_handled_not_dropped_per_target }
+    what: "Every warehouse: a decimal with a negative scale is refused by BigQuery and widened with a warning by the others"
+    varies: none
+    cell: { test: decimal_negative_scale_is_handled_not_dropped_per_target }
+
+  - id: recovery_casts_snowflake
+    what: "Snowflake: JSON, uuid, time, naive timestamp and list columns name the type a plain load reads and the cast that recovers the native one"
+    varies: none
+    cell: { test: snowflake_autoload_degradations_and_native_casts }
+
+  - id: time_clickhouse
+    what: "ClickHouse: a time of day is declared as decimal seconds, a plain load reads Int64"
+    varies: none
+    cell: { test: clickhouse_time_loads_as_decimal_seconds_of_day }
+
+  - id: naive_timestamp_bigquery
+    what: "BigQuery: a naive timestamp is declared DATETIME, a plain load reads TIMESTAMP"
+    varies: none
+    cell: { test: bq_naive_timestamp_is_datetime_native_timestamp_autoload }
+
+  - id: tz_timestamp_bigquery
+    what: "BigQuery: a timestamp with a zone is TIMESTAMP both declared and in a plain load"
+    varies: none
+    cell: { test: bq_tz_timestamp_is_timestamp_ok }
+
+  - id: nanosecond_duckdb
+    what: "DuckDB: a nanosecond timestamp is TIMESTAMP_NS"
+    varies: none
+    cell: { test: duckdb_nanosecond_timestamp_is_native_timestamp_ns }
+
+  - id: nanosecond_bigquery
+    what: "BigQuery: a nanosecond timestamp is read as INT64"
+    varies: none
+    cell: { test: bq_nanosecond_timestamp_autoloads_as_int64 }
+
+  - id: nanosecond_snowflake
+    what: "Snowflake: a nanosecond timestamp is read as NUMBER and recovered at scale 9"
+    varies: none
+    cell: { test: snowflake_nanosecond_timestamp_recovers_losslessly_at_scale_9 }
+
+  - id: nanosecond_clickhouse
+    what: "ClickHouse: a nanosecond timestamp is DateTime64(9)"
+    varies: none
+    cell: { test: clickhouse_nanosecond_timestamp_is_datetime64_9 }
+
+  - id: json_bigquery
+    what: "BigQuery: a JSON document is declared JSON, a plain load reads BYTES and PARSE_JSON recovers it"
+    varies: none
+    cell: { test: bq_json_native_is_json_autoload_is_bytes }
+
+  - id: uuid_bigquery
+    what: "BigQuery: a uuid lands as BYTES, with the TO_HEX hint"
+    varies: none
+    cell: { test: bq_uuid_lands_as_the_bytes_it_autoloads_as }
+
+  - id: list_bigquery
+    what: "BigQuery: a list is declared as the ARRAY<STRUCT<item T>> a load accepts, never as REPEATED"
+    varies: none
+    cell: { test: bq_list_declares_loadable_array_struct_item_ddl }
+
+  - id: enum_snowflake
+    what: "Snowflake: an enum label is text both declared and in a plain load"
+    varies: none
+    cell: { test: snowflake_enum_autoloads_as_text }
+
+  - id: enum_clickhouse
+    what: "ClickHouse: an enum label is text both declared and in a plain load"
+    varies: none
+    cell: { test: clickhouse_enum_autoloads_as_text }
+
+  - id: unsupported_bigquery
+    what: "BigQuery: a source type with no mapping is a refused column, not a panic"
+    varies: none
+    cell: { test: bq_unsupported_is_fail_row_not_panic }
+
+  - id: recovery_is_named_or_refused
+    what: "Every warehouse: a type a plain load degrades carries a cast or a note, a refused type advertises no cast"
+    varies: none
+    cell: { test: resolver_remediation_contract_holds_across_all_targets }
+
+  - id: interval
+    what: "Every warehouse: an interval has a text or native type and is never refused"
+    varies: none
+    cell: { test: interval_resolves_to_a_text_or_native_type_per_target }
+
+  - id: list_of_unsupported
+    what: "Every warehouse: a list whose element has no mapping is a refused column"
+    varies: none
+    cell: { test: list_of_unsupported_element_fails_on_every_target }

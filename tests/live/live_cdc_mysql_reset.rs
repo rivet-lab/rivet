@@ -1,11 +1,12 @@
 //! Live MySQL CDC cells that `RESET MASTER` their own server: `docker compose --profile cdc up -d mysql-reset`.
 
+use crate::common::need::{Alone, MysqlReset, needs};
 use crate::common::*;
 use mysql::prelude::Queryable;
 
 /// A root connection to the server these cells may reset.
 fn reset_root() -> mysql::PooledConn {
-    mysql::Pool::new(MYSQL_RESET_ROOT_URL)
+    mysql::Pool::new(mysql_reset_root_url())
         .expect("mysql pool")
         .get_conn()
         .expect("mysql conn")
@@ -18,61 +19,66 @@ fn pinned(root: &mut mysql::PooledConn, label: &str) -> (String, Rig) {
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT); FLUSH BINARY LOGS; FLUSH BINARY LOGS"
     ))
     .expect("create");
-    let rig = Rig::mysql_cdc(&tbl).source_url(MYSQL_RESET_URL);
+    let rig = Rig::mysql_cdc(&tbl).source_url(mysql_reset_url());
     rig.run_ok();
     (tbl, rig)
 }
 
-/// With GTID off, `RESET MASTER` until the checkpoint's file name exists again: the resume is refused, never read from an offset in another file.
+/// With GTID off, `RESET MASTER` until the checkpoint's file name exists again: the resume is refused, never read from an offset in another file. The checkpoint ends at a commit, or at the end of a log that held no change.
 #[test]
-#[ignore = "live: requires the mysql-reset service (:3317)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_checkpoint_whose_binlog_name_returns_after_reset_master_is_refused() {
-    require_alive(LiveService::MysqlReset);
-    let _serial = cross_process_serial("mysql_reset");
+    let _mysql = needs::<Alone<MysqlReset>>();
     let mut root = reset_root();
-    let (tbl, rig) = pinned(&mut root, "rivet_cdc_renum");
-    root.query_drop(format!("INSERT INTO {tbl} VALUES (1, 1), (2, 2)"))
-        .expect("insert");
-    rig.run_ok();
-    let ckpt = std::fs::read_to_string(rig.checkpoint()).expect("checkpoint");
-    let file = serde_json::from_str::<serde_json::Value>(&ckpt).expect("json")["file"]
-        .as_str()
-        .expect("file")
-        .to_string();
-    let ordinal: u32 = file.rsplit('.').next().unwrap().parse().unwrap();
-    root.query_drop("RESET MASTER").expect("reset master");
-    for _ in 1..ordinal {
-        root.query_drop("FLUSH BINARY LOGS").expect("flush");
+    for quiet in [false, true] {
+        let (tbl, rig) = pinned(&mut root, "rivet_cdc_renum");
+        root.query_drop(format!("INSERT INTO {tbl} VALUES (1, 1), (2, 2)"))
+            .expect("insert");
+        rig.run_ok();
+        if quiet {
+            root.query_drop("FLUSH BINARY LOGS").expect("flush");
+            rig.run_ok();
+        }
+        let ckpt = std::fs::read_to_string(rig.checkpoint()).expect("checkpoint");
+        let file = serde_json::from_str::<serde_json::Value>(&ckpt).expect("json")["file"]
+            .as_str()
+            .expect("file")
+            .to_string();
+        assert_eq!(ckpt.contains("file_started"), quiet, "{ckpt}");
+        let ordinal: u32 = file.rsplit('.').next().unwrap().parse().unwrap();
+        root.query_drop("RESET MASTER").expect("reset master");
+        for _ in 1..ordinal {
+            root.query_drop("FLUSH BINARY LOGS").expect("flush");
+        }
+        root.query_drop(format!("INSERT INTO {tbl} VALUES (101, 1), (102, 2)"))
+            .expect("same-sized transaction after reset");
+        root.query_drop(format!("INSERT INTO {tbl} VALUES (103, 3)"))
+            .expect("insert after reset");
+        let out = rig.run_with_envs(&[]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && out.status.code() == Some(5),
+            "a resume into a renumbered binlog must stop with exit 5: {:?}\n{stderr}",
+            out.status.code()
+        );
+        assert!(
+            stderr.contains("RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT"),
+            "the refusal is coded: {stderr}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(rig.checkpoint()).expect("checkpoint"),
+            ckpt,
+            "a refused resume leaves the checkpoint where it was"
+        );
+        let _ = root.query_drop(format!("DROP TABLE IF EXISTS {tbl}"));
     }
-    root.query_drop(format!("INSERT INTO {tbl} VALUES (101, 1), (102, 2)"))
-        .expect("same-sized transaction after reset");
-    root.query_drop(format!("INSERT INTO {tbl} VALUES (103, 3)"))
-        .expect("insert after reset");
-    let out = rig.run_with_envs(&[]);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success() && out.status.code() == Some(5),
-        "a resume into a renumbered binlog must stop with exit 5: {:?}\n{stderr}",
-        out.status.code()
-    );
-    assert!(
-        stderr.contains("RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT"),
-        "the refusal is coded: {stderr}"
-    );
-    assert_eq!(
-        std::fs::read_to_string(rig.checkpoint()).expect("checkpoint"),
-        ckpt,
-        "a refused resume leaves the checkpoint where it was"
-    );
-    let _ = root.query_drop(format!("DROP TABLE IF EXISTS {tbl}"));
 }
 
 /// A checkpoint written before rivet recorded a commit fingerprint resumes on its coordinates and says so.
 #[test]
-#[ignore = "live: requires the mysql-reset service (:3317)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_checkpoint_without_a_commit_fingerprint_resumes_with_a_warning() {
-    require_alive(LiveService::MysqlReset);
-    let _serial = cross_process_serial("mysql_reset");
+    let _mysql = needs::<Alone<MysqlReset>>();
     let mut root = reset_root();
     let (tbl, rig) = pinned(&mut root, "rivet_cdc_nofp");
     root.query_drop(format!("INSERT INTO {tbl} VALUES (1, 1), (2, 2)"))
@@ -99,10 +105,9 @@ fn a_checkpoint_without_a_commit_fingerprint_resumes_with_a_warning() {
 
 /// A commit fingerprint that lands on an event whose text is not UTF-8 is a coded refusal, never a panic.
 #[test]
-#[ignore = "live: requires the mysql-reset service (:3317)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_fingerprint_on_an_event_whose_text_is_not_utf8_is_refused_by_code() {
-    require_alive(LiveService::MysqlReset);
-    let _serial = cross_process_serial("mysql_reset");
+    let _mysql = needs::<Alone<MysqlReset>>();
     let mut root = reset_root();
     let (tbl, rig) = pinned(&mut root, "rivet_cdc_bin");
     root.query_drop(format!("INSERT INTO {tbl} VALUES (1, 1)"))

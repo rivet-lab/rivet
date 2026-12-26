@@ -9,6 +9,7 @@ use std::path::Path;
 use arrow::array::{Array, AsArray};
 use arrow::datatypes::{DataType, TimeUnit};
 
+use crate::common::need::*;
 use crate::common::*;
 
 /// The `rivet.text_form` label on a column of the first part under `dir`.
@@ -62,8 +63,9 @@ fn render(a: &dyn Array, i: usize) -> Option<String> {
     if a.is_null(i) {
         return None;
     }
-    Some(match a.data_type() {
-        DataType::Timestamp(TimeUnit::Microsecond, _) => {
+    Some({
+        let matched = a.data_type();
+        if let DataType::Timestamp(TimeUnit::Microsecond, _) = matched {
             let us = a
                 .as_primitive::<arrow::datatypes::TimestampMicrosecondType>()
                 .value(i);
@@ -74,30 +76,33 @@ fn render(a: &dyn Array, i: usize) -> Option<String> {
                 y => y,
             };
             canon_ts(&format!("{year:04}{}", dt.format("-%m-%dT%H:%M:%S%.6f")))
-        }
-        DataType::Binary => a
-            .as_binary::<i32>()
-            .value(i)
-            .iter()
-            .map(|b| format!("{b:02X}"))
-            .collect(),
-        DataType::FixedSizeBinary(_) => a
-            .as_fixed_size_binary()
-            .value(i)
-            .iter()
-            .map(|b| format!("{b:02X}"))
-            .collect(),
-        DataType::Timestamp(TimeUnit::Nanosecond, _) => {
+        } else if let DataType::Binary = matched {
+            a.as_binary::<i32>()
+                .value(i)
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect()
+        } else if let DataType::FixedSizeBinary(_) = matched {
+            a.as_fixed_size_binary()
+                .value(i)
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect()
+        } else if let DataType::Timestamp(TimeUnit::Nanosecond, _) = matched {
             let ns = a
                 .as_primitive::<arrow::datatypes::TimestampNanosecondType>()
                 .value(i);
             let dt = chrono::DateTime::from_timestamp_nanos(ns);
             canon_ts(&dt.format("%Y-%m-%dT%H:%M:%S%.9f").to_string())
-        }
-        DataType::Decimal128(..) | DataType::Int16 | DataType::Int32 | DataType::Int64 => {
+        } else if let DataType::Decimal128(..)
+        | DataType::Int16
+        | DataType::Int32
+        | DataType::Int64 = matched
+        {
             canon_num(&arrow::util::display::array_value_to_string(a, i).unwrap())
+        } else {
+            arrow::util::display::array_value_to_string(a, i).unwrap()
         }
-        _ => arrow::util::display::array_value_to_string(a, i).unwrap(),
     })
 }
 
@@ -155,10 +160,17 @@ fn ts_fmt(col: &str) -> String {
     format!("TO_CHAR({col}, 'SYYYY-MM-DD\"T\"HH24:MI:SS.FF6')")
 }
 
+/// The rows under `dir` and the distinct values of `key` in them, read by DuckDB: equal when no row was read twice.
+fn rows_and_keys(dir: &std::path::Path, key: &str) -> (i64, i64) {
+    let rows = i64::try_from(duckdb_total_parquet_rows(dir)).unwrap();
+    let keys = duckdb_dir_scalar(dir, &format!("count(DISTINCT \"{key}\")"), None);
+    (rows, keys)
+}
+
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_full_export_matches_the_databases_own_rendering_for_every_type() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = type_matrix_table();
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::oracle_batch(t.name())
@@ -264,9 +276,9 @@ fn oracle_full_export_matches_the_databases_own_rendering_for_every_type() {
 /// name (it panics); rivet fetches such columns through `SYS_EXTRACT_UTC`. RED
 /// against removing that re-projection: the run aborts on a driver panic.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_region_named_time_zone_exports_as_its_utc_instant() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = OracleTable::create(
         "ora_tzr",
         "id NUMBER(10) PRIMARY KEY, tstz TIMESTAMP WITH TIME ZONE",
@@ -299,9 +311,9 @@ fn a_region_named_time_zone_exports_as_its_utc_instant() {
 /// Keyset paging over a bare `NUMBER` primary key (the common `id NUMBER`):
 /// every row once, across page boundaries.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_over_a_bare_number_pk_reads_every_row_once() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let t = seed_oracle_numeric_table(2_500);
     let out = tempfile::tempdir().unwrap();
     let run = Rig::oracle_batch(t.name())
@@ -322,65 +334,9 @@ fn keyset_over_a_bare_number_pk_reads_every_row_once() {
         .parse()
         .unwrap();
     assert_eq!(
-        duckdb_total_parquet_rows(out.path()) as i64,
-        source,
-        "every row"
-    );
-    assert_eq!(
-        duckdb_dir_scalar(out.path(), "count(DISTINCT \"ID\")", None),
-        source,
-        "no row read twice"
-    );
-}
-
-/// An incremental TIMESTAMP cursor: run 2 reads only what run 1 had not.
-/// The cursor is re-injected as text and converted by the pinned NLS mask.
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn an_incremental_timestamp_cursor_resumes_past_the_last_row() {
-    require_alive(LiveService::Oracle);
-    let t = OracleTable::create(
-        "ora_inc",
-        "id NUMBER(10) PRIMARY KEY, updated_at TIMESTAMP(6) NOT NULL",
-    );
-    ora_exec(&format!(
-        "INSERT INTO {} SELECT LEVEL, TIMESTAMP '2024-01-01 00:00:00' + NUMTODSINTERVAL(LEVEL, 'SECOND') \
-         + NUMTODSINTERVAL(LEVEL * 7, 'MINUTE') / 1000000 FROM dual CONNECT BY LEVEL <= 50",
-        t.name()
-    ));
-    let out = tempfile::tempdir().unwrap();
-    let rig = Rig::oracle_batch(t.name())
-        .mode("incremental")
-        .export_line("cursor_column: UPDATED_AT")
-        .dest_path(out.path().to_path_buf());
-    let r1 = rig.run_args(&[]);
-    assert!(
-        r1.status.success(),
-        "{}",
-        String::from_utf8_lossy(&r1.stderr)
-    );
-    ora_exec(&format!(
-        "INSERT INTO {} SELECT 50 + LEVEL, TIMESTAMP '2025-01-01 00:00:00' + NUMTODSINTERVAL(LEVEL, 'SECOND') \
-         FROM dual CONNECT BY LEVEL <= 7",
-        t.name()
-    ));
-    let r2 = rig.run_args(&[]);
-    assert!(
-        r2.status.success(),
-        "{}",
-        String::from_utf8_lossy(&r2.stderr)
-    );
-    let mut all: Vec<i64> = Vec::new();
-    for e in std::fs::read_dir(out.path()).unwrap().flatten() {
-        if e.path().extension().is_some_and(|x| x == "parquet") {
-            all.extend(parquet_cells_file(&e.path()));
-        }
-    }
-    all.sort_unstable();
-    assert_eq!(
-        all,
-        (1..=57).collect::<Vec<_>>(),
-        "each row exactly once across two runs"
+        rows_and_keys(out.path(), "ID"),
+        (source, source),
+        "every row once"
     );
 }
 
@@ -408,9 +364,9 @@ fn parquet_cells_file(p: &Path) -> Vec<i64> {
 
 /// A run records the engine's full source-harm counter set, deltas floored at 0.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_run_records_the_oracle_source_harm_counters() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = seed_oracle_numeric_table(300);
     let export = unique_name("ora_harm");
     let out = tempfile::tempdir().unwrap();
@@ -464,18 +420,22 @@ fn canon_num_normalises_every_rendering_to_one_form() {
     );
 }
 
-/// The tables `seeds/common/oracle.sql` creates, read from the seed itself.
+/// The tables `seeds/oracle.sql` and the generated `seeds/generated/oracle.sql` create, read from the seeds themselves.
 fn seeded_oracle_tables() -> Vec<String> {
-    include_str!("../../seeds/common/oracle.sql")
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("CREATE TABLE "))
-        .map(|rest| {
-            rest.split([' ', '('])
-                .next()
-                .unwrap_or_default()
-                .to_string()
-        })
-        .collect()
+    [
+        include_str!("../../seeds/oracle.sql"),
+        include_str!("../../seeds/generated/oracle.sql"),
+    ]
+    .iter()
+    .flat_map(|seed| seed.lines())
+    .filter_map(|l| l.trim().strip_prefix("CREATE TABLE "))
+    .map(|rest| {
+        rest.split([' ', '('])
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    })
+    .collect()
 }
 
 #[test]
@@ -490,11 +450,11 @@ fn the_oracle_seed_lists_every_table_it_creates() {
     );
 }
 
-/// Every table `seeds/common/oracle.sql` creates exports in full: Parquet row count == the database's own `COUNT(*)`.
+/// Every table the Oracle seeds create exports in full: Parquet row count == the database's own `COUNT(*)`.
 #[test]
 #[ignore = "live: requires docker compose oracle + make seed-oracle"]
 fn every_seeded_oracle_table_exports_every_row() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let tables = seeded_oracle_tables();
     assert!(tables.len() >= 15, "seed missing? tables: {tables:?}");
     let mut failures = Vec::new();
@@ -526,16 +486,16 @@ fn every_seeded_oracle_table_exports_every_row() {
 
 /// `rivet init` on a NUMBER(19) key that straddles i64::MAX scaffolds keyset, and the run pages it exactly.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn an_init_generated_config_keysets_a_number_19_key_past_i64() {
-    require_alive(LiveService::Oracle);
+    let (oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let t = OracleTable::create("ora_n19", "id NUMBER(19) PRIMARY KEY, v VARCHAR2(20)");
     ora_exec(&format!(
         "INSERT INTO {} SELECT 9223372036854700000 + LEVEL, 'v' || LEVEL FROM dual CONNECT BY LEVEL <= 150001",
         t.name()
     ));
     let dir = tempfile::tempdir().unwrap();
-    let env = [("ORACLE_URL", ORACLE_URL)];
+    let env = [("ORACLE_URL", &*oracle.url())];
     let init = run_rivet_in_dir(
         dir.path(),
         &[
@@ -568,19 +528,18 @@ fn an_init_generated_config_keysets_a_number_19_key_past_i64() {
         String::from_utf8_lossy(&run.stderr)
     );
     let out = dir.path().join("output").join(t.name());
-    assert_eq!(duckdb_total_parquet_rows(&out), 150_001, "every row");
     assert_eq!(
-        duckdb_dir_scalar(&out, "count(DISTINCT \"ID\")", None),
-        150_001,
-        "no row read twice"
+        rows_and_keys(&out, "ID"),
+        (150_001, 150_001),
+        "every row once"
     );
 }
 
 /// `rivet init` on a large table keyed only by a column Oracle cannot seek or cursor scaffolds a config that runs.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn an_init_generated_config_runs_on_a_key_the_oracle_planner_cannot_seek() {
-    require_alive(LiveService::Oracle);
+    let (oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     for (tag, ty, value) in [
         ("bd", "BINARY_DOUBLE", "LEVEL + 0.5"),
         (
@@ -603,7 +562,7 @@ fn an_init_generated_config_runs_on_a_key_the_oracle_planner_cannot_seek() {
             t.name()
         ));
         let dir = tempfile::tempdir().unwrap();
-        let env = [("ORACLE_URL", ORACLE_URL)];
+        let env = [("ORACLE_URL", &*oracle.url())];
         let init = run_rivet_in_dir(
             dir.path(),
             &[
@@ -652,9 +611,9 @@ fn an_init_generated_config_runs_on_a_key_the_oracle_planner_cannot_seek() {
 
 /// Keyset over the wide seeded ORDERS re-executes one page statement many times; every row lands once.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_over_a_wide_table_survives_many_page_reexecutions() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let out = tempfile::tempdir().unwrap();
     let run = Rig::oracle_batch("ORDERS")
         .mode("chunked")
@@ -673,22 +632,17 @@ fn keyset_over_a_wide_table_survives_many_page_reexecutions() {
         .parse()
         .unwrap();
     assert_eq!(
-        duckdb_total_parquet_rows(out.path()) as i64,
-        source,
-        "every row"
-    );
-    assert_eq!(
-        duckdb_dir_scalar(out.path(), "count(DISTINCT \"ID\")", None),
-        source,
-        "no row twice"
+        rows_and_keys(out.path(), "ID"),
+        (source, source),
+        "every row once"
     );
 }
 
 /// Types past Arrow's direct reach: s > p, negative scale, YEAR(9) and DAY(9) intervals, BC dates, XMLTYPE, VECTOR.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn edge_oracle_types_export_losslessly() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let t = OracleTable::create(
         "ora_edge",
         "id NUMBER(10) PRIMARY KEY, nsp NUMBER(3,5), nneg NUMBER(5,-2), \
@@ -764,9 +718,9 @@ fn edge_oracle_types_export_losslessly() {
 
 /// A logon trigger that makes comparison linguistic must not change what a keyset seek skips.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_linguistic_session_default_does_not_lose_keyset_rows() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let t = OracleTable::create("ora_nls", "k VARCHAR2(20) PRIMARY KEY, n NUMBER");
     ora_exec(&format!(
         "INSERT INTO {} SELECT p || LPAD(l, 4, '0'), l \
@@ -794,19 +748,18 @@ fn a_linguistic_session_default_does_not_lose_keyset_rows() {
         "stderr:\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    assert_eq!(duckdb_total_parquet_rows(out.path()), 1200, "every row");
     assert_eq!(
-        duckdb_dir_scalar(out.path(), "count(DISTINCT \"K\")", None),
-        1200,
-        "no row twice"
+        rows_and_keys(out.path(), "K"),
+        (1200, 1200),
+        "every row once"
     );
 }
 
 /// A TIMESTAMP(9) key is read at microseconds, so keyset on it is refused rather than looping.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_on_a_timestamp_9_key_fails_loudly_instead_of_looping() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = OracleTable::create("ora_ts9", "t9 TIMESTAMP(9) PRIMARY KEY, n NUMBER");
     ora_exec(&format!(
         "INSERT INTO {} SELECT TIMESTAMP '2024-01-01 00:00:00.123456000' \
@@ -831,9 +784,9 @@ fn keyset_on_a_timestamp_9_key_fails_loudly_instead_of_looping() {
 
 /// `table:` written lower-case resolves the way Oracle does, so its primary key is recorded.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_lowercase_table_shortcut_records_its_primary_key() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = seed_oracle_numeric_table(5);
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::oracle_batch(&t.name().to_lowercase())
@@ -853,9 +806,9 @@ fn a_lowercase_table_shortcut_records_its_primary_key() {
 
 /// `rivet check` refuses a lower-case strategy column and names Oracle's case rule.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn check_refuses_a_key_column_in_the_wrong_case() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = seed_oracle_numeric_table(5);
     let check = Rig::oracle_batch(t.name())
         .mode("chunked")
@@ -875,9 +828,9 @@ fn check_refuses_a_key_column_in_the_wrong_case() {
 
 /// Range-chunking by day over a region-named TSTZ reads its bounds through the UTC re-projection.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn chunk_by_days_over_a_region_named_tstz_reads_every_row() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let t = OracleTable::create(
         "ora_tzd",
         "id NUMBER(10) PRIMARY KEY, ts TIMESTAMP WITH TIME ZONE",
@@ -899,19 +852,18 @@ fn chunk_by_days_over_a_region_named_tstz_reads_every_row() {
         "stderr:\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    assert_eq!(duckdb_total_parquet_rows(out.path()), 100, "every row");
     assert_eq!(
-        duckdb_dir_scalar(out.path(), "count(DISTINCT \"ID\")", None),
-        100,
-        "no row twice"
+        rows_and_keys(out.path(), "ID"),
+        (100, 100),
+        "every row once"
     );
 }
 
 /// An unaliased ROWID cannot be re-read from an outer query; rivet says to alias it.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn an_unaliased_rowid_is_refused_with_the_alias_fix() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = seed_oracle_numeric_table(3);
     let out = tempfile::tempdir().unwrap();
     let run = Rig::oracle_batch(t.name())
@@ -934,16 +886,7 @@ fn assert_every_row_once(out: &Path, table: &str, ctx: &str) {
         .unwrap()
         .parse()
         .unwrap();
-    assert_eq!(
-        duckdb_total_parquet_rows(out) as i64,
-        source,
-        "{ctx}: every row"
-    );
-    assert_eq!(
-        duckdb_dir_scalar(out, "count(DISTINCT \"ID\")", None),
-        source,
-        "{ctx}: no row read twice"
-    );
+    assert_eq!(rows_and_keys(out, "ID"), (source, source), "{ctx}");
 }
 
 fn assert_ok(run: &std::process::Output, ctx: &str) {
@@ -952,41 +895,6 @@ fn assert_ok(run: &std::process::Output, ctx: &str) {
         "{ctx}: stderr:\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
-}
-
-/// Parallel keyset samples its range boundaries through a derived table Oracle must accept.
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn parallel_keyset_reads_every_row_once() {
-    require_alive(LiveService::Oracle);
-    let t = seed_oracle_numeric_table(3_000);
-    let out = tempfile::tempdir().unwrap();
-    let run = Rig::oracle_batch(t.name())
-        .mode("chunked")
-        .export_line("chunk_by_key: ID")
-        .export_line("parallel: 4")
-        .export_line("chunk_size: 400")
-        .dest_path(out.path().to_path_buf())
-        .run_args(&[]);
-    assert_ok(&run, "parallel keyset");
-    assert_every_row_once(out.path(), t.name(), "parallel keyset");
-    let workers = range_workers(out.path());
-    assert!(
-        workers >= 2,
-        "parallel: 4 must fan out to several range workers, got {workers}"
-    );
-}
-
-/// Distinct `_pk_w<range>_` tokens among the part names in `dir`: the range workers that wrote.
-fn range_workers(dir: &Path) -> usize {
-    files_with_extension(dir, "parquet")
-        .iter()
-        .filter_map(|p| {
-            let name = p.file_name()?.to_str()?;
-            Some(name.split("_pk_w").nth(1)?.split('_').next()?.to_string())
-        })
-        .collect::<std::collections::BTreeSet<String>>()
-        .len()
 }
 
 /// `ID NUMBER(18) PRIMARY KEY, PAYLOAD NUMBER(9)` holding ids `1..=rows`.
@@ -1009,7 +917,7 @@ fn add_int_keys(table: &str, lo: i64, hi: i64) {
 
 /// Three runs of a keyset-incremental export (`extra` lines added): 1000 rows, nothing new, then only the 500 added keys.
 fn keyset_incremental_three_runs(prefix: &str, extra: &[&str]) {
-    require_alive(LiveService::Oracle);
+    let _stand = needs::<(Oracle, DuckDb)>();
     let t = int_key_table(prefix, 1_000);
     let out = tempfile::tempdir().unwrap();
     let mut rig = Rig::oracle_batch(t.name())
@@ -1046,13 +954,6 @@ fn keyset_incremental_three_runs(prefix: &str, extra: &[&str]) {
     );
 }
 
-/// Keyset with a chunk checkpoint and `keyset_incremental`: a second run reads only keys past the stored one.
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn keyset_checkpoint_resume_second_run_captures_only_new_keys_oracle() {
-    keyset_incremental_three_runs("ora_kinc", &[]);
-}
-
 /// The same three runs through the parallel keyset runner.
 #[test]
 #[ignore = "live: requires docker compose oracle"]
@@ -1060,187 +961,11 @@ fn parallel_keyset_incremental_oracle() {
     keyset_incremental_three_runs("ora_pkinc", &["parallel: 4"]);
 }
 
-/// Six incremental runs back to back, one new row each, into one prefix: every delta survives.
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn rapid_incremental_runs_into_one_prefix_keep_every_part_oracle() {
-    require_alive(LiveService::Oracle);
-    const N: i64 = 6;
-    let t = OracleTable::create(
-        "ora_rapid",
-        "id NUMBER(10) PRIMARY KEY, updated_at TIMESTAMP(6) NOT NULL",
-    );
-    let out = tempfile::tempdir().unwrap();
-    let rig = Rig::oracle_batch(t.name())
-        .mode("incremental")
-        .export_line("cursor_column: UPDATED_AT")
-        .dest_path(out.path().to_path_buf());
-    for k in 0..N {
-        ora_exec(&format!(
-            "INSERT INTO {} VALUES ({k}, TIMESTAMP '2024-01-01 00:00:00' + NUMTODSINTERVAL({k}, 'SECOND'))",
-            t.name()
-        ));
-        assert_ok(&rig.run_args(&[]), &format!("incremental run {k}"));
-    }
-    assert_every_row_once(out.path(), t.name(), "six rapid runs");
-    assert_eq!(
-        dir_manifest_copy_total_rows(out.path()),
-        N,
-        "the run-unique manifest copies sum every run's row"
-    );
-}
-
-/// A crash after the source read and before any write leaves no part, no manifest, no cursor and no successful run.
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn crash_after_source_read_leaves_state_completely_clean_oracle() {
-    require_alive(LiveService::Oracle);
-    let t = OracleTable::create(
-        "ora_clean",
-        "id NUMBER(10) PRIMARY KEY, updated_at TIMESTAMP(6) NOT NULL",
-    );
-    ora_exec(&format!(
-        "INSERT INTO {} SELECT LEVEL, TIMESTAMP '2024-01-01 00:00:00' + NUMTODSINTERVAL(LEVEL, 'SECOND') \
-         FROM dual CONNECT BY LEVEL <= 10",
-        t.name()
-    ));
-    let export = unique_name("ora_clean_exp");
-    let rig = Rig::oracle_batch(t.name())
-        .export_named(&export)
-        .mode("incremental")
-        .export_line("cursor_column: UPDATED_AT");
-    let crash = rig.run_args_env(&[], &[(PANIC, "after_source_read")]);
-    assert!(
-        String::from_utf8_lossy(&crash.stderr).contains("rivet test-hook: injected"),
-        "the run must die at the hook:\n{}",
-        String::from_utf8_lossy(&crash.stderr)
-    );
-    assert!(
-        files_with_extension(&rig.out_dir(), "parquet").is_empty(),
-        "no part before the first write"
-    );
-    assert!(
-        files_with_extension(&rig.out_dir(), "json").is_empty(),
-        "no manifest before the first write"
-    );
-    let (runs, cursor) = run_statuses_and_cursor(&rig.config_path(), &export);
-    assert_eq!(cursor, None, "the cursor must not advance");
-    assert!(
-        !runs.iter().any(|s| s == "success"),
-        "no run may be recorded successful: {runs:?}"
-    );
-    assert_ok(&rig.run_args(&[]), "recovery");
-    assert_every_row_once(&rig.out_dir(), t.name(), "recovery");
-    assert!(
-        run_statuses_and_cursor(&rig.config_path(), &export)
-            .1
-            .is_some(),
-        "the recovery run stores the cursor"
-    );
-}
-
-/// A crash after the part is written and before the manifest and cursor: the part stays, no manifest, no cursor, no successful run; the recovery run re-exports (at-least-once at the destination) and declares every source id once.
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn crash_after_file_write_leaves_file_but_no_manifest_or_cursor_oracle() {
-    require_alive(LiveService::Oracle);
-    let t = OracleTable::create(
-        "ora_afw",
-        "id NUMBER(10) PRIMARY KEY, updated_at TIMESTAMP(6) NOT NULL",
-    );
-    ora_exec(&format!(
-        "INSERT INTO {} SELECT LEVEL, TIMESTAMP '2024-01-01 00:00:00' + NUMTODSINTERVAL(LEVEL, 'SECOND') \
-         FROM dual CONNECT BY LEVEL <= 10",
-        t.name()
-    ));
-    let export = unique_name("ora_afw_exp");
-    let rig = Rig::oracle_batch(t.name())
-        .export_named(&export)
-        .mode("incremental")
-        .export_line("cursor_column: UPDATED_AT");
-    let crash = rig.run_args_env(&[], &[(PANIC, "after_file_write")]);
-    assert!(
-        String::from_utf8_lossy(&crash.stderr).contains("rivet test-hook: injected"),
-        "the run must die at the hook:\n{}",
-        String::from_utf8_lossy(&crash.stderr)
-    );
-    assert_eq!(
-        files_with_extension(&rig.out_dir(), "parquet").len(),
-        1,
-        "after_file_write must have left exactly one part on disk"
-    );
-    assert!(
-        files_with_extension(&rig.out_dir(), "json").is_empty(),
-        "after_file_write must leave manifest empty"
-    );
-    let (runs, cursor) = run_statuses_and_cursor(&rig.config_path(), &export);
-    assert_eq!(cursor, None, "the cursor must not advance");
-    assert!(
-        !runs.iter().any(|s| s == "success"),
-        "no run may be recorded successful: {runs:?}"
-    );
-    assert_ok(&rig.run_args(&[]), "recovery");
-    let source: BTreeSet<i64> = (1..=10).collect();
-    let (ids, physical) = ids_and_rows(&read_all_parts(&rig.out_dir()));
-    assert_eq!(
-        ids, source,
-        "recovery must leave every source id (1..=10) at the destination"
-    );
-    assert!(
-        physical >= 10,
-        "at-least-once: physical destination rows ({physical}) must be >= source (10)"
-    );
-    assert_eq!(
-        ids_and_rows(&rig.read_declared_parts()),
-        (source, 10),
-        "the success manifest declares every source id once"
-    );
-    assert!(
-        run_statuses_and_cursor(&rig.config_path(), &export)
-            .1
-            .is_some(),
-        "the recovery run stores the cursor"
-    );
-}
-
-/// `run --reconcile` and `rivet reconcile` both count the source through a derived table.
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn reconcile_counts_the_source_on_both_paths() {
-    require_alive(LiveService::Oracle);
-    let t = seed_oracle_numeric_table(1_000);
-    let export = unique_name("ora_rec");
-    let out = tempfile::tempdir().unwrap();
-    let rig = Rig::oracle_batch(t.name())
-        .export_named(&export)
-        .query(&format!("SELECT id, name FROM {}", t.name()))
-        .mode("chunked")
-        .export_line("chunk_column: ID")
-        .export_line("chunk_size: 300")
-        .export_line("chunk_checkpoint: true")
-        .dest_path(out.path().to_path_buf());
-    assert_ok(
-        &rig.run_args(&["--export", &export, "--reconcile"]),
-        "run --reconcile",
-    );
-    assert_every_row_once(out.path(), t.name(), "run --reconcile");
-    let rec = rig.cli(&["reconcile", "--export", &export, "--format", "json"]);
-    assert_ok(&rec, "rivet reconcile");
-    let json: serde_json::Value =
-        serde_json::from_str(String::from_utf8_lossy(&rec.stdout).trim()).expect("json report");
-    let parts = json["partitions"].as_array().expect("partitions");
-    assert_eq!(parts.len(), 4, "1000 rows / 300 per chunk: {json}");
-    assert!(
-        parts.iter().all(|p| p["status"] == "match"),
-        "every partition matches the source: {json}"
-    );
-}
-
 /// Range chunking over a `query:` export wraps it as a derived table.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn range_chunking_over_a_query_reads_every_row_once() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let t = seed_oracle_numeric_table(1_000);
     let out = tempfile::tempdir().unwrap();
     let run = Rig::oracle_batch(t.name())
@@ -1256,9 +981,9 @@ fn range_chunking_over_a_query_reads_every_row_once() {
 
 /// A `query:` ending in `;` or a `-- comment` still wraps, in full and chunked mode.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_query_with_a_trailing_semicolon_or_comment_still_exports() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let t = seed_oracle_numeric_table(500);
     let n = t.name();
     for query in [
@@ -1301,9 +1026,9 @@ fn rivet_sessions_on(conn: &oracledb::Connection, table: &str) -> Vec<String> {
 /// A session killed on the server mid-export is retried on a fresh connection and
 /// every row still lands exactly once.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_session_killed_mid_export_is_retried_and_delivers_every_row() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let t = OracleTable::create(
         "ora_kill",
         "id NUMBER PRIMARY KEY, name VARCHAR2(40) NOT NULL, amount NUMBER(12,2)",
@@ -1372,14 +1097,9 @@ fn a_session_killed_mid_export_is_retried_and_delivers_every_row() {
         .unwrap();
     assert_eq!(source, 40_000);
     assert_eq!(
-        duckdb_total_parquet_rows(out.path()) as i64,
-        source,
-        "every row"
-    );
-    assert_eq!(
-        duckdb_dir_scalar(out.path(), "count(DISTINCT \"ID\")", None),
-        source,
-        "no row twice"
+        rows_and_keys(out.path(), "ID"),
+        (source, source),
+        "every row once"
     );
 }
 
@@ -1444,9 +1164,9 @@ fn oracle_doctor_stdout(url: &str, table: &str) -> String {
 
 /// Without catalog privileges `rivet doctor` says harm metrics and governor pressure will be absent.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn doctor_notes_unreadable_harm_views_for_a_least_privilege_user() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = seed_oracle_numeric_table(5);
     let user = LeastPrivUser::create(t.name());
     let stdout = oracle_doctor_stdout(&user.url(), t.name());
@@ -1458,11 +1178,11 @@ fn doctor_notes_unreadable_harm_views_for_a_least_privilege_user() {
 
 /// The stand's `rivet` user holds SELECT_CATALOG_ROLE, so the note stays silent.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn doctor_is_silent_on_harm_views_for_a_catalog_reader() {
-    require_alive(LiveService::Oracle);
+    let oracle = needs::<Oracle>();
     let t = seed_oracle_numeric_table(5);
-    let stdout = oracle_doctor_stdout(ORACLE_URL, t.name());
+    let stdout = oracle_doctor_stdout(&oracle.url(), t.name());
     assert!(
         !stdout.contains("V$SYSSTAT"),
         "no harm-view note for a catalog reader; stdout:\n{stdout}"
@@ -1471,9 +1191,9 @@ fn doctor_is_silent_on_harm_views_for_a_catalog_reader() {
 
 /// Wide LOB rows honour `batch_size_memory_mb`: the probe and fetch array stay small until the width is known.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn wide_clob_rows_stay_within_the_memory_budget() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let t = OracleTable::create("ora_wclob", "id NUMBER(10) PRIMARY KEY, c CLOB");
     ora_exec(&format!(
         "DECLARE l CLOB; BEGIN l := TO_CLOB(RPAD('x', 32000, 'x')); \
@@ -1510,9 +1230,9 @@ fn wide_clob_rows_stay_within_the_memory_budget() {
 
 /// `statement_timeout_s` stops the server's work, not only the wait between fetched rows.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_statement_timeout_stops_a_long_query_on_the_server() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let marker = "ROWNUM <= 60001";
     let out = tempfile::tempdir().unwrap();
     let run = Rig::oracle_batch("ORDERS")
@@ -1538,13 +1258,32 @@ fn a_statement_timeout_stops_a_long_query_on_the_server() {
     );
 }
 
+/// A query the server fails while its rows are being read ends in the server's own error.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_query_that_fails_mid_read_reports_the_server_error() {
+    let _oracle = needs::<Oracle>();
+    let failing = "1/(5000-LEVEL) AS b FROM dual CONNECT BY LEVEL < 9000";
+    for query in [
+        format!("SELECT {failing}"),
+        format!("SELECT LEVEL AS a, {failing}"),
+    ] {
+        let out = tempfile::tempdir().unwrap();
+        let err = Rig::oracle_batch("ORDERS")
+            .query(&query)
+            .dest_path(out.path().to_path_buf())
+            .run_expect_fail();
+        assert!(err.contains("oracle: ORA-01476"), "{query}\n{err}");
+    }
+}
+
 /// Schema-wide `rivet init` on Oracle discovers a table and scaffolds an Oracle source.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn init_oracle_schema_wide_discovers_seeded_table() {
-    require_alive(LiveService::Oracle);
+    let oracle = needs::<Oracle>();
     let t = seed_oracle_numeric_table(3);
-    let out = run_rivet(&["init", "--source", ORACLE_URL]);
+    let out = run_rivet(&["init", "--source", &oracle.url()]);
     assert!(
         out.status.success(),
         "stderr:\n{}",
@@ -1555,16 +1294,42 @@ fn init_oracle_schema_wide_discovers_seeded_table() {
     assert!(yaml.contains(&format!("- name: {}", t.name())), "{yaml}");
 }
 
+/// With no primary key `rivet init` pages by the single-column UNIQUE key, never by a column of a composite one.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn init_pages_an_oracle_table_by_its_single_column_unique_key() {
+    let oracle = needs::<Oracle>();
+    let t = seed_oracle_numeric_table(300);
+    for change in [
+        "DROP PRIMARY KEY",
+        "MODIFY (id NOT NULL)",
+        "ADD UNIQUE (name, amount)",
+        "ADD UNIQUE (id)",
+    ] {
+        ora_exec(&format!("ALTER TABLE {} {change}", t.name()));
+    }
+    let cfg = InitConfig::generate(&oracle.url(), &["--table", t.name(), "--mode", "chunked"]);
+    assert_eq!(cfg.field("chunk_by_key").as_deref(), Some("ID"));
+    let c = cfg.run_after(&["check"], &[], Pairing::SameRefusal);
+    assert!(
+        c.green && c.run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&c.run.stderr)
+    );
+    let out = cfg.dir().join("output").join(t.name());
+    assert_eq!(rows_and_keys(&out, "ID"), (300, 300), "every row once");
+}
+
 /// `rivet init --discover --table` names the Oracle table by its catalog owner and name.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn init_discover_names_the_oracle_table_scope() {
-    require_alive(LiveService::Oracle);
+    let oracle = needs::<Oracle>();
     let t = seed_oracle_numeric_table(3);
     let out = run_rivet(&[
         "init",
         "--source",
-        ORACLE_URL,
+        &oracle.url(),
         "--table",
         t.name(),
         "--discover",
@@ -1581,9 +1346,9 @@ fn init_discover_names_the_oracle_table_scope() {
 
 /// `time_window` on DATE and TIMESTAMP columns: the window literal parses under the pinned NLS masks.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn time_window_on_date_and_timestamp_reads_only_the_window() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let t = OracleTable::create(
         "ora_tw",
         "id NUMBER(10) PRIMARY KEY, d DATE, ts TIMESTAMP(6)",
@@ -1618,9 +1383,9 @@ fn time_window_on_date_and_timestamp_reads_only_the_window() {
 /// `partition_by` on an Oracle DATE splits rows into day buckets. Not RED against a plain
 /// `'YYYY-MM-DD'` bound: Oracle's lenient conversion accepts it under the pinned mask too.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_by_a_date_column_buckets_every_row() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let t = OracleTable::create("ora_part", "id NUMBER(10) PRIMARY KEY, d DATE");
     ora_exec(&format!(
         "INSERT INTO {} SELECT LEVEL, DATE '2024-01-01' + MOD(LEVEL, 3) FROM dual CONNECT BY LEVEL <= 9",
@@ -1648,9 +1413,9 @@ fn partition_by_a_date_column_buckets_every_row() {
 
 /// A user column named like rivet's LOB empty-flag alias does not collide with it under a cursor wrap.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_column_named_like_the_lob_flag_does_not_collide() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = OracleTable::create(
         "ora_flag",
         "id NUMBER(10) PRIMARY KEY, c CLOB, \"_rivet_empty_1\" VARCHAR2(10)",
@@ -1685,9 +1450,9 @@ fn a_column_named_like_the_lob_flag_does_not_collide() {
 
 /// A 1000-column table with a LOB pages by key: the empty-value flags give way to Oracle's column cap.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_thousand_column_table_with_a_lob_pages_by_key() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let cols: Vec<String> = (2..=999).map(|i| format!("c{i} VARCHAR2(5)")).collect();
     let t = OracleTable::create(
         "ora_w1000",
@@ -1723,9 +1488,9 @@ fn a_thousand_column_table_with_a_lob_pages_by_key() {
 
 /// A collection-typed column is refused by name, and `check --type-report --strict` fails on it.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_collection_column_is_refused_by_name_and_fails_strict_check() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let ty = format!("{}_T", crate::common::unique_name("ora_va").to_uppercase());
     ora_exec(&format!("CREATE TYPE {ty} AS VARRAY(5) OF NUMBER"));
     let t = OracleTable::create("ora_va", &format!("id NUMBER(10) PRIMARY KEY, va {ty}"));
@@ -1754,9 +1519,9 @@ fn a_collection_column_is_refused_by_name_and_fails_strict_check() {
 
 /// An object or collection column is refused by code, and each remedy the text names delivers the source.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn an_object_or_collection_column_refusal_names_remedies_that_deliver() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let base = crate::common::unique_name("ora_obj").to_uppercase();
     let (obj, arr) = (format!("{base}_O"), format!("{base}_V"));
     ora_exec(&format!(
@@ -1837,9 +1602,9 @@ fn an_object_or_collection_column_refusal_names_remedies_that_deliver() {
 
 /// An INVISIBLE key column is named as such, not blamed on case.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn check_names_an_invisible_key_column() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = OracleTable::create(
         "ora_inv",
         "k NUMBER(10) INVISIBLE PRIMARY KEY, a VARCHAR2(5)",
@@ -1859,9 +1624,9 @@ fn check_names_an_invisible_key_column() {
 
 /// A quoted lower-case column is suggested with its real spelling.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn check_suggests_the_real_spelling_of_a_quoted_lowercase_column() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = OracleTable::create(
         "ora_lc",
         "\"id\" NUMBER(10) PRIMARY KEY, \"updated_at\" TIMESTAMP(6)",
@@ -1881,9 +1646,9 @@ fn check_suggests_the_real_spelling_of_a_quoted_lowercase_column() {
 
 /// `rivet check` probes a `query:`'s cursor range from the query, not from the table it reads.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn check_reads_a_query_cursor_range_from_the_query() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = seed_oracle_numeric_table(10);
     let check = Rig::oracle_batch(t.name())
         .query(&format!(
@@ -1914,6 +1679,61 @@ fn check_reads_a_query_cursor_range_from_the_query() {
     );
 }
 
+/// `rivet check` reports the row count, row width and key index the Oracle catalog holds.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn check_reports_the_catalog_facts_of_an_oracle_table() {
+    let _oracle = needs::<Oracle>();
+    let t = seed_oracle_numeric_table(10);
+    ora_exec(&format!(
+        "BEGIN DBMS_STATS.GATHER_TABLE_STATS(USER, '{}'); END;",
+        t.name()
+    ));
+    let facts = |column: &str| {
+        let check = Rig::oracle_batch(t.name())
+            .mode("incremental")
+            .export_line(&format!("cursor_column: {column}"))
+            .run_after(&["check", "--json"], &[], Pairing::SameRefusal)
+            .preflight;
+        let d: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+        let d = &d["diagnostic"];
+        (
+            d["row_estimate"].as_i64(),
+            d["avg_row_bytes"].as_i64().is_some_and(|n| n > 0),
+            d["uses_index"].as_bool(),
+        )
+    };
+    assert_eq!(facts("ID"), (Some(10), true, Some(true)));
+    assert_eq!(facts("NAME"), (Some(10), true, Some(false)));
+}
+
+/// `rivet check` reads the session limit of the Oracle server, which the largest `parallel:` rivet takes cannot reach, so it warns of neither.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn check_reads_the_oracle_process_limit_that_the_largest_parallel_stays_below() {
+    let _oracle = needs::<Oracle>();
+    let t = seed_oracle_numeric_table(10);
+    let limit: u32 = ora_text_rows("SELECT value FROM v$parameter WHERE name = 'processes'")[0][0]
+        .as_deref()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(limit > 64, "fixture: processes = {limit}");
+    let check = Rig::oracle_batch(t.name())
+        .mode("chunked")
+        .export_line("chunk_by_key: ID")
+        .export_line("parallel: 64")
+        .run_after(&["check"], &[], Pairing::SameRefusal)
+        .preflight;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
+    );
+    assert!(check.status.success(), "{text}");
+    assert!(!text.contains("max_connections"), "{text}");
+}
+
 /// `rivet init <init_args> -o rivet.yaml` then `rivet run`, both asserted green; returns the dir and the scaffold.
 fn init_and_run(init_args: &[&str]) -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
@@ -1939,9 +1759,9 @@ fn init_and_run(init_args: &[&str]) -> (tempfile::TempDir, String) {
 
 /// A mixed-case table with an upper-case twin: init's config must read the mixed-case table, not the twin Oracle folds an unquoted name to.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn init_on_a_mixed_case_table_reads_it_not_its_upper_case_twin() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let base = unique_name("ora_mx").to_uppercase();
     let (mixed_name, twin_name) = (format!("{base}_Mx"), format!("{base}_MX"));
     let cols = "id NUMBER(10) PRIMARY KEY, v VARCHAR2(10) NOT NULL";
@@ -1972,9 +1792,9 @@ fn init_on_a_mixed_case_table_reads_it_not_its_upper_case_twin() {
 
 /// Oracle INTEGER (NUMBER, precision NULL, scale 0) is a keyset key and exports its 38-digit values, not a decimal(38,18) override.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn init_keysets_an_integer_pk_and_exports_a_38_digit_integer() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let t = OracleTable::create("ora_int", "id INTEGER PRIMARY KEY, c_int INTEGER");
     let nines = "9".repeat(38);
     ora_exec(&format!(
@@ -2015,9 +1835,9 @@ fn init_keysets_an_integer_pk_and_exports_a_38_digit_integer() {
 
 /// A never-analyzed table (NUM_ROWS NULL) is counted, not read as empty: 150K rows scaffold `chunked`.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn init_counts_a_never_analyzed_table_instead_of_calling_it_empty() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let t = OracleTable::create("ora_unan", "id NUMBER(10) PRIMARY KEY, v VARCHAR2(20)");
     ora_exec(&format!(
         "INSERT INTO {} SELECT LEVEL, 'v' || LEVEL FROM dual CONNECT BY LEVEL <= 150000",
@@ -2044,9 +1864,9 @@ fn init_counts_a_never_analyzed_table_instead_of_calling_it_empty() {
 
 /// `init --table <synonym>` introspects the synonym's base table and the scaffold reads it.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn init_follows_a_synonym_to_its_base_table() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     struct DropSyn(String);
     impl Drop for DropSyn {
         fn drop(&mut self) {
@@ -2068,9 +1888,9 @@ fn init_follows_a_synonym_to_its_base_table() {
 
 /// `--schema` / `--table` / `--include` typed lower-case resolve as Oracle folds an unquoted name.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn init_folds_lower_case_cli_names_like_oracle_does() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let t = seed_oracle_numeric_table(25);
     let lower = t.name().to_lowercase();
     let (dir, _) = init_and_run(&["--schema", "rivet", "--table", &lower]);
@@ -2088,9 +1908,9 @@ fn init_folds_lower_case_cli_names_like_oracle_does() {
 
 /// Parallel keyset over a DATE key: each range's upper bound converts through the pinned NLS mask.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_over_a_date_key_reads_every_row_once() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let t = OracleTable::create(
         "ora_pkd",
         "id NUMBER(10) PRIMARY KEY, kdate DATE UNIQUE NOT NULL",
@@ -2112,20 +1932,22 @@ fn parallel_keyset_over_a_date_key_reads_every_row_once() {
         "stderr:\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    assert_eq!(duckdb_total_parquet_rows(out.path()), 3000, "every row");
     assert_eq!(
-        duckdb_dir_scalar(out.path(), "count(DISTINCT \"ID\")", None),
-        3000,
-        "no row twice"
+        rows_and_keys(out.path(), "ID"),
+        (3000, 3000),
+        "every row once"
     );
 }
 
 /// `rivet check` on init's own column-list scaffold still finds the cursor's index.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn check_on_an_init_scaffold_finds_the_cursor_index() {
-    require_alive(LiveService::Oracle);
-    let cfg = InitConfig::generate(ORACLE_URL, &["--table", "ORDERS", "--mode", "incremental"]);
+    let oracle = needs::<Oracle>();
+    let cfg = InitConfig::generate(
+        &oracle.url(),
+        &["--table", "ORDERS", "--mode", "incremental"],
+    );
     assert!(
         cfg.init.status.success(),
         "init:\n{}",
@@ -2150,9 +1972,9 @@ fn check_on_an_init_scaffold_finds_the_cursor_index() {
 
 /// The type report names an undeclared TIMESTAMP(9) column as `Utf8` `logical_string` (nanosecond text), TIMESTAMP(6) stays native and exact, and a declared `timestamp` still passes.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn the_type_report_delivers_an_undeclared_timestamp_9_column_as_nanosecond_text() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = OracleTable::create(
         "ora_ts9r",
         "id NUMBER(10) PRIMARY KEY, t9 TIMESTAMP(9), t6 TIMESTAMP(6)",
@@ -2192,9 +2014,9 @@ fn the_type_report_delivers_an_undeclared_timestamp_9_column_as_nanosecond_text(
 /// A coalesce-mode incremental cursor advances on Oracle: run 2 over an unchanged table
 /// delivers nothing, and a row added after run 1 lands exactly once.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_coalesce_cursor_advances_and_never_re_exports() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = OracleTable::create(
         "ora_coal",
         "id NUMBER(10) PRIMARY KEY, upd TIMESTAMP(6), ins TIMESTAMP(6) NOT NULL",
@@ -2236,9 +2058,9 @@ fn a_coalesce_cursor_advances_and_never_re_exports() {
 /// An incremental cursor on a TIMESTAMP(9) column is refused up front: rivet stores the
 /// cursor to the microsecond, so the boundary row would be exported again on every run.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn an_incremental_cursor_on_a_nanosecond_timestamp_is_refused_before_it_re_exports() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = OracleTable::create(
         "ora_ts9",
         "id NUMBER(10) PRIMARY KEY, ts TIMESTAMP(9) NOT NULL",
@@ -2252,7 +2074,16 @@ fn an_incremental_cursor_on_a_nanosecond_timestamp_is_refused_before_it_re_expor
         .mode("incremental")
         .export_line("cursor_column: TS")
         .export_line("columns: {TS: timestamp}");
-    let said = rig.run_expect_fail();
+    let out = rig.run();
+    assert_refused(
+        &out,
+        Refused::by_code("RIVET_SOURCE_CURSOR_FINER_THAN_MICROSECOND", 5),
+    );
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(
         said.contains("oracle: incremental cursor column TS is TIMESTAMP(9)"),
         "the refusal names the column and its precision:\n{said}"
@@ -2291,9 +2122,9 @@ fn nanosecond_boundary_table() -> OracleTable {
 
 /// A `timestamp_ns` override on a value past Arrow's nanosecond range is refused by code before any part is written; each remedy the text names delivers the source and a wrong one is walked.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_value_past_the_nanosecond_range_under_the_override_is_refused_by_code() {
-    require_alive(LiveService::Oracle);
+#[ignore = "live: requires docker compose stand"]
+fn a_value_past_the_nanosecond_range_under_the_override_is_refused_by_code_oracle() {
+    let _oracle = needs::<Oracle>();
     let t = OracleTable::create("ora_tsr", "id NUMBER(10) PRIMARY KEY, t9 TIMESTAMP(9)");
     for row in [
         "1, TIMESTAMP '2024-02-29 13:14:15.123456'",
@@ -2380,7 +2211,6 @@ const TS9_ROWS: &[(&str, &str)] = &[
 
 /// An undeclared TIMESTAMP(9) loads into `kind` and a second client reads back the nine-digit text of each source literal, years 0001 and 9999 included.
 fn timestamp9_loads_into(kind: WarehouseKind) {
-    require_alive(LiveService::Oracle);
     let Some(mut w) = Warehouse::of(kind, "orats9") else {
         return;
     };
@@ -2418,29 +2248,32 @@ fn timestamp9_loads_into(kind: WarehouseKind) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose oracle + clickhouse + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn an_undeclared_timestamp9_loads_into_clickhouse_as_nanosecond_text() {
+    let (_oracle, _clickhouse, _gcs) = needs::<(Oracle, ClickHouse, FakeGcs)>();
     timestamp9_loads_into(WarehouseKind::ClickHouse);
 }
 
 #[test]
 #[ignore = "live: requires docker compose oracle + BigQuery creds"]
 fn an_undeclared_timestamp9_loads_into_bigquery_as_nanosecond_text() {
+    let _oracle = needs::<Oracle>();
     timestamp9_loads_into(WarehouseKind::BigQuery);
 }
 
 #[test]
 #[ignore = "live: requires docker compose oracle + Snowflake creds"]
 fn an_undeclared_timestamp9_loads_into_snowflake_as_nanosecond_text() {
+    let _oracle = needs::<Oracle>();
     timestamp9_loads_into(WarehouseKind::Snowflake);
 }
 
 /// An undeclared TIMESTAMP(7..9), zoned or not, is delivered as the database's own nine-digit text in any year, `Z` on a zoned value; declaring it as `timestamp_ns` still delivers native nanoseconds inside 1677..2262.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn an_undeclared_nanosecond_timestamp_is_delivered_as_text_and_the_declared_ns_type_delivers_every_digit()
  {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = nanosecond_boundary_table();
     let ns = |c: &str| format!("TO_CHAR({c}, 'YYYY-MM-DD\"T\"HH24:MI:SS.FF9')");
     let utc9 = |c: &str| format!("TO_CHAR(SYS_EXTRACT_UTC({c}), 'YYYY-MM-DD\"T\"HH24:MI:SS.FF9')");
@@ -2504,9 +2337,9 @@ impl Drop for OracleView {
 
 /// A shifted LTZ value is refused by code however it is read: through a `CAST` to TIMESTAMP WITH TIME ZONE or TIMESTAMP in a `query:`, and through a view that casts it.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn an_ltz_value_stored_outside_the_range_is_refused_by_code_through_a_cast_or_a_view() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = OracleTable::create(
         "ora_ltzv",
         "id NUMBER(10) PRIMARY KEY, l TIMESTAMP(6) WITH LOCAL TIME ZONE",
@@ -2560,9 +2393,9 @@ fn an_ltz_value_stored_outside_the_range_is_refused_by_code_through_a_cast_or_a_
 
 /// A value Oracle computes past 9999 from a real year-10000 instant is refused by code with a message that names no local-zone cause, and a query that keeps the computed value within 9999 delivers it.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_value_oracle_computes_past_9999_is_refused_by_code_and_a_query_inside_9999_delivers() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = OracleTable::create(
         "ora_ltzk",
         "id NUMBER(10) PRIMARY KEY, z TIMESTAMP(6) WITH TIME ZONE, d DATE, ts TIMESTAMP(6)",
@@ -2618,10 +2451,10 @@ fn a_value_oracle_computes_past_9999_is_refused_by_code_and_a_query_inside_9999_
 
 /// An LTZ value Oracle stored outside its 4712 BC to 9999 range is refused by code before any part is written, and the remedy the text names delivers the other columns.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn an_ltz_value_stored_outside_the_range_is_refused_by_code_and_a_query_without_it_delivers_the_rest()
  {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = OracleTable::create(
         "ora_ltzc",
         "id NUMBER(10) PRIMARY KEY, l TIMESTAMP(6) WITH LOCAL TIME ZONE",
@@ -2698,9 +2531,9 @@ fn an_ltz_value_stored_outside_the_range_is_refused_by_code_and_a_query_without_
 
 /// An LTZ value Oracle stored outside its range is refused by code under every override that reads it, never delivered a year off as text or a date, and `json`, which never reads an LTZ column, is refused at the type before the value is read.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn an_ltz_value_outside_the_range_is_refused_by_code_under_every_override_that_reads_it() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let ceiling = OracleTable::create(
         "ora_ltzo",
         "id NUMBER(10) PRIMARY KEY, l TIMESTAMP(6) WITH LOCAL TIME ZONE",
@@ -2745,9 +2578,9 @@ fn an_ltz_value_outside_the_range_is_refused_by_code_under_every_override_that_r
 
 /// An LTZ value on the last day of 9999 written from a UTC session, and a TZ value at the ceiling, are delivered as the database holds them.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn an_ltz_on_the_last_day_of_9999_and_a_tz_at_the_ceiling_are_delivered_unchanged() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = OracleTable::create(
         "ora_ltzn",
         "id NUMBER(10) PRIMARY KEY, l TIMESTAMP(6) WITH LOCAL TIME ZONE, z TIMESTAMP(6) WITH TIME ZONE",
@@ -2775,9 +2608,9 @@ fn an_ltz_on_the_last_day_of_9999_and_a_tz_at_the_ceiling_are_delivered_unchange
 
 /// An LTZ value that is a real instant just past 9999 (a zoned literal behind UTC) is delivered as the same literal in a TZ column is, never refused as a shifted value.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn an_ltz_instant_just_past_9999_is_delivered_exactly_as_a_tz_column_holds_it() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = OracleTable::create(
         "ora_ltzr",
         "id NUMBER(10) PRIMARY KEY, l TIMESTAMP(6) WITH LOCAL TIME ZONE, z TIMESTAMP(6) WITH TIME ZONE",
@@ -2821,9 +2654,9 @@ fn an_ltz_instant_just_past_9999_is_delivered_exactly_as_a_tz_column_holds_it() 
 
 /// An `INTERVAL DAY TO SECOND(9)` column holding microsecond-exact values is a logical string in the type report and the run it vouches for delivers.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_nine_digit_interval_holding_microseconds_is_delivered_not_refused() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = OracleTable::create(
         "ora_iv9",
         "id NUMBER(10) PRIMARY KEY, iv9 INTERVAL DAY TO SECOND(9), iv6 INTERVAL DAY TO SECOND(6)",
@@ -2896,9 +2729,9 @@ fn override_decoder_table() -> OracleTable {
 
 /// Every override decoder round-trips against Oracle's own rendering of the same cell.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn every_override_decoder_round_trips_against_oracles_rendering() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = override_decoder_table();
     let n = t.name();
     let out = tempfile::tempdir().unwrap();
@@ -3000,9 +2833,9 @@ fn every_override_decoder_round_trips_against_oracles_rendering() {
 
 /// A `date` override on a DATE holding a time of day fails naming the column, instead of dropping the time.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_date_override_refuses_a_value_with_a_time_of_day() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = OracleTable::create("ora_ovd", "id NUMBER(10) PRIMARY KEY, dt DATE");
     ora_exec(&format!(
         "INSERT INTO {} VALUES (1, TO_DATE('2024-02-29 13:14:15','YYYY-MM-DD HH24:MI:SS'))",
@@ -3022,9 +2855,9 @@ fn a_date_override_refuses_a_value_with_a_time_of_day() {
 
 /// A chunked run refused on its fifth chunk exits 5 and leaves the four finished chunks' parts and a manifest marked failed; the refusal never stops it before the first part.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_chunked_run_refused_on_a_later_chunk_keeps_the_earlier_parts_and_a_failed_manifest() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = OracleTable::create("ora_ovc", "id NUMBER(10) PRIMARY KEY, dt DATE");
     ora_exec(&format!(
         "INSERT INTO {} SELECT LEVEL, CASE WHEN LEVEL = 45 THEN \
@@ -3066,9 +2899,9 @@ fn a_chunked_run_refused_on_a_later_chunk_keeps_the_earlier_parts_and_a_failed_m
 
 /// `rivet check` refuses a `columns:` key spelled in another case than its result column, as the run does.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn check_refuses_a_column_override_key_in_the_wrong_case() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = seed_oracle_numeric_table(5);
     let wrong = Rig::oracle_batch(t.name()).export_line("columns: {amount: \"decimal(12,2)\"}");
     let check = wrong
@@ -3102,7 +2935,7 @@ fn unistr(s: &str) -> String {
         .encode_utf16()
         .map(|u| match u {
             0x20..=0x7e if u != u16::from(b'\\') && u != u16::from(b'\'') => {
-                char::from(u as u8).to_string()
+                char::from(u8::try_from(u).unwrap()).to_string()
             }
             _ => format!("\\{u:04X}"),
         })
@@ -3115,6 +2948,7 @@ fn unistr(s: &str) -> String {
 #[test]
 #[ignore = "live+gate-only: requires the oracle-latin1 service"]
 fn a_non_unicode_database_round_trips_character_types_byte_exact() {
+    let _oracle_latin1 = needs::<OracleLatin1>();
     let url = oracle_latin1_url();
     let cs = std::panic::catch_unwind(|| {
         ora_text_rows_on(
@@ -3303,9 +3137,9 @@ const ERROR: &str = "RIVET_TEST_ERROR_AT";
 
 /// Single-export runner (`mode: full`): every hook it has.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn every_single_runner_hook_loses_nothing_on_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = crash_table(1_200);
     for fault in [
         (PANIC, "after_source_read"),
@@ -3322,9 +3156,9 @@ fn every_single_runner_hook_loses_nothing_on_oracle() {
 
 /// Incremental runner: a fault, rows added after it, and a clean next run that captures them.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn every_incremental_runner_hook_loses_nothing_on_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     for fault in [
         (PANIC, "after_source_read"),
         (PANIC, "after_file_write"),
@@ -3354,9 +3188,9 @@ fn every_incremental_runner_hook_loses_nothing_on_oracle() {
 
 /// Range-chunked runner, sequential and parallel, with and without the chunk checkpoint.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn every_chunked_range_runner_hook_loses_nothing_on_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = crash_table(1_500);
     let range = ["chunk_column: ID", "chunk_size: 500"];
     for (runner, extra, resume) in [
@@ -3403,9 +3237,9 @@ fn every_chunked_range_runner_hook_loses_nothing_on_oracle() {
 
 /// Keyset runner, sequential, with and without the chunk checkpoint.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn every_keyset_runner_hook_loses_nothing_on_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = crash_table(1_500);
     for (extra, resume) in [
         (&[][..], &[][..]),
@@ -3432,9 +3266,9 @@ fn every_keyset_runner_hook_loses_nothing_on_oracle() {
 
 /// Parallel keyset runner: a worker error at a range's start and mid-range (range 0 holds several pages whatever the range count), and a hard exit after a range commits.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn every_parallel_keyset_runner_hook_loses_nothing_on_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = crash_table(1_500);
     SqlEngine::Oracle.refresh_row_estimate(t.name());
     let base = ["chunk_by_key: ID", "chunk_size: 10", "parallel: 3"];
@@ -3478,9 +3312,9 @@ fn scaffolded_strategy(cfg: &InitConfig) -> String {
 
 /// Every shape of the distilled field catalog, created empty on Oracle with the fixture's size as its optimizer statistics: `rivet init` reads Oracle's catalog and scaffolds the strategy the fixture expects.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn init_scaffolds_every_distilled_field_shape_oracle() {
-    require_alive(LiveService::Oracle);
+    let oracle = needs::<Oracle>();
     let fixture: serde_json::Value =
         serde_json::from_str(include_str!("../../src/init/fixtures/hostile_catalog.json")).unwrap();
     let shapes = fixture.as_array().expect("fixture rows");
@@ -3531,7 +3365,7 @@ fn init_scaffolds_every_distilled_field_shape_oracle() {
             (bytes / 8192).max(1),
             (bytes / rows.max(1)).clamp(1, 30_000)
         ));
-        let cfg = InitConfig::generate(ORACLE_URL, &["--table", t.name()]);
+        let cfg = InitConfig::generate(&oracle.url(), &["--table", t.name()]);
         assert!(
             cfg.init.status.success(),
             "init on shape {label}:\n{}",
@@ -3559,9 +3393,9 @@ fn oracle_expectation(label: &str, expect: &str) -> String {
 
 /// An unqualified `table:` another schema owns, reached through the session's CURRENT_SCHEMA, range-chunks completely.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn chunked_over_an_unqualified_table_resolved_through_current_schema_oracle() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let t = int_key_table("ora_cs", 40);
     let user = OracleLogonUser::create(
         "ora_cs",
@@ -3582,127 +3416,5 @@ fn chunked_over_an_unqualified_table_resolved_through_current_schema_oracle() {
         files_with_extension(out.path(), "parquet").len(),
         4,
         "40 rows in windows of 10"
-    );
-}
-
-/// `(id, name, amount)` of every row under `dir`, canonical text, by id; the column names match in either case.
-fn id_name_amount(dir: &Path) -> Vec<(i64, Option<String>, Option<String>)> {
-    let mut rows = Vec::new();
-    for b in read_all_parts(dir) {
-        let col = |name: &str| {
-            let schema = b.schema();
-            let i = schema
-                .fields()
-                .iter()
-                .position(|f| f.name().eq_ignore_ascii_case(name))
-                .unwrap_or_else(|| panic!("no `{name}` column in {:?}", schema.fields()));
-            b.column(i).clone()
-        };
-        let (id, name, amount) = (col("id"), col("name"), col("amount"));
-        for i in 0..b.num_rows() {
-            rows.push((
-                render(id.as_ref(), i)
-                    .expect("an id")
-                    .parse()
-                    .expect("an integer id"),
-                render(name.as_ref(), i),
-                render(amount.as_ref(), i),
-            ));
-        }
-    }
-    rows.sort();
-    rows
-}
-
-/// The same 40 rows seeded on Oracle and MySQL export row for row alike, in full and range-chunked mode; an empty table writes no file on either.
-#[test]
-#[ignore = "live: requires docker compose oracle mysql"]
-fn oracle_and_mysql_exports_agree_on_every_row() {
-    require_alive(LiveService::Oracle);
-    require_alive(LiveService::Mysql);
-    const ROWS: i64 = 40;
-    let ora_table = |rows: i64| {
-        let t = OracleTable::create(
-            "ora_parity",
-            "id NUMBER(18) PRIMARY KEY, name VARCHAR2(100) NOT NULL, amount NUMBER(12,2) NOT NULL",
-        );
-        if rows > 0 {
-            ora_exec(&format!(
-                "INSERT INTO {} SELECT LEVEL - 1, 'row_' || (LEVEL - 1), (LEVEL - 1) * 1.5 \
-                 FROM dual CONNECT BY LEVEL <= {rows}",
-                t.name()
-            ));
-        }
-        t
-    };
-    let (ora, my) = (ora_table(ROWS), seed_mysql_numeric_table(ROWS));
-    for (mode, ora_lines, my_lines) in [
-        ("full", &[][..], &[][..]),
-        (
-            "chunked",
-            &["chunk_column: ID", "chunk_size: 7"][..],
-            &["chunk_column: id", "chunk_size: 7"][..],
-        ),
-    ] {
-        let (ora_out, my_out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let mut ora_rig = Rig::oracle_batch(ora.name())
-            .mode(mode)
-            .dest_path(ora_out.path().to_path_buf());
-        let mut my_rig = Rig::mysql_batch(my.name())
-            .mode(mode)
-            .dest_path(my_out.path().to_path_buf());
-        for l in ora_lines {
-            ora_rig = ora_rig.export_line(l);
-        }
-        for l in my_lines {
-            my_rig = my_rig.export_line(l);
-        }
-        assert_ok(&ora_rig.run_args(&[]), &format!("oracle {mode}"));
-        assert_ok(&my_rig.run_args(&[]), &format!("mysql {mode}"));
-        let (o, m) = (
-            id_name_amount(ora_out.path()),
-            id_name_amount(my_out.path()),
-        );
-        let source: Vec<(i64, Option<String>, Option<String>)> = ora_text_rows(&format!(
-            "SELECT TO_CHAR(id), name, TO_CHAR(amount) FROM {} ORDER BY id",
-            ora.name()
-        ))
-        .into_iter()
-        .map(|r| {
-            (
-                r[0].as_deref().unwrap().parse().unwrap(),
-                r[1].clone(),
-                r[2].as_deref().map(canon_num),
-            )
-        })
-        .collect();
-        assert_eq!(source.len(), ROWS as usize, "fixture: {ROWS} source rows");
-        assert_eq!(
-            o, source,
-            "{mode}: the Oracle export is Oracle's own rendering of the table"
-        );
-        assert_eq!(o, m, "{mode}: Oracle and MySQL deliver the same rows");
-    }
-    let (ora, my) = (ora_table(0), seed_mysql_numeric_table(0));
-    let (ora_out, my_out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    assert_ok(
-        &Rig::oracle_batch(ora.name())
-            .dest_path(ora_out.path().to_path_buf())
-            .run_args(&[]),
-        "oracle empty",
-    );
-    assert_ok(
-        &Rig::mysql_batch(my.name())
-            .dest_path(my_out.path().to_path_buf())
-            .run_args(&[]),
-        "mysql empty",
-    );
-    assert_eq!(
-        (
-            files_with_extension(ora_out.path(), "parquet").len(),
-            files_with_extension(my_out.path(), "parquet").len()
-        ),
-        (0, 0),
-        "an empty table writes no part on either engine"
     );
 }

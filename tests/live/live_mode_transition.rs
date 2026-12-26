@@ -1,6 +1,8 @@
 //! Mode transitions (ADR-0033): what an incremental export inherits from the export's previous mode.
 
+use crate::common::need::{Mongo, needs};
 use crate::common::*;
+use rivet::config::SourceType;
 use std::path::Path;
 
 struct Stage(&'static str, &'static [&'static str]);
@@ -155,14 +157,19 @@ fn transition_with(
     }
 }
 
+/// A MongoDB database of its own on the stand, and its name.
+fn mongo_database(label: &str) -> (MongoTest, String) {
+    let db = unique_name(label);
+    (MongoTest::connect(27017, &db), db)
+}
+
 /// Export `_id` 1..=10 with `prior`, add 11..=13, switch to `page_size` + `resume`, check the first resumed run.
-fn mongo_switch_to_resume(prior: Option<&str>, parallel: bool, expect: Expect) {
-    require_alive(LiveService::Mongo);
-    let db = unique_name("mt_mongo");
-    let m = MongoTest::connect(27017, &db);
+fn mongo_switch_to_resume(kind: SourceType, prior: Option<&str>, parallel: bool, expect: Expect) {
+    let _mongo = needs::<Mongo>();
+    let (m, db) = mongo_database("mt_mongo");
     m.seed_int_id("t", 10);
     let dest = Stages::fresh();
-    let mut rig = Rig::mongo_batch("t").source_url(&MongoTest::url(27017, &db));
+    let mut rig = Rig::mongo_batch("t").source_url(&mongo_url(kind, &db));
     if let Some(opts) = prior {
         rig = rig.mongo(opts);
     }
@@ -171,14 +178,7 @@ fn mongo_switch_to_resume(prior: Option<&str>, parallel: bool, expect: Expect) {
         .restage("full", lines)
         .dest_path(dest.path().to_path_buf());
     rig.run_ok();
-    let added = || -> Vec<i64> {
-        let mut v: Vec<i64> = dir_parquet_distinct_strings(dest.added().path(), "_id")
-            .iter()
-            .map(|s| s.parse().expect("an integer _id"))
-            .collect();
-        v.sort();
-        v
-    };
+    let added = || mongo_ids(dest.added().path());
     assert_eq!(added(), (1..=10).collect::<Vec<_>>());
 
     for i in 11..=13 {
@@ -205,8 +205,12 @@ fn forget_cursor_column(state_db: &Path) {
         .unwrap();
 }
 
-fn full_then_incremental(e: SqlEngine) {
-    transition(e, FULL, INCREMENTAL_ID, Expect::FullPass);
+/// A full export switched to incremental; on MongoDB to `resume`.
+fn full_then_incremental(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Mongo => mongo_switch_to_resume(kind, None, false, Expect::FullPass),
+        LiveSource::Sql(e) => transition(e, FULL, INCREMENTAL_ID, Expect::FullPass),
+    }
 }
 
 fn time_window_then_incremental(e: SqlEngine) {
@@ -217,16 +221,28 @@ fn range_chunked_then_incremental(e: SqlEngine) {
     transition(e, RANGE_CHUNKED, INCREMENTAL_ID, Expect::FullPass);
 }
 
-fn keyset_then_incremental_same_key(e: SqlEngine) {
-    transition(e, KEYSET, INCREMENTAL_ID, Expect::Continues);
+/// A keyset export switched to incremental on its key; on MongoDB a paged export to `resume`.
+fn keyset_then_incremental_same_key(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Mongo => {
+            mongo_switch_to_resume(kind, Some("page_size: 4"), false, Expect::Continues)
+        }
+        LiveSource::Sql(e) => transition(e, KEYSET, INCREMENTAL_ID, Expect::Continues),
+    }
 }
 
 fn keyset_checkpoint_then_incremental_same_key(e: SqlEngine) {
     transition(e, KEYSET_CHECKPOINT, INCREMENTAL_ID, Expect::Continues);
 }
 
-fn parallel_keyset_then_incremental_same_key(e: SqlEngine) {
-    transition(e, PARALLEL_KEYSET, INCREMENTAL_ID, Expect::Continues);
+/// A parallel keyset export switched to incremental on its key; on MongoDB a parallel paged export to `resume`.
+fn parallel_keyset_then_incremental_same_key(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Mongo => {
+            mongo_switch_to_resume(kind, Some("page_size: 4"), true, Expect::FullPass)
+        }
+        LiveSource::Sql(e) => transition(e, PARALLEL_KEYSET, INCREMENTAL_ID, Expect::Continues),
+    }
 }
 
 fn keyset_then_incremental_other_column(e: SqlEngine) {
@@ -306,279 +322,6 @@ fn legacy_keyset_state_then_other_column(e: SqlEngine) {
         Expect::Refused(&["`id`", "`server_time`"]),
         forget_cursor_column,
     );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn full_then_incremental_mysql() {
-    full_then_incremental(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn full_then_incremental_postgres() {
-    full_then_incremental(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn full_then_incremental_mssql() {
-    full_then_incremental(SqlEngine::Mssql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn time_window_then_incremental_mysql() {
-    time_window_then_incremental(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn time_window_then_incremental_postgres() {
-    time_window_then_incremental(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn time_window_then_incremental_mssql() {
-    time_window_then_incremental(SqlEngine::Mssql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn range_chunked_then_incremental_mysql() {
-    range_chunked_then_incremental(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn range_chunked_then_incremental_postgres() {
-    range_chunked_then_incremental(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn range_chunked_then_incremental_mssql() {
-    range_chunked_then_incremental(SqlEngine::Mssql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn keyset_then_incremental_same_key_mysql() {
-    keyset_then_incremental_same_key(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn keyset_then_incremental_same_key_postgres() {
-    keyset_then_incremental_same_key(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn keyset_then_incremental_same_key_mssql() {
-    keyset_then_incremental_same_key(SqlEngine::Mssql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn keyset_checkpoint_then_incremental_same_key_mysql() {
-    keyset_checkpoint_then_incremental_same_key(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn keyset_checkpoint_then_incremental_same_key_postgres() {
-    keyset_checkpoint_then_incremental_same_key(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn keyset_checkpoint_then_incremental_same_key_mssql() {
-    keyset_checkpoint_then_incremental_same_key(SqlEngine::Mssql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn parallel_keyset_then_incremental_same_key_mysql() {
-    parallel_keyset_then_incremental_same_key(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn parallel_keyset_then_incremental_same_key_postgres() {
-    parallel_keyset_then_incremental_same_key(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn parallel_keyset_then_incremental_same_key_mssql() {
-    parallel_keyset_then_incremental_same_key(SqlEngine::Mssql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn keyset_then_incremental_other_column_mysql() {
-    keyset_then_incremental_other_column(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn keyset_then_incremental_other_column_postgres() {
-    keyset_then_incremental_other_column(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn keyset_then_incremental_other_column_mssql() {
-    keyset_then_incremental_other_column(SqlEngine::Mssql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn keyset_incremental_key_change_mysql() {
-    keyset_incremental_key_change(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn keyset_incremental_key_change_postgres() {
-    keyset_incremental_key_change(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn keyset_incremental_key_change_mssql() {
-    keyset_incremental_key_change(SqlEngine::Mssql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn incremental_then_keyset_incremental_same_key_mysql() {
-    incremental_then_keyset_incremental_same_key(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn incremental_then_keyset_incremental_same_key_postgres() {
-    incremental_then_keyset_incremental_same_key(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn incremental_then_keyset_incremental_same_key_mssql() {
-    incremental_then_keyset_incremental_same_key(SqlEngine::Mssql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn incremental_cursor_change_mysql() {
-    incremental_cursor_change(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn incremental_cursor_change_postgres() {
-    incremental_cursor_change(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn incremental_cursor_change_mssql() {
-    incremental_cursor_change(SqlEngine::Mssql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn incremental_single_to_coalesce_mysql() {
-    incremental_single_to_coalesce(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn incremental_single_to_coalesce_postgres() {
-    incremental_single_to_coalesce(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn incremental_single_to_coalesce_mssql() {
-    incremental_single_to_coalesce(SqlEngine::Mssql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn incremental_adding_settle_mysql() {
-    incremental_adding_settle(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn incremental_adding_settle_postgres() {
-    incremental_adding_settle(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn incremental_adding_settle_mssql() {
-    incremental_adding_settle(SqlEngine::Mssql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn legacy_keyset_state_then_other_column_mysql() {
-    legacy_keyset_state_then_other_column(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn legacy_incremental_state_then_other_column_mysql() {
-    legacy_incremental_state_then_other_column(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn legacy_incremental_state_then_other_column_postgres() {
-    legacy_incremental_state_then_other_column(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn legacy_incremental_state_then_other_column_mssql() {
-    legacy_incremental_state_then_other_column(SqlEngine::Mssql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn legacy_keyset_state_then_other_column_postgres() {
-    legacy_keyset_state_then_other_column(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn legacy_keyset_state_then_other_column_mssql() {
-    legacy_keyset_state_then_other_column(SqlEngine::Mssql);
-}
-
-/// MT1 — a plain Mongo full scan stores no `_id`; the first `resume` run is a full pass.
-#[test]
-#[ignore = "live: requires docker compose up -d mongo"]
-fn full_then_resume_mongo() {
-    mongo_switch_to_resume(None, false, Expect::FullPass);
-}
-
-/// MT2 — a `page_size` keyset records its final `_id`; `resume` continues past it.
-#[test]
-#[ignore = "live: requires docker compose up -d mongo"]
-fn keyset_then_resume_mongo() {
-    mongo_switch_to_resume(Some("page_size: 4"), false, Expect::Continues);
-}
-
-/// The parallel `_id`-range reader records no `_id`; the first `resume` run is a full pass.
-#[test]
-#[ignore = "live: requires docker compose up -d mongo"]
-fn parallel_keyset_then_resume_mongo() {
-    mongo_switch_to_resume(Some("page_size: 4"), true, Expect::FullPass);
 }
 
 /// The stream refusal's remedy for an export whose query or source was edited.
@@ -689,7 +432,7 @@ fn resumed_parallel_keyset_then_incremental(e: SqlEngine) {
 }
 
 /// An edited `query:` filter under the same FROM is another stream: refused twice by code; with `walk`, the old filter restored continues, a reset delivers the new filter's rows in full, another destination changes nothing, and `state accept` keeps the cursor in the same destination.
-fn incremental_query_filter_edited(e: SqlEngine, walk: bool) {
+fn edited_query_filter(e: SqlEngine, walk: bool) {
     e.alive();
     let (table, _guard) = e.table("mode_transition");
     e.insert(&table, 1..=5, 180, Some(0));
@@ -904,24 +647,38 @@ fn incremental_query_param_value_changes_between_runs(e: SqlEngine) {
     }
 }
 
-struct PgSchema(String);
-
-impl Drop for PgSchema {
-    fn drop(&mut self) {
-        if let Ok(mut c) = postgres::Client::connect(POSTGRES_URL, postgres::NoTls) {
-            let _ = c.batch_execute(&format!("DROP SCHEMA IF EXISTS {} CASCADE", self.0));
-        }
+/// P-18: the same source spelled without its default port keeps its cursor, on MongoDB its `resume` position.
+fn source_url_without_its_default_port_continues(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Mongo => mongo_url_without_its_default_port_continues(kind),
+        LiveSource::Sql(e) => sql_url_without_its_default_port_continues(e),
     }
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn resumed_parallel_keyset_then_incremental_postgres() {
-    resumed_parallel_keyset_then_incremental(SqlEngine::Pg);
+/// The `resume` position under a URL that drops MongoDB's default port.
+fn mongo_url_without_its_default_port_continues(kind: SourceType) {
+    let _mongo = needs::<Mongo>();
+    let (m, db) = mongo_database("mt_port");
+    m.seed_int_id("t", 10);
+    let dest = Stages::fresh();
+    let url = mongo_url(kind, &db);
+    let rig = Rig::mongo_batch("t")
+        .source_url(&url)
+        .mongo("page_size: 4, resume: true")
+        .dest_path(dest.path().to_path_buf());
+    rig.run_ok();
+    assert_eq!(mongo_ids(dest.added().path()), (1..=10).collect::<Vec<_>>());
+    for i in 11..=13 {
+        m.upsert_set("t", i, "v", "new");
+    }
+    let (host, _) = url.rsplit_once(':').expect("the stand URL names a port");
+    let respelled = format!("{host}/{db}");
+    rig.source_url(&respelled).run_ok();
+    assert_eq!(mongo_ids(dest.added().path()), vec![11, 12, 13]);
 }
 
-/// P-18: the same source spelled without its default port keeps its cursor.
-fn source_url_without_its_default_port_continues(e: SqlEngine) {
+/// The stored cursor under a URL that drops the engine's default port.
+fn sql_url_without_its_default_port_continues(e: SqlEngine) {
     e.alive();
     let (table, _guard) = e.table("mode_transition");
     e.insert(&table, 1..=10, 180, Some(10));
@@ -936,10 +693,15 @@ fn source_url_without_its_default_port_continues(e: SqlEngine) {
     e.insert(&table, 11..=13, 170, Some(10));
     let respelled = e.url().replace(&format!(":{}/", e.default_port()), "/");
     assert_ne!(respelled, e.url(), "the stand URL names the default port");
-    let rig = read_by_the_cell(
-        rig.source_url(&respelled),
-        "the oracle attaches the source by the config's URL, and DuckDB's MySQL attach takes none without its port",
-    );
+    let rig = rig.source_url(&respelled);
+    let rig = if matches!(e, SqlEngine::Mysql) {
+        read_by_the_cell(
+            rig,
+            "the oracle attaches the source by the config's URL, and DuckDB's MySQL attach takes none without its port",
+        )
+    } else {
+        rig
+    };
     rig.run_ok();
     let ids = delivered_ids(e, dest.added().path());
     assert!(
@@ -948,10 +710,422 @@ fn source_url_without_its_default_port_continues(e: SqlEngine) {
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn source_url_without_its_default_port_continues_postgres() {
-    source_url_without_its_default_port_continues(SqlEngine::Pg);
+/// Run `rig` and require that it delivered exactly the source rows `ids` added since the last run.
+fn delivers_only(e: SqlEngine, rig: &Rig, dest: &Stages, ids: [i64; 3], after: &str) {
+    rig.run_ok();
+    let got = delivered_ids(e, dest.added().path());
+    assert!(
+        got == ids,
+        "{after}: the run delivered ids {got:?}, the delta is {ids:?}"
+    );
+}
+
+/// An incremental export of a fresh table of ten rows, not run yet: the table, its guard, the destination and the rig.
+fn ready_to_run(e: SqlEngine) -> (String, Box<dyn std::any::Any>, Stages, Rig) {
+    e.alive();
+    let (table, guard) = e.table("mode_transition");
+    e.insert(&table, 1..=10, 180, Some(10));
+    let dest = Stages::fresh();
+    let rig = staged_for(e, e.rig(&table), &INCREMENTAL_ID, dest.path());
+    (table, guard, dest, rig)
+}
+
+/// The password of the source login rotated, then another login that reads the same table: the cursor is kept under both, and the old password is refused by the server.
+fn incremental_source_credentials_changed(e: SqlEngine) {
+    let (table, _guard, dest, rig) = ready_to_run(e);
+    let mut login = e.second_login(&table);
+    let rig = rig.source_url(login.url());
+    rig.run_ok();
+    assert_eq!(
+        delivered_ids(e, dest.added().path()),
+        (1..=10).collect::<Vec<_>>()
+    );
+
+    e.insert(&table, 11..=13, 170, Some(10));
+    let rotated = login.rotate_password().to_string();
+    let stale = rig.run();
+    let said = String::from_utf8_lossy(&stale.stderr);
+    assert!(
+        !stale.status.success() && said.contains("RIVET_SOURCE_CONNECT_FAILED"),
+        "the old password was not refused at connect:\n{said}"
+    );
+    assert!(delivered_ids(e, dest.added().path()).is_empty());
+    let rig = rig.source_url(&rotated);
+    delivers_only(e, &rig, &dest, [11, 12, 13], "a rotated password");
+
+    e.insert(&table, 14..=16, 170, Some(10));
+    let other = e.second_login(&table);
+    let rig = rig.source_url(other.url());
+    delivers_only(e, &rig, &dest, [14, 15, 16], "another login");
+}
+
+/// Two servers read with one password that holds `;pwd=`: each is a source of its own, so the second, delivered to a destination of its own, holds the table whole.
+fn a_password_holding_a_property_keeps_two_servers_apart(e: SqlEngine) {
+    let (table, _guard, _dest, rig) = ready_to_run(e);
+    let mut login = e.second_login(&table);
+    let url = login.lengthen_password(";pwd=y7").to_string();
+    let (_forward, other) = respelled_source(&url);
+    let mut rig = read_by_the_cell(
+        rig,
+        "the oracle attaches the source by the config's URL, which carries a raw `;` it does not read",
+    );
+    for (server, url) in [("first", &url), ("second", &other)] {
+        let out = tempfile::tempdir().unwrap();
+        rig = staged_for(e, rig.source_url(url), &INCREMENTAL_ID, out.path());
+        let ran = rig.run();
+        let ids = delivered_ids(e, out.path());
+        assert!(
+            ran.status.success() && ids == (1..=10).collect::<Vec<_>>(),
+            "the {server} server delivered ids {ids:?} of 1..=10, exit {:?}:\n{}",
+            ran.status.code(),
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+}
+
+/// Only the login changes and it finds the bare table name in a schema of its own: refused twice, walked out by a reset, the first login, the schema named in the export or an acceptance. On MySQL the URL names the database, so the run continues.
+fn incremental_login_picks_another_schema(e: SqlEngine) {
+    let (table, _guard, dest, rig) = ready_to_run(e);
+    rig.run_ok();
+    assert_eq!(
+        delivered_ids(e, dest.added().path()),
+        (1..=10).collect::<Vec<_>>()
+    );
+    let login = e.second_login(&table);
+    let mut rig = rig.source_url(login.url());
+    let Some(own) = login.table_in_its_own_schema(e.int64(), 1..=7) else {
+        e.insert(&table, 11..=13, 170, Some(10));
+        return delivers_only(e, &rig, &dest, [11, 12, 13], "a login on MySQL");
+    };
+    let qualified = format!("{}.{table}", e.own_schema());
+    let elsewhere = tempfile::tempdir().unwrap();
+    let said = rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        STREAM_REFUSED,
+        vec![
+            reset_remedy(&table, None),
+            crate::common::Remedy::wrong(
+                "pointed the export at another destination",
+                Then::Refuses(STREAM_REFUSED),
+                |r| r.rebuilt(|r| r.dest_path(elsewhere.path().to_path_buf())),
+            ),
+            crate::common::Remedy::new(RESTORE, Then::DeliversTheSource, |r| {
+                r.rebuilt(|r| r.source_url(e.url()))
+            }),
+            crate::common::Remedy::new(
+                "name the schema in the export (`table: schema.name`)",
+                Then::DeliversTheSource,
+                |r| r.rebuilt(|r| r.repoint(&qualified)),
+            ),
+            accept_remedy(&table, || {
+                e.insert(&table, 11..=12, 170, Some(10));
+                own.copy(11..=12);
+            }),
+        ],
+    );
+    for want in [
+        format!("`{table} in schema {}`", e.own_schema()),
+        format!("`{table} in schema {}`", own.name),
+    ] {
+        assert!(said.contains(&want), "the refusal names {want}:\n{said}");
+    }
+    let delta = delivered_ids(e, dest.added().path());
+    if said.every_remedy_applied() {
+        assert_eq!(delta, vec![11, 12], "the accepted run keeps the cursor");
+    } else {
+        assert_eq!(
+            delta,
+            (1..=7).collect::<Vec<_>>(),
+            "the reset delivers the login's own table in full"
+        );
+    }
+}
+
+/// An interrupted range-chunk run resumed under a login that finds the bare table name in a schema of its own: refused twice, finished by the first login or abandoned by `state reset-chunks`. On MySQL the resume finishes the run.
+fn an_interrupted_run_login_picks_another_schema(e: SqlEngine) {
+    e.alive();
+    let (table, _guard) = e.range_table("mode_transition");
+    e.insert(&table, 1..=10, 180, Some(10));
+    let dest = Stages::fresh();
+    let rig = staged_for(e, e.rig(&table), &RANGE_CHUNKED, dest.path());
+    let crash = rig.run_with_env("RIVET_TEST_PANIC_AT", "after_chunk_complete:1");
+    assert_eq!(crash.status.code(), Some(101), "the run is interrupted");
+    let login = e.second_login(&table);
+    let mut rig = rig.source_url(login.url());
+    let Some(_own) = login.table_in_its_own_schema(e.range_int(), 1..=10) else {
+        rig.run_ok();
+        let ids = delivered_ids(e, dest.path());
+        return assert_eq!(ids, (1..=10).collect::<Vec<_>>());
+    };
+    let refused = Refused::by_code("RIVET_STATE_RUN_SHAPE_CHANGED", 5);
+    let said = rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        refused,
+        vec![
+            crate::common::Remedy::new(
+                "abandons it and the next run starts with a full pass",
+                Then::DeliversTheSource,
+                |r| {
+                    let reset = r.cli(&["state", "reset-chunks", "--export", &table]);
+                    assert!(reset.status.success());
+                },
+            ),
+            crate::common::Remedy::wrong(
+                "runs `rivet state reset` where the text names `rivet state reset-chunks`",
+                Then::Refuses(refused),
+                |r| {
+                    let reset = r.cli(&["state", "reset", "--export", &table]);
+                    assert!(reset.status.success());
+                },
+            ),
+            crate::common::Remedy::new(
+                "restore `source.url` as run",
+                Then::DeliversTheSource,
+                |r| r.rebuilt(|r| r.source_url(e.url())),
+            ),
+        ],
+    );
+    let ids = delivered_ids(e, dest.path());
+    let whole = (1..=10).filter(|id| ids.contains(id)).count();
+    assert!(said.contains("source.url") && whole == 10, "{ids:?}");
+}
+
+/// The source table dropped and created again with the rows it held and more: refused twice, walked out by a reset, an export of its own or an acceptance that keeps the cursor. On MySQL, whose catalog shows no number of a table, the run continues.
+fn incremental_table_dropped_and_created_again(e: SqlEngine) {
+    e.alive();
+    let (table, _guard) = e.range_table("mode_transition");
+    e.insert(&table, 1..=10, 180, Some(10));
+    let dest = Stages::fresh();
+    let mut rig = staged_for(e, e.rig(&table), &INCREMENTAL_ID, dest.path());
+    rig.run_ok();
+    rig.run_ok();
+    assert_eq!(
+        delivered_ids(e, dest.added().path()),
+        (1..=10).collect::<Vec<_>>()
+    );
+    e.drop_and_create_again(&table);
+    e.insert(&table, 11..=13, 170, Some(10));
+    if !e.numbers_a_new_table() {
+        return delivers_only(e, &rig, &dest, [11, 12, 13], "a new table on MySQL");
+    }
+    for command in ["check", "plan"] {
+        let out = rig.cli(&[command]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && said.contains("RIVET_STATE_CURSOR_STREAM_MISMATCH"),
+            "{command} passes a table created again:\n{said}"
+        );
+    }
+    let elsewhere = tempfile::tempdir().unwrap();
+    let own = format!("{table}_own");
+    let said = rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        STREAM_REFUSED,
+        vec![
+            crate::common::Remedy::new(
+                &format!("`rivet state reset -c <config> --export {table}` starts over"),
+                Then::DeliversTheSource,
+                |r| {
+                    let reset = r.cli(&["state", "reset", "--export", &table]);
+                    assert!(reset.status.success());
+                },
+            ),
+            crate::common::Remedy::new(
+                "give the export a name, a destination",
+                Then::DeliversTheSource,
+                |r| {
+                    r.rebuilt(|r| {
+                        r.export_named(&own)
+                            .dest_path(elsewhere.path().to_path_buf())
+                    })
+                },
+            ),
+            crate::common::Remedy::wrong(
+                "runs `rivet state reset-chunks`, the sibling of the command the text names",
+                Then::Refuses(STREAM_REFUSED),
+                |r| {
+                    let reset = r.cli(&["state", "reset-chunks", "--export", &table]);
+                    assert!(reset.status.success());
+                },
+            ),
+            crate::common::Remedy::new(
+                &format!("`rivet state accept -c <config> --export {table}` takes it"),
+                Then::DeliversTheSource,
+                |r| accept(r, &table),
+            ),
+        ],
+    );
+    let delta = delivered_ids(e, dest.added().path());
+    if said.every_remedy_applied() {
+        assert_eq!(delta, [11, 12, 13], "the accepted run keeps the cursor");
+    }
+    rig.run_ok();
+}
+
+/// An interrupted range-chunk run over a table dropped and created again: refused twice and abandoned by `state reset-chunks`. On MySQL the resume finishes the run.
+fn an_interrupted_run_table_created_again(e: SqlEngine) {
+    e.alive();
+    let (table, _guard) = e.range_table("mode_transition");
+    e.insert(&table, 1..=10, 180, Some(10));
+    let dest = Stages::fresh();
+    let mut rig = staged_for(e, e.rig(&table), &RANGE_CHUNKED, dest.path());
+    let crash = rig.run_with_env("RIVET_TEST_PANIC_AT", "after_chunk_complete:1");
+    assert_eq!(crash.status.code(), Some(101), "the run is interrupted");
+    e.drop_and_create_again(&table);
+    if !e.numbers_a_new_table() {
+        rig.run_ok();
+        let ids = delivered_ids(e, dest.path());
+        return assert_eq!(ids, (1..=10).collect::<Vec<_>>());
+    }
+    let refused = Refused::by_code("RIVET_STATE_RUN_SHAPE_CHANGED", 5);
+    let said = rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        refused,
+        vec![
+            crate::common::Remedy::wrong(
+                "runs `rivet state accept`, which answers the same event under a stored cursor",
+                Then::Refuses(refused),
+                |r| {
+                    let accept = r.cli(&["state", "accept", "--export", &table]);
+                    assert!(accept.status.success());
+                },
+            ),
+            crate::common::Remedy::new(
+                "and the next run reads the new table from the start",
+                Then::DeliversTheSource,
+                |r| {
+                    let reset = r.cli(&["state", "reset-chunks", "--export", &table]);
+                    assert!(reset.status.success());
+                },
+            ),
+        ],
+    );
+    for part in [
+        "was dropped and created again",
+        "`rivet state reset-chunks -c <config> --export",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(!said.contains("restore"), "{said}");
+}
+
+/// The source URL moved from `url:` to `url_file:` to `url_env:`: the cursor is kept under each.
+fn incremental_source_url_moved_between_slots(e: SqlEngine) {
+    let (table, _guard, dest, rig) = ready_to_run(e);
+    rig.run_ok();
+    assert_eq!(
+        delivered_ids(e, dest.added().path()),
+        (1..=10).collect::<Vec<_>>()
+    );
+
+    let secrets = tempfile::tempdir().unwrap();
+    let file = secrets.path().join("db.url");
+    std::fs::write(&file, e.url()).unwrap();
+    e.insert(&table, 11..=13, 170, Some(10));
+    let rig = rig.source_url_file(file.to_str().unwrap());
+    delivers_only(e, &rig, &dest, [11, 12, 13], "`url_file:`");
+
+    let rig = rig.source_url_env("MOVED_DATABASE_URL");
+    e.insert(&table, 14..=16, 170, Some(10));
+    let out = rig.run_with_envs(&[("MOVED_DATABASE_URL", e.url())]);
+    assert!(
+        out.status.success(),
+        "`url_env:`: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let got = delivered_ids(e, dest.added().path());
+    assert!(
+        got == [14, 15, 16],
+        "`url_env:`: the run delivered ids {got:?}, the delta is [14, 15, 16]"
+    );
+}
+
+/// The first run of an incremental export over an empty table delivers nothing; the rows that arrive later are delivered whole, and the run after that only the next ones.
+fn incremental_first_run_over_an_empty_table(e: SqlEngine) {
+    e.alive();
+    let (table, _guard) = e.table("mode_transition");
+    let dest = Stages::fresh();
+    let rig = staged_for(e, e.rig(&table), &INCREMENTAL_ID, dest.path());
+    rig.run_ok();
+    assert!(delivered_ids(e, dest.added().path()).is_empty());
+
+    e.insert(&table, 1..=10, 180, Some(10));
+    rig.run_ok();
+    assert_eq!(
+        delivered_ids(e, dest.added().path()),
+        (1..=10).collect::<Vec<_>>()
+    );
+    e.insert(&table, 11..=13, 170, Some(10));
+    delivers_only(e, &rig, &dest, [11, 12, 13], "the run after the first rows");
+}
+
+/// A chunked export over a table that is empty, then holds one row, then ten: every run exits 0, delivers the table as it is and passes `validate`.
+fn chunked_over_an_empty_then_one_row_table(e: SqlEngine) {
+    e.alive();
+    let (table, _guard) = e.table("mode_transition");
+    let dest = Stages::fresh();
+    let rig = staged_for(e, e.rig(&table), &RANGE_CHUNKED_PLAIN, dest.path());
+    let mut held = 0;
+    for rows in [0, 1, 10] {
+        if rows > held {
+            e.insert(&table, held + 1..=rows, 180, Some(10));
+            held = rows;
+        }
+        rig.run_ok();
+        assert_eq!(
+            delivered_ids(e, dest.added().path()),
+            (1..=rows).collect::<Vec<_>>(),
+            "the pass over a table of {rows} rows"
+        );
+        let out = rig.cli(&["validate"]);
+        assert!(
+            out.status.success(),
+            "validate after the pass over {rows} rows: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// Two incremental exports in one config, the first run alone with `--export` three times while both tables grow, then a run of both: each export delivers every row of its table once.
+fn incremental_one_export_run_alone_then_all(e: SqlEngine) {
+    let (table, _guard, dest, rig) = ready_to_run(e);
+    let (other, _other_guard) = e.table("mode_transition_b");
+    e.insert(&other, 1..=5, 180, Some(10));
+    let key = if e.folds_upper() { "ID" } else { "id" };
+    let rig = rig
+        .also_batch_export(&other, &other, "incremental")
+        .also_export_line(&format!("cursor_column: {key}"));
+    let alone = ["--export", table.as_str()];
+    for round in 0..3 {
+        let from = 1 + round * 10;
+        if round > 0 {
+            e.insert(&table, from..=from + 9, 170, Some(10));
+            e.insert(&other, from - 5..=from + 4, 170, Some(10));
+        }
+        let out = rig.run_args(&alone);
+        assert!(
+            out.status.success(),
+            "round {round}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            delivered_ids(e, dest.added().path()),
+            (from..=from + 9).collect::<Vec<_>>(),
+            "round {round}"
+        );
+        assert!(delivered_ids(e, &rig.out_dir_for(&other)).is_empty());
+    }
+    e.insert(&table, 31..=33, 170, Some(10));
+    rig.run_ok();
+    assert_eq!(delivered_ids(e, dest.added().path()), vec![31, 32, 33]);
+    assert_eq!(
+        delivered_ids(e, &rig.out_dir_for(&other)),
+        (1..=25).collect::<Vec<_>>()
+    );
 }
 
 /// Two source URLs that differ before an `@` in their query are two sources: a destination of its own gets the table whole.
@@ -999,43 +1173,17 @@ fn same_table_in_another_schema_is_refused_twice_postgres() {
     same_table_in_another_schema(false);
 }
 
-/// The refusal alone, no remedy walked: graded in full whatever the state backend.
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn incremental_query_filter_edited_is_refused_twice_postgres() {
-    incremental_query_filter_edited(SqlEngine::Pg, false);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn incremental_query_filter_edited_is_refused_twice_mysql() {
-    incremental_query_filter_edited(SqlEngine::Mysql, false);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn incremental_query_filter_edited_is_refused_twice_mssql() {
-    incremental_query_filter_edited(SqlEngine::Mssql, false);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn incremental_query_filter_edited_is_refused_twice_oracle() {
-    incremental_query_filter_edited(SqlEngine::Oracle, false);
-}
-
 /// The body of the two other-schema cells; `walk` adds the remedies.
 fn same_table_in_another_schema(walk: bool) {
     let e = SqlEngine::Pg;
     e.alive();
     let (table, _guard) = e.table("mode_transition");
     e.insert(&table, 1..=10, 180, Some(10));
-    let schema = PgSchema(unique_name("mt_schema"));
+    let schema = ScratchSchema::new("mt_schema");
     e.exec(&format!(
-        "CREATE SCHEMA {s}; CREATE TABLE {s}.{table} (LIKE public.{table} INCLUDING ALL); \
+        "CREATE TABLE {s}.{table} (LIKE public.{table} INCLUDING ALL); \
          INSERT INTO {s}.{table} SELECT * FROM public.{table} WHERE id <= 7",
-        s = schema.0
+        s = schema.name
     ));
     let dest = Stages::fresh();
     let (fresh, third) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -1044,11 +1192,11 @@ fn same_table_in_another_schema(walk: bool) {
     rig.run_ok();
     assert_eq!(read_ids(dest.added().path()), (1..=10).collect::<Vec<_>>());
 
-    let elsewhere = format!("{POSTGRES_URL}?options=-csearch_path%3D{}", schema.0);
+    let elsewhere = format!("{}?options=-csearch_path%3D{}", postgres_url(), schema.name);
     if !walk {
         let rig = staged_for(e, rig, &INCREMENTAL_ID, fresh.path()).source_url(&elsewhere);
         let stored = format!("`{table} under the server's own search_path`");
-        let now = format!("`{table} under search_path {}`", schema.0);
+        let now = format!("`{table} under search_path {}`", schema.name);
         return refused_twice_for_the_stream(&rig, fresh.path(), &stored, &now, &read_ids);
     }
     let mut rig = rig.source_url(&elsewhere);
@@ -1064,13 +1212,13 @@ fn same_table_in_another_schema(walk: bool) {
                 |r| r.rebuilt(|r| r.dest_path(third.to_path_buf())),
             ),
             crate::common::Remedy::new(RESTORE, Then::DeliversTheSource, |r| {
-                r.rebuilt(|r| r.source_url(POSTGRES_URL))
+                r.rebuilt(|r| r.source_url(postgres_url()))
             }),
             accept_remedy(&table, || {
                 e.insert(&table, 11..=12, 170, Some(10));
                 e.exec(&format!(
                     "INSERT INTO {}.{table} SELECT * FROM public.{table} WHERE id > 10",
-                    schema.0
+                    schema.name
                 ));
             }),
         ],
@@ -1092,17 +1240,11 @@ fn same_table_in_another_schema(walk: bool) {
     }
     for want in [
         format!("`{table} under the server's own search_path`"),
-        format!("`{table} under search_path {}`", schema.0),
+        format!("`{table} under search_path {}`", schema.name),
     ] {
         assert!(said.contains(&want), "the refusal names {want}:\n{said}");
     }
     assert!(read_ids(third).is_empty(), "a refused run writes nothing");
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn incremental_query_filter_edited_postgres() {
-    incremental_query_filter_edited(SqlEngine::Pg, true);
 }
 
 const STREAM_CODE: &str = "RIVET_STATE_CURSOR_STREAM_MISMATCH";
@@ -1155,7 +1297,7 @@ fn catalog_names(engine: SqlEngine, text: &str) -> String {
 }
 
 /// Sorted ids re-read from every part under `out`, whatever case and integer type the engine gives the column.
-fn delivered_ids(engine: SqlEngine, out: &Path) -> Vec<i64> {
+pub(crate) fn delivered_ids(engine: SqlEngine, out: &Path) -> Vec<i64> {
     use arrow::array::{Array, Int64Array};
     let col = if engine.folds_upper() { "ID" } else { "id" };
     let mut v = Vec::new();
@@ -1298,42 +1440,55 @@ fn stream_query_repoint(engine: SqlEngine) {
     assert_eq!(ids(other_out.path()), (1..=10).collect::<Vec<_>>());
 }
 
-/// Mongo `resume`: export collection `hi` (`_id` 101..=110), then read `lo` (`_id` 1..=10) under the same export name and state.
-fn mongo_stream(shared_name: bool) {
-    require_alive(LiveService::Mongo);
-    let db = unique_name("mt_stream");
-    let m = MongoTest::connect(27017, &db);
+/// MongoDB's parallel reader stores no position: repointed at another collection, the same export reads it whole.
+fn mongo_parallel_repoint(kind: SourceType) {
+    let _mongo = needs::<Mongo>();
+    let (m, db) = mongo_database("mt_parallel");
     m.seed_int_id("lo", 10);
     for i in 101..=110 {
         m.upsert_set("hi", i, "v", "row");
     }
     let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let ids = |dir: &Path| -> Vec<i64> {
-        let mut v: Vec<i64> = dir_parquet_distinct_strings(dir, "_id")
-            .iter()
-            .map(|s| s.parse().expect("an integer _id"))
-            .collect();
-        v.sort();
-        v
-    };
+    let rig = Rig::mongo_batch("hi")
+        .export_named(&unique_name("hi"))
+        .source_url(&mongo_url(kind, &db))
+        .mongo("page_size: 4")
+        .restage("full", &["parallel: 2"])
+        .dest_path(first.path().to_path_buf());
+    rig.run_ok();
+    assert_eq!(mongo_ids(first.path()), (101..=110).collect::<Vec<_>>());
+    let rig = rig.repoint("lo").dest_path(second.path().to_path_buf());
+    rig.run_ok();
+    assert_eq!(mongo_ids(second.path()), (1..=10).collect::<Vec<_>>());
+}
+
+/// Mongo `resume`: export collection `hi` (`_id` 101..=110), then read `lo` (`_id` 1..=10) under the same export name and state.
+fn mongo_stream(kind: SourceType, shared_name: bool) {
+    let _mongo = needs::<Mongo>();
+    let (m, db) = mongo_database("mt_stream");
+    m.seed_int_id("lo", 10);
+    for i in 101..=110 {
+        m.upsert_set("hi", i, "v", "row");
+    }
+    let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let name = unique_name("hi");
     let rig_for = |coll: &str, out: &Path| {
         Rig::mongo_batch(coll)
             .export_named(&name)
-            .source_url(&MongoTest::url(27017, &db))
+            .source_url(&mongo_url(kind, &db))
             .mongo("page_size: 4, resume: true")
             .dest_path(out.to_path_buf())
     };
     let rig = rig_for("hi", first.path());
     rig.run_ok();
-    assert_eq!(ids(first.path()), (101..=110).collect::<Vec<_>>());
+    assert_eq!(mongo_ids(first.path()), (101..=110).collect::<Vec<_>>());
 
     let rig = if shared_name && state_url_under_test().is_some() {
         rig_for("lo", second.path())
     } else {
         rig.repoint("lo").dest_path(second.path().to_path_buf())
     };
-    refused_twice_for_the_stream(&rig, second.path(), "hi", "lo", &ids);
+    refused_twice_for_the_stream(&rig, second.path(), "hi", "lo", &mongo_ids);
 
     let rig = if shared_name {
         rig.export_named(&unique_name("own"))
@@ -1347,144 +1502,7 @@ fn mongo_stream(shared_name: bool) {
         rig
     };
     rig.run_ok();
-    assert_eq!(ids(second.path()), (1..=10).collect::<Vec<_>>());
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mongo"]
-fn resume_repointed_at_another_collection_mongo() {
-    mongo_stream(false);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mongo"]
-fn resume_shared_name_another_collection_mongo() {
-    mongo_stream(true);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn incremental_repointed_at_another_table_mysql() {
-    stream_repoint(SqlEngine::Mysql, INCREMENTAL_ID);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn incremental_repointed_at_another_table_postgres() {
-    stream_repoint(SqlEngine::Pg, INCREMENTAL_ID);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn incremental_repointed_at_another_table_mssql() {
-    stream_repoint(SqlEngine::Mssql, INCREMENTAL_ID);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn incremental_repointed_at_another_table_oracle() {
-    stream_repoint(SqlEngine::Oracle, INCREMENTAL_ID);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn keyset_incremental_repointed_at_another_table_mysql() {
-    stream_repoint(SqlEngine::Mysql, KEYSET_INCREMENTAL_ID);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn keyset_incremental_repointed_at_another_table_postgres() {
-    stream_repoint(SqlEngine::Pg, KEYSET_INCREMENTAL_ID);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn keyset_incremental_repointed_at_another_table_mssql() {
-    stream_repoint(SqlEngine::Mssql, KEYSET_INCREMENTAL_ID);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn keyset_incremental_repointed_at_another_table_oracle() {
-    stream_repoint(SqlEngine::Oracle, KEYSET_INCREMENTAL_ID);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn parallel_keyset_incremental_repointed_at_another_table_mysql() {
-    stream_repoint(SqlEngine::Mysql, PARALLEL_KEYSET_INCREMENTAL_ID);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn parallel_keyset_incremental_repointed_at_another_table_postgres() {
-    stream_repoint(SqlEngine::Pg, PARALLEL_KEYSET_INCREMENTAL_ID);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn parallel_keyset_incremental_repointed_at_another_table_mssql() {
-    stream_repoint(SqlEngine::Mssql, PARALLEL_KEYSET_INCREMENTAL_ID);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn parallel_keyset_incremental_repointed_at_another_table_oracle() {
-    stream_repoint(SqlEngine::Oracle, PARALLEL_KEYSET_INCREMENTAL_ID);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn incremental_shared_name_another_table_mysql() {
-    stream_shared_name(SqlEngine::Mysql, INCREMENTAL_ID);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn incremental_shared_name_another_table_postgres() {
-    stream_shared_name(SqlEngine::Pg, INCREMENTAL_ID);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn incremental_shared_name_another_table_mssql() {
-    stream_shared_name(SqlEngine::Mssql, INCREMENTAL_ID);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn incremental_shared_name_another_table_oracle() {
-    stream_shared_name(SqlEngine::Oracle, INCREMENTAL_ID);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn incremental_query_repointed_at_another_table_mysql() {
-    stream_query_repoint(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn incremental_query_repointed_at_another_table_postgres() {
-    stream_query_repoint(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn incremental_query_repointed_at_another_table_mssql() {
-    stream_query_repoint(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn incremental_query_repointed_at_another_table_oracle() {
-    stream_query_repoint(SqlEngine::Oracle);
+    assert_eq!(mongo_ids(second.path()), (1..=10).collect::<Vec<_>>());
 }
 
 const INTERRUPTED_CODE: &str = "RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH";
@@ -1789,22 +1807,23 @@ fn crashed_run_then_checkpoint_removed(engine: SqlEngine, shape: Checkpointed, r
     );
 }
 
+/// The checkpoint-removed run, finished through the checkpoint the refusal names.
+fn crashed_checkpoint_removed_finish(engine: SqlEngine, shape: Checkpointed) {
+    crashed_run_then_checkpoint_removed(engine, shape, Remedy::FinishTheRun)
+}
+
+/// The checkpoint-removed run, abandoned through the reset the refusal names.
+fn crashed_checkpoint_removed_reset(engine: SqlEngine, shape: Checkpointed) {
+    crashed_run_then_checkpoint_removed(engine, shape, Remedy::Reset)
+}
+
 /// MT10 on MongoDB: a `resume: true` run crashes after its first page, then `resume` is removed.
-fn crashed_resume_then_resume_removed_mongo(remedy: Remedy) {
-    require_alive(LiveService::Mongo);
-    let db = unique_name("mt_resume_off");
-    let m = MongoTest::connect(27017, &db);
+fn crashed_resume_then_resume_removed_mongo(kind: SourceType, remedy: Remedy) {
+    let _mongo = needs::<Mongo>();
+    let (m, db) = mongo_database("mt_resume_off");
     m.seed_int_id("t", 10);
     let (crashed, plain_out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let strings = |dir: &Path, col: &str| dir_parquet_distinct_strings(dir, col);
-    let ids = |dir: &Path| -> Vec<i64> {
-        let mut v: Vec<i64> = strings(dir, "_id")
-            .iter()
-            .map(|s| s.parse().expect("an integer _id"))
-            .collect();
-        v.sort();
-        v
-    };
     let source: Vec<i64> = (1..=10).collect();
     let resumable = |rig: Rig| {
         rig.mongo("page_size: 4, resume: true")
@@ -1819,18 +1838,22 @@ fn crashed_resume_then_resume_removed_mongo(remedy: Remedy) {
 
     let run = resumable(
         Rig::mongo_batch("t")
-            .source_url(&MongoTest::url(27017, &db))
+            .source_url(&mongo_url(kind, &db))
             .export_named(&db),
     );
     let crash = run.run_with_env("RIVET_TEST_PANIC_AT", "after_keyset_page:0");
     assert!(!crash.status.success(), "the first run must crash");
-    assert_eq!(ids(crashed.path()), vec![1, 2, 3, 4], "page 0 landed first");
+    assert_eq!(
+        mongo_ids(crashed.path()),
+        vec![1, 2, 3, 4],
+        "page 0 landed first"
+    );
 
     let plain = unresumable(run);
     for cycle in 1..=2 {
         let o = plain.run();
         let said = String::from_utf8_lossy(&o.stderr).to_string();
-        let got = ids(plain_out.path());
+        let got = mongo_ids(plain_out.path());
         assert!(
             got.is_empty(),
             "cycle {cycle}: the run without `resume` delivered {} of {} source ids ({got:?}) \
@@ -1857,7 +1880,11 @@ fn crashed_resume_then_resume_removed_mongo(remedy: Remedy) {
         Remedy::FinishTheRun => {
             let run = resumable(plain);
             run.run_ok();
-            assert_eq!(ids(crashed.path()), source, "the interrupted run finished");
+            assert_eq!(
+                mongo_ids(crashed.path()),
+                source,
+                "the interrupted run finished"
+            );
             unresumable(run)
         }
         Remedy::Reset => {
@@ -1874,7 +1901,7 @@ fn crashed_resume_then_resume_removed_mongo(remedy: Remedy) {
         m.upsert_set("t", id, "v", "changed");
     }
     plain.run_ok();
-    assert_eq!(ids(plain_out.path()), source);
+    assert_eq!(mongo_ids(plain_out.path()), source);
     let changed = strings(plain_out.path(), "document")
         .iter()
         .filter(|d| d.contains("changed"))
@@ -1887,7 +1914,7 @@ fn crashed_resume_then_resume_removed_mongo(remedy: Remedy) {
 
 /// P-02: config A crashes after chunk 0; config B (same export name, table name and chunk settings, ANOTHER database) must deliver its own rows, twice; A then resumes its own run.
 fn range_chunk_shared_name_another_source(engine: SqlEngine) {
-    engine.alive();
+    engine.alive_with_second_database();
     let other = engine.second_database("chunk_other");
     let (table, _guard) = engine.range_table("chunk_shared");
     engine.insert(&table, 1..=10, 180, Some(10));
@@ -1935,223 +1962,6 @@ fn range_chunk_shared_name_another_source(engine: SqlEngine) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
-fn crashed_keyset_then_incremental_finish_the_run_postgres() {
-    crashed_keyset_then_incremental(SqlEngine::Pg, Remedy::FinishTheRun);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn crashed_keyset_then_incremental_reset_postgres() {
-    crashed_keyset_then_incremental(SqlEngine::Pg, Remedy::Reset);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn crashed_keyset_then_incremental_finish_the_run_mysql() {
-    crashed_keyset_then_incremental(SqlEngine::Mysql, Remedy::FinishTheRun);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn crashed_keyset_then_incremental_reset_mysql() {
-    crashed_keyset_then_incremental(SqlEngine::Mysql, Remedy::Reset);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn crashed_keyset_then_incremental_finish_the_run_mssql() {
-    crashed_keyset_then_incremental(SqlEngine::Mssql, Remedy::FinishTheRun);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn crashed_keyset_then_incremental_reset_mssql() {
-    crashed_keyset_then_incremental(SqlEngine::Mssql, Remedy::Reset);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn crashed_keyset_then_incremental_finish_the_run_oracle() {
-    crashed_keyset_then_incremental(SqlEngine::Oracle, Remedy::FinishTheRun);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn crashed_keyset_then_incremental_reset_oracle() {
-    crashed_keyset_then_incremental(SqlEngine::Oracle, Remedy::Reset);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn range_chunk_shared_name_another_source_postgres() {
-    range_chunk_shared_name_another_source(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn range_chunk_shared_name_another_source_mysql() {
-    range_chunk_shared_name_another_source(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn range_chunk_shared_name_another_source_mssql() {
-    range_chunk_shared_name_another_source(SqlEngine::Mssql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn crashed_range_chunk_then_incremental_finish_the_run_postgres() {
-    crashed_range_chunk_then_incremental(SqlEngine::Pg, Remedy::FinishTheRun);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn crashed_range_chunk_then_incremental_reset_postgres() {
-    crashed_range_chunk_then_incremental(SqlEngine::Pg, Remedy::Reset);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn crashed_range_chunk_then_incremental_finish_the_run_mysql() {
-    crashed_range_chunk_then_incremental(SqlEngine::Mysql, Remedy::FinishTheRun);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn crashed_range_chunk_then_incremental_reset_mysql() {
-    crashed_range_chunk_then_incremental(SqlEngine::Mysql, Remedy::Reset);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn crashed_range_chunk_then_incremental_finish_the_run_mssql() {
-    crashed_range_chunk_then_incremental(SqlEngine::Mssql, Remedy::FinishTheRun);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn crashed_range_chunk_then_incremental_reset_mssql() {
-    crashed_range_chunk_then_incremental(SqlEngine::Mssql, Remedy::Reset);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn crashed_range_chunk_then_checkpoint_removed_finish_the_run_postgres() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Pg, RANGE_CHUNK_RUN, Remedy::FinishTheRun);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn crashed_range_chunk_then_checkpoint_removed_finish_the_run_mysql() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Mysql, RANGE_CHUNK_RUN, Remedy::FinishTheRun);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn crashed_range_chunk_then_checkpoint_removed_finish_the_run_mssql() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Mssql, RANGE_CHUNK_RUN, Remedy::FinishTheRun);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn crashed_range_chunk_then_checkpoint_removed_finish_the_run_oracle() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Oracle, RANGE_CHUNK_RUN, Remedy::FinishTheRun);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn crashed_range_chunk_then_checkpoint_removed_reset_postgres() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Pg, RANGE_CHUNK_RUN, Remedy::Reset);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn crashed_range_chunk_then_checkpoint_removed_reset_mysql() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Mysql, RANGE_CHUNK_RUN, Remedy::Reset);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn crashed_range_chunk_then_checkpoint_removed_reset_mssql() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Mssql, RANGE_CHUNK_RUN, Remedy::Reset);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn crashed_range_chunk_then_checkpoint_removed_reset_oracle() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Oracle, RANGE_CHUNK_RUN, Remedy::Reset);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_postgres()
-{
-    crashed_run_then_checkpoint_removed(SqlEngine::Pg, ONE_CHUNK_RANGE_RUN, Remedy::FinishTheRun);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_mysql() {
-    crashed_run_then_checkpoint_removed(
-        SqlEngine::Mysql,
-        ONE_CHUNK_RANGE_RUN,
-        Remedy::FinishTheRun,
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_mssql() {
-    crashed_run_then_checkpoint_removed(
-        SqlEngine::Mssql,
-        ONE_CHUNK_RANGE_RUN,
-        Remedy::FinishTheRun,
-    );
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_oracle() {
-    crashed_run_then_checkpoint_removed(
-        SqlEngine::Oracle,
-        ONE_CHUNK_RANGE_RUN,
-        Remedy::FinishTheRun,
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_postgres() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Pg, ONE_CHUNK_RANGE_RUN, Remedy::Reset);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_mysql() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Mysql, ONE_CHUNK_RANGE_RUN, Remedy::Reset);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_mssql() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Mssql, ONE_CHUNK_RANGE_RUN, Remedy::Reset);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_oracle() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Oracle, ONE_CHUNK_RANGE_RUN, Remedy::Reset);
-}
-
-#[test]
 #[ignore = "live: requires docker compose mysql"]
 fn a_one_chunk_auto_keyset_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_mysql()
  {
@@ -2168,352 +1978,1567 @@ fn a_one_chunk_auto_keyset_run_without_its_checkpoint_is_refused_as_its_own_mode
     crashed_run_then_checkpoint_removed(SqlEngine::Mysql, ONE_CHUNK_AUTO_KEYSET_RUN, Remedy::Reset);
 }
 
+/// The edited filter, refused twice, with every named remedy walked.
+fn incremental_query_filter_edited(e: SqlEngine) {
+    edited_query_filter(e, true)
+}
+
+/// The edited filter, refused twice, with no remedy walked.
+fn incremental_query_filter_edited_is_refused_twice(e: SqlEngine) {
+    edited_query_filter(e, false)
+}
+
+/// An incremental export repointed at another table.
+fn incremental_repointed_at_another_table(e: SqlEngine) {
+    stream_repoint(e, INCREMENTAL_ID)
+}
+
+/// A keyset_incremental export repointed at another table; on MongoDB a `resume` export at another collection.
+fn keyset_incremental_repointed_at_another_table(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Mongo => mongo_stream(kind, false),
+        LiveSource::Sql(e) => stream_repoint(e, KEYSET_INCREMENTAL_ID),
+    }
+}
+
+/// A parallel keyset_incremental export repointed at another table; on MongoDB the parallel reader stores no position, so another collection is read whole.
+fn parallel_keyset_incremental_repointed_at_another_table(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Mongo => mongo_parallel_repoint(kind),
+        LiveSource::Sql(e) => stream_repoint(e, PARALLEL_KEYSET_INCREMENTAL_ID),
+    }
+}
+
+/// Two configs share an export name over two tables; on MongoDB over two collections.
+fn incremental_shared_name_another_table(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Mongo => mongo_stream(kind, true),
+        LiveSource::Sql(e) => stream_shared_name(e, INCREMENTAL_ID),
+    }
+}
+
+/// A crashed keyset run met by incremental, then finished.
+fn crashed_keyset_then_incremental_finish_the_run(e: SqlEngine) {
+    crashed_keyset_then_incremental(e, Remedy::FinishTheRun)
+}
+
+/// A crashed keyset run met by incremental, then reset.
+fn crashed_keyset_then_incremental_reset(e: SqlEngine) {
+    crashed_keyset_then_incremental(e, Remedy::Reset)
+}
+
+/// A crashed range-chunk run met by incremental, then finished.
+fn crashed_range_chunk_then_incremental_finish_the_run(e: SqlEngine) {
+    crashed_range_chunk_then_incremental(e, Remedy::FinishTheRun)
+}
+
+/// A crashed range-chunk run met by incremental, then reset.
+fn crashed_range_chunk_then_incremental_reset(e: SqlEngine) {
+    crashed_range_chunk_then_incremental(e, Remedy::Reset)
+}
+
+/// A crashed range-chunk run without its checkpoint, then finished.
+fn crashed_range_chunk_then_checkpoint_removed_finish_the_run(e: SqlEngine) {
+    crashed_checkpoint_removed_finish(e, RANGE_CHUNK_RUN)
+}
+
+/// A crashed range-chunk run without its checkpoint, then reset.
+fn crashed_range_chunk_then_checkpoint_removed_reset(e: SqlEngine) {
+    crashed_checkpoint_removed_reset(e, RANGE_CHUNK_RUN)
+}
+
+/// The same over a table that fits in one chunk, then finished.
+fn one_chunk_range_run_without_its_checkpoint_finished(e: SqlEngine) {
+    crashed_checkpoint_removed_finish(e, ONE_CHUNK_RANGE_RUN)
+}
+
+/// The same over a table that fits in one chunk, then reset.
+fn one_chunk_range_run_without_its_checkpoint_reset(e: SqlEngine) {
+    crashed_checkpoint_removed_reset(e, ONE_CHUNK_RANGE_RUN)
+}
+
+/// A crashed keyset run without its checkpoint (MongoDB: without `resume`), then finished.
+fn crashed_keyset_then_checkpoint_removed_finish_the_run(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Mongo => crashed_resume_then_resume_removed_mongo(kind, Remedy::FinishTheRun),
+        LiveSource::Sql(e) => crashed_checkpoint_removed_finish(e, KEYSET_RUN),
+    }
+}
+
+/// A crashed keyset run without its checkpoint (MongoDB: without `resume`), then reset.
+fn crashed_keyset_then_checkpoint_removed_reset(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Mongo => crashed_resume_then_resume_removed_mongo(kind, Remedy::Reset),
+        LiveSource::Sql(e) => crashed_checkpoint_removed_reset(e, KEYSET_RUN),
+    }
+}
+
+/// A crashed parallel keyset run without its checkpoint, then finished.
+fn crashed_parallel_keyset_then_checkpoint_removed_finish_the_run(e: SqlEngine) {
+    crashed_checkpoint_removed_finish(e, PARALLEL_KEYSET_RUN)
+}
+
+/// A crashed parallel keyset run without its checkpoint, then reset.
+fn crashed_parallel_keyset_then_checkpoint_removed_reset(e: SqlEngine) {
+    crashed_checkpoint_removed_reset(e, PARALLEL_KEYSET_RUN)
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
 #[test]
-#[ignore = "live: requires docker compose postgres"]
-fn crashed_keyset_then_checkpoint_removed_finish_the_run_postgres() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Pg, KEYSET_RUN, Remedy::FinishTheRun);
+#[ignore = "live: requires docker compose stand"]
+fn full_then_incremental_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    full_then_incremental(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
-fn crashed_keyset_then_checkpoint_removed_finish_the_run_mysql() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Mysql, KEYSET_RUN, Remedy::FinishTheRun);
+#[ignore = "live: requires docker compose stand"]
+fn full_then_incremental_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    full_then_incremental(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
-fn crashed_keyset_then_checkpoint_removed_finish_the_run_mssql() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Mssql, KEYSET_RUN, Remedy::FinishTheRun);
+#[ignore = "live: requires docker compose stand"]
+fn full_then_incremental_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    full_then_incremental(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
-fn crashed_keyset_then_checkpoint_removed_finish_the_run_oracle() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Oracle, KEYSET_RUN, Remedy::FinishTheRun);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn crashed_keyset_then_checkpoint_removed_reset_postgres() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Pg, KEYSET_RUN, Remedy::Reset);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn crashed_keyset_then_checkpoint_removed_reset_mysql() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Mysql, KEYSET_RUN, Remedy::Reset);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn crashed_keyset_then_checkpoint_removed_reset_mssql() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Mssql, KEYSET_RUN, Remedy::Reset);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn crashed_keyset_then_checkpoint_removed_reset_oracle() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Oracle, KEYSET_RUN, Remedy::Reset);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn crashed_parallel_keyset_then_checkpoint_removed_finish_the_run_postgres() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Pg, PARALLEL_KEYSET_RUN, Remedy::FinishTheRun);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn crashed_parallel_keyset_then_checkpoint_removed_finish_the_run_mysql() {
-    crashed_run_then_checkpoint_removed(
-        SqlEngine::Mysql,
-        PARALLEL_KEYSET_RUN,
-        Remedy::FinishTheRun,
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn crashed_parallel_keyset_then_checkpoint_removed_finish_the_run_mssql() {
-    crashed_run_then_checkpoint_removed(
-        SqlEngine::Mssql,
-        PARALLEL_KEYSET_RUN,
-        Remedy::FinishTheRun,
-    );
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn crashed_parallel_keyset_then_checkpoint_removed_finish_the_run_oracle() {
-    crashed_run_then_checkpoint_removed(
-        SqlEngine::Oracle,
-        PARALLEL_KEYSET_RUN,
-        Remedy::FinishTheRun,
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn crashed_parallel_keyset_then_checkpoint_removed_reset_postgres() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Pg, PARALLEL_KEYSET_RUN, Remedy::Reset);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn crashed_parallel_keyset_then_checkpoint_removed_reset_mysql() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Mysql, PARALLEL_KEYSET_RUN, Remedy::Reset);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn crashed_parallel_keyset_then_checkpoint_removed_reset_mssql() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Mssql, PARALLEL_KEYSET_RUN, Remedy::Reset);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn crashed_parallel_keyset_then_checkpoint_removed_reset_oracle() {
-    crashed_run_then_checkpoint_removed(SqlEngine::Oracle, PARALLEL_KEYSET_RUN, Remedy::Reset);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mongo"]
-fn crashed_resume_then_resume_removed_finish_the_run_mongo() {
-    crashed_resume_then_resume_removed_mongo(Remedy::FinishTheRun);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mongo"]
-fn crashed_resume_then_resume_removed_reset_mongo() {
-    crashed_resume_then_resume_removed_mongo(Remedy::Reset);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn full_then_incremental_oracle() {
-    full_then_incremental(SqlEngine::Oracle);
+    let _driven = Driven::stack(SourceType::Oracle);
+    full_then_incremental(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn full_then_incremental_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    full_then_incremental(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn time_window_then_incremental_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    time_window_then_incremental(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn time_window_then_incremental_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    time_window_then_incremental(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn time_window_then_incremental_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    time_window_then_incremental(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn time_window_then_incremental_oracle() {
-    time_window_then_incremental(SqlEngine::Oracle);
+    let _driven = Driven::stack(SourceType::Oracle);
+    time_window_then_incremental(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_chunked_then_incremental_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    range_chunked_then_incremental(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_chunked_then_incremental_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    range_chunked_then_incremental(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_chunked_then_incremental_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    range_chunked_then_incremental(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn range_chunked_then_incremental_oracle() {
-    range_chunked_then_incremental(SqlEngine::Oracle);
+    let _driven = Driven::stack(SourceType::Oracle);
+    range_chunked_then_incremental(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_then_incremental_same_key_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    keyset_then_incremental_same_key(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_then_incremental_same_key_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    keyset_then_incremental_same_key(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_then_incremental_same_key_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    keyset_then_incremental_same_key(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_then_incremental_same_key_oracle() {
-    keyset_then_incremental_same_key(SqlEngine::Oracle);
+    let _driven = Driven::stack(SourceType::Oracle);
+    keyset_then_incremental_same_key(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_then_incremental_same_key_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    keyset_then_incremental_same_key(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_checkpoint_then_incremental_same_key_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    keyset_checkpoint_then_incremental_same_key(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_checkpoint_then_incremental_same_key_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    keyset_checkpoint_then_incremental_same_key(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_checkpoint_then_incremental_same_key_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    keyset_checkpoint_then_incremental_same_key(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_checkpoint_then_incremental_same_key_oracle() {
-    keyset_checkpoint_then_incremental_same_key(SqlEngine::Oracle);
+    let _driven = Driven::stack(SourceType::Oracle);
+    keyset_checkpoint_then_incremental_same_key(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_then_incremental_same_key_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    parallel_keyset_then_incremental_same_key(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_then_incremental_same_key_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    parallel_keyset_then_incremental_same_key(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_then_incremental_same_key_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    parallel_keyset_then_incremental_same_key(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_then_incremental_same_key_oracle() {
-    parallel_keyset_then_incremental_same_key(SqlEngine::Oracle);
+    let _driven = Driven::stack(SourceType::Oracle);
+    parallel_keyset_then_incremental_same_key(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_then_incremental_same_key_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    parallel_keyset_then_incremental_same_key(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_then_incremental_other_column_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    keyset_then_incremental_other_column(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_then_incremental_other_column_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    keyset_then_incremental_other_column(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_then_incremental_other_column_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    keyset_then_incremental_other_column(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_then_incremental_other_column_oracle() {
-    keyset_then_incremental_other_column(SqlEngine::Oracle);
+    let _driven = Driven::stack(SourceType::Oracle);
+    keyset_then_incremental_other_column(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_incremental_key_change_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    keyset_incremental_key_change(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_incremental_key_change_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    keyset_incremental_key_change(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_incremental_key_change_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    keyset_incremental_key_change(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_incremental_key_change_oracle() {
-    keyset_incremental_key_change(SqlEngine::Oracle);
+    let _driven = Driven::stack(SourceType::Oracle);
+    keyset_incremental_key_change(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_then_keyset_incremental_same_key_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_then_keyset_incremental_same_key(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_then_keyset_incremental_same_key_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_then_keyset_incremental_same_key(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_then_keyset_incremental_same_key_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_then_keyset_incremental_same_key(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_then_keyset_incremental_same_key_oracle() {
-    incremental_then_keyset_incremental_same_key(SqlEngine::Oracle);
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_then_keyset_incremental_same_key(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_cursor_change_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_cursor_change(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_cursor_change_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_cursor_change(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_cursor_change_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_cursor_change(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_cursor_change_oracle() {
-    incremental_cursor_change(SqlEngine::Oracle);
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_cursor_change(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_single_to_coalesce_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_single_to_coalesce(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_single_to_coalesce_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_single_to_coalesce(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_single_to_coalesce_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_single_to_coalesce(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_single_to_coalesce_oracle() {
-    incremental_single_to_coalesce(SqlEngine::Oracle);
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_single_to_coalesce(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_adding_settle_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_adding_settle(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_adding_settle_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_adding_settle(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_adding_settle_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_adding_settle(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_adding_settle_oracle() {
-    incremental_adding_settle(SqlEngine::Oracle);
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_adding_settle(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn legacy_keyset_state_then_other_column_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    legacy_keyset_state_then_other_column(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn legacy_keyset_state_then_other_column_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    legacy_keyset_state_then_other_column(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn legacy_keyset_state_then_other_column_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    legacy_keyset_state_then_other_column(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn legacy_keyset_state_then_other_column_oracle() {
-    legacy_keyset_state_then_other_column(SqlEngine::Oracle);
+    let _driven = Driven::stack(SourceType::Oracle);
+    legacy_keyset_state_then_other_column(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn legacy_incremental_state_then_other_column_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    legacy_incremental_state_then_other_column(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn legacy_incremental_state_then_other_column_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    legacy_incremental_state_then_other_column(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn legacy_incremental_state_then_other_column_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    legacy_incremental_state_then_other_column(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn legacy_incremental_state_then_other_column_oracle() {
-    legacy_incremental_state_then_other_column(SqlEngine::Oracle);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn crashed_range_chunk_then_incremental_finish_the_run_oracle() {
-    crashed_range_chunk_then_incremental(SqlEngine::Oracle, Remedy::FinishTheRun);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn crashed_range_chunk_then_incremental_reset_oracle() {
-    crashed_range_chunk_then_incremental(SqlEngine::Oracle, Remedy::Reset);
+    let _driven = Driven::stack(SourceType::Oracle);
+    legacy_incremental_state_then_other_column(sql(SourceType::Oracle))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
+fn resumed_parallel_keyset_then_incremental_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    resumed_parallel_keyset_then_incremental(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn resumed_parallel_keyset_then_incremental_mysql() {
-    resumed_parallel_keyset_then_incremental(SqlEngine::Mysql);
+    let _driven = Driven::stack(SourceType::Mysql);
+    resumed_parallel_keyset_then_incremental(sql(SourceType::Mysql))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn resumed_parallel_keyset_then_incremental_mssql() {
-    resumed_parallel_keyset_then_incremental(SqlEngine::Mssql);
+    let _driven = Driven::stack(SourceType::Mssql);
+    resumed_parallel_keyset_then_incremental(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn resumed_parallel_keyset_then_incremental_oracle() {
-    resumed_parallel_keyset_then_incremental(SqlEngine::Oracle);
+    let _driven = Driven::stack(SourceType::Oracle);
+    resumed_parallel_keyset_then_incremental(sql(SourceType::Oracle))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
+fn source_url_without_its_default_port_continues_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    source_url_without_its_default_port_continues(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn source_url_without_its_default_port_continues_mysql() {
-    source_url_without_its_default_port_continues(SqlEngine::Mysql);
+    let _driven = Driven::stack(SourceType::Mysql);
+    source_url_without_its_default_port_continues(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn source_url_without_its_default_port_continues_mssql() {
-    source_url_without_its_default_port_continues(SqlEngine::Mssql);
+    let _driven = Driven::stack(SourceType::Mssql);
+    source_url_without_its_default_port_continues(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn source_url_without_its_default_port_continues_oracle() {
-    source_url_without_its_default_port_continues(SqlEngine::Oracle);
+    let _driven = Driven::stack(SourceType::Oracle);
+    source_url_without_its_default_port_continues(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
+fn source_url_without_its_default_port_continues_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    source_url_without_its_default_port_continues(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_source_credentials_changed_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_source_credentials_changed(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_source_credentials_changed_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_source_credentials_changed(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_source_credentials_changed_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_source_credentials_changed(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_source_credentials_changed_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_source_credentials_changed(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_password_holding_a_property_keeps_two_servers_apart_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_password_holding_a_property_keeps_two_servers_apart(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_password_holding_a_property_keeps_two_servers_apart_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_password_holding_a_property_keeps_two_servers_apart(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_password_holding_a_property_keeps_two_servers_apart_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_password_holding_a_property_keeps_two_servers_apart(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_password_holding_a_property_keeps_two_servers_apart_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_password_holding_a_property_keeps_two_servers_apart(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_source_url_moved_between_slots_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_source_url_moved_between_slots(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_source_url_moved_between_slots_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_source_url_moved_between_slots(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_source_url_moved_between_slots_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_source_url_moved_between_slots(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_source_url_moved_between_slots_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_source_url_moved_between_slots(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn chunked_over_an_empty_then_one_row_table_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    chunked_over_an_empty_then_one_row_table(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn chunked_over_an_empty_then_one_row_table_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    chunked_over_an_empty_then_one_row_table(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn chunked_over_an_empty_then_one_row_table_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    chunked_over_an_empty_then_one_row_table(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn chunked_over_an_empty_then_one_row_table_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    chunked_over_an_empty_then_one_row_table(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_first_run_over_an_empty_table_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_first_run_over_an_empty_table(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_first_run_over_an_empty_table_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_first_run_over_an_empty_table(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_first_run_over_an_empty_table_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_first_run_over_an_empty_table(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_first_run_over_an_empty_table_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_first_run_over_an_empty_table(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_one_export_run_alone_then_all_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_one_export_run_alone_then_all(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_one_export_run_alone_then_all_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_one_export_run_alone_then_all(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_one_export_run_alone_then_all_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_one_export_run_alone_then_all(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_one_export_run_alone_then_all_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_one_export_run_alone_then_all(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_query_filter_edited_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_query_filter_edited(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_query_filter_edited_mysql() {
-    incremental_query_filter_edited(SqlEngine::Mysql, true);
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_query_filter_edited(sql(SourceType::Mysql))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_query_filter_edited_mssql() {
-    incremental_query_filter_edited(SqlEngine::Mssql, true);
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_query_filter_edited(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_query_filter_edited_oracle() {
-    incremental_query_filter_edited(SqlEngine::Oracle, true);
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_query_filter_edited(sql(SourceType::Oracle))
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_query_filter_edited_is_refused_twice_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_query_filter_edited_is_refused_twice(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_query_filter_edited_is_refused_twice_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_query_filter_edited_is_refused_twice(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_query_filter_edited_is_refused_twice_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_query_filter_edited_is_refused_twice(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_query_filter_edited_is_refused_twice_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_query_filter_edited_is_refused_twice(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_query_cosmetic_edit_is_refused_until_accepted_postgres() {
-    incremental_query_cosmetic_edit_is_refused_until_accepted(SqlEngine::Pg);
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_query_cosmetic_edit_is_refused_until_accepted(sql(SourceType::Postgres))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_query_cosmetic_edit_is_refused_until_accepted_mysql() {
-    incremental_query_cosmetic_edit_is_refused_until_accepted(SqlEngine::Mysql);
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_query_cosmetic_edit_is_refused_until_accepted(sql(SourceType::Mysql))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_query_cosmetic_edit_is_refused_until_accepted_mssql() {
-    incremental_query_cosmetic_edit_is_refused_until_accepted(SqlEngine::Mssql);
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_query_cosmetic_edit_is_refused_until_accepted(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_query_cosmetic_edit_is_refused_until_accepted_oracle() {
-    incremental_query_cosmetic_edit_is_refused_until_accepted(SqlEngine::Oracle);
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_query_cosmetic_edit_is_refused_until_accepted(sql(SourceType::Oracle))
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_query_param_value_changes_between_runs_postgres() {
-    incremental_query_param_value_changes_between_runs(SqlEngine::Pg);
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_query_param_value_changes_between_runs(sql(SourceType::Postgres))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_query_param_value_changes_between_runs_mysql() {
-    incremental_query_param_value_changes_between_runs(SqlEngine::Mysql);
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_query_param_value_changes_between_runs(sql(SourceType::Mysql))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_query_param_value_changes_between_runs_mssql() {
-    incremental_query_param_value_changes_between_runs(SqlEngine::Mssql);
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_query_param_value_changes_between_runs(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_query_param_value_changes_between_runs_oracle() {
-    incremental_query_param_value_changes_between_runs(SqlEngine::Oracle);
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_query_param_value_changes_between_runs(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_login_picks_another_schema_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_login_picks_another_schema(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_login_picks_another_schema_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_login_picks_another_schema(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_login_picks_another_schema_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_login_picks_another_schema(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_login_picks_another_schema_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_login_picks_another_schema(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_login_picks_another_schema_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_interrupted_run_login_picks_another_schema(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_login_picks_another_schema_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_interrupted_run_login_picks_another_schema(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_login_picks_another_schema_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_interrupted_run_login_picks_another_schema(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_login_picks_another_schema_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_interrupted_run_login_picks_another_schema(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_table_dropped_and_created_again_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_table_dropped_and_created_again(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_table_dropped_and_created_again_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_table_dropped_and_created_again(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_table_dropped_and_created_again_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_table_dropped_and_created_again(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_table_dropped_and_created_again_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_table_dropped_and_created_again(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_table_created_again_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_interrupted_run_table_created_again(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_table_created_again_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_interrupted_run_table_created_again(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_table_created_again_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_interrupted_run_table_created_again(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_table_created_again_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_interrupted_run_table_created_again(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_repointed_at_another_table_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_repointed_at_another_table(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_repointed_at_another_table_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_repointed_at_another_table(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_repointed_at_another_table_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_repointed_at_another_table(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_repointed_at_another_table_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_repointed_at_another_table(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_query_repointed_at_another_table_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    stream_query_repoint(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_query_repointed_at_another_table_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    stream_query_repoint(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_query_repointed_at_another_table_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    stream_query_repoint(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_query_repointed_at_another_table_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    stream_query_repoint(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_incremental_repointed_at_another_table_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    keyset_incremental_repointed_at_another_table(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_incremental_repointed_at_another_table_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    keyset_incremental_repointed_at_another_table(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_incremental_repointed_at_another_table_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    keyset_incremental_repointed_at_another_table(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_incremental_repointed_at_another_table_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    keyset_incremental_repointed_at_another_table(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_incremental_repointed_at_another_table_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    keyset_incremental_repointed_at_another_table(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_incremental_repointed_at_another_table_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    parallel_keyset_incremental_repointed_at_another_table(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_incremental_repointed_at_another_table_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    parallel_keyset_incremental_repointed_at_another_table(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_incremental_repointed_at_another_table_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    parallel_keyset_incremental_repointed_at_another_table(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_incremental_repointed_at_another_table_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    parallel_keyset_incremental_repointed_at_another_table(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_incremental_repointed_at_another_table_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    parallel_keyset_incremental_repointed_at_another_table(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_shared_name_another_table_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_shared_name_another_table(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_shared_name_another_table_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_shared_name_another_table(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_shared_name_another_table_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_shared_name_another_table(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_shared_name_another_table_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_shared_name_another_table(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_shared_name_another_table_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    incremental_shared_name_another_table(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_keyset_then_incremental_finish_the_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    crashed_keyset_then_incremental_finish_the_run(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_keyset_then_incremental_finish_the_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    crashed_keyset_then_incremental_finish_the_run(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_keyset_then_incremental_finish_the_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    crashed_keyset_then_incremental_finish_the_run(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_keyset_then_incremental_finish_the_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    crashed_keyset_then_incremental_finish_the_run(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_keyset_then_incremental_reset_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    crashed_keyset_then_incremental_reset(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_keyset_then_incremental_reset_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    crashed_keyset_then_incremental_reset(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_keyset_then_incremental_reset_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    crashed_keyset_then_incremental_reset(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_keyset_then_incremental_reset_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    crashed_keyset_then_incremental_reset(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_range_chunk_then_incremental_finish_the_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    crashed_range_chunk_then_incremental_finish_the_run(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_range_chunk_then_incremental_finish_the_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    crashed_range_chunk_then_incremental_finish_the_run(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_range_chunk_then_incremental_finish_the_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    crashed_range_chunk_then_incremental_finish_the_run(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_range_chunk_then_incremental_finish_the_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    crashed_range_chunk_then_incremental_finish_the_run(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_range_chunk_then_incremental_reset_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    crashed_range_chunk_then_incremental_reset(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_range_chunk_then_incremental_reset_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    crashed_range_chunk_then_incremental_reset(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_range_chunk_then_incremental_reset_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    crashed_range_chunk_then_incremental_reset(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_range_chunk_then_incremental_reset_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    crashed_range_chunk_then_incremental_reset(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_range_chunk_then_checkpoint_removed_finish_the_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    crashed_range_chunk_then_checkpoint_removed_finish_the_run(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_range_chunk_then_checkpoint_removed_finish_the_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    crashed_range_chunk_then_checkpoint_removed_finish_the_run(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_range_chunk_then_checkpoint_removed_finish_the_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    crashed_range_chunk_then_checkpoint_removed_finish_the_run(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_range_chunk_then_checkpoint_removed_finish_the_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    crashed_range_chunk_then_checkpoint_removed_finish_the_run(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_range_chunk_then_checkpoint_removed_reset_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    crashed_range_chunk_then_checkpoint_removed_reset(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_range_chunk_then_checkpoint_removed_reset_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    crashed_range_chunk_then_checkpoint_removed_reset(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_range_chunk_then_checkpoint_removed_reset_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    crashed_range_chunk_then_checkpoint_removed_reset(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_range_chunk_then_checkpoint_removed_reset_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    crashed_range_chunk_then_checkpoint_removed_reset(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_postgres()
+{
+    let _driven = Driven::stack(SourceType::Postgres);
+    one_chunk_range_run_without_its_checkpoint_finished(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    one_chunk_range_run_without_its_checkpoint_finished(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    one_chunk_range_run_without_its_checkpoint_finished(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    one_chunk_range_run_without_its_checkpoint_finished(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    one_chunk_range_run_without_its_checkpoint_reset(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    one_chunk_range_run_without_its_checkpoint_reset(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    one_chunk_range_run_without_its_checkpoint_reset(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    one_chunk_range_run_without_its_checkpoint_reset(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_keyset_then_checkpoint_removed_finish_the_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    crashed_keyset_then_checkpoint_removed_finish_the_run(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_keyset_then_checkpoint_removed_finish_the_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    crashed_keyset_then_checkpoint_removed_finish_the_run(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_keyset_then_checkpoint_removed_finish_the_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    crashed_keyset_then_checkpoint_removed_finish_the_run(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_keyset_then_checkpoint_removed_finish_the_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    crashed_keyset_then_checkpoint_removed_finish_the_run(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_keyset_then_checkpoint_removed_finish_the_run_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    crashed_keyset_then_checkpoint_removed_finish_the_run(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_keyset_then_checkpoint_removed_reset_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    crashed_keyset_then_checkpoint_removed_reset(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_keyset_then_checkpoint_removed_reset_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    crashed_keyset_then_checkpoint_removed_reset(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_keyset_then_checkpoint_removed_reset_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    crashed_keyset_then_checkpoint_removed_reset(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_keyset_then_checkpoint_removed_reset_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    crashed_keyset_then_checkpoint_removed_reset(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_keyset_then_checkpoint_removed_reset_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    crashed_keyset_then_checkpoint_removed_reset(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_parallel_keyset_then_checkpoint_removed_finish_the_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    crashed_parallel_keyset_then_checkpoint_removed_finish_the_run(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_parallel_keyset_then_checkpoint_removed_finish_the_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    crashed_parallel_keyset_then_checkpoint_removed_finish_the_run(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_parallel_keyset_then_checkpoint_removed_finish_the_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    crashed_parallel_keyset_then_checkpoint_removed_finish_the_run(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_parallel_keyset_then_checkpoint_removed_finish_the_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    crashed_parallel_keyset_then_checkpoint_removed_finish_the_run(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_parallel_keyset_then_checkpoint_removed_reset_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    crashed_parallel_keyset_then_checkpoint_removed_reset(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_parallel_keyset_then_checkpoint_removed_reset_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    crashed_parallel_keyset_then_checkpoint_removed_reset(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_parallel_keyset_then_checkpoint_removed_reset_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    crashed_parallel_keyset_then_checkpoint_removed_reset(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn crashed_parallel_keyset_then_checkpoint_removed_reset_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    crashed_parallel_keyset_then_checkpoint_removed_reset(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_chunk_shared_name_another_source_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    range_chunk_shared_name_another_source(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_chunk_shared_name_another_source_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    range_chunk_shared_name_another_source(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_chunk_shared_name_another_source_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    range_chunk_shared_name_another_source(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live+gate-only: requires the oracle-latin1 service"]
 fn range_chunk_shared_name_another_source_oracle() {
-    range_chunk_shared_name_another_source(SqlEngine::Oracle);
+    let _driven = Driven::gate_only(SourceType::Oracle);
+    range_chunk_shared_name_another_source(sql(SourceType::Oracle))
 }
+
+// @generated end

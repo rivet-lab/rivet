@@ -110,10 +110,13 @@ RIVET=./target/debug/rivet python3 -m dev.pytools.docgen
 # stage only what was regenerated, by name: `git add -u docs` also staged hand edits made after the scans (#1099 S12)
 git add schemas/rivet.schema.json schemas/latest/rivet.schema.json $(python3 -m dev.pytools.docgen --list)
 
+echo "pre-commit: the layer bans of deny.toml are what the layer table generates"
+python3 -m dev.pytools.layer_bans --check
+
 # Dependency gate: cargo-deny check (deny.toml); skipped when the tool is missing, CI still enforces it.
 echo "pre-commit: cargo deny check"
 if command -v cargo-deny >/dev/null 2>&1; then
-    cargo deny check
+    cargo deny --workspace check
 else
     echo "pre-commit: cargo-deny not installed — skipping locally (CI still enforces it)."
     echo "           install once with: cargo install cargo-deny --locked"

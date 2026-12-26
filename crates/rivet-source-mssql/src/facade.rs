@@ -1,0 +1,10 @@
+//! The public surface of rivet-source-mssql: every item named outside the crate, by module path.
+
+pub mod mssql {
+    pub use crate::mssql::{
+        MssqlEngine, MssqlProxyKind, MssqlSource, finer_than_microsecond_columns, single_int_pk_sql,
+    };
+    pub mod cdc {
+        pub use crate::mssql::cdc::source_object_of_capture_instance;
+    }
+}

@@ -10,6 +10,7 @@
 //! Requires the full docker stack + `uv` (the sweeps read through the uv-pinned duckdb
 //! package; batch: postgres/mysql/mssql; CDC: the `cdc` profile with `rivet` seeded on mssql-cdc).
 
+use crate::common::need::*;
 use std::process::Command;
 
 /// Run one sweep as `uv run python -m <module> source-parity`, on the uv-pinned duckdb.
@@ -51,8 +52,13 @@ fn run_sweep(module: &str) {
          (silent corruption):\n{stdout}"
     );
     assert!(
+        !stdout.contains("rivet run FAILED (exit") && !stderr.contains("RIVET-RUN-FAILED"),
+        "source-parity sweep: a rivet run failed, so the values it should have delivered were not compared \
+         (a failed run, not a value divergence):\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}"
+    );
+    assert!(
         out.status.success(),
-        "source-parity sweep failed (exit {:?}) — corruption or a setup error:\n\
+        "source-parity sweep failed (exit {:?}) — a setup error:\n\
          --- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
         out.status.code()
     );
@@ -61,11 +67,13 @@ fn run_sweep(module: &str) {
 #[test]
 #[ignore = "live: full docker stack (batch engines) + uv"]
 fn source_parity_batch_matches_source_independently() {
+    needs::<(Postgres, Mysql, Mssql)>();
     run_sweep("dev.pytools.sweep");
 }
 
 #[test]
 #[ignore = "live: cdc docker profile + uv"]
 fn source_parity_cdc_matches_source_independently() {
+    needs::<(PostgresCdc, MysqlCdc, InTurn<MssqlCdc>)>();
     run_sweep("dev.pytools.cdc_soak");
 }

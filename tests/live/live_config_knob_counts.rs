@@ -6,6 +6,7 @@
 //! Oracles: the exit and `Error:` line of the real binary, and the ids the destination holds against the
 //! ids the source holds.
 
+use crate::common::need::*;
 use crate::common::*;
 use arrow::array::{Array, AsArray};
 use arrow::datatypes::{DataType, Decimal128Type, Int64Type};
@@ -58,16 +59,21 @@ fn delivered_ids(dir: &std::path::Path) -> Vec<i64> {
             .position(|f| f.name().eq_ignore_ascii_case("id"))
             .expect("an id column");
         let column = batch.column(at);
-        match column.data_type() {
-            DataType::Int64 => ids.extend(column.as_primitive::<Int64Type>().iter().flatten()),
-            DataType::Decimal128(_, 0) => ids.extend(
-                column
-                    .as_primitive::<Decimal128Type>()
-                    .iter()
-                    .flatten()
-                    .map(|v| v as i64),
-            ),
-            other => panic!("the id column is {other:?}"),
+        {
+            let other = column.data_type();
+            if let DataType::Int64 = other {
+                ids.extend(column.as_primitive::<Int64Type>().iter().flatten())
+            } else if let DataType::Decimal128(_, 0) = other {
+                ids.extend(
+                    column
+                        .as_primitive::<Decimal128Type>()
+                        .iter()
+                        .flatten()
+                        .map(|v| i64::try_from(v).unwrap()),
+                )
+            } else {
+                panic!("the id column is {other:?}")
+            }
         }
     }
     ids.sort();
@@ -392,74 +398,80 @@ fn cdc_rollover_in_the_config_is_unchanged(scenario: CdcScenario) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_rollover_zero_is_refused_on_the_flag_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     cdc_rollover_zero_is_refused_on_the_flag(pg_stream(plain));
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_rollover_zero_is_refused_on_the_flag_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     cdc_rollover_zero_is_refused_on_the_flag(mysql_stream(plain));
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_rollover_zero_is_refused_on_the_flag_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     cdc_rollover_zero_is_refused_on_the_flag(mssql_stream(plain));
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_rollover_zero_is_refused_on_the_flag_mongo() {
+    let _mongo_rs = needs::<MongoRs>();
     cdc_rollover_zero_is_refused_on_the_flag(mongo_stream(plain));
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle (LogMiner)"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_rollover_zero_is_refused_on_the_flag_oracle() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     cdc_rollover_zero_is_refused_on_the_flag(oracle_stream(plain));
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_rollover_in_the_config_is_unchanged_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     cdc_rollover_in_the_config_is_unchanged(pg_stream(rollover_zero));
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_rollover_in_the_config_is_unchanged_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     cdc_rollover_in_the_config_is_unchanged(mysql_stream(rollover_zero));
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_rollover_in_the_config_is_unchanged_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     cdc_rollover_in_the_config_is_unchanged(mssql_stream(rollover_zero));
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_rollover_in_the_config_is_unchanged_mongo() {
+    let _mongo_rs = needs::<MongoRs>();
     cdc_rollover_in_the_config_is_unchanged(mongo_stream(rollover_zero));
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle (LogMiner)"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_rollover_in_the_config_is_unchanged_oracle() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     cdc_rollover_in_the_config_is_unchanged(oracle_stream(rollover_zero));
 }
 
 /// A fresh database on the replica-set MongoDB holding `n` int-`_id` documents in `t`: its URL, handle and drop guard.
 fn mongo_collection(tag: &str, n: i64) -> (String, MongoTest, MongoDbGuard) {
-    require_alive(LiveService::MongoRs);
+    let _mongo = needs::<MongoRs>();
     let port = mongo_rs_port();
     let db = unique_name(tag);
     let guard = MongoDbGuard {
@@ -472,7 +484,7 @@ fn mongo_collection(tag: &str, n: i64) -> (String, MongoTest, MongoDbGuard) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_page_size_zero_is_refused() {
     let (url, _m, _guard) = mongo_collection("hk_ps", ROWS);
     let rig = Rig::mongo_batch("t").source_url(&url).mongo("page_size: 0");
@@ -491,7 +503,7 @@ fn mongo_page_size_zero_is_refused() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_page_size_above_zero_delivers_every_document() {
     let (url, _m, _guard) = mongo_collection("hk_psok", ROWS);
     for page in [1, 2, 1000] {
@@ -508,7 +520,7 @@ fn mongo_page_size_above_zero_delivers_every_document() {
             .iter()
             .map(|b| b.num_rows())
             .sum();
-        assert_eq!(rows, ROWS as usize, "page_size {page}");
+        assert_eq!(rows, usize::try_from(ROWS).unwrap(), "page_size {page}");
     }
 }
 
@@ -575,7 +587,11 @@ fn null_ratio_max_inside_the_unit_interval_is_accepted((column, make, _guards): 
             .iter()
             .map(|b| b.num_rows())
             .sum();
-        assert_eq!(rows, ROWS as usize, "null_ratio_max {ratio}");
+        assert_eq!(
+            rows,
+            usize::try_from(ROWS).unwrap(),
+            "null_ratio_max {ratio}"
+        );
     }
 }
 
@@ -630,13 +646,13 @@ fn null_ratio_max_inside_the_unit_interval_is_accepted_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn null_ratio_max_outside_the_unit_interval_is_refused_mongo() {
     null_ratio_max_outside_the_unit_interval_is_refused(quality_source_mongo());
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn null_ratio_max_inside_the_unit_interval_is_accepted_mongo() {
     null_ratio_max_inside_the_unit_interval_is_accepted(quality_source_mongo());
 }

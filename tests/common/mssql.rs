@@ -11,11 +11,14 @@ use tiberius::{AuthMethod, Client, Config, EncryptionLevel};
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
+use super::need::{self, Sole};
 use super::unique_name;
+use rivet::config::SourceType;
 
 /// Connect to a SQL Server instance on `port` — `:1433` is the shared `mssql`
 /// service, `:1434` is the CDC-configured `mssql-cdc` (cdc profile).
 async fn try_connect_at(port: u16) -> Result<Client<Compat<TcpStream>>, String> {
+    super::drove(SourceType::Mssql);
     let mut config = Config::new();
     config.host("127.0.0.1");
     config.port(port);
@@ -189,6 +192,56 @@ pub fn mssql_exec_once(sql: &str) -> Result<(), String> {
         .block_on(run_batch(1433, sql))
 }
 
+/// An open transaction on `mssql` (`:1433`) whose locks hold until it is dropped.
+pub struct MssqlOpenTransaction {
+    rt: tokio::runtime::Runtime,
+    client: Client<Compat<TcpStream>>,
+}
+
+impl MssqlOpenTransaction {
+    /// Run `sql` in a transaction and leave it open.
+    pub fn holding(sql: &str) -> Self {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("mssql: tokio runtime");
+        let client = rt.block_on(connect_at(1433));
+        let mut held = Self { rt, client };
+        let open = held.count_after(&format!("BEGIN TRAN; {sql};"));
+        assert_eq!(open, Ok(1), "the transaction is open");
+        held
+    }
+
+    /// How many transactions the session has open once `sql` has run; the server's reason when it no longer answers.
+    fn count_after(&mut self, sql: &str) -> Result<i32, String> {
+        let Self { rt, client } = self;
+        rt.block_on(async {
+            let asked = client
+                .simple_query(format!("{sql} SELECT @@TRANCOUNT"))
+                .await?;
+            asked.into_row().await
+        })
+        .map_err(|e: tiberius::error::Error| e.to_string())
+        .map(|row| row.and_then(|r| r.get(0)).unwrap_or_default())
+    }
+}
+
+impl Drop for MssqlOpenTransaction {
+    /// A cell whose transaction did not last to its end graded nothing: say what ended it.
+    fn drop(&mut self) {
+        let open = self.count_after("");
+        if open == Ok(1) {
+            return;
+        }
+        let lost = format!("the open transaction ended before the cell let it go: {open:?}");
+        if std::thread::panicking() {
+            eprintln!("{lost}");
+        } else {
+            panic!("{lost}");
+        }
+    }
+}
+
 /// As [`mssql_exec`], but against the CDC `mssql-cdc` instance (`:1434`); a batch that enables a capture instance enables CDC on the database first.
 pub fn mssql_cdc_exec(sql: &str) {
     if sql.contains("sp_cdc_enable_table") {
@@ -277,7 +330,8 @@ pub fn wait_for_quiet_mssql_governor_log() {
         "the governor instance's log never went quiet within {}s (Log Flush Waits still \
          advancing, last={last}) — an idle-source assertion taken now would grade the \
          fixture's own seed, not the run",
-        (MAX_ATTEMPTS as u64 * INTERVAL.as_millis() as u64) / 1000
+        (u64::try_from(MAX_ATTEMPTS).unwrap() * u64::try_from(INTERVAL.as_millis()).unwrap())
+            / 1000
     );
 }
 
@@ -312,18 +366,19 @@ pub fn mssql_query_bigints(sql: &str, cols: usize) -> Vec<i64> {
     })
 }
 
+/// The drop of `name` that does nothing where the table is gone.
+fn drop_table_sql(name: &str) -> String {
+    format!("IF OBJECT_ID('{name}','U') IS NOT NULL DROP TABLE {name}")
+}
+
 /// Idempotent table drop for RAII cleanup guards (shared `mssql`).
 pub fn mssql_drop_table(name: &str) {
-    mssql_exec(&format!(
-        "IF OBJECT_ID('{name}','U') IS NOT NULL DROP TABLE {name}"
-    ));
+    mssql_exec(&drop_table_sql(name));
 }
 
 /// Idempotent table drop against `mssql-cdc` (`:1434`).
 pub fn mssql_cdc_drop_table(name: &str) {
-    mssql_cdc_exec(&format!(
-        "IF OBJECT_ID('{name}','U') IS NOT NULL DROP TABLE {name}"
-    ));
+    mssql_cdc_exec(&drop_table_sql(name));
 }
 
 /// A seeded SQL Server table that drops itself on `Drop` (RAII) — the SQL
@@ -359,11 +414,7 @@ impl Drop for MssqlTable {
         // while the test may already be UNWINDING from a failed assertion, and
         // a panicking executor there aborts the process — replacing a readable
         // assertion message with a SIGABRT. Cleanup is not the verdict.
-        let name = &self.name;
-        soft_exec_at(
-            self.port,
-            &format!("IF OBJECT_ID('{name}','U') IS NOT NULL DROP TABLE {name}"),
-        );
+        soft_exec_at(self.port, &drop_table_sql(&self.name));
     }
 }
 
@@ -400,10 +451,7 @@ pub fn mssql_governor_flush_waits_by_db() -> String {
 
 fn seed_mssql_numeric_table_at(port: u16, row_count: i64) -> MssqlTable {
     let name = unique_name("rivet_qa_tbl");
-    exec_at(
-        port,
-        &format!("IF OBJECT_ID('{name}','U') IS NOT NULL DROP TABLE {name}"),
-    );
+    exec_at(port, &drop_table_sql(&name));
     exec_at(
         port,
         &format!(
@@ -427,7 +475,7 @@ fn seed_mssql_numeric_table_at(port: u16, row_count: i64) -> MssqlTable {
                 }
                 sql.push_str(&format!(
                     "({i}, 'row_{i}', {:.2}, DATEADD(SECOND, -{}, SYSUTCDATETIME()))",
-                    (i as f64) * 1.5,
+                    super::f64_of(i) * 1.5,
                     row_count - i
                 ));
             }
@@ -607,8 +655,8 @@ const CAPTURE_JOB_RUNNING: &str = "SELECT COUNT(*) FROM msdb.dbo.sysjobactivity 
 /// The `mssql-cdc` database's one capture job held stopped; dropping it starts the job again.
 pub struct CaptureJobStalled(std::time::Instant);
 
-/// Stop the capture job and keep the Agent from restarting it; the caller holds `cross_process_serial("mssql_cdc")`.
-pub fn stall_capture_job() -> CaptureJobStalled {
+/// Stop the capture job of the server the cell holds alone and keep the Agent from restarting it.
+pub fn stall_capture_job(_alone: &Sole<need::MssqlCdc>) -> CaptureJobStalled {
     enable_cdc_db();
     wait_for_a_max_lsn();
     let stalled = CaptureJobStalled(std::time::Instant::now());

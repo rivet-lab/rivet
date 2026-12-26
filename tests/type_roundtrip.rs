@@ -7,11 +7,12 @@
 //!   `cargo test --test type_roundtrip`
 //!   `make test-types`        — offline contracts (PR-fast)
 //!   `make test-types-live`   — full matrix with docker
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
 
 mod common;
 
-#[path = "type_roundtrip/all_types_oracle.rs"]
-mod all_types_oracle;
 #[path = "type_roundtrip/bigquery_load.rs"]
 mod bigquery_load;
 #[path = "type_roundtrip/checksum_guard.rs"]
@@ -26,8 +27,12 @@ mod contract;
 mod csv_load;
 #[path = "type_roundtrip/duckdb_load.rs"]
 mod duckdb_load;
+#[path = "type_roundtrip/edge_bodies.rs"]
+mod edge_bodies;
 #[path = "type_roundtrip/helpers.rs"]
 mod helpers;
+#[path = "type_roundtrip/kind_load.rs"]
+mod kind_load;
 #[path = "type_roundtrip/mysql_csv_roundtrip.rs"]
 mod mysql_csv_roundtrip;
 #[path = "type_roundtrip/mysql_decimal_auto_resolve.rs"]

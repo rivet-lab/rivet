@@ -65,241 +65,241 @@ src/format/parquet.rs:85:9: replace <impl super::FormatWriter for ParquetFormatW
 src/format/parquet.rs:95:9: replace <impl super::FormatWriter for ParquetFormatWriter>::bytes_written -> u64 with 0
 src/format/parquet.rs:95:9: replace <impl super::FormatWriter for ParquetFormatWriter>::bytes_written -> u64 with 1
 src/manifest.rs:362:9: replace <impl std::fmt::Display for ManifestInconsistency>::fmt -> std::fmt::Result with Ok(Default::default())
-src/pipeline/apply_cmd.rs:122:22: replace match guard dir.exists() with false in run_apply_command
-src/pipeline/apply_cmd.rs:122:22: replace match guard dir.exists() with true in run_apply_command
-src/pipeline/apply_cmd.rs:211:5: replace reject_unrecoverable_inline_url -> Result<()> with Ok(())
-src/pipeline/apply_cmd.rs:27:37: replace || with && in run_apply_command
-src/pipeline/apply_cmd.rs:30:17: replace || with && in run_apply_command
-src/pipeline/apply_cmd.rs:75:49: replace >= with < in run_apply_command
-src/pipeline/chunked/detect.rs:111:5: replace log_chunk_sparsity_at_run with ()
-src/pipeline/chunked/detect.rs:114:37: replace * with + in log_chunk_sparsity_at_run
-src/pipeline/chunked/detect.rs:114:37: replace * with / in log_chunk_sparsity_at_run
-src/pipeline/chunked/detect.rs:115:31: replace - with + in log_chunk_sparsity_at_run
-src/pipeline/chunked/detect.rs:115:31: replace - with / in log_chunk_sparsity_at_run
-src/pipeline/chunked/detect.rs:115:63: replace * with + in log_chunk_sparsity_at_run
-src/pipeline/chunked/detect.rs:115:63: replace * with / in log_chunk_sparsity_at_run
-src/pipeline/chunked/detect.rs:271:36: replace - with + in detect_and_generate_chunks
-src/pipeline/chunked/detect.rs:271:36: replace - with / in detect_and_generate_chunks
-src/pipeline/chunked/detect.rs:326:29: replace - with + in detect_and_generate_chunks
-src/pipeline/chunked/detect.rs:326:29: replace - with / in detect_and_generate_chunks
-src/pipeline/chunked/detect.rs:364:32: replace > with < in detect_and_generate_chunks
-src/pipeline/chunked/detect.rs:364:32: replace > with == in detect_and_generate_chunks
-src/pipeline/chunked/detect.rs:364:32: replace > with >= in detect_and_generate_chunks
-src/pipeline/chunked/detect.rs:399:29: replace <= with > in detect_and_generate_chunks
-src/pipeline/chunked/detect.rs:70:5: replace log_chunk_boundaries_list with ()
-src/pipeline/chunked/detect.rs:79:29: replace + with * in log_chunk_boundaries_list
-src/pipeline/chunked/detect.rs:92:72: replace - with + in log_chunk_boundaries_list
-src/pipeline/chunked/detect.rs:92:72: replace - with / in log_chunk_boundaries_list
-src/pipeline/chunked/exec.rs:110:28: replace > with < in run_chunked_sequential
-src/pipeline/chunked/exec.rs:110:28: replace > with == in run_chunked_sequential
-src/pipeline/chunked/exec.rs:110:28: replace > with >= in run_chunked_sequential
-src/pipeline/chunked/exec.rs:164:5: replace run_chunked_parallel -> Result<()> with Ok(())
-src/pipeline/chunked/exec.rs:229:56: replace > with < in run_chunked_parallel
-src/pipeline/chunked/exec.rs:229:56: replace > with == in run_chunked_parallel
-src/pipeline/chunked/exec.rs:28:5: replace run_chunked_sequential -> Result<()> with Ok(())
-src/pipeline/chunked/exec.rs:329:16: delete ! in run_chunked_parallel
-src/pipeline/chunked/exec.rs:331:23: delete ! in run_chunked_parallel
-src/pipeline/chunked/exec.rs:392:40: replace > with < in run_chunked_parallel
-src/pipeline/chunked/exec.rs:392:40: replace > with == in run_chunked_parallel
-src/pipeline/chunked/exec.rs:416:74: replace + with * in run_chunked_parallel
-src/pipeline/chunked/exec.rs:416:74: replace + with - in run_chunked_parallel
-src/pipeline/chunked/mod.rs:117:5: replace prepare_chunk_plan -> Result<Vec<(i64, i64)>> with Ok(vec![(-1, -1)])
-src/pipeline/chunked/mod.rs:117:5: replace prepare_chunk_plan -> Result<Vec<(i64, i64)>> with Ok(vec![(-1, 0)])
-src/pipeline/chunked/mod.rs:117:5: replace prepare_chunk_plan -> Result<Vec<(i64, i64)>> with Ok(vec![(-1, 1)])
-src/pipeline/chunked/mod.rs:117:5: replace prepare_chunk_plan -> Result<Vec<(i64, i64)>> with Ok(vec![(0, -1)])
-src/pipeline/chunked/mod.rs:117:5: replace prepare_chunk_plan -> Result<Vec<(i64, i64)>> with Ok(vec![(0, 0)])
-src/pipeline/chunked/mod.rs:117:5: replace prepare_chunk_plan -> Result<Vec<(i64, i64)>> with Ok(vec![(0, 1)])
-src/pipeline/chunked/mod.rs:117:5: replace prepare_chunk_plan -> Result<Vec<(i64, i64)>> with Ok(vec![(1, -1)])
-src/pipeline/chunked/mod.rs:117:5: replace prepare_chunk_plan -> Result<Vec<(i64, i64)>> with Ok(vec![(1, 0)])
-src/pipeline/chunked/mod.rs:117:5: replace prepare_chunk_plan -> Result<Vec<(i64, i64)>> with Ok(vec![(1, 1)])
-src/pipeline/chunked/mod.rs:117:5: replace prepare_chunk_plan -> Result<Vec<(i64, i64)>> with Ok(vec![])
-src/pipeline/chunked/mod.rs:146:5: replace prepare_chunk_plan_fresh -> Result<Vec<(i64, i64)>> with Ok(vec![(-1, -1)])
-src/pipeline/chunked/mod.rs:146:5: replace prepare_chunk_plan_fresh -> Result<Vec<(i64, i64)>> with Ok(vec![(-1, 0)])
-src/pipeline/chunked/mod.rs:146:5: replace prepare_chunk_plan_fresh -> Result<Vec<(i64, i64)>> with Ok(vec![(-1, 1)])
-src/pipeline/chunked/mod.rs:146:5: replace prepare_chunk_plan_fresh -> Result<Vec<(i64, i64)>> with Ok(vec![(0, -1)])
-src/pipeline/chunked/mod.rs:146:5: replace prepare_chunk_plan_fresh -> Result<Vec<(i64, i64)>> with Ok(vec![(0, 0)])
-src/pipeline/chunked/mod.rs:146:5: replace prepare_chunk_plan_fresh -> Result<Vec<(i64, i64)>> with Ok(vec![(0, 1)])
-src/pipeline/chunked/mod.rs:146:5: replace prepare_chunk_plan_fresh -> Result<Vec<(i64, i64)>> with Ok(vec![(1, -1)])
-src/pipeline/chunked/mod.rs:146:5: replace prepare_chunk_plan_fresh -> Result<Vec<(i64, i64)>> with Ok(vec![(1, 0)])
-src/pipeline/chunked/mod.rs:146:5: replace prepare_chunk_plan_fresh -> Result<Vec<(i64, i64)>> with Ok(vec![(1, 1)])
-src/pipeline/chunked/mod.rs:146:5: replace prepare_chunk_plan_fresh -> Result<Vec<(i64, i64)>> with Ok(vec![])
-src/pipeline/chunked/mod.rs:200:22: replace > with < in ensure_chunk_checkpoint_plan
-src/pipeline/chunked/mod.rs:200:22: replace > with == in ensure_chunk_checkpoint_plan
-src/pipeline/chunked/mod.rs:200:22: replace > with >= in ensure_chunk_checkpoint_plan
-src/pipeline/chunked/parallel_checkpoint.rs:161:24: delete ! in run_chunked_parallel_checkpoint
-src/pipeline/chunked/parallel_checkpoint.rs:204:40: replace > with < in run_chunked_parallel_checkpoint
-src/pipeline/chunked/parallel_checkpoint.rs:204:40: replace > with == in run_chunked_parallel_checkpoint
-src/pipeline/chunked/parallel_checkpoint.rs:204:40: replace > with >= in run_chunked_parallel_checkpoint
-src/pipeline/chunked/parallel_checkpoint.rs:266:52: replace == with != in run_chunked_parallel_checkpoint
-src/pipeline/chunked/parallel_checkpoint.rs:443:8: delete ! in run_chunked_parallel_checkpoint
-src/pipeline/chunked/parallel_checkpoint.rs:452:16: replace > with < in run_chunked_parallel_checkpoint
-src/pipeline/chunked/parallel_checkpoint.rs:452:16: replace > with == in run_chunked_parallel_checkpoint
-src/pipeline/chunked/parallel_checkpoint.rs:452:16: replace > with >= in run_chunked_parallel_checkpoint
-src/pipeline/chunked/resume_m8.rs:286:22: replace > with >= in apply_m8_resume_decisions
-src/pipeline/chunked/resume_m8.rs:296:22: replace > with >= in apply_m8_resume_decisions
-src/pipeline/chunked/sequential_checkpoint.rs:123:20: replace > with < in run_chunk_with_source_retries
-src/pipeline/chunked/sequential_checkpoint.rs:123:20: replace > with == in run_chunk_with_source_retries
-src/pipeline/chunked/sequential_checkpoint.rs:123:20: replace > with >= in run_chunk_with_source_retries
-src/pipeline/chunked/sequential_checkpoint.rs:215:21: replace && with || in run_chunked_sequential_checkpoint
-src/pipeline/chunked/sequential_checkpoint.rs:215:24: delete ! in run_chunked_sequential_checkpoint
-src/pipeline/chunked/sequential_checkpoint.rs:215:8: delete ! in run_chunked_sequential_checkpoint
-src/pipeline/chunked/sequential_checkpoint.rs:221:12: delete ! in run_chunked_sequential_checkpoint
-src/pipeline/chunked/sequential_checkpoint.rs:314:16: replace > with < in run_chunked_sequential_checkpoint
-src/pipeline/chunked/sequential_checkpoint.rs:314:16: replace > with == in run_chunked_sequential_checkpoint
-src/pipeline/chunked/sequential_checkpoint.rs:314:16: replace > with >= in run_chunked_sequential_checkpoint
-src/pipeline/chunked/sequential_checkpoint.rs:85:24: replace == with != in export_one_chunk_range
-src/pipeline/finalize.rs:124:9: delete match arm "success" in finalize_manifest
-src/pipeline/finalize.rs:125:9: delete match arm "failed" in finalize_manifest
-src/pipeline/finalize.rs:156:25: delete ! in finalize_manifest
-src/pipeline/finalize.rs:156:25: replace match guard !s.is_empty() && !t.is_empty() with false in finalize_manifest
-src/pipeline/finalize.rs:156:25: replace match guard !s.is_empty() && !t.is_empty() with true in finalize_manifest
-src/pipeline/finalize.rs:156:39: replace && with || in finalize_manifest
-src/pipeline/finalize.rs:156:42: delete ! in finalize_manifest
-src/pipeline/finalize.rs:189:8: delete ! in finalize_manifest
-src/pipeline/finalize.rs:195:40: replace || with && in finalize_manifest
-src/pipeline/finalize.rs:262:5: replace finalize_validate_manifest with ()
-src/pipeline/finalize.rs:298:16: delete ! in finalize_validate_manifest
-src/pipeline/finalize.rs:344:5: replace check_success_gate_for_resume -> Result<()> with Ok(())
-src/pipeline/finalize.rs:390:5: replace warn_if_prefix_has_completed_run with ()
-src/pipeline/finalize.rs:39:5: replace finalize_run_report with ()
-src/pipeline/finalize.rs:453:5: replace destination_has_success -> bool with false
-src/pipeline/finalize.rs:453:5: replace destination_has_success -> bool with true
-src/pipeline/finalize.rs:67:16: replace && with || in finalize_run_report
-src/pipeline/finalize.rs:67:19: delete ! in finalize_run_report
-src/pipeline/finalize.rs:70:35: replace && with || in finalize_run_report
-src/pipeline/keyset.rs:179:28: replace += with *= in run_keyset
-src/pipeline/keyset.rs:179:28: replace += with -= in run_keyset
-src/pipeline/keyset.rs:209:15: replace += with *= in run_keyset
-src/pipeline/keyset.rs:209:15: replace += with -= in run_keyset
-src/pipeline/keyset.rs:34:9: delete match arm ExtractionStrategy::Keyset(kp) in keyset_plan
-src/pipeline/keyset.rs:69:5: replace read_keyset_page -> Result<Option<KeysetPage>> with Ok(None)
-src/pipeline/plan_cmd.rs:105:41: replace == with != in run_plan_command
-src/pipeline/plan_cmd.rs:136:32: replace == with != in run_plan_command
-src/pipeline/plan_cmd.rs:136:63: replace && with || in run_plan_command
-src/pipeline/plan_cmd.rs:136:66: delete ! in run_plan_command
-src/pipeline/plan_cmd.rs:146:8: delete ! in run_plan_command
-src/pipeline/plan_cmd.rs:174:54: replace || with && in per_export_output_path
-src/pipeline/plan_cmd.rs:197:22: replace match guard !dir.as_os_str().is_empty() with true in per_export_output_path
-src/pipeline/plan_cmd.rs:243:36: replace && with || in build_plan_artifact
-src/pipeline/plan_cmd.rs:243:39: delete ! in build_plan_artifact
-src/pipeline/plan_cmd.rs:267:66: replace && with || in build_plan_artifact
-src/pipeline/plan_cmd.rs:295:9: delete match arm ExtractionStrategy::Chunked(cp) in build_plan_artifact
-src/pipeline/plan_cmd.rs:423:5: replace emit_artifacts -> Result<()> with Ok(())
-src/pipeline/plan_cmd.rs:442:32: replace > with < in emit_artifacts
-src/pipeline/plan_cmd.rs:442:32: replace > with == in emit_artifacts
-src/pipeline/plan_cmd.rs:442:32: replace > with >= in emit_artifacts
-src/pipeline/plan_cmd.rs:475:5: replace print_compact_summary with ()
-src/pipeline/plan_cmd.rs:49:5: replace run_plan_command -> Result<()> with Ok(())
-src/pipeline/plan_cmd.rs:532:16: replace != with == in write_plan_fields_to_config
-src/pipeline/plan_cmd.rs:558:44: replace + with * in apply_field_annotations
-src/pipeline/plan_cmd.rs:572:55: replace || with && in apply_field_annotations
-src/pipeline/plan_cmd.rs:573:16: delete ! in apply_field_annotations
-src/pipeline/plan_cmd.rs:58:30: replace == with != in run_plan_command
-src/pipeline/plan_cmd.rs:600:42: replace || with && in parse_export_name
-src/pipeline/plan_cmd.rs:81:39: replace > with < in run_plan_command
-src/pipeline/plan_cmd.rs:81:39: replace > with == in run_plan_command
-src/pipeline/plan_cmd.rs:81:39: replace > with >= in run_plan_command
-src/pipeline/plan_cmd.rs:97:36: replace > with < in run_plan_command
-src/pipeline/plan_cmd.rs:97:36: replace > with == in run_plan_command
-src/pipeline/plan_cmd.rs:97:36: replace > with >= in run_plan_command
-src/pipeline/reconcile_cmd.rs:169:34: replace == with != in reconcile_chunked_inner
-src/pipeline/reconcile_cmd.rs:169:39: replace && with || in reconcile_chunked_inner
-src/pipeline/reconcile_cmd.rs:169:65: replace == with != in reconcile_chunked_inner
-src/pipeline/reconcile_cmd.rs:172:34: replace == with != in reconcile_chunked_inner
-src/pipeline/reconcile_cmd.rs:250:5: replace emit_report -> Result<()> with Ok(())
-src/pipeline/reconcile_cmd.rs:297:5: replace format_status_note -> String with "xyzzy".into()
-src/pipeline/reconcile_cmd.rs:297:5: replace format_status_note -> String with String::new()
-src/pipeline/reconcile_cmd.rs:40:5: replace run_reconcile_command -> Result<()> with Ok(())
-src/pipeline/reconcile_cmd.rs:48:26: replace == with != in run_reconcile_command
-src/pipeline/reconcile_cmd.rs:94:24: replace > with < in enforce_reconcile_exit
-src/pipeline/reconcile_cmd.rs:94:24: replace > with == in enforce_reconcile_exit
-src/pipeline/reconcile_cmd.rs:94:24: replace > with >= in enforce_reconcile_exit
-src/pipeline/repair_cmd.rs:105:8: delete ! in run_repair_command
-src/pipeline/repair_cmd.rs:134:30: replace != with == in load_or_build_reconcile
-src/pipeline/repair_cmd.rs:186:13: delete match arm (Ok(s), Ok(e)) in execute_repair
-src/pipeline/repair_cmd.rs:209:47: replace - with + in execute_repair
-src/pipeline/repair_cmd.rs:209:47: replace - with / in execute_repair
-src/pipeline/repair_cmd.rs:288:8: delete ! in execute_repair
-src/pipeline/repair_cmd.rs:318:5: replace record_repair_parts_in_manifest -> Result<()> with Ok(())
-src/pipeline/repair_cmd.rs:338:83: replace + with * in record_repair_parts_in_manifest
-src/pipeline/repair_cmd.rs:338:83: replace + with - in record_repair_parts_in_manifest
-src/pipeline/repair_cmd.rs:349:17: replace += with *= in record_repair_parts_in_manifest
-src/pipeline/repair_cmd.rs:349:17: replace += with -= in record_repair_parts_in_manifest
-src/pipeline/repair_cmd.rs:400:5: replace emit_plan -> Result<()> with Ok(())
-src/pipeline/repair_cmd.rs:413:5: replace emit_report -> Result<()> with Ok(())
-src/pipeline/repair_cmd.rs:426:5: replace print_plan_pretty with ()
-src/pipeline/repair_cmd.rs:436:8: delete ! in print_plan_pretty
-src/pipeline/repair_cmd.rs:442:24: replace && with || in print_plan_pretty
-src/pipeline/repair_cmd.rs:449:5: replace print_report_pretty with ()
-src/pipeline/repair_cmd.rs:80:5: replace run_repair_command -> Result<()> with Ok(())
-src/pipeline/repair_cmd.rs:88:26: replace == with != in run_repair_command
-src/pipeline/repair_cmd.rs:92:8: delete ! in run_repair_command
-src/pipeline/single.rs:171:5: replace run_export -> Result<()> with Ok(())
-src/pipeline/single.rs:175:36: replace == with != in run_export
-src/pipeline/single.rs:175:72: replace && with || in run_export
-src/pipeline/single.rs:175:94: replace > with < in run_export
-src/pipeline/single.rs:175:94: replace > with == in run_export
-src/pipeline/single.rs:175:94: replace > with >= in run_export
-src/pipeline/single.rs:28:5: replace run_with_reconnect -> Result<()> with Ok(())
-src/pipeline/single.rs:31:20: replace > with < in run_with_reconnect
-src/pipeline/single.rs:31:20: replace > with == in run_with_reconnect
-src/pipeline/single.rs:31:20: replace > with >= in run_with_reconnect
-src/pipeline/single.rs:342:23: replace > with < in run_single_export
-src/pipeline/single.rs:342:23: replace > with == in run_single_export
-src/pipeline/single.rs:342:23: replace > with >= in run_single_export
-src/pipeline/single.rs:365:48: replace > with < in run_single_export
-src/pipeline/single.rs:365:48: replace > with == in run_single_export
-src/pipeline/single.rs:365:48: replace > with >= in run_single_export
-src/pipeline/single.rs:460:8: delete ! in run_single_export
-src/pipeline/single.rs:473:37: replace > with < in run_single_export
-src/pipeline/single.rs:473:37: replace > with == in run_single_export
-src/pipeline/single.rs:473:37: replace > with >= in run_single_export
-src/pipeline/single.rs:474:12: delete ! in run_single_export
-src/pipeline/single.rs:538:9: replace || with && in is_port_closed
-src/pipeline/single.rs:539:9: replace || with && in is_port_closed
-src/pipeline/single.rs:540:9: replace || with && in is_port_closed
-src/pipeline/single.rs:541:9: replace || with && in is_port_closed
-src/pipeline/validate_cmd.rs:116:58: replace > with < in run_validate_command
-src/pipeline/validate_cmd.rs:395:54: replace && with || in verify_one_prefix
-src/pipeline/validate_cmd.rs:408:34: replace == with != in verify_one_prefix
-src/pipeline/validate_cmd.rs:411:31: replace match guard pc.is_ok() with false in verify_one_prefix
-src/pipeline/validate_cmd.rs:411:31: replace match guard pc.is_ok() with true in verify_one_prefix
-src/pipeline/validate_cmd.rs:463:5: replace render_pretty with ()
-src/pipeline/validate_cmd.rs:482:12: delete ! in render_pretty
-src/pipeline/validate_cmd.rs:552:8: delete ! in render_pretty
-src/pipeline/validate_manifest.rs:141:32: replace > with >= in read_capped
-src/pipeline/validate_manifest.rs:210:5: replace default_depth_level -> String with "xyzzy".into()
-src/pipeline/validate_manifest.rs:210:5: replace default_depth_level -> String with String::new()
-src/pipeline/validate_manifest.rs:324:9: replace <impl std::fmt::Display for Failure>::fmt -> std::fmt::Result with Ok(Default::default())
-src/pipeline/validate_manifest.rs:55:47: replace * with +
-src/pipeline/validate_manifest.rs:55:54: replace * with +
-src/pipeline/validate_manifest.rs:565:17: delete field manifest_found from struct ManifestVerification expression in verify_at_destination
-src/pipeline/validate_manifest.rs:566:17: delete field failures from struct ManifestVerification expression in verify_at_destination
-src/pipeline/validate_manifest.rs:642:48: replace += with *= in verify_at_destination
-src/pipeline/validate_manifest.rs:642:48: replace += with -= in verify_at_destination
-src/pipeline/validate_manifest.rs:646:38: replace += with *= in verify_at_destination
-src/pipeline/validate_manifest.rs:662:38: replace += with *= in verify_at_destination
-src/pipeline/validate_manifest.rs:662:38: replace += with -= in verify_at_destination
-src/pipeline/validate_manifest.rs:762:5: replace preview -> String with "xyzzy".into()
-src/pipeline/validate_manifest.rs:762:5: replace preview -> String with String::new()
-src/pipeline/validate_manifest.rs:763:26: replace > with < in preview
-src/pipeline/validate_manifest.rs:763:26: replace > with == in preview
-src/pipeline/validate_manifest.rs:763:26: replace > with >= in preview
-src/plan/build.rs:155:34: replace == with != in full_strategy
-src/plan/build.rs:509:5: replace parse_column_overrides_pub -> Result<crate::types::ColumnOverrides> with Ok(Default::default())
-src/plan/build.rs:520:5: replace parse_column_overrides -> Result<crate::types::ColumnOverrides> with Ok(Default::default())
-src/plan/contract.rs:111:9: replace IncrementalCursorPlan::column_for_storage_extract -> &str with ""
-src/plan/contract.rs:111:9: replace IncrementalCursorPlan::column_for_storage_extract -> &str with "xyzzy"
-src/plan/contract.rs:156:9: replace ExtractionStrategy::requires_parallel_execution -> bool with false
-src/plan/contract.rs:156:9: replace ExtractionStrategy::requires_parallel_execution -> bool with true
-src/plan/contract.rs:175:13: delete match arm ExtractionStrategy::Keyset(kp) in ExtractionStrategy::chunk_key
-src/plan/contract.rs:190:9: replace ExtractionStrategy::incremental_plan -> Option<&IncrementalCursorPlan> with None
-src/plan/contract.rs:191:13: delete match arm ExtractionStrategy::Incremental(p) in ExtractionStrategy::incremental_plan
-src/plan/contract.rs:198:9: replace ExtractionStrategy::cursor_extract_column -> Option<&str> with None
-src/plan/contract.rs:198:9: replace ExtractionStrategy::cursor_extract_column -> Option<&str> with Some("")
-src/plan/contract.rs:198:9: replace ExtractionStrategy::cursor_extract_column -> Option<&str> with Some("xyzzy")
-src/plan/contract.rs:199:13: delete match arm ExtractionStrategy::Incremental(p) in ExtractionStrategy::cursor_extract_column
-src/plan/contract.rs:202:13: delete match arm ExtractionStrategy::Keyset(k) in ExtractionStrategy::cursor_extract_column
+crates/rivet-pipeline/src/pipeline/apply_cmd.rs:122:22: replace match guard dir.exists() with false in run_apply_command
+crates/rivet-pipeline/src/pipeline/apply_cmd.rs:122:22: replace match guard dir.exists() with true in run_apply_command
+crates/rivet-pipeline/src/pipeline/apply_cmd.rs:211:5: replace reject_unrecoverable_inline_url -> Result<()> with Ok(())
+crates/rivet-pipeline/src/pipeline/apply_cmd.rs:27:37: replace || with && in run_apply_command
+crates/rivet-pipeline/src/pipeline/apply_cmd.rs:30:17: replace || with && in run_apply_command
+crates/rivet-pipeline/src/pipeline/apply_cmd.rs:75:49: replace >= with < in run_apply_command
+crates/rivet-pipeline/src/pipeline/chunked/detect.rs:111:5: replace log_chunk_sparsity_at_run with ()
+crates/rivet-pipeline/src/pipeline/chunked/detect.rs:114:37: replace * with + in log_chunk_sparsity_at_run
+crates/rivet-pipeline/src/pipeline/chunked/detect.rs:114:37: replace * with / in log_chunk_sparsity_at_run
+crates/rivet-pipeline/src/pipeline/chunked/detect.rs:115:31: replace - with + in log_chunk_sparsity_at_run
+crates/rivet-pipeline/src/pipeline/chunked/detect.rs:115:31: replace - with / in log_chunk_sparsity_at_run
+crates/rivet-pipeline/src/pipeline/chunked/detect.rs:115:63: replace * with + in log_chunk_sparsity_at_run
+crates/rivet-pipeline/src/pipeline/chunked/detect.rs:115:63: replace * with / in log_chunk_sparsity_at_run
+crates/rivet-pipeline/src/pipeline/chunked/detect.rs:271:36: replace - with + in detect_and_generate_chunks
+crates/rivet-pipeline/src/pipeline/chunked/detect.rs:271:36: replace - with / in detect_and_generate_chunks
+crates/rivet-pipeline/src/pipeline/chunked/detect.rs:326:29: replace - with + in detect_and_generate_chunks
+crates/rivet-pipeline/src/pipeline/chunked/detect.rs:326:29: replace - with / in detect_and_generate_chunks
+crates/rivet-pipeline/src/pipeline/chunked/detect.rs:364:32: replace > with < in detect_and_generate_chunks
+crates/rivet-pipeline/src/pipeline/chunked/detect.rs:364:32: replace > with == in detect_and_generate_chunks
+crates/rivet-pipeline/src/pipeline/chunked/detect.rs:364:32: replace > with >= in detect_and_generate_chunks
+crates/rivet-pipeline/src/pipeline/chunked/detect.rs:399:29: replace <= with > in detect_and_generate_chunks
+crates/rivet-pipeline/src/pipeline/chunked/detect.rs:70:5: replace log_chunk_boundaries_list with ()
+crates/rivet-pipeline/src/pipeline/chunked/detect.rs:79:29: replace + with * in log_chunk_boundaries_list
+crates/rivet-pipeline/src/pipeline/chunked/detect.rs:92:72: replace - with + in log_chunk_boundaries_list
+crates/rivet-pipeline/src/pipeline/chunked/detect.rs:92:72: replace - with / in log_chunk_boundaries_list
+crates/rivet-pipeline/src/pipeline/chunked/exec.rs:110:28: replace > with < in run_chunked_sequential
+crates/rivet-pipeline/src/pipeline/chunked/exec.rs:110:28: replace > with == in run_chunked_sequential
+crates/rivet-pipeline/src/pipeline/chunked/exec.rs:110:28: replace > with >= in run_chunked_sequential
+crates/rivet-pipeline/src/pipeline/chunked/exec.rs:164:5: replace run_chunked_parallel -> Result<()> with Ok(())
+crates/rivet-pipeline/src/pipeline/chunked/exec.rs:229:56: replace > with < in run_chunked_parallel
+crates/rivet-pipeline/src/pipeline/chunked/exec.rs:229:56: replace > with == in run_chunked_parallel
+crates/rivet-pipeline/src/pipeline/chunked/exec.rs:28:5: replace run_chunked_sequential -> Result<()> with Ok(())
+crates/rivet-pipeline/src/pipeline/chunked/exec.rs:329:16: delete ! in run_chunked_parallel
+crates/rivet-pipeline/src/pipeline/chunked/exec.rs:331:23: delete ! in run_chunked_parallel
+crates/rivet-pipeline/src/pipeline/chunked/exec.rs:392:40: replace > with < in run_chunked_parallel
+crates/rivet-pipeline/src/pipeline/chunked/exec.rs:392:40: replace > with == in run_chunked_parallel
+crates/rivet-pipeline/src/pipeline/chunked/exec.rs:416:74: replace + with * in run_chunked_parallel
+crates/rivet-pipeline/src/pipeline/chunked/exec.rs:416:74: replace + with - in run_chunked_parallel
+crates/rivet-pipeline/src/pipeline/chunked/mod.rs:117:5: replace prepare_chunk_plan -> Result<Vec<(i64, i64)>> with Ok(vec![(-1, -1)])
+crates/rivet-pipeline/src/pipeline/chunked/mod.rs:117:5: replace prepare_chunk_plan -> Result<Vec<(i64, i64)>> with Ok(vec![(-1, 0)])
+crates/rivet-pipeline/src/pipeline/chunked/mod.rs:117:5: replace prepare_chunk_plan -> Result<Vec<(i64, i64)>> with Ok(vec![(-1, 1)])
+crates/rivet-pipeline/src/pipeline/chunked/mod.rs:117:5: replace prepare_chunk_plan -> Result<Vec<(i64, i64)>> with Ok(vec![(0, -1)])
+crates/rivet-pipeline/src/pipeline/chunked/mod.rs:117:5: replace prepare_chunk_plan -> Result<Vec<(i64, i64)>> with Ok(vec![(0, 0)])
+crates/rivet-pipeline/src/pipeline/chunked/mod.rs:117:5: replace prepare_chunk_plan -> Result<Vec<(i64, i64)>> with Ok(vec![(0, 1)])
+crates/rivet-pipeline/src/pipeline/chunked/mod.rs:117:5: replace prepare_chunk_plan -> Result<Vec<(i64, i64)>> with Ok(vec![(1, -1)])
+crates/rivet-pipeline/src/pipeline/chunked/mod.rs:117:5: replace prepare_chunk_plan -> Result<Vec<(i64, i64)>> with Ok(vec![(1, 0)])
+crates/rivet-pipeline/src/pipeline/chunked/mod.rs:117:5: replace prepare_chunk_plan -> Result<Vec<(i64, i64)>> with Ok(vec![(1, 1)])
+crates/rivet-pipeline/src/pipeline/chunked/mod.rs:117:5: replace prepare_chunk_plan -> Result<Vec<(i64, i64)>> with Ok(vec![])
+crates/rivet-pipeline/src/pipeline/chunked/mod.rs:146:5: replace prepare_chunk_plan_fresh -> Result<Vec<(i64, i64)>> with Ok(vec![(-1, -1)])
+crates/rivet-pipeline/src/pipeline/chunked/mod.rs:146:5: replace prepare_chunk_plan_fresh -> Result<Vec<(i64, i64)>> with Ok(vec![(-1, 0)])
+crates/rivet-pipeline/src/pipeline/chunked/mod.rs:146:5: replace prepare_chunk_plan_fresh -> Result<Vec<(i64, i64)>> with Ok(vec![(-1, 1)])
+crates/rivet-pipeline/src/pipeline/chunked/mod.rs:146:5: replace prepare_chunk_plan_fresh -> Result<Vec<(i64, i64)>> with Ok(vec![(0, -1)])
+crates/rivet-pipeline/src/pipeline/chunked/mod.rs:146:5: replace prepare_chunk_plan_fresh -> Result<Vec<(i64, i64)>> with Ok(vec![(0, 0)])
+crates/rivet-pipeline/src/pipeline/chunked/mod.rs:146:5: replace prepare_chunk_plan_fresh -> Result<Vec<(i64, i64)>> with Ok(vec![(0, 1)])
+crates/rivet-pipeline/src/pipeline/chunked/mod.rs:146:5: replace prepare_chunk_plan_fresh -> Result<Vec<(i64, i64)>> with Ok(vec![(1, -1)])
+crates/rivet-pipeline/src/pipeline/chunked/mod.rs:146:5: replace prepare_chunk_plan_fresh -> Result<Vec<(i64, i64)>> with Ok(vec![(1, 0)])
+crates/rivet-pipeline/src/pipeline/chunked/mod.rs:146:5: replace prepare_chunk_plan_fresh -> Result<Vec<(i64, i64)>> with Ok(vec![(1, 1)])
+crates/rivet-pipeline/src/pipeline/chunked/mod.rs:146:5: replace prepare_chunk_plan_fresh -> Result<Vec<(i64, i64)>> with Ok(vec![])
+crates/rivet-pipeline/src/pipeline/chunked/mod.rs:200:22: replace > with < in ensure_chunk_checkpoint_plan
+crates/rivet-pipeline/src/pipeline/chunked/mod.rs:200:22: replace > with == in ensure_chunk_checkpoint_plan
+crates/rivet-pipeline/src/pipeline/chunked/mod.rs:200:22: replace > with >= in ensure_chunk_checkpoint_plan
+crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs:161:24: delete ! in run_chunked_parallel_checkpoint
+crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs:204:40: replace > with < in run_chunked_parallel_checkpoint
+crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs:204:40: replace > with == in run_chunked_parallel_checkpoint
+crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs:204:40: replace > with >= in run_chunked_parallel_checkpoint
+crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs:266:52: replace == with != in run_chunked_parallel_checkpoint
+crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs:443:8: delete ! in run_chunked_parallel_checkpoint
+crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs:452:16: replace > with < in run_chunked_parallel_checkpoint
+crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs:452:16: replace > with == in run_chunked_parallel_checkpoint
+crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs:452:16: replace > with >= in run_chunked_parallel_checkpoint
+crates/rivet-pipeline/src/pipeline/chunked/resume_m8.rs:286:22: replace > with >= in apply_m8_resume_decisions
+crates/rivet-pipeline/src/pipeline/chunked/resume_m8.rs:296:22: replace > with >= in apply_m8_resume_decisions
+crates/rivet-pipeline/src/pipeline/chunked/sequential_checkpoint.rs:123:20: replace > with < in run_chunk_with_source_retries
+crates/rivet-pipeline/src/pipeline/chunked/sequential_checkpoint.rs:123:20: replace > with == in run_chunk_with_source_retries
+crates/rivet-pipeline/src/pipeline/chunked/sequential_checkpoint.rs:123:20: replace > with >= in run_chunk_with_source_retries
+crates/rivet-pipeline/src/pipeline/chunked/sequential_checkpoint.rs:215:21: replace && with || in run_chunked_sequential_checkpoint
+crates/rivet-pipeline/src/pipeline/chunked/sequential_checkpoint.rs:215:24: delete ! in run_chunked_sequential_checkpoint
+crates/rivet-pipeline/src/pipeline/chunked/sequential_checkpoint.rs:215:8: delete ! in run_chunked_sequential_checkpoint
+crates/rivet-pipeline/src/pipeline/chunked/sequential_checkpoint.rs:221:12: delete ! in run_chunked_sequential_checkpoint
+crates/rivet-pipeline/src/pipeline/chunked/sequential_checkpoint.rs:314:16: replace > with < in run_chunked_sequential_checkpoint
+crates/rivet-pipeline/src/pipeline/chunked/sequential_checkpoint.rs:314:16: replace > with == in run_chunked_sequential_checkpoint
+crates/rivet-pipeline/src/pipeline/chunked/sequential_checkpoint.rs:314:16: replace > with >= in run_chunked_sequential_checkpoint
+crates/rivet-pipeline/src/pipeline/chunked/sequential_checkpoint.rs:85:24: replace == with != in export_one_chunk_range
+crates/rivet-pipeline/src/pipeline/finalize.rs:124:9: delete match arm "success" in finalize_manifest
+crates/rivet-pipeline/src/pipeline/finalize.rs:125:9: delete match arm "failed" in finalize_manifest
+crates/rivet-pipeline/src/pipeline/finalize.rs:156:25: delete ! in finalize_manifest
+crates/rivet-pipeline/src/pipeline/finalize.rs:156:25: replace match guard !s.is_empty() && !t.is_empty() with false in finalize_manifest
+crates/rivet-pipeline/src/pipeline/finalize.rs:156:25: replace match guard !s.is_empty() && !t.is_empty() with true in finalize_manifest
+crates/rivet-pipeline/src/pipeline/finalize.rs:156:39: replace && with || in finalize_manifest
+crates/rivet-pipeline/src/pipeline/finalize.rs:156:42: delete ! in finalize_manifest
+crates/rivet-pipeline/src/pipeline/finalize.rs:189:8: delete ! in finalize_manifest
+crates/rivet-pipeline/src/pipeline/finalize.rs:195:40: replace || with && in finalize_manifest
+crates/rivet-pipeline/src/pipeline/finalize.rs:262:5: replace finalize_validate_manifest with ()
+crates/rivet-pipeline/src/pipeline/finalize.rs:298:16: delete ! in finalize_validate_manifest
+crates/rivet-pipeline/src/pipeline/finalize.rs:344:5: replace check_success_gate_for_resume -> Result<()> with Ok(())
+crates/rivet-pipeline/src/pipeline/finalize.rs:390:5: replace warn_if_prefix_has_completed_run with ()
+crates/rivet-pipeline/src/pipeline/finalize.rs:39:5: replace finalize_run_report with ()
+crates/rivet-pipeline/src/pipeline/finalize.rs:453:5: replace destination_has_success -> bool with false
+crates/rivet-pipeline/src/pipeline/finalize.rs:453:5: replace destination_has_success -> bool with true
+crates/rivet-pipeline/src/pipeline/finalize.rs:67:16: replace && with || in finalize_run_report
+crates/rivet-pipeline/src/pipeline/finalize.rs:67:19: delete ! in finalize_run_report
+crates/rivet-pipeline/src/pipeline/finalize.rs:70:35: replace && with || in finalize_run_report
+crates/rivet-pipeline/src/pipeline/keyset.rs:179:28: replace += with *= in run_keyset
+crates/rivet-pipeline/src/pipeline/keyset.rs:179:28: replace += with -= in run_keyset
+crates/rivet-pipeline/src/pipeline/keyset.rs:209:15: replace += with *= in run_keyset
+crates/rivet-pipeline/src/pipeline/keyset.rs:209:15: replace += with -= in run_keyset
+crates/rivet-pipeline/src/pipeline/keyset.rs:34:9: delete match arm ExtractionStrategy::Keyset(kp) in keyset_plan
+crates/rivet-pipeline/src/pipeline/keyset.rs:69:5: replace read_keyset_page -> Result<Option<KeysetPage>> with Ok(None)
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:105:41: replace == with != in run_plan_command
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:136:32: replace == with != in run_plan_command
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:136:63: replace && with || in run_plan_command
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:136:66: delete ! in run_plan_command
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:146:8: delete ! in run_plan_command
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:174:54: replace || with && in per_export_output_path
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:197:22: replace match guard !dir.as_os_str().is_empty() with true in per_export_output_path
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:243:36: replace && with || in build_plan_artifact
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:243:39: delete ! in build_plan_artifact
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:267:66: replace && with || in build_plan_artifact
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:295:9: delete match arm ExtractionStrategy::Chunked(cp) in build_plan_artifact
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:423:5: replace emit_artifacts -> Result<()> with Ok(())
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:442:32: replace > with < in emit_artifacts
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:442:32: replace > with == in emit_artifacts
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:442:32: replace > with >= in emit_artifacts
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:475:5: replace print_compact_summary with ()
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:49:5: replace run_plan_command -> Result<()> with Ok(())
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:532:16: replace != with == in write_plan_fields_to_config
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:558:44: replace + with * in apply_field_annotations
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:572:55: replace || with && in apply_field_annotations
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:573:16: delete ! in apply_field_annotations
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:58:30: replace == with != in run_plan_command
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:600:42: replace || with && in parse_export_name
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:81:39: replace > with < in run_plan_command
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:81:39: replace > with == in run_plan_command
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:81:39: replace > with >= in run_plan_command
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:97:36: replace > with < in run_plan_command
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:97:36: replace > with == in run_plan_command
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:97:36: replace > with >= in run_plan_command
+crates/rivet-pipeline/src/pipeline/reconcile_cmd.rs:169:34: replace == with != in reconcile_chunked_inner
+crates/rivet-pipeline/src/pipeline/reconcile_cmd.rs:169:39: replace && with || in reconcile_chunked_inner
+crates/rivet-pipeline/src/pipeline/reconcile_cmd.rs:169:65: replace == with != in reconcile_chunked_inner
+crates/rivet-pipeline/src/pipeline/reconcile_cmd.rs:172:34: replace == with != in reconcile_chunked_inner
+crates/rivet-pipeline/src/pipeline/reconcile_cmd.rs:250:5: replace emit_report -> Result<()> with Ok(())
+crates/rivet-pipeline/src/pipeline/reconcile_cmd.rs:297:5: replace format_status_note -> String with "xyzzy".into()
+crates/rivet-pipeline/src/pipeline/reconcile_cmd.rs:297:5: replace format_status_note -> String with String::new()
+crates/rivet-pipeline/src/pipeline/reconcile_cmd.rs:40:5: replace run_reconcile_command -> Result<()> with Ok(())
+crates/rivet-pipeline/src/pipeline/reconcile_cmd.rs:48:26: replace == with != in run_reconcile_command
+crates/rivet-pipeline/src/pipeline/reconcile_cmd.rs:94:24: replace > with < in enforce_reconcile_exit
+crates/rivet-pipeline/src/pipeline/reconcile_cmd.rs:94:24: replace > with == in enforce_reconcile_exit
+crates/rivet-pipeline/src/pipeline/reconcile_cmd.rs:94:24: replace > with >= in enforce_reconcile_exit
+crates/rivet-pipeline/src/pipeline/repair_cmd.rs:105:8: delete ! in run_repair_command
+crates/rivet-pipeline/src/pipeline/repair_cmd.rs:134:30: replace != with == in load_or_build_reconcile
+crates/rivet-pipeline/src/pipeline/repair_cmd.rs:186:13: delete match arm (Ok(s), Ok(e)) in execute_repair
+crates/rivet-pipeline/src/pipeline/repair_cmd.rs:209:47: replace - with + in execute_repair
+crates/rivet-pipeline/src/pipeline/repair_cmd.rs:209:47: replace - with / in execute_repair
+crates/rivet-pipeline/src/pipeline/repair_cmd.rs:288:8: delete ! in execute_repair
+crates/rivet-pipeline/src/pipeline/repair_cmd.rs:318:5: replace record_repair_parts_in_manifest -> Result<()> with Ok(())
+crates/rivet-pipeline/src/pipeline/repair_cmd.rs:338:83: replace + with * in record_repair_parts_in_manifest
+crates/rivet-pipeline/src/pipeline/repair_cmd.rs:338:83: replace + with - in record_repair_parts_in_manifest
+crates/rivet-pipeline/src/pipeline/repair_cmd.rs:349:17: replace += with *= in record_repair_parts_in_manifest
+crates/rivet-pipeline/src/pipeline/repair_cmd.rs:349:17: replace += with -= in record_repair_parts_in_manifest
+crates/rivet-pipeline/src/pipeline/repair_cmd.rs:400:5: replace emit_plan -> Result<()> with Ok(())
+crates/rivet-pipeline/src/pipeline/repair_cmd.rs:413:5: replace emit_report -> Result<()> with Ok(())
+crates/rivet-pipeline/src/pipeline/repair_cmd.rs:426:5: replace print_plan_pretty with ()
+crates/rivet-pipeline/src/pipeline/repair_cmd.rs:436:8: delete ! in print_plan_pretty
+crates/rivet-pipeline/src/pipeline/repair_cmd.rs:442:24: replace && with || in print_plan_pretty
+crates/rivet-pipeline/src/pipeline/repair_cmd.rs:449:5: replace print_report_pretty with ()
+crates/rivet-pipeline/src/pipeline/repair_cmd.rs:80:5: replace run_repair_command -> Result<()> with Ok(())
+crates/rivet-pipeline/src/pipeline/repair_cmd.rs:88:26: replace == with != in run_repair_command
+crates/rivet-pipeline/src/pipeline/repair_cmd.rs:92:8: delete ! in run_repair_command
+crates/rivet-pipeline/src/pipeline/single.rs:171:5: replace run_export -> Result<()> with Ok(())
+crates/rivet-pipeline/src/pipeline/single.rs:175:36: replace == with != in run_export
+crates/rivet-pipeline/src/pipeline/single.rs:175:72: replace && with || in run_export
+crates/rivet-pipeline/src/pipeline/single.rs:175:94: replace > with < in run_export
+crates/rivet-pipeline/src/pipeline/single.rs:175:94: replace > with == in run_export
+crates/rivet-pipeline/src/pipeline/single.rs:175:94: replace > with >= in run_export
+crates/rivet-pipeline/src/pipeline/single.rs:28:5: replace run_with_reconnect -> Result<()> with Ok(())
+crates/rivet-pipeline/src/pipeline/single.rs:31:20: replace > with < in run_with_reconnect
+crates/rivet-pipeline/src/pipeline/single.rs:31:20: replace > with == in run_with_reconnect
+crates/rivet-pipeline/src/pipeline/single.rs:31:20: replace > with >= in run_with_reconnect
+crates/rivet-pipeline/src/pipeline/single.rs:342:23: replace > with < in run_single_export
+crates/rivet-pipeline/src/pipeline/single.rs:342:23: replace > with == in run_single_export
+crates/rivet-pipeline/src/pipeline/single.rs:342:23: replace > with >= in run_single_export
+crates/rivet-pipeline/src/pipeline/single.rs:365:48: replace > with < in run_single_export
+crates/rivet-pipeline/src/pipeline/single.rs:365:48: replace > with == in run_single_export
+crates/rivet-pipeline/src/pipeline/single.rs:365:48: replace > with >= in run_single_export
+crates/rivet-pipeline/src/pipeline/single.rs:460:8: delete ! in run_single_export
+crates/rivet-pipeline/src/pipeline/single.rs:473:37: replace > with < in run_single_export
+crates/rivet-pipeline/src/pipeline/single.rs:473:37: replace > with == in run_single_export
+crates/rivet-pipeline/src/pipeline/single.rs:473:37: replace > with >= in run_single_export
+crates/rivet-pipeline/src/pipeline/single.rs:474:12: delete ! in run_single_export
+crates/rivet-pipeline/src/pipeline/single.rs:538:9: replace || with && in is_port_closed
+crates/rivet-pipeline/src/pipeline/single.rs:539:9: replace || with && in is_port_closed
+crates/rivet-pipeline/src/pipeline/single.rs:540:9: replace || with && in is_port_closed
+crates/rivet-pipeline/src/pipeline/single.rs:541:9: replace || with && in is_port_closed
+crates/rivet-pipeline/src/pipeline/validate_cmd.rs:116:58: replace > with < in run_validate_command
+crates/rivet-pipeline/src/pipeline/validate_cmd.rs:395:54: replace && with || in verify_one_prefix
+crates/rivet-pipeline/src/pipeline/validate_cmd.rs:408:34: replace == with != in verify_one_prefix
+crates/rivet-pipeline/src/pipeline/validate_cmd.rs:411:31: replace match guard pc.is_ok() with false in verify_one_prefix
+crates/rivet-pipeline/src/pipeline/validate_cmd.rs:411:31: replace match guard pc.is_ok() with true in verify_one_prefix
+crates/rivet-pipeline/src/pipeline/validate_cmd.rs:463:5: replace render_pretty with ()
+crates/rivet-pipeline/src/pipeline/validate_cmd.rs:482:12: delete ! in render_pretty
+crates/rivet-pipeline/src/pipeline/validate_cmd.rs:552:8: delete ! in render_pretty
+crates/rivet-pipeline/src/pipeline/validate_manifest.rs:141:32: replace > with >= in read_capped
+crates/rivet-pipeline/src/pipeline/validate_manifest.rs:210:5: replace default_depth_level -> String with "xyzzy".into()
+crates/rivet-pipeline/src/pipeline/validate_manifest.rs:210:5: replace default_depth_level -> String with String::new()
+crates/rivet-pipeline/src/pipeline/validate_manifest.rs:324:9: replace <impl std::fmt::Display for Failure>::fmt -> std::fmt::Result with Ok(Default::default())
+crates/rivet-pipeline/src/pipeline/validate_manifest.rs:55:47: replace * with +
+crates/rivet-pipeline/src/pipeline/validate_manifest.rs:55:54: replace * with +
+crates/rivet-pipeline/src/pipeline/validate_manifest.rs:565:17: delete field manifest_found from struct ManifestVerification expression in verify_at_destination
+crates/rivet-pipeline/src/pipeline/validate_manifest.rs:566:17: delete field failures from struct ManifestVerification expression in verify_at_destination
+crates/rivet-pipeline/src/pipeline/validate_manifest.rs:642:48: replace += with *= in verify_at_destination
+crates/rivet-pipeline/src/pipeline/validate_manifest.rs:642:48: replace += with -= in verify_at_destination
+crates/rivet-pipeline/src/pipeline/validate_manifest.rs:646:38: replace += with *= in verify_at_destination
+crates/rivet-pipeline/src/pipeline/validate_manifest.rs:662:38: replace += with *= in verify_at_destination
+crates/rivet-pipeline/src/pipeline/validate_manifest.rs:662:38: replace += with -= in verify_at_destination
+crates/rivet-pipeline/src/pipeline/validate_manifest.rs:762:5: replace preview -> String with "xyzzy".into()
+crates/rivet-pipeline/src/pipeline/validate_manifest.rs:762:5: replace preview -> String with String::new()
+crates/rivet-pipeline/src/pipeline/validate_manifest.rs:763:26: replace > with < in preview
+crates/rivet-pipeline/src/pipeline/validate_manifest.rs:763:26: replace > with == in preview
+crates/rivet-pipeline/src/pipeline/validate_manifest.rs:763:26: replace > with >= in preview
+crates/rivet-plan/src/plan/build.rs:155:34: replace == with != in full_strategy
+crates/rivet-plan/src/plan/build.rs:509:5: replace parse_column_overrides_pub -> Result<crate::types::ColumnOverrides> with Ok(Default::default())
+crates/rivet-plan/src/plan/build.rs:520:5: replace parse_column_overrides -> Result<crate::types::ColumnOverrides> with Ok(Default::default())
+crates/rivet-plan/src/plan/contract.rs:111:9: replace IncrementalCursorPlan::column_for_storage_extract -> &str with ""
+crates/rivet-plan/src/plan/contract.rs:111:9: replace IncrementalCursorPlan::column_for_storage_extract -> &str with "xyzzy"
+crates/rivet-plan/src/plan/contract.rs:156:9: replace ExtractionStrategy::requires_parallel_execution -> bool with false
+crates/rivet-plan/src/plan/contract.rs:156:9: replace ExtractionStrategy::requires_parallel_execution -> bool with true
+crates/rivet-plan/src/plan/contract.rs:175:13: delete match arm ExtractionStrategy::Keyset(kp) in ExtractionStrategy::chunk_key
+crates/rivet-plan/src/plan/contract.rs:190:9: replace ExtractionStrategy::incremental_plan -> Option<&IncrementalCursorPlan> with None
+crates/rivet-plan/src/plan/contract.rs:191:13: delete match arm ExtractionStrategy::Incremental(p) in ExtractionStrategy::incremental_plan
+crates/rivet-plan/src/plan/contract.rs:198:9: replace ExtractionStrategy::cursor_extract_column -> Option<&str> with None
+crates/rivet-plan/src/plan/contract.rs:198:9: replace ExtractionStrategy::cursor_extract_column -> Option<&str> with Some("")
+crates/rivet-plan/src/plan/contract.rs:198:9: replace ExtractionStrategy::cursor_extract_column -> Option<&str> with Some("xyzzy")
+crates/rivet-plan/src/plan/contract.rs:199:13: delete match arm ExtractionStrategy::Incremental(p) in ExtractionStrategy::cursor_extract_column
+crates/rivet-plan/src/plan/contract.rs:202:13: delete match arm ExtractionStrategy::Keyset(k) in ExtractionStrategy::cursor_extract_column
 src/source/cdc/value.rs:100:9: replace RivetValue::to_json -> Json with Default::default()
 src/source/cdc/value.rs:222:21: delete match arm Some(V::UInt(u)) in build_column
 src/source/cdc/value.rs:222:59: replace != with == in build_column
@@ -1110,7 +1110,7 @@ src/types/target.rs:77:9: replace ExportTarget::label -> &'static str with ""
 src/types/target.rs:77:9: replace ExportTarget::label -> &'static str with "xyzzy"
 src/types/target.rs:96:70: replace == with != in ExportTarget::resolve_column
 
-# v3 (2026-07-31): + src/pipeline/summary.rs, admitted when the nightly rotation
+# v3 (2026-07-31): + crates/rivet-pipeline/src/pipeline/summary.rs, admitted when the nightly rotation
 # gained a fourth group. This file had been in NO group, so its misses had never
 # been adjudicated — the gap that let 7 survivors sit inside
 # `check_post_run_invariants` itself, one cluster of them unkillable because the
@@ -1123,57 +1123,57 @@ src/types/target.rs:96:70: replace == with != in ExportTarget::resolve_column
 # `#[doc(hidden)] #[allow(dead_code)]` builder (`with_status`,
 # `with_manifest_parts`) that production never reaches.
 # The machine-readable artifact does not pass through any of them: `summary.json`
-# is serialized from the struct's fields (`src/pipeline/report.rs:195`), so a
+# is serialized from the struct's fields (`crates/rivet-pipeline/src/pipeline/report.rs:195`), so a
 # mutation here can change a line an operator READS, never a value a consumer
 # PARSES. Same class the header above already accepts (operator-UX output,
 # Display impls); listed rather than excluded in `.cargo/mutants.toml` because
 # these are weakly-tested, not equivalent — assertions on the rendered block
 # would shrink this list, which is the direction it is allowed to move.
-src/pipeline/summary.rs:378:15: replace == with != in RunSummary::with_status
-src/pipeline/summary.rs:378:28: replace || with && in RunSummary::with_status
-src/pipeline/summary.rs:378:33: replace == with != in RunSummary::with_status
-src/pipeline/summary.rs:378:46: replace && with || in RunSummary::with_status
-src/pipeline/summary.rs:405:9: replace RunSummary::with_manifest_parts -> Self with Default::default()
-src/pipeline/summary.rs:438:9: replace RunSummary::print with ()
-src/pipeline/summary.rs:461:9: replace RunSummary::print_stderr_block with ()
-src/pipeline/summary.rs:510:43: replace > with >= in RunSummary::render_compact
-src/pipeline/summary.rs:568:9: replace RunSummary::status_row -> Row with Default::default()
-src/pipeline/summary.rs:569:34: replace match guard s == "skipped" with false in RunSummary::status_row
-src/pipeline/summary.rs:569:34: replace match guard s == "skipped" with true in RunSummary::status_row
-src/pipeline/summary.rs:569:36: replace == with != in RunSummary::status_row
-src/pipeline/summary.rs:578:9: replace RunSummary::tuning_row -> Row with Default::default()
-src/pipeline/summary.rs:598:32: replace > with < in RunSummary::output_row
-src/pipeline/summary.rs:598:32: replace > with == in RunSummary::output_row
-src/pipeline/summary.rs:598:32: replace > with >= in RunSummary::output_row
-src/pipeline/summary.rs:598:9: replace RunSummary::output_row -> Option<Row> with None
-src/pipeline/summary.rs:598:9: replace RunSummary::output_row -> Option<Row> with Some(Default::default())
-src/pipeline/summary.rs:621:31: replace > with < in RunSummary::bytes_row
-src/pipeline/summary.rs:621:31: replace > with == in RunSummary::bytes_row
-src/pipeline/summary.rs:621:31: replace > with >= in RunSummary::bytes_row
-src/pipeline/summary.rs:621:9: replace RunSummary::bytes_row -> Option<Row> with None
-src/pipeline/summary.rs:621:9: replace RunSummary::bytes_row -> Option<Row> with Some(Default::default())
-src/pipeline/summary.rs:630:29: replace > with < in RunSummary::peak_rss_row
-src/pipeline/summary.rs:630:29: replace > with == in RunSummary::peak_rss_row
-src/pipeline/summary.rs:630:29: replace > with >= in RunSummary::peak_rss_row
-src/pipeline/summary.rs:630:9: replace RunSummary::peak_rss_row -> Option<Row> with None
-src/pipeline/summary.rs:630:9: replace RunSummary::peak_rss_row -> Option<Row> with Some(Default::default())
-src/pipeline/summary.rs:652:29: replace > with >= in RunSummary::pg_temp_spill_row
-src/pipeline/summary.rs:665:24: replace == with != in RunSummary::compression_row
-src/pipeline/summary.rs:665:37: replace && with || in RunSummary::compression_row
-src/pipeline/summary.rs:665:57: replace != with == in RunSummary::compression_row
-src/pipeline/summary.rs:665:9: replace RunSummary::compression_row -> Option<Row> with None
-src/pipeline/summary.rs:665:9: replace RunSummary::compression_row -> Option<Row> with Some(Default::default())
-src/pipeline/summary.rs:674:25: replace > with < in RunSummary::retries_row
-src/pipeline/summary.rs:674:25: replace > with == in RunSummary::retries_row
-src/pipeline/summary.rs:674:25: replace > with >= in RunSummary::retries_row
-src/pipeline/summary.rs:674:9: replace RunSummary::retries_row -> Option<Row> with None
-src/pipeline/summary.rs:674:9: replace RunSummary::retries_row -> Option<Row> with Some(Default::default())
-src/pipeline/summary.rs:722:36: replace > with >= in RunSummary::outcome_rows
-src/pipeline/summary.rs:998:37: replace + with * in format_block
-src/pipeline/summary.rs:998:48: replace + with * in format_block
-src/pipeline/summary.rs:998:48: replace + with - in format_block
-src/pipeline/summary.rs:998:53: replace + with * in format_block
-src/pipeline/summary.rs:998:53: replace + with - in format_block
+crates/rivet-pipeline/src/pipeline/summary.rs:378:15: replace == with != in RunSummary::with_status
+crates/rivet-pipeline/src/pipeline/summary.rs:378:28: replace || with && in RunSummary::with_status
+crates/rivet-pipeline/src/pipeline/summary.rs:378:33: replace == with != in RunSummary::with_status
+crates/rivet-pipeline/src/pipeline/summary.rs:378:46: replace && with || in RunSummary::with_status
+crates/rivet-pipeline/src/pipeline/summary.rs:405:9: replace RunSummary::with_manifest_parts -> Self with Default::default()
+crates/rivet-pipeline/src/pipeline/summary.rs:438:9: replace RunSummary::print with ()
+crates/rivet-pipeline/src/pipeline/summary.rs:461:9: replace RunSummary::print_stderr_block with ()
+crates/rivet-pipeline/src/pipeline/summary.rs:510:43: replace > with >= in RunSummary::render_compact
+crates/rivet-pipeline/src/pipeline/summary.rs:568:9: replace RunSummary::status_row -> Row with Default::default()
+crates/rivet-pipeline/src/pipeline/summary.rs:569:34: replace match guard s == "skipped" with false in RunSummary::status_row
+crates/rivet-pipeline/src/pipeline/summary.rs:569:34: replace match guard s == "skipped" with true in RunSummary::status_row
+crates/rivet-pipeline/src/pipeline/summary.rs:569:36: replace == with != in RunSummary::status_row
+crates/rivet-pipeline/src/pipeline/summary.rs:578:9: replace RunSummary::tuning_row -> Row with Default::default()
+crates/rivet-pipeline/src/pipeline/summary.rs:598:32: replace > with < in RunSummary::output_row
+crates/rivet-pipeline/src/pipeline/summary.rs:598:32: replace > with == in RunSummary::output_row
+crates/rivet-pipeline/src/pipeline/summary.rs:598:32: replace > with >= in RunSummary::output_row
+crates/rivet-pipeline/src/pipeline/summary.rs:598:9: replace RunSummary::output_row -> Option<Row> with None
+crates/rivet-pipeline/src/pipeline/summary.rs:598:9: replace RunSummary::output_row -> Option<Row> with Some(Default::default())
+crates/rivet-pipeline/src/pipeline/summary.rs:621:31: replace > with < in RunSummary::bytes_row
+crates/rivet-pipeline/src/pipeline/summary.rs:621:31: replace > with == in RunSummary::bytes_row
+crates/rivet-pipeline/src/pipeline/summary.rs:621:31: replace > with >= in RunSummary::bytes_row
+crates/rivet-pipeline/src/pipeline/summary.rs:621:9: replace RunSummary::bytes_row -> Option<Row> with None
+crates/rivet-pipeline/src/pipeline/summary.rs:621:9: replace RunSummary::bytes_row -> Option<Row> with Some(Default::default())
+crates/rivet-pipeline/src/pipeline/summary.rs:630:29: replace > with < in RunSummary::peak_rss_row
+crates/rivet-pipeline/src/pipeline/summary.rs:630:29: replace > with == in RunSummary::peak_rss_row
+crates/rivet-pipeline/src/pipeline/summary.rs:630:29: replace > with >= in RunSummary::peak_rss_row
+crates/rivet-pipeline/src/pipeline/summary.rs:630:9: replace RunSummary::peak_rss_row -> Option<Row> with None
+crates/rivet-pipeline/src/pipeline/summary.rs:630:9: replace RunSummary::peak_rss_row -> Option<Row> with Some(Default::default())
+crates/rivet-pipeline/src/pipeline/summary.rs:652:29: replace > with >= in RunSummary::pg_temp_spill_row
+crates/rivet-pipeline/src/pipeline/summary.rs:665:24: replace == with != in RunSummary::compression_row
+crates/rivet-pipeline/src/pipeline/summary.rs:665:37: replace && with || in RunSummary::compression_row
+crates/rivet-pipeline/src/pipeline/summary.rs:665:57: replace != with == in RunSummary::compression_row
+crates/rivet-pipeline/src/pipeline/summary.rs:665:9: replace RunSummary::compression_row -> Option<Row> with None
+crates/rivet-pipeline/src/pipeline/summary.rs:665:9: replace RunSummary::compression_row -> Option<Row> with Some(Default::default())
+crates/rivet-pipeline/src/pipeline/summary.rs:674:25: replace > with < in RunSummary::retries_row
+crates/rivet-pipeline/src/pipeline/summary.rs:674:25: replace > with == in RunSummary::retries_row
+crates/rivet-pipeline/src/pipeline/summary.rs:674:25: replace > with >= in RunSummary::retries_row
+crates/rivet-pipeline/src/pipeline/summary.rs:674:9: replace RunSummary::retries_row -> Option<Row> with None
+crates/rivet-pipeline/src/pipeline/summary.rs:674:9: replace RunSummary::retries_row -> Option<Row> with Some(Default::default())
+crates/rivet-pipeline/src/pipeline/summary.rs:722:36: replace > with >= in RunSummary::outcome_rows
+crates/rivet-pipeline/src/pipeline/summary.rs:998:37: replace + with * in format_block
+crates/rivet-pipeline/src/pipeline/summary.rs:998:48: replace + with * in format_block
+crates/rivet-pipeline/src/pipeline/summary.rs:998:48: replace + with - in format_block
+crates/rivet-pipeline/src/pipeline/summary.rs:998:53: replace + with * in format_block
+crates/rivet-pipeline/src/pipeline/summary.rs:998:53: replace + with - in format_block
 
 # ── 2026-08-28 adjudication: mongo/cdc.rs (full run, 130 mutants) and
 # mssql/cdc.rs (full run, 280: 90 caught, 52 unviable, 138 missed = 69 unique).
@@ -1275,7 +1275,7 @@ src/source/mssql/cdc.rs:979:21: replace += with *= in MssqlChangeStream::fill
 src/source/mssql/cdc.rs:979:21: replace += with -= in MssqlChangeStream::fill
 src/source/mssql/cdc.rs:986:21: replace == with != in MssqlChangeStream::fill
 
-# ── 2026-08-28 adjudication: src/pipeline/cdc/sink.rs, then src/source/cdc/sink.rs (full run, 188: 134 caught,
+# ── 2026-08-28 adjudication: crates/rivet-pipeline/src/pipeline/cdc/sink.rs, then src/source/cdc/sink.rs (full run, 188: 134 caught,
 # 46 unviable, 6 timeouts — the timeouts were the drain_is_complete never-stop
 # mutants hanging the FakeStream loop, now a loud fuse panic instead). ONE
 # survivor, LIVE-GUARDED: `yielded_this_pass += → *=` freezes the counter at 0,
@@ -1286,7 +1286,7 @@ src/source/mssql/cdc.rs:986:21: replace == with != in MssqlChangeStream::fill
 # uncaptured_transaction + roast_pg_cdc_empty_transaction_churn_must_not_pin_the_
 # slot (tests/live/live_cdc.rs) — both starve if a zero-yield pass reads as
 # complete while in-bound data remains.
-src/pipeline/cdc/sink.rs:491:35: replace += with *= in run_to_files
+crates/rivet-pipeline/src/pipeline/cdc/sink.rs:491:35: replace += with *= in run_to_files
 
 # ── 2026-08-29: newly VISIBLE survivors after six whole-function exclusions
 # were lifted (execute_resolved_plan, prepare_load, dispatch, run_plan_command,
@@ -1320,19 +1320,19 @@ src/init/mod.rs:1039:54: delete ! in introspect_all
 src/init/mod.rs:1041:27: replace != with == in introspect_all
 src/init/mod.rs:1068:29: delete ! in introspect_all
 src/init/mod.rs:1083:9: delete match arm "mongo" in introspect_all
-src/pipeline/plan_cmd.rs:101:39: replace > with < in run_plan_command
-src/pipeline/plan_cmd.rs:101:39: replace > with == in run_plan_command
-src/pipeline/plan_cmd.rs:101:39: replace > with >= in run_plan_command
-src/pipeline/plan_cmd.rs:117:36: replace > with < in run_plan_command
-src/pipeline/plan_cmd.rs:117:36: replace > with == in run_plan_command
-src/pipeline/plan_cmd.rs:117:36: replace > with >= in run_plan_command
-src/pipeline/plan_cmd.rs:125:41: replace == with != in run_plan_command
-src/pipeline/plan_cmd.rs:157:36: replace == with != in run_plan_command
-src/pipeline/plan_cmd.rs:157:67: replace && with || in run_plan_command
-src/pipeline/plan_cmd.rs:157:70: delete ! in run_plan_command
-src/pipeline/plan_cmd.rs:231:60: delete ! in run_plan_command
-src/pipeline/plan_cmd.rs:232:8: delete ! in run_plan_command
-src/pipeline/plan_cmd.rs:78:30: replace == with != in run_plan_command
-src/pipeline/single.rs:39:20: replace > with < in run_with_reconnect
-src/pipeline/single.rs:39:20: replace > with == in run_with_reconnect
-src/pipeline/single.rs:39:20: replace > with >= in run_with_reconnect
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:101:39: replace > with < in run_plan_command
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:101:39: replace > with == in run_plan_command
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:101:39: replace > with >= in run_plan_command
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:117:36: replace > with < in run_plan_command
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:117:36: replace > with == in run_plan_command
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:117:36: replace > with >= in run_plan_command
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:125:41: replace == with != in run_plan_command
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:157:36: replace == with != in run_plan_command
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:157:67: replace && with || in run_plan_command
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:157:70: delete ! in run_plan_command
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:231:60: delete ! in run_plan_command
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:232:8: delete ! in run_plan_command
+crates/rivet-pipeline/src/pipeline/plan_cmd.rs:78:30: replace == with != in run_plan_command
+crates/rivet-pipeline/src/pipeline/single.rs:39:20: replace > with < in run_with_reconnect
+crates/rivet-pipeline/src/pipeline/single.rs:39:20: replace > with == in run_with_reconnect
+crates/rivet-pipeline/src/pipeline/single.rs:39:20: replace > with >= in run_with_reconnect

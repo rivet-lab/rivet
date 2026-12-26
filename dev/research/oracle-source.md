@@ -125,14 +125,14 @@ https://docs.oracle.com/en/database/oracle/oracle-database/23/refrn/V-LOGMNR_CON
 ## 6. Integration cost in rivet (verified sites)
 
 - Two `_ =>` arms would route Oracle down the Mongo path with no compile error:
-  `src/init/mod.rs:525-533` (`source_type_of`) and `src/source/cdc/mod.rs:1154-1164`
+  `src/init/mod.rs:525-533` (`source_type_of`) and `crates/rivet-source/src/source/cdc/mod.rs:1154-1164`
   (`ensure_anchor`). Both need explicit arms.
 - 43 production lines build `… AS _rivet…` derived tables; Oracle rejects `AS` before
   a table alias and unquoted identifiers starting with `_` → one dialect helper for
   derived-table aliases, then mechanical.
 - Oracle folds unquoted identifiers to UPPERCASE → `quote_ident` and init's
   case-fold rule are design work.
-- `src/source/cdc/validate.rs::PosKey` has no numeric SCN variant — a healthy Oracle
+- `crates/rivet-source/src/source/cdc/validate.rs::PosKey` has no numeric SCN variant — a healthy Oracle
   output would read as "unparseable `__pos`".
 - `tests/offline/chunking_matrix_guard.rs:809` hard-asserts 4 source engines; 18
   `docs/*-matrix.yaml` ledgers carry `engines: [postgres, mysql, mssql, mongo]`; the

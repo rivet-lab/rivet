@@ -1,5 +1,6 @@
 //! A binary column under a `string` override is delivered as the bytes it holds or refused by code, never written with U+FFFD in place of a byte.
 
+use crate::common::need::{Mssql, Mysql, Postgres, needs};
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
 
@@ -50,16 +51,7 @@ impl Eng {
     fn col(self) -> &'static str {
         match self {
             Eng::Oracle => "V",
-            _ => "v",
-        }
-    }
-
-    fn live(self) -> LiveService {
-        match self {
-            Eng::Mysql => LiveService::Mysql,
-            Eng::Postgres => LiveService::Postgres,
-            Eng::Mssql => LiveService::Mssql,
-            Eng::Oracle => LiveService::Oracle,
+            Eng::Mysql | Eng::Postgres | Eng::Mssql => "v",
         }
     }
 
@@ -105,7 +97,7 @@ impl Eng {
                 c.batch_execute(&dml).unwrap();
                 Box::new(g)
             }
-            _ => {
+            Eng::Mssql | Eng::Oracle => {
                 mssql_exec(&ddl);
                 let g = MssqlTable::adopt(table.clone());
                 mssql_exec(&dml);
@@ -210,7 +202,6 @@ const EXPECTED: [[&str; 4]; 5] = [
 ];
 
 fn matrix(eng: Eng) {
-    require_alive(eng.live());
     let col = match eng {
         Eng::Mysql => 0,
         Eng::Postgres => 1,
@@ -237,17 +228,18 @@ fn matrix(eng: Eng) {
 
 /// MySQL VARBINARY and BLOB under `string`: valid UTF-8 is delivered, any other byte is refused by code and nothing is written; GEOMETRY under `string` is delivered as its WKB hex.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_binary_column_declared_string_never_loses_a_byte_mysql() {
+    let _mysql = needs::<Mysql>();
     matrix(Eng::Mysql);
 }
 
 /// The refusal's remedy delivers: the VARBINARY column declared `binary` is written as the bytes the source holds and the refusal names that remedy; GEOMETRY declared `binary` is written as its internal bytes.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn the_remedy_of_the_refusal_delivers_the_bytes_mysql() {
     use mysql::prelude::Queryable;
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     for (src, hex) in [(Src::Varbinary, NON_UTF8), (Src::Geometry, "")] {
         let eng = Eng::Mysql;
         let ty = eng.ty(src).unwrap();
@@ -286,20 +278,23 @@ fn the_remedy_of_the_refusal_delivers_the_bytes_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_binary_column_declared_string_never_loses_a_byte_postgres() {
+    let _pg = needs::<Postgres>();
     matrix(Eng::Postgres);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_binary_column_declared_string_never_loses_a_byte_mssql() {
+    let _mssql = needs::<Mssql>();
     matrix(Eng::Mssql);
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_binary_column_declared_string_never_loses_a_byte_oracle() {
+    let _oracle = needs::<crate::common::need::Oracle>();
     matrix(Eng::Oracle);
 }

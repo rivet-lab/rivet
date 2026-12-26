@@ -1,6 +1,7 @@
 //! `skip_empty: true` on EVERY runner: a run that delivers nothing is recorded
 //! as `skipped` (with a reason), never as `success`.
 
+use crate::common::need::{Minio, Mongo, Postgres, needs};
 use crate::common::*;
 use postgres::NoTls;
 
@@ -29,7 +30,7 @@ pub(crate) fn latest_status(rig: &Rig, export: &str) -> (String, Option<String>)
 
 /// Export an EMPTY table with `skip_empty: true`; assert the run is `skipped`.
 fn pg_empty_run_is_skipped(tag: &str, text_key: bool, mode: &str, lines: &[&str]) {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name(tag);
     let key = if text_key { "TEXT" } else { "BIGINT" };
     pg_connect()
@@ -66,13 +67,13 @@ fn pg_empty_run_is_skipped(tag: &str, text_key: bool, mode: &str, lines: &[&str]
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn skip_empty_skips_on_the_single_runner() {
     pg_empty_run_is_skipped("skip_single", false, "full", &[]);
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn skip_empty_skips_on_the_keyset_runner() {
     pg_empty_run_is_skipped(
         "skip_keyset",
@@ -83,7 +84,7 @@ fn skip_empty_skips_on_the_keyset_runner() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn skip_empty_skips_on_the_parallel_keyset_runner() {
     pg_empty_run_is_skipped(
         "skip_keyset_par",
@@ -94,7 +95,7 @@ fn skip_empty_skips_on_the_parallel_keyset_runner() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn skip_empty_skips_on_the_chunked_runner() {
     pg_empty_run_is_skipped(
         "skip_chunked",
@@ -105,7 +106,7 @@ fn skip_empty_skips_on_the_chunked_runner() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn skip_empty_skips_on_the_parallel_chunked_runner() {
     pg_empty_run_is_skipped(
         "skip_chunked_par",
@@ -116,7 +117,7 @@ fn skip_empty_skips_on_the_parallel_chunked_runner() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn skip_empty_skips_on_the_checkpoint_runner() {
     pg_empty_run_is_skipped(
         "skip_ckpt",
@@ -127,7 +128,7 @@ fn skip_empty_skips_on_the_checkpoint_runner() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn skip_empty_skips_on_the_parallel_checkpoint_runner() {
     pg_empty_run_is_skipped(
         "skip_ckpt_par",
@@ -143,9 +144,9 @@ fn skip_empty_skips_on_the_parallel_checkpoint_runner() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn skip_empty_skips_on_the_mongo_parallel_runner() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("mskip");
     let m = MongoTest::connect(27017, &db);
     m.seed_int_id("bench", 1);
@@ -169,10 +170,9 @@ fn skip_empty_skips_on_the_mongo_parallel_runner() {
 /// replace the `running` marker it wrote at start — the prefix would read as live
 /// for ever (cleanup_source refused, gc sparing). The run must retire its marker.
 #[test]
-#[ignore = "live: requires docker compose postgres + minio"]
+#[ignore = "live: requires docker compose stand"]
 fn a_skipped_run_on_s3_leaves_no_live_running_marker() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::Minio);
+    let (_pg, minio) = needs::<(Postgres, Minio)>();
     let bucket = "rivet-qa-skip-marker";
     ensure_minio_bucket(bucket);
     let table = unique_name("skip_marker");
@@ -188,7 +188,7 @@ fn a_skipped_run_on_s3_leaves_no_live_running_marker() {
         .mode("full")
         .export_named(&export)
         .export_line("skip_empty: true")
-        .dest_s3(bucket, &prefix, MINIO_ENDPOINT);
+        .dest_s3(bucket, &prefix, &minio.url());
     let env = [
         ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
         ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY),
@@ -233,7 +233,7 @@ fn a_skipped_run_on_s3_leaves_no_live_running_marker() {
 /// args and, when `side` is set, a second export beside it: the summary's entry is `skipped`
 /// and says why in `skip_reason`, as the metrics row does.
 fn the_summary_says_why_it_skipped(tag: &str, extra: &[&str], side: bool) {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name(tag);
     pg_connect()
         .batch_execute(&format!(
@@ -267,14 +267,14 @@ fn the_summary_says_why_it_skipped(tag: &str, extra: &[&str], side: bool) {
 
 /// The sequential runner builds the entry from the run's summary.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_skipped_entry_of_the_run_summary_says_why() {
     the_summary_says_why_it_skipped("skip_why", &[], false);
 }
 
 /// The process runner builds the entry from the child's metrics row, not from a summary.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_skipped_entry_of_the_run_summary_says_why_under_child_processes() {
     the_summary_says_why_it_skipped("skip_why_pp", &["--parallel-export-processes"], true);
 }

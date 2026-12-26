@@ -2,7 +2,7 @@
 //! login lacks `VIEW SERVER STATE`, the permission the Tier-2 source-harm probe
 //! (`sys.dm_os_wait_stats`) needs.
 //!
-//! `note_mssql_harm_permission` (src/preflight/doctor.rs) prints a `[note]`
+//! `note_harm_permission` (src/preflight/doctor.rs) prints a `[note]`
 //! *only* when `sample_view_server_state` returns `Some(false)` — i.e. the
 //! login authenticated fine but holds no `VIEW SERVER STATE`. The probe uses
 //! `HAS_PERMS_BY_NAME`, which any login may call for its own permissions, so it
@@ -14,6 +14,7 @@
 //! dropped on guard `Drop`. The negative-control test then reruns the exact
 //! same path as `sa` to pin that the note is conditional, not unconditional.
 
+use crate::common::need::{Mssql, needs};
 use crate::common::*;
 
 /// The stable identifying phrase of the advisory note. Matching a substring
@@ -109,9 +110,9 @@ fn run_doctor(rig: &Rig) -> String {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn doctor_notes_missing_view_server_state_for_restricted_login() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
 
     // `login` drops the SQL principal at scope end (Rust keeps Drop types to
     // scope end, so it stays authenticable while `run_doctor` runs); `_cfg_dir`
@@ -130,16 +131,16 @@ fn doctor_notes_missing_view_server_state_for_restricted_login() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn doctor_silent_on_view_server_state_for_sysadmin() {
-    require_alive(LiveService::Mssql);
+    let mssql = needs::<Mssql>();
 
     // Negative control: the `sa` login is sysadmin → HAS_PERMS_BY_NAME returns
     // true → the note must NOT print. Without this, a note that fires
     // unconditionally would still pass the positive test above.
     let table = seed_mssql_numeric_table(5);
     let out = tempfile::tempdir().unwrap();
-    let rig = doctor_rig(MSSQL_URL, table.name(), out.path());
+    let rig = doctor_rig(&mssql.url(), table.name(), out.path());
 
     let stdout = run_doctor(&rig);
     assert!(

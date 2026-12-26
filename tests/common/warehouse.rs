@@ -6,7 +6,12 @@
 
 #![allow(dead_code)]
 
+use super::need::{ClickHouse, FakeGcs, Needs, needs_source, needs_stream};
 use super::*;
+use rivet::config::SourceType;
+
+/// The stand entries a ClickHouse warehouse runs on: the server and the store its parts are staged in.
+type OnClickHouse = (ClickHouse, FakeGcs);
 
 /// The fake-gcs bucket the ClickHouse cycles stage their parts in.
 const CH_BUCKET: &str = "rivet-qa-three-cycles";
@@ -22,13 +27,34 @@ pub enum WarehouseKind {
     Snowflake,
 }
 
-/// Drops the ClickHouse database a cell created.
-struct ChDatabase(String);
+impl From<rivet_core::facade::types::target::ExportTarget> for WarehouseKind {
+    /// The warehouse handle of an export target, one arm per variant.
+    fn from(target: rivet_core::facade::types::target::ExportTarget) -> Self {
+        use rivet_core::facade::types::target::ExportTarget;
+        match target {
+            ExportTarget::DuckDb => WarehouseKind::DuckDb,
+            ExportTarget::ClickHouse => WarehouseKind::ClickHouse,
+            ExportTarget::BigQuery => WarehouseKind::BigQuery,
+            ExportTarget::Snowflake => WarehouseKind::Snowflake,
+        }
+    }
+}
+
+/// Drops the ClickHouse database a cell created, on the server it created it on.
+struct ChDatabase(String, String);
+
+impl ChDatabase {
+    /// A new database `name` of the server at `url`, with the `ENGINE` clause `engine`.
+    fn created(url: &str, name: &str, engine: &str) -> Self {
+        clickhouse_run_sql_json_at(url, &format!("CREATE DATABASE {name} {engine}"));
+        ChDatabase(name.to_string(), url.to_string())
+    }
+}
 
 impl Drop for ChDatabase {
     fn drop(&mut self) {
         let sql = format!("DROP DATABASE IF EXISTS {}", self.0);
-        let _ = std::panic::catch_unwind(|| clickhouse_run_sql_json(&sql));
+        let _ = std::panic::catch_unwind(|| clickhouse_run_sql_json_at(&self.1, &sql));
     }
 }
 
@@ -48,9 +74,34 @@ fn to_i64(v: &serde_json::Value) -> i64 {
         serde_json::Value::String(s) => s
             .trim()
             .parse::<f64>()
-            .map(|f| f as i64)
+            .map(super::i64_trunc)
             .unwrap_or_else(|_| panic!("not an integer: {s:?}")),
-        other => panic!("not an integer: {other}"),
+        other @ (serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Array(_)
+        | serde_json::Value::Object(_)) => panic!("not an integer: {other}"),
+    }
+}
+
+impl WarehouseKind {
+    /// Declare the batch source of `engine`, the stand entries this warehouse runs on and `N` as the cell's needs, and hand back `N`'s handles.
+    pub fn needs_source<N: Needs>(self, engine: SourceType) -> N::Held {
+        match self {
+            WarehouseKind::ClickHouse => needs_source::<(N, OnClickHouse)>(engine).0,
+            WarehouseKind::DuckDb | WarehouseKind::BigQuery | WarehouseKind::Snowflake => {
+                needs_source::<N>(engine)
+            }
+        }
+    }
+
+    /// [`WarehouseKind::needs_source`] of a stream: the stream source of `engine` in place of its batch source.
+    pub fn needs_stream<N: Needs>(self, engine: SourceType) -> N::Held {
+        match self {
+            WarehouseKind::ClickHouse => needs_stream::<(N, OnClickHouse)>(engine).0,
+            WarehouseKind::DuckDb | WarehouseKind::BigQuery | WarehouseKind::Snowflake => {
+                needs_stream::<N>(engine)
+            }
+        }
     }
 }
 
@@ -67,17 +118,32 @@ impl Warehouse {
         match kind {
             WarehouseKind::DuckDb => {}
             WarehouseKind::ClickHouse => {
-                require_alive(LiveService::ClickHouse);
-                require_alive(LiveService::FakeGcs);
                 ensure_gcs_bucket(CH_BUCKET);
                 let db = unique_name(label);
-                clickhouse_run_sql_json(&format!("CREATE DATABASE {db}"));
-                w.ch = Some(ChDatabase(db));
+                w.ch = Some(ChDatabase::created(CLICKHOUSE_HTTP_URL.get(), &db, ""));
             }
             WarehouseKind::BigQuery => w.bq = Some(BqLive::from_env(label)?),
             WarehouseKind::Snowflake => w.sf = Some(SfLive::from_env(label)?),
         }
         Some(w)
+    }
+
+    /// A ClickHouse database that the stand's server and the one at `replica_url` hold as two replicas of one `Replicated` database.
+    pub fn on_two_replicas(label: &str, replica_url: &str) -> Self {
+        ensure_gcs_bucket(CH_BUCKET);
+        let db = unique_name(label);
+        let engine = format!(
+            "ENGINE = Replicated('/clickhouse/databases/{db}', '{{shard}}', '{{replica}}')"
+        );
+        let here = ChDatabase::created(CLICKHOUSE_HTTP_URL.get(), &db, &engine);
+        let there = ChDatabase::created(replica_url, &db, &engine);
+        Warehouse {
+            kind: WarehouseKind::ClickHouse,
+            bq: None,
+            sf: None,
+            ch: Some(here),
+            guards: vec![Box::new(there)],
+        }
     }
 
     /// `(key, value)` integer pairs over the parts the Success manifests under `dir` declare, read by the rig oracle's DuckDB: every run's, or the newest run's alone (`latest`).
@@ -134,8 +200,54 @@ impl Warehouse {
         }
     }
 
+    /// `rig` staging under a prefix it has not used yet, the rest of its config as it was.
+    pub fn restage(&self, rig: &mut Rig) {
+        let (bucket, prefix) = match self.kind {
+            WarehouseKind::DuckDb => panic!("the local destination has no load"),
+            WarehouseKind::ClickHouse => {
+                return rig
+                    .rebuilt(|r| r.dest_gcs(CH_BUCKET, &unique_name("cyc"), FAKE_GCS_ENDPOINT));
+            }
+            WarehouseKind::BigQuery => {
+                let bq = self.bq.as_ref().expect("BigQuery");
+                (
+                    bq.bucket.clone(),
+                    format!("{}/{}", bq.prefix, unique_name("again")),
+                )
+            }
+            WarehouseKind::Snowflake => {
+                let sf = self.sf.as_ref().expect("Snowflake");
+                (
+                    sf.bucket.clone(),
+                    format!("{}/{}", sf.prefix, unique_name("again")),
+                )
+            }
+        };
+        rig.rebuilt(|r| r.dest_gcs_live(&bucket, &prefix));
+    }
+
+    /// TRUNCATE the change log of `table`, through the second client.
+    pub fn empty_log(&self, table: &str) {
+        let changes = format!("{table}__changes");
+        match self.kind {
+            WarehouseKind::DuckDb => panic!("the local destination has no change log"),
+            WarehouseKind::ClickHouse => {
+                clickhouse_run_sql_json(&format!("TRUNCATE TABLE {}.{changes}", self.database()));
+            }
+            WarehouseKind::BigQuery => {
+                let bq = self.bq.as_ref().expect("BigQuery");
+                let (project, dataset) = (&bq.project, &bq.dataset);
+                bq.exec(&format!("TRUNCATE TABLE `{project}.{dataset}.{changes}`"));
+            }
+            WarehouseKind::Snowflake => {
+                let sf = self.sf.as_ref().expect("Snowflake");
+                sf.exec(&format!("TRUNCATE TABLE {}", sf.fq(&changes)));
+            }
+        }
+    }
+
     /// The ClickHouse `load:` line over `url`, keyed on `pk`.
-    fn clickhouse_load_line(&self, url: &str, pk: &str) -> String {
+    pub fn clickhouse_load_line(&self, url: &str, pk: &str) -> String {
         format!(
             "load: {{ target: clickhouse, url: \"{url}\", database: {}, \
              user: {CLICKHOUSE_USER}, password_env: {CH_PASSWORD_ENV}, pk: [{pk}] }}",
@@ -143,10 +255,34 @@ impl Warehouse {
         )
     }
 
+    /// The config `text` with every export landing in the ClickHouse stage and a `load:` block keyed on `pk`, as the operator edits a config `rivet init` wrote.
+    pub fn shape_config(&self, text: &str, pk: &str) -> String {
+        let yaml = |text: &str| -> serde_yaml_ng::Value {
+            serde_yaml_ng::from_str(text).expect("a config is YAML")
+        };
+        let mut config = yaml(text);
+        let stage = unique_name("cyc");
+        for export in config["exports"].as_sequence_mut().expect("exports") {
+            let name = export["name"].as_str().expect("an export's name");
+            export["destination"] = yaml(&format!(
+                "{{ type: gcs, bucket: {CH_BUCKET}, prefix: {stage}/{name}/, \
+                 endpoint: \"{FAKE_GCS_ENDPOINT}\", allow_anonymous: true }}"
+            ));
+        }
+        let load = yaml(&self.clickhouse_load_line(CLICKHOUSE_HTTP_URL.get(), pk));
+        config["load"] = load["load"].clone();
+        serde_yaml_ng::to_string(&config).expect("a config renders")
+    }
+
     /// `rig`'s ClickHouse `load:` line pointed at `url`, over the same config and state.
     pub fn repoint_clickhouse_url(&self, rig: &mut Rig, pk: &str, url: &str) {
         assert_eq!(self.kind, WarehouseKind::ClickHouse);
         rig.replace_top_line("load:", &self.clickhouse_load_line(url, pk));
+    }
+
+    /// The database a cell's ClickHouse tables land in.
+    pub fn database(&self) -> &str {
+        &self.ch.as_ref().expect("a ClickHouse database").0
     }
 
     /// Drop `table` and its change log when the cell ends, however it ends.
@@ -173,7 +309,9 @@ impl Warehouse {
     pub fn load_envs(&self) -> Vec<(&'static str, &'static str)> {
         match self.kind {
             WarehouseKind::ClickHouse => vec![(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())],
-            _ => Vec::new(),
+            WarehouseKind::DuckDb | WarehouseKind::BigQuery | WarehouseKind::Snowflake => {
+                Vec::new()
+            }
         }
     }
 
@@ -194,6 +332,12 @@ impl Warehouse {
             self.kind
         );
         said
+    }
+
+    /// Have ClickHouse merge the parts of the change log of `table`, which it otherwise does at a time of its own.
+    pub fn merge_change_log(&self, table: &str) {
+        let db = &self.ch.as_ref().expect("ClickHouse").0;
+        clickhouse_run_sql_json(&format!("OPTIMIZE TABLE {db}.{table}__changes FINAL"));
     }
 
     /// What the warehouse holds under `table` and its change log, by metadata alone (kinds, row counts, modification stamps; the local parts by name and size): equal before and after a cycle means the cycle wrote nothing there.
@@ -273,11 +417,21 @@ impl Warehouse {
         live: bool,
         whole: bool,
     ) -> Vec<(i64, i64)> {
-        let filter = if live { " WHERE NOT __is_deleted" } else { "" };
-        let mut rows = match self.kind {
+        match self.kind {
             WarehouseKind::DuckDb => {
                 super::verify::declared_pairs(&rig.out_dir(), key, value, whole)
             }
+            WarehouseKind::ClickHouse | WarehouseKind::BigQuery | WarehouseKind::Snowflake => {
+                self.loaded_pairs(table, key, value, live)
+            }
+        }
+    }
+
+    /// [`Warehouse::pairs`] of a table `rivet load` wrote. Not for the local destination.
+    pub fn loaded_pairs(&self, table: &str, key: &str, value: &str, live: bool) -> Vec<(i64, i64)> {
+        let filter = if live { " WHERE NOT __is_deleted" } else { "" };
+        let mut rows: Vec<(i64, i64)> = match self.kind {
+            WarehouseKind::DuckDb => panic!("the local destination has no load"),
             WarehouseKind::ClickHouse => clickhouse_run_sql_json(&format!(
                 "SELECT {key} AS k, {value} AS v FROM {}.{table}{filter}",
                 self.ch.as_ref().expect("ClickHouse").0
@@ -315,7 +469,10 @@ impl Warehouse {
         let text = |v: &serde_json::Value| match v {
             serde_json::Value::Null => None,
             serde_json::Value::String(s) => Some(s.clone()),
-            other => panic!("not text: {other}"),
+            other @ (serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::Array(_)
+            | serde_json::Value::Object(_)) => panic!("not text: {other}"),
         };
         let mut rows: Vec<(i64, Option<String>)> = match self.kind {
             WarehouseKind::DuckDb => panic!("the local destination has no second client"),
@@ -359,7 +516,10 @@ impl Warehouse {
                 let pairs = super::verify::declared_pairs(&rig.out_dir(), key, key, whole);
                 let distinct: std::collections::BTreeSet<i64> =
                     pairs.iter().map(|(k, _)| *k).collect();
-                return (pairs.len() as i64, distinct.len() as i64);
+                return (
+                    i64::try_from(pairs.len()).unwrap(),
+                    i64::try_from(distinct.len()).unwrap(),
+                );
             }
             WarehouseKind::ClickHouse => {
                 let db = &self.ch.as_ref().expect("ClickHouse").0;
@@ -384,6 +544,9 @@ impl Warehouse {
         let relation = if log { changes.as_str() } else { table };
         let pairs = self.pairs(rig, relation, key, key, false, whole);
         let distinct: std::collections::BTreeSet<i64> = pairs.iter().map(|(k, _)| *k).collect();
-        (pairs.len() as i64, distinct.len() as i64)
+        (
+            i64::try_from(pairs.len()).unwrap(),
+            i64::try_from(distinct.len()).unwrap(),
+        )
     }
 }

@@ -16,6 +16,7 @@
 //!    heavy primary + safe secondaries mix; the pick rule itself is RED-proven
 //!    at the unit level (`pool_next_eligible_serializes_heavies_and_backfills_safe`).
 
+use crate::common::need::{Alone, DuckDb, Postgres, Toxiproxy, needs};
 use crate::common::*;
 
 /// ~50 MB of decoded rows for the heavy export, ~1-2 MB per small one, through
@@ -26,17 +27,16 @@ const HEAVY_ROWS: i64 = 120_000;
 const SMALL_ROWS: i64 = 15_000;
 
 #[test]
-#[ignore = "live: requires docker compose up -d postgres toxiproxy"]
+#[ignore = "live: requires docker compose stand"]
 fn pool_apply_through_a_bandwidth_capped_link_is_exact_and_grades_itself() {
-    let _lock = toxiproxy_guard();
-    ensure_toxi_proxy("postgres", 15432, "postgres:5432");
-    toxi_reset_toxics("postgres");
-    let _bw = toxi_add_bandwidth("postgres", 4_000, "downstream");
+    let (pg, _duckdb, toxi) = needs::<(Postgres, DuckDb, Alone<Toxiproxy>)>();
+    let front = ensure_toxi_front(&toxi, &pg);
+    let _bw = toxi_add_bandwidth(&front, 4_000, "downstream");
 
     // One heavy primary (parallel_safe ABSENT → not safe: it must serialize
     // with any other heavy) + three cheap safe exports that backfill.
     let rig = Rig::pg_batch("pool_heavy")
-        .source_url(POSTGRES_TOXI_URL)
+        .source_url(front.url())
         .query(&format!(
             "SELECT g AS id, md5(g::text) AS a, md5((g*3)::text) AS b, md5((g*7)::text) AS c \
              FROM generate_series(1, {HEAVY_ROWS}) g"
@@ -74,13 +74,13 @@ fn pool_apply_through_a_bandwidth_capped_link_is_exact_and_grades_itself() {
 
     // 1. Correctness: exact per-export row counts read back independently.
     assert_eq!(
-        duckdb_total_parquet_rows(&rig.out_dir()) as i64,
+        i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap(),
         HEAVY_ROWS,
         "heavy export must be exact under the pool"
     );
     for name in ["pool_s1", "pool_s2", "pool_s3"] {
         assert_eq!(
-            duckdb_total_parquet_rows(&rig.out_dir_for(name)) as i64,
+            i64::try_from(duckdb_total_parquet_rows(&rig.out_dir_for(name))).unwrap(),
             SMALL_ROWS,
             "safe export {name} must be exact under the pool"
         );
@@ -97,7 +97,7 @@ fn pool_apply_through_a_bandwidth_capped_link_is_exact_and_grades_itself() {
         "the pool must grade predicted vs actual at the end, on stderr:\n{stderr}"
     );
 
-    toxi_reset_toxics("postgres");
+    toxi_reset_toxics(&front);
 }
 
 /// DEFER-NOT-DROP under --resume: a second pool run into the same destinations
@@ -105,14 +105,13 @@ fn pool_apply_through_a_bandwidth_capped_link_is_exact_and_grades_itself() {
 /// re-exporting — the wave path's resume contract, preserved verbatim by the
 /// pool. The union stays exact (no clobber, no double rows).
 #[test]
-#[ignore = "live: requires docker compose up -d postgres toxiproxy"]
+#[ignore = "live: requires docker compose stand"]
 fn pool_apply_resume_skips_complete_exports_and_loses_nothing() {
-    let _lock = toxiproxy_guard();
-    ensure_toxi_proxy("postgres", 15432, "postgres:5432");
-    toxi_reset_toxics("postgres");
+    let (pg, _duckdb, toxi) = needs::<(Postgres, DuckDb, Alone<Toxiproxy>)>();
+    let front = ensure_toxi_front(&toxi, &pg);
 
     let rig = Rig::pg_batch("pool_r_heavy")
-        .source_url(POSTGRES_TOXI_URL)
+        .source_url(front.url())
         .query("SELECT g AS id, md5(g::text) AS payload FROM generate_series(1, 20000) g")
         .also_export(
             "pool_r_s1",
@@ -148,16 +147,15 @@ fn pool_apply_resume_skips_complete_exports_and_loses_nothing() {
 /// never eligible and the run deadlocks (caught here by the union row count,
 /// under the test's own wall-clock; the pool has no internal timeout).
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pool_apply_two_heavy_exports_both_complete() {
-    let _lock = toxiproxy_guard();
-    ensure_toxi_proxy("postgres", 15432, "postgres:5432");
-    toxi_reset_toxics("postgres");
+    let (pg, _duckdb, toxi) = needs::<(Postgres, DuckDb, Alone<Toxiproxy>)>();
+    let front = ensure_toxi_front(&toxi, &pg);
 
     // Two heavy exports (parallel_safe ABSENT → heavy): they must serialize with
     // each other yet both finish. If HeavyGuard never resets, the 2nd starves.
     let rig = Rig::pg_batch("pool_h1")
-        .source_url(POSTGRES_TOXI_URL)
+        .source_url(front.url())
         .query("SELECT g AS id, md5(g::text) AS p FROM generate_series(1, 8000) g")
         .also_export(
             "pool_h2",
@@ -171,16 +169,16 @@ fn pool_apply_two_heavy_exports_both_complete() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(
-        duckdb_total_parquet_rows(&rig.out_dir()) as i64,
+        i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap(),
         8000,
         "heavy #1"
     );
     assert_eq!(
-        duckdb_total_parquet_rows(&rig.out_dir_for("pool_h2")) as i64,
+        i64::try_from(duckdb_total_parquet_rows(&rig.out_dir_for("pool_h2"))).unwrap(),
         6000,
         "heavy #2 must not starve behind the first"
     );
-    toxi_reset_toxics("postgres");
+    toxi_reset_toxics(&front);
 }
 
 /// #167 Slice E: `apply --pool --split` realizes the range split and the union
@@ -203,6 +201,7 @@ fn pool_apply_two_heavy_exports_both_complete() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn pool_split_realizes_the_range_split_and_the_union_is_exact() {
+    let _stand = needs::<(Postgres, DuckDb)>();
     const HEAVY: i64 = 200_000;
     const SMALL: i64 = 1_000;
 
@@ -274,13 +273,13 @@ fn pool_split_realizes_the_range_split_and_the_union_is_exact() {
 
     // 4. The union is exact: every key once, no gap/dup at the range seams.
     assert_eq!(
-        duckdb_total_parquet_rows(&rig.out_dir()) as i64,
+        i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap(),
         HEAVY,
         "the split union must read back every row of the giant exactly"
     );
     let ids = duckdb_dir_parquet_id_set(&rig.out_dir());
     assert_eq!(
-        ids.len() as i64,
+        i64::try_from(ids.len()).unwrap(),
         HEAVY,
         "distinct ids must equal HEAVY — a seam that drops or duplicates a key fails here"
     );
@@ -309,7 +308,10 @@ fn pool_split_realizes_the_range_split_and_the_union_is_exact() {
         "the non-dominating export must not be split"
     );
     assert_eq!(
-        duckdb_total_parquet_rows(&rig.out_dir_for("pool_split_small")) as i64,
+        i64::try_from(duckdb_total_parquet_rows(
+            &rig.out_dir_for("pool_split_small")
+        ))
+        .unwrap(),
         SMALL,
         "the small export must still be exact"
     );
@@ -333,6 +335,7 @@ fn pool_split_realizes_the_range_split_and_the_union_is_exact() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn pool_split_prefix_is_manifest_coherent() {
+    let _pg = needs::<Postgres>();
     const HEAVY: i64 = 200_000;
     const SMALL: i64 = 1_000;
 
@@ -450,9 +453,9 @@ fn pool_split_prefix_is_manifest_coherent() {
 /// unit has 2 chunks at chunk_size 75k, so a unit errors on its 2nd chunk). Run 2
 /// resumes with no fault and must complete the whole table exactly once.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pool_split_resume_recovers_a_crashed_partial_with_no_gap_or_dup() {
-    require_alive(LiveService::Postgres);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     const N: i64 = 300_000;
     let table = unique_name("pr_resume");
     let mut c = pg_connect();
@@ -500,7 +503,7 @@ fn pool_split_resume_recovers_a_crashed_partial_with_no_gap_or_dup() {
     );
     // The fixture is not inert: SOME of the giant's parts made it to disk, but not
     // the whole table (a unit crashed).
-    let partial = duckdb_total_parquet_rows(&rig.out_dir()) as i64;
+    let partial = i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap();
     assert!(
         partial < N,
         "run 1 must leave the split INCOMPLETE (a unit crashed), got {partial} of {N}"
@@ -524,7 +527,7 @@ fn pool_split_resume_recovers_a_crashed_partial_with_no_gap_or_dup() {
         String::from_utf8_lossy(&resumed.stderr)
     );
 
-    let rows = duckdb_total_parquet_rows(&rig.out_dir()) as i64;
+    let rows = i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap();
     let ids = duckdb_dir_parquet_id_set(&rig.out_dir());
     assert_eq!(
         rows, N,
@@ -533,7 +536,7 @@ fn pool_split_resume_recovers_a_crashed_partial_with_no_gap_or_dup() {
          overwritten): got {rows}"
     );
     assert_eq!(
-        ids.len() as i64,
+        i64::try_from(ids.len()).unwrap(),
         N,
         "distinct ids must equal {N} — a resume that duplicated a completed unit's \
          parts, or re-ran with a fresh run_id beside the survivors, fails here"
@@ -564,6 +567,7 @@ fn pool_split_resume_recovers_a_crashed_partial_with_no_gap_or_dup() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn pool_split_over_a_nullable_chunk_column_refuses_instead_of_dropping_null_keys() {
+    let _stand = needs::<(Postgres, DuckDb)>();
     const HEAVY: i64 = 200_000;
     let tbl = unique_name("pool_split_nullable");
     let mut c = postgres::Client::connect(POSTGRES_URL, postgres::NoTls).expect("connect postgres");
@@ -619,7 +623,8 @@ fn pool_split_over_a_nullable_chunk_column_refuses_instead_of_dropping_null_keys
                 .is_some_and(|n| n.contains(&format!("{}#", rig.export_name())))
         })
         .count();
-    let delivered = (range_parts > 0).then(|| duckdb_total_parquet_rows(&rig.out_dir()) as i64);
+    let delivered = (range_parts > 0)
+        .then(|| i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap());
     assert!(
         !out.status.success()
             && log.contains(

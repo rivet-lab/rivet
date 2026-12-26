@@ -26,7 +26,9 @@ manifests declare, and grades per column
 
 Per mode (values and counts): a snapshot run (full, chunked, keyset) is its own new
 Success manifests against the whole source (no new manifest over a non-empty source is a
-failure; a `--resume` run is graded the same way, against the source as it is now); a
+failure; a `--resume` run is graded the same way, against the source as it is now, and one
+that skipped a finished export by the newest delivery standing in its destination; a
+`time_window` run owes the source rows since the UTC midnight its window opens); a
 delta run (incremental, keyset-incremental, Mongo resume) is every Success manifest in the
 destination, latest version per key, against every source row past the cursor where this
 stream's previous graded run ended (the oracle's own record; rivet's `cursor_low` and
@@ -62,6 +64,7 @@ import time
 from collections import Counter
 
 from . import type_edges
+from . import type_legs
 from .cdc_position import READERS, MysqlReader, position_findings
 
 META = ("__op", "__pos", "__seq")
@@ -84,10 +87,10 @@ SCANNER_SETTINGS = {
     "postgres": {"pg_use_text_protocol": True},
     "mysql": {"mysql_tinyint1_as_boolean": False, "mysql_session_time_zone": "+00:00"},
 }
-#: PostgreSQL's own output-function text of `{c}` (`::text` would add an inet's netmask).
-PG_TEXT = "CASE WHEN {c} IS NOT NULL THEN format('%s', {c}) END"
 #: The ledger's `render.canon` names this module grades; any other fails loudly.
-CANONS = ("number", "timestamp", "float32", "float64", "interval", "round_micros")
+CANONS = ("number", "timestamp", "float32", "float64", "interval", "round_micros", "tagged_number")
+#: The prefix a `tagged_number` server render puts before the text of a value whose base type is a number.
+NUMBER_TAG = "\x1f"
 #: Oracle catalog types whose python-oracledb value is a number (read as exact text, compared by value).
 ORACLE_NUMERIC = ("NUMBER", "FLOAT", "BINARY_FLOAT", "BINARY_DOUBLE")
 TS_RANK = {
@@ -190,7 +193,7 @@ def catalog_duck(native: str | None) -> str | None:
 
 
 def override_duck(declared: str) -> str | None:
-    """The DuckDB type a parquet column of a `columns:` override type (src/types/override_type.rs) reads as; `None` when the oracle has no exact mapping."""
+    """The DuckDB type a parquet column of a `columns:` override type (crates/rivet-core/src/types/override_type.rs) reads as; `None` when the oracle has no exact mapping."""
     t = " ".join(declared.lower().split())
     m = re.fullmatch(r"(?:decimal|numeric)\((\d+), ?(\d+)\)", t)
     if m:
@@ -253,22 +256,35 @@ def arrow_to_duck(delivery: str, text_forms: set[str]) -> str | None:
     return f"{inner}[]" if inner else None
 
 
+@functools.cache
+def _ledger_doc() -> dict:
+    """The parsed type ledger (`docs/type-capability-matrix.yaml`)."""
+    from .core import ROOT, read_yaml
+
+    return read_yaml(ROOT / "docs" / "type-capability-matrix.yaml")
+
+
+def server_text(engine: str) -> str | None:
+    """The engine's own server-side text of `{c}` as its ledger `renders.server_text` spells it, none where the ledger declares none."""
+    return (((_ledger_doc().get("engines") or {}).get(engine) or {}).get("renders") or {}).get("server_text", {}).get("server")
+
+
+def pg_text() -> str:
+    """PostgreSQL's own output-function text of `{c}` as the ledger's `server_text` render spells it (`::text` would add an inet's netmask)."""
+    return _ledger_doc()["engines"]["postgres"]["renders"]["server_text"]["server"]
+
+
 def ledger(engine: str, mode: str) -> tuple[dict, set[str]]:
     """The type ledger's rows for `engine` x `mode` keyed by normalized native type, and its TEXT form names; the change stream's rows are those whose `cdc:` verdict is `exact`."""
-    import yaml
-
-    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    with open(os.path.join(root, "docs", "type-capability-matrix.yaml")) as f:
-        doc = yaml.safe_load(f)
+    doc = _ledger_doc()
     forms = set(doc.get("forms") or {})
-    # One `rows:` list serves both modes; its `clickhouse:` map is read under the flat keys below, and `renders:` (by delivery) under each row's own render.
     eng = (doc.get("engines") or {}).get(engine) or {}
     rows, by_delivery = [r for r in eng.get("rows") or [] if not isinstance(r, dict) or r.get("delivery")], eng.get("renders") or {}
     if mode == "cdc":
         rows = [r for r in rows if not isinstance(r, dict) or type_edges.row_cdc(r).kind == type_edges.EXACT]
     ch_keys = {"type": "clickhouse", "today": "today_clickhouse", "defect": "clickhouse_defect", "defect_samples": "clickhouse_defect_samples"}
     rows = [{**r, "render": {**by_delivery.get(r.get("delivery"), {}), **(r.get("render") or {})},
-             **{ch_keys[k]: v for k, v in (r.get("clickhouse") or {}).items()}} if isinstance(r, dict) else r for r in rows]
+             **{ch_keys[k]: v for k, v in type_legs.leg(engine, r, "clickhouse").items()}} if isinstance(r, dict) else r for r in rows]
     out = {norm_native(r["native_type"]): r for r in rows if isinstance(r, dict) and r.get("native_type")}
     out.update({re.sub(r" (NOT )?NULL$", "", k): r for k, r in list(out.items()) if re.search(r" (NOT )?NULL$", k)})
     for n, r in out.items():
@@ -326,7 +342,7 @@ def declared_parts(root: str, manifests: list[str]) -> list[str]:
 
 
 def pairs(spec: dict) -> dict:
-    """`(key, value)` integer pairs, sorted, over the parts the Success manifests under `dir` declare: every manifest copy, or the newest run's alone (`latest`)."""
+    """`(key, value)` integer pairs, sorted, over the parts the Success manifests under `dir` declare: every manifest copy, or the newest run's alone (`latest`); a value `column.field` is a field of a JSON column."""
     import duckdb
     import glob
 
@@ -339,8 +355,10 @@ def pairs(spec: dict) -> dict:
     files = declared_parts(root, names)
     if not files:
         return {"pairs": []}
+    column, _, field = spec["value"].partition(".")
+    value = f"json_extract_string({_qi(column)}, '$.{field}')" if field else _qi(column)
     sql = (
-        f"SELECT CAST({_qi(spec['key'])} AS BIGINT), CAST({_qi(spec['value'])} AS BIGINT) "
+        f"SELECT CAST({_qi(spec['key'])} AS BIGINT), CAST({value} AS BIGINT) "
         f"FROM read_parquet({_plist(files)}) ORDER BY 1, 2"
     )
     with duckdb.connect() as con:
@@ -373,7 +391,7 @@ def _pg_projection(table: str, native: dict, renders: dict, enum_arrays: frozens
     cols = []
     for name, nat in native.items():
         q = _qi(name)
-        expr = renders.get(nat) or (PG_TEXT if nat == "NUMERIC[]" or re.fullmatch(r"NUMERIC(\(.*\))?", nat) else "{c}::text[]" if name in enum_arrays else "{c}")
+        expr = renders.get(nat) or (pg_text() if nat == "NUMERIC[]" or re.fullmatch(r"NUMERIC(\(.*\))?", nat) else "{c}::text[]" if name in enum_arrays else "{c}")
         cols.append(f"{expr.replace('{c}', q)} AS {q}")
     return f"postgres_query('pg', {_lit('SELECT ' + ', '.join(cols) + ' FROM ' + table)})"
 
@@ -531,6 +549,11 @@ MSSQL_TEXT_RENDER = {"DATETIME": "CONVERT(varchar(23), {c}, 121)"}
 MSSQL_SCALED_TYPES = ("datetime2", "datetimeoffset", "time")
 
 
+def mssql_server_cast_text(native: str) -> bool:
+    """Whether a SQL Server text type is read through the server's own NVARCHAR cast: CHAR/NCHAR keep their padding, a code-page type is decoded by the server and not handed to DuckDB as raw bytes."""
+    return native.startswith(("CHAR(", "NCHAR(", "VARCHAR(", "TEXT(")) or native == "VARCHAR"
+
+
 def _mssql_column_renders(native: dict, renders: dict, overrides: dict) -> dict:
     """`{column: server-side render}` of the columns the ledger renders, a column declared `text` over a native type of MSSQL_TEXT_RENDER read as the server's own text."""
     text = {c.upper() for c, t in overrides.items() if override_duck(t or "") == "VARCHAR"}
@@ -556,6 +579,17 @@ def _mssql_query_native(ora, query: str) -> dict:
     return {n: norm_native(t) for n, t in ora.rows(f"SELECT * FROM mssql_scan('ms', {_lit(described)})")}
 
 
+def oracle_declared_sql(owner: str, leaf: str) -> str:
+    """The catalog query answering each column's declared Oracle type in the ledger's spelling; a NUMBER keeps a negative scale, which is a different type."""
+    return (
+        "SELECT column_name, CASE WHEN data_type = 'NUMBER' AND data_precision IS NOT NULL THEN "
+        "'NUMBER(' || data_precision || CASE WHEN data_scale <> 0 THEN ',' || data_scale ELSE '' END || ')' "
+        "WHEN data_type = 'NUMBER' AND data_scale = 0 THEN 'NUMBER(38)' "
+        "ELSE data_type END AS t FROM all_tab_cols "
+        f"WHERE {owner} AND table_name = {_lit(leaf.upper())} AND hidden_column = 'NO'"
+    )
+
+
 def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
     """(source relation, primary key columns, declared type per column in the ledger's spelling) for the spec's engine."""
     from .value_diff import oracle_rows
@@ -573,14 +607,7 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
         from .value_diff import oracle_table_select
 
         owner = f"owner = {_lit(schema.upper())}" if schema else "owner = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')"
-        declared = {} if query else {r["COLUMN_NAME"]: norm_native(r["T"]) for r in oracle_rows(
-            spec["url"],
-            "SELECT column_name, CASE WHEN data_type = 'NUMBER' AND data_precision IS NOT NULL THEN "
-            "'NUMBER(' || data_precision || CASE WHEN data_scale > 0 THEN ',' || data_scale END || ')' "
-            "WHEN data_type = 'NUMBER' AND data_scale = 0 THEN 'NUMBER(38)' "
-            "ELSE data_type END AS t FROM all_tab_cols "
-            f"WHERE {owner} AND table_name = {_lit(leaf.upper())} AND hidden_column = 'NO'",
-        )}
+        declared = {} if query else {r["COLUMN_NAME"]: norm_native(r["T"]) for r in oracle_rows(spec["url"], oracle_declared_sql(owner, leaf))}
         if not query and not declared:
             raise LookupError(f"table {table} does not exist (no column in all_tab_columns)")
         overrides = spec.get("overrides") or {}
@@ -602,7 +629,7 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
                     for n, _, _ in cols
                 ]
                 sql = f"SELECT {', '.join(proj)} FROM ({sql})"
-        native = {c: "NUMBER (by value)" for c in _oracle_register(ora, spec["url"], sql, frozenset(c for c, t in declared.items() if t == "JSON"), zoned)}
+        native = {c: "NUMBER (by value)" for c in _oracle_register(ora, spec["url"], sql, frozenset(c for c, t in declared.items() if t == "JSON" and not by_col.get(c)), zoned)}
         native.update(declared)
         rel = "ora_src"
         key = [r["COLUMN_NAME"] for r in oracle_rows(
@@ -685,12 +712,12 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
         )
         return f"mysql_query('my', {_lit(f'SELECT {cols} FROM `{schema or db}`.`{leaf}`')})", key, native
     if engine == "mssql":
-        sch = schema or "dbo"
         if query:
             q_native = _mssql_query_native(ora, query)
             if projected := _mssql_query_projection(query, q_native, _mssql_column_renders(q_native, renders, spec.get("overrides") or {})):
                 return f"mssql_scan('ms', {_lit(projected[0])})", [], projected[1]
             return f"mssql_scan('ms', {_lit(query)})", [], native
+        sch = schema or ora.rows(f"SELECT * FROM mssql_scan('ms', {_lit(f'SELECT OBJECT_SCHEMA_NAME(OBJECT_ID({_lit(leaf)})) AS s')})")[0][0] or "dbo"
         oid = f"OBJECT_ID({_lit(sch + '.' + leaf)})"
         if spec.get("capture_instance"):
             # A CDC export captures the relation its capture instance names, as rivet resolves it.
@@ -732,8 +759,7 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
         )}
         partial = bool(readable) and any(c not in readable for c in native)
         native = {c: n for c, n in native.items() if c in readable} if partial else native
-        # The scanner trims CHAR/NCHAR padding; the server's own cast keeps it.
-        renders = {**{n: "CAST({c} AS NVARCHAR(MAX))" for n in native.values() if n.startswith(("CHAR(", "NCHAR("))}, **renders}
+        renders = {**{n: "CAST({c} AS NVARCHAR(MAX))" for n in native.values() if mssql_server_cast_text(n)}, **renders}
         col_renders = _mssql_column_renders(native, renders, spec.get("overrides") or {})
         if not partial and not col_renders:
             return f"ms.{sch}.{leaf}", key, native
@@ -819,6 +845,22 @@ def range_window(col: str, ranges: list) -> str:
     return " OR ".join(f"CAST({_qi(col)} AS DECIMAL(38,9)) BETWEEN {int(lo)} AND {int(hi)}" for lo, hi in ranges)
 
 
+def window_clause(spec: dict) -> str:
+    """The `WHERE` that keeps the rows a `time_window` run owes, those at or after the UTC midnight its window opens; empty for any other mode."""
+    w = spec.get("window")
+    if not w:
+        return ""
+    opens = dt.datetime.fromisoformat(w["since"]).replace(tzinfo=dt.timezone.utc)
+    if w["unix"]:
+        return f" WHERE CAST({_qi(w['column'])} AS DECIMAL(38,9)) >= {int(opens.timestamp())}"
+    return f" WHERE CAST({_qi(w['column'])} AS TIMESTAMP) >= TIMESTAMP '{w['since']} 00:00:00'"
+
+
+def standing_delivery(root: str, manifests: list[str]) -> list[str]:
+    """The newest of the Success `manifests` in each directory under `root`: the delivery a `--resume` that skipped a finished export left standing."""
+    return sorted({os.path.dirname(n): n for n in in_run_order(root, manifests)}.values())
+
+
 def _is_num(t: str) -> bool:
     """Whether a DuckDB type is numeric."""
     return t in INT_BITS or t.startswith("DECIMAL") or t in ("FLOAT", "DOUBLE")
@@ -859,6 +901,17 @@ def _numtext(v: object) -> object:
         except decimal.InvalidOperation:
             return v
     return v
+
+
+def _tagged_number(v: object) -> object:
+    """A value the server render tagged numeric (NUMBER_TAG) as its plain decimal text, no exponent and no trailing fraction zero; any other value unchanged."""
+    import decimal
+
+    if not (isinstance(v, str) and v.startswith(NUMBER_TAG)):
+        return v
+    t = format(decimal.Decimal(v[len(NUMBER_TAG):].strip()), "f")
+    t = t.rstrip("0").rstrip(".") if "." in t else t
+    return "0" if t == "-0" else t
 
 
 def compare(
@@ -913,7 +966,7 @@ def compare(
     out = {"pairs": pairs, "missing": missing, "dst_cols": dcols}
     out["src_count"], out["src_stats"] = stats("s")
     out["dst_count"], out["dst_stats"] = stats("d")
-    # A number's text compares by value only when the SOURCE is a number: '02134' text is not 2134.
+    # A number's text compares by value only when the SOURCE is a number ('02134' text is not 2134); a `tagged_number` column only where the render tagged the value.
     numeric = {i for i, (s, st, _, dt) in enumerate(pairs) if _is_num(st) or s in numbers}
     exact = {i for i, (s, st, _, dt) in enumerate(pairs) if s in verbatim and st == dt == "VARCHAR"}
     bit = {i for i, p in enumerate(pairs) if p[0] in bits or (p[1] == "BLOB" and p[3] in INT_BITS)}
@@ -946,6 +999,8 @@ def compare(
     def text(i: int, v: object) -> str:
         if i in exact:
             return json.dumps(v)
+        if how.get(i) == "tagged_number":
+            return json.dumps(_tagged_number(v), default=str)
         return json.dumps(canon(cell(i, v)), default=str, sort_keys=True)
 
     # A column with defect samples is graded on its own; the row multiset is over every other column.
@@ -1406,10 +1461,11 @@ def slot_exists(ora, slot: str) -> bool:
 
 
 def slot_keys(ora, slot: str, table: str, key: list[str]) -> list[tuple[str, ...]]:
-    """The key texts of `table`'s rows the slot holds changes for, from the server's own `test_decoding` text, peeked (never consumed)."""
+    """The key texts of `table`'s rows the slot holds changes for, from the server's own `test_decoding` text, peeked through a temporary copy whatever the slot's plugin (never consumed)."""
     sql = f"SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = {_lit(table)}::pg_catalog.regclass"
     rel = ora.rows(f"SELECT * FROM postgres_query('pg', {_lit(sql)})")[0]
-    peek = f"SELECT data FROM pg_logical_slot_peek_changes({_lit(slot)}, NULL, NULL)"
+    copy = f"pg_copy_logical_replication_slot({_lit(slot)}, 'rivet_peek_' || md5(random()::text || clock_timestamp()::text), true, 'test_decoding')"
+    peek = f"SELECT p.data FROM {copy} c, LATERAL pg_logical_slot_peek_changes(c.slot_name, NULL, NULL) p"
     return test_decoding_keys([r[0] for r in peek_rows(ora, f"SELECT * FROM postgres_query('pg', {_lit(peek)})")], tuple(rel), key)
 
 
@@ -1527,7 +1583,7 @@ def grade_stdout(spec: dict) -> dict:
     with Oracle(config=config, **kw, **_attach(spec)) as ora:
         ora.db.sql("SET TimeZone = 'UTC'")
         src, key, native = _source(ora, spec, renders)
-        ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}")
+        ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}{window_clause(spec)}")
         key = spec.get("key") or key
         # No byte at all is a run that printed nothing: graded as an empty delivery, never as an unreadable file.
         dst = _parts(ora, [printed], fmt) if os.path.getsize(printed) else None
@@ -1559,6 +1615,9 @@ def grade(spec: dict) -> dict:
         # A sealed plan replayed after an exit-0 apply of it owes nothing new: the delivery of that apply must still stand.
         spec = {**spec, "manifests": applied, "new_manifests": applied, "nothing_new": False}
         notes.append(f"a replay of a sealed plan that an earlier apply delivered to exit 0: nothing new owed; graded that apply's {len(applied)} manifest(s)")
+    elif standing := standing_delivery(out_dir, spec.get("standing") or []):
+        spec = {**spec, "manifests": standing, "new_manifests": standing, "nothing_new": False}
+        notes.append(f"a `--resume` skipped an export a prior run completed: graded the {len(standing)} manifest(s) that run left")
     graded = in_run_order(out_dir, spec["manifests"])
     snaps = declared_parts(snap_dir, spec["snapshot_manifests"])
     others = spec.get("stream_dirs") or []
@@ -1578,7 +1637,7 @@ def grade(spec: dict) -> dict:
         try:
             src, key, native = _source(ora, spec, renders)
             # One read of the source: each later DESCRIBE or scan would open fresh scanner connections (mongoc opened ~2k per test).
-            ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}")
+            ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}{window_clause(spec)}")
         except Exception as e:  # noqa: BLE001 — a CDC pin run can precede the table it captures
             if not (cdc and not changes and not snaps and absent(e)):
                 raise
@@ -1668,15 +1727,13 @@ def grade(spec: dict) -> dict:
             src = f"(SELECT * FROM {src} WHERE {range_window(rc, spec['ranges'])})"
         elif spec.get("replay") and not cumulative and dst and key:
             # A sealed plan's ranges were computed when it was planned; the source may have moved since. A `--resume` plans the
-            # keys the source holds now (src/pipeline/chunked `replan_resumed_run`, keyset `plan_unread_tail`): a plain run's grade.
+            # keys the source holds now (crates/rivet-pipeline/src/pipeline/chunked `replan_resumed_run`, keyset `plan_unread_tail`): a plain run's grade.
             kl = ", ".join(_qi(k) for k in key)
             on = " AND ".join(f"CAST(s.{_qi(k)} AS VARCHAR) = CAST(e.{_qi(k)} AS VARCHAR)" for k in key)
             src = f"(SELECT s.* FROM {src} s SEMI JOIN (SELECT DISTINCT {kl} FROM got) e ON {on})"
             partial.append("a sealed plan replays the chunk ranges it was planned with: the delivered rows are graded, completeness against the live source is not")
         f, row_of, collapse = _value_findings(ora, engine, fmt, native, rows, src, dst, key, partial, spec.get("overrides"))
         if spec.get("nothing_new") and not cumulative:
-            if spec.get("resume"):
-                raise Unreachable("a `--resume` run wrote no new manifest: it skipped an export a prior run completed")
             if f["src_count"] == 0:
                 raise Unreachable("the run wrote no new Success manifest, and the source holds no row")
             extra.append(f"DELIVERY: the run exited 0 and wrote no new Success manifest while the source holds {f['src_count']} row(s)")
@@ -1718,9 +1775,10 @@ def duplicate_deliveries(ora, rel: str, key: list[str], graded: list[str]) -> li
 def _prep(engine: str, cdc: bool) -> tuple[dict, set[str], dict, dict]:
     """(ledger rows, TEXT forms, source-side renders, DuckDB config) for one session over `engine`."""
     rows, forms = ledger(engine, "cdc" if cdc else "batch")
+    as_text = server_text(engine)
     renders = {
         n: _render(r).get("server")
-        or (PG_TEXT if engine == "postgres" and (r.get("delivery") in forms or r.get("delivery") == "server_text" or r.get("refuses")) else None)
+        or (as_text if r.get("delivery") in forms or r.get("delivery") == "server_text" or r.get("refuses") else None)
         for n, r in rows.items()
     }
     renders = {n: e for n, e in renders.items() if e}
@@ -1851,7 +1909,7 @@ def grade_load(spec: dict) -> dict:
         leaf = fq.split(".")[-1]
         src, key, native = _source(ora, spec, renders)
         key = spec.get("key") or key
-        ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}")
+        ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}{window_clause(spec)}")
         src = "source_rows"
         n_src = ora.scalar("SELECT count(*) FROM source_rows")
         if target == "clickhouse":
@@ -1967,11 +2025,12 @@ def grade_load(spec: dict) -> dict:
                               + ([f"__pos IS NOT NULL DESC, {pos_order(engine)} DESC"] if "__pos" in have else [])) + seq
             gone = " AND NOT coalesce(__is_deleted, false)" if "__is_deleted" in have else ""
             live_op = " AND coalesce(__op, '') <> 'delete'" if "__op" in have else ""
-            folded = (f"(SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY {kl} ORDER BY {order}) AS __rn "
-                      f"FROM wh_all) WHERE __rn = 1{live_op}{gone})")
+            latest = f"(SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY {kl} ORDER BY {order}) AS __rn FROM wh_all) WHERE __rn = 1)"
+            folded = f"(SELECT * FROM {latest} WHERE true{live_op}{gone})"
             ora.db.sql(f"CREATE OR REPLACE TEMP TABLE wh AS SELECT {keep} FROM {folded}")
             notes.append("change-log layout: graded at the latest image per key")
         else:
+            latest = "wh_all"
             live = "WHERE NOT __is_deleted" if "__is_deleted" in have else ""
             ora.db.sql(f"CREATE OR REPLACE TEMP TABLE wh AS SELECT {keep} FROM wh_all {live}")
         if spec.get("delta") and not cdc and key:
@@ -1999,7 +2058,7 @@ def grade_load(spec: dict) -> dict:
                 src = f"(SELECT s.* FROM {src} s SEMI JOIN ({' UNION '.join(held)}) e ON {ek})"
                 notes.append(f"no snapshot leg: graded the keys the warehouse holds{' and every row the stream owed' if state else ''}")
             if "__is_deleted" in have:
-                gone = ora.scalar(f"SELECT count(*) FROM source_rows s SEMI JOIN (SELECT * FROM wh_all WHERE __is_deleted) w ON {on}")
+                gone = ora.scalar(f"SELECT count(*) FROM source_rows s SEMI JOIN (SELECT * FROM {latest} WHERE __is_deleted) w ON {on}")
                 if gone:
                     notes.append(f"{gone} key(s) flagged __is_deleted still exist in the source")
         bits = frozenset(c for c, n in native.items() if n.startswith("BIT")) if engine == "mysql" else frozenset()
@@ -2466,6 +2525,8 @@ def _self_test() -> None:
     _stdout_self_test()
     _mongo_mixed_id_self_test()
     _range_window_self_test()
+    _window_clause_self_test()
+    _standing_delivery_self_test()
     _zone_less_self_test()
     _absent_table_self_test()
     _folded_duplicate_self_test()
@@ -2473,6 +2534,10 @@ def _self_test() -> None:
     _mssql_query_projection_self_test()
     _mysql_server_render_self_test()
     _mssql_scaled_native_self_test()
+    _oracle_declared_scale_self_test()
+    _mssql_server_cast_text_self_test()
+    _pg_server_text_datum_self_test()
+    _mssql_variant_tagged_number_self_test()
     _mysql_text_decimal_self_test()
     _mysql_source_text_decimal_self_test()
     _numeric_cursor_bound_self_test()
@@ -2583,6 +2648,54 @@ def _mssql_scaled_native_self_test() -> None:
         assert scaled, f"the mssql {mode} ledger has no scaled temporal row"
         bare = {n for n in scaled if n.split("(")[0].lower() not in MSSQL_SCALED_TYPES}
         assert not bare, f"mssql {mode} ledger rows the catalog read does not spell with a scale: {sorted(bare)}"
+
+
+def _mssql_server_cast_text_self_test() -> None:
+    """Every SQL Server code-page text type is read through the server's cast, a Unicode or binary type is not."""
+    cast = {"CHAR(8)", "NCHAR(8)", "VARCHAR(20)", "VARCHAR", "TEXT(2147483647)"}
+    plain = {"NVARCHAR(20)", "NVARCHAR", "NTEXT(1073741823)", "VARBINARY(4)", "INT", "XML"}
+    assert {n for n in cast | plain if mssql_server_cast_text(n)} == cast, "a code-page text type must be decoded by the server, not read as raw bytes"
+
+
+def _oracle_declared_scale_self_test() -> None:
+    """A NUMBER declared with a negative scale is spelled with it (NUMBER(5,-2) is no NUMBER(5)), a positive one as before, a zero one bare."""
+    import sqlite3
+    from contextlib import closing
+
+    cols = (("A", "NUMBER", 5, -2), ("B", "NUMBER", 10, 2), ("C", "NUMBER", 18, 0), ("D", "NUMBER", "NULL", 0), ("E", "VARCHAR2", "NULL", "NULL"))
+    rows = ", ".join(f"('U', 'T', '{c}', '{t}', {p}, {s}, 'NO')" for c, t, p, s in cols)
+    catalog = f"WITH all_tab_cols(owner, table_name, column_name, data_type, data_precision, data_scale, hidden_column) AS (VALUES {rows}) "
+    with closing(sqlite3.connect(":memory:")) as db:
+        got = dict(db.execute(catalog + oracle_declared_sql("owner = 'U'", "t")).fetchall())
+    assert got == {"A": "NUMBER(5,-2)", "B": "NUMBER(10,2)", "C": "NUMBER(18)", "D": "NUMBER(38)", "E": "VARCHAR2"}, got
+
+
+def _mssql_variant_tagged_number_self_test() -> None:
+    """A SQL_VARIANT compares by value only where its base type is a number: a varchar '007' delivered as '7' is a difference, a float in any spelling is not."""
+    rows, _ = ledger("mssql", "batch")
+    render = _render(rows["SQL_VARIANT"])
+    canons = {"v": render["canon"]}
+    assert render["server"].count(f"NCHAR({ord(NUMBER_TAG)}) + FORMAT(") == 2, "the float and real branches carry the number tag"
+
+    def diff(src: str, dst: str) -> tuple[int, int]:
+        with _Mem() as ora:
+            f = compare(ora, f"(SELECT {_lit(src)}::VARCHAR AS v)", f"(SELECT {_lit(dst)}::VARCHAR AS v)", canons=canons)
+            return f["only_src"], f["only_dst"]
+
+    for text, delivered in (("007", "7"), ("1e2", "100"), ("7", "7.0")):
+        assert diff(text, delivered) == (1, 1), f"varchar variant {text!r} delivered as {delivered!r} must be a difference"
+    for number, delivered in (("1E+2", "100"), ("0.1", "0.1"), ("1.7976931348623157E+308", "17976931348623157" + "0" * 292), ("1E-07", "0.0000001")):
+        assert diff(NUMBER_TAG + number, delivered) == (0, 0), f"float variant {number!r} delivered as {delivered!r} is the same value"
+    assert diff(NUMBER_TAG + "0.5", "0.25") == (1, 1), "a different float is a difference"
+    assert diff("abc", "abc") == (0, 0)
+
+
+def _pg_server_text_datum_self_test() -> None:
+    """The PostgreSQL server-text render answers NULL for a NULL datum only: a composite ROW(NULL,NULL) is non-null, so `IS NOT NULL` (row-wise) must not decide it."""
+    rows, _ = ledger("postgres", "batch")
+    served = {n: _render(r)["server"] for n, r in rows.items() if r.get("delivery") == "server_text"}
+    assert served and all("num_nonnulls({c})" in e and "IS NOT NULL" not in e for e in served.values()), served
+    assert pg_text() in served.values(), "the fallback text is the ledger's"
 
 
 def _mysql_server_render_self_test() -> None:
@@ -2841,6 +2954,36 @@ def _range_window_self_test() -> None:
         assert "no database" in str(e), e
     else:
         raise AssertionError("a mongodb URL with no database must be a named skip, never a driver traceback")
+
+
+def _window_clause_self_test() -> None:
+    """A time window keeps its opening midnight and drops the instant before it, for every form a source reads the column in."""
+    w = {"column": "t", "since": "2026-03-07", "unix": False}
+    assert window_clause({}) == "" and window_clause({"window": None}) == "", "another mode owes the whole source"
+    with _Mem() as ora:
+        ora.db.sql("SET TimeZone = 'UTC'")
+        for kind in ("TIMESTAMP", "TIMESTAMPTZ", "VARCHAR"):
+            rel = f"(SELECT CAST(x AS {kind}) AS t FROM (VALUES ('2026-03-06 23:59:59.999999'), ('2026-03-07 00:00:00'), ('2026-03-09 01:00:00'), (NULL)) v(x))"
+            assert ora.scalar(f"SELECT count(*) FROM {rel}{window_clause({'window': w})}") == 2, kind
+        days = "(SELECT CAST(x AS DATE) AS t FROM (VALUES ('2026-03-06'), ('2026-03-07')) v(x))"
+        assert ora.scalar(f"SELECT count(*) FROM {days}{window_clause({'window': w})}") == 1, "DATE"
+        for kind in ("BIGINT", "VARCHAR"):
+            rel = f"(SELECT CAST(x AS {kind}) AS t FROM (VALUES (1772841599), (1772841600)) v(x))"
+            assert ora.scalar(f"SELECT count(*) FROM {rel}{window_clause({'window': {**w, 'unix': True}})}") == 1, f"unix {kind}"
+
+
+def _standing_delivery_self_test() -> None:
+    """The newest manifest of each directory stands: an older run's copy beside it does not, another partition's does."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as root:
+        for name, at in (("d=1/manifest-b.json", "2026-01-01"), ("d=1/manifest-a.json", "2026-01-02"), ("d=2/manifest-c.json", "2026-01-01")):
+            os.makedirs(os.path.dirname(os.path.join(root, name)), exist_ok=True)
+            with open(os.path.join(root, name), "w") as f:
+                json.dump({"finished_at": at}, f)
+        names = ["d=1/manifest-a.json", "d=1/manifest-b.json", "d=2/manifest-c.json"]
+        assert standing_delivery(root, names) == ["d=1/manifest-a.json", "d=2/manifest-c.json"], standing_delivery(root, names)
+    assert standing_delivery("/nowhere", []) == [], "a destination with no delivery has none standing"
 
 
 class _Mem:
@@ -3158,8 +3301,15 @@ def verdict_of(run, spec: dict) -> dict:
 
 if __name__ == "__main__":
     if sys.argv[1:] in (["grade"], ["grade-load"], ["grade-stdout"], ["image"], ["pairs"]):
+        from . import duck
+        from .stand_health import UNAVAILABLE_EXIT
+
         spec = json.load(sys.stdin)
         run = {"grade": grade, "grade-load": grade_load, "grade-stdout": grade_stdout, "image": take_image, "pairs": pairs}[sys.argv[1]]
-        sys.stdout.write(json.dumps(verdict_of(run, spec), default=str))
+        try:
+            sys.stdout.write(json.dumps(verdict_of(run, spec), default=str))
+        except duck.OracleUnavailable as e:
+            print(f"OracleUnavailable: {e}", file=sys.stderr)
+            sys.exit(UNAVAILABLE_EXIT)
     else:
         _self_test()

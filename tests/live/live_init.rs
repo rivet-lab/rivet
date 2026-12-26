@@ -10,6 +10,8 @@
 //! | I4 | Schema-wide MySQL init | Seeded table name appears in YAML; `source.type = mysql` |
 //! | I5 | Unreachable DB URL | Non-zero exit; stderr contains actionable message |
 
+use super::live_init_delta::rivet_ok_in;
+use crate::common::need::*;
 use crate::common::*;
 
 /// The schema-wide scaffold of `url`: `check` and `run` over its `table` export agree, and the run delivers.
@@ -32,14 +34,31 @@ fn scaffold_that_runs(url: &str, table: &str) -> InitConfig {
 
 // ─── I1: schema-wide Postgres → seeded table name appears in YAML ─────────────
 
+/// The schema-wide scaffold of a database of the cell's own, where no other cell's DDL deadlocks the scan, declares `source_type` and holds the table just seeded.
+fn a_schema_wide_scaffold_finds(engine: SqlEngine, source_type: &str) {
+    let db = engine.second_database("rivet_init_scan");
+    let table = unique_name("rivet_init_user");
+    db.table_with(&table, 1..=10);
+    let yaml = scaffold_that_runs(&db.url(), &table).yaml();
+    assert!(
+        yaml.contains(source_type),
+        "emitted YAML must contain '{source_type}'; got:\n{yaml}"
+    );
+    assert!(
+        yaml.contains(&table),
+        "seeded table '{table}' must be discovered by the schema-wide scan; got:\n{yaml}"
+    );
+}
+
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn init_pg_schema_wide_discovers_seeded_table() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let table = seed_pg_numeric_table(10);
 
-    let yaml = scaffold_that_runs(POSTGRES_URL, table.name()).yaml();
+    let yaml = scaffold_that_runs(pg_url.as_str(), table.name()).yaml();
     assert!(
         yaml.contains("type: postgres"),
         "emitted YAML must contain 'type: postgres'; got:\n{yaml}"
@@ -84,13 +103,14 @@ fn init_pg_schema_wide_discovers_seeded_table() {
 // ─── I2: single-table Postgres init + rivet check round-trip ──────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn init_pg_single_table_emits_valid_config_that_passes_check() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let table = seed_pg_numeric_table(20);
 
-    let cfg = InitConfig::generate(POSTGRES_URL, &["--table", table.name()]);
+    let cfg = InitConfig::generate(pg_url.as_str(), &["--table", table.name()]);
     assert!(
         cfg.init.status.success(),
         "rivet init --table must exit 0; stderr:\n{}",
@@ -121,9 +141,10 @@ fn init_pg_single_table_emits_valid_config_that_passes_check() {
 // ─── I3: --out flag writes to file, not stdout ────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn init_pg_out_flag_writes_file_and_nothing_to_stdout() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let table = seed_pg_numeric_table(5);
     let out_dir = tempfile::tempdir().unwrap();
@@ -132,7 +153,7 @@ fn init_pg_out_flag_writes_file_and_nothing_to_stdout() {
     let out = run_rivet(&[
         "init",
         "--source",
-        POSTGRES_URL,
+        pg_url.as_str(),
         "--table",
         table.name(),
         "--output",
@@ -176,22 +197,10 @@ fn init_pg_out_flag_writes_file_and_nothing_to_stdout() {
 // ─── I4: schema-wide MySQL init → seeded table appears in YAML ────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn init_mysql_schema_wide_discovers_seeded_table() {
-    require_alive(LiveService::Mysql);
-
-    let table = seed_mysql_numeric_table(10);
-
-    let yaml = scaffold_that_runs(MYSQL_URL, table.name()).yaml();
-    assert!(
-        yaml.contains("type: mysql"),
-        "emitted YAML must contain 'type: mysql'; got:\n{yaml}"
-    );
-    assert!(
-        yaml.contains(table.name()),
-        "seeded table '{}' must appear in emitted YAML; got:\n{yaml}",
-        table.name()
-    );
+    let _mysql = needs::<Mysql>();
+    a_schema_wide_scaffold_finds(SqlEngine::Mysql, "type: mysql");
 }
 
 // ─── I5: unreachable DB URL → non-zero exit with actionable message ───────────
@@ -202,7 +211,7 @@ fn init_unreachable_url_exits_nonzero_with_actionable_message() {
     // We only need *any* live service to be up so the test runner has confirmed
     // the docker-compose stack is alive — the bad URL deliberately points
     // nowhere to test the error path.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let out = run_rivet(&[
         "init",
@@ -250,9 +259,9 @@ fn init_unreachable_url_exits_nonzero_with_actionable_message() {
 /// RED against the pre-fix arm: exit non-zero with "not found or has no
 /// columns" before the seeded table is ever reached.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn init_mysql_schema_wide_survives_a_broken_view() {
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
 
     let table = seed_mysql_numeric_table(10);
     // A view over a base table that then disappears — listed, zero columns.
@@ -273,7 +282,7 @@ fn init_mysql_schema_wide_survives_a_broken_view() {
     }
     let _cleanup = MysqlViewGuard(view.clone());
 
-    let yaml = scaffold_that_runs(MYSQL_URL, table.name()).yaml();
+    let yaml = scaffold_that_runs(&mysql.url(), table.name()).yaml();
     assert!(
         yaml.contains(table.name()),
         "the seeded table must still be discovered around the broken view; got:\n{yaml}"
@@ -308,22 +317,10 @@ impl Drop for MysqlViewGuard {
 /// own arm, which is the difference between a live-guarded arm and an unguarded
 /// one.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn init_mssql_schema_wide_discovers_seeded_table() {
-    require_alive(LiveService::Mssql);
-
-    let table = seed_mssql_numeric_table(10);
-
-    let yaml = scaffold_that_runs(MSSQL_URL, table.name()).yaml();
-    assert!(
-        yaml.contains("type: mssql"),
-        "emitted YAML must declare the mssql source; got:\n{yaml}"
-    );
-    assert!(
-        yaml.contains(table.name()),
-        "seeded table '{}' must be discovered by the schema-wide scan; got:\n{yaml}",
-        table.name()
-    );
+    let _mssql = needs::<Mssql>();
+    a_schema_wide_scaffold_finds(SqlEngine::Mssql, "type: mssql");
 }
 
 // ─── MongoDB: a whole-database init lists its collections in rivet's order ──
@@ -331,8 +328,9 @@ fn init_mssql_schema_wide_discovers_seeded_table() {
 /// `listCollections` has no order, so a whole-database MongoDB init scaffolds its collections
 /// through rivet's one catalog ordering (byte order of the name), the same on every run.
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn init_mongo_schema_wide_lists_collections_in_rivets_order() {
+    let _mongo = needs::<Mongo>();
     let db = unique_name("minit_order");
     let _guard = MongoDbGuard {
         port: 27017,
@@ -375,8 +373,9 @@ fn init_mongo_schema_wide_lists_collections_in_rivets_order() {
 /// A batch init whose every collection name fails the `table:` gate, one collection or the database,
 /// is refused by code writing no file and naming the collection with its reason; beside a gated name it scaffolds and runs.
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn init_mongo_of_only_ungated_collections_is_refused_writing_nothing() {
+    let _mongo = needs::<Mongo>();
     let db = unique_name("minit_gate");
     let _guard = MongoDbGuard {
         port: 27017,
@@ -439,8 +438,9 @@ fn init_mongo_of_only_ungated_collections_is_refused_writing_nothing() {
 /// A `--mode cdc` init whose every collection fails the `table:` gate, one collection or the database,
 /// is refused by code writing no file; beside a gated name it leaves that name out and the config runs.
 #[test]
-#[ignore = "live: requires docker compose mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn init_mongo_cdc_of_only_ungated_collections_is_refused_writing_nothing() {
+    let _mongo_rs = needs::<MongoRs>();
     let port = mongo_rs_port();
     let db = unique_name("minit_cdcgate");
     let _guard = MongoDbGuard {
@@ -514,8 +514,9 @@ fn init_mongo_cdc_of_only_ungated_collections_is_refused_writing_nothing() {
 // ─── MongoDB: a forced mode the source cannot run is refused, never rewritten ──
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn init_mongo_refuses_a_forced_mode_mongo_cannot_run() {
+    let _mongo = needs::<Mongo>();
     let db = unique_name("minit");
     let _guard = MongoDbGuard {
         port: 27017,
@@ -576,28 +577,24 @@ fn init_mongo_refuses_a_forced_mode_mongo_cannot_run() {
 
 // ─── I10: SQL Server init leaves the system tables out; a reader without server grants runs quietly ──
 
-/// A database with CDC enabled holds `dbo.systranschemas`, a system table SQL Server ships and marks
-/// `is_ms_shipped`; a schema-wide init scaffolded it as an export (0.32.0 and earlier).
+/// A schema-wide init of a CDC database of the cell's own, where no other cell's DDL deadlocks the scan, leaves out the shipped `dbo.systranschemas` (0.32.0 and earlier scaffolded it).
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mssql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn init_mssql_schema_wide_leaves_out_the_tables_sql_server_ships() {
-    enable_cdc_db();
+    let _mssql = needs::<Mssql>();
+    let db = SqlEngine::Mssql.second_database("rivet_init_shipped");
+    SqlEngine::Mssql.exec(&format!("EXEC {}.sys.sp_cdc_enable_db", db.name));
     assert_eq!(
-        mssql_cdc_query_i64(
-            "SELECT COUNT(*) FROM sys.tables WHERE name = 'systranschemas' AND is_ms_shipped = 1"
-        ),
+        mssql_query_i64(&format!(
+            "SELECT COUNT(*) FROM {}.sys.tables WHERE name = 'systranschemas' AND is_ms_shipped = 1",
+            db.name
+        )),
         1,
         "fixture: the CDC database holds the shipped dbo.systranschemas"
     );
-    // A user table of the cell's own, so the schema holds one whatever ran before on the stand.
     let table = unique_name("rivet_init_user");
-    mssql_cdc_drop_table(&format!("dbo.{table}"));
-    mssql_cdc_exec(&format!("CREATE TABLE dbo.{table}(id BIGINT PRIMARY KEY)"));
-    let _guard = MssqlCdcTable {
-        table: table.clone(),
-        ci: String::new(),
-    };
-    let yaml = scaffold_that_runs(MSSQL_CDC_URL, &table).yaml();
+    db.table_with(&table, 1..=3);
+    let yaml = scaffold_that_runs(&db.url(), &table).yaml();
     assert!(
         yaml.contains(&format!("  - name: {table}")),
         "the user table is scaffolded:\n{yaml}"
@@ -612,8 +609,9 @@ fn init_mssql_schema_wide_leaves_out_the_tables_sql_server_ships() {
 /// skips the server counters without sending the query the server denies, so the driver logs no
 /// `permission was denied` ERROR line per sample (0.32.0 and earlier logged two per run).
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mssql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_sql_server_reader_without_server_grants_runs_without_permission_errors() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     mssql_cdc_exec(
         "IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'rivet_lowpriv') \
            CREATE LOGIN rivet_lowpriv WITH PASSWORD = N'Low_Passw0rd!', CHECK_POLICY = OFF; \
@@ -639,5 +637,67 @@ fn a_sql_server_reader_without_server_grants_runs_without_permission_errors() {
     assert!(
         !stderr.contains("permission was denied"),
         "a denied server counter was queried: {stderr}"
+    );
+}
+
+/// `init`'s own config delivers the exact values of numbers declared with a scale past their precision or below zero, `as_text` among them when the engine has one no decimal of 38 digits holds.
+fn numbers_of_an_unusual_scale_survive_init(
+    e: SqlEngine,
+    as_text: Option<(&'static str, &'static str, &'static str)>,
+) {
+    e.alive();
+    let (table, _guard) = e.table("init_scale");
+    e.insert(&table, 1..=1, 180, None);
+    let mut numbers = vec![
+        ("past", "5,7", "-0.0012345"),
+        ("below", "5,-2", "1234500"),
+        ("tiny", "2,38", "0.00000000000000000000000000000000000099"),
+        ("huge", "36,-2", "15000000000000000000000000000000000000"),
+        ("plain", "7,7", "0.1234567"),
+    ];
+    numbers.extend(as_text);
+    let number = e.decimal(1, 0).replace("(1, 0)", "");
+    for &(column, scale, value) in &numbers {
+        e.exec(&format!(
+            "ALTER TABLE {table} ADD {column} {number}({scale})"
+        ));
+        e.exec(&format!("UPDATE {table} SET {column} = {value}"));
+    }
+    let dir = tempfile::tempdir().expect("config dir");
+    let rivet = |args: &[&str]| rivet_ok_in(dir.path(), args, &[("DATABASE_URL", e.url())]);
+    let init = ["init", "--source-env", "DATABASE_URL", "--table", &table];
+    rivet(&[&init[..], &["-o", "rivet.yaml"]].concat());
+    rivet(&["check", "-c", "rivet.yaml"]);
+    rivet(&["run", "-c", "rivet.yaml"]);
+    let parts = read_all_parts(&dir.path().join("output").join(&table));
+    let delivered = |column: &str| {
+        let schema = parts[0].schema();
+        let mut fields = schema.fields().iter();
+        let at = fields.position(|f| f.name().eq_ignore_ascii_case(column));
+        let cells = parts[0].column(at.expect("the column is delivered"));
+        arrow::util::display::array_value_to_string(cells, 0).expect("a cell as text")
+    };
+    for (column, _, value) in numbers {
+        assert_eq!(delivered(column), value, "{column}");
+    }
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn init_pg_writes_decimals_its_run_accepts() {
+    numbers_of_an_unusual_scale_survive_init(SqlEngine::Pg, None);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn init_oracle_writes_decimals_its_run_accepts() {
+    numbers_of_an_unusual_scale_survive_init(
+        SqlEngine::Oracle,
+        Some((
+            "finer",
+            "38,40",
+            "0.0000000000000000000000000000000000000001",
+        )),
     );
 }

@@ -7,43 +7,27 @@
 //! | L1b | (same) | `init … --include 'orders'` yields exactly the `orders` export. |
 //!
 
+use crate::common::need::{Mssql, Postgres, needs};
 use crate::common::*;
 
 // ─── L0: SQL Server single-table init → runnable scaffold (passes check) ───────
 
 #[test]
-#[ignore = "live: mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn init_mssql_single_table_emits_valid_config_that_passes_check() {
-    require_alive(LiveService::Mssql);
+    let mssql = needs::<Mssql>();
 
-    // FIXTURE precondition, and the table is DELIBERATELY the one that a plain
-    // `docker compose up -d mssql` provisions.
-    //
-    // This test used to scaffold `dbo.orders`, which `dev/mssql/init.sql` and
-    // the canonical Rust seed BOTH created with incompatible schemas — the seed
-    // DROP+CREATEs, so whichever ran last won (fixed 2026-08-05 by renaming the
-    // init-time probe to `dbo.planning_probe` and leaving `orders` to the seed).
-    //
-    // The first attempt at that fix pointed this test at the SEED's `orders`
-    // instead, and that was an over-correction: it made a test that had always
-    // worked on a bare compose-up require a separate manual seeding step, and
-    // the very next clean checkout hit the precondition. What this test actually
-    // needs is ANY table with a DECIMAL column — not the cross-engine fixture —
-    // so it uses the probe the documented setup already creates.
     let probe_present = mssql_query_i64(
         "SELECT count(*) FROM sys.columns \
          WHERE object_id = OBJECT_ID('dbo.planning_probe') AND name = 'amount'",
     );
     assert_eq!(
         probe_present, 1,
-        "`dbo.planning_probe` is absent — a STAND problem, not a rivet one. It comes from \
-         dev/mssql/init.sql, which docker runs only on a FRESH data directory, so an \
-         existing stand does not get it by pulling. Apply it to a running one with:\n  \
-         docker exec -i rivet-mssql-1 /opt/mssql-tools18/bin/sqlcmd -C -S localhost \
-         -U sa -P 'Rivet_Passw0rd!' -d rivet -i /dev/stdin < dev/mssql/init.sql"
+        "`dbo.planning_probe` is absent: a stand problem, not a rivet one. seeds/mssql.sql creates it; \
+         load it with `make seed-mssql`"
     );
 
-    let cfg = InitConfig::generate(MSSQL_URL, &["--table", "dbo.planning_probe"]);
+    let cfg = InitConfig::generate(&mssql.url(), &["--table", "dbo.planning_probe"]);
     assert!(
         cfg.init.status.success(),
         "rivet init --table dbo.planning_probe must exit 0; stderr:\n{}",
@@ -70,9 +54,6 @@ fn init_mssql_single_table_emits_valid_config_that_passes_check() {
         export_count, 1,
         "single-table init must emit exactly 1 export; got {export_count}:\n{yaml}"
     );
-    // The `amount DECIMAL(12,2)` column (dev/mssql/init.sql, `dbo.planning_probe`)
-    // must ride through with its declared precision/scale (catalog hint), so no
-    // unbounded-decimal REVIEW marker.
     assert!(
         yaml.contains("amount: decimal(12,2)"),
         "DECIMAL(12,2) must scaffold with its catalog precision/scale; got:\n{yaml}"
@@ -90,11 +71,12 @@ fn init_mssql_single_table_emits_valid_config_that_passes_check() {
 // ─── L1b: --include 'orders' yields ONLY the orders export ────────────────────
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn init_pg_include_glob_keeps_only_matching_table() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
-    let cfg = InitConfig::generate(POSTGRES_URL, &["--include", "orders"]);
+    let cfg = InitConfig::generate(pg_url.as_str(), &["--include", "orders"]);
     assert!(
         cfg.init.status.success(),
         "rivet init --include 'orders' must exit 0; stderr:\n{}",
@@ -124,11 +106,12 @@ fn init_pg_include_glob_keeps_only_matching_table() {
 // ─── L1a: --exclude 'bench_*' omits every bench object ────────────────────────
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn init_pg_exclude_glob_drops_bench_tables() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
-    let cfg = InitConfig::generate(POSTGRES_URL, &["--exclude", "bench_*"]);
+    let cfg = InitConfig::generate(pg_url.as_str(), &["--exclude", "bench_*"]);
     assert!(
         cfg.init.status.success(),
         "rivet init --exclude 'bench_*' must exit 0; stderr:\n{}",

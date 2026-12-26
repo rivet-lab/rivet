@@ -36,11 +36,14 @@ import urllib.request
 from pathlib import Path
 
 try:
-    from . import property_no_secret_in_output_known
+    from . import property_no_secret_in_output_known, readiness
     from .core import Ledger, SkipCause, Status, rivet_bin
 except ImportError:  # pragma: no cover
     import property_no_secret_in_output_known  # type: ignore
+    import readiness  # type: ignore
     from core import Ledger, SkipCause, Status, rivet_bin  # type: ignore
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools.engine_keys import source_keys  # noqa: E402
 
 __all__ = ["verify_credential_never_reaches_a_sink"]
 
@@ -54,6 +57,8 @@ AMBIENT_ECOSYSTEM = ("PGPASSWORD", "MYSQL_PWD", "MSSQL_SA_PASSWORD", "SNOWSQL_PW
                      "AWS_SESSION_TOKEN", "AZURE_STORAGE_KEY", "AZURE_STORAGE_SAS_TOKEN", "DATABASE_URL")
 SECRET_ENV_NAME = re.compile(r"PASS|SECRET|TOKEN|KEY|CRED|URL")
 ENV_READ = re.compile(r'env::var(?:_os)?\(\s*"([A-Z][A-Z0-9_]+)"')
+TYPED_READ = re.compile(r"\bEnvVar::(\w+)\s*\.\s*var(?:_os)?\(")
+ENV_VAR_ROW = re.compile(r'^\s+(\w+) => "([A-Z][A-Z0-9_]+)";', re.M)
 DIRECT_ENV = {"RIVET_STATE_URL", "GOOGLE_APPLICATION_CREDENTIALS"}
 CONNECT_SHAPED = re.compile(r"refused|connect|reset|unreachable|timed? ?out|eof|broken pipe|handshake|closed|resolve", re.I)
 PANIC = re.compile(r"panicked at|RUST_BACKTRACE", re.I)
@@ -217,13 +222,19 @@ def ambient_identity(module: str) -> tuple[dict[str, str], list[str], list[str]]
 REDIRECT_ENV_NAME = re.compile(r"ENDPOINT|_HOST$|_ADDR$")
 
 
+def env_reads(text: str) -> list[str]:
+    """The variable names a source file reads by a fixed name: a literal `env::var` or an `EnvVar` variant, named by its row in host_env.rs."""
+    names = dict(ENV_VAR_ROW.findall((REPO / "crates/rivet-env/src/host_env.rs").read_text()))
+    return ENV_READ.findall(text) + [names[v] for v in TYPED_READ.findall(text) if v in names]
+
+
 def product_redirect_env() -> list[str]:
     """Environment variables `src/` reads by a literal name that move where an authenticated request goes, tests and test seams left out."""
     found: set[str] = set()
-    for p in (REPO / "src").rglob("*.rs"):
+    for p in (q for d in ("src", "crates") for q in (REPO / d).rglob("*.rs")):
         if "tests" in p.parts or p.name.startswith("tests") or p.name == "test_hook.rs":
             continue
-        found.update(n for n in ENV_READ.findall(p.read_text(errors="replace")) if REDIRECT_ENV_NAME.search(n) and not n.startswith("RIVET_TEST_"))
+        found.update(n for n in env_reads(p.read_text(errors="replace")) if REDIRECT_ENV_NAME.search(n) and not n.startswith("RIVET_TEST_"))
     return sorted(found)
 
 
@@ -249,10 +260,10 @@ def bigquery_spellings() -> list[str]:
 def product_secret_env() -> list[str]:
     """Secret-looking environment variables `src/` reads by a literal name, tests and the test seams left out."""
     found: set[str] = set()
-    for p in (REPO / "src").rglob("*.rs"):
+    for p in (q for d in ("src", "crates") for q in (REPO / d).rglob("*.rs")):
         if "tests" in p.parts or p.name.startswith("tests") or p.name == "test_hook.rs":
             continue
-        for name in ENV_READ.findall(p.read_text(errors="replace")):
+        for name in env_reads(p.read_text(errors="replace")):
             if SECRET_ENV_NAME.search(name) and not name.startswith("RIVET_TEST_") and name not in DIRECT_ENV:
                 found.add(name)
     return sorted(found)
@@ -1333,17 +1344,13 @@ def stand_target(engine: str) -> dict | None:
         from ..pytools import registry
     except ImportError:  # pragma: no cover
         import registry  # type: ignore
-    if engine not in registry.load()["sources"]:
+    if engine not in registry.sources():
         return None
-    m = re.search(r":(\d+)(?:/|$|\?)", registry.source(engine)["url"].split("@")[-1])
+    m = re.search(r":(\d+)(?:/|$|\?)", registry.stand_source(engine)["url"].split("@")[-1])
     port = int(m.group(1)) if m else None
     if port is None:
         return None
-    try:
-        socket.create_connection(("127.0.0.1", port), timeout=2).close()
-    except OSError:
-        return None
-    return {"port": port}
+    return {"port": port} if readiness.port_up(port) else None
 
 
 def target_for(s: Spec, live: dict[str, dict]) -> dict | None:
@@ -1373,7 +1380,7 @@ def state_role(port: int):
         from ..pytools import registry
     except ImportError:  # pragma: no cover
         import registry  # type: ignore
-    container = registry.source("postgres")["container"]
+    container = registry.stand_source("postgres")["container"]
 
     def sql(text: str) -> None:
         """Run one statement as the stand superuser inside the stand container."""
@@ -1403,7 +1410,7 @@ def verify_credential_never_reaches_a_sink(led: Ledger, binary: Path | None = No
     resource.setrlimit(resource.RLIMIT_NOFILE, (hard if hard != resource.RLIM_INFINITY else 8192, hard))
     binary = (binary or rivet_bin()).resolve()
     cmds = command_tree(binary)
-    engines, modes = schema_enum("SourceType"), schema_enum("ExportMode")
+    engines, modes = list(source_keys()), schema_enum("ExportMode")
     dests, loads = schema_enum("DestinationType"), schema_enum("LoadTargetKind")
     live = {e: t for e in SCHEME if live_tier and (t := stand_target(e)) is not None}
     state_cm: contextlib.AbstractContextManager = contextlib.nullcontext()
@@ -1441,7 +1448,7 @@ def _verify(led: Ledger, binary: Path, cmds: list[Cmd], engines: list[str], mode
                         f"wrong-password against a real {e} server is NOT GRADED: " + ("no stand answers for it" if live_tier else "live tier off"), cause=SkipCause.ENV)
     for scenario, why in (
             ("warehouse-load-snowflake", "the Snowflake load error path after staging is NOT GRADED: the API endpoint is built from the account name with no override and the cloud quota is never touched"),
-            ("gcp-secret-resolved", "the resolved Secret Manager value reaching a sink is NOT GRADED: the endpoint is a const https URL (src/config/gcp_secret.rs:14) with no mock seam and the stand holds no Google project; the fetch-fail and token paths are graded"),
+            ("gcp-secret-resolved", "the resolved Secret Manager value reaching a sink is NOT GRADED: the endpoint is a const https URL (crates/rivet-config/src/config/gcp_secret.rs:14) with no mock seam and the stand holds no Google project; the fetch-fail and token paths are graded"),
             ("state-tls-success", "state over TLS success is NOT GRADED: the stand postgres runs ssl=off; the sslmode=require error path is graded"),
             ("oracle-cdc-events", "Oracle CDC with events is NOT GRADED: this stage has no cell that drives it")):
         led.skipped("-", "-", f"no_secret_in_output/{scenario}", "-", why, cause=SkipCause.ENV)

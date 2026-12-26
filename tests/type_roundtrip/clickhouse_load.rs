@@ -14,13 +14,17 @@
 //!     `count(toUUID(uid))` succeeding across N rows proves N valid UUIDs.
 //!   * `isValidJSON(...)` returns 1 for valid JSON, 0 otherwise.
 
+use crate::common::need::{ClickHouse, Mssql, Mysql, Postgres, needs};
 use crate::common::*;
+
+use rivet::types::target::ExportTarget;
 
 use super::helpers::{
     MssqlCleanup, MysqlCleanup, PgCleanup, run_mssql_matrix_export, run_mysql_matrix_export,
     run_pg_matrix_export, setup_mssql_matrix_table, setup_mysql_matrix_table,
     setup_pg_matrix_table,
 };
+use super::kind_load::assert_every_kind_is_read_as_reported;
 
 /// `path` is the in-container glob (relative to `/work` thanks to the
 /// `user_files_path` patch). Returns the single object the query yields, or
@@ -34,10 +38,9 @@ fn ch_one(sql: &str) -> serde_json::Value {
 // ─── PostgreSQL matrix → Parquet → ClickHouse ──────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres + clickhouse"]
+#[ignore = "live: requires docker compose stand"]
 fn clickhouse_validates_postgres_type_matrix_parquet() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::ClickHouse);
+    let (_pg, _clickhouse) = needs::<(Postgres, ClickHouse)>();
 
     let table_name = unique_name("ch_pg");
     let enum_type = setup_pg_matrix_table(&table_name);
@@ -62,6 +65,7 @@ fn clickhouse_validates_postgres_type_matrix_parquet() {
     //    because Rivet emits nullable Arrow fields by default.
     let described = clickhouse_run_sql_json(&format!("DESCRIBE TABLE file('{glob}', 'Parquet')"));
     let actual = clickhouse_parse_describe(described);
+    assert_every_kind_is_read_as_reported(&table_name, ExportTarget::ClickHouse, &actual);
     let expected = [
         ("id", "Nullable(Int64)"),
         ("c_smallint", "Nullable(Int16)"),
@@ -159,10 +163,9 @@ fn clickhouse_validates_postgres_type_matrix_parquet() {
 // ─── MySQL matrix → Parquet → ClickHouse ───────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mysql + clickhouse"]
+#[ignore = "live: requires docker compose stand"]
 fn clickhouse_validates_mysql_type_matrix_parquet() {
-    require_alive(LiveService::Mysql);
-    require_alive(LiveService::ClickHouse);
+    let (_mysql, _clickhouse) = needs::<(Mysql, ClickHouse)>();
 
     let table_name = unique_name("ch_my");
     setup_mysql_matrix_table(&table_name);
@@ -249,10 +252,9 @@ fn clickhouse_validates_mysql_type_matrix_parquet() {
 // ─── SQL Server matrix → Parquet → ClickHouse ──────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mssql + clickhouse"]
+#[ignore = "live: requires docker compose stand"]
 fn clickhouse_validates_mssql_type_matrix_parquet() {
-    require_alive(LiveService::Mssql);
-    require_alive(LiveService::ClickHouse);
+    let (_mssql, _clickhouse) = needs::<(Mssql, ClickHouse)>();
 
     let table_name = unique_name("ch_ms");
     setup_mssql_matrix_table(&table_name);

@@ -1,0 +1,84 @@
+id: no-path-attribute
+language: rust
+severity: error
+message: "#[path] or #![path] in product code: declare the module where it lives under its own src/"
+files:
+  - "**/*.rs"
+  - "**/src/**"
+ignores:
+  - "tests/**"
+  - "benches/**"
+  - "examples/**"
+  - "fuzz/**"
+utils:
+  trivia:
+    any:
+      - kind: line_comment
+      - kind: block_comment
+  tree:
+    any:
+      - kind: token_tree
+      - kind: token_tree_pattern
+  attribute-tree:
+    matches: tree
+    regex: '^\['
+    any:
+      - follows:
+          regex: '^#$'
+          stopBy:
+            not:
+              matches: trivia
+      - follows:
+          regex: '^!$'
+          stopBy:
+            not:
+              matches: trivia
+          follows:
+            regex: '^#$'
+            stopBy:
+              not:
+                matches: trivia
+rule:
+  kind: identifier
+  regex: '^(?:r#)?path$'
+  precedes:
+    regex: '^=$'
+    stopBy:
+      not:
+        matches: trivia
+  any:
+    - inside:
+        kind: attribute
+        stopBy: neighbor
+        inside:
+          any:
+            - kind: attribute_item
+            - kind: inner_attribute_item
+    - follows:
+        regex: '^\[$'
+        stopBy:
+          not:
+            matches: trivia
+      inside:
+        matches: attribute-tree
+        stopBy: neighbor
+    - follows:
+        regex: '^,$'
+        stopBy:
+          not:
+            matches: trivia
+      inside:
+        matches: tree
+        stopBy: neighbor
+        follows:
+          kind: identifier
+          regex: '^(?:r#)?cfg_attr$'
+          stopBy:
+            not:
+              matches: trivia
+        inside:
+          stopBy: end
+          any:
+            - kind: attribute_item
+            - kind: inner_attribute_item
+            - matches: attribute-tree

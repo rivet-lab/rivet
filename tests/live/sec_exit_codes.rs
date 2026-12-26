@@ -11,8 +11,8 @@
 //!   * `4` schema-drift (`on_schema_drift: fail` tripped — needs review)
 //!
 //! The class boundaries themselves are pinned by fast unit tests in
-//! `src/error.rs` (transient→2, syntax→1, schema-drift→4, data-integrity→3) and
-//! `src/pipeline/reconcile_cmd.rs` (a mismatch classifies to 3). This file proves
+//! `crates/rivet-core/src/error.rs` (transient→2, syntax→1, schema-drift→4, data-integrity→3) and
+//! `crates/rivet-pipeline/src/pipeline/reconcile_cmd.rs` (a mismatch classifies to 3). This file proves
 //! the *end-to-end wiring*: a real `rivet run` / `rivet reconcile` against live
 //! Postgres returns the data-integrity code `3` — i.e. `main` actually routes the
 //! failure through `classify_exit` and exits with the class, via the typed marker
@@ -20,6 +20,7 @@
 //!
 //! Run with: `cargo test --test sec_exit_codes -- --include-ignored`
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// A quality-gate failure (`row_count_min` above the real row count) must exit
@@ -27,9 +28,9 @@ use crate::common::*;
 /// retry. The export wrote a (potentially wrong-shaped) dataset; blindly
 /// retrying would re-produce the same failing result.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn quality_gate_failure_exits_data_integrity_3() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(5); // only 5 rows
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("xc_quality_3");
@@ -64,9 +65,9 @@ fn quality_gate_failure_exits_data_integrity_3() {
 /// completeness matters most — exited 0/success with the quality gate silently
 /// disarmed. A TEXT primary key + `chunk_by_key` routes to the keyset runner.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_quality_gate_failure_exits_data_integrity_3() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table_name = unique_name("keyset_quality_3");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -111,9 +112,9 @@ fn keyset_quality_gate_failure_exits_data_integrity_3() {
 /// data instead of sailing past. Regression guard for the honesty gap where the
 /// reconcile bail was an un-typed string → classified generic (exit 1).
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn reconcile_mismatch_exits_data_integrity_3() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(150); // ids 0..149 → chunks [0..49],[50..99],[100..149]
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("xc_reconcile_3");
@@ -156,9 +157,9 @@ fn reconcile_mismatch_exits_data_integrity_3() {
 /// path. Guards against `classify_exit` (or the markers) accidentally tagging a
 /// successful run.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn clean_export_still_exits_0() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(20);
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("xc_clean_0");

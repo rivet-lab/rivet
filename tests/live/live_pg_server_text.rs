@@ -5,6 +5,7 @@
 //! cargo nextest run --test live_suite --run-ignored only -E 'test(/^live_pg_server_text::/)'
 //! ```
 
+use crate::common::need::*;
 use crate::common::*;
 use arrow::array::{Array, StringArray};
 
@@ -268,11 +269,12 @@ fn source_text(table: &str) -> Vec<Vec<Option<String>>> {
     pg.simple_query(&format!("SELECT * FROM {table} ORDER BY id"))
         .expect("the source's rows")
         .into_iter()
-        .filter_map(|m| match m {
-            postgres::SimpleQueryMessage::Row(r) => {
+        .filter_map(|m| {
+            if let postgres::SimpleQueryMessage::Row(r) = m {
                 Some((0..r.len()).map(|i| r.get(i).map(str::to_string)).collect())
+            } else {
+                None
             }
-            _ => None,
         })
         .collect()
 }
@@ -343,24 +345,28 @@ fn the_table_of_unmapped_types_is_delivered_as_server_text(mode: &str) {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn a_table_of_every_unmapped_type_is_delivered_as_server_text_full_postgres() {
+    let _postgres = needs::<Postgres>();
     the_table_of_unmapped_types_is_delivered_as_server_text("full");
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn a_table_of_every_unmapped_type_is_delivered_as_server_text_keyset_postgres() {
+    let _postgres = needs::<Postgres>();
     the_table_of_unmapped_types_is_delivered_as_server_text("keyset");
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn a_table_of_every_unmapped_type_is_delivered_as_server_text_range_postgres() {
+    let _postgres = needs::<Postgres>();
     the_table_of_unmapped_types_is_delivered_as_server_text("range");
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn a_table_of_every_unmapped_type_is_delivered_as_server_text_incremental_postgres() {
+    let _postgres = needs::<Postgres>();
     the_table_of_unmapped_types_is_delivered_as_server_text("incremental");
 }
 
@@ -368,6 +374,7 @@ fn a_table_of_every_unmapped_type_is_delivered_as_server_text_incremental_postgr
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn a_tsvector_under_a_text_override_is_the_servers_text_postgres() {
+    let _postgres = needs::<Postgres>();
     let (table, _guard) = ENGINE.create("tsv_ovr", "id BIGINT PRIMARY KEY, t tsvector");
     ENGINE.exec(&format!(
         "INSERT INTO {table} (id, t) VALUES (1, 'a:1 b:2'::tsvector), (2, 'a b c'), \
@@ -395,6 +402,7 @@ fn a_tsvector_under_a_text_override_is_the_servers_text_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn a_numeric_the_catalog_types_keeps_its_decimal_and_a_bare_one_is_server_text_postgres() {
+    let _postgres = needs::<Postgres>();
     let (table, _guard) = ENGINE.create(
         "num_typed",
         "id BIGINT PRIMARY KEY, hinted NUMERIC(10,2), bare NUMERIC",
@@ -428,12 +436,19 @@ fn a_numeric_the_catalog_types_keeps_its_decimal_and_a_bare_one_is_server_text_p
 const NUMERIC_SCALES: &str = "(1, 1.50), (2, 2.5000000000), (3, 0.00), (4, 100), (5, 1000.000), \
      (6, -0.000001234), (7, 12345678901234567890.1200), (8, 'NaN'), (9, NULL), (10, 0.10)";
 
+/// A table of an id and a `numeric` without precision holding `rows`.
+fn bare_numeric_table(prefix: &str, rows: &str) -> (String, Box<dyn std::any::Any>) {
+    let (table, guard) = ENGINE.create(prefix, "id BIGINT PRIMARY KEY, n NUMERIC");
+    ENGINE.exec(&format!("INSERT INTO {table} VALUES {rows}"));
+    (table, guard)
+}
+
 /// A bare `numeric` under a `text` override is the server's own text, every display scale kept.
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn a_bare_numeric_under_a_text_override_keeps_its_display_scale_postgres() {
-    let (table, _guard) = ENGINE.create("num_scale_text", "id BIGINT PRIMARY KEY, n NUMERIC");
-    ENGINE.exec(&format!("INSERT INTO {table} VALUES {NUMERIC_SCALES}"));
+    let _postgres = needs::<Postgres>();
+    let (table, _guard) = bare_numeric_table("num_scale_text", NUMERIC_SCALES);
     let rig = ENGINE.rig(&table).export_line("columns: {n: text}");
     let out = rig.run();
     assert!(
@@ -453,10 +468,137 @@ fn a_bare_numeric_under_a_text_override_keeps_its_display_scale_postgres() {
     }
 }
 
+/// Every way a `query:` or a table names a `numeric` whose precision the catalog does not tell.
+fn untyped_numeric_reads(table: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("column", format!("SELECT id, n FROM {table}")),
+        (
+            "cast",
+            format!("SELECT id, n::numeric(38,18) AS n FROM {table}"),
+        ),
+        ("expression", format!("SELECT id, n * 1 AS n FROM {table}")),
+        (
+            "join",
+            format!("SELECT a.id, a.n FROM {table} a JOIN {table} b USING (id)"),
+        ),
+        (
+            "cte",
+            format!("WITH x AS (SELECT id, n FROM {table}) SELECT * FROM x"),
+        ),
+    ]
+}
+
+/// A `numeric` of no known precision declared `decimal(p,s)` is the source's value, and a value the decimal cannot hold stops the run by code.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_untyped_numeric_declared_decimal_is_the_source_value_or_a_coded_stop() {
+    let _postgres = needs::<Postgres>();
+    let (table, _guard) = bare_numeric_table(
+        "num_decl_dec",
+        "(1, 1.50), (2, 2.500), (3, 99999999.99), (4, -0.01), (5, NULL)",
+    );
+    let want: Vec<Option<String>> = pg_connect()
+        .query(
+            &format!("SELECT n::numeric(10,2)::text FROM {table} ORDER BY id"),
+            &[],
+        )
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    for (shape, query) in untyped_numeric_reads(&table) {
+        let rig = ENGINE
+            .rig(&table)
+            .query(&format!("{query} ORDER BY id"))
+            .export_line("columns: {n: \"decimal(10,2)\"}");
+        let out = rig.run();
+        assert!(
+            out.status.success(),
+            "{shape}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let parts = read_all_parts(&rig.out_dir());
+        assert_eq!(parts.len(), 1, "{shape}: one batch");
+        let column = parts[0].column_by_name("n").unwrap();
+        assert_eq!(
+            column.data_type(),
+            &arrow::datatypes::DataType::Decimal128(10, 2),
+            "{shape}"
+        );
+        let got: Vec<Option<String>> = (0..column.len())
+            .map(|i| {
+                (!column.is_null(i))
+                    .then(|| arrow::util::display::array_value_to_string(column, i).unwrap())
+            })
+            .collect();
+        assert_eq!(got, want, "{shape}");
+    }
+    for unheld in ["1.005", "123456789.00", "'NaN'", "'Infinity'"] {
+        let (table, _guard) = bare_numeric_table("num_unheld", &format!("(1, {unheld})"));
+        let rig = ENGINE
+            .rig(&table)
+            .export_line("columns: {n: \"decimal(10,2)\"}");
+        assert_refused(
+            &rig.run(),
+            Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
+        );
+    }
+}
+
+/// The config `rivet init` writes for a `numeric` column without precision runs as written and delivers the source's values.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_config_init_writes_for_a_numeric_without_precision_runs() {
+    let _postgres = needs::<Postgres>();
+    let (table, _guard) = bare_numeric_table(
+        "num_init",
+        "(1, 1.50), (2, -0.000000000000000001), (3, 100)",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let env = [("SRC", POSTGRES_URL)];
+    for args in [
+        &[
+            "init",
+            "--source-env",
+            "SRC",
+            "--table",
+            &table,
+            "-o",
+            "r.yaml",
+        ][..],
+        &["check", "-c", "r.yaml"][..],
+        &["run", "-c", "r.yaml"][..],
+    ] {
+        let out = run_rivet_in_dir(dir.path(), args, &env);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let parts = read_all_parts(&dir.path().join("output").join(&table));
+    assert_eq!(parts.len(), 1, "one batch");
+    let column = parts[0].column_by_name("n").unwrap();
+    let got: Vec<String> = (0..column.len())
+        .map(|i| arrow::util::display::array_value_to_string(column, i).unwrap())
+        .collect();
+    let want: Vec<String> = pg_connect()
+        .query(
+            &format!("SELECT n::numeric(38,18)::text FROM {table} ORDER BY id"),
+            &[],
+        )
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(got, want);
+}
+
 /// A `numeric(p,s)` under a `text` override is the server's own text.
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn a_typed_numeric_under_a_text_override_is_the_servers_text_postgres() {
+    let _postgres = needs::<Postgres>();
     let (table, _guard) = ENGINE.create("num_typed_text", "id BIGINT PRIMARY KEY, n NUMERIC(18,4)");
     ENGINE.exec(&format!(
         "INSERT INTO {table} VALUES (1, 1.50), (2, 0), (3, -99999999999999.9999), (4, NULL)"
@@ -479,6 +621,7 @@ fn a_typed_numeric_under_a_text_override_is_the_servers_text_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn a_typed_numeric_read_as_a_decimal_is_the_value_at_the_column_scale_postgres() {
+    let _postgres = needs::<Postgres>();
     let (table, _guard) = ENGINE.create(
         "num_dec_ovr",
         "id BIGINT PRIMARY KEY, n NUMERIC(18,4), m NUMERIC(18,4)",
@@ -595,24 +738,28 @@ fn a_baseline_a_refused_run_left_is_taken_without_drift(mode: &str, policy_line:
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_upgraded_full_export_under_fail_reads_no_drift_postgres() {
+    let _postgres = needs::<Postgres>();
     a_baseline_a_refused_run_left_is_taken_without_drift("full", Some("on_schema_drift: fail"));
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_upgraded_keyset_export_under_fail_reads_no_drift_postgres() {
+    let _postgres = needs::<Postgres>();
     a_baseline_a_refused_run_left_is_taken_without_drift("keyset", Some("on_schema_drift: fail"));
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_upgraded_range_export_under_fail_reads_no_drift_postgres() {
+    let _postgres = needs::<Postgres>();
     a_baseline_a_refused_run_left_is_taken_without_drift("range", Some("on_schema_drift: fail"));
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_upgraded_incremental_export_under_fail_reads_no_drift_postgres() {
+    let _postgres = needs::<Postgres>();
     a_baseline_a_refused_run_left_is_taken_without_drift(
         "incremental",
         Some("on_schema_drift: fail"),
@@ -622,12 +769,14 @@ fn an_upgraded_incremental_export_under_fail_reads_no_drift_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_upgraded_range_export_under_the_default_policy_reads_no_drift_postgres() {
+    let _postgres = needs::<Postgres>();
     a_baseline_a_refused_run_left_is_taken_without_drift("range", None);
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_upgraded_incremental_export_under_the_default_policy_reads_no_drift_postgres() {
+    let _postgres = needs::<Postgres>();
     a_baseline_a_refused_run_left_is_taken_without_drift("incremental", None);
 }
 
@@ -683,12 +832,14 @@ fn a_column_added_after_the_baseline_is_drift(
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_added_inet_column_is_drift_under_fail_full_postgres() {
+    let _postgres = needs::<Postgres>();
     a_column_added_after_the_baseline_is_drift("full", Some("on_schema_drift: fail"), "inet", true);
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_added_tsvector_column_is_drift_under_fail_full_postgres() {
+    let _postgres = needs::<Postgres>();
     a_column_added_after_the_baseline_is_drift(
         "full",
         Some("on_schema_drift: fail"),
@@ -700,6 +851,7 @@ fn an_added_tsvector_column_is_drift_under_fail_full_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_added_bare_numeric_column_is_drift_under_fail_full_postgres() {
+    let _postgres = needs::<Postgres>();
     a_column_added_after_the_baseline_is_drift(
         "full",
         Some("on_schema_drift: fail"),
@@ -711,6 +863,7 @@ fn an_added_bare_numeric_column_is_drift_under_fail_full_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_added_inet_column_is_drift_under_fail_keyset_postgres() {
+    let _postgres = needs::<Postgres>();
     a_column_added_after_the_baseline_is_drift(
         "keyset",
         Some("on_schema_drift: fail"),
@@ -722,6 +875,7 @@ fn an_added_inet_column_is_drift_under_fail_keyset_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_added_inet_column_is_drift_under_fail_range_postgres() {
+    let _postgres = needs::<Postgres>();
     a_column_added_after_the_baseline_is_drift(
         "range",
         Some("on_schema_drift: fail"),
@@ -733,6 +887,7 @@ fn an_added_inet_column_is_drift_under_fail_range_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_added_inet_column_is_drift_under_fail_incremental_postgres() {
+    let _postgres = needs::<Postgres>();
     a_column_added_after_the_baseline_is_drift(
         "incremental",
         Some("on_schema_drift: fail"),
@@ -744,18 +899,21 @@ fn an_added_inet_column_is_drift_under_fail_incremental_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_added_inet_column_is_reported_under_the_default_policy_incremental_postgres() {
+    let _postgres = needs::<Postgres>();
     a_column_added_after_the_baseline_is_drift("incremental", None, "inet", false);
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_added_tsvector_column_is_reported_under_the_default_policy_incremental_postgres() {
+    let _postgres = needs::<Postgres>();
     a_column_added_after_the_baseline_is_drift("incremental", None, "tsvector", false);
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_added_bare_numeric_column_is_reported_under_the_default_policy_incremental_postgres() {
+    let _postgres = needs::<Postgres>();
     a_column_added_after_the_baseline_is_drift("incremental", None, "numeric", false);
 }
 
@@ -774,9 +932,9 @@ pub(crate) const PG_TYPED_TEXT: &[(&str, &str, &[&str])] = &[
 
 /// A typed column declared `text` on a batch export delivers the server's own text of every value.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_batch_export_declared_text_over_a_typed_column_is_delivered_as_the_servers_text_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     for (label, ddl, values) in PG_TYPED_TEXT
         .iter()
         .filter(|(l, _, _)| *l != "rivet_posint")

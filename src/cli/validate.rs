@@ -4,7 +4,8 @@ use super::args::{Commands, PlanFormat, ReconcileFormat, ValidateFormat};
 use crate::error::Result;
 
 /// Validate cross-flag invariants on the parsed [`Commands`].
-pub(super) fn validate_cli(cmd: &Commands) -> Result<()> {
+pub fn validate_cli(cmd: &Commands) -> Result<()> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match cmd {
         Commands::Run(a) => {
             if a.parallel_exports && a.parallel_export_processes {

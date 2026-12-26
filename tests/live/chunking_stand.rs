@@ -6,7 +6,7 @@
 //! per-engine URL/Rig constructor — everything else is shared. This closes the
 //! coverage gap the `docs/chunking-matrix.yaml` ledger records: several guards
 //! (sparse bail/warn, NULL-keyed bail) had ZERO engine-level tests, only
-//! unit coverage inside `src/pipeline/chunked/detect.rs`.
+//! unit coverage inside `crates/rivet-pipeline/src/pipeline/chunked/detect.rs`.
 //!
 //! First scenario: the sparse-key guard — the exact footgun that shipped. A key
 //! whose SPAN vastly exceeds its row count makes range chunking explode into
@@ -16,30 +16,14 @@
 //!
 //! Run: `docker compose up -d postgres mysql mssql && cargo test --test live_suite -- --ignored chunking_stand`.
 
+use crate::common::need::{
+    Azurite, DuckDb, Minio, Mssql, Mysql, Needs, Postgres, needs, needs_source,
+};
 use crate::common::*;
 
 use mysql::prelude::Queryable;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
-
-/// Column names of the first parquet part under `dir` — for schema-shape asserts.
-fn parquet_columns(dir: &std::path::Path) -> Vec<String> {
-    for path in files_with_extension(dir, "parquet") {
-        let bytes = std::fs::read(&path).unwrap();
-        let reader = ParquetRecordBatchReaderBuilder::try_new(bytes::Bytes::from(bytes))
-            .unwrap()
-            .build()
-            .unwrap();
-        if let Some(Ok(batch)) = reader.into_iter().next() {
-            return batch
-                .schema()
-                .fields()
-                .iter()
-                .map(|f| f.name().clone())
-                .collect();
-        }
-    }
-    vec![]
-}
+use rivet::config::SourceType;
 
 /// Total rows across every parquet part under `dir` — for "no row loss" asserts.
 fn count_parquet_rows(dir: &std::path::Path) -> usize {
@@ -97,13 +81,16 @@ fn ora_stats(table: &str) {
 }
 
 impl Eng {
+    /// Declare this engine's batch stand entry as the cell's need.
     fn require(self) {
-        match self {
-            Eng::Pg => require_alive(LiveService::Postgres),
-            Eng::My => require_alive(LiveService::Mysql),
-            Eng::Ms => require_alive(LiveService::Mssql),
-            Eng::Or => require_alive(LiveService::Oracle),
-        }
+        self.require_with::<()>();
+    }
+
+    /// Declare this engine's batch stand entry and `N` as the cell's needs, and hand back `N`'s handles.
+    fn require_with<N: Needs>(self) -> N::Held {
+        let engine =
+            SourceType::from_key_name(self.ledger_key()).expect("a ledger key names an engine");
+        needs_source::<N>(engine)
     }
 
     /// A fresh table name as the engine's catalog stores it (Oracle folds unquoted names to upper case).
@@ -111,7 +98,7 @@ impl Eng {
         let name = unique_name(prefix);
         match self {
             Eng::Or => name.to_uppercase(),
-            _ => name,
+            Eng::Pg | Eng::My | Eng::Ms => name,
         }
     }
 
@@ -119,23 +106,41 @@ impl Eng {
     fn col(self, name: &str) -> String {
         match self {
             Eng::Or => name.to_uppercase(),
-            _ => name.to_string(),
+            Eng::Pg | Eng::My | Eng::Ms => name.to_string(),
         }
     }
 
-    /// The matrix's TIMEZONE-AWARE timestamp column, per engine.
-    ///
-    /// The names genuinely differ (`created_at_ts` on MySQL, `created_at_tz` on
-    /// PostgreSQL and SQL Server), and the value-consumer guard needs to point
-    /// its uniqueness gate at THIS column rather than at `id`: an integer key
-    /// renders on every build, so a check over it cannot notice a rendering
-    /// failure — the guard's own uniqueness leg was inert until it aimed here.
-    fn tz_column(self) -> &'static str {
+    /// The engine's key in docs/type-capability-matrix.yaml and its seed's name under seeds/generated.
+    fn ledger_key(self) -> &'static str {
         match self {
-            Eng::My => "created_at_ts",
-            Eng::Pg | Eng::Ms => "created_at_tz",
-            Eng::Or => unreachable!("Oracle's type matrix is live_oracle's own fixture"),
+            Eng::Pg => "postgres",
+            Eng::My => "mysql",
+            Eng::Ms => "mssql",
+            Eng::Or => "oracle",
         }
+    }
+
+    /// The generated type matrix's timezone-aware column: the column of the ledger dialect's `seed.tz_native` type in `seeds/generated/<engine>.sql`.
+    fn tz_column(self) -> String {
+        let root = env!("CARGO_MANIFEST_DIR");
+        let read =
+            |p: String| std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {p}: {e}"));
+        let ledger: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(&read(format!("{root}/docs/type-capability-matrix.yaml")))
+                .expect("the type ledger parses");
+        let native = ledger["engines"][self.ledger_key()]["seed"]["tz_native"]
+            .as_str()
+            .unwrap_or_else(|| panic!("engines.{}.seed.tz_native is missing", self.ledger_key()))
+            .to_string();
+        read(format!("{root}/seeds/generated/{}.sql", self.ledger_key()))
+            .lines()
+            .filter_map(|l| l.trim().strip_suffix(','))
+            .find_map(|d| {
+                d.strip_suffix(native.as_str())
+                    .and_then(|n| n.strip_suffix(' '))
+            })
+            .unwrap_or_else(|| panic!("the generated seed declares no {native} column"))
+            .to_string()
     }
 
     fn rig(self, table: &str) -> Rig {
@@ -322,7 +327,7 @@ fn run_pool_split_rerun_with(
     crash: (&str, &str),
     resume: bool,
 ) {
-    let n = original_ids.len() as i64;
+    let n = i64::try_from(original_ids.len()).unwrap();
     let chunk = (n / 4).max(1); // 2 units of n/2 → 2 chunks/pages each → the hook fires
     let sibling_q = format!("SELECT id FROM {} WHERE id <= 100", eng.qualified(table));
     let sibling = unique_name("split_sibling");
@@ -344,10 +349,9 @@ fn run_pool_split_rerun_with(
         primed.status,
         String::from_utf8_lossy(&primed.stderr)
     );
-    for d in [rig.out_dir(), rig.out_dir_for(&sibling)] {
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-    }
+    let d = rig.out_dir();
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
 
     // Run 1: split + crash a unit mid-way.
     let crashed = run_rivet_env(
@@ -397,7 +401,7 @@ fn run_pool_split_rerun_with(
                 .collect();
             primed.sort_by_key(|(_, ms, _)| -*ms);
             let ratio = match primed.as_slice() {
-                [(_, a, _), (_, b, _), ..] if *b > 0 => *a as f64 / *b as f64,
+                [(_, a, _), (_, b, _), ..] if *b > 0 => f64_of(*a) / f64_of(*b),
                 _ => f64::NAN,
             };
             // Report the MARGIN on every run, not only on the failing one. The
@@ -427,7 +431,7 @@ fn run_pool_split_rerun_with(
         "run 1 must fail (a unit errored mid-split):\n{}",
         String::from_utf8_lossy(&crashed.stderr)
     );
-    let partial = duckdb_total_parquet_rows(&rig.out_dir()) as i64;
+    let partial = i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap();
     assert!(
         partial < n,
         "run 1 must leave the split INCOMPLETE (a unit crashed), got {partial} of {n}"
@@ -443,7 +447,7 @@ fn run_pool_split_rerun_with(
     if resume {
         args.push("--resume");
     }
-    let resumed = run_rivet_env(&args, &[]);
+    let resumed = beside_files_that_come_and_go(&rig.out_dir(), || run_rivet_env(&args, &[]));
     assert!(
         resumed.status.success(),
         "resume run must succeed:\n{}",
@@ -465,13 +469,36 @@ fn run_pool_split_rerun_with(
     let grown = grow.map_or(0, |(lo, hi)| hi - lo + 1);
     assert_eq!(
         (
-            declared.len() as i64,
+            i64::try_from(declared.len()).unwrap(),
             dir_manifest_copy_total_rows(&rig.out_dir())
         ),
         (n + grown, n + grown),
         "a re-run, resumed or fresh, declares every current id exactly once"
     );
+    assert_an_unmarkable_prefix_stops_by_code(&rig);
     assert_validate_ignores_a_collected_failed_unit(&rig);
+}
+
+/// `apply --pool --split --resume` over whole units whose prefix `_SUCCESS` cannot be written stops by the marker's code; the marker is put back after.
+fn assert_an_unmarkable_prefix_stops_by_code(rig: &Rig) {
+    let cfg = rig.config_path();
+    let marker = rig.out_dir().join("_SUCCESS");
+    let body = std::fs::read(&marker).expect("a whole split prefix is marked");
+    std::fs::remove_file(&marker).unwrap();
+    std::fs::create_dir(&marker).unwrap();
+    let args = ["apply", cfg.to_str().unwrap(), "--pool", "2", "--split"];
+    let blocked = run_rivet_env(&[&args[..], &["--resume"]].concat(), &[]);
+    std::fs::remove_dir(&marker).unwrap();
+    std::fs::write(&marker, body).unwrap();
+    let stderr = String::from_utf8_lossy(&blocked.stderr);
+    assert_eq!(
+        (
+            blocked.status.success(),
+            stderr.contains("[RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN]")
+        ),
+        (false, true),
+        "(exit 0, coded)\n{stderr}"
+    );
 }
 
 /// A failed attempt of a unit whose parts were collected must not fail `validate --depth full` on a prefix whose successes are whole.
@@ -816,7 +843,7 @@ fn run_keyset_decimal_key_bails(eng: Eng) {
         Eng::Or => {
             "Column 'DKEY' is a NUMBER with a scale or a FLOAT, which the cursor cannot advance past exactly"
         }
-        _ => "is a decimal, which the cursor cannot advance past exactly",
+        Eng::Pg | Eng::My | Eng::Ms => "is a decimal, which the cursor cannot advance past exactly",
     };
     assert!(
         stderr.contains("not a usable keyset key") && stderr.contains(cause),
@@ -1002,7 +1029,7 @@ fn seed_mysql_unsigned_key(rows: i64) -> (String, StandCleanup) {
 /// `chunk_count: N` divides the key range into EXACTLY N windows → N part files
 /// on a dense key. Assert the run succeeds and emits exactly N parquet parts.
 fn run_chunk_count(eng: Eng, n: usize) {
-    eng.require();
+    eng.require_with::<DuckDb>();
     const ROWS: i64 = 4000;
     let (table, _guard) = seed_dense(eng, ROWS);
     let rig = eng
@@ -1059,20 +1086,13 @@ fn create_dated(eng: Eng) -> (String, StandCleanup) {
 
 /// Seed a table keyed by a DATE column `d` spanning `days` distinct days
 /// (id BIGINT PK, d DATE NOT NULL), for `chunk_by_days` date-window chunking.
-fn seed_dated(eng: Eng, rows: i64, days: i64, recent: bool) -> (String, StandCleanup) {
+fn seed_dated(eng: Eng, rows: i64, days: i64) -> (String, StandCleanup) {
     let (table, guard) = create_dated(eng);
-    // Row `i`'s date, per engine. `recent` → the last `days` days from today
-    // (time_window anchors on today, so 2023 dates fall outside its window); else a
-    // fixed 2023 span (chunk_by_days only cares about the span width).
-    let d = |i: &str| match (eng, recent) {
-        (Eng::Pg, true) => format!("CURRENT_DATE - (({i} % {days}) || ' days')::interval"),
-        (Eng::Pg, false) => format!("DATE '2023-01-01' + (({i} % {days}) || ' days')::interval"),
-        (Eng::My, true) => format!("DATE_SUB(CURDATE(), INTERVAL ({i} % {days}) DAY)"),
-        (Eng::My, false) => format!("DATE_ADD('2023-01-01', INTERVAL ({i} % {days}) DAY)"),
-        (Eng::Ms, true) => format!("DATEADD(day, -({i} % {days}), CAST(GETDATE() AS DATE))"),
-        (Eng::Ms, false) => format!("DATEADD(day, {i} % {days}, CAST('2023-01-01' AS DATE))"),
-        (Eng::Or, true) => format!("TRUNC(SYSDATE) - MOD({i}, {days})"),
-        (Eng::Or, false) => format!("DATE '2023-01-01' + MOD({i}, {days})"),
+    let d = |i: &str| match eng {
+        Eng::Pg => format!("DATE '2023-01-01' + (({i} % {days}) || ' days')::interval"),
+        Eng::My => format!("DATE_ADD('2023-01-01', INTERVAL ({i} % {days}) DAY)"),
+        Eng::Ms => format!("DATEADD(day, {i} % {days}, CAST('2023-01-01' AS DATE))"),
+        Eng::Or => format!("DATE '2023-01-01' + MOD({i}, {days})"),
     };
     match eng {
         Eng::Pg => {
@@ -1121,9 +1141,9 @@ fn seed_dated(eng: Eng, rows: i64, days: i64, recent: bool) -> (String, StandCle
 /// `chunk_by_days: 7` on a 35-day span → 5 weekly windows → 5 part files. Assert
 /// the run succeeds and emits exactly 5 parts on every engine.
 fn run_chunk_by_days(eng: Eng) {
-    eng.require();
+    eng.require_with::<DuckDb>();
     const ROWS: i64 = 350;
-    let (table, _guard) = seed_dated(eng, ROWS, 35, false);
+    let (table, _guard) = seed_dated(eng, ROWS, 35);
     let rig = eng
         .rig(&table)
         .duckdb_oracle()
@@ -1289,175 +1309,6 @@ fn stand_empty_table_under_chunk_by_days_mssql() {
     run_empty_table_under_chunk_by_days(Eng::Ms);
 }
 
-/// `mode: time_window` — a bounded date scan (`time_column` + `days_window`)
-/// anchored on today. A 40-day window over rows dated in the last 30 days
-/// captures every one. Also re-exercises the MSSQL DATE-scalar min/max path (the
-/// fix in this branch). Asserts the run succeeds and every row lands.
-fn run_time_window(eng: Eng) {
-    eng.require();
-    let (table, _guard) = seed_dated(eng, 300, 30, true);
-    let rig = eng
-        .rig(&table)
-        .mode("time_window")
-        .export_line("time_column: d")
-        .export_line("days_window: 40");
-    let cfg = rig.config_path();
-    let out = run_rivet_env(
-        &["run", "--config", cfg.to_str().unwrap()],
-        &[("RUST_LOG", "warn")],
-    );
-    assert!(
-        out.status.success(),
-        "time_window run must succeed; stderr:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        count_parquet_rows(&rig.out_dir()),
-        300,
-        "a 40-day window over rows dated in the last 30 days must export every row"
-    );
-}
-
-/// `chunk_by_key` pointed at a NON-unique column (`payload`, no unique index)
-/// must REFUSE — an unindexed ORDER BY key would filesort the whole table and a
-/// non-unique key drops/dupes rows at a page boundary.
-fn run_keyset_non_usable_bail(eng: Eng) {
-    eng.require();
-    let (table, _guard) = seed_dense(eng, 200);
-    let rig = eng
-        .rig(&table)
-        .mode("chunked")
-        .export_line(&format!("chunk_by_key: {}", eng.col("payload")));
-    let cfg = rig.config_path();
-    let out = run_rivet_env(
-        &["run", "--config", cfg.to_str().unwrap()],
-        &[("RUST_LOG", "warn")],
-    );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success(),
-        "chunk_by_key on a non-unique column must BAIL; stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("not a usable keyset key"),
-        "bail must be the keyset usable-key refusal; stderr:\n{stderr}"
-    );
-}
-
-/// Seed a GAPPY-but-not-egregious key: two clusters (id 1..50 and 1001..1050)
-/// with a large empty gap between them, 100 rows total. Range chunking at
-/// chunk_size 100 → ~11 windows (span 1..1050), several of them EMPTY (in the
-/// gap) — below the sparse-guard floor so it runs, exercising the empty-window
-/// path. No row may be lost at an empty window boundary.
-fn seed_gappy(eng: Eng) -> (String, StandCleanup) {
-    let table = eng.table_name("stand_gappy");
-    let guard = StandCleanup(eng, table.clone());
-    // id = g for g<=50, else 950+g (so 51..100 → 1001..1050).
-    match eng {
-        Eng::Pg => {
-            let mut c = pg_connect();
-            c.batch_execute(&format!(
-                "CREATE TABLE {table} (id BIGINT PRIMARY KEY, payload INT NOT NULL);
-                 INSERT INTO {table} (id, payload)
-                 SELECT CASE WHEN g <= 50 THEN g ELSE 950 + g END, g
-                 FROM generate_series(1, 100) g;
-                 ANALYZE {table};"
-            ))
-            .unwrap();
-        }
-        Eng::My => {
-            let mut c = mysql_connect();
-            c.query_drop(format!(
-                "CREATE TABLE {table} (id BIGINT PRIMARY KEY, payload INT NOT NULL)"
-            ))
-            .unwrap();
-            c.query_drop(format!(
-                "INSERT INTO {table} (id, payload) \
-                 WITH RECURSIVE seq AS (SELECT 1 n UNION ALL SELECT n+1 FROM seq WHERE n < 100) \
-                 SELECT IF(n <= 50, n, 950 + n), n FROM seq"
-            ))
-            .unwrap();
-        }
-        Eng::Ms => {
-            mssql_exec(&format!(
-                "CREATE TABLE {table} (id BIGINT PRIMARY KEY, payload INT NOT NULL)"
-            ));
-            mssql_exec(&format!(
-                "INSERT INTO {table} (id, payload) \
-                 SELECT IIF(value <= 50, value, 950 + value), value \
-                 FROM GENERATE_SERIES(CAST(1 AS BIGINT), CAST(100 AS BIGINT))"
-            ));
-            mssql_exec(&format!("UPDATE STATISTICS {table}"));
-        }
-        Eng::Or => {
-            ora(&format!(
-                "CREATE TABLE {table} (id NUMBER(18) PRIMARY KEY, payload NUMBER(9) NOT NULL)"
-            ));
-            ora(&format!(
-                "INSERT INTO {table} (id, payload) \
-                 SELECT CASE WHEN LEVEL <= 50 THEN LEVEL ELSE 950 + LEVEL END, LEVEL \
-                 FROM dual CONNECT BY LEVEL <= 100"
-            ));
-            ora_stats(&table);
-        }
-    }
-    (table, guard)
-}
-
-/// Range chunk over a gappy key: empty middle windows must not lose rows and must
-/// not false-fail. The run completes and all 100 rows reach the destination.
-fn run_range_gappy(eng: Eng) {
-    eng.require();
-    let (table, _guard) = seed_gappy(eng);
-    let rig = eng
-        .rig(&table)
-        .mode("chunked")
-        .export_line(&format!("chunk_column: {}", eng.col("id")))
-        .export_line("chunk_size: 100");
-    let cfg = rig.config_path();
-    let out = run_rivet_env(
-        &["run", "--config", cfg.to_str().unwrap()],
-        &[("RUST_LOG", "warn")],
-    );
-    assert!(
-        out.status.success(),
-        "gappy-key range must complete (below the sparse floor); stderr:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        count_parquet_rows(&rig.out_dir()),
-        100,
-        "all 100 rows must survive the empty middle windows"
-    );
-}
-
-/// `chunk_size_memory_mb` derives the row-count chunk_size from a byte budget
-/// (needs the introspected avg_row_bytes). The run completes with all rows.
-fn run_chunk_size_memory_mb(eng: Eng) {
-    eng.require();
-    let (table, _guard) = seed_dense(eng, 4000);
-    let rig = eng
-        .rig(&table)
-        .mode("chunked")
-        .export_line(&format!("chunk_column: {}", eng.col("id")))
-        .export_line("chunk_size_memory_mb: 1");
-    let cfg = rig.config_path();
-    let out = run_rivet_env(
-        &["run", "--config", cfg.to_str().unwrap()],
-        &[("RUST_LOG", "warn")],
-    );
-    assert!(
-        out.status.success(),
-        "chunk_size_memory_mb run must succeed; stderr:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        count_parquet_rows(&rig.out_dir()),
-        4000,
-        "the byte-budget-derived chunk plan must export every row"
-    );
-}
-
 /// The stand body: seed sparse, run a range plan (`chunk_column: id`,
 /// `chunk_size` small enough to blow the span into many windows), assert the
 /// engine's expected outcome. PG/MSSQL PROVE sparseness from a scan-free estimate
@@ -1619,34 +1470,22 @@ fn stand_non_integer_chunk_column_bail_mssql() {
     run_non_integer_chunk_column_bail(Eng::Ms);
 }
 
-/// #13 bughunt (a regression THIS branch's #103 fix introduced): an explicit
-/// `chunk_column` on an UNQUALIFIED `table:` that lives in a NON-default schema
-/// (reached via `search_path`) sent the introspection probe — which hard-codes
-/// `public`/`dbo` — into a THROWING `regclass` cast, so the plan HARD-BAILED
-/// ("introspection probe failed … Set `chunk_column:` explicitly", which IS set).
-/// On main this fast-pathed and exported fine. The fix degrades a probe FAILURE to
-/// the fast-path Chunked plan + a loud can't-verify warning, so a formerly-working
-/// config keeps working. Verify: all rows export AND the warn fires.
-///
-/// PG-only: this exact shape (non-default schema + unqualified table + session
-/// search_path) is where the probe's hard-coded-schema assumption bites; the URL
-/// carries the search_path so nothing mutates the shared role.
+/// A bare `table:` the login finds through its search_path is probed where it is read: every row on the explicit `chunk_column:`, no can't-verify warning.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
-fn stand_chunked_nondefault_schema_probe_degrades_and_exports_all_postgres() {
-    require_alive(LiveService::Postgres);
-    let schema = unique_name("nd_schema");
+#[ignore = "live: requires docker compose stand"]
+fn stand_chunked_nondefault_schema_is_probed_and_exports_all_postgres() {
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
+    let held = ScratchSchema::new("nd_schema");
+    let schema = &held.name;
     let mut c = pg_connect();
     c.batch_execute(&format!(
-        "DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}; \
-         CREATE TABLE {schema}.t (id BIGINT PRIMARY KEY, v text); \
+        "CREATE TABLE {schema}.t (id BIGINT PRIMARY KEY, v text); \
          INSERT INTO {schema}.t SELECT g, 'r'||g FROM generate_series(1, 40) g;"
     ))
     .unwrap();
-    // Session search_path resolves the UNQUALIFIED `table: t` to {schema}.t, but
-    // the introspection probe hard-codes `public` and throws — the degrade path.
-    let url = format!("{POSTGRES_URL}?options=-c%20search_path%3D{schema},public");
-    let rig = Rig::pg_batch("t") // unqualified — NOT public.t
+    let url = format!("{pg_url}?options=-c%20search_path%3D{schema},public");
+    let rig = Rig::pg_batch("t")
         .source_url(&url)
         .mode("chunked")
         .export_line("chunk_column: id")
@@ -1657,22 +1496,12 @@ fn stand_chunked_nondefault_schema_probe_degrades_and_exports_all_postgres() {
         &[("RUST_LOG", "warn")],
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
-    // Clean up the schema before asserting, so a failed assert never leaks it.
-    let _ = c.batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE;"));
+    assert!(out.status.success(), "{stderr}");
     assert!(
-        out.status.success(),
-        "a probe-unreachable table with an explicit chunk_column must DEGRADE, not \
-         hard-bail (#13); stderr:\n{stderr}"
+        !stderr.contains("introspection probe failed"),
+        "the probe must find the table the read finds; stderr:\n{stderr}"
     );
-    assert!(
-        stderr.contains("introspection probe failed"),
-        "the can't-verify degrade warning must fire; stderr:\n{stderr}"
-    );
-    assert_eq!(
-        count_parquet_rows(&rig.out_dir()),
-        40,
-        "all 40 rows must export via the degrade fast-path"
-    );
+    assert_eq!(count_parquet_rows(&rig.out_dir()), 40, "{stderr}");
 }
 
 /// PostgreSQL was the one engine with no `chunk_count` EXPORT at all. The
@@ -1717,18 +1546,6 @@ fn stand_chunk_by_days_mssql() {
     run_chunk_by_days(Eng::Ms);
 }
 
-#[test]
-#[ignore = "live: requires docker compose up -d postgres"]
-fn stand_keyset_non_usable_bail_postgres() {
-    run_keyset_non_usable_bail(Eng::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn stand_keyset_non_usable_bail_mysql() {
-    run_keyset_non_usable_bail(Eng::My);
-}
-
 /// FIELD BUG (0.21.2, prod affiliate DB): keyset over a `BIGINT UNSIGNED` key
 /// bailed "keyset could not read the 'id' value … unsupported type" on the first
 /// MULTI-PAGE table — extract_last_cursor_value (the cursor read-back) had no
@@ -1740,12 +1557,12 @@ fn stand_keyset_non_usable_bail_mysql() {
 /// dup, no truncation), where the pre-fix run bailed on page 1. MySQL-only
 /// (unsigned integers don't exist on PG/MSSQL).
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_keyset_unsigned_key_completeness_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let dense = 20i64;
     let (table, _guard) = seed_mysql_unsigned_key(dense);
-    let expected = (dense + 3) as usize; // dense low ids + 3 past i64::MAX
+    let expected = usize::try_from(dense + 3).unwrap(); // dense low ids + 3 past i64::MAX
     let rig = Rig::mysql_batch(&table)
         .mode("chunked")
         .export_line("chunk_by_key: id")
@@ -1777,9 +1594,9 @@ fn stand_keyset_unsigned_key_completeness_mysql() {
 /// CONVERT(nvarchar(max), ..) fix the probe returns nvarchar(max) (no cap), so the
 /// plan builds and the export completes. RED against the un-CONVERTed query.
 #[test]
-#[ignore = "live: requires docker compose up -d mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_wide_table_introspection_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("stand_wide");
     let guard = StandCleanup(Eng::Ms, table.clone());
     // 160 int columns of 30-char names — the STRING_AGG of the names exceeds 8000
@@ -1810,7 +1627,7 @@ fn stand_wide_table_introspection_mssql() {
          stderr:\n{stderr}"
     );
     assert!(
-        !stderr.contains("9829"),
+        !stderr.contains("code: 9829"),
         "STRING_AGG must not hit the 8000-byte cap: {stderr}"
     );
     assert_eq!(
@@ -1820,141 +1637,7 @@ fn stand_wide_table_introspection_mssql() {
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn stand_range_gappy_mysql() {
-    run_range_gappy(Eng::My);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql"]
-fn stand_range_gappy_mssql() {
-    run_range_gappy(Eng::Ms);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d postgres"]
-fn stand_chunk_size_memory_mb_postgres() {
-    run_chunk_size_memory_mb(Eng::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn stand_time_window_mysql() {
-    run_time_window(Eng::My);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql"]
-fn stand_time_window_mssql() {
-    run_time_window(Eng::Ms);
-}
-
 // ── cross-config scenarios (docs/cross-config-matrix.yaml) ──────────────────
-
-/// `meta_columns` — the export gains `_rivet_exported_at` + `_rivet_row_hash`.
-/// Engine-agnostic post-read enrichment (src/enrich.rs), so one e2e run proves
-/// the columns actually land in a real export (previously unit-only).
-fn run_meta_columns(eng: Eng) {
-    eng.require();
-    // The GOLDEN TYPE MATRIX, not `seed_dense`.
-    //
-    // This used to run over `seed_dense` — two columns, `BIGINT` and `INT` — so
-    // it proved the meta columns LAND and nothing about what they contain. The
-    // gap was not theoretical: `_rivet_row_hash` could not render a timestamp
-    // whose timezone is a NAME (`Some("UTC")` — what a MySQL `TIMESTAMP` maps
-    // to), and on a production config that cost 63 of 65 exports on 2026-08-05.
-    // The matrix has carried `created_at_ts TIMESTAMP(6)` the whole time; this
-    // test simply never looked at it, so four months of green meant only that
-    // two integers could be hashed.
-    //
-    // Measured on the type matrix's real output: `created_at_dt` is a naive
-    // TIMESTAMP and `created_at_ts` is TIMESTAMP WITH TIME ZONE — both forms in
-    // one export, which is the point.
-    let table = "rivet_type_matrix".to_string();
-    let rig = eng
-        .rig(&table)
-        .duckdb_oracle()
-        .mode("full")
-        .export_line("meta_columns:")
-        .export_line("  exported_at: true")
-        .export_line("  row_hash: true");
-    let cfg = rig.config_path();
-    let out = run_rivet_env(
-        &["run", "--config", cfg.to_str().unwrap()],
-        &[("RUST_LOG", "warn")],
-    );
-    assert!(
-        out.status.success(),
-        "meta_columns run must succeed; stderr:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let cols = parquet_columns(&rig.out_dir());
-    assert!(
-        cols.iter().any(|c| c == "_rivet_exported_at"),
-        "output must carry _rivet_exported_at; got {cols:?}"
-    );
-    assert!(
-        cols.iter().any(|c| c == "_rivet_row_hash"),
-        "output must carry _rivet_row_hash; got {cols:?}"
-    );
-    // PRESENCE is not content. The column landed for four months while the
-    // temporal cells contributed NOTHING to it — before 2026-08-04 an
-    // unrenderable value was swallowed (`.ok()` → skip), so two rows differing
-    // only in a timestamp hashed identically. Assert the matrix's own temporal
-    // columns are in the export AND that the hash actually varies across its
-    // rows, which it cannot do if the cells were dropped.
-    // Assert the PROPERTY, not a column name: the three engines name their
-    // temporal columns differently (`created_at_ts` on MySQL, `created_at_tz`
-    // on PostgreSQL), and a name list would pass on one engine and lie on the
-    // others. What must hold everywhere is that the export carries a
-    // TIMEZONE-AWARE timestamp — the exact shape `row_hash` could not render.
-    let dir = rig.oracle_dir();
-    let described = duckdb_run_sql_json(&format!(
-        "DESCRIBE SELECT * FROM read_parquet('{dir}/**/*.parquet')"
-    ));
-    let schema = duckdb_parse_describe(&described);
-    assert!(
-        schema.values().any(|t| t.contains("WITH TIME ZONE")),
-        "the type matrix must contribute a TIMEZONE-AWARE timestamp — that is the \
-         shape row_hash could not render, and hashing it is the point of this test; \
-         got {schema:?}"
-    );
-    // Read back with DuckDB — a decoder rivet does not share — so the claim is
-    // not rivet re-reading its own rendering.
-    let rows = duckdb_parquet_rows(dir);
-    let distinct = duckdb_parquet_distinct(dir, "_rivet_row_hash");
-    assert_eq!(
-        distinct, rows,
-        "{rows} matrix rows produced {distinct} distinct hashes — equal rows with fewer \
-         distinct hashes is exactly what a SWALLOWED cell looks like: the differing \
-         column contributed nothing"
-    );
-}
-
-/// `format: csv` — the export writes a non-empty `.csv` (header + rows), not parquet.
-fn run_csv(eng: Eng) {
-    eng.require();
-    let (table, _guard) = seed_dense(eng, 200);
-    let rig = eng.rig(&table).mode("full").with_format("csv");
-    let cfg = rig.config_path();
-    let out = run_rivet_env(
-        &["run", "--config", cfg.to_str().unwrap()],
-        &[("RUST_LOG", "warn")],
-    );
-    assert!(
-        out.status.success(),
-        "csv run must succeed; stderr:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let csvs = files_with_extension(&rig.out_dir(), "csv");
-    assert!(!csvs.is_empty(), "csv export must write a .csv file");
-    let lines = std::fs::read_to_string(&csvs[0]).unwrap().lines().count();
-    assert!(
-        lines > 100,
-        "csv must have a header + rows; got {lines} lines"
-    );
-}
 
 /// THE GUARD: every type the fixture carries must survive every mechanism that
 /// CONSUMES a cell value — in one export, so adding a column to the matrix
@@ -1985,7 +1668,7 @@ fn run_csv(eng: Eng) {
 /// purpose: a ledger of type × mechanism would need updating by the same person
 /// who forgot the mechanism.
 fn run_type_matrix_through_every_value_consumer(eng: Eng) {
-    eng.require();
+    eng.require_with::<DuckDb>();
     let table = "rivet_type_matrix".to_string();
     let rig = eng
         .rig(&table)
@@ -2017,7 +1700,7 @@ fn run_type_matrix_through_every_value_consumer(eng: Eng) {
     // Not just "exit 0": the hash must actually DISTINGUISH the rows. A consumer
     // that silently drops a cell still exits 0 — that is precisely how this class
     // hides — so read the output back with a decoder rivet does not share.
-    let dir = rig.oracle_dir();
+    let dir = rig.duckdb_dir();
     let rows = duckdb_parquet_rows(dir);
     assert!(
         rows > 1,
@@ -2049,181 +1732,7 @@ fn stand_type_matrix_every_consumer_mssql() {
     run_type_matrix_through_every_value_consumer(Eng::Ms);
 }
 
-#[test]
-#[ignore = "live: requires docker compose up -d postgres"]
-fn stand_meta_columns_postgres() {
-    run_meta_columns(Eng::Pg);
-}
-
-// Per ENGINE, not one standing in for three. `meta_columns` is engine-agnostic
-// enrichment, which is why this ran on PostgreSQL alone — but the TYPE it must
-// survive is not: a MySQL `TIMESTAMP` and a SQL Server `DATETIME2` resolve
-// through different mappings to reach `Some("UTC")`, and the production failure
-// that motivated this test was on MySQL, the one engine it did not cover.
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn stand_meta_columns_mysql() {
-    run_meta_columns(Eng::My);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql"]
-fn stand_meta_columns_mssql() {
-    run_meta_columns(Eng::Ms);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql"]
-fn stand_format_csv_mssql() {
-    run_csv(Eng::Ms);
-}
-
-/// `source.environment: local` → the tuning profile defaults to `fast`; the run
-/// summary names the env-derived profile on stderr. Through the rig's
-/// source_line (the "Rig has no environment knob" era ended with it). PG is
-/// covered in live_catalog_hints.
-fn run_environment_profile(eng: Eng) {
-    eng.require();
-    let (table, _guard) = seed_dense(eng, 50);
-    assert!(
-        !matches!(eng, Eng::Pg),
-        "PG environment→profile is covered in live_catalog_hints"
-    );
-    let rig = eng
-        .rig(&table)
-        .source_line("environment: local")
-        .export_named("env_prof")
-        .mode("full");
-    let out = rig.run_args_env(&[], &[("RUST_LOG", "warn")]);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        out.status.success(),
-        "env-profile run failed; stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("fast") && stderr.contains("environment: local"),
-        "expected the env-derived fast profile on stderr; got:\n{stderr}"
-    );
-}
-
-/// `compression:` codec matrix — every codec (zstd/snappy/gzip/none) writes a
-/// parquet that reads back with all rows. The Arrow reader decompresses each
-/// codec natively, so this needs no external reader.
-fn run_codec_matrix(eng: Eng) {
-    eng.require();
-    let (table, _guard) = seed_dense(eng, 200);
-    for codec in ["zstd", "snappy", "gzip", "none"] {
-        let rig = eng
-            .rig(&table)
-            .mode("full")
-            .export_line(&format!("compression: {codec}"));
-        let cfg = rig.config_path();
-        let out = run_rivet_env(
-            &["run", "--config", cfg.to_str().unwrap()],
-            &[("RUST_LOG", "warn")],
-        );
-        assert!(
-            out.status.success(),
-            "codec `{codec}` run must succeed; stderr:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(
-            count_parquet_rows(&rig.out_dir()),
-            200,
-            "codec `{codec}` must round-trip all rows"
-        );
-    }
-}
-
-/// Count `.parquet` objects fake-gcs holds under `bucket/prefix` (its JSON list API).
-fn count_gcs_parquet(bucket: &str, prefix: &str) -> usize {
-    use std::io::{Read, Write};
-    let mut s = std::net::TcpStream::connect("127.0.0.1:4443").unwrap();
-    let req = format!(
-        "GET /storage/v1/b/{bucket}/o?prefix={prefix} HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n"
-    );
-    s.write_all(req.as_bytes()).unwrap();
-    let mut resp = String::new();
-    let _ = s.read_to_string(&mut resp);
-    resp.matches(".parquet").count()
-}
-
-/// `destination: gcs` (fake-gcs) — the export lands a parquet in the bucket.
-fn run_dest_gcs(eng: Eng) {
-    eng.require();
-    require_alive(LiveService::FakeGcs);
-    let (table, _guard) = seed_dense(eng, 100);
-    let bucket = "rivet-qa-stand-gcs";
-    ensure_gcs_bucket(bucket);
-    let prefix = unique_name("stand_gcs");
-    let rig = eng.rig(&table).export_named("cg").mode("full").dest_gcs(
-        bucket,
-        &prefix,
-        FAKE_GCS_ENDPOINT,
-    );
-    let out = rig.run_args_env(&[], &[("RUST_LOG", "warn")]);
-    assert!(
-        out.status.success(),
-        "gcs run failed; stderr:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        count_gcs_parquet(bucket, &prefix) >= 1,
-        "fake-gcs bucket must hold >=1 parquet under {prefix}"
-    );
-    assert_eq!(
-        fake_gcs_parquet_total_rows(bucket, &prefix),
-        100,
-        "all rows: the downloaded gcs parquet must hold every seeded row (presence is not content)"
-    );
-}
-
-/// `destination: s3` (MinIO) — the export lands a parquet in the bucket (mc ls).
-fn run_dest_s3(eng: Eng) {
-    eng.require();
-    require_alive(LiveService::Minio);
-    let (table, _guard) = seed_dense(eng, 100);
-    let bucket = "rivet-qa-stand-s3";
-    ensure_minio_bucket(bucket);
-    let prefix = unique_name("stand_s3");
-    let rig =
-        eng.rig(&table)
-            .export_named("cs")
-            .mode("full")
-            .dest_s3(bucket, &prefix, MINIO_ENDPOINT);
-    let out = rig.run_args_env(
-        &[],
-        &[
-            ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
-            ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY),
-            ("AWS_EC2_METADATA_DISABLED", "true"),
-            ("RUST_LOG", "warn"),
-        ],
-    );
-    assert!(
-        out.status.success(),
-        "s3 run failed; stderr:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let ls = minio_mc(&format!(
-        "mc ls --recursive local/{bucket}/{prefix} 2>/dev/null"
-    ))
-    .output()
-    .expect("mc ls");
-    let listing = String::from_utf8_lossy(&ls.stdout);
-    assert!(
-        listing.matches(".parquet").count() >= 1,
-        "minio must hold >=1 parquet under {prefix}; got:\n{listing}"
-    );
-    assert_eq!(
-        minio_parquet_total_rows(bucket, &prefix),
-        100,
-        "all rows: the downloaded s3 parquet must hold every seeded row (presence is not content)"
-    );
-}
-
-/// The azure twin of [`run_dest_s3`] — the destination matrix's last `gap:`.
+/// The azure twin of `an_s3_destination_holds_every_row` — the destination matrix's last `gap:`.
 ///
 /// The `CloudDestination` path is shared with S3/GCS and proven there, so what
 /// this adds is the AZURE-specific leg: the account/key/endpoint config shape,
@@ -2232,8 +1741,7 @@ fn run_dest_s3(eng: Eng) {
 /// rows through the shared `azure_parquet_total_rows` — the same reader
 /// `live_azure_multipart.rs` uses, not a second definition of delivered.
 fn run_dest_azure(eng: Eng) {
-    eng.require();
-    require_alive(LiveService::Azurite);
+    let _azurite = eng.require_with::<Azurite>();
     let (table, _guard) = seed_dense(eng, 100);
     let container = unique_name("stand-az").to_lowercase().replace('_', "-");
     ensure_azure_container(&container);
@@ -2268,259 +1776,23 @@ fn run_dest_azure(eng: Eng) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mysql azurite"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_dest_azure_mysql() {
     run_dest_azure(Eng::My);
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d postgres azurite"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_dest_azure_postgres() {
     run_dest_azure(Eng::Pg);
 }
 
-#[test]
-#[ignore = "live: requires docker compose up -d mysql fake-gcs"]
-fn stand_dest_gcs_mysql() {
-    run_dest_gcs(Eng::My);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql fake-gcs"]
-fn stand_dest_gcs_mssql() {
-    run_dest_gcs(Eng::Ms);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql minio"]
-fn stand_dest_s3_mysql() {
-    run_dest_s3(Eng::My);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql minio"]
-fn stand_dest_s3_mssql() {
-    run_dest_s3(Eng::Ms);
-}
-
-// ── Mongo cross-config (Mongo is not a SQL `Eng`; its config shape differs) ──
-
-const MONGO_PORT: u16 = 27017;
-
-/// Seed a fresh Mongo db with `n` int-`_id` docs; returns the db name.
-fn mongo_seed(n: i64) -> String {
-    let db = unique_name("stand_mg");
-    MongoTest::connect(MONGO_PORT, &db).seed_int_id("c", n);
-    db
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mongo"]
-fn stand_format_csv_mongo() {
-    require_alive(LiveService::Mongo);
-    let db = mongo_seed(200);
-    let rig = Rig::mongo_batch("c")
-        .source_url(&MongoTest::url(MONGO_PORT, &db))
-        .with_format("csv");
-    let cfg = rig.config_path();
-    let out = run_rivet_env(
-        &["run", "--config", cfg.to_str().unwrap()],
-        &[("RUST_LOG", "warn")],
-    );
-    assert!(
-        out.status.success(),
-        "mongo csv run must succeed; stderr:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let csvs = files_with_extension(&rig.out_dir(), "csv");
-    assert!(!csvs.is_empty(), "mongo csv export must write a .csv");
-    let lines = std::fs::read_to_string(&csvs[0]).unwrap().lines().count();
-    assert!(
-        lines > 100,
-        "mongo csv must have header + rows; got {lines}"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mongo"]
-fn stand_compression_codecs_mongo() {
-    require_alive(LiveService::Mongo);
-    let db = mongo_seed(200);
-    for codec in ["zstd", "snappy", "gzip", "none"] {
-        let rig = Rig::mongo_batch("c")
-            .source_url(&MongoTest::url(MONGO_PORT, &db))
-            .export_line(&format!("compression: {codec}"));
-        let cfg = rig.config_path();
-        let out = run_rivet_env(
-            &["run", "--config", cfg.to_str().unwrap()],
-            &[("RUST_LOG", "warn")],
-        );
-        assert!(
-            out.status.success(),
-            "mongo codec `{codec}` run must succeed; stderr:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(
-            count_parquet_rows(&rig.out_dir()),
-            200,
-            "mongo codec `{codec}` must round-trip all docs"
-        );
-    }
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mongo fake-gcs"]
-fn stand_dest_gcs_mongo() {
-    require_alive(LiveService::Mongo);
-    require_alive(LiveService::FakeGcs);
-    let db = mongo_seed(100);
-    let bucket = "rivet-qa-stand-gcs";
-    ensure_gcs_bucket(bucket);
-    let prefix = unique_name("stand_gcs_mg");
-    let rig = Rig::mongo_batch("c")
-        .source_url(&MongoTest::url(MONGO_PORT, &db))
-        .export_named("cg")
-        .mode("full")
-        .dest_gcs(bucket, &prefix, FAKE_GCS_ENDPOINT);
-    let out = rig.run_args_env(&[], &[("RUST_LOG", "warn")]);
-    assert!(
-        out.status.success(),
-        "mongo gcs run failed; stderr:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        count_gcs_parquet(bucket, &prefix) >= 1,
-        "fake-gcs must hold >=1 parquet under {prefix}"
-    );
-    assert_eq!(
-        fake_gcs_parquet_total_rows(bucket, &prefix),
-        100,
-        "all rows: the downloaded gcs parquet must hold every seeded row (presence is not content)"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mongo minio"]
-fn stand_dest_s3_mongo() {
-    require_alive(LiveService::Mongo);
-    require_alive(LiveService::Minio);
-    let db = mongo_seed(100);
-    let bucket = "rivet-qa-stand-s3";
-    ensure_minio_bucket(bucket);
-    let prefix = unique_name("stand_s3_mg");
-    let rig = Rig::mongo_batch("c")
-        .source_url(&MongoTest::url(MONGO_PORT, &db))
-        .export_named("cs")
-        .mode("full")
-        .dest_s3(bucket, &prefix, MINIO_ENDPOINT);
-    let out = rig.run_args_env(
-        &[],
-        &[
-            ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
-            ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY),
-            ("AWS_EC2_METADATA_DISABLED", "true"),
-            ("RUST_LOG", "warn"),
-        ],
-    );
-    assert!(
-        out.status.success(),
-        "mongo s3 run failed; stderr:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let ls = minio_mc(&format!(
-        "mc ls --recursive local/{bucket}/{prefix} 2>/dev/null"
-    ))
-    .output()
-    .expect("mc ls");
-    let listing = String::from_utf8_lossy(&ls.stdout);
-    assert!(
-        listing.matches(".parquet").count() >= 1,
-        "minio must hold >=1 parquet under {prefix}; got:\n{listing}"
-    );
-    assert_eq!(
-        minio_parquet_total_rows(bucket, &prefix),
-        100,
-        "all rows: the downloaded s3 parquet must hold every seeded row (presence is not content)"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn stand_compression_codecs_mysql() {
-    run_codec_matrix(Eng::My);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql"]
-fn stand_compression_codecs_mssql() {
-    run_codec_matrix(Eng::Ms);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn stand_environment_profile_mysql() {
-    run_environment_profile(Eng::My);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql"]
-fn stand_environment_profile_mssql() {
-    run_environment_profile(Eng::Ms);
-}
-
 // ─── range bounds that cannot be read must not become an empty export ────────
 
-/// A range-chunked export whose min/max the planner cannot read as `i64` must
-/// NOT report success having written nothing.
-///
-/// `detect::detect` reads the window bounds as
-/// `src.query_scalar(min|max)?.and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0)`
-/// (src/pipeline/chunked/detect.rs:316-323). Three different inputs land on the
-/// same `0`, and only the first is legitimate:
-///
-///   1. the scalar is NULL — the table really is empty, one empty window is right;
-///   2. the text does not parse as `i64` — a DECIMAL/NUMERIC/float key;
-///   3. `query_scalar` cannot render the type at all — PostgreSQL's
-///      (src/source/postgres/mod.rs) tries i64, i32, f64, timestamp, date, uuid,
-///      String and falls through to `Ok(None)`; NUMERIC matches no arm.
-///
-/// With min = max = 0 the plan is the single window `(0, 0)` and the runner
-/// emits `WHERE col BETWEEN 0 AND 0`. PostgreSQL compares numeric to integer
-/// happily, so the query is VALID and returns nothing: the export writes no
-/// parts and reports `status: success`, exit 0.
-///
-/// Measured on this stand, `numeric(20,0)` PK with 100 rows:
-///   `chunk_column `id` range 0 .. 0` → `0 rows  0 files  0 B` → `status: success`
-/// One hundred rows of a hundred, gone, with a green run.
-///
-/// PER-ENGINE, and the matrix is what established it: only PostgreSQL goes RED.
-/// MySQL and SQL Server return the DECIMAL bound as the text `"1"`, which parses
-/// as `i64` and chunks correctly — they are the CONTROL arms here, not padding.
-/// PostgreSQL is alone in case 3: its `query_scalar` renders no numeric OID at
-/// all, so the bound never reaches the parser. Stating this as "decimal keys are
-/// broken" would have been wrong on two engines out of three; the engine axis is
-/// what made the claim precise enough to act on.
-///
-/// The plan-time guard does not save it: `build.rs` only verifies the column is
-/// integer-family when introspection SUCCEEDED, and the `query:`-form path warns
-/// and emits the Chunked plan anyway. The warning is also wrong about the
-/// damage — it says "silently drops rows between windows" when the outcome is
-/// every row.
-///
-/// Two things in the same file show this is an oversight, not a decision. Sixty
-/// lines above, the DATE branch hard-errors on both a NULL bound and an
-/// unparseable one (detect.rs:240-266). And the shared, error-RETURNING
-/// `parse_scalar_i64` (src/scalar.rs:52) is used at detect.rs:25 for the
-/// `COUNT(*)` — where a wrong value is harmless — and not for the bounds, where
-/// it is catastrophic.
-///
-/// The existing unit test `integer_range_null_minmax_collapses_to_zero_zero`
-/// pins case 1 with `null(), null()`, which is correct for an EMPTY table. No
-/// test covers a NON-empty table whose bounds cannot be read — that is the hole
-/// this fills.
+/// A range-chunked export whose min/max the planner cannot read as `i64` must not report success having written nothing.
 // AUDIT-RED chunk-bounds-collapse: unreadable min/max → `unwrap_or(0)` → one `BETWEEN 0 AND 0` window → 0 of N rows exported, status success, exit 0. Asserts CORRECT behavior; expected to FAIL until fixed.
 fn run_unreadable_range_bounds_must_not_export_nothing(eng: Eng) {
-    eng.require();
+    eng.require_with::<DuckDb>();
     const ROWS: i64 = 100;
     let (table, _guard) = seed_decimal_pk(eng, ROWS);
 
@@ -2548,7 +1820,7 @@ fn run_unreadable_range_bounds_must_not_export_nothing(eng: Eng) {
     }
     // DuckDB, not the parquet crate rivet wrote with: a symmetric read/write
     // fault cannot be seen by the reader that shares the writer's code.
-    let got = duckdb_total_parquet_rows(&rig.out_dir()) as i64;
+    let got = i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap();
     assert_eq!(
         got,
         ROWS,
@@ -2662,38 +1934,10 @@ fn seed_partial_unique(eng: Eng, dups: i64, live: i64) -> (String, StandCleanup)
     (table, guard)
 }
 
-/// A keyset key backed only by a PARTIAL (filtered) unique index must not be
-/// accepted — the index does not make the key unique over the rows being read.
-///
-/// Keyset's entire correctness argument is that the key is GLOBALLY unique, so
-/// `WHERE k > <last> ORDER BY k LIMIT n` cannot skip a row sharing the boundary
-/// key. The introspection that is supposed to supply that guarantee asks
-/// `i.indisunique AND i.indnkeyatts = 1 AND a.attnotnull` on PostgreSQL
-/// (src/source/postgres/mod.rs:380) and `i.is_unique = 1 AND c.is_nullable = 0`
-/// on SQL Server (src/source/mssql/mod.rs:1132). Neither excludes a PARTIAL /
-/// FILTERED index — `i.indpred IS NOT NULL` on PG, `i.has_filter = 1` on MSSQL —
-/// and PG additionally never checks `i.indisvalid`.
-///
-/// The shape is not exotic; it is the standard soft-delete index:
-///   `CREATE UNIQUE INDEX ON users (email) WHERE deleted_at IS NULL`
-/// Duplicates are legal among the soft-deleted rows, so a run of them straddles
-/// a page boundary and everything past the first page is skipped.
-///
-/// Measured on this stand (postgres, 50 duplicate + 50 distinct, page size 10):
-///   `rivet check` → `Strategy: keyset(k, size=10)`, `Verdict: ACCEPTABLE`
-///   `rivet run`   → `status: success`, 60 of 100 rows
-/// and the reason the loss survives every ordinary check: the duplicate key
-/// contributes exactly ONE page (10 of its 50 rows), so all 51 DISTINCT key
-/// values are present. A `count(DISTINCT k)` comparison against the source
-/// matches perfectly while 40 rows are gone.
-///
-/// MySQL is the CONTROL arm, not padding: it cannot express a partial index, so
-/// its `NON_UNIQUE = 0` genuinely means globally unique and the equivalent seed
-/// (a plain non-unique index) must be REFUSED. The guard is real on the one
-/// engine that never needed it.
+/// A keyset key backed only by a PARTIAL (filtered) unique index must not be accepted: the index does not make the key unique over the rows read.
 // AUDIT-RED keyset-partial-unique: a partial/filtered unique index is accepted as a keyset key; duplicates past the first page are dropped, status success. Asserts CORRECT behavior; expected to FAIL until fixed.
 fn run_partial_unique_index_is_not_a_keyset_key(eng: Eng) {
-    eng.require();
+    eng.require_with::<DuckDb>();
     const DUPS: i64 = 50;
     const LIVE: i64 = 50;
     let (table, _guard) = seed_partial_unique(eng, DUPS, LIVE);
@@ -2715,7 +1959,7 @@ fn run_partial_unique_index_is_not_a_keyset_key(eng: Eng) {
     }
     // If it ran, it must have read EVERY row. DuckDB, not the parquet crate
     // rivet wrote with.
-    let got = duckdb_total_parquet_rows(&rig.out_dir()) as i64;
+    let got = i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap();
     assert_eq!(
         got,
         DUPS + LIVE,
@@ -2776,7 +2020,7 @@ fn dense_ids(n: i64) -> std::collections::BTreeSet<i64> {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn stand_pool_split_resume_grows_postgres() {
-    Eng::Pg.require();
+    Eng::Pg.require_with::<DuckDb>();
     let (table, _g) = seed_dense_wide_for_split(Eng::Pg, 300_000);
     run_pool_split_resume(
         Eng::Pg,
@@ -2789,7 +2033,7 @@ fn stand_pool_split_resume_grows_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d mysql"]
 fn stand_pool_split_resume_grows_mysql() {
-    Eng::My.require();
+    Eng::My.require_with::<DuckDb>();
     let (table, _g) = seed_dense_wide_for_split(Eng::My, 300_000);
     run_pool_split_resume(
         Eng::My,
@@ -2802,7 +2046,7 @@ fn stand_pool_split_resume_grows_mysql() {
 #[test]
 #[ignore = "live: requires docker compose up -d mssql"]
 fn stand_pool_split_resume_grows_mssql() {
-    Eng::Ms.require();
+    Eng::Ms.require_with::<DuckDb>();
     let (table, _g) = seed_dense_wide_for_split(Eng::Ms, 300_000);
     run_pool_split_resume(
         Eng::Ms,
@@ -2815,7 +2059,7 @@ fn stand_pool_split_resume_grows_mssql() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn stand_pool_split_gappy_key_postgres() {
-    Eng::Pg.require();
+    Eng::Pg.require_with::<DuckDb>();
     let (table, _g, ids) = seed_gappy_split(Eng::Pg, 150_000);
     run_pool_split_resume(Eng::Pg, &table, &ids, Some((450_001, 525_000)));
 }
@@ -2823,7 +2067,7 @@ fn stand_pool_split_gappy_key_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d mysql"]
 fn stand_pool_split_gappy_key_mysql() {
-    Eng::My.require();
+    Eng::My.require_with::<DuckDb>();
     let (table, _g, ids) = seed_gappy_split(Eng::My, 150_000);
     run_pool_split_resume(Eng::My, &table, &ids, Some((450_001, 525_000)));
 }
@@ -2831,7 +2075,7 @@ fn stand_pool_split_gappy_key_mysql() {
 #[test]
 #[ignore = "live: requires docker compose up -d mssql"]
 fn stand_pool_split_gappy_key_mssql() {
-    Eng::Ms.require();
+    Eng::Ms.require_with::<DuckDb>();
     let (table, _g, ids) = seed_gappy_split(Eng::Ms, 150_000);
     run_pool_split_resume(Eng::Ms, &table, &ids, Some((450_001, 525_000)));
 }
@@ -2871,7 +2115,7 @@ fn stand_pool_split_gappy_key_mssql() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn stand_pool_split_skewed_keyset_key_cuts_units_by_key_value_postgres() {
-    Eng::Pg.require();
+    Eng::Pg.require_with::<DuckDb>();
     let (table, _g) = seed_dense_wide_for_split(Eng::Pg, 270_000);
     pg_connect()
         .batch_execute(&format!(
@@ -2908,10 +2152,9 @@ fn stand_pool_split_skewed_keyset_key_cuts_units_by_key_value_postgres() {
         );
     };
     apply(&[]);
-    for d in [rig.out_dir(), rig.out_dir_for(&sibling)] {
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-    }
+    let d = rig.out_dir();
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
     apply(&["--split"]);
     let mut units: Vec<(String, i64)> = recorded_export_runs(&cfg, &[rig.export_name()])
         .into_iter()
@@ -2941,7 +2184,7 @@ fn stand_pool_split_skewed_keyset_key_cuts_units_by_key_value_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn stand_pool_split_keyset_recovers_a_crash_postgres() {
-    Eng::Pg.require();
+    Eng::Pg.require_with::<DuckDb>();
     let (table, _g) = seed_dense_wide_for_split(Eng::Pg, 300_000);
     run_pool_split_resume_with(
         Eng::Pg,
@@ -2958,7 +2201,7 @@ fn stand_pool_split_keyset_recovers_a_crash_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn stand_pool_split_keyset_rerun_without_resume_after_a_crash_postgres() {
-    Eng::Pg.require();
+    Eng::Pg.require_with::<DuckDb>();
     let (table, _g) = seed_dense_wide_for_split(Eng::Pg, 300_000);
     run_pool_split_rerun_with(
         Eng::Pg,
@@ -2974,7 +2217,7 @@ fn stand_pool_split_keyset_rerun_without_resume_after_a_crash_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d mysql"]
 fn stand_pool_split_keyset_recovers_a_crash_mysql() {
-    Eng::My.require();
+    Eng::My.require_with::<DuckDb>();
     let (table, _g) = seed_dense_wide_for_split(Eng::My, 300_000);
     run_pool_split_resume_with(
         Eng::My,
@@ -2989,7 +2232,7 @@ fn stand_pool_split_keyset_recovers_a_crash_mysql() {
 #[test]
 #[ignore = "live: requires docker compose up -d mssql"]
 fn stand_pool_split_keyset_recovers_a_crash_mssql() {
-    Eng::Ms.require();
+    Eng::Ms.require_with::<DuckDb>();
     let (table, _g) = seed_dense_wide_for_split(Eng::Ms, 300_000);
     run_pool_split_resume_with(
         Eng::Ms,
@@ -3021,8 +2264,7 @@ fn stand_pool_split_keyset_recovers_a_crash_mssql() {
 /// the original partition with run 1's ORPHAN parts already sitting in the
 /// bucket — unmanifested objects a prefix-wide reader would happily count.
 fn pool_split_cloud(crash: Option<(&str, &str)>) {
-    Eng::Pg.require();
-    require_alive(LiveService::Minio);
+    let (minio, _duckdb) = Eng::Pg.require_with::<(Minio, DuckDb)>();
     const ROWS: i64 = 300_000;
     let (table, _g) = seed_dense_wide_for_split(Eng::Pg, ROWS);
 
@@ -3043,7 +2285,7 @@ fn pool_split_cloud(crash: Option<(&str, &str)>) {
         .export_line("parallel_safe: true")
         .also_export(&sibling, &sibling_q)
         .also_export_line("parallel_safe: true")
-        .dest_s3(bucket, &prefix, MINIO_ENDPOINT);
+        .dest_s3(bucket, &prefix, &minio.url());
     let cfg = rig.config_path();
     let creds = [
         ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
@@ -3222,7 +2464,7 @@ fn pool_split_cloud(crash: Option<(&str, &str)>) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d postgres minio"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_pool_split_into_one_cloud_prefix_loses_nothing_postgres() {
     pool_split_cloud(None);
 }
@@ -3236,7 +2478,7 @@ fn stand_pool_split_into_one_cloud_prefix_loses_nothing_postgres() {
 /// is exactly the property a prefix-wide object count does not have, and exactly
 /// why the cloud read-back once reported 2000 rows for a 1000-row table.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres minio"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_pool_split_cloud_crash_then_resume_declares_every_id_postgres() {
     pool_split_cloud(Some(("RIVET_TEST_ERROR_AT", "chunk_export:1")));
 }
@@ -3317,82 +2559,14 @@ mod oracle_cells {
 
     #[test]
     #[ignore = "live: requires docker compose up -d oracle"]
-    fn stand_keyset_non_usable_bail_oracle() {
-        run_keyset_non_usable_bail(Eng::Or);
-    }
-
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle"]
     fn stand_keyset_decimal_key_bails_oracle() {
         run_keyset_decimal_key_bails(Eng::Or);
     }
 
     #[test]
     #[ignore = "live: requires docker compose up -d oracle"]
-    fn stand_range_gappy_oracle() {
-        run_range_gappy(Eng::Or);
-    }
-
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle"]
-    fn stand_chunk_size_memory_mb_oracle() {
-        run_chunk_size_memory_mb(Eng::Or);
-    }
-
-    /// `mode: chunked` over a `table:` with no `chunk_column` range-chunks on the single integer primary key.
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle"]
-    fn stand_range_auto_single_int_pk_oracle() {
-        Eng::Or.require();
-        const ROWS: i64 = 2000;
-        let (table, _guard) = seed_dense(Eng::Or, ROWS);
-        let rig = Eng::Or
-            .rig(&table)
-            .mode("chunked")
-            .export_line("chunk_size: 500");
-        let out = rig.run_args_env(&[], &[("RUST_LOG", "warn")]);
-        assert!(
-            out.status.success(),
-            "chunked over a table with no chunk_column must resolve the key from the PK; stderr:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let files = files_with_extension(&rig.out_dir(), "parquet");
-        assert_eq!(files.len(), 4, "2000 rows / 500 per chunk: {files:?}");
-        assert_eq!(
-            count_parquet_rows(&rig.out_dir()) as i64,
-            ROWS,
-            "the four windows hold every row (the rig oracle grades them against the source)"
-        );
-    }
-
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle"]
-    fn stand_format_csv_oracle() {
-        run_csv(Eng::Or);
-    }
-
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle"]
-    fn stand_compression_codecs_oracle() {
-        run_codec_matrix(Eng::Or);
-    }
-
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle fake-gcs"]
-    fn stand_dest_gcs_oracle() {
-        run_dest_gcs(Eng::Or);
-    }
-
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle minio"]
-    fn stand_dest_s3_oracle() {
-        run_dest_s3(Eng::Or);
-    }
-
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle"]
     fn stand_pool_split_resume_grows_oracle() {
-        Eng::Or.require();
+        Eng::Or.require_with::<DuckDb>();
         let (table, _g) = seed_dense_wide_for_split(Eng::Or, 300_000);
         run_pool_split_resume(
             Eng::Or,
@@ -3405,7 +2579,7 @@ mod oracle_cells {
     #[test]
     #[ignore = "live: requires docker compose up -d oracle"]
     fn stand_pool_split_gappy_key_oracle() {
-        Eng::Or.require();
+        Eng::Or.require_with::<DuckDb>();
         let (table, _g, ids) = seed_gappy_split(Eng::Or, 150_000);
         run_pool_split_resume(Eng::Or, &table, &ids, Some((450_001, 525_000)));
     }
@@ -3413,7 +2587,7 @@ mod oracle_cells {
     #[test]
     #[ignore = "live: requires docker compose up -d oracle"]
     fn stand_pool_split_keyset_recovers_a_crash_oracle() {
-        Eng::Or.require();
+        Eng::Or.require_with::<DuckDb>();
         let (table, _g) = seed_dense_wide_for_split(Eng::Or, 300_000);
         run_pool_split_resume_with(
             Eng::Or,
@@ -3425,3 +2599,166 @@ mod oracle_cells {
         );
     }
 }
+
+/// `mode: time_window` over rows dated today, 30 and 60 days ago: a 40-day window exports the first two dates and none of the third.
+fn a_time_window_exports_only_the_rows_inside_it(kind: SourceType) {
+    let e = sql(kind);
+    e.alive();
+    let columns = format!("id {} PRIMARY KEY, d DATE NOT NULL", e.range_int());
+    let (table, _guard) = e.create("stand_window", &columns);
+    e.insert_rows(&table, "id, d", 1..=90, |i| {
+        let days = (i - 1) / 30 * 30;
+        format!("({i}, {})", e.ago(days * 24 * 60))
+    });
+    let lines = ["time_column: d", "days_window: 40"];
+    let rig = e.staged(e.rig(&table), "time_window", &lines);
+    rig.run_ok();
+    assert_eq!(
+        read_ids(&rig.out_dir()),
+        (1..=60).collect::<Vec<i64>>(),
+        "a 40-day window over rows 0, 30 and 60 days old"
+    );
+}
+
+/// `chunk_by_key` on a column with no unique index is refused as no usable keyset key.
+fn keyset_key_with_no_unique_index_bails(kind: SourceType) {
+    let e = sql(kind);
+    e.alive();
+    let int = e.range_int();
+    let columns = format!("id {int} PRIMARY KEY, payload {int} NOT NULL");
+    let (table, _guard) = e.create("stand_nonunique", &columns);
+    e.insert_rows(&table, "id, payload", 1..=200, |i| format!("({i}, {i})"));
+    let rig = e.staged(e.rig(&table), "chunked", &["chunk_by_key: payload"]);
+    let out = rig.run_args_env(&[], &[("RUST_LOG", "warn")]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "chunk_by_key on a non-unique column must BAIL; stderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("not a usable keyset key"),
+        "bail must be the keyset usable-key refusal; stderr:\n{stderr}"
+    );
+}
+
+/// Range chunking over ids `1..=50` and `1001..=1050`: the empty middle windows lose no row and the run completes.
+fn range_over_a_gappy_key_loses_no_row(kind: SourceType) {
+    let e = sql(kind);
+    let _duckdb = e.alive_with::<DuckDb>();
+    let columns = format!("id {} PRIMARY KEY, payload INT NOT NULL", e.range_int());
+    let (table, _guard) = e.create("stand_gappy", &columns);
+    e.insert_rows(&table, "id, payload", 1..=100, |g| {
+        let id = if g <= 50 { g } else { 950 + g };
+        format!("({id}, {g})")
+    });
+    e.refresh_row_estimate(&table);
+    let lines = ["chunk_column: id", "chunk_size: 100"];
+    let rig = e.staged(e.rig(&table), "chunked", &lines);
+    let out = rig.run_args_env(&[], &[("RUST_LOG", "warn")]);
+    assert!(
+        out.status.success(),
+        "gappy-key range must complete (below the sparse floor); stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        duckdb_total_parquet_rows(&rig.out_dir()),
+        100,
+        "all 100 rows must survive the empty middle windows"
+    );
+    assert_eq!(
+        duckdb_dir_parquet_id_set(&rig.out_dir()),
+        (1..=50).chain(1001..=1050).collect(),
+        "both clusters arrive, each id as the source holds it"
+    );
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_sparse_gappy_key_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    range_over_a_gappy_key_loses_no_row(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_sparse_gappy_key_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    range_over_a_gappy_key_loses_no_row(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_sparse_gappy_key_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    range_over_a_gappy_key_loses_no_row(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_sparse_gappy_key_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    range_over_a_gappy_key_loses_no_row(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn guard_keyset_non_usable_key_bail_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    keyset_key_with_no_unique_index_bails(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn guard_keyset_non_usable_key_bail_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    keyset_key_with_no_unique_index_bails(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn guard_keyset_non_usable_key_bail_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    keyset_key_with_no_unique_index_bails(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn guard_keyset_non_usable_key_bail_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    keyset_key_with_no_unique_index_bails(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_time_window_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_time_window_exports_only_the_rows_inside_it(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_time_window_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_time_window_exports_only_the_rows_inside_it(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_time_window_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_time_window_exports_only_the_rows_inside_it(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_time_window_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_time_window_exports_only_the_rows_inside_it(SourceType::Oracle)
+}
+
+// @generated end

@@ -1,6 +1,6 @@
 //! RED test for the `rivet validate` exit gate (cluster: live-validate-exit).
 //!
-//! `rivet validate`'s doc contract (src/pipeline/validate_cmd.rs header)
+//! `rivet validate`'s doc contract (crates/rivet-pipeline/src/pipeline/validate_cmd.rs header)
 //! promises a non-zero exit on **any explicit failure**.  But the exit gate
 //! is `manifest_found && !passed`, and `verify_at_destination` reports a
 //! manifest read I/O error as `{manifest_found: false, passed: false,
@@ -13,6 +13,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// Restore the original permission bits on drop so cleanup (tempdir removal,
@@ -34,9 +35,9 @@ impl Drop for RestorePerms {
 // `manifest_found: false`.
 // Asserts CORRECT behavior; expected to FAIL until the fix lands.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_validate_exits_nonzero_when_manifest_unreadable() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     // ── 1. Small successful export to a local destination ────────────────
     // `rivet run` writes manifest.json (+ _SUCCESS) at end-of-run for every
@@ -121,9 +122,9 @@ fn roast_validate_exits_nonzero_when_manifest_unreadable() {
 
 /// A CSV part that lost a row (same byte size, so size/presence still pass) fails `--depth full`.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_full_depth_fails_a_csv_part_that_lost_a_row() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(10);
     let out_dir = tempfile::tempdir().unwrap();
     let export_name = unique_name("csv_rowloss");
@@ -177,17 +178,16 @@ fn validate_full_depth_fails_a_csv_part_that_lost_a_row() {
         "a CSV part missing a row must not pass:\n{out}"
     );
     assert!(
-        out.contains("[RIVET_VERIFY_PART_ROW_COUNT]")
-            && out.contains("declares 10 rows but holds 9 CSV records after the header"),
+        out.contains("[RIVET_VERIFY_PART_CHECKSUM_MISMATCH]"),
         "{out}"
     );
 }
 
 /// A prefix whose last run failed (manifest status `failed`) does not validate.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_fails_a_prefix_whose_last_run_failed() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let out_dir = tempfile::tempdir().unwrap();
     let export_name = unique_name("failed_run");
     let rig = Rig::pg_batch(&export_name)

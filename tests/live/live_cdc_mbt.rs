@@ -25,6 +25,7 @@ use arrow::array::{Array, Int64Array, StringArray};
 use mysql::prelude::Queryable;
 
 use crate::common::MysqlCdcTable as Table;
+use crate::common::need::*;
 use crate::common::read_all_parts;
 use crate::common::*;
 
@@ -73,7 +74,7 @@ fn exec_serializable(c: &mut mysql::PooledConn, sql: &str) -> i64 {
     use mysql::prelude::Queryable;
     for attempt in 0..8 {
         match c.query_drop(sql) {
-            Ok(()) => return c.affected_rows() as i64,
+            Ok(()) => return i64::try_from(c.affected_rows()).unwrap(),
             Err(mysql::Error::MySqlError(e)) if e.code == 1213 || e.code == 1205 => {
                 // 1213 deadlock, 1205 lock wait timeout — both mean "reissue".
                 std::thread::sleep(std::time::Duration::from_millis(5 * (attempt + 1)));
@@ -85,10 +86,11 @@ fn exec_serializable(c: &mut mysql::PooledConn, sql: &str) -> i64 {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_concurrent_writers_capture_converges_to_source_state() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let tbl = unique_name("cdc_mbt");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
         .expect("pool")
         .get_conn()
         .expect("conn");
@@ -109,9 +111,9 @@ fn cdc_concurrent_writers_capture_converges_to_source_state() {
     const OPS: usize = 250;
     let handles: Vec<_> = (0..4u64)
         .map(|t| {
-            let tbl = tbl.clone();
+            let (tbl, url) = (tbl.clone(), mysql_cdc.url());
             std::thread::spawn(move || -> OpCounts {
-                let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+                let mut c = mysql::Pool::new(url.as_str())
                     .expect("pool")
                     .get_conn()
                     .expect("conn");
@@ -119,7 +121,7 @@ fn cdc_concurrent_writers_capture_converges_to_source_state() {
                 let mut counts = OpCounts::default();
                 for _ in 0..OPS {
                     let id = rng.below(KEYS) + 1;
-                    let val = rng.below(1_000_000) as i64;
+                    let val = i64::try_from(rng.below(1_000_000)).unwrap();
                     match rng.below(10) {
                         // 40%: upsert-style insert (fails silently on dup via
                         // IGNORE — affected==0 then, so conservation stays exact)
@@ -216,7 +218,7 @@ fn cdc_concurrent_writers_capture_converges_to_source_state() {
                 .unwrap()
                 .clone();
             for r in 0..b.num_rows() {
-                let key = id.value(r) as i64;
+                let key = i64::from(id.value(r));
                 match op.value(r) {
                     "insert" => {
                         captured.inserts += 1;
@@ -263,8 +265,9 @@ fn cdc_concurrent_writers_capture_converges_to_source_state() {
 // of parts holding every row (overlap allowed — at-least-once — gap never).
 // bug_002 lived at exactly the one loop point nobody had picked by hand.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_fault_point_sweep_every_phase_boundary_recovers() {
+    let mysql_cdc = needs::<MysqlCdc>();
     const POINTS: &[&str] = &[
         "cdc_after_open",
         "cdc_before_resolve",
@@ -275,7 +278,7 @@ fn cdc_fault_point_sweep_every_phase_boundary_recovers() {
     ];
     for point in POINTS {
         let tbl = unique_name("cdc_sweep");
-        let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+        let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
             .expect("pool")
             .get_conn()
             .expect("conn");
@@ -342,10 +345,11 @@ fn cdc_fault_point_sweep_every_phase_boundary_recovers() {
 // byte backstop now bails loudly. Cap the per-tx bytes low and insert one large
 // cell → the run must fail with a byte-cap message, not OOM or silently succeed.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_oversized_transaction_by_bytes_bails_loudly() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let tbl = unique_name("cdc_bytes");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
         .expect("pool")
         .get_conn()
         .expect("conn");
@@ -364,7 +368,10 @@ fn cdc_oversized_transaction_by_bytes_bails_loudly() {
     c.query_drop(format!("INSERT INTO {tbl} VALUES (1, '{big}')"))
         .unwrap();
 
-    let res = rig.run_with_env("RIVET_CDC_MAX_TX_BYTES", "1000");
+    let res = rig.run_with_envs(&[
+        ("RIVET_CDC_MAX_TX_BYTES", "1000"),
+        ("RIVET_CDC_SPILL_DIR", "0"),
+    ]);
     assert!(
         !res.status.success(),
         "an oversized-by-bytes transaction must bail loudly, not OOM or succeed"
@@ -385,10 +392,11 @@ fn cdc_oversized_transaction_by_bytes_bails_loudly() {
 // the loader does — so it goes RED without the pre-ack `write_manifest_without_
 // success_marker` in `roll_all`, and GREEN with it.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_crash_before_manifest_loses_nothing_on_a_manifest_driven_read() {
+    let (mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let tbl = unique_name("cdc_m11");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
         .expect("pool")
         .get_conn()
         .expect("conn");
@@ -522,7 +530,7 @@ fn manifest_driven_int_ids(out: &std::path::Path) -> std::collections::HashSet<i
                 .unwrap()
                 .clone();
             for r in 0..b.num_rows() {
-                ids.insert(id.value(r) as i64);
+                ids.insert(i64::from(id.value(r)));
             }
         }
     }
@@ -551,7 +559,7 @@ fn distinct_int_ids(out: &std::path::Path) -> std::collections::HashSet<i64> {
                 .unwrap()
                 .clone();
             for r in 0..b.num_rows() {
-                ids.insert(id.value(r) as i64);
+                ids.insert(i64::from(id.value(r)));
             }
         }
     }
@@ -563,11 +571,12 @@ fn distinct_int_ids(out: &std::path::Path) -> std::collections::HashSet<i64> {
 // doctor`) must SEE it before/without a run. One fault state per engine
 // sensor family, asserted against doctor --json.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn doctor_sees_the_fault_states_the_gremlins_create() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_obs");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
         .expect("pool")
         .get_conn()
         .expect("conn");
@@ -625,8 +634,12 @@ fn doctor_sees_the_fault_states_the_gremlins_create() {
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc (binlog_row_metadata=FULL)"]
 fn cdc_mid_window_ddl_maps_by_name_under_full_metadata() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let tbl = unique_name("cdc_ddl_mid");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL).unwrap().get_conn().unwrap();
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
+        .unwrap()
+        .get_conn()
+        .unwrap();
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!(
         "CREATE TABLE {tbl} (id INT PRIMARY KEY, a VARCHAR(10), b VARCHAR(10))"
@@ -666,10 +679,14 @@ fn cdc_mid_window_ddl_maps_by_name_under_full_metadata() {
 
 // DDL BETWEEN runs is fine by construction: each run resolves fresh.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_ddl_between_runs_is_captured_with_each_runs_schema() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let tbl = unique_name("cdc_ddl_btw");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL).unwrap().get_conn().unwrap();
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
+        .unwrap()
+        .get_conn()
+        .unwrap();
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!(
         "CREATE TABLE {tbl} (id INT PRIMARY KEY, a VARCHAR(10), b VARCHAR(10))"
@@ -692,19 +709,25 @@ fn cdc_ddl_between_runs_is_captured_with_each_runs_schema() {
     assert_eq!(ids.len(), 2, "both shapes captured across their runs");
 }
 
-// RENAME is positionally safe: same arity, values stay in their columns.
+/// A change written before a RENAME is refused, since the log cannot tell a rename from a replaced column; the old name put back delivers each value under the name it was written by.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
-fn cdc_mid_window_rename_is_positionally_safe() {
+#[ignore = "live: requires docker compose stand"]
+fn cdc_mid_window_rename_is_refused_until_the_old_name_is_back() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let tbl = unique_name("cdc_ddl_ren");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL).unwrap().get_conn().unwrap();
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
+        .unwrap()
+        .get_conn()
+        .unwrap();
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!(
         "CREATE TABLE {tbl} (id INT PRIMARY KEY, a VARCHAR(10))"
     ))
     .unwrap();
     let _guard = Table(tbl.clone());
-    let rig = ddl_cfg(&tbl);
+    let rig = ddl_cfg(&tbl).no_oracle(
+        "a value written before the rename lands under the old name; the oracle reads the one column the source has now",
+    );
     let out = rig.out_dir();
     rig.run_ok(); // pin
     c.query_drop(format!("INSERT INTO {tbl} VALUES (1,'AAA')"))
@@ -713,25 +736,21 @@ fn cdc_mid_window_rename_is_positionally_safe() {
         .unwrap();
     c.query_drop(format!("INSERT INTO {tbl} VALUES (2,'ZZZ')"))
         .unwrap();
+    assert_refused(
+        &rig.run(),
+        Refused::by_code("RIVET_SOURCE_CDC_UNDECODABLE", 5),
+    );
+    c.query_drop(format!("ALTER TABLE {tbl} ADD COLUMN a VARCHAR(10)"))
+        .unwrap();
     rig.run_ok();
-    // Both values land under the RESOLVED (new) name, positions intact.
-    use arrow::array::StringArray;
-    let mut vals = Vec::new();
-    for b in read_all_parts(&out) {
-        let a2 = b
-            .column(b.schema().index_of("a2").expect("resolved name a2"))
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .unwrap()
-            .clone();
-        for r in 0..b.num_rows() {
-            vals.push(a2.value(r).to_string());
-        }
-    }
+    let pair = |id: &str, cell: &str| vec![(id.to_string(), cell.to_string())];
     assert_eq!(
-        vals,
-        vec!["AAA", "ZZZ"],
-        "values stay in their column across a rename"
+        (
+            delivered_cells(&read_all_parts(&out), "a"),
+            delivered_cells(&read_all_parts(&out), "a2")
+        ),
+        (pair("1", "AAA"), pair("2", "ZZZ")),
+        "each value under the name it was written by"
     );
 }
 
@@ -753,10 +772,14 @@ fn run_ok(cfg: &std::path::Path) {
 // column sums cancel to zero), and validate's re-read must agree — or name
 // the column.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_manifest_records_form_b_checksums_and_validate_verifies_them() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let tbl = unique_name("cdc_formb");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL).unwrap().get_conn().unwrap();
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
+        .unwrap()
+        .get_conn()
+        .unwrap();
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!(
         "CREATE TABLE {tbl} (id INT PRIMARY KEY, v VARCHAR(20))"
@@ -821,12 +844,17 @@ fn cdc_manifest_records_form_b_checksums_and_validate_verifies_them() {
 // feature of the branch enabled at once. The initial-snapshot markers on GCS
 // were the one leg never live-tested (head("_SUCCESS") over the emulator).
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_all_features_combined_on_gcs() {
+    let (_mysql_cdc, gcs) = needs::<(MysqlCdc, FakeGcs)>();
+    let gcs_url = gcs.url();
     let d = tempfile::tempdir().unwrap();
     let ta = unique_name("cdc_all_a");
     let tb = unique_name("cdc_all_b");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL).unwrap().get_conn().unwrap();
+    let mut c = mysql::Pool::new(mysql_cdc_url())
+        .unwrap()
+        .get_conn()
+        .unwrap();
     for t in [&ta, &tb] {
         c.query_drop(format!("DROP TABLE IF EXISTS {t}")).unwrap();
         c.query_drop(format!(
@@ -851,7 +879,7 @@ fn cdc_all_features_combined_on_gcs() {
         .cdc_line("initial: snapshot")
         .export_line(&format!("columns: {{ \"{tb}.v\": \"decimal(20,0)\" }}"))
         .checkpoint_path(ckpt.clone())
-        .dest_gcs(bucket, &prefix, FAKE_GCS_ENDPOINT);
+        .dest_gcs(bucket, &prefix, &gcs_url);
     let run = || {
         let st = rig.run_args(&[]).status;
         assert!(st.success());
@@ -859,12 +887,11 @@ fn cdc_all_features_combined_on_gcs() {
     run(); // anchor → per-table snapshots on GCS → drain(0)
 
     let list = || -> Vec<String> {
-        let body = reqwest::blocking::get(format!(
-            "{FAKE_GCS_ENDPOINT}/storage/v1/b/{bucket}/o?prefix={prefix}"
-        ))
-        .unwrap()
-        .text()
-        .unwrap();
+        let body =
+            reqwest::blocking::get(format!("{gcs_url}/storage/v1/b/{bucket}/o?prefix={prefix}"))
+                .unwrap()
+                .text()
+                .unwrap();
         let j: serde_json::Value = serde_json::from_str(&body).unwrap();
         j["items"]
             .as_array()
@@ -932,10 +959,14 @@ fn cdc_all_features_combined_on_gcs() {
 // format, empty): serde/shape errors surface, no silent re-anchor. Pinned so
 // it can never regress into the #28 class (silent re-anchor = silent gap).
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_corrupt_checkpoint_fails_loudly_never_reanchors() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let tbl = unique_name("cdc_badckpt");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL).unwrap().get_conn().unwrap();
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
+        .unwrap()
+        .get_conn()
+        .unwrap();
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
         .unwrap();
@@ -980,10 +1011,14 @@ fn cdc_corrupt_checkpoint_fails_loudly_never_reanchors() {
 // information_schema enrichment → label parse → index→label fix → parquet —
 // with no mojibake (the byte-as-char parser garbled every non-ASCII label).
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_unicode_enum_labels_survive_end_to_end() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let tbl = unique_name("cdc_uenum");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL).unwrap().get_conn().unwrap();
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
+        .unwrap()
+        .get_conn()
+        .unwrap();
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!(
         "CREATE TABLE {tbl} (id INT PRIMARY KEY, st ENUM('привет','мир','it''s'))"
@@ -1021,8 +1056,9 @@ fn cdc_unicode_enum_labels_survive_end_to_end() {
 
 /// MySQL CDC ENUM and SET labels holding a backslash, LF, CR, NUL, a quote, non-ASCII text and a 4-byte character are the stored labels on the stream leg as on the snapshot leg.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_enum_set_labels_match_the_snapshot() {
+    let mysql_cdc = needs::<MysqlCdc>();
     use arrow::array::StringArray;
     let enum_labels = [
         "C:\\temp",
@@ -1058,7 +1094,10 @@ fn mysql_cdc_enum_set_labels_match_the_snapshot() {
             .join(",")
     };
     let tbl = unique_name("cdc_elab");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL).unwrap().get_conn().unwrap();
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
+        .unwrap()
+        .get_conn()
+        .unwrap();
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!(
         "CREATE TABLE {tbl} (id INT PRIMARY KEY, e ENUM({}), s SET({})) DEFAULT CHARSET=utf8mb4",
@@ -1078,15 +1117,15 @@ fn mysql_cdc_enum_set_labels_match_the_snapshot() {
         let s = format!("{},{}", set_labels[lo], set_labels[hi]);
         c.exec_drop(
             format!("INSERT INTO {tbl} VALUES (?, ?, ?)"),
-            (k as i64 + 1, *e, s.as_str()),
+            (i64::try_from(k).unwrap() + 1, *e, s.as_str()),
         )
         .unwrap();
-        want.push((k as i64 + 1, e.to_string(), s));
+        want.push((i64::try_from(k).unwrap() + 1, e.to_string(), s));
     }
     rig.run_ok();
     let batch = Rig::mysql_batch(&tbl)
         .export_named(&format!("{tbl}_batch"))
-        .source_url(MYSQL_CDC_URL);
+        .source_url(&mysql_cdc.url());
     batch.run_ok();
 
     let read = |dir: &std::path::Path| {
@@ -1141,7 +1180,10 @@ fn mysql_cdc_enum_set_labels_match_the_snapshot() {
 fn time_stream_legs_disagree(tbl: &str, cols: &[&str], rows: &[(i64, Vec<&str>)]) -> Vec<String> {
     use arrow::array::StringArray;
     let ids: Vec<String> = rows.iter().map(|r| r.0.to_string()).collect();
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL).unwrap().get_conn().unwrap();
+    let mut c = mysql::Pool::new(mysql_cdc_url())
+        .unwrap()
+        .get_conn()
+        .unwrap();
     let decl = cols
         .iter()
         .map(|n| format!("{n}: string"))
@@ -1238,9 +1280,12 @@ fn time_stream_legs_disagree(tbl: &str, cols: &[&str], rows: &[(i64, Vec<&str>)]
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW + REPLICATION grant)"]
 fn mysql_cdc_negative_time_fraction_matches_the_snapshot() {
-    let _serial = cross_process_serial("mysql_cdc_time_fraction");
+    let mysql_cdc = needs::<InTurn<MysqlCdc>>();
     let tbl = unique_name("cdc_tfrac");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL).unwrap().get_conn().unwrap();
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
+        .unwrap()
+        .get_conn()
+        .unwrap();
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!(
         "CREATE TABLE {tbl} (id INT PRIMARY KEY, t1 TIME(1), t2 TIME(2))"
@@ -1266,9 +1311,12 @@ fn mysql_cdc_negative_time_fraction_matches_the_snapshot() {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW + REPLICATION grant)"]
 fn mysql_cdc_time_past_a_day_matches_the_source() {
-    let _serial = cross_process_serial("mysql_cdc_time_fraction");
+    let mysql_cdc = needs::<InTurn<MysqlCdc>>();
     let tbl = unique_name("cdc_tday");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL).unwrap().get_conn().unwrap();
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
+        .unwrap()
+        .get_conn()
+        .unwrap();
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!(
         "CREATE TABLE {tbl} (id INT PRIMARY KEY, t TIME(6))"
@@ -1294,9 +1342,12 @@ fn mysql_cdc_time_past_a_day_matches_the_source() {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW + REPLICATION grant)"]
 fn mysql_cdc_time_values_beside_a_negative_fraction_match_the_source() {
-    let _serial = cross_process_serial("mysql_cdc_time_fraction");
+    let mysql_cdc = needs::<InTurn<MysqlCdc>>();
     let tbl = unique_name("cdc_tnear");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL).unwrap().get_conn().unwrap();
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
+        .unwrap()
+        .get_conn()
+        .unwrap();
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!(
         "CREATE TABLE {tbl} (id INT PRIMARY KEY, a TIME(1), b TIME(2), c TIME(3), d TIME(4), e TIME(6), f TIME)"
@@ -1351,11 +1402,12 @@ fn mysql_cdc_time_values_beside_a_negative_fraction_match_the_source() {
 // LOUDLY with the grants hint (never a 0-row success), the checkpoint must
 // not move, and restoring the grant must resume with zero loss.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_replication_grant_revoked_mid_life_fails_loud_and_resumes_after_regrant() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_grant");
-    let root_url = MYSQL_CDC_URL.replace("rivet:rivet@", "root:rivet@");
+    let root_url = mysql_cdc.url().replace("rivet:rivet@", "root:rivet@");
     let mut root = mysql::Conn::new(mysql::Opts::from_url(&root_url).unwrap()).unwrap();
     // A dedicated user so revoking cannot break the parallel suite.
     let user = mysql_user_name("cdc_u");
@@ -1378,7 +1430,10 @@ fn cdc_replication_grant_revoked_mid_life_fails_loud_and_resumes_after_regrant()
     }
     let _u = UserGuard(user.clone(), root_url.clone());
 
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL).unwrap().get_conn().unwrap();
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
+        .unwrap()
+        .get_conn()
+        .unwrap();
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
         .unwrap();
@@ -1387,7 +1442,9 @@ fn cdc_replication_grant_revoked_mid_life_fails_loud_and_resumes_after_regrant()
     let out = d.path().join("out");
     let ckpt = d.path().join("cdc.ckpt");
     std::fs::create_dir_all(&out).unwrap();
-    let user_url = MYSQL_CDC_URL.replace("rivet:rivet@", &format!("{user}:pw@"));
+    let user_url = mysql_cdc
+        .url()
+        .replace("rivet:rivet@", &format!("{user}:pw@"));
     let rig = Rig::mysql_cdc(&tbl)
         .source_url(&user_url)
         .checkpoint_path(ckpt.clone())
@@ -1449,10 +1506,14 @@ fn cdc_destination_disk_full_is_loud_and_lossless() {
         skip_live("RIVET_TINYFS_DIR not set — skipping (see the test doc for mounting)");
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let tiny = std::path::PathBuf::from(tiny);
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_enospc");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL).unwrap().get_conn().unwrap();
+    let mut c = mysql::Pool::new(mysql_cdc_url())
+        .unwrap()
+        .get_conn()
+        .unwrap();
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!(
         "CREATE TABLE {tbl} (id INT PRIMARY KEY, pad VARBINARY(255))"
@@ -1481,11 +1542,14 @@ fn cdc_destination_disk_full_is_loud_and_lossless() {
             .map(|i| {
                 let id = chunk * 1000 + i;
                 // Pseudo-random hex from a cheap LCG — incompressible enough.
-                let mut x: u64 = 0x9E37 ^ (id as u64 * 2654435761);
+                let mut x: u64 = 0x9E37 ^ u64::try_from(id).unwrap().wrapping_mul(2654435761);
                 let hex: String = (0..30)
                     .map(|_| {
                         x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
-                        format!("{:08x}", (x >> 16) as u32)
+                        format!(
+                            "{:08x}",
+                            u32::try_from((x >> 16) & u64::from(u32::MAX)).unwrap()
+                        )
                     })
                     .collect();
                 format!("({id}, UNHEX('{hex}'))")
@@ -1527,13 +1591,14 @@ fn cdc_destination_disk_full_is_loud_and_lossless() {
 // nothing and the DELETE is silently lost. Every fixture in the campaign had
 // `id` first — the shape-of-the-fixture blind spot in person.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_delete_with_non_first_pk_lands_in_the_pk_column() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let tbl = unique_name("cdc_pk_mid");
     let slot = unique_name("rivet_pkmid_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     // PK deliberately NOT first; a compound variant covers the PK-in-the-
     // middle shape too.
     c.batch_execute(&format!(
@@ -1541,12 +1606,8 @@ fn pg_cdc_delete_with_non_first_pk_lands_in_the_pk_column() {
          CREATE TABLE {tbl} (name TEXT, id INT PRIMARY KEY)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
+    anchor_slot(&mut c, &slot, &[&tbl]);
     c.batch_execute(&format!(
         "INSERT INTO {tbl} VALUES ('alice', 42); DELETE FROM {tbl} WHERE id = 42;"
     ))
@@ -1605,23 +1666,20 @@ fn pg_mbt_cfg(tbl: &str, slot: &str) -> Rig {
 // as a delete of the old key then an insert of the new row. The key is NOT the leading column:
 // the reverted first split put the old key under the after-image's names (`v` = "1", `id` NULL).
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_pk_changing_update_captures_and_does_not_brick() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let tbl = unique_name("cdc_pkupd");
     let slot = unique_name("rivet_pkupd_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (v TEXT, id INT PRIMARY KEY)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
+    anchor_slot(&mut c, &slot, &[&tbl]);
     c.batch_execute(&format!(
         "INSERT INTO {tbl} VALUES ('a', 1); UPDATE {tbl} SET id = 2 WHERE id = 1;"
     ))
@@ -1672,25 +1730,37 @@ fn pg_cdc_pk_changing_update_captures_and_does_not_brick() {
     );
 }
 
-/// `(op, id, v)` of every row a PostgreSQL capture of `tbl` delivers after `changes`, in `__seq` order.
+type CapturedOps = Vec<(String, Option<i32>, Option<String>)>;
+
+/// `(op, id, v)` of every row a PostgreSQL capture of `tbl` delivers after `changes`, in `__seq` order, the same over each slot kind.
 fn pg_capture_ops(
     tbl: &str,
     create: &str,
     changes: &str,
-    adjust: impl FnOnce(Rig) -> Rig,
-) -> Vec<(String, Option<i32>, Option<String>)> {
+    adjust: impl Fn(Rig) -> Rig,
+) -> CapturedOps {
+    let [ops, over_text] =
+        SLOT_KINDS.map(|make_slot| pg_capture_ops_over(make_slot, tbl, create, changes, &adjust));
+    assert_eq!(over_text, ops, "test_decoding against pgoutput");
+    ops
+}
+
+/// [`pg_capture_ops`] over the slot `make_slot` creates.
+fn pg_capture_ops_over(
+    make_slot: fn(&mut postgres::Client, &str, &[&str]),
+    tbl: &str,
+    create: &str,
+    changes: &str,
+    adjust: impl Fn(Rig) -> Rig,
+) -> CapturedOps {
     use postgres::NoTls;
     let slot = unique_name("rivet_pkabs_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!("DROP TABLE IF EXISTS {tbl}; {create}"))
         .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.to_string());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.to_string());
+    make_slot(&mut c, &slot, &[tbl]);
     c.batch_execute(changes).unwrap();
     let rig = adjust(pg_mbt_cfg(tbl, &slot));
     let out = rig.out_dir();
@@ -1723,8 +1793,9 @@ fn pg_capture_ops(
 /// carries `email` alone, so `id` is ABSENT from the pre-image, not changed; an UPDATE of
 /// `email` stays one update, never a delete with a NULL key.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_an_update_of_a_replica_identity_index_that_is_not_the_key_stays_one_update() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let tbl = unique_name("cdc_pkidx");
     let ops = pg_capture_ops(
         &tbl,
@@ -1751,8 +1822,9 @@ fn pg_cdc_an_update_of_a_replica_identity_index_that_is_not_the_key_stays_one_up
 /// A declared `load.pk: [code]` that is not the table's primary key: an UPDATE of `id` carries the
 /// old `id` alone, so `code` is absent from the pre-image and the change stays one update.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_a_declared_key_absent_from_the_old_key_does_not_split() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let tbl = unique_name("cdc_pkdecl");
     let ops = pg_capture_ops(
         &tbl,
@@ -1783,8 +1855,9 @@ fn pg_cdc_a_declared_key_absent_from_the_old_key_does_not_split() {
 /// A DEFERRABLE key under REPLICA IDENTITY FULL lets one statement renumber keys (`1 -> 2` logged
 /// before `2 -> 3`) with no row identity on the wire: the images decide, and every row survives.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_a_renumber_under_a_deferrable_key_keeps_every_row() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let tbl = unique_name("cdc_pkren");
     let ops = pg_capture_ops(
         &tbl,
@@ -1819,13 +1892,14 @@ fn pg_cdc_a_renumber_under_a_deferrable_key_keeps_every_row() {
 /// An old row whose non-key cell cannot be decoded (`infinity`) must not become the NULL of a
 /// key move's delete: the run refuses it, as it refuses the same cell in a new row.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_an_undecodable_old_cell_in_a_key_move_is_refused_not_nulled() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let tbl = unique_name("cdc_pkinf");
     let slot = unique_name("rivet_pkinf_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; \
          CREATE TABLE {tbl} (id INT PRIMARY KEY, valid_until TIMESTAMPTZ); \
@@ -1833,12 +1907,8 @@ fn pg_cdc_an_undecodable_old_cell_in_a_key_move_is_refused_not_nulled() {
          INSERT INTO {tbl} VALUES (1, 'infinity');"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
+    anchor_slot(&mut c, &slot, &[&tbl]);
     c.batch_execute(&format!(
         "UPDATE {tbl} SET id = 2, valid_until = '2025-01-01' WHERE id = 1;"
     ))
@@ -1853,8 +1923,9 @@ fn pg_cdc_an_undecodable_old_cell_in_a_key_move_is_refused_not_nulled() {
 /// An UPDATE that keeps its key writes no old image, so an undecodable old cell (`infinity`, from
 /// before the capture) beside it does not refuse the change: it is delivered as one update.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_an_undecodable_old_cell_beside_an_unchanged_key_is_delivered() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let tbl = unique_name("cdc_pkinfk");
     let ops = pg_capture_ops(
         &tbl,
@@ -1876,10 +1947,11 @@ fn pg_cdc_an_undecodable_old_cell_beside_an_unchanged_key_is_delivered() {
 /// REPLICA IDENTITY NOTHING, no primary key) gets a warning naming it schema-qualified, the cause,
 /// what is lost, and the remedy. A same-named table in another schema with an ordinary key gets none.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_warns_about_a_table_whose_changes_carry_no_old_image() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     let schema = unique_name("rivet_pkdef_s");
     c.batch_execute(&format!("CREATE SCHEMA {schema}")).unwrap();
     let mut said = |tbl: &str, create: &str| {
@@ -1887,12 +1959,8 @@ fn pg_cdc_warns_about_a_table_whose_changes_carry_no_old_image() {
         let _slot = Slot::new(slot.clone());
         c.batch_execute(&format!("DROP TABLE IF EXISTS {tbl}; {create}"))
             .unwrap();
-        let guard = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.to_string());
-        c.execute(
-            "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-            &[&slot],
-        )
-        .unwrap();
+        let guard = PgTable::adopt_on(&postgres_cdc.url(), tbl.to_string());
+        text_slot(&mut c, &slot);
         c.batch_execute(&format!("INSERT INTO {tbl} VALUES (1, 'a')"))
             .unwrap();
         let rig = pg_mbt_cfg(tbl, &slot);
@@ -1992,8 +2060,9 @@ fn pg_cdc_warns_about_a_table_whose_changes_carry_no_old_image() {
 /// a composite key's second column moves (delete + insert), a value change stays an update. The
 /// key is read from the catalog at open (no `load.pk:`), and the rig oracle grades the parts.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_a_composite_key_move_is_a_delete_then_an_insert() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut scn = CdcScenario::mysql("cdc_pkmv", "v INT, a INT, b INT, PRIMARY KEY (a, b)");
     let t = scn.table.clone();
     scn.sql(&format!("INSERT INTO {t} VALUES (10, 1, 1), (20, 1, 2)"));
@@ -2040,8 +2109,9 @@ fn mysql_cdc_a_composite_key_move_is_a_delete_then_an_insert() {
 // test: setup (table+guard+rig+PIN) is one constructor call, so the
 // idle-anchor discipline is inherited by construction, not by review.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_scenario_smoke_pin_churn_drain() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut scn = CdcScenario::mysql("cdc_scn_smoke", "id INT PRIMARY KEY, v BIGINT");
     scn.sql(&format!(
         "INSERT INTO {} VALUES (1, 10), (2, 20), (3, 30)",
@@ -2052,8 +2122,9 @@ fn cdc_scenario_smoke_pin_churn_drain() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_scenario_smoke_pg() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let mut scn = CdcScenario::pg("cdc_scn_pg", "id INT PRIMARY KEY, v BIGINT");
     scn.sql(&format!(
         "INSERT INTO {} VALUES (1, 10), (2, 20)",
@@ -2064,8 +2135,9 @@ fn cdc_scenario_smoke_pg() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mssql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_scenario_smoke_mssql() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let mut scn = CdcScenario::mssql("cdc_scn_ms", "id INT PRIMARY KEY, v BIGINT");
     scn.sql(&format!(
         "INSERT INTO dbo.{} VALUES (1, 10), (2, 20)",
@@ -2097,8 +2169,9 @@ fn cdc_scenario_smoke_mssql() {
 // removes any single adapter's check goes RED (not just the helper). Contract:
 // an over-cap transaction FAILS loud (never a silent OOM / partial capture).
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_mysql_cdc_oversized_transaction_bails_loud_not_oom() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     // MySQL buffers a transaction WHOLE until its XID, so an oversized one would
     // grow `tx` unbounded. RIVET_CDC_MAX_TX_ROWS lowers the 5M cap so this is
     // reachable without a five-million-row transaction. CdcScenario pins the
@@ -2113,7 +2186,10 @@ fn roast_mysql_cdc_oversized_transaction_bails_loud_not_oom() {
         .join(",");
     let sql = format!("INSERT INTO {} VALUES {vals}", scn.table);
     scn.sql(&sql);
-    let output = scn.rig.run_with_env("RIVET_CDC_MAX_TX_ROWS", "10");
+    let output = scn.rig.run_with_envs(&[
+        ("RIVET_CDC_MAX_TX_ROWS", "10"),
+        ("RIVET_CDC_SPILL_DIR", "0"),
+    ]);
     assert!(
         !output.status.success(),
         "an over-cap transaction must FAIL the run, not OOM or silently truncate"
@@ -2135,8 +2211,9 @@ fn roast_mysql_cdc_oversized_transaction_bails_loud_not_oom() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mssql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_mssql_cdc_oversized_transaction_bails_loud_not_oom() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     // SQL Server buffers a `__$start_lsn` group whole; the same shared cap applies
     // at this adapter's call site. The capture job is ASYNC, so wait for the change
     // table to fill WITHOUT draining — draining would flush→checkpoint→ack past the
@@ -2188,15 +2265,16 @@ fn roast_mssql_cdc_oversized_transaction_bails_loud_not_oom() {
 // Two layers, both pinned here: the scaffolds now separate the prefixes, and
 // the manifest writer refuses an EXPLICIT cross-shape overwrite.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_scaffold_gets_its_own_prefix_and_cross_shape_overwrite_is_refused() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let mut scn = CdcScenario::mysql("cdc_shape", "id INT PRIMARY KEY, v INT");
 
     // Layer 1: the scaffolds separate prefixes out of the box.
     let d = tempfile::tempdir().unwrap();
     let out = // `init` GENERATES a config, so there is no rig to run it against —
         // the canonical helper, not a hand-rolled Command.
-        run_rivet_env(&["init", "--source-env", "RIVET_SHAPE_URL", "--table", &scn.table, "--mode", "cdc", "-o", d.path().join("cdc.yaml").to_str().unwrap(),], &[("RIVET_SHAPE_URL", MYSQL_CDC_URL)]);
+        run_rivet_env(&["init", "--source-env", "RIVET_SHAPE_URL", "--table", &scn.table, "--mode", "cdc", "-o", d.path().join("cdc.yaml").to_str().unwrap(),], &[("RIVET_SHAPE_URL", &mysql_cdc.url())]);
     assert!(out.status.success());
     let yaml = std::fs::read_to_string(d.path().join("cdc.yaml")).unwrap();
     assert!(
@@ -2210,7 +2288,7 @@ fn cdc_scaffold_gets_its_own_prefix_and_cross_shape_overwrite_is_refused() {
     scn.sql(&format!("INSERT INTO {} VALUES (1, 10)", scn.table));
     scn.rig.run_ok(); // cdc manifest now present at the prefix
     let batch_rig = Rig::mysql_batch(&scn.table)
-        .source_url(MYSQL_CDC_URL)
+        .source_url(&mysql_cdc.url())
         .dest_path(scn.rig.out_dir());
     let err = batch_rig.run_expect_fail();
     assert!(
@@ -2222,8 +2300,9 @@ fn cdc_scaffold_gets_its_own_prefix_and_cross_shape_overwrite_is_refused() {
 /// The CDC side of finding #44: a stream pointed at a batch export's prefix refuses at open,
 /// before its first part lands — the write-seam guard would only catch it after the data.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_stream_into_a_batch_prefix_refuses_before_its_first_part() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let shared = tempfile::tempdir().unwrap();
     let prefix = shared.path().to_path_buf();
     let mut scn = CdcScenario::mysql_with("cdc_into_batch", "id INT PRIMARY KEY, v INT", |r, _| {
@@ -2238,7 +2317,7 @@ fn a_cdc_stream_into_a_batch_prefix_refuses_before_its_first_part() {
     }
     scn.sql(&format!("INSERT INTO {} VALUES (1, 10)", scn.table));
     Rig::mysql_batch(&scn.table)
-        .source_url(MYSQL_CDC_URL)
+        .source_url(&mysql_cdc.url())
         .dest_path(prefix.clone())
         .run_ok();
     scn.sql(&format!("INSERT INTO {} VALUES (2, 20)", scn.table));

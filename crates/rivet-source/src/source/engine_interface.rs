@@ -1,0 +1,530 @@
+//! The engine interface: every question shared source code asks of one engine, answered once per engine by a type in that engine's module.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
+use crate::error::Result;
+use crate::source::Source;
+use crate::source::cdc::value::CellRules;
+use crate::source::cdc::{
+    CdcConfig, ChangeStream, DrainMode, PeekBound, PriorRun, ReadableColumns,
+};
+use crate::source::init::InitEngine;
+use crate::source::preflight::{ExportProbe, ProbedSource};
+use crate::types::EngineTypes;
+#[cfg(any(test, feature = "testkit"))]
+use crate::types::UnreadTypes;
+
+/// The readable columns of each table a `columns_from: grants` read returns.
+pub type ColumnGrants = Arc<HashMap<String, ReadableColumns>>;
+
+/// The engine assembly the bin hands to shared code as a value (ADR-0044 rule 7).
+#[derive(Debug, Clone, Copy)]
+pub struct Engines {
+    /// The engine that answers for a `SourceType`.
+    pub of: fn(SourceType) -> &'static dyn EngineInterface,
+    /// Every engine, in `SourceType::ALL` order.
+    pub all: fn() -> &'static [&'static dyn EngineInterface],
+}
+
+impl Engines {
+    /// A reader of the source `config` names, its URL resolved.
+    pub fn create_source(&self, config: &crate::config::SourceConfig) -> Result<Box<dyn Source>> {
+        crate::source::create_source((self.of)(config.source_type), config)
+    }
+
+    /// The engines that judge a column denial for `config`, when its `columns_from: grants` policy is on.
+    pub fn grants_of(
+        &self,
+        config: &crate::config::SourceConfig,
+    ) -> Option<&'static [&'static dyn EngineInterface]> {
+        config.columns_from_grants().then(self.all)
+    }
+}
+
+/// What one engine answers for the shared source code; the engine assembly hands it out by `SourceType`.
+pub trait EngineInterface: Sync {
+    /// The engine this interface answers for.
+    fn source_type(&self) -> SourceType;
+
+    /// What this engine knows about its own column types, as the override table asks it.
+    fn types(&self) -> &dyn EngineTypes;
+
+    /// What `rivet init` reads from this engine's catalog and writes in a config for it.
+    fn init(&self) -> InitEngine;
+
+    /// A reader connected to a source of this engine at a resolved `url`.
+    fn connect(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        mongo: Option<&MongoConfig>,
+    ) -> Result<Box<dyn Source>>;
+
+    /// What `columns_from: grants` guarantees on this engine, said at `rivet check` and at the start of a change-stream run.
+    fn columns_from_grants_boundary(&self) -> &'static str;
+
+    /// The account's readable columns of each table, read once from the engine that enforces `columns_from: grants`.
+    fn resolve_column_grants(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+        declared: &HashMap<String, Vec<String>>,
+        capture_instance: Option<&str>,
+    ) -> Result<ColumnGrants>;
+
+    /// The server's text when `err` is this engine's typed "not yours to read" verdict.
+    fn column_denied_by_server(&self, err: &anyhow::Error) -> Option<String>;
+
+    /// Refuse a source the capture open would refuse, before the anchor or any snapshot part is written.
+    fn refuse_unmet_cdc_prerequisites(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+        drain: DrainMode,
+        capture_instance: Option<&str>,
+        columns_from_grants: bool,
+    ) -> Result<()>;
+
+    /// Ensure the change stream's resume anchor exists.
+    fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()>;
+
+    /// Refuse a stream that cannot go on from the position its last run left, by the code `run` raises; creates and writes nothing.
+    fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()>;
+
+    /// Refuse a stream whose unread log or publication tells that a captured table was removed, by the code the run raises; `Ok` where the position or the catalog tells it. Writes nothing.
+    fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()>;
+
+    /// What this engine's change stream does to a captured cell before it is built.
+    fn cdc_cell_rules(&self) -> &'static CellRules;
+
+    /// This engine's change stream for `cfg` at the resolved `url`, after the shared open checks passed.
+    fn open_change_stream(
+        &self,
+        url: &str,
+        cfg: &CdcConfig,
+        peek: PeekBound,
+    ) -> Result<Box<dyn ChangeStream>>;
+
+    /// Refuse a keyed CDC load of `collection` whose checkpoint (`cdc.checkpoint:` as written, read beside `config_dir`) records keys this engine cannot dedup as one.
+    fn refuse_unloadable_checkpoint_keys(
+        &self,
+        checkpoint: Option<&str>,
+        config_dir: &Path,
+        collection: &str,
+    ) -> Result<()>;
+
+    /// The relation each captured table's baseline snapshot reads, by table; a table the map leaves out reads its own name.
+    fn cdc_baseline_reads(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        export: &str,
+        tables: &[String],
+        capture_instance: Option<&str>,
+    ) -> Result<HashMap<String, String>>;
+
+    /// The resume slots this engine keeps on its server, `None` for one that keeps none.
+    fn cdc_slots(&self) -> Option<&'static dyn CdcSlots>;
+
+    /// The captured tables of `export` whose change keys this engine guards against mixed key types.
+    fn cdc_keyed_tables(&self, config: &Config, export: &ExportConfig) -> Vec<String>;
+
+    /// The key types the `checkpoint` file records for the `keyed` tables, refused when one already mixes types.
+    fn recorded_cdc_key_types(
+        &self,
+        checkpoint: Option<&Path>,
+        keyed: &[String],
+    ) -> Result<Box<dyn RecordedKeyTypes>>;
+
+    /// The incarnation the source at the resolved `url` lists now for `collection`; `None` on an engine that records none.
+    fn collection_incarnation(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        collection: &str,
+    ) -> Result<Option<String>>;
+
+    /// The key ranges a parallel read of `collection` splits into, pinned to `incarnation`, each opened by its own worker.
+    fn split_key_ranges(
+        &self,
+        url: &str,
+        source: &SourceConfig,
+        collection: &str,
+        incarnation: Option<&str>,
+        parallel: usize,
+    ) -> Result<Vec<Box<dyn KeyRange>>>;
+
+    /// This engine's preflight probe of `source`, for `rivet check` and `rivet plan`.
+    fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>>;
+
+    /// Refuse, by the code `run` raises, a table of a change stream this engine's log cannot deliver; an engine that finds out at the open answers `Ok`.
+    fn refuse_uncapturable_cdc_tables(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+    ) -> Result<()>;
+
+    /// The readable columns of each named table, as this engine's own catalog answers them for a type report.
+    fn readable_columns(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+    ) -> Result<HashMap<String, ReadableColumns>>;
+
+    /// The `schema.table` a change-capture instance emits, `None` when this engine names no capture instance.
+    fn capture_instance_relation(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        capture_instance: &str,
+    ) -> Option<Result<Option<String>>>;
+}
+
+/// The key types a checkpoint records for the keyed tables of a CDC run, before the source is read.
+pub trait RecordedKeyTypes {
+    /// Refuse when the source at the resolved `url` already holds a second key type in a keyed table.
+    fn refuse_mixed_on_source(self: Box<Self>, url: &str, tls: Option<&TlsConfig>) -> Result<()>;
+}
+
+/// The recorded key types of an engine that guards none: nothing to refuse.
+pub struct NoKeyTypes;
+
+impl RecordedKeyTypes for NoKeyTypes {
+    fn refuse_mixed_on_source(self: Box<Self>, _url: &str, _tls: Option<&TlsConfig>) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// One key range of a parallel read: a worker opens its own reader of it.
+pub trait KeyRange: Send {
+    /// A reader of this range alone, connected to the source at the resolved `url`.
+    fn open(self: Box<Self>, url: &str) -> Result<Box<dyn Source>>;
+}
+
+/// The refusal of an engine that splits no key ranges for a parallel read.
+pub fn no_key_ranges(engine: SourceType) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+        format!(
+            "{}: parallel key-range reads are a MongoDB read; this source splits none",
+            engine.key_name()
+        ),
+    )
+}
+
+/// Where a change stream's resume anchor is ensured: the source, the slot or capture instance, the checkpoint file and the prior-run evidence.
+pub struct CdcAnchor<'a> {
+    pub url: &'a str,
+    pub slot: &'a str,
+    /// The PostgreSQL publication the slot is read through; `None` is the slot's name.
+    pub publication: Option<&'a str>,
+    /// The tables the stream captures.
+    pub tables: &'a [String],
+    pub capture_instance: Option<&'a str>,
+    pub checkpoint: Option<&'a Path>,
+    pub tls: Option<&'a TlsConfig>,
+    pub prior: PriorRun,
+    /// See [`crate::source::cdc::CdcOpts::export_args`].
+    pub export_args: Option<&'a str>,
+}
+
+/// The resume slots an engine keeps on its server: what a stream asks of them and the statements an operator runs on them.
+pub trait CdcSlots: Sync {
+    /// Whether `slot` exists.
+    fn exists(&self, url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<bool>;
+
+    /// What the stream of `slot` reads once another table stands under a captured name.
+    fn over_a_replaced_table(
+        &self,
+        url: &str,
+        slot: &str,
+        tls: Option<&TlsConfig>,
+    ) -> Result<ReplacedTable>;
+
+    /// Drop `slot`.
+    fn drop_slot(&self, url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<()>;
+
+    /// The statement that drops `slot` by hand.
+    fn drop_statement(&self, slot: &str) -> String;
+
+    /// The output plugin a new slot gets.
+    fn new_plugin(&self) -> &'static str;
+
+    /// Move the stream's slot to [`CdcSlots::new_plugin`], at the position it holds.
+    fn move_to_new_plugin(&self, at: &CdcAnchor<'_>) -> Result<SlotMove>;
+}
+
+/// What a slot's stream reads once another table stands under a captured name.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReplacedTable {
+    /// The new table, by its name; `skip_old` is the statement that moves the slot past the changes of the old one.
+    ReadsOn { skip_old: String },
+    /// Neither table, for the reason `why`: the slot is made again.
+    Unread { why: String },
+}
+
+/// What [`CdcSlots::move_to_new_plugin`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotMove {
+    /// The slot already has the plugin a new slot gets.
+    Already,
+    Moved,
+}
+
+/// The slots of [`ReadsNothing`]: every read refuses, a replaced table reads on, and a statement names what it is for.
+#[cfg(any(test, feature = "testkit"))]
+struct UnreadSlots;
+
+#[cfg(any(test, feature = "testkit"))]
+impl CdcSlots for UnreadSlots {
+    fn exists(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<bool> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn over_a_replaced_table(
+        &self,
+        _url: &str,
+        slot: &str,
+        _tls: Option<&TlsConfig>,
+    ) -> Result<ReplacedTable> {
+        let skip_old = format!("SKIP OLD CHANGES OF {slot}");
+        Ok(ReplacedTable::ReadsOn { skip_old })
+    }
+
+    fn drop_slot(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<()> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn drop_statement(&self, slot: &str) -> String {
+        format!("DROP SLOT {slot}")
+    }
+
+    fn new_plugin(&self) -> &'static str {
+        "new"
+    }
+
+    fn move_to_new_plugin(&self, _at: &CdcAnchor<'_>) -> Result<SlotMove> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+}
+
+/// An engine that answers only its identity: every read refuses and no error is a denial, for shared tests that need an interface but read nothing.
+#[cfg(any(test, feature = "testkit"))]
+pub struct ReadsNothing(pub UnreadTypes);
+
+#[cfg(any(test, feature = "testkit"))]
+impl EngineInterface for ReadsNothing {
+    fn source_type(&self) -> SourceType {
+        self.0.0
+    }
+
+    fn types(&self) -> &dyn EngineTypes {
+        &self.0
+    }
+
+    fn init(&self) -> InitEngine {
+        crate::source::init::oracle_without_driver()
+    }
+
+    fn connect(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _mongo: Option<&MongoConfig>,
+    ) -> Result<Box<dyn Source>> {
+        Err(anyhow::Error::new(std::io::Error::other(
+            "the test engine reads nothing",
+        )))
+    }
+
+    fn columns_from_grants_boundary(&self) -> &'static str {
+        ""
+    }
+
+    fn resolve_column_grants(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _tables: &[String],
+        _declared: &HashMap<String, Vec<String>>,
+        _capture_instance: Option<&str>,
+    ) -> Result<ColumnGrants> {
+        Err(anyhow::Error::new(std::io::Error::other(
+            "the test engine reads nothing",
+        )))
+    }
+
+    fn column_denied_by_server(&self, _err: &anyhow::Error) -> Option<String> {
+        None
+    }
+
+    fn refuse_unmet_cdc_prerequisites(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _tables: &[String],
+        _drain: DrainMode,
+        _capture_instance: Option<&str>,
+        _columns_from_grants: bool,
+    ) -> Result<()> {
+        Err(anyhow::Error::new(std::io::Error::other(
+            "the test engine reads nothing",
+        )))
+    }
+
+    fn ensure_cdc_anchor(&self, _anchor: &CdcAnchor<'_>) -> Result<()> {
+        Err(anyhow::Error::new(std::io::Error::other(
+            "the test engine reads nothing",
+        )))
+    }
+
+    fn refuse_a_lost_cdc_position(&self, _at: &CdcAnchor<'_>) -> Result<()> {
+        Err(anyhow::Error::new(std::io::Error::other(
+            "the test engine reads nothing",
+        )))
+    }
+
+    fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<()> {
+        Err(anyhow::Error::new(std::io::Error::other(
+            "the test engine reads nothing",
+        )))
+    }
+
+    fn cdc_cell_rules(&self) -> &'static CellRules {
+        &CellRules::AS_READ
+    }
+
+    fn open_change_stream(
+        &self,
+        _url: &str,
+        _cfg: &CdcConfig,
+        _peek: PeekBound,
+    ) -> Result<Box<dyn ChangeStream>> {
+        Err(anyhow::Error::new(std::io::Error::other(
+            "the test engine reads nothing",
+        )))
+    }
+
+    fn refuse_unloadable_checkpoint_keys(
+        &self,
+        _checkpoint: Option<&str>,
+        _config_dir: &Path,
+        _collection: &str,
+    ) -> Result<()> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn cdc_baseline_reads(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _export: &str,
+        _tables: &[String],
+        _capture_instance: Option<&str>,
+    ) -> Result<HashMap<String, String>> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn cdc_slots(&self) -> Option<&'static dyn CdcSlots> {
+        use crate::config::capability::EngineCapabilities as _;
+        let slots: &'static dyn CdcSlots = &UnreadSlots;
+        self.0.0.pins_log_for_reader().then_some(slots)
+    }
+
+    fn cdc_keyed_tables(&self, _config: &Config, _export: &ExportConfig) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn recorded_cdc_key_types(
+        &self,
+        _checkpoint: Option<&Path>,
+        _keyed: &[String],
+    ) -> Result<Box<dyn RecordedKeyTypes>> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn collection_incarnation(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _collection: &str,
+    ) -> Result<Option<String>> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn split_key_ranges(
+        &self,
+        _url: &str,
+        _source: &SourceConfig,
+        _collection: &str,
+        _incarnation: Option<&str>,
+        _parallel: usize,
+    ) -> Result<Vec<Box<dyn KeyRange>>> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn open_export_probe<'a>(
+        &self,
+        _source: ProbedSource<'a>,
+    ) -> Result<Box<dyn ExportProbe + 'a>> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn refuse_uncapturable_cdc_tables(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        tables: &[String],
+    ) -> Result<()> {
+        if tables.is_empty() {
+            return Ok(());
+        }
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn readable_columns(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _tables: &[String],
+    ) -> Result<HashMap<String, ReadableColumns>> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn capture_instance_relation(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _capture_instance: &str,
+    ) -> Option<Result<Option<String>>> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod reads_nothing_tests {
+    use super::*;
+
+    /// The test engine refuses a grants read and names no capture-instance relation.
+    #[test]
+    fn the_test_engine_answers_the_load_probe_with_nothing() {
+        let engine = ReadsNothing(crate::types::UnreadTypes(SourceType::Postgres));
+        assert!(
+            engine
+                .readable_columns("postgresql://u@127.0.0.1:1/app", None, &["t".to_string()])
+                .is_err()
+        );
+        assert!(
+            engine
+                .capture_instance_relation("postgresql://u@127.0.0.1:1/app", None, "ci")
+                .is_none()
+        );
+    }
+}

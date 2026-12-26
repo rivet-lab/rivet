@@ -6,21 +6,26 @@ import argparse
 import json
 import math
 import sys
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
+from pathlib import Path
 
-import yaml
-
-from dev.release_oracle.core import DEVBOX, HOSTED
+from dev.release_oracle.core import DEVBOX, HOSTED, read_yaml
 from dev.seeded.patch_seeds import PATCH_SEEDS
+from dev.seeded import recall_seconds
+from dev.seeded.recall_seconds import Seconds
 from dev.seeded.recall import LIB, MANIFEST, Row, parse_manifest, patch_form_problems, switch_problems
 
 #: Measured on devbox (timings.jsonl a9d9209a): switch waves 13.18 min / 67 seeds, CONTROL 34 min / 260 cells.
 SEED_MIN, CELL_MIN = 0.2, 0.085
+#: Cells the CONTROL run grades at once: summed cell seconds over the run's wall seconds on a 4-core hosted runner (run 51123748428).
+CONTROL_WIDTH = 3.9
 #: Minutes a shard spends on its checkout, build download and docker stack before its first cell (hosted run 43615816196: 12-15).
 STATE_ENGINE = "postgres-state"
 SETUP_MIN = {"lean": 14.0, "none": 3.0}
 #: Work minutes one shard is dealt (setup is on top).
 SHARD_TARGET_MIN = 35.0
+#: The same when the work is priced by measured seconds, which count no cell twice.
+MEASURED_TARGET_MIN = 25.0
 
 
 def homes(rows: Sequence[Row], devbox_tests: Collection[str]) -> dict[str, tuple[str, str]]:
@@ -58,14 +63,38 @@ def cost(rows: Sequence[Row], seed: str) -> float:
     return SEED_MIN + CELL_MIN * len(cells_of(rows, seed))
 
 
-def deal(weights: Mapping[str, int], n: int) -> list[list[str]]:
+def deal_evenly(weights: Mapping[str, int], n: int) -> list[list[str]]:
     """The seeds dealt into `n` shards, heaviest first into the lightest one; deterministic, each seed in exactly one shard."""
     from dev.release_oracle.halves import slice_modules
     return slice_modules(weights, n)
 
 
-def plan(rows: Sequence[Row], devbox_tests: Collection[str], live_names: Collection[str], only: Sequence[str] = ()) -> list[dict]:
-    """The hosted shards `[{index, seeds, stack, minutes}]`: lib-only seeds and live seeds are separate pools, each cut by `SHARD_TARGET_MIN` of estimated work; `only` narrows to named hosted seeds and a name that is not one is an error."""
+def deal(rows: Sequence[Row], seeds: Sequence[str], secs: Seconds | None, n: int = 0) -> list[tuple[list[str], float]]:
+    """The seeds dealt into `n` shards (default: as many as the target minutes ask for) as `(seeds, work minutes)`, each seed in exactly one; without measured seconds by the cell counts, else costliest first into the shard that adds the least work, since a cell two seeds share is controlled once per shard, and none past an even share."""
+    if secs is None:
+        weights = {s: round(cost(rows, s) * 100) for s in seeds}
+        n = n or max(1, math.ceil(sum(weights.values()) / 100 / SHARD_TARGET_MIN))
+        return [(names, sum(weights[s] for s in names) / 100) for names in deal_evenly(weights, n)]
+    cells = {s: sorted(cells_of(rows, s)) for s in seeds}
+    control = {c: secs.cell(c) / 60 / CONTROL_WIDTH for own in cells.values() for c in own}
+    switched = {s: sum(secs.switch(w) for w in {r.switch for r in rows if r.seed == s and r.switch and not r.na}) / 60 for s in seeds}
+    total = sum(switched.values()) + sum(control.values())
+    n = n or max(1, math.ceil(total / MEASURED_TARGET_MIN))
+    names: list[list[str]] = [[] for _ in range(n)]
+    held: list[set[str]] = [set() for _ in range(n)]
+    work = [0.0] * n
+    for s in sorted(seeds, key=lambda s: (-switched[s] - sum(control[c] for c in cells[s]), s)):
+        added = [switched[s] + sum(control[c] for c in cells[s] if c not in held[i]) for i in range(n)]
+        cap = max(total / n, min(w + a for w, a in zip(work, added)))
+        i = min((i for i in range(n) if work[i] + added[i] <= cap), key=lambda i: (added[i], work[i], i))
+        names[i].append(s)
+        held[i].update(cells[s])
+        work[i] += added[i]
+    return list(zip(names, work))
+
+
+def plan(rows: Sequence[Row], devbox_tests: Collection[str], live_names: Collection[str], only: Sequence[str] = (), secs: Seconds | None = None) -> list[dict]:
+    """The hosted shards `[{index, seeds, stack, minutes}]`: lib-only seeds and live seeds are separate pools, each cut by the target minutes of work, priced by `secs` when there are any; `only` narrows to named hosted seeds and a name that is not one is an error."""
     placed = homes(rows, devbox_tests)
     mine = sorted(s for s, (half, _) in placed.items() if half == HOSTED)
     if only:
@@ -78,11 +107,8 @@ def plan(rows: Sequence[Row], devbox_tests: Collection[str], live_names: Collect
     for stack, seeds in pools.items():
         if not seeds:
             continue
-        weights = {s: round(cost(rows, s) * 100) for s in seeds}
-        n = max(1, math.ceil(sum(weights.values()) / 100 / SHARD_TARGET_MIN))
-        for names in deal(weights, n):
+        for names, work in deal(rows, seeds, secs):
             if names:
-                work = sum(weights[s] for s in names) / 100
                 out.append({"index": len(out), "stack": stack, "seeds": ",".join(names), "minutes": round(work + SETUP_MIN[stack])})
     return out
 
@@ -96,11 +122,11 @@ def coverage_problems(shards: Sequence[dict], expected: Sequence[str]) -> list[s
 
 
 def load() -> tuple[list[Row], set[str], set[str]]:
-    """The ledger's rows, the bare names of the devbox-only live tests and of every live test, tests/live and src/ alike."""
+    """The ledger's rows, the devbox-only live test names, and every live test name (a generated cell also as module::cell and a `state_cells!` test also by its body, as the ledger names them)."""
     from dev.release_oracle import live_modules
     table = live_modules.live_test_table()
-    live = {name for _, name, _ in table} | live_modules.lib_live_tests()
-    return parse_manifest(yaml.safe_load(MANIFEST.read_text())), live_modules.part_tests(DEVBOX, table), live
+    live = {name for _, name, _ in table} | {f"{m}::{name}" for m, name, _ in table if "::" in name} | live_modules.state_bodies() | live_modules.lib_live_tests()
+    return parse_manifest(read_yaml(MANIFEST)), live_modules.part_tests(DEVBOX, table), live
 
 
 def expected(rows: Sequence[Row], devbox_tests: Collection[str], only: Sequence[str] = ()) -> list[str]:
@@ -144,18 +170,28 @@ def self_test() -> int:
     big = plan(many, set(), {f"t{j}" for j in range(30)})
     assert len(big) > 1 and not coverage_problems(big, expected(many, set())), "a heavy ledger is cut into several shards"
     assert plan(many, set(), {f"t{j}" for j in range(30)}) == big, "the deal is deterministic"
+    twins = [Row(f"p{i}", "postgres", switch=f"w{i}", cells=tuple(f"g{i // 2}_{j}" for j in range(40))) for i in range(8)]
+    priced = Seconds({"m::g0_0": 60.0}, {"w0": 60.0})
+    pairs = [names for names, _ in deal(twins, [r.seed for r in twins], priced, 4)]
+    assert sorted(map(sorted, pairs)) == [[f"p{i}", f"p{i + 1}"] for i in range(0, 8, 2)], f"two seeds with the same cells are controlled in two shards: {pairs}"
     real, devbox, live = load()
     placed = homes(real, devbox)
     hosted = [s for s, (h, _) in placed.items() if h == HOSTED]
     assert hosted and set(placed) == {r.seed for r in real}, "every ledger seed has a home"
     real_plan = plan(real, devbox, live)
-    assert not coverage_problems(real_plan, expected(real, devbox)), "the real plan drops or doubles a seed"
-    from dev.release_oracle.live_modules import lib_live_tests
-    lib_live = lib_live_tests()
+    for made in (real_plan, plan(real, devbox, live, secs=priced)):
+        assert not coverage_problems(made, expected(real, devbox)), "the real plan drops or doubles a seed"
+    from dev.release_oracle import live_modules
+    lib_live = live_modules.lib_live_tests()
     needing = {s for s in hosted if any(c.startswith(LIB) and c.removeprefix(LIB) in lib_live for c in cells_of(real, s))}
     lean = {s for sh in real_plan if sh["stack"] == "lean" for s in sh["seeds"].split(",")}
+    per_backend = {s for s in hosted if cells_of(real, s) & live_modules.state_bodies()}
     assert needing, "no hosted seed grades a live test under src/: the lib live names are not read"
+    assert per_backend and per_backend <= lean, f"a seed whose cell is a state_cells! body runs without the stack: {sorted(per_backend - lean)}"
     assert needing <= lean, f"a seed whose cell is a live test under src/ runs without the stack: {sorted(needing - lean)}"
+    generated = {s for s in hosted if any(c.removeprefix(LIB).count("::") == 2 for c in cells_of(real, s))}
+    assert generated, "no hosted seed grades a generated cell: the module::cell form is not read"
+    assert generated <= lean, f"a seed whose cell is a generated live cell runs without the stack: {sorted(generated - lean)}"
     print(f"self-test ok: shards — {len(hosted)} hosted seed(s) in {len(real_plan)} shard(s), {len(placed) - len(hosted)} on the devbox")
     return 0
 
@@ -164,6 +200,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """CLI: print the workflow's `shards=` matrix and `expected=` seed list, or run the self-test."""
     ap = argparse.ArgumentParser(prog="shards")
     ap.add_argument("--seeds", default="", help="comma-separated hosted seeds to run instead of all")
+    ap.add_argument("--seconds", type=Path, help="the measured seconds `dev.seeded.recall_seconds fetch` wrote; without a readable file the deal is by cell counts")
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--table", action="store_true", help="print the placement of every seed")
     ns = ap.parse_args(argv)
@@ -179,7 +216,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 1
-    shards = plan(rows, devbox, live, only)
+    secs = recall_seconds.load(ns.seconds) if ns.seconds else None
+    print(f"dealt by {'measured seconds' if secs else 'cell counts'}", file=sys.stderr)
+    shards = plan(rows, devbox, live, only, secs)
     print("shards=" + json.dumps(shards, separators=(",", ":")))
     print("expected=" + ",".join(expected(rows, devbox, only)))
     return 0

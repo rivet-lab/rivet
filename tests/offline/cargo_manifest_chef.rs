@@ -63,7 +63,7 @@ fn link_leaves_the_repo(link: &std::path::Path, target: &std::path::Path) -> boo
         match c {
             Component::ParentDir => depth -= 1,
             Component::Normal(_) => depth += 1,
-            _ => {}
+            Component::Prefix(_) | Component::RootDir | Component::CurDir => {}
         }
         if depth < 0 {
             return true;

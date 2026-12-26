@@ -80,11 +80,12 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 if __package__:
-    from . import cdc_stand, shell
+    from . import cdc_stand, registry, shell
     from .duckcli import ARGV as DUCKDB
 else:  # executed as a plain script: `python3 dev/pytools/cdc_soak.py`
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import cdc_stand  # type: ignore[no-redef]
+    import registry  # type: ignore[no-redef]
     import shell  # type: ignore[no-redef]
     from duckcli import ARGV as DUCKDB  # type: ignore[no-redef]
 
@@ -274,6 +275,7 @@ class Tally:
     total: int = 0
     match: int = 0
     failed: int = 0
+    run_failed: int = 0
 
 
 def norm(value: str) -> str:
@@ -298,11 +300,9 @@ def chk(t: Tally, name: str, src: str, dest: str) -> None:
 
 
 def ddv(query: str) -> str:
-    """duckdb in `-list` mode. An empty string on failure, which then shows up as
-    a MISMATCH — the sweep must never treat "could not read the destination" as
-    agreement."""
+    """duckdb in `-list` mode; a reader that fails raises `Fail`, so an unread destination is neither agreement nor a divergence."""
     p = shell.run([*DUCKDB, "-noheader", "-list", "-c", query], cwd=ROOT, timeout=None)
-    return p.stdout.strip() if p.ok else ""
+    return p.check("duckdb: read the delivered parquet").stdout.strip()
 
 
 def view(glob: str) -> str:
@@ -346,6 +346,18 @@ def compare(
             )
 
 
+def grade(t: Tally, ran: bool, out: Path, stat: Callable[[str], str], total: Callable[[str], str], v: str) -> None:
+    """Compare what a finished rivet run delivered into `out`; a failed run has no values to compare, and a finished run without one part is a divergence."""
+    if not ran:
+        return
+    if not sorted(out.glob("*.parquet")):
+        t.total += 1
+        t.failed += 1
+        print(f"  {out.name}: the run succeeded and wrote no parquet part  *** MISMATCH ***")
+        return
+    compare(t, stat, total, v)
+
+
 def dc_exec(service: str, *argv: str, timeout: float | None = 600) -> shell.Proc:
     """`docker compose exec -T <service> …` from the repo root. The sweep talks to
     the compose SERVICE rather than the container name, so it follows a renamed
@@ -353,8 +365,8 @@ def dc_exec(service: str, *argv: str, timeout: float | None = 600) -> shell.Proc
     return cdc_stand.dc("exec", "-T", service, *argv, timeout=timeout)
 
 
-def cdc_run(t: Tally, rivet: Path, engine: str, url: str, cdc_opts: str, out: Path) -> None:
-    """Write `<out>.yaml` and run one bounded CDC capture into `<out>`."""
+def cdc_run(t: Tally, rivet: Path, engine: str, url: str, cdc_opts: str, out: Path) -> bool:
+    """Write `<out>.yaml`, run one bounded CDC capture into `<out>` and say whether the run succeeded."""
     cfg = Path(f"{out}.yaml")
     shell.atomic_write(
         cfg,
@@ -367,9 +379,25 @@ def cdc_run(t: Tally, rivet: Path, engine: str, url: str, cdc_opts: str, out: Pa
         f"    cdc: {{ {cdc_opts} }}\n"
         f'    destination: {{ type: local, path: "{out}" }}\n',
     )
-    if not shell.run([str(rivet), "run", "--config", str(cfg)], cwd=ROOT, timeout=None).ok:
-        print("  rivet FAILED")
-        t.failed += 1
+    return run_rivet(t, rivet, cfg)
+
+
+def run_rivet(t: Tally, rivet: Path, cfg: Path) -> bool:
+    """Run `rivet run --config cfg` and say whether it succeeded; a failed run is tallied as a failed run, with its exit code and stderr tail, never as a value divergence."""
+    proc = shell.run([str(rivet), "run", "--config", str(cfg)], cwd=ROOT, timeout=None)
+    if not proc.ok:
+        print("  " + shell.failure_report("rivet run", proc), flush=True)
+        t.run_failed += 1
+    return proc.ok
+
+
+def verdict(t: Tally, label: str) -> None:
+    """Print the sweep's tally and raise `Fail` for a divergence (corruption, exit 1) or a failed rivet run (no verdict on the values, exit 1)."""
+    print(f"{label}: {t.match}/{t.total} independent checks matched the source ({t.failed} diverged, {t.run_failed} rivet runs failed)")
+    if t.failed:
+        raise shell.Fail("SILENT-CORRUPTION DETECTED")
+    if t.run_failed:
+        raise shell.Fail(f"RIVET-RUN-FAILED: {t.run_failed} rivet run(s) exited non-zero, so the values they should have delivered were not compared")
 
 
 def _sweep_postgres(t: Tally, rivet: Path, out: Path) -> None:
@@ -377,20 +405,14 @@ def _sweep_postgres(t: Tally, rivet: Path, out: Path) -> None:
         return dc_exec("postgres-cdc", *cdc_stand.psql_argv(q), timeout=timeout)
 
     print("== CDC postgres ==")
+    slot = registry.mint("sweep_slot")
     pg(
         "DROP TABLE IF EXISTS sweep_src; CREATE TABLE sweep_src (id BIGINT PRIMARY KEY, "
         "k INT, maybe_null INT, amount DECIMAL(38,10), label TEXT, uid UUID, ts TIMESTAMP, "
         "payload JSONB, d DATE);"
     ).check("postgres: CREATE TABLE sweep_src")
-    pg(
-        "SELECT pg_drop_replication_slot('sweep_slot') FROM pg_replication_slots "
-        "WHERE slot_name='sweep_slot';"
-    )
     try:
-        # `test_decoding` is the TEXT-rendering reader — the one whose parser has
-        # to survive the session's timezone/datestyle/bytea_output. Creating the
-        # slot is also the wal_level=logical assertion: it cannot succeed without.
-        pg("SELECT pg_create_logical_replication_slot('sweep_slot','test_decoding');").check(
+        pg(f"SELECT pg_create_logical_replication_slot('{slot}','test_decoding');").check(
             "postgres: create logical slot (needs wal_level=logical)"
         )
         pg(
@@ -402,28 +424,28 @@ def _sweep_postgres(t: Tally, rivet: Path, out: Path) -> None:
             timeout=None,
         ).check("postgres: seed sweep_src")
 
-        cdc_run(
+        ran = cdc_run(
             t,
             rivet,
             "postgres",
             "postgresql://rivet:rivet@127.0.0.1:5434/rivet",
-            "slot: sweep_slot, until_current: true",
+            f"slot: {slot}, until_current: true",
             out / "pg",
         )
-        compare(
+        grade(
             t,
+            ran,
+            out / "pg",
             lambda c: pg(
                 f"SELECT count(*)||'/'||count({c})||'/'||count(distinct {c}) FROM sweep_src"
-            ).stdout.strip(),
-            lambda c: pg(f"SELECT COALESCE(SUM({c}),0) FROM sweep_src").stdout.strip(),
+            ).check("postgres: read sweep_src").stdout.strip(),
+            lambda c: pg(f"SELECT COALESCE(SUM({c}),0) FROM sweep_src").check("postgres: read sweep_src").stdout.strip(),
             view(str(out / "pg" / "*.parquet")),
         )
     finally:
-        # An orphaned slot keeps pinning WAL on the stand until someone notices
-        # the disk — the bash left one behind on every early exit.
         pg(
-            "SELECT pg_drop_replication_slot('sweep_slot') FROM pg_replication_slots "
-            "WHERE slot_name='sweep_slot';"
+            f"SELECT pg_drop_replication_slot('{slot}') FROM pg_replication_slots "
+            f"WHERE slot_name='{slot}';"
         )
         pg("DROP TABLE IF EXISTS sweep_src;")
 
@@ -464,7 +486,7 @@ def _sweep_mysql(t: Tally, rivet: Path, out: Path) -> None:
             timeout=None,
         ).check("mysql: seed sweep_src")
 
-        cdc_run(
+        ran = cdc_run(
             t,
             rivet,
             "mysql",
@@ -472,31 +494,40 @@ def _sweep_mysql(t: Tally, rivet: Path, out: Path) -> None:
             f'until_current: true, checkpoint: "{ckpt}", server_id: 47523',
             out / "my",
         )
-        compare(
+        grade(
             t,
+            ran,
+            out / "my",
             lambda c: my(
                 f"SELECT CONCAT(count(*),'/',count({c}),'/',count(distinct {c})) FROM sweep_src"
-            ).stdout.strip(),
-            lambda c: my(f"SELECT COALESCE(SUM({c}),0) FROM sweep_src").stdout.strip(),
+            ).check("mysql: read sweep_src").stdout.strip(),
+            lambda c: my(f"SELECT COALESCE(SUM({c}),0) FROM sweep_src").check("mysql: read sweep_src").stdout.strip(),
             view(str(out / "my" / "*.parquet")),
         )
     finally:
         my("DROP TABLE IF EXISTS sweep_src;")
 
 
+def _done(what: str, proc: shell.Proc) -> shell.Proc:
+    """`proc` when it succeeded, else a `Fail` with the tail of its output: sqlcmd ends a refusal of several messages on one that is not the cause."""
+    if not proc.ok:
+        raise shell.Fail(shell.failure_report(what, proc))
+    return proc
+
+
 def _sweep_mssql(t: Tally, rivet: Path, out: Path) -> None:
     def ms(q: str, *, timeout: float | None = 600) -> shell.Proc:
         return dc_exec(
             "mssql-cdc",
-            *cdc_stand.sqlcmd_argv(q, wide=True, nocount=True),
+            *cdc_stand.sqlcmd_argv(q, wide=True, nocount=True, fail_on_error=True),
             timeout=timeout,
         )
 
     print("== CDC mssql ==")
-    ms(
+    _done("mssql: sp_cdc_enable_db", ms(
         "IF NOT EXISTS(SELECT 1 FROM sys.databases WHERE name='rivet' AND is_cdc_enabled=1) "
         "EXEC sys.sp_cdc_enable_db;"
-    ).check("mssql: sp_cdc_enable_db")
+    ))
     ms(
         "IF OBJECT_ID('dbo.sweep_src','U') IS NOT NULL DROP TABLE dbo.sweep_src; "
         "CREATE TABLE dbo.sweep_src (id BIGINT PRIMARY KEY, k INT, maybe_null INT, "
@@ -504,10 +535,10 @@ def _sweep_mssql(t: Tally, rivet: Path, out: Path) -> None:
         "payload NVARCHAR(200), d DATE);"
     ).check("mssql: CREATE TABLE sweep_src")
     try:
-        ms(
+        _done("mssql: sp_cdc_enable_table (needs the SQL Server Agent running)", ms(
             "EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', @source_name=N'sweep_src', "
             "@role_name=NULL, @capture_instance=N'dbo_sweep_src';"
-        ).check("mssql: sp_cdc_enable_table (needs the SQL Server Agent running)")
+        ))
         ms(
             ";WITH seq(g) AS (SELECT 1 UNION ALL SELECT g+1 FROM seq WHERE "
             f"g<{SWEEP_ROWS}) INSERT INTO dbo.sweep_src SELECT g,g%50,"
@@ -523,21 +554,16 @@ def _sweep_mssql(t: Tally, rivet: Path, out: Path) -> None:
         # before it has moved the rows into cdc.dbo_sweep_src_CT compares the
         # source against a partial capture.
         def captured() -> bool:
-            got = cdc_stand.first_int(ms("SELECT COUNT(*) FROM cdc.dbo_sweep_src_CT").stdout)
+            got = cdc_stand.first_int(ms("SELECT COUNT(*) FROM cdc.dbo_sweep_src_CT").check("mssql: count the captured rows").stdout)
             return got is not None and got >= SWEEP_ROWS
 
         if not shell.wait_until(captured, tries=60, delay=0.5):
-            # Warn rather than raise: the comparison below still runs, so the
-            # per-column mismatches (and the non-zero exit) still happen — but
-            # the reader gets told WHY 20 cells are about to disagree.
-            shell.warn(
-                "mssql: the Agent did not extract "
-                f"{SWEEP_ROWS} rows into cdc.dbo_sweep_src_CT within 30s "
-                "(is SQL Server Agent running?) — the comparison below is against a "
-                "PARTIAL capture"
+            raise shell.Fail(
+                f"mssql: the Agent did not extract {SWEEP_ROWS} rows into cdc.dbo_sweep_src_CT within 30s, so there is no complete capture to compare",
+                hint="is SQL Server Agent running, and is the capture job started?",
             )
 
-        cdc_run(
+        ran = cdc_run(
             t,
             rivet,
             "mssql",
@@ -545,15 +571,17 @@ def _sweep_mssql(t: Tally, rivet: Path, out: Path) -> None:
             f'capture_instance: dbo_sweep_src, checkpoint: "{out / "msckpt"}"',
             out / "ms",
         )
-        compare(
+        grade(
             t,
+            ran,
+            out / "ms",
             lambda c: ms(
                 f"SELECT CAST(count(*) AS VARCHAR)+'/'+CAST(count({c}) AS VARCHAR)+'/'"
                 f"+CAST(count(distinct {c}) AS VARCHAR) FROM dbo.sweep_src"
-            ).stdout.strip(),
+            ).check("mssql: read sweep_src").stdout.strip(),
             lambda c: ms(
                 f"SELECT CAST(COALESCE(SUM({c}),0) AS VARCHAR(64)) FROM dbo.sweep_src"
-            ).stdout.strip(),
+            ).check("mssql: read sweep_src").stdout.strip(),
             view(str(out / "ms" / "*.parquet")),
         )
     finally:
@@ -593,9 +621,124 @@ def source_parity(binary: str | Path | None = None) -> int:
         shutil.rmtree(out, ignore_errors=True)
 
     print("#############################################")
-    print(f"CDC: {t.match}/{t.total} independent checks matched the source ({t.failed} failed)")
-    if t.failed:
-        raise shell.Fail("SILENT-CORRUPTION DETECTED")
+    verdict(t, "CDC")
+    return 0
+
+
+def masked_url_text_in_one_pass() -> None:
+    """The URL password scan reads a megabyte of each hostile shape inside a watchdog budget and gives the exact output."""
+    import threading
+
+    from dev.release_oracle.cloud_replay import url_passwords
+
+    url = "x" + "://u:"
+    shapes = {
+        url * 200_000: url * 200_000,
+        url * 200_000 + "p@h": url * 199_999 + url + "<MASKED:password>@h",
+        "a" * 1_000_000 + "://u:p@h": "a" * 1_000_000 + "://u:<MASKED:password>@h",
+        url + "@" * 1_000_000: url + "<MASKED:password>@",
+    }
+    for text, want in shapes.items():
+        got: list[str] = []
+        worker = threading.Thread(target=lambda t=text: got.append(url_passwords(t)), daemon=True)
+        worker.start()
+        worker.join(timeout=5)
+        assert not worker.is_alive(), f"url_passwords took over 5 s on a megabyte of {text[:12]!r}"
+        assert got == [want], f"url_passwords on a megabyte of {text[:12]!r}"
+
+
+def grades_what_was_delivered(work: Path) -> None:
+    """A failed run prints no mismatch, a finished run without one part is a divergence, and a part no reader opens is a read failure."""
+    import contextlib
+    import io
+
+    out = work / "delivered"
+    out.mkdir()
+    for ran, want in ((False, (0, 0)), (True, (1, 1))):
+        t, seen = Tally(), io.StringIO()
+        with contextlib.redirect_stdout(seen):
+            grade(t, ran, out, lambda _c: "1", lambda _c: "1", view(str(out / "*.parquet")))
+        assert (t.total, t.failed) == want and ("MISMATCH" in seen.getvalue()) == ran, f"ran={ran}: {t} {seen.getvalue()}"
+    (out / "torn.parquet").write_bytes(b"not parquet")
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            grade(Tally(), True, out, lambda _c: "1", lambda _c: "1", view(str(out / "*.parquet")))
+    except shell.Fail as e:
+        assert "read the delivered parquet" in e.message, e.message
+    else:
+        raise AssertionError("a part no reader opens was graded")
+
+
+def refused_enable_stops_the_sweep(work: Path) -> None:
+    """A server that refuses `sp_cdc_enable_table`, seen only through sqlcmd's `-b`, stops the SQL Server sweep by that name before any rivet run."""
+    import contextlib
+    import io
+
+    def refusing(*argv: str, timeout: float | None = None) -> shell.Proc:
+        refused = "sp_cdc_enable_table" in argv[-1]
+        return shell.Proc(argv, int(refused and "-b" in argv), "Msg 22832, Level 16: Could not update the metadata\nUpdate mask evaluation will be disabled" if refused else str(SWEEP_ROWS), "")
+
+    ran = work / "ran"
+    fake = work / "rivet-after-refusal"
+    fake.write_text(f"#!/bin/sh\ntouch {ran}\nexit 1\n")
+    fake.chmod(0o755)
+    real, cdc_stand.dc = cdc_stand.dc, refusing
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            _sweep_mssql(Tally(), fake, work)
+    except shell.Fail as e:
+        assert "sp_cdc_enable_table" in e.message and "Msg 22832" in e.message, e.message
+    else:
+        raise AssertionError("a refused sp_cdc_enable_table went unseen")
+    finally:
+        cdc_stand.dc = real
+    assert not ran.exists(), "rivet ran against a table CDC was never enabled on"
+
+
+def self_test() -> int:
+    """A failed rivet run is a failed run with its exit code and masked stderr tail, a divergence is corruption, and the Rust cell reads both by the words this module prints."""
+    import contextlib
+    import io
+
+    work = Path(tempfile.mkdtemp(prefix="cdc-soak-self-test-"))
+    try:
+        fake, engine = work / "rivet", "postgres"
+        url = f"{engine}://sa:Hunter2pw@h/db"
+        fake.write_text(f"#!/bin/sh\necho 'Error: connecting to {url} failed' >&2\nexit 3\n")
+        fake.chmod(0o755)
+        seen = io.StringIO()
+        t = Tally()
+        with contextlib.redirect_stdout(seen):
+            cdc_run(t, fake, engine, url, "slot: s", work / "out")
+        said = seen.getvalue()
+        assert (t.failed, t.run_failed) == (0, 1), f"a failed run is not a value divergence: {t}"
+        assert "rivet run FAILED (exit 3)" in said and f"connecting to {engine}://sa:<MASKED:password>@h/db failed" in said, said
+        assert "Hunter2pw" not in said, "the password reached the report"
+        for rest, secret in (("u:p@ss@h/db", "ss"), ("u:a/b@h/db", "a/b"), ("u:p w@h", "p w"), ("u:x;password=Zq9@h", "Zq9")):
+            url = f"{engine}://{rest}"
+            report = shell.failure_report("rivet run", shell.Proc((), 1, "", f"Error: connecting to {url} failed\n"))
+            assert secret not in report.split("connecting to ", 1)[1].replace("<MASKED:password>", ""), f"{url}: {report}"
+        key = "-----BEGIN " + "PRIVATE KEY-----\n" + "\n".join(f"KEYLINE{i:02d}" for i in range(20)) + "\n-----END " + "PRIVATE KEY-----\n"
+        report = shell.failure_report("rivet run", shell.Proc((), 1, "", key), tail=15)
+        assert "KEYLINE" not in report, f"a credential cut before it was masked: {report}"
+        masked_url_text_in_one_pass()
+        grades_what_was_delivered(work)
+        refused_enable_stops_the_sweep(work)
+        for tally, want in ((Tally(run_failed=1), "RIVET-RUN-FAILED"), (Tally(failed=1), "SILENT-CORRUPTION DETECTED"), (Tally(failed=1, run_failed=1), "SILENT-CORRUPTION DETECTED")):
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    verdict(tally, "CDC")
+            except shell.Fail as e:
+                assert want in e.message, f"{tally}: {e.message}"
+            else:
+                raise AssertionError(f"{tally} graded green")
+        verdict(Tally(total=1, match=1), "CDC")
+        cell = (ROOT / "tests" / "live" / "live_source_parity_sweep.rs").read_text()
+        for words in ("rivet run FAILED (exit", "RIVET-RUN-FAILED", "MISMATCH"):
+            assert words in cell, f"tests/live/live_source_parity_sweep.rs no longer reads `{words}`"
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    print("cdc_soak self-test: ok")
     return 0
 
 
@@ -605,6 +748,8 @@ def main_cli(argv: Sequence[str] | None = None) -> int:
     cmd = args[0] if args else ""
     rest = args[1:]
 
+    if cmd == "--self-test":
+        return self_test()
     if cmd == "soak":
         # Positional, as in the bash: [minutes] [rivet-binary].
         minutes = int(rest[0]) if rest else 10

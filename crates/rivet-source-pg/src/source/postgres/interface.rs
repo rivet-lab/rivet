@@ -1,0 +1,269 @@
+//! The PostgreSQL answers to the engine interface.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
+use crate::error::Result;
+use crate::source::Source;
+use crate::source::cdc::ReadableColumns;
+use crate::source::cdc::value::CellRules;
+use crate::source::cdc::{
+    CdcConfig, ChangeStream, DrainMode, PG_CDC_HINT, PeekBound, Position, PriorRun, spill_dir_for,
+    with_setup_hint,
+};
+use crate::source::engine_interface::{
+    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes,
+    no_key_ranges,
+};
+use crate::source::preflight::{ExportProbe, ProbedSource};
+
+/// The PostgreSQL engine, as the shared source code asks it.
+pub struct PostgresEngine;
+
+/// The slot and publication a stream reads through.
+pub(super) fn slot_of<'a>(at: &CdcAnchor<'a>) -> super::pgoutput_stream::SlotRef<'a> {
+    super::pgoutput_stream::SlotRef {
+        slot: at.slot,
+        publication: at.publication.unwrap_or(at.slot),
+        tables: at.tables,
+        export_args: at.export_args,
+    }
+}
+
+impl EngineInterface for PostgresEngine {
+    fn source_type(&self) -> SourceType {
+        SourceType::Postgres
+    }
+
+    fn types(&self) -> &dyn crate::types::EngineTypes {
+        &PostgresEngine
+    }
+
+    fn init(&self) -> crate::source::init::InitEngine {
+        super::init::answers()
+    }
+
+    fn connect(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        _mongo: Option<&MongoConfig>,
+    ) -> Result<Box<dyn Source>> {
+        Ok(Box::new(super::PostgresSource::connect_with_tls(url, tls)?))
+    }
+
+    fn columns_from_grants_boundary(&self) -> &'static str {
+        super::column_grants::BOUNDARY
+    }
+
+    fn resolve_column_grants(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+        declared: &HashMap<String, Vec<String>>,
+        _capture_instance: Option<&str>,
+    ) -> Result<ColumnGrants> {
+        super::column_grants::resolve_grants(url, tls, tables, declared)
+    }
+
+    fn column_denied_by_server(&self, err: &anyhow::Error) -> Option<String> {
+        super::column_grants::denied_by_server(err)
+    }
+
+    fn refuse_unmet_cdc_prerequisites(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+        drain: DrainMode,
+        _capture_instance: Option<&str>,
+        columns_from_grants: bool,
+    ) -> Result<()> {
+        super::cdc::PgChangeStream::refuse_unmet_prerequisites(
+            url,
+            tls,
+            tables,
+            drain,
+            columns_from_grants,
+        )
+    }
+
+    fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
+        drop(super::cdc::PgChangeStream::open(
+            anchor.url,
+            slot_of(anchor),
+            anchor.prior,
+            anchor.tls,
+            PeekBound::Unbounded,
+            DrainMode::Continuous,
+            &[],
+            None,
+            None,
+            None,
+        )?);
+        Ok(())
+    }
+
+    fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
+        super::cdc::refuse_a_lost_position(at.url, at.tls, slot_of(at), at.prior, at.checkpoint)
+    }
+
+    fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()> {
+        super::cdc::refuse_an_unpublished_table(at.url, at.tls, slot_of(at))
+    }
+
+    fn cdc_cell_rules(&self) -> &'static CellRules {
+        &super::cdc::CELL_RULES
+    }
+
+    fn open_change_stream(
+        &self,
+        url: &str,
+        cfg: &CdcConfig,
+        peek: PeekBound,
+    ) -> Result<Box<dyn ChangeStream>> {
+        let opts = &cfg.opts;
+        let prior = prior_run(cfg)?;
+        Ok(Box::new(
+            super::cdc::PgChangeStream::open(
+                url,
+                super::pgoutput_stream::SlotRef {
+                    slot: &opts.slot,
+                    publication: opts.publication.as_deref().unwrap_or(&opts.slot),
+                    tables: &opts.configured_tables,
+                    export_args: opts.export_args.as_deref(),
+                },
+                prior,
+                cfg.tls.as_ref(),
+                peek,
+                cfg.drain,
+                &opts.configured_tables,
+                spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir).as_deref(),
+                cfg.checkpoint.as_deref(),
+                opts.resolved_grants.clone(),
+            )
+            .map(|s| s.reading_declared_text(opts.declared_text.clone()))
+            .map_err(|e| with_setup_hint(e, PG_CDC_HINT))?,
+        ))
+    }
+    fn refuse_unloadable_checkpoint_keys(
+        &self,
+        _checkpoint: Option<&str>,
+        _config_dir: &Path,
+        _collection: &str,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    fn cdc_baseline_reads(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _export: &str,
+        _tables: &[String],
+        _capture_instance: Option<&str>,
+    ) -> Result<HashMap<String, String>> {
+        Ok(HashMap::new())
+    }
+
+    fn cdc_slots(&self) -> Option<&'static dyn CdcSlots> {
+        Some(&super::slots::PgSlots)
+    }
+
+    fn cdc_keyed_tables(&self, _config: &Config, _export: &ExportConfig) -> Vec<String> {
+        Vec::new()
+    }
+    fn recorded_cdc_key_types(
+        &self,
+        _checkpoint: Option<&Path>,
+        _keyed: &[String],
+    ) -> Result<Box<dyn RecordedKeyTypes>> {
+        Ok(Box::new(NoKeyTypes))
+    }
+
+    fn collection_incarnation(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _collection: &str,
+    ) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn split_key_ranges(
+        &self,
+        _url: &str,
+        _source: &SourceConfig,
+        _collection: &str,
+        _incarnation: Option<&str>,
+        _parallel: usize,
+    ) -> Result<Vec<Box<dyn KeyRange>>> {
+        Err(no_key_ranges(SourceType::Postgres))
+    }
+
+    fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>> {
+        super::preflight::open(source)
+    }
+
+    fn refuse_uncapturable_cdc_tables(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _tables: &[String],
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    fn readable_columns(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+    ) -> Result<HashMap<String, ReadableColumns>> {
+        let mut client = super::connect_client(url, tls)?;
+        super::column_grants::readable_columns_of(&mut client, tables)
+    }
+
+    fn capture_instance_relation(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _capture_instance: &str,
+    ) -> Option<Result<Option<String>>> {
+        None
+    }
+}
+
+/// What a PostgreSQL stream finds already recorded for this run: a checkpoint or not.
+fn prior_run(cfg: &CdcConfig) -> Result<PriorRun> {
+    let checkpoint = match cfg.checkpoint.as_deref() {
+        Some(p) => Position::load(p)?.is_some(),
+        None => false,
+    };
+    Ok(PriorRun {
+        checkpoint,
+        snapshot: false,
+    })
+}
+
+#[cfg(test)]
+mod load_probe_tests {
+    use super::*;
+
+    /// A source that cannot be reached refuses the grants read and names no capture-instance relation.
+    #[test]
+    fn the_load_probe_answers_of_this_engine() {
+        assert!(
+            PostgresEngine
+                .readable_columns("postgresql://u:p@127.0.0.1:1/app", None, &["t".to_string()])
+                .is_err()
+        );
+        assert!(
+            PostgresEngine
+                .capture_instance_relation("postgresql://u:p@127.0.0.1:1/app", None, "ci")
+                .is_none()
+        );
+    }
+}

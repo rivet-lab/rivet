@@ -20,10 +20,11 @@ use arrow::record_batch::RecordBatch;
 use mysql::prelude::Queryable;
 
 use crate::common::MysqlCdcTable as Table;
+use crate::common::need::*;
 use crate::common::*;
 
 fn conn() -> mysql::PooledConn {
-    mysql::Pool::new(MYSQL_CDC_URL)
+    mysql::Pool::new(mysql_cdc_url())
         .expect("mysql pool")
         .get_conn()
         .expect("mysql conn")
@@ -136,7 +137,7 @@ fn collect(
                         if let Some(ids) = &ids
                             && !ids.is_null(r)
                         {
-                            m.keyed_decimal_sum += ids.value(r) as i128 * a.value(r);
+                            m.keyed_decimal_sum += i128::from(ids.value(r)) * a.value(r);
                         }
                     }
                     "update" => m.decimal_update_sum += a.value(r),
@@ -183,7 +184,7 @@ fn collect(
                 if let Some(a) = col.as_any().downcast_ref::<Int64Array>() {
                     m.int_update_sum += a.value(r);
                 } else if let Some(a) = col.as_any().downcast_ref::<arrow::array::Int32Array>() {
-                    m.int_update_sum += a.value(r) as i64;
+                    m.int_update_sum += i64::from(a.value(r));
                 }
             }
         }
@@ -233,8 +234,9 @@ fn manifest_rows(out: &std::path::Path) -> i64 {
 const T0: &str = "2026-01-15 12:00:00";
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_golden_fixture_tables_calculated_metrics() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let uniq = unique_name("g");
     let mut c = conn();
 
@@ -352,7 +354,7 @@ fn cdc_golden_fixture_tables_calculated_metrics() {
                 "('host{h}', 'metric{m}', {v}, '{T0}')",
                 h = i % 4,
                 m = i % 6,
-                v = i as f64 * 0.5
+                v = f64_of(i) * 0.5
             )
         })
         .collect();
@@ -384,7 +386,7 @@ fn cdc_golden_fixture_tables_calculated_metrics() {
     let t = &names["audit_log"];
     let vals: Vec<String> = (1..=50)
         .map(|i: i64| {
-            let act = ["delete", "create", "update"][(i % 3) as usize];
+            let act = ["delete", "create", "update"][usize::try_from(i % 3).unwrap()];
             format!("({i}, {a}, '{h:032x}', '{act}', '{T0}')", a = i % 9, h = i)
         })
         .collect();
@@ -619,8 +621,9 @@ fn cdc_golden_fixture_tables_calculated_metrics() {
 // in exactly commit order, so "latest by (__pos, file, row_number)" yields
 // the true final image.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_event_order_within_and_across_transactions_is_commit_order() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     use arrow::array::Int32Array;
     let tbl = unique_name("cdc_order");
     let mut c = conn();

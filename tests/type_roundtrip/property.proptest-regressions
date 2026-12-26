@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 0499cffa7457c698885fcbe65e8d313575b2a686dc15ce06d1ec4a8a205f1435 # shrinks to rows = [GenRow { tinyint_u: 0, c_int: 0, c_bigint: -1867736786534467127, c_bigint_u: 10666679647532617109, c_text: "1j;", c_bool: false }]

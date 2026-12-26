@@ -1,0 +1,5 @@
+<clickhouse>
+    <merge_tree>
+        <non_replicated_deduplication_window>1000</non_replicated_deduplication_window>
+    </merge_tree>
+</clickhouse>

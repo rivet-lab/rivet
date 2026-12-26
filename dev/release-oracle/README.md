@@ -23,12 +23,12 @@ python3 -m dev.release_oracle --engines postgres,mysql
 | **mongo_keyset** | one Mongo version: `source.mongo.page_size` keyset, sequential AND `parallel: 4` (`run_mongo_parallel`), each equals the pymongo source count+distinct via DuckDB over the DECLARED parts with >=2 range parts; an int+string `_id` collection is refused (exit != 0, zero parts) on both. `dev/release_oracle/mongo_keyset.py`. |
 | **load** | `rivet run` extracts to each store {s3/MinIO, gcs/fake-gcs, azure/Azurite}; the readback is **INDEPENDENT** — the store's own client + DuckDB (`httpfs` for MinIO, the fake-gcs JSON API, `az` for Azurite), never rivet's own `--validate` — so a rivet read bug can't rubber-stamp its own write. Row count must equal the source, then one DuckDB session attaches the source and compares **every value** of the declared parts (`value_diff.compare_to_parquet`; Mongo's `document` JSON is unpacked into the source's columns). A run-unique prefix isolates each run (run-unique part names never clobber, so a stable prefix would sum every past run). |
 | **gc_survival** | the concurrent-extract bucket-erasure guard (spare an in-flight part while a run is active, delete a true orphan). Runs in the BigQuery stage (needs a warehouse load target). |
-| **memory_within_budget** | `wide_rows` (200 rows of 1 MiB per engine, seeded in native SQL or `seeds/mongo_seed.py`) is read back by the server's own client (per-row length and md5), then `rivet run` under `/usr/bin/time`, one leg per way of setting the batch. Budget leg: `source.tuning.batch_size_memory_mb: 16` (`max_batch_memory_mb` for MongoDB, the only budget key it honors), a value no profile sets by itself. Batch leg (postgres, mysql, mssql): `batch_size: 16`. The peak RSS is graded against `RSS_CEILING_MIB["batch"]` plus three copies of the rows a batch holds (`min(table rows, PROBE_BATCH_SIZE)` on the SQL engines' budget leg, which the product keeps by design; the budget's worth of rows on Oracle and MongoDB; 16 rows on the batch leg), computed from the seed's row width and `PROBE_BATCH_SIZE` read from the source. Oracle and MongoDB also run a `budget_x4` leg (a budget four times as large) whose peak must exceed the budget leg's by at least one and at most three copies of the extra rows, so a budget the engine ignores (no growth) or overshoots (a read of twice the budget) fails where the ceiling's slack would pass it. The delivered rows (length and md5) are read back by DuckDB. Module `memory_within_budget.py`; a measured stage, so the island runs it and the ledger lane of its messages follows from its `keys`. |
+| **memory_within_budget** | `wide_rows` (200 rows of 1 MiB per engine, seeded by `seeds/wide_rows/*.sql`, `seeds/oracle.sql` or `seeds/wide_rows/mongo.js`, every file named in the stand entry's `seed.files`; `SEED_TABLES` of the module is checked against them by `stand_seed --check`) is read back by the server's own client (per-row length and md5), then `rivet run` under `/usr/bin/time`, one leg per way of setting the batch. Budget leg: `source.tuning.batch_size_memory_mb: 16` (`max_batch_memory_mb` for MongoDB, the only budget key it honors), a value no profile sets by itself. Batch leg (postgres, mysql, mssql): `batch_size: 16`. The peak RSS is graded against `RSS_CEILING_MIB["batch"]` plus three copies of the rows a batch holds (`min(table rows, PROBE_BATCH_SIZE)` on the SQL engines' budget leg, which the product keeps by design; the budget's worth of rows on Oracle and MongoDB; 16 rows on the batch leg), computed from the seed's row width and `PROBE_BATCH_SIZE` read from the source. Oracle and MongoDB also run a `budget_x4` leg (a budget four times as large) whose peak must exceed the budget leg's by at least one and at most three copies of the extra rows, so a budget the engine ignores (no growth) or overshoots (a read of twice the budget) fails where the ceiling's slack would pass it. The delivered rows (length and md5) are read back by DuckDB. Module `memory_within_budget.py`; a measured stage, so the island runs it and the ledger lane of its messages follows from its `keys`. |
 
 ### Oracle (23-free, batch only)
 
 The gate starts its own `gvenzl/oracle-free:23-slim-faststart` on `:55023` (3 GiB cap, readiness
-waits up to ~5 min, one FAIL row naming the last probe's reason when it never answers) and seeds it from `seeds/common/oracle.sql` plus
+waits up to ~5 min, one FAIL row naming the last probe's reason when it never answers) and seeds it from `seeds/oracle.sql` plus
 the gate-owned `oracle_tz_probe.sql` (TIMESTAMP WITH TIME ZONE by offset and by region name,
 which the canonical type matrix lacks). DuckDB has no Oracle scanner, so the SOURCE side is read by
 **python-oracledb** (thin, uv-pinned, imported lazily): exact `Decimal`s, LOBs read in full so an
@@ -79,7 +79,8 @@ codifies the manual CDC dogfood as a preflight: for each engine whose
 8. **SQLite-vs-Postgres state PARITY**: a PG CDC run against both state backends
    must populate the **same** table set, matching `golden/cdc_state_snapshot.json`
    (the reference snapshot — a release that stops populating `run_status`, or
-   drifts the state schema, fails here).
+   drifts the state schema, fails here). The tables the stream recorded as captured
+   must be the config's own, each under the `oid` the source's catalog gives it.
 
 **RED-proven, not just green** (mutation-tested against the release binary): a
 data-loss mutant (drop one captured event in the shared sink) makes the INDEPENDENT
@@ -97,7 +98,7 @@ idle run delivered 2 (want 0), +1 run 3 (want 1); SQL Server `committed: true` o
 every event → `large-tx-atomic[mssql]` 5/12 (ids 6-12 lost); the sink re-drain loop
 disabled → `pg-starvation` 0/30 **with exit 0**; `release_empty_frontier` disabled →
 `pg-ddl-churn` slot frozen. Each cell uses its own uniquely named table / slot /
-capture instance / `server_id`, and an engine whose CDC service is down (no logical
+capture instance / `server_id`, and an engine whose CDC service is not set up for it (no logical
 WAL, binlog not ROW, Agent stopped, not a replica set) SKIPs every cell with that
 reason.
 
@@ -193,8 +194,8 @@ chunked parallel, chunk_checkpoint sequential/parallel, parallel keyset_incremen
 checks exit, `_SUCCESS`, manifest status, `rivet validate` (RIVET_VERIFY_RUN_NOT_SUCCESSFUL),
 the state cursor via DuckDB ATTACH, `files_committed` vs disk, and a clean re-run
 against the source. `verify_transient_retry_exact` drives `RIVET_TEST_TRANSIENT_ONCE`
-and a toxiproxy `reset_peer` before/after the first durable part. Both SKIP when the
-stand PostgreSQL, Mongo or toxiproxy is down.
+and a toxiproxy `reset_peer` before/after the first durable part. A stand PostgreSQL, Mongo or
+toxiproxy that is down refuses the run before the first cell.
 
 ## Comparison against the previous release — three stages, and they BLOCK
 
@@ -346,6 +347,7 @@ latest island line of exactly that sha is `RELEASE-READY`, clean, built from the
 beside the full-gate and seeded-recall records (`--island-record FILE` when it ran elsewhere). The island is
 graded like the full gate: a cell skipped for the environment makes it NOT GRADED unless `skip_allow.py` carries a
 dated excuse for it. The tag also needs the satellite verdicts of that sha (`--satellite-record DIR`), with nothing blocking.
+`--island-share measured|seeded-recall` runs one share of the island (the measured stages, or the seeded recall of the rows that declare a platform) and writes a reduced record, never a tag's; the Nightly Gate runs the two shares as its parts `prev-release-compat` and `seeded-recall`, and `--self-test` fails a stage that no part runs or that two parts run.
 Run it nightly on main. Each matrix `test` row is owed by the run that owns its stage, so neither
 run reports the other's rows as "never ran this gate". Perf and flat RSS record a span per section
 (`perf ...`, `flat rss <engine> ...`) in the timing breakdown.
@@ -414,8 +416,11 @@ green.
 ## Contract
 
 - A cell is **PASS** only when its check RAN and MATCHED.
-- An absent cloud cred, or a store or service that was never ready at bring-up, is an ENV **SKIP**
-  (graded by `skip_allow` and the census) — never a silent pass.
+- The gate asks every server the run needs before its first cell (`stand_needs.py`, ADR-0043 H4):
+  the selected cells' declarations, the stages' own addresses and the `RIVET_*_URL` variables. One
+  down server ends the run with exit 3, naming it, its start command and who needs it.
+- An absent cloud cred is an ENV **SKIP** (graded by `skip_allow` and the census) — never a silent
+  pass.
 - A stand that answered earlier in the run and is down now (a store, a state DB, a container
   OOM-killed or dead, an unreadable docker) is a **stand incident**: the cell it hit is **INFRA**
   and the run is **NOT GRADED** — never a SKIP and never a FAIL with the nextest panic text.
@@ -460,9 +465,12 @@ and — for the final stage — `bq` + ADC + a real GCS staging bucket
 
 `.github/workflows/nightly-recall.yml` (nightly, or `workflow_dispatch` with `sha` and an optional `seeds` list) resolves one full
 sha, builds the `seeded` test binaries once into a nextest archive (`make seeded-recall SEEDED_ARGS="--build-archive FILE"`), deals
-the hosted seeds into shards by estimated cost (`python -m dev.seeded.shards`; lib-only seeds get a shard with no docker stack) and
+the hosted seeds into shards by the seconds the last green recalls took, seeds that share cells together (`python -m
+dev.seeded.recall_seconds fetch` reads their logs, `python -m dev.seeded.shards` deals; without those logs the deal is by cell
+counts; lib-only seeds get a shard with no docker stack) and
 grades each shard on the unpacked build (`--seeds ... --archive FILE`). `python -m dev.seeded.verdict` then reads every shard's
 record: each shard green, clean and on that sha, every expected seed in exactly one shard, NOT-GRADED-HERE rows under the matrix
 ceiling. It appends one line to `recall-runs.jsonl` (artifact `recall-verdict`). `release.py` accepts a tag when the devbox half's
 lines and that verdict line together cover every ledger seed with a green clean run of the sha: concatenate both files and pass
-`--recall-record FILE`.
+`--recall-record FILE`. On a branch start it once, on the final head after CI is green: a second start on the same branch cancels the
+first. Runs on main never cancel each other.

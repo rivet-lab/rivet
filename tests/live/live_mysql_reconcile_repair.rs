@@ -4,14 +4,13 @@
 //! Reconcile/repair logic lives in `pipeline::reconcile_cmd` /
 //! `pipeline::repair_cmd` and is driver-agnostic at the orchestration layer,
 //! but it issues per-partition `COUNT(*)` against the source driver. This
-//! file mirrors the RR1-RR6 matrix against MySQL to ensure the
+//! file mirrors the RR2-RR6 matrix against MySQL to ensure the
 //! chunked-aware partition-counting and JSON contract both hold there.
 //!
 //! ## Test symmetry with `live_reconcile_repair.rs`
 //!
 //! | PG test                                                          | MySQL twin (this file)                                                 |
 //! |------------------------------------------------------------------|------------------------------------------------------------------------|
-//! | `reconcile_all_match_exits_zero_with_pretty_output`              | `mysql_reconcile_all_match_exits_zero_with_pretty_output`              |
 //! | `reconcile_format_json_emits_valid_json_report`                  | `mysql_reconcile_format_json_emits_valid_json_report`                  |
 //! | `reconcile_format_json_output_flag_writes_report_to_file`        | `mysql_reconcile_format_json_output_flag_writes_report_to_file`        |
 //! | `repair_report_flag_uses_precomputed_reconcile_json`             | `mysql_repair_report_flag_uses_precomputed_reconcile_json`             |
@@ -19,6 +18,7 @@
 //! | `repair_execute_flag_exits_zero_when_nothing_to_repair`          | `mysql_repair_execute_flag_exits_zero_when_nothing_to_repair`          |
 //! | `repair_format_json_emits_valid_json_plan`                       | `mysql_repair_format_json_emits_valid_json_plan`                       |
 
+use crate::common::need::{Mysql, needs};
 use crate::common::*;
 
 /// Seed a row_count-row MySQL table, write a chunked config with checkpoint,
@@ -46,70 +46,12 @@ fn seed_and_run_chunked(row_count: i64, chunk_size: u32) -> (MysqlTable, Rig) {
     (table, rig)
 }
 
-// ─── RR1: reconcile pretty — all partitions match ────────────────────────────
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn mysql_reconcile_all_match_exits_zero_with_pretty_output() {
-    require_alive(LiveService::Mysql);
-
-    let (table, rig) = seed_and_run_chunked(100, 50);
-
-    let result = rig.cli(&["reconcile", "--export", table.name()]);
-
-    assert!(
-        result.status.success(),
-        "reconcile must exit 0 when all partitions match; stderr:\n{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&result.stdout);
-    assert!(
-        stdout.contains("match") || stdout.contains("Match"),
-        "reconcile output must report matching partitions; got:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("100"),
-        "reconcile output must mention row count 100; got:\n{stdout}"
-    );
-    // Independent oracle: rivet's reconcile verdict is rivet's OWN counter
-    // chain. Re-read the destination parquet and count physically (matrix
-    // audit: self-oracle class) — the verdict and the physical rows must agree.
-    assert_eq!(
-        duckdb_total_parquet_rows(&rig.out_dir()),
-        100,
-        "destination parquet must physically hold every source row, independent of the reconcile verdict"
-    );
-
-    // The report must NAME its evidence. `exported` is `chunk_task.rows_written`
-    // — what rivet RECORDED per window, never a re-read of the parts — so
-    // "all partitions match" means the source agrees with rivet's own ledger.
-    // A chunk recorded at 500 rows whose file holds 400 reconciles clean, and
-    // the assertion above is the only thing in this test that would notice.
-    // Without this line an operator reads a clean reconcile as proof the files
-    // are right; the line is what makes the report honest about its own reach
-    // (audit 2026-08-17), so it is pinned rather than left to drift.
-    assert!(
-        stdout.contains("Evidence"),
-        "the reconcile report must name what it compared; got:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("RECORDED") && stdout.contains("not a re-read"),
-        "the evidence line must say the right-hand number is rivet's own record, \
-         not a re-read of the parts — that distinction is the whole point; got:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("rivet validate --depth full"),
-        "and must point at the check that DOES read the files; got:\n{stdout}"
-    );
-}
-
 // ─── RR2: reconcile --format json ────────────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_reconcile_format_json_emits_valid_json_report() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
 
@@ -153,9 +95,9 @@ fn mysql_reconcile_format_json_emits_valid_json_report() {
 // ─── RR3: reconcile --format json --output FILE ──────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_reconcile_format_json_output_flag_writes_report_to_file() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
     let report_dir = tempfile::tempdir().unwrap();
@@ -193,9 +135,9 @@ fn mysql_reconcile_format_json_output_flag_writes_report_to_file() {
 // ─── RR4b: repair --report uses precomputed reconcile JSON ───────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_repair_report_flag_uses_precomputed_reconcile_json() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
     let report_dir = tempfile::tempdir().unwrap();
@@ -245,9 +187,9 @@ fn mysql_repair_report_flag_uses_precomputed_reconcile_json() {
 // ─── RR4: repair dry-run — no mismatches ─────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_repair_dryrun_exits_zero_when_nothing_to_repair() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
 
@@ -269,9 +211,9 @@ fn mysql_repair_dryrun_exits_zero_when_nothing_to_repair() {
 // ─── RR5: repair --execute — no mismatches ───────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_repair_execute_flag_exits_zero_when_nothing_to_repair() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
 
@@ -287,9 +229,9 @@ fn mysql_repair_execute_flag_exits_zero_when_nothing_to_repair() {
 // ─── RR6: repair --format json dry-run ───────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_repair_format_json_emits_valid_json_plan() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
 

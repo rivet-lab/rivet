@@ -67,7 +67,7 @@ def main() -> int:
 
 
 def self_test() -> int:
-    """Grade every shape of the job's env, and that ci.yml's report step runs this script."""
+    """Grade every shape of the job's env, and that mutants.yml's report step runs this script."""
     failures: list[str] = []
     base = dict(PLAN_SCOPE="success", PLAN_CODE="true")
     cases = [
@@ -103,12 +103,12 @@ def self_test() -> int:
             code = main()
         if code != 1 or "state=scope-error" not in Path(out.name).read_text():
             failures.append("main() on an empty env must exit 1 and publish scope-error")
-    ci = (Path(__file__).resolve().parents[1] / "workflows" / "ci.yml").read_text()
+    ci = (Path(__file__).resolve().parents[1] / "workflows" / "mutants.yml").read_text()
     step = re.search(rf"- name: {re.escape(REPORT_STEP)}\n(.*?)(?=\n      - |\n  \S)", ci, re.S)
     if not step or "python3 .github/scripts/mutants_report.py" not in step.group(1):
-        failures.append(f"ci.yml step '{REPORT_STEP}' must run mutants_report.py")
+        failures.append(f"mutants.yml step '{REPORT_STEP}' must run mutants_report.py")
     elif re.search(r"\bexit 0\b", step.group(1)):
-        failures.append(f"ci.yml step '{REPORT_STEP}' must not exit 0 by hand")
+        failures.append(f"mutants.yml step '{REPORT_STEP}' must not exit 0 by hand")
     if failures:
         print("\n".join(f"FAIL {f}" for f in failures), file=sys.stderr)
         return 1

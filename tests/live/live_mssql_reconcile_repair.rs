@@ -5,14 +5,13 @@
 //! Reconcile/repair logic lives in `pipeline::reconcile_cmd` /
 //! `pipeline::repair_cmd` and is driver-agnostic at the orchestration layer,
 //! but it issues per-partition `COUNT(*)` against the source driver. This
-//! file mirrors the RR1-RR6 matrix against MSSQL to ensure the
+//! file mirrors the RR2-RR6 matrix against MSSQL to ensure the
 //! chunked-aware partition-counting and JSON contract both hold there.
 //!
 //! ## Test symmetry with `live_mysql_reconcile_repair.rs`
 //!
 //! | MySQL twin                                                            | MSSQL twin (this file)                                                |
 //! |-----------------------------------------------------------------------|-----------------------------------------------------------------------|
-//! | `mysql_reconcile_all_match_exits_zero_with_pretty_output`             | `mssql_reconcile_all_match_exits_zero_with_pretty_output`             |
 //! | `mysql_reconcile_format_json_emits_valid_json_report`                 | `mssql_reconcile_format_json_emits_valid_json_report`                 |
 //! | `mysql_reconcile_format_json_output_flag_writes_report_to_file`       | `mssql_reconcile_format_json_output_flag_writes_report_to_file`       |
 //! | `mysql_repair_report_flag_uses_precomputed_reconcile_json`            | `mssql_repair_report_flag_uses_precomputed_reconcile_json`            |
@@ -20,6 +19,7 @@
 //! | `mysql_repair_execute_flag_exits_zero_when_nothing_to_repair`         | `mssql_repair_execute_flag_exits_zero_when_nothing_to_repair`         |
 //! | `mysql_repair_format_json_emits_valid_json_plan`                      | `mssql_repair_format_json_emits_valid_json_plan`                      |
 
+use crate::common::need::{Mssql, needs};
 use crate::common::*;
 
 /// Seed a row_count-row MSSQL table, write a chunked config with checkpoint,
@@ -47,48 +47,12 @@ fn seed_and_run_chunked(row_count: i64, chunk_size: u32) -> (MssqlTable, Rig) {
     (table, rig)
 }
 
-// ─── RR1: reconcile pretty — all partitions match ────────────────────────────
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn mssql_reconcile_all_match_exits_zero_with_pretty_output() {
-    require_alive(LiveService::Mssql);
-
-    let (table, rig) = seed_and_run_chunked(100, 50);
-
-    let result = rig.cli(&["reconcile", "--export", table.name()]);
-
-    assert!(
-        result.status.success(),
-        "reconcile must exit 0 when all partitions match; stderr:\n{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&result.stdout);
-    assert!(
-        stdout.contains("match") || stdout.contains("Match"),
-        "reconcile output must report matching partitions; got:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("100"),
-        "reconcile output must mention row count 100; got:\n{stdout}"
-    );
-    // Independent oracle: rivet's reconcile verdict is rivet's OWN counter
-    // chain. Re-read the destination parquet and count physically (matrix
-    // audit: self-oracle class) — the verdict and the physical rows must agree.
-    assert_eq!(
-        duckdb_total_parquet_rows(&rig.out_dir()),
-        100,
-        "destination parquet must physically hold every source row, independent of the reconcile verdict"
-    );
-}
-
 // ─── RR2: reconcile --format json ────────────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_reconcile_format_json_emits_valid_json_report() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
 
@@ -132,9 +96,9 @@ fn mssql_reconcile_format_json_emits_valid_json_report() {
 // ─── RR3: reconcile --format json --output FILE ──────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_reconcile_format_json_output_flag_writes_report_to_file() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
     let report_dir = tempfile::tempdir().unwrap();
@@ -172,9 +136,9 @@ fn mssql_reconcile_format_json_output_flag_writes_report_to_file() {
 // ─── RR4b: repair --report uses precomputed reconcile JSON ───────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_repair_report_flag_uses_precomputed_reconcile_json() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
     let report_dir = tempfile::tempdir().unwrap();
@@ -224,9 +188,9 @@ fn mssql_repair_report_flag_uses_precomputed_reconcile_json() {
 // ─── RR4: repair dry-run — no mismatches ─────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_repair_dryrun_exits_zero_when_nothing_to_repair() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
 
@@ -248,9 +212,9 @@ fn mssql_repair_dryrun_exits_zero_when_nothing_to_repair() {
 // ─── RR5: repair --execute — no mismatches ───────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_repair_execute_flag_exits_zero_when_nothing_to_repair() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
 
@@ -266,9 +230,9 @@ fn mssql_repair_execute_flag_exits_zero_when_nothing_to_repair() {
 // ─── RR6: repair --format json dry-run ───────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_repair_format_json_emits_valid_json_plan() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
 

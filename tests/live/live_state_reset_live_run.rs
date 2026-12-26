@@ -5,7 +5,9 @@
 //! Oracles: the source's own ids, the parts the Success manifests declare read back with
 //! Arrow, and the state DB re-read by the test.
 
+use crate::common::need::*;
 use crate::common::*;
+use rivet::config::SourceType;
 
 const ROWS: i64 = 500;
 const RANGE: &str = "chunk_column: id";
@@ -255,7 +257,11 @@ impl Scenario {
             .flat_map(|p| parquet_ids(p))
             .collect();
         delivered.sort_unstable();
-        assert_eq!(source.len() as i64, ROWS, "fixture: the source row count");
+        assert_eq!(
+            i64::try_from(source.len()).unwrap(),
+            ROWS,
+            "fixture: the source row count"
+        );
         assert_eq!(
             delivered.len(),
             source.len(),
@@ -337,13 +343,13 @@ fn a_reset_is_refused_while_the_run_is_alive_and_works_after_it(
 
 const SOURCE_VAR: &str = "RIVET_RESET_CHUNKS_SOURCE_URL";
 
-/// While a checkpointed run is alive, `reset-chunks` (both forms) from a config of the same export name on another source, or from the run's own config with its source unresolved, removes nothing and the run delivers every row.
+/// While a checkpointed run is alive on a Postgres state, `reset-chunks` (both forms) from a config of the same export name on another source, or from the run's own config with its source unresolved, removes nothing and the run delivers every row.
 fn a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(
     engine: SqlEngine,
     other_source: bool,
-    state: State,
 ) {
-    let mut s = Scenario::new(engine, RANGE, state);
+    let _state = engine.alive_with::<PostgresState>();
+    let mut s = Scenario::new(engine, RANGE, State::postgres("reset_chunks"));
     s.rig = s.rig.source_url_env(SOURCE_VAR);
     let export = s.rig.export_name().to_string();
     let mut owner = s.spawn_mid_run_with(&[(SOURCE_VAR, engine.url())]);
@@ -559,7 +565,7 @@ fn a_run_that_loses_its_checkpoint_rows_ends_gone(
         Vanish::RunRowOnly | Vanish::TasksOnly => {
             let table = match how {
                 Vanish::RunRowOnly => "chunk_run",
-                _ => "chunk_task",
+                Vanish::HeldDelete | Vanish::TasksOnly => "chunk_task",
             };
             s.state.exec(
                 &s.rig.config_path(),
@@ -620,8 +626,9 @@ fn a_run_that_loses_its_checkpoint_rows_ends_gone(
 }
 
 #[test]
-#[ignore = "live: requires postgres + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_state_a_range_run_ends_gone_while_a_writer_still_holds_the_deletion() {
+    let (_postgres, _postgres_state) = needs::<(Postgres, PostgresState)>();
     a_run_that_loses_its_checkpoint_rows_ends_gone(
         SqlEngine::Pg,
         State::postgres("reset_held"),
@@ -631,8 +638,9 @@ fn pg_state_a_range_run_ends_gone_while_a_writer_still_holds_the_deletion() {
 }
 
 #[test]
-#[ignore = "live: requires postgres + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_state_a_parallel_range_run_ends_gone_while_a_writer_still_holds_the_deletion() {
+    let (_postgres, _postgres_state) = needs::<(Postgres, PostgresState)>();
     a_run_that_loses_its_checkpoint_rows_ends_gone(
         SqlEngine::Pg,
         State::postgres("reset_held_par"),
@@ -686,8 +694,9 @@ fn pg_a_parallel_range_run_whose_tasks_alone_vanish_ends_gone() {
 }
 
 #[test]
-#[ignore = "live: requires mysql + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_state_a_range_run_ends_gone_while_a_writer_still_holds_the_deletion() {
+    let (_mysql, _postgres_state) = needs::<(Mysql, PostgresState)>();
     a_run_that_loses_its_checkpoint_rows_ends_gone(
         SqlEngine::Mysql,
         State::postgres("reset_held_mysql"),
@@ -708,8 +717,9 @@ fn mysql_a_range_run_whose_chunk_run_row_alone_vanishes_ends_gone() {
 }
 
 #[test]
-#[ignore = "live: requires mssql + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_state_a_range_run_ends_gone_while_a_writer_still_holds_the_deletion() {
+    let (_mssql, _postgres_state) = needs::<(Mssql, PostgresState)>();
     a_run_that_loses_its_checkpoint_rows_ends_gone(
         SqlEngine::Mssql,
         State::postgres("reset_held_mssql"),
@@ -731,8 +741,9 @@ fn mssql_a_range_run_whose_chunk_run_row_alone_vanishes_ends_gone() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires oracle + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_state_a_range_run_ends_gone_while_a_writer_still_holds_the_deletion() {
+    let (_oracle, _postgres_state) = needs::<(Oracle, PostgresState)>();
     a_run_that_loses_its_checkpoint_rows_ends_gone(
         SqlEngine::Oracle,
         State::postgres("reset_held_oracle"),
@@ -786,8 +797,9 @@ fn pg_a_range_run_whose_checkpoint_rows_vanish_fails_loudly() {
 }
 
 #[test]
-#[ignore = "live: requires postgres + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_state_a_reset_is_refused_while_a_range_run_is_alive_and_works_after_it() {
+    let (_postgres, _postgres_state) = needs::<(Postgres, PostgresState)>();
     a_reset_is_refused_while_the_run_is_alive_and_works_after_it(
         SqlEngine::Pg,
         RANGE,
@@ -796,14 +808,16 @@ fn pg_state_a_reset_is_refused_while_a_range_run_is_alive_and_works_after_it() {
 }
 
 #[test]
-#[ignore = "live: requires postgres + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_state_a_killed_range_run_does_not_block_the_reset() {
+    let (_postgres, _postgres_state) = needs::<(Postgres, PostgresState)>();
     a_killed_run_does_not_block_the_reset(SqlEngine::Pg, RANGE, State::postgres("reset_kill"));
 }
 
 #[test]
-#[ignore = "live: requires postgres + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_state_a_range_run_whose_checkpoint_rows_vanish_fails_loudly() {
+    let (_postgres, _postgres_state) = needs::<(Postgres, PostgresState)>();
     a_run_whose_checkpoint_rows_vanish_fails_loudly(SqlEngine::Pg, State::postgres("reset_vanish"));
 }
 
@@ -870,92 +884,83 @@ fn pg_a_reset_removes_a_respelled_runs_checkpoint_and_its_anchor() {
 }
 
 #[test]
-#[ignore = "live: requires postgres + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_state_a_reset_removes_a_respelled_runs_checkpoint_and_its_anchor() {
+    let (_postgres, _postgres_state) = needs::<(Postgres, PostgresState)>();
     a_reset_removes_a_respelled_runs_checkpoint_and_its_anchor(
         SqlEngine::Pg,
         State::postgres("reset_respelled"),
     );
 }
 
+/// The sabotage row `reset_chunks_other_source_beside_live_run` on the source `engine`.
+fn a_reset_from_another_source_leaves_the_live_runs_checkpoint(engine: SqlEngine) {
+    a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(engine, true);
+}
+
+/// The sabotage row `reset_chunks_unresolved_source_beside_live_run` on the source `engine`.
+fn a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint(engine: SqlEngine) {
+    a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(engine, false);
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
 #[test]
-#[ignore = "live: requires postgres + postgres-state"]
-fn pg_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint() {
-    a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(
-        SqlEngine::Pg,
-        true,
-        State::postgres("reset_other"),
-    );
+#[ignore = "live: requires docker compose stand"]
+fn a_reset_from_another_source_leaves_the_live_runs_checkpoint_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_reset_from_another_source_leaves_the_live_runs_checkpoint(sql(SourceType::Postgres))
 }
 
 #[test]
-#[ignore = "live: requires postgres + postgres-state"]
-fn pg_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint() {
-    a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(
-        SqlEngine::Pg,
-        false,
-        State::postgres("reset_unres"),
-    );
+#[ignore = "live: requires docker compose stand"]
+fn a_reset_from_another_source_leaves_the_live_runs_checkpoint_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_reset_from_another_source_leaves_the_live_runs_checkpoint(sql(SourceType::Mysql))
 }
 
 #[test]
-#[ignore = "live: requires mysql + postgres-state"]
-fn mysql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint() {
-    a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(
-        SqlEngine::Mysql,
-        true,
-        State::postgres("reset_other_mysql"),
-    );
-}
-
-#[test]
-#[ignore = "live: requires mysql + postgres-state"]
-fn mysql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint() {
-    a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(
-        SqlEngine::Mysql,
-        false,
-        State::postgres("reset_unres_mysql"),
-    );
-}
-
-#[test]
-#[ignore = "live: requires mssql + postgres-state"]
-fn mssql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint() {
-    a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(
-        SqlEngine::Mssql,
-        true,
-        State::postgres("reset_other_mssql"),
-    );
-}
-
-#[test]
-#[ignore = "live: requires mssql + postgres-state"]
-fn mssql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint() {
-    a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(
-        SqlEngine::Mssql,
-        false,
-        State::postgres("reset_unres_mssql"),
-    );
+#[ignore = "live: requires docker compose stand"]
+fn a_reset_from_another_source_leaves_the_live_runs_checkpoint_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_reset_from_another_source_leaves_the_live_runs_checkpoint(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires oracle + postgres-state"]
-fn oracle_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint() {
-    a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(
-        SqlEngine::Oracle,
-        true,
-        State::postgres("reset_other_oracle"),
-    );
+#[ignore = "live: requires docker compose stand"]
+fn a_reset_from_another_source_leaves_the_live_runs_checkpoint_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_reset_from_another_source_leaves_the_live_runs_checkpoint(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires oracle + postgres-state"]
-fn oracle_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint() {
-    a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(
-        SqlEngine::Oracle,
-        false,
-        State::postgres("reset_unres_oracle"),
-    );
+#[ignore = "live: requires docker compose stand"]
+fn a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint(sql(SourceType::Oracle))
 }
+
+// @generated end

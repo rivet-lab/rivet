@@ -26,29 +26,26 @@ use super::env::{CLICKHOUSE_DB, CLICKHOUSE_HTTP_URL, CLICKHOUSE_PASSWORD, CLICKH
 pub use super::env::live_container_path as clickhouse_container_path;
 pub use super::env::live_shared_workdir as clickhouse_shared_workdir;
 
-/// Run a ClickHouse query via HTTP and return its JSON body. Always uses
-/// `FORMAT JSONEachRow` so each result row is a self-contained object; this
+/// Run a ClickHouse query via HTTP and return its JSON body. Its default
+/// format is `JSONEachRow`, so each result row is a self-contained object; this
 /// keeps types stable across query shapes.
 pub fn clickhouse_run_sql_json(sql: &str) -> Vec<serde_json::Value> {
+    clickhouse_run_sql_json_at(CLICKHOUSE_HTTP_URL.get(), sql)
+}
+
+/// [`clickhouse_run_sql_json`] on the server at `url`.
+pub fn clickhouse_run_sql_json_at(url: &str, sql: &str) -> Vec<serde_json::Value> {
     // rivet writes Parquet as 0600/owner-only; ClickHouse reads as uid 101 and
     // would hit EACCES on Linux. Relax the test-owned files first (no-op on
     // macOS where Docker Desktop virtualises ownership).
     super::env::make_shared_world_readable();
 
-    // Append `FORMAT JSONEachRow` unless the caller already specified a format.
-    let lower = sql.to_lowercase();
-    let final_sql = if lower.contains(" format ") {
-        sql.to_string()
-    } else {
-        format!("{sql} FORMAT JSONEachRow")
-    };
-
     let resp = reqwest::blocking::Client::new()
         .post(format!(
-            "{CLICKHOUSE_HTTP_URL}/?database={CLICKHOUSE_DB}&output_format_json_quote_64bit_integers=1"
+            "{url}/?database={CLICKHOUSE_DB}&output_format_json_quote_64bit_integers=1&default_format=JSONEachRow"
         ))
         .basic_auth(CLICKHOUSE_USER.get(), Some(CLICKHOUSE_PASSWORD.get()))
-        .body(final_sql)
+        .body(sql.to_string())
         .send()
         .expect("post to clickhouse");
 
@@ -64,6 +61,16 @@ pub fn clickhouse_run_sql_json(sql: &str) -> Vec<serde_json::Value> {
             serde_json::from_str(l).unwrap_or_else(|e| panic!("parse JSONEachRow line {l:?}: {e}"))
         })
         .collect()
+}
+
+/// Create the ClickHouse table `table` with the columns, engine and order `rest` states.
+pub fn clickhouse_create_table(table: &str, rest: &str) {
+    clickhouse_run_sql_json(&format!("CREATE TABLE {table} {rest}"));
+}
+
+/// Drop each ClickHouse table or view of the comma-separated `names` that exists, and wait until it is gone.
+pub fn clickhouse_drop(names: &str) {
+    clickhouse_run_sql_json(&format!("DROP TABLE IF EXISTS {names} SYNC"));
 }
 
 /// Turn a ClickHouse `DESCRIBE TABLE …` result (as returned by
@@ -92,12 +99,15 @@ pub fn clickhouse_parse_describe(described: Vec<serde_json::Value>) -> HashMap<S
 #[derive(Clone, Copy, Debug)]
 pub enum Autoload {
     NaiveTimestamp(u8),
+    TimeOfDay(u8),
     Uuid,
     Json,
 }
 
 /// First `(major, minor)` that reads a naive Parquet timestamp as `DateTime64(p, 'UTC')` (measured 24.8, 25.8, 26.3, 26.8, 26.10 on 2026-12-01).
 const NAIVE_TIMESTAMP_UTC_FROM: (u32, u32) = (26, 3);
+/// First `(major, minor)` that reads a Parquet time of day as `Time64(p)`, not as a naive timestamp on 1970-01-01.
+const TIME_NATIVE_FROM: (u32, u32) = (26, 10);
 /// First `(major, minor)` that reads a Parquet UUID as `UUID`, not `FixedString(16)`.
 const UUID_NATIVE_FROM: (u32, u32) = (26, 8);
 /// First `(major, minor)` that reads a JSON-annotated Parquet column as `JSON`, not `String`.
@@ -110,6 +120,8 @@ pub fn autoload_type(a: Autoload, version: (u32, u32)) -> String {
             format!("Nullable(DateTime64({p}, 'UTC'))")
         }
         Autoload::NaiveTimestamp(p) => format!("Nullable(DateTime64({p}))"),
+        Autoload::TimeOfDay(p) if version >= TIME_NATIVE_FROM => format!("Nullable(Time64({p}))"),
+        Autoload::TimeOfDay(p) => autoload_type(Autoload::NaiveTimestamp(p), version),
         Autoload::Uuid if version >= UUID_NATIVE_FROM => "Nullable(UUID)".into(),
         Autoload::Uuid => "Nullable(FixedString(16))".into(),
         Autoload::Json if version >= JSON_NATIVE_FROM => "Nullable(JSON)".into(),

@@ -10,6 +10,7 @@ from decimal import Decimal
 
 from . import property_no_silent_null as nsn
 from . import type_edges as te
+from . import type_legs
 
 MAX_COLS = 16
 TABLE = "pm_tm{k}"
@@ -77,11 +78,11 @@ class Unit:
         return f"{self.chunk.table}.{self.col.name}{'@' + str(self.ids[0]) if self.solo else ''}"
 
 
-def under_legs(r: dict, e: te.Edge) -> te.Edge:
-    """The edge with the load refusal a row's target `type` declares for every value that extracts."""
+def under_legs(engine: str, r: dict, e: te.Edge) -> te.Edge:
+    """The edge with the load refusal a row's derived leg declares for every value that extracts."""
     if e.x.kind == te.REFUSE:
         return e
-    refused = {t: te.parse_verdict(v, te.LOAD) for t in te.TARGETS if (v := (r.get(t) or {}).get("type", "")).startswith("refuse:")}
+    refused = {t: te.parse_verdict(v, te.LOAD) for t in te.TARGETS if (v := type_legs.leg(engine, r, t).get("type", "")).startswith("refuse:")}
     return replace(e, by_target={**refused, **e.by_target})
 
 
@@ -95,9 +96,9 @@ def column_of(engine: str, name: str, r: dict, declared: str = "") -> Column | N
         raise ValueError(f"mongo row {r['native_type']!r}: an export reads the whole collection, so no edge can be refused alone")
     null = next((e for e in by_lit.values() if e.lit.strip().upper() == "NULL"), te.Edge("NULL"))
     d = r.get("delivery", "")
-    bq = (r.get("bigquery") or {}).get("type", "")
+    bq = type_legs.leg(engine, r, "bigquery").get("type", "")
     return Column(name, r["native_type"], d, nsn.family(r["native_type"], d, engine), te.row_verdict(r), tuple(lits),
-                  tuple(under_legs(r, by_lit.get(x, te.Edge(x))) for x in lits), under_legs(r, null), "" if bq.startswith("refuse:") else bq, declared)
+                  tuple(under_legs(engine, r, by_lit.get(x, te.Edge(x))) for x in lits), under_legs(engine, r, null), "" if bq.startswith("refuse:") else bq, declared)
 
 
 def columns(engine: str) -> list[Column]:

@@ -15,12 +15,8 @@ resume, a `Failed` manifest that blocked every later load, an in-flight run
 recorded as consumed, durable parts left uncounted — and every one was invisible
 to a data check because the data was fine.
 
-Two rules this harness holds itself to, both learned the same day:
+A rule this harness holds itself to, learned the same day:
 
-* the source is the GOLDEN SEED (`seeds/common/<engine>.sql`, the fixture the
-  oracle already uses), never a table the harness invents. Ad-hoc fixtures are
-  why the dev stand drifted twice in one session and why none of those proofs is
-  reproducible tomorrow;
 * every scenario snapshots EVERY artifact class, not the one it was written
   about. Three of the four defects above hid while their own subsystem's tests
   passed, because each test looked only where its author was already looking.
@@ -54,9 +50,6 @@ from . import shell
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MATRIX = REPO_ROOT / "docs" / "scenario-artifact-matrix.yaml"
 
-# Golden-seed tables, per engine. These come from `seeds/common/<engine>.sql` —
-# the harness READS them and never writes, so a scenario cannot corrupt the
-# fixture the oracle also depends on.
 GOLDEN = {
     "postgres": {
         "url": "postgres://rivet:rivet@127.0.0.1:5432/rivet",
@@ -71,14 +64,6 @@ GOLDEN = {
         "cursor": "updated_at",
     },
     "mssql": {
-        # `users`, not `orders`. Both are in the golden seed, but `dbo.orders` is
-        # ALSO declared by dev/mssql/init.sql with a different shape (id/name/
-        # amount, the decimal-precision fixture `audit_init_deferred` asserts on),
-        # and the Makefile documents that seeding one overwrites the other. A
-        # harness that reads a contested table reports "stand does not match the
-        # golden seed" whenever the other fixture is in place — which is exactly
-        # what happened. `users` is uncontested and carries the PK + cursor this
-        # matrix needs.
         "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1433/rivet",
         "table": "dbo.users",
         "pk": "id",
@@ -118,6 +103,15 @@ CDC_CONTAINER = {
 }
 
 
+def driver_gap(eng: str, streams: bool) -> str | None:
+    """Why this runner cannot drive a scenario on `eng`, one that `streams` reading a CDC stand; None when it can."""
+    if eng not in GOLDEN:
+        return "the runner has no golden-seed source for this engine"
+    if streams and eng not in CDC_CONTAINER:
+        return "the runner has no change-stream driver for this engine"
+    return None
+
+
 def _cdc_sql(eng: str, sql: str) -> shell.Proc:
     """Run DDL/DML on the CDC stand through its container client."""
     c = CDC_CONTAINER[eng]
@@ -138,6 +132,7 @@ class Scenario:
     id: str
     engines: list[str]
     expect: dict[str, str] = field(default_factory=dict)
+    gaps: dict[str, str] = field(default_factory=dict)
 
 
 def parse_matrix(text: str) -> tuple[list[str], list[str], list[Scenario]]:
@@ -160,24 +155,29 @@ def parse_matrix(text: str) -> tuple[list[str], list[str], list[Scenario]]:
 
     scenarios: list[Scenario] = []
     cur: Scenario | None = None
-    in_expect = False
+    in_expect = in_gaps = False
     for line in text[sc_start:].splitlines():
         t = line.strip()
         if t.startswith("- id: "):
             if cur:
                 scenarios.append(cur)
             cur = Scenario(id=t[len("- id: "):].strip(), engines=[])
-            in_expect = False
+            in_expect = in_gaps = False
             continue
         if cur is None:
             continue
         if t.startswith("engines: ["):
             cur.engines = [e.strip() for e in t[len("engines: ["):].rstrip("]").split(",") if e.strip()]
             in_expect = False
+        elif t == "gaps:":
+            in_gaps = True
         elif t == "expect:":
-            in_expect = True
-        elif t.startswith(("what:", "note:")):
+            in_expect, in_gaps = True, False
+        elif t.startswith(("what:", "refused:")):
             in_expect = False
+        elif in_gaps and t:
+            k, _, v = t.partition(": ")
+            cur.gaps[k] = json.loads(v)
         elif in_expect and ":" in t and not t.startswith("#"):
             k, _, v = t.partition(":")
             # YAML quotes bounds like ">0"; strip them so the comparator sees
@@ -190,8 +190,6 @@ def parse_matrix(text: str) -> tuple[list[str], list[str], list[Scenario]]:
 
     unknown = {k for s in scenarios for k in s.expect} - set(classes)
     if unknown:
-        # The Rust guard pins this too; duplicated here so running the harness
-        # against a hand-edited ledger cannot assert nothing.
         raise SystemExit(f"{MATRIX}: expect keys are not artifact classes: {sorted(unknown)}")
     return declared, classes, scenarios
 
@@ -382,14 +380,8 @@ def _run(cfg: Path, eng: str, extra: Sequence[str] = (), env: dict | None = None
 
 
 def engine_reachable(eng: str) -> bool:
-    import socket
-
     port = {"postgres": 5432, "mysql": 3306, "mssql": 1433, "mongo": 27017}[eng]
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=3):
-            return True
-    except OSError:
-        return False
+    return shell.tcp_open("127.0.0.1", port)
 
 
 # A run failure whose text names a MISSING COLUMN/TABLE is a drifted stand, not
@@ -509,7 +501,7 @@ def stand_matches_golden(eng: str, work: Path) -> tuple[bool, str]:
     txt = (r.stdout + r.stderr).lower()
     if "invalid column" in txt or "does not exist" in txt or "unknown column" in txt:
         return False, (
-            f"stand does not match seeds/common/{eng}.sql "
+            f"stand does not match the {eng} seed "
             f"({g['table']}: expected columns missing) — re-seed before trusting this row"
         )
     return False, f"{eng} preflight failed: {(r.stdout + r.stderr).strip()[:120]}"
@@ -584,8 +576,6 @@ def execute(sid: str, eng: str, work: Path) -> tuple[str, str]:
         b = _run(cfg, eng)
         return ("ok", "") if a.ok and b.ok else ("fail", (a.out + b.out).strip())
     if sid in ("cdc_until_current_twice", "cdc_initial_snapshot"):
-        if eng not in CDC_CONTAINER:
-            return ("skip", f"{eng} CDC scenario driver not wired")
         if not shell.run(["docker", "inspect", CDC_CONTAINER[eng]], timeout=60).ok:
             return ("skip", f"{CDC_CONTAINER[eng]} not running (docker compose --profile cdc up -d)")
         tbl = f"scen_{sid}"[:24]
@@ -659,7 +649,7 @@ def execute(sid: str, eng: str, work: Path) -> tuple[str, str]:
     if sid.startswith("load_") or sid == "gc_orphans_after_crash":
         return load_scenario(sid, eng, work)
 
-    return ("skip", "scenario driver not implemented yet")
+    return ("fail", "the runner has no driver for this scenario")
 
 
 # ── warehouse scenarios ──────────────────────────────────────────────────────
@@ -792,9 +782,6 @@ def load_scenario(sid: str, eng: str, work: Path):
             return ("ok", uri) if r.ok else ("fail", r.out.strip())
 
         if sid in ("load_cdc_append_twice", "load_racing_an_active_run"):
-            if eng not in CDC_CONTAINER:
-                return ("skip", "mongo change streams need a REPLICA SET; this stand "
-                                "is a standalone mongod (rs.status() -> no-rs)")
             if not shell.run(["docker", "inspect", CDC_CONTAINER[eng]], timeout=60).ok:
                 return ("skip", f"{CDC_CONTAINER[eng]} not running")
             tbl_src = f"wl_{stamp}"[:24]
@@ -1031,11 +1018,9 @@ def main_cli(argv: Sequence[str] | None = None) -> int:
     for sc in scenarios:
         if only and sc.id != only:
             continue
+        rows += [(sc.id, eng, "GAP", why) for eng, why in sc.gaps.items() if only_engine in (None, eng)]
         for eng in sc.engines:
             if only_engine and eng != only_engine:
-                continue
-            if eng not in GOLDEN:
-                rows.append((sc.id, eng, "SKIP", "no golden-seed mapping"))
                 continue
             if not engine_reachable(eng):
                 rows.append((sc.id, eng, "SKIP", f"{eng} not reachable"))
@@ -1054,7 +1039,7 @@ def main_cli(argv: Sequence[str] | None = None) -> int:
                     if looks_like_stand_drift(detail):
                         rows.append((
                             sc.id, eng, "SKIP",
-                            f"stand does not match seeds/common/{eng}.sql "
+                            f"stand does not match the {eng} seed "
                             f"(a column the golden seed declares is missing) — re-seed",
                         ))
                     else:
@@ -1093,19 +1078,20 @@ def main_cli(argv: Sequence[str] | None = None) -> int:
 
     width = max((len(r[0]) for r in rows), default=10)
     for sid, eng, st, detail in rows:
-        mark = {"PASS": "✓", "FAIL": "✗", "SKIP": "⊘"}[st]
+        mark = {"PASS": "✓", "FAIL": "✗", "SKIP": "⊘", "GAP": "○"}[st]
         print(f"  {mark} {sid:<{width}} {eng:<9} {detail}")
     failed = [r for r in rows if r[2] == "FAIL"]
     skipped = [r for r in rows if r[2] == "SKIP"]
     passed = [r for r in rows if r[2] == "PASS"]
-    print(f"\nscenario-artifacts: {len(passed)} pass, {len(failed)} fail, {len(skipped)} skip")
+    gaps = [r for r in rows if r[2] == "GAP"]
+    print(f"\nscenario-artifacts: {len(passed)} pass, {len(failed)} fail, {len(skipped)} skip, {len(gaps)} gap")
     if failed:
         print("\nA mismatch is an ARTIFACT the scenario left in the wrong state — the")
         print("class every other gate is blind to. Fix the product, or correct the")
-        print(f"expectation in {MATRIX.relative_to(REPO_ROOT)} with the reason.")
+        print("expectation in tests/scenarios/src/artifact.rs and regenerate the matrix.")
         return 1
     if not passed:
-        print("scenario-artifacts: no scenario was graded (every row skipped); this is not a pass")
+        print("scenario-artifacts: no scenario was graded (every row a skip or a gap); this is not a pass")
         return 2
     return 0
 

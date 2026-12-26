@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use regex::Regex;
 
-const COMPOSE_FILES: &[&str] = &["docker-compose.yaml", "dev/stand/docker-compose.yaml"];
+use super::stand::{expand_image_defaults, parse_image_ref};
+
 const MATRIX: &str = "dev/release-oracle/matrix.yaml";
 
 /// Repos pinned by digest alone: `YYYY-MM-DD: why no version tag names the digest; closes when ...`.
@@ -40,46 +41,28 @@ fn read(rel: &str) -> String {
     std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()))
 }
 
-/// The ref a compose image string resolves to with every `${VAR:-default}` taken at its default.
-fn expand_defaults(image: &str) -> Result<String, String> {
-    let var = Regex::new(r"\$\{[A-Za-z_][A-Za-z0-9_]*:-([^}]*)\}").unwrap();
-    let out = var.replace_all(image, "$1").into_owned();
-    if out.contains('$') {
-        return Err(format!(
-            "`{image}` has a variable without a default, so no pin can be read from it"
-        ));
-    }
-    Ok(out)
-}
-
-/// Parses `repo[:tag]@sha256:<64 lowercase hex>`; the error says what is missing.
+/// Parses `repo[:tag]@sha256:<64 lowercase hex>` over the one image reader; the error says what is missing.
 fn parse_ref(image: &str) -> Result<Ref, String> {
-    let (name, digest) = image
-        .split_once("@sha256:")
+    let parsed = parse_image_ref(image)?;
+    let digest = parsed
+        .digest
         .ok_or_else(|| format!("`{image}` has no `@sha256:` digest"))?;
     if digest.len() != 64 || !digest.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
         return Err(format!(
             "`{image}`: the digest is not 64 lowercase hex characters"
         ));
     }
-    let last = name.rsplit('/').next().unwrap_or(name);
-    let (repo, tag) = match last.split_once(':') {
-        Some((_, t)) if t.is_empty() || t == "latest" => {
-            return Err(format!("`{image}`: tag `{t}` names no version"));
-        }
-        Some((_, t)) => (
-            name[..name.len() - t.len() - 1].to_string(),
-            Some(t.to_string()),
-        ),
-        None => (name.to_string(), None),
-    };
-    if repo.is_empty() {
-        return Err(format!("`{image}` names no repository"));
+    if let Some(t) = parsed
+        .tag
+        .as_deref()
+        .filter(|t| t.is_empty() || *t == "latest")
+    {
+        return Err(format!("`{image}`: tag `{t}` names no version"));
     }
     Ok(Ref {
-        repo,
-        tag,
-        digest: digest.to_string(),
+        repo: parsed.repo,
+        tag: parsed.tag,
+        digest,
     })
 }
 
@@ -180,7 +163,7 @@ fn problems(images: &[(String, String)], ledger: &[(&str, &str)]) -> Vec<String>
     let mut digests: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     let mut tagless: BTreeSet<String> = BTreeSet::new();
     for (at, image) in images {
-        let parsed = expand_defaults(image).and_then(|e| parse_ref(&e));
+        let parsed = expand_image_defaults(image).and_then(|e| parse_ref(&e));
         match parsed {
             Err(e) => bad.push(format!("{at}: {e}")),
             Ok(r) => match r.tag {
@@ -223,9 +206,21 @@ fn problems(images: &[(String, String)], ledger: &[(&str, &str)]) -> Vec<String>
     bad
 }
 
+/// The stand's compose files, as the one reader found them.
+fn compose_files() -> Vec<String> {
+    let mut files: Vec<String> = super::stand::stand()
+        .entries()
+        .iter()
+        .map(|e| e.file.clone())
+        .collect();
+    files.sort();
+    files.dedup();
+    files
+}
+
 fn all_images() -> Vec<(String, String)> {
     let mut all = Vec::new();
-    for f in COMPOSE_FILES {
+    for f in &compose_files() {
         let found = compose_images(f);
         assert!(
             !found.is_empty(),
@@ -293,11 +288,11 @@ fn the_pin_reader_refuses_what_it_does_not_understand() {
         assert!(parse_ref(&bad).is_err(), "{bad} must be refused");
     }
     assert!(
-        expand_defaults("mongo:${V}").is_err(),
+        expand_image_defaults("mongo:${V}").is_err(),
         "a variable without a default has no pin"
     );
     assert_eq!(
-        expand_defaults(&format!("mongo:${{V:-7@sha256:{d}}}")).unwrap(),
+        expand_image_defaults(&format!("mongo:${{V:-7@sha256:{d}}}")).unwrap(),
         format!("mongo:7@sha256:{d}")
     );
 }

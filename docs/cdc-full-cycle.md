@@ -15,7 +15,7 @@ The same sequence runs unattended as
 | engine | what the log needs | anchor model | `cdc.checkpoint:` |
 |---|---|---|---|
 | MySQL | `binlog_format=ROW`, `binlog_row_image=FULL`, `binlog_row_metadata=FULL` (MINIMAL is refused), a user with `REPLICATION SLAVE, REPLICATION CLIENT`; on RDS/Aurora: automated backups ON (retention > 0, else `log_bin=0`, ERROR 1381) and `CALL mysql.rds_set_configuration('binlog retention hours', N)` (ERROR 1236 otherwise) | client-side file — `{file, pos, server_uuid, gtid_executed}` | **required** for any `mode: cdc` |
-| PostgreSQL | `wal_level=logical`, `max_replication_slots ≥ 1`, a role with `REPLICATION` | server-side slot | not needed (the slot is the anchor) |
+| PostgreSQL | `wal_level=logical`, `max_replication_slots ≥ 1`, a role with `REPLICATION`; on 14 and newer a publication of the captured tables (rivet creates it when its account may, else prints the statement) | server-side slot | not needed (the slot is the anchor) |
 | SQL Server | SQL Server Agent running, `sys.sp_cdc_enable_db`, `sys.sp_cdc_enable_table` per table (one `cdc:` export per table — `tables:` is refused) | from-LSN floored at `fn_cdc_get_min_lsn` | required for a baseline |
 | MongoDB | a replica set (change streams), `directConnection` if port-mapped | resume token | **required** for any `mode: cdc` |
 
@@ -57,8 +57,8 @@ load: { target: bigquery, project: my-proj, dataset: my_ds, pk: auto }
   by a key (MySQL, PostgreSQL `public`) gets its one recipe and one CDC export with
   `backfill: auto`; a single table that cannot be paged, SQL Server, MongoDB, Oracle
   or a non-`public` schema get one stream per table with `initial: snapshot` instead. Pass `--bigquery-project`/`--bigquery-dataset` and
-  init writes the `load:` block too (not for Oracle: its CDC does not load yet,
-  ADR-0037).
+  init writes the `load:` block too (not a Snowflake one for Oracle: its CDC
+  loads into ClickHouse and BigQuery, ADR-0037).
 - A stream over several tables rarely shares one partition column or one key.
   Put the per-table layer on the stream's own `load:` block:
   `load: { partition: { column: created_at, granularity: day }, tables: { customers:
@@ -169,7 +169,7 @@ Check:
   the others: each prints its own `COMPACT OK` / `COMPACT FAILED` line and gets its
   own ledger row, and the command exits 1 when at least one table failed, naming it.
 
-- On **ClickHouse** (preview) there is no compaction either: the change log is a
+- On **ClickHouse** there is no compaction either: the change log is a
   `ReplacingMergeTree` that collapses versions per key by itself, and the view reads
   it with `FINAL`. The cycle is `rivet run` + `rivet load`; see
   [the ClickHouse recipe](recipes/clickhouse-load.md).

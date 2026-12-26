@@ -32,7 +32,7 @@ pub struct Cli {
         global = true,
         value_name = "SECONDS",
         default_value_t = 600,
-        env = "RIVET_LOCK_WAIT"
+        env = crate::host_env::EnvVar::LockWait.name()
     )]
     pub lock_wait: u64,
 }
@@ -143,7 +143,9 @@ pub enum Commands {
         /// checkpoint inside a transaction, so a transaction longer than N left
         /// the run re-reading the same position on every restart. Without it the
         /// default bounded run drains to the log end as of open and exits;
-        /// streaming until interrupted needs `--stream`.
+        /// streaming until interrupted needs `--stream`. MongoDB numbers every
+        /// change of a transaction, so there the run stops at exactly N, inside a
+        /// transaction too, and the next run delivers the rest.
         #[arg(long, value_name = "N")]
         max_events: Option<usize>,
         /// Write typed Parquet/CSV files to this directory (the upsert/after-image
@@ -197,7 +199,7 @@ pub enum Commands {
         /// Correlation id stamped on every warehouse job/query of this load run
         /// (BigQuery `rivet_run` label / Snowflake `QUERY_TAG`), so cost slices
         /// per run as well as per table. Defaults to a generated id.
-        #[arg(long, env = "RIVET_RUN_ID")]
+        #[arg(long, env = crate::host_env::EnvVar::RunId.name())]
         run_id: Option<String>,
         /// Rebuild a `<table>__changes` whose partitioning differs from the config's
         /// `load.partition` — a billed query copying every row — and swap it in.
@@ -241,7 +243,7 @@ pub enum Commands {
         config: String,
         /// Correlation id stamped on every warehouse job of this compaction
         /// (BigQuery `rivet_run` label). Defaults to a generated id.
-        #[arg(long, env = "RIVET_RUN_ID")]
+        #[arg(long, env = crate::host_env::EnvVar::RunId.name())]
         run_id: Option<String>,
         /// Merge the config's tables on N worker threads instead of one after
         /// another: every freeing worker takes the next table. A failing table
@@ -713,6 +715,14 @@ pub enum StateAction {
         #[arg(short, long = "param", value_name = "KEY=VALUE")]
         params: Vec<String>,
     },
+    /// Move the replication slot of a PostgreSQL `mode: cdc` export from the `test_decoding` plugin to `pgoutput`, at the position it holds: no re-baseline
+    MoveSlot {
+        #[arg(short, long)]
+        config: String,
+        /// Export whose slot is moved
+        #[arg(short, long)]
+        export: String,
+    },
     /// Show file manifest (files produced by exports)
     Files {
         #[arg(short, long)]
@@ -842,6 +852,32 @@ pub enum ValidateFormat {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    /// Every variable a clap argument reads is an `EnvVar`, so the documented table lists it.
+    #[test]
+    fn every_clap_env_is_an_env_var() {
+        use clap::CommandFactory;
+        fn walk(cmd: &clap::Command, out: &mut Vec<String>) {
+            out.extend(
+                cmd.get_arguments()
+                    .filter_map(|a| a.get_env())
+                    .map(|e| e.to_string_lossy().into_owned()),
+            );
+            cmd.get_subcommands().for_each(|s| walk(s, out));
+        }
+        let mut found = Vec::new();
+        walk(&Cli::command(), &mut found);
+        assert!(found.iter().any(|n| n == "RIVET_LOCK_WAIT"), "{found:?}");
+        let names: Vec<&str> = crate::host_env::EnvVar::ALL
+            .iter()
+            .map(|v| v.name())
+            .collect();
+        let stray: Vec<&String> = found
+            .iter()
+            .filter(|n| !names.contains(&n.as_str()))
+            .collect();
+        assert!(stray.is_empty(), "a clap env that is no EnvVar: {stray:?}");
+    }
 
     /// Every argument that takes a connection URL parses into a `Secret`, never a plain string.
     #[test]
@@ -1266,15 +1302,14 @@ mod tests {
             "bench_*",
         ])
         .expect("repeatable --include/--exclude must parse");
-        match cli.command {
-            Commands::Init {
-                include, exclude, ..
-            } => {
-                assert_eq!(include, vec!["orders", "users"]);
-                assert_eq!(exclude, vec!["bench_*"]);
-            }
-            _ => panic!("expected Init command"),
-        }
+        let Commands::Init {
+            include, exclude, ..
+        } = cli.command
+        else {
+            panic!("expected Init command");
+        };
+        assert_eq!(include, vec!["orders", "users"]);
+        assert_eq!(exclude, vec!["bench_*"]);
     }
 
     #[test]
@@ -1295,38 +1330,36 @@ mod tests {
             "rivet.yaml",
         ])
         .expect("space-separated globs after one flag must parse");
-        match cli.command {
-            Commands::Init {
-                include,
-                exclude,
-                output,
-                ..
-            } => {
-                assert_eq!(include, vec!["orders", "users", "log_*"]);
-                assert_eq!(exclude, vec!["bench_*", "tmp_*"]);
-                assert_eq!(
-                    output.as_deref(),
-                    Some("rivet.yaml"),
-                    "the next flag ends the list"
-                );
-            }
-            _ => panic!("expected Init command"),
-        }
+        let Commands::Init {
+            include,
+            exclude,
+            output,
+            ..
+        } = cli.command
+        else {
+            panic!("expected Init command");
+        };
+        assert_eq!(include, vec!["orders", "users", "log_*"]);
+        assert_eq!(exclude, vec!["bench_*", "tmp_*"]);
+        assert_eq!(
+            output.as_deref(),
+            Some("rivet.yaml"),
+            "the next flag ends the list"
+        );
     }
 
     #[test]
     fn init_clap_include_exclude_default_empty() {
         let cli = Cli::try_parse_from(["rivet", "init", "--source", "postgresql://localhost/db"])
             .expect("init without globs must parse");
-        match cli.command {
-            Commands::Init {
-                include, exclude, ..
-            } => {
-                assert!(include.is_empty(), "include defaults to empty");
-                assert!(exclude.is_empty(), "exclude defaults to empty");
-            }
-            _ => panic!("expected Init command"),
-        }
+        let Commands::Init {
+            include, exclude, ..
+        } = cli.command
+        else {
+            panic!("expected Init command");
+        };
+        assert!(include.is_empty(), "include defaults to empty");
+        assert!(exclude.is_empty(), "exclude defaults to empty");
     }
 
     #[test]
@@ -1377,10 +1410,10 @@ mod tests {
             Ok(cli) => cli,
             Err(e) => panic!("validate should parse, got: {e}"),
         };
-        match cli.command {
-            Commands::Validate(a) => a.depth,
-            _ => panic!("expected the Validate subcommand"),
-        }
+        let Commands::Validate(a) = cli.command else {
+            panic!("expected the Validate subcommand");
+        };
+        a.depth
     }
 
     #[test]

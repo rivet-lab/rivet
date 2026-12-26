@@ -1,0 +1,16 @@
+id: no-process-env-write
+language: rust
+severity: error
+message: "set_var or remove_var: the process environment is read-only; a test sets a variable through host_env::set or passes it to the child (envs)"
+files:
+  - "**/*.rs"
+  - "**/src/**"
+  - "tests/**"
+  - "benches/**"
+  - "examples/**"
+  - "fuzz/**"
+rule:
+  any:
+    - kind: identifier
+    - kind: field_identifier
+  regex: '^(?:r#)?(?:set_var|remove_var)$'

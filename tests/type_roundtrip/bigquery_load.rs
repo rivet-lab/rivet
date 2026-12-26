@@ -19,13 +19,17 @@
 //! test records a skip naming what is missing otherwise. The dataset and location default to the
 //! stand registry's (dev/stand/registry.yaml); `BIGQUERY_TEST_DATASET` and `BIGQUERY_TEST_LOCATION` override them.
 
+use crate::common::need::*;
 use crate::common::*;
+
+use rivet::types::target::ExportTarget;
 
 use super::helpers::{
     MYSQL_MATRIX_COLUMNS, MssqlCleanup, MysqlCleanup, PgCleanup, run_mssql_matrix_export,
     run_pg_matrix_export, setup_mssql_matrix_table, setup_mysql_matrix_table,
     setup_pg_matrix_table,
 };
+use super::kind_load::assert_every_kind_is_read_as_reported;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -37,39 +41,6 @@ struct BqConfig {
     project: String,
     dataset: String,
     location: String,
-}
-
-/// Read BigQuery configuration from env. Returns `None` if any required piece
-/// is missing — tests skip in that case rather than fail.
-/// The `RIVET-SKIP` marker, local to this suite (see tests/common/mod.rs for why
-/// one token: a lane cannot grep for four different spellings).
-fn skip_live(why: &str) {
-    let who = std::thread::current()
-        .name()
-        .unwrap_or("<unnamed test>")
-        .to_string();
-    let line = format!("RIVET-SKIP {who} — {why}");
-    eprintln!("{line}");
-    // To a FILE as well: libtest captures and discards a PASSING test's stderr, and
-    // a skip IS a pass — so the eprintln alone is invisible without `--nocapture`,
-    // which no workflow passes. See tests/common/mod.rs for the measurement.
-    let path = std::env::var("RIVET_SKIP_LOG").unwrap_or_else(|_| {
-        format!(
-            "{}/rivet-skips.log",
-            std::env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| "target".into())
-        )
-    });
-    if let Some(dir) = std::path::Path::new(&path).parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    use std::io::Write as _;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
-        let _ = writeln!(f, "{line}");
-    }
 }
 
 /// The warehouse the environment names when a credential and the `bq` CLI are at hand, else `None` after a skip naming what is missing.
@@ -187,7 +158,7 @@ impl BqConfig {
 #[test]
 #[ignore = "live: requires BIGQUERY_TEST_PROJECT env + bq CLI"]
 fn bigquery_validates_postgres_type_matrix_parquet() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let Some(cfg) = bq_config() else {
         return;
     };
@@ -219,6 +190,7 @@ fn bigquery_validates_postgres_type_matrix_parquet() {
     //    as REPEATED with --parquet_enable_list_inference (the field is
     //    `REPEATED RECORD` with an inner `item` scalar; we assert the mode).
     let schema = cfg.schema(&bq_table);
+    assert_every_kind_is_read_as_reported(&pg_table, ExportTarget::BigQuery, &schema);
     let expected: &[(&str, &str)] = &[
         ("id", "INTEGER"),
         ("c_smallint", "INTEGER"),
@@ -329,7 +301,8 @@ fn bigquery_validates_postgres_type_matrix_parquet() {
 #[test]
 #[ignore = "live: requires BIGQUERY_TEST_PROJECT env + bq CLI"]
 fn bigquery_validates_mysql_type_matrix_parquet() {
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
+    let mysql_url = mysql.url();
     let Some(cfg) = bq_config() else {
         return;
     };
@@ -351,7 +324,7 @@ fn bigquery_validates_mysql_type_matrix_parquet() {
         r#"
 source:
   type: mysql
-  url: "{MYSQL_URL}"
+  url: "{mysql_url}"
 exports:
   - name: {export_name}
     query: >-
@@ -487,7 +460,7 @@ exports:
 #[test]
 #[ignore = "live: requires BIGQUERY_TEST_PROJECT env + bq CLI"]
 fn bigquery_validates_mssql_type_matrix_parquet() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let Some(cfg) = bq_config() else {
         return;
     };
@@ -599,7 +572,7 @@ struct OracleLeg {
     declared_timestamp: bool,
 }
 
-/// The delivering rows of the Oracle ledger with their BigQuery leg (`today` beside a marker).
+/// The delivering rows of the Oracle ledger with the BigQuery type `rivet load` builds today, derived from the product.
 #[cfg(feature = "oracle")]
 fn oracle_ledger_legs() -> Vec<OracleLeg> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/type-capability-matrix.yaml");
@@ -612,18 +585,32 @@ fn oracle_ledger_legs() -> Vec<OracleLeg> {
         .iter()
         .filter(|r| !r["delivery"].is_null())
         .map(|r| {
-            let leg = &r["bigquery"];
+            let native = s(&r["native_type"]).expect("native_type");
+            let defect = type_legs::leg_defect(
+                "oracle",
+                &native,
+                rivet_core::facade::types::target::ExportTarget::BigQuery,
+            );
+            let derived =
+                type_legs::row_leg(r, rivet_core::facade::types::target::ExportTarget::BigQuery)
+                    .map(|(_, t)| t);
             OracleLeg {
-                native: s(&r["native_type"]).expect("native_type"),
+                native,
                 sample: r["sample"]
                     .as_sequence()
                     .expect("sample")
                     .iter()
                     .map(|v| s(v).expect("sample literal"))
                     .collect(),
-                want: s(&leg["today"])
-                    .or_else(|| s(&leg["type"]))
-                    .expect("a delivering Oracle row names its bigquery type"),
+                want: match defect {
+                    Some(_) => derived,
+                    None => type_legs::row_leg_today(
+                        r,
+                        rivet_core::facade::types::target::ExportTarget::BigQuery,
+                    )
+                    .or(derived),
+                }
+                .expect("a delivering Oracle row derives its bigquery type"),
                 declared_timestamp: r["refuses"].is_string(),
             }
         })
@@ -637,15 +624,21 @@ fn bq_bare_type(t: &str) -> String {
     t.split('(').next().unwrap().trim().to_string()
 }
 
+/// The legs in as many tables as Oracle needs: a table holds one LONG or LONG RAW column at most.
 #[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires the oracle service + BigQuery creds + GCS"]
-fn bigquery_validates_oracle_type_matrix_parquet() {
-    require_alive(LiveService::Oracle);
-    let Some(bq) = BqLive::from_env("bq_ora") else {
-        return;
-    };
-    let legs = oracle_ledger_legs();
+fn one_long_per_table(legs: Vec<OracleLeg>) -> Vec<Vec<OracleLeg>> {
+    let (longs, mut rest): (Vec<_>, Vec<_>) =
+        legs.into_iter().partition(|l| l.native.starts_with("LONG"));
+    let mut longs = longs.into_iter();
+    rest.extend(longs.next());
+    std::iter::once(rest)
+        .chain(longs.map(|long| vec![long]))
+        .collect()
+}
+
+/// Every leg of one table whose BigQuery column, after a run and a load, is not of the ledger's type.
+#[cfg(feature = "oracle")]
+fn wrong_bigquery_types(bq: &BqLive, legs: &[OracleLeg]) -> Vec<String> {
     let t = OracleTable::create(
         "bq_ora",
         &std::iter::once("id NUMBER(10) PRIMARY KEY".to_string())
@@ -714,8 +707,7 @@ fn bigquery_validates_oracle_type_matrix_parquet() {
             )
         })
         .collect();
-    let bad: Vec<String> = legs
-        .iter()
+    legs.iter()
         .enumerate()
         .filter_map(|(i, l)| {
             let have = got
@@ -729,11 +721,20 @@ fn bigquery_validates_oracle_type_matrix_parquet() {
                 )
             })
         })
-        .collect();
-    assert!(
-        bad.is_empty(),
-        "{} ledger violations:\n{}",
-        bad.len(),
-        bad.join("\n")
-    );
+        .collect()
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires the oracle service + BigQuery creds + GCS"]
+fn bigquery_validates_oracle_type_matrix_parquet() {
+    let _oracle = needs::<Oracle>();
+    let mut bad = Vec::new();
+    for legs in one_long_per_table(oracle_ledger_legs()) {
+        let Some(bq) = BqLive::from_env("bq_ora") else {
+            return;
+        };
+        bad.extend(wrong_bigquery_types(&bq, &legs));
+    }
+    assert_eq!(bad, Vec::<String>::new(), "ledger violations");
 }

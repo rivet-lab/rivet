@@ -13,6 +13,7 @@
 
 use std::collections::HashMap;
 
+use crate::common::need::*;
 use crate::common::*;
 use mysql::prelude::Queryable;
 use proptest::prelude::*;
@@ -47,7 +48,7 @@ fn setup_and_apply(
     table: &str,
     ops: &[Op],
 ) -> (tempfile::TempDir, std::path::PathBuf, HashMap<u32, i32>) {
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+    let mut c = mysql::Pool::new(mysql_cdc_url())
         .expect("mysql-cdc pool")
         .get_conn()
         .expect("conn");
@@ -124,10 +125,13 @@ fn replay(rows: Vec<(String, i32, Option<i32>)>) -> HashMap<u32, i32> {
     for (op, id, v) in rows {
         match op.as_str() {
             "insert" | "update" => {
-                m.insert(id as u32, v.expect("insert/update carries v"));
+                m.insert(
+                    u32::try_from(id).unwrap(),
+                    v.expect("insert/update carries v"),
+                );
             }
             "delete" => {
-                m.remove(&(id as u32));
+                m.remove(&u32::try_from(id).unwrap());
             }
             other => panic!("unexpected __op {other:?}"),
         }
@@ -146,12 +150,11 @@ fn run_cdc(rig: &Rig, crash: bool) -> std::process::Output {
     }
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
-
-    #[test]
-    #[ignore = "live: requires docker compose --profile cdc mysql-cdc (:3307)"]
-    fn cdc_replay_reconstructs_source(ops in prop::collection::vec(op_strategy(), 1..40)) {
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn cdc_replay_reconstructs_source() {
+    let _mysql_cdc = needs::<MysqlCdc>();
+    proptest!(ProptestConfig { cases: 24, ..ProptestConfig::default() }, |(ops in prop::collection::vec(op_strategy(), 1..40))| {
         let (d, ckpt, expected) = setup_and_apply("cdc_prop", &ops);
         let out = d.path().join("out");
         std::fs::create_dir_all(&out).unwrap();
@@ -161,15 +164,14 @@ proptest! {
             &replay(read_cdc_rows(&out)), &expected,
             "replaying the captured changes must reconstruct the source's final state; ops = {:?}", ops
         );
-    }
+    });
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 16, ..ProptestConfig::default() })]
-
-    #[test]
-    #[ignore = "live: requires docker compose --profile cdc mysql-cdc (:3307)"]
-    fn cdc_replay_reconstructs_after_a_crash(rest in prop::collection::vec(op_strategy(), 0..30)) {
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn cdc_replay_reconstructs_after_a_crash() {
+    let _mysql_cdc = needs::<MysqlCdc>();
+    proptest!(ProptestConfig { cases: 16, ..ProptestConfig::default() }, |(rest in prop::collection::vec(op_strategy(), 0..30))| {
         // Prepend a guaranteed change so the crash point (after the part is durable,
         // before the checkpoint) is actually reached.
         let mut ops = vec![Op::Upsert(1, 0)];
@@ -192,5 +194,5 @@ proptest! {
             &replay(read_cdc_rows(&out)), &expected,
             "a crash before the checkpoint must lose nothing — the resume reconstructs the source; ops = {:?}", ops
         );
-    }
+    });
 }

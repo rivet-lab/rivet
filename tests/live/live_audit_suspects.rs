@@ -2,6 +2,7 @@
 //! the contract as "the run either delivers what the source holds, or fails loudly
 //! naming why" — a green exit over a divergent destination is the failure.
 
+use crate::common::need::*;
 use crate::common::*;
 use mysql::prelude::Queryable as _;
 
@@ -26,8 +27,9 @@ fn mysql_cdc_conn(url: &str) -> mysql::PooledConn {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn mysql_cdc_a_statement_logged_insert_is_captured_or_refused_never_dropped() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let tbl = unique_name("aud_stmt");
-    let mut c = mysql_cdc_conn(MYSQL_CDC_URL);
+    let mut c = mysql_cdc_conn(&mysql_cdc.url());
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
         .unwrap();
@@ -99,45 +101,80 @@ fn mysql_cdc_a_statement_logged_insert_is_captured_or_refused_never_dropped() {
     }
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
-fn mysql_cdc_a_dropped_captured_table_is_refused_like_a_truncate() {
-    let tbl = unique_name("aud_drop");
-    let mut c = mysql_cdc_conn(MYSQL_CDC_URL);
-    c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
-    c.query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
-        .unwrap();
-    let _guard = MysqlCdcTable(tbl.clone());
-
-    let rig = Rig::mysql_cdc(&tbl);
-    rig.run_ok(); // anchor
-    c.query_drop(format!("INSERT INTO {tbl} VALUES (1, 10)"))
-        .unwrap();
-    rig.run_ok();
+/// Deliver one row of `scn`, drop its table at the source, and expect the refusal.
+fn drop_after_delivery_is_refused(scn: &mut CdcScenario) {
+    scn.insert(1);
+    scn.settle();
+    scn.rig.run_ok();
     assert_eq!(
-        duckdb_declared_dir_id_set(&rig.out_dir()),
+        duckdb_declared_dir_id_set(&scn.rig.out_dir()),
         [1].into_iter().collect(),
         "fixture: the row is delivered before the drop"
     );
+    let table = scn.table.clone();
+    scn.sql(&format!("DROP TABLE {table}"));
+    assert_dropped_table_refused(scn);
+}
 
-    c.query_drop(format!("DROP TABLE {tbl}")).unwrap();
-    let out = rig.run();
-    // The schema probe meets the missing table before the stream reaches the DROP.
+/// The next run refuses the scenario's table, which is gone, by code and says what to do with its rows.
+fn assert_dropped_table_refused(scn: &CdcScenario) {
+    let out = scn.rig.run();
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
     let text = said(&out);
     assert!(
-        !out.status.success()
-            && (text.contains(&format!("captured table `rivet.{tbl}` was DROPped"))
-                || text.contains(&format!("Table 'rivet.{tbl}' doesn't exist"))),
-        "the source table is gone while the destination still holds row 1 — the run must \
-         refuse it by name, as it refuses a TRUNCATE:\n{text}"
+        text.contains(&format!("{}`", scn.table))
+            && text.contains("take it out of the config: the rows it had stay in the destination"),
+        "the refusal names the table and what to do with the rows it delivered:\n{text}"
     );
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_cdc_a_dropped_captured_table_is_refused_by_code() {
+    let _servers = needs::<(MysqlCdc, DuckDb)>();
+    let mut scn = CdcScenario::mysql("aud_drop", "id INT PRIMARY KEY, v INT");
+    drop_after_delivery_is_refused(&mut scn);
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn pg_cdc_a_dropped_captured_table_is_refused_by_code() {
+    let _servers = needs::<(PostgresCdc, DuckDb)>();
+    let mut scn = CdcScenario::pg("aud_drop", "id INT PRIMARY KEY, v INT");
+    drop_after_delivery_is_refused(&mut scn);
+}
+
+/// SQL Server removes the capture instance some seconds after the drop: the run is refused before and after that, and once the table is back with CDC enabled the next run asks for the re-baseline.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_a_dropped_captured_table_is_refused_by_code() {
+    let _servers = needs::<(InTurn<MssqlCdc>, DuckDb)>();
+    let mut scn = CdcScenario::mssql("aud_drop", "id INT PRIMARY KEY, v INT");
+    drop_after_delivery_is_refused(&mut scn);
+    let table = scn.table.clone();
+    let ci = format!("dbo_{table}");
+    let row = format!("SELECT COUNT(*) FROM cdc.change_tables WHERE capture_instance = '{ci}'");
+    let gone = (0..120).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        mssql_query_i64_on(1434, &row) == 0
+    });
+    assert!(
+        gone,
+        "fixture: the server never removed capture instance {ci}"
+    );
+    assert_dropped_table_refused(&scn);
+    mssql_cdc_exec(&format!("SELECT 2 AS id, 20 AS v INTO dbo.{table}"));
+    enable_cdc(&table, &ci);
+    assert_refused(
+        &scn.rig.run(),
+        Refused::by_code("RIVET_SOURCE_CDC_LOG_GAP", 5),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_a_dropped_captured_collection_is_refused_not_skipped() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("aud_mdrop");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.drop_collection("t");
@@ -149,7 +186,7 @@ fn mongo_cdc_a_dropped_captured_collection_is_refused_not_skipped() {
     m.upsert_set("t", 1, "v", "a");
     rig.run_ok();
     assert!(
-        duckdb_declared_distinct_set(rig.oracle_dir(), "_id").contains("1"),
+        duckdb_declared_distinct_set(rig.duckdb_dir(), "_id").contains("1"),
         "fixture: the document is delivered before the drop"
     );
 
@@ -169,7 +206,7 @@ fn mongo_cdc_a_dropped_captured_collection_is_refused_not_skipped() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres (en_US collation)"]
 fn parallel_keyset_incremental_on_a_text_key_takes_keys_the_collation_ranks_higher() {
-    require_alive(LiveService::Postgres);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let table = unique_name("aud_txtkey");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -215,9 +252,9 @@ fn parallel_keyset_incremental_on_a_text_key_takes_keys_the_collation_ranks_high
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_incremental_on_a_legacy_datetime_cursor_takes_the_next_row_once() {
-    require_alive(LiveService::Mssql);
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
     let table = unique_name("aud_dtcur");
     mssql_exec(&format!(
         "IF OBJECT_ID('{table}') IS NOT NULL DROP TABLE {table}"
@@ -257,8 +294,9 @@ fn mssql_incremental_on_a_legacy_datetime_cursor_takes_the_next_row_once() {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn mysql_cdc_a_dropped_and_recreated_captured_table_is_refused_not_merged() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let tbl = unique_name("aud_recreate");
-    let mut c = mysql_cdc_conn(MYSQL_CDC_URL);
+    let mut c = mysql_cdc_conn(&mysql_cdc.url());
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
         .unwrap();
@@ -290,13 +328,14 @@ fn mysql_cdc_a_dropped_and_recreated_captured_table_is_refused_not_merged() {
 #[test]
 #[ignore = "live+gate-only: requires mysql-cdc + BigQuery creds (panics without them; no CI job has them)"]
 fn a_cdc_export_altered_between_runs_loads_into_bigquery_or_refuses_by_column() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let Some(bq) = BqLive::from_env("aud_mixed") else {
         panic!("no Google credential for the registry's warehouse: this cell cannot run");
     };
     let tbl = unique_name("aud_mixed");
     let changes = format!("{tbl}__changes");
     let _cleanup = bq.cleanup(&[&tbl, &changes]);
-    let mut c = mysql_cdc_conn(MYSQL_CDC_URL);
+    let mut c = mysql_cdc_conn(mysql_cdc_url());
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!("CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"))
         .unwrap();
@@ -364,13 +403,14 @@ fn a_cdc_export_altered_between_runs_loads_into_bigquery_or_refuses_by_column() 
 #[test]
 #[ignore = "live+gate-only: requires mysql-cdc + BigQuery creds (panics without them; no CI job has them)"]
 fn compact_after_a_source_alter_carries_the_new_column_into_the_base() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let Some(bq) = BqLive::from_env("aud_compact") else {
         panic!("no Google credential for the registry's warehouse: this cell cannot run");
     };
     let tbl = unique_name("aud_cmpct");
     let changes = format!("{tbl}__changes");
     let _cleanup = bq.cleanup(&[&tbl, &changes]);
-    let mut c = mysql_cdc_conn(MYSQL_CDC_URL);
+    let mut c = mysql_cdc_conn(mysql_cdc_url());
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!("CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"))
         .unwrap();
@@ -430,13 +470,14 @@ fn compact_after_a_source_alter_carries_the_new_column_into_the_base() {
 #[test]
 #[ignore = "live+gate-only: requires mysql-cdc + BigQuery creds (panics without them; no CI job has them)"]
 fn cleanup_source_never_deletes_parts_an_extract_committed_during_the_load() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let Some(bq) = BqLive::from_env("aud_cleanup") else {
         panic!("no Google credential for the registry's warehouse: this cell cannot run");
     };
     let tbl = unique_name("aud_clean");
     let changes = format!("{tbl}__changes");
     let _cleanup = bq.cleanup(&[&tbl, &changes]);
-    let mut c = mysql_cdc_conn(MYSQL_CDC_URL);
+    let mut c = mysql_cdc_conn(mysql_cdc_url());
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!("CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"))
         .unwrap();
@@ -453,40 +494,48 @@ fn cleanup_source_never_deletes_parts_an_extract_committed_during_the_load() {
     }
     rig.run_ok();
 
-    // The load decides whether a run is writing just before it appends, then spends
-    // seconds in BigQuery jobs and deletes the prefix at the end. An extract that
-    // starts after that decision and commits before the delete is the race. The
-    // decision's moment is not observable from outside, so the extract's start is
-    // swept until one attempt lands after it (the load then prints no "a run is
-    // writing" note) and before the load ends.
+    // The load reads the prefix, decides whether a run is writing, spends seconds in
+    // BigQuery jobs and deletes at the end. An extract that commits after the read and
+    // before the load ends is the race. The read's moment is not observable from
+    // outside, so the extract's start is swept until one attempt lands: the load prints
+    // no "a run is writing" note, does not hold the extract's row, and ends after it.
     let mut next_id = 51;
     let mut raced = false;
-    for delay_s in [4u64, 7, 10, 13] {
+    for delay_s in [1u64, 2, 0, 3, 4] {
         let started = std::time::Instant::now();
         let load = rivet_command(&["load", "-c", cfg.to_str().unwrap()], &[])
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
             .expect("spawn rivet load");
+        let load = std::thread::spawn(move || {
+            let out = load.wait_with_output().expect("load finishes");
+            (out, started.elapsed())
+        });
         std::thread::sleep(std::time::Duration::from_secs(delay_s));
         c.query_drop(format!("INSERT INTO {tbl} VALUES ({next_id}, {next_id})"))
             .unwrap();
+        let raced_id = next_id;
         next_id += 1;
         rig.run_ok();
         let run_committed_at = started.elapsed();
-        let load_out = load.wait_with_output().expect("load finishes");
-        let load_took = started.elapsed();
+        let (load_out, load_took) = load.join().expect("the load's thread");
         let text = said(&load_out);
         assert!(
             load_out.status.success(),
             "fixture: the racing load:\n{text}"
         );
         let saw_the_run = text.contains("a run is writing");
+        let held = bq.read_bq_rows(&format!(
+            "SELECT COUNT(*) AS n FROM `{}.{}.{tbl}` WHERE id = {raced_id}",
+            bq.project, bq.dataset
+        ));
+        let loaded_the_run = held[0]["n"].as_str() != Some("0");
         eprintln!(
             "delay {delay_s}s: extract committed at {run_committed_at:?}, load ended at \
-             {load_took:?}, load saw the run: {saw_the_run}"
+             {load_took:?}, load saw the run: {saw_the_run}, load holds its row: {loaded_the_run}"
         );
-        if !saw_the_run && run_committed_at < load_took {
+        if !saw_the_run && !loaded_the_run && run_committed_at < load_took {
             raced = true;
             break;
         }
@@ -535,9 +584,10 @@ fn cleanup_source_never_deletes_parts_an_extract_committed_during_the_load() {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn mysql_cdc_a_statement_logged_insert_into_another_table_does_not_stop_capture() {
+    let (mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let tbl = unique_name("aud_stmt_ours");
     let other = unique_name("aud_stmt_other");
-    let mut c = mysql_cdc_conn(MYSQL_CDC_URL);
+    let mut c = mysql_cdc_conn(&mysql_cdc.url());
     for t in [&tbl, &other] {
         c.query_drop(format!("DROP TABLE IF EXISTS {t}")).unwrap();
         c.query_drop(format!("CREATE TABLE {t} (id INT PRIMARY KEY, v INT)"))
@@ -566,9 +616,10 @@ fn mysql_cdc_a_statement_logged_insert_into_another_table_does_not_stop_capture(
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn mysql_cdc_dropping_another_table_does_not_stop_capture() {
+    let (mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let tbl = unique_name("aud_drop_ours");
     let other = unique_name("aud_drop_other");
-    let mut c = mysql_cdc_conn(MYSQL_CDC_URL);
+    let mut c = mysql_cdc_conn(&mysql_cdc.url());
     for t in [&tbl, &other] {
         c.query_drop(format!("DROP TABLE IF EXISTS {t}")).unwrap();
         c.query_drop(format!("CREATE TABLE {t} (id INT PRIMARY KEY, v INT)"))
@@ -590,10 +641,9 @@ fn mysql_cdc_dropping_another_table_does_not_stop_capture() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_dropping_another_collection_does_not_stop_capture() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("aud_mother");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.drop_collection("t");
@@ -607,15 +657,16 @@ fn mongo_cdc_dropping_another_collection_does_not_stop_capture() {
     m.upsert_set("t", 1, "v", "a");
     rig.run_ok();
     assert!(
-        duckdb_declared_distinct_set(rig.oracle_dir(), "_id").contains("1"),
+        duckdb_declared_distinct_set(rig.duckdb_dir(), "_id").contains("1"),
         "a drop of a collection nobody captures must not stop this export's capture"
     );
 }
 
 /// Keyset over a DATETIME2(7) primary key declared microsecond `timestamp` is refused by code before any read.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_over_an_mssql_datetime2_7_key_declared_timestamp_is_refused_before_any_read() {
+    let _mssql = needs::<Mssql>();
     let table = unique_name("dt2_key");
     mssql_exec(&format!(
         "IF OBJECT_ID('dbo.{table}') IS NOT NULL DROP TABLE dbo.{table}; \
@@ -676,8 +727,9 @@ fn mssql_varchar_key_insert(table: &str, keys: &[&str]) {
 /// an `N'…'` literal compares by Unicode rules and skips keys (`'a-b' < 'ab'` in varchar,
 /// `N'a-b' > N'ab'` in nvarchar). The rig oracle grades every key against the source.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_over_an_mssql_varchar_key_reads_every_key_under_the_default_sql_collation() {
+    let _mssql = needs::<Mssql>();
     let table = unique_name("ks_vc");
     let keys: Vec<String> = (0..60)
         .flat_map(|i| [format!("x-{i:02}"), format!("x{i:02}"), format!("x'{i:02}")])
@@ -697,8 +749,9 @@ fn keyset_over_an_mssql_varchar_key_reads_every_key_under_the_default_sql_collat
 
 /// Parallel range keyset over a non-ASCII `varchar` key: the boundary ceilings seek in the key's own order.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_over_an_mssql_varchar_key_reads_every_non_ascii_key_once() {
+    let _mssql = needs::<Mssql>();
     let table = unique_name("ks_vcp");
     let keys: Vec<String> = MSSQL_HOSTILE_KEYS.iter().map(|k| k.to_string()).collect();
     mssql_varchar_key_table(&table, &keys);
@@ -714,8 +767,9 @@ fn parallel_keyset_over_an_mssql_varchar_key_reads_every_non_ascii_key_once() {
 
 /// Incremental over a non-ASCII `varchar` cursor: the saved boundary seeks in the cursor's own order.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_over_an_mssql_varchar_cursor_takes_every_later_non_ascii_key_once() {
+    let _mssql = needs::<Mssql>();
     let table = unique_name("inc_vc");
     mssql_varchar_key_table(&table, &["a".to_string(), "é'z".to_string()]);
     let _drop = MssqlTable::adopt(table.clone());
@@ -730,8 +784,9 @@ fn incremental_over_an_mssql_varchar_cursor_takes_every_later_non_ascii_key_once
 
 /// Keyset-incremental over a non-ASCII `varchar` key: the anchor seeks in the key's own order.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_incremental_over_an_mssql_varchar_key_takes_every_later_non_ascii_key_once() {
+    let _mssql = needs::<Mssql>();
     let table = unique_name("kinc_vc");
     mssql_varchar_key_table(&table, &["a".to_string(), "é'z".to_string()]);
     let _drop = MssqlTable::adopt(table.clone());
@@ -750,8 +805,9 @@ fn keyset_incremental_over_an_mssql_varchar_key_takes_every_later_non_ascii_key_
 /// Parallel keyset over a legacy `DATETIME` key for a login whose language reads dates
 /// day-first: every seek and range-bound literal must parse the same instant under any `DATEFORMAT`.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_over_an_mssql_datetime_key_reads_every_row_for_a_day_first_login() {
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
     let table = unique_name("ks_dmy");
     let login = unique_name("rivet_dmy");
     let pw = "Rivet_Passw0rd!";
@@ -795,10 +851,10 @@ fn keyset_over_an_mssql_datetime_key_reads_every_row_for_a_day_first_login() {
     let got = out
         .status
         .success()
-        .then(|| duckdb_distinct_i64_set(rig.oracle_dir(), "id"));
+        .then(|| duckdb_distinct_i64_set(rig.duckdb_dir(), "id"));
     let rows = got
         .as_ref()
-        .map_or(0, |_| duckdb_parquet_rows(rig.oracle_dir()));
+        .map_or(0, |_| duckdb_parquet_rows(rig.duckdb_dir()));
     mssql_exec(&format!("DROP TABLE dbo.{table}"));
     drop_login(&login);
     assert_eq!(got, Some((0..24).collect()), "every row:\n{said}");
@@ -808,9 +864,9 @@ fn keyset_over_an_mssql_datetime_key_reads_every_row_for_a_day_first_login() {
 /// Parallel keyset incremental over a `timestamptz` key for a role whose session zone is
 /// not UTC: the sampled bounds and the anchor must name the same instants in every session.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_incremental_on_a_timestamptz_key_reads_each_row_once_in_a_tokyo_session() {
-    require_alive(LiveService::Postgres);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let table = unique_name("aud_tzkey");
     let role = unique_name("rivet_tokyo");
     let mut c = pg_connect();
@@ -863,8 +919,9 @@ fn parallel_keyset_incremental_on_a_timestamptz_key_reads_each_row_once_in_a_tok
 
 /// Parallel keyset incremental over an MSSQL datetime key whose newest row has a sub-second part: the open-time ceiling includes it, so run 1 exports every row; a `datetime2(7)` key does so under `timestamp_ns`.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_incremental_on_an_mssql_datetime_key_exports_the_newest_row() {
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
     for (ty, base, overrides) in [
         ("DATETIME2(6)", "2024-01-01 00:00:00.5", None),
         (
@@ -897,7 +954,7 @@ fn parallel_keyset_incremental_on_an_mssql_datetime_key_exports_the_newest_row()
             rig = rig.export_line(line);
         }
         let out = rig.run_with_envs_bounded(&[], std::time::Duration::from_secs(120));
-        let rows = duckdb_parquet_rows(rig.oracle_dir());
+        let rows = duckdb_parquet_rows(rig.duckdb_dir());
         mssql_exec(&format!("DROP TABLE dbo.{table}"));
         let out = out.expect("run finishes");
         assert!(out.status.success(), "{ty}: {}", said(&out));
@@ -910,8 +967,9 @@ fn parallel_keyset_incremental_on_an_mssql_datetime_key_exports_the_newest_row()
 
 /// Parallel keyset incremental over a `datetime2(7)` key declared microsecond `timestamp` is refused by code before any read.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_incremental_on_an_mssql_datetime2_7_key_declared_timestamp_is_refused() {
+    let _mssql = needs::<Mssql>();
     let table = unique_name("ks_dt7ref");
     let values = (1..=200)
         .map(|i| {
@@ -942,8 +1000,9 @@ fn parallel_keyset_incremental_on_an_mssql_datetime2_7_key_declared_timestamp_is
 /// `rivet check` under a `db_datareader` login still reports the MSSQL row estimate: it
 /// reads the `sys.partitions` catalog, not a DMV that needs VIEW DATABASE STATE.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_check_reports_a_row_estimate_for_a_read_only_login() {
+    let _mssql = needs::<Mssql>();
     let table = unique_name("ro_est");
     let login = unique_name("rivet_ro");
     let pw = "Rivet_Passw0rd!";
@@ -996,8 +1055,9 @@ fn assert_int_decimals_delivered(rig: &Rig) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_batch_decimal_override_on_an_integer_column_keeps_its_values() {
+    let (_postgres, _duckdb) = needs::<(Postgres, DuckDb)>();
     let rig = Rig::pg_batch(&unique_name("aud_pgdec"))
         .query("SELECT 1::int8 AS v, 7::int4 AS w")
         .export_line("columns:")
@@ -1018,8 +1078,9 @@ fn pg_batch_decimal_override_on_an_integer_column_keeps_its_values() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql + duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_batch_decimal_and_uuid_overrides_on_other_wire_types_keep_their_values() {
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
     let rig = Rig::mssql_batch(&unique_name("aud_msdec"))
         .query("SELECT CAST(1 AS bigint) AS v, CAST(7 AS int) AS w")
         .export_line("columns:")
@@ -1040,8 +1101,9 @@ fn mssql_batch_decimal_and_uuid_overrides_on_other_wire_types_keep_their_values(
 
 /// A `string` override on a SQL Server int delivers the server's text of the value.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_a_string_override_on_an_int_column_is_delivered_as_the_servers_text() {
+    let _mssql = needs::<Mssql>();
     let rig = Rig::mssql_batch(&unique_name("aud_msstr"))
         .query("SELECT 1 AS id, CAST(7 AS int) AS n")
         .export_line("columns:")
@@ -1076,14 +1138,16 @@ fn pg_value_refused(label: &str, select: &str, column: &str) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_batch_time_24_00_is_refused_not_written_as_midnight() {
+    let _postgres = needs::<Postgres>();
     pg_value_refused("aud_t24", "SELECT 1 AS id, '24:00:00'::time AS t", "t");
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_batch_plain_timestamp_infinity_is_refused_not_a_panic() {
+    let _postgres = needs::<Postgres>();
     pg_value_refused(
         "aud_tsinf",
         "SELECT 1 AS id, 'infinity'::timestamp AS v",
@@ -1098,8 +1162,9 @@ fn pg_batch_plain_timestamp_infinity_is_refused_not_a_panic() {
 
 /// A `format: csv` export of a PostgreSQL temporal value chrono cannot name stops by code at the source and writes no csv part.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_csv_export_of_a_date_chrono_cannot_name_is_refused_not_written_as_an_empty_cell() {
+    let _postgres = needs::<Postgres>();
     for (label, select) in [
         ("aud_csv_dinf", "SELECT 1 AS id, 'infinity'::date AS v"),
         ("aud_csv_dfar", "SELECT 1 AS id, '300000-01-01'::date AS v"),
@@ -1132,9 +1197,9 @@ fn pg_csv_export_of_a_date_chrono_cannot_name_is_refused_not_written_as_an_empty
 
 /// A DATETIMEOFFSET's 7th fractional digit is graded at the microsecond delivery through the ledger's `today_render`, not failed for the known ns gap.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_datetimeoffset_seventh_digit_is_graded_at_todays_precision() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("aud_dto7");
     mssql_exec(&format!(
         "CREATE TABLE {table} (id INT PRIMARY KEY, t DATETIMEOFFSET(7));

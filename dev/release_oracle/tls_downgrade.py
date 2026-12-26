@@ -17,15 +17,13 @@ import time
 from pathlib import Path
 
 try:
-    from . import stand_health
-    from .core import Ledger, SkipCause, port_of, rivet
-    from .scenarios import NO_TIMEOUT, _failed, _passed, _skipped, _tcp_open, work_dir
+    from .core import Ledger, SkipCause, rivet
+    from .scenarios import NO_TIMEOUT, _failed, _passed, _skipped, work_dir
     from .cdc import _mysql, _psql, _sqlcmd
     from ..pytools import registry
 except ImportError:  # pragma: no cover - depends on how the driver is invoked
-    import stand_health  # type: ignore
-    from core import Ledger, SkipCause, port_of, rivet  # type: ignore
-    from scenarios import NO_TIMEOUT, _failed, _passed, _skipped, _tcp_open, work_dir  # type: ignore
+    from core import Ledger, SkipCause, rivet  # type: ignore
+    from scenarios import NO_TIMEOUT, _failed, _passed, _skipped, work_dir  # type: ignore
     from cdc import _mysql, _psql, _sqlcmd  # type: ignore
     import registry  # type: ignore
 
@@ -36,10 +34,10 @@ TLS_SHAPED = re.compile(r"tls|ssl|certificat|handshake|encrypt", re.IGNORECASE)
 
 # (label, stand source, rivet subcommand, cdc?)
 CASES = [
-    ("postgres cdc run", "postgres_cdc", "run", True),
+    ("postgres cdc run", "postgres-cdc", "run", True),
     ("mysql batch run", "mysql", "run", False),
     ("mysql check (pool)", "mysql", "check", False),
-    ("mysql cdc run", "mysql_cdc", "run", True),
+    ("mysql cdc run", "mysql-cdc", "run", True),
     ("mssql batch run", "mssql", "run", False),
     ("mongo batch run", "mongo", "run", False),
 ]
@@ -88,8 +86,8 @@ def _drop(src: str, url: str, table: str) -> None:
 
 def _config(src: str, url: str, table: str, out: Path, cdc: bool) -> str:
     """One export under `tls: {mode: verify-full}` — the only non-default line is the enforced mode."""
-    engine = {"postgres_cdc": "postgres", "mysql_cdc": "mysql"}.get(src, src)
-    if src == "mongo":
+    engine = registry.engine_of(src)
+    if engine == "mongo":
         # The refused handshake surfaces as a server-selection timeout, retried 3x: 3 s, not the driver's 30 s.
         url = url.rstrip("/") + "/rivet?serverSelectionTimeoutMS=3000"
     mode = "    mode: full\n"
@@ -109,15 +107,10 @@ def verify_tls_downgrade_refused(led: Ledger) -> None:
     led.phase("TLS downgrade refused (verify-full over the loopback stand)")
     work = work_dir() / f"tls_downgrade_{os.getpid()}"
     work.mkdir(parents=True, exist_ok=True)
-    for n, (label, src, cmd, cdc) in enumerate(CASES):
+    for label, src, cmd, cdc in CASES:
         scen = "tls_downgrade_refused"
-        url = registry.source(src)["url"]
-        port = port_of(url) or 0
-        if not _tcp_open("127.0.0.1", port):
-            _skipped(led, "infra", src, scen, "-", f"tls-downgrade[{label}]: {src} :{port} down", "down", cause=SkipCause.ENV,
-                     target=stand_health.tcp_target("127.0.0.1", port))
-            continue
-        table = f"tls_{os.getpid()}_{n}"
+        url = registry.stand_source(src)["url"]
+        table = registry.mint("tls")
         out = work / table
         try:
             if not _seed(src, url, table):

@@ -1,8 +1,8 @@
 [package]
 name = "rivet-cli"
-version = "0.34.0"
+version.workspace = true
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
 description = "Rivet: PostgreSQL/MySQL/SQL Server/MongoDB → Parquet/CSV (local, S3, GCS, Azure). Crate name rivet-cli; binary rivet."
@@ -24,11 +24,23 @@ path = "src/bin/rivet-mcp.rs"
 
 [dependencies]
 anyhow = "1"
-# Part-body MD5 (RustCrypto) + base64 to match GCS's `md5Hash` encoding, so
-# integrity can be verified against the object's listing metadata with no
-# download (both already in the tree transitively).
-base64 = "0.22"
-md-5 = "0.11"
+rivet-config = { workspace = true }
+rivet-core = { workspace = true }
+rivet-delivery = { workspace = true }
+rivet-env = { workspace = true }
+rivet-load = { workspace = true }
+rivet-load-bigquery = { workspace = true }
+rivet-load-clickhouse = { workspace = true }
+rivet-load-snowflake = { workspace = true }
+rivet-pipeline = { workspace = true }
+rivet-plan = { workspace = true }
+rivet-source = { workspace = true }
+rivet-source-mysql = { workspace = true }
+rivet-source-mssql = { workspace = true }
+rivet-source-oracle = { workspace = true, optional = true }
+rivet-source-pg = { workspace = true }
+rivet-source-mongo = { workspace = true }
+rivet-state = { workspace = true }
 # `canonical_extension_types` enables Arrow's canonical extension wrappers
 # (`arrow_schema::extension::{Uuid, Json}`) — see Cargo dep on `parquet`
 # below for the writer-side pairing.
@@ -39,23 +51,11 @@ md-5 = "0.11"
 # a real MySQL config lost 63 of 65 exports to it. Offsets and naive timestamps
 # rendered fine, which is why nothing else caught it.
 arrow = { version = "=59.0.0", features = ["canonical_extension_types", "chrono-tz"] }
-# Direct dep on `arrow-schema` so we can use the `extension` module — the
-# `arrow` facade re-exports `DataType` / `Field` but not the `extension`
-# submodule. Version is pinned to match `arrow`'s transitive choice.
-arrow-schema = { version = "=59.0.0", features = ["canonical_extension_types"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap-markdown = "0.1"
-csv = "1"
 env_logger = "0.11"
-aho-corasick = "1"
-libc = "0.2"
 log = "0.4"
-# Percent-encode the user/password when building a connection URL from structured
-# `host/user/password` fields, so a credential containing `/ @ : ? #` can't make
-# the URL ambiguous (which both breaks the driver AND defeats password redaction
-# — a `/` in the password used to stop the userinfo scan early and leak the tail).
-percent-encoding = "2"
 # `native-tls` feature wires the same OpenSSL-backed TLS stack the rest of
 # the workspace already vendors (see `native-tls = { ... features = ["vendored"] }`
 # above) so MySQL configs with `tls.mode: require | verify-ca | verify-full`
@@ -63,14 +63,6 @@ percent-encoding = "2"
 # crate panics at connect time with "Client had asked for TLS connection
 # but TLS support is disabled" — operator-facing panic, no recoverable error.
 mysql = { version = "28.0.4", default-features = false, features = ["minimal", "native-tls", "binlog"] }
-# MongoDB source driver (async, tokio). Bridged to the sync `Source` trait via a
-# per-source tokio runtime + `block_on`, exactly like the MSSQL/tiberius engine
-# (ADR-0011 keeps `Source` sync). Default features pull `rustls-tls` — the SAME
-# TLS stack tiberius/opendal/reqwest already link, so no second TLS tree is
-# added. `bson` is re-exported as `mongodb::bson` (no separate dep). One driver
-# crate + one wire protocol (OP_MSG) covers the whole MongoDB 4.4–8.0 range.
-mongodb = "3.9.1"
-opendal = { version = "0.55", features = ["blocking", "services-fs", "services-s3", "services-gcs", "services-azblob"] }
 # `arrow_canonical_extension_types` enables parquet-rs to emit native Parquet
 # `LogicalType::Uuid` / `LogicalType::Json` whenever an Arrow field carries the
 # corresponding `arrow.uuid` / `arrow.json` extension type metadata. Without
@@ -80,105 +72,99 @@ opendal = { version = "0.55", features = ["blocking", "services-fs", "services-s
 parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "arrow_canonical_extension_types"] }
 clap_complete = "4"
 postgres = { version = "0.19", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
-postgres-native-tls = "0.5"
-# `vendored` statically links OpenSSL on Linux so `cargo install rivet-cli` works
-# on bare systems and our cross-compiled aarch64-unknown-linux-gnu release
-# builds don't need `libssl-dev`. On macOS `native-tls` uses the system
-# `SecureTransport` framework and the `vendored` flag is a no-op — no OpenSSL
-# is ever compiled or linked there.
-native-tls = { version = "0.2", features = ["vendored"] }
-rand = "0.10"
-postgres-types = { version = "0.2", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
-bigdecimal = "0.4"
-byteorder = "1"
-uuid = "1"
-rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
-# JSON Schema generation for `rivet schema config` and the
-# `schemas/rivet.schema.json` checked-in artifact (v0.7.3 P0.1/P0.2).
-# `derive` feature gives us `#[derive(JsonSchema)]`; the `preserve_order`
-# feature keeps Config field order stable across rebuilds so the
-# generated schema diff is reviewable.
-schemars = { version = "1", features = ["preserve_order"] }
 tempfile = "3"
 tikv-jemallocator = { version = "0.7", optional = true }
-tokio = { version = "1.50.0", features = ["rt-multi-thread", "net", "time"] }
-# MSSQL / SQL Server source driver (async). Bridged to the sync `Source` trait
-# via a per-source `tokio` current-thread runtime + `block_on` (ADR-0011 keeps
-# `Source` sync). TLS backend is `vendored-openssl` (opentls → statically-linked
-# OpenSSL on EVERY platform), chosen over the two alternatives for concrete
-# reasons:
-#   - NOT `rustls`: pulls rustls 0.21 → rustls-webpki 0.101, whose CA
-#     name-constraint / CRL advisories (RUSTSEC-2026-0098/0099/0104) have no fix
-#     (no newer tiberius). vendored-openssl keeps that tree out entirely.
-#   - NOT `native-tls`: on macOS that resolves to SecureTransport, which cannot
-#     complete SQL Server 2022's TDS-wrapped TLS handshake (server closes the
-#     connection mid-handshake even with `trust_cert`); OpenSSL handshakes fine
-#     on macOS and Linux alike. (PG/MySQL use native-tls, but their servers
-#     don't hit this SecureTransport limitation.)
-# The MSSQL TLS config API (`trust_cert`/`trust_cert_ca`/`encryption`) is
-# backend-agnostic, so no source change is needed for the switch.
-tiberius = { version = "0.13", default-features = false, features = ["tds73", "chrono", "vendored-openssl"] }
-# Oracle Database: Oracle's own pure-Rust thin driver (no Instant Client, so no
-# end-user-agreement licence to bundle). Beta — pinned exactly; see
-# dev/research/oracle-source.md. Behind the `oracle` feature (on by default).
-oracledb = { version = "=26.0.0-beta.4", optional = true }
 # Only to choose rustls' process-wide crypto provider before the Oracle driver
-# builds its TLS config: the driver brings aws-lc-rs, reqwest brings ring.
+# builds its TLS config: the driver brings aws-lc-rs, rivet uses ring.
 rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }
-# `compat` bridges a tokio `TcpStream` to the `futures-io` traits tiberius'
-# `Client::connect` expects.
-tokio-util = { version = "0.7", features = ["compat"] }
-# `TryStreamExt` to consume tiberius' `QueryStream` row-by-row in the MSSQL
-# export, so a chunk streams in `batch_size`-row batches instead of
-# materialising whole — bounds RSS independent of `chunk_size`. Same 0.3.x
-# tiberius already pulls in.
-futures-util = "0.3"
-# RS256 signing for the Google service-account (`jwt-bearer`) token grant —
-# `src/gcp_auth.rs`. Chosen because it is ALREADY in the tree and
-# already compiled: `reqsign` (a direct dependency, right below) pulls
-# jsonwebtoken 9 for its own Google signer, so naming it here adds zero crates,
-# zero build time and zero new audit surface. `rsa` + `sha2` would have been the
-# same tree from a different angle; `ring` alone would mean hand-rolling the JWT
-# framing this crate gets for free. Version tracks reqsign's — a resolution to
-# two majors would duplicate the crate, which the offline lock guard would show.
-jsonwebtoken = "9"
-reqsign = "0.16"
-# Single reqwest version (0.12) shared with the one reqsign 0.16 / opendal pull
-# in. Keeping one HTTP+TLS stack avoids duplicating rustls / hyper / h2 in the
-# release binary. `rustls-tls` is selected explicitly so it matches the TLS
-# backend opendal already links.
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 bytes = "1"
 xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
-indicatif = "0.18"
-console = "0.16"
-atoi = "3"
-simdutf8 = "0.1"
-zeroize = "1"
-# Snowflake key-pair auth (`src/load/snowflake_rest.rs`): the public key's SHA-256
+# Snowflake key-pair auth (`crates/rivet-load-snowflake/src/snowflake_rest.rs`): the public key's SHA-256
 # fingerprint goes into the JWT `iss`. Both crates are already in the tree via `reqsign`.
 # The same two also VERIFY the RS256 signatures of the unit tests (an independent oracle).
-rsa = { version = "0.9", features = ["pem"] }
-sha2 = { version = "0.10", features = ["oid"] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-mach2 = "0.6"
+[workspace]
+members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-env", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-pipeline", "crates/rivet-plan", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-mysql", "crates/rivet-source-oracle", "crates/rivet-source-pg", "crates/rivet-source-mongo", "crates/rivet-state", "tests/scenarios"]
+default-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-env", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-pipeline", "crates/rivet-plan", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-mysql", "crates/rivet-source-oracle", "crates/rivet-source-pg", "crates/rivet-source-mongo", "crates/rivet-state", "tests/scenarios"]
+
+[workspace.package]
+version = "0.34.0"
+
+[workspace.dependencies]
+rivet-config = { package = "rivet-cli-config", path = "crates/rivet-config", version = "=0.34.0" }
+rivet-core = { package = "rivet-cli-core", path = "crates/rivet-core", version = "=0.34.0" }
+rivet-delivery = { package = "rivet-cli-delivery", path = "crates/rivet-delivery", version = "=0.34.0" }
+rivet-env = { package = "rivet-cli-env", path = "crates/rivet-env", version = "=0.34.0" }
+rivet-load = { package = "rivet-cli-load", path = "crates/rivet-load", version = "=0.34.0" }
+rivet-load-bigquery = { package = "rivet-cli-load-bigquery", path = "crates/rivet-load-bigquery", version = "=0.34.0" }
+rivet-load-clickhouse = { package = "rivet-cli-load-clickhouse", path = "crates/rivet-load-clickhouse", version = "=0.34.0" }
+rivet-load-snowflake = { package = "rivet-cli-load-snowflake", path = "crates/rivet-load-snowflake", version = "=0.34.0" }
+rivet-pipeline = { package = "rivet-cli-pipeline", path = "crates/rivet-pipeline", version = "=0.34.0" }
+rivet-plan = { package = "rivet-cli-plan", path = "crates/rivet-plan", version = "=0.34.0" }
+rivet-source = { package = "rivet-cli-source", path = "crates/rivet-source", version = "=0.34.0" }
+rivet-source-mongo = { package = "rivet-cli-source-mongo", path = "crates/rivet-source-mongo", version = "=0.34.0" }
+rivet-source-mssql = { package = "rivet-cli-source-mssql", path = "crates/rivet-source-mssql", version = "=0.34.0" }
+rivet-source-mysql = { package = "rivet-cli-source-mysql", path = "crates/rivet-source-mysql", version = "=0.34.0" }
+rivet-source-oracle = { package = "rivet-cli-source-oracle", path = "crates/rivet-source-oracle", version = "=0.34.0" }
+rivet-source-pg = { package = "rivet-cli-source-pg", path = "crates/rivet-source-pg", version = "=0.34.0" }
+rivet-state = { package = "rivet-cli-state", path = "crates/rivet-state", version = "=0.34.0" }
+
+# The crate layers of ADR-0044, lowest first: a crate name or a glob for a family, and the layers its crates may depend on.
+# `python3 -m dev.pytools.layer_bans --write` generates the rows of deny.toml that refuse every other edge.
+[workspace.metadata.layers]
+rivet-cli-env = []
+rivet-cli-core = ["rivet-cli-env"]
+rivet-cli-config = ["rivet-cli-env", "rivet-cli-core"]
+rivet-cli-state = ["rivet-cli-env", "rivet-cli-core", "rivet-cli-config"]
+rivet-cli-delivery = ["rivet-cli-env", "rivet-cli-core", "rivet-cli-config", "rivet-cli-state"]
+rivet-cli-source = ["rivet-cli-env", "rivet-cli-core", "rivet-cli-config"]
+"rivet-cli-source-*" = ["rivet-cli-env", "rivet-cli-core", "rivet-cli-config", "rivet-cli-source"]
+rivet-cli-load = ["rivet-cli-env", "rivet-cli-core", "rivet-cli-config", "rivet-cli-state", "rivet-cli-delivery", "rivet-cli-source"]
+"rivet-cli-load-*" = ["rivet-cli-env", "rivet-cli-core", "rivet-cli-config", "rivet-cli-source", "rivet-cli-load"]
+rivet-cli-plan = ["rivet-cli-env", "rivet-cli-core", "rivet-cli-config", "rivet-cli-state", "rivet-cli-delivery", "rivet-cli-source", "rivet-cli-load"]
+rivet-cli-pipeline = ["rivet-cli-env", "rivet-cli-core", "rivet-cli-config", "rivet-cli-state", "rivet-cli-source", "rivet-cli-delivery", "rivet-cli-load", "rivet-cli-plan"]
+rivet-cli = ["*"]
+rivet-scenarios = ["rivet-cli"]
 
 [dev-dependencies]
+arrow-schema = { version = "=59.0.0", features = ["canonical_extension_types"] }
+uuid = "1"
+rusqlite = { version = "0.41", features = ["bundled"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls"] }
+oracledb = "=26.0.0-beta.7"
+simdutf8 = "0.1"
+atoi = "3"
+rivet-config = { workspace = true, features = ["testkit"] }
+rivet-core = { workspace = true, features = ["testkit"] }
+rivet-delivery = { workspace = true, features = ["testkit"] }
+rivet-env = { workspace = true, features = ["testkit"] }
+rivet-load = { workspace = true, features = ["testkit"] }
+rivet-load-bigquery = { workspace = true, features = ["testkit"] }
+rivet-load-clickhouse = { workspace = true, features = ["testkit"] }
+rivet-load-snowflake = { workspace = true, features = ["testkit"] }
+rivet-pipeline = { workspace = true, features = ["testkit"] }
+rivet-plan = { workspace = true, features = ["testkit"] }
+rivet-source = { workspace = true, features = ["testkit"] }
+rivet-source-mysql = { workspace = true, features = ["testkit"] }
+rivet-source-pg = { workspace = true, features = ["testkit"] }
+rivet-state = { workspace = true, features = ["testkit"] }
+rivet-scenarios = { path = "tests/scenarios" }
+reqsign = { version = "0.21", default-features = false, features = ["google"] }
+percent-encoding = "2"
 # Used by tests/offline/mutation_gate_config.rs to compile the mutation gate's own
 # exclusion patterns and prove none of them is over-broad. Already in the tree
 # transitively; pinned here so the guard cannot silently lose its engine.
 regex = "1"
-syn = { version = "2", features = ["full", "visit", "visit-mut"] }
+shlex = "2"
+syn = { version = "3", features = ["full", "visit", "visit-mut"] }
 proc-macro2 = "1"
 csv = "1"
 serde_json = "1"
 serde_yaml_ng = "0.10"
 openssl = "0.10"
-flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 criterion = { version = "0.8", features = ["html_reports"] }
 # OPT-3: property-based type round-trip (tests/type_roundtrip/property.rs).
 proptest = "1"
@@ -189,10 +175,10 @@ tiberius = { version = "0.13", default-features = false, features = ["tds73", "c
 tokio = { version = "1.50.0", features = ["rt-multi-thread", "net", "time", "test-util"] }
 tokio-util = { version = "0.7", features = ["compat"] }
 # MongoDB live-test helper (tests/common/mongo.rs) seeds fixtures + drives
-# transactions through the async driver directly — same crate the lib uses.
+# transactions through the async driver directly — same crate rivet-source-mongo uses.
 mongodb = "3.9.1"
 futures-util = "0.3"
-mysql_common = { version = "0.37", default-features = false, features = ["binlog"] }
+rustix = { version = "1.1", default-features = false, features = ["std", "process", "system", "time"] }
 
 [patch.crates-io]
 mysql_common = { git = "https://github.com/rivet-lab/rust_mysql_common", rev = "a660b506c230efe91a31d0421e11c7f373533df9" }
@@ -212,9 +198,9 @@ harness = false
 default = ["jemalloc", "oracle"]
 jemalloc = ["tikv-jemallocator"]
 # The Oracle Database source (`source.type: oracle`).
-oracle = ["dep:oracledb", "dep:rustls"]
+oracle = ["dep:rivet-source-oracle", "dep:rustls", "rivet-core/oracle"]
 # Seeded-defect switches read from RIVET_SEED; never built for a release.
-seeded = []
+seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-delivery/seeded", "rivet-load/seeded", "rivet-load-bigquery/seeded", "rivet-load-clickhouse/seeded", "rivet-load-snowflake/seeded", "rivet-pipeline/seeded", "rivet-plan/seeded", "rivet-source/seeded", "rivet-source-mssql/seeded", "rivet-source-mysql/seeded", "rivet-source-oracle?/seeded", "rivet-source-pg/seeded", "rivet-source-mongo/seeded", "rivet-state/seeded"]
 # Exposes `rivet::fuzz` — thin, panic-only entry points into the untrusted-input
 # parsers (config YAML, the PostgreSQL `test_decoding` text decoder, the MongoDB
 # resume-token BSON decoder) for the cargo-fuzz targets in `fuzz/`. Off by
@@ -223,16 +209,17 @@ fuzzing = []
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
+unsafe_code = "deny"
 
 [lints.clippy]
-unwrap_used = "allow"
-expect_used = "allow"
-as_conversions = "allow"
-wildcard_enum_match_arm = "allow"
-dbg_macro = "allow"
-todo = "allow"
-unimplemented = "allow"
-undocumented_unsafe_blocks = "allow"
+unwrap_used = "deny"
+expect_used = "deny"
+as_conversions = "deny"
+wildcard_enum_match_arm = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+undocumented_unsafe_blocks = "deny"
 
 [profile.release]
 strip = true
@@ -245,6 +232,10 @@ codegen-units = 1
 # Costs ~+28% binary size (~14.6 -> ~18.8 MB) — the size-optimised `z` profile
 # is kept below as `release-min` for the distributable artifact.
 opt-level = 3
+overflow-checks = true
+
+[profile.release.package."*"]
+overflow-checks = false
 
 # Size-optimised profile for distributable artifacts. Use with:
 #   cargo build --profile release-min --bin rivet
@@ -264,3 +255,9 @@ inherits = "release"
 strip = false
 debug = true
 overflow-checks = false
+
+[profile.local]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true

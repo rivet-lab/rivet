@@ -3,6 +3,7 @@
 //! database formats its own values), and a self-dropping table guard.
 
 use super::env::ORACLE_URL;
+use rivet::config::SourceType;
 
 fn ora<T>(r: Result<T, oracledb::Error>, what: &str) -> T {
     r.unwrap_or_else(|e| panic!("oracle {what}: {e:?}"))
@@ -15,6 +16,7 @@ pub fn ora_conn() -> oracledb::Connection {
 
 /// A connection for `url` (`oracle://user:pass@host:port/service`), session pinned to UTC.
 pub fn ora_conn_to(url: &str) -> oracledb::Connection {
+    super::drove(SourceType::Oracle);
     let rest = url.strip_prefix("oracle://").unwrap();
     let (cred, target) = rest.split_once('@').unwrap();
     let (user, pass) = cred.split_once(':').unwrap();
@@ -24,6 +26,10 @@ pub fn ora_conn_to(url: &str) -> oracledb::Connection {
             .set_connect_string(target),
         "config",
     );
+    #[expect(
+        deprecated,
+        reason = "one crypto provider for every engine; ring stays"
+    )]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let conn = ora(oracledb::connect(cfg), "connect");
     ora(
@@ -35,6 +41,7 @@ pub fn ora_conn_to(url: &str) -> oracledb::Connection {
 
 /// A connection as the stand's `SYSTEM` user (password `rivet`), for grants and session kills.
 pub fn ora_system_conn() -> oracledb::Connection {
+    super::drove(SourceType::Oracle);
     let target = ORACLE_URL.split_once('@').unwrap().1;
     let cfg = ora(
         oracledb::Config::default()
@@ -42,13 +49,19 @@ pub fn ora_system_conn() -> oracledb::Connection {
             .set_connect_string(target),
         "config",
     );
+    #[expect(
+        deprecated,
+        reason = "one crypto provider for every engine; ring stays"
+    )]
     let _ = rustls::crypto::ring::default_provider().install_default();
     ora(oracledb::connect(cfg), "connect as system")
 }
 
-/// Run one statement as `SYSTEM`.
+/// Run one statement as `SYSTEM` and commit.
 pub fn ora_system_exec(sql: &str) {
-    ora(ora_system_conn().execute(sql, &[]), sql);
+    let conn = ora_system_conn();
+    ora(conn.execute(sql, &[]), sql);
+    ora(conn.commit(), "commit");
 }
 
 /// Run one statement (DDL or DML) and commit.
@@ -108,6 +121,11 @@ impl OracleTable {
         Self(name, url.to_string())
     }
 
+    /// Wrap a table already made on the stand database under `name` in the drop guard.
+    pub fn adopt(name: String) -> Self {
+        Self(name, ORACLE_URL.to_string())
+    }
+
     /// Create a table whose catalog name is exactly `name` (quoted, so a mixed case survives); `name()` returns it quoted.
     pub fn create_exact(name: &str, columns: &str) -> Self {
         let quoted = format!("\"{name}\"");
@@ -146,7 +164,7 @@ pub fn seed_oracle_numeric_table(rows: i64) -> OracleTable {
 pub struct OracleLogonUser(String);
 
 impl OracleLogonUser {
-    const PASSWORD: &'static str = "Odd_passw0rd1";
+    pub const PASSWORD: &'static str = "Odd_passw0rd1";
 
     pub fn create(prefix: &str, table: &str, logon_body: &str) -> Self {
         let name = super::unique_name(prefix).to_uppercase();
@@ -163,6 +181,11 @@ impl OracleLogonUser {
             user.0
         ));
         user
+    }
+
+    /// The user's name as the catalog holds it.
+    pub fn name(&self) -> &str {
+        &self.0
     }
 
     pub fn url(&self) -> String {

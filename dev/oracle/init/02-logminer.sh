@@ -8,6 +8,8 @@ sqlplus -s / as sysdba <<'SQL'
 WHENEVER SQLERROR EXIT FAILURE
 ALTER SYSTEM SET log_archive_dest_1 = 'LOCATION=/opt/oracle/oradata/archive' SCOPE = BOTH;
 ALTER SYSTEM SET processes = 1000 SCOPE = SPFILE;
+ALTER SYSTEM SET sga_max_size = 1G SCOPE = SPFILE;
+ALTER SYSTEM SET sga_target = 1G SCOPE = SPFILE;
 SHUTDOWN IMMEDIATE
 STARTUP MOUNT
 ALTER DATABASE ARCHIVELOG;
@@ -25,5 +27,6 @@ GRANT SELECT ON v_$logfile TO c##rivetcdc CONTAINER = ALL;
 GRANT SELECT ON v_$logmnr_contents TO c##rivetcdc CONTAINER = ALL;
 GRANT SELECT ON v_$logmnr_logs TO c##rivetcdc CONTAINER = ALL;
 GRANT SELECT ON v_$transaction TO c##rivetcdc CONTAINER = ALL;
+GRANT SELECT ON v_$pdb_incarnation TO c##rivetcdc CONTAINER = ALL;
 EXIT
 SQL

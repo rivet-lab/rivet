@@ -20,8 +20,8 @@ cargo-mutants can produce:
 
      A SITE is `(file, function)`, not the bare function name. Keying on the
      name alone re-opened the hole from the other side: `"replace density_probe
-     with"` matches `src/init/mysql.rs::density_probe` AND
-     `src/init/postgres.rs::density_probe`, and the check printed a contented
+     with"` matches `crates/rivet-source-mysql/src/mysql/init.rs::density_probe` AND
+     `crates/rivet-source-pg/src/source/postgres/init.rs::density_probe`, and the check printed a contented
      `ok  2 mutant(s) in density_probe` — one function, said the set, because
      the path had been thrown away. There it is the intended triage; the next
      bare free-function name that recurs across engine modules would un-grade
@@ -32,7 +32,7 @@ cargo-mutants can produce:
 
      A declaration NAMES ITS FILES. Declaring only "this one may span sites"
      re-opened the hole a third time, from the growth direction: the reason text
-     argued about `src/init/mysql.rs` and `src/init/postgres.rs` while the
+     argued about `crates/rivet-source-mysql/src/mysql/init.rs` and `crates/rivet-source-pg/src/source/postgres/init.rs` while the
      membership test was the bare `len(sites) > 1`, so when a THIRD engine grew
      a `density_probe` the checker printed `ok  4 mutant(s) in density_probe
      across 4 declared sites` — four mutants un-graded under a triage argument
@@ -81,7 +81,7 @@ def site_of(name: str) -> tuple[str, str]:
 
     `function_of` alone is not an identity — the tree has same-named free
     functions in sibling engine modules (`density_probe` in both
-    `src/init/mysql.rs` and `src/init/postgres.rs`), and an exclusion that
+    `crates/rivet-source-mysql/src/mysql/init.rs` and `crates/rivet-source-pg/src/source/postgres/init.rs`), and an exclusion that
     reaches both looks single-function to a set keyed on the name.
     """
     return (name.split(":", 1)[0], function_of(name))
@@ -111,16 +111,16 @@ class MultiSite:
 # about nothing, the dead-exclusion defect in a different costume.
 MULTI_SITE_OK: dict[str, MultiSite] = {
     "replace density_probe with": MultiSite(
-        files=frozenset({"src/init/mysql.rs", "src/init/postgres.rs"}),
+        files=frozenset({"crates/rivet-source-mysql/src/mysql/init.rs", "crates/rivet-source-pg/src/source/postgres/init.rs"}),
         reason=(
-            "one function per engine — src/init/mysql.rs and src/init/postgres.rs each "
+            "one function per engine — crates/rivet-source-mysql/src/mysql/init.rs and crates/rivet-source-pg/src/source/postgres/init.rs each "
             "define `density_probe`, and the triage argument (takes a live connection, "
             "unkillable offline, decisions extracted into unit-tested helpers, glue "
             "live-guarded) is the same for both. Named in the .cargo/mutants.toml comment."
         ),
     ),
     "delete ! in density_probe": MultiSite(
-        files=frozenset({"src/init/mysql.rs", "src/init/postgres.rs"}),
+        files=frozenset({"crates/rivet-source-mysql/src/mysql/init.rs", "crates/rivet-source-pg/src/source/postgres/init.rs"}),
         reason=(
             "same two per-engine `density_probe` bodies as the entry above; the `!` each "
             "one negates is inside the same live-only glue."
@@ -259,25 +259,25 @@ def grade(
 
 _SELFTEST_CORPUS = [
     # The real shape this check was blind to: one function name, two files.
-    "src/init/mysql.rs:136:1: replace density_probe with None",
-    "src/init/postgres.rs:193:1: replace density_probe with None",
+    "crates/rivet-source-mysql/src/mysql/init.rs:136:1: replace density_probe with None",
+    "crates/rivet-source-pg/src/source/postgres/init.rs:193:1: replace density_probe with None",
     # A single-site entry, the ordinary case.
-    "src/manifest.rs:10:5: replace * with + in compute_part_checksums",
-    "src/manifest.rs:12:5: replace * with / in compute_part_checksums",
+    "crates/rivet-delivery/src/manifest.rs:10:5: replace * with + in compute_part_checksums",
+    "crates/rivet-delivery/src/manifest.rs:12:5: replace * with / in compute_part_checksums",
     # The prefix case that motivated the original check.
     "src/preflight/mod.rs:1:1: replace == with != in check",
-    "src/quality.rs:2:2: replace == with != in check_null_ratios",
+    "crates/rivet-config/src/quality.rs:2:2: replace == with != in check_null_ratios",
 ]
 
 
 # The same corpus after a THIRD engine grows a `density_probe` — the growth the
 # bare `len(sites) > 1` membership test could not see.
 _SELFTEST_CORPUS_NEW_ENGINE = _SELFTEST_CORPUS + [
-    "src/init/mssql.rs:99:1: replace density_probe with None",
+    "crates/rivet-source-mssql/src/mssql/init.rs:99:1: replace density_probe with None",
 ]
 
 _DENSITY_TWO = MultiSite(
-    files=frozenset({"src/init/mysql.rs", "src/init/postgres.rs"}),
+    files=frozenset({"crates/rivet-source-mysql/src/mysql/init.rs", "crates/rivet-source-pg/src/source/postgres/init.rs"}),
     reason="declared for the two engines the argument was written about",
 )
 
@@ -294,7 +294,7 @@ def self_test() -> int:
     two_files = ["replace density_probe with"]
     errs, oks = grade(two_files, _SELFTEST_CORPUS, multi_site_ok={})
     assert errs and "DIFFERENT FILES" in errs[0], (errs, oks)
-    assert "src/init/mysql.rs" in errs[0] and "src/init/postgres.rs" in errs[0], errs
+    assert "crates/rivet-source-mysql/src/mysql/init.rs" in errs[0] and "crates/rivet-source-pg/src/source/postgres/init.rs" in errs[0], errs
 
     errs, oks = grade(
         two_files, _SELFTEST_CORPUS, multi_site_ok={"replace density_probe with": _DENSITY_TWO}
@@ -311,11 +311,11 @@ def self_test() -> int:
         multi_site_ok={"replace density_probe with": _DENSITY_TWO},
     )
     assert errs and "does NOT name" in errs[0], (errs, oks)
-    assert "src/init/mssql.rs" in errs[0], errs
+    assert "crates/rivet-source-mssql/src/mssql/init.rs" in errs[0], errs
     assert not oks, oks
 
     errs, oks = grade(["replace \\* with .* in compute_part_checksums"], _SELFTEST_CORPUS, multi_site_ok={})
-    assert not errs and "src/manifest.rs::compute_part_checksums" in oks[0], (errs, oks)
+    assert not errs and "crates/rivet-delivery/src/manifest.rs::compute_part_checksums" in oks[0], (errs, oks)
 
     errs, _ = grade(["replace == with != in check"], _SELFTEST_CORPUS, multi_site_ok={})
     assert errs and "different functions" in errs[0], errs
@@ -333,7 +333,7 @@ def self_test() -> int:
         _SELFTEST_CORPUS,
         multi_site_ok={
             "replace \\* with \\+ in compute_part_checksums": MultiSite(
-                files=frozenset({"src/manifest.rs", "src/other.rs"}), reason="r"
+                files=frozenset({"crates/rivet-delivery/src/manifest.rs", "src/other.rs"}), reason="r"
             )
         },
     )
@@ -343,7 +343,7 @@ def self_test() -> int:
         _SELFTEST_CORPUS,
         multi_site_ok={
             "replace density_probe with": MultiSite(
-                files=frozenset({"src/init/mysql.rs", "src/init/postgres.rs", "src/init/gone.rs"}),
+                files=frozenset({"crates/rivet-source-mysql/src/mysql/init.rs", "crates/rivet-source-pg/src/source/postgres/init.rs", "src/init/gone.rs"}),
                 reason="r",
             )
         },

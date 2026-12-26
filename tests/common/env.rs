@@ -1,14 +1,9 @@
-//! Live-service endpoints and reachability gate.
-//!
-//! Every constant in this file mirrors `docker-compose.yaml`.  Tests that need
-//! a live service call `require_alive(LiveService::Foo)` at the top; if the
-//! stack is down they fail fast with an actionable message rather than waiting
-//! for a driver timeout.
+//! Live-service endpoints: the DSNs and logins of the stand entries, mirrored from `docker-compose.yaml`; a cell declares what it needs through `need::needs`.
 
 #![allow(dead_code)]
 
-use std::net::TcpStream;
-use std::time::Duration;
+use super::{need, stand};
+use rivet::config::SourceType;
 
 // ─── Live service endpoints (match docker-compose.yaml) ────────────────────
 
@@ -18,6 +13,12 @@ pub const POSTGRES_USER: &str = "rivet";
 pub const POSTGRES_PASSWORD: &str = "rivet";
 pub const POSTGRES_DB: &str = "rivet";
 pub const POSTGRES_URL: &str = "postgresql://rivet:rivet@127.0.0.1:5432/rivet";
+
+/// [`POSTGRES_URL`], recorded as the cell driving Postgres.
+pub fn postgres_url() -> &'static str {
+    super::drove(SourceType::Postgres);
+    POSTGRES_URL
+}
 
 /// A spelling of 127.0.0.1 that rivet reads as a remote host and every resolver maps back to it.
 pub const REMOTE_SPELLING_OF_LOOPBACK: &str = "127.1";
@@ -36,51 +37,61 @@ pub fn remote_spelling_of_loopback(url: &str) -> String {
 /// Optional: tests using it SKIP when the stand is down (see `pg_modern_alive`).
 pub const POSTGRES_MODERN_URL: &str = "postgresql://rivet:rivet@127.0.0.1:5518/rivet";
 
-/// Is the optional PG 17+ stand reachable? Unlike [`require_alive`], a missing
-/// stand is not a failure — `dev/stand` is opt-in (`make stand-up`), so a test
-/// that needs a modern catalog reports SKIPPED instead of failing a developer
-/// who only brought up the main stack.
+/// Whether the opt-in PG 18 stand is up: a closed port skips, a stranger or an unanswered port panics naming it.
 pub fn pg_modern_alive() -> bool {
-    tcp_alive("127.0.0.1", 5518, Duration::from_millis(500))
+    need::opt_in_alive(stand::stand(), "pg18-batch")
 }
-
-/// Same Postgres as `POSTGRES_URL` but routed through Toxiproxy on :15432.
-/// Use this for retry / chaos tests that need to inject latency, timeouts or
-/// RST mid-connection.
-pub const POSTGRES_TOXI_URL: &str = "postgresql://rivet:rivet@127.0.0.1:15432/rivet";
-
-/// The Postgres STATE ledger (`postgres-state`, :5433) through Toxiproxy on
-/// :15433. `rivet load --pool N` never touches the source — every worker opens
-/// its own connection to the LEDGER — so the ledger is the only link a pooled
-/// load can be throttled or dropped on.
-pub const POSTGRES_STATE_TOXI_URL: &str = "postgresql://rivet:rivet@127.0.0.1:15433/rivet_state";
-
-/// [`POSTGRES_STATE_TOXI_URL`], or `RIVET_TEST_STATE_TOXI_URL` when the release gate points
-/// the ledger at its own per-run database.
-pub fn postgres_state_toxi_url() -> String {
-    std::env::var("RIVET_TEST_STATE_TOXI_URL")
-        .unwrap_or_else(|_| POSTGRES_STATE_TOXI_URL.to_string())
-}
-
-/// pgBouncer in transaction mode with pool_size=1, port :6432.
-/// Opt in: docker compose --profile pool up -d pgbouncer
-pub const PGBOUNCER_URL: &str = "postgresql://rivet:rivet@127.0.0.1:6432/rivet";
 
 pub const MYSQL_URL: &str = "mysql://rivet:rivet@127.0.0.1:3306/rivet";
-pub const MYSQL_TOXI_URL: &str = "mysql://rivet:rivet@127.0.0.1:13306/rivet";
 
-/// SQL Server (`service: mssql`, port :1433). The `sa` login + dev password
-/// match `docker-compose.yaml`; the `rivet` database is seeded by
-/// `dev/mssql/init.sql` (piped through sqlcmd by the live-test setup).
+/// SQL Server (`service: mssql`, port :1433), the `rivet` database seeded by `seeds/mssql.sql`.
 pub const MSSQL_URL: &str = "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1433/rivet";
 
-/// CDC-configured engines (`cdc` profile) — separate instances with logical WAL
-/// (PostgreSQL), a REPLICATION grant (MySQL) and the SQL Server Agent, so the CDC
-/// server-side config never touches the shared source services. Ports are the
-/// shared port + 1. Brought up with `docker compose --profile cdc up -d`.
-pub const POSTGRES_CDC_URL: &str = "postgresql://rivet:rivet@127.0.0.1:5434/rivet";
-pub const MYSQL_CDC_URL: &str = "mysql://rivet:rivet@127.0.0.1:3307/rivet";
-pub const MSSQL_CDC_URL: &str = "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1434/rivet";
+/// The CDC-configured engines (`cdc` profile), their URLs read from the stand registry entries of `postgres-cdc`, `mysql-cdc`, `mssql-cdc`.
+pub fn postgres_cdc_url() -> &'static str {
+    super::drove(SourceType::Postgres);
+    static URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    URL.get_or_init(|| stand_url("postgres-cdc"))
+}
+pub fn mysql_cdc_url() -> &'static str {
+    super::drove(SourceType::Mysql);
+    static URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    URL.get_or_init(|| stand_url("mysql-cdc"))
+}
+pub fn mssql_cdc_url() -> &'static str {
+    super::drove(SourceType::Mssql);
+    static URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    URL.get_or_init(|| stand_url("mssql-cdc"))
+}
+
+/// The DSN of the compose service `service`, with its env override applied.
+fn stand_url(service: &str) -> String {
+    match stand::stand().entry(service).map(|e| e.url()) {
+        Ok(Some(url)) => url,
+        Ok(None) => panic!("{service}: the stand entry carries no dsn"),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// The login of the compose service `service`: the text between `://` and `@` of its DSN.
+fn login_of(service: &str) -> String {
+    let url = stand_url(service);
+    let rest = url.split_once("://").map_or(url.as_str(), |(_, r)| r);
+    rest.rsplit_once('@').map_or_else(
+        || panic!("{service}: the stand dsn has no login"),
+        |(login, _)| login.to_string(),
+    )
+}
+
+/// The DSN of the compose service `service` logged in as `login`, an account the stand serves besides the entry's own.
+fn stand_url_with_login(service: &str, login: &str) -> String {
+    let url = stand_url(service);
+    let Some((scheme, rest)) = url.split_once("://") else {
+        panic!("{service}: the stand dsn has no scheme");
+    };
+    let host = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+    format!("{scheme}://{login}@{host}")
+}
 
 /// The `cdc-standby` profile (`python3 -m dev.pytools.cdc_stand standby`): a PostgreSQL 16
 /// primary and its streaming replica, which [`crate::common::Rig::pg_cdc_standby`] captures from.
@@ -109,26 +120,20 @@ pub const PROXYSQL_URL: &str = "mysql://rivet:rivet@127.0.0.1:6033/rivet";
 /// MySQL whose server time zone is `+03:00` (`mysql-tz`, :3397). Opt in: `docker compose --profile tz up -d proxysql-tz`.
 pub const MYSQL_TZ_URL: &str = "mysql://rivet:rivet@127.0.0.1:3397/rivet";
 
-/// MySQL CDC server only the `RESET MASTER` cells use (`mysql-reset`, :3317), gtid OFF.
-pub const MYSQL_RESET_URL: &str = "mysql://rivet:rivet@127.0.0.1:3317/rivet";
+/// MySQL CDC server only the `RESET MASTER` cells use (`mysql-reset`), gtid OFF, as the `mysql` entry's login.
+pub fn mysql_reset_url() -> &'static str {
+    static URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    URL.get_or_init(|| stand_url_with_login("mysql-reset", &login_of("mysql")))
+}
 
-/// Root on [`MYSQL_RESET_URL`]'s server, for `RESET MASTER` and `FLUSH BINARY LOGS`.
-pub const MYSQL_RESET_ROOT_URL: &str = "mysql://root:rivet@127.0.0.1:3317/rivet";
+/// Root on [`mysql_reset_url`]'s server, for `RESET MASTER` and `FLUSH BINARY LOGS`.
+pub fn mysql_reset_root_url() -> &'static str {
+    static URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    URL.get_or_init(|| stand_url("mysql-reset"))
+}
 
 /// ProxySQL in front of `mysql-tz` that answers every `SET time_zone` with OK and never forwards it (`proxysql-tz`, :6097).
 pub const PROXYSQL_TZ_URL: &str = "mysql://rivet:rivet@127.0.0.1:6097/rivet";
-
-/// Standalone Mongo (`mongo` service :27017) routed through Toxiproxy on :27019 —
-/// for retry / fault-injection tests. Seed via the direct :27017 driver
-/// (`MongoTest::connect(27017, …)`); point rivet at this URL so its reads cross
-/// the proxy and can be cut / delayed mid-scan. Proxy is created on demand with
-/// `ensure_toxi_proxy("mongo", 27019, "mongo:27017")`.
-pub fn mongo_toxi_url(db: &str) -> String {
-    // serverSelectionTimeoutMS bounds how long a connect waits on a dead upstream
-    // (the `..._fails_cleanly..` test) — 5s is well above the ~600ms mid-scan
-    // outage window the recovery test needs to survive.
-    format!("mongodb://127.0.0.1:27019/{db}?directConnection=true&serverSelectionTimeoutMS=5000")
-}
 
 /// Base URLs for the Rig's Mongo constructors. Batch tests override the db via
 /// `.source_url(&MongoTest::url(PORT, &db))` (each uses a unique db); the replica
@@ -138,52 +143,65 @@ pub const ORACLE_URL: &str = "oracle://rivet:rivet@127.0.0.1:1521/FREEPDB1";
 /// The `rivet` user in LATIN1PDB, the stand's WE8ISO8859P1 database in the `oracle-latin1` service;
 /// `RIVET_TEST_ORACLE_LATIN1_URL` points it elsewhere.
 pub fn oracle_latin1_url() -> String {
-    std::env::var("RIVET_TEST_ORACLE_LATIN1_URL")
-        .unwrap_or_else(|_| "oracle://rivet:rivet@127.0.0.1:1531/LATIN1PDB".to_string())
+    super::reach_second_service(SourceType::Oracle, "oracle-latin1");
+    stand_url("oracle-latin1")
 }
 /// The common LogMiner user (`dev/oracle/init/02-logminer.sh`), connected to the PDB it captures.
-pub const ORACLE_CDC_URL: &str = "oracle://c%23%23rivetcdc:rivet@127.0.0.1:1521/FREEPDB1";
+pub fn oracle_cdc_url() -> &'static str {
+    static URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    URL.get_or_init(|| {
+        let login = login_of("oracle");
+        let password = login.split_once(':').map_or("", |(_, p)| p);
+        stand_url_with_login("oracle", &format!("c%23%23rivetcdc:{password}"))
+    })
+}
 pub const MONGO_URL: &str = "mongodb://127.0.0.1:27017";
 pub const MONGO_RS_URL: &str = "mongodb://127.0.0.1:27018/?directConnection=true";
 /// The `mongo-rs` stand's URL on the port the stand chose.
 pub fn mongo_rs_url() -> String {
+    super::drove(SourceType::Mongo);
     format!(
         "mongodb://127.0.0.1:{}/?directConnection=true",
         mongo_rs_port()
     )
 }
-/// Host port of the `mongo-auth-rs` stand, whose root account is `root:rootpass`.
-pub const MONGO_AUTH_RS_PORT: u16 = 27021;
-/// The `mongo-auth-rs` stand's URL for `user` on `db`.
+/// The `mongo-auth-rs` stand's URL for `user` on `db`; its root account is `root:rootpass`.
 pub fn mongo_auth_rs_url(user: &str, password: &str, db: &str) -> String {
+    super::drove(SourceType::Mongo);
+    let port = stand_port("mongo-auth-rs");
     format!(
-        "mongodb://{user}:{password}@127.0.0.1:{MONGO_AUTH_RS_PORT}/{db}?authSource=admin&directConnection=true"
+        "mongodb://{user}:{password}@127.0.0.1:{port}/{db}?authSource=admin&directConnection=true"
     )
 }
-pub const MONGO_SHARD_PORT: u16 = 27991;
-pub const MONGO_SHARD_URL: &str = "mongodb://127.0.0.1:27991/?directConnection=true";
 /// Host port of the `mongos` stand; `RIVET_TEST_MONGO_SHARD_PORT` names the one a non-default `MONGO_VERSION` cluster is published on.
 pub fn mongo_shard_port() -> u16 {
-    std::env::var("RIVET_TEST_MONGO_SHARD_PORT")
-        .ok()
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(MONGO_SHARD_PORT)
+    stand_port("mongos")
 }
 /// Host port of the `mongo-rs` stand; `RIVET_TEST_MONGO_RS_PORT` names the one a non-default `MONGO_VERSION` stand is published on.
 pub fn mongo_rs_port() -> u16 {
-    std::env::var("RIVET_TEST_MONGO_RS_PORT")
-        .ok()
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(27018)
+    stand_port("mongo-rs")
+}
+
+/// The host port of the compose service `service`, with its env override applied.
+fn stand_port(service: &str) -> u16 {
+    match stand::stand().entry(service).map(|e| e.host_port()) {
+        Ok(Some(port)) => port,
+        Ok(None) => panic!("{service}: the compose service publishes no port"),
+        Err(e) => panic!("{e}"),
+    }
 }
 
 /// The least-privilege read-only login on the auth-enabled `mongo-auth` service
-/// (:27020, created by dev/mongo/init-auth.js). `read` on `harmdb` only — no
+/// (created by dev/mongo/init-auth.js). `read` on `harmdb` only — no
 /// `clusterMonitor`, so `serverStatus` (the source-harm probe) is denied. For the
 /// harm-permission test: the export must succeed, the harm counters just absent.
 pub fn mongo_auth_reader_url() -> String {
-    "mongodb://reader:readpass@127.0.0.1:27020/harmdb?authSource=harmdb&directConnection=true"
-        .to_string()
+    super::drove(SourceType::Mongo);
+    let (user, password) = ("reader", "readpass");
+    let port = stand_port("mongo-auth");
+    format!(
+        "mongodb://{user}:{password}@127.0.0.1:{port}/harmdb?authSource=harmdb&directConnection=true"
+    )
 }
 
 pub const MINIO_ENDPOINT: &str = "http://127.0.0.1:9000";
@@ -200,8 +218,6 @@ pub const AZURITE_KEY: &str =
     "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==";
 /// Connection string for the `az` CLI (container provisioning, read-back).
 pub const AZURITE_CONN_STRING: &str = "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1;";
-
-pub const TOXIPROXY_API: &str = "http://127.0.0.1:8474";
 
 // ─── ClickHouse + DuckDB (Parquet validators — ADR-0014 §4) ────────────────
 
@@ -234,9 +250,31 @@ impl std::fmt::Display for StandSetting {
         f.write_str(self.get())
     }
 }
-/// The ClickHouse HTTP endpoint; `RIVET_TEST_CLICKHOUSE_URL` names a server run beside the shared stand.
-pub static CLICKHOUSE_HTTP_URL: StandSetting =
-    StandSetting::new("RIVET_TEST_CLICKHOUSE_URL", "http://127.0.0.1:8123");
+/// The DSN of one stand entry, read once with its environment override applied.
+pub struct StandDsn {
+    service: &'static str,
+    cell: std::sync::OnceLock<String>,
+}
+impl StandDsn {
+    /// The DSN of the entry `service`, not read yet.
+    pub const fn new(service: &'static str) -> Self {
+        Self {
+            service,
+            cell: std::sync::OnceLock::new(),
+        }
+    }
+    /// The entry's DSN.
+    pub fn get(&self) -> &str {
+        self.cell.get_or_init(|| stand_url(self.service))
+    }
+}
+impl std::fmt::Display for StandDsn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.get())
+    }
+}
+/// The ClickHouse HTTP endpoint, for the helpers a cell calls after it declared `ClickHouse`.
+pub static CLICKHOUSE_HTTP_URL: StandDsn = StandDsn::new("clickhouse");
 pub static CLICKHOUSE_USER: StandSetting = StandSetting::new("RIVET_TEST_CLICKHOUSE_USER", "rivet");
 pub static CLICKHOUSE_PASSWORD: StandSetting =
     StandSetting::new("RIVET_TEST_CLICKHOUSE_PASSWORD", "rivet");
@@ -256,9 +294,6 @@ pub fn clickhouse_http_addr_from_duckdb() -> String {
     }
 }
 pub const CLICKHOUSE_DB: &str = "rivet";
-/// ClickHouse whose server time zone is Asia/Tokyo (`clickhouse-tz`).
-pub const CLICKHOUSE_TZ_HTTP_URL: &str = "http://127.0.0.1:8125";
-pub const CLICKHOUSE_TZ_PORT: u16 = 8125;
 
 /// The stand ClickHouse over HTTPS, its certificate signed by the test CA in `dev/clickhouse/tls/ca.pem`.
 pub const CLICKHOUSE_HTTPS_URL: &str = "https://localhost:8443";
@@ -422,237 +457,26 @@ pub fn make_shared_world_readable() {
         .status();
 }
 
-// ─── Live-gate: fast reachability probe ────────────────────────────────────
-
-/// Attempt a TCP connect with a short timeout.  Returns `true` if reachable.
-fn tcp_alive(host: &str, port: u16, timeout: Duration) -> bool {
-    format!("{host}:{port}")
-        .parse::<std::net::SocketAddr>()
-        .ok()
-        .is_some_and(|addr| TcpStream::connect_timeout(&addr, timeout).is_ok())
-}
-
-/// Fail fast with an actionable message if the docker-compose stack is not
-/// reachable.  Called at the top of every live test so the failure mode is
-/// "cannot connect to postgres on :5432 — did you run `docker compose up -d`?"
-/// rather than a driver timeout screen-full of noise.
-pub fn require_alive(service: LiveService) {
-    // The `duckdb` validator publishes no TCP port — it is reached via
-    // `docker exec`. Probe its container health instead.
-    if let LiveService::DuckDb = service {
-        require_docker_healthy(DUCKDB_CONTAINER, "duckdb");
-        return;
-    }
-    let (host, port, hint) = service.addr();
-    if !tcp_alive(host, port, Duration::from_millis(500)) {
-        panic!(
-            "live test requires {service:?} reachable on {host}:{port}.\n\
-             hint: {hint}\n\
-             run `docker compose up -d` in the project root first."
-        );
-    }
-}
-
-/// Fail naming the compose `service` when nothing listens where `url` points.
+/// Stop the test unless the stand entry `service` is ready where `url` points.
 pub fn require_url_reachable(url: &str, service: &str) {
+    let entry = stand::stand().entry(service).ok();
     let target = url.rsplit_once('@').map_or(url, |(_, t)| t);
     let hostport = target.split(['/', '?']).next().unwrap_or_default();
-    let alive = std::net::ToSocketAddrs::to_socket_addrs(hostport)
-        .ok()
-        .and_then(|mut a| a.next())
-        .is_some_and(|a| TcpStream::connect_timeout(&a, Duration::from_millis(500)).is_ok());
-    if !alive {
-        panic!(
-            "live test requires the `{service}` compose service reachable at {hostport} ({url}).\n\
-             hint: `docker compose up -d {service}`; the CI stacks do not start it, so the test is `live+gate-only`."
-        );
-    }
-}
-
-fn require_docker_healthy(container: &str, compose_service: &str) {
-    let output = std::process::Command::new("docker")
-        .args(["inspect", "-f", "{{.State.Health.Status}}", container])
-        .output();
-    let status = match output {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
-        Ok(o) => format!(
-            "docker inspect failed: {}",
-            String::from_utf8_lossy(&o.stderr)
-        ),
-        Err(e) => format!("docker not available: {e}"),
+    let Some((host, port)) = hostport
+        .rsplit_once(':')
+        .and_then(|(h, p)| Some((h, p.parse().ok()?)))
+    else {
+        panic!("{url} names no host:port for the `{service}` stand entry");
     };
-    if status != "healthy" {
-        panic!(
-            "live test requires `{container}` healthy (got {status:?}).\n\
-             hint: run `docker compose up -d {compose_service}` and wait for healthcheck."
+    let readiness = match entry {
+        Some(entry) => entry.readiness_at(host, port),
+        None => stand::readiness::outside_registry(service, host, port),
+    };
+    if let stand::readiness::Readiness::Down(down) = readiness {
+        let text = format!(
+            "live test requires the `{service}` compose service at {hostport}: {down}.\nhint: `docker compose up -d {service}`; the CI stacks do not start it, so the test is `live+gate-only`."
         );
-    }
-}
-
-#[derive(Debug, Copy, Clone)]
-pub enum LiveService {
-    Postgres,
-    PostgresToxi,
-    /// The Postgres state ledger through Toxiproxy. TCP :15433.
-    PostgresStateToxi,
-    Mysql,
-    MysqlToxi,
-    /// SQL Server source engine. TCP :1433.
-    Mssql,
-    /// SQL Server dedicated to the concurrency-governor canaries. TCP :1435.
-    /// See [`MSSQL_GOVERNOR_URL`] for why it is not the shared instance.
-    MssqlGovernor,
-    /// Oracle Database 23ai Free source engine. TCP :1521.
-    Oracle,
-    /// MongoDB standalone source engine (batch JSON-blob). TCP :27017.
-    Mongo,
-    /// MongoDB single-node replica set (change-stream CDC). TCP :27018.
-    MongoRs,
-    /// Two-shard MongoDB cluster behind mongos (profile `shard`). TCP :27991.
-    MongoShard,
-    /// Auth-enabled MongoDB with a least-privilege read-only user. TCP :27020.
-    MongoAuth,
-    /// Auth-enabled MongoDB replica set (change streams) with a view-only role. TCP :27021.
-    MongoAuthRs,
-    Minio,
-    FakeGcs,
-    /// Azure Blob emulator (Azurite). Blob endpoint :10000.
-    Azurite,
-    Toxiproxy,
-    PgBouncer,
-    ProxySql,
-    /// MySQL at server time zone `+03:00`. TCP :3397.
-    MysqlTz,
-    /// MySQL CDC server reserved for `RESET MASTER` cells. TCP :3317.
-    MysqlReset,
-    /// ProxySQL dropping `SET time_zone` in front of `mysql-tz`. TCP :6097.
-    ProxySqlTz,
-    /// ADR-0014 Parquet validator: `python:3.12-slim + duckdb`. No TCP port —
-    /// probed via `docker inspect` health.
-    DuckDb,
-    /// ADR-0014 Parquet validator: `clickhouse/clickhouse-server`. HTTP :8123.
-    ClickHouse,
-    /// ClickHouse at server time zone Asia/Tokyo. HTTP :8125.
-    ClickHouseTz,
-}
-
-impl LiveService {
-    fn addr(self) -> (&'static str, u16, &'static str) {
-        match self {
-            LiveService::Postgres => (
-                "127.0.0.1",
-                5432,
-                "service `postgres` in docker-compose.yaml",
-            ),
-            LiveService::PgBouncer => (
-                "127.0.0.1",
-                6432,
-                "service `pgbouncer` — run: docker compose --profile pool up -d pgbouncer",
-            ),
-            LiveService::PostgresToxi => (
-                "127.0.0.1",
-                15432,
-                "service `toxiproxy` — proxied Postgres on :15432",
-            ),
-            LiveService::PostgresStateToxi => (
-                "127.0.0.1",
-                15433,
-                "service `toxiproxy` — proxied postgres-state on :15433",
-            ),
-            LiveService::Mysql => ("127.0.0.1", 3306, "service `mysql` in docker-compose.yaml"),
-            LiveService::Mssql => ("127.0.0.1", 1433, "service `mssql` in docker-compose.yaml"),
-            LiveService::MssqlGovernor => (
-                "127.0.0.1",
-                1435,
-                "service `mssql-governor` — run: docker compose --profile governor up -d mssql-governor",
-            ),
-            LiveService::Oracle => ("127.0.0.1", 1521, "service `oracle` in docker-compose.yaml"),
-            LiveService::Mongo => ("127.0.0.1", 27017, "service `mongo` in docker-compose.yaml"),
-            LiveService::MongoRs => (
-                "127.0.0.1",
-                mongo_rs_port(),
-                "service `mongo-rs` (single-node replica set) in docker-compose.yaml",
-            ),
-            LiveService::MongoShard => (
-                "127.0.0.1",
-                mongo_shard_port(),
-                "profile `shard` — run: docker compose --profile shard up -d --wait mongos",
-            ),
-            LiveService::MongoAuth => (
-                "127.0.0.1",
-                27020,
-                "service `mongo-auth` (auth-enabled) in docker-compose.yaml",
-            ),
-            LiveService::MongoAuthRs => (
-                "127.0.0.1",
-                MONGO_AUTH_RS_PORT,
-                "service `mongo-auth-rs` (auth-enabled replica set) in docker-compose.yaml",
-            ),
-            LiveService::MysqlToxi => (
-                "127.0.0.1",
-                13306,
-                "service `toxiproxy` — proxied MySQL on :13306",
-            ),
-            LiveService::Minio => ("127.0.0.1", 9000, "service `minio` in docker-compose.yaml"),
-            LiveService::FakeGcs => (
-                "127.0.0.1",
-                4443,
-                "service `fake-gcs` in docker-compose.yaml",
-            ),
-            LiveService::Azurite => (
-                "127.0.0.1",
-                10000,
-                "service `azurite` in docker-compose.yaml (blob :10000)",
-            ),
-            LiveService::Toxiproxy => (
-                "127.0.0.1",
-                8474,
-                "service `toxiproxy` HTTP API in docker-compose.yaml",
-            ),
-            LiveService::ProxySql => (
-                "127.0.0.1",
-                6033,
-                "service `proxysql` — run: docker compose --profile pool up -d proxysql",
-            ),
-            LiveService::MysqlTz => (
-                "127.0.0.1",
-                3397,
-                "service `mysql-tz` — run: docker compose --profile tz up -d mysql-tz",
-            ),
-            LiveService::MysqlReset => (
-                "127.0.0.1",
-                3317,
-                "service `mysql-reset` — run: docker compose --profile cdc up -d mysql-reset",
-            ),
-            LiveService::ProxySqlTz => (
-                "127.0.0.1",
-                6097,
-                "service `proxysql-tz` — run: docker compose --profile tz up -d proxysql-tz",
-            ),
-            LiveService::ClickHouse => {
-                let (host, port) = clickhouse_http_addr()
-                    .rsplit_once(':')
-                    .and_then(|(h, p)| Some((h, p.parse().ok()?)))
-                    .expect("RIVET_TEST_CLICKHOUSE_URL names host:port");
-                (
-                    host,
-                    port,
-                    "service `clickhouse` in docker-compose.yaml (RIVET_TEST_CLICKHOUSE_URL names another server)",
-                )
-            }
-            LiveService::ClickHouseTz => (
-                "127.0.0.1",
-                CLICKHOUSE_TZ_PORT,
-                "service `clickhouse-tz` — run: docker compose --profile tz up -d clickhouse-tz",
-            ),
-            // Not used (DuckDb is handled before addr() in require_alive),
-            // but kept exhaustive so future TCP-style probes do not panic.
-            LiveService::DuckDb => (
-                "127.0.0.1",
-                0,
-                "service `duckdb` — probed via docker inspect, not TCP",
-            ),
-        }
+        panic!("{}", need::marked(service, &text));
     }
 }
 
@@ -668,7 +492,7 @@ impl LiveService {
 /// practice. Same process-keyed shape as the `stage_p{pid}` staging fix.
 pub fn server_id_for(tbl: &str) -> u32 {
     let h = tbl.bytes().fold(2_166_136_261u32, |a, b| {
-        (a ^ b as u32).wrapping_mul(16_777_619)
+        (a ^ u32::from(b)).wrapping_mul(16_777_619)
     });
     // PID xor THREAD-id: nextest gives each test its own PROCESS (distinct pid),
     // but `cargo test --test-threads N` runs them as THREADS in one process
@@ -676,13 +500,13 @@ pub fn server_id_for(tbl: &str) -> u32 {
     // stable for the life of one test (a resume reopens on the same thread), so
     // the checkpoint's replica id stays put; across tests either the pid or the
     // tid differs, so two concurrent mysql_cdc tests never share an id.
-    let pid = std::process::id() as u64;
+    let pid = u64::from(std::process::id());
     let tid = {
         let s = format!("{:?}", std::thread::current().id());
         s.bytes().filter(u8::is_ascii_digit).fold(0u64, |a, b| {
-            a.wrapping_mul(10).wrapping_add((b - b'0') as u64)
+            a.wrapping_mul(10).wrapping_add(u64::from(b - b'0'))
         })
     };
-    let mix = (h as u64) ^ pid.wrapping_mul(2_654_435_761) ^ tid.wrapping_mul(40_503);
-    10_000 + (mix % 50_000) as u32
+    let mix = u64::from(h) ^ pid.wrapping_mul(2_654_435_761) ^ tid.wrapping_mul(40_503);
+    10_000 + u32::try_from(mix % 50_000).unwrap()
 }

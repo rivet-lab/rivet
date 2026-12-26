@@ -39,7 +39,7 @@
 
 - [Compatibility & versions](reference/compatibility.md)
 - [MongoDB](reference/mongodb.md)
-- [Oracle Database (preview)](reference/oracle.md)
+- [Oracle Database](reference/oracle.md)
 - [Extraction prioritization](reference/prioritization.md)
 
 # Destinations
@@ -83,7 +83,7 @@
 - [Recover an interrupted run](recipes/recover-interrupted-run.md)
 - [Idempotent warehouse load](recipes/idempotent-warehouse-load.md)
 - [Snowflake load](recipes/snowflake-load.md)
-- [ClickHouse load (preview)](recipes/clickhouse-load.md)
+- [ClickHouse load](recipes/clickhouse-load.md)
 - [Airflow DAG](recipes/airflow/README.md)
 
 # Reference
@@ -91,6 +91,7 @@
 - [CLI](reference/cli.md)
   - [Full CLI reference](reference/cli-reference.md)
   - [Error codes and exit codes](reference/errors.md)
+  - [Environment variables](reference/environment.md)
 - [State database](reference/state.md)
 - [Config](reference/config.md)
   - [Full config reference](reference/config-reference.md)

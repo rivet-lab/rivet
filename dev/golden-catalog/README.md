@@ -45,5 +45,4 @@ python3 -m dev.pytools.golden_catalog    # rm + rebuild golden_catalog.db from t
 
 `golden_catalog.sql` is the diffable source of truth; `golden_catalog.db` is the
 committed ready-to-query artifact. Edit the `.sql`, then REBUILD — never hand-edit
-the `.db`. Seeds themselves live in `dev/parallel_keyset/golden/*.sql` (normal) and
-`dev/garbage/*.sql` (garbage, `make seed-garbage`); this catalog only DESCRIBES them.
+the `.db`. Seeds themselves live in `dev/parallel_keyset/golden/*.sql` (normal) and `seeds/<engine>.sql` (each engine's garbage); this catalog only DESCRIBES them.

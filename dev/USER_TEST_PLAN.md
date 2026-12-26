@@ -593,8 +593,8 @@ echo "run=$ROWS_RUN apply=$ROWS_APPLY"
 | `dev/workbench/mysql_incremental.yaml`         | MySQL incremental (includes `mysql_orders_coalesce`)   |
 | `dev/workbench/pg_preflight_demos.yaml`       | PG preflight demos (safe / worst-case / degraded)      |
 | `dev/workbench/mysql_preflight_demos.yaml`    | MySQL preflight demos (same variants)                 |
-| `dev/workbench/pg_type_matrix.yaml`            | PG type matrix (`type_matrix_pg`, `type_matrix_full_pg`) |
-| `dev/workbench/mysql_type_matrix.yaml`         | MySQL type matrix (`type_matrix_mysql`, `type_matrix_full_mysql`) |
+| `dev/workbench/pg_type_matrix.yaml`            | PG type matrix (`type_matrix_pg`, the generated `rivet_type_matrix`) |
+| `dev/workbench/mysql_type_matrix.yaml`         | MySQL type matrix (`type_matrix_mysql`, the generated `rivet_type_matrix`) |
 | `dev/workbench/pg_structured.yaml`             | PG structured credentials                             |
 | `dev/workbench/mysql_structured.yaml`          | MySQL structured credentials                          |
 | `dev/scenarios/chunked_postgres_bench.yaml` | Chunked Postgres bench (serial, parallel, checkpoint, safe profile, etc.) |

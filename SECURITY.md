@@ -121,7 +121,7 @@ Credential redaction is split across two layers (v0.7.2 P0.3):
 
 Pinned in tests:
 
-- [`tests/offline/config_secrets.rs`](tests/offline/config_secrets.rs) — config-parse
+- [`crates/rivet-config/tests/config_secrets.rs`](crates/rivet-config/tests/config_secrets.rs) — config-parse
   errors never echo plaintext.
 - [`tests/offline/redaction_invariant.rs`](tests/offline/redaction_invariant.rs) —
   string-redactor unit + integration suite; pins the URL-rewrite
@@ -153,7 +153,7 @@ treat it as a security bug (see Reporting below).
 - **Shapes outside `scheme://user:password@host`** — AWS access keys
   and Azure account keys are pulled from env vars at runtime and never
   flow through our string formatters.  If a leak vector is discovered,
-  add a pattern to `src/redact.rs`, pin it in
+  add a pattern to `crates/rivet-core/src/redact.rs`, pin it in
   `tests/offline/redaction_invariant.rs`, and ship a patch release.
 
 ---

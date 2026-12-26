@@ -1,5 +1,6 @@
 //! An upgrade that re-types a recorded column is refused before anything is written: SQL Server `time(7)` / `datetime2(7)` / `datetimeoffset(7)` recorded at microseconds now deliver nanoseconds.
 
+use crate::common::need::{ClickHouse, FakeGcs, Mssql, needs};
 use crate::common::*;
 
 const UNIT_CHANGED: Refused = Refused::by_code("RIVET_LOAD_COLUMN_UNIT_CHANGED", 5);
@@ -11,7 +12,7 @@ const KEPT_SENTENCE: &str = "To keep microseconds, declare under the export's `c
 /// A load spec recorded at microseconds meets a nanosecond probe: `run` and `check` refuse twice with the warehouse unchanged, and the printed declaration then delivers the source.
 fn recorded_microseconds_refuse_a_nanosecond_run(kind: WarehouseKind) {
     let e = SqlEngine::Mssql;
-    e.alive();
+    kind.needs_source::<()>(e.source_type());
     let Some(mut w) = Warehouse::of(kind, "unit") else {
         return;
     };
@@ -78,7 +79,8 @@ fn mssql_recorded_microseconds_refuse_a_nanosecond_run_bigquery() {
 }
 
 #[test]
-#[ignore = "live: SQL Server + ClickHouse"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_recorded_microseconds_refuse_a_nanosecond_run_clickhouse() {
+    let (_mssql, _clickhouse, _gcs) = needs::<(Mssql, ClickHouse, FakeGcs)>();
     recorded_microseconds_refuse_a_nanosecond_run(WarehouseKind::ClickHouse);
 }

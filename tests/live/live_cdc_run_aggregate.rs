@@ -8,6 +8,7 @@
 //!
 //! Oracle: the Parquet parts on disk, counted from their footers; never rivet's report.
 
+use crate::common::need::*;
 use crate::common::*;
 
 const ROWS: i64 = 30;
@@ -34,7 +35,7 @@ fn parquet_on_disk(dir: &std::path::Path) -> (i64, i64, u64) {
         .iter()
         .map(|p| std::fs::metadata(p).expect("part size").len())
         .sum();
-    (rows, parts.len() as i64, bytes)
+    (rows, i64::try_from(parts.len()).unwrap(), bytes)
 }
 
 /// The run's `--summary-output` document, after a run with `extra` flags that must exit 0.
@@ -99,8 +100,9 @@ fn the_entry_is_the_disk(doc: &serde_json::Value, rig: &Rig, seeded: i64) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_entry_counts_the_snapshot_legs_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     the_entry_counts_the_snapshot_legs(
         CdcScenario::pg_with("agg_legs_pg", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
             r.cdc_line("initial: snapshot")
@@ -111,8 +113,9 @@ fn cdc_entry_counts_the_snapshot_legs_postgres() {
 
 /// The process runner builds the parent's entry from the children's metric rows, not from a summary.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_entry_counts_the_snapshot_legs_under_child_processes_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     the_entry_counts_the_snapshot_legs(
         CdcScenario::pg_with("agg_legs_pp", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
             r.cdc_line("initial: snapshot")
@@ -123,8 +126,9 @@ fn cdc_entry_counts_the_snapshot_legs_under_child_processes_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_entry_counts_the_snapshot_legs_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     the_entry_counts_the_snapshot_legs(
         CdcScenario::mysql_with("agg_legs_my", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
             r.cdc_line("initial: snapshot")
@@ -134,9 +138,9 @@ fn cdc_entry_counts_the_snapshot_legs_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_entry_counts_the_snapshot_legs_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     the_entry_counts_the_snapshot_legs(
         CdcScenario::mssql_with("agg_legs_ms", "id BIGINT PRIMARY KEY, v BIGINT", |r, t| {
             r.repoint(&format!("dbo.{t}")).cdc_line("initial: snapshot")
@@ -146,8 +150,9 @@ fn cdc_entry_counts_the_snapshot_legs_mssql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_entry_counts_the_snapshot_legs_mongo() {
+    let _mongo_rs = needs::<MongoRs>();
     the_entry_counts_the_snapshot_legs(
         CdcScenario::mongo_with("agg_legs_mg", |r, _| r.cdc_line("initial: snapshot")),
         &[],
@@ -156,9 +161,9 @@ fn cdc_entry_counts_the_snapshot_legs_mongo() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle (LogMiner)"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_entry_counts_the_snapshot_legs_oracle() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     the_entry_counts_the_snapshot_legs(
         CdcScenario::oracle_with("agg_legs_ora", |r, _| r.cdc_line("initial: snapshot")),
         &[],
@@ -169,8 +174,9 @@ fn cdc_entry_counts_the_snapshot_legs_oracle() {
 /// the leg the child reported, which is what the disk holds (ADR-0039 D3, a killed child's entry).
 #[cfg(unix)]
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_child_killed_after_its_leg_counts_the_leg_postgres() {
+    let postgres_cdc = needs::<PostgresCdc>();
     let mut scn = CdcScenario::pg_with("agg_kill_pp", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
         r.cdc_line("initial: snapshot")
             .also_export("agg_kill_side", "SELECT 1 AS x")
@@ -229,7 +235,7 @@ fn a_cdc_child_killed_after_its_leg_counts_the_leg_postgres() {
         .unwrap_or_else(|| panic!("no entry for the CDC export in {doc}"))
         .clone();
     let (rows, files, bytes) = parquet_on_disk(&scn.rig.out_dir());
-    let at_source: i64 = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+    let at_source: i64 = postgres::Client::connect(&postgres_cdc.url(), postgres::NoTls)
         .expect("postgres-cdc")
         .query_one(&format!("SELECT count(*) FROM {}", scn.table), &[])
         .expect("count the source")
@@ -320,6 +326,7 @@ impl TwoHolders {
     /// The two tables seeded, the PostgreSQL slot made after its rows so its stream starts empty.
     fn new(label: &str) -> Self {
         use mysql::prelude::Queryable as _;
+        let _stand = needs::<(PostgresCdc, MysqlCdc, PostgresState)>();
         let name = unique_name(label);
         let ids = |n: i64| -> String {
             (1..=n)
@@ -328,21 +335,17 @@ impl TwoHolders {
                 .join(", ")
         };
         let mut pg =
-            postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("postgres-cdc");
+            postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("postgres-cdc");
         pg.batch_execute(&format!(
             "DROP TABLE IF EXISTS {name}; CREATE TABLE {name} (id BIGINT PRIMARY KEY, v BIGINT); \
              INSERT INTO {name} (id, v) VALUES {}",
             ids(PG_ROWS)
         ))
         .unwrap();
-        let pg_table = PgTable::adopt_on(POSTGRES_CDC_URL, name.clone());
+        let pg_table = PgTable::adopt_on(postgres_cdc_url(), name.clone());
         let slot = unique_name(&format!("{label}_slot"));
         let slot_guard = Slot::new(slot.clone());
-        pg.execute(
-            "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-            &[&slot],
-        )
-        .unwrap();
+        anchor_slot(&mut pg, &slot, &[&name]);
         let mut my = cdc_conn();
         my.query_drop(format!(
             "CREATE TABLE {name} (id BIGINT PRIMARY KEY, v BIGINT)"

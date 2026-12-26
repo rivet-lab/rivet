@@ -7,6 +7,7 @@
 //! Needs postgres, `RIVET_TEST_STATE_URL` (an admin URL on a PostgreSQL server: every test
 //! creates its own database and role there) and BigQuery credentials.
 
+use crate::common::need::{Postgres, PostgresState, needs};
 use crate::common::*;
 use rivet::state::{StateRef, StateStore};
 
@@ -241,7 +242,7 @@ fn stalled_under_its_lease<T>(
             std::thread::sleep(std::time::Duration::from_millis(5));
         };
         let pid = holder_pid(&holder);
-        let held = Held::stop(pid as u32);
+        let held = Held::stop(u32::try_from(pid).unwrap());
         let acted = act(&holder);
         drop(held);
         (running.join().expect("the load thread"), acted)
@@ -255,6 +256,7 @@ fn a_load_that_cannot_open_its_lease_keeper_refuses_twice_then_loads() {
     let Some(bq) = BqLive::from_env("lease_keeper") else {
         return;
     };
+    let _stand = needs::<(Postgres, PostgresState)>();
     let Some(state) = ScratchState::create("lk_refuse") else {
         return;
     };
@@ -334,6 +336,7 @@ fn a_load_whose_lease_is_taken_mid_load_writes_nothing_and_is_recorded_refused()
     let Some(bq) = BqLive::from_env("lease_taken") else {
         return;
     };
+    let _stand = needs::<(Postgres, PostgresState)>();
     let Some(state) = ScratchState::create("lk_taken") else {
         return;
     };
@@ -395,6 +398,7 @@ fn a_second_load_beside_a_live_one_is_busy_and_retryable_then_loads() {
     let Some(bq) = BqLive::from_env("lease_busy") else {
         return;
     };
+    let _stand = needs::<(Postgres, PostgresState)>();
     let Some(state) = ScratchState::create("lk_busy") else {
         return;
     };
@@ -448,6 +452,7 @@ fn a_load_whose_lease_is_taken_during_the_write_fails_and_is_recorded_failed() {
     let Some(bq) = BqLive::from_env("lease_written") else {
         return;
     };
+    let _stand = needs::<(Postgres, PostgresState)>();
     let Some(state) = ScratchState::create("lk_written") else {
         return;
     };
@@ -528,6 +533,7 @@ fn a_first_load_whose_lease_is_taken_during_the_write_leaves_the_table_unowned()
     let Some(bq) = BqLive::from_env("lease_first") else {
         return;
     };
+    let _stand = needs::<(Postgres, PostgresState)>();
     let Some(state) = ScratchState::create("lk_first") else {
         return;
     };
@@ -560,7 +566,7 @@ fn a_first_load_whose_lease_is_taken_during_the_write_leaves_the_table_unowned()
         let said = stderr(&again);
         assert!(
             said.contains("no record of a successful rivet load")
-                && said.contains("Drop or rename it"),
+                && said.contains("load into another table"),
             "cycle {cycle}: the refusal says why and names the remedy:\n{said}"
         );
         let held: i64 = bq.read_bq_count(&t).parse().expect("a count");
@@ -633,6 +639,7 @@ fn a_pooled_load_short_of_file_descriptors_never_runs_under_a_lapsed_lease() {
     let Some(bq) = BqLive::from_env("lease_fds") else {
         return;
     };
+    let _stand = needs::<(Postgres, PostgresState)>();
     let Some(state) = ScratchState::create("lk_fds") else {
         return;
     };
@@ -764,6 +771,7 @@ fn a_pooled_load_holds_one_state_connection_per_worker_plus_one() {
     let Some(bq) = BqLive::from_env("lease_ceiling") else {
         return;
     };
+    let _stand = needs::<(Postgres, PostgresState)>();
     let Some(state) = ScratchState::create("lk_ceiling") else {
         return;
     };
@@ -781,11 +789,11 @@ fn a_pooled_load_holds_one_state_connection_per_worker_plus_one() {
     });
     assert!(out.status.success(), "the pooled load:\n{}", stderr(&out));
     assert!(
-        peak >= POOL as i64,
+        peak >= i64::try_from(POOL).unwrap(),
         "fixture: the sampler saw {peak} connection(s), fewer than the {POOL} workers"
     );
     assert!(
-        peak <= POOL as i64 + 1,
+        peak <= i64::try_from(POOL).unwrap() + 1,
         "a load at --pool {POOL} held {peak} state connections at once: the ceiling is one \
          per worker plus one"
     );
@@ -865,6 +873,7 @@ fn one_lease_between(dataset: &str, label: &str, as_old: fn(&Rig) -> Option<Rig>
     let Some(bq) = BqLive::from_env(dataset) else {
         return;
     };
+    let _stand = needs::<(Postgres, PostgresState)>();
     let mut old_schema = 0;
     for old_holds in [true, false] {
         let Some(state) = ScratchState::create(label) else {
@@ -913,6 +922,7 @@ fn one_lease_between(dataset: &str, label: &str, as_old: fn(&Rig) -> Option<Rig>
 #[test]
 #[ignore = "live: requires a PostgreSQL state server"]
 fn one_keeper_renews_every_lease_and_reports_the_one_that_is_gone() {
+    let _postgres_state = needs::<PostgresState>();
     let Some(state) = ScratchState::create("lk_keeper") else {
         return;
     };

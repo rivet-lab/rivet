@@ -4,12 +4,13 @@
 //! had `parallel` NULL on every keyset run (4 worker ranges demonstrably ran)
 //! and cursor bounds NULL on 0 of 51: the runner-bypass class, in metrics.
 
+use crate::common::need::{Mongo, Postgres, needs};
 use crate::common::*;
 
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_run_records_parallel_cursor_bounds_and_bytes_read() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("km_pg");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -106,9 +107,9 @@ fn keyset_run_records_the_cursor_it_started_and_ended_at_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_run_records_the_cursor_it_started_and_ended_at_mongo() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("km_floor_mg");
     let mongo = MongoTest::connect(27017, &db);
     mongo.seed_int_id("c", 300);

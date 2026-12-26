@@ -32,6 +32,10 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from dev.pytools.ledger_cells import ledger_rows  # noqa: E402
+
 LEDGER_REL = "docs/evidence/last-green.yaml"
 LEDGER = ROOT / LEDGER_REL
 DEFAULT_DAYS = 7
@@ -133,15 +137,11 @@ def live_fns(root: Path = ROOT) -> set[str]:
 
 def matrix_cells(root: Path = ROOT) -> list[tuple[str, str, str, str]]:
     """`(matrix, scenario, column, fn)` of every `test:` cell of every coverage ledger."""
-    import yaml
-
     out = []
-    for path in sorted((root / "docs").glob("*-matrix.yaml")):
-        doc = yaml.safe_load(path.read_text()) or {}
-        for sc in doc.get("scenarios") or []:
-            for col, cell in sc.items():
-                if isinstance(cell, dict) and cell.get("test"):
-                    out.append((path.name, str(sc.get("id")), str(col), str(cell["test"])))
+    for ledger, sc, cells in ledger_rows(root):
+        for col, cell in cells:
+            if cell.get("test"):
+                out.append((Path(ledger).name, str(sc.get("id")), str(col), str(cell["test"])))
     return out
 
 
@@ -315,7 +315,8 @@ def _self_test() -> None:
         assert after["new_fn"] == {"green": "2026-10-13", "by": "gate", "at": "g1", "in": "m"}, after
         assert after["fresh_fn"]["green"] == "2026-10-13", after
         assert after["stale_fn"]["green"] == "2026-09-01", after
-    print("self-test ok: junit and log parsing, newest-wins merging, fresh/stale/never, ledger round trip")
+    assert any(col == "none" for _, _, col, _ in matrix_cells()), "the committed ledgers resolve, `varies: none` rows included"
+    print("self-test ok: junit and log parsing, newest-wins merging, fresh/stale/never, ledger round trip, committed ledger cells")
 
 
 def parse_junit_text(text: str) -> list[tuple[str, str, bool, str]]:

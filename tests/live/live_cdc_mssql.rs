@@ -2,7 +2,10 @@
 
 use std::time::Duration;
 
+use crate::common::need::*;
 use crate::common::*;
+use crate::live_cdc_column_grants_mssql::GrantLogin;
+use rivet::config::SourceType;
 
 /// One CDC rig per (table, capture instance, checkpoint, destination).
 fn mssql_cdc_rig(table: &str, ci: &str, ckpt: &std::path::Path, out: &std::path::Path) -> Rig {
@@ -12,9 +15,9 @@ fn mssql_cdc_rig(table: &str, ci: &str, ckpt: &std::path::Path, out: &std::path:
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_resume_captures_only_new_changes() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_ms");
     let ci = format!("dbo_{table}");
@@ -54,9 +57,9 @@ fn mssql_cdc_resume_captures_only_new_changes() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
-fn mssql_cdc_intra_transaction_updates_get_distinct_seq() {
-    let _serial = cross_process_serial("mssql_cdc");
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_orders_the_changes_of_one_transaction() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     const N: i64 = 200;
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_ms_seq");
@@ -87,9 +90,9 @@ fn mssql_cdc_intra_transaction_updates_get_distinct_seq() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_sum_reconciles_across_intra_txn_updates() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_ms_sum");
     let ci = format!("dbo_{table}");
@@ -135,7 +138,7 @@ fn mssql_cdc_sum_reconciles_across_intra_txn_updates() {
         intra_txn_multi_change_count(&changes) > 0,
         "workload must exercise intra-transaction multi-updates or the sum passes vacuously"
     );
-    let target_sum = deduped_current_sum(changes, CdcEngine::SqlServer);
+    let target_sum = deduped_current_sum(changes, SourceType::Mssql);
     assert_eq!(
         source_sum, target_sum,
         "deduped-by-(__pos,__seq) SUM(v) must equal the source's SUM(v)"
@@ -143,9 +146,9 @@ fn mssql_cdc_sum_reconciles_across_intra_txn_updates() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
-fn mssql_cdc_idle_first_run_then_change_is_captured_not_skipped() {
-    let _serial = cross_process_serial("mssql_cdc");
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_idle_first_run_then_change_is_captured() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_msidle");
     let ci = format!("dbo_{table}");
@@ -184,9 +187,9 @@ fn mssql_cdc_idle_first_run_then_change_is_captured_not_skipped() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_mixed_transaction_and_qualified_table_conformance() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let d = tempfile::tempdir().unwrap();
     let orders = unique_name("rivet_cdc_mixq");
     let audit = unique_name("rivet_cdc_mixa");
@@ -234,9 +237,9 @@ fn mssql_cdc_mixed_transaction_and_qualified_table_conformance() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn gremlin_mssql_capture_job_stall_loses_nothing() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let mssql_cdc = needs::<Alone<MssqlCdc>>();
     resume_capture_job();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_stall");
@@ -258,7 +261,7 @@ fn gremlin_mssql_capture_job_stall_loses_nothing() {
     mssql_cdc_rig(&table, &ci, &ckpt, &out1).run_ok();
     assert_eq!(manifest_rows(&out1), 1);
 
-    let stalled = stall_capture_job();
+    let stalled = stall_capture_job(&mssql_cdc);
 
     mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (2,20),(3,30)"));
 
@@ -280,80 +283,32 @@ fn gremlin_mssql_capture_job_stall_loses_nothing() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
-fn mssql_cdc_update_and_delete_carry_full_types() {
-    let _serial = cross_process_serial("mssql_cdc");
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_update_and_delete_carry_the_row() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let d = tempfile::tempdir().unwrap();
-    let table = unique_name("rivet_cdc_updel");
-    let ci = format!("dbo_{table}");
-    mssql_cdc_drop_table(&format!("dbo.{table}"));
-    mssql_cdc_exec(&format!(
-        "CREATE TABLE dbo.{table}(id INT PRIMARY KEY, amount DECIMAL(18,4), \
-         dt2 DATETIME2, u UNIQUEIDENTIFIER, vb VARBINARY(8), m MONEY, note NVARCHAR(50))"
-    ));
-    enable_cdc(&table, &ci);
-    let _guard = MssqlCdcTable {
-        table: table.clone(),
-        ci: ci.clone(),
-    };
-    let ckpt = d.path().join("cdc.ckpt");
-    mssql_cdc_exec(&format!(
-        "INSERT INTO dbo.{table} VALUES (1, 1.5, '2024-01-01', \
-         '12345678-1234-1234-1234-123456789012', 0xAA, 1.00, N'v1')"
-    ));
-    wait_for_capture(&ci, 1);
-    let out = d.path().join("out");
-    std::fs::create_dir_all(&out).unwrap();
-    mssql_cdc_rig(&table, &ci, &ckpt, &out).run_ok();
-
-    mssql_cdc_exec(&format!(
-        "UPDATE dbo.{table} SET amount=99999999999999.9999, \
+    CdcScenario::mssql_with(
+        "rivet_cdc_updel",
+        "id INT PRIMARY KEY, amount DECIMAL(18,4), \
+         dt2 DATETIME2, u UNIQUEIDENTIFIER, vb VARBINARY(8), m MONEY, note NVARCHAR(50)",
+        |rig, _| rig,
+    )
+    .run_and_assert_update_and_delete(
+        "1, 1.5, '2024-01-01', '12345678-1234-1234-1234-123456789012', 0xAA, 1.00, N'v1'",
+        "amount=99999999999999.9999, \
          dt2='2035-08-07T09:08:07.987654', u='FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF', \
-         vb=0xDEADBEEF, m=123.4567, note=N'üñíçødé v2' WHERE id=1"
-    ));
-    wait_for_capture(&ci, 3);
-    let upd_out = d.path().join("upd");
-    let batch_out = d.path().join("batch");
-    std::fs::create_dir_all(&upd_out).unwrap();
-    std::fs::create_dir_all(&batch_out).unwrap();
-    mssql_cdc_rig(&table, &ci, &ckpt, &upd_out).run_ok();
-    mssql_full_rig(&table, &batch_out).run_ok();
-    let upd = read_one_batch(&upd_out);
-    assert_eq!(upd.num_rows(), 1, "exactly the update after-image");
-    let batch = read_one_batch(&batch_out);
-    for field in batch.schema().fields() {
-        let bi = batch.schema().index_of(field.name()).unwrap();
-        let ui = upd.schema().index_of(field.name()).unwrap();
-        assert_eq!(
-            batch.column(bi).to_data(),
-            upd.column(ui).to_data(),
-            "update after-image column {}: differs from post-update batch",
-            field.name()
-        );
-    }
-
-    mssql_cdc_exec(&format!("DELETE FROM dbo.{table} WHERE id=1"));
-    wait_for_capture(&ci, 4);
-    let del_out = d.path().join("del");
-    std::fs::create_dir_all(&del_out).unwrap();
-    mssql_cdc_rig(&table, &ci, &ckpt, &del_out).run_ok();
-    let del = read_one_batch(&del_out);
-    assert_eq!(del.num_rows(), 1);
-    use arrow::array::Int32Array;
-    let id = del
-        .column(del.schema().index_of("id").unwrap())
-        .as_any()
-        .downcast_ref::<Int32Array>()
-        .expect("typed PK in the delete image");
-    assert_eq!(id.value(0), 1);
+         vb=0xDEADBEEF, m=123.4567, note=N'üñíçødé v2'",
+        arrow::array::Int32Array::from(vec![1]),
+        mssql_full_rig,
+    );
     legacy_lob_delete_is_refused_by_code(d.path());
     max_types_delete_delivers_the_values(d.path());
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
-fn mssql_cdc_initial_snapshot_covers_preexisting_rows_then_streams() {
-    let _serial = cross_process_serial("mssql_cdc");
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_initial_snapshot_covers_preexisting_rows() {
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let table = unique_name("rivet_cdc_init");
     let ci = format!("dbo_{table}");
     mssql_cdc_drop_table(&format!("dbo.{table}"));
@@ -401,9 +356,9 @@ fn mssql_cdc_initial_snapshot_covers_preexisting_rows_then_streams() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_money_values_survive_batch_and_cdc() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_money");
     let ci = format!("dbo_{table}");
@@ -485,9 +440,9 @@ fn mssql_money_values_survive_batch_and_cdc() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_capture_instance_name_must_not_decide_the_table() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_und");
     let ci = table.clone();
@@ -516,9 +471,9 @@ fn mssql_cdc_capture_instance_name_must_not_decide_the_table() {
 
 /// The routing bug's actual SHAPE needs two tables — the test above cannot express it.
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_two_underscored_tables_do_not_cross_route() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let d = tempfile::tempdir().unwrap();
 
     let t1 = unique_name("rivet_cdc_ord");
@@ -562,9 +517,9 @@ fn mssql_cdc_two_underscored_tables_do_not_cross_route() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
-fn mssql_cdc_crash_before_checkpoint_re_reads_on_resume() {
-    let _serial = cross_process_serial("mssql_cdc");
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_crash_before_the_ack_is_reread_on_resume() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_mscrash");
     let ci = format!("dbo_{table}");
@@ -613,9 +568,9 @@ fn mssql_cdc_crash_before_checkpoint_re_reads_on_resume() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_datetimeoffset_value_is_preserved() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_dto");
     let ci = format!("dbo_{table}");
@@ -664,13 +619,17 @@ fn parquet_one_timestamp(dir: &std::path::Path, col: &str) -> String {
     let batch = r.next().expect("a row").unwrap();
     let idx = batch.schema().index_of(col).expect("column present");
     let column = batch.column(idx);
-    let instant = match column.data_type() {
-        DataType::Timestamp(TimeUnit::Nanosecond, _) => column
-            .as_primitive::<TimestampNanosecondType>()
-            .value_as_datetime(0),
-        _ => column
-            .as_primitive::<TimestampMicrosecondType>()
-            .value_as_datetime(0),
+    let instant = {
+        let matched = column.data_type();
+        if let DataType::Timestamp(TimeUnit::Nanosecond, _) = matched {
+            column
+                .as_primitive::<TimestampNanosecondType>()
+                .value_as_datetime(0)
+        } else {
+            column
+                .as_primitive::<TimestampMicrosecondType>()
+                .value_as_datetime(0)
+        }
     };
     instant.expect("a non-null instant").to_string()
 }
@@ -694,9 +653,9 @@ fn parquet_col0_present(dir: &std::path::Path, col: &str) -> bool {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_uniqueidentifier_value_is_preserved() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_uuid");
     let ci = format!("dbo_{table}");
@@ -733,15 +692,15 @@ fn mssql_cdc_uniqueidentifier_value_is_preserved() {
 
 fn mssql_full_rig(table: &str, out: &std::path::Path) -> Rig {
     Rig::mssql_batch(&format!("{table}_batch"))
-        .source_url(MSSQL_CDC_URL)
+        .source_url(mssql_cdc_url())
         .query(&format!("SELECT * FROM dbo.{table}"))
         .dest_path(out.to_path_buf())
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_resume_past_retention_errors_not_a_silent_gap() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_stale");
     let ci = format!("dbo_{table}");
@@ -776,7 +735,7 @@ fn mssql_cdc_resume_past_retention_errors_not_a_silent_gap() {
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC + the rivet-duckdb oracle"]
 fn mssql_lost_checkpoint_is_refused_not_reanchored() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let mut s = CdcScenario::mssql_with("cdc_ckno", "id INT PRIMARY KEY, v INT", |r, _| r);
     assert_a_lost_checkpoint_is_refused_not_reanchored(&mut s, false);
 }
@@ -784,7 +743,7 @@ fn mssql_lost_checkpoint_is_refused_not_reanchored() {
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC + the rivet-duckdb oracle"]
 fn mssql_state_reset_lifts_a_lost_checkpoint_refusal() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let mut s = CdcScenario::mssql_with("cdc_ckrst", "id INT PRIMARY KEY, v INT", |r, _| r);
     assert_state_reset_lifts_a_lost_checkpoint_refusal(&mut s);
 }
@@ -792,8 +751,8 @@ fn mssql_state_reset_lifts_a_lost_checkpoint_refusal() {
 /// A resume past change-table retention.
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC + the rivet-duckdb oracle"]
-fn mssql_retention_gap_refusal_remedy_recovers_the_rows_the_cleanup_removed() {
-    let _serial = cross_process_serial("mssql_cdc");
+fn mssql_cdc_rebaseline_remedy_recovers_the_lost_rows() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let mut s = CdcScenario::mssql("cdc_retgap", "id INT PRIMARY KEY, v INT");
     s.insert(1);
     s.settle();
@@ -821,11 +780,71 @@ fn mssql_retention_gap_refusal_remedy_recovers_the_rows_the_cleanup_removed() {
     );
 }
 
+/// Rows moved by `ALTER TABLE ... SWITCH`, out of or into a captured table, stop the stream on every run, and the printed re-baseline delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_refuses_a_switch_that_moves_rows_without_change_rows() {
+    let _mssql_cdc = needs::<(InTurn<MssqlCdc>, DuckDb)>();
+    const COLS: &str = "id INT NOT NULL PRIMARY KEY, v INT";
+    const TRUNCATED: Refused = Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5);
+    for (into_captured, switch) in [
+        (
+            false,
+            "alter table [dbo].[{t}] /* out */ switch partition 1 to dbo.{o}",
+        ),
+        (true, "ALTER TABLE dbo.{o} SWITCH TO dbo.{t}"),
+    ] {
+        let mut other = CdcScenario::mssql("cdc_switch_o", COLS);
+        let mut s = CdcScenario::mssql("cdc_switch", COLS);
+        s.rig.run_ok();
+        if into_captured {
+            other.insert(50);
+        } else {
+            s.insert(1);
+            s.settle();
+            s.rig.run_ok();
+        }
+        let switch = switch.replace("{t}", &s.table).replace("{o}", &other.table);
+        mssql_cdc_exec(&switch);
+        s.insert(2);
+        s.settle();
+        let said = s.rig.refuses_twice_and_walks_out(
+            &["run"],
+            &[],
+            TRUNCATED,
+            vec![
+                Remedy::wrong(
+                    "moves the destination's files out and nothing else",
+                    Then::Refuses(TRUNCATED),
+                    |r| {
+                        let out = r.out_dir();
+                        let _ = std::fs::rename(&out, out.with_extension("aside"));
+                        std::fs::create_dir_all(&out).expect("recreate the destination");
+                    },
+                ),
+                Remedy::new(REBASELINE_REMEDY, Then::DeliversTheSource, |r| {
+                    apply_rebaseline_remedy(r, false)
+                }),
+            ],
+        );
+        assert!(
+            said.contains(&switch),
+            "the refusal quotes `{switch}`:\n{said}"
+        );
+        let held = if into_captured { vec![2, 50] } else { vec![2] };
+        assert_eq!(
+            duckdb_dir_parquet_id_set(&s.rig.out_dir().join("snapshot")),
+            held.into_iter().collect(),
+            "the re-baseline after the SWITCH holds the source's rows"
+        );
+    }
+}
+
 /// A quiet table's checkpoint must move to the drained open-time bound.
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_quiet");
     let other = unique_name("rivet_cdc_busy");
@@ -858,6 +877,8 @@ fn mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap() {
         mssql_cdc_rig(&table, &ci, &ckpt, &out).run_ok();
         out
     };
+    let to_stdout = Rig::mssql_cdc(&format!("dbo.{table}"), &ci);
+    let printed = || to_stdout.cli_cdc_ndjson(true).len();
 
     mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (1,10)"));
     wait_for_capture(&ci, 1);
@@ -866,6 +887,7 @@ fn mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap() {
         1,
         "run 1 captures the one change"
     );
+    assert_eq!(printed(), 1, "the stdout reader prints the one change");
     let captured_at = lsn();
 
     mssql_cdc_exec(&format!("INSERT INTO dbo.{other} VALUES (1,10)"));
@@ -875,6 +897,7 @@ fn mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap() {
         0,
         "run 2 is idle for this table"
     );
+    assert_eq!(printed(), 0, "the stdout reader is idle too");
     let frontier = lsn();
     assert!(
         frontier > captured_at,
@@ -890,22 +913,25 @@ fn mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap() {
         0,
         "no change was lost, so the run must not be refused as a retention gap"
     );
+    assert_eq!(printed(), 0, "nor may the stdout reader be refused");
 
     mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (2,20)"));
     wait_for_capture(&ci, 1);
     let out4 = run("out4");
-    assert_eq!(duckdb_dir_scalar(&out4, "count(*)", None), 1);
-    assert_eq!(
-        duckdb_dir_scalar(&out4, "count(*)", Some("id = 2 AND __op = 'insert'")),
-        1,
-        "run 4 must deliver exactly the new insert"
-    );
+    for only in [None, Some("id = 2 AND __op = 'insert'")] {
+        assert_eq!(
+            duckdb_dir_scalar(&out4, "count(*)", only),
+            1,
+            "run 4 must deliver exactly the new insert"
+        );
+    }
+    assert_eq!(printed(), 1, "the stdout reader prints the new insert");
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_corrupt_checkpoint_fails_loud_not_silently_absent() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_corrupt");
     let ci = format!("dbo_{table}");
@@ -954,9 +980,9 @@ fn mssql_cdc_corrupt_checkpoint_fails_loud_not_silently_absent() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
-fn mssql_cdc_column_added_via_new_capture_instance_is_captured() {
-    let _serial = cross_process_serial("mssql_cdc");
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_delivers_a_column_added_to_the_source() {
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_msdrift");
     let ci1 = format!("dbo_{table}_v1");
@@ -1014,9 +1040,9 @@ fn mssql_cdc_column_added_via_new_capture_instance_is_captured() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_until_current_terminates_under_sustained_writes() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_mshb");
     let ci = format!("dbo_{table}");
@@ -1070,9 +1096,9 @@ fn mssql_cdc_until_current_terminates_under_sustained_writes() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
-fn roast_mssql_until_current_open_bound_two_runs_lose_nothing() {
-    let _serial = cross_process_serial("mssql_cdc");
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_until_current_open_bound_two_runs_lose_nothing() {
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let table = unique_name("rivet_cdc_msob");
     let ci = format!("dbo_{table}");
     mssql_cdc_drop_table(&format!("dbo.{table}"));
@@ -1124,7 +1150,7 @@ fn roast_mssql_until_current_open_bound_two_runs_lose_nothing() {
         .collect();
     let sum: i64 = got.iter().sum();
     assert_eq!(
-        got.len() as i64,
+        i64::try_from(got.len()).unwrap(),
         total,
         "distinct dest ids must match the source count"
     );
@@ -1150,9 +1176,9 @@ fn roast_mssql_until_current_open_bound_two_runs_lose_nothing() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_mssql_cdc_large_transaction_is_atomic_across_a_mid_flush_crash() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_msatomic");
     let ci = format!("dbo_{table}");
@@ -1205,9 +1231,9 @@ fn roast_mssql_cdc_large_transaction_is_atomic_across_a_mid_flush_crash() {
 
 /// A PARTIAL capture instance must be refused even when a sibling instance of the same table is complete.
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_a_partial_capture_instance_is_refused_even_beside_a_complete_sibling() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_twoci");
     let ci_full = format!("{table}_full");
@@ -1276,9 +1302,9 @@ fn mssql_a_partial_capture_instance_is_refused_even_beside_a_complete_sibling() 
 
 /// A char/varchar/text column in a codepage other than the database's is refused at open: the capture job would store `?`.
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_a_column_in_another_codepage_is_refused_not_stored_as_question_marks() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_cp");
     let ci = format!("{table}_ci");
@@ -1327,9 +1353,9 @@ fn mssql_cdc_a_column_in_another_codepage_is_refused_not_stored_as_question_mark
 
 /// A varchar column whose collation differs from the database's but shares its codepage is still captured.
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_a_column_in_the_same_codepage_is_still_captured() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_samecp");
     let ci = format!("{table}_ci");
@@ -1374,9 +1400,9 @@ fn mssql_cdc_a_column_in_the_same_codepage_is_still_captured() {
 
 /// A `table:` that differs from the catalog only in CASE must not silently capture nothing while the checkpoint advances past the changes.
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_case_only_table_mismatch_must_not_silently_drop_events() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
 
     let table = format!("CaseIdent{}", std::process::id() % 100_000);
     let table = table.as_str();
@@ -1438,16 +1464,16 @@ fn mssql_cdc_case_only_table_mismatch_must_not_silently_drop_events() {
          change rows never left the change table, so the checkpoint advanced past events that \
          were never captured. `MssqlChangeStream::open` reads identity from the catalog; the sink \
          routes with the raw config string through the byte-exact `table_matches` \
-         (src/source/cdc/sink.rs:220), and nothing compares the two. SQL Server's default \
+         (crates/rivet-source/src/source/cdc/sink.rs:220), and nothing compares the two. SQL Server's default \
          collation is case-insensitive, so every other layer accepted the name."
     );
 }
 
 /// #200-3: the catalog-identity guard must also fire on the `rivet cdc` CLI path.
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_cli_path_case_only_table_mismatch_must_not_silently_drop_events() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let mssql_cdc = needs::<InTurn<MssqlCdc>>();
 
     let table = format!("CliIdent{}", std::process::id() % 100_000);
     let table = table.as_str();
@@ -1475,7 +1501,7 @@ fn mssql_cdc_cli_path_case_only_table_mismatch_must_not_silently_drop_events() {
             &[
                 "cdc",
                 "--source",
-                MSSQL_CDC_URL,
+                &mssql_cdc.url(),
                 "--capture-instance",
                 ci,
                 "--table",
@@ -1505,9 +1531,9 @@ fn mssql_cdc_cli_path_case_only_table_mismatch_must_not_silently_drop_events() {
 
 /// A `rivet cdc --max-events` run on SQL Server stops at a commit and owes the rest to the next run, graded by the rig oracle as a pair.
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_cli_a_capped_run_leaves_its_remainder_to_the_next_run() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = format!("CliDefer{}", std::process::id() % 100_000);
     let ci = format!("dbo_{table}");
     mssql_cdc_drop_table(&format!("dbo.{table}"));
@@ -1524,8 +1550,9 @@ fn mssql_cdc_cli_a_capped_run_leaves_its_remainder_to_the_next_run() {
     let ckpt = d.path().join("ck").to_str().unwrap().to_string();
     let dir = out.path().to_str().unwrap().to_string();
     let qualified = format!("dbo.{table}");
+    let source = mssql_cdc.url();
     let run = |cap: &[&str]| {
-        let mut args = vec!["cdc", "--source", MSSQL_CDC_URL, "--capture-instance", &ci];
+        let mut args = vec!["cdc", "--source", &source, "--capture-instance", &ci];
         args.extend([
             "--table",
             &qualified,
@@ -1561,9 +1588,9 @@ fn mssql_cdc_cli_a_capped_run_leaves_its_remainder_to_the_next_run() {
 
 /// A checkpoint that PARSES but has no `lsn` silently re-reads the whole change table.
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_checkpoint_without_an_lsn_must_refuse_not_silently_reread_everything() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_nolsn");
     let ci = format!("dbo_{table}");
@@ -1629,9 +1656,9 @@ fn mssql_cdc_checkpoint_without_an_lsn_must_refuse_not_silently_reread_everythin
 
 /// SQL Server needs no ambiguity resolution.
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_capture_instance_resolves_identity_so_a_same_named_table_cannot_interfere() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let table = unique_name("rivet_cdc_amb");
     let ci = format!("dbo_{table}");
     mssql_cdc_drop_table(&format!("dbo.{table}"));
@@ -1678,9 +1705,9 @@ fn mssql_cdc_capture_instance_resolves_identity_so_a_same_named_table_cannot_int
 
 /// The schema probe must read the relation the CAPTURE INSTANCE names.
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_schema_probe_follows_the_capture_instance_not_the_default_schema() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_sch");
     let ci = format!("rvsales_{table}");
@@ -1785,9 +1812,9 @@ impl Drop for DboDecoy {
 
 /// The SNAPSHOT leg must read the same relation the drain captures.
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_snapshot_leg_reads_the_captured_relation_not_the_default_schema() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_snp");
     let ci = format!("rvsales_{table}");
@@ -1855,9 +1882,9 @@ fn mssql_cdc_snapshot_leg_reads_the_captured_relation_not_the_default_schema() {
 
 /// A capture instance the catalog does not know must be refused BEFORE the snapshot leg makes a fabricated baseline permanent.
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_refuses_an_unknown_capture_instance_before_the_snapshot_is_durable() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_ghost");
     let ci = format!("rvsales_{table}");
@@ -1916,9 +1943,9 @@ fn mssql_cdc_refuses_an_unknown_capture_instance_before_the_snapshot_is_durable(
 
 /// The snapshot-done row must be keyed by the LABEL both times.
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_a_completed_snapshot_is_not_redone_after_the_destination_is_wiped() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_once");
     let ci = format!("dbo_{table}");
@@ -1969,9 +1996,9 @@ fn mssql_cdc_a_completed_snapshot_is_not_redone_after_the_destination_is_wiped()
 
 /// `rivet check --type-report` must still type the export when the cdc catalog is unreadable.
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_check_still_types_the_export_when_the_cdc_catalog_is_unreadable() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_chk_nocdc").to_lowercase();
     let db = format!("nocdc_{table}");
@@ -1988,7 +2015,7 @@ fn mssql_check_still_types_the_export_when_the_cdc_catalog_is_unreadable() {
     let out = d.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
     let rig = mssql_cdc_rig(&table, &format!("dbo_{table}"), &ckpt, &out)
-        .source_url(&MSSQL_CDC_URL.replace("/rivet", &format!("/{db}")));
+        .source_url(&mssql_cdc.url().replace("/rivet", &format!("/{db}")));
     let checked = run_rivet(&[
         "check",
         "--config",
@@ -2025,13 +2052,13 @@ impl Drop for NoCdcDb {
 
 /// A SQL Server poll batch past the memory cap spills.
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_a_batch_past_the_memory_cap_spills_rather_than_failing() {
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     const ROWS: usize = 400;
     const CAP: usize = 50;
     const TAIL_TX: usize = 3;
 
-    let _serial = cross_process_serial("mssql_cdc");
     let table = unique_name("cdc_spill_ms");
     let ci = format!("dbo_{table}");
     mssql_cdc_drop_table(&format!("dbo.{table}"));
@@ -2046,7 +2073,7 @@ fn mssql_cdc_a_batch_past_the_memory_cap_spills_rather_than_failing() {
 
     mssql_seed_one_transaction(&table, 1..=ROWS);
     mssql_seed_one_transaction(&table, ROWS + 1..=ROWS + TAIL_TX);
-    wait_for_capture(&ci, (ROWS + TAIL_TX) as i64);
+    wait_for_capture(&ci, i64::try_from(ROWS + TAIL_TX).unwrap());
 
     let out = rig.run_with_envs(&[
         ("RIVET_CDC_MAX_TX_ROWS", &CAP.to_string()),
@@ -2064,7 +2091,7 @@ fn mssql_cdc_a_batch_past_the_memory_cap_spills_rather_than_failing() {
     let census = rig.row_census();
     assert_eq!(
         census.source,
-        (ROWS + TAIL_TX) as i64,
+        i64::try_from(ROWS + TAIL_TX).unwrap(),
         "the fixture itself must hold what the test thinks it does, or every \\
          comparison below is against the wrong number: {census:?}"
     );
@@ -2086,20 +2113,20 @@ fn mssql_cdc_a_batch_past_the_memory_cap_spills_rather_than_failing() {
     );
     assert_eq!(
         changes.last().map(|(id, _)| *id),
-        Some((ROWS + TAIL_TX) as i64),
+        Some(i64::try_from(ROWS + TAIL_TX).unwrap()),
         "the transaction after the spilled one must still arrive, and arrive last"
     );
 }
 
 /// A crash while a SPILLED tail is being handed out must lose nothing on resume.
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_mssql_cdc_a_crash_mid_spilled_tail_loses_no_group_on_resume() {
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     const TXS: usize = 3;
     /// SEVEN on purpose — not five, and the difference is the whole test.
     const PER_TX: usize = 7;
 
-    let _serial = cross_process_serial("mssql_cdc");
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("cdc_spillcrash_ms");
     let ci = format!("dbo_{table}");
@@ -2114,7 +2141,7 @@ fn roast_mssql_cdc_a_crash_mid_spilled_tail_loses_no_group_on_resume() {
     for t in 0..TXS {
         mssql_seed_one_transaction(&table, t * PER_TX + 1..=(t + 1) * PER_TX);
     }
-    wait_for_capture(&ci, (TXS * PER_TX) as i64);
+    wait_for_capture(&ci, i64::try_from(TXS * PER_TX).unwrap());
 
     let ckpt = d.path().join("cdc.ckpt");
     let out = d.path().join("out");
@@ -2150,7 +2177,8 @@ fn roast_mssql_cdc_a_crash_mid_spilled_tail_loses_no_group_on_resume() {
 
     let got: std::collections::BTreeSet<i64> =
         duckdb_dir_parquet_i64(&out, "id").into_iter().collect();
-    let want: std::collections::BTreeSet<i64> = (1..=(TXS * PER_TX) as i64).collect();
+    let want: std::collections::BTreeSet<i64> =
+        (1..=i64::try_from(TXS * PER_TX).unwrap()).collect();
     assert_eq!(
         got, want,
         "every row of every spilled group must survive the mid-tail crash — a \
@@ -2174,9 +2202,9 @@ fn roast_mssql_cdc_a_crash_mid_spilled_tail_loses_no_group_on_resume() {
 
 /// The OTHER half of the snapshot-done OR.
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_a_marker_only_snapshot_survives_a_fresh_state_db() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_marker");
     let ci = format!("dbo_{table}");
@@ -2247,18 +2275,10 @@ fn mssql_cdc_a_marker_only_snapshot_survives_a_fresh_state_db() {
 #[test]
 #[ignore = "live+gate-only: requires docker compose --profile replica up -d mssql-ag-primary mssql-ag-secondary, then dev/mssql-ag/setup.sh"]
 fn mssql_cdc_reads_changes_from_a_readable_secondary() {
+    let (_mssql_ag_primary, _mssql_ag_secondary, _duckdb) =
+        needs::<(MssqlAgPrimary, MssqlAgSecondary, DuckDb)>();
     const PRIMARY: u16 = 1440;
     const SECONDARY: u16 = 1441;
-    for port in [PRIMARY, SECONDARY] {
-        assert!(
-            std::net::TcpStream::connect_timeout(
-                &format!("127.0.0.1:{port}").parse().unwrap(),
-                std::time::Duration::from_millis(500),
-            )
-            .is_ok(),
-            "fixture: the availability group is not up on :{port} (dev/mssql-ag/setup.sh)"
-        );
-    }
     let wait = |sql: &str, want: i64| {
         for _ in 0..120 {
             if mssql_query_i64_on(SECONDARY, sql) == want {
@@ -2321,29 +2341,13 @@ fn wait_on(port: u16, sql: &str, want: i64) {
     panic!("fixture: `{sql}` on :{port} never reached {want}");
 }
 
-/// Assert a SQL Server is listening on `port`, naming the stand service when it is not.
-fn require_port(port: u16, what: &str) {
-    assert!(
-        std::net::TcpStream::connect_timeout(
-            &format!("127.0.0.1:{port}").parse().unwrap(),
-            std::time::Duration::from_millis(500),
-        )
-        .is_ok(),
-        "fixture: {what} is not up on :{port}"
-    );
-}
-
 #[test]
 #[ignore = "live+gate-only: requires docker compose mssql-cdc :1434 and the replica-profile AG primary :1440"]
 fn mssql_checkpoint_from_another_database_is_refused() {
+    let (_mssql_cdc, _mssql_ag_primary) = needs::<(InTurn<MssqlCdc>, MssqlAgPrimary)>();
     const OTHER: u16 = 1440;
-    require_port(
-        OTHER,
-        "the availability group primary (dev/mssql-ag/setup.sh)",
-    );
     let table = unique_name("cdc_foreign");
     let ci = format!("dbo_{table}");
-    let _serial = cross_process_serial("mssql_cdc");
     mssql_cdc_drop_table(&format!("dbo.{table}"));
     mssql_cdc_exec(&format!(
         "CREATE TABLE dbo.{table}(id INT PRIMARY KEY, v INT)"
@@ -2410,9 +2414,9 @@ impl Drop for ForkDb {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql-cdc :1434 (SQL Server Agent)"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_checkpoint_on_a_database_restored_from_backup_is_refused() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let db = unique_name("rivet_fork");
     let table = "t";
     let ci = "dbo_t";
@@ -2462,10 +2466,10 @@ fn mssql_checkpoint_on_a_database_restored_from_backup_is_refused() {
 #[test]
 #[ignore = "live+gate-only: requires the replica-profile availability group :1440/:1441 (dev/mssql-ag/setup.sh)"]
 fn mssql_checkpoint_follows_a_failover_to_the_secondary() {
+    let (_mssql_ag_primary, _mssql_ag_secondary, _duckdb) =
+        needs::<(MssqlAgPrimary, MssqlAgSecondary, DuckDb)>();
     const PRIMARY: u16 = 1440;
     const SECONDARY: u16 = 1441;
-    require_port(PRIMARY, "the availability group primary");
-    require_port(SECONDARY, "the availability group secondary");
     let table = unique_name("cdc_failover");
     let ci = format!("dbo_{table}");
     mssql_exec_on(
@@ -2566,8 +2570,8 @@ fn recreate_capture_instance(table: &str) {
 /// Retention cleanup past changes no run has read yet, before the first changes run.
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC + the rivet-duckdb oracle"]
-fn mssql_cleanup_past_unread_changes_before_the_first_changes_run_is_refused() {
-    let _serial = cross_process_serial("mssql_cdc");
+fn mssql_cdc_log_gone_before_the_first_changes_run_is_refused() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let mut s = baselined_with_two_unread_updates("cdc_pingap", |r| r);
     mssql_cdc_exec(&format!(
         "DECLARE @lw binary(10) = (SELECT MAX(__$start_lsn) FROM cdc.dbo_{t}_CT); \
@@ -2589,7 +2593,7 @@ fn mssql_cleanup_past_unread_changes_before_the_first_changes_run_is_refused() {
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC + the rivet-duckdb oracle"]
 fn mssql_capture_instance_recreated_before_the_first_changes_run_is_refused() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let mut s = baselined_with_two_unread_updates("cdc_pinrecreate", |r| r);
     recreate_capture_instance(&s.table);
     assert_log_gap_refusal(&s);
@@ -2606,7 +2610,7 @@ fn mssql_capture_instance_recreated_before_the_first_changes_run_is_refused() {
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC + the rivet-duckdb oracle"]
 fn mssql_add_column_remedy_before_the_first_changes_run_ends_in_the_log_gap_refusal() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let mut s = baselined_with_two_unread_updates("cdc_pinaddcol", |r| {
         r.a_failed_run_may_leave(
             &[Leftover::ResumePoint],
@@ -2630,8 +2634,8 @@ fn mssql_add_column_remedy_before_the_first_changes_run_ends_in_the_log_gap_refu
 }
 
 /// A scenario enabled and anchored while the capture job is stalled.
-fn anchored_before_the_capture_job_reached_the_instance() -> CdcScenario {
-    let _stalled = stall_capture_job();
+fn anchored_before_the_capture_job_reached_the_instance(alone: &Sole<MssqlCdc>) -> CdcScenario {
+    let _stalled = stall_capture_job(alone);
     let s = CdcScenario::mssql_with("cdc_pinfresh", "id INT PRIMARY KEY, v INT", |r, _| {
         r.cdc("initial: snapshot").cdc("until_current: true")
     });
@@ -2655,8 +2659,8 @@ fn anchored_before_the_capture_job_reached_the_instance() -> CdcScenario {
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC + the rivet-duckdb oracle"]
 fn mssql_an_anchor_below_a_just_enabled_instance_still_delivers_every_later_change() {
-    let _serial = cross_process_serial("mssql_cdc");
-    let mut s = anchored_before_the_capture_job_reached_the_instance();
+    let mssql_cdc = needs::<Alone<MssqlCdc>>();
+    let mut s = anchored_before_the_capture_job_reached_the_instance(&mssql_cdc);
     s.insert(1);
     s.insert(2);
     s.settle();
@@ -2673,7 +2677,7 @@ fn mssql_an_anchor_below_a_just_enabled_instance_still_delivers_every_later_chan
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC + the rivet-duckdb oracle"]
 fn mssql_a_never_changed_table_is_not_refused_after_cleanup_passes_its_anchor() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let mut quiet = CdcScenario::mssql_with("cdc_pinquiet", "id INT PRIMARY KEY, v INT", |r, _| {
         r.cdc("initial: snapshot").cdc("until_current: true")
     });
@@ -2707,7 +2711,7 @@ fn mssql_a_never_changed_table_is_not_refused_after_cleanup_passes_its_anchor() 
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC + the rivet-duckdb oracle"]
 fn mssql_a_legacy_pinned_anchor_below_the_instance_start_is_refused_until_rebaselined() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let mut s = CdcScenario::mssql_with("cdc_pinlegacy", "id INT PRIMARY KEY, v INT", |r, _| {
         r.cdc("initial: snapshot").cdc("until_current: true")
     });
@@ -2731,9 +2735,9 @@ fn mssql_a_legacy_pinned_anchor_below_the_instance_start_is_refused_until_rebase
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
-fn mssql_cdc_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues() {
-    let _serial = cross_process_serial("mssql_cdc");
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_table_switched_over_a_baseline_is_refused_then_continues() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let mut pair = ["a", "b"].map(|x| {
         CdcScenario::mssql_with(
             &format!("cdc_switch_{x}"),
@@ -2763,9 +2767,9 @@ fn mssql_cdc_table_switched_to_another_over_its_baseline_is_refused_and_switched
 
 /// A datetime2(7) past the nanosecond range under `timestamp_ns` is refused by one code on the batch export and the change stream.
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_datetime2_past_the_nanosecond_range_is_one_refusal_on_batch_and_cdc() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = unique_name("rivet_cdc_ns");
     let ci = format!("dbo_{table}");
     mssql_cdc_drop_table(&format!("dbo.{table}"));
@@ -2787,7 +2791,13 @@ fn mssql_datetime2_past_the_nanosecond_range_is_one_refusal_on_batch_and_cdc() {
         .cdc("until_current: true")
         .export_line(declared);
     let out = rig.out_dir();
-    let snapshot = run_cells(&rig.run(), &out.join("snapshot"), "id", &["t7"]);
+    let snapshot = run_cells(
+        &rig.run(),
+        Side::Stream,
+        &out.join("snapshot"),
+        "id",
+        &["t7"],
+    );
     assert!(
         snapshot.as_ref().is_ok_and(|m| m.len() == 1),
         "the in-range row is delivered: {snapshot:?}"
@@ -2796,25 +2806,29 @@ fn mssql_datetime2_past_the_nanosecond_range_is_one_refusal_on_batch_and_cdc() {
         "INSERT INTO dbo.{table} VALUES (2, '9999-12-31 23:59:59.9999999')"
     ));
     wait_for_capture(&ci, 2);
-    let want = Err("refused[RIVET_SOURCE_VALUE_UNREPRESENTABLE exit 5]".to_string());
-    assert_eq!(run_cells(&rig.run(), &out, "id", &["t7"]), want, "stream");
+    let want = |side: Side| Err(side.refused(Some("RIVET_SOURCE_VALUE_UNREPRESENTABLE"), Some(5)));
+    assert_eq!(
+        run_cells(&rig.run(), Side::Stream, &out, "id", &["t7"]),
+        want(Side::Stream),
+        "stream"
+    );
     let batch_out = tempfile::tempdir().unwrap();
     let batch = Rig::mssql_batch(&table)
-        .source_url(MSSQL_CDC_URL)
+        .source_url(&mssql_cdc.url())
         .dest_path(batch_out.path().to_path_buf())
         .export_line(declared);
     assert_eq!(
-        run_cells(&batch.run(), batch_out.path(), "id", &["t7"]),
-        want,
+        run_cells(&batch.run(), Side::Batch, batch_out.path(), "id", &["t7"]),
+        want(Side::Batch),
         "batch"
     );
 }
 
-/// A datetime2 declared `text` is the server's own text on the batch export and is refused by code on the pending baseline of a change stream and on a stream-only export.
+/// A datetime2 declared `text` is the server's own text on the batch export, on the baseline of a change stream and on the stream.
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
-fn mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_every_cdc_leg() {
-    let _serial = cross_process_serial("mssql_cdc");
+#[ignore = "live: requires docker compose stand"]
+fn mssql_a_datetime2_declared_text_is_one_text_on_batch_and_every_cdc_leg() {
+    let mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = unique_name("rivet_cdc_tx");
     let ci = format!("dbo_{table}");
     mssql_cdc_drop_table(&format!("dbo.{table}"));
@@ -2826,43 +2840,53 @@ fn mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_every_cd
         table: table.clone(),
         ci: ci.clone(),
     };
-    mssql_cdc_exec(&format!(
-        "INSERT INTO dbo.{table} VALUES (1, '2000-01-01 00:00:00.5')"
-    ));
+    let insert = |id: i32| {
+        mssql_cdc_exec(&format!(
+            "INSERT INTO dbo.{table} VALUES ({id}, '2000-01-01 00:00:00.5')"
+        ));
+    };
+    insert(1);
     wait_for_capture(&ci, 1);
     let declared = "columns: {t7: text}";
     let rig = Rig::mssql_cdc(&table, &ci)
         .cdc("initial: snapshot")
         .cdc("until_current: true")
         .export_line(declared);
-    let streamed = run_cells(&rig.run(), &rig.out_dir(), "id", &["t7"]);
+    let text = |id: &str| {
+        Ok(std::collections::BTreeMap::from([(
+            id.to_string(),
+            "2000-01-01 00:00:00.5000000".to_string(),
+        )]))
+    };
+    let snapshot = rig.out_dir().join("snapshot");
     assert_eq!(
-        streamed,
-        Err("refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]".to_string()),
-        "a datetime2 declared text on a pending baseline is refused by code"
+        run_cells(&rig.run(), Side::Stream, &snapshot, "id", &["t7"]),
+        text(":1"),
+        "the baseline leg"
     );
     let stream_only = Rig::mssql_cdc(&table, &ci)
         .cdc("until_current: true")
         .export_line(declared);
+    stream_only.run_ok();
+    insert(2);
+    wait_for_capture(&ci, 2);
+    let out = stream_only.out_dir();
     assert_eq!(
-        run_cells(&stream_only.run(), &stream_only.out_dir(), "id", &["t7"]),
-        Err("refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]".to_string()),
-        "a datetime2 declared text on a stream-only export is refused by code"
+        run_cells(&stream_only.run(), Side::Stream, &out, "id", &["t7"]),
+        Ok(std::collections::BTreeMap::from(
+            ["insert:1", "insert:2"]
+                .map(|id| (id.to_string(), "2000-01-01 00:00:00.5000000".to_string())),
+        )),
+        "the stream"
     );
+    mssql_cdc_exec(&format!("DELETE FROM dbo.{table} WHERE id = 2"));
     let batch_out = tempfile::tempdir().unwrap();
     let batch = Rig::mssql_batch(&table)
-        .source_url(MSSQL_CDC_URL)
+        .source_url(&mssql_cdc.url())
         .dest_path(batch_out.path().to_path_buf())
         .export_line(declared);
-    let batched = run_cells(&batch.run(), batch_out.path(), "id", &["t7"]);
-    assert_eq!(
-        batched,
-        Ok(std::collections::BTreeMap::from([(
-            ":1".to_string(),
-            "2000-01-01 00:00:00.5000000".to_string()
-        )])),
-        "batch delivers the server's own text"
-    );
+    let batched = run_cells(&batch.run(), Side::Batch, batch_out.path(), "id", &["t7"]);
+    assert_eq!(batched, text(":1"), "the batch export");
 }
 
 const LEGACY_LOB_COLS: &str = "id INT PRIMARY KEY, t TEXT, nt NTEXT, im IMAGE, \
@@ -2882,10 +2906,15 @@ fn delivered_bytes(batch: &arrow::record_batch::RecordBatch, col: &str) -> Optio
     let c = batch
         .column_by_name(col)
         .unwrap_or_else(|| panic!("{col} column"));
-    (!c.is_null(0)).then(|| match c.data_type() {
-        arrow::datatypes::DataType::Binary => c.as_binary::<i32>().value(0).to_vec(),
-        arrow::datatypes::DataType::LargeBinary => c.as_binary::<i64>().value(0).to_vec(),
-        other => panic!("{col} is not a binary column: {other:?}"),
+    (!c.is_null(0)).then(|| {
+        let other = c.data_type();
+        if let arrow::datatypes::DataType::Binary = other {
+            c.as_binary::<i32>().value(0).to_vec()
+        } else if let arrow::datatypes::DataType::LargeBinary = other {
+            c.as_binary::<i64>().value(0).to_vec()
+        } else {
+            panic!("{col} is not a binary column: {other:?}")
+        }
     })
 }
 
@@ -3146,9 +3175,9 @@ fn legacy_lob_delete_refusal_remedy_delivers_the_deleted_values() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_first_snapshot_that_failed_validate_is_taken_again() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = unique_name("rivet_cdc_ms_vfirst");
     let ci = format!("dbo_{table}");
     mssql_cdc_drop_table(&format!("dbo.{table}"));
@@ -3170,4 +3199,119 @@ fn mssql_cdc_first_snapshot_that_failed_validate_is_taken_again() {
             wait_for_capture(&ci, changes);
         },
     );
+}
+
+/// A session that keeps altering `table`, each time in a transaction that is rolled back, and takes the locks of an `ALTER` and of the capture job that follows it in both orders: the table then `cdc.captured_columns`, and the reverse. Between the two it waits until a rivet session of `login` waits for it, and it starts with the first of them.
+struct AlteringSession {
+    done: String,
+    writer: std::thread::JoinHandle<i64>,
+}
+
+impl AlteringSession {
+    /// Alter `dbo.table`, captured as `dbo_table`, beside the rivet sessions of `login` until told to stop.
+    fn over(table: &str, login: &str) -> Self {
+        let done = format!("{table}_done");
+        let stopped = format!(
+            "EXISTS (SELECT 1 FROM sys.extended_properties WITH (NOLOCK) WHERE name = '{done}')"
+        );
+        let rivet = format!(
+            "EXISTS (SELECT 1 FROM sys.dm_exec_sessions s \
+               LEFT JOIN sys.dm_exec_requests r ON r.session_id = s.session_id \
+              WHERE s.original_login_name = '{login}' AND s.program_name = 'tiberius'"
+        );
+        let waits = format!("{rivet} AND r.blocking_session_id = @@SPID)");
+        let hold = format!(
+            "WHILE NOT {waits} AND NOT {stopped} AND SYSDATETIME() < @end \
+               WAITFOR DELAY '00:00:00.010'; \
+             IF {waits} SET @held += 1;"
+        );
+        let alter = format!("ALTER TABLE dbo.{table} ALTER COLUMN v BIGINT;");
+        let record = format!(
+            "UPDATE cdc.captured_columns SET column_type = column_type \
+              WHERE object_id = OBJECT_ID('cdc.dbo_{table}_CT');"
+        );
+        let sql = format!(
+            "SET XACT_ABORT ON; SET DEADLOCK_PRIORITY HIGH; \
+             DECLARE @held int = 0, @end datetime2 = DATEADD(SECOND, 60, SYSDATETIME()); \
+             WHILE NOT {rivet}) AND SYSDATETIME() < @end WAITFOR DELAY '00:00:00.005'; \
+             WHILE NOT {stopped} AND SYSDATETIME() < @end BEGIN \
+               BEGIN TRAN; {record} {hold} {alter} ROLLBACK; \
+               BEGIN TRAN; {alter} {hold} {record} ROLLBACK; \
+             END; SELECT @held;"
+        );
+        let writer = std::thread::spawn(move || mssql_cdc_query_i64(&sql));
+        Self { done, writer }
+    }
+
+    /// End the session and say how often it held another one.
+    fn stop(self) -> i64 {
+        mssql_cdc_exec(&format!("EXEC sys.sp_addextendedproperty N'{}'", self.done));
+        let held = self.writer.join().expect("the altering session");
+        mssql_cdc_exec(&format!(
+            "EXEC sys.sp_dropextendedproperty N'{}'",
+            self.done
+        ));
+        held
+    }
+}
+
+/// A pinned capture of a table `(id, v)`, read by an administrator's login of its own, so that a session beside the run can tell the run's sessions and the server checks no grant of a narrower one against the table that is being altered.
+fn scenario_of_its_own_login(label: &str) -> (CdcScenario, GrantLogin) {
+    let mut login = None;
+    let scn = CdcScenario::mssql_with(label, "id INT PRIMARY KEY, v INT", |rig, table| {
+        let own = login.insert(GrantLogin::whole_table(table));
+        mssql_cdc_exec(&format!(
+            "ALTER SERVER ROLE sysadmin ADD MEMBER [{}]",
+            own.0
+        ));
+        rig.source_url(&own.url())
+    });
+    scn.rig.run_ok();
+    (scn, login.expect("the login the capture was shaped with"))
+}
+
+/// Run `scn` while another session alters its captured table, and say how often that session held the run. The session ends before the run is graded: the oracle reads the same table.
+fn run_beside_an_alter(scn: &CdcScenario, login: &GrantLogin) -> (std::process::Output, i64) {
+    let altering = AlteringSession::over(&scn.table, &login.0);
+    let mut run = scn.rig.spawn_args_env(&[], &[]);
+    while std::process::Child::try_wait(&mut run).unwrap().is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let held = altering.stop();
+    (run.wait_with_output().unwrap(), held)
+}
+
+/// A run started while the captured table is being altered waits for the `ALTER` and delivers every change once.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_a_run_beside_an_alter_waits_and_delivers() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
+    let (mut scn, login) = scenario_of_its_own_login("rivet_cdc_beside_alter");
+    let mut delivered = Vec::new();
+    for id in 1..=3 {
+        scn.sql(&insert_into(&scn.table, "id, v", &format!("{id}, 10")));
+        scn.settle();
+        let (out, held) = run_beside_an_alter(&scn, &login);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "run {id}:\n{said}");
+        assert!(held > 0, "run {id} never waited for the ALTER");
+        delivered.push((id, "insert".to_string()));
+        assert_eq!(cdc_id_ops(&scn.rig.out_dir()), delivered, "run {id}");
+    }
+}
+
+/// A run started while the captured table is being altered still refuses a capture instance that lacks a column, and never delivers that column as NULL.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_a_partial_capture_instance_is_refused_beside_an_alter() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
+    let (mut scn, login) = scenario_of_its_own_login("rivet_cdc_partalter");
+    mssql_cdc_exec(&format!("ALTER TABLE dbo.{} ADD late INT", scn.table));
+    scn.sql(&insert_into(&scn.table, "id, v, late", "1, 10, 100"));
+    scn.settle();
+    let (out, held) = run_beside_an_alter(&scn, &login);
+    assert!(held > 0, "the run never waited for the ALTER");
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("2 of 3 columns"), "{said}");
 }

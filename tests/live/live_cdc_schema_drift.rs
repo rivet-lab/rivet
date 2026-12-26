@@ -3,8 +3,10 @@
 //! full once the operator switches to `warn`. MongoDB is out of scope: its CDC
 //! schema is the fixed document blob, so a field's type cannot drift a column.
 
+use crate::common::need::*;
 use crate::common::*;
 use mysql::prelude::Queryable as _;
+use rivet::config::SourceType;
 
 const DRIFT_FAIL: &str = "on_schema_drift: fail";
 const DRIFT_WARN: &str = "on_schema_drift: warn";
@@ -47,8 +49,9 @@ fn assert_drift_refusal(said: &str, export: &str) {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn mysql_cdc_retyped_column_refuses_under_fail_and_defers_not_drops() {
+    let (mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let tbl = unique_name("cdc_drift_my");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
         .and_then(|p| p.get_conn())
         .expect("connect mysql-cdc");
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
@@ -80,18 +83,19 @@ fn mysql_cdc_retyped_column_refuses_under_fail_and_defers_not_drops() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_retyped_column_refuses_under_fail_and_defers_not_drops() {
+    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
     use postgres::NoTls;
     let tbl = unique_name("cdc_drift_pg");
     let slot = unique_name("rivet_drift_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
 
     let mut rig = Rig::pg_cdc(&tbl, &slot).export_line(DRIFT_FAIL);
     rig.run_ok(); // creates the slot and records the schema baseline
@@ -124,9 +128,9 @@ fn pg_cdc_retyped_column_refuses_under_fail_and_defers_not_drops() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_retyped_column_refuses_under_fail_and_defers_not_drops() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let table = unique_name("cdc_drift_ms");
     let ci = format!("dbo_{table}");
     mssql_cdc_drop_table(&format!("dbo.{table}"));
@@ -197,18 +201,19 @@ fn a_refused_cdc_run_leaves_the_stored_baseline_as_it_found_it(rig: Rig, retype:
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_a_refused_run_leaves_the_stored_baseline_as_it_found_it() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let tbl = unique_name("cdc_keep_pg");
     let slot = unique_name("rivet_keep_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     let c = std::cell::RefCell::new(c);
     a_refused_cdc_run_leaves_the_stored_baseline_as_it_found_it(Rig::pg_cdc(&tbl, &slot), &|| {
         c.borrow_mut()
@@ -223,8 +228,9 @@ fn pg_cdc_a_refused_run_leaves_the_stored_baseline_as_it_found_it() {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn mysql_cdc_a_refused_run_leaves_the_stored_baseline_as_it_found_it() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let tbl = unique_name("cdc_keep_my");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
         .and_then(|p| p.get_conn())
         .expect("connect mysql-cdc");
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
@@ -244,9 +250,9 @@ fn mysql_cdc_a_refused_run_leaves_the_stored_baseline_as_it_found_it() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_a_refused_run_leaves_the_stored_baseline_as_it_found_it() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = unique_name("cdc_keep_ms");
     let ci = format!("dbo_{table}");
     mssql_cdc_drop_table(&format!("dbo.{table}"));
@@ -317,8 +323,9 @@ fn one_shot_webhook() -> (String, std::sync::mpsc::Receiver<String>) {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn a_failed_cdc_run_sends_the_failure_notification() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let tbl = unique_name("cdc_notify_my");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
         .and_then(|p| p.get_conn())
         .expect("connect mysql-cdc");
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
@@ -355,8 +362,9 @@ fn a_failed_cdc_run_sends_the_failure_notification() {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn a_cdc_export_names_the_batch_knobs_its_drain_ignores() {
+    let (mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let tbl = unique_name("cdc_knobs_my");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
         .and_then(|p| p.get_conn())
         .expect("connect mysql-cdc");
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
@@ -389,8 +397,9 @@ fn a_cdc_export_names_the_batch_knobs_its_drain_ignores() {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn mysql_cdc_run_persists_source_harm_and_server_context_even_when_it_fails() {
+    let (mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let tbl = unique_name("cdc_harm_my");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
         .and_then(|p| p.get_conn())
         .expect("connect mysql-cdc");
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
@@ -453,18 +462,19 @@ const BASELINE_0_30_0: &str = r#"[{"name":"id","type":"Int64"},{"name":"d","type
 
 /// Upgrading from 0.30.0 under `fail`: server-text columns join the baseline silently; a new column still refuses.
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_upgrade_baseline_takes_server_text_silently_and_still_refuses_a_new_column() {
+    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
     use postgres::NoTls;
     let tbl = unique_name("cdc_drift_upg");
     let slot = unique_name("rivet_drift_upg_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, n NUMERIC, d DATE[], m NUMERIC[])"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
 
     let rig = Rig::pg_cdc(&tbl, &slot).export_line(DRIFT_FAIL);
     rig.run_ok(); // creates the slot
@@ -557,13 +567,13 @@ fn a_snapshot_after_a_refused_run_is_taken_without_drift(policy: Option<&str>) {
     let tbl = unique_name("cdc_snap_upg");
     let slot = unique_name("rivet_snap_upg_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, n NUMERIC, m NUMERIC[]); \
          INSERT INTO {tbl} VALUES (1, 1.50, ARRAY[2.5::numeric]), (2, 'NaN', NULL), (3, NULL, '{{}}')"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let mut rig = Rig::pg_cdc(&tbl, &slot).cdc_line("initial: snapshot");
     if let Some(line) = policy {
         rig = rig.export_line(line);
@@ -621,15 +631,17 @@ fn a_snapshot_after_a_refused_run_is_taken_without_drift(policy: Option<&str>) {
 
 /// Upgrading over a refused snapshot under `on_schema_drift: fail`.
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_snapshot_after_a_refused_run_is_taken_without_drift_under_fail() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     a_snapshot_after_a_refused_run_is_taken_without_drift(Some(DRIFT_FAIL));
 }
 
 /// Upgrading over a refused snapshot under the default drift policy.
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_snapshot_after_a_refused_run_is_taken_without_drift_under_the_default_policy() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     a_snapshot_after_a_refused_run_is_taken_without_drift(None);
 }
 
@@ -792,11 +804,12 @@ fn mysql_cdc_a_column_added_while_a_run_is_open_lands_every_value() {
     let Some(bq) = BqLive::from_env("hot_add_my") else {
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let scn = CdcScenario::mysql_with("hot_add_my", "id BIGINT PRIMARY KEY, v INT", |r, t| {
         hot_shape(r, t, &bq)
     });
     let exec = |q: &str| {
-        mysql::Pool::new(MYSQL_CDC_URL)
+        mysql::Pool::new(mysql_cdc_url())
             .and_then(|p| p.get_conn())
             .expect("connect mysql-cdc")
             .query_drop(q)
@@ -811,11 +824,12 @@ fn pg_cdc_a_column_added_while_a_run_is_open_lands_every_value() {
     let Some(bq) = BqLive::from_env("hot_add_pg") else {
         return;
     };
+    let _postgres_cdc = needs::<PostgresCdc>();
     let scn = CdcScenario::pg_with("hot_add_pg", "id BIGINT PRIMARY KEY, v INT", |r, t| {
         hot_shape(r, t, &bq)
     });
     let exec = |q: &str| {
-        postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+        postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
             .expect("connect postgres-cdc")
             .batch_execute(q)
             .expect(q)
@@ -826,9 +840,9 @@ fn pg_cdc_a_column_added_while_a_run_is_open_lands_every_value() {
 /// SQL Server's capture instance never carries a column added after it was created, so the open
 /// run cannot write its values: it must stop by code, not end clean over a column it never read.
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_a_column_added_while_a_run_is_open_stops_by_code() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let mut scn = CdcScenario::mssql_with("hot_add_ms", "id BIGINT PRIMARY KEY, v INT", |r, _| {
         r.cdc("until_current: true")
             .cdc("rollover: 1")
@@ -898,7 +912,7 @@ fn mssql_cdc_a_column_added_while_a_run_is_open_stops_by_code() {
 }
 
 /// DROP `b` and ADD `c` in one statement while the run is open: the image keeps the schema's
-/// arity under a new name, which `image_cell` alone would read as a rename of `b`. The catalog,
+/// arity under a new name, which the log alone cannot tell from a rename of `b`. The catalog,
 /// read again, says `c` is new: its values land under `c`, never under `b`.
 fn equal_arity_drop_and_add(mut scn: CdcScenario, exec: &dyn Fn(&str)) {
     let table = scn.table.clone();
@@ -938,13 +952,14 @@ fn equal_arity_shape(r: Rig) -> Rig {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog_row_metadata=FULL)"]
 fn mysql_cdc_a_drop_and_add_at_one_arity_while_a_run_is_open_lands_under_the_new_name() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let scn = CdcScenario::mysql_with(
         "hot_swap_my",
         "id BIGINT PRIMARY KEY, v INT, b VARCHAR(16)",
         |r, _| equal_arity_shape(r),
     );
     let exec = |q: &str| {
-        mysql::Pool::new(MYSQL_CDC_URL)
+        mysql::Pool::new(mysql_cdc.url().as_str())
             .and_then(|p| p.get_conn())
             .expect("connect mysql-cdc")
             .query_drop(q)
@@ -954,15 +969,16 @@ fn mysql_cdc_a_drop_and_add_at_one_arity_while_a_run_is_open_lands_under_the_new
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_a_drop_and_add_at_one_arity_while_a_run_is_open_lands_under_the_new_name() {
+    let postgres_cdc = needs::<PostgresCdc>();
     let scn = CdcScenario::pg_with(
         "hot_swap_pg",
         "id BIGINT PRIMARY KEY, v INT, b VARCHAR(16)",
         |r, _| equal_arity_shape(r),
     );
     let exec = |q: &str| {
-        postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+        postgres::Client::connect(&postgres_cdc.url(), postgres::NoTls)
             .expect("connect postgres-cdc")
             .batch_execute(q)
             .expect(q)
@@ -973,11 +989,12 @@ fn pg_cdc_a_drop_and_add_at_one_arity_while_a_run_is_open_lands_under_the_new_na
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog_row_metadata=FULL)"]
 fn mysql_cdc_a_stop_after_the_column_added_roll_resumes_at_the_row_that_carried_it() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let scn = CdcScenario::mysql_with("hot_stop_my", "id BIGINT PRIMARY KEY, v INT", |r, _| {
         equal_arity_shape(r)
     });
     let exec = |q: &str| {
-        mysql::Pool::new(MYSQL_CDC_URL)
+        mysql::Pool::new(mysql_cdc.url().as_str())
             .and_then(|p| p.get_conn())
             .expect("connect mysql-cdc")
             .query_drop(q)
@@ -987,13 +1004,14 @@ fn mysql_cdc_a_stop_after_the_column_added_roll_resumes_at_the_row_that_carried_
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_a_stop_after_the_column_added_roll_resumes_at_the_row_that_carried_it() {
+    let postgres_cdc = needs::<PostgresCdc>();
     let scn = CdcScenario::pg_with("hot_stop_pg", "id BIGINT PRIMARY KEY, v INT", |r, _| {
         equal_arity_shape(r)
     });
     let exec = |q: &str| {
-        postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+        postgres::Client::connect(&postgres_cdc.url(), postgres::NoTls)
             .expect("connect postgres-cdc")
             .batch_execute(q)
             .expect(q)
@@ -1006,8 +1024,8 @@ fn pg_cdc_a_stop_after_the_column_added_roll_resumes_at_the_row_that_carried_it(
 /// it, not dropped.
 #[test]
 #[ignore = "live: requires docker compose mongo replica set"]
-fn mongo_cdc_a_field_added_while_a_run_is_open_is_in_the_document() {
-    require_alive(LiveService::Mongo);
+fn mongo_cdc_delivers_a_column_added_to_the_source() {
+    let _mongo = needs::<MongoRs>();
     let db = unique_name("hot_field");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     let _guard = MongoDbGuard {
@@ -1051,18 +1069,7 @@ fn mongo_cdc_a_field_added_while_a_run_is_open_is_in_the_document() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let docs: Vec<String> = read_all_parts(&rig.out_dir())
-        .iter()
-        .flat_map(|b| {
-            let d = b
-                .column_by_name("document")
-                .expect("the document column")
-                .clone();
-            (0..b.num_rows())
-                .map(|i| arrow::util::display::array_value_to_string(&d, i).unwrap())
-                .collect::<Vec<_>>()
-        })
-        .collect();
+    let docs = delivered_documents(&read_all_parts(&rig.out_dir()));
     assert!(
         docs.iter()
             .any(|d| d.contains("\"c\"") && d.contains("three")),
@@ -1072,18 +1079,19 @@ fn mongo_cdc_a_field_added_while_a_run_is_open_is_in_the_document() {
 
 /// A PostgreSQL CDC stream is unchanged by a column with no Arrow type added to the table: the stream delivers the row and reads no drift under `fail`, as before.
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_stream_takes_an_added_column_without_an_arrow_type_without_drift() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let tbl = unique_name("cdc_added_inet");
     let slot = unique_name("rivet_added_inet_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     let rig = Rig::pg_cdc(&tbl, &slot).export_line(DRIFT_FAIL);
     rig.run_ok();
     c.batch_execute(&format!(
@@ -1102,3 +1110,494 @@ fn pg_cdc_stream_takes_an_added_column_without_an_arrow_type_without_drift() {
         "the row after the added column is delivered"
     );
 }
+
+/// Pin and baseline rows 1-2, then a run left open reads row 3 and parks; meanwhile `retype` makes `v` a text column and rows 4-5 are written into it.
+pub(crate) fn run_while_a_column_is_retyped(
+    scn: &mut CdcScenario,
+    exec: &dyn Fn(&str),
+    retype: &str,
+) -> (std::process::Output, String) {
+    let t = scn.table.clone();
+    let (child, _) = park_an_open_run(scn);
+    exec(retype);
+    exec(&insert_into(&t, "id, v", "4, '007'"));
+    exec(&insert_into(&t, "id, v", "5, 'five'"));
+    let out = child.wait_with_output().expect("reap the open run");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out, said)
+}
+
+/// `v` retyped from an integer to text while the run is open: what was written before keeps its type, what was written after lands as written.
+fn an_open_run_delivers_the_text_as_written(
+    mut scn: CdcScenario,
+    exec: &dyn Fn(&str),
+    retype: &str,
+) {
+    let retype = format!("ALTER TABLE {} {retype}", scn.table);
+    let (out, said) = run_while_a_column_is_retyped(&mut scn, exec, &retype);
+    assert!(out.status.success(), "the open run ends clean:\n{said}");
+    let mut rows = delivered_cells(&read_all_parts(&scn.rig.out_dir()), "v");
+    rows.retain(|(id, _)| id != "1" && id != "2");
+    let want = [("3", "30"), ("4", "007"), ("5", "five")];
+    assert_eq!(
+        rows,
+        want.map(|(i, v)| (i.to_string(), v.to_string())),
+        "every value as it was written:\n{said}"
+    );
+    let types: std::collections::BTreeSet<String> = read_all_parts(&scn.rig.out_dir())
+        .iter()
+        .map(|b| b.column_by_name("v").expect("v").data_type().to_string())
+        .collect();
+    assert_eq!(types.len(), 2, "one type before, one after: {types:?}");
+}
+
+/// A field written as a number and then as text: each change's document holds the value as written.
+fn mongo_carries_each_value_as_written(label: &str) {
+    let mut scn = CdcScenario::mongo_with(label, |r, _| r);
+    scn.rig.run_ok();
+    scn.insert(1);
+    scn.update(1);
+    scn.rig.run_ok();
+    assert_eq!(
+        delivered_documents(&read_all_parts(&scn.rig.out_dir())),
+        [r#"{"_id":1,"v":1}"#, r#"{"_id":1,"v":"99"}"#]
+    );
+}
+
+/// The CDC row `cdc_column_retyped_while_a_run_is_open` on the source `kind`.
+fn a_column_retyped_while_a_run_is_open_lands_as_written(kind: SourceType) {
+    const COLS: &str = "id BIGINT PRIMARY KEY, v INT";
+    needs_stream::<()>(kind);
+    match LiveSource::of(kind) {
+        LiveSource::Sql(SqlEngine::Pg) => an_open_run_delivers_the_text_as_written(
+            CdcScenario::pg_with("hot_type_pg", COLS, |r, _| equal_arity_shape(r)),
+            &|q| {
+                postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+                    .and_then(|mut c| c.batch_execute(q))
+                    .expect(q)
+            },
+            "ALTER COLUMN v TYPE VARCHAR(16)",
+        ),
+        LiveSource::Sql(SqlEngine::Mysql) => an_open_run_delivers_the_text_as_written(
+            CdcScenario::mysql_with("hot_type_my", COLS, |r, _| equal_arity_shape(r)),
+            &|q| cdc_conn().query_drop(q).expect(q),
+            "MODIFY COLUMN v VARCHAR(16)",
+        ),
+        LiveSource::Sql(SqlEngine::Mssql) => an_open_run_delivers_the_text_as_written(
+            CdcScenario::mssql_with("hot_type_ms", COLS, |r, _| {
+                equal_arity_shape(r.cdc("until_current: true"))
+            }),
+            &|q| mssql_cdc_exec(q),
+            "ALTER COLUMN v VARCHAR(16)",
+        ),
+        #[cfg(feature = "oracle")]
+        LiveSource::Sql(SqlEngine::Oracle) => {
+            let mut scn = CdcScenario::oracle_with("hot_type_or", |r, _| r);
+            scn.rig
+                .replace_cdc_line("until_current", "until_current: false");
+            assert_refused(
+                &scn.rig.run(),
+                Refused::by_code("RIVET_CONFIG_CDC_CONTINUOUS_UNSUPPORTED", 1),
+            );
+        }
+        LiveSource::Mongo => {
+            mongo_carries_each_value_as_written("hot_type_mo");
+        }
+    }
+}
+
+/// One column of [`written_before_the_retype`]: its type at the write, its type at the run, the literal written, and the cell the part holds as Arrow prints it.
+type Retyped = (&'static str, &'static str, &'static str, &'static str);
+
+/// The statement that alters column `column` of `table` to `to`, by the engine's template `alter`.
+fn retype(alter: &str, table: &str, column: &str, to: &str) -> String {
+    format!(
+        "ALTER TABLE {table} {}",
+        alter.replace("{c}", column).replace("{t}", to)
+    )
+}
+
+/// Row 1 is written, every column of `cols` is retyped by `alter`, and one bounded run reads the change: each value is the one written, as the server converts it.
+fn written_before_the_retype(
+    build: impl FnOnce(&str) -> CdcScenario,
+    exec: &dyn Fn(&str),
+    alter: &str,
+    cols: &[Retyped],
+) {
+    let names: Vec<String> = (0..cols.len()).map(|i| format!("c{i}")).collect();
+    let spec: Vec<String> = names
+        .iter()
+        .zip(cols)
+        .map(|(n, c)| format!("{n} {} NULL", c.0))
+        .collect();
+    let mut scn = build(&format!("id BIGINT PRIMARY KEY, {}", spec.join(", ")));
+    let t = scn.table.clone();
+    let literals: Vec<&str> = cols.iter().map(|c| c.2).collect();
+    let cells = format!("1, {}", literals.join(", "));
+    scn.sql(&insert_into(
+        &t,
+        &format!("id, {}", names.join(", ")),
+        &cells,
+    ));
+    scn.settle();
+    for (n, c) in names.iter().zip(cols) {
+        exec(&retype(alter, &t, n, c.1));
+    }
+    scn.rig.run_ok();
+    let got: Vec<String> = names
+        .iter()
+        .zip(cols)
+        .map(|(n, c)| {
+            let rows = delivered_cells(&read_all_parts(&scn.rig.out_dir()), n);
+            assert_eq!(rows.len(), 1, "one change: {rows:?}");
+            format!("{} -> {}: {}", c.0, c.1, rows[0].1)
+        })
+        .collect();
+    let want: Vec<String> = cols
+        .iter()
+        .map(|c| format!("{} -> {}: {}", c.0, c.1, c.3))
+        .collect();
+    assert_eq!(got, want, "each value as it was written");
+}
+
+/// The PostgreSQL cells of [`written_before_the_retype`].
+const PG_RETYPED: [Retyped; 13] = [
+    ("INT", "BIGINT", "-1", "-1"),
+    ("INT", "VARCHAR(16)", "-1", "-1"),
+    ("NUMERIC(10,2)", "VARCHAR(16)", "1.50", "1.50"),
+    ("NUMERIC(10,2)", "NUMERIC(12,4)", "1.50", "1.5000"),
+    ("BOOLEAN", "VARCHAR(16)", "TRUE", "true"),
+    ("DATE", "VARCHAR(16)", "'2024-01-02'", "2024-01-02"),
+    ("TIME", "VARCHAR(16)", "'03:04:05.5'", "03:04:05.5"),
+    (
+        "TIMESTAMPTZ",
+        "VARCHAR(40)",
+        "'2024-01-02 03:04:05+03'",
+        "2024-01-02 00:04:05+00",
+    ),
+    ("INTERVAL", "TEXT", "'1 day'", "1 day"),
+    (
+        "UUID",
+        "TEXT",
+        "'0a1b2c3d-0000-4000-8000-000000000001'",
+        "0a1b2c3d-0000-4000-8000-000000000001",
+    ),
+    ("BYTEA", "TEXT", "'\\x0102'", "\\x0102"),
+    ("TEXT", "INT", "'007'", "7"),
+    ("TEXT", "DATE", "'2024-01-02'", "2024-01-02"),
+];
+
+/// A value too long for the type its column has now is refused, whatever the row holds since; the column altered back, as the refusal says, every change lands.
+fn refused_until_altered_back(mut scn: CdcScenario, exec: &dyn Fn(&str), alter: &str) {
+    let t = scn.table.clone();
+    scn.sql(&insert_into(&t, "id, v", "1, 'abcdefgh'"));
+    scn.sql(&format!("UPDATE {t} SET v = 'abc' WHERE id = 1"));
+    scn.settle();
+    exec(&retype(alter, &t, "v", "VARCHAR(4)"));
+    for _ in 0..2 {
+        let refused = scn.rig.run();
+        assert_refused(
+            &refused,
+            Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5),
+        );
+        let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+        assert!(
+            said.contains("alter the column back to the type it was written as"),
+            "the refusal names the way that loses nothing:\n{said}"
+        );
+    }
+    exec(&retype(alter, &t, "v", "VARCHAR(16)"));
+    scn.rig.run_ok();
+    exec(&retype(alter, &t, "v", "VARCHAR(4)"));
+    scn.rig.run_ok();
+    let cells = delivered_cells(&read_all_parts(&scn.rig.out_dir()), "v");
+    let values: Vec<&str> = cells.iter().map(|(_, v)| v.as_str()).collect();
+    assert_eq!(values, ["abc", "abcdefgh"], "every change, once");
+}
+
+/// The capture job of the CDC database, stopped until this is dropped.
+struct StoppedCapture;
+
+impl StoppedCapture {
+    fn now() -> Self {
+        mssql_cdc_exec("EXEC sys.sp_cdc_stop_job @job_type = N'capture'");
+        StoppedCapture
+    }
+}
+
+impl Drop for StoppedCapture {
+    fn drop(&mut self) {
+        mssql_cdc_try_exec("EXEC sys.sp_cdc_start_job @job_type = N'capture'");
+    }
+}
+
+/// A column altered while the capture job is stopped: the stored change still has the old type, so the run is refused; the job started, as the refusal says, the change lands as the server converts it.
+fn refused_until_the_capture_job_follows(mut scn: CdcScenario, alter: &str) {
+    let t = scn.table.clone();
+    scn.sql(&insert_into(&t, "id, v", "1, '2024-01-02'"));
+    scn.settle();
+    {
+        let _stopped = StoppedCapture::now();
+        mssql_cdc_exec(&retype(alter, &t, "v", "VARCHAR(16)"));
+        let refused = scn.rig.run();
+        assert_refused(
+            &refused,
+            Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1),
+        );
+        let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+        assert!(
+            said.contains("EXEC sys.sp_cdc_start_job @job_type = N'capture'"),
+            "the refusal names the statement that lets the change through:\n{said}"
+        );
+    }
+    scn.rig.run_ok();
+    assert_eq!(
+        delivered_cells(&read_all_parts(&scn.rig.out_dir()), "v"),
+        [("1".to_string(), "2024-01-02".to_string())]
+    );
+}
+
+/// The CDC row `cdc_value_written_before_a_type_change` on the source `kind`.
+fn a_value_written_before_a_type_change_lands_as_written(kind: SourceType) {
+    needs_stream::<()>(kind);
+    match LiveSource::of(kind) {
+        LiveSource::Sql(SqlEngine::Pg) => {
+            const ALTER: &str = "ALTER COLUMN {c} TYPE {t} USING {c}::{t}";
+            let exec = |q: &str| {
+                postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+                    .and_then(|mut c| c.batch_execute(q))
+                    .expect(q)
+            };
+            let over: [fn(CdcScenario) -> CdcScenario; 2] = [|s| s, CdcScenario::on_text_slot];
+            for slot in over {
+                written_before_the_retype(
+                    |cols| slot(CdcScenario::pg("pre_type_pg", cols)),
+                    &exec,
+                    ALTER,
+                    &PG_RETYPED,
+                );
+                refused_until_altered_back(
+                    slot(CdcScenario::pg(
+                        "back_type_pg",
+                        "id BIGINT PRIMARY KEY, v VARCHAR(16)",
+                    )),
+                    &exec,
+                    ALTER,
+                );
+            }
+        }
+        LiveSource::Sql(SqlEngine::Mysql) => {
+            const ALTER: &str = "MODIFY COLUMN {c} {t}";
+            let exec = |q: &str| cdc_conn().query_drop(q).expect(q);
+            written_before_the_retype(
+                |cols| CdcScenario::mysql("pre_type_my", cols),
+                &exec,
+                ALTER,
+                &[
+                    ("ENUM('on','off')", "ENUM('off','on')", "'off'", "off"),
+                    ("SET('a','b')", "SET('b','a')", "'b'", "b"),
+                    ("ENUM('on','off')", "VARCHAR(16)", "'off'", "off"),
+                    ("SET('a','b')", "VARCHAR(16)", "'a,b'", "a,b"),
+                    ("VARCHAR(16)", "SET('a','b')", "'a,b'", "a,b"),
+                    ("MEDIUMINT", "BIGINT", "-1", "-1"),
+                    ("MEDIUMINT", "VARCHAR(16)", "-1", "-1"),
+                    ("BINARY(4)", "VARBINARY(8)", "'ab'", "61620000"),
+                    ("BIT(1)", "VARCHAR(16)", "b'1'", "1"),
+                    (
+                        "ENUM('a','\u{e9}') CHARACTER SET latin2",
+                        "ENUM('\u{e9}','a') CHARACTER SET latin2",
+                        "'\u{e9}'",
+                        "\u{e9}",
+                    ),
+                    (
+                        "SET('a','\u{e9}') CHARACTER SET latin2",
+                        "VARCHAR(16)",
+                        "'a,\u{e9}'",
+                        "a,\u{e9}",
+                    ),
+                    (
+                        "VARCHAR(8) CHARACTER SET latin1",
+                        "VARBINARY(8)",
+                        "'\u{e9}'",
+                        "e9",
+                    ),
+                    (
+                        "VARCHAR(8) CHARACTER SET latin1",
+                        "VARCHAR(8) CHARACTER SET utf8mb4",
+                        "'\u{e9}'",
+                        "\u{e9}",
+                    ),
+                    (
+                        "VARBINARY(8)",
+                        "VARCHAR(8) CHARACTER SET latin1",
+                        "x'C3A9'",
+                        "\u{c3}\u{a9}",
+                    ),
+                    (
+                        "TIMESTAMP",
+                        "DATETIME",
+                        "'2024-01-02 03:04:05'",
+                        "2024-01-02T03:04:05",
+                    ),
+                    ("DATE", "VARCHAR(16)", "'2024-01-02'", "2024-01-02"),
+                    ("TIME(3)", "VARCHAR(16)", "'03:04:05.6'", "03:04:05.600"),
+                    (
+                        "DATETIME",
+                        "VARCHAR(32)",
+                        "'2024-01-02 03:04:05'",
+                        "2024-01-02 03:04:05",
+                    ),
+                    (
+                        "TIMESTAMP(3) NULL",
+                        "VARCHAR(32)",
+                        "'2024-01-02 03:04:05.6'",
+                        "2024-01-02 03:04:05.600",
+                    ),
+                    ("FLOAT", "VARCHAR(16)", "0.1", "0.1"),
+                    ("DOUBLE", "VARCHAR(32)", "1e20", "1e20"),
+                    ("VARCHAR(8)", "CHAR(8)", "'ab  '", "ab"),
+                    (
+                        "VARCHAR(32)",
+                        "JSON",
+                        "'{\"b\":1,\"a\":2}'",
+                        "{\"a\": 2, \"b\": 1}",
+                    ),
+                ],
+            );
+            refused_until_altered_back(
+                CdcScenario::mysql("back_type_my", "id BIGINT PRIMARY KEY, v VARCHAR(16)"),
+                &exec,
+                ALTER,
+            );
+        }
+        LiveSource::Sql(SqlEngine::Mssql) => {
+            const ALTER: &str = "ALTER COLUMN {c} {t}";
+            written_before_the_retype(
+                |cols| CdcScenario::mssql("pre_type_ms", cols),
+                &|q| mssql_cdc_exec(q),
+                ALTER,
+                &[
+                    ("SMALLINT", "BIGINT", "-1", "-1"),
+                    ("INT", "VARCHAR(16)", "-1", "-1"),
+                    ("DECIMAL(10,2)", "VARCHAR(16)", "1.50", "1.50"),
+                    ("BIT", "VARCHAR(16)", "1", "1"),
+                    ("DATE", "VARCHAR(16)", "'2024-01-02'", "2024-01-02"),
+                    ("TIME(0)", "VARCHAR(16)", "'03:04:05'", "03:04:05"),
+                    (
+                        "DATETIMEOFFSET(0)",
+                        "VARCHAR(40)",
+                        "'2024-01-02 03:04:05 +03:00'",
+                        "2024-01-02 03:04:05 +03:00",
+                    ),
+                    (
+                        "UNIQUEIDENTIFIER",
+                        "VARCHAR(40)",
+                        "'0a1b2c3d-0000-4000-8000-000000000001'",
+                        "0A1B2C3D-0000-4000-8000-000000000001",
+                    ),
+                ],
+            );
+            refused_until_the_capture_job_follows(
+                CdcScenario::mssql("lag_type_ms", "id BIGINT PRIMARY KEY, v DATE"),
+                ALTER,
+            );
+        }
+        #[cfg(feature = "oracle")]
+        LiveSource::Sql(SqlEngine::Oracle) => {
+            let mut scn = CdcScenario::oracle_with("pre_type_or", |r, _| r);
+            scn.rig.run_ok();
+            let t = scn.table.clone();
+            scn.insert(1);
+            scn.sql(&format!("ALTER TABLE {t} ADD (w VARCHAR2(16))"));
+            scn.sql(&format!("ALTER TABLE {t} DROP COLUMN v"));
+            scn.sql(&format!("ALTER TABLE {t} RENAME COLUMN w TO v"));
+            assert_refused(
+                &scn.rig.run(),
+                Refused::by_code("RIVET_SOURCE_CDC_UNDECODABLE", 5),
+            );
+        }
+        LiveSource::Mongo => {
+            mongo_carries_each_value_as_written("pre_type_mo");
+        }
+    }
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_while_a_run_is_open_lands_as_written_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_column_retyped_while_a_run_is_open_lands_as_written(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_while_a_run_is_open_lands_as_written_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_column_retyped_while_a_run_is_open_lands_as_written(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_while_a_run_is_open_lands_as_written_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_column_retyped_while_a_run_is_open_lands_as_written(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_while_a_run_is_open_lands_as_written_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_column_retyped_while_a_run_is_open_lands_as_written(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_while_a_run_is_open_lands_as_written_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_column_retyped_while_a_run_is_open_lands_as_written(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_value_written_before_a_type_change_lands_as_written_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_value_written_before_a_type_change_lands_as_written(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_value_written_before_a_type_change_lands_as_written_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_value_written_before_a_type_change_lands_as_written(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_value_written_before_a_type_change_lands_as_written_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_value_written_before_a_type_change_lands_as_written(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_value_written_before_a_type_change_lands_as_written_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_value_written_before_a_type_change_lands_as_written(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_value_written_before_a_type_change_lands_as_written_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_value_written_before_a_type_change_lands_as_written(SourceType::Mongo)
+}
+
+// @generated end

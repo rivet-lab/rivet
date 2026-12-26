@@ -1,6 +1,6 @@
 //! Parallel-keyset coverage through the canonical Rig, on EVERY SQL keyset engine
-//! (feat/parallel-keyset). One assertion helper × {PostgreSQL, MySQL, SQL Server}
-//! × the parity/fan-out scenario. Replaces the single-engine, hand-rolled
+//! (feat/parallel-keyset). One assertion helper or shared body per scenario,
+//! one cell per engine. Replaces the single-engine, hand-rolled
 //! `write_config`/`run_rivet_export` parallel tests with the rig seam so the
 //! chunking / resilience matrices can cite a real per-engine cell.
 //!
@@ -10,7 +10,9 @@
 use std::collections::BTreeSet;
 
 use arrow::array::{Array, Int64Array};
+use rivet::config::SourceType;
 
+use crate::common::need::*;
 use crate::common::*;
 
 /// Total rows across every parquet part — schema-agnostic (works for any key type:
@@ -86,99 +88,14 @@ fn worker_part_counts(dir: &std::path::Path) -> std::collections::BTreeMap<Strin
     out
 }
 
-/// The shared scenario: run parallel keyset on an already-seeded `1..=n` integer
-/// key and assert (1) every row round-trips exactly once (structural parity across
-/// the N ranges) and (2) the run FANNED OUT to ≥2 workers (did not collapse).
-fn assert_parallel_parity(rig: Rig, n: usize) {
-    rig.run_ok();
-    let (count, keys, workers) = id_set_and_fanout(&rig.out_dir());
-    assert_eq!(
-        count, n,
-        "row count must round-trip exactly across all workers (no boundary drop/dupe)"
-    );
-    let expected: BTreeSet<i64> = (1..=n as i64).collect();
-    assert_eq!(
-        keys, expected,
-        "the union of all workers' keys must equal 1..=n"
-    );
-    assert!(
-        workers >= 2,
-        "parallel keyset must fan out to ≥2 workers, got {workers} — the boundary probe collapsed"
-    );
-}
+const N: usize = 3000;
 
-/// `chunk_by_key: id` + `parallel: 4` + a small `chunk_size` so each ~n/4 range
-/// still pages several times (both the inter-worker boundary and the intra-worker
-/// `key > last` boundary are exercised).
+/// `chunk_by_key: id` with `parallel: 4` and a `chunk_size` small enough that each range pages several times.
 fn parallel_keyset(rig: Rig) -> Rig {
     rig.mode("chunked")
         .export_line("chunk_by_key: id")
         .export_line("parallel: 4")
         .export_line("chunk_size: 500")
-}
-
-const N: usize = 3000;
-
-#[test]
-#[ignore = "live: requires docker compose up -d postgres"]
-fn parallel_keyset_parity_postgres() {
-    require_alive(LiveService::Postgres);
-    let table = unique_name("pk_par_pg");
-    let mut c = pg_connect();
-    c.batch_execute(&format!(
-        "DROP TABLE IF EXISTS {table};
-         CREATE TABLE {table} (id BIGINT PRIMARY KEY, payload INT NOT NULL);
-         INSERT INTO {table} SELECT g, g FROM generate_series(1, {N}) g;"
-    ))
-    .unwrap();
-    assert_parallel_parity(
-        parallel_keyset(Rig::pg_batch(&format!("public.{table}"))),
-        N,
-    );
-    let _ = c.execute(&format!("DROP TABLE IF EXISTS {table}"), &[]);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn parallel_keyset_parity_mysql() {
-    require_alive(LiveService::Mysql);
-    use mysql::prelude::Queryable;
-    let table = unique_name("pk_par_my");
-    let mut c = mysql_connect();
-    c.query_drop(format!("DROP TABLE IF EXISTS {table}"))
-        .unwrap();
-    c.query_drop(format!(
-        "CREATE TABLE {table} (id BIGINT PRIMARY KEY, payload INT NOT NULL)"
-    ))
-    .unwrap();
-    c.query_drop("SET SESSION cte_max_recursion_depth = 20000")
-        .unwrap();
-    c.query_drop(format!(
-        "INSERT INTO {table} (id, payload) \
-         WITH RECURSIVE seq AS (SELECT 1 n UNION ALL SELECT n+1 FROM seq WHERE n < {N}) \
-         SELECT n, n FROM seq"
-    ))
-    .unwrap();
-    assert_parallel_parity(parallel_keyset(Rig::mysql_batch(&table)), N);
-    let _ = c.query_drop(format!("DROP TABLE IF EXISTS {table}"));
-}
-
-#[test]
-#[ignore = "live: requires docker compose --profile cdc up -d mssql"]
-fn parallel_keyset_parity_mssql() {
-    require_alive(LiveService::Mssql);
-    let table = unique_name("pk_par_ms");
-    mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
-    mssql_exec(&format!(
-        "CREATE TABLE {table} (id BIGINT NOT NULL PRIMARY KEY, payload INT NOT NULL)"
-    ));
-    // A recursive-CTE tally (MAXRECURSION 0 lifts the 100 cap) seeds 1..=N.
-    mssql_exec(&format!(
-        "WITH nums AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM nums WHERE n < {N}) \
-         INSERT INTO {table} (id, payload) SELECT n, n FROM nums OPTION (MAXRECURSION 0)"
-    ));
-    assert_parallel_parity(parallel_keyset(Rig::mssql_batch(&table)), N);
-    mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
 }
 
 // ── Run-unique part naming: two full runs into ONE prefix must not clobber ───
@@ -211,15 +128,15 @@ fn assert_two_full_runs_no_clobber(rig: Rig, n: usize) {
     );
     assert_eq!(
         keys,
-        (1..=n as i64).collect::<BTreeSet<i64>>(),
+        (1..=i64::try_from(n).unwrap()).collect::<BTreeSet<i64>>(),
         "the distinct key set is still 1..=n (each id present once per run)"
     );
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_two_full_runs_into_same_prefix_no_clobber_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("pk_clob_pg");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -237,102 +154,12 @@ fn parallel_keyset_two_full_runs_into_same_prefix_no_clobber_postgres() {
 
 // ── Per-range crash-recovery (iteration 2) across every engine ───────────────
 
-/// Crash after ONE range commits (durable in file_log + keyset_range `done=1`),
-/// resume, and assert the DESTINATION manifest declares ALL `n` rows — the done
-/// range's parts are REHYDRATED, not orphaned. Manifest-driven (not a parquet
-/// re-read): the committed parquet survives regardless, so a manifest-orphaned
-/// part is invisible to a data re-read. `parallel: 4` + `chunk_checkpoint: true`.
-fn assert_parallel_crash_recovery(rig: Rig, n: usize) {
-    // Run 1: HARD-EXIT after range 0's atomic commit (a worker panic would defer to
-    // the scope join, by which point every worker has finished).
-    let crash = rig.run_with_env("RIVET_TEST_PANIC_AT", "keyset_parallel_range_committed:0");
-    assert!(
-        !crash.status.success(),
-        "the injected hard-exit must make run 1 fail"
-    );
-    // Run 2: resume — skips the done range (rehydrates it), re-runs the rest.
-    rig.run_ok();
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(rig.out_dir().join("manifest.json")).unwrap())
-            .expect("destination manifest.json");
-    assert_eq!(
-        manifest["row_count"].as_i64(),
-        Some(n as i64),
-        "resumed manifest must declare every row (done range not orphaned); got {}",
-        manifest["row_count"]
-    );
-    let (count, keys, _) = id_set_and_fanout(&rig.out_dir());
-    assert_eq!(
-        count, n,
-        "the parquet union must hold every row once (no dup)"
-    );
-    assert_eq!(keys, (1..=n as i64).collect::<BTreeSet<i64>>());
-}
-
 fn crash_rig(rig: Rig) -> Rig {
     rig.mode("chunked")
         .export_line("chunk_by_key: id")
         .export_line("parallel: 4")
         .export_line("chunk_checkpoint: true")
         .export_line("chunk_size: 200")
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d postgres"]
-fn parallel_keyset_crash_recovery_postgres() {
-    require_alive(LiveService::Postgres);
-    let table = unique_name("pk_crash_pg");
-    let mut c = pg_connect();
-    c.batch_execute(&format!(
-        "DROP TABLE IF EXISTS {table};
-         CREATE TABLE {table} (id BIGINT PRIMARY KEY, payload INT NOT NULL);
-         INSERT INTO {table} SELECT g, g FROM generate_series(1, 2000) g;"
-    ))
-    .unwrap();
-    assert_parallel_crash_recovery(crash_rig(Rig::pg_batch(&format!("public.{table}"))), 2000);
-    let _ = c.execute(&format!("DROP TABLE IF EXISTS {table}"), &[]);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn parallel_keyset_crash_recovery_mysql() {
-    require_alive(LiveService::Mysql);
-    use mysql::prelude::Queryable;
-    let table = unique_name("pk_crash_my");
-    let mut c = mysql_connect();
-    c.query_drop(format!("DROP TABLE IF EXISTS {table}"))
-        .unwrap();
-    c.query_drop(format!(
-        "CREATE TABLE {table} (id BIGINT PRIMARY KEY, payload INT NOT NULL)"
-    ))
-    .unwrap();
-    c.query_drop("SET SESSION cte_max_recursion_depth = 20000")
-        .unwrap();
-    c.query_drop(format!(
-        "INSERT INTO {table} (id, payload) \
-         WITH RECURSIVE seq AS (SELECT 1 n UNION ALL SELECT n+1 FROM seq WHERE n < 2000) \
-         SELECT n, n FROM seq"
-    ))
-    .unwrap();
-    assert_parallel_crash_recovery(crash_rig(Rig::mysql_batch(&table)), 2000);
-    let _ = c.query_drop(format!("DROP TABLE IF EXISTS {table}"));
-}
-
-#[test]
-#[ignore = "live: requires docker compose --profile cdc up -d mssql"]
-fn parallel_keyset_crash_recovery_mssql() {
-    require_alive(LiveService::Mssql);
-    let table = unique_name("pk_crash_ms");
-    mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
-    mssql_exec(&format!(
-        "CREATE TABLE {table} (id BIGINT NOT NULL PRIMARY KEY, payload INT NOT NULL)"
-    ));
-    mssql_exec(&format!(
-        "WITH nums AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM nums WHERE n < 2000) \
-         INSERT INTO {table} (id, payload) SELECT n, n FROM nums OPTION (MAXRECURSION 0)"
-    ));
-    assert_parallel_crash_recovery(crash_rig(Rig::mssql_batch(&table)), 2000);
-    mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
 }
 
 // ── Incremental-by-key (iteration 3) across every engine ─────────────────────
@@ -375,9 +202,9 @@ fn incremental_rig(rig: Rig) -> Rig {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_incremental_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("pk_inc_pg");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -402,9 +229,9 @@ fn parallel_keyset_incremental_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_incremental_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     use mysql::prelude::Queryable;
     let table = unique_name("pk_inc_my");
     let mut c = mysql_connect();
@@ -438,9 +265,9 @@ fn parallel_keyset_incremental_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc up -d mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_incremental_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("pk_inc_ms");
     mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
     mssql_exec(&format!(
@@ -466,9 +293,9 @@ fn parallel_keyset_incremental_mssql() {
 /// yields fewer distinct boundaries than requested, so the runner must produce fewer,
 /// larger ranges and still export EVERY row exactly once — never crash or drop.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_more_workers_than_rows_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("pk_fewrows");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -496,9 +323,9 @@ fn parallel_keyset_more_workers_than_rows_postgres() {
 /// per dialect. Fan-out must not collapse and every key must round-trip (a text-boundary
 /// mishandling would drop a range).
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_varchar_key_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("pk_vc");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -530,9 +357,9 @@ fn parallel_keyset_varchar_key_postgres() {
 /// partial write (silent data risk). The planner rejects it up front with an actionable
 /// message; this guards that the rejection stays loud + pre-run (never a mid-run crash).
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_decimal_key_rejected_loudly_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("pk_dec");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -559,9 +386,9 @@ fn parallel_keyset_decimal_key_rejected_loudly_postgres() {
 /// unsigned-keyset regime, fast small-N variant of the 10M golden): the boundary
 /// literals + paging cursor must round-trip as u64, or rows past i64::MAX are dropped.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_unsigned_above_i64_max_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     use mysql::prelude::Queryable;
     let table = unique_name("pk_u64");
     let mut c = mysql_connect();
@@ -602,9 +429,9 @@ fn parallel_keyset_unsigned_above_i64_max_mysql() {
 /// still recover every row. Guards the assumption that recovery works regardless of
 /// WHICH range's commit the crash follows.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_crash_after_later_range_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("pk_crash2");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -638,32 +465,23 @@ fn parallel_keyset_crash_after_later_range_postgres() {
 /// Sets + restores @@global.sql_mode; the restore runs BEFORE the asserts so a failure
 /// never leaves the server dirty.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_incremental_survives_no_backslash_escapes_mysql() {
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Alone<Mysql>>();
     use mysql::prelude::Queryable;
     let table = unique_name("pk_nbs");
-    // :3306 GLOBAL flip — mutually exclude with every other shared-batch-server
-    // GLOBAL mutator (binlog-compression, governor tmp-storage) and the timing
-    // canaries under the SAME lock (r5 bughunt: a per-name lock excluded none).
-    let _serial = quiet_window_guard();
     let mut c = mysql_connect();
-    let orig: String = c.query_first("SELECT @@global.sql_mode").unwrap().unwrap();
-    // The hostile sql_mode must be the SERVER default so rivet's OWN connections inherit
-    // it — that needs SUPER / SYSTEM_VARIABLES_ADMIN. Skip where the test user lacks it
-    // (the dev stack); this is a real guard on a server the tester controls.
-    if c.query_drop("SET GLOBAL sql_mode = CONCAT(@@global.sql_mode, ',NO_BACKSLASH_ESCAPES')")
-        .is_err()
-    {
-        skip_live("setting @@global.sql_mode needs SUPER (unavailable for the test user)");
-        return;
-    }
-    c.query_drop(format!("DROP TABLE IF EXISTS {table}"))
-        .unwrap();
     c.query_drop(format!(
         "CREATE TABLE {table} (k VARCHAR(40) PRIMARY KEY, payload INT NOT NULL)"
     ))
     .unwrap();
+    let _g = MysqlTable::adopt(table.clone());
+    let mode = format!("{},NO_BACKSLASH_ESCAPES", MysqlGlobal::current("sql_mode"));
+    let _mode = MysqlGlobal::set(&mysql, "sql_mode", &mode);
+    assert!(
+        MysqlGlobal::current("sql_mode").contains("NO_BACKSLASH_ESCAPES"),
+        "the flip landed"
+    );
     c.query_drop("SET SESSION cte_max_recursion_depth = 20000")
         .unwrap();
     // 1000 text keys each containing a backslash (CHAR(92)): 'p\000001'..'p\001000'.
@@ -693,13 +511,6 @@ fn parallel_keyset_incremental_survives_no_backslash_escapes_mysql() {
     rig.run_ok();
     let r2 = count_rows(&rig.out_dir());
 
-    // Restore the global sql_mode + drop BEFORE asserting.
-    let _ = c.query_drop(format!(
-        "SET GLOBAL sql_mode = '{}'",
-        orig.replace('\'', "''")
-    ));
-    let _ = c.query_drop(format!("DROP TABLE IF EXISTS {table}"));
-
     assert_eq!(r1, 1000, "run 1 exports all 1000 backslash-keyed rows");
     assert_eq!(
         r2, 1500,
@@ -714,9 +525,10 @@ fn parallel_keyset_incremental_survives_no_backslash_escapes_mysql() {
 /// read-only extraction role is all a user must grant. A failure here means the export
 /// reaches for a privilege it should not.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_works_with_a_select_only_source_user_postgres() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let table = unique_name("pk_ro");
     let role = format!("ro_{}", &table[table.len().saturating_sub(12)..]).replace('-', "_");
     let mut c = pg_connect();
@@ -737,7 +549,9 @@ fn parallel_keyset_works_with_a_select_only_source_user_postgres() {
     .unwrap();
 
     // Run parallel keyset AS the SELECT-only role.
-    let ro_url = POSTGRES_URL.replacen("rivet:rivet", &format!("{role}:ro"), 1);
+    let ro_url = pg_url
+        .as_str()
+        .replacen("rivet:rivet", &format!("{role}:ro"), 1);
     let rig = parallel_keyset(Rig::pg_batch(&format!("public.{table}")).source_url(&ro_url));
     rig.run_ok();
     let (count, keys, workers) = id_set_and_fanout(&rig.out_dir());
@@ -758,7 +572,7 @@ fn parallel_keyset_works_with_a_select_only_source_user_postgres() {
 
 /// THE SEAM the retry guard reads. `decide_export_retry` bails with
 /// `BailDuplicateGuard` only when `summary.files_committed > 0`
-/// (`src/pipeline/single.rs`), and `record_part` is the sole production site
+/// (`crates/rivet-pipeline/src/pipeline/single.rs`), and `record_part` is the sole production site
 /// that raises it. Parallel keyset used to `bail!` on a worker error ABOVE that
 /// drain, so the guard read ZERO while ranges were already durable — a TRANSIENT
 /// worker failure then retried the whole export over parts on disk.
@@ -776,9 +590,9 @@ fn parallel_keyset_works_with_a_select_only_source_user_postgres() {
 /// earlier attempt's extra part survived unoverwritten — 751 rows / 750
 /// distinct, id 501 duplicated.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_worker_error_still_counts_the_durable_parts_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("pk_wcnt");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -809,7 +623,7 @@ fn parallel_keyset_worker_error_still_counts_the_durable_parts_postgres() {
     let m = db.metrics_row(&run_id);
     assert_eq!(
         m.files_committed,
-        Some(on_disk as i64),
+        Some(i64::try_from(on_disk).unwrap()),
         "a failed parallel-keyset run must count the parts it left durable \
          ({on_disk} on disk) — the retry guard reads this and nothing else"
     );
@@ -837,9 +651,9 @@ fn parallel_keyset_worker_error_still_counts_the_durable_parts_postgres() {
 /// Needs ≥2 pages per range so page 0 lands before the mid-range fire: 4000 rows /
 /// `parallel: 4` = 1000-row ranges over `chunk_size: 500` = 2 pages each.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_midrange_error_counts_pre_failure_page_parts_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("pk_midr");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -883,7 +697,7 @@ fn parallel_keyset_midrange_error_counts_pre_failure_page_parts_postgres() {
     let m = db.metrics_row(&run_id);
     assert_eq!(
         m.files_committed,
-        Some(on_disk as i64),
+        Some(i64::try_from(on_disk).unwrap()),
         "a mid-range failure must count the pages the failing range already made \
          durable ({on_disk} on disk, per-worker {per_worker:?})"
     );
@@ -897,9 +711,9 @@ fn parallel_keyset_midrange_error_counts_pre_failure_page_parts_postgres() {
 /// error, bail, and finalize NOTHING (no _SUCCESS, no manifest), never a partial success.
 /// A clean re-run then recovers every row.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_worker_error_aborts_cleanly_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("pk_werr");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -969,9 +783,9 @@ fn csv_row_count(dir: &std::path::Path) -> usize {
 /// Parallel keyset writing CSV (not parquet): the text-writer path must fan out and
 /// export every row (the runner is format-agnostic, but only parquet was exercised).
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_csv_format_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("pk_csv");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -998,9 +812,9 @@ fn parallel_keyset_csv_format_postgres() {
 /// query into a subquery, which defeats the `table:` index verification keyset needs.
 /// Guards that the incompatibility stays a pre-run error (not a silent wrong-plan).
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_partition_by_rejected_loudly_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("pk_part");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -1023,9 +837,9 @@ fn parallel_keyset_partition_by_rejected_loudly_postgres() {
 /// pages many times, exercising the shared Mutex/Atomic merge (parts, checksums,
 /// range_max, rows) under heavier contention than the 4-worker parity tests.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_eight_workers_concurrency_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("pk_conc");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -1057,9 +871,9 @@ fn parallel_keyset_eight_workers_concurrency_postgres() {
 /// tempdir (hence one `.rivet_state.db` + out dir) is the only way to vary N across a
 /// crash/resume pair.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_resume_with_changed_worker_count_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("pk_resn");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -1151,9 +965,9 @@ fn parallel_keyset_resume_with_changed_worker_count_postgres() {
 /// A while its durable parquet is schema B — actively wrong forensics about data
 /// sitting on the prefix.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_failed_parallel_keyset_run_records_the_observed_schema_fingerprint_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("pk_fpfail");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -1257,7 +1071,13 @@ fn assert_every_row_once(rig: &Rig, n: usize) {
             declared("min(id)"),
             declared("max(id)"),
         ),
-        (Some(n as i64), n as i64, n as i64, 1, n as i64),
+        (
+            Some(i64::try_from(n).unwrap()),
+            i64::try_from(n).unwrap(),
+            i64::try_from(n).unwrap(),
+            1,
+            i64::try_from(n).unwrap()
+        ),
         "manifest rows, declared rows, distinct ids, id range"
     );
 }
@@ -1265,9 +1085,9 @@ fn assert_every_row_once(rig: &Rig, n: usize) {
 /// A parallel keyset run that fails part-way, resumed after `parallel:` was lowered to 1:
 /// the sequential runner must not continue a checkpoint the parallel runner wrote.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_parallel_keyset_failure_resumed_sequentially_exports_every_row_once() {
-    require_alive(LiveService::Postgres);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let table = pg_shape_table("pk_shape_ps", 2000);
     let rig = crash_rig(Rig::pg_batch(&format!("public.{table}")));
     rig.run_ok();
@@ -1291,9 +1111,9 @@ fn a_parallel_keyset_failure_resumed_sequentially_exports_every_row_once() {
 /// A sequential keyset run that crashes part-way, resumed after `parallel:` was raised:
 /// the parallel runner must not adopt the sequential run's pages beside its own full pass.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_sequential_keyset_crash_resumed_in_parallel_exports_every_row_once() {
-    require_alive(LiveService::Postgres);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let table = pg_shape_table("pk_shape_sp", 2000);
     let rig = Rig::pg_batch(&format!("public.{table}")).restage(
         "chunked",
@@ -1346,9 +1166,9 @@ fn pg_tuples_read(c: &mut postgres::Client, table: &str) -> i64 {
 
 /// Parallel keyset over a composite uuid + text key reads each row about once: the range sampler seeks, it never counts or skips through the table.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_sampler_reads_a_bounded_number_of_rows_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     const ROWS: i64 = 100_000;
     let table = unique_name("pk_bounded");
     let mut c = pg_connect();
@@ -1379,7 +1199,11 @@ fn parallel_keyset_sampler_reads_a_bounded_number_of_rows_postgres() {
             keys.len(),
             worker_fanout(&out) >= 4,
         ),
-        (ROWS as usize, ROWS as usize, true),
+        (
+            usize::try_from(ROWS).unwrap(),
+            usize::try_from(ROWS).unwrap(),
+            true
+        ),
         "declared rows, distinct keys, workers"
     );
     assert!(
@@ -1410,9 +1234,9 @@ fn rows_per_range(dir: &std::path::Path) -> std::collections::BTreeMap<usize, us
 
 /// A key with 90% of its rows in 5% of its span: every row once, in non-empty ranges that follow the key's value, not its row count.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_skewed_parallel_keyset_key_reads_every_row_once_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("pk_skew");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -1457,9 +1281,9 @@ fn a_skewed_parallel_keyset_key_reads_every_row_once_postgres() {
 
 /// A uuid key, which PostgreSQL has no MAX for, takes the incremental ceiling by a seek and re-reads only the keys past the anchor.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_incremental_uuid_key_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("pk_inc_uuid");
     let mut c = pg_connect();
     let seed = |lo: i64, hi: i64| {
@@ -1491,9 +1315,9 @@ fn parallel_keyset_incremental_uuid_key_postgres() {
 
 /// A datetimeoffset key keeps the run: every row once, whatever text the sampler reads its split points as.
 #[test]
-#[ignore = "live: requires docker compose up -d mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_parallel_keyset_datetimeoffset_key_keeps_the_run_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("pk_dto_ms");
     mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
     mssql_exec(&format!(
@@ -1556,9 +1380,9 @@ fn sparse_key_spread(rig: Rig) -> Vec<usize> {
 
 /// A sparse integer key takes key-space ranges whatever the catalog estimate says: several per worker, balanced by the density recut.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_sparse_parallel_keyset_key_takes_key_space_ranges_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("pk_sparse");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -1613,10 +1437,10 @@ fn mysql_sparse_table(c: &mut mysql::PooledConn, table: &str, options: &str) {
 
 /// The MySQL twin: an analyzed table and the same table the catalog puts at 20M rows both take key-space ranges.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_sparse_parallel_keyset_key_takes_key_space_ranges_mysql() {
     use mysql::prelude::Queryable;
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let (table, large) = (unique_name("pk_sparse_my"), unique_name("pk_sparse_my_l"));
     let mut c = mysql_connect();
     mysql_sparse_table(&mut c, &table, "");
@@ -1670,7 +1494,7 @@ fn assert_timeout_fixture_delivered(rig: &Rig, what: &str) {
     let (count, ids, workers) = id_set_and_fanout(&rig.out_dir());
     assert_eq!(
         (count, ids == (1..=TIMEOUT_ROWS).collect::<BTreeSet<i64>>()),
-        (TIMEOUT_ROWS as usize, true),
+        (usize::try_from(TIMEOUT_ROWS).unwrap(), true),
         "{what}: rows, and ids equal the generated 1..=N"
     );
     assert!(workers >= 4, "{what}: {workers} workers");
@@ -1691,9 +1515,9 @@ fn pg_slow_to_read_table(c: &mut postgres::Client, table: &str, visible: &str) -
 
 /// The sampler's COUNT of a text key (no axis) on a table the catalog puts under 10M rows is cancelled at the budget and fails the run by code; with no budget the same run delivers every row.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_percentile_sampler_read_obeys_the_statement_timeout_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("pk_sto");
     let mut c = pg_connect();
     let reader = pg_slow_to_read_table(&mut c, &table, "pg_sleep(0.002) IS NOT NULL");
@@ -1719,9 +1543,9 @@ fn a_percentile_sampler_read_obeys_the_statement_timeout_postgres() {
 
 /// A seek that scans past rows the reader cannot see is cancelled at the budget: the run says it could not seek, naming the setting.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_sampler_seek_that_scans_is_cancelled_by_the_statement_timeout_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("pk_sto_gap");
     let mut c = pg_connect();
     let half = TIMEOUT_ROWS / 2;
@@ -1753,9 +1577,9 @@ fn a_sampler_seek_that_scans_is_cancelled_by_the_statement_timeout_postgres() {
 
 /// A key the seeks reach in one row keeps its run under the same budget: every id once over four workers, no lost split.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_seek_sampler_under_the_statement_timeout_keeps_its_run_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("pk_sto_ix");
     let mut c = pg_connect();
     let reader = pg_slow_to_read_table(&mut c, &table, "pg_sleep(0.002) IS NOT NULL");
@@ -1776,10 +1600,10 @@ fn a_seek_sampler_under_the_statement_timeout_keeps_its_run_postgres() {
 
 /// MySQL: the sampler under a 1 s `max_execution_time` budget delivers every id once over four workers.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_sampler_under_the_statement_timeout_keeps_its_run_mysql() {
     use mysql::prelude::Queryable;
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = unique_name("pk_sto_my");
     let mut c = mysql_connect();
     c.query_drop(format!("DROP TABLE IF EXISTS {table}"))
@@ -1808,13 +1632,17 @@ fn a_sampler_under_the_statement_timeout_keeps_its_run_mysql() {
 }
 
 /// `Source::query_scalar_within` cancels a read that outlasts its budget with the coded statement-timeout error, and with no budget it returns the read's value.
-fn assert_scalar_within_obeys_its_budget(source: &mut dyn rivet::source::Source, slow_count: &str) {
+fn assert_scalar_within_obeys_its_budget(
+    source: &mut dyn rivet::source::Source,
+    slow_count: &str,
+    forty_two: &str,
+) {
     let started = std::time::Instant::now();
     let err = source
         .query_scalar_within(slow_count, 1)
         .expect_err("a read that takes seconds is cancelled at 1 s");
     assert_eq!(
-        rivet::error::error_code(&err),
+        rivet_core::facade::error::error_code(&err),
         Some("RIVET_SOURCE_STATEMENT_TIMEOUT"),
         "{err:#}"
     );
@@ -1828,7 +1656,7 @@ fn assert_scalar_within_obeys_its_budget(source: &mut dyn rivet::source::Source,
         started.elapsed()
     );
     assert_eq!(
-        source.query_scalar_within("SELECT 41 + 1", 1).unwrap(),
+        source.query_scalar_within(forty_two, 1).unwrap(),
         Some("42".to_string()),
         "the connection serves the next read after a cancelled one"
     );
@@ -1839,48 +1667,71 @@ fn assert_scalar_within_obeys_its_budget(source: &mut dyn rivet::source::Source,
     );
 }
 
+/// The slow count of `engine`, the read of 42 beside it and the guard of what they read: every row costs the server a fixed time, so the whole count outlasts a 1 s budget.
+fn slow_scalar(engine: SqlEngine) -> (String, &'static str, Option<Box<dyn std::any::Any>>) {
+    match engine {
+        SqlEngine::Pg => (
+            format!(
+                "SELECT COUNT(*) FROM generate_series(1, {TIMEOUT_ROWS}) g WHERE pg_sleep(0.002) IS NOT NULL"
+            ),
+            "SELECT 41 + 1",
+            None,
+        ),
+        SqlEngine::Mysql => {
+            let (table, guard) = engine.range_table("pk_sto_sc");
+            engine.insert(&table, 1..=TIMEOUT_ROWS, 5, None);
+            (
+                format!("SELECT COUNT(*) FROM {table} WHERE SLEEP(0.002) = 0"),
+                "SELECT 41 + 1",
+                Some(guard),
+            )
+        }
+        SqlEngine::Mssql => (
+            format!(
+                "SELECT COUNT(*) FROM (SELECT TOP {TIMEOUT_ROWS} ROW_NUMBER() OVER (ORDER BY (SELECT 1)) l FROM sys.all_columns) t \
+                 WHERE (SELECT COUNT(*) FROM sys.all_columns a CROSS JOIN (SELECT TOP 2 name FROM sys.all_columns) b WHERE CHECKSUM(a.name, b.name, t.l) <> 0) > 1"
+            ),
+            "SELECT 41 + 1",
+            None,
+        ),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => (
+            format!(
+                "SELECT COUNT(*) FROM (SELECT LEVEL l FROM dual CONNECT BY LEVEL <= {TIMEOUT_ROWS}) \
+                 WHERE (SELECT COUNT(*) FROM dual CONNECT BY LEVEL <= 20000 + MOD(l, 1)) > 0"
+            ),
+            "SELECT 41 + 1 FROM dual",
+            None,
+        ),
+    }
+}
+
+/// The bounded scalar read of `source`, connected to `engine`, is cancelled at its budget and leaves the connection usable.
+pub(crate) fn assert_scalar_within_obeys_on(
+    engine: SqlEngine,
+    source: &mut dyn rivet::source::Source,
+) {
+    let (slow_count, forty_two, _guard) = slow_scalar(engine);
+    assert_scalar_within_obeys_its_budget(source, &slow_count, forty_two);
+}
+
 /// PostgreSQL: the bounded scalar read is cancelled by `SET LOCAL statement_timeout` and leaves the connection usable.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_bounded_scalar_read_is_cancelled_at_its_budget_postgres() {
-    require_alive(LiveService::Postgres);
-    let mut source = rivet::source::postgres::PostgresSource::connect(POSTGRES_URL).unwrap();
-    assert_scalar_within_obeys_its_budget(
-        &mut source,
-        &format!(
-            "SELECT COUNT(*) FROM generate_series(1, {TIMEOUT_ROWS}) g WHERE pg_sleep(0.002) IS NOT NULL"
-        ),
-    );
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
+    let mut source = rivet::source::postgres::PostgresSource::connect(pg_url.as_str()).unwrap();
+    assert_scalar_within_obeys_on(SqlEngine::Pg, &mut source);
 }
 
 /// MySQL: the bounded scalar read is cancelled by `max_execution_time` and leaves the session as it was.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_bounded_scalar_read_is_cancelled_at_its_budget_mysql() {
-    use mysql::prelude::Queryable;
-    require_alive(LiveService::Mysql);
-    let table = unique_name("pk_sto_sc");
-    let mut c = mysql_connect();
-    c.query_drop(format!("DROP TABLE IF EXISTS {table}"))
-        .unwrap();
-    c.query_drop(format!(
-        "CREATE TABLE {table} (id BIGINT NOT NULL PRIMARY KEY)"
-    ))
-    .unwrap();
-    c.query_drop("SET SESSION cte_max_recursion_depth = 5000")
-        .unwrap();
-    c.query_drop(format!(
-        "INSERT INTO {table} (id) \
-         WITH RECURSIVE seq AS (SELECT 1 n UNION ALL SELECT n+1 FROM seq WHERE n < {TIMEOUT_ROWS}) \
-         SELECT n FROM seq"
-    ))
-    .unwrap();
-    let mut source = rivet::source::mysql::MysqlSource::connect(MYSQL_URL).unwrap();
-    assert_scalar_within_obeys_its_budget(
-        &mut source,
-        &format!("SELECT COUNT(*) FROM {table} WHERE SLEEP(0.002) = 0"),
-    );
-    let _ = c.query_drop(format!("DROP TABLE IF EXISTS {table}"));
+    let mysql = needs::<Mysql>();
+    let mut source = rivet::source::mysql::MysqlSource::connect(&mysql.url()).unwrap();
+    assert_scalar_within_obeys_on(SqlEngine::Mysql, &mut source);
 }
 
 /// Dense keys of a skew fixture: a block at the bottom of the key axis, the nil uuid among them.
@@ -1888,7 +1739,7 @@ const SKEW_DENSE: i64 = 180_000;
 /// Sparse keys of a skew fixture, spread over the whole key axis above the dense block.
 const SKEW_SPARSE: i64 = 20_000;
 /// Rows of a skew fixture.
-const SKEW_ROWS: usize = (SKEW_DENSE + SKEW_SPARSE) as usize;
+const SKEW_ROWS: i64 = SKEW_DENSE + SKEW_SPARSE;
 
 /// The integer keys of the skew fixture.
 fn skew_int_keys() -> BTreeSet<i64> {
@@ -1899,8 +1750,8 @@ fn skew_int_keys() -> BTreeSet<i64> {
 
 /// The uuid keys of the skew fixture as canonical lowercase text.
 fn skew_uuid_keys() -> BTreeSet<String> {
-    (0..SKEW_DENSE as u128)
-        .chain((1..=SKEW_SPARSE as u128).map(|g| g << 96))
+    (0..u128::try_from(SKEW_DENSE).unwrap())
+        .chain((1..=u128::try_from(SKEW_SPARSE).unwrap()).map(|g| g << 96))
         .map(|v| uuid::Uuid::from_u128(v).hyphenated().to_string())
         .collect()
 }
@@ -1947,7 +1798,7 @@ fn assert_within_twice_the_mean(spread: &std::collections::BTreeMap<usize, usize
 fn assert_skew_int_delivered(dir: &std::path::Path) {
     assert_eq!(
         (count_rows(dir), dir_parquet_id_set(dir)),
-        (SKEW_ROWS, skew_int_keys()),
+        (usize::try_from(SKEW_ROWS).unwrap(), skew_int_keys()),
         "every source id once"
     );
 }
@@ -1966,7 +1817,7 @@ fn assert_skew_uuid_delivered(dir: &std::path::Path) {
         .collect();
     assert_eq!(
         (ids.len(), distinct),
-        (SKEW_ROWS, want),
+        (usize::try_from(SKEW_ROWS).unwrap(), want),
         "every source uuid once"
     );
 }
@@ -1985,7 +1836,11 @@ fn assert_skew_mssql_uuid_delivered(dir: &std::path::Path, col: &str) {
             distinct.len(),
             distinct.contains(&"0".repeat(32))
         ),
-        (SKEW_ROWS, SKEW_ROWS, true),
+        (
+            usize::try_from(SKEW_ROWS).unwrap(),
+            usize::try_from(SKEW_ROWS).unwrap(),
+            true
+        ),
         "every source uuid once, the nil uuid among them"
     );
 }
@@ -2045,9 +1900,9 @@ fn mysql_skew_uuid(c: &mut mysql::PooledConn, table: &str, options: &str) {
 
 /// A skewed integer key (a dense block and a sparse tail) on PostgreSQL is recut by density: every row once, balanced, and no COUNT(*) read.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_skewed_integer_keyset_is_recut_by_density_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("pk_skew_int");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -2071,7 +1926,7 @@ fn a_skewed_integer_keyset_is_recut_by_density_postgres() {
     assert_skew_int_delivered(&rig.out_dir());
     assert_within_twice_the_mean(&spread);
     assert!(
-        read <= SKEW_ROWS as i64 * 6 / 5,
+        read <= SKEW_ROWS * 6 / 5,
         "the run read {read} tuples for {SKEW_ROWS} rows: the seek path counts or scans the table"
     );
     let _ = c.execute(&format!("DROP TABLE IF EXISTS {table}"), &[]);
@@ -2079,9 +1934,9 @@ fn a_skewed_integer_keyset_is_recut_by_density_postgres() {
 
 /// A skewed uuid key (the nil uuid in the dense block) on PostgreSQL is recut by density: every row once, balanced.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_skewed_uuid_keyset_is_recut_by_density_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("pk_skew_uuid");
     let last = SKEW_DENSE - 1;
     let mut c = pg_connect();
@@ -2108,9 +1963,9 @@ fn a_skewed_uuid_keyset_is_recut_by_density_postgres() {
 
 /// A skewed integer key on MySQL is recut by density: every row once, balanced ranges.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_skewed_integer_keyset_is_recut_by_density_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     use mysql::prelude::Queryable;
     let table = unique_name("pk_skew_my");
     let mut c = mysql_connect();
@@ -2130,9 +1985,9 @@ fn a_skewed_integer_keyset_is_recut_by_density_mysql() {
 
 /// A skewed uuid key stored as CHAR(36) on MySQL is recut by density: every row once, the nil uuid among them.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_skewed_uuid_keyset_is_recut_by_density_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     use mysql::prelude::Queryable;
     let table = unique_name("pk_skew_uuid_my");
     let mut c = mysql_connect();
@@ -2172,16 +2027,16 @@ fn assert_v7_delivered(dir: &std::path::Path) {
     let distinct: BTreeSet<String> = ids.iter().cloned().collect();
     assert_eq!(
         (ids.len(), distinct),
-        ((V7_BURST * V7_BURSTS) as usize, v7_keys()),
+        (usize::try_from(V7_BURST * V7_BURSTS).unwrap(), v7_keys()),
         "every source uuid once"
     );
 }
 
 /// UUIDv7 bursts far apart in time on PostgreSQL are recut into balanced ranges: every row once.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn uuid_v7_bursts_are_recut_into_balanced_ranges_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("pk_v7");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -2207,9 +2062,9 @@ fn uuid_v7_bursts_are_recut_into_balanced_ranges_postgres() {
 
 /// UUIDv7 bursts far apart in time on MySQL (CHAR(36)) are recut into balanced ranges: every row once.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn uuid_v7_bursts_are_recut_into_balanced_ranges_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     use mysql::prelude::Queryable;
     let table = unique_name("pk_v7_my");
     let mut c = mysql_connect();
@@ -2266,16 +2121,16 @@ fn assert_hot_first_delivered(dir: &std::path::Path, fanned_out: bool) {
     let distinct: BTreeSet<(String, String)> = got.iter().cloned().collect();
     assert_eq!(
         (got.len(), distinct, worker_fanout(dir) >= 2 || !fanned_out),
-        ((HOT_FIRST + HOT_TAIL) as usize, want, true),
+        (usize::try_from(HOT_FIRST + HOT_TAIL).unwrap(), want, true),
         "rows, distinct key pairs, more than one worker"
     );
 }
 
 /// A composite key whose first column holds one hot value for 90% of the rows exports every row once, in more than one range.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_composite_key_with_a_hot_first_value_exports_every_row_once_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("pk_hot_first");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -2300,9 +2155,9 @@ fn a_composite_key_with_a_hot_first_value_exports_every_row_once_postgres() {
 /// A composite string key with a hot first value on Oracle, which has no catalog row estimate, exports every row once; it runs as one range.
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose up -d oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_composite_key_with_a_hot_first_value_keeps_every_key_pair_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = OracleTable::create(
         "ora_hot_first",
         "grp VARCHAR2(8) NOT NULL, id VARCHAR2(16) NOT NULL, payload NUMBER(10) NOT NULL, PRIMARY KEY (grp, id)",
@@ -2326,9 +2181,9 @@ fn a_composite_key_with_a_hot_first_value_keeps_every_key_pair_oracle() {
 
 /// A composite key with a hot first value on SQL Server exports every row once, in more than one range.
 #[test]
-#[ignore = "live: requires docker compose up -d mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_composite_key_with_a_hot_first_value_keeps_every_key_pair_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("pk_hot_first_ms");
     mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
     mssql_exec(&format!(
@@ -2355,9 +2210,9 @@ fn a_composite_key_with_a_hot_first_value_keeps_every_key_pair_mssql() {
 /// UUIDv7 bursts far apart in time on Oracle (VARCHAR2(36)) are recut into balanced ranges: every row once.
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose up -d oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn uuid_v7_bursts_are_recut_into_balanced_ranges_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = OracleTable::create(
         "ora_v7",
         "id VARCHAR2(36) PRIMARY KEY, payload NUMBER(10) NOT NULL",
@@ -2381,9 +2236,9 @@ fn uuid_v7_bursts_are_recut_into_balanced_ranges_oracle() {
 
 /// UUIDv7 bursts on SQL Server (uniqueidentifier) stay on the percentile path: every row once, balanced.
 #[test]
-#[ignore = "live: requires docker compose up -d mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn uuid_v7_bursts_keep_row_percentiles_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("pk_v7_ms");
     mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
     mssql_exec(&format!(
@@ -2410,8 +2265,8 @@ fn uuid_v7_bursts_keep_row_percentiles_mssql() {
     assert_eq!(
         (ids.len(), distinct.len()),
         (
-            (V7_BURST * V7_BURSTS) as usize,
-            (V7_BURST * V7_BURSTS) as usize
+            usize::try_from(V7_BURST * V7_BURSTS).unwrap(),
+            usize::try_from(V7_BURST * V7_BURSTS).unwrap()
         ),
         "every source uuid once"
     );
@@ -2422,9 +2277,9 @@ fn uuid_v7_bursts_keep_row_percentiles_mssql() {
 /// A skewed integer key on Oracle, whose catalog gives no row estimate, is recut by density: every row once, NUMBER(19) key.
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose up -d oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_skewed_integer_keyset_is_recut_by_density_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = OracleTable::create(
         "ora_skew_int",
         "id NUMBER(19) PRIMARY KEY, payload NUMBER(10) NOT NULL",
@@ -2451,9 +2306,9 @@ fn a_skewed_integer_keyset_is_recut_by_density_oracle() {
 /// A skewed uuid key stored as VARCHAR2(36) on Oracle is recut by density: every row once, the nil uuid among them.
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose up -d oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_skewed_uuid_keyset_is_recut_by_density_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = OracleTable::create(
         "ora_skew_uuid",
         "id VARCHAR2(36) PRIMARY KEY, payload NUMBER(10) NOT NULL",
@@ -2486,9 +2341,9 @@ fn a_skewed_uuid_keyset_is_recut_by_density_oracle() {
 
 /// A skewed integer key on SQL Server is recut by density although sys.partitions counts 200k, under the limit: every row once, balanced.
 #[test]
-#[ignore = "live: requires docker compose up -d mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_skewed_integer_keyset_is_recut_by_density_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("pk_skew_ms");
     mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
     mssql_exec(&format!(
@@ -2516,9 +2371,9 @@ fn a_skewed_integer_keyset_is_recut_by_density_mssql() {
 
 /// A skewed uniqueidentifier key on SQL Server stays on the percentile path, never the recut: every row once, the nil uuid among them.
 #[test]
-#[ignore = "live: requires docker compose up -d mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_skewed_uniqueidentifier_keyset_keeps_row_percentiles_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("pk_skew_uid_ms");
     mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
     mssql_exec(&format!(
@@ -2544,3 +2399,210 @@ fn a_skewed_uniqueidentifier_keyset_keeps_row_percentiles_mssql() {
     assert_within_twice_the_mean(&spread);
     mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
 }
+
+/// `chunk_by_key` with `parallel: 4` delivers every key exactly once, over more ranges than it opens source connections.
+fn parallel_keyset_fans_out_and_reads_every_key(kind: SourceType) {
+    let e = sql(kind);
+    let _duckdb = e.alive_with::<DuckDb>();
+    let columns = format!("id {} PRIMARY KEY, payload INT NOT NULL", e.range_int());
+    let (table, _guard) = e.create("pk_par", &columns);
+    e.insert_rows(&table, "id, payload", 1..=3000, |i| format!("({i}, {i})"));
+    let lines = ["chunk_by_key: id", "parallel: 4", "chunk_size: 500"];
+    let (forward, via) = respelled_source(e.url());
+    let rig = e.staged(e.rig(&table).source_url(&via), "chunked", &lines);
+    rig.run_ok();
+    let opened = forward.accepted();
+    let out = rig.out_dir();
+    assert_eq!(
+        duckdb_total_parquet_rows(&out),
+        3000,
+        "row count must round-trip exactly across all workers (no boundary drop/dupe)"
+    );
+    assert_eq!(
+        duckdb_dir_parquet_id_set(&out),
+        (1..=3000).collect::<BTreeSet<i64>>(),
+        "the union of all workers' keys must equal 1..=n"
+    );
+    let ranges = worker_fanout(&out);
+    assert!(
+        ranges > 6,
+        "{ranges} ranges: the boundary probe collapsed, or a connection per range would fit too"
+    );
+    assert!(
+        opened <= 6,
+        "{opened} source connections for 4 workers over {ranges} ranges"
+    );
+}
+
+/// A hard exit after range 0 commits (a worker panic would wait for the other ranges), then a re-run: it adopts the finished range, the manifest declares every row and none is delivered twice.
+fn parallel_keyset_rerun_after_a_range_committed(kind: SourceType) {
+    let e = sql(kind);
+    let _duckdb = e.alive_with::<DuckDb>();
+    let columns = format!("id {} PRIMARY KEY, payload INT NOT NULL", e.range_int());
+    let (table, _guard) = e.create("pk_crash", &columns);
+    e.insert_rows(&table, "id, payload", 1..=2000, |i| format!("({i}, {i})"));
+    e.refresh_row_estimate(&table);
+    let lines = [
+        "chunk_by_key: id",
+        "parallel: 4",
+        "chunk_checkpoint: true",
+        "chunk_size: 200",
+    ];
+    let rig = e.staged(e.rig(&table), "chunked", &lines);
+    let crash = rig.run_with_env("RIVET_TEST_PANIC_AT", "keyset_parallel_range_committed:0");
+    assert!(
+        !crash.status.success(),
+        "the injected hard exit must fail run 1"
+    );
+    rig.run_ok();
+    let out = rig.out_dir();
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join("manifest.json")).unwrap())
+            .expect("destination manifest.json");
+    assert_eq!(
+        manifest["row_count"].as_i64(),
+        Some(2000),
+        "the manifest of the re-run must declare the finished range too"
+    );
+    assert_eq!(
+        duckdb_total_parquet_rows(&out),
+        2000,
+        "the parts together must hold every row once"
+    );
+    assert_eq!(
+        duckdb_dir_parquet_id_set(&out),
+        (1..=2000).collect::<BTreeSet<i64>>()
+    );
+}
+
+/// `tuning.throttle_ms` pauses a chunked export between its chunks: a chunk whose pauses add up past the source's limit on an open read is read in time, by key and by range.
+fn a_chunk_rests_after_its_read_not_inside_it(kind: SourceType) {
+    let e = sql(kind);
+    let _duckdb = e.alive_with::<DuckDb>();
+    let (payload, value, pause_ms, limit_s) = match e {
+        SqlEngine::Pg => ("TEXT", "REPEAT('x', 40000)", 800, 2),
+        SqlEngine::Mysql => ("LONGTEXT", "REPEAT('x', 200000)", 2_000, 4),
+        SqlEngine::Mssql => (
+            "VARCHAR(MAX)",
+            "REPLICATE(CAST('x' AS VARCHAR(MAX)), 4000)",
+            800,
+            2,
+        ),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => ("VARCHAR2(4000)", "RPAD('x', 4000, 'x')", 800, 2),
+    };
+    let columns = format!(
+        "id {} PRIMARY KEY, payload {payload} NOT NULL",
+        e.range_int()
+    );
+    let (table, _guard) = e.create("rest_after", &columns);
+    e.insert_rows(&table, "id, payload", 1..=600, |i| {
+        format!("({i}, {value})")
+    });
+    let limit = "?options=-c%20idle_in_transaction_session_timeout%3D500";
+    let suffix = if kind == SourceType::Postgres {
+        limit
+    } else {
+        ""
+    };
+    let url = format!("{}{suffix}", e.url());
+    let tuning = format!(
+        "tuning: {{batch_size: 50, throttle_ms: {pause_ms}, statement_timeout_s: {limit_s}, max_retries: 0}}"
+    );
+    for by in ["chunk_by_key: id", "chunk_column: id"] {
+        let lines = [by, "chunk_size: 300", &tuning];
+        e.staged(e.rig(&table).source_url(&url), "chunked", &lines)
+            .run_ok();
+    }
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_parallel_fanout_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    parallel_keyset_fans_out_and_reads_every_key(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_parallel_fanout_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    parallel_keyset_fans_out_and_reads_every_key(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_parallel_fanout_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    parallel_keyset_fans_out_and_reads_every_key(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_parallel_fanout_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    parallel_keyset_fans_out_and_reads_every_key(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn pause_after_the_read_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_chunk_rests_after_its_read_not_inside_it(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn pause_after_the_read_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_chunk_rests_after_its_read_not_inside_it(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn pause_after_the_read_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_chunk_rests_after_its_read_not_inside_it(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn pause_after_the_read_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_chunk_rests_after_its_read_not_inside_it(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_crash_recovery_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    parallel_keyset_rerun_after_a_range_committed(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_crash_recovery_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    parallel_keyset_rerun_after_a_range_committed(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_crash_recovery_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    parallel_keyset_rerun_after_a_range_committed(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_crash_recovery_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    parallel_keyset_rerun_after_a_range_committed(SourceType::Oracle)
+}
+
+// @generated end

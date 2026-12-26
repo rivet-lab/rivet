@@ -1,5 +1,6 @@
 //! The load spec a successful `rivet run` records for `rivet load` (ADR-0034 D1).
 
+use crate::common::need::{Mongo, needs};
 use crate::common::*;
 
 const LOAD: &str = "load: { target: bigquery, project: p, dataset: d }";
@@ -52,9 +53,9 @@ fn run_records_the_load_spec_key_in_key_order_mssql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn run_records_the_load_spec_of_a_mongo_collection() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("load_spec_mg");
     MongoTest::connect(MONGO_PORT, &db).seed_int_id("c", 3);
     let rig = Rig::mongo_batch("c")
@@ -267,7 +268,7 @@ fn bigquery_incremental_first_run_lands_as_a_table_and_the_first_delta_starts_th
         .top_line(&bq.load_line(""));
     rig.run_ok();
     load_ok(&rig);
-    assert_eq!(bq.read_bq_table_type(&table).as_deref(), Some("BASE TABLE"));
+    assert_eq!(bq.read_bq_table_type(&table).as_deref(), Some("CLONE"));
     assert_eq!(bq.read_bq_table_type(&changes), None, "no change log yet");
     assert_eq!(bq.read_bq_count(&table), "10");
 
@@ -979,7 +980,7 @@ fn bigquery_incremental_never_overwrites_an_existing_table_and_adopts_it_as_the_
         .top_line(&bq.load_line(""));
     rig.run_ok();
     load_ok(&rig);
-    assert_eq!(bq.read_bq_table_type(&table).as_deref(), Some("BASE TABLE"));
+    assert_eq!(bq.read_bq_table_type(&table).as_deref(), Some("CLONE"));
     let after_full = bq.read_bq_count(&table);
     assert_eq!(
         after_full, "10",

@@ -17,6 +17,11 @@ WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "nigh
 SHARD_FILES = ("exit-code.txt", "record.jsonl", "table.txt")
 
 
+def shard_dir(root: Path, index: int, shards: int) -> Path:
+    """Where shard `index` left its files: a lone shard's artifact is extracted into `root` itself, several each into a folder of its name."""
+    return root if shards == 1 else root / f"recall-shard-{index}"
+
+
 def shard_line(shard: Path, sha: str) -> tuple[dict | None, str]:
     """The last record line of `sha` a shard wrote, or why it has none."""
     code = shard / SHARD_FILES[0]
@@ -48,7 +53,7 @@ def judge(root: Path, sha: str, shards: int, expected: Sequence[str], dealt: Seq
     ran: list[dict] = []
     unread: set[str] = set()
     for i in range(shards):
-        rec, why = shard_line(root / f"recall-shard-{i}", sha)
+        rec, why = shard_line(shard_dir(root, i, shards), sha)
         if rec is None:
             mine = {x for d in dealt if d["index"] == i for x in d["seeds"].split(",") if x in expected}
             unread |= mine
@@ -63,7 +68,7 @@ def not_graded_here(root: Path, sha: str, shards: int) -> int:
     """The NOT-GRADED-HERE rows the shards' records add up to."""
     total = 0
     for i in range(shards):
-        rec, _ = shard_line(root / f"recall-shard-{i}", sha)
+        rec, _ = shard_line(shard_dir(root, i, shards), sha)
         total += int(rec.get("not_graded_here", 0)) if rec else 0
     return total
 
@@ -125,6 +130,14 @@ def self_test() -> int:
             assert line["green"] is (want is None) and line["sha"] == sha and line["seeds"] == exp, (i, line)
             ok = run_record.refusal(sha, record, exp)
             assert (ok is None) if want is None else (ok is not None), (i, "the tag rule must read the verdict", ok)
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td) / "shards"
+        root.mkdir()
+        line = {"sha": sha, "complete": False, "green": True, "dirty": False, "seeds": ["s1"], "not_graded_here": 0}
+        (root / SHARD_FILES[1]).write_text(json.dumps(line) + "\n")
+        (root / SHARD_FILES[0]).write_text("0")
+        got = verdict(root, sha, 1, ["s1"], 7, Path(td) / "rec.jsonl", [{"index": 0, "seeds": "s1"}])
+        assert not got, ("a lone shard's artifact lands in the download folder itself", got)
     flow = WORKFLOW.read_text()
     for name in SHARD_FILES:
         assert f"out/verdict/{name}" in flow, f"the workflow does not write {name} where the verdict reads it"

@@ -20,6 +20,7 @@
 //! Until 2026-10-01 the one-table row was "nothing": that scaffold carried no
 //! baseline, and its first `rivet compact` refused a base never loaded.
 
+use crate::common::need::*;
 use crate::common::*;
 
 /// Sorted `id`s of every part directly under `dir` — an INDEPENDENT read of the
@@ -66,6 +67,23 @@ fn scaffolded_slot(generated: &str) -> String {
         .to_string()
 }
 
+/// Rewrite the stream slot of the scaffold at `cfg` (one fixed name per schema, shared by every run) to a minted one, and guard it.
+fn remint_slot(cfg: &std::path::Path) -> Slot {
+    let generated = std::fs::read_to_string(cfg).expect("generated config");
+    let slot = unique_name("rivet_init_delta_slot");
+    let rewritten = generated.replacen(
+        &format!("slot: {} ", scaffolded_slot(&generated)),
+        &format!("slot: {slot} "),
+        1,
+    );
+    assert_ne!(
+        rewritten, generated,
+        "the scaffold names its slot:\n{generated}"
+    );
+    std::fs::write(cfg, rewritten).expect("rewrite the generated config");
+    Slot::new(slot)
+}
+
 fn init_ok(args: &[&str]) {
     let out = run_rivet(args);
     assert!(
@@ -88,7 +106,7 @@ fn rivet_ok(args: &[&str], envs: &[(&str, &str)]) -> String {
 }
 
 /// Run rivet in `dir` (a generated config's relative paths resolve there) and return what it said, asserting it exited 0.
-fn rivet_ok_in(dir: &std::path::Path, args: &[&str], envs: &[(&str, &str)]) -> String {
+pub(crate) fn rivet_ok_in(dir: &std::path::Path, args: &[&str], envs: &[(&str, &str)]) -> String {
     let out = run_rivet_in_dir(dir, args, envs);
     let said = format!(
         "{}{}",
@@ -100,17 +118,6 @@ fn rivet_ok_in(dir: &std::path::Path, args: &[&str], envs: &[(&str, &str)]) -> S
 }
 
 // ── the warehouse half: init → run → load → compact, per engine ──────────
-
-/// A timestamp type init scores as a cursor candidate, spelled per engine.
-fn ts_type(e: SqlEngine) -> &'static str {
-    match e {
-        SqlEngine::Pg => "TIMESTAMP",
-        SqlEngine::Mysql => "DATETIME(6)",
-        SqlEngine::Mssql => "DATETIME2(6)",
-        #[cfg(feature = "oracle")]
-        SqlEngine::Oracle => "TIMESTAMP(6)",
-    }
-}
 
 /// `ids` as rows `(id, 'r<id>', id*10, created, now)` — a VALUES list, since only
 /// PostgreSQL has `generate_series`; `created_days_ago` backdates the business date.
@@ -167,7 +174,7 @@ fn warehouse_chain(e: SqlEngine, label: &str) {
         return;
     };
     e.alive();
-    let ts = ts_type(e);
+    let ts = e.timestamp();
     let (table, _table_guard) = e.create(
         label,
         &format!(
@@ -182,7 +189,9 @@ fn warehouse_chain(e: SqlEngine, label: &str) {
     let cfg = cfg_path.to_str().unwrap();
     let init_table = match e {
         SqlEngine::Mssql => format!("dbo.{table}"),
-        _ => table.clone(),
+        SqlEngine::Mysql | SqlEngine::Pg => table.clone(),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => table.clone(),
     };
     init_ok(&[
         "init",
@@ -218,7 +227,7 @@ fn warehouse_chain(e: SqlEngine, label: &str) {
     rivet_ok(&["load", "-c", cfg], &[]);
     assert_eq!(
         bq.read_bq_table_type(&export).as_deref(),
-        Some("BASE TABLE"),
+        Some("CLONE"),
         "the first incremental pass lands a table, not a view"
     );
     assert_eq!(bq.read_bq_count(&export), "10");
@@ -641,9 +650,10 @@ fn a_cyrillic_lookalike_column_lands_under_its_latin_name_with_every_value() {
 // ── batch: incremental ────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_generated_incremental_config_takes_everything_then_only_the_delta() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let e = SqlEngine::Pg;
     let (table, _guard) = e.create(
         "init_delta_inc",
@@ -660,7 +670,7 @@ fn a_generated_incremental_config_takes_everything_then_only_the_delta() {
     init_ok(&[
         "init",
         "--source",
-        POSTGRES_URL,
+        pg_url.as_str(),
         "--table",
         &table,
         "--mode",
@@ -678,7 +688,7 @@ fn a_generated_incremental_config_takes_everything_then_only_the_delta() {
         "init must resume from the MUTATION stamp:\n{generated}"
     );
 
-    let db = [("DATABASE_URL", POSTGRES_URL)];
+    let db = [("DATABASE_URL", pg_url.as_str())];
     let run = || {
         rivet_ok_in(dir.path(), &["run", "-c", "rivet.yaml"], &db);
     };
@@ -710,22 +720,23 @@ fn a_generated_incremental_config_takes_everything_then_only_the_delta() {
 #[test]
 #[ignore = "live: requires docker compose --profile cdc up -d postgres-cdc"]
 fn a_generated_single_table_cdc_config_takes_its_baseline_then_only_later_changes() {
+    let postgres_cdc = needs::<PostgresCdc>();
     let table = unique_name("init_delta_cdc");
-    let mut c =
-        postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("connect postgres-cdc");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), postgres::NoTls)
+        .expect("connect postgres-cdc");
     c.batch_execute(&format!(
         "CREATE TABLE {table} (id BIGINT PRIMARY KEY, name TEXT NOT NULL);
          INSERT INTO {table} SELECT g, 'row'||g FROM generate_series(1,10) g"
     ))
     .expect("seed the cdc table");
-    let _table = PgTable::adopt_on(POSTGRES_CDC_URL, table.clone());
+    let _table = PgTable::adopt_on(&postgres_cdc.url(), table.clone());
 
     let dir = tempfile::tempdir().expect("config dir");
     let cfg = dir.path().join("rivet.yaml");
     init_ok(&[
         "init",
         "--source",
-        POSTGRES_CDC_URL,
+        &postgres_cdc.url(),
         "--table",
         &table,
         "--mode",
@@ -740,7 +751,8 @@ fn a_generated_single_table_cdc_config_takes_its_baseline_then_only_later_change
         "an unbounded first run never returns, so there is no second run:\n{generated}"
     );
 
-    let db = [("DATABASE_URL", POSTGRES_CDC_URL)];
+    let url = postgres_cdc.url();
+    let db = [("DATABASE_URL", url.as_str())];
     let run = || {
         rivet_ok_in(dir.path(), &["run", "-c", "rivet.yaml"], &db);
     };
@@ -780,9 +792,10 @@ fn a_generated_single_table_cdc_config_takes_its_baseline_then_only_later_change
 #[test]
 #[ignore = "live: requires docker compose --profile cdc up -d postgres-cdc"]
 fn a_generated_multi_table_cdc_config_takes_every_baseline_then_only_the_delta() {
+    let postgres_cdc = needs::<PostgresCdc>();
     let (a, b) = (unique_name("init_delta_ma"), unique_name("init_delta_mb"));
-    let mut c =
-        postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("connect postgres-cdc");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), postgres::NoTls)
+        .expect("connect postgres-cdc");
     for (t, n) in [(&a, 10), (&b, 7)] {
         c.batch_execute(&format!(
             "CREATE TABLE {t} (id BIGINT PRIMARY KEY, name TEXT NOT NULL);
@@ -790,15 +803,15 @@ fn a_generated_multi_table_cdc_config_takes_every_baseline_then_only_the_delta()
         ))
         .expect("seed");
     }
-    let _ta = PgTable::adopt_on(POSTGRES_CDC_URL, a.clone());
-    let _tb = PgTable::adopt_on(POSTGRES_CDC_URL, b.clone());
+    let _ta = PgTable::adopt_on(&postgres_cdc.url(), a.clone());
+    let _tb = PgTable::adopt_on(&postgres_cdc.url(), b.clone());
 
     let dir = tempfile::tempdir().expect("config dir");
     let cfg = dir.path().join("rivet.yaml");
     init_ok(&[
         "init",
         "--source",
-        POSTGRES_CDC_URL,
+        &postgres_cdc.url(),
         "--schema",
         "public",
         "--include",
@@ -809,15 +822,16 @@ fn a_generated_multi_table_cdc_config_takes_every_baseline_then_only_the_delta()
         "--output",
         cfg.to_str().unwrap(),
     ]);
+    let _slot = remint_slot(&cfg);
     let generated = std::fs::read_to_string(&cfg).expect("generated config");
-    let _slot = Slot::new(scaffolded_slot(&generated));
     assert!(
         generated.contains("backfill: auto"),
         "over two tables the scaffold must carry the baseline recipe — that is the \
          ONLY shape in which a cdc first run takes everything:\n{generated}"
     );
 
-    let db = [("DATABASE_URL", POSTGRES_CDC_URL)];
+    let url = postgres_cdc.url();
+    let db = [("DATABASE_URL", url.as_str())];
     let run = || {
         rivet_ok_in(dir.path(), &["run", "-c", "rivet.yaml"], &db);
     };
@@ -946,7 +960,7 @@ fn cdc_warehouse_chain(src: CdcSource, bq: &BqLive) {
     rivet_ok(&["load", "-c", cfg], &[]);
     assert_eq!(
         bq.read_bq_table_type(&export).as_deref(),
-        Some("BASE TABLE"),
+        Some("CLONE"),
         "the first run's baseline lands as the base"
     );
     assert_eq!(bq.read_bq_count(&export), "10");
@@ -1057,20 +1071,21 @@ fn a_generated_cdc_config_drives_run_load_compact_postgres() {
     let Some(bq) = BqLive::from_env("init_cdc_pg") else {
         return;
     };
+    let _postgres_cdc = needs::<PostgresCdc>();
     let table = unique_name("init_cdc_pg");
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("connect");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("connect");
     c.batch_execute(&format!(
         "CREATE TABLE {table} (id BIGINT PRIMARY KEY, name TEXT NOT NULL)"
     ))
     .unwrap();
-    let _t = PgTable::adopt_on(POSTGRES_CDC_URL, table.clone());
+    let _t = PgTable::adopt_on(postgres_cdc_url(), table.clone());
     let t = table.clone();
     cdc_warehouse_chain(
         CdcSource {
-            url: POSTGRES_CDC_URL.into(),
+            url: postgres_cdc_url().into(),
             init_args: vec!["--table".into(), table],
             apply: Box::new(move |ops| {
-                let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).unwrap();
+                let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).unwrap();
                 for op in ops {
                     c.batch_execute(&op_sql(&t, *op)).unwrap();
                 }
@@ -1090,8 +1105,9 @@ fn a_generated_cdc_config_drives_run_load_compact_mysql() {
     let Some(bq) = BqLive::from_env("init_cdc_my") else {
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let table = unique_name("init_cdc_my");
-    let pool = mysql::Pool::new(MYSQL_CDC_URL).expect("mysql-cdc");
+    let pool = mysql::Pool::new(mysql_cdc_url()).expect("mysql-cdc");
     pool.get_conn()
         .unwrap()
         .query_drop(format!(
@@ -1102,7 +1118,7 @@ fn a_generated_cdc_config_drives_run_load_compact_mysql() {
     let t = table.clone();
     cdc_warehouse_chain(
         CdcSource {
-            url: MYSQL_CDC_URL.into(),
+            url: mysql_cdc_url().into(),
             init_args: vec!["--table".into(), table],
             apply: Box::new(move |ops| {
                 let mut c = pool.get_conn().unwrap();
@@ -1124,6 +1140,7 @@ fn a_generated_cdc_config_drives_run_load_compact_mssql() {
     let Some(bq) = BqLive::from_env("init_cdc_ms") else {
         return;
     };
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = unique_name("init_cdc_ms");
     let ci = format!("dbo_{table}");
     mssql_cdc_exec(&format!(
@@ -1139,7 +1156,7 @@ fn a_generated_cdc_config_drives_run_load_compact_mssql() {
     let captured = std::cell::Cell::new(0i64);
     cdc_warehouse_chain(
         CdcSource {
-            url: MSSQL_CDC_URL.into(),
+            url: mssql_cdc_url().into(),
             init_args: vec!["--table".into(), t.clone()],
             apply: Box::new(move |ops| {
                 for op in ops {
@@ -1168,6 +1185,7 @@ fn a_generated_cdc_config_drives_run_load_compact_mongo() {
     let Some(bq) = BqLive::from_env("init_cdc_mg") else {
         return;
     };
+    let _mongo_rs = needs::<MongoRs>();
     let db = unique_name("init_cdc_mg");
     let _db = MongoDbGuard {
         port: mongo_rs_port(),
@@ -1200,13 +1218,43 @@ fn a_generated_cdc_config_drives_run_load_compact_mongo() {
 }
 
 #[cfg(feature = "oracle")]
-/// Oracle CDC does not load yet (ADR-0037): init writes no `load:` block even with a
-/// warehouse named, says why, and the config it writes passes `check` and captures the
-/// baseline to Parquet.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn a_generated_oracle_cdc_config_has_no_load_block_and_runs_to_parquet() {
-    let _serial = cross_process_serial("oracle_cdc");
+#[ignore = "live: needs Oracle + BigQuery creds"]
+fn an_oracle_config_init_writes_drives_run_load_compact() {
+    let Some(bq) = BqLive::from_env("init_cdc_ora") else {
+        return;
+    };
+    let _oracle = needs::<Oracle>();
+    let t = crate::live_cdc_oracledb::cdc_table(
+        "init_cdc_ora",
+        "id NUMBER(18) PRIMARY KEY, name VARCHAR2(64) NOT NULL",
+    );
+    let name = t.name().to_string();
+    let landed = format!("RIVET_{name}");
+    cdc_warehouse_chain(
+        CdcSource {
+            url: oracle_cdc_url().into(),
+            init_args: ["--schema", "RIVET", "--table", &name]
+                .map(String::from)
+                .to_vec(),
+            apply: Box::new(move |ops| {
+                for op in ops {
+                    ora_exec(&op_sql(&name, *op));
+                }
+            }),
+            bq_id: "id",
+            bq_name: "name",
+            bq_table: Some(landed),
+        },
+        &bq,
+    );
+}
+
+#[cfg(feature = "oracle")]
+/// Oracle CDC does not load into Snowflake (ADR-0037): init writes no `load:` block with
+/// Snowflake named, says why, and the config it writes passes `check` and captures the
+/// baseline to Parquet.
+pub(crate) fn the_config_init_writes_runs_cdc_on_oracle() {
     let t = crate::live_cdc_oracledb::cdc_table(
         "init_cdc_ora",
         "id NUMBER(18) PRIMARY KEY, name VARCHAR2(64) NOT NULL",
@@ -1214,12 +1262,12 @@ fn a_generated_oracle_cdc_config_has_no_load_block_and_runs_to_parquet() {
     for op in seed_ops() {
         ora_exec(&op_sql(t.name(), op));
     }
-    let db = [("DATABASE_URL", ORACLE_CDC_URL)];
+    let db = [("DATABASE_URL", oracle_cdc_url())];
     let init = |dir: &std::path::Path, warehouse: &[&str]| {
         let mut args = vec![
             "init",
             "--source",
-            ORACLE_CDC_URL,
+            oracle_cdc_url(),
             "--schema",
             "RIVET",
             "--table",
@@ -1238,17 +1286,27 @@ fn a_generated_oracle_cdc_config_has_no_load_block_and_runs_to_parquet() {
         (said, generated)
     };
 
-    // A warehouse named: no `load:` block, the reason in the file, no load promised.
+    // Snowflake named: no `load:` block, the reason in the file, no load promised.
     let wh = tempfile::tempdir().expect("config dir");
     let (said, generated) = init(
         wh.path(),
         &[
             "--gcs-bucket",
             "b",
-            "--bigquery-project",
-            "p",
-            "--bigquery-dataset",
+            "--snowflake-account",
+            "a",
+            "--snowflake-user",
+            "u",
+            "--snowflake-private-key-path",
+            "k.p8",
+            "--snowflake-warehouse",
+            "w",
+            "--snowflake-database",
             "d",
+            "--snowflake-schema",
+            "s",
+            "--snowflake-storage-integration",
+            "i",
         ],
     );
     assert!(
@@ -1354,7 +1412,7 @@ type TwoConfigSource = (CdcSource, Box<dyn std::any::Any>, &'static [&'static st
 fn two_configs_mysql() -> TwoConfigSource {
     use mysql::prelude::Queryable as _;
     let table = unique_name("two_init_my");
-    let pool = mysql::Pool::new(MYSQL_CDC_URL).expect("mysql-cdc");
+    let pool = mysql::Pool::new(mysql_cdc_url()).expect("mysql-cdc");
     pool.get_conn()
         .unwrap()
         .query_drop(format!(
@@ -1364,7 +1422,7 @@ fn two_configs_mysql() -> TwoConfigSource {
     let guard = MysqlCdcTable(table.clone());
     let t = table.clone();
     let src = CdcSource {
-        url: MYSQL_CDC_URL.into(),
+        url: mysql_cdc_url().into(),
         init_args: vec!["--table".into(), table],
         apply: Box::new(move |ops| {
             let mut c = pool.get_conn().unwrap();
@@ -1381,18 +1439,18 @@ fn two_configs_mysql() -> TwoConfigSource {
 
 fn two_configs_postgres() -> TwoConfigSource {
     let table = unique_name("two_init_pg");
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("connect");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("connect");
     c.batch_execute(&format!(
         "CREATE TABLE {table} (id BIGINT PRIMARY KEY, name TEXT NOT NULL)"
     ))
     .unwrap();
-    let guard = PgTable::adopt_on(POSTGRES_CDC_URL, table.clone());
+    let guard = PgTable::adopt_on(postgres_cdc_url(), table.clone());
     let t = table.clone();
     let src = CdcSource {
-        url: POSTGRES_CDC_URL.into(),
+        url: postgres_cdc_url().into(),
         init_args: vec!["--table".into(), table],
         apply: Box::new(move |ops| {
-            let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).unwrap();
+            let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).unwrap();
             for op in ops {
                 c.batch_execute(&op_sql(&t, *op)).unwrap();
             }
@@ -1418,13 +1476,13 @@ fn two_configs_mssql() -> TwoConfigSource {
     let t = format!("dbo.{table}");
     let captured = std::cell::Cell::new(0i64);
     let src = CdcSource {
-        url: MSSQL_CDC_URL.into(),
+        url: mssql_cdc_url().into(),
         init_args: vec!["--table".into(), t.clone()],
         apply: Box::new(move |ops| {
             for op in ops {
                 mssql_cdc_exec(&op_sql(&t, *op));
             }
-            captured.set(captured.get() + ops.len() as i64);
+            captured.set(captured.get() + i64::try_from(ops.len()).unwrap());
             wait_for_capture(&ci, captured.get());
         }),
         bq_id: "id",
@@ -1442,7 +1500,7 @@ fn two_configs_oracle() -> TwoConfigSource {
     );
     let name = t.name().to_string();
     let src = CdcSource {
-        url: ORACLE_CDC_URL.into(),
+        url: oracle_cdc_url().into(),
         init_args: vec!["--table".into(), name.clone()],
         apply: Box::new(move |ops| {
             for op in ops {
@@ -1502,8 +1560,9 @@ fn two_existing_configs_on_one_checkpoint_the_first_claims_it(
                 .next()
                 .unwrap()
                 .to_string();
-            b = b.replace(&format!("slot: {slot}"), &format!("slot: {slot}_b"));
-            vec![Slot::new(slot.clone()), Slot::new(format!("{slot}_b"))]
+            let other = unique_name("init_delta_b");
+            b = b.replace(&format!("slot: {slot}"), &format!("slot: {other}"));
+            vec![Slot::new(slot.clone()), Slot::new(other)]
         }
         None => Vec::new(),
     };
@@ -1580,8 +1639,9 @@ fn two_existing_configs_on_one_checkpoint_the_first_claims_it(
 /// still in `./cdc/`: refused by code on both attempts writing nothing; another `-o` name writes a
 /// scaffold that runs.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn init_over_a_taken_cdc_checkpoint_is_refused_twice_and_another_name_runs_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (src, _guard, extra) = two_configs_mysql();
     (src.apply)(&[Op::Ins(1), Op::Ins(2)]);
     let dir = tempfile::tempdir().expect("config dir");
@@ -1625,55 +1685,60 @@ fn init_over_a_taken_cdc_checkpoint_is_refused_twice_and_another_name_runs_mysql
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn two_existing_configs_on_one_checkpoint_the_first_claims_it_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     two_existing_configs_on_one_checkpoint_the_first_claims_it(two_configs_mysql());
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn two_existing_configs_on_one_checkpoint_the_first_claims_it_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     two_existing_configs_on_one_checkpoint_the_first_claims_it(two_configs_postgres());
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mssql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn two_existing_configs_on_one_checkpoint_the_first_claims_it_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     two_existing_configs_on_one_checkpoint_the_first_claims_it(two_configs_mssql());
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn two_existing_configs_on_one_checkpoint_the_first_claims_it_oracle() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     two_existing_configs_on_one_checkpoint_the_first_claims_it(two_configs_oracle());
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn two_init_configs_in_one_dir_keep_their_streams_apart_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     two_init_configs_in_one_dir_keep_their_streams_apart(two_configs_mysql());
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn two_init_configs_in_one_dir_keep_their_streams_apart_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     two_init_configs_in_one_dir_keep_their_streams_apart(two_configs_postgres());
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mssql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn two_init_configs_in_one_dir_keep_their_streams_apart_mssql() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     two_init_configs_in_one_dir_keep_their_streams_apart(two_configs_mssql());
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn two_init_configs_in_one_dir_keep_their_streams_apart_oracle() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     two_init_configs_in_one_dir_keep_their_streams_apart(two_configs_oracle());
 }
 
@@ -1731,8 +1796,9 @@ fn a_0_30_cdc_state_copied_to_postgres_continues_its_stream_and_owns_its_tables(
     let Some(bq) = BqLive::from_env("state_copy_my") else {
         return;
     };
+    let _stand = needs::<(MysqlCdc, PostgresState)>();
     let table = unique_name("state_copy_my");
-    let pool = mysql::Pool::new(MYSQL_CDC_URL).expect("mysql-cdc");
+    let pool = mysql::Pool::new(mysql_cdc_url()).expect("mysql-cdc");
     let exec = |sql: &str| pool.get_conn().unwrap().query_drop(sql).unwrap();
     exec(&format!(
         "CREATE TABLE {table} (id BIGINT PRIMARY KEY, name VARCHAR(64) NOT NULL)"
@@ -1749,7 +1815,7 @@ fn a_0_30_cdc_state_copied_to_postgres_continues_its_stream_and_owns_its_tables(
         &[
             "init",
             "--source",
-            MYSQL_CDC_URL,
+            mysql_cdc_url(),
             "--table",
             &table,
             "--mode",
@@ -1778,7 +1844,7 @@ fn a_0_30_cdc_state_copied_to_postgres_continues_its_stream_and_owns_its_tables(
     let base = export.trim_end_matches("_cdc").to_string();
     let changes = format!("{base}__changes");
     let _bq_guard = bq.cleanup(&[&base, &changes]);
-    let db = [("DATABASE_URL", MYSQL_CDC_URL)];
+    let db = [("DATABASE_URL", mysql_cdc_url())];
 
     // 0.30.0's life: baseline, a cycle of changes, a compaction.
     for step in ["run", "load"] {
@@ -1832,7 +1898,7 @@ fn a_0_30_cdc_state_copied_to_postgres_continues_its_stream_and_owns_its_tables(
 
     // Two cycles through the PostgreSQL state.
     let pg = [
-        ("DATABASE_URL", MYSQL_CDC_URL),
+        ("DATABASE_URL", mysql_cdc_url()),
         ("RIVET_STATE_URL", url.as_str()),
     ];
     exec(&format!(
@@ -1881,17 +1947,18 @@ fn scaffolded_server_id(generated: &str) -> String {
 /// own slot (PostgreSQL) and `server_id` (MySQL) after the file: through 0.32.1 both wrote
 /// `rivet_<table>` / `4271`, so the second config read the first one's stream.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn two_cdc_configs_of_one_cluster_name_their_own_stream_objects() {
+    let (postgres_cdc, mysql_cdc) = needs::<(PostgresCdc, MysqlCdc)>();
     let pg_table = unique_name("rivet_two_cfg");
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("pg");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), postgres::NoTls).expect("pg");
     c.batch_execute(&format!("CREATE TABLE {pg_table} (id BIGINT PRIMARY KEY)"))
         .expect("table");
-    let _t = PgTable::adopt_on(POSTGRES_CDC_URL, pg_table.clone());
+    let _t = PgTable::adopt_on(&postgres_cdc.url(), pg_table.clone());
     let my_table = unique_name("rivet_two_cfg");
     {
         use mysql::prelude::Queryable as _;
-        mysql::Pool::new(MYSQL_CDC_URL)
+        mysql::Pool::new(mysql_cdc.url().as_str())
             .unwrap()
             .get_conn()
             .unwrap()
@@ -1916,8 +1983,8 @@ fn two_cdc_configs_of_one_cluster_name_their_own_stream_objects() {
         std::fs::read_to_string(out).unwrap()
     };
     let (staging, prod) = (
-        scaffold(POSTGRES_CDC_URL, &pg_table, "staging.yaml"),
-        scaffold(POSTGRES_CDC_URL, &pg_table, "prod.yaml"),
+        scaffold(&postgres_cdc.url(), &pg_table, "staging.yaml"),
+        scaffold(&postgres_cdc.url(), &pg_table, "prod.yaml"),
     );
     assert_eq!(
         scaffolded_slot(&staging),
@@ -1925,8 +1992,8 @@ fn two_cdc_configs_of_one_cluster_name_their_own_stream_objects() {
     );
     assert_eq!(scaffolded_slot(&prod), format!("rivet_prod_{pg_table}"));
     let (staging, prod) = (
-        scaffold(MYSQL_CDC_URL, &my_table, "staging-my.yaml"),
-        scaffold(MYSQL_CDC_URL, &my_table, "prod-my.yaml"),
+        scaffold(&mysql_cdc.url(), &my_table, "staging-my.yaml"),
+        scaffold(&mysql_cdc.url(), &my_table, "prod-my.yaml"),
     );
     assert_ne!(
         scaffolded_server_id(&staging),
@@ -1941,9 +2008,9 @@ fn two_cdc_configs_of_one_cluster_name_their_own_stream_objects() {
 /// first `rivet run` stopped `RIVET_SOURCE_CDC_TABLE_UNSUPPORTED`.
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires the Oracle CDC stand"]
+#[ignore = "live: requires docker compose stand"]
 fn an_oracle_cdc_scaffold_leaves_out_the_tables_the_capture_refuses_and_runs() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let blob = crate::live_cdc_oracledb::cdc_table(
         "init_ora_blob",
         "id NUMBER(18) PRIMARY KEY, body BLOB",
@@ -1965,14 +2032,14 @@ fn an_oracle_cdc_scaffold_leaves_out_the_tables_the_capture_refuses_and_runs() {
     for op in seed_ops() {
         ora_exec(&op_sql(ok.name(), op));
     }
-    let db = [("DATABASE_URL", ORACLE_CDC_URL)];
+    let db = [("DATABASE_URL", oracle_cdc_url())];
     let dir = tempfile::tempdir().expect("config dir");
     let out = run_rivet_in_dir(
         dir.path(),
         &[
             "init",
             "--source",
-            ORACLE_CDC_URL,
+            oracle_cdc_url(),
             "--schema",
             "RIVET",
             "--include",
@@ -1990,13 +2057,14 @@ fn an_oracle_cdc_scaffold_leaves_out_the_tables_the_capture_refuses_and_runs() {
     let said = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(out.status.success(), "{said}");
     let generated = std::fs::read_to_string(dir.path().join("rivet.yaml")).unwrap();
+    let flat = generated.replace("\n  # ", " ");
     for (t, why) in [
         (&blob, "BODY BLOB"),
         (&long, "over 30 bytes"),
         (&wide, "301 columns"),
     ] {
         assert!(
-            generated.contains(&format!("# SKIPPED {}", t.name())) && generated.contains(why),
+            generated.contains(&format!("# SKIPPED {}", t.name())) && flat.contains(why),
             "{} is left out for `{why}`:\n{generated}",
             t.name()
         );
@@ -2016,9 +2084,9 @@ fn an_oracle_cdc_scaffold_leaves_out_the_tables_the_capture_refuses_and_runs() {
 /// writing no file and naming each table's reason; a batch init of the same tables writes a config that runs.
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires the Oracle CDC stand"]
+#[ignore = "live: requires docker compose stand"]
 fn an_oracle_cdc_init_of_only_unmineable_tables_is_refused_and_a_batch_mode_runs() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let blob = crate::live_cdc_oracledb::cdc_table(
         "init_ora_all_blob",
         "id NUMBER(18) PRIMARY KEY, body BLOB",
@@ -2028,12 +2096,12 @@ fn an_oracle_cdc_init_of_only_unmineable_tables_is_refused_and_a_batch_mode_runs
         "id NUMBER(18) PRIMARY KEY",
     );
     assert!(long.name().len() > 30, "{}", long.name());
-    let db = [("DATABASE_URL", ORACLE_CDC_URL)];
+    let db = [("DATABASE_URL", oracle_cdc_url())];
     let schema_args = |mode: Option<&str>| {
         let mut a = vec![
             "init",
             "--source",
-            ORACLE_CDC_URL,
+            oracle_cdc_url(),
             "--schema",
             "RIVET",
             "--include",
@@ -2050,7 +2118,7 @@ fn an_oracle_cdc_init_of_only_unmineable_tables_is_refused_and_a_batch_mode_runs
     let one_args: Vec<String> = [
         "init",
         "--source",
-        ORACLE_CDC_URL,
+        oracle_cdc_url(),
         "--schema",
         "RIVET",
         "--table",
@@ -2094,10 +2162,12 @@ fn an_oracle_cdc_init_of_only_unmineable_tables_is_refused_and_a_batch_mode_runs
 
 /// A copy into a PostgreSQL state that already holds state rows (the same SQLite state copied a
 /// second time) is refused by code, on every attempt, before a row is written; a schema of its
-/// own, the refusal's remedy, takes the copy.
+/// own, the refusal's remedy, takes the copy. A copy into a state whose `run_status` silently drops
+/// every insert is refused `RIVET_STATE_COPY_COUNT_MISMATCH` and commits nothing.
 #[test]
-#[ignore = "live: requires postgres + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn a_state_copy_into_a_state_with_rows_is_refused_and_walked_out() {
+    let (_postgres, _postgres_state) = needs::<(Postgres, PostgresState)>();
     let tbl = unique_name("rivet_copy_src");
     pg_connect()
         .batch_execute(&format!(
@@ -2149,4 +2219,28 @@ fn a_state_copy_into_a_state_with_rows_is_refused_and_walked_out() {
         "the remedy copied the same state"
     );
     assert!(runs(&fresh) > 0, "the copied state holds the run");
+    let lossy = ScratchStateSchema::new("rivet_copy_lossy");
+    let lossy_url = lossy.url();
+    let again = rig.cli(&["state", "copy", "--to", &lossy_url]);
+    assert!(
+        again.status.success(),
+        "{}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+    lossy
+        .client()
+        .batch_execute(
+            "DO $$ DECLARE t text; BEGIN \
+             FOR t IN SELECT table_name::text FROM information_schema.tables \
+             WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' \
+             AND table_name NOT IN ('schema_version', 'rivet_schema_version', 'state_lease') \
+             LOOP EXECUTE format('TRUNCATE %I CASCADE', t); END LOOP; END $$; \
+             CREATE RULE lose_every_run AS ON INSERT TO run_status DO INSTEAD NOTHING",
+        )
+        .unwrap();
+    assert_refused(
+        &rig.cli(&["state", "copy", "--to", &lossy_url]),
+        Refused::by_code("RIVET_STATE_COPY_COUNT_MISMATCH", 3),
+    );
+    assert_eq!(runs(&lossy), 0, "the copy that lost rows committed nothing");
 }

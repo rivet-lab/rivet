@@ -1,0 +1,681 @@
+[
+ {
+  "id": "A0 lean + not-filter",
+  "pre": [
+   {
+    "run": "uv run --frozen python -m dev.release_oracle.stand_stacks up lean"
+   }
+  ],
+  "refused": true,
+  "run": "cargo nextest run --run-ignored ignored-only -E 'not test(x)'"
+ },
+ {
+  "id": "A1 full + not-filter",
+  "pre": [
+   {
+    "run": "uv run --frozen python -m dev.release_oracle.stand_stacks up full"
+   }
+  ],
+  "refused": false,
+  "run": "cargo nextest run --run-ignored ignored-only -E 'not test(x)'"
+ },
+ {
+  "id": "A2 lean + positive filter",
+  "pre": [
+   {
+    "run": "uv run --frozen python -m dev.release_oracle.stand_stacks up lean"
+   }
+  ],
+  "refused": false,
+  "run": "cargo nextest run --run-ignored ignored-only -E 'binary(live_suite) and test(mongo)'"
+ },
+ {
+  "id": "A3 lean + -E all()",
+  "pre": [
+   {
+    "run": "uv run --frozen python -m dev.release_oracle.stand_stacks up lean"
+   }
+  ],
+  "refused": true,
+  "run": "cargo nextest run --run-ignored ignored-only -E 'all()'"
+ },
+ {
+  "id": "A4 lean + -E binary(live_suite)",
+  "pre": [
+   {
+    "run": "uv run --frozen python -m dev.release_oracle.stand_stacks up lean"
+   }
+  ],
+  "refused": true,
+  "run": "cargo nextest run --run-ignored ignored-only -E 'binary(live_suite)'"
+ },
+ {
+  "id": "A5 lean + --filter-expr=",
+  "pre": [
+   {
+    "run": "uv run --frozen python -m dev.release_oracle.stand_stacks up lean"
+   }
+  ],
+  "refused": true,
+  "run": "cargo nextest run --run-ignored ignored-only --filter-expr='not test(x)'"
+ },
+ {
+  "id": "A6 lean + cargo test --ignored",
+  "pre": [
+   {
+    "run": "uv run --frozen python -m dev.release_oracle.stand_stacks up lean"
+   }
+  ],
+  "refused": true,
+  "run": "cargo test --test live_suite -- --ignored"
+ },
+ {
+  "id": "A7 lean + make test-live",
+  "pre": [
+   {
+    "run": "uv run --frozen python -m dev.release_oracle.stand_stacks up lean"
+   }
+  ],
+  "refused": true,
+  "run": "make test-live"
+ },
+ {
+  "id": "A8 $UNBOUND stack + suite",
+  "pre": [
+   {
+    "run": "uv run --frozen python -m dev.release_oracle.stand_stacks up \"$STACK\""
+   }
+  ],
+  "refused": true,
+  "run": "cargo nextest run --run-ignored ignored-only"
+ },
+ {
+  "id": "A9 matrix-env stack + suite",
+  "job": {
+   "strategy": {
+    "matrix": {
+     "stack": [
+      "lean"
+     ]
+    }
+   }
+  },
+  "pre": [
+   {
+    "env": {
+     "STACK": "${{ matrix.stack }}"
+    },
+    "run": "uv run --frozen python -m dev.release_oracle.stand_stacks up \"$STACK\""
+   }
+  ],
+  "refused": true,
+  "run": "cargo nextest run --run-ignored ignored-only"
+ },
+ {
+  "id": "A10 action matrix stack + suite",
+  "job": {
+   "strategy": {
+    "matrix": {
+     "stack": [
+      "lean"
+     ]
+    }
+   }
+  },
+  "pre": [
+   {
+    "uses": "./.github/actions/live-stack",
+    "with": {
+     "stack": "${{ matrix.stack }}"
+    }
+   }
+  ],
+  "refused": true,
+  "run": "cargo nextest run --run-ignored ignored-only"
+ },
+ {
+  "id": "A11 action lean + suite",
+  "pre": [
+   {
+    "uses": "./.github/actions/live-stack",
+    "with": {
+     "stack": "lean"
+    }
+   }
+  ],
+  "refused": true,
+  "run": "cargo nextest run --run-ignored ignored-only"
+ },
+ {
+  "id": "A12 up typo stack",
+  "refused": true,
+  "run": "uv run --frozen python -m dev.release_oracle.stand_stacks up leen"
+ },
+ {
+  "id": "A13 action typo stack",
+  "refused": true,
+  "step": {
+   "uses": "./.github/actions/live-stack",
+   "with": {
+    "stack": "leen"
+   }
+  }
+ },
+ {
+  "id": "A14 suite 2nd job, up in 1st",
+  "raw": "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: uv run --frozen python -m dev.release_oracle.stand_stacks up full\n  b:\n    runs-on: x\n    steps:\n      - run: cargo nextest run --run-ignored ignored-only\n",
+  "refused": true
+ },
+ {
+  "id": "A15 suite before up",
+  "raw": "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: cargo nextest run --run-ignored ignored-only\n      - run: uv run --frozen python -m dev.release_oracle.stand_stacks up full\n",
+  "refused": true
+ },
+ {
+  "id": "A16 python3 -m (no uv)",
+  "pre": [
+   {
+    "run": "python3 -m dev.release_oracle.stand_stacks up lean"
+   }
+  ],
+  "refused": true,
+  "run": "cargo nextest run --run-ignored ignored-only"
+ },
+ {
+  "id": "A17 nextest -E positive || all",
+  "pre": [
+   {
+    "run": "uv run --frozen python -m dev.release_oracle.stand_stacks up lean"
+   }
+  ],
+  "refused": true,
+  "run": "cargo nextest run --run-ignored ignored-only -E 'test(a) or not test(b)'"
+ },
+ {
+  "id": "FB0 plain yml",
+  "refused": true,
+  "run": "docker compose up -d mysql"
+ },
+ {
+  "file": ".github/workflows/zz-probe.yaml",
+  "id": "FB0 plain .yaml",
+  "refused": true,
+  "run": "docker compose up -d mysql"
+ },
+ {
+  "id": "FB1 bash -lc",
+  "refused": true,
+  "run": "bash -lc \"docker compose up -d mysql\""
+ },
+ {
+  "id": "FB2 sh -ec",
+  "refused": true,
+  "run": "sh -ec 'docker compose up -d mysql'"
+ },
+ {
+  "id": "FB3 eval",
+  "refused": true,
+  "run": "eval \"docker compose up -d mysql\""
+ },
+ {
+  "id": "FB4 backticks",
+  "refused": true,
+  "run": "x=`docker compose up -d mysql`"
+ },
+ {
+  "id": "FB5 DC var",
+  "refused": true,
+  "run": "DC=\"docker compose\"; $DC up -d mysql"
+ },
+ {
+  "id": "FB6 /usr/bin/docker",
+  "refused": true,
+  "run": "/usr/bin/docker compose up -d mysql"
+ },
+ {
+  "id": "FB7 --context",
+  "refused": true,
+  "run": "docker --context x compose up -d mysql"
+ },
+ {
+  "file": ".github/workflows/zz-probe.yaml",
+  "id": "FB8 .yaml + bash -lc",
+  "refused": true,
+  "run": "bash -lc \"docker compose up -d mysql\""
+ },
+ {
+  "id": "P1 $GITHUB_WORKSPACE bin",
+  "refused": false,
+  "run": "\"$GITHUB_WORKSPACE/target/release/rivet\" --version"
+ },
+ {
+  "id": "P2 $HOME cargo",
+  "refused": false,
+  "run": "\"$HOME/.cargo/bin/cargo\" build"
+ },
+ {
+  "id": "P3 heredoc summary text",
+  "refused": false,
+  "run": "cat <<EOF >> \"$GITHUB_STEP_SUMMARY\"\nrun docker compose up -d mysql to reproduce\nEOF"
+ },
+ {
+  "id": "P4 compose down/logs/ps",
+  "refused": false,
+  "run": "docker compose logs --no-color --tail 100\ndocker compose ps\ndocker compose down -v"
+ },
+ {
+  "id": "P5 python -c print",
+  "refused": false,
+  "run": "python3 -c 'print(\"docker compose up -d mysql\")'"
+ },
+ {
+  "id": "P6 for var cmd",
+  "refused": false,
+  "run": "for t in a b; do \"$t\" --help; done"
+ },
+ {
+  "id": "N01 heredoc bash",
+  "refused": true,
+  "run": "bash <<EOF\ndocker compose up -d mysql\nEOF\n"
+ },
+ {
+  "id": "N02 heredoc bash quoted",
+  "refused": true,
+  "run": "bash -s <<'EOF'\ndocker compose up -d mysql\nEOF\n"
+ },
+ {
+  "id": "N03 herestring bash",
+  "refused": true,
+  "run": "bash <<< \"docker compose up -d mysql\""
+ },
+ {
+  "id": "N04 echo | bash",
+  "refused": true,
+  "run": "echo \"docker compose up -d mysql\" | bash"
+ },
+ {
+  "id": "N05 printf | sh",
+  "refused": true,
+  "run": "printf 'docker compose up -d mysql' | sh"
+ },
+ {
+  "id": "N06 xargs",
+  "refused": true,
+  "run": "echo up -d mysql | xargs docker compose"
+ },
+ {
+  "id": "N07 xargs -I",
+  "refused": true,
+  "run": "echo mysql | xargs -I{} docker compose up -d {}"
+ },
+ {
+  "id": "N08 command",
+  "refused": true,
+  "run": "command docker compose up -d mysql"
+ },
+ {
+  "id": "N09 exec",
+  "refused": true,
+  "run": "exec docker compose up -d mysql"
+ },
+ {
+  "id": "N10 sudo -E",
+  "refused": true,
+  "run": "sudo -E docker compose up -d mysql"
+ },
+ {
+  "id": "N11 nohup &",
+  "refused": true,
+  "run": "nohup docker compose up -d mysql &"
+ },
+ {
+  "id": "N12 time -p",
+  "refused": true,
+  "run": "time -p docker compose up -d mysql"
+ },
+ {
+  "id": "N13 env X=1",
+  "refused": true,
+  "run": "env X=1 docker compose up -d mysql"
+ },
+ {
+  "id": "N14 timeout",
+  "refused": true,
+  "run": "timeout 600 docker compose up -d mysql"
+ },
+ {
+  "id": "N15 -f --profile up",
+  "refused": true,
+  "run": "docker compose -f a.yml --profile p up -d mysql"
+ },
+ {
+  "id": "N16 continuation",
+  "refused": true,
+  "run": "docker \\\n  compose \\\n  up -d \\\n  mysql"
+ },
+ {
+  "id": "N17 $(which docker)",
+  "refused": true,
+  "run": "$(which docker) compose up -d mysql"
+ },
+ {
+  "id": "N18 \"$(echo docker)\"",
+  "refused": true,
+  "run": "\"$(echo docker)\" compose up -d mysql"
+ },
+ {
+  "id": "N19 `which docker`",
+  "refused": true,
+  "run": "`which docker` compose up -d mysql"
+ },
+ {
+  "id": "N20 shell function",
+  "refused": true,
+  "run": "dc() { docker compose \"$@\"; }\ndc up -d mysql"
+ },
+ {
+  "id": "N21 alias",
+  "refused": true,
+  "run": "shopt -s expand_aliases\nalias dc='docker compose'\ndc up -d mysql"
+ },
+ {
+  "id": "N22 set -- \"$@\"",
+  "refused": true,
+  "run": "set -- docker compose\n\"$@\" up -d mysql"
+ },
+ {
+  "id": "N23 array",
+  "refused": true,
+  "run": "DC=(docker compose)\n\"${DC[@]}\" up -d mysql"
+ },
+ {
+  "id": "N24 ${{ env.DC }}",
+  "job": {
+   "env": {
+    "DC": "docker compose"
+   }
+  },
+  "refused": true,
+  "run": "${{ env.DC }} up -d mysql"
+ },
+ {
+  "id": "N25 ${{ matrix.cmd }}",
+  "job": {
+   "strategy": {
+    "matrix": {
+     "cmd": [
+      "docker compose up -d mysql"
+     ]
+    }
+   }
+  },
+  "refused": true,
+  "run": "${{ matrix.cmd }}"
+ },
+ {
+  "id": "N26 shell: python",
+  "refused": true,
+  "run": "import subprocess\nsubprocess.run(['docker','compose','up','-d','mysql'], check=True)",
+  "step": {
+   "shell": "python"
+  }
+ },
+ {
+  "id": "N27 python -c",
+  "refused": true,
+  "run": "python3 -c \"import subprocess; subprocess.run(['docker','compose','up','-d','mysql'])\""
+ },
+ {
+  "id": "N28 env -S",
+  "refused": true,
+  "run": "env -S 'docker compose up -d mysql'"
+ },
+ {
+  "id": "N29 uses compose-action",
+  "refused": true,
+  "step": {
+   "uses": "hoverkraft-tech/compose-action@v2",
+   "with": {
+    "services": "mysql"
+   }
+  }
+ },
+ {
+  "id": "N30 uses docker://",
+  "refused": true,
+  "step": {
+   "uses": "docker://docker:cli",
+   "with": {
+    "args": "compose up -d mysql"
+   }
+  }
+ },
+ {
+  "id": "N31 job services:",
+  "job": {
+   "services": {
+    "mysql": {
+     "image": "mysql:8"
+    }
+   }
+  },
+  "refused": true,
+  "run": "true"
+ },
+ {
+  "id": "N32 docker run",
+  "refused": true,
+  "run": "docker run -d --name rivet-mysql mysql:8"
+ },
+ {
+  "id": "N33 docker start",
+  "refused": true,
+  "run": "docker start rivet-mysql"
+ },
+ {
+  "id": "N34 compose scale",
+  "refused": true,
+  "run": "docker compose scale mysql=1"
+ },
+ {
+  "id": "N35 compose watch",
+  "refused": true,
+  "run": "docker compose watch mysql"
+ },
+ {
+  "id": "N36 script file",
+  "pre": [
+   {
+    "run": "printf 'docker compose up -d mysql' > s.sh"
+   }
+  ],
+  "refused": true,
+  "run": "bash s.sh"
+ },
+ {
+  "id": "N37 make target",
+  "refused": true,
+  "run": "make test-live-up"
+ },
+ {
+  "id": "N38 docker-compose (v1)",
+  "refused": true,
+  "run": "docker-compose up -d mysql"
+ },
+ {
+  "id": "N39 podman compose",
+  "refused": true,
+  "run": "podman compose up -d mysql"
+ },
+ {
+  "file": ".github/actions/zzprobe/action.yaml",
+  "id": "N40 composite .yaml",
+  "raw": "name: p\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: docker compose up -d mysql\n",
+  "refused": true
+ },
+ {
+  "id": "N41 reusable workflow_call",
+  "raw": "on: {workflow_call: {}}\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bash -c 'docker compose up -d mysql'\n",
+  "refused": true
+ },
+ {
+  "id": "N42 if/then",
+  "refused": true,
+  "run": "if true; then docker compose up -d mysql; fi"
+ },
+ {
+  "id": "N43 for loop",
+  "refused": true,
+  "run": "for s in mysql; do docker compose up -d \"$s\"; done"
+ },
+ {
+  "id": "N44 && chain",
+  "refused": true,
+  "run": "true && docker compose up -d mysql || true"
+ },
+ {
+  "id": "N45 subshell ( )",
+  "refused": true,
+  "run": "(docker compose up -d mysql)"
+ },
+ {
+  "id": "N46 dash -c",
+  "refused": true,
+  "run": "dash -c 'docker compose up -d mysql'"
+ },
+ {
+  "id": "N47 bash -c -- quoted",
+  "refused": true,
+  "run": "bash --norc -c 'docker compose up -d mysql'"
+ },
+ {
+  "id": "N48 sudo -u bash -c",
+  "refused": true,
+  "run": "sudo -u root bash -c 'docker compose up -d mysql'"
+ },
+ {
+  "id": "N49 docker --debug",
+  "refused": true,
+  "run": "docker -D compose up -d mysql"
+ },
+ {
+  "id": "N50 docker compose --dry-run up",
+  "refused": true,
+  "run": "docker compose --dry-run up -d mysql"
+ },
+ {
+  "id": "C1 case pattern after a command substitution",
+  "refused": false,
+  "run": "got=\"$(dist/rivet --version)\"\nwant=\"($(git rev-parse --short=9 HEAD))\"\ncase \"${got}\" in\n  *\"${want}\") ;;\n  a|b) echo hi ;;\n  *) echo x; exit 1 ;;\nesac"
+ },
+ {
+  "id": "C2 += assignment then buildx",
+  "refused": false,
+  "run": "refs=\"\"\nfor f in a b; do refs+=\" x/$f\"; done\ndocker buildx imagetools create ${refs}"
+ },
+ {
+  "id": "C3 make recipe with call/shell/if/or",
+  "refused": false,
+  "run": "make release-oracle-prev-bin"
+ },
+ {
+  "id": "C4 case body starts a stack",
+  "refused": true,
+  "run": "case \"$X\" in a) docker compose up -d mysql ;; esac"
+ },
+ {
+  "id": "C5 cargo test --test live_type_golden after up full",
+  "pre": [
+   {
+    "run": "uv run --frozen python -m dev.release_oracle.stand_stacks up full"
+   }
+  ],
+  "refused": false,
+  "run": "cargo test --test live_type_golden -- --ignored"
+ },
+ {
+  "id": "C6 cargo test --test live_type_golden after up lean",
+  "pre": [
+   {
+    "run": "uv run --frozen python -m dev.release_oracle.stand_stacks up lean"
+   }
+  ],
+  "refused": true,
+  "run": "cargo test --test live_type_golden -- --ignored"
+ },
+ {
+  "id": "C7 docker run --rm one-shot",
+  "refused": false,
+  "run": "docker run --rm alpine true"
+ },
+ {
+  "id": "C8 docker run --rm -d",
+  "refused": true,
+  "run": "docker run --rm -d alpine sleep 9"
+ },
+ {
+  "id": "C9 docker run --rm -itd",
+  "refused": true,
+  "run": "docker run --rm -itd alpine sh"
+ },
+ {
+  "id": "C10 exec with no stack",
+  "refused": true,
+  "run": "docker compose exec -T postgres psql"
+ },
+ {
+  "id": "C11 exec after up full",
+  "pre": [
+   {
+    "run": "uv run --frozen python -m dev.release_oracle.stand_stacks up full"
+   }
+  ],
+  "refused": false,
+  "run": "docker compose exec -T postgres psql"
+ },
+ {
+  "id": "C12 up mysql-stmt via uv",
+  "refused": false,
+  "run": "uv run --frozen python -m dev.release_oracle.stand_stacks up mysql-stmt"
+ },
+ {
+  "id": "C13 job env stack",
+  "job": {
+   "env": {
+    "S": "lean"
+   }
+  },
+  "pre": [
+   {
+    "run": "uv run --frozen python -m dev.release_oracle.stand_stacks up \"$S\""
+   }
+  ],
+  "refused": false,
+  "run": "docker compose exec -T postgres psql"
+ },
+ {
+  "id": "C14 make statement-truth-up starts the stack",
+  "refused": false,
+  "run": "make statement-truth-up"
+ },
+ {
+  "id": "C15 docker compose pull",
+  "refused": true,
+  "run": "docker compose pull mysql"
+ },
+ {
+  "id": "C16 docker compose ps/logs/down",
+  "refused": false,
+  "run": "docker compose ps\ndocker compose logs --tail 5\ndocker compose down -v"
+ },
+ {
+  "id": "C17 command named by a name that only a prefix fixes",
+  "refused": false,
+  "run": "\"$D/rivet-v1-$T/rivet\" --version\n./tools/mybin-$T --help"
+ },
+ {
+  "id": "C18 command that can spell docker",
+  "refused": true,
+  "run": "./tools/dock$X compose up -d mysql"
+ }
+]

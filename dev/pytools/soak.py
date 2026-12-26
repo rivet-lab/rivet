@@ -71,7 +71,7 @@ class Engine:
     url: str  # what rivet connects to (the CDC stand; batch and CDC share it)
     init_table: str
     sql: bool = True
-    incremental: bool = True  # rivet's mongo source is full-only (src/source/mongo/mod.rs)
+    incremental: bool = True
     proxy: tuple[str, int, str] | None = None  # (toxiproxy name, listen port, upstream) for --chaos net
     proxy_url: str | None = None
     proxy_owned: bool = False  # the harness creates (and deletes) the proxy
@@ -309,8 +309,8 @@ def _mongo_doc(o: dict, dec) -> dict:
 
 
 def _src(name: str) -> tuple[str, str]:
-    """(container, url) of a stand source, from dev/stand/registry.yaml."""
-    x = registry.source(name)
+    """(container, url) of a stand source, from the compose-generated stand view."""
+    x = registry.stand_source(name)
     return x["container"], x["url"]
 
 
@@ -320,15 +320,15 @@ def _port(url: str, port: int) -> str:
     return u._replace(netloc=f"{u.username}:{u.password}@127.0.0.1:{port}").geturl()
 
 
-_MONGO_C, _MONGO_URL = _src("mongo_rs")
+_MONGO_C, _MONGO_URL = _src("mongo-rs")
 
 #: The registry. A new engine (e.g. `oracle`, batch first) is one entry here plus its dialect arms above.
 ENGINES: dict[str, Engine] = {
-    "pg": Engine("pg", *_src("postgres_cdc"), "public.soak_load", proxy=("soak_pg_cdc", 15433, "postgres-cdc:5432"),
-                 proxy_url=_port(_src("postgres_cdc")[1], 15433), proxy_owned=True),
-    "mysql": Engine("mysql", *_src("mysql_cdc"), "soak_load", proxy=("mysql_cdc_gremlin", 13307, "mysql-cdc:3306"),
-                    proxy_url=_port(_src("mysql_cdc")[1], 13307)),
-    "mssql": Engine("mssql", *_src("mssql_cdc"), "dbo.soak_load"),
+    "pg": Engine("pg", *_src("postgres-cdc"), "public.soak_load", proxy=("soak_pg_cdc", 15433, "postgres-cdc:5432"),
+                 proxy_url=_port(_src("postgres-cdc")[1], 15433), proxy_owned=True),
+    "mysql": Engine("mysql", *_src("mysql-cdc"), "soak_load", proxy=("mysql_cdc_gremlin", 13307, "mysql-cdc:3306"),
+                    proxy_url=_port(_src("mysql-cdc")[1], 13307)),
+    "mssql": Engine("mssql", *_src("mssql-cdc"), "dbo.soak_load"),
     "mongo": Engine("mongo", _MONGO_C, _MONGO_URL.replace("/?", "/rivet?"), "soak_load", sql=False, incremental=False),
 }
 

@@ -2,7 +2,7 @@
 
 ## Toolchain
 
-This project uses Rust **1.94** (edition 2024). The pinned toolchain is defined
+This project uses Rust **1.100** (edition 2024). The pinned toolchain is defined
 in `rust-toolchain.toml` — running `cargo build` will automatically use it if
 you have `rustup` installed.
 
@@ -23,10 +23,21 @@ disagreement between them is a finding. An absent credential is a SKIP the cell
 names (`bq_target()` returns `None`), never an empty result that reads as
 agreement.
 
+## Fast optimised build
+
+```bash
+cargo build --profile local --bin rivet   # target/local/rivet
+```
+
+`local` is `release` without link-time optimisation and with incremental builds. After an edit in one
+engine crate it rebuilds in seconds, where `cargo build --release` takes minutes. The binary spends
+more CPU than a release build, so never use it for a performance measurement, the release gate or a
+published artifact.
+
 ## Before submitting changes
 
 ```bash
-make pr-ready                  # what a PR must pass; paste the summary block it prints into the PR body
+make pr-ready                  # optional: all a PR must pass in one local run; CI runs the full suite on every PR
 make pr-ready ARGS=--fast      # the same without mutation testing (reported NOT RUN, never omitted)
 make live CMD="cargo nextest run --run-ignored only -E 'test(name)'"   # a live run, in a machine-wide slot
 make hunt-dry ARGS=--auto      # plan a bug hunt (dev/pytools/hunt.py; ARGS=--list-lenses, LENS=cdc); make hunt runs it
@@ -34,13 +45,11 @@ make fix-dry ARGS="--hunt target/hunt/<dir> --classes C1"   # plan a fix round (
 ```
 
 `make pr-ready` runs the offline suite, clippy with default features and with
-`--no-default-features --features jemalloc`, the Rust rules census
-(`dev/pytools/rust_rules.py`, `make rust-rules`), `cargo mutants --in-diff` over the
+`--no-default-features --features jemalloc`, `cargo mutants --in-diff` over the
 branch, and the PR rules (`dev/pytools/pr_ready.py`), which the `PR rules`
 workflow enforces on the PR itself:
 
-- commit messages and the PR title/body are English, carry no `Co-Authored-By` /
-  `Claude-Session` trailer, and never put fix/close/resolve before `#N` (write `see #N`);
+- commit messages and the PR title/body are English, and never put fix/close/resolve before `#N` (write `see #N`);
 - a raised ratchet pin (any line or block marked `ratchet-pin:`) is named in a
   `## Ratchets raised` section of the PR body, on a line that carries the pin name, its step right after the name
   (`name +N` or `name old -> new` with `old` the base value), a date `YYYY-MM-DD` and a short reason; the PR rules
@@ -78,7 +87,7 @@ With the hooks enabled:
   regenerates the JSON schema + reference docs and stages them into your commit
   (`git add -u schemas docs`), and runs cargo deny check when installed — bypass with
   `git commit --no-verify`.
-- **`commit-msg`** strips attribution trailers and refuses Cyrillic or a closing
+- **`commit-msg`** refuses Cyrillic or a closing
   keyword before `#N` in the message.
 - **`post-merge`** trims the worktree's own `target/` after a merge (also after a
   conflicted merge finished with `git commit`, through `post-commit`): `cargo clean`
@@ -132,7 +141,7 @@ Rust API docs (`///` on public items) should also be English when added.
 
 ## Tests
 
-- Run the offline suite with `cargo nextest run` before submitting changes (see below for why not plain `cargo test`).
+- Before submitting changes run the tests they affect, `cargo nextest run -E '<filter>'` (see below for why not plain `cargo test`); CI runs the full offline suite.
 - For database-dependent behavior, use the Docker Compose services and scripts under `dev/`.
 - Regression matrix harnesses live under [`dev/matrices/`](dev/matrices/README.md) — run `python3 -m dev.pytools.matrices --tier=pr` before release.
 - New code should include unit tests. Integration tests go in `tests/`.
@@ -152,7 +161,7 @@ make test-live                           # sweep stale fixtures, then run offlin
 ```
 
 A killed live run (slow-timeout / Ctrl-C) skips the per-test table cleanup, so `make test-live` first
-runs `make sweep-test-db` to drop any `<prefix>_<pid>_<counter>` object (tables, PostgreSQL slots, Mongo
+runs `make sweep-test-db` to drop any `<prefix>_<pid>r<counter>` object (tables, PostgreSQL slots, Mongo
 databases and collections) whose `<pid>` is no longer running, on every source in `dev/stand/registry.yaml`.
 It is safe to run by hand anytime, even beside a live run: a running process's objects are never touched.
 `make sweep-test-cloud` also drops leftover disposable BigQuery datasets (`rivet_tmp_*`), only with `RIVET_WAREHOUSE_LIVE=bigquery|all` (the release gate sweeps with `make sweep-test-cloud-gate`); run it only when

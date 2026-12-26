@@ -1,0 +1,75 @@
+[package]
+name = "rivet-cli-pipeline"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+repository = "https://github.com/rivet-lab/rivet"
+description = "Rivet's pipeline layer: the runners that drive a resolved plan from source to destination. Internal to rivet-cli, no stable API (ADR-0044)."
+
+[lib]
+name = "rivet_pipeline"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = "1"
+arrow = { version = "=59.0.0", features = ["canonical_extension_types", "chrono-tz"] }
+base64 = "0.23"
+bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+console = "0.16"
+csv = "1"
+indicatif = "0.18"
+libc = "0.2"
+log = "0.4"
+md-5 = "0.11"
+parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "arrow_canonical_extension_types"] }
+rand = "0.10"
+rivet-config = { workspace = true }
+rivet-core = { workspace = true }
+rivet-env = { workspace = true }
+rivet-delivery = { workspace = true }
+rivet-load = { workspace = true }
+rivet-plan = { workspace = true }
+rivet-source = { workspace = true }
+rivet-state = { workspace = true }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+tempfile = "3"
+uuid = "1"
+xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
+
+[dev-dependencies]
+arrow-schema = { version = "=59.0.0", features = ["canonical_extension_types"] }
+proptest = "1"
+rivet-config = { workspace = true, features = ["testkit"] }
+rivet-core = { workspace = true, features = ["testkit"] }
+rivet-env = { workspace = true, features = ["testkit"] }
+rivet-delivery = { workspace = true, features = ["testkit"] }
+rivet-load = { workspace = true, features = ["testkit"] }
+rivet-plan = { workspace = true, features = ["testkit"] }
+rivet-source = { workspace = true, features = ["testkit"] }
+rivet-state = { workspace = true, features = ["testkit"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde_yaml_ng = "0.10"
+
+[features]
+seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-delivery/seeded", "rivet-load/seeded", "rivet-plan/seeded", "rivet-source/seeded", "rivet-state/seeded"]
+testkit = ["rivet-config/testkit", "rivet-core/testkit", "rivet-env/testkit", "rivet-delivery/testkit", "rivet-load/testkit", "rivet-plan/testkit", "rivet-source/testkit", "rivet-state/testkit"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
+unreachable_pub = "deny"
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+as_conversions = "deny"
+wildcard_enum_match_arm = "deny"
+dbg_macro = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+undocumented_unsafe_blocks = "deny"

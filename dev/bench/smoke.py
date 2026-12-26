@@ -744,7 +744,11 @@ def main():
     ap.add_argument("--engine", default="postgres", choices=list(ENGINES))
     ap.add_argument("--table", default="content_items")
     ap.add_argument("--tools", default=",".join(ADAPTERS))
+    ap.add_argument("--list-engines", action="store_true", help="print the --engine choices, one per line, and exit")
     args = ap.parse_args()
+    if args.list_engines:
+        print("\n".join(ENGINES))
+        return
     ENG = ENGINES[args.engine]
 
     catalog = load_catalog()

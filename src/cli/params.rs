@@ -34,7 +34,7 @@ pub(super) fn resolve_init_source(
         return Ok((url, SourceProvenance::Inline));
     }
     if let Some(var) = source_env {
-        let url = std::env::var(&var).map_err(|_| {
+        let url = crate::host_env::operator_var(&var).map_err(|_| {
             crate::error::coded(
                 crate::error::codes::CONFIG_SECRET_UNSET,
                 format!("--source-env '{}' is not set in the environment", var),
@@ -116,7 +116,7 @@ mod tests {
 
     #[test]
     fn json_error_output_is_valid_json() {
-        let err = anyhow::anyhow!("connection refused");
+        let err = test_anyhow!("connection refused");
         let output = serde_json::json!({"error": format!("{err:#}")}).to_string();
         let parsed: serde_json::Value = serde_json::from_str(&output).expect("must be valid JSON");
         assert_eq!(parsed["error"], "connection refused");

@@ -1,7 +1,4 @@
--- Gate-owned Oracle fixture, appended to seeds/common/oracle.sql in the gate's OWN
--- container only (dev/release_oracle/__main__.py::seed_engine). The canonical seed's
--- rivet_type_matrix has no TIMESTAMP WITH TIME ZONE column, so without this table
--- integrity_types[oracle] cannot see the offset / region-name handling at all.
+-- Gate-owned Oracle fixture of offset and region-name zones, appended to the seed in the gate's own container only (dev/release_oracle/__main__.py::seed_engine).
 DROP TABLE IF EXISTS rivet_tz_probe PURGE;
 CREATE TABLE rivet_tz_probe (
     id    NUMBER(10) PRIMARY KEY,
