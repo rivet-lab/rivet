@@ -58,6 +58,8 @@ def matrix_text(matrix: dict) -> str:
             out.append(f"    needs: [{', '.join(row['needs'])}]\n")
         if row.get("reads"):
             out.append(f"    reads: {row['reads']}\n")
+        if row.get("only"):
+            out.append(f"    only: {row['only']}\n")
         oracle = f", oracle: {row['oracle']}" if row.get("oracle") else ""
         if row.get("gap"):
             if row["cells"] or row["axis"] != "once":
@@ -70,7 +72,7 @@ def matrix_text(matrix: dict) -> str:
             why = {g["column"]: g["why"] for g in row.get("gaps", [])}
             tests = {c["column"]: c["test"] for c in row["cells"]}
             columns = [c for c in matrix["columns"] if c in tests or c in why]
-            whole = [c for c in matrix["columns"] if c in columns or not (row.get("needs") or row.get("reads"))]
+            whole = [c for c in matrix["columns"] if c == row.get("only") or c in columns or not (row.get("needs") or row.get("reads") or row.get("only"))]
             if columns != whole or [c for c in columns if c in tests] != list(tests) or tests.keys() & why.keys():
                 raise AxisError(f"{name}/{row['id']}: cells {list(tests)} and gaps {list(why)} are not the columns {matrix['columns']}")
             out.extend(f"    {c}: {{ gap: {json.dumps(why[c], ensure_ascii=False)} }}\n" if c in why else f"    {c}: {{ test: {tests[c]}{oracle} }}\n" for c in columns)
@@ -261,6 +263,7 @@ FIXTURE = {
                 {"id": "an_open", "what": "no test yet", "axis": "once", "gap": "no stand: \"x\"", "cells": []},
                 {"id": "a_part_open", "what": "one column has no test yet", "axis": "columns", "gaps": [{"column": "local", "why": "no \"y\""}], "cells": [cell("s3", "t_part_s3", None)]},
                 {"id": "a_reading", "what": "a kind one column has", "axis": "columns", "reads": "uuid", "oracle": "independent", "cells": [cell("s3", "t_uuid_s3", None)]},
+                {"id": "an_only", "what": "an option of one column", "axis": "columns", "only": "s3", "cells": [cell("s3", "t_only_s3", None)]},
                 {"id": "a_graded_once", "what": "a graded reader", "axis": "once", "oracle": "independent", "cells": [cell(None, "t_graded", None)]},
             ],
         }
@@ -437,6 +440,7 @@ def self_test() -> None:
         assert "Scenario::APerColumn.run_cell(Some(Column::Destination(DestinationType::S3)));" in rust and "Scenario::AOnce.run_cell(None);" in rust, rust
         assert '  - id: a_once\n    kind: behaviour\n    what: "one body"\n' in text and text.count("kind:") == 1, text
         assert "    needs: [range_split]\n    local: { test: t_each_local }\n" in text and "t_each_s3" not in text, text
+        assert "    only: s3\n    s3: { test: t_only_s3 }\n" in text and "t_only_local" not in text, text
         assert "    reads: uuid\n    s3: { test: t_uuid_s3, oracle: independent }\n" in text and "    cell: { test: t_graded, oracle: independent }\n" in text, text
         assert '  - id: an_open\n    what: "no test yet"\n    varies: none\n    cell: { gap: "no stand: \\"x\\"" }\n' in text, text
         assert '    local: { gap: "no \\"y\\"" }\n    s3: { test: t_part_s3 }\n' in text, text
