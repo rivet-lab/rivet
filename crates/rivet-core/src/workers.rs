@@ -461,7 +461,7 @@ mod tests {
                         test_anyhow!("item 1 never ran while item 0 was in flight")
                     })
             } else {
-                tx.lock().unwrap().send(()).map_err(Into::into)
+                tx.lock().unwrap().send(()).map_err(anyhow::Error::uncoded)
             }
         });
         assert!(

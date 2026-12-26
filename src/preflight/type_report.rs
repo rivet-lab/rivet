@@ -960,7 +960,7 @@ exports:
         }
     }
 
-    /// Each engine that enforces grants reads them from its own server; any other engine reads none.
+    /// Each engine reads the grants of a report from its own server.
     #[test]
     fn the_grants_of_a_report_are_read_by_the_engine_that_enforces_them() {
         let tables = vec!["orders".to_string()];
@@ -973,8 +973,11 @@ exports:
             .expect_err("postgres reads its server");
         read(SourceType::Mssql, "sqlserver://u:p@127.0.0.1:1/app")
             .expect_err("mssql reads its server");
-        let none = read(SourceType::Mongo, "postgresql://u:p@127.0.0.1:1/app").unwrap();
-        assert!(none.is_empty(), "mongo reads no grants");
+        read(
+            SourceType::Mongo,
+            "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300",
+        )
+        .expect_err("mongo reads its server");
     }
 
     /// A source whose result columns are the given `(name, native type, default type)` and whose describe names the ones typed finer than a microsecond.

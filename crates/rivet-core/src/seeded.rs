@@ -35,6 +35,12 @@ macro_rules! seeded {
     };
 }
 
+/// The seeded defect of a stop raised without a code.
+#[cfg(feature = "seeded")]
+pub fn uncoded(text: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::msg(text.into())
+}
+
 /// The seeded defect: the unscaled value as an f64 would carry it, refused past 2^53 as the driver's f64 money was.
 #[cfg(feature = "seeded")]
 pub fn money_through_f64(value: i128, scale: u8) -> anyhow::Result<i128> {
@@ -54,32 +60,60 @@ pub fn through_shared_probe<T>(
     write: impl FnOnce(&std::path::Path) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
     let shared = std::env::temp_dir().join(probe_key);
-    std::fs::write(&shared, b"ok")?;
+    std::fs::write(&shared, b"ok").map_err(anyhow::Error::uncoded)?;
     let out = write(&shared);
     let _ = std::fs::remove_file(&shared);
     out
 }
 
-/// `seeded_resolver_text_arm!(text)` is true only in a seeded build whose active defect reads a failed host out of `text`.
-macro_rules! seeded_resolver_text_arm {
-    ($text:expr) => {
-        $crate::seeded::resolver_text_arm($text)
+/// `seeded_words_say_retry!(err)` is true only in a seeded build whose active defect decides the retry by the words of `err`.
+macro_rules! seeded_words_say_retry {
+    ($err:expr) => {
+        $crate::seeded::words_say_retry($err)
     };
 }
 
-/// The seeded defects that read a failed host name out of any error's text: the bare token `dns`, or a resolver's phrase.
+/// The seeded defects that read a retry out of an error's text: a bare `dns`, a resolver's phrase, or any network, lock or timeout word.
 #[cfg(feature = "seeded")]
-pub(crate) fn resolver_text_arm(text: &str) -> bool {
-    seeded!("retry-dns-bare-substring", text.contains("dns"), false)
+pub(crate) fn words_say_retry(err: &anyhow::Error) -> bool {
+    let text = format!("{err:#}").to_lowercase();
+    let any = |words: &[&str]| words.iter().any(|w| text.contains(w));
+    let network = [
+        "dns",
+        "timeout",
+        "timed out",
+        "deadlock",
+        "connection reset",
+    ];
+    seeded!("retry-dns-bare-substring", any(&["dns"]), false)
         || seeded!(
             "retry-resolver-phrase-in-text-arm",
-            crate::error::names_unresolved_host(text),
+            names_unresolved_host(&text),
             false
         )
+        || seeded!("io-error-classified-by-its-path-text", any(&network), false)
+        || seeded!("missing-container-retried-as-timeout", any(&network), false)
+        || seeded!("stop-class", any(&network), false)
+        || seeded!("stop-class-number", any(&network), false)
 }
 
-/// The text arm reads no failed host name, so only the seeded build above does.
+/// The seeded defects read an unresolved host by any resolver's words.
+#[cfg(feature = "seeded")]
+pub(crate) fn names_unresolved_host(text: &str) -> bool {
+    [
+        "failed to lookup address",
+        "nodename nor servname",
+        "name or service not known",
+        "no such host",
+        "name resolution",
+        "dns error",
+    ]
+    .iter()
+    .any(|p| text.contains(p))
+}
+
+/// No words decide a retry; only the seeded build above reads any.
 #[cfg(not(feature = "seeded"))]
-pub(crate) fn resolver_text_arm(_text: &str) -> bool {
+pub(crate) fn words_say_retry(_err: &anyhow::Error) -> bool {
     false
 }

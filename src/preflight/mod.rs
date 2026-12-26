@@ -1,4 +1,6 @@
+use crate::error::codes;
 use crate::plan::analysis;
+use anyhow::OrCode as _;
 pub(crate) mod cdc_health;
 mod doctor;
 pub use rivet_load::facade::key_admission;
@@ -260,7 +262,7 @@ pub fn check(
         }
     } else if !show_type_report {
         for diag in &diagnostics {
-            println!("{}", serde_json::to_string(diag)?);
+            println!("{}", json_line(diag)?);
         }
     }
     let diag_by_export: std::collections::HashMap<&str, &ExportDiagnostic> = if json_output {
@@ -425,6 +427,11 @@ fn refuse_unknown_target(export_name: &str, target: Option<&str>) -> Result<()> 
     Ok(())
 }
 
+/// `value` as one line of JSON.
+fn json_line<T: serde::Serialize>(value: &T) -> Result<String> {
+    serde_json::to_string(value).or_code(&codes::INTERNAL_RUN_INVARIANT)
+}
+
 /// Write the JSON diagnostic of an export whose type report could not be built, when the run prints JSON.
 fn write_unbuilt_diagnostic(
     out: &mut dyn std::io::Write,
@@ -432,7 +439,7 @@ fn write_unbuilt_diagnostic(
     name: &str,
 ) -> Result<()> {
     if let Some(diag) = by_export.get(name) {
-        writeln!(out, "{}", serde_json::to_string(diag)?)?;
+        writeln!(out, "{}", json_line(diag)?).or_code(&codes::CLI_OUTPUT_UNWRITABLE)?;
     }
     Ok(())
 }
@@ -467,11 +474,14 @@ fn print_report_json_with_diagnostic(
     report: &type_report::ExportTypeReport,
     diag: Option<&ExportDiagnostic>,
 ) -> Result<()> {
-    let mut value = serde_json::to_value(report)?;
+    let mut value = serde_json::to_value(report).or_code(&codes::INTERNAL_RUN_INVARIANT)?;
     if let (Some(obj), Some(diag)) = (value.as_object_mut(), diag) {
-        obj.insert("diagnostic".to_string(), serde_json::to_value(diag)?);
+        obj.insert(
+            "diagnostic".to_string(),
+            serde_json::to_value(diag).or_code(&codes::INTERNAL_RUN_INVARIANT)?,
+        );
     }
-    println!("{}", serde_json::to_string(&value)?);
+    println!("{}", json_line(&value)?);
     Ok(())
 }
 
@@ -1122,8 +1132,11 @@ mod tests {
     #[test]
     fn source_dns_translate_host_is_connectivity() {
         let seen = crate::connect::describe_connect_error(
-            "postgresql://u:p@db.bad:5432/db",
-            test_anyhow!("could not translate host name \"db.bad\" to address"),
+            "postgresql://u:p@db.invalid:5432/db",
+            rivet_core::facade::test_stub::socket_failed(
+                std::io::ErrorKind::Other,
+                "could not translate host name",
+            ),
         );
         assert_eq!(categorize_source_error(&seen), "connectivity error");
     }
@@ -1131,8 +1144,11 @@ mod tests {
     #[test]
     fn source_name_not_known_is_connectivity() {
         let seen = crate::connect::describe_connect_error(
-            "postgresql://u:p@db.bad:5432/db",
-            test_anyhow!("Name or service not known"),
+            "postgresql://u:p@db.invalid:5432/db",
+            rivet_core::facade::test_stub::socket_failed(
+                std::io::ErrorKind::Other,
+                "Name or service not known",
+            ),
         );
         assert_eq!(categorize_source_error(&seen), "connectivity error");
     }

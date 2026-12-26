@@ -1,3 +1,4 @@
+use anyhow::OrCode as _;
 use chrono::{DateTime, Utc};
 use opendal::Operator;
 use opendal::services::Azblob;
@@ -177,7 +178,10 @@ impl CloudBackend for AzureBackend {
             | DestinationCredential::S3Profile(_) => {}
         }
 
-        through_rivet_http(Operator::new(builder)?, None)
+        through_rivet_http(
+            Operator::new(builder).or_code(&crate::error::codes::DEST_REQUEST_FAILED)?,
+            None,
+        )
     }
 }
 

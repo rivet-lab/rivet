@@ -8,7 +8,7 @@ use base64::Engine as _;
 use crate::secret::{Secret, SecretBytes};
 
 use crate::gcp_auth;
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, OrCode as _, Result};
 
 use crate::error::codes;
 
@@ -87,7 +87,10 @@ fn fetch_with_adc(endpoint: &str, name: &str) -> Result<Secret> {
              `gcloud auth application-default login`)"
         );
     };
-    let http = crate::http::blocking_client(Vec::new())?.build()?;
+    let http = crate::http::blocking_client(Vec::new())
+        .or_code(&codes::CONFIG_GCP_SECRET_UNREADABLE)?
+        .build()
+        .or_code(&codes::CONFIG_GCP_SECRET_UNREADABLE)?;
     let tokens = gcp_auth::shared_blocking_source(creds, &http);
     let project = name.split('/').nth(1).unwrap_or_default();
     let token = tokens.access_token()?;
@@ -141,11 +144,13 @@ fn fetch(
     }
     let body: serde_json::Value = resp
         .json()
+        .or_code(&codes::CONFIG_GCP_SECRET_UNREADABLE)
         .with_context(|| format!("Secret Manager reply for '{name}' is not JSON"))?;
     let data = body.pointer("/payload/data").and_then(|d| d.as_str());
     let bytes = SecretBytes::from(
         base64::engine::general_purpose::STANDARD
             .decode(data.unwrap_or_default())
+            .or_code(&codes::CONFIG_GCP_SECRET_UNREADABLE)
             .with_context(|| format!("Secret Manager payload of '{name}' is not base64"))?,
     );
     let text = std::str::from_utf8(&bytes).map_err(|_not_utf8| {

@@ -3,8 +3,10 @@
 use super::format_bytes;
 use crate::config::Config;
 use crate::error::Result;
+use crate::error::codes;
 use crate::journal::RunEvent;
 use crate::state::StateStore;
+use anyhow::OrCode as _;
 
 /// Validate the `--config` path BEFORE opening the state store.
 fn require_config(config_path: &str) -> Result<Config> {
@@ -157,7 +159,10 @@ pub fn show_state(config_path: &str, json: bool) -> Result<()> {
     let state = StateStore::open(config_path)?;
     let states = retain_declared(state.list_all()?, &config, |s| &s.export_name);
     if json {
-        println!("{}", serde_json::to_string_pretty(&states)?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&states).or_code(&codes::INTERNAL_RUN_INVARIANT)?
+        );
         return Ok(());
     }
     if states.is_empty() {
@@ -575,7 +580,10 @@ pub fn show_files(
         )?,
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&files)?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&files).or_code(&codes::INTERNAL_RUN_INVARIANT)?
+        );
         return Ok(());
     }
     if files.is_empty() {
@@ -834,7 +842,10 @@ pub fn show_chunk_checkpoint(config_path: &str, export_name: &str, json: bool) -
                 })
             }
         };
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).or_code(&codes::INTERNAL_RUN_INVARIANT)?
+        );
         return Ok(());
     }
     println!(

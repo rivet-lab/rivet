@@ -19,7 +19,7 @@
 //! `live_differential` and `live_type_golden`.
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-#![cfg_attr(test, expect(clippy::disallowed_macros, clippy::disallowed_methods))]
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
 
 mod common;
 
@@ -170,6 +170,8 @@ mod live_cross_config;
 mod live_cross_db_parity;
 #[path = "live/live_cursor_admission.rs"]
 mod live_cursor_admission;
+#[path = "live/live_cut_mid_read.rs"]
+mod live_cut_mid_read;
 #[path = "live/live_decimal_to_float_override.rs"]
 mod live_decimal_to_float_override;
 #[path = "live/live_density_probe.rs"]
@@ -216,6 +218,8 @@ mod live_keyset_parallel;
 mod live_load_key_admission;
 #[path = "live/live_load_lease_keeper.rs"]
 mod live_load_lease_keeper;
+#[path = "live/live_load_lost_ledger_row.rs"]
+mod live_load_lost_ledger_row;
 #[path = "live/live_load_missing_part.rs"]
 mod live_load_missing_part;
 #[path = "live/live_load_missing_table.rs"]

@@ -22,6 +22,8 @@ mod source;
 pub(crate) mod url;
 
 use crate::config::capability::EngineCapabilities as _;
+use crate::error::codes;
+use anyhow::OrCode as _;
 pub use cdc::*;
 pub use cursor::IncrementalCursorMode;
 pub use destination::*;
@@ -306,7 +308,8 @@ impl Config {
 
     /// Reject `format: csv` paired with an explicitly-requested compression codec (Finding #10).
     fn check_csv_compression(yaml: &str) -> crate::error::Result<()> {
-        let root: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
+        let root: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(yaml).or_code(&codes::CONFIG_YAML_INVALID)?;
         let Some(exports) = root.get("exports").and_then(|e| e.as_sequence()) else {
             return Ok(());
         };
@@ -352,7 +355,8 @@ impl Config {
 
     /// V13: reject a `source.tls` block that pairs an *explicitly chosen* enforced `mode:` with a verification-disabling danger knob (`accept_invalid_certs` / `accept_invalid_hostnames`).
     fn check_tls_mode_downgrade(yaml: &str) -> crate::error::Result<()> {
-        let root: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
+        let root: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(yaml).or_code(&codes::CONFIG_YAML_INVALID)?;
         let Some(tls) = root.get("source").and_then(|s| s.get("tls")) else {
             return Ok(());
         };
@@ -405,7 +409,8 @@ impl Config {
         ) {
             return Ok(());
         }
-        let root: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
+        let root: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(yaml).or_code(&codes::CONFIG_YAML_INVALID)?;
         let Some(load) = root.get("load") else {
             return Ok(());
         };
@@ -440,7 +445,8 @@ impl Config {
     fn check_misplaced_tuning_fields(yaml: &str) -> crate::error::Result<()> {
         const TUNING_FIELDS: &[&str] = crate::config::TUNING_FIELD_NAMES;
 
-        let root: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
+        let root: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(yaml).or_code(&codes::CONFIG_YAML_INVALID)?;
 
         if let Some(source) = root.get("source") {
             let misplaced: Vec<&str> = TUNING_FIELDS

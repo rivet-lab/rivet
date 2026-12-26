@@ -1,6 +1,7 @@
 //! The publication a `pgoutput` slot is read through: created and extended by rivet when it may, otherwise named in a refusal.
 
-use anyhow::Context;
+use crate::error::codes;
+use anyhow::{Context, OrCode as _};
 use postgres::Client;
 use postgres::error::SqlState;
 
@@ -167,7 +168,8 @@ impl Mark {
 /// The server's version as `server_version_num`.
 pub(crate) fn server_version_num(client: &mut Client) -> Result<i32> {
     let v: String = client
-        .query_one("SELECT current_setting('server_version_num')", &[])?
+        .query_one("SELECT current_setting('server_version_num')", &[])
+        .or_code(&codes::SOURCE_QUERY_FAILED)?
         .get(0);
     Ok(v.parse().unwrap_or(0))
 }
@@ -175,43 +177,47 @@ pub(crate) fn server_version_num(client: &mut Client) -> Result<i32> {
 /// The first PostgreSQL version whose publications carry column lists, row filters and whole schemas.
 const NARROWED_FROM: i32 = 150_000;
 
-/// Read one publication from the catalog; `None` when it does not exist.
+/// Read one publication from the catalog, each of its tables looked up by oid so the read does not grow with the database's other tables; `None` when it does not exist.
 fn observe(client: &mut Client, name: &str) -> Result<Option<ObservedPublication>> {
-    let Some(head) = client.query_opt(
-        "SELECT pubinsert AND pubupdate AND pubdelete AND pubtruncate, \
+    let Some(head) = client
+        .query_opt(
+            "SELECT pubinsert AND pubupdate AND pubdelete AND pubtruncate, \
                 obj_description(oid, 'pg_publication') \
            FROM pg_publication WHERE pubname = $1",
-        &[&name],
-    )?
+            &[&name],
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?
     else {
         return Ok(None);
     };
     let narrowed = if server_version_num(client)? >= NARROWED_FROM {
-        "EXISTS (SELECT 1 FROM pg_publication_rel r JOIN pg_publication p ON p.oid = r.prpubid \
-                  WHERE p.pubname = t.pubname AND r.prattrs IS NOT NULL \
-                    AND (r.prrelid = c.oid OR r.prrelid IN (SELECT relid FROM pg_partition_ancestors(c.oid)))), \
-         t.rowfilter IS NOT NULL"
+        "EXISTS (SELECT 1 FROM (SELECT c.oid UNION ALL SELECT relid FROM pg_partition_ancestors(c.oid)) a(relid) \
+                  WHERE a.relid IN (SELECT r.prrelid FROM pg_publication_rel r JOIN pg_publication q ON q.oid = r.prpubid \
+                                     WHERE q.pubname = $1 AND r.prattrs IS NOT NULL)), \
+         t.qual IS NOT NULL"
     } else {
         "false, false"
     };
     let by_schema = if server_version_num(client)? >= NARROWED_FROM {
-        "AND NOT EXISTS (SELECT 1 FROM pg_publication_namespace s WHERE s.pnpubid = p.oid AND s.pnnspid = n.oid)"
+        "AND NOT EXISTS (SELECT 1 FROM pg_publication_namespace s WHERE s.pnpubid = p.oid AND s.pnnspid = c.relnamespace)"
     } else {
         ""
     };
     let rows = client.query(
         &format!(
-            "SELECT t.schemaname::pg_catalog.text, t.tablename::pg_catalog.text, {narrowed}, \
-                    EXISTS (SELECT 1 FROM pg_publication p WHERE p.pubname = t.pubname AND NOT p.puballtables \
-                              AND NOT EXISTS (SELECT 1 FROM pg_publication_rel m WHERE m.prpubid = p.oid AND m.prrelid = c.oid) \
-                              {by_schema}) \
-               FROM pg_publication_tables t \
-               JOIN pg_namespace n ON n.nspname = t.schemaname \
-               JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = t.tablename \
-              WHERE t.pubname = $1"
+            "SELECT c.nspname::pg_catalog.text, c.relname::pg_catalog.text, {narrowed}, \
+                    NOT p.puballtables \
+                      AND NOT EXISTS (SELECT 1 FROM pg_publication_rel m WHERE m.prpubid = p.oid AND m.prrelid = c.oid) \
+                      {by_schema} \
+               FROM pg_publication p, \
+                    LATERAL pg_get_publication_tables(p.pubname::pg_catalog.text) t, \
+                    LATERAL (SELECT k.oid, k.relname, k.relnamespace, \
+                                    (SELECT n.nspname FROM pg_namespace n WHERE n.oid = k.relnamespace) AS nspname \
+                               FROM pg_class k WHERE k.oid = t.relid OFFSET 0) c \
+              WHERE p.pubname = $1"
         ),
         &[&name],
-    )?;
+    ).or_code(&codes::SOURCE_QUERY_FAILED)?;
     Ok(Some(ObservedPublication {
         every_operation: head.get(0),
         ours: Mark::read(head.get(1)),
@@ -263,7 +269,8 @@ pub(crate) fn publishable(client: &mut Client, tables: &[String]) -> Result<bool
             "SELECT NOT EXISTS (SELECT 1 FROM unnest($1::pg_catalog.text[]) AS t(name) \
                JOIN pg_class c ON c.oid = to_regclass(t.name) WHERE c.relkind = 'm')",
             &[&quoted],
-        )?
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?
         .get(0))
 }
 
@@ -356,7 +363,7 @@ impl Pending {
             return Ok(());
         };
         let Some(why) = e.code().and_then(why_not_published) else {
-            return Err(e.into());
+            return Err(anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e));
         };
         let said = e
             .as_db_error()
@@ -384,7 +391,7 @@ impl Pending {
                      JOIN pg_class c ON c.oid = to_regclass(t.name) \
                     WHERE NOT pg_has_role(c.relowner, 'USAGE')) o",
             &[&name, &self.creates, &quoted],
-        )?;
+        ).or_code(&codes::SOURCE_QUERY_FAILED)?;
         let (code, said): (Option<String>, String) = (row.get(0), row.get(1));
         let why = code.and_then(|c| why_not_published(&SqlState::from_code(&c)));
         why.map_or(Ok(()), |why| Err(self.refused(name, why, &said)))
@@ -490,7 +497,7 @@ pub(crate) fn refuse_a_table_that_left(
                              WHERE pt.pubname = $1 AND c.oid = to_regclass(t.name)) \
           LIMIT 1",
         &[&at.publication, &quoted],
-    )?;
+    ).or_code(&codes::SOURCE_QUERY_FAILED)?;
     match left {
         Some(row) => Err(left_the_publication(at, row.get(0))),
         None => Ok(()),
@@ -591,7 +598,10 @@ pub(crate) fn wait_for_older_writers(
     let since = std::time::Instant::now();
     let mut said = false;
     loop {
-        let settled: bool = client.query_one(&sql, &[&name])?.get(0);
+        let settled: bool = client
+            .query_one(&sql, &[&name])
+            .or_code(&codes::SOURCE_QUERY_FAILED)?
+            .get(0);
         if settled {
             return Ok(());
         }
@@ -619,12 +629,13 @@ pub(crate) fn drop_ours(client: &mut Client, slot: &str) -> Result<()> {
     let rows = client.query(
         "SELECT pubname::pg_catalog.text, obj_description(oid, 'pg_publication') FROM pg_publication",
         &[],
-    )?;
+    ).or_code(&codes::SOURCE_QUERY_FAILED)?;
     for row in rows {
         if Mark::read(row.get(1)).is_some_and(|m| m.slot == slot) {
             let statement = format!("DROP PUBLICATION {}", quoted_name(row.get(0)));
             client
                 .batch_execute(&statement)
+                .or_code(&codes::SOURCE_QUERY_FAILED)
                 .with_context(|| format!("`{statement}` failed"))?;
         }
     }

@@ -1,5 +1,7 @@
 //! The PostgreSQL answers to `rivet doctor`: source auth and the replication-slot health of a change stream.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::path::Path;
 
 use super::slot_retention::{
@@ -17,7 +19,9 @@ impl EngineDoctor for super::PostgresEngine {
         _mongo: Option<&MongoConfig>,
     ) -> Result<()> {
         let mut client = super::connect_client(url, tls)?;
-        client.simple_query("SELECT 1")?;
+        client
+            .simple_query("SELECT 1")
+            .or_code(&codes::SOURCE_QUERY_FAILED)?;
         Ok(())
     }
 
@@ -140,7 +144,7 @@ fn pg_checks(
             "SELECT active, COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn), 0)::pg_catalog.int8 \
              FROM pg_replication_slots WHERE slot_name = $1",
             &[&slot],
-        )?;
+        ).or_code(&codes::SOURCE_QUERY_FAILED)?;
         let state = row.map(|r| PgSlot {
             active: r.get(0),
             retained_bytes: r.get(1),
@@ -160,7 +164,7 @@ fn pg_checks(
                 slot_type \
          FROM pg_replication_slots WHERE NOT active AND slot_name <> ALL($1)",
         &[&ours],
-    )?;
+    ).or_code(&codes::SOURCE_QUERY_FAILED)?;
     let foreign: Vec<(String, i64, String)> = rows
         .iter()
         .map(|r| (r.get(0), r.get(1), r.get(2)))

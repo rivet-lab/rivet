@@ -1,5 +1,7 @@
 //! `rivet repair` — targeted re-export of reconcile mismatches (Epic H).
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -542,9 +544,9 @@ fn superseded_checksums(
     for &i in superseded {
         let path = &manifest.parts.get(i)?.path;
         let written = dest.read(path).and_then(|body| {
-            let mut tmp = tempfile::NamedTempFile::new()?;
-            tmp.write_all(&body)?;
-            tmp.flush()?;
+            let mut tmp = tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+            tmp.write_all(&body).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+            tmp.flush().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
             Ok(tmp)
         });
         match written {
@@ -741,11 +743,13 @@ pub mod test_support {
                 std::sync::Arc::new(Int64Array::from(ids)),
                 std::sync::Arc::new(StringArray::from(vs)),
             ],
-        )?;
-        let f = std::fs::File::create(dir.join(name))?;
-        let mut w = parquet::arrow::ArrowWriter::try_new(f, schema, None)?;
-        w.write(&batch)?;
-        w.close()?;
+        )
+        .or_code(&crate::error::codes::INTERNAL_TYPE_BUILDER)?;
+        let f = std::fs::File::create(dir.join(name)).map_err(anyhow::Error::uncoded)?;
+        let mut w = parquet::arrow::ArrowWriter::try_new(f, schema, None)
+            .map_err(anyhow::Error::uncoded)?;
+        w.write(&batch).map_err(anyhow::Error::uncoded)?;
+        w.close().map_err(anyhow::Error::uncoded)?;
         Ok(crate::source::value_checksum::arrow_batch_checksums_keyed(
             &batch, 0,
         ))
@@ -786,9 +790,9 @@ pub mod test_support {
 
     pub fn fixture() -> Result<Fixture> {
         use crate::source::value_checksum::CHECKSUM_RENDER_ID;
-        let dir = tempfile::tempdir()?;
+        let dir = tempfile::tempdir().map_err(anyhow::Error::uncoded)?;
         let exp = dir.path().join("exp");
-        std::fs::create_dir_all(&exp)?;
+        std::fs::create_dir_all(&exp).map_err(anyhow::Error::uncoded)?;
         let chunk0 = chunk_part_filename(0, "orders", 0, "parquet");
         let chunk1 = chunk_part_filename(0, "orders", 1, "parquet");
         let sums0 = write_part(&exp, &chunk0, 1..=3)?;
@@ -851,9 +855,11 @@ pub mod test_support {
             Ok((name, sums))
         }
         pub fn manifest(&self) -> Result<RunManifest> {
-            Ok(serde_json::from_slice(&std::fs::read(
-                self.exp().join(MANIFEST_FILENAME),
-            )?)?)
+            serde_json::from_slice(
+                &std::fs::read(self.exp().join(MANIFEST_FILENAME))
+                    .map_err(anyhow::Error::uncoded)?,
+            )
+            .or_code(&crate::error::codes::INTERNAL_RUN_INVARIANT)
         }
         pub fn status_of(&self, path: &str) -> Result<PartStatus> {
             self.manifest()?
@@ -861,9 +867,7 @@ pub mod test_support {
                 .iter()
                 .find(|p| p.path == path)
                 .map(|p| p.status)
-                .ok_or_else(|| {
-                    std::io::Error::other(format!("no part {path} in the manifest")).into()
-                })
+                .ok_or_else(|| test_anyhow!("no part {path} in the manifest"))
         }
     }
 
@@ -873,7 +877,7 @@ pub mod test_support {
         finished: bool,
     ) -> Result<(ResolvedRunPlan, StateStore, std::path::PathBuf)> {
         let prefix = dir.join("prefix");
-        std::fs::create_dir_all(&prefix)?;
+        std::fs::create_dir_all(&prefix).map_err(anyhow::Error::uncoded)?;
         let state = StateStore::open_at_path(&dir.join("state.db"))?;
         let mut plan = crate::plan::test_support::test_plan();
         plan.destination = dest_cfg(&prefix);
@@ -1625,7 +1629,7 @@ mod tests {
             (token_down, "RIVET_DEST_MANIFEST_NOT_WRITTEN"),
             (uncoded, "RIVET_DEST_MANIFEST_NOT_WRITTEN"),
             (
-                anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::TimedOut)),
+                anyhow::Error::uncoded(std::io::Error::from(std::io::ErrorKind::TimedOut)),
                 "RIVET_DEST_MANIFEST_NOT_WRITTEN",
             ),
         ] {

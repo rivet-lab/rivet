@@ -2,8 +2,7 @@
 
 pub use crate::destination::gcs::GcsStore;
 use crate::types::target::{TargetColumnSpec, TargetStatus};
-use anyhow::{Context, Result};
-use staging::{Cleanup, maybe_cleanup};
+use anyhow::Result;
 use std::sync::Arc;
 
 pub(crate) mod cdc;
@@ -588,6 +587,8 @@ fn ask_within(
 pub enum Ownership {
     Own,
     Foreign,
+    /// No load into it is on record as landed, and one is on record as started: stopped, failed, or its last ledger write lost.
+    Unfinished,
     /// No ledger to ask (a stateless load) — absent BY DESIGN, so proceed with a note.
     Unknown,
     /// A ledger exists and could NOT ANSWER.
@@ -613,6 +614,15 @@ fn ensure_own(fqtn: &str, ownership: Ownership, verb: &str, kind: ObjectKind) ->
              record of a successful rivet load into it — it may hold someone else's data, or \
              what a first rivet load that never completed left behind (such a load consumed no \
              run, so the next load delivers its rows again). {way_on}"
+        ),
+        Ownership::Unfinished => crate::rivet_bail!(
+            crate::error::codes::LOAD_TARGET_NOT_RIVETS,
+            "refusing to {verb} `{fqtn}`: it exists, and this state DB's load ledger has no \
+             record of a successful rivet load into it, only of one that started writing and is \
+             not recorded as finished: it was stopped, it failed, or its last ledger write was \
+             lost. What stands there may be that load's rows or someone else's data. That load \
+             consumed no run, so the next load delivers its rows again from the staged files; a \
+             run whose staged files are gone has to be exported again. {way_on}"
         ),
         Ownership::Unreadable => crate::rivet_bail!(
             crate::error::codes::LOAD_LEDGER_UNREADABLE,
@@ -771,7 +781,6 @@ pub fn run_load(
     specs: &[TargetColumnSpec],
     uris: &[String],
     expected_rows: Option<u64>,
-    cleanup: Option<(&GcsStore, &Cleanup)>,
     ownership: Ownership,
 ) -> Result<LoadReport> {
     before_write(whole_table_preflight(
@@ -786,11 +795,10 @@ pub fn run_load(
     let rows_loaded = loader.materialize(table, specs, uris, expected_rows)?;
     check_loaded_rows(&loader.fqtn(table), rows_loaded, expected_rows)?;
 
-    let source_cleaned = maybe_cleanup(cleanup);
     Ok(LoadReport {
         rows_loaded,
         target_table: loader.fqtn(table),
-        source_cleaned,
+        source_cleaned: false,
     })
 }
 
@@ -852,7 +860,7 @@ fn whole_table_preflight(
     ensure_overwritable(loader, table, ownership)
 }
 
-/// What an append-mode load lands: the target, the table, its columns and parts, the expected delta, the source cleanup and the ownership verdict.
+/// What an append-mode load lands: the target, the table, its columns and parts, the expected delta and the ownership verdict.
 #[derive(Clone, Copy)]
 pub struct Append<'a> {
     pub loader: &'a dyn TargetLoader,
@@ -861,7 +869,6 @@ pub struct Append<'a> {
     pub uris: &'a [String],
     pub pk: &'a [String],
     pub expected_delta: Option<u64>,
-    pub cleanup: Option<(&'a GcsStore, &'a Cleanup)>,
     pub ownership: Ownership,
     /// The rows may be another version of ones the log holds: at an equal cursor value they win.
     pub outranks_held: bool,
@@ -877,7 +884,7 @@ fn mark_over_held(a: &Append<'_>) -> Result<Option<i64>> {
     Ok(Some(chrono::Utc::now().timestamp_micros()))
 }
 
-/// **CDC load driver.** Append the change log, gate the appended delta against `expected_delta` (`None` skips the gate), (re)build the current-state dedup view, then clean up the source.
+/// **CDC load driver.** Append the change log, gate the appended delta against `expected_delta` (`None` skips the gate), (re)build the current-state dedup view.
 #[allow(private_interfaces)]
 /// The shared append-log + dedup-view driver for the two append modes (CDC and incremental).
 fn append_and_view(
@@ -893,7 +900,6 @@ fn append_and_view(
         uris,
         pk,
         expected_delta,
-        cleanup,
         ownership: _,
         outranks_held: _,
     } = a;
@@ -928,14 +934,13 @@ fn append_and_view(
 
     build_view(loader)?;
     crate::test_hook::maybe_panic_at("load_after_append");
-    let source_cleaned = maybe_cleanup(cleanup);
 
     Ok(CdcLoadReport {
         rows_appended,
         changes_table: loader.fqtn(&format!("{table}__changes")),
         target: loader.fqtn(table),
         target_kind: ChangelogTarget::View,
-        source_cleaned,
+        source_cleaned: false,
         baseline: None,
     })
 }
@@ -1122,7 +1127,6 @@ pub fn run_load_buffer(a: Append<'_>, label: &str) -> Result<CdcLoadReport> {
         uris,
         pk,
         expected_delta,
-        cleanup,
         ownership,
         outranks_held: _,
     } = a;
@@ -1144,13 +1148,12 @@ pub fn run_load_buffer(a: Append<'_>, label: &str) -> Result<CdcLoadReport> {
             table
         );
     }
-    let source_cleaned = maybe_cleanup(cleanup);
     Ok(CdcLoadReport {
         rows_appended,
         changes_table: loader.fqtn(&format!("{table}__changes")),
         target: loader.fqtn(table),
         target_kind: ChangelogTarget::Base,
-        source_cleaned,
+        source_cleaned: false,
         baseline: None,
     })
 }
@@ -1200,7 +1203,12 @@ pub fn split_object_uri(uri: &str) -> Result<(&str, &str)> {
         .iter()
         .find_map(|s| uri.strip_prefix(s))
         .and_then(|rest| rest.split_once('/'))
-        .with_context(|| format!("not a `gs://`, `s3://` or `az://` bucket/path URI: {uri}"))?;
+        .ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                format!("not a `gs://`, `s3://` or `az://` bucket/path URI: {uri}"),
+            )
+        })?;
     if key.trim_matches('/').is_empty() {
         crate::rivet_bail!(
             crate::error::codes::LOAD_STAGING_PREFIX_INVALID,

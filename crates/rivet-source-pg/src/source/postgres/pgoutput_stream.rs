@@ -1,5 +1,7 @@
 //! Reading a `pgoutput` slot: the binary peek, its publication, and the batch it yields.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -153,7 +155,7 @@ fn refuse_an_unreadable_slot(client: &mut Client, slot: &str) -> Result<()> {
                 said.message()
             ),
         )),
-        None => Err(e.into()),
+        None => Err(anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)),
     }
 }
 
@@ -185,7 +187,7 @@ pub(crate) fn create_slot(client: &mut Client, at: SlotRef<'_>) -> Result<SlotPl
     if made.is_err() && created {
         drop_publications(client, at.slot);
     }
-    made?;
+    made.or_code(&codes::SOURCE_QUERY_FAILED)?;
     Ok(plugin)
 }
 
@@ -295,7 +297,10 @@ impl PgChangeStream {
     /// Peek one bounded batch of a `pgoutput` slot into `held` without consuming it.
     pub(crate) fn fill_pgoutput(&mut self, reader: &mut PgoutputReader) -> Result<()> {
         let horizon: Option<String> = if self.window.bound.is_none() {
-            self.client.query_one(HORIZON_SQL, &[])?.get(0)
+            self.client
+                .query_one(HORIZON_SQL, &[])
+                .or_code(&codes::SOURCE_QUERY_FAILED)?
+                .get(0)
         } else {
             None
         };
@@ -355,7 +360,7 @@ impl PgChangeStream {
             if e.code() == Some(&SqlState::UNDEFINED_OBJECT) {
                 publication_gap(&self.slot.name, &reader.publication)
             } else {
-                e.into()
+                anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
             }
         })?;
         if reader.skipped.take() {
@@ -1522,6 +1527,37 @@ mod tests {
         }
     }
 
+    /// Live: the check of a slot's publication reads the table list for the captured tables only, not for every table of the database.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_publication_check_does_not_read_the_whole_table_list() {
+        let ddl = "CREATE TABLE k (id int PRIMARY KEY); CREATE TABLE b (id int PRIMARY KEY);";
+        let mut p = Pair::new("pub_cost", ddl, "public.k, public.b");
+        let slot = format!("{}_new", p.db);
+        let tables = ["public.k".to_string(), "public.b".to_string()];
+        let at = SlotRef {
+            slot: &slot,
+            publication: &slot,
+            tables: &tables,
+            export_args: None,
+        };
+        p.client.batch_execute("ANALYZE pg_class; BEGIN").unwrap();
+        let read = |client: &mut Client| {
+            let table_list = "SELECT pg_stat_get_xact_tuples_returned(c.oid) + pg_stat_get_xact_tuples_fetched(c.oid) \
+                                FROM (SELECT 'pg_class'::regclass::oid AS oid) c";
+            client.query_one(table_list, &[]).unwrap().get::<_, i64>(0)
+        };
+        let before = read(&mut p.client);
+        publication::publish_for_a_slot_in_use(&mut p.client, at).unwrap();
+        let opened = read(&mut p.client);
+        p.client.batch_execute("COMMIT").unwrap();
+        assert!(
+            opened - before < 40,
+            "the open read {} rows",
+            opened - before
+        );
+    }
+
     /// Live: every statement about a publication that a refused open prints runs as printed, and the open is refused no more.
     #[test]
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
@@ -2187,7 +2223,7 @@ mod tests {
         for (state, code, part) in [
             ("53400", Some(PREREQUISITE), "`max_replication_slots`"),
             ("55006", Some(PREREQUISITE), "Stop that reader"),
-            ("57014", None, "stands: "),
+            ("57014", Some("RIVET_SOURCE_QUERY_FAILED"), "stands: "),
         ] {
             let raised = client
                 .batch_execute(&format!(

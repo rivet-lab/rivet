@@ -78,11 +78,13 @@ fn enforce_reconcile_exit(summary: &ReconcileSummary) -> Result<()> {
         );
     }
     if summary.mismatches > 0 {
-        return Err(crate::error::DataIntegrityError::new(format!(
-            "reconcile: {} of {} partition(s) disagree with the source — see the report above",
-            summary.mismatches, summary.total_partitions
-        ))
-        .into());
+        return Err(crate::error::coded(
+            crate::error::codes::RUN_RECONCILE_MISMATCH,
+            format!(
+                "reconcile: {} of {} partition(s) disagree with the source — see the report above",
+                summary.mismatches, summary.total_partitions
+            ),
+        ));
     }
     Ok(())
 }

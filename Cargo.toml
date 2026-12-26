@@ -23,7 +23,7 @@ name = "rivet-mcp"
 path = "src/bin/rivet-mcp.rs"
 
 [dependencies]
-anyhow = "1"
+anyhow = { workspace = true }
 rivet-config = { workspace = true }
 rivet-core = { workspace = true }
 rivet-delivery = { workspace = true }
@@ -87,8 +87,8 @@ xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 # The same two also VERIFY the RS256 signatures of the unit tests (an independent oracle).
 
 [workspace]
-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-env", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-pipeline", "crates/rivet-plan", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-mysql", "crates/rivet-source-oracle", "crates/rivet-source-pg", "crates/rivet-source-mongo", "crates/rivet-state", "tests/scenarios"]
-default-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-env", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-pipeline", "crates/rivet-plan", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-mysql", "crates/rivet-source-oracle", "crates/rivet-source-pg", "crates/rivet-source-mongo", "crates/rivet-state", "tests/scenarios"]
+members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-env", "crates/rivet-error", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-pipeline", "crates/rivet-plan", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-mysql", "crates/rivet-source-oracle", "crates/rivet-source-pg", "crates/rivet-source-mongo", "crates/rivet-state", "tests/scenarios"]
+default-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-env", "crates/rivet-error", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-pipeline", "crates/rivet-plan", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-mysql", "crates/rivet-source-oracle", "crates/rivet-source-pg", "crates/rivet-source-mongo", "crates/rivet-state", "tests/scenarios"]
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
@@ -110,6 +110,8 @@ iter_over_hash_type = "deny"
 version = "0.34.0"
 
 [workspace.dependencies]
+# The name `anyhow` in every rivet crate is rivet's own error type: no `?` turns a library error into it without a code.
+anyhow = { package = "rivet-cli-error", path = "crates/rivet-error", version = "=0.34.0" }
 rivet-config = { package = "rivet-cli-config", path = "crates/rivet-config", version = "=0.34.0" }
 rivet-core = { package = "rivet-cli-core", path = "crates/rivet-core", version = "=0.34.0" }
 rivet-delivery = { package = "rivet-cli-delivery", path = "crates/rivet-delivery", version = "=0.34.0" }
@@ -132,16 +134,17 @@ rivet-state = { package = "rivet-cli-state", path = "crates/rivet-state", versio
 # `python3 -m dev.pytools.layer_bans --write` generates the rows of deny.toml that refuse every other edge.
 [workspace.metadata.layers]
 rivet-cli-env = []
-rivet-cli-core = ["rivet-cli-env"]
-rivet-cli-config = ["rivet-cli-env", "rivet-cli-core"]
-rivet-cli-state = ["rivet-cli-env", "rivet-cli-core", "rivet-cli-config"]
-rivet-cli-delivery = ["rivet-cli-env", "rivet-cli-core", "rivet-cli-config", "rivet-cli-state"]
-rivet-cli-source = ["rivet-cli-env", "rivet-cli-core", "rivet-cli-config"]
-"rivet-cli-source-*" = ["rivet-cli-env", "rivet-cli-core", "rivet-cli-config", "rivet-cli-source"]
-rivet-cli-load = ["rivet-cli-env", "rivet-cli-core", "rivet-cli-config", "rivet-cli-state", "rivet-cli-delivery", "rivet-cli-source"]
-"rivet-cli-load-*" = ["rivet-cli-env", "rivet-cli-core", "rivet-cli-config", "rivet-cli-source", "rivet-cli-load"]
-rivet-cli-plan = ["rivet-cli-env", "rivet-cli-core", "rivet-cli-config", "rivet-cli-state", "rivet-cli-delivery", "rivet-cli-source", "rivet-cli-load"]
-rivet-cli-pipeline = ["rivet-cli-env", "rivet-cli-core", "rivet-cli-config", "rivet-cli-state", "rivet-cli-source", "rivet-cli-delivery", "rivet-cli-load", "rivet-cli-plan"]
+rivet-cli-error = []
+rivet-cli-core = ["rivet-cli-env", "rivet-cli-error"]
+rivet-cli-config = ["rivet-cli-env", "rivet-cli-error", "rivet-cli-core"]
+rivet-cli-state = ["rivet-cli-env", "rivet-cli-error", "rivet-cli-core", "rivet-cli-config"]
+rivet-cli-delivery = ["rivet-cli-env", "rivet-cli-error", "rivet-cli-core", "rivet-cli-config", "rivet-cli-state"]
+rivet-cli-source = ["rivet-cli-env", "rivet-cli-error", "rivet-cli-core", "rivet-cli-config"]
+"rivet-cli-source-*" = ["rivet-cli-env", "rivet-cli-error", "rivet-cli-core", "rivet-cli-config", "rivet-cli-source"]
+rivet-cli-load = ["rivet-cli-env", "rivet-cli-error", "rivet-cli-core", "rivet-cli-config", "rivet-cli-state", "rivet-cli-delivery", "rivet-cli-source"]
+"rivet-cli-load-*" = ["rivet-cli-env", "rivet-cli-error", "rivet-cli-core", "rivet-cli-config", "rivet-cli-source", "rivet-cli-load"]
+rivet-cli-plan = ["rivet-cli-env", "rivet-cli-error", "rivet-cli-core", "rivet-cli-config", "rivet-cli-state", "rivet-cli-delivery", "rivet-cli-source", "rivet-cli-load"]
+rivet-cli-pipeline = ["rivet-cli-env", "rivet-cli-error", "rivet-cli-core", "rivet-cli-config", "rivet-cli-state", "rivet-cli-source", "rivet-cli-delivery", "rivet-cli-load", "rivet-cli-plan"]
 rivet-cli = ["*"]
 rivet-scenarios = ["rivet-cli"]
 
