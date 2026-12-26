@@ -13,19 +13,23 @@ impl StdoutDestination {
     }
 }
 
-impl super::Destination for StdoutDestination {
-    fn write(&self, local_path: &Path, _remote_key: &str) -> Result<super::WriteOutcome> {
+impl crate::destination::Destination for StdoutDestination {
+    fn write(
+        &self,
+        local_path: &Path,
+        _remote_key: &str,
+    ) -> Result<crate::destination::WriteOutcome> {
         let mut src = std::fs::File::open(local_path).or_code(&codes::DEST_REQUEST_FAILED)?;
         let stdout = std::io::stdout();
         let mut handle = stdout.lock();
         std::io::copy(&mut src, &mut handle).or_code(&codes::DEST_REQUEST_FAILED)?;
         handle.flush().or_code(&codes::DEST_REQUEST_FAILED)?;
-        Ok(super::WriteOutcome::opaque())
+        Ok(crate::destination::WriteOutcome::opaque())
     }
 
-    fn capabilities(&self) -> super::DestinationCapabilities {
-        super::DestinationCapabilities {
-            commit_protocol: super::WriteCommitProtocol::Streaming,
+    fn capabilities(&self) -> crate::destination::DestinationCapabilities {
+        crate::destination::DestinationCapabilities {
+            commit_protocol: crate::destination::WriteCommitProtocol::Streaming,
             idempotent_overwrite: false,
             retry_safe: false,
             partial_write_risk: true,

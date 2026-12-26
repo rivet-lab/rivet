@@ -1,10 +1,11 @@
 //! The Oracle mapper reads its common types through `CommonKind` and keeps its engine-only types in one table.
 
-use super::super::kind::OraKind;
-use super::{
+use crate::source::oracle::arrow_convert;
+use crate::source::oracle::arrow_convert::{
     autodetect, deliver_number_text, number_decimal, number_kind, oracle_common_kind,
     oracle_engine_type,
 };
+use crate::source::oracle::kind::OraKind;
 use crate::types::kind::CommonKind;
 use crate::types::{
     ColumnOverrides, Delivery, RivetType, SourceColumn, TextForm, TimeUnit, TypeMapping,
@@ -356,7 +357,7 @@ fn no_column_shape_outside_the_common_kinds_is_delivered_as_a_common_type() {
         .map(|(label, _, kind, t)| (label.to_string(), kind, t));
     crate::types::kind::assert_engine_only_rows_are_declared(
         crate::config::SourceType::Oracle,
-        &super::common_kinds(),
+        &arrow_convert::common_kinds(),
         rows,
     );
 }

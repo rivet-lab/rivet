@@ -1,0 +1,28 @@
+id: no-super-glob-outside-tests
+language: rust
+severity: error
+message: "`use super::*` outside a test module: name each item from `crate::`"
+files:
+  - "src/**"
+  - "crates/**"
+ignores:
+  - "**/tests.rs"
+  - "**/tests/**"
+  - "**/*_tests.rs"
+  - "src/load_tests/**"
+rule:
+  kind: super
+  inside:
+    kind: use_wildcard
+  not:
+    inside:
+      stopBy: end
+      kind: mod_item
+      follows:
+        stopBy:
+          not:
+            any:
+              - kind: attribute_item
+              - kind: line_comment
+        kind: attribute_item
+        regex: 'cfg\(.*test'

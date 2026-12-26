@@ -12,7 +12,7 @@ const NIGHTLY: &str = ".github/workflows/nightly-live.yml";
 
 /// The compose file of a stand project, from the one reader.
 fn file_of(project: &str) -> String {
-    super::stand::stand()
+    crate::stand::stand()
         .entries()
         .iter()
         .find(|e| e.project == project)

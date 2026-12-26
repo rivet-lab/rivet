@@ -5,8 +5,8 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde_yaml_ng::Value;
 
-use super::chunking_matrix_guard::{all_test_fn_names, closure_items};
-use super::nonvacuity::{repo_root, require_enumerated, subject_text};
+use crate::chunking_matrix_guard::{all_test_fn_names, closure_items};
+use crate::nonvacuity::{repo_root, require_enumerated, subject_text};
 
 const MATRIX: &str = "docs/guarantee-matrix.yaml";
 const GATE_DIR: &str = "dev/release_oracle";

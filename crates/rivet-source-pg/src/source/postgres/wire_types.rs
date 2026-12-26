@@ -1,6 +1,7 @@
 //! How a binary `pgoutput` cell is read: natively, or as the text the server itself prints for it.
 
 use crate::error::codes;
+use crate::source::postgres::arrow_convert;
 use anyhow::OrCode as _;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -62,7 +63,7 @@ fn built_in(oid: u32) -> Option<WireType> {
     if ty == Type::NUMERIC {
         return Some(WireType::Native(oid));
     }
-    if super::arrow_convert::pg_server_text(&ty) {
+    if arrow_convert::pg_server_text(&ty) {
         return Some(WireType::ServerText(oid));
     }
     let Kind::Array(elem) = ty.kind() else {

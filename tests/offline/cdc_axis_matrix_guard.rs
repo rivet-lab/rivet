@@ -60,7 +60,7 @@ fn rows(section: &str) -> Vec<Value> {
         "shape_axes" => 6,
         _ => 0,
     };
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         out.len(),
         floor,
         &format!("`{section}:` rows in {MATRIX}"),

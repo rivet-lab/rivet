@@ -77,7 +77,7 @@ fn late_guards(text: &str) -> Vec<String> {
 
 #[test]
 fn every_named_slot_is_guarded_before_the_first_run() {
-    let root = super::nonvacuity::repo_root();
+    let root = crate::nonvacuity::repo_root();
     let mut files: Vec<_> = std::fs::read_dir(root.join("tests/live"))
         .expect("read tests/live")
         .flatten()
@@ -95,7 +95,7 @@ fn every_named_slot_is_guarded_before_the_first_run() {
             bad.push(format!("{}: {b}", p.file_name().unwrap().to_string_lossy()));
         }
     }
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         slots,
         40,
         "`Slot::new(` guards under tests/live",

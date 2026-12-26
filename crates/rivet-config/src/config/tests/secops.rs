@@ -1,6 +1,6 @@
 //! SecOps tests — artifact credential redaction (ADR-0005 PA9) and TLS config.
 
-use super::*;
+use crate::config::tests::*;
 
 fn src_with_password(password: Option<&str>, url: Option<&str>) -> SourceConfig {
     SourceConfig {

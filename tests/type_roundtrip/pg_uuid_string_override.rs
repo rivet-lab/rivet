@@ -3,7 +3,7 @@
 use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
-use super::helpers::{PgCleanup, read_parquet_batches, setup_pg_matrix_table};
+use crate::helpers::{PgCleanup, read_parquet_batches, setup_pg_matrix_table};
 
 use arrow::array::{Array, StringArray};
 use arrow::datatypes::DataType;
