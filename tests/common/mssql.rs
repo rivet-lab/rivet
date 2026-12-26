@@ -604,6 +604,16 @@ pub fn enable_cdc(table: &str, ci: &str) {
 
 const HAS_A_MAX_LSN: &str = "SELECT CASE WHEN sys.fn_cdc_get_max_lsn() IS NULL THEN 0 ELSE 1 END";
 
+/// Create the one-column table `dbo.{table}` with its capture instance, unless it is there.
+fn capture_a_row_counter(table: &str) {
+    mssql_cdc_exec(&format!(
+        "IF OBJECT_ID('dbo.{table}') IS NULL BEGIN \
+         CREATE TABLE dbo.{table} (id INT IDENTITY PRIMARY KEY); \
+         EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', @source_name=N'{table}', \
+         @role_name=NULL, @capture_instance=N'dbo_{table}'; END"
+    ));
+}
+
 /// Block until the database has a max LSN: for some seconds after CDC is first enabled, until the capture job's first scan, it has none and a baseline is refused.
 pub fn wait_for_a_max_lsn() {
     let asked = std::time::Instant::now();
@@ -617,13 +627,7 @@ pub fn wait_for_a_max_lsn() {
         if waited > std::time::Duration::from_secs(15) {
             if !warmed {
                 resume_capture_job();
-                mssql_cdc_exec(
-                    "IF OBJECT_ID('dbo.rivet_cdc_warm') IS NULL BEGIN \
-                     CREATE TABLE dbo.rivet_cdc_warm (id INT IDENTITY PRIMARY KEY); \
-                     EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', \
-                     @source_name=N'rivet_cdc_warm', @role_name=NULL, \
-                     @capture_instance=N'dbo_rivet_cdc_warm'; END",
-                );
+                capture_a_row_counter("rivet_cdc_warm");
                 warmed = true;
             }
             mssql_cdc_exec("INSERT INTO dbo.rivet_cdc_warm DEFAULT VALUES");
@@ -666,8 +670,8 @@ fn a_reached_capture_instance() -> super::rig::MssqlCdcTable {
         table: table.clone(),
         ci: ci.clone(),
     };
-    mssql_cdc_exec(&format!("CREATE TABLE dbo.{table} (id INT PRIMARY KEY)"));
-    enable_cdc(&table, &ci);
+    capture_a_row_counter(&table);
+    wait_for_a_max_lsn();
     resume_capture_job();
     let asked = std::time::Instant::now();
     while mssql_cdc_query_i64(&format!(
