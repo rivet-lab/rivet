@@ -145,6 +145,20 @@ mod tests {
         assert_eq!(parent_of(Path::new("d/c.ckpt")), Path::new("d"));
     }
 
+    /// A directory this account may write but not read took files before and still does.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_that_cannot_be_read_still_takes_a_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let drop_box = dir.path().join("d");
+        std::fs::create_dir(&drop_box).unwrap();
+        std::fs::set_permissions(&drop_box, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let synced = sync_names_in(&drop_box);
+        std::fs::set_permissions(&drop_box, std::fs::Permissions::from_mode(0o700)).unwrap();
+        synced.unwrap();
+    }
+
     /// The system is really asked, and one that has no sync does not fail the write; any other error does.
     #[test]
     fn only_a_missing_sync_is_forgiven() {
