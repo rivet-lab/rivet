@@ -72,7 +72,7 @@ pub fn run_loads(args: LoadArgs) -> Result<()> {
         || reconnect(state_ref.as_ref(), "load").map(|s| (s, ledger_errored)),
         |worker, idx, plan| {
             let (state, ledger_errored) = (&worker.0, worker.1);
-            let journal = &journals[idx];
+            let journal = journal_at(&journals, idx)?;
             if load::pool::reconnect_failure_is_fatal(parent_had_state, state.is_some()) {
                 crate::rivet_bail!(
                     crate::error::codes::LOAD_LEDGER_UNREADABLE,
@@ -241,6 +241,22 @@ pub fn journals_of(plans: &[load::plan::LoadPlan]) -> Vec<load::result::JobJourn
         .iter()
         .map(|p| load::result::JobJournal::new(p.load.target.names_jobs()))
         .collect()
+}
+
+/// The journal of the plan `idx`, from the list [`journals_of`] built over the same plans.
+pub(crate) fn journal_at(
+    journals: &[load::result::JobJournal],
+    idx: usize,
+) -> Result<&load::result::JobJournal> {
+    journals.get(idx).ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_LOAD_INVARIANT,
+            format!(
+                "load: plan {idx} has no job journal ({} were made)",
+                journals.len()
+            ),
+        )
+    })
 }
 
 /// The typo warning for a prefix with no manifests.
@@ -2405,6 +2421,20 @@ mod load_message_tests {
         let state = crate::state::StateStore::open_in_memory().unwrap();
         let key = format!("p.d.held_{}", std::process::id());
         assert!(holds(&take_table_lease(Some(&state), &key).unwrap()));
+    }
+
+    /// A plan gets the journal made for it, and a plan without one is a coded error, not another plan's journal.
+    #[test]
+    fn a_plan_gets_its_own_journal_or_a_coded_error() {
+        let journals = [false, true].map(load::result::JobJournal::new);
+        assert!(std::ptr::eq(
+            journal_at(&journals, 1).unwrap(),
+            &journals[1]
+        ));
+        assert_eq!(
+            crate::error::error_code(&journal_at(&journals, 2).unwrap_err()),
+            Some("RIVET_INTERNAL_LOAD_INVARIANT")
+        );
     }
 
     /// A lease its keeper lost is not held, and the load stops on it by code on either side of the write.

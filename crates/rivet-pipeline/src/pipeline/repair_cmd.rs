@@ -46,8 +46,7 @@ pub fn run_repair_command(
         .parent()
         .unwrap_or_else(|| Path::new("."));
 
-    let run_set = crate::pipeline::run_set::RunSet::select(&config, Some(export_name))?;
-    let export = &run_set.declared()[0];
+    let export = &crate::pipeline::run_set::RunSet::one(&config, export_name)?;
 
     let mut plan = super::planning::build_plan_coded(engines, &config, export, config_dir, params)?;
     if !matches!(plan.strategy, ExtractionStrategy::Chunked(_)) {
@@ -219,8 +218,11 @@ pub fn execute_repair(
         match outcome {
             Ok(()) => {
                 let rows = summary.total_rows - rows_before;
-                let mut chunk_parts: Vec<ManifestPart> =
-                    summary.manifest_parts[parts_before..].to_vec();
+                let mut chunk_parts: Vec<ManifestPart> = summary
+                    .manifest_parts
+                    .get(parts_before..)
+                    .ok_or_else(|| missing_part(parts_before, summary.manifest_parts.len()))?
+                    .to_vec();
 
                 for p in &mut chunk_parts {
                     if let Some(renamed) = relabel_repair_chunk_index(&p.path, a.chunk_index) {
@@ -396,10 +398,19 @@ fn record_repair_parts_in_manifest(
     let superseded = superseded_parts(&manifest, repaired, chunk_run_id);
     let removed = superseded_checksums(&*dest, &manifest, &superseded);
     for &i in &superseded {
-        manifest.parts[i].status = PartStatus::Superseded;
+        let held = manifest.parts.len();
+        let part = manifest.parts.get_mut(i);
+        part.ok_or_else(|| missing_part(i, held))?.status = PartStatus::Superseded;
     }
 
-    let next_id = manifest.parts.iter().map(|p| p.part_id).max().unwrap_or(0) + 1;
+    let unusable = |why: crate::manifest::ManifestInconsistency| {
+        crate::error::coded(
+            crate::error::codes::DEST_CONTROL_ARTIFACT_INVALID,
+            format!("destination manifest.json cannot take the repaired parts: {why}"),
+        )
+    };
+    let last_id = manifest.parts.iter().map(|p| p.part_id).max().unwrap_or(0);
+    let next_id = crate::manifest::part_id_after(last_id).map_err(unusable)?;
     for (part_id, p) in (next_id..).zip(repaired.iter().flat_map(|(_, parts)| parts)) {
         manifest.parts.push(ManifestPart {
             part_id,
@@ -412,7 +423,7 @@ fn record_repair_parts_in_manifest(
         });
     }
 
-    manifest.row_count = manifest.committed_rows();
+    manifest.row_count = manifest.committed_rows().map_err(unusable)?;
     #[expect(clippy::as_conversions)]
     let part_count = manifest.committed_part_count() as u32;
     manifest.part_count = part_count;
@@ -437,14 +448,14 @@ fn clear_a_settled_reconcile_failure(manifest: &mut RunManifest) {
         .as_ref()
         .and_then(|x| x.source_row_count);
     match (manifest.status, counted) {
-        (ManifestStatus::Failed, Some(count)) if count == manifest.committed_rows() => {
+        (ManifestStatus::Failed, Some(count)) if count == manifest.row_count => {
             manifest.status = ManifestStatus::Success;
         }
         (ManifestStatus::Failed, _) => log::warn!(
             "repair: run {} stays recorded failed, so `rivet load` does not read it: {} rows are committed and its \
              `--reconcile` counted {}; run the export again",
             manifest.run_id,
-            manifest.committed_rows(),
+            manifest.row_count,
             counted.map_or_else(|| "nothing".to_string(), |c| c.to_string())
         ),
         (ManifestStatus::Success | ManifestStatus::Interrupted | ManifestStatus::Running, _) => {}
@@ -508,6 +519,14 @@ fn superseded_parts(
         .collect()
 }
 
+/// The refusal of a repair that points at the part `at` of a list of `held`.
+fn missing_part(at: usize, held: usize) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::INTERNAL_RUN_INVARIANT,
+        format!("repair: part {at} is not among the {held} parts held"),
+    )
+}
+
 /// The superseded parts' Form-B contribution, re-read with the manifest's own render and key.
 fn superseded_checksums(
     dest: &dyn crate::destination::Destination,
@@ -521,7 +540,7 @@ fn superseded_checksums(
     }
     let mut tmps = Vec::with_capacity(superseded.len());
     for &i in superseded {
-        let path = &manifest.parts[i].path;
+        let path = &manifest.parts.get(i)?.path;
         let written = dest.read(path).and_then(|body| {
             let mut tmp = tempfile::NamedTempFile::new()?;
             tmp.write_all(&body)?;
@@ -608,14 +627,8 @@ fn relabel_repair_chunk_index(path: &str, original_chunk_index: i64) -> Option<S
     if original_chunk_index == 0 {
         return None;
     }
-    let token = "_chunk0_";
-    let at = path.rfind(token)?;
-    Some(format!(
-        "{}_chunk{}_{}",
-        &path[..at],
-        original_chunk_index,
-        &path[at + token.len()..],
-    ))
+    let (head, tail) = path.rsplit_once("_chunk0_")?;
+    Some(format!("{head}_chunk{original_chunk_index}_{tail}"))
 }
 
 fn emit_plan(plan: &RepairPlan, format: &RepairOutputFormat) -> Result<()> {
@@ -743,7 +756,9 @@ pub mod test_support {
             .map(|c| {
                 parts
                     .iter()
-                    .fold(0u64, |a, p| a.wrapping_add(p[c]))
+                    .fold(0u64, |a, p| {
+                        a.wrapping_add(p.get(c).copied().unwrap_or_default())
+                    })
                     .to_string()
             })
             .collect()
@@ -824,7 +839,8 @@ pub mod test_support {
         pub fn repair(&self, run: &str, name: Option<String>) -> Result<(String, Vec<u64>)> {
             let name = name.unwrap_or_else(|| chunk_part_filename(0, "orders", 1, "parquet"));
             let sums = write_part(&self.exp(), &name, 4..=6)?;
-            let repair = [("id".to_string(), sums[0]), ("v".to_string(), sums[1])].into();
+            let names = ["id", "v"].map(str::to_string);
+            let repair = names.into_iter().zip(sums.iter().copied()).collect();
             record_repair_parts_in_manifest(
                 &dest_cfg(&self.exp()),
                 &[(1, vec![mpart(0, &name, 3)])],
@@ -1105,6 +1121,7 @@ mod tests {
             let mut m = formb_manifest(None, None);
             m.status = status;
             m.parts = vec![mpart(1, "a.parquet", 3), mpart(2, "b.parquet", 4)];
+            m.row_count = 7;
             m.source.extraction = Some(crate::manifest::ExtractionMetadata {
                 strategy: "chunked".into(),
                 cursor_column: None,
@@ -1135,18 +1152,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn repair_updates_the_run_unique_manifest_copy_not_just_the_canonical() {
-        use crate::config::{DestinationConfig, DestinationType};
-        use crate::manifest::{
-            MANIFEST_VERSION, ManifestDestination, ManifestSource, ManifestStatus,
-            run_unique_manifest_name,
-        };
-
-        let dir = tempfile::tempdir().unwrap();
-        let dpath = dir.path().to_str().unwrap().to_string();
-        let run_id = "orders_20260722T120000.000";
-        let part = |id: u32, rows: i64| ManifestPart {
+    /// A committed part of `rows` rows.
+    fn orders_part(id: u32, rows: i64) -> ManifestPart {
+        ManifestPart {
             part_id: id,
             path: format!("orders_{id}.parquet"),
             rows,
@@ -1154,8 +1162,13 @@ mod tests {
             content_fingerprint: "xxh3:0000000000000000".into(),
             content_md5: String::new(),
             status: PartStatus::Committed,
-        };
-        let manifest = RunManifest {
+        }
+    }
+
+    /// The manifest of a successful chunked run `run_id` that holds `parts`.
+    fn orders_manifest(run_id: &str, parts: Vec<ManifestPart>) -> RunManifest {
+        use crate::manifest::{MANIFEST_VERSION, ManifestDestination, ManifestSource};
+        RunManifest {
             split_window: None,
             checksum_render: None,
             row_hash: None,
@@ -1175,17 +1188,32 @@ mod tests {
             },
             destination: ManifestDestination {
                 kind: "local".into(),
-                uri: dpath.clone(),
+                uri: "out".into(),
             },
             format: "parquet".into(),
             compression: "zstd".into(),
             schema_fingerprint: "xxh3:0123456789abcdef".into(),
-            row_count: 20,
-            part_count: 2,
-            parts: vec![part(1, 10), part(2, 10)],
+            row_count: 0,
+            part_count: 0,
+            parts,
             column_checksums: None,
             checksum_key_column: None,
             nulled_cells: None,
+        }
+    }
+
+    #[test]
+    fn repair_updates_the_run_unique_manifest_copy_not_just_the_canonical() {
+        use crate::config::{DestinationConfig, DestinationType};
+        use crate::manifest::run_unique_manifest_name;
+
+        let dir = tempfile::tempdir().unwrap();
+        let dpath = dir.path().to_str().unwrap().to_string();
+        let run_id = "orders_20260722T120000.000";
+        let manifest = RunManifest {
+            row_count: 20,
+            part_count: 2,
+            ..orders_manifest(run_id, vec![orders_part(1, 10), orders_part(2, 10)])
         };
         let bytes = serde_json::to_vec_pretty(&manifest).unwrap();
         std::fs::write(dir.path().join(MANIFEST_FILENAME), &bytes).unwrap();
@@ -1198,7 +1226,7 @@ mod tests {
         };
         record_repair_parts_in_manifest(
             &dest_cfg,
-            &[(3, vec![part(8, 3), part(9, 4)])],
+            &[(3, vec![orders_part(8, 3), orders_part(9, 4)])],
             Some(run_id),
             &Default::default(),
             None,
@@ -1223,6 +1251,29 @@ mod tests {
             "run-unique row_count must reflect the recovered rows (20 + 7)"
         );
         assert_eq!(read(MANIFEST_FILENAME.to_string()).parts.len(), 4);
+    }
+
+    /// A manifest with no id or no count left for the repaired part is refused, and stays as it was.
+    #[test]
+    fn a_repair_refuses_a_manifest_with_no_room_for_the_repaired_part() {
+        use crate::config::{DestinationConfig, DestinationType};
+        for held in [orders_part(u32::MAX, 10), orders_part(1, i64::MAX)] {
+            let dir = tempfile::tempdir().unwrap();
+            let at = dir.path().join(MANIFEST_FILENAME);
+            let bytes = serde_json::to_vec_pretty(&orders_manifest("r1", vec![held])).unwrap();
+            std::fs::write(&at, &bytes).unwrap();
+            let dest = DestinationConfig {
+                destination_type: DestinationType::Local,
+                path: Some(dir.path().to_str().unwrap().to_string()),
+                ..Default::default()
+            };
+            let repaired = [(3, vec![orders_part(8, 3)])];
+            let err =
+                record_repair_parts_in_manifest(&dest, &repaired, None, &Default::default(), None)
+                    .unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_DEST_CONTROL_ARTIFACT_INVALID", 5);
+            assert_eq!(std::fs::read(&at).unwrap(), bytes);
+        }
     }
 
     #[test]

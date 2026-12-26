@@ -22,8 +22,9 @@ impl Token {
 fn tokens(sql: &str) -> Vec<Token> {
     let mut out = Vec::new();
     let mut rest = sql;
-    while let Some(c) = rest.chars().next() {
-        let after = &rest[c.len_utf8()..];
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        let after = chars.as_str();
         if let Some(comment) = rest.strip_prefix("/*") {
             rest = comment.split_once("*/").map_or("", |(_, t)| t);
         } else if let Some(comment) = rest.strip_prefix("--") {
@@ -38,14 +39,16 @@ fn tokens(sql: &str) -> Vec<Token> {
             let end = rest
                 .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '#')))
                 .unwrap_or(rest.len());
-            out.push(Token::Word(rest[..end].to_uppercase()));
-            rest = &rest[end..];
+            let (word, tail) = rest.split_at_checked(end).unwrap_or((rest, ""));
+            out.push(Token::Word(word.to_uppercase()));
+            rest = tail;
         } else {
             if !c.is_whitespace() {
                 out.push(Token::Mark(c));
             }
             rest = after;
         }
+        chars = rest.chars();
     }
     out
 }
