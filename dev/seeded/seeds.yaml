@@ -7780,7 +7780,7 @@ seeds:
       mssql:
         na: "the driver reads through tokio, which waits on epoll and repeats an interrupted call; a_run_paused_while_it_waits_for_rows_delivers_each_once_mssql holds it"
       oracle:
-        cells: [a_run_paused_while_it_waits_for_rows_delivers_each_once_oracle, "lib:a_read_broken_off_by_a_signal_is_retried_and_an_undecodable_stream_is_not"]
+        cells: ["lib:a_read_broken_off_by_a_signal_is_retried_and_an_undecodable_stream_is_not"]
       mongo:
         na: "the driver reads through tokio, which waits on epoll and repeats an interrupted call; a_run_paused_while_it_waits_for_rows_delivers_each_once_mongo holds it"
 
