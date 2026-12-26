@@ -209,12 +209,12 @@ pub fn binlog_ordinal(name: &str) -> Option<u64> {
     name.rsplit_once('.')?.1.parse().ok()
 }
 
-/// A PostgreSQL `hi/lo` LSN as one number; a low half wider than 32 bits is malformed.
+/// A PostgreSQL `hi/lo` LSN as one number; a half wider than 32 bits is malformed.
 fn pg_lsn(lsn: &str) -> Option<u64> {
     let (hi, lo) = lsn.split_once('/')?;
     let hi = u64::from_str_radix(hi, 16).ok()?;
     let lo = u64::from_str_radix(lo, 16).ok()?;
-    if lo >> 32 != 0 {
+    if hi >> 32 != 0 || lo >> 32 != 0 {
         return None;
     }
     Some((hi << 32) + lo)
@@ -698,6 +698,12 @@ mod tests {
         let scn = |n: &str| k(&format!(r#"{{"commit_scn":"{n}"}}"#));
         assert!(scn("999") < scn("1000"));
         assert!(k(r#"{"lsn":"0/FFFFFFFF"}"#) < k(r#"{"lsn":"1/0"}"#));
+        assert!(k(r#"{"lsn":"FFFFFFFF/0"}"#).is_some());
+        assert_eq!(
+            k(r#"{"lsn":"100000000/1"}"#),
+            None,
+            "a high half of 33 bits"
+        );
         assert!(k(r#"{"lsn":"3C/9"}"#) < k(r#"{"lsn":"3C/1A"}"#));
         assert!(
             k(r#"{"file":"binlog.999999","pos":9}"#) < k(r#"{"file":"binlog.1000000","pos":1}"#)

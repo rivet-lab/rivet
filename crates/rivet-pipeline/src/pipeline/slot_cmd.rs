@@ -10,8 +10,7 @@ pub fn move_slot(engines: Engines, config_path: &str, export_name: &str) -> Resu
     let config = Config::load_with_params(config_path, None)?;
     super::cli::require_known_export(&config, config_path, export_name)?;
     let state = StateStore::open(config_path)?;
-    let run_set = super::run_set::RunSet::select(&config, Some(export_name))?;
-    let export = &run_set.declared()[0];
+    let export = &crate::pipeline::run_set::RunSet::one(&config, export_name)?;
     if export.mode != ExportMode::Cdc {
         crate::rivet_bail!(
             crate::error::codes::CONFIG_MODE_SETTING_INVALID,
