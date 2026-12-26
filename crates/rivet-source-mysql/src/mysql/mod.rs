@@ -4,6 +4,7 @@ mod arrow_convert;
 pub(crate) mod cdc;
 mod column_charset;
 mod column_grants;
+mod dial;
 mod doctor;
 mod engine_types;
 mod init;
@@ -26,7 +27,7 @@ use std::sync::Arc;
 
 use arrow::datatypes::Schema;
 use mysql::prelude::*;
-use mysql::{Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
+use mysql::{Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
 
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
@@ -47,10 +48,14 @@ use arrow_convert::{
 };
 use proxy::{detect_mysql_proxy_kind, warn_proxy_kind};
 
+pub(crate) use dial::dial_conn;
+pub use dial::{connect_pool, connect_session};
 pub use proxy::MysqlProxyKind;
 
 pub struct MysqlSource {
     pool: Pool,
+    /// The server's address as a URL without its login.
+    at: String,
     proxy_kind: MysqlProxyKind,
     session: std::sync::Arc<SessionPlan>,
 }
@@ -93,13 +98,8 @@ fn mysql_sample_extraction_pressure(pool: &Pool) -> Option<u64> {
 impl MysqlSource {
     /// Build a source from an existing pool: the single place that detects the proxy kind, warns once, and wraps the pool.
     pub fn from_pool(pool: Pool) -> Self {
-        Self::over(pool, false)
-    }
-
-    /// A source over `pool`; `keeps_session` when the pool hands connections back unreset (rivet's own).
-    fn over(pool: Pool, keeps_session: bool) -> Self {
         let proxy_kind = detect_mysql_proxy_kind(&pool);
-        Self::with_kind(pool, keeps_session, proxy_kind)
+        Self::with_kind(pool, "mysql://server", false, proxy_kind)
     }
 
     /// Connect rivet's own pool to `url`.
@@ -113,14 +113,15 @@ impl MysqlSource {
             },
             proxy::proxy_kind_of(url, &pool)
         );
-        Ok(Self::with_kind(pool, true, proxy_kind))
+        Ok(Self::with_kind(pool, url, true, proxy_kind))
     }
 
-    /// A source over `pool`, whose proxy kind is known.
-    fn with_kind(pool: Pool, keeps_session: bool, proxy_kind: MysqlProxyKind) -> Self {
+    /// A source over `pool` of the server at `url`, whose proxy kind is known; `keeps_session` when the pool hands connections back unreset (rivet's own).
+    fn with_kind(pool: Pool, url: &str, keeps_session: bool, proxy_kind: MysqlProxyKind) -> Self {
         warn_proxy_kind(proxy_kind);
         Self {
             pool,
+            at: dial::address(url),
             proxy_kind,
             session: std::sync::Arc::new(SessionPlan {
                 keeps_session,
@@ -145,16 +146,18 @@ impl MysqlSource {
     pub fn proxy_kind(&self) -> MysqlProxyKind {
         self.proxy_kind
     }
+    /// A connection of the pool.
+    fn conn(&self) -> Result<mysql::PooledConn> {
+        dial::pooled(&self.pool, &self.at)
+    }
+
     /// Run `read`, given the statement limit in seconds, on a connection under the lock limit, or as the pool hands it out when there are none.
     fn within_limits<T>(
         &self,
         read: impl FnOnce(&mut mysql::PooledConn, u64) -> Result<T>,
     ) -> Result<T> {
         let limits = self.session.limits();
-        let mut conn = self
-            .pool
-            .get_conn()
-            .or_code(&codes::SOURCE_CONNECT_FAILED)?;
+        let mut conn = self.conn()?;
         if limits == crate::tuning::StatementLimits::default() {
             return read(&mut conn, 0);
         }
@@ -166,10 +169,7 @@ impl MysqlSource {
 
     /// The first cell of `sql`'s first row under `max_execution_time` of `statement_timeout_s` seconds (0 = the server's).
     fn scalar_within(&mut self, sql: &str, statement_timeout_s: u64) -> Result<Option<String>> {
-        let mut conn = self
-            .pool
-            .get_conn()
-            .or_code(&codes::SOURCE_CONNECT_FAILED)?;
+        let mut conn = self.conn()?;
         let limits = self.session.limits_within(statement_timeout_s);
         let mut guard = MysqlSessionGuard::apply(&mut conn, &self.session, limits)?;
         let row: Option<mysql::Row> = guard.conn().query_first(sql).map_err(|e| {
@@ -195,48 +195,6 @@ impl MysqlSource {
             None => Ok(None),
         }
     }
-}
-
-/// Build a MySQL connection pool honoring the configured TLS policy.
-pub fn connect_pool(url: &str, tls: Option<&TlsConfig>) -> Result<Pool> {
-    crate::source::require_tls_or_loopback(url, tls)?;
-    let opts = with_tls(
-        session_opts(OptsBuilder::from_opts(
-            Opts::from_url(url).or_code(&codes::CONFIG_SOURCE_URL_INVALID)?,
-        ))
-        .pool_opts(lean_pool_opts()),
-        tls,
-    );
-    let pool = Pool::new(opts).map_err(|e| {
-        crate::source::describe_connect_error(
-            url,
-            anyhow::Error::surfaced(&codes::SOURCE_CONNECT_FAILED, e),
-        )
-    })?;
-    pool.get_conn().map_err(|e| {
-        crate::source::describe_connect_error(
-            url,
-            anyhow::Error::surfaced(&codes::SOURCE_CONNECT_FAILED, e),
-        )
-    })?;
-    Ok(pool)
-}
-
-/// Dial one MySQL `Conn` under the same TLS gate and host:port-naming error as [`connect_pool`].
-pub(crate) fn dial_conn(url: &str, tls: Option<&TlsConfig>) -> Result<Conn> {
-    crate::source::require_tls_or_loopback(url, tls)?;
-    let opts = with_tls(
-        session_opts(OptsBuilder::from_opts(
-            Opts::from_url(url).or_code(&codes::CONFIG_SOURCE_URL_INVALID)?,
-        )),
-        tls,
-    );
-    Conn::new(opts).map_err(|e| {
-        crate::source::describe_connect_error(
-            url,
-            anyhow::Error::surfaced(&codes::SOURCE_CONNECT_FAILED, e),
-        )
-    })
 }
 
 /// The largest packet the driver splits its own writes at, given so it does not ask the server.
@@ -905,7 +863,8 @@ mod session_set_tests {
             .expect("a pool with no minimum dials nothing")
         };
         for keeps in [true, false] {
-            let source = MysqlSource::with_kind(pool(), keeps, MysqlProxyKind::Direct);
+            let source =
+                MysqlSource::with_kind(pool(), "mysql://server", keeps, MysqlProxyKind::Direct);
             let plan = &source.session;
             assert_eq!(plan.keeps_session, keeps);
             assert_eq!(plan.given(7), None, "a new connection is set");
@@ -1076,10 +1035,7 @@ impl Catalog for MysqlSource {
              AND TABLE_NAME = '{}' ORDER BY ORDINAL_POSITION",
             name.replace('\'', "''")
         );
-        let mut conn = self
-            .pool
-            .get_conn()
-            .or_code(&codes::SOURCE_CONNECT_FAILED)?;
+        let mut conn = self.conn()?;
         let mut guard =
             MysqlSessionGuard::apply(&mut conn, &self.session, self.session.limits_within(0))?;
         let cols: Vec<String> = guard
@@ -1091,10 +1047,7 @@ impl Catalog for MysqlSource {
 
     fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>> {
         let tables = [table.as_written().to_string()];
-        let mut conn = self
-            .pool
-            .get_conn()
-            .or_code(&codes::SOURCE_CONNECT_FAILED)?;
+        let mut conn = self.conn()?;
         cdc::MysqlChangeStream::readable_for_batch(conn.as_mut(), &tables)
             .map(|mut readable| readable.remove(table.as_written()))
     }
@@ -1120,10 +1073,7 @@ impl Catalog for MysqlSource {
     }
 
     fn native_column_types(&mut self, table: TableName<'_>) -> Result<Vec<(String, String)>> {
-        let mut conn = self
-            .pool
-            .get_conn()
-            .or_code(&codes::SOURCE_CONNECT_FAILED)?;
+        let mut conn = self.conn()?;
         let (schema, bare) = table.schema_and_name();
         let schema = match schema {
             Some(schema) => schema.to_string(),
@@ -1189,13 +1139,7 @@ impl crate::Source for MysqlSource {
         &mut self,
         qualified_table: TableName<'_>,
     ) -> Result<crate::source::TableIntrospection> {
-        introspect_mysql_on(
-            &mut self
-                .pool
-                .get_conn()
-                .or_code(&codes::SOURCE_CONNECT_FAILED)?,
-            qualified_table,
-        )
+        introspect_mysql_on(&mut self.conn()?, qualified_table)
     }
 
     fn export(
@@ -1210,10 +1154,7 @@ impl crate::Source for MysqlSource {
             built.sql
         );
 
-        let mut conn = self
-            .pool
-            .get_conn()
-            .or_code(&codes::SOURCE_CONNECT_FAILED)?;
+        let mut conn = self.conn()?;
 
         let limits = request.tuning.limits();
         let mut guard = MysqlSessionGuard::apply(&mut conn, &self.session, limits)?;
@@ -1281,10 +1222,7 @@ impl crate::Source for MysqlSource {
 
     fn server_context(&mut self) -> Option<String> {
         let rows: Vec<(String, String)> = (|| -> Result<Vec<(String, String)>> {
-            let mut conn = self
-                .pool
-                .get_conn()
-                .or_code(&codes::SOURCE_CONNECT_FAILED)?;
+            let mut conn = self.conn()?;
             let mut guard =
                 MysqlSessionGuard::apply(&mut conn, &self.session, self.session.limits_within(0))?;
             guard.conn().query(

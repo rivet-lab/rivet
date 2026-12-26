@@ -19,8 +19,8 @@ use std::sync::Arc;
 use arrow::datatypes::SchemaRef;
 use oracledb::{Connection, Metadata, OracleNumber, OracleTimestamp, Row};
 
-use crate::config::TlsConfig;
-use crate::error::Result;
+use crate::config::{SourceType, TlsConfig};
+use crate::error::{ConnectCause, Result};
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
@@ -105,7 +105,7 @@ fn failure_of_class(
     number: Option<usize>,
     class: crate::error::retry::RetryClass,
 ) -> anyhow::Error {
-    let code = driver_failure_code(&msg, number);
+    let code = crate::error::codes::SOURCE_QUERY_FAILED;
     let text = match known_failure_hint(&msg) {
         Some(hint) => format!("oracle: {msg}\n  hint: {hint}"),
         None => format!("oracle: {msg}"),
@@ -126,17 +126,6 @@ fn driver_failure(msg: String, number: Option<usize>) -> anyhow::Error {
     let permanent = crate::error::retry::PERMANENT;
     let class = number.map_or(permanent, crate::error::retry::oracle_number_class);
     failure_of_class(msg, number, class)
-}
-
-/// Connect-time failures (listener, credentials, a connection closed during setup) against statement-time ones.
-fn driver_failure_code(msg: &str, number: Option<usize>) -> crate::error::Code {
-    if number.is_some_and(|n| n == 1017 || (12000..13000).contains(&n))
-        || msg.contains("unexpected end of file")
-    {
-        crate::error::codes::SOURCE_CONNECT_FAILED
-    } else {
-        crate::error::codes::SOURCE_QUERY_FAILED
-    }
 }
 
 fn known_failure_hint(msg: &str) -> Option<&'static str> {
@@ -285,10 +274,7 @@ pub(crate) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> 
         .set_connect_string(&connect_string(&parts, tls)?)
         .ora()?
         .set_stmtcachesize(0);
-    let conn = oracledb::connect(config).map_err(|e| {
-        let met = met_at_dial(url, &e);
-        crate::source::describe_connect_met(url, coded_failure(&e), met)
-    })?;
+    let conn = oracledb::connect(config).map_err(|e| dial_failed(url, &e))?;
     for sql in SESSION_PIN {
         conn.execute(sql, &[]).ora()?;
     }
@@ -299,13 +285,39 @@ pub(crate) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> 
     Ok(conn)
 }
 
-/// What a failed dial met; the driver turns a connect no server answered into its call timeout and drops the socket's error.
-fn met_at_dial(url: &str, e: &oracledb::Error) -> Option<crate::unreachable::DialFailure> {
-    if matches!(e.kind(), oracledb::ErrorKind::CallTimeoutExceeded) {
-        let silent = crate::error::UnreachableKind::NoAnswer;
-        return Some(crate::unreachable::DialFailure::Unreachable(silent));
+/// The error of a dial of `url` that the driver ended with `e`.
+fn dial_failed(url: &str, e: &oracledb::Error) -> anyhow::Error {
+    let said = crate::error::Said::of(&coded_failure(e));
+    crate::source::source_dial_failed(SourceType::Oracle, url, dial_cause(url, e), said)
+}
+
+/// Why the driver's dial of `url` failed: the number of the server or its listener, else what the driver met; it turns a connect no server answered into its call timeout and drops the socket's error.
+fn dial_cause(url: &str, e: &oracledb::Error) -> ConnectCause {
+    use oracledb::ErrorKind::{CallTimeoutExceeded, DeadConnection, NotConnected};
+    if let Some(number) = server_number(e) {
+        return cause_by_number(number);
     }
-    crate::unreachable::met_by_driver(url, e)
+    let proven = crate::unreachable::cause_by_wire(url, e);
+    let cut = matches!(
+        e.kind(),
+        CallTimeoutExceeded | DeadConnection | NotConnected
+    );
+    match proven == ConnectCause::Other && cut {
+        true => ConnectCause::NoAnswer,
+        false => proven,
+    }
+}
+
+/// The cause an Oracle number names at connect: a refused credential, right or login method; a service or SID the listener does not know; a session or process cap; no listener; a connection that timed out or was cut.
+fn cause_by_number(number: usize) -> ConnectCause {
+    match number {
+        1005 | 1017 | 1045 | 28000 | 28001 | 28040 => ConnectCause::LoginRefused,
+        12505 | 12514 => ConnectCause::DatabaseUnknown,
+        18 | 20 | 2391 | 12516 | 12519 | 12520 => ConnectCause::ServerBusy,
+        12541 => ConnectCause::PortClosed,
+        3113 | 3135 | 12170 | 12535 | 12537 | 12606 | 12608 | 12609 => ConnectCause::NoAnswer,
+        _ => ConnectCause::Other,
+    }
 }
 
 /// Rows to fetch per round trip and in the first (probe) batch.
@@ -1646,6 +1658,12 @@ mod tests {
 
     /// The error [`connect`] returns from a server that answers the client's messages with `replies`, one each.
     fn refused_by(replies: Vec<Vec<u8>>) -> anyhow::Error {
+        let dial = |port| connect(&format!("oracle://u:p@127.0.0.1:{port}/svc"), None).map(drop);
+        answered_by(replies, dial).expect_err("the server refused")
+    }
+
+    /// What `dial` of the port makes of a server that answers the client's messages with `replies`, one each.
+    fn answered_by<T>(replies: Vec<Vec<u8>>, dial: impl FnOnce(u16) -> T) -> T {
         use std::io::{Read, Write};
         let listener = rivet_core::facade::test_stub::bind();
         let port = listener.local_addr().unwrap().port();
@@ -1657,9 +1675,9 @@ mod tests {
                 client.write_all(&reply).unwrap();
             }
         });
-        let err = connect(&format!("oracle://u:p@127.0.0.1:{port}/svc"), None).map(drop);
+        let made = dial(port);
         server.join().unwrap();
-        err.expect_err("the server refused")
+        made
     }
 
     /// A listener's accept, then the server's answer to the login: the database error `number`.
@@ -1687,24 +1705,50 @@ mod tests {
         vec![packet(4, false, &body)]
     }
 
+    /// The number of a refused connect fixes its cause; a number rivet does not know leaves the cause open.
+    #[test]
+    fn a_number_at_connect_names_its_cause() {
+        use ConnectCause::*;
+        for (cause, numbers) in [
+            (LoginRefused, &[1005, 1017, 1045, 28000, 28001, 28040][..]),
+            (DatabaseUnknown, &[12505, 12514]),
+            (ServerBusy, &[18, 20, 2391, 12516, 12519, 12520]),
+            (PortClosed, &[12541]),
+            (
+                NoAnswer,
+                &[3113, 3135, 12170, 12535, 12537, 12606, 12608, 12609],
+            ),
+            (Other, &[942, 1013, 12528, 12154]),
+        ] {
+            for number in numbers {
+                assert_eq!(cause_by_number(*number), cause, "ORA-{number:05}");
+            }
+        }
+    }
+
     /// The number a listener refuses with reaches the stop, whichever error the driver makes of it.
     #[test]
     fn a_listener_refusal_of_the_driver_gives_the_stop_its_number() {
         for number in [12505, 12514, 12528] {
             let err = refused_by(listener_refusal(number));
-            assert!(server_said(&err, &[number]), "{number}: {err:#}");
-            assert_eq!(
-                crate::error::code_of(&err),
-                Some(crate::error::codes::SOURCE_CONNECT_FAILED),
-                "{number}: {err:#}"
-            );
+            let failed = crate::error::connect_failure(&err).expect("a failed connect");
+            assert_eq!(failed.cause(), cause_by_number(number), "{err:#}");
+            assert!(err.to_string().contains(&number.to_string()), "{err:#}");
         }
     }
 
     /// The number a real driver error carries reaches the stop, so the missing table is told by it.
     #[test]
     fn a_database_error_of_the_driver_gives_the_stop_its_number() {
-        let absent = |number| crate::error::absent_object(&refused_by(database_error(number)));
+        let dial = |port| {
+            let config = oracledb::Config::default()
+                .set_credentials("u", "p")
+                .set_connect_string(&format!("127.0.0.1:{port}/svc"))
+                .unwrap();
+            coded_failure(&oracledb::connect(config).map(drop).unwrap_err())
+        };
+        let absent =
+            |number| crate::error::absent_object(&answered_by(database_error(number), dial));
         assert_eq!(absent(942), Some(crate::error::AbsentObject::Relation));
         assert_eq!(absent(1031), None);
     }
@@ -2046,15 +2090,13 @@ mod error_code_tests {
     fn oracle_url_driver_alias_and_tls_refusals_carry_their_codes() {
         let err = parse_oracle_url("oracle://h:1521/svc").unwrap_err();
         crate::error::assert_coded(&err, "RIVET_CONFIG_SOURCE_URL_INVALID", 1);
-        let err = driver_failure("ORA-12541: TNS:no listener".into(), Some(12541));
-        crate::error::assert_coded(&err, "RIVET_SOURCE_CONNECT_FAILED", 2);
-        let err = driver_failure("ORA-01017: invalid credential".into(), Some(1017));
-        crate::error::assert_coded(&err, "RIVET_SOURCE_CONNECT_FAILED", 1);
+        let err = driver_failure("ORA-03113: end-of-file".into(), Some(3113));
+        crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 2);
         let err = driver_failure("ORA-00942: table or view does not exist".into(), Some(942));
         crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
         let closed = crate::error::retry::TRANSIENT_RECONNECT;
         let err = failure_of_class("unexpected end of file".into(), None, closed);
-        crate::error::assert_coded(&err, "RIVET_SOURCE_CONNECT_FAILED", 2);
+        crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 2);
         assert!(err.to_string().contains("hint:"), "{err}");
         let err = alias_required("ROWID");
         crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_COLUMN_UNREFERENCEABLE", 1);

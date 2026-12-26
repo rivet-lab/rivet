@@ -853,19 +853,8 @@ pub fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
     {
         return e;
     }
-    if e.downcast_ref::<crate::source::TlsHandshakeFailed>()
-        .is_some()
-        || e.downcast_ref::<crate::source::UnreachableTarget>()
-            .is_some()
-    {
+    if crate::error::connect_failure(&e).is_some() {
         return e;
-    }
-    if crate::source::is_tls_handshake_failure(&e) {
-        return crate::unreachable::tls_handshake_failed(
-            e,
-            None,
-            crate::unreachable::Surface::Source,
-        );
     }
     if rendered.split(": ").any(|segment| {
         segment == "cdc"
@@ -2234,16 +2223,16 @@ mod setup_hint {
     }
 
     #[test]
-    fn a_tls_handshake_failure_does_not_get_the_setup_hint() {
-        let tls = test_anyhow!("error performing TLS handshake: server does not support TLS");
-        let e = cdc::with_setup_hint(tls, cdc::PG_CDC_HINT);
-        assert_eq!(
-            format!("{e:#}"),
-            "TLS handshake failed — the server does not speak TLS or its certificate is not \
-             trusted: set `tls.ca_file` for a private CA, or `tls.mode: disable` if the server \
-             has no TLS (trusted networks only); retrying will not help: error performing TLS \
-             handshake: server does not support TLS"
-        );
+    fn a_failed_connect_does_not_get_the_setup_hint() {
+        use crate::error::{ConnectCause, Said};
+        let said = Said::of(&test_anyhow!("server does not support TLS"));
+        let engine = crate::config::SourceType::Postgres;
+        let url = "postgresql://u:p@h:1/d";
+        let failed =
+            crate::config::dial::source_dial_failed(engine, url, ConnectCause::TlsFailed, said);
+        let told = failed.to_string();
+        let e = cdc::with_setup_hint(failed, cdc::PG_CDC_HINT);
+        assert_eq!(format!("{e:#}"), told);
         assert!(!crate::error::retry::classify_error(&e).is_transient());
     }
 }

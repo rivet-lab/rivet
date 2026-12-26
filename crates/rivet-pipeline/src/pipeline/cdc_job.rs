@@ -9,7 +9,6 @@ use crate::pipeline::cdc_admission;
 use crate::pipeline::finalize;
 use crate::pipeline::finalize::finalize_run_report;
 use crate::pipeline::job;
-use crate::pipeline::job::classify_error_message;
 use crate::pipeline::manifest_writer;
 use crate::pipeline::manifest_writer::is_unmarked;
 use crate::pipeline::run;
@@ -131,7 +130,7 @@ pub(super) fn run_cdc_export(
     if let Err(e) = begun {
         if seeded!("cdc-run-without-ledger-row", false, true) {
             #[expect(clippy::as_conversions)]
-            let summary = cdc_summary(
+            let mut summary = cdc_summary(
                 &run_id,
                 export,
                 "failed",
@@ -142,6 +141,7 @@ pub(super) fn run_cdc_export(
                 started.elapsed().as_millis() as i64,
                 Some(crate::redact::coded_line(&e)),
             );
+            summary.connect_class = job::connect_class(&e);
             return (Err(e), summary);
         }
         log::warn!("{e:#}");
@@ -200,6 +200,7 @@ pub(super) fn run_cdc_export(
             false => crate::redact::coded_line(e),
         }),
     );
+    summary.connect_class = outcome.as_ref().err().and_then(job::connect_class);
     summary.peak_rss_mb = peak_rss_mb;
     summary.server_context_json = server_context;
     let harm_deltas = harm.close_on(meta.as_deref_mut(), state, &mut summary);
@@ -290,6 +291,7 @@ pub(super) fn refused_run(
     }
     let why = Some(crate::redact::coded_line(stopped));
     let mut summary = cdc_summary(&run_id, export, "failed", 0, 0, 0, 0, 0, why);
+    summary.connect_class = job::connect_class(stopped);
     publish_run(config_path, config, export, state, &mut summary, false);
     summary
 }
@@ -1004,11 +1006,7 @@ fn cdc_metric_row(
         destination_type,
         rivet_version: Some(env!("CARGO_PKG_VERSION").to_string()),
         longest_chunk_ms: summary.journal.longest_chunk_ms(),
-        error_class: summary
-            .error_message
-            .as_deref()
-            .and_then(classify_error_message)
-            .map(str::to_string),
+        error_class: summary.error_class().map(str::to_string),
         server_context_json: summary.server_context_json.clone(),
         ..Default::default()
     }

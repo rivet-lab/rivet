@@ -11332,7 +11332,7 @@ seeds:
           - "lib:a_name_holding_dns_in_a_permanent_error_is_never_retried"
 
   - name: retry-resolver-phrase-in-text-arm
-    class: "a resolver's phrase (`no such host`, `name or service not known`, `failed to lookup address`, `dns error`) read out of any error's text by the shared text arm classifies a permanent query error that quotes data or an operator's name as a reconnect retry; the host that does not resolve is decided at the connect seam by the UnreachableTarget marker, never by the words of an arbitrary error"
+    class: "a resolver's phrase (`no such host`, `name or service not known`, `failed to lookup address`, `dns error`) read out of any error's text by the shared text arm classifies a permanent query error that quotes data or an operator's name as a reconnect retry; the host that does not resolve is decided at the connect seam by the ConnectFailed marker, never by the words of an arbitrary error"
     history: "2026-12-08 - independent verification of the first fix for retry-dns-bare-substring: SQL Server 245 `Conversion failed when converting the varchar value 'dial tcp: lookup db.internal: no such host' to data type int` and MySQL 1305 `FUNCTION rivet.no such host does not exist` exited 2 with a retry where main exited 1"
     scope: source
     switch: retry-resolver-phrase-in-text-arm
@@ -11354,7 +11354,7 @@ seeds:
           - "lib:a_resolver_phrase_in_a_query_error_is_never_retried"
 
   - name: unresolvable-host-verdict-dropped
-    class: "the typed UnreachableTarget marker of kind Unresolvable is not read by classify_error, so a source host that does not resolve exits 1 on PostgreSQL, MySQL, SQL Server and Oracle where its code and docs/reference/errors.md say 2"
+    class: "the retry of a ConnectFailed marker whose cause is HostUnknown falls back to the driver's own class, so a source host that does not resolve exits 1 on PostgreSQL, MySQL, SQL Server, Oracle and MongoDB where its code and docs/reference/errors.md say 2"
     history: "2026-12-08 - the connect-seam verdict that replaces the resolver phrases of the shared text arm; without it the driver text of a failed lookup is permanent"
     scope: source
     switch: unresolvable-host-verdict-dropped
@@ -11372,7 +11372,8 @@ seeds:
         cells:
           - an_unresolvable_source_host_exits_retryable_oracle
       mongo:
-        na: "a MongoDB host that does not resolve is the driver's typed DnsResolve, exit 2 whatever the marker; an_unresolvable_source_host_exits_retryable_mongo is its unchanged neighbour"
+        cells:
+          - an_unresolvable_source_host_exits_retryable_mongo
       lib:
         cells:
           - "lib:a_connect_that_cannot_resolve_its_host_is_a_reconnect_retry"
@@ -11390,9 +11391,10 @@ seeds:
         cells:
           - a_server_refusal_quoting_a_resolver_phrase_exits_final_mysql
       mssql:
-        na: "an MSSQL login refusal is not read at the connect seam, which names only the TCP leg (crates/rivet-source-mssql/src/mssql/mod.rs dial), so the seed changes nothing; a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql stays a neighbour cell (2026-12-08)"
+        cells:
+          - a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql
       oracle:
-        na: "an Oracle connect refusal is not a typed server reply the seam can tell from a failed dial, so it is read by its text; named as not covered in the PR"
+        na: "the listener is sent the service name cut at its first space, so its refusal quotes no resolver's phrase; a_server_refusal_quoting_a_resolver_phrase_exits_final_oracle is its unchanged neighbour"
       mongo:
         na: "a MongoDB host that does not resolve is the driver's typed DnsResolve and no server reply names a phrase back"
       lib:

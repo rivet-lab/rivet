@@ -26,13 +26,12 @@ pub mod error {
     #[cfg(feature = "oracle")]
     pub use crate::error::oracle_absent;
     pub use crate::error::{
-        AbsentObject, CARRIED, Code, Coded, CodedError, ConnectHints, ErrorKind, ExitClass,
-        Finding, JobWaitTimeout, ManifestInconsistency, PreclassifiedExit, Refused, Result, Retry,
-        StatementDurationTimeout, TlsHandshakeFailed, UnreachableKind, UnreachableTarget,
-        absent_object, categorize_source_error, classify_exit, code_of, coded, coded_driver,
-        coded_flat, coded_from, coded_io, coded_over, codes_markdown, error_code, findings,
-        named_code, recoded, registered_code, representative_failure_idx, rule_of,
-        source_error_hint, states_code, unreachable_marker_kind, values_unread_note,
+        AbsentObject, CARRIED, Code, Coded, CodedError, ConnectCause, ConnectFailed, ConnectHints,
+        ErrorKind, ExitClass, Finding, JobWaitTimeout, ManifestInconsistency, PreclassifiedExit,
+        Refused, Result, Retry, Said, StatementDurationTimeout, Surface, absent_object,
+        classify_exit, code_of, coded, coded_driver, coded_flat, coded_from, coded_io, coded_over,
+        codes_markdown, connect_failure, error_code, findings, named_code, recoded,
+        registered_code, representative_failure_idx, rule_of, states_code, values_unread_note,
         worst_typed_failure_idx,
     };
     #[cfg(any(test, feature = "testkit"))]
@@ -106,33 +105,33 @@ pub mod error {
             SOURCE_CDC_SPILL_UNLOCKABLE, SOURCE_CDC_SPILL_UNWRITABLE, SOURCE_CDC_TABLE_UNRESOLVED,
             SOURCE_CDC_TABLE_UNSUPPORTED, SOURCE_CDC_TRANSACTION_TOO_LARGE, SOURCE_CDC_TRUNCATED,
             SOURCE_CDC_UNDECODABLE, SOURCE_COLLECTION_NOT_FOUND, SOURCE_COLUMNS_CHANGED_UNDER_READ,
-            SOURCE_COLUMNS_UNREADABLE, SOURCE_CONNECT_FAILED, SOURCE_CURSOR_FINER_THAN_MICROSECOND,
-            SOURCE_ID_TYPES_MIXED, SOURCE_KEYSET_KEY_COARSE, SOURCE_KEYSET_KEY_UNORDERED,
-            SOURCE_OVERRIDE_WIRE_MISMATCH, SOURCE_PROBE_UNREADABLE,
-            SOURCE_QUERY_COLUMN_UNREFERENCEABLE, SOURCE_QUERY_FAILED, SOURCE_RUNTIME_UNAVAILABLE,
-            SOURCE_SESSION_TIME_ZONE_NOT_APPLIED, SOURCE_TABLE_NOT_FOUND, SOURCE_VALUE_TOO_LARGE,
-            SOURCE_VALUE_UNREPRESENTABLE, STATE_ACCEPT_PARTITIONED, STATE_BACKEND_FAILED,
-            STATE_BACKUP_FAILED, STATE_CDC_TABLE_REJOINED, STATE_CHUNK_CHECKPOINT_GONE,
-            STATE_CHUNK_PLAN_CHANGED, STATE_CHUNK_RUN_MISSING, STATE_CHUNK_RUN_OWNER_UNKNOWN,
-            STATE_CHUNK_RUN_SUPERSEDED, STATE_CHUNK_RUN_UNFINISHED, STATE_CHUNK_WINDOWS_BROKEN,
-            STATE_COPY_COUNT_MISMATCH, STATE_COPY_SOURCE_EMPTY, STATE_COPY_TARGET_MISSING,
-            STATE_COPY_TARGET_NOT_EMPTY, STATE_CURSOR_DESTINATION_MISMATCH,
-            STATE_CURSOR_INCOMPARABLE, STATE_CURSOR_NOT_STORED, STATE_CURSOR_OWNER_MISMATCH,
-            STATE_CURSOR_PAST_MANIFEST, STATE_CURSOR_PAST_SOURCE, STATE_CURSOR_SOURCE_RESPELLED,
-            STATE_CURSOR_STREAM_MISMATCH, STATE_EXPORT_RENAMED, STATE_FILE_CORRUPT,
-            STATE_INTERRUPTED_RUN_OWNER_MISMATCH, STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED,
-            STATE_LEASE_KEEPER_UNAVAILABLE, STATE_LEASE_LOST, STATE_LOCK_TIMEOUT,
-            STATE_MIGRATION_LOCKED, STATE_NOT_WRITABLE, STATE_PROGRESS_LOST,
-            STATE_RECORD_UNREADABLE, STATE_RUN_IN_PROGRESS, STATE_RUN_LEASE_LOST,
-            STATE_RUN_SHAPE_CHANGED, STATE_SCHEMA_NEWER, STATE_UPGRADE_BESIDE_LIVE_RUN,
-            STATE_URL_LEAVES_STATE_BEHIND, STATE_URL_SCHEME_UNSUPPORTED, STATE_URL_TLS_REQUIRED,
-            TYPE_UNSAFE_MAPPING, VALIDATE_FAILED, VALIDATE_UNVERIFIED,
+            SOURCE_COLUMNS_UNREADABLE, SOURCE_CURSOR_FINER_THAN_MICROSECOND, SOURCE_ID_TYPES_MIXED,
+            SOURCE_KEYSET_KEY_COARSE, SOURCE_KEYSET_KEY_UNORDERED, SOURCE_OVERRIDE_WIRE_MISMATCH,
+            SOURCE_PROBE_UNREADABLE, SOURCE_QUERY_COLUMN_UNREFERENCEABLE, SOURCE_QUERY_FAILED,
+            SOURCE_RUNTIME_UNAVAILABLE, SOURCE_SESSION_TIME_ZONE_NOT_APPLIED,
+            SOURCE_TABLE_NOT_FOUND, SOURCE_VALUE_TOO_LARGE, SOURCE_VALUE_UNREPRESENTABLE,
+            STATE_ACCEPT_PARTITIONED, STATE_BACKEND_FAILED, STATE_BACKUP_FAILED,
+            STATE_CDC_TABLE_REJOINED, STATE_CHUNK_CHECKPOINT_GONE, STATE_CHUNK_PLAN_CHANGED,
+            STATE_CHUNK_RUN_MISSING, STATE_CHUNK_RUN_OWNER_UNKNOWN, STATE_CHUNK_RUN_SUPERSEDED,
+            STATE_CHUNK_RUN_UNFINISHED, STATE_CHUNK_WINDOWS_BROKEN, STATE_COPY_COUNT_MISMATCH,
+            STATE_COPY_SOURCE_EMPTY, STATE_COPY_TARGET_MISSING, STATE_COPY_TARGET_NOT_EMPTY,
+            STATE_CURSOR_DESTINATION_MISMATCH, STATE_CURSOR_INCOMPARABLE, STATE_CURSOR_NOT_STORED,
+            STATE_CURSOR_OWNER_MISMATCH, STATE_CURSOR_PAST_MANIFEST, STATE_CURSOR_PAST_SOURCE,
+            STATE_CURSOR_SOURCE_RESPELLED, STATE_CURSOR_STREAM_MISMATCH, STATE_EXPORT_RENAMED,
+            STATE_FILE_CORRUPT, STATE_INTERRUPTED_RUN_OWNER_MISMATCH,
+            STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED, STATE_LEASE_KEEPER_UNAVAILABLE,
+            STATE_LEASE_LOST, STATE_LOCK_TIMEOUT, STATE_MIGRATION_LOCKED, STATE_NOT_WRITABLE,
+            STATE_PROGRESS_LOST, STATE_RECORD_UNREADABLE, STATE_RUN_IN_PROGRESS,
+            STATE_RUN_LEASE_LOST, STATE_RUN_SHAPE_CHANGED, STATE_SCHEMA_NEWER,
+            STATE_UPGRADE_BESIDE_LIVE_RUN, STATE_URL_LEAVES_STATE_BEHIND,
+            STATE_URL_SCHEME_UNSUPPORTED, STATE_URL_TLS_REQUIRED, TYPE_UNSAFE_MAPPING,
+            VALIDATE_FAILED, VALIDATE_UNVERIFIED,
         };
     }
     pub mod retry {
         pub use crate::error::retry::{
             Attempt, MAX_TRANSIENT_RETRIES, PERMANENT, RetryClass, StoreVerdict,
-            TRANSIENT_RECONNECT, classify_driver, classify_error, is_address_dead, is_transient,
+            TRANSIENT_RECONNECT, classify_driver, classify_error, is_transient,
             is_transient_status, is_value_conversion, opendal_error, should_back_off, should_retry,
             spent, store_verdict, wait_before,
         };
@@ -298,9 +297,10 @@ pub mod types {
     }
 }
 pub mod unreachable {
+    #[cfg(any(test, feature = "testkit"))]
+    pub use crate::unreachable::dial_failed;
     pub use crate::unreachable::{
-        DialFailure, Surface, describe_http_error, describe_met, describe_unreachable,
-        is_tls_handshake_failure, met_at_dial, met_by_driver, tls_handshake_failed, url_host_port,
+        cause_by_wire, cause_of_socket, connect_failed, describe_http_error, url_host_port,
     };
 }
 pub mod url_text {

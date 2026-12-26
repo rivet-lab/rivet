@@ -1892,10 +1892,6 @@ fn missing_code(e: SourceType) -> &'static str {
 const CLASSIFIERS: &[(&str, &str)] = &[
     ("crates/rivet-core/src/error/retry.rs", "classify_error"),
     (
-        "crates/rivet-core/src/error/source_verdict.rs",
-        "categorize_source_error",
-    ),
-    (
         "crates/rivet-pipeline/src/pipeline/job.rs",
         "classify_error_message",
     ),

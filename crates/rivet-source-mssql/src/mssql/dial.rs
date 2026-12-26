@@ -1,0 +1,99 @@
+//! The SQL Server dial: it opens a connection or names why it could not.
+
+use crate::config::SourceType;
+use crate::error::{ConnectCause, Result, Said, retry};
+use crate::mssql::{MssqlClient, wire};
+use crate::unreachable::{cause_by_wire, cause_of_socket};
+use tiberius::{Client, Config};
+use tokio::net::TcpStream;
+use tokio_util::compat::TokioAsyncWriteCompatExt;
+
+/// Open TCP to `config`'s address and log in; a failure names the server by `url`.
+pub(crate) async fn dial(config: Config, url: &str) -> Result<MssqlClient> {
+    let failed = |cause, words: String, retry| {
+        let said = Said {
+            words: format!("mssql: {words}"),
+            retry,
+        };
+        crate::source::source_dial_failed(SourceType::Mssql, url, cause, said)
+    };
+    let tcp = TcpStream::connect(config.get_addr()).await.map_err(|e| {
+        let words = format!("TCP connect failed: {e}");
+        failed(cause_by_wire(url, &e), words, retry::classify_driver(&e))
+    })?;
+    tcp.set_nodelay(true).ok();
+    let (wire, lost) = wire::Wire::watch(tcp);
+    Client::connect(config, wire.compat_write())
+        .await
+        .map_err(|e| {
+            let cause = cause_of(url, &e, lost.seen());
+            failed(cause, e.to_string(), retry::classify_driver(&e))
+        })
+}
+
+/// Why the login over an open socket to `url` failed; a socket `lost` on the way gave no answer, whatever the driver made of it.
+fn cause_of(url: &str, e: &tiberius::error::Error, lost: bool) -> ConnectCause {
+    use tiberius::error::Error;
+    if let Error::Server(token) = e {
+        return cause_by_number(token.code());
+    }
+    if lost {
+        return ConnectCause::NoAnswer;
+    }
+    if let Error::Io { kind, .. } = e {
+        return cause_of_socket(url, *kind);
+    }
+    if matches!(e, Error::Tls(_)) {
+        return ConnectCause::TlsFailed;
+    }
+    cause_by_wire(url, e)
+}
+
+/// The cause a server error number names at login: 18xxx refuse the login, 911, 4060 and 4064 the database.
+fn cause_by_number(code: u32) -> ConnectCause {
+    match code {
+        18452 | 18456 | 18470 | 18486 | 18487 | 18488 => ConnectCause::LoginRefused,
+        911 | 4060 | 4064 => ConnectCause::DatabaseUnknown,
+        _ => ConnectCause::Other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ConnectCause::{DatabaseUnknown, LoginRefused, NoAnswer, Other, PortClosed, TlsFailed};
+
+    /// The number of a refused login fixes its cause; a number rivet does not know leaves the cause open.
+    #[test]
+    fn a_number_at_login_names_its_cause() {
+        for (cause, numbers) in [
+            (
+                LoginRefused,
+                &[18452, 18456, 18470, 18486, 18487, 18488][..],
+            ),
+            (DatabaseUnknown, &[911, 4060, 4064]),
+            (Other, &[208, 1205, 17830, 40613]),
+        ] {
+            for code in numbers {
+                assert_eq!(cause_by_number(*code), cause, "{code}");
+            }
+        }
+    }
+
+    /// A failure the driver raises itself is told by its type, and a lost socket gave no answer whatever the driver made of it.
+    #[test]
+    fn a_driver_failure_at_login_names_its_cause() {
+        use tiberius::error::Error;
+        let url = "sqlserver://u:p@127.0.0.1:1/d";
+        let io = |kind| Error::Io {
+            kind,
+            message: String::new(),
+        };
+        let refused = io(std::io::ErrorKind::ConnectionRefused);
+        assert_eq!(cause_of(url, &refused, false), PortClosed);
+        let tls = Error::Tls("x".into());
+        assert_eq!(cause_of(url, &tls, false), TlsFailed);
+        assert_eq!(cause_of(url, &tls, true), NoAnswer);
+        assert_eq!(cause_of(url, &Error::Protocol("x".into()), false), Other);
+    }
+}

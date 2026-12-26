@@ -34,6 +34,7 @@ pub(crate) use rivet_core::facade::test_num;
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_core::facade::types;
+pub(crate) use rivet_core::facade::unreachable;
 pub(crate) use rivet_source::facade::source;
 pub(crate) use rivet_source::facade::source::{
     BatchSink, ExportRequest, Source, StatementDurationTimeout, keyset_keys_primary_first,

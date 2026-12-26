@@ -912,7 +912,7 @@ scenarios:
     mongo: { test: a_server_refusal_quoting_a_resolver_phrase_exits_final_mongo }
 
   - id: unresolvable_host_is_retryable
-    what: "2026-12-08 (seam stop-class): a source host that does not resolve ends the run exit 2 with RIVET_SOURCE_CONNECT_FAILED naming the host; the connect seam marks the failed connect with UnreachableTarget of kind Unresolvable and classify_error reads that marker, never the words of an arbitrary error; SQL Server, MySQL, PostgreSQL and Oracle exited 1 on main for a host that does not resolve, MongoDB exited 2 by its typed DnsResolve"
+    what: "2026-12-08 (seam stop-class): a source host that does not resolve ends the run exit 2 with RIVET_SOURCE_CONNECT_FAILED naming the host; the engine names the cause of the failed connect, HostUnknown, and classify_error reads that cause, never the words of an arbitrary error; SQL Server, MySQL, PostgreSQL and Oracle exited 1 on main for a host that does not resolve, MongoDB exited 2 by its typed DnsResolve"
     postgres: { test: an_unresolvable_source_host_exits_retryable_postgres }
     mysql: { test: an_unresolvable_source_host_exits_retryable_mysql }
     mssql: { test: an_unresolvable_source_host_exits_retryable_mssql }

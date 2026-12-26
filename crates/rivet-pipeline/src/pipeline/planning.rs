@@ -271,14 +271,10 @@ pub fn plan_and_admit(
         {
             Ok(p)
         }
-        Err(cause) => Err(crate::error::coded_over(
-            crate::error::codes::SOURCE_CONNECT_FAILED,
-            format!(
+        Err(cause) => Err(crate::error::recoded(cause, crate::error::codes::PLAN_SOURCE_UNREADABLE, format!(
                 "export '{}' was not admitted: the source could not be reached, so its `columns:` overrides were not checked against the catalog: {cause:#}",
                 export.name
-            ),
-            cause,
-        )),
+            ))),
     })
 }
 
@@ -370,11 +366,8 @@ pub fn plan_run(
         StateStore::open_beside_if_present(config_dir)?
     );
     let mut src = match engines.create_source(&config.source) {
-        Ok(src) => Ok(src),
-        Err(e) if config.source.columns_from_grants() => {
-            return Err(crate::pipeline::attach_connect_hint(e, &config.source));
-        }
-        Err(e) => Err(e),
+        Err(e) if config.source.columns_from_grants() => return Err(e),
+        opened => opened,
     };
     let mut planned = Vec::new();
     for export in &exports {

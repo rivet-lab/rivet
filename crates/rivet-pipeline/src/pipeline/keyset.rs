@@ -25,7 +25,6 @@ use crate::pipeline::chunked;
 use crate::pipeline::commit;
 use crate::pipeline::fan_in;
 use crate::pipeline::frame;
-use crate::pipeline::single;
 use crate::pipeline::summary;
 use crate::pipeline::unit_driver::{PageSpec, commit_page_debris, drive_page};
 use crate::pipeline::{RunSummary, key_space::Axis};
@@ -895,9 +894,7 @@ fn range_source(idle: &chunked::IdleSources, plan: &ResolvedRunPlan) -> Result<B
             return Ok(open);
         }
     }
-    idle.engines
-        .create_source(&plan.source)
-        .map_err(|e| single::attach_connect_hint(e, &plan.source))
+    idle.engines.create_source(&plan.source)
 }
 
 /// Sampled ranges as the worker seeks them: a composite key's lead-column bounds become one-value key tuples.

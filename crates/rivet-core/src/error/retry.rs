@@ -46,7 +46,7 @@ const TRANSIENT_SAME_CONN: RetryClass = RetryClass::Transient {
     needs_reconnect: false,
     extra_delay_ms: 0,
 };
-fn transient(needs_reconnect: bool, extra_delay_ms: u64) -> RetryClass {
+pub(crate) fn transient(needs_reconnect: bool, extra_delay_ms: u64) -> RetryClass {
     RetryClass::Transient {
         needs_reconnect,
         extra_delay_ms,
@@ -130,38 +130,16 @@ pub(crate) fn socket_kind(e: &(dyn std::error::Error + 'static)) -> Option<std::
     .then_some(std::io::ErrorKind::TimedOut)
 }
 
-/// Whether the socket under `err` says nothing listens at the address or no route leads to it.
-pub fn is_address_dead(err: &anyhow::Error) -> bool {
-    use std::io::ErrorKind::{ConnectionRefused, HostUnreachable, NetworkUnreachable};
-    err.chain()
-        .find_map(socket_kind)
-        .is_some_and(|k| matches!(k, ConnectionRefused | HostUnreachable | NetworkUnreachable))
-}
-
-/// The class a typed marker on the error fixes: a deterministic wait or TLS failure is permanent, a server never reached reconnects.
+/// The class a typed marker on the error fixes: a deterministic wait is permanent, a failed connect follows its cause.
 fn classify_marker(err: &anyhow::Error) -> Option<RetryClass> {
     if err
         .downcast_ref::<crate::error::StatementDurationTimeout>()
         .is_some()
         || err.downcast_ref::<crate::error::JobWaitTimeout>().is_some()
-        || err
-            .downcast_ref::<crate::error::TlsHandshakeFailed>()
-            .is_some()
     {
         return Some(PERMANENT);
     }
-    let target = err.downcast_ref::<crate::error::UnreachableTarget>()?;
-    match target.kind() {
-        crate::error::UnreachableKind::Unresolvable
-            if seeded!("unresolvable-host-verdict-dropped", false, true) =>
-        {
-            Some(TRANSIENT_RECONNECT)
-        }
-        crate::error::UnreachableKind::Unresolvable => None,
-        crate::error::UnreachableKind::Refused | crate::error::UnreachableKind::NoAnswer => {
-            Some(TRANSIENT_RECONNECT)
-        }
-    }
+    crate::error::connect_failure(err).map(crate::error::ConnectFailed::retry)
 }
 
 /// The retry class of an error by its types and numbers alone: what a stop kept of its cause, a typed marker, then the first driver, store or socket error in the chain; an error that carries none is permanent.
@@ -856,37 +834,6 @@ mod tests {
         }
     }
 
-    /// An address is dead when the socket's kind says so, on every driver that keeps one, and not when a live peer cut the connection.
-    #[test]
-    fn a_dead_address_is_told_by_the_kind_of_the_socket() {
-        use std::io::ErrorKind as K;
-        let bare = |kind| anyhow::Error::uncoded(std::io::Error::from(kind));
-        let mssql = |kind| {
-            anyhow::Error::uncoded(tiberius::error::Error::Io {
-                kind,
-                message: String::new(),
-            })
-        };
-        let mongo =
-            |kind| anyhow::Error::uncoded(mongodb::error::Error::from(std::io::Error::from(kind)));
-        let mysql = |kind: K| anyhow::Error::uncoded(mysql::Error::IoError(kind.into()));
-        for kind in [
-            K::ConnectionRefused,
-            K::HostUnreachable,
-            K::NetworkUnreachable,
-        ] {
-            for err in [bare(kind), mssql(kind), mongo(kind), mysql(kind)] {
-                assert!(is_address_dead(&err), "{err:#}");
-            }
-        }
-        for kind in [K::ConnectionReset, K::BrokenPipe, K::TimedOut] {
-            for err in [bare(kind), mssql(kind), mongo(kind), mysql(kind)] {
-                assert!(!is_address_dead(&err), "{err:#}");
-            }
-        }
-        assert!(!is_address_dead(&test_anyhow!("connection refused")));
-    }
-
     /// A HTTP request that ran out of its time is retried on the same connection, by the client's own verdict.
     #[test]
     fn a_http_request_past_its_time_is_transient_by_the_clients_verdict() {
@@ -1286,14 +1233,10 @@ mod tests {
     /// Each typed marker alone is permanent, so no operand of the marker chain can be dropped.
     #[test]
     fn each_typed_permanent_marker_alone_is_permanent_through_the_marker_seam() {
-        use crate::error::{JobWaitTimeout, StatementDurationTimeout, TlsHandshakeFailed, codes};
+        use crate::error::{JobWaitTimeout, StatementDurationTimeout};
         let markers = [
             anyhow::Error::uncoded(StatementDurationTimeout::postgres(10)),
             anyhow::Error::uncoded(JobWaitTimeout::bigquery("job_1", 900)),
-            test_anyhow!("handshake").context(TlsHandshakeFailed::new(
-                "tls failed".to_string(),
-                codes::SOURCE_CONNECT_FAILED,
-            )),
         ];
         for marker in &markers {
             assert_eq!(classify_marker(marker), Some(PERMANENT), "{marker:#}");

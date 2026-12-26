@@ -68,7 +68,7 @@ fn pg_cdc_tls_failure_is_not_buried_behind_the_setup_hint() {
     assert_eq!(
         error_line(&stderr),
         format!(
-            "Error: {}: error performing TLS handshake: server does not support TLS",
+            "Error: {} (driver: error performing TLS handshake: server does not support TLS)",
             tls_verdict("127.0.0.1:5434")
         )
     );
@@ -77,9 +77,10 @@ fn pg_cdc_tls_failure_is_not_buried_behind_the_setup_hint() {
 /// The coded TLS refusal naming the address dialled — batch and CDC share one dial, so both name it.
 fn tls_verdict(at: &str) -> String {
     format!(
-        "[RIVET_SOURCE_CONNECT_FAILED] TLS handshake with {at} failed — the server does not speak \
-         TLS or its certificate is not trusted: set `tls.ca_file` for a private CA, or `tls.mode: disable` if the server \
-         has no TLS (trusted networks only); retrying will not help"
+        "[RIVET_SOURCE_CONNECT_FAILED] TLS handshake with {at} failed: the server does not speak \
+         TLS or its certificate is not trusted \u{2014} set `tls.ca_file: /path/to/ca-bundle.pem` if \
+         your DB uses a private CA, or `tls.mode: require` to encrypt without verifying the \
+         certificate; if the server has no TLS at all, `tls.mode: disable` (trusted networks only)"
     )
 }
 
@@ -95,7 +96,7 @@ fn mysql_cdc_tls_failure_is_not_buried_behind_the_setup_hint() {
     let line = error_line(&stderr);
     assert!(
         line.starts_with(&format!(
-            "Error: {}: TlsError {{ ",
+            "Error: {} (driver: TlsError {{ ",
             tls_verdict("127.0.0.1:3307")
         )),
         "{line}"
