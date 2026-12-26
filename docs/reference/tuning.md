@@ -25,13 +25,13 @@ exports:
   - name: small_table
     query: "SELECT * FROM users"
     format: parquet
-    destination: { type: local, path: ./out }
+    destination: { type: local, path: "./out/{export}" }
     # inherits global tuning (balanced, batch_size=10000)
 
   - name: huge_table
     query: "SELECT * FROM events"
     format: parquet
-    destination: { type: local, path: ./out }
+    destination: { type: local, path: "./out/{export}" }
     tuning:
       profile: safe                 # override for this export only
       batch_size: 2000

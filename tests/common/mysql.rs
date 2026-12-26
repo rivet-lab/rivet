@@ -257,3 +257,40 @@ pub fn mysql_catalog_says_rows(table: &str, rows: u64) {
     root.query_drop(format!("FLUSH TABLE rivet.{table}"))
         .expect("reload the statistics");
 }
+
+/// One row of `SHOW BINLOG EVENTS`.
+pub struct BinlogEvent {
+    pub at: u64,
+    pub kind: String,
+    pub end: u64,
+    pub info: Vec<u8>,
+}
+
+/// The events of the binlog `file` from `from` on, asked again while the server meets a half-written one of another session (1220).
+pub fn mysql_binlog_events(
+    c: &mut impl mysql::prelude::Queryable,
+    file: &str,
+    from: u64,
+) -> Vec<BinlogEvent> {
+    let sql = format!("SHOW BINLOG EVENTS IN '{file}' FROM {from}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let read = c.query_map(
+            &sql,
+            |(_, at, kind, _, end, info): (Vec<u8>, u64, Vec<u8>, u64, u64, Vec<u8>)| BinlogEvent {
+                at,
+                kind: String::from_utf8_lossy(&kind).into_owned(),
+                end,
+                info,
+            },
+        );
+        match read {
+            Err(mysql::Error::MySqlError(e))
+                if e.code == 1220 && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            read => return read.expect("SHOW BINLOG EVENTS"),
+        }
+    }
+}

@@ -175,7 +175,7 @@ grep -E '"password":\s*"[^"]+"' plan_events.json || echo "✅ no plaintext passw
 ../target/release/rivet apply plan_events.json
 ```
 
-Expected: `40000 rows, success`, a Parquet in `out/`, and `last_cursor` advanced.
+Expected: `40000 rows, success`, a Parquet in `out/events/`, and `last_cursor` advanced.
 
 ---
 
@@ -217,7 +217,7 @@ The synthetic `_rivet_coalesced_cursor` column never reaches the Parquet file (A
 # Peek at Parquet schema — no _rivet_coalesced_cursor column.
 python3 - <<'PY'
 import pyarrow.parquet as pq, glob
-fn = sorted(glob.glob('out/logs_archive_*.parquet'))[-1]
+fn = sorted(glob.glob('out/logs_archive/logs_archive_*.parquet'))[-1]
 print(pq.read_schema(fn))
 PY
 ```
