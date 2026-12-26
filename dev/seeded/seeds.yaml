@@ -1198,6 +1198,30 @@ seeds:
         cells:
           - "lib:a_repair_beside_a_live_run_is_refused_before_it_touches_anything"
 
+  - name: repair-completes-a-chunk-the-manifest-does-not-name
+    class: "a command records its work as done in the state before the manifest names it: `rivet repair --execute` marked the chunk repaired and then failed to update `manifest.json`, so `reconcile` and a second `repair` found nothing while the manifest kept the old rows"
+    history: "2026-12-26 - row of #1093 reproduced on main 5ad186a with an unwritable manifest.json: reconcile exit 0 and repair `nothing to repair` over a manifest of 45 rows for 44 in the source"
+    scope: source
+    switch: repair-completes-a-chunk-the-manifest-does-not-name
+    engines:
+      postgres:
+        cells:
+          - a_repair_the_manifest_does_not_name_is_still_owed_postgres
+      mysql:
+        cells:
+          - a_repair_the_manifest_does_not_name_is_still_owed_mysql
+      mssql:
+        cells:
+          - a_repair_the_manifest_does_not_name_is_still_owed_mssql
+      oracle:
+        cells:
+          - a_repair_the_manifest_does_not_name_is_still_owed_oracle
+      mongo:
+        na: "a MongoDB export has no range-chunk checkpoint to repair"
+      lib:
+        cells:
+          - "lib:a_chunk_is_repaired_only_once_the_manifest_names_its_part"
+
   - name: chunk-run-resumed-by-another-source
     class: an interrupted range-chunk run is looked up by export name alone and resumed by a same-named export of another source
     history: "2026-10-06 - config A crashed after chunk 0, same-named config B of another database ran: exit 0, 'resuming it', 1000 of 5000 rows (v0.31.0)"
