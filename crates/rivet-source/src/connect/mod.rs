@@ -226,6 +226,7 @@ mod connect_error_tests {
             "{seen:#}"
         );
         assert_eq!(classify_error(&seen), raw, "{seen:#}");
+        assert!(format!("{seen:#}").contains(&url), "{seen:#}");
     }
 
     /// What the connect seam says of a dial of `url` whose socket failed with `kind`.
