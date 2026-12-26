@@ -212,7 +212,7 @@ impl StateStore {
 }
 
 /// The `FileRecord` projection, written once for both backends.
-fn file_record(r: &super::row::StateRow<'_>) -> FileRecord {
+fn file_record(r: &crate::state::row::StateRow<'_>) -> FileRecord {
     FileRecord {
         run_id: r.text(0),
         export_name: r.text(1),

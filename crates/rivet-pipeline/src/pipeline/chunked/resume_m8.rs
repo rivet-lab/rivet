@@ -388,7 +388,7 @@ pub(crate) fn apply_m8_resume_decisions(
             ResumeDecision::Skip => {
                 stats.skipped += 1;
                 if let Some(p) = manifest_part_by_path.get(path.as_str()) {
-                    super::super::commit::adopt_part(summary, (*p).clone())?;
+                    crate::pipeline::commit::adopt_part(summary, (*p).clone())?;
                 }
             }
             ResumeDecision::Rewrite => {
