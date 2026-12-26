@@ -30,14 +30,13 @@ pub fn run_binary() {
         let code = crate::error::error_code(&e);
         if json_errors {
             let mut obj = serde_json::json!({ "error": msg, "exit_class": exit_class });
-            if let Some(c) = code {
-                obj["code"] = serde_json::Value::String(c.to_string());
+            if let (Some(c), Some(fields)) = (code, obj.as_object_mut()) {
+                fields.insert("code".to_string(), serde_json::json!(c));
             }
             eprintln!("{obj}");
-        } else if let Some(c) = code {
-            eprintln!("Error: [{c}] {msg}");
         } else {
-            eprintln!("Error: {msg}");
+            let line = crate::redact::sanitize_terminal(&crate::redact::coded_line(&e));
+            eprintln!("Error: {line}");
         }
         std::process::exit(exit_class);
     }

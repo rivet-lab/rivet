@@ -38,7 +38,7 @@ impl<'a> Tok<'a> {
                 true
             ) =>
             {
-                let inner = &raw[1..raw.len() - 1];
+                let inner = raw.strip_prefix(*quote)?.strip_suffix(*quote)?;
                 Some(inner.replace(&format!("{quote}{quote}"), &quote.to_string()))
             }
             _ => None,
@@ -90,8 +90,8 @@ fn quote_end(sql: &str, start: usize, quote: char, mode: SqlMode) -> (usize, boo
     #[expect(clippy::as_conversions)]
     let (b, q, escapes) = (sql.as_bytes(), quote as u8, mode.escapes_in(quote));
     let mut j = start + 1;
-    while j < b.len() {
-        match b[j] {
+    while let Some(&byte) = b.get(j) {
+        match byte {
             b'\\' if escapes => j += 2,
             c if c == q && b.get(j + 1) == Some(&q) => j += 2,
             c if c == q => return (j + 1, true),
@@ -124,18 +124,22 @@ pub(super) fn tokens(sql: &str, mode: SqlMode) -> Vec<Tok<'_>> {
     let b = sql.as_bytes();
     let (mut out, mut i, mut executable) = (Vec::new(), 0usize, 0usize);
     while let Some(c) = char_at(sql, i) {
-        let rest = &sql[i..];
-        let line_end = |from: usize| sql[from..].find('\n').map_or(sql.len(), |n| from + n);
+        let rest = sql.get(i..).unwrap_or_default();
+        let line_end = |from: usize| {
+            let tail = sql.get(from..).unwrap_or_default();
+            tail.find('\n').map_or(sql.len(), |n| from + n)
+        };
         if c.is_whitespace() {
             let n = rest
                 .find(|ch: char| !ch.is_whitespace())
                 .unwrap_or(rest.len());
-            out.push(Tok::Blank(&rest[..n]));
+            out.push(Tok::Blank(rest.get(..n).unwrap_or(rest)));
             i += n;
         } else if rest.starts_with("/*!") {
             executable += 1;
-            let digits = b[i + 3..]
+            let digits = b
                 .iter()
+                .skip(i + 3)
                 .take(VERSION_DIGITS)
                 .take_while(|d| d.is_ascii_digit())
                 .count();
@@ -155,13 +159,13 @@ pub(super) fn tokens(sql: &str, mode: SqlMode) -> Vec<Tok<'_>> {
             let (end, closed) = quote_end(sql, i, c, mode);
             out.push(Tok::Quoted {
                 quote: c,
-                raw: &sql[i..end],
+                raw: sql.get(i..end).unwrap_or(rest),
                 closed,
             });
             i = end;
         } else if word_char(c) {
             let n = rest.find(|ch: char| !word_char(ch)).unwrap_or(rest.len());
-            out.push(Tok::Word(&rest[..n]));
+            out.push(Tok::Word(rest.get(..n).unwrap_or(rest)));
             i += n;
         } else {
             out.push(Tok::Punct(c));

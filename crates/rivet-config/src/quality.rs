@@ -619,11 +619,13 @@ mod tests {
     #[test]
     fn a_typed_integrity_stop_is_never_retried_even_if_its_text_says_timeout() {
         use crate::error::retry::{Attempt, classify_error, should_retry};
-        let err: anyhow::Error = crate::error::DataIntegrityError::new(failure_message(
-            "session_timeouts",
-            &["column 'timeout_ms': 3 duplicate values"],
-        ))
-        .into();
+        let err = crate::error::coded(
+            crate::error::codes::RUN_QUALITY_FAILED,
+            failure_message(
+                "session_timeouts",
+                &["column 'timeout_ms': 3 duplicate values"],
+            ),
+        );
         assert!(!classify_error(&err).is_transient());
         assert!(!should_retry(Attempt {
             attempt: 0,

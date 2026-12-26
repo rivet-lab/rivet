@@ -35,6 +35,8 @@ pub struct TcpForward {
 struct Answers {
     pass: AtomicUsize,
     held: AtomicBool,
+    /// The bytes after which the connection is closed.
+    budget: AtomicUsize,
 }
 
 impl Answers {
@@ -48,6 +50,18 @@ impl Answers {
 }
 
 impl TcpForward {
+    /// Close each connection once the server has sent `bytes` on it.
+    pub fn cut_after(&self, bytes: u64) {
+        self.answers
+            .budget
+            .store(usize::try_from(bytes).expect("a byte budget"), SeqCst);
+    }
+
+    /// Relay without a budget again.
+    pub fn lift(&self) {
+        self.answers.budget.store(usize::MAX, SeqCst);
+    }
+
     /// `url` with its `host:port` replaced by this forwarder's address.
     pub fn respell(&self, url: &str) -> String {
         let (scheme, rest) = url.split_once("://").expect("a URL with a scheme");
@@ -76,6 +90,7 @@ impl TcpForward {
         let answers = Arc::new(Answers {
             pass: AtomicUsize::new(usize::MAX),
             held: AtomicBool::new(false),
+            budget: AtomicUsize::new(usize::MAX),
         });
         let gate = answers.clone();
         std::thread::spawn(move || {
@@ -145,7 +160,7 @@ impl Drop for TcpForward {
     }
 }
 
-/// Copy `from` into `to` on its own thread as `gate` lets it, recording what it carries into `tap`, then close both directions.
+/// Copy `from` into `to` on its own thread as `gate` lets it, recording what it carries into `tap`, then close both directions; past the gate's budget the rest is dropped and the connection closed.
 fn relay(
     mut from: TcpStream,
     mut to: TcpStream,
@@ -156,6 +171,11 @@ fn relay(
         let mut buf = [0u8; 16384];
         let mut carried = 0;
         while let Ok(n) = std::io::Read::read(&mut from, &mut buf) {
+            let left = gate.as_ref().map_or(usize::MAX, |g| g.budget.load(SeqCst));
+            if n > left.saturating_sub(carried) {
+                let _ = std::io::Write::write_all(&mut to, &buf[..left.saturating_sub(carried)]);
+                break;
+            }
             carried += n;
             if let Some(gate) = &gate {
                 gate.wait_for(carried);

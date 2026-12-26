@@ -12,18 +12,15 @@ name = "rivet_source"
 path = "src/lib.rs"
 
 [dependencies]
-anyhow = "1"
+anyhow = { workspace = true }
 arrow = { version = "=59.0.0", features = ["canonical_extension_types", "chrono-tz"] }
 arrow-schema = { version = "=59.0.0", features = ["canonical_extension_types"] }
-bigdecimal = "0.4"
-byteorder = "1"
 chrono = { version = "0.4", features = ["serde"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"], optional = true }
 libc = "0.2"
 log = "0.4"
 mysql = { version = "28.0.4", default-features = false, features = ["minimal", "native-tls", "binlog"] }
 parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "arrow_canonical_extension_types"] }
-postgres-types = { version = "0.2", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
 rivet-config = { workspace = true }
 rivet-core = { workspace = true }
 rivet-env = { workspace = true }

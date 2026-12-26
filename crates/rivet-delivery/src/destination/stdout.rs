@@ -1,3 +1,5 @@
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::io::Write;
 use std::path::Path;
 
@@ -13,11 +15,11 @@ impl StdoutDestination {
 
 impl super::Destination for StdoutDestination {
     fn write(&self, local_path: &Path, _remote_key: &str) -> Result<super::WriteOutcome> {
-        let mut src = std::fs::File::open(local_path)?;
+        let mut src = std::fs::File::open(local_path).or_code(&codes::DEST_REQUEST_FAILED)?;
         let stdout = std::io::stdout();
         let mut handle = stdout.lock();
-        std::io::copy(&mut src, &mut handle)?;
-        handle.flush()?;
+        std::io::copy(&mut src, &mut handle).or_code(&codes::DEST_REQUEST_FAILED)?;
+        handle.flush().or_code(&codes::DEST_REQUEST_FAILED)?;
         Ok(super::WriteOutcome::opaque())
     }
 

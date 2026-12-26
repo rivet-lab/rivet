@@ -4087,7 +4087,6 @@ dependencies = [
 name = "rivet-cli"
 version = "0.34.0"
 dependencies = [
- "anyhow",
  "arrow",
  "arrow-schema",
  "atoi 3.1.1",
@@ -4117,6 +4116,7 @@ dependencies = [
  "rivet-cli-core",
  "rivet-cli-delivery",
  "rivet-cli-env",
+ "rivet-cli-error",
  "rivet-cli-load",
  "rivet-cli-load-bigquery",
  "rivet-cli-load-clickhouse",
@@ -4153,7 +4153,6 @@ dependencies = [
 name = "rivet-cli-config"
 version = "0.34.0"
 dependencies = [
- "anyhow",
  "arrow",
  "base64 0.23.1",
  "chrono",
@@ -4168,6 +4167,7 @@ dependencies = [
  "reqwest",
  "rivet-cli-core",
  "rivet-cli-env",
+ "rivet-cli-error",
  "schemars",
  "serde",
  "serde_json",
@@ -4182,7 +4182,6 @@ name = "rivet-cli-core"
 version = "0.34.0"
 dependencies = [
  "aho-corasick",
- "anyhow",
  "arrow",
  "arrow-schema",
  "atoi 3.1.1",
@@ -4203,6 +4202,7 @@ dependencies = [
  "reqsign",
  "reqwest",
  "rivet-cli-env",
+ "rivet-cli-error",
  "rsa",
  "rustix",
  "rustls",
@@ -4221,7 +4221,6 @@ dependencies = [
 name = "rivet-cli-delivery"
 version = "0.34.0"
 dependencies = [
- "anyhow",
  "arrow",
  "bytes",
  "chrono",
@@ -4238,6 +4237,7 @@ dependencies = [
  "rivet-cli-config",
  "rivet-cli-core",
  "rivet-cli-env",
+ "rivet-cli-error",
  "rivet-cli-state",
  "serde",
  "serde_json",
@@ -4253,10 +4253,16 @@ name = "rivet-cli-env"
 version = "0.34.0"
 
 [[package]]
-name = "rivet-cli-load"
+name = "rivet-cli-error"
 version = "0.34.0"
 dependencies = [
  "anyhow",
+]
+
+[[package]]
+name = "rivet-cli-load"
+version = "0.34.0"
+dependencies = [
  "arrow",
  "bytes",
  "chrono",
@@ -4265,6 +4271,7 @@ dependencies = [
  "rivet-cli-config",
  "rivet-cli-core",
  "rivet-cli-delivery",
+ "rivet-cli-error",
  "rivet-cli-source",
  "rivet-cli-state",
  "serde",
@@ -4277,13 +4284,13 @@ dependencies = [
 name = "rivet-cli-load-bigquery"
 version = "0.34.0"
 dependencies = [
- "anyhow",
  "chrono",
  "log",
  "reqwest",
  "rivet-cli-config",
  "rivet-cli-core",
  "rivet-cli-env",
+ "rivet-cli-error",
  "rivet-cli-load",
  "serde_json",
  "serde_yaml_ng",
@@ -4294,7 +4301,6 @@ dependencies = [
 name = "rivet-cli-load-clickhouse"
 version = "0.34.0"
 dependencies = [
- "anyhow",
  "arrow",
  "base64 0.23.1",
  "bytes",
@@ -4304,6 +4310,7 @@ dependencies = [
  "rivet-cli-config",
  "rivet-cli-core",
  "rivet-cli-env",
+ "rivet-cli-error",
  "rivet-cli-load",
  "rivet-cli-source",
  "serde_yaml_ng",
@@ -4314,7 +4321,6 @@ dependencies = [
 name = "rivet-cli-load-snowflake"
 version = "0.34.0"
 dependencies = [
- "anyhow",
  "base64 0.23.1",
  "jsonwebtoken",
  "rand 0.10.5",
@@ -4322,6 +4328,7 @@ dependencies = [
  "rivet-cli-config",
  "rivet-cli-core",
  "rivet-cli-env",
+ "rivet-cli-error",
  "rivet-cli-load",
  "rsa",
  "serde",
@@ -4334,7 +4341,6 @@ dependencies = [
 name = "rivet-cli-pipeline"
 version = "0.34.0"
 dependencies = [
- "anyhow",
  "arrow",
  "arrow-schema",
  "base64 0.23.1",
@@ -4354,6 +4360,7 @@ dependencies = [
  "rivet-cli-core",
  "rivet-cli-delivery",
  "rivet-cli-env",
+ "rivet-cli-error",
  "rivet-cli-load",
  "rivet-cli-plan",
  "rivet-cli-source",
@@ -4371,7 +4378,6 @@ dependencies = [
 name = "rivet-cli-plan"
 version = "0.34.0"
 dependencies = [
- "anyhow",
  "arrow",
  "chrono",
  "log",
@@ -4381,6 +4387,7 @@ dependencies = [
  "rivet-cli-config",
  "rivet-cli-core",
  "rivet-cli-delivery",
+ "rivet-cli-error",
  "rivet-cli-load",
  "rivet-cli-source",
  "rivet-cli-state",
@@ -4395,23 +4402,20 @@ dependencies = [
 name = "rivet-cli-source"
 version = "0.34.0"
 dependencies = [
- "anyhow",
  "arrow",
  "arrow-schema",
- "bigdecimal",
- "byteorder",
  "chrono",
  "flate2",
  "libc",
  "log",
  "mysql",
  "parquet",
- "postgres-types",
  "proptest",
  "reqwest",
  "rivet-cli-config",
  "rivet-cli-core",
  "rivet-cli-env",
+ "rivet-cli-error",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -4424,13 +4428,13 @@ dependencies = [
 name = "rivet-cli-source-mongo"
 version = "0.34.0"
 dependencies = [
- "anyhow",
  "arrow",
  "futures-util",
  "log",
  "mongodb",
  "rivet-cli-config",
  "rivet-cli-core",
+ "rivet-cli-error",
  "rivet-cli-source",
  "serde_json",
  "tempfile",
@@ -4441,7 +4445,6 @@ dependencies = [
 name = "rivet-cli-source-mssql"
 version = "0.34.0"
 dependencies = [
- "anyhow",
  "arrow",
  "bigdecimal",
  "chrono",
@@ -4449,6 +4452,7 @@ dependencies = [
  "log",
  "rivet-cli-config",
  "rivet-cli-core",
+ "rivet-cli-error",
  "rivet-cli-source",
  "serde_json",
  "serde_yaml_ng",
@@ -4462,7 +4466,6 @@ dependencies = [
 name = "rivet-cli-source-mysql"
 version = "0.34.0"
 dependencies = [
- "anyhow",
  "arrow",
  "bigdecimal",
  "chrono",
@@ -4471,6 +4474,7 @@ dependencies = [
  "mysql_common",
  "rivet-cli-config",
  "rivet-cli-core",
+ "rivet-cli-error",
  "rivet-cli-source",
  "serde",
  "serde_json",
@@ -4483,7 +4487,6 @@ dependencies = [
 name = "rivet-cli-source-oracle"
 version = "0.34.0"
 dependencies = [
- "anyhow",
  "arrow",
  "chrono",
  "log",
@@ -4491,6 +4494,7 @@ dependencies = [
  "proptest",
  "rivet-cli-config",
  "rivet-cli-core",
+ "rivet-cli-error",
  "rivet-cli-source",
  "rustls",
  "serde_json",
@@ -4502,9 +4506,9 @@ dependencies = [
 name = "rivet-cli-source-pg"
 version = "0.34.0"
 dependencies = [
- "anyhow",
  "arrow",
  "bigdecimal",
+ "byteorder",
  "chrono",
  "log",
  "postgres",
@@ -4514,6 +4518,7 @@ dependencies = [
  "rivet-cli-config",
  "rivet-cli-core",
  "rivet-cli-env",
+ "rivet-cli-error",
  "rivet-cli-source",
  "serde_json",
  "simdutf8",
@@ -4526,7 +4531,6 @@ dependencies = [
 name = "rivet-cli-state"
 version = "0.34.0"
 dependencies = [
- "anyhow",
  "arrow",
  "chrono",
  "libc",
@@ -4536,6 +4540,7 @@ dependencies = [
  "rivet-cli-config",
  "rivet-cli-core",
  "rivet-cli-env",
+ "rivet-cli-error",
  "rusqlite",
  "serde",
  "serde_json",

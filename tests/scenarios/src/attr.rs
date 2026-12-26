@@ -410,7 +410,7 @@ pub struct Decl {
 pub fn owes_a_row(matrix: Matrix, code: Code) -> bool {
     match code.kind {
         ErrorKind::Refusal => matches!(matrix, Matrix::FailLoud | Matrix::Sabotage),
-        ErrorKind::Integrity | ErrorKind::Internal => matrix == Matrix::FailLoud,
+        ErrorKind::Integrity | ErrorKind::Drift | ErrorKind::Internal => matrix == Matrix::FailLoud,
         ErrorKind::Busy => matrix == Matrix::Sabotage,
         ErrorKind::Usage | ErrorKind::Environment(_) | ErrorKind::Transient => false,
     }
@@ -781,6 +781,9 @@ const CHUNKED_AND_INCREMENTAL: &[Capability] = &[
     Capability::Mode(ExportMode::Chunked),
     Capability::Mode(ExportMode::Incremental),
 ];
+
+/// What a row over a time window needs.
+const TIME_WINDOW: &[Capability] = &[Capability::Mode(ExportMode::TimeWindow)];
 
 /// What a row that switches from a time window to a cursor needs.
 const TIME_WINDOW_AND_INCREMENTAL: &[Capability] = &[
@@ -1607,6 +1610,46 @@ define_scenarios! {
             file: "tests/live/live_load_missing_part.rs",
             body: "a_chunked_load_over_a_short_part",
             stem: "refusal_load_short_part_chunked",
+        }),
+    };
+    RunQualityFailed => {
+        matrix: FailLoud,
+        id: "run_quality_failed",
+        what: "RIVET_RUN_QUALITY_FAILED: an export under its `quality: row_count_min` exits 3 and publishes no `_SUCCESS`",
+        codes: &[codes::RUN_QUALITY_FAILED],
+        body: Body::External(External {
+            file: "tests/live/sec_exit_codes.rs",
+            test: "quality_gate_failure_exits_data_integrity_3",
+        }),
+    };
+    RunReconcileMismatch => {
+        matrix: FailLoud,
+        id: "run_reconcile_mismatch",
+        what: "RIVET_RUN_RECONCILE_MISMATCH: `rivet reconcile` over a source that lost a row since the export exits 3",
+        codes: &[codes::RUN_RECONCILE_MISMATCH],
+        body: Body::External(External {
+            file: "tests/live/sec_exit_codes.rs",
+            test: "reconcile_mismatch_exits_data_integrity_3",
+        }),
+    };
+    RunRetryWouldDuplicate => {
+        matrix: FailLoud,
+        id: "run_retry_would_duplicate",
+        what: "RIVET_RUN_RETRY_WOULD_DUPLICATE: a transient failure after parts were written, in a mode that cannot tell which rows it delivered, is not retried",
+        codes: &[codes::RUN_RETRY_WOULD_DUPLICATE],
+        body: Body::External(External {
+            file: "crates/rivet-pipeline/src/pipeline/single.rs",
+            test: "duplicate_guard_is_typed_data_integrity_exit_3",
+        }),
+    };
+    RunSchemaDrift => {
+        matrix: FailLoud,
+        id: "run_schema_drift",
+        what: "RIVET_RUN_SCHEMA_DRIFT: a column retyped at the source since the stored baseline exits 4 under `on_schema_drift: fail`",
+        codes: &[codes::RUN_SCHEMA_DRIFT],
+        body: Body::External(External {
+            file: "crates/rivet-pipeline/src/pipeline/schema_drift.rs",
+            test: "the_chunked_gate_judges_the_catalog_mappings_against_the_stored_baseline",
         }),
     };
     RefusalPlanArtifactStale => {
@@ -7886,28 +7929,12 @@ define_scenarios! {
     ResilienceSourceConnectionCutMidRowRetried => {
         matrix: Resilience,
         id: "source_connection_cut_mid_row_retried",
-        what: "a source connection cut while a row is being read is retried on a fresh connection and the export delivers every source row exactly once",
+        what: "a source connection cut while the rows are being read is retried on a fresh connection and the export delivers every source row exactly once",
         codes: &[],
-        gaps: &[
-            (
-                SourceType::Mssql,
-                "no live cut cell yet: the SQL Server source lifts a tiberius streaming error into text (crates/rivet-source-mssql/src/mssql/mod.rs, SOURCE_QUERY_FAILED), so a peer closing the socket inside a token reads 'bytes remaining on stream' and the retry classifier has no type to read; not reproduced live on 2026-11-06",
-            ),
-            (
-                SourceType::Mongo,
-                "graded under a name this row does not read: mongo_export_recovers_after_mid_stream_connection_cut_with_retries (tests/live/live_mongo_retry_and_faults.rs) cuts a MongoDB reply and requires a retry and every document once",
-            ),
-            (
-                SourceType::Oracle,
-                "no live mid-stream cut cell: the Oracle source lifts oracledb errors into text read by is_oracle_lost_session; not reproduced live on 2026-11-06",
-            ),
-        ],
-        body: Body::ExternalSourceFirst(ExternalPerSource {
-            files: &[
-                "tests/live/live_retry_and_faults.rs",
-                "tests/live/live_mysql_retry_and_faults.rs",
-            ],
-            stem: "export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once",
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cut_mid_read.rs",
+            body: "a_connection_cut_mid_read_is_retried",
+            stem: "a_connection_cut_mid_read_is_retried",
         }),
     };
     ResiliencePausedRunReadsOn => {
@@ -8521,6 +8548,82 @@ define_scenarios! {
         codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
         needs: CDC_LOADED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_replicated_database.rs", body: "a_stream_load_over_a_log_on_one_replica", stem: "a_stream_load_over_a_log_on_one_replica" }),
+    };
+    SabotageFirstLedgerRowLostFull => {
+        matrix: Sabotage,
+        id: "first_ledger_row_lost__full",
+        what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: the first load of a full export landed, its ledger row was lost and `cleanup_source` is on; the staged files stay, two loads of the next run are refused, exit 5, naming the load that is not recorded as finished, another run leaves the refusal, and the leftovers dropped, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "a_full_load_whose_first_ledger_row_was_lost", stem: "a_full_load_whose_first_ledger_row_was_lost" }),
+    };
+    SabotageFirstLedgerRowLostIncremental => {
+        matrix: Sabotage,
+        id: "first_ledger_row_lost__incremental",
+        what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: the first load of an incremental export landed, its ledger row was lost and `cleanup_source` is on; the staged files stay, two loads of the next run are refused, exit 5, naming the load that is not recorded as finished, another run leaves the refusal, and the leftovers dropped, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "an_incremental_load_whose_first_ledger_row_was_lost", stem: "an_incremental_load_whose_first_ledger_row_was_lost" }),
+    };
+    SabotageFirstLedgerRowLostKeysetIncremental => {
+        matrix: Sabotage,
+        id: "first_ledger_row_lost__keyset_incremental",
+        what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: the first load of a `keyset_incremental` export landed, its ledger row was lost and `cleanup_source` is on; the staged files stay, two loads of the next run are refused, exit 5, naming the load that is not recorded as finished, another run leaves the refusal, and the leftovers dropped, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "a_keyset_incremental_load_whose_first_ledger_row_was_lost", stem: "a_keyset_incremental_load_whose_first_ledger_row_was_lost" }),
+    };
+    SabotageFirstLedgerRowLostResume => {
+        matrix: Sabotage,
+        id: "first_ledger_row_lost__resume",
+        what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: the first load of a MongoDB `resume: true` export landed, its ledger row was lost and `cleanup_source` is on; the staged files stay, two loads of the next run are refused, exit 5, naming the load that is not recorded as finished, another run leaves the refusal, and the leftovers dropped, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS],
+        body: Body::External(External { file: "tests/live/live_load_lost_ledger_row.rs", test: "a_resume_load_whose_first_ledger_row_was_lost" }),
+    };
+    SabotageFirstLedgerRowLostCdc => {
+        matrix: Sabotage,
+        id: "first_ledger_row_lost__cdc",
+        what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: the first load of a change stream landed, its ledger row was lost and `cleanup_source` is on; the staged files stay, two loads of the next run are refused, exit 5, naming the load that is not recorded as finished, another run leaves the refusal, and the leftovers dropped, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS],
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "a_stream_load_whose_first_ledger_row_was_lost", stem: "a_stream_load_whose_first_ledger_row_was_lost" }),
+    };
+    SabotageLaterLedgerRowLostFull => {
+        matrix: Sabotage,
+        id: "later_ledger_row_lost__full",
+        what: "the third load of a full export into ClickHouse landed, its ledger row was lost and `cleanup_source` is on: the staged files stay and the next load delivers them again, every row served once",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "a_full_load_whose_later_ledger_row_was_lost", stem: "a_full_load_whose_later_ledger_row_was_lost" }),
+    };
+    SabotageLaterLedgerRowLostIncremental => {
+        matrix: Sabotage,
+        id: "later_ledger_row_lost__incremental",
+        what: "the third load of an incremental export into ClickHouse landed, its ledger row was lost and `cleanup_source` is on: the staged files stay and the next load delivers them again, every row served once",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "an_incremental_load_whose_later_ledger_row_was_lost", stem: "an_incremental_load_whose_later_ledger_row_was_lost" }),
+    };
+    SabotageLaterLedgerRowLostKeysetIncremental => {
+        matrix: Sabotage,
+        id: "later_ledger_row_lost__keyset_incremental",
+        what: "the third load of a `keyset_incremental` export into ClickHouse landed, its ledger row was lost and `cleanup_source` is on: the staged files stay and the next load delivers them again, every row served once",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "a_keyset_incremental_load_whose_later_ledger_row_was_lost", stem: "a_keyset_incremental_load_whose_later_ledger_row_was_lost" }),
+    };
+    SabotageLaterLedgerRowLostResume => {
+        matrix: Sabotage,
+        id: "later_ledger_row_lost__resume",
+        what: "the third load of a MongoDB `resume: true` export into ClickHouse landed, its ledger row was lost and `cleanup_source` is on: the staged files stay and the next load delivers them again, every row served once",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_load_lost_ledger_row.rs", test: "a_resume_load_whose_later_ledger_row_was_lost" }),
+    };
+    SabotageLaterLedgerRowLostCdc => {
+        matrix: Sabotage,
+        id: "later_ledger_row_lost__cdc",
+        what: "the third load of a change stream into ClickHouse landed, its ledger row was lost and `cleanup_source` is on: the staged files stay and the next load delivers them again, every row served once",
+        codes: &[],
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "a_stream_load_whose_later_ledger_row_was_lost", stem: "a_stream_load_whose_later_ledger_row_was_lost" }),
     };
     SabotageRefusalLoadTargetNotRivets => {
         matrix: Sabotage,
@@ -9767,6 +9870,21 @@ define_scenarios! {
         codes: &[],
         needs: CHUNKED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers", stem: "a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers" }),
+    };
+    SabotageDeadRunClosedByTheOperator => {
+        matrix: Sabotage,
+        id: "dead_run_closed_by_the_operator",
+        what: "a `mode: full` run dies with parts published and `rivet state finish-run` closes its row: the next full run still removes those parts, and the destination holds the source once",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/property_no_debris_after_stop_published.rs", body: "a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run", stem: "a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run" }),
+    };
+    SabotageDeadRunClosedByATimeWindowRun => {
+        matrix: Sabotage,
+        id: "dead_run_closed_by_a_time_window_run",
+        what: "a `mode: full` run dies with parts published and a `mode: time_window` run of the export, which keeps them, closes its row: the next full run still removes those parts and keeps the delivery of the window",
+        codes: &[],
+        needs: TIME_WINDOW,
+        body: Body::LiveSource(LiveBody { file: "tests/live/property_no_debris_after_stop_published.rs", body: "a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run", stem: "a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run" }),
     };
     SabotageSigkillCdcStream => {
         matrix: Sabotage,

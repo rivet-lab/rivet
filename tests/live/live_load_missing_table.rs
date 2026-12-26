@@ -48,7 +48,7 @@ impl Served {
     }
 
     /// A `keyset_incremental` export of `kind` in pages of half a round, read by `parallel` workers.
-    fn keyset_export(kind: SourceType, parallel: &str) -> Option<Served> {
+    pub(crate) fn keyset_export(kind: SourceType, parallel: &str) -> Option<Served> {
         let lines = [
             "chunk_by_key: id",
             "chunk_size: 10",

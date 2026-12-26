@@ -1,6 +1,8 @@
 //! MySQL CDC adapter — binlog ROW stream → canonical [`cdc::ChangeEvent`].
 #![allow(dead_code)]
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::path::Path;
@@ -110,12 +112,20 @@ fn cached_table_map(
     (std::sync::Arc::new(tme), names, labels, types)
 }
 
-/// The entries of `all` at the positions `keep`; every one when there is no projection.
-fn kept_of(all: std::sync::Arc<[String]>, keep: Option<&[usize]>) -> std::sync::Arc<[String]> {
-    match keep {
-        Some(k) => k.iter().map(|&i| all[i].clone()).collect(),
-        None => all,
-    }
+/// The column names of a row image and, when the table map tells them, the column types.
+type NamesAndTypes = (std::sync::Arc<[String]>, Option<std::sync::Arc<[String]>>);
+
+/// The `names` and the `types` at the positions `keep`; all of them when there is no projection.
+fn kept_of(
+    names: std::sync::Arc<[String]>,
+    types: Option<std::sync::Arc<[String]>>,
+    keep: Option<&[usize]>,
+) -> Result<NamesAndTypes> {
+    let Some(keep) = keep else {
+        return Ok((names, types));
+    };
+    let types = types.map(|t| project_names(&t, keep)).transpose()?;
+    Ok((project_names(&names, keep)?, types))
 }
 
 /// The checkpoint key holding the start time of a file named with no commit in it, which tells it from a later file of the same name.
@@ -832,7 +842,8 @@ impl MysqlChangeStream {
     fn refuse_nameless_binlog(conn: &mut mysql::Conn) -> Result<()> {
         use mysql::prelude::Queryable;
         let m =
-            Self::row_metadata_or_legacy(conn.query_first("SELECT @@global.binlog_row_metadata"))?;
+            Self::row_metadata_or_legacy(conn.query_first("SELECT @@global.binlog_row_metadata"))
+                .or_code(&codes::SOURCE_QUERY_FAILED)?;
         if let Some(why) = Self::row_metadata_refusal(m.as_deref()) {
             crate::rivet_bail!(crate::error::codes::SOURCE_CDC_PREREQUISITE, "{why}");
         }
@@ -1209,8 +1220,9 @@ impl MysqlChangeStream {
 
     /// Whether the server's time zone is UTC, so a TIMESTAMP turned into another type reads as rivet reads it.
     fn keeps_utc(conn: &mut mysql::Conn) -> Result<bool> {
-        let zones: Option<(String, String)> =
-            conn.query_first("SELECT @@global.time_zone, @@global.system_time_zone")?;
+        let zones: Option<(String, String)> = conn
+            .query_first("SELECT @@global.time_zone, @@global.system_time_zone")
+            .or_code(&codes::SOURCE_QUERY_FAILED)?;
         Ok(zones.is_some_and(|(zone, system)| {
             let of = if zone == "SYSTEM" { system } else { zone };
             ["UTC", "Etc/UTC", "+00:00"].contains(&of.as_str())
@@ -1241,13 +1253,19 @@ impl MysqlChangeStream {
     fn server_identity(c: &mut mysql::Conn) -> Result<(String, String)> {
         use mysql::prelude::Queryable;
         crate::test_hook::maybe_fail_at("mysql_identity_query")?;
-        let uuid: String = c.query_first("SELECT @@server_uuid")?.ok_or_else(|| {
-            crate::error::coded(
-                crate::error::codes::SOURCE_CDC_PREREQUISITE,
-                "mysql: server reported no @@server_uuid".to_string(),
-            )
-        })?;
-        let gtid: String = c.query_first("SELECT @@gtid_executed")?.unwrap_or_default();
+        let uuid: String = c
+            .query_first("SELECT @@server_uuid")
+            .or_code(&codes::SOURCE_QUERY_FAILED)?
+            .ok_or_else(|| {
+                crate::error::coded(
+                    crate::error::codes::SOURCE_CDC_PREREQUISITE,
+                    "mysql: server reported no @@server_uuid".to_string(),
+                )
+            })?;
+        let gtid: String = c
+            .query_first("SELECT @@gtid_executed")
+            .or_code(&codes::SOURCE_QUERY_FAILED)?
+            .unwrap_or_default();
         Ok((uuid, gtid))
     }
 
@@ -1262,7 +1280,8 @@ impl MysqlChangeStream {
             return Ok(None);
         }
         crate::test_hook::maybe_fail_at("mysql_gtid_subset_query")?;
-        Ok(c.exec_first("SELECT GTID_SUBSET(?, ?)", (subset, superset))?)
+        c.exec_first("SELECT GTID_SUBSET(?, ?)", (subset, superset))
+            .or_code(&codes::SOURCE_QUERY_FAILED)
     }
 
     /// The binlog event the server holds at the recorded commit's start in `file`, or the server's 1220 refusal to read one there.
@@ -1286,9 +1305,11 @@ impl MysqlChangeStream {
                 info: String::from_utf8_lossy(&info).into_owned(),
             }))),
             Err(mysql::Error::MySqlError(e)) if e.code == 1220 => Ok(Err(e.message)),
-            Err(e) => Err(anyhow::Error::new(e).context(format!(
-                "mysql cdc: reading the checkpoint's commit event at `{file}:{at}`"
-            ))),
+            Err(e) => Err(
+                anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e).context(format!(
+                    "mysql cdc: reading the checkpoint's commit event at `{file}:{at}`"
+                )),
+            ),
         }
     }
 
@@ -1367,7 +1388,9 @@ impl MysqlChangeStream {
         else {
             return Ok(());
         };
-        let logs: Vec<mysql::Row> = connect_conn(url, tls)?.query("SHOW BINARY LOGS")?;
+        let logs: Vec<mysql::Row> = connect_conn(url, tls)?
+            .query("SHOW BINARY LOGS")
+            .or_code(&codes::SOURCE_QUERY_FAILED)?;
         let logs = logs.iter().filter_map(|r| Some((r.get(0)?, r.get(1)?)));
         let unread = unread_bytes(&logs.collect::<Vec<_>>(), &file, pos);
         if unread > UNREAD_LOOK {
@@ -1644,8 +1667,7 @@ impl MysqlChangeStream {
             matches!(kept, Some(Some(_)))
         );
         let keep = kept.map(Option::unwrap_or_default);
-        let names = kept_of(all_names.clone(), keep.as_deref());
-        let types = types.map(|t| kept_of(t, keep.as_deref()));
+        let (names, types) = kept_of(all_names.clone(), types, keep.as_deref())?;
         let project = |r| match &keep {
             Some(k) => grants::project_row(r, k),
             None => r,
@@ -1655,7 +1677,7 @@ impl MysqlChangeStream {
         let position = self.place.position_at(log_pos);
         let at = format_args!("{}:{log_pos}", self.place.file);
         for row in re.rows(&tme) {
-            let (before, after) = row?;
+            let (before, after) = row.or_code(&codes::SOURCE_CDC_UNDECODABLE)?;
             let mut images = [before.map(render_row), after.map(render_row)];
             if captured {
                 refuse_partial_images(&images, all_names.len(), named)?;
@@ -1716,7 +1738,7 @@ impl MysqlChangeStream {
         let log_pos = ev.header().log_pos() as u64;
         #[expect(clippy::as_conversions)]
         let event_start = log_pos.saturating_sub(ev.header().event_size() as u64);
-        let data = ev.read_data()?;
+        let data = ev.read_data().or_code(&codes::SOURCE_CDC_UNDECODABLE)?;
         if grants_re_read_due(
             self.grants.pending.is_some(),
             &data,
@@ -2116,7 +2138,7 @@ fn log_refusal(e: mysql::Error) -> anyhow::Error {
             crate::source::cdc::MYSQL_CDC_HINT,
         )
     } else {
-        e.into()
+        anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
     }
 }
 
@@ -2228,13 +2250,25 @@ pub(crate) fn classify_mysql_routing(
     }
 }
 
+/// The column `names` at the positions `keep`.
+fn project_names(names: &[String], keep: &[usize]) -> Result<std::sync::Arc<[String]>> {
+    keep.iter()
+        .map(|&i| names.get(i).cloned())
+        .collect::<Option<_>>()
+        .ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+                format!(
+                    "positions {keep:?} were kept of a row of {} columns",
+                    names.len()
+                ),
+            )
+        })
+}
+
 /// The `sql_mode` a QUERY event was logged under; the default lexing when the event carries none.
 fn event_mode(qe: &QueryEvent<'_>) -> SqlMode {
-    mode_of(seeded!(
-        "cdc-sql-mode-not-read",
-        &qe.status_vars_raw()[..0],
-        qe.status_vars_raw()
-    ))
+    mode_of(seeded!("cdc-sql-mode-not-read", &[], qe.status_vars_raw()))
 }
 
 /// The `sql_mode` among the raw status variables of a QUERY event; the default lexing when there is none.
@@ -2521,7 +2555,7 @@ fn is_schema_change_copy(copy: &str, table: &str) -> bool {
         .is_some_and(copies);
     gh_ost
         || copy.strip_suffix("_new").is_some_and(|stem| {
-            let led = stem.len() - stem.trim_start_matches('_').len();
+            let led = stem.bytes().take_while(|&b| b == b'_').count();
             (1..=led.min(10)).any(|n| stem.get(n..).is_some_and(copies))
         })
 }
@@ -2831,7 +2865,8 @@ pub(crate) fn drop_table_targets(
     }
     let at = 2 + 2 * usize::from(word_is(&toks, 2, "if") && word_is(&toks, 3, "exists"));
     Some(
-        toks[at..]
+        toks.get(at..)
+            .unwrap_or_default()
             .split(|t| *t == Tok::Punct(','))
             .map(|group| {
                 let group = match group {
@@ -2932,16 +2967,48 @@ pub(crate) fn names_purged_binlog(code: u16, message: &str) -> bool {
             || message.contains("purged required binary logs"))
 }
 
-/// A binlog dump error as it is shown: a purged log is a `SOURCE_CDC_LOG_GAP` refusal, anything else the driver's own error.
+/// Whether a binlog dump error says the resume position lies past the end of the log the server has, as after a crash that lost its tail.
+fn names_position_past_the_log(code: u16, message: &str) -> bool {
+    code == 1236
+        && message.contains("to start replication from")
+        && (message.contains("position > file size") || message.contains("impossible position"))
+}
+
+/// Whether a binlog dump error says another replica registered with this reader's `server_id`, in the wording MySQL and MariaDB share.
+fn names_a_taken_server_id(code: u16, message: &str) -> bool {
+    code == 1236 && message.contains("with the same server_uuid/server_id")
+}
+
+/// A binlog dump error as it is shown: the server gives one number, ERROR 1236, to a purged log, a log cut short and a `server_id` in use, so its words tell them apart; anything else is the driver's own error.
 fn binlog_read_error(e: mysql::Error, file: &str) -> anyhow::Error {
+    use crate::source::cdc::checkpoint_identity::{RECOVER, log_gap};
     #[expect(clippy::wildcard_enum_match_arm)]
     match &e {
         mysql::Error::MySqlError(m) if names_purged_binlog(m.code, &m.message) => {
-            crate::source::cdc::checkpoint_identity::log_gap(purged_binlog_message(
-                file, &m.message,
+            log_gap(purged_binlog_message(file, &m.message))
+        }
+        mysql::Error::MySqlError(m) if names_position_past_the_log(m.code, &m.message) => {
+            log_gap(format!(
+                "mysql cdc: binlog `{file}` on the server ends before the position the checkpoint \
+                 resumes from (ERROR 1236: {}) — the server lost the end of its log, or was \
+                 restored or reset, so the changes around the checkpoint cannot be told. {RECOVER}",
+                m.message
             ))
         }
-        _ => e.into(),
+        mysql::Error::MySqlError(m) if names_a_taken_server_id(m.code, &m.message) => {
+            crate::error::coded(
+                codes::SOURCE_CDC_PREREQUISITE,
+                format!(
+                    "mysql cdc: the server ended this stream because another reader connected with \
+                     the same `server_id` (ERROR 1236: {}). Stop that reader, or give this one a \
+                     number no other replica or stream of the server uses: `cdc.server_id:` of the \
+                     export, `--server-id` of `rivet cdc`. Nothing is lost: the next run resumes \
+                     from the checkpoint",
+                    m.message
+                ),
+            )
+        }
+        _ => anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
     }
 }
 
@@ -2988,12 +3055,14 @@ pub(crate) fn statement_dml_target(
         "load" => return Some(None),
         _ => return None,
     };
-    let at = 1 + toks[1..]
+    let at = toks
         .iter()
+        .skip(1)
         .take_while(
             |t| matches!(t, Tok::Word(w) if skip.contains(&w.to_ascii_lowercase().as_str())),
         )
-        .count();
+        .count()
+        + 1;
     if at >= toks.len() {
         return None;
     }
@@ -3562,8 +3631,19 @@ mod tests {
     #[test]
     fn a_projection_keeps_the_entries_at_its_positions() {
         let all: std::sync::Arc<[String]> = vec!["a".to_string(), "b".into(), "c".into()].into();
-        assert_eq!(kept_of(all.clone(), None), all);
-        assert_eq!(kept_of(all, Some(&[0, 2]))[..], ["a", "c"]);
+        let both = Some(all.clone());
+        assert_eq!(
+            kept_of(all.clone(), both.clone(), None).unwrap(),
+            (all.clone(), both.clone())
+        );
+        let (names, types) = kept_of(all.clone(), both, Some(&[0, 2])).unwrap();
+        assert_eq!(names[..], ["a", "c"]);
+        assert_eq!(types.unwrap()[..], ["a", "c"]);
+        let refused = kept_of(all, None, Some(&[0, 3])).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&refused),
+            Some(crate::error::codes::INTERNAL_SOURCE_INVARIANT)
+        );
     }
 
     #[test]
@@ -6810,12 +6890,15 @@ mod refusal_text_tests {
             Some("RIVET_SOURCE_CDC_PREREQUISITE")
         );
         assert!(refused.to_string().contains("REPLICATION SLAVE"));
-        assert_eq!(crate::error::error_code(&said(1205)), None);
+        assert_eq!(
+            crate::error::error_code(&said(1205)),
+            Some("RIVET_SOURCE_QUERY_FAILED")
+        );
     }
 
-    /// ERROR 1236 is a log gap only under the two purge wordings.
+    /// ERROR 1236 is a log gap, a taken `server_id` or the driver's own error by what the server says with it.
     #[test]
-    fn a_purged_binlog_is_a_log_gap_and_another_1236_is_not() {
+    fn each_meaning_of_error_1236_has_its_own_code() {
         const BY_FILE: &str = "Could not find first log file name in binary log index file";
         const BY_GTID: &str = "Cannot replicate because the source purged required binary logs.";
         const SAME_ID: &str = "A replica with the same server_uuid/server_id as this replica \
@@ -6846,9 +6929,31 @@ mod refusal_text_tests {
                  has are no longer in the log. {RECOVER}"
             )
         );
-        let other = binlog_read_error(server(1236, SAME_ID), "binlog.000007");
-        assert_eq!(crate::error::error_code(&other), None);
-        assert!(other.to_string().contains(SAME_ID), "{other}");
+        let taken = binlog_read_error(server(1236, SAME_ID), "binlog.000007");
+        crate::error::assert_coded(&taken, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
+        assert!(taken.to_string().contains("`cdc.server_id:`"), "{taken}");
+        for past in [
+            "Client requested source to start replication from position > file size",
+            "Client requested master to start replication from impossible position",
+        ] {
+            let cut = binlog_read_error(server(1236, past), "binlog.000007");
+            crate::error::assert_coded(&cut, "RIVET_SOURCE_CDC_LOG_GAP", 5);
+            assert!(cut.to_string().contains("ends before"), "{cut}");
+        }
+        for (code, message) in [
+            (1236, "log event entry exceeded max_allowed_packet"),
+            (
+                1236,
+                "Client requested source to start replication from a file",
+            ),
+            (1236, "position > file size"),
+            (1045, SAME_ID),
+            (1045, "to start replication from position > file size"),
+        ] {
+            let other = binlog_read_error(server(code, message), "binlog.000007");
+            crate::error::assert_coded(&other, "RIVET_SOURCE_QUERY_FAILED", 1);
+            assert!(other.to_string().contains(message), "{other}");
+        }
     }
 
     /// A statement-logged change names the table, the setting to change, and the recovery steps.
@@ -6926,6 +7031,18 @@ mod refusal_text_tests {
 mod error_code_tests {
     use super::*;
 
+    /// Names are cut to the kept positions in order, and a position past the row is refused with a code.
+    #[test]
+    fn names_follow_the_kept_positions_and_a_position_past_the_row_is_refused() {
+        let names = ["id", "secret", "note"].map(str::to_string);
+        assert_eq!(*project_names(&names, &[0, 2]).unwrap(), ["id", "note"]);
+        let err = project_names(&names, &[0, 3]).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&err),
+            Some(crate::error::codes::INTERNAL_SOURCE_INVARIANT)
+        );
+    }
+
     /// An anchor refused because the identity query failed keeps the query's own code when it has one, else the query-failed code.
     #[test]
     fn an_unverifiable_anchor_and_a_disabled_binlog_are_refused_by_code() {
@@ -6935,7 +7052,7 @@ mod error_code_tests {
             &ckpt,
             "binlog.000001",
             4,
-            &Err(anyhow::Error::from(std::io::Error::other("boom"))),
+            &Err(anyhow::Error::uncoded(std::io::Error::other("boom"))),
         )
         .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
@@ -7388,7 +7505,7 @@ mod engine_interface_tests {
     #[test]
     fn only_a_projecting_run_reads_a_denied_schema_read_as_moved_grants() {
         let denied = || {
-            anyhow::Error::from(mysql::Error::MySqlError(mysql::MySqlError {
+            anyhow::Error::uncoded(mysql::Error::MySqlError(mysql::MySqlError {
                 state: "42000".into(),
                 message: "SELECT command denied".into(),
                 code: 1143,
@@ -7399,7 +7516,7 @@ mod engine_interface_tests {
         assert!(!grants_moved_mid_resolve(
             &[&MysqlEngine],
             true,
-            &anyhow::Error::from(std::io::Error::other("other"))
+            &anyhow::Error::uncoded(std::io::Error::other("other"))
         ));
 
         let moved = schema_read_error(&[&MysqlEngine], true, "d.t", denied());
@@ -7410,7 +7527,7 @@ mod engine_interface_tests {
         assert!(format!("{moved:#}").contains("lost SELECT on a column of `d.t`"));
         for (projecting, err) in [
             (false, denied()),
-            (true, anyhow::Error::from(std::io::Error::other("other"))),
+            (true, anyhow::Error::uncoded(std::io::Error::other("other"))),
         ] {
             let said = format!("{err:#}");
             let kept = schema_read_error(&[&MysqlEngine], projecting, "d.t", err);

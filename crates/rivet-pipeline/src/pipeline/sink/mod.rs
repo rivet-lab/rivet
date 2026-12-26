@@ -2,6 +2,8 @@
 
 mod cursor;
 mod pipelined;
+use crate::error::codes;
+use anyhow::OrCode as _;
 pub(crate) use cursor::{extract_first_cursor_value, extract_key_tuple, extract_last_cursor_value};
 pub(crate) use pipelined::PipelinedSink;
 
@@ -131,12 +133,13 @@ fn column_buckets(
     use crate::plan::rollover::{NULL_BUCKET, bucket_of, to_epoch_seconds};
     let raw = partition_values(col)?;
     Some(
-        (0..col.len())
-            .map(|row| {
+        raw.iter()
+            .enumerate()
+            .map(|(row, &value)| {
                 if col.is_null(row) {
                     NULL_BUCKET
                 } else {
-                    bucket_of(to_epoch_seconds(raw[row], unit), granularity)
+                    bucket_of(to_epoch_seconds(value, unit), granularity)
                 }
             })
             .collect(),
@@ -384,7 +387,7 @@ impl ExportSink {
     }
 
     pub(crate) fn new(plan: &ResolvedRunPlan) -> Result<Self> {
-        let tmp = tempfile::NamedTempFile::new()?;
+        let tmp = tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         let exported_at_us = chrono::Utc::now().timestamp_micros();
         #[expect(clippy::wildcard_enum_match_arm)]
         let strip_internal_column = match &plan.strategy {
@@ -458,7 +461,9 @@ impl ExportSink {
     }
 
     fn schema_without_internal(schema: &Schema, name: &str) -> Result<SchemaRef> {
-        let idx = schema.index_of(name)?;
+        let idx = schema
+            .index_of(name)
+            .or_code(&codes::INTERNAL_TYPE_BUILDER)?;
         let fields: Vec<_> = schema
             .fields()
             .iter()
@@ -471,7 +476,9 @@ impl ExportSink {
 
     fn record_batch_without_internal(batch: &RecordBatch, name: &str) -> Result<RecordBatch> {
         let schema = batch.schema();
-        let idx = schema.index_of(name)?;
+        let idx = schema
+            .index_of(name)
+            .or_code(&codes::INTERNAL_TYPE_BUILDER)?;
         let indices: Vec<usize> = (0..schema.fields().len()).filter(|&i| i != idx).collect();
         batch.project(&indices).map_err(|e| {
             crate::error::coded(
@@ -509,7 +516,10 @@ impl ExportSink {
         self.finish_writer()?;
         if self.part_rows > 0 {
             self.completed_parts.push(CompletedPart {
-                tmp: std::mem::replace(&mut self.tmp, tempfile::NamedTempFile::new()?),
+                tmp: std::mem::replace(
+                    &mut self.tmp,
+                    tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?,
+                ),
                 rows: self.part_rows,
             });
             self.part_rows = 0;
@@ -520,7 +530,10 @@ impl ExportSink {
     pub(in crate::pipeline) fn split_now(&mut self) -> Result<()> {
         self.finish_writer()?;
 
-        let old_tmp = std::mem::replace(&mut self.tmp, tempfile::NamedTempFile::new()?);
+        let old_tmp = std::mem::replace(
+            &mut self.tmp,
+            tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?,
+        );
         self.completed_parts.push(CompletedPart {
             tmp: old_tmp,
             rows: self.part_rows,
@@ -535,7 +548,11 @@ impl ExportSink {
                 self.compression_level,
                 self.parquet_row_group_rows,
             );
-            let file = self.tmp.as_file().try_clone()?;
+            let file = self
+                .tmp
+                .as_file()
+                .try_clone()
+                .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
             let buf_writer = BufWriter::with_capacity(256 * 1024, file);
             self.writer = Some(fmt.create_writer(schema, Box::new(buf_writer))?);
         }
@@ -618,12 +635,12 @@ impl ExportSink {
             Some(k) => arrow_batch_checksums_keyed(batch, k),
             None => arrow_batch_checksums(batch),
         };
-        for (i, field) in batch.schema().fields().iter().enumerate() {
+        for (field, sum) in batch.schema().fields().iter().zip(sums) {
             let e = self
                 .column_checksums
                 .entry(field.name().clone())
                 .or_insert(0);
-            *e = e.wrapping_add(sums[i]);
+            *e = e.wrapping_add(sum);
         }
     }
 
@@ -698,17 +715,19 @@ impl ExportSink {
             return self.write_batch_part(dest_batch);
         }
         let mut offset = 0;
-        while offset < buckets.len() {
-            let fit = crate::plan::rollover::rows_that_fit(
-                self.partition.held(),
-                &buckets[offset..],
-                cap,
-            );
+        while let Some(left) = buckets.get(offset..).filter(|left| !left.is_empty()) {
+            let fit = crate::plan::rollover::rows_that_fit(self.partition.held(), left, cap);
             if fit == 0 {
                 self.split_now()?;
                 continue;
             }
-            self.partition.spend(&buckets[offset..offset + fit]);
+            let piece = left.get(..fit).ok_or_else(|| {
+                crate::error::coded(
+                    crate::error::codes::INTERNAL_RUN_INVARIANT,
+                    format!("a piece of {fit} rows was cut from {}", left.len()),
+                )
+            })?;
+            self.partition.spend(piece);
             self.write_batch_part(&dest_batch.slice(offset, fit))?;
             offset += fit;
         }
@@ -887,7 +906,11 @@ impl BatchSink for ExportSink {
             self.compression_level,
             self.parquet_row_group_rows,
         );
-        let file = self.tmp.as_file().try_clone()?;
+        let file = self
+            .tmp
+            .as_file()
+            .try_clone()
+            .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         let buf_writer = BufWriter::new(file);
         self.writer = Some(fmt.create_writer(&enriched, Box::new(buf_writer))?);
         self.quality.resolve_columns(&dest_schema)?;
