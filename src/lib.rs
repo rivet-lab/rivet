@@ -17,7 +17,8 @@
     clippy::disallowed_methods,
     clippy::print_stdout,
     clippy::print_stderr,
-    clippy::disallowed_types
+    clippy::disallowed_types,
+    unreachable_pub
 )]
 
 // Re-exported so a downstream crate implementing `source::BatchSink` uses the

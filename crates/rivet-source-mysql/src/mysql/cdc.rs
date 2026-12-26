@@ -853,10 +853,16 @@ impl MysqlChangeStream {
         url: &str,
         tls: Option<&TlsConfig>,
         configured_tables: &[String],
+        mode: DrainMode,
         columns_from_grants: bool,
     ) -> Result<()> {
         let mut conn = connect_conn(url, tls)?;
         Self::refuse_unmet_prerequisites_on(&mut conn, configured_tables)?;
+        seeded!(
+            "check-skips-the-right-to-read-the-log",
+            Ok(()),
+            Self::refuse_an_unreadable_log(&mut conn, mode)
+        )?;
         crate::source::cdc::refuse_a_partial_image(
             crate::config::SourceType::Mysql,
             Self::row_image_on(&mut conn),
@@ -876,6 +882,26 @@ impl MysqlChangeStream {
         refuse_compressed_binlog(conn)?;
         refuse_replica_without_relog(conn)?;
         Self::check_configured_tables_are_routable(conn, configured_tables)
+    }
+
+    /// Refuse a login that may not dump the binlog or, for a bounded drain, ask where it ends, by statements that need the same rights.
+    fn refuse_an_unreadable_log(conn: &mut mysql::Conn, mode: DrainMode) -> Result<()> {
+        use mysql::prelude::Queryable as _;
+        if mode.is_bounded() {
+            Self::current_coordinates(conn)?;
+        }
+        let asked = match conn.query_drop("SHOW REPLICAS") {
+            Err(e) if server_error_code(&e) == Some(UNKNOWN_STATEMENT) => {
+                conn.query_drop("SHOW SLAVE HOSTS")
+            }
+            asked => asked,
+        };
+        asked.map_err(log_refusal)
+    }
+
+    /// Refuse a stream with no position yet whose login may not ask for one.
+    pub(crate) fn refuse_an_unknown_start(url: &str, tls: Option<&TlsConfig>) -> Result<()> {
+        Self::current_coordinates(&mut connect_conn(url, tls)?).map(drop)
     }
 
     /// Refuse a table the schema probe could not read, by preparing the probe's own statement.
@@ -1300,10 +1326,11 @@ impl MysqlChangeStream {
         let row: mysql::Row = match c.query_first("SHOW BINARY LOG STATUS") {
             Ok(Some(row)) => row,
             Ok(None) => return Err(binlog_disabled("binlog status empty")),
-            Err(_) => c
+            Err(e) if server_error_code(&e) == Some(UNKNOWN_STATEMENT) => c
                 .query_first("SHOW MASTER STATUS")
-                .or_code(&codes::SOURCE_QUERY_FAILED)?
+                .map_err(log_refusal)?
                 .ok_or_else(|| binlog_disabled("SHOW MASTER STATUS empty"))?,
+            Err(e) => return Err(log_refusal(e)),
         };
         #[expect(clippy::expect_used)]
         let file: String = row.get(0).expect("binlog file column");
@@ -2068,6 +2095,25 @@ fn server_error_code(e: &mysql::Error) -> Option<u16> {
     match e {
         mysql::Error::MySqlError(m) => Some(m.code),
         _ => None,
+    }
+}
+
+/// The server's error for a statement its version does not know.
+const UNKNOWN_STATEMENT: u16 = 1064;
+
+/// The server's error for a login without the right a statement needs.
+const PRIVILEGE_MISSING: u16 = 1227;
+
+/// The refusal for a login without the right to read the binlog; any other failure as it is.
+fn log_refusal(e: mysql::Error) -> anyhow::Error {
+    if server_error_code(&e) == Some(PRIVILEGE_MISSING) {
+        crate::source::cdc::log_unreadable(
+            "mysql",
+            &e.to_string(),
+            crate::source::cdc::MYSQL_CDC_HINT,
+        )
+    } else {
+        anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
     }
 }
 
@@ -6635,6 +6681,88 @@ mod refusal_text_tests {
             "{unknown}"
         );
         assert!(unknown.ends_with(RECOVER), "{unknown}");
+    }
+
+    /// The older statement is asked only of a server that does not know the newer one; a login without the right is refused, by the engine's question too.
+    #[test]
+    fn only_an_unknown_statement_falls_back_to_the_older_one() {
+        use crate::mysql::fake_server::{Reply, scripted};
+        use crate::source::engine_interface::EngineInterface as _;
+        const OLDER: (&str, Reply) = ("SHOW MASTER STATUS", Ok(&["binlog.000007", "157"]));
+        const NO_PROXY: (&str, Reply) = ("PROXYSQL", Err(UNKNOWN_STATEMENT));
+        let old = scripted(&[
+            NO_PROXY,
+            ("SHOW BINARY LOG STATUS", Err(UNKNOWN_STATEMENT)),
+            OLDER,
+        ]);
+        let mut conn = connect_conn(&old, None).unwrap();
+        let at = MysqlChangeStream::current_coordinates(&mut conn).unwrap();
+        assert_eq!(at, ("binlog.000007".to_string(), 157));
+
+        const OLDER_LIST: (&str, Reply) = ("SHOW SLAVE HOSTS", Ok(&["1"]));
+        let asked = |url: &str| {
+            let mut conn = connect_conn(url, None).unwrap();
+            MysqlChangeStream::refuse_an_unreadable_log(&mut conn, DrainMode::Continuous)
+        };
+        asked(&scripted(&[
+            NO_PROXY,
+            ("SHOW REPLICAS", Err(UNKNOWN_STATEMENT)),
+            OLDER_LIST,
+        ]))
+        .unwrap();
+        asked(&scripted(&[
+            NO_PROXY,
+            ("SHOW REPLICAS", Err(PRIVILEGE_MISSING)),
+            OLDER_LIST,
+        ]))
+        .unwrap_err();
+
+        let denied = scripted(&[
+            NO_PROXY,
+            ("SHOW BINARY LOG STATUS", Err(PRIVILEGE_MISSING)),
+            OLDER,
+            ("binlog_row_metadata", Ok(&["FULL"])),
+        ]);
+        let refused = crate::mysql::MysqlEngine
+            .refuse_unmet_cdc_prerequisites(
+                &denied,
+                None,
+                &[],
+                DrainMode::BoundedAtOpen,
+                None,
+                true,
+            )
+            .unwrap_err();
+        assert_eq!(
+            crate::error::error_code(&refused),
+            Some("RIVET_SOURCE_CDC_PREREQUISITE")
+        );
+        assert!(
+            format!("{refused:#}").contains("REPLICATION CLIENT"),
+            "{refused:#}"
+        );
+    }
+
+    /// A login without a right gets the coded refusal in the server's words; any other failure stays the server's own.
+    #[test]
+    fn only_a_missing_privilege_is_an_unreadable_log() {
+        let said = |code| {
+            log_refusal(mysql::Error::MySqlError(mysql::error::MySqlError {
+                state: "42000".into(),
+                message: "you need the REPLICATION SLAVE privilege".into(),
+                code,
+            }))
+        };
+        let refused = said(PRIVILEGE_MISSING);
+        assert_eq!(
+            crate::error::error_code(&refused),
+            Some("RIVET_SOURCE_CDC_PREREQUISITE")
+        );
+        assert!(refused.to_string().contains("REPLICATION SLAVE"));
+        assert_eq!(
+            crate::error::error_code(&said(1205)),
+            Some("RIVET_SOURCE_QUERY_FAILED")
+        );
     }
 
     /// ERROR 1236 is a log gap, a taken `server_id` or the driver's own error by what the server says with it.

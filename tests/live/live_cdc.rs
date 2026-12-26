@@ -4343,27 +4343,6 @@ fn pg_cdc_a_relation_named_with_a_dot_is_refused_by_a_remedy_that_can_be_followe
     );
 }
 
-/// `check`, `doctor` and `run` refuse the stream of `rig` with one code, and pass it once `cure` has run.
-fn first_stream_is_one_verdict(case: &str, rig: &Rig, cure: impl FnOnce()) {
-    for command in ["check", "doctor", "run"] {
-        eprintln!("{case}: rivet {command}");
-        assert_refused(
-            &rig.cli(&[command]),
-            Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1),
-        );
-    }
-    cure();
-    for command in ["check", "doctor"] {
-        let out = rig.cli(&[command]);
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            out.status.success(),
-            "{case}, cured: rivet {command}:\n{said}"
-        );
-    }
-    rig.run_ok();
-}
-
 /// A PostgreSQL stream whose slot or publication the server would refuse (a table without a replica identity, a publication of the operator's own that is short, an account without the rights): `check`, `doctor` and `run` give one refusal, and all three pass once it is cured.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -4398,7 +4377,7 @@ fn a_first_stream_postgres_cannot_start_is_refused_by_every_command() {
         let slot = slot();
         let _slot = Slot::new(slot.clone());
         let rig = Rig::pg_cdc(name, &slot).source_url(db.url());
-        first_stream_is_one_verdict(name, &rig, || {
+        refused_until(name, &rig, || {
             sql(format!("ALTER TABLE {name} REPLICA IDENTITY FULL"))
         });
     }
@@ -4421,7 +4400,7 @@ fn a_first_stream_postgres_cannot_start_is_refused_by_every_command() {
         let rig = Rig::pg_cdc("a", &slot)
             .source_url(db.url())
             .cdc_line(&format!("publication: {publication}"));
-        first_stream_is_one_verdict(publication, &rig, || {
+        refused_until(publication, &rig, || {
             sql(format!("ALTER PUBLICATION {publication} {cure}"))
         });
     }
@@ -4431,14 +4410,14 @@ fn a_first_stream_postgres_cannot_start_is_refused_by_every_command() {
     let (first, later) = (slot(), slot());
     let (_first, _later) = (Slot::new(first.clone()), Slot::new(later.clone()));
     let rig = Rig::pg_cdc("a", &first).source_url(&role.url(db.url()));
-    first_stream_is_one_verdict("no CREATE on the database", &rig, || {
+    refused_until("no CREATE on the database", &rig, || {
         sql(format!(
             "{grant} {0}; ALTER TABLE a OWNER TO {0}",
             role.name
         ))
     });
     let rig = Rig::pg_cdc("b", &later).source_url(&role.url(db.url()));
-    first_stream_is_one_verdict("not the owner of the table", &rig, || {
+    refused_until("not the owner of the table", &rig, || {
         sql(format!("ALTER TABLE b OWNER TO {}", role.name))
     });
 
@@ -4465,7 +4444,7 @@ fn a_first_stream_postgres_cannot_start_is_refused_by_every_command() {
         let slot = slot();
         let _slot = Slot::new(slot.clone());
         let rig = Rig::pg_cdc(&name, &slot).source_url(&who.url(db.url()));
-        first_stream_is_one_verdict(case, &rig, || {
+        refused_until(case, &rig, || {
             sql(format!("ALTER ROLE {} {cure}", who.name))
         });
     }
@@ -4499,7 +4478,7 @@ fn a_table_postgres_cannot_add_to_a_stream_is_refused_by_every_command() {
         &rig.run_args(&[]),
         Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1),
     );
-    first_stream_is_one_verdict("not the owner of the added table", &rig, || {
+    refused_until("not the owner of the added table", &rig, || {
         c.batch_execute(&format!("ALTER TABLE b OWNER TO {}", role.name))
             .unwrap()
     });
@@ -4508,6 +4487,28 @@ fn a_table_postgres_cannot_add_to_a_stream_is_refused_by_every_command() {
         .unwrap()
         .get(0);
     assert_eq!(published, 2, "the publication carries both tables");
+}
+
+/// Refuses a stream until its login holds each right to read the log.
+pub(crate) fn a_stream_waits_for_each_right() {
+    let _postgres_cdc = needs::<PostgresCdc>();
+    let role = PgRole::on(postgres_cdc_url(), "rivet_logrights", "NOREPLICATION");
+    let db = CdcDb::new("cdc_logrights");
+    let _table = pg_table_on(db.url(), "t", "id int PRIMARY KEY");
+    let slot = unique_name("rivet_logrights").to_lowercase();
+    let _slot = Slot::new(slot.clone());
+    let mut c = db.connect();
+    c.batch_execute(&format!(
+        "GRANT CREATE ON DATABASE {1} TO {0}; ALTER TABLE t OWNER TO {0}",
+        role.name,
+        db.name()
+    ))
+    .unwrap();
+    let rig = Rig::pg_cdc("t", &slot).source_url(&role.url(db.url()));
+    refused_until("REPLICATION", &rig, || {
+        c.batch_execute(&format!("ALTER ROLE {} REPLICATION", role.name))
+            .unwrap()
+    });
 }
 
 /// A TRUNCATE on a captured table must FAIL the run, not vanish.

@@ -17,7 +17,7 @@ fn root() -> mysql::Conn {
 }
 
 /// A replication account that may SELECT only `columns` of `table`; the role it holds, if any, is dropped with it.
-struct GrantUser(String, Option<String>);
+pub(crate) struct GrantUser(pub(crate) String, Option<String>);
 
 impl GrantUser {
     fn new(table: &str, columns: &str) -> Self {
@@ -57,7 +57,7 @@ impl GrantUser {
     }
 
     /// An account that may SELECT the whole of `table` (every column, by table privilege), plus replication.
-    fn whole_table(table: &str) -> Self {
+    pub(crate) fn whole_table(table: &str) -> Self {
         let user = mysql_user_name("cg_u");
         let mut c = root();
         c.query_drop(format!("CREATE USER '{user}'@'%' IDENTIFIED BY 'pw'"))
@@ -103,7 +103,7 @@ impl GrantUser {
         user
     }
 
-    fn url(&self) -> String {
+    pub(crate) fn url(&self) -> String {
         mysql_cdc_url().replace("rivet:rivet@", &format!("{}:pw@", self.0))
     }
 }
@@ -3531,4 +3531,19 @@ fn a_database_dropped_with_a_captured_table_is_met_as_before_by_the_unreadable_c
             );
         },
     );
+}
+
+/// Refuses a stream until its login holds each right to read the log.
+pub(crate) fn a_stream_waits_for_each_right() {
+    let _mysql_cdc = needs::<MysqlCdc>();
+    let (table, _guard) = seeded("cg_rights");
+    for right in ["REPLICATION SLAVE", "REPLICATION CLIENT"] {
+        let user = GrantUser::whole_table(&table);
+        let on_the_server = |sql: String| root().query_drop(sql).unwrap();
+        on_the_server(format!("REVOKE {right} ON *.* FROM '{}'@'%'", user.0));
+        let rig = Rig::mysql_cdc(&table).source_url(&user.url());
+        refused_until(right, &rig, || {
+            on_the_server(format!("GRANT {right} ON *.* TO '{}'@'%'", user.0))
+        });
+    }
 }
