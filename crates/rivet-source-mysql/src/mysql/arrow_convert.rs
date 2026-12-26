@@ -22,7 +22,7 @@ use crate::types::{
 };
 
 use crate::source::mysql_wire::{flag_bool, time_outside_day, wkb_hex_of_internal};
-use crate::source::value_within_ceiling;
+use crate::source::{unheld_decimal, value_within_ceiling};
 
 /// The native type name every MySQL spatial column carries: one wire type stands for all six SQL types.
 pub(super) const MYSQL_GEOMETRY_NATIVE: &str = "geometry";
@@ -1359,10 +1359,7 @@ fn mysql_decimal_to_decimal128(
                 match decimal_str_to_scaled_i128(s, scale) {
                     Some(v) => b.append_value(v),
                     None => {
-                        return Err(crate::error::coded(
-                            crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
-                            format!("cannot parse '{}' as decimal({},{})", s, precision, scale),
-                        ));
+                        return Err(unheld_decimal(column, s, precision, scale));
                     }
                 }
             }
@@ -1370,26 +1367,14 @@ fn mysql_decimal_to_decimal128(
             Some(Value::Int(v)) => match scale_int_to_i128(*v as i128, scale) {
                 Some(scaled) => b.append_value(scaled),
                 None => {
-                    return Err(crate::error::coded(
-                        crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
-                        format!(
-                            "decimal({},{}) overflow scaling integer {}",
-                            precision, scale, v
-                        ),
-                    ));
+                    return Err(unheld_decimal(column, v, precision, scale));
                 }
             },
             #[expect(clippy::as_conversions)]
             Some(Value::UInt(v)) => match scale_int_to_i128(*v as i128, scale) {
                 Some(scaled) => b.append_value(scaled),
                 None => {
-                    return Err(crate::error::coded(
-                        crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
-                        format!(
-                            "decimal({},{}) overflow scaling unsigned integer {}",
-                            precision, scale, v
-                        ),
-                    ));
+                    return Err(unheld_decimal(column, v, precision, scale));
                 }
             },
             other => {
@@ -1432,10 +1417,7 @@ fn mysql_decimal_to_decimal256(
                 match decimal_str_to_scaled_i256(s, scale) {
                     Some(v) => b.append_value(v),
                     None => {
-                        return Err(crate::error::coded(
-                            crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
-                            format!("cannot parse '{}' as decimal({},{})", s, precision, scale),
-                        ));
+                        return Err(unheld_decimal(column, s, precision, scale));
                     }
                 }
             }
@@ -1443,26 +1425,14 @@ fn mysql_decimal_to_decimal256(
             Some(Value::Int(v)) => match scale_int_to_i256(*v as i128, scale) {
                 Some(scaled) => b.append_value(scaled),
                 None => {
-                    return Err(crate::error::coded(
-                        crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
-                        format!(
-                            "decimal({},{}) overflow scaling integer {}",
-                            precision, scale, v
-                        ),
-                    ));
+                    return Err(unheld_decimal(column, v, precision, scale));
                 }
             },
             #[expect(clippy::as_conversions)]
             Some(Value::UInt(v)) => match scale_int_to_i256(*v as i128, scale) {
                 Some(scaled) => b.append_value(scaled),
                 None => {
-                    return Err(crate::error::coded(
-                        crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
-                        format!(
-                            "decimal({},{}) overflow scaling unsigned integer {}",
-                            precision, scale, v
-                        ),
-                    ));
+                    return Err(unheld_decimal(column, v, precision, scale));
                 }
             },
             other => {
@@ -3146,6 +3116,30 @@ mod roast_mysql_bit_decode_tests {
             Some(want.as_bytes()),
             "checksum source"
         );
+    }
+
+    /// A value a decimal of either width cannot hold exactly is refused by code, naming its column and the value.
+    #[test]
+    fn a_value_a_decimal_cannot_hold_is_refused_naming_its_column() {
+        let columns: Arc<[mysql::Column]> =
+            Arc::from(vec![mysql::Column::new(ColumnType::MYSQL_TYPE_VAR_STRING)]);
+        let text = |s: &str| Value::Bytes(s.into());
+        for (target, value, said) in [
+            (DataType::Decimal128(10, 2), text("1.005"), "1.005"),
+            (DataType::Decimal256(60, 2), text("1.005"), "1.005"),
+            (DataType::Decimal128(38, 38), Value::Int(-2), "-2"),
+            (DataType::Decimal128(38, 38), Value::UInt(2), "2"),
+            (DataType::Decimal256(76, 76), Value::Int(-9), "-9"),
+            (DataType::Decimal256(76, 76), Value::UInt(9), "9"),
+        ] {
+            let rows = [mysql_common::row::new_row(vec![value], columns.clone())];
+            let err = build_array(&target, 0, &rows, false, "price", None)
+                .err()
+                .unwrap_or_else(|| panic!("{target:?} {said}: delivered, not refused"));
+            crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+            let want = format!("column `price` holds {said}, which decimal(");
+            assert!(err.to_string().starts_with(&want), "{err}");
+        }
     }
 
     /// A text cell on a flag column reads as 0 or 1 only; any other text is refused by code, never delivered as true.

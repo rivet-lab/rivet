@@ -24,7 +24,7 @@ use crate::types::kind::CommonKind;
 use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping, build_arrow_field};
 
 use crate::source::interval_iso::pg_interval_to_iso8601;
-use crate::source::value_within_ceiling;
+use crate::source::{unheld_decimal, value_within_ceiling};
 
 /// PostgreSQL `uuid` rows materialised as their canonical 16-byte form.
 #[derive(Clone)]
@@ -1317,7 +1317,10 @@ fn pg_numeric_optional_plain(row: &Row, col_idx: usize) -> Result<Option<String>
             None => Err(crate::error::coded(
                 crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
                 format!(
-                    "PostgreSQL NUMERIC: unsupported NaN/infinity payload (column idx {col_idx})",
+                    "postgres: column `{col}` holds NaN or an infinity, which no decimal holds — \
+                     rivet refuses rather than writing NULL. Declare `{col}: text` to deliver the \
+                     server's text, or leave these rows out in the export's `query:`.",
+                    col = row.columns()[col_idx].name()
                 ),
             )),
         },
@@ -1366,16 +1369,16 @@ impl<'a> PgFromSql<'a> for PgDecimalFallback {
     }
 }
 
-fn pg_numeric_optional_scaled_i128(row: &Row, col_idx: usize, scale: i8) -> Result<Option<i128>> {
+fn pg_numeric_optional_scaled_i128(
+    row: &Row,
+    col_idx: usize,
+    precision: u8,
+    scale: i8,
+) -> Result<Option<i128>> {
     match pg_numeric_optional_plain(row, col_idx)? {
         Some(t) => crate::types::decimal::decimal_str_to_scaled_i128(&t, scale)
             .map(Some)
-            .ok_or_else(|| {
-                crate::error::coded(
-                    crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
-                    format!("cannot parse DECIMAL {t:?} as decimal(scale={scale})"),
-                )
-            }),
+            .ok_or_else(|| unheld_decimal(row.columns()[col_idx].name(), t, precision, scale)),
         None => Ok(None),
     }
 }
@@ -1389,7 +1392,7 @@ fn pg_numeric_to_decimal128(
 ) -> Result<Arc<dyn Array>> {
     let mut b = Decimal128Builder::with_capacity(rows.len());
     for row in rows {
-        match pg_numeric_optional_scaled_i128(row, col_idx, scale)? {
+        match pg_numeric_optional_scaled_i128(row, col_idx, precision, scale)? {
             Some(v) => b.append_value(v),
             None => b.append_null(),
         }
@@ -1412,10 +1415,7 @@ fn pg_numeric_to_decimal256(
         match pg_numeric_optional_plain(row, col_idx)? {
             Some(t) => {
                 let v = decimal_str_to_scaled_i256(&t, scale).ok_or_else(|| {
-                    crate::error::coded(
-                        crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
-                        format!("cannot parse DECIMAL {t:?} as decimal({precision},{scale})"),
-                    )
+                    unheld_decimal(row.columns()[col_idx].name(), &t, precision, scale)
                 })?;
                 b.append_value(v);
             }
