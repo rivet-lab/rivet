@@ -78,6 +78,7 @@ impl MongoSession {
         )?;
         let heartbeat = KeptHeartbeat::default();
         let kept = Arc::clone(&heartbeat);
+        let mut heard = Heartbeat::default();
         let (client, db) = rt
             .block_on(async {
                 let mut opts = ClientOptions::parse(url)
@@ -96,18 +97,12 @@ impl MongoSession {
                     )
                 })?;
                 let client = Client::with_options(opts).or_code(&codes::SOURCE_QUERY_FAILED)?;
-                client
-                    .database(&db)
-                    .run_command(doc! { "ping": 1 })
-                    .await
-                    .or_code(&codes::SOURCE_QUERY_FAILED)?;
+                let pinged = client.database(&db).run_command(doc! { "ping": 1 }).await;
+                heard = told_so_far(&heartbeat);
+                pinged.or_code(&codes::SOURCE_QUERY_FAILED)?;
                 Ok::<_, anyhow::Error>((client, db))
             })
             .map_err(|e| {
-                let heard = heartbeat
-                    .lock()
-                    .map(|mut kept| std::mem::take(&mut *kept))
-                    .unwrap_or_default();
                 let met = match heard {
                     Heartbeat::Failed(cause) => met_by_heartbeat(url, is_tls_on(tls), &cause),
                     Heartbeat::Unheard if is_server_selection(&e) => {
@@ -148,6 +143,14 @@ enum Heartbeat {
 
 /// The slot the driver's event handler and the session share.
 type KeptHeartbeat = Arc<std::sync::Mutex<Heartbeat>>;
+
+/// What the heartbeats told until now; read while the client lives, because dropping it fails the heartbeat under way.
+fn told_so_far(heartbeat: &KeptHeartbeat) -> Heartbeat {
+    heartbeat
+        .lock()
+        .map(|mut kept| std::mem::take(&mut *kept))
+        .unwrap_or_default()
+}
 
 /// A handler that keeps in `slot` what the heartbeats told.
 fn keep_heartbeat(
