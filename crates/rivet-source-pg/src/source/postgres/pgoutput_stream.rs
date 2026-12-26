@@ -1526,6 +1526,37 @@ mod tests {
         }
     }
 
+    /// Live: the check of a slot's publication reads the table list for the captured tables only, not for every table of the database.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_publication_check_does_not_read_the_whole_table_list() {
+        let ddl = "CREATE TABLE k (id int PRIMARY KEY); CREATE TABLE b (id int PRIMARY KEY);";
+        let mut p = Pair::new("pub_cost", ddl, "public.k, public.b");
+        let slot = format!("{}_new", p.db);
+        let tables = ["public.k".to_string(), "public.b".to_string()];
+        let at = SlotRef {
+            slot: &slot,
+            publication: &slot,
+            tables: &tables,
+            export_args: None,
+        };
+        p.client.batch_execute("ANALYZE pg_class; BEGIN").unwrap();
+        let read = |client: &mut Client| {
+            let table_list = "SELECT pg_stat_get_xact_tuples_returned(c.oid) + pg_stat_get_xact_tuples_fetched(c.oid) \
+                                FROM (SELECT 'pg_class'::regclass::oid AS oid) c";
+            client.query_one(table_list, &[]).unwrap().get::<_, i64>(0)
+        };
+        let before = read(&mut p.client);
+        publication::publish_for_a_slot_in_use(&mut p.client, at).unwrap();
+        let opened = read(&mut p.client);
+        p.client.batch_execute("COMMIT").unwrap();
+        assert!(
+            opened - before < 40,
+            "the open read {} rows",
+            opened - before
+        );
+    }
+
     /// Live: every statement about a publication that a refused open prints runs as printed, and the open is refused no more.
     #[test]
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
