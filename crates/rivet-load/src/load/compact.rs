@@ -5,7 +5,7 @@ use crate::error::Result;
 use crate::load;
 use crate::load::ledger::{ledger_load_id, ledger_status, ownership_of};
 use crate::load::orchestrate::{
-    command_result, failures_of, hand_off_state, holds, journals_of, lease_still_held,
+    command_result, failures_of, hand_off_state, holds, journal_at, journals_of, lease_still_held,
     needs_source_engine, no_outcome_error, open_state, reconnect, require_pk, resolve_run_id,
     take_table_lease,
 };
@@ -211,7 +211,7 @@ pub fn run_compacts(args: CompactArgs) -> Result<()> {
         load::pool::effective_pool(args.pool, plans.len()),
         || reconnect(state_ref.as_ref(), "compact"),
         |state, idx, plan| {
-            let journal = &journals[idx];
+            let journal = journal_at(&journals, idx)?;
             if let Some((word, why)) =
                 compact_skip_reason(&plan.mode, &plan.layout, plan.load.target.base_support())
             {
@@ -341,7 +341,8 @@ pub fn several_failed(n: usize, attempted: usize, failures: &[anyhow::Error]) ->
             .join(" | ")
     );
     let code = crate::error::representative_failure_idx(failures)
-        .and_then(|i| crate::error::code_of(&failures[i]));
+        .and_then(|i| failures.get(i))
+        .and_then(crate::error::code_of);
     match code {
         Some(code) => crate::error::coded(code, message),
         None => {

@@ -39,8 +39,8 @@ pub mod manifest {
         SCHEMA_FINGERPRINT_UNAVAILABLE, SNAPSHOT_LEG_INFIX, SUCCESS_FILENAME, SplitWindow,
         destination_uri_for_manifest, file_token, guard_manifest_mode, identity_family,
         identity_source, is_run_unique_manifest_name, join_key, manifest_keys,
-        parse_success_marker, run_unique_manifest_name, snapshot_family, snapshot_leg_name,
-        success_marker_body,
+        parse_success_marker, part_id_after, run_unique_manifest_name, snapshot_family,
+        snapshot_leg_name, success_marker_body,
     };
     pub mod census {
         pub use crate::manifest::census::{

@@ -187,10 +187,9 @@ impl PostgresSource {
             client.query(&probe, &[])
         })
         .map_err(|e| timed_out(anyhow::Error::new(e), statement_timeout_s))?;
-        if rows.is_empty() {
+        let Some(row) = rows.first() else {
             return Ok(None);
-        }
-        let row = &rows[0];
+        };
         if let Ok(Some(v)) = row.try_get::<_, Option<i64>>(0) {
             return Ok(Some(v.to_string()));
         }
@@ -238,7 +237,12 @@ impl PostgresSource {
         crate::rivet_bail!(
             crate::error::codes::SOURCE_PROBE_UNREADABLE,
             "{}",
-            unreadable_probe(row.columns()[0].type_().name(), sql)
+            unreadable_probe(
+                row.columns()
+                    .first()
+                    .map_or("unknown", |c| c.type_().name()),
+                sql
+            )
         )
     }
 }
@@ -503,71 +507,75 @@ fn portion(rows: usize) -> i32 {
     i32::try_from(rows).unwrap_or(i32::MAX)
 }
 
-/// The bytes from the start of `sql` through the first `end` at or after `from`; all of it when there is none.
-fn through(sql: &str, from: usize, end: &str) -> usize {
-    let found = sql.get(from..).and_then(|rest| rest.find(end));
-    found.map_or(sql.len(), |at| from + at + end.len())
+/// What follows the first `end` in `text`; nothing when there is none.
+fn after<'a>(text: &'a str, end: &str) -> &'a str {
+    text.split_once(end).map_or("", |(_, rest)| rest)
 }
 
-/// The length of the `E'...'` string whose quote `sql` starts at.
-fn escaped_string(sql: &str) -> usize {
+/// What follows the `E'...'` string whose opening quote ends where `text` starts.
+fn after_escaped_string(text: &str) -> &str {
     let mut escaped = false;
     let closes = |c: char| {
         let closes = c == '\'' && !escaped;
         escaped = c == '\\' && !escaped;
         closes
     };
-    sql[1..].find(closes).map_or(sql.len(), |at| at + 2)
+    text.split_once(closes).map_or("", |(_, rest)| rest)
 }
 
-/// The length of the block comment, nested ones included, that `sql` starts with.
-fn block_comment(sql: &str) -> usize {
-    let (mut at, mut depth) = (2, 1);
-    while depth > 0 {
-        match &sql.as_bytes()[at..] {
-            [] => break,
-            [b'*', b'/', ..] => (at, depth) = (at + 2, depth - 1),
-            [b'/', b'*', ..] => (at, depth) = (at + 2, depth + 1),
-            _ => at += 1,
-        }
+/// What follows the block comment, nested ones included, whose `/*` ends where `text` starts.
+fn after_block_comment(text: &str) -> &str {
+    let (mut rest, mut depth) = (text, 1);
+    while depth > 0 && !rest.is_empty() {
+        rest = if let Some(closed) = rest.strip_prefix("*/") {
+            depth -= 1;
+            closed
+        } else if let Some(opened) = rest.strip_prefix("/*") {
+            depth += 1;
+            opened
+        } else {
+            rest.strip_prefix(['*', '/'])
+                .unwrap_or_else(|| rest.trim_start_matches(|c| c != '*' && c != '/'))
+        };
     }
-    at
+    rest
 }
 
-/// The length of the dollar-quoted string `sql` starts with, 0 when its dollar opens none.
-fn dollar_string(sql: &str) -> usize {
-    let after = sql[1..].trim_start_matches(|c: char| c == '_' || c.is_alphanumeric());
-    let tag = sql.len() - after.len() + 1;
-    if after.starts_with('$') {
-        through(sql, tag, &sql[..tag])
-    } else {
-        0
-    }
+/// What follows the dollar-quoted string whose first dollar ends where `text` starts, `None` when that dollar opens none.
+fn after_dollar_string(text: &str) -> Option<&str> {
+    let (tag, body) = text.split_once('$')?;
+    let names = |c: char| c == '_' || c.is_alphanumeric();
+    tag.chars()
+        .all(names)
+        .then(|| after(body, &format!("${tag}$")))
 }
 
 /// `sql` up to the semicolon that ends it, or all of it when more than comments follow, which the server refuses.
 fn one_statement(sql: &str) -> &str {
-    let (mut at, mut before, mut end) = (0, b' ', None);
-    while let Some(&c) = sql.as_bytes().get(at) {
-        let rest = &sql.as_bytes()[at..];
-        let skipped = match rest {
-            [b';', ..] => {
-                end = end.or(Some(at));
-                1
+    let (mut rest, mut before, mut tail) = (sql, ' ', None);
+    while let Some(c) = rest.chars().next() {
+        let next = rest.strip_prefix(c).unwrap_or("");
+        rest = if c == ';' {
+            tail = tail.or(Some(rest));
+            next
+        } else if let Some(comment) = rest.strip_prefix("--") {
+            after(comment, "\n")
+        } else if let Some(comment) = rest.strip_prefix("/*") {
+            after_block_comment(comment)
+        } else if tail.is_some() && !c.is_ascii_whitespace() {
+            return sql;
+        } else {
+            match c {
+                '\'' if before.eq_ignore_ascii_case(&'e') => after_escaped_string(next),
+                '\'' => after(next, "'"),
+                '"' => after(next, "\""),
+                '$' => after_dollar_string(next).unwrap_or(next),
+                _ => next,
             }
-            [b'-', b'-', ..] => through(&sql[at..], 2, "\n"),
-            [b'/', b'*', ..] => block_comment(&sql[at..]),
-            [c, ..] if end.is_some() && !c.is_ascii_whitespace() => return sql,
-            [b'\'', ..] if before.eq_ignore_ascii_case(&b'e') => escaped_string(&sql[at..]),
-            [b'\'', ..] => through(&sql[at..], 1, "'"),
-            [b'"', ..] => through(&sql[at..], 1, "\""),
-            [b'$', ..] => dollar_string(&sql[at..]),
-            _ => 0,
         };
-        at += skipped.max(1);
         before = c;
     }
-    &sql[..end.unwrap_or(sql.len())]
+    tail.and_then(|tail| sql.strip_suffix(tail)).unwrap_or(sql)
 }
 
 /// `sql` under a row limit the planner cannot see, so it plans for the first rows as it does for a cursor and does not sort where an index gives the order.
@@ -620,7 +628,7 @@ impl Held {
 
     /// Takes `row` in and says whether the rows held fill the budget.
     fn takes(&mut self, row: postgres::Row) -> bool {
-        self.bytes = self.bytes.saturating_add(row.raw_size_bytes());
+        self.bytes += row.raw_size_bytes();
         self.rows.push(row);
         !seeded!("pg-wide-rows-after-narrow-ones-held-whole", true, false)
             && self.bytes >= self.max_bytes
@@ -1208,16 +1216,31 @@ mod tests {
     /// A nested comment ends with its outer one, and a dollar opens a string only as a whole tag.
     #[test]
     fn a_comment_and_a_dollar_string_are_as_long_as_the_server_reads_them() {
-        for (sql, len) in [("/* /**/ */x", 10), ("/**/x", 4), ("/* open", 7), ("/*", 2)] {
-            assert_eq!(crate::source::postgres::block_comment(sql), len, "{sql}");
-        }
-        for (sql, len) in [
-            ("$$a$$ b", 5),
-            ("$q$ $$; $q$ tail, and more", 11),
-            ("$q$open", 7),
-            ("$1 + 1", 0),
+        for (body, rest) in [
+            (" /**/ */x", "x"),
+            ("*/x", "x"),
+            ("a*/x", "x"),
+            (" open", ""),
+            ("", ""),
         ] {
-            assert_eq!(crate::source::postgres::dollar_string(sql), len, "{sql}");
+            assert_eq!(
+                crate::source::postgres::after_block_comment(body),
+                rest,
+                "{body}"
+            );
+        }
+        for (body, rest) in [
+            ("$a$$ b", Some(" b")),
+            ("q$ $$; $q$ tail, and more", Some(" tail, and more")),
+            ("q$open", Some("")),
+            ("1 + 1", None),
+            ("1 $", None),
+        ] {
+            assert_eq!(
+                crate::source::postgres::after_dollar_string(body),
+                rest,
+                "{body}"
+            );
         }
     }
 

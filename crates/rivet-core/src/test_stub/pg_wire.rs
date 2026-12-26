@@ -29,8 +29,15 @@ pub struct Script {
 /// A count as the wire writes it.
 fn count(n: usize) -> [u8; 2] {
     u16::try_from(n)
-        .unwrap_or_else(|e| panic!("{e:?}"))
+        .unwrap_or_else(|e| test_panic!("{e:?}"))
         .to_be_bytes()
+}
+
+/// The script a statement chose.
+fn picked(scripts: &[Script], at: usize) -> &Script {
+    scripts
+        .get(at)
+        .unwrap_or_else(|| test_panic!("no script {at}"))
 }
 
 impl Script {
@@ -53,14 +60,15 @@ impl Script {
     /// The DataRows of one execution from row `from`, at most `limit` of them when it is not 0, and how it ends: suspended at the limit, complete otherwise.
     fn executed(&self, from: usize, limit: usize) -> Vec<u8> {
         let mut out = Vec::new();
-        let left = &self.rows[from.min(self.rows.len())..];
+        let left = self.rows.iter().skip(from);
         let suspended = limit > 0 && left.len() >= limit;
-        let rows = if suspended { &left[..limit] } else { left };
+        let rows = left.take(if suspended { limit } else { self.rows.len() });
+        let sent = rows.len();
         for row in rows {
             let mut body = count(row.len()).to_vec();
             for cell in row {
                 let len = cell.as_ref().map_or(-1, |c| {
-                    i32::try_from(c.len()).unwrap_or_else(|e| panic!("{e:?}"))
+                    i32::try_from(c.len()).unwrap_or_else(|e| test_panic!("{e:?}"))
                 });
                 body.extend(len.to_be_bytes());
                 body.extend(cell.iter().flatten());
@@ -70,7 +78,7 @@ impl Script {
         if suspended {
             out.extend(message(b's', b""));
         } else {
-            out.extend(message(b'C', format!("SELECT {}\0", rows.len()).as_bytes()));
+            out.extend(message(b'C', format!("SELECT {sent}\0").as_bytes()));
         }
         out
     }
@@ -89,7 +97,7 @@ pub fn answering_server(answer: Answer) -> (String, std::sync::mpsc::Receiver<Ve
 /// The row limit of an Execute message: its last four bytes, 0 for none.
 fn row_limit(execute: &[u8]) -> usize {
     let limit = execute.last_chunk().map_or(0, |n| u32::from_be_bytes(*n));
-    usize::try_from(limit).unwrap_or_else(|e| panic!("{e:?}"))
+    usize::try_from(limit).unwrap_or_else(|e| test_panic!("{e:?}"))
 }
 
 /// One backend message: its tag, its length and `body`.
@@ -97,7 +105,7 @@ fn message(tag: u8, body: &[u8]) -> Vec<u8> {
     let mut out = vec![tag];
     out.extend(
         u32::try_from(body.len() + 4)
-            .unwrap_or_else(|e| panic!("{e:?}"))
+            .unwrap_or_else(|e| test_panic!("{e:?}"))
             .to_be_bytes(),
     );
     out.extend(body);
@@ -115,7 +123,7 @@ fn error(sqlstate: &str) -> Vec<u8> {
 /// The RowDescription of `columns` text columns.
 fn text_columns(columns: usize) -> Vec<u8> {
     let mut body = u16::try_from(columns)
-        .unwrap_or_else(|e| panic!("{e:?}"))
+        .unwrap_or_else(|e| test_panic!("{e:?}"))
         .to_be_bytes()
         .to_vec();
     for i in 0..columns {
@@ -132,7 +140,7 @@ fn text_columns(columns: usize) -> Vec<u8> {
 /// One DataRow of text cells.
 fn data_row(cells: &[Option<&str>]) -> Vec<u8> {
     let mut body = u16::try_from(cells.len())
-        .unwrap_or_else(|e| panic!("{e:?}"))
+        .unwrap_or_else(|e| test_panic!("{e:?}"))
         .to_be_bytes()
         .to_vec();
     for cell in cells {
@@ -140,7 +148,7 @@ fn data_row(cells: &[Option<&str>]) -> Vec<u8> {
             Some(text) => {
                 body.extend(
                     i32::try_from(text.len())
-                        .unwrap_or_else(|e| panic!("{e:?}"))
+                        .unwrap_or_else(|e| test_panic!("{e:?}"))
                         .to_be_bytes(),
                 );
                 body.extend(text.as_bytes());
@@ -154,7 +162,7 @@ fn data_row(cells: &[Option<&str>]) -> Vec<u8> {
 /// The RowDescription of `columns` binary columns of type `oid` and `width` bytes.
 fn binary_columns(columns: usize, oid: u32, width: i16) -> Vec<u8> {
     let mut body = u16::try_from(columns)
-        .unwrap_or_else(|e| panic!("{e:?}"))
+        .unwrap_or_else(|e| test_panic!("{e:?}"))
         .to_be_bytes()
         .to_vec();
     for i in 0..columns {
@@ -176,7 +184,7 @@ fn int8_columns(columns: usize) -> Vec<u8> {
 /// One DataRow of bigint cells in the binary format.
 fn int8_row(cells: &[i64]) -> Vec<u8> {
     let mut body = u16::try_from(cells.len())
-        .unwrap_or_else(|e| panic!("{e:?}"))
+        .unwrap_or_else(|e| test_panic!("{e:?}"))
         .to_be_bytes()
         .to_vec();
     for cell in cells {
@@ -193,31 +201,32 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
         "postgresql://u@127.0.0.1:{}/db",
         listener
             .local_addr()
-            .unwrap_or_else(|e| panic!("{e:?}"))
+            .unwrap_or_else(|e| test_panic!("{e:?}"))
             .port()
     );
     let (queries_out, queries) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let (mut conn, _) = listener.accept().unwrap_or_else(|e| panic!("{e:?}"));
+        let (mut conn, _) = listener.accept().unwrap_or_else(|e| test_panic!("{e:?}"));
         conn.set_read_timeout(Some(std::time::Duration::from_secs(10)))
-            .unwrap_or_else(|e| panic!("{e:?}"));
+            .unwrap_or_else(|e| test_panic!("{e:?}"));
         let read_body = |conn: &mut std::net::TcpStream| -> Option<Vec<u8>> {
             let mut len = [0u8; 4];
             conn.read_exact(&mut len).ok()?;
             let mut body = vec![
                 0u8;
                 usize::try_from(u32::from_be_bytes(len))
-                    .unwrap_or_else(|e| panic!("{e:?}"))
+                    .unwrap_or_else(|e| test_panic!("{e:?}"))
                     - 4
             ];
             conn.read_exact(&mut body).ok()?;
             Some(body)
         };
         let ready = b"Z\0\0\0\x05I";
-        read_body(&mut conn).unwrap_or_else(|| panic!("startup"));
+        read_body(&mut conn).unwrap_or_else(|| test_panic!("startup"));
         conn.write_all(b"R\0\0\0\x08\0\0\0\0")
-            .unwrap_or_else(|e| panic!("{e:?}"));
-        conn.write_all(ready).unwrap_or_else(|e| panic!("{e:?}"));
+            .unwrap_or_else(|e| test_panic!("{e:?}"));
+        conn.write_all(ready)
+            .unwrap_or_else(|e| test_panic!("{e:?}"));
         let mut seen = Vec::new();
         let mut tag = [0u8; 1];
         let mut skipping = false;
@@ -230,7 +239,8 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
             };
             let reply: Vec<u8> = match (tag[0], &answer) {
                 (b'Q', _) => {
-                    let sql = String::from_utf8_lossy(&body[..body.len() - 1]).to_string();
+                    let sql = String::from_utf8_lossy(body.strip_suffix(b"\0").unwrap_or(&body))
+                        .to_string();
                     let mut reply = if sql.contains("fail") {
                         error("XX000")
                     } else {
@@ -302,13 +312,13 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
                     reply.extend(message(b'T', &body));
                     reply
                 }
-                (b'D', Some(Answer::Scripted(scripts))) => scripts[script].described(),
+                (b'D', Some(Answer::Scripted(scripts))) => picked(scripts, script).described(),
                 (b'E', Some(Answer::Scripted(scripts))) => {
                     let limit = row_limit(&body);
                     if limit > 0 {
                         seen.push(format!("EXECUTE {limit}"));
                     }
-                    let reply = scripts[script].executed(portal_at, limit);
+                    let reply = picked(scripts, script).executed(portal_at, limit);
                     portal_at += limit;
                     reply
                 }
@@ -362,7 +372,7 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
 pub fn sent(queries: std::sync::mpsc::Receiver<Vec<String>>) -> Vec<String> {
     queries
         .recv_timeout(std::time::Duration::from_secs(15))
-        .unwrap_or_else(|e| panic!("the server reports its queries: {e:?}"))
+        .unwrap_or_else(|e| test_panic!("the server reports its queries: {e:?}"))
 }
 
 /// What opens a pinned read.

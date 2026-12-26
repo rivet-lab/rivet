@@ -27,8 +27,8 @@ impl FirstBatch {
     /// This one and `next` measured together.
     pub fn and(self, next: Self) -> Self {
         Self {
-            arrow_bytes: self.arrow_bytes.saturating_add(next.arrow_bytes),
-            rows: self.rows.saturating_add(next.rows),
+            arrow_bytes: self.arrow_bytes + next.arrow_bytes,
+            rows: self.rows + next.rows,
         }
     }
 

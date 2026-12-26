@@ -93,14 +93,16 @@ fn strategy_key_column(plan: &ResolvedRunPlan) -> Option<(&'static str, &str)> {
 /// A compact JSON descriptor of the resolved strategy's KEY.
 fn key_descriptor_json(plan: &ResolvedRunPlan, key_native_type: Option<&str>) -> Option<String> {
     let (strategy, key) = strategy_key_column(plan)?;
-    let mut obj = serde_json::json!({ "strategy": strategy, "key": key });
+    let mut obj = serde_json::Map::new();
+    obj.insert("strategy".to_string(), serde_json::json!(strategy));
+    obj.insert("key".to_string(), serde_json::json!(key));
     if let Some(t) = key_native_type {
-        obj["db_type"] = serde_json::Value::String(t.to_string());
+        obj.insert("db_type".to_string(), serde_json::json!(t));
         if t.to_ascii_lowercase().contains("unsigned") {
-            obj["unsigned"] = serde_json::Value::Bool(true);
+            obj.insert("unsigned".to_string(), serde_json::json!(true));
         }
     }
-    Some(obj.to_string())
+    Some(serde_json::Value::Object(obj).to_string())
 }
 
 /// Capture failure-forensics context at run OPEN, best-effort; a failed column probe is returned coded as `rivet check` codes it.
@@ -333,7 +335,7 @@ fn unsettled_timestamp_warning(
 ) -> Option<String> {
     let coalesced = inc.mode == crate::config::IncrementalCursorMode::Coalesce;
     let fallback = inc.fallback_column.as_deref().filter(|_| coalesced);
-    let native = std::iter::once(inc.primary_column.as_str())
+    let natives = std::iter::once(inc.primary_column.as_str())
         .chain(fallback)
         .map(|c| {
             mappings
@@ -347,7 +349,8 @@ fn unsettled_timestamp_warning(
                 })
                 .map(|m| m.source_native_type.as_str())
         })
-        .collect::<Option<Vec<_>>>()?[0];
+        .collect::<Option<Vec<_>>>()?;
+    let native = natives.first()?;
     Some(format!(
         "export '{}': incremental cursor `{}` is a {native} column and `settle` is not set — a \
          row committed late, or re-stamped with a value equal to or older than the stored cursor, \
@@ -1943,7 +1946,7 @@ fn cdc_outcome_with_legs(
                 let _ = stream();
             }
             let mut failed = synthetic_failed_summary(export_name, &e);
-            failed.mode = "cdc".into();
+            failed.mode = crate::pipeline::cdc_job::MODE_LABEL.into();
             failed.run_id = run_id;
             failed.failed_after_delivery =
                 super::manifest_writer::is_unmarked_stop(&e).then_some(FailedAfterDelivery::Marker);
