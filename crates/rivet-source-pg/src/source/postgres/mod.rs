@@ -11,6 +11,7 @@ mod interface;
 mod preflight;
 pub use interface::PostgresEngine;
 mod from_parse;
+mod pg_numeric_wire;
 pub(crate) mod pgoutput;
 pub(crate) mod pgoutput_stream;
 pub(crate) mod publication;

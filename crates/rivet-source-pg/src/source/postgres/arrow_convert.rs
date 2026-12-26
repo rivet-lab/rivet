@@ -17,7 +17,7 @@ use postgres::Row;
 use postgres::types::{FromSql as PgFromSql, Kind, Type};
 
 use crate::error::Result;
-use crate::source::pg_numeric_wire::{
+use crate::source::postgres::pg_numeric_wire::{
     PgNumericWire, numeric_wire_plain_at_display_scale, numeric_wire_special_text,
 };
 use crate::types::kind::CommonKind;
@@ -683,7 +683,7 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
             return crate::types::decimal::decimal_str_to_scaled_i128(&t, scale);
         };
         let wire = wire?;
-        let bd = crate::source::pg_numeric_wire::wire_to_big_decimal(wire.0)?;
+        let bd = crate::source::postgres::pg_numeric_wire::wire_to_big_decimal(wire.0)?;
         #[expect(clippy::as_conversions)]
         let scaled = bd.with_scale_round(scale as i64, bigdecimal::RoundingMode::Down);
         bigdecimal::num_traits::ToPrimitive::to_i128(&scaled.into_bigint_and_exponent().0)
