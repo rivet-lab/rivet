@@ -1,5 +1,6 @@
 //! Oracle Database source (19c+) over Oracle's pure-Rust thin driver `oracledb`.
 
+mod added_columns;
 mod arrow_convert;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
@@ -21,7 +22,7 @@ use oracledb::{Connection, Metadata, OracleNumber, OracleTimestamp, Row};
 
 use crate::config::TlsConfig;
 use crate::error::Result;
-use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, ServerLimit};
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
@@ -810,11 +811,7 @@ impl OracleSource {
             sink.on_batch(&batch)?;
             ctl.cap_from_first_batch(
                 FirstBatch::of(&batch),
-                &CapRule::for_engine(
-                    SqlEngine::Oracle,
-                    request.tuning.batch_size_memory_mb,
-                    None::<ServerLimit>,
-                ),
+                &CapRule::for_engine(SqlEngine::Oracle, request.tuning.batch_size_memory_mb),
             );
             ctl.after_batch(|| None);
             ctl.throttle(n);
@@ -1077,6 +1074,15 @@ impl Catalog for OracleSource {
 
     fn native_column_types(&mut self, _table: TableName<'_>) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
+    }
+
+    fn filled_without_a_change(
+        &mut self,
+        table: TableName<'_>,
+        added: &[String],
+        _under_grants: bool,
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
+        added_columns::filled_without_a_change(self, table, added)
     }
 
     fn captured_relations(
