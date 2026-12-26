@@ -5,6 +5,7 @@ use std::path::Path;
 use super::live_cdc_oracledb::cdc_table;
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_cdc_column_grants::a_hidden_cursor_or_chunk_column_is_refused;
 
 const SECRET: &str = "SECRET-";
 const BOUNDARY_TEXT: &str = "columns_from: grants - batch reads are enforced by the server (a column the \
@@ -249,10 +250,10 @@ fn an_invisible_column_is_never_read_in_every_batch_mode_oracle() {
             .source_line("columns_from: grants")
             .into_full_batch()
             .restage(mode, lines);
-        let check = rig.cli(&["check"]);
+        let check = rig.cli(&["check", "--strict"]);
         assert!(
             check.status.success(),
-            "{mode}: check under the policy:\n{}",
+            "{mode}: check --strict under the policy:\n{}",
             said_by(&check)
         );
         rig.run_ok();
@@ -402,27 +403,7 @@ fn an_unreadable_key_is_refused_by_code_before_the_anchor_oracle() {
 fn a_hidden_cursor_or_chunk_column_is_refused_by_code_before_the_read_oracle() {
     let _oracle = needs::<InTurn<Oracle>>();
     let t = invisible_table("ogr_cur", HIDDEN_PASS);
-    for (what, mode, lines) in [
-        ("cursor_column", "incremental", &["cursor_column: PASS"][..]),
-        (
-            "chunk_by_key",
-            "chunked",
-            &["chunk_by_key: PASS", "chunk_size: 1"][..],
-        ),
-    ] {
-        let rig = Rig::oracle_cdc(t.name())
-            .source_line("columns_from: grants")
-            .into_full_batch()
-            .restage(mode, lines);
-        let out = rig.run();
-        let said = said_by(&out);
-        assert_refused(&out, Refused::by_code("RIVET_SOURCE_COLUMNS_UNREADABLE", 1));
-        assert!(
-            said.contains("`PASS`") && said.contains(what),
-            "{what}: the refusal names the column and the setting:\n{said}"
-        );
-        assert_refused_before_any_write(&rig.out_dir(), &rig.checkpoint());
-    }
+    a_hidden_cursor_or_chunk_column_is_refused("PASS", || Rig::oracle_cdc(t.name()));
 }
 
 #[test]

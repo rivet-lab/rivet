@@ -339,7 +339,7 @@ impl EngineInterface for ReadsNothing {
         _tls: Option<&TlsConfig>,
         _mongo: Option<&MongoConfig>,
     ) -> Result<Box<dyn Source>> {
-        Err(anyhow::Error::new(std::io::Error::other(
+        Err(anyhow::Error::uncoded(std::io::Error::other(
             "the test engine reads nothing",
         )))
     }
@@ -356,7 +356,7 @@ impl EngineInterface for ReadsNothing {
         _declared: &HashMap<String, Vec<String>>,
         _capture_instance: Option<&str>,
     ) -> Result<ColumnGrants> {
-        Err(anyhow::Error::new(std::io::Error::other(
+        Err(anyhow::Error::uncoded(std::io::Error::other(
             "the test engine reads nothing",
         )))
     }
@@ -374,25 +374,25 @@ impl EngineInterface for ReadsNothing {
         _capture_instance: Option<&str>,
         _columns_from_grants: bool,
     ) -> Result<()> {
-        Err(anyhow::Error::new(std::io::Error::other(
+        Err(anyhow::Error::uncoded(std::io::Error::other(
             "the test engine reads nothing",
         )))
     }
 
     fn ensure_cdc_anchor(&self, _anchor: &CdcAnchor<'_>) -> Result<()> {
-        Err(anyhow::Error::new(std::io::Error::other(
+        Err(anyhow::Error::uncoded(std::io::Error::other(
             "the test engine reads nothing",
         )))
     }
 
     fn refuse_a_lost_cdc_position(&self, _at: &CdcAnchor<'_>) -> Result<()> {
-        Err(anyhow::Error::new(std::io::Error::other(
+        Err(anyhow::Error::uncoded(std::io::Error::other(
             "the test engine reads nothing",
         )))
     }
 
     fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<()> {
-        Err(anyhow::Error::new(std::io::Error::other(
+        Err(anyhow::Error::uncoded(std::io::Error::other(
             "the test engine reads nothing",
         )))
     }
@@ -407,7 +407,7 @@ impl EngineInterface for ReadsNothing {
         _cfg: &CdcConfig,
         _peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>> {
-        Err(anyhow::Error::new(std::io::Error::other(
+        Err(anyhow::Error::uncoded(std::io::Error::other(
             "the test engine reads nothing",
         )))
     }

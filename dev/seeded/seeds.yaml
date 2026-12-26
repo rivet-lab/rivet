@@ -5573,6 +5573,23 @@ seeds:
       mongo:
         na: "a MySQL mechanic (the grant reader, the binlog statement and row image): MongoDB reads a role-granted view, graded by live_cdc_column_grants_mongo.rs"
 
+  - name: check-type-report-probes-the-base-under-grants
+    class: "the type report of `rivet check` probes the whole table under `columns_from: grants` where the run reads the projection (a view on MongoDB): `check --strict` refuses a config that `run --strict` delivers"
+    history: "2026-12-26 - pull request 1442, reproduced on main: `check --strict` exits 1 with RIVET_CLI_PREFLIGHT_FAILED on a MongoDB view-only account while `run --strict` exits 0"
+    scope: source
+    switch: check-type-report-probes-the-base-under-grants
+    engines:
+      postgres:
+        cells: [a_cdc_run_under_column_grants_delivers_no_hidden_value_postgres]
+      mysql:
+        cells: [a_column_grant_account_reads_only_its_columns_in_every_batch_mode_mysql]
+      mssql:
+        cells: [a_column_grant_login_reads_only_its_columns_in_every_batch_mode_mssql]
+      oracle:
+        na: "an INVISIBLE column is absent from `SELECT *`, so the base probe and the narrowed read type the same columns: the seed changes nothing observable"
+      mongo:
+        cells: [a_view_account_delivers_no_hidden_field_by_name_or_value_in_batch_mongo]
+
   - name: column-grants-invisible-columns-read
     class: "the readable set under `source.columns_from: grants` includes MySQL `INVISIBLE` columns, which `SELECT *` leaves out: turning the policy on adds columns to a table already delivered"
     history: "found while checking that the policy changes nothing for a full-SELECT account (2026-10-28); RED from this patch: batch delivers `id, name, inv, gen` where `SELECT *` gives `id, name, gen`"
@@ -7837,7 +7854,7 @@ seeds:
         na: "tls_to_mongo hands ca_file to the driver as its whole root store; mongo_system_store_is_not_a_second_anchor holds it, and no rivet line adds the system roots to seed"
 
   - name: connection-cut-mid-row-not-retried
-    class: "a source connection cut while a row is being read exits 1 with no retry: the driver reports the peer closing inside a packet as a codec error (MySQL), a connection error whose source is an io error (PostgreSQL) or an invalid reply (MongoDB, driver 3.10), and the retry classifier read none of them as a lost connection"
+    class: "a source connection cut while a row is being read exits 1 with no retry: the driver reports the peer closing inside a packet as a codec error (MySQL), a connection error whose source is an io error (PostgreSQL) or an invalid reply (MongoDB, driver 3.10), an io error of the driver (SQL Server) or a dead connection (Oracle), and the retry classifier read none of them as a lost connection"
     history: "2026-11-06 - toxiproxy cut at +3 s and +6 s into a 2M-row MySQL export: exit 1, CodecError bytes remaining on stream, retries 0, rows 0; a cut at +1 s between queries retried; RED on main for MySQL and PostgreSQL with a 60 KB-row table; 2026-12-25 - Nightly Live 51774038147: the MongoDB cell RED on 4.4 to 8.0 after the driver moved from 3.9.1 to 3.10.2"
     scope: source
     switch: connection-cut-mid-row-not-retried
@@ -7851,13 +7868,15 @@ seeds:
           - mysql_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once
           - "lib:mysql_codec_errors_keep_their_class_except_a_connection_lost_mid_packet"
       mssql:
-        na: "the SQL Server source lifts a tiberius streaming error into text before the classifier sees it; the same cut is not reproduced live (docs/resilience-matrix.yaml source_connection_cut_mid_row_retried carries the gap)"
+        cells:
+          - a_connection_cut_mid_read_is_retried_mssql
       mongo:
         cells:
           - mongo_export_recovers_after_mid_stream_connection_cut_with_retries
           - "lib:a_mongo_reply_cut_inside_its_document_is_retried_and_an_undecodable_one_is_not"
       oracle:
-        na: "the Oracle source lifts oracledb errors into text read by is_oracle_lost_session, a different arm from the one this seed removes"
+        cells:
+          - a_connection_cut_mid_read_is_retried_oracle
 
   - name: mongo-sharded-cdc-requests-pre-images-below-6-0
     class: a MongoDB CDC stream asks the server for pre-images whatever its version, and a sharded cluster before 6.0 refuses that option (error 51771), so every run on a sharded 4.4 or 5.0 cluster stops before reading a change

@@ -17,7 +17,7 @@ use crate::load::staging::{
 };
 use crate::state::LoadStatus;
 use crate::state::{LoadRecord, StateRef, StateStore};
-use anyhow::Context as _;
+use anyhow::{Context as _, OrCode as _};
 
 pub struct LoadArgs {
     pub config: String,
@@ -769,14 +769,17 @@ pub fn prepare_load(
         Some(s) => match s.loaded_source_run_ids(target_fqtn) {
             Ok(set) => set,
             Err(e) if load::reconcile::ledger_read_failure_is_fatal(plan.mode) => {
-                crate::rivet_bail!(
+                return Err(crate::error::coded_over(
                     crate::error::codes::LOAD_LEDGER_UNREADABLE,
-                    "`{}`: cannot read which extraction runs are already loaded ({e:#}) — \
+                    format!(
+                        "`{}`: cannot read which extraction runs are already loaded ({e:#}) — \
                      refusing an append load rather than re-consuming every run the target \
                      may already hold. Fix the state backend and re-run; a `full` load is \
                      unaffected because it overwrites.",
-                    plan.table
-                );
+                        plan.table
+                    ),
+                    &e,
+                ));
             }
             Err(e) => {
                 log::warn!(
@@ -1893,7 +1896,9 @@ fn passes_over_the_log(
         let rows = runs.iter().map(|(_, m)| u64::try_from(m.row_count));
         passes.push(LogPass {
             uris,
-            rows: rows.sum::<std::result::Result<u64, _>>()?,
+            rows: rows
+                .sum::<std::result::Result<u64, _>>()
+                .or_code(&crate::error::codes::INTERNAL_LOAD_INVARIANT)?,
             rereads,
         });
     }
@@ -1936,7 +1941,12 @@ pub fn append_passes<'a>(
         report.rows_appended += before;
         landed = Some(report);
     }
-    landed.context("a load of no pass over the log")
+    landed.ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_LOAD_INVARIANT,
+            "a load of no pass over the log",
+        )
+    })
 }
 
 /// Whether a whole-table run joins the change log rather than landing as `<table>`.

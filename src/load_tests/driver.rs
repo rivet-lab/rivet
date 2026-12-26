@@ -2614,9 +2614,18 @@ fn a_stop_before_the_write_keeps_the_code_and_the_exit_class_of_its_cause() {
         (
             || crate::manifest::ManifestInconsistency::DuplicatePartId(1).into(),
             3,
+            Some("RIVET_LOAD_MANIFEST_INCONSISTENT"),
+        ),
+        (
+            || {
+                rivet_core::facade::test_stub::socket_failed(
+                    std::io::ErrorKind::ConnectionReset,
+                    "connection reset by peer",
+                )
+            },
+            2,
             None,
         ),
-        (|| test_anyhow!("connection reset by peer"), 2, None),
         (|| test_anyhow!("no partition statistics"), 1, None),
     ];
     for (cause, exit, code) in causes {

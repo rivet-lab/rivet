@@ -2898,6 +2898,47 @@ fn mysql_cdc_log_gone_before_the_first_changes_run_is_refused() {
     );
 }
 
+/// A checkpoint past the end of the server's binlog, as after a crash that lost the tail of the log, is the log-gap refusal and moves nothing.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_cdc_checkpoint_past_the_end_of_the_binlog_is_a_log_gap() {
+    let _mysql_cdc = needs::<MysqlCdc>();
+    let rig = Rig::mysql_cdc("users");
+    rig.run_ok();
+    let saved = std::fs::read_to_string(rig.checkpoint()).unwrap();
+    let mut at: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    at["pos"] = serde_json::json!(4_000_000_000_u64);
+    std::fs::write(rig.checkpoint(), at.to_string()).unwrap();
+    let out = rig.run();
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_LOG_GAP", 5));
+    let kept = std::fs::read_to_string(rig.checkpoint()).unwrap();
+    assert_eq!(kept, at.to_string(), "a refused run moves no checkpoint");
+}
+
+/// A stream the server ends because another reader took its `server_id` says so by code and names the setting.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_cdc_stream_that_loses_its_server_id_names_the_setting() {
+    let _mysql_cdc = needs::<MysqlCdc>();
+    let mut first = Rig::mysql_cdc("users");
+    first.replace_cdc_line("until_current", "until_current: false");
+    let second = Rig::mysql_cdc("users");
+    let mut stream = first.spawn_args_env(&[], &[]);
+    let begun = std::time::Instant::now();
+    while stream.try_wait().expect("poll the stream").is_none() {
+        assert!(
+            begun.elapsed() < std::time::Duration::from_secs(60),
+            "the stream outlived every reader with its server_id"
+        );
+        second.run();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    let out = stream.wait_with_output().expect("reap the stream");
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("`cdc.server_id:`"), "{said}");
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn cdc_corrupt_checkpoint_fails_loud_not_silently_absent() {

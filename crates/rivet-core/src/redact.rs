@@ -661,6 +661,14 @@ pub fn error_object(err: &anyhow::Error) -> serde_json::Value {
     })
 }
 
+/// The failure as the run history and the last line of a command give it: `[CODE] text`, redacted.
+pub fn coded_line(e: &anyhow::Error) -> String {
+    match crate::error::error_code(e) {
+        Some(code) => format!("[{code}] {}", redact_error(e)),
+        None => redact_error(e),
+    }
+}
+
 /// Convenience: format an `anyhow::Error` with `{:#}` and redact the
 /// result in one call.  Use at the boundary of every error-to-artifact
 /// path (`summary.error_message = ...`, `log::error!(... e ...)`).
@@ -790,6 +798,19 @@ mod logger_tests {
 
 #[cfg(test)]
 mod tests {
+    /// The line the run history keeps begins with the code and hides a password; an error without a code is its text alone.
+    #[test]
+    fn a_coded_line_begins_with_the_code_and_keeps_no_secret() {
+        let text = "cannot reach postgresql://u:hunter2@db/x";
+        let coded = crate::error::coded(crate::error::codes::SOURCE_CONNECT_FAILED, text);
+        let line = coded_line(&coded);
+        assert!(
+            line.starts_with("[RIVET_SOURCE_CONNECT_FAILED] cannot reach"),
+            "{line}"
+        );
+        assert!(!line.contains("hunter2"), "{line}");
+        assert_eq!(coded_line(&test_anyhow!("plain")), "plain");
+    }
 
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig {

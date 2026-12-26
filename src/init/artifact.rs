@@ -1,5 +1,6 @@
 //! Discovery artifact — serializable output of `rivet init --discover` (Epic B).
 
+use anyhow::OrCode as _;
 use serde::{Deserialize, Serialize};
 
 /// Why a column is considered a cursor candidate.
@@ -77,7 +78,7 @@ pub(crate) struct DiscoveryArtifact {
 
 impl DiscoveryArtifact {
     pub(crate) fn to_json_pretty(&self) -> crate::error::Result<String> {
-        Ok(serde_json::to_string_pretty(self)?)
+        serde_json::to_string_pretty(self).or_code(&crate::error::codes::INTERNAL_RUN_INVARIANT)
     }
 }
 

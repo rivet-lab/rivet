@@ -27,21 +27,10 @@ const R_DOCTOR: &str = "2026-11-08: doctor passes a config run refuses; closes w
 const R_LOADS: &str = "2026-11-10: state loads on a config path that does not exist prints an empty list and exits 0; closes when it opens the config through the seam its state siblings use";
 const R_STRICT: &str = "2026-11-08: check --strict refuses a config target run accepts; closes when run and check agree on config target";
 
-const R_UNCODED: &str = "2026-11-10: run or a pre-run command refuses without a RIVET_ code, so the pair cannot agree on the stop; closes when each refusal is raised through its coded seam";
 const R_STRICT_TYPE: &str = "2026-11-10: check --strict refuses an unsafe type mapping run delivers; closes when run and check --strict read one type-safety verdict";
 
 /// RED cells accepted on main: `<mode>/<shape>` (a prefix), `<pair> pre[..] run[..]` and a dated reason with what closes it; the list only shrinks.
 const ACCEPTED_RED: &[(&str, &str, &str)] = &[
-    (
-        "full/path-ExportConfig-query_file-cwd-only",
-        "check-run pre[exit=1 code=-] run[exit=1 code=-]",
-        R_UNCODED,
-    ),
-    (
-        "full/path-ExportConfig-query_file-cwd-only",
-        "doctor-run pre[exit=1 code=-] run[exit=1 code=-]",
-        R_UNCODED,
-    ),
     (
         "any/config-missing",
         "state-loads-run pre[exit=0 code=-] run[exit=1 code=RIVET_CONFIG_FILE_UNREADABLE]",
@@ -103,11 +92,6 @@ const ACCEPTED_RED: &[(&str, &str, &str)] = &[
         R_WRAP,
     ),
     (
-        "full/path-ExportConfig-query_file-cwd-only",
-        "check-strict-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=-]",
-        R_UNCODED,
-    ),
-    (
         "full/override-time_spent-",
         "check-strict-run pre[exit=1 code=RIVET_TYPE_UNSAFE_MAPPING] run[exit=0 code=-]",
         R_STRICT_TYPE,
@@ -121,11 +105,6 @@ const ACCEPTED_RED: &[(&str, &str, &str)] = &[
         "full/path-TlsConfig-ca_file-beside",
         "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_CONFIG_TLS_CA_INVALID]",
         R_WRAP,
-    ),
-    (
-        "full/path-ExportConfig-query_file-cwd-only",
-        "plan-apply pre[exit=1 code=-] run[exit=1 code=-]",
-        R_UNCODED,
     ),
     (
         "full/path-TlsConfig-ca_file-beside",
@@ -2447,6 +2426,8 @@ enum Recipe {
     CheckpointShared,
     TableRejoined,
     TableReplaced,
+    CheckpointUnusable,
+    ColumnAdded,
 }
 
 /// The stored-state codes of the registry: what a prior run can leave for the next one to refuse.
@@ -2461,6 +2442,7 @@ fn prior_codes() -> Vec<String> {
         "RIVET_SOURCE_CDC_FOREIGN_",
         "RIVET_SOURCE_CDC_LOG_GAP",
         "RIVET_SOURCE_CDC_TRUNCATED",
+        "RIVET_RUN_SCHEMA_DRIFT",
     ];
     registry()
         .into_iter()
@@ -2478,6 +2460,8 @@ fn recipe_of(code: &str) -> Option<Recipe> {
         "RIVET_SOURCE_CDC_CHECKPOINT_SHARED" => Some(Recipe::CheckpointShared),
         "RIVET_STATE_CDC_TABLE_REJOINED" => Some(Recipe::TableRejoined),
         "RIVET_SOURCE_CDC_TRUNCATED" => Some(Recipe::TableReplaced),
+        "RIVET_SOURCE_CDC_CHECKPOINT_NOT_STORED" => Some(Recipe::CheckpointUnusable),
+        "RIVET_RUN_SCHEMA_DRIFT" => Some(Recipe::ColumnAdded),
         _ => None,
     }
 }
@@ -2490,6 +2474,8 @@ fn recipe_key(r: Recipe) -> &'static str {
         Recipe::CheckpointShared => "prior-checkpoint-shared",
         Recipe::TableRejoined => "prior-table-rejoined",
         Recipe::TableReplaced => "prior-table-replaced",
+        Recipe::CheckpointUnusable => "prior-checkpoint-unusable",
+        Recipe::ColumnAdded => "prior-column-added",
     }
 }
 
@@ -2552,10 +2538,51 @@ fn run_prior_batch_cell(
         Recipe::CheckpointLost
         | Recipe::CheckpointShared
         | Recipe::TableRejoined
-        | Recipe::TableReplaced => unreachable!("a CDC recipe"),
+        | Recipe::TableReplaced
+        | Recipe::CheckpointUnusable
+        | Recipe::ColumnAdded => unreachable!("a recipe of another cell"),
     };
     let h = raw_harness(second, dir, Some(url));
     for (pair, o, ev) in grade_cell(&h, Expect::Refuse, codes) {
+        emit(rows, &format!("{key}/{pair}"), o, &ev);
+    }
+}
+
+/// A table that gained a column since the last full run under `on_schema_drift: fail`.
+fn run_column_added_cell(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: SourceType) {
+    let key = format!(
+        "{}/full/{}/-",
+        engine_key(e),
+        recipe_key(Recipe::ColumnAdded)
+    );
+    let Some(eng) = sql_of(e) else {
+        let why = "a collection is read as the same two columns whatever its documents hold";
+        return emit(rows, &key, Outcome::NotGraded, why);
+    };
+    let dir = tempfile::tempdir().expect("dir").keep();
+    let made = caught(|| {
+        let fx = fixture(e, ExportMode::Full).expect("a table");
+        let yaml = format!(
+            "source:\n  type: {}\n  url_env: {URL_ENV}\nexports:\n  - name: pm_check_equals_run\n    table: {}\n    mode: full\n    on_schema_drift: fail\n    format: parquet\n    destination: {{ type: local, path: \"{}\" }}\n",
+            engine_label(e),
+            fx.table,
+            dir.join("out").display()
+        );
+        let h = raw_harness(yaml, dir.clone(), Some(live_url(e)));
+        let v = guarded(|| (h.run)());
+        assert_eq!(v.exit, 0, "the prior run failed: {}", v.first);
+        eng.exec(&format!("ALTER TABLE {} ADD extra INT", fx.table));
+        (h, fx)
+    });
+    let (h, _fx) = match made {
+        Ok(made) => made,
+        Err(why) => {
+            let why = format!("{NO_FIXTURE} {why}");
+            return emit(rows, &key, Outcome::NotGraded, &why);
+        }
+    };
+    for (pair, o, ev) in grade_cell(&h, Expect::Refuse, codes) {
+        let (o, ev) = provoked(o, ev, "RIVET_RUN_SCHEMA_DRIFT");
         emit(rows, &format!("{key}/{pair}"), o, &ev);
     }
 }
@@ -2597,6 +2624,10 @@ fn run_prior_cdc_cell(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: Sourc
     let made = caught(|| {
         let mut sc = checkpoint_stream(e, "pm_cer_prior");
         sc.rig = verdicts_only(sc.rig);
+        if r == Recipe::CheckpointUnusable {
+            std::fs::create_dir_all(sc.rig.checkpoint()).expect("a directory in its place");
+            return (sc, None);
+        }
         sc.insert(1);
         sc.settle();
         if r == Recipe::TableReplaced {
@@ -2610,11 +2641,13 @@ fn run_prior_cdc_cell(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: Sourc
     let code = match r {
         Recipe::TableReplaced if one_table_only => "RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH",
         Recipe::TableReplaced => "RIVET_SOURCE_CDC_TRUNCATED",
+        Recipe::CheckpointUnusable => "RIVET_SOURCE_CDC_CHECKPOINT_NOT_STORED",
         Recipe::CheckpointShared
         | Recipe::CheckpointLost
         | Recipe::TableRejoined
         | Recipe::CursorSwitched
-        | Recipe::DestinationMoved => "RIVET_SOURCE_CDC_CHECKPOINT_SHARED",
+        | Recipe::DestinationMoved
+        | Recipe::ColumnAdded => "RIVET_SOURCE_CDC_CHECKPOINT_SHARED",
     };
     match made {
         Ok((sc, _slot)) => graded(&sc.rig, code),
@@ -2641,15 +2674,19 @@ fn run_prior_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: SourceTy
         Recipe::CheckpointShared,
         Recipe::TableRejoined,
         Recipe::TableReplaced,
+        Recipe::CheckpointUnusable,
+        Recipe::ColumnAdded,
     ] {
         if !recipes.contains(recipe_key(r)) {
             continue;
         }
         match r {
             Recipe::CheckpointLost => run_cdc_scenario_cell(rows, codes, e, true),
-            Recipe::CheckpointShared | Recipe::TableRejoined | Recipe::TableReplaced => {
-                run_prior_cdc_cell(rows, codes, e, r)
-            }
+            Recipe::CheckpointShared
+            | Recipe::TableRejoined
+            | Recipe::TableReplaced
+            | Recipe::CheckpointUnusable => run_prior_cdc_cell(rows, codes, e, r),
+            Recipe::ColumnAdded => run_column_added_cell(rows, codes, e),
             Recipe::CursorSwitched | Recipe::DestinationMoved => {
                 run_prior_batch_cell(rows, codes, e, r)
             }

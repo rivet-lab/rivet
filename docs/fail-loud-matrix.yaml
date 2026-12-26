@@ -463,6 +463,30 @@ scenarios:
     mssql: { test: refusal_load_short_part_chunked_mssql }
     oracle: { test: refusal_load_short_part_chunked_oracle }
 
+  - id: run_quality_failed
+    what: "RIVET_RUN_QUALITY_FAILED: an export under its `quality: row_count_min` exits 3 and publishes no `_SUCCESS`"
+    code: [RIVET_RUN_QUALITY_FAILED]
+    varies: none
+    cell: { test: quality_gate_failure_exits_data_integrity_3 }
+
+  - id: run_reconcile_mismatch
+    what: "RIVET_RUN_RECONCILE_MISMATCH: `rivet reconcile` over a source that lost a row since the export exits 3"
+    code: [RIVET_RUN_RECONCILE_MISMATCH]
+    varies: none
+    cell: { test: reconcile_mismatch_exits_data_integrity_3 }
+
+  - id: run_retry_would_duplicate
+    what: "RIVET_RUN_RETRY_WOULD_DUPLICATE: a transient failure after parts were written, in a mode that cannot tell which rows it delivered, is not retried"
+    code: [RIVET_RUN_RETRY_WOULD_DUPLICATE]
+    varies: none
+    cell: { test: duplicate_guard_is_typed_data_integrity_exit_3 }
+
+  - id: run_schema_drift
+    what: "RIVET_RUN_SCHEMA_DRIFT: a column retyped at the source since the stored baseline exits 4 under `on_schema_drift: fail`"
+    code: [RIVET_RUN_SCHEMA_DRIFT]
+    varies: none
+    cell: { test: the_chunked_gate_judges_the_catalog_mappings_against_the_stored_baseline }
+
   - id: refusal_plan_artifact_stale
     what: "RIVET_PLAN_ARTIFACT_STALE: a plan artifact older than 24 h, or whose cursor snapshot the state no longer matches, applied without `--force`"
     code: [RIVET_PLAN_ARTIFACT_STALE]
