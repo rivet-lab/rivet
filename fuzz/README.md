@@ -10,6 +10,8 @@ must produce a clean `Err`/`None`, never an `unwrap`/slice/overflow panic.
 |--------|-------------------|----------------|
 | `config_from_yaml` | `Config::from_yaml` | operator-authored config; a garbled file must error, not panic |
 | `pg_test_decoding` | `parse_test_decoding` (PostgreSQL) | the richest text-parse surface (columns, typed values, arrays, intervals, timestamps); historically the most bug-prone (tz / datestyle / bytea rendering) |
+| `pg_pgoutput` | the `pgoutput` messages and binary cells (PostgreSQL) | counts and lengths come off the wire; a claimed count once reserved 16 GiB |
+| `oracle_mine_value` | the LogMiner value text (Oracle) | an extreme exponent or time zone offset once overflowed |
 | `mongo_resume_token` | `decode_resume_token` (MongoDB) | hex → BSON `Document::from_reader`, an untrusted binary-parse path |
 | `spill_frame_decode` | `spill::decode_event` (MySQL, SQL Server) | a frame of the change-stream spill file, read back from disk; nested arrays once overflowed the stack and a lying length once reserved up to 4 GiB |
 | `sql_query_text` | the `query:` recognisers (`crates/rivet-core/src/sql.rs`, the preflight relation scan) | every export's query is read as text for its table form, outer `FROM` relation and row set; a multi-byte character in it once ended the run in a slice panic |
