@@ -3060,6 +3060,44 @@ mod load_ledger_tests {
         }
     }
 
+    /// A load of a whole-table leg and a change leg keeps the first on the ledger when the second fails, and closes with the rows of the load.
+    #[test]
+    fn each_leg_of_a_load_is_recorded_as_it_lands() {
+        for (staged, rows) in [
+            (Staged::WholePassAndDelta, 1),
+            (Staged::BaselineAndStream, 2),
+        ] {
+            for append_fails in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = StateStore::open_in_memory().unwrap();
+                let (plan, runs) = staged.plan(&dir, &state, "two_legs");
+                let fake = match append_fails {
+                    true => fake_one().failing_appends(),
+                    false => fake_one(),
+                };
+                let done = staged.load(&dir, &state, &plan, "L1", fake);
+                assert_eq!(done.refusal.is_some(), append_fails, "{staged:?}");
+                let mut held: Vec<String> = state
+                    .loaded_source_run_ids("db.two_legs")
+                    .unwrap()
+                    .into_iter()
+                    .collect();
+                held.sort();
+                let (landed, closing) = match append_fails {
+                    true => (&runs[..1], ("failed", 0)),
+                    false => (&runs[..], ("success", rows)),
+                };
+                assert_eq!(held, landed, "{staged:?}, append fails: {append_fails}");
+                let last = state.recent_loads(Some("db.two_legs"), 1).unwrap();
+                assert_eq!(
+                    (last[0].status.as_str(), last[0].rows_loaded),
+                    closing,
+                    "{staged:?}"
+                );
+            }
+        }
+    }
+
     /// A run that finished only after the load read the prefix is loaded, stays unrecorded and staged, and does not hold back the cleanup of the others.
     #[test]
     fn a_run_that_finished_after_the_fetch_stays_and_the_others_are_cleaned() {

@@ -205,6 +205,12 @@ impl FakeLoader {
         self
     }
 
+    /// The same warehouse, whose every append fails.
+    pub(crate) fn failing_appends(mut self) -> Self {
+        self.append_fails = true;
+        self
+    }
+
     /// Run `hook` at every call that changes the warehouse.
     pub(crate) fn writing(mut self, hook: impl Fn(&str) + 'static) -> Self {
         self.on_write = Some(Box::new(hook));
