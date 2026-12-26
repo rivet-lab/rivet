@@ -1407,7 +1407,7 @@ an open run meets new columns.
 |---|---|
 | `RENAME COLUMN w TO x` | Goes on. The manifest names it in `renamed_columns` (`[{"from": "w", "to": "x"}]`) and `rivet load` renames the column of the loaded ClickHouse or BigQuery table, then reads the parts written before under their old name. |
 | `DROP COLUMN w`, then `ADD COLUMN w`, or two names exchanged | Stops: the delivered rows hold the values of another column. |
-| `ALTER COLUMN w TYPE ...` that rewrote the table, with or without `USING` | Stops where nothing after the run would notice: the warehouse keeps the type of the column, or has a type that takes both. Where `rivet load` refuses the new type, the run goes on and the load stops with its remedy. A change that writes no row, such as `varchar(10)` to `varchar(20)`, passes. |
+| `ALTER COLUMN w TYPE ...` that rewrote the table, with or without `USING` | Stops where nothing after the run would notice: the warehouse keeps the type of the column, or has a type that takes both. Where `rivet load` refuses the new type, the run goes on and the load stops with its remedy. A change that writes no row, such as `varchar(10)` to `varchar(20)`, passes. A plain `int` to `bigint` rewrites the table and is one type in BigQuery, so an export that loads there stops once: `state accept` is right. |
 
 Each stop is `RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED` (exit 5), by `run`, `check` and `doctor`, with nothing past the last
 delivered change acknowledged. The way on is to [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the

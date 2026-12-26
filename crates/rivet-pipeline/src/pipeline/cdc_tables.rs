@@ -275,6 +275,30 @@ mod tests {
         (config, StateStore::open_in_memory().unwrap())
     }
 
+    /// The marks read before a baseline are kept for the stream's first run to compare with.
+    #[test]
+    fn the_marks_read_before_a_baseline_are_recorded() {
+        let (config, state) = postgres();
+        let export = config.exports.first().unwrap();
+        let mut start = CapturedNumbers::ask(&config, export, None, &[]).unwrap();
+        start.marks = vec![(
+            "orders".into(),
+            vec![ColumnMark {
+                column: "id".into(),
+                number: 1,
+                definition: "7".into(),
+                rows: "9".into(),
+            }],
+        )];
+        start.record_marks(&state).unwrap();
+        let key = format!(
+            "{}#marks",
+            crate::manifest::snapshot_leg_name("c", "orders")
+        );
+        let kept = state.get_stored_schema(&key).unwrap().unwrap();
+        assert_eq!(kept[0].mark.as_ref().map(|m| m.number), Some(1));
+    }
+
     fn postgres() -> (Config, StateStore) {
         stream("postgres", "{ slot: s1 }")
     }

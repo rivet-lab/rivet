@@ -107,7 +107,7 @@ fn a_rename_taken_back_and_no_rename_read_every_part_as_it_is() {
     assert_eq!(none, [(owned(&["gs://b/p/a1"]), owned(&["w"]))]);
 }
 
-/// Only a change stream carries a rename: a full load makes its table anew under the names of now.
+/// Only a change stream carries a rename: a full load makes its table anew under the names of now, and runs without one need no order.
 #[test]
 fn a_full_load_carries_no_rename() {
     let runs = [run("a", 1, &["a1"], &[("w", "x", None)])];
@@ -115,6 +115,10 @@ fn a_full_load_carries_no_rename() {
     assert!(!Renames::of(&full, &runs).unwrap().is_empty());
     full.mode = LoadMode::Full;
     assert!(Renames::of(&full, &runs).unwrap().is_empty());
+    let mut undated = [run("a", 1, &["a1"], &[])];
+    undated[0].1.finished_at = "then".into();
+    let none = Renames::of(&plan(&["x"]), &undated);
+    assert!(none.unwrap().is_empty(), "no rename, no order to ask for");
 }
 
 /// A told value follows its column to the name it has now.
