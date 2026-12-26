@@ -1351,7 +1351,7 @@ fn pg_numeric_optional_plain(row: &Row, col_idx: usize) -> Result<Option<String>
                     "postgres: column `{col}` holds NaN or an infinity, which no decimal holds — \
                      rivet refuses rather than writing NULL. Declare `{col}: text` to deliver the \
                      server's text, or leave these rows out in the export's `query:`.",
-                    col = row.columns()[col_idx].name()
+                    col = pg_column(row, col_idx)?.name()
                 ),
             )),
         },
@@ -1406,11 +1406,15 @@ fn pg_numeric_optional_scaled_i128(
     precision: u8,
     scale: i8,
 ) -> Result<Option<i128>> {
-    match pg_numeric_optional_plain(row, col_idx)? {
-        Some(t) => crate::types::decimal::decimal_str_to_scaled_i128(&t, scale)
-            .map(Some)
-            .ok_or_else(|| unheld_decimal(row.columns()[col_idx].name(), t, precision, scale)),
-        None => Ok(None),
+    let Some(text) = pg_numeric_optional_plain(row, col_idx)? else {
+        return Ok(None);
+    };
+    match crate::types::decimal::decimal_str_to_scaled_i128(&text, scale) {
+        Some(v) => Ok(Some(v)),
+        None => {
+            let column = pg_column(row, col_idx)?.name();
+            Err(unheld_decimal(column, text, precision, scale))
+        }
     }
 }
 
@@ -1445,9 +1449,10 @@ fn pg_numeric_to_decimal256(
     for row in rows {
         match pg_numeric_optional_plain(row, col_idx)? {
             Some(t) => {
-                let v = decimal_str_to_scaled_i256(&t, scale).ok_or_else(|| {
-                    unheld_decimal(row.columns()[col_idx].name(), &t, precision, scale)
-                })?;
+                let Some(v) = decimal_str_to_scaled_i256(&t, scale) else {
+                    let column = pg_column(row, col_idx)?.name();
+                    return Err(unheld_decimal(column, t, precision, scale));
+                };
                 b.append_value(v);
             }
             None => b.append_null(),
