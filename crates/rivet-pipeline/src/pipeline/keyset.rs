@@ -1429,8 +1429,8 @@ pub(super) fn refuse_unresumable_anchor(
 ) -> Result<()> {
     let kp = keyset_plan(plan);
     let parallel = matches!(
-        super::unit_driver::runner_of(plan),
-        super::BatchRunner::KeysetParallel
+        crate::pipeline::unit_driver::runner_of(plan),
+        crate::pipeline::BatchRunner::KeysetParallel
     );
     if !kp.checkpoint || !kp.incremental || !parallel {
         return Ok(());

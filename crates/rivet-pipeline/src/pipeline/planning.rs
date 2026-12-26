@@ -228,7 +228,7 @@ pub fn plan_and_admit(
     flags: PlanFlags,
     params: Option<&HashMap<String, String>>,
 ) -> Result<AdmittedExport> {
-    let config_dir = super::cdc_job::dir_of(config_path);
+    let config_dir = crate::pipeline::cdc_job::dir_of(config_path);
     #[expect(clippy::as_conversions)]
     plan_batch_export(
         engines,
@@ -244,7 +244,7 @@ pub fn plan_and_admit(
             refuse_to_seal(&p.plan)?;
         }
         let src = src.as_deref_mut().ok().map(|s| s as &mut dyn Source);
-        super::stored_progress::Rehearsed::of(state, config, &p.plan, src, config_path).map(|r| AdmittedExport {
+        crate::pipeline::stored_progress::Rehearsed::of(state, config, &p.plan, src, config_path).map(|r| AdmittedExport {
             planned: p,
             _rehearsed: r,
         })
@@ -280,7 +280,7 @@ fn refuse_a_stream_prefix(plan: &ResolvedRunPlan) -> Result<()> {
     if seeded!("check-skips-the-prefix-mode", true, false) {
         return Ok(());
     }
-    super::frame::RunnerFrame::rehearse_cross_shape_prefix(&plan.destination, "batch")
+    crate::pipeline::frame::RunnerFrame::rehearse_cross_shape_prefix(&plan.destination, "batch")
 }
 
 /// The recorded-unit refusal `run` meets, read from the state beside the config.
@@ -401,7 +401,7 @@ pub fn plan_run(
         if let Some(Err(e)) = state
             .as_ref()
             .filter(|_| seeded!("check-skips-the-state-write", false, true))
-            .map(|s| super::job::refuse_an_unwritable_state(s, &export.name))
+            .map(|s| crate::pipeline::job::refuse_an_unwritable_state(s, &export.name))
         {
             planned.push((export.name.clone(), Err(e)));
             continue;
@@ -417,8 +417,11 @@ pub fn plan_run(
                 refuse_stream_columns(s, config, export, config_dir, params)?;
             }
             if seeded!("check-skips-the-prefix-mode", false, true) {
-                for (_, destination) in super::cdc_job::table_destinations(export)? {
-                    super::frame::RunnerFrame::rehearse_cross_shape_prefix(&destination, "cdc")?;
+                for (_, destination) in crate::pipeline::cdc_job::table_destinations(export)? {
+                    crate::pipeline::frame::RunnerFrame::rehearse_cross_shape_prefix(
+                        &destination,
+                        "cdc",
+                    )?;
                 }
             }
             Ok(legs)

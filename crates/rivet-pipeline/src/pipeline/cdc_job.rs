@@ -1151,7 +1151,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (_, _, mut export) = anchored(dir.path(), "mysql", "./out");
         let paths = |export: &crate::config::ExportConfig| -> Vec<(String, String)> {
-            let all = super::table_destinations(export).unwrap();
+            let all = crate::pipeline::cdc_job::table_destinations(export).unwrap();
             let path = |(t, d): (String, crate::config::DestinationConfig)| (t, d.path.unwrap());
             all.into_iter().map(path).collect()
         };

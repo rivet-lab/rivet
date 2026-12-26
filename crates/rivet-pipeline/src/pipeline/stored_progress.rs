@@ -99,7 +99,7 @@ fn rehearse(
     config_path: &str,
 ) -> Result<()> {
     if seeded!("check-skips-the-state-write", false, true) {
-        super::job::refuse_an_unwritable_state(state, &plan.export_name)?;
+        crate::pipeline::job::refuse_an_unwritable_state(state, &plan.export_name)?;
     }
     let key = plan.progress_key();
     state.rehearse_a_claim(key.clone(), |_| Ok(()))?;
@@ -108,10 +108,10 @@ fn rehearse(
         if plan.strategy.needs_cursor_state() {
             progress.cursor()?;
         }
-        super::single::continued_cursor(progress)
+        crate::pipeline::single::continued_cursor(progress)
     })?;
     if seeded!("check-skips-the-manifest-cursor", false, true) {
-        super::single::refuse_past_the_manifest(plan, stored)?;
+        crate::pipeline::single::refuse_past_the_manifest(plan, stored)?;
     }
     if seeded!("check-skips-the-interrupted-run", true, false) {
         return Ok(());
@@ -130,13 +130,17 @@ fn refuse_unresumable(
 ) -> Result<()> {
     match &plan.strategy {
         ExtractionStrategy::Chunked(cp) => match progress.chunk_run()? {
-            Some((rid, hash)) => {
-                super::chunked::refuse_unresumable_run(state, plan, cp, (&rid, &hash), config_path)
-            }
+            Some((rid, hash)) => crate::pipeline::chunked::refuse_unresumable_run(
+                state,
+                plan,
+                cp,
+                (&rid, &hash),
+                config_path,
+            ),
             None => Ok(()),
         },
         ExtractionStrategy::Keyset(_) => {
-            super::keyset::refuse_unresumable_anchor(state, plan, progress)
+            crate::pipeline::keyset::refuse_unresumable_anchor(state, plan, progress)
         }
         ExtractionStrategy::Snapshot
         | ExtractionStrategy::Incremental(_)
