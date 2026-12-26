@@ -4,7 +4,7 @@
 //! run*/cli*/spawn* names in this file (cdc_conformance_gate.rs), so a new
 //! runner method is born graded.
 
-use super::*;
+use crate::common::rig::*;
 
 impl Rig {
     /// argv for a `run` invocation: `run --config <cfg> <extra…>`.

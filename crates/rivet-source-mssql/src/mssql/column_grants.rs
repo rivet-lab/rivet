@@ -3,10 +3,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::instance_catalog::{captured_names, read_again};
-use super::{MssqlClient, MssqlSource};
 use crate::config::TlsConfig;
 use crate::error::Result;
+use crate::mssql::instance_catalog::{captured_names, read_again};
+use crate::mssql::{MssqlClient, MssqlSource};
 use crate::source::cdc::ReadableColumns;
 use crate::source::column_grants::{KeyCatalog, NamesMatch, projection_sql, require_readable_keys};
 use crate::sql::quote_ident;

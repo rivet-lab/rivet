@@ -1,6 +1,6 @@
 //! Every config refusal carries its registered `RIVET_CONFIG_*` code, read back through the public path.
 
-use super::*;
+use crate::config::tests::*;
 use crate::error::{classify_exit, error_code};
 
 /// A config with one parquet export under `export_extra`, a postgres URL source plus `source_extra`.

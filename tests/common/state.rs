@@ -2,7 +2,7 @@
 
 #![allow(dead_code)]
 
-pub use super::state_db::{Cell, Row, StateAt, StateBackend, StateDb};
+pub use crate::common::state_db::{Cell, Row, StateAt, StateBackend, StateDb};
 
 /// One `export_metrics` row, read in a single query. Only the columns the
 /// live-metrics tests assert on are surfaced; extend as callers need more.

@@ -17,7 +17,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use super::live_call_graph::{Tree, fn_name, ident, mentioned_names};
+use crate::live_call_graph::{Tree, fn_name, ident, mentioned_names};
 
 const NIGHTLY: &str = ".github/workflows/nightly-live.yml";
 

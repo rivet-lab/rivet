@@ -2,13 +2,13 @@
 
 use std::path::Path;
 
-use super::manifest_writer;
-use super::summary::RunSummary;
-use super::unit_driver::ReachPhase as _;
 use crate::destination::Destination;
 use crate::error::Result;
 use crate::journal::RunEvent;
 use crate::manifest::{ManifestInconsistency, part_id_after};
+use crate::pipeline::manifest_writer;
+use crate::pipeline::summary::RunSummary;
+use crate::pipeline::unit_driver::ReachPhase as _;
 use crate::plan::ResolvedRunPlan;
 use crate::state::StateStore;
 
@@ -408,7 +408,7 @@ pub(crate) fn record_part(
     unit: UnitId,
 ) -> bool {
     if seeded!("file-log-row-before-the-file-write-boundary", false, true) {
-        super::UnitPhase::FileWrite.reach();
+        crate::pipeline::UnitPhase::FileWrite.reach();
     }
 
     let recorded = manifest_writer::record_committed_part_with_fingerprint(
@@ -476,9 +476,9 @@ pub(crate) fn record_part(
     }
 
     if seeded!("file-log-row-before-the-file-write-boundary", true, false) {
-        super::UnitPhase::FileWrite.reach();
+        crate::pipeline::UnitPhase::FileWrite.reach();
     }
-    super::UnitPhase::ManifestUpdate.reach();
+    crate::pipeline::UnitPhase::ManifestUpdate.reach();
     deduped
 }
 

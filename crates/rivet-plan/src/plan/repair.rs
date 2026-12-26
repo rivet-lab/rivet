@@ -5,7 +5,7 @@ use crate::error::codes;
 use anyhow::OrCode as _;
 use serde::{Deserialize, Serialize};
 
-use super::reconcile::{PartitionStatus, ReconcileReport};
+use crate::plan::reconcile::{PartitionStatus, ReconcileReport};
 
 /// A single chunk to re-export.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,6 +1,12 @@
 //! The decisions `run` takes before its first write, taken by `check`, `doctor` and `plan` through the same functions.
 
-use super::cdc_admission::{AdmittedStream, Asker, Stream};
+use crate::pipeline::cdc;
+use crate::pipeline::cdc_admission::{AdmittedStream, Asker, Stream};
+use crate::pipeline::cdc_job;
+use crate::pipeline::chunked;
+use crate::pipeline::load_spec;
+use crate::pipeline::stored_progress;
+use crate::pipeline::unit_driver;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -11,11 +17,11 @@ use crate::plan::validate::Diagnostic;
 use crate::source::Source;
 use crate::state::StateStore;
 
-use super::job::{
+use crate::pipeline::job::{
     log_plan_diagnostics, plan_open_columns, settle_columns_are_temporal,
     unexpanded_partition_error, unsettled_cursor_warning,
 };
-use super::run_set::RunSet;
+use crate::pipeline::run_set::RunSet;
 
 /// The run-only switches that change what a plan decides.
 #[derive(Clone, Copy, Default)]
@@ -28,7 +34,7 @@ pub struct PlanFlags {
 
 impl PlanFlags {
     /// The flags of a `run`: its validate, reconcile, resume and strict switches.
-    pub(crate) fn of_run(opts: &super::RunOptions<'_>) -> Self {
+    pub(crate) fn of_run(opts: &crate::pipeline::RunOptions<'_>) -> Self {
         Self {
             validate: opts.validate,
             reconcile: opts.reconcile,
@@ -47,7 +53,7 @@ pub struct PlannedExport {
 /// One batch export that `run` would plan and go on to execute; only [`plan_and_admit`] makes one.
 pub struct AdmittedExport {
     pub planned: PlannedExport,
-    _rehearsed: super::stored_progress::Rehearsed,
+    _rehearsed: stored_progress::Rehearsed,
 }
 
 /// The batch plan of one export, with a missing relation coded and a rejected plan refused: the one build `run` executes.
@@ -150,7 +156,7 @@ fn refuse_unreadable_statement(
             .type_mappings(&query, &crate::types::ColumnOverrides::new())
             .map_err(|e| {
                 let e = crate::source::code_read_failure(e);
-                super::unit_driver::refuse_a_cursor_case_miss(e, src, plan)
+                unit_driver::refuse_a_cursor_case_miss(e, src, plan)
             })?;
     }
     if seeded!("check-skips-the-read-refusal", false, true) {
@@ -190,7 +196,7 @@ fn refuse_uncuttable_chunks(src: &mut dyn Source, plan: &ResolvedRunPlan) -> Res
     if let crate::plan::ExtractionStrategy::Chunked(cp) = &plan.strategy
         && seeded!("check-skips-the-chunk-windows", false, true)
     {
-        super::chunked::chunk_windows(src, plan, cp)?;
+        chunked::chunk_windows(src, plan, cp)?;
     }
     Ok(())
 }
@@ -240,7 +246,7 @@ pub fn plan_and_admit(
     )
     .and_then(|p| {
         let src = src.as_deref_mut().ok().map(|s| s as &mut dyn Source);
-        super::stored_progress::Rehearsed::of(state, config, &p.plan, src).map(|r| AdmittedExport {
+        stored_progress::Rehearsed::of(state, config, &p.plan, src).map(|r| AdmittedExport {
             planned: p,
             _rehearsed: r,
         })
@@ -283,8 +289,8 @@ fn refuse_recorded_unit(
     let Some(state) = state else {
         return Ok(());
     };
-    let overrides = super::load_spec::declared_overrides(config, export)?;
-    super::load_spec::refuse_recorded_microseconds(
+    let overrides = load_spec::declared_overrides(config, export)?;
+    load_spec::refuse_recorded_microseconds(
         engines, config, export, state, config_dir, params, &overrides,
     )
 }
@@ -324,7 +330,7 @@ fn refuse_stream_columns(
             .and_then(|l| l.pk.declared())
             .filter(|_| seeded!("check-skips-the-stream-key", false, true))
         {
-            super::cdc::refuse_undeclared_key(&export.name, table, &key, &columns)?;
+            cdc::refuse_undeclared_key(&export.name, table, &key, &columns)?;
         }
         crate::enrich::stream_hash_columns(&names, hash)?;
     }
@@ -341,7 +347,7 @@ pub fn plan_run(
     flags: PlanFlags,
     whole_run: bool,
 ) -> Result<Vec<(String, Result<AdmittedExport>)>> {
-    let config_dir = super::cdc_job::dir_of(config_path);
+    let config_dir = cdc_job::dir_of(config_path);
     let exports = select_exports(engines, config, export_name, config_dir, params)?;
     let state = seeded!(
         "setup-green-over-dead-state-postgres",
@@ -353,7 +359,7 @@ pub fn plan_run(
     let mut src = match engines.create_source(&config.source) {
         Ok(src) => Ok(src),
         Err(e) if config.source.columns_from_grants() => {
-            return Err(super::attach_connect_hint(e, &config.source));
+            return Err(crate::pipeline::attach_connect_hint(e, &config.source));
         }
         Err(e) => Err(e),
     };
@@ -476,10 +482,11 @@ pub fn missing_relation_of(
 pub mod test_support {
     use crate::config::{Config, ExportConfig};
     use crate::error::Result;
+    use crate::pipeline::planning;
 
     /// `planned` as if it had met every refusal of its run.
-    pub fn admitted(planned: super::PlannedExport) -> super::AdmittedExport {
-        super::AdmittedExport {
+    pub fn admitted(planned: planning::PlannedExport) -> planning::AdmittedExport {
+        planning::AdmittedExport {
             planned,
             _rehearsed: crate::pipeline::stored_progress::Rehearsed::for_tests(),
         }
@@ -512,7 +519,7 @@ pub mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::*;
+    use crate::pipeline::planning::test_support::*;
 
     /// A run's validate, reconcile, resume and strict switches each reach the plan flags, one at a time.
     #[test]

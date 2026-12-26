@@ -7,8 +7,17 @@
 
 use std::path::{Path, PathBuf};
 
-use super::env::server_id_for;
-use super::runner::RIVET_BIN;
+use crate::common::duckdb;
+use crate::common::env;
+use crate::common::env::server_id_for;
+use crate::common::forward;
+use crate::common::mongo;
+use crate::common::mssql;
+use crate::common::pg;
+use crate::common::refusal;
+use crate::common::runner;
+use crate::common::runner::RIVET_BIN;
+use crate::common::unique_name;
 
 /// Builder for a single-export rivet config. Defaults: parquet, local
 /// destination inside the rig's tempdir, `until_current` CDC runs.
@@ -127,7 +136,7 @@ pub struct Rig {
     /// Whether a graded run of an `oracle_xfail` rig disagreed, as the marker expects.
     oracle_xfailed: std::cell::Cell<bool>,
     /// What this rig's failed runs may leave behind (see `Rig::a_failed_run_may_leave`).
-    failed_run_leaves: Vec<super::refusal::Leftover>,
+    failed_run_leaves: Vec<refusal::Leftover>,
     /// Top-level lines rendered after the exports. See [`Rig::top_line`].
     top_lines: Vec<String>,
     /// Caller-owned config copies produced by [`Rig::config_in`] — a
@@ -177,7 +186,7 @@ fn process_unique(table: &str) -> String {
 
 impl Rig {
     fn new(source_type: &'static str, url: &str, table: &str) -> Self {
-        super::drove_key(source_type);
+        crate::common::drove_key(source_type);
         Self {
             source_type,
             source_url: url.to_string(),
@@ -218,7 +227,7 @@ impl Rig {
     }
 
     pub fn mysql_cdc(table: &str) -> Self {
-        let mut r = Self::new("mysql", super::env::mysql_cdc_url(), table);
+        let mut r = Self::new("mysql", env::mysql_cdc_url(), table);
         r.mode = "cdc".to_string();
         r.cdc_lines.push("until_current: true".into());
         r.cdc_lines.push("__CKPT__".into()); // resolved at render time
@@ -228,7 +237,7 @@ impl Rig {
     }
 
     pub fn mssql_cdc(table: &str, capture_instance: &str) -> Self {
-        let mut r = Self::new("mssql", super::env::mssql_cdc_url(), table);
+        let mut r = Self::new("mssql", env::mssql_cdc_url(), table);
         r.mode = "cdc".to_string();
         r.cdc_lines
             .push(format!("capture_instance: {capture_instance}"));
@@ -237,7 +246,7 @@ impl Rig {
     }
 
     pub fn pg_cdc(table: &str, slot: &str) -> Self {
-        let mut r = Self::new("postgres", super::env::postgres_cdc_url(), table);
+        let mut r = Self::new("postgres", env::postgres_cdc_url(), table);
         r.mode = "cdc".to_string();
         r.cdc_lines.push("until_current: true".into());
         r.cdc_lines.push(format!("slot: {slot}"));
@@ -246,17 +255,17 @@ impl Rig {
 
     /// PostgreSQL CDC from the cdc-standby replica; drive it with [`Rig::run_nudged`] (a slot created on a standby waits for the primary's snapshot).
     pub fn pg_cdc_standby(table: &str, slot: &str) -> Self {
-        Self::pg_cdc(table, slot).source_url(super::env::PG_STANDBY_URL)
+        Self::pg_cdc(table, slot).source_url(env::PG_STANDBY_URL)
     }
 
     /// Batch constructors — one per engine, main-stack URLs. `mode` defaults
     /// to `full`; switch flows flip it via [`Rig::mode`].
     pub fn mysql_batch(table: &str) -> Self {
-        Self::new("mysql", super::env::MYSQL_URL, table)
+        Self::new("mysql", env::MYSQL_URL, table)
     }
 
     pub fn pg_batch(table: &str) -> Self {
-        Self::new("postgres", super::env::POSTGRES_URL, table)
+        Self::new("postgres", env::POSTGRES_URL, table)
     }
 
     /// SQL Server batch against the GOVERNOR instance (:1435).
@@ -266,14 +275,14 @@ impl Rig {
     /// on the shared `mssql` service both were decided by whichever sibling test
     /// happened to be committing. See `env::MSSQL_GOVERNOR_URL`.
     pub fn mssql_governor_batch(table: &str) -> Self {
-        let mut r = Self::new("mssql", super::env::MSSQL_GOVERNOR_URL, table);
+        let mut r = Self::new("mssql", env::MSSQL_GOVERNOR_URL, table);
         r.source_lines.push("tls:".into());
         r.source_lines.push("  accept_invalid_certs: true".into());
         r
     }
 
     pub fn mssql_batch(table: &str) -> Self {
-        let mut r = Self::new("mssql", super::env::MSSQL_URL, table);
+        let mut r = Self::new("mssql", env::MSSQL_URL, table);
         // The test stack's SQL Server runs a self-signed cert — every mssql
         // config needs the opt-in or the connection handshake fails.
         r.source_lines.push("tls:".into());
@@ -284,12 +293,12 @@ impl Rig {
     /// Oracle batch (23ai Free :1521, app user `rivet`). Oracle stores unquoted
     /// names upper-case, so pass the table as the catalog holds it.
     pub fn oracle_batch(table: &str) -> Self {
-        Self::new("oracle", super::env::ORACLE_URL, table)
+        Self::new("oracle", env::ORACLE_URL, table)
     }
 
     /// Oracle CDC (LogMiner) as the common capture user, over `RIVET.<table>` (the export is named `table`).
     pub fn oracle_cdc(table: &str) -> Self {
-        let mut r = Self::new("oracle", super::env::oracle_cdc_url(), table);
+        let mut r = Self::new("oracle", env::oracle_cdc_url(), table);
         r.tables = vec![format!("RIVET.{table}")];
         r.mode = "cdc".to_string();
         r.cdc_lines.push("until_current: true".into());
@@ -300,14 +309,14 @@ impl Rig {
     /// Mongo batch (standalone :27017). The db varies per test — chain
     /// `.source_url(&MongoTest::url(PORT, &db))`.
     pub fn mongo_batch(table: &str) -> Self {
-        Self::new("mongo", super::env::MONGO_URL, table)
+        Self::new("mongo", env::MONGO_URL, table)
     }
 
     /// Mongo CDC (change stream — replica set :27018), `until_current` + a
     /// checkpoint, like the SQL CDC constructors. Override the db with
     /// `.source_url(&MongoTest::url(PORT, &db))`.
     pub fn mongo_cdc(table: &str) -> Self {
-        let mut r = Self::new("mongo", &super::env::mongo_rs_url(), table);
+        let mut r = Self::new("mongo", &env::mongo_rs_url(), table);
         r.mode = "cdc".to_string();
         r.cdc_lines.push("until_current: true".into());
         r.cdc_lines.push("__CKPT__".into()); // resolved at render time
@@ -382,13 +391,13 @@ impl Rig {
     }
 
     pub fn source_url(mut self, url: &str) -> Self {
-        super::drove_url(url);
+        crate::common::drove_url(url);
         self.source_url = url.to_string();
         self
     }
 
     /// The source URL respelled to reach its server through `forward`.
-    pub fn source_url_through(mut self, forward: &super::forward::TcpForward) -> Self {
+    pub fn source_url_through(mut self, forward: &forward::TcpForward) -> Self {
         self.source_url = forward.respell(&self.source_url);
         self
     }
@@ -837,7 +846,7 @@ impl Rig {
         // CLEARS the directory it hands back, so they were deleting each other's
         // output as well. Loud, but only because the oracle is strict.
         let (host, container) =
-            super::env::live_shared_workdir(&super::unique_name(&format!("rig_{}", self.name)));
+            env::live_shared_workdir(&unique_name(&format!("rig_{}", self.name)));
         self.dest_override = Some(host);
         self.oracle_container_dir = Some(container);
         self
@@ -856,7 +865,7 @@ impl Rig {
             .oracle_container_dir
             .as_deref()
             .expect("assert_complete needs Rig::duckdb_oracle() at construction");
-        super::duckdb::duckdb_assert_complete(dir, column, expected, what);
+        duckdb::duckdb_assert_complete(dir, column, expected, what);
     }
 
     /// The container-visible destination path, for a bespoke DuckDB query.
@@ -891,7 +900,7 @@ impl Stages {
     pub fn added(&self) -> tempfile::TempDir {
         let delta = tempfile::tempdir().expect("a directory for one stage's parts");
         let mut seen = self.seen.borrow_mut();
-        for part in super::runner::files_with_extension(self.path(), "parquet") {
+        for part in runner::files_with_extension(self.path(), "parquet") {
             if seen.insert(part.clone()) {
                 let name = part.file_name().expect("a part has a file name");
                 std::fs::copy(&part, delta.path().join(name)).expect("copy a part");
@@ -954,7 +963,7 @@ pub fn read_all_parts(dir: &Path) -> Vec<arrow::record_batch::RecordBatch> {
 /// Run rivet against an explicit config path; panic with stderr on failure.
 /// (One home for the run_cdc/run_ok copies four suites grew.)
 pub fn run_rivet_ok(cfg: &Path) {
-    let out = super::runner::run_rivet(&["run", "--config", cfg.to_str().unwrap()]);
+    let out = runner::run_rivet(&["run", "--config", cfg.to_str().unwrap()]);
     assert!(
         out.status.success(),
         "rivet run failed:\n{}",
@@ -964,9 +973,9 @@ pub fn run_rivet_ok(cfg: &Path) {
 
 /// [`run_rivet_ok`] outside the default oracle; the reason is required and counted by an offline ceiling.
 pub fn run_rivet_ok_no_oracle(cfg: &Path, reason: &str) {
-    let out = super::runner::run_rivet_env(
+    let out = runner::run_rivet_env(
         &["run", "--config", cfg.to_str().unwrap()],
-        &[(super::verify::NO_ORACLE_ENV, reason)],
+        &[(crate::common::verify::NO_ORACLE_ENV, reason)],
     );
     assert!(
         out.status.success(),
@@ -1014,7 +1023,7 @@ fn first_string(batch: &arrow::record_batch::RecordBatch, col: &str) -> String {
 /// A connection to the mysql-cdc instance (the boilerplate 18 call sites
 /// hand-rolled).
 pub fn cdc_conn() -> mysql::PooledConn {
-    mysql::Pool::new(super::env::mysql_cdc_url())
+    mysql::Pool::new(env::mysql_cdc_url())
         .expect("pool")
         .get_conn()
         .expect("conn")
@@ -1048,7 +1057,7 @@ enum ScnExec {
         changes: i64,
     },
     /// MongoDB (replica set) through the driver-backed helper — no SQL at all.
-    Mongo(super::mongo::MongoTest),
+    Mongo(mongo::MongoTest),
     /// Oracle (LogMiner) through the shared `ora_exec`, one committed statement per call.
     #[cfg(feature = "oracle")]
     Oracle,
@@ -1096,7 +1105,7 @@ impl Drop for MssqlCdcTable {
             // dropped first — leaving the capture instance behind, so the next
             // `sp_cdc_enable_table` fails 22926 and the suite alternates pass/fail.
             // `capture_instance` survives the drop; join on that.
-            super::mssql::mssql_cdc_exec(&format!(
+            mssql::mssql_cdc_exec(&format!(
                 "DECLARE @s sysname = N'{schema}', @t sysname = N'{leaf}'; \
                  IF EXISTS(SELECT 1 FROM cdc.change_tables WHERE capture_instance = N'{ci}') \
                    EXEC sys.sp_cdc_disable_table @source_schema=@s, \
@@ -1119,18 +1128,22 @@ impl CdcScenario {
     ) -> Self {
         const COLS: &str = "id BIGINT PRIMARY KEY, v BIGINT";
         let by_id = |rig: Rig, _: &str| shape(rig, "id");
-        let mut scn = match super::LiveSource::of(kind) {
-            super::LiveSource::Sql(super::SqlEngine::Pg) => {
+        let mut scn = match crate::common::LiveSource::of(kind) {
+            crate::common::LiveSource::Sql(crate::common::SqlEngine::Pg) => {
                 return Self::pg_seeded_with(label, COLS, 1..=rows, by_id);
             }
-            super::LiveSource::Sql(super::SqlEngine::Mysql) => Self::mysql_with(label, COLS, by_id),
-            super::LiveSource::Sql(super::SqlEngine::Mssql) => Self::mssql_with(label, COLS, by_id),
+            crate::common::LiveSource::Sql(crate::common::SqlEngine::Mysql) => {
+                Self::mysql_with(label, COLS, by_id)
+            }
+            crate::common::LiveSource::Sql(crate::common::SqlEngine::Mssql) => {
+                Self::mssql_with(label, COLS, by_id)
+            }
             #[cfg(feature = "oracle")]
-            super::LiveSource::Sql(super::SqlEngine::Oracle) => {
+            crate::common::LiveSource::Sql(crate::common::SqlEngine::Oracle) => {
                 Self::oracle_with(label, |rig, _| shape(rig, "ID"))
             }
-            super::LiveSource::Mongo => {
-                let collection = super::unique_name(label);
+            crate::common::LiveSource::Mongo => {
+                let collection = unique_name(label);
                 Self::mongo_collection_with(label, &collection, |rig, _| shape(rig, "_id"))
             }
         };
@@ -1153,11 +1166,11 @@ impl CdcScenario {
     /// run is the anchor. For scenarios whose subject is that first run.
     pub fn mysql_with(label: &str, cols: &str, shape: impl FnOnce(Rig, &str) -> Rig) -> Self {
         use mysql::prelude::Queryable as _;
-        let table = super::unique_name(label);
+        let table = unique_name(label);
         let mut conn = cdc_conn();
         conn.query_drop(format!("CREATE TABLE {table} ({cols})"))
             .unwrap();
-        let guard = super::mysql::MysqlCdcTable(table.clone());
+        let guard = crate::common::mysql::MysqlCdcTable(table.clone());
         Self {
             rig: shape(Rig::mysql_cdc(&table), &table),
             table,
@@ -1186,12 +1199,12 @@ impl CdcScenario {
         ids: std::ops::RangeInclusive<i64>,
         shape: impl FnOnce(Rig, &str) -> Rig,
     ) -> Self {
-        let table = super::unique_name(label);
-        let slot = super::unique_name(&format!("{label}_slot"));
-        let sguard = super::pg::Slot::new(slot.clone());
-        let mut client = postgres::Client::connect(super::env::postgres_cdc_url(), postgres::NoTls)
+        let table = unique_name(label);
+        let slot = unique_name(&format!("{label}_slot"));
+        let sguard = pg::Slot::new(slot.clone());
+        let mut client = postgres::Client::connect(env::postgres_cdc_url(), postgres::NoTls)
             .expect("connect postgres-cdc");
-        let tguard = super::pg::pg_table_on(super::env::postgres_cdc_url(), &table, cols);
+        let tguard = pg::pg_table_on(env::postgres_cdc_url(), &table, cols);
         let rows: Vec<String> = ids.map(|i| format!("({i}, {i})")).collect();
         if !rows.is_empty() {
             let values = rows.join(", ");
@@ -1199,7 +1212,7 @@ impl CdcScenario {
                 .batch_execute(&format!("INSERT INTO {table} (id, v) VALUES {values}"))
                 .unwrap();
         }
-        super::pg::anchor_slot(&mut client, &slot, &[&table]);
+        pg::anchor_slot(&mut client, &slot, &[&table]);
         Self {
             rig: shape(Rig::pg_cdc(&table, &slot), &table),
             table,
@@ -1230,12 +1243,12 @@ impl CdcScenario {
     /// MongoDB (replica set :27018): a fresh database, one uniquely named collection, unpinned and
     /// shaped — see [`Self::mysql_with`]. The scenario's `_id`s are `i64`.
     pub fn mongo_with(label: &str, shape: impl FnOnce(Rig, &str) -> Rig) -> Self {
-        Self::mongo_on(super::env::mongo_rs_port(), label, shape)
+        Self::mongo_on(env::mongo_rs_port(), label, shape)
     }
 
     /// [`Self::mongo_with`] on the replica set member listening on `PORT`.
     pub fn mongo_on(port: u16, label: &str, shape: impl FnOnce(Rig, &str) -> Rig) -> Self {
-        Self::mongo_collection_on(port, label, &super::unique_name(label), shape)
+        Self::mongo_collection_on(port, label, &unique_name(label), shape)
     }
 
     /// [`Self::mongo_with`] with the collection named `collection`: a warehouse that every cell shares one schema of needs the table named per cell.
@@ -1244,7 +1257,7 @@ impl CdcScenario {
         collection: &str,
         shape: impl FnOnce(Rig, &str) -> Rig,
     ) -> Self {
-        Self::mongo_collection_on(super::env::mongo_rs_port(), label, collection, shape)
+        Self::mongo_collection_on(env::mongo_rs_port(), label, collection, shape)
     }
 
     /// [`Self::mongo_on`] with the collection named `collection`.
@@ -1254,12 +1267,12 @@ impl CdcScenario {
         collection: &str,
         shape: impl FnOnce(Rig, &str) -> Rig,
     ) -> Self {
-        let db = super::unique_name(label);
+        let db = unique_name(label);
         let table = collection.to_string();
-        let m = super::mongo::MongoTest::connect(port, &db);
+        let m = mongo::MongoTest::connect(port, &db);
         m.drop_collection(&table);
-        let rig = Rig::mongo_cdc(&table).source_url(&super::mongo::MongoTest::url(port, &db));
-        let guard = super::mongo::MongoDbGuard {
+        let rig = Rig::mongo_cdc(&table).source_url(&mongo::MongoTest::url(port, &db));
+        let guard = mongo::MongoDbGuard {
             port,
             db: db.clone(),
         };
@@ -1280,7 +1293,7 @@ impl CdcScenario {
     /// [`Self::oracle_with`] over the columns `cols`.
     #[cfg(feature = "oracle")]
     pub fn oracle_cols_with(label: &str, cols: &str, shape: impl FnOnce(Rig, &str) -> Rig) -> Self {
-        let t = super::OracleTable::create(label, cols);
+        let t = crate::common::OracleTable::create(label, cols);
         let table = t.name().to_string();
         Self::log_to_the_capture_user(&table);
         Self {
@@ -1294,10 +1307,10 @@ impl CdcScenario {
     /// Log every column of `table` and let the capture user read it.
     #[cfg(feature = "oracle")]
     fn log_to_the_capture_user(table: &str) {
-        super::ora_exec(&format!(
+        crate::common::ora_exec(&format!(
             "ALTER TABLE {table} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS"
         ));
-        super::ora_exec(&format!("GRANT SELECT ON {table} TO c##rivetcdc"));
+        crate::common::ora_exec(&format!("GRANT SELECT ON {table} TO c##rivetcdc"));
     }
 
     /// SQL Server: table + capture instance (guarded) + pin at max LSN.
@@ -1309,9 +1322,9 @@ impl CdcScenario {
 
     /// [`Self::mssql`] shaped before the first run, unpinned — see [`Self::mysql_with`].
     pub fn mssql_with(label: &str, cols: &str, shape: impl FnOnce(Rig, &str) -> Rig) -> Self {
-        let table = super::unique_name(label);
+        let table = unique_name(label);
         let ci = format!("dbo_{table}");
-        super::mssql::mssql_cdc_exec(&format!("CREATE TABLE dbo.{table} ({cols})"));
+        mssql::mssql_cdc_exec(&format!("CREATE TABLE dbo.{table} ({cols})"));
         // Build the drop guard RIGHT AFTER CREATE, BEFORE sp_cdc_enable_* — a
         // panic in either enable call would otherwise leak dbo.{table} on the
         // :1434 CDC instance (no outer sweep cleans it; r5 bughunt, the r4
@@ -1321,7 +1334,7 @@ impl CdcScenario {
             table: table.clone(),
             ci: ci.clone(),
         };
-        super::mssql::enable_cdc(&table, &ci);
+        mssql::enable_cdc(&table, &ci);
         Self {
             rig: shape(Rig::mssql_cdc(&table, &ci), &table),
             table,
@@ -1340,11 +1353,11 @@ impl CdcScenario {
             ScnExec::Pg(client) => client.batch_execute(q).expect("scenario sql (pg)"),
             ScnExec::Mssql { changes, .. } => {
                 *changes += 1;
-                super::mssql::mssql_cdc_exec(q)
+                mssql::mssql_cdc_exec(q)
             }
             ScnExec::Mongo(_) => panic!("a MongoDB scenario has no SQL — use insert/update/delete"),
             #[cfg(feature = "oracle")]
-            ScnExec::Oracle => super::ora_exec(q),
+            ScnExec::Oracle => crate::common::ora_exec(q),
         }
     }
 
@@ -1381,7 +1394,7 @@ impl CdcScenario {
                     table: old.clone(),
                     ci,
                 }));
-                super::mssql::mssql_cdc_exec(&format!(
+                mssql::mssql_cdc_exec(&format!(
                     "SELECT * INTO dbo.{next} FROM dbo.{table} WHERE 1 = 0; \
                      EXEC sp_rename 'dbo.{table}', '{old}'; EXEC sp_rename 'dbo.{next}', '{table}'"
                 ));
@@ -1394,7 +1407,7 @@ impl CdcScenario {
             }
             #[cfg(feature = "oracle")]
             ScnExec::Oracle => {
-                let made = super::OracleTable::create("oc_next", ORACLE_ID_V);
+                let made = crate::common::OracleTable::create("oc_next", ORACLE_ID_V);
                 let next = made.name().to_string();
                 Self::log_to_the_capture_user(&next);
                 self._guards.push(Box::new(made));
@@ -1423,7 +1436,7 @@ impl CdcScenario {
     /// Run `mongo` against the collection, or the statement `stmt` builds for the qualified table on every SQL engine.
     fn churn(
         &mut self,
-        mongo: impl FnOnce(&super::mongo::MongoTest, &str),
+        mongo: impl FnOnce(&mongo::MongoTest, &str),
         stmt: impl FnOnce(&str) -> String,
     ) {
         match &mut self.exec {
@@ -1546,7 +1559,7 @@ impl CdcScenario {
                 .iter()
                 .map(|r| (r.get(0), r.get(1)))
                 .collect(),
-            ScnExec::Mssql { .. } => super::mssql::mssql_cdc_query_strings(&format!(
+            ScnExec::Mssql { .. } => mssql::mssql_cdc_query_strings(&format!(
                 "SELECT CONCAT(id, CHAR(9), v) FROM {t} ORDER BY id"
             ))
             .iter()
@@ -1561,7 +1574,7 @@ impl CdcScenario {
                 .map(|(id, v)| (id, v.parse().expect("v")))
                 .collect(),
             #[cfg(feature = "oracle")]
-            ScnExec::Oracle => super::ora_text_rows(&format!(
+            ScnExec::Oracle => crate::common::ora_text_rows(&format!(
                 "SELECT TO_CHAR(id), TO_CHAR(v) FROM {t} ORDER BY id"
             ))
             .iter()
@@ -1593,16 +1606,17 @@ impl CdcScenario {
                 .expect("count")
                 .get(0),
             ScnExec::Mssql { .. } => {
-                super::mssql::mssql_cdc_query_i64(&format!("SELECT COUNT(*) FROM {t}"))
+                mssql::mssql_cdc_query_i64(&format!("SELECT COUNT(*) FROM {t}"))
             }
             ScnExec::Mongo(m) => i64::try_from(m.count(&self.table)).unwrap(),
             #[cfg(feature = "oracle")]
-            ScnExec::Oracle => super::ora_text_rows(&format!("SELECT TO_CHAR(COUNT(*)) FROM {t}"))
-                [0][0]
-                .as_deref()
-                .expect("a count")
-                .parse()
-                .expect("an integer count"),
+            ScnExec::Oracle => {
+                crate::common::ora_text_rows(&format!("SELECT TO_CHAR(COUNT(*)) FROM {t}"))[0][0]
+                    .as_deref()
+                    .expect("a count")
+                    .parse()
+                    .expect("an integer count")
+            }
         }
     }
 
@@ -1610,7 +1624,7 @@ impl CdcScenario {
     /// Server needs it (the Agent's capture job is asynchronous); a no-op elsewhere.
     pub fn settle(&self) {
         if let ScnExec::Mssql { ci, changes } = &self.exec {
-            super::mssql::wait_for_capture(ci, *changes);
+            mssql::wait_for_capture(ci, *changes);
         }
     }
 
@@ -1665,12 +1679,12 @@ impl CdcScenario {
     }
 
     /// Source connections the second run of this stream opens through `forward`, after an anchoring run and two inserts.
-    pub fn steady_state_connections(&mut self, forward: &super::forward::TcpForward) -> usize {
+    pub fn steady_state_connections(&mut self, forward: &forward::TcpForward) -> usize {
         self.rig.run_ok();
         self.insert(1);
         self.insert(2);
         self.settle();
-        super::forward::connections_opened_by_run(forward, &self.rig.config_path())
+        forward::connections_opened_by_run(forward, &self.rig.config_path())
     }
 
     /// Drain the stream and read every part back.
@@ -1681,6 +1695,8 @@ impl CdcScenario {
 
 #[cfg(test)]
 mod rig_render_goldens {
+    use crate::common::env;
+
     use super::*;
 
     /// A fixed literal names an export no other test process shares; a minted name stays as minted, and one test's rigs agree.
@@ -1692,7 +1708,7 @@ mod rig_render_goldens {
             Rig::mongo_batch("t").export_name(),
             Rig::mongo_cdc("t").export_name()
         );
-        let minted = super::super::unique_name("t");
+        let minted = unique_name("t");
         assert_eq!(Rig::pg_batch(&minted).export_name(), minted);
     }
 
@@ -1867,7 +1883,7 @@ mod rig_render_goldens {
             ),
         ];
         for (name, rig, want) in cases {
-            let want = want.replace("SID", &super::super::env::server_id_for("t").to_string());
+            let want = want.replace("SID", &env::server_id_for("t").to_string());
             assert_eq!(rig.yaml(), want, "constructor '{name}' drifted");
         }
     }

@@ -1,0 +1,17 @@
+id: no-super-path
+language: rust
+severity: error
+message: "a `super::` path: name it from `crate::`; only `use super::*` in a test module stays"
+files:
+  - "src/**"
+  - "crates/**"
+  - "tests/**"
+ignores:
+  - "tests/common/**"
+rule:
+  kind: super
+  precedes:
+    regex: '^::$'
+  not:
+    inside:
+      kind: use_wildcard

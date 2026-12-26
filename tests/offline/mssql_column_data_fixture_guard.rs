@@ -76,7 +76,7 @@ const ROW_BOUND: &[(&str, &str)] = &[
 ];
 
 fn source() -> String {
-    super::nonvacuity::subject_text(SRC)
+    crate::nonvacuity::subject_text(SRC)
 }
 
 fn variants(text: &str) -> BTreeSet<String> {
@@ -113,7 +113,7 @@ fn branched_on(src: &str) -> BTreeSet<String> {
     // change that moves the first top-level `}` earlier truncates it, and a
     // truncated requirement is satisfied by whatever the fixture happens to
     // feed. 17 variants today.
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         out.len(),
         10,
         &format!("ColumnData variants parsed out of the two mappers in {SRC}"),
