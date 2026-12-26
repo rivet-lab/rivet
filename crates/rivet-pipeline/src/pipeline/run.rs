@@ -399,13 +399,10 @@ pub fn run(
     let opts = RunOptions {
         validate,
         reconcile,
-        resume,
-        force,
         params,
         parallel_snapshots,
         strict,
-        engines,
-        split_quality: None,
+        ..RunOptions::apply(engines, force, resume)
     };
 
     let name_floor = exports
@@ -1207,6 +1204,7 @@ struct PoolWorker<'a> {
     config: &'a Config,
     config_dir: &'a Path,
     opts: RunOptions<'a>,
+    split_quality: Option<&'a crate::pipeline::quality_readback::SplitQuality>,
     resume: bool,
     started_at: chrono::DateTime<chrono::Utc>,
     queue: &'a std::sync::Mutex<std::collections::VecDeque<&'a ExportConfig>>,
@@ -1221,6 +1219,7 @@ fn pool_worker(w: &PoolWorker<'_>) {
         config,
         config_dir,
         opts,
+        split_quality,
         resume,
         started_at,
         queue,
@@ -1265,6 +1264,7 @@ fn pool_worker(w: &PoolWorker<'_>) {
             Ok(st) => {
                 let mut unit_opts = opts;
                 unit_opts.resume = super::split::unit_resume(export, resume, &st);
+                unit_opts.split_quality = split_quality;
                 job::run_export_job(config_path, config, export, &st, config_dir, &unit_opts)
             }
             Err(e) => {
@@ -1468,13 +1468,7 @@ pub(crate) fn run_pool(
         }
     }
 
-    let split_quality = realized
-        .as_ref()
-        .map(|r| crate::pipeline::split::share_quality(r, &effective, done_units));
-    let opts = RunOptions {
-        split_quality: split_quality.as_ref(),
-        ..opts
-    };
+    let split_quality = crate::pipeline::split::share_quality(&realized, &effective, done_units);
 
     let (order, predicted_secs) =
         predict_and_announce_pool(&state, &effective, realized.as_ref(), m);
@@ -1507,6 +1501,7 @@ pub(crate) fn run_pool(
         config: &config,
         config_dir: &config_dir,
         opts,
+        split_quality: split_quality.as_ref(),
         resume,
         started_at,
         queue: &queue,
@@ -1540,12 +1535,8 @@ pub(crate) fn run_pool(
         oks,
     } = PoolTally::from_outcomes(collected.into_inner().unwrap());
     if let (Some(r), Some(quality)) = (&realized, &split_quality) {
-        let failed = crate::pipeline::split::fail_units_of_a_refused_export;
-        failures.extend(failed(r, quality, &mut summaries, &state).err());
-    }
-    if let Some(r) = &realized {
-        let outcomes = summaries.iter().zip(oks.iter().copied());
-        failures.extend(super::split::seal(r, outcomes).err());
+        let settled = crate::pipeline::split::settle(r, quality, &mut summaries, &oks, &state);
+        failures.extend(settled.err());
     }
     let entries = summaries
         .iter()

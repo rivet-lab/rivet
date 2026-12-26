@@ -89,14 +89,15 @@ fn grade_quality(
     if plan.quality.is_none() {
         return Ok(());
     }
-    measure_parts(plan, adopted.iter(), &mut measured)?;
+    let reopen = || crate::destination::create_destination(&plan.destination);
+    measure_parts(plan, &reopen, adopted.iter(), &mut measured)?;
     let split = split.filter(|_| seeded!("split-unit-grades-itself", false, plan.is_split_unit));
     let Some(split) = split else {
         let rows = summary.total_rows;
         return apply_quality_gate(plan, &plan.export_name, &measured, rows, summary);
     };
     split
-        .finish_unit(plan, measured, summary.total_rows)
+        .finish_unit(plan, &reopen, measured, summary.total_rows)
         .and_then(|whole| match whole {
             Some(whole) => {
                 apply_quality_gate(plan, &split.export, &whole.measured, whole.rows, summary)

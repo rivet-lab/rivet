@@ -15,9 +15,13 @@ fn needs_the_rows(rules: &QualityConfig) -> bool {
     !rules.null_ratio_max.is_empty() || !rules.unique_columns.is_empty()
 }
 
-/// Measure `parts` of an earlier attempt at the destination of `plan` into `measured`; the coded stop when a rule over their rows cannot be graded.
+/// Opens the destination the earlier parts are read back from, only once there is one to read.
+type Reopen<'a> = &'a dyn Fn() -> Result<Box<dyn crate::destination::Destination>>;
+
+/// Measure `parts` of an earlier attempt of `plan`, read through `reopen`, into `measured`; the coded stop when a rule over their rows cannot be graded.
 pub(crate) fn measure_parts<'a>(
     plan: &ResolvedRunPlan,
+    reopen: Reopen<'_>,
     parts: impl Iterator<Item = &'a ManifestPart>,
     measured: &mut QualityTracker,
 ) -> Result<()> {
@@ -41,7 +45,7 @@ pub(crate) fn measure_parts<'a>(
             parts.count()
         ),
     }
-    let dest = crate::destination::create_destination(&plan.destination)?;
+    let dest = reopen()?;
     for part in parts {
         measure_part(&*dest, rules, part, measured).map_err(|e| {
             crate::error::recoded(
@@ -155,6 +159,7 @@ impl SplitQuality {
     pub(crate) fn finish_unit(
         &self,
         plan: &ResolvedRunPlan,
+        reopen: Reopen<'_>,
         measured: QualityTracker,
         rows: i64,
     ) -> Result<Option<WholeSplit>> {
@@ -172,7 +177,7 @@ impl SplitQuality {
             }
         };
         let done = self.done.iter().flat_map(|m| &m.parts);
-        measure_parts(plan, done, &mut whole.measured)?;
+        measure_parts(plan, reopen, done, &mut whole.measured)?;
         Ok(Some(whole))
     }
 }
@@ -198,6 +203,18 @@ mod tests {
             format,
             quality: Some(serde_yaml_ng::from_str(rules).unwrap()),
             ..crate::plan::test_support::test_plan()
+        }
+    }
+
+    /// Opens the destination of `plan`.
+    fn reopen(
+        plan: &ResolvedRunPlan,
+    ) -> impl Fn() -> Result<Box<dyn crate::destination::Destination>> {
+        let at = plan.destination.clone();
+        move || {
+            Ok(Box::new(crate::destination::local::LocalDestination::new(
+                &at,
+            )?))
         }
     }
 
@@ -290,7 +307,7 @@ mod tests {
 
         let mut read = QualityTracker::default();
         let parts = [part(dir.path(), 1, &batch)];
-        measure_parts(&plan, parts.iter(), &mut read).unwrap();
+        measure_parts(&plan, &reopen(&plan), parts.iter(), &mut read).unwrap();
         assert_eq!(read.unique_sets, own.unique_sets);
         assert_eq!(read.unique_non_null_counts, own.unique_non_null_counts);
         assert_eq!(read.null_counts, own.null_counts);
@@ -317,7 +334,12 @@ mod tests {
         };
         let judge = |format, rules: &str, part: &ManifestPart| {
             let plan = plan(dir.path(), format, rules);
-            measure_parts(&plan, std::iter::once(part), &mut QualityTracker::default())
+            measure_parts(
+                &plan,
+                &reopen(&plan),
+                std::iter::once(part),
+                &mut QualityTracker::default(),
+            )
         };
         let by_rows = "{ unique_columns: [i] }";
         for (format, part) in [
@@ -366,11 +388,14 @@ mod tests {
         let split = SplitQuality::new("orders".into(), waiting, vec![done]);
         assert!(
             split
-                .finish_unit(&unit(1), measured(), 3)
+                .finish_unit(&unit(1), &reopen(&unit(1)), measured(), 3)
                 .unwrap()
                 .is_none()
         );
-        let whole = split.finish_unit(&unit(0), measured(), 3).unwrap().unwrap();
+        let whole = split
+            .finish_unit(&unit(0), &reopen(&unit(0)), measured(), 3)
+            .unwrap()
+            .unwrap();
         assert_eq!(whole.rows, 9);
         assert_eq!(whole.measured.unique_non_null_counts["i"], 6);
         assert_eq!(whole.measured.unique_sets["i"].len(), 2);

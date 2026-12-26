@@ -558,16 +558,16 @@ pub(crate) fn skip_completed(
 
 /// The quality measurements the units of `realized` in `effective` share, with the units `done` earlier.
 pub(crate) fn share_quality(
-    realized: &Realized,
+    realized: &Option<Realized>,
     effective: &[ExportConfig],
     done: Vec<crate::manifest::RunManifest>,
-) -> crate::pipeline::quality_readback::SplitQuality {
+) -> Option<crate::pipeline::quality_readback::SplitQuality> {
     let units = effective.iter().filter(|e| e.split.is_some());
-    crate::pipeline::quality_readback::SplitQuality::new(
-        realized.family.clone(),
+    Some(crate::pipeline::quality_readback::SplitQuality::new(
+        realized.as_ref()?.family.clone(),
         units.map(|e| e.name.clone()),
         done,
-    )
+    ))
 }
 
 /// A split unit resumes only when it has a checkpoint to resume; any other export keeps the run-wide flag.
@@ -590,7 +590,7 @@ pub(crate) fn unit_failed(unit_prefix: Option<&str>, summary: &RunSummary, ok: b
 }
 
 /// Once the whole export did not pass `quality`, record every unit of it failed, those an earlier attempt completed too: `rivet load` reads none and `--resume` runs all again.
-pub(crate) fn fail_units_of_a_refused_export(
+fn fail_units_of_a_refused_export(
     realized: &Realized,
     quality: &crate::pipeline::quality_readback::SplitQuality,
     summaries: &mut [RunSummary],
@@ -639,6 +639,18 @@ fn mark_manifest_failed(dest: &crate::config::DestinationConfig, run: &str) -> R
     let mut manifest: crate::manifest::RunManifest = serde_json::from_slice(&dest.read(&copy)?)?;
     manifest.status = crate::manifest::ManifestStatus::Failed;
     write_manifest_as(&*dest, &manifest, Commit::SplitUnit).map(|_| ())
+}
+
+/// End a split whose units all ran: fail them all when its `quality:` rules refused it, else [`seal`] it.
+pub(crate) fn settle(
+    realized: &Realized,
+    quality: &crate::pipeline::quality_readback::SplitQuality,
+    summaries: &mut [RunSummary],
+    oks: &[bool],
+    state: &StateStore,
+) -> Result<()> {
+    fail_units_of_a_refused_export(realized, quality, summaries, state)?;
+    seal(realized, summaries.iter().zip(oks.iter().copied()))
 }
 
 /// Write the ONE prefix `_SUCCESS` the units suppressed, once every unit of the giant succeeded; the coded stop when it cannot be written.

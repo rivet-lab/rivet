@@ -19,6 +19,7 @@ use super::single::{
 use super::summary::{FailedAfterDelivery, RunSummary};
 use super::unit_driver::runner_of;
 use crate::journal::RunEvent;
+use crate::pipeline::finalize::finalize_export;
 
 /// Classify a raw error message into a stable `error_class` for failure grouping.
 pub(crate) fn classify_error_message(msg: &str) -> Option<&'static str> {
@@ -1361,6 +1362,16 @@ fn should_reconcile(allow_reconcile: bool, plan_reconcile: bool, failed: bool) -
     allow_reconcile && plan_reconcile && !failed
 }
 
+/// The (rule, message) of every diagnostic the run journals as a plan warning.
+fn plan_warnings(diags: &[crate::plan::validate::Diagnostic]) -> Vec<(String, String)> {
+    use DiagnosticLevel::{Degraded, Warning};
+    diags
+        .iter()
+        .filter(|d| matches!(d.level, Warning | Degraded))
+        .map(|d| (d.rule.to_string(), d.message.clone()))
+        .collect()
+}
+
 /// The plan-validation verdict, pure.
 pub(super) fn log_plan_diagnostics(
     export_name: &str,
@@ -1751,12 +1762,7 @@ fn execute_resolved_plan(
     });
     let data_complete = result.is_ok();
     let result = match result {
-        Ok(()) => crate::pipeline::finalize::finalize_export(
-            plan,
-            Some(state),
-            tail.split_quality,
-            &mut summary,
-        ),
+        Ok(()) => finalize_export(plan, Some(state), tail.split_quality, &mut summary),
         Err(e) => {
             super::finalize::finalize_export_records(&mut summary);
             Err(coded_read_failure(e, plan, tail.cdc_leg, &meta))
@@ -2199,16 +2205,6 @@ pub fn run_export_job_inner(
         plan.tuning
     );
 
-    let plan_warnings: Vec<(String, String)> = diags
-        .iter()
-        .filter(|d| {
-            matches!(
-                d.level,
-                DiagnosticLevel::Warning | DiagnosticLevel::Degraded
-            )
-        })
-        .map(|d| (d.rule.to_string(), d.message.clone()))
-        .collect();
     execute_resolved_plan(
         &plan,
         state,
@@ -2223,7 +2219,7 @@ pub fn run_export_job_inner(
             allow_reconcile: reconcile_counts(export),
             notifications: config.notifications.as_ref(),
             record_load_spec: true,
-            plan_warnings,
+            plan_warnings: plan_warnings(&diags),
             strict: opts.strict,
             force: opts.force,
             cdc_leg: seeded!(
