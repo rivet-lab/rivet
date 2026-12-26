@@ -657,6 +657,53 @@ mod tests {
         }
     }
 
+    /// The measured row count of a run lands on the diagnostic of its own export and on no other.
+    #[test]
+    fn a_measured_run_is_laid_over_its_own_export_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("rivet.yaml");
+        let config_path = config_path.to_str().unwrap();
+        let export = |name: &str| {
+            format!(
+                "  - {{ name: {name}, table: {name}, mode: full, format: parquet, destination: {{ type: local, path: ./{name} }} }}\n"
+            )
+        };
+        let config = Config::from_yaml(&format!(
+            "source: {{ type: postgres, url: \"postgresql://h/d\" }}\nexports:\n{}{}",
+            export("a"),
+            export("b")
+        ))
+        .unwrap();
+        crate::state::StateStore::open(config_path)
+            .unwrap()
+            .record_metric_full(&crate::state::MetricRow {
+                source_type: Some("postgres".into()),
+                export_name: "b".into(),
+                run_id: "r1".into(),
+                total_rows: 60,
+                status: "success".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut diagnostics = [sample_diagnostic("a"), sample_diagnostic("b")];
+        for d in &mut diagnostics {
+            d.mode = "full".into();
+            d.row_estimate = Some(7);
+        }
+        super::overlay_history(
+            &mut diagnostics,
+            &[&config.exports[1]],
+            &config,
+            config_path,
+        );
+        assert_eq!(
+            diagnostics
+                .each_ref()
+                .map(|d| (d.row_estimate, d.row_source.is_some())),
+            [(Some(7), false), (Some(60), true)]
+        );
+    }
+
     /// A representative incremental diagnostic for the `--json` serialization tests.
     fn sample_diagnostic(name: &str) -> ExportDiagnostic {
         ExportDiagnostic {
