@@ -13,7 +13,6 @@ A cell is one of: `as recorded` (red with a first line that carries its ledger p
 (red with a first line that does not: something else broke it), `FIXED` (green: remove the entry), `NO ENTRY` (an
 `open_defect_` cell the ledger does not know), `not run` (in the ledger, absent from the log: a
 stand this machine lacks). The first three kinds of surprise exit 1; `not run` is listed only.
-An empty ledger beside a run whose filter matched no cell is the state without open defects: exit 0.
 """
 
 from __future__ import annotations
@@ -111,23 +110,14 @@ def _self_test() -> None:
     import contextlib
     import io
     import tempfile
-    from unittest import mock
     with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
         empty, ran_none = os.path.join(d, "empty.log"), os.path.join(d, "none.log")
         open(empty, "w").close()
         with open(ran_none, "w") as f:
             f.write("    Starting 1 test across 1 binary\n        PASS [   1.0s] (1/1) rivet-cli::live_suite m::a_regular_cell\n")
-        no_cell = os.path.join(d, "no_cell.log")
-        with open(no_cell, "w") as f:
-            f.write("    Starting 0 tests across 1 binary (4206 tests skipped)\n")
         graded_empty, graded_none = main([empty]), main([ran_none])
-        with mock.patch.object(known_red, "cells", return_value={}):
-            none_open, other_cell_ran = main([no_cell]), main([ran_none])
-        with mock.patch.object(known_red, "cells", return_value=ledger):
-            recorded_but_absent = main([no_cell])
     assert graded_empty == 2, "an empty log graded as a pass (#1098)"
     assert graded_none == 2, "a run with no open_defect_ cell graded as a pass (#1098)"
-    assert (none_open, other_cell_ran, recorded_but_absent) == (0, 2, 2), "only an empty ledger beside an empty filter is a pass"
     print("self-test ok: a cell red for another reason, a fixed one and one without an entry each fail; a cell not run is listed")
 
 
@@ -149,11 +139,7 @@ def main(argv: list[str]) -> int:
             print(log[-3000:])
             print("open defects: nextest did not start; nothing was graded")
             return 2
-    ledger = recorded()
-    if not ledger and "Starting 0 tests" in log:
-        print("open defects: none is recorded, and the tree holds no open_defect_ cell")
-        return 0
-    kinds = grade(log, ledger)
+    kinds = grade(log, recorded())
     if not any(kinds[k] for k in ("as recorded", "OTHER REASON", "FIXED", "NO ENTRY")):
         report(kinds)
         print("open defects: no open_defect_ cell ran; nothing was graded")

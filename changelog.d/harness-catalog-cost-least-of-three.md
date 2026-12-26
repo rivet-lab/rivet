@@ -1,0 +1,1 @@
+- **A PostgreSQL catalog-cost test no longer fails beside other tests.** The live test that counts the catalog rows one CDC session open reads takes the least of three opens: DDL of a neighbouring test makes a session re-read its catalog. Product behaviour does not change. **What to do:** nothing.
