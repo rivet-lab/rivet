@@ -570,13 +570,13 @@ fn a_cdc_stream_without_the_policy_delivers_every_field_as_before_mongo() {
     );
 }
 
-/// Refuses a stream until its login holds each right to read the log.
-pub(crate) fn a_stream_waits_for_each_right() {
+/// Hands `judge` a stream per right to read the log that its login lacks.
+pub(crate) fn a_stream_waits_for_each_right(judge: RightJudge<'_>) {
     let account = ViewAccount::new(&unique_name("cg_rights"), "base");
     account.admin.seed_int_id("base", 1);
     account.grant(vec![account.privilege("", &["listCollections", "find"])]);
     let rig = Rig::mongo_cdc("base").source_url(&account.url());
-    refused_until("changeStream", &rig, || {
+    judge("changeStream", &rig, &mut || {
         let whole = account.privilege("", &["listCollections", "find", "changeStream"]);
         account.on_admin(doc! { "updateRole": &account.role, "privileges": [whole] });
     });

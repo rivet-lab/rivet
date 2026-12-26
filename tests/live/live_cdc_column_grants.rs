@@ -3525,8 +3525,8 @@ fn a_database_dropped_with_a_captured_table_is_met_as_before_by_the_unreadable_c
     );
 }
 
-/// Refuses a stream until its login holds each right to read the log.
-pub(crate) fn a_stream_waits_for_each_right() {
+/// Hands `judge` a stream per right to read the log that its login lacks.
+pub(crate) fn a_stream_waits_for_each_right(judge: RightJudge<'_>) {
     let _mysql_cdc = needs::<MysqlCdc>();
     let (table, _guard) = seeded("cg_rights");
     for right in ["REPLICATION SLAVE", "REPLICATION CLIENT"] {
@@ -3534,7 +3534,7 @@ pub(crate) fn a_stream_waits_for_each_right() {
         let on_the_server = |sql: String| root().query_drop(sql).unwrap();
         on_the_server(format!("REVOKE {right} ON *.* FROM '{}'@'%'", user.0));
         let rig = Rig::mysql_cdc(&table).source_url(&user.url());
-        refused_until(right, &rig, || {
+        judge(right, &rig, &mut || {
             on_the_server(format!("GRANT {right} ON *.* TO '{}'@'%'", user.0))
         });
     }

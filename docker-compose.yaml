@@ -250,7 +250,7 @@ x-stand:
       engine: mongo
       dsn: "mongodb://${RIVET_MONGO_USER:-root}:${RIVET_MONGO_PASSWORD:-rootpass}@{addr}/?authSource=admin&directConnection=true"
       gate: mongo-auth-rs
-      stacks: [lean, full, mongo]
+      stacks: [lean, full, mongo, smoke-mongo]
       live: {MongoAuthRs: 27017}
     mongos:
       role: shard-router

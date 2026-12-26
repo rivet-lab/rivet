@@ -2159,15 +2159,28 @@ fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command(kind: SourceTy
 
 /// A change stream whose login lacks a right to read the log: check, doctor and run give one refusal, and pass once it is granted.
 fn a_stream_its_login_may_not_read_is_refused_by_every_command(kind: SourceType) {
+    each_missing_log_right(kind, &mut |right, rig, grant| {
+        refused_until(right, rig, grant)
+    });
+}
+
+/// Hands `judge` a change stream of the source `kind` per right to read the log that its login lacks.
+pub(crate) fn each_missing_log_right(kind: SourceType, judge: RightJudge<'_>) {
     match kind {
-        SourceType::Postgres => crate::live_cdc::a_stream_waits_for_each_right(),
-        SourceType::Mysql => crate::live_cdc_column_grants::a_stream_waits_for_each_right(),
-        SourceType::Mssql => crate::live_cdc_column_grants_mssql::a_stream_waits_for_each_right(),
+        SourceType::Postgres => crate::live_cdc::a_stream_waits_for_each_right(judge),
+        SourceType::Mysql => crate::live_cdc_column_grants::a_stream_waits_for_each_right(judge),
+        SourceType::Mssql => {
+            crate::live_cdc_column_grants_mssql::a_stream_waits_for_each_right(judge)
+        }
         #[cfg(not(feature = "oracle"))]
         SourceType::Oracle => unreachable!("the Oracle cell needs the `oracle` feature"),
         #[cfg(feature = "oracle")]
-        SourceType::Oracle => crate::live_cdc_column_grants_oracle::a_stream_waits_for_each_right(),
-        SourceType::Mongo => crate::live_cdc_column_grants_mongo::a_stream_waits_for_each_right(),
+        SourceType::Oracle => {
+            crate::live_cdc_column_grants_oracle::a_stream_waits_for_each_right(judge)
+        }
+        SourceType::Mongo => {
+            crate::live_cdc_column_grants_mongo::a_stream_waits_for_each_right(judge)
+        }
     }
 }
 

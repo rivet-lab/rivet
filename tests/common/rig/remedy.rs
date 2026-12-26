@@ -83,6 +83,9 @@ pub fn refused_until(case: &str, rig: &Rig, cure: impl FnOnce()) {
     rig.run_ok();
 }
 
+/// Judges a rig that lacks the named right; the last argument grants it.
+pub type RightJudge<'a> = &'a mut dyn FnMut(&str, &Rig, &mut dyn FnMut());
+
 /// What the invocation must do once a remedy has been applied.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Then<'a> {

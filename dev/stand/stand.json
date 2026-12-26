@@ -1133,7 +1133,8 @@
       "stacks": [
         "lean",
         "full",
-        "mongo"
+        "mongo",
+        "smoke-mongo"
       ],
       "half": null,
       "seed_sql": null,

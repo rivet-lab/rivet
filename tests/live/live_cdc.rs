@@ -4448,8 +4448,8 @@ fn a_table_postgres_cannot_add_to_a_stream_is_refused_by_every_command() {
     assert_eq!(published, 2, "the publication carries both tables");
 }
 
-/// Refuses a stream until its login holds each right to read the log.
-pub(crate) fn a_stream_waits_for_each_right() {
+/// Hands `judge` a stream per right to read the log that its login lacks.
+pub(crate) fn a_stream_waits_for_each_right(judge: RightJudge<'_>) {
     let _postgres_cdc = needs::<PostgresCdc>();
     let role = PgRole::on(postgres_cdc_url(), "rivet_logrights", "NOREPLICATION");
     let db = CdcDb::new("cdc_logrights");
@@ -4464,7 +4464,7 @@ pub(crate) fn a_stream_waits_for_each_right() {
     ))
     .unwrap();
     let rig = Rig::pg_cdc("t", &slot).source_url(&role.url(db.url()));
-    refused_until("REPLICATION", &rig, || {
+    judge("REPLICATION", &rig, &mut || {
         c.batch_execute(&format!("ALTER ROLE {} REPLICATION", role.name))
             .unwrap()
     });

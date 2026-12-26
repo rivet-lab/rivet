@@ -5,7 +5,9 @@ use crate::common::need::{
 };
 use crate::common::*;
 use crate::live_cdc::cdc_trio;
-use crate::live_operator_contract::{another_config_reads_the_checkpoint, checkpoint_stream};
+use crate::live_operator_contract::{
+    another_config_reads_the_checkpoint, checkpoint_stream, each_missing_log_right,
+};
 use rivet::config::{ExportMode, SourceType};
 use rivet_core::facade::types::target::ExportTarget;
 use std::collections::BTreeSet;
@@ -3023,6 +3025,25 @@ fn run_keyless_stream_cell(rows: &mut Vec<String>, codes: &BTreeSet<String>) {
     }
 }
 
+/// A change stream per right to read the log that its login lacks, as the operator contract makes them.
+fn run_log_right_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: SourceType) {
+    let key = format!("{}/cdc/login-lacks", engine_key(e));
+    let made = caught(|| {
+        each_missing_log_right(e, &mut |right, rig, grant| {
+            let key = format!("{key}/{}", right.replace(' ', "_"));
+            for (pair, o, ev) in grade_cell(&cdc_harness(rig), Expect::Refuse, codes) {
+                let (o, ev) = provoked(o, ev, "RIVET_SOURCE_CDC_PREREQUISITE");
+                emit(rows, &format!("{key}/{pair}"), o, &ev);
+            }
+            grant();
+        });
+    });
+    if let Err(why) = made {
+        let why = format!("{NO_FIXTURE} {why}");
+        emit(rows, &format!("{key}/-"), Outcome::NotGraded, &why);
+    }
+}
+
 /// The cells only engine `e` has: a grant gap, the path and destination settings, a stream over a table without a key, a query over documents.
 fn run_one_engine_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: SourceType) {
     match e {
@@ -3087,6 +3108,7 @@ fn the_live_matrix_agrees() {
         run_override_cells(&mut rows, &codes, e);
     }
     for e in selected_engines() {
+        run_log_right_cells(&mut rows, &codes, e);
         run_one_engine_cells(&mut rows, &codes, e);
     }
     run_raw_cells(false, &live_url, &mut rows, &codes);
