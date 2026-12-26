@@ -5825,6 +5825,37 @@ mod tests {
         assert_eq!(cells, ["old", "old", "x", "", ""], "{text}");
     }
 
+    /// Images that lack different columns each get their own, under their own names.
+    #[test]
+    fn images_that_lack_different_filled_columns_each_get_theirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = local_dest(&dir);
+        let mut grown = grown_columns();
+        let mut d = grown_columns().remove(1);
+        d.column_name = "d".into();
+        grown.push(d);
+        let held = |c: &str, v: &str| (c.to_string(), RivetValue::Bytes(v.as_bytes().to_vec()));
+        let held = vec![held("c", "old c"), held("d", "old d")];
+        let mut with_d = insert_with_c(2, true);
+        with_d.image_names = Some(std::sync::Arc::from(vec!["v".to_string(), "d".to_string()]));
+        let mut stream = FakeStream {
+            events: vec![insert(1), with_d, insert(3)].into(),
+            acked: Vec::new(),
+        };
+        let mut config = cfg(dest.as_ref(), &grown, FormatType::Csv, 100);
+        config.outputs[0].fills = Fills::of(&grown, held, &FIXED, &Default::default()).unwrap();
+        let (_, r) = run_to_files(&mut stream, config);
+        r.unwrap();
+        let text: String = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "csv"))
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect();
+        assert_eq!(text.matches(",old c,old d").count(), 2, "{text}");
+        assert_eq!(text.matches(",old c,x").count(), 1, "{text}");
+    }
+
     /// A column that appears while a run is open brings its fill: a later image without it gets the value.
     #[test]
     fn a_column_settled_while_a_run_is_open_fills_the_images_after_it() {

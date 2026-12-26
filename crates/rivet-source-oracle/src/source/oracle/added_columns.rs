@@ -193,6 +193,18 @@ mod tests {
                 Some(RivetValue::Float(1.5)),
             ),
             (
+                "BINARY_FLOAT",
+                "403FFFFF",
+                None,
+                Some(RivetValue::Float(-1.5)),
+            ),
+            (
+                "BINARY_DOUBLE",
+                "BFF8000000000000",
+                None,
+                Some(RivetValue::Float(1.5)),
+            ),
+            (
                 "BINARY_DOUBLE",
                 "4046666666666665",
                 None,
