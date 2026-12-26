@@ -308,7 +308,7 @@ fn keeping_rivets_verdict<R>(
                 .unwrap_or("(a panic that carries no message)");
             let text = String::from_utf8_lossy(stderr);
             let lines: Vec<&str> = text.lines().collect();
-            let tail = lines[lines.len().saturating_sub(40)..].join("\n");
+            let tail = lines[lines.len().max(40) - 40..].join("\n");
             panic!(
                 "the oracle's grade panicked; rivet's own verdict was: exit {:?}\n--- rivet stderr (last 40 lines) ---\n{tail}\n--- oracle panic ---\n{said}",
                 status.code()

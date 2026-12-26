@@ -6051,6 +6051,18 @@ define_scenarios! {
             stem: "a_resume_after_a_run_on_another_host_failed_is_refused_as_complete",
         }),
     };
+    ContractDeliveryOfAnotherHost => {
+        matrix: OperatorContract,
+        id: "delivery_of_another_host",
+        what: "`validate` calls a delivery lost (RIVET_VERIFY_DELIVERY_ABSENT, exit 3) only when a run of the config's own source recorded it: a run another host made under the same export name is not this source's, while `metrics`, `state files` and `journal` list the runs of both",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "validate_calls_a_delivery_lost_only_for_its_own_source",
+            stem: "validate_calls_a_delivery_lost_only_for_its_own_source",
+        }),
+    };
     ContractResumeForceRemedy => {
         matrix: OperatorContract,
         also: &[Matrix::Sabotage],

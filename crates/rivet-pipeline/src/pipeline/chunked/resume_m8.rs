@@ -90,9 +90,10 @@ pub(crate) fn prune_superseded_attempts(
             p.path
         );
         summary.total_rows -= p.rows;
-        summary.bytes_written = summary.bytes_written.saturating_sub(p.size_bytes);
-        summary.files_produced = summary.files_produced.saturating_sub(1);
-        summary.files_committed = summary.files_committed.saturating_sub(1);
+        summary.bytes_written -= p.size_bytes;
+        summary.files_produced -= 1;
+        summary.files_committed -= 1;
+        summary.adopted.remove(&p.path);
     }
     pruned.into_iter().map(|p| p.path).collect()
 }
@@ -1421,7 +1422,7 @@ pub(crate) mod tests {
             (
                 summary.total_rows,
                 summary.files_committed,
-                summary.files_adopted
+                summary.adopted.len()
             ),
             (50, 2, 2),
             "a Skip adopts the prior parts into every counter, like file_log rehydration"
@@ -2037,11 +2038,12 @@ pub(crate) mod tests {
                 run_id,
                 String::from("orders"),
             );
-            summary.manifest_parts.push(m8_part(unlogged, 10, 5));
-            summary.total_rows = 10;
+            crate::pipeline::commit::adopt_part(&mut summary, m8_part(unlogged, 10, 5)).unwrap();
 
             let stats = apply_m8_resume_decisions(&state, run_id, &plan, &mut summary).unwrap();
 
+            summary.files_committed += 1;
+            assert_eq!(summary.files_committed_here(), 1, "{manifest_run:?}");
             assert!(summary.manifest_parts.is_empty(), "{manifest_run:?}");
             assert_eq!(summary.total_rows, 0, "{manifest_run:?}");
             assert_eq!(stats.reset_for_rewrite, 1, "{manifest_run:?}");

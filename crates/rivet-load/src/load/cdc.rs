@@ -298,7 +298,7 @@ fn cursor_order_by(warehouse: &dyn Warehouse, cursor: &CursorKey) -> String {
 
 /// The statement of a warehouse whose append cannot write `__seq`: every row `log` holds that ranks at 0 or above (a loaded row without `__seq` counts as 0, a repaired one is above it) gets a rank below 0 and, `mark` growing, above the ranks given before; a repaired row stays above the loaded ones.
 pub fn rank_held_below_sql(log: &str, mark: i64) -> String {
-    let rank = mark.saturating_sub(i64::MAX);
+    let rank = mark - i64::MAX;
     format!(
         "UPDATE {log} SET {SEQ_COLUMN} = {rank} + COALESCE({SEQ_COLUMN}, 0) \
          WHERE {SEQ_COLUMN} IS NULL OR {SEQ_COLUMN} > 0"

@@ -238,7 +238,7 @@ fn sparse_chunk_action(
         Some(rows) => {
             #[expect(clippy::as_conversions)]
             let row_windows = (rows as usize).div_ceil(cs).max(1);
-            if chunk_count < row_windows.saturating_mul(4) {
+            if chunk_count / 4 < row_windows {
                 return None;
             }
             #[expect(clippy::as_conversions)]

@@ -25,7 +25,7 @@ pub mod destination {
 pub mod format {
     pub use crate::format::{Format, FormatWriter, create_format, refuse_unwritable_columns};
     pub mod csv {
-        pub use crate::format::csv::{CsvFormat, count_csv_records, csv_serializable};
+        pub use crate::format::csv::{CsvFormat, csv_data_rows, csv_serializable};
     }
     pub mod parquet {
         pub use crate::format::parquet::ParquetFormat;

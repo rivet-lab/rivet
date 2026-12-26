@@ -86,7 +86,7 @@ impl Model {
         let mut start = from;
         let mut written = 0;
         while start <= to && written < limit {
-            let end = start.saturating_add(step - 1).min(to);
+            let end = start.checked_add(step - 1).map_or(to, |end| end.min(to));
             self.parts.borrow_mut().push(Part {
                 ids: (start..=end).collect(),
                 declared,

@@ -213,6 +213,18 @@ mod load_ledger_tests {
         );
     }
 
+    /// A row count the ledger cannot hold writes no row, rather than a smaller number.
+    #[test]
+    fn a_row_count_past_the_ledger_is_not_recorded_as_another_number() {
+        let s = StateStore::open_in_memory().unwrap();
+        let most = u64::try_from(i64::MAX).unwrap();
+        ctx(&s, "L1").record_success(&["r1".into()], most + 1);
+        assert!(s.recent_loads(Some(TARGET), 10).unwrap().is_empty());
+        ctx(&s, "L2").record_success(&["r1".into()], most);
+        let loads = s.recent_loads(Some(TARGET), 10).unwrap();
+        assert_eq!(loads[0].rows_loaded, i64::MAX);
+    }
+
     #[test]
     fn record_success_marks_its_run_even_at_zero_rows() {
         let s = StateStore::open_in_memory().unwrap();
@@ -1638,7 +1650,7 @@ mod load_ledger_tests {
         let mut earlier = ctx(state, &load_id);
         earlier.target_fqtn = target;
         earlier.export_name = &plan.table;
-        earlier.record_success(&[run.to_string()], rows);
+        earlier.record_success(&[run.to_string()], u64::try_from(rows).unwrap());
     }
 
     /// A table an earlier load wrote and the warehouse no longer has stops every load that brings only what changed since, in both layouts and modes, with something new to load or nothing, and also when the earlier load wrote another database.
