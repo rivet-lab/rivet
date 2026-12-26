@@ -927,6 +927,44 @@ fn read_only_state_on(mut rig: Rig) {
     }
 }
 
+/// An upgrade that a reader of a state outside WAL keeps from being stored is refused by code before a run exports or a `finish-run` claims its stamp, and runs once the reader is gone.
+#[test]
+#[ignore = "live: requires docker compose postgres + RIVET_MIGRATION_CARRIER_BIN"]
+fn an_upgrade_beside_a_reader_of_a_state_outside_wal_is_refused_and_runs_after_it() {
+    let _pg = needs::<Postgres>();
+    let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_upreader", 10);
+    let mut rig = SqlEngine::Pg
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id");
+    let Some(old) = rig.as_migration_carrier() else {
+        return;
+    };
+    first_run_on_sqlite(&old);
+    insert_ids(SqlEngine::Pg, &table, 11..=13);
+    let reader = rusqlite::Connection::open(rig.config_path().with_file_name(".rivet_state.db"))
+        .expect("the state the older release wrote");
+    reader
+        .execute_batch("PRAGMA journal_mode=DELETE; BEGIN;")
+        .expect("leave WAL");
+    let run_id: String = reader
+        .query_row("SELECT run_id FROM run_status", [], |r| r.get(0))
+        .expect("the older release's run, read in a transaction left open");
+    let locked = Refused::by_code("RIVET_STATE_MIGRATION_LOCKED", 2);
+    let out = rig.cli_env(&["state", "finish-run", "--run-id", &run_id], SQLITE_STATE);
+    assert_refused(&out, locked);
+    rig.refuses_twice_then(
+        &["run"],
+        SQLITE_STATE,
+        locked,
+        vec![Remedy::new(
+            "Close that program or wait for it to finish, then run again.",
+            Then::DeliversTheSource,
+            move |_| drop(reader),
+        )],
+    );
+}
+
 /// HDW-1: a CDC run whose ledger row cannot be written is refused by code before it reads its stream, and the run that follows the remedy delivers every change.
 fn cdc_run_over_a_state_that_refuses_its_ledger_row(mut s: CdcScenario) {
     s.rig.run_ok();
