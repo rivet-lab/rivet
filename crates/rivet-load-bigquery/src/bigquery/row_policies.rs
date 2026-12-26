@@ -1,6 +1,6 @@
 //! The row access policies a whole-table load carries over to the table it puts in place of the old one.
 
-use super::*;
+use crate::bigquery::*;
 use crate::bq_rest::{RowPolicies, RowPolicy};
 
 /// The policy that hides the staged copy from everyone but the loading credential until the real policies stand on it.

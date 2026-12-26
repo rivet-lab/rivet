@@ -1,14 +1,14 @@
 use arrow::datatypes::{DataType, TimeUnit};
 use chrono::NaiveDateTime;
 
-use super::without_oracle::OracleFeatureMissing;
 use crate::config::SourceType;
+use crate::engines::without_oracle::OracleFeatureMissing;
 use crate::source::cdc::value::{CellRules, RivetValue, prints_stamp_text, stamp_text};
 use crate::source::engine_interface::EngineInterface as _;
 
 /// The rules `engine` answers with.
 fn rules(engine: SourceType) -> &'static CellRules {
-    super::of(engine).cdc_cell_rules()
+    crate::engines::of(engine).cdc_cell_rules()
 }
 
 /// The engines that answer `true` to `asked`.

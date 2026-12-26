@@ -1,6 +1,6 @@
 //! A database a stand service's compose init hook creates is created by that seed alone: no other harness file creates it on that service, and the service is healthy only while it exists.
 
-use super::stand::{
+use crate::stand::{
     ComposeService, compose_files, read_services, repo_files, stand, tracked_paths,
 };
 use regex::Regex;

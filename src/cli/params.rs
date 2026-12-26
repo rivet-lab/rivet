@@ -128,9 +128,11 @@ mod tests {
 
 #[cfg(test)]
 mod error_code_tests {
+    use crate::cli::params;
+
     #[test]
     fn a_param_without_an_equals_sign_is_refused_by_code() {
-        let err = super::parse_params(&["table".to_string()]).unwrap_err();
+        let err = params::parse_params(&["table".to_string()]).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_CLI_VALUE_INVALID", 1);
     }
 }

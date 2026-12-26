@@ -9,7 +9,7 @@ use crate::resource::Semaphore;
 use crate::source::Source;
 use crate::tuning::{BlindSignal, DecisionCause, Governor};
 
-use super::summary::RunSummary;
+use crate::pipeline::summary::RunSummary;
 
 /// The journalled reason for one parallelism transition.
 fn decision_reason(cause: DecisionCause) -> &'static str {

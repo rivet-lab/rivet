@@ -44,7 +44,7 @@ fn no_live_file_spells_the_shared_clickhouse_endpoint_but_the_env_seam() {
 
 #[test]
 fn the_env_seam_reads_the_clickhouse_endpoint_user_and_password_from_the_environment() {
-    let entry = super::stand::stand().entry("clickhouse").expect("entry");
+    let entry = crate::stand::stand().entry("clickhouse").expect("entry");
     assert_eq!(entry.url_env.as_deref(), Some("RIVET_TEST_CLICKHOUSE_URL"));
     let seam = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/common/env.rs");
     let text = std::fs::read_to_string(seam).unwrap();

@@ -1,12 +1,13 @@
 //! CDC export config: the `cdc:` block's types, the baseline pairing, and every rule that validates a `mode.
 
-use super::quantity::Knob;
 use crate::config::capability::EngineCapabilities as _;
+use crate::config::export;
+use crate::config::quantity::Knob;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::capability::{Capability, Refusal, TableNames, cdc_resources, table_names};
-use super::{Config, DestinationType, ExportConfig, ExportMode, overlapping_table_pair};
+use crate::config::capability::{Capability, Refusal, TableNames, cdc_resources, table_names};
+use crate::config::{Config, DestinationType, ExportConfig, ExportMode, overlapping_table_pair};
 
 /// `until_current` defaults to `true` — the OSS model is the BOUNDED, scheduler- driven drain ("read to the log end and exit").
 fn default_true() -> bool {
@@ -355,7 +356,7 @@ pub fn any_declares_columns(exports: &[ExportConfig]) -> bool {
 
 /// The exports an invocation was asked for: one named export, or the whole config minus the CDC backfill recipes.
 pub fn declared_exports(
-    config: &super::Config,
+    config: &crate::config::Config,
     export_name: Option<&str>,
 ) -> crate::error::Result<Vec<ExportConfig>> {
     match export_name {
@@ -699,7 +700,7 @@ impl Config {
                     );
                 }
                 if export.destination.destination_type == DestinationType::Local
-                    && let Some((a, b)) = super::case_colliding_table_pair(ts)
+                    && let Some((a, b)) = crate::config::case_colliding_table_pair(ts)
                 {
                     crate::config_bail!(
                         crate::error::codes::CONFIG_CDC_SHAPE_INVALID,
@@ -844,7 +845,7 @@ impl Config {
                 if names == TableNames::Qualified
                     && let Some(t) = recipe.table.as_deref()
                 {
-                    super::export::validate_table_shortcut_ident(&recipe.name, t)?;
+                    export::validate_table_shortcut_ident(&recipe.name, t)?;
                 }
                 crate::types::parse_column_overrides(&recipe.columns, &recipe.name)?;
                 refuse_backfill_type_conflict(export, table, recipe)?;

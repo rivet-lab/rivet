@@ -5,10 +5,10 @@ use std::path::Path;
 
 use regex::Regex;
 
-use super::module_layer_guard::{
+use crate::module_layer_guard::{
     Tok, Toks, closer_of, ident_at, lex, read_rust_files, src_files, tok,
 };
-use super::seam_bypass_guard::{Product, fn_spans, product_files};
+use crate::seam_bypass_guard::{Product, fn_spans, product_files};
 
 /// Fewest token-bearing lines a function body needs to count as a duplicate.
 const DUPLICATE_MIN_LINES: usize = 8;
@@ -171,7 +171,7 @@ fn corpus(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
 
 /// The text files of the repository.
 fn repo_corpus() -> Vec<(String, String)> {
-    let root = super::nonvacuity::repo_root();
+    let root = crate::nonvacuity::repo_root();
     let mut files = Vec::new();
     corpus(&root, &root, &mut files);
     files
@@ -343,7 +343,7 @@ fn src_products() -> Vec<Product> {
 
 /// The files of tests/common, with `tests/common/`-prefixed paths.
 fn common_files() -> Vec<(String, String)> {
-    let root = super::nonvacuity::repo_root().join("tests/common");
+    let root = crate::nonvacuity::repo_root().join("tests/common");
     let mut files = Vec::new();
     read_rust_files(&root, &root, &mut files);
     files
@@ -360,7 +360,7 @@ fn python_orphans_never_grow() {
         .iter()
         .filter(|(r, _)| r.starts_with("dev/") && r.ends_with(".py"))
         .count();
-    super::nonvacuity::require_enumerated(py, 50, "dev/ python modules", "dev/ moved");
+    crate::nonvacuity::require_enumerated(py, 50, "dev/ python modules", "dev/ moved");
     let orphans = python_orphans(&files);
     assert!(
         orphans.len() <= PYTHON_ORPHAN_CEILING,
@@ -373,7 +373,7 @@ fn python_orphans_never_grow() {
 #[test]
 fn blanket_dead_code_allows_in_src_never_grow() {
     let raw = src_files();
-    super::nonvacuity::require_enumerated(raw.len(), 100, "src files", "src/ moved");
+    crate::nonvacuity::require_enumerated(raw.len(), 100, "src files", "src/ moved");
     let found = blanket_dead_code_allows(&raw);
     assert!(
         found.len() <= SRC_BLANKET_ALLOW_CEILING,
@@ -386,7 +386,7 @@ fn blanket_dead_code_allows_in_src_never_grow() {
 #[test]
 fn blanket_dead_code_allows_in_tests_common_never_grow() {
     let raw = common_files();
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         raw.len(),
         10,
         "tests/common files",
@@ -404,7 +404,7 @@ fn blanket_dead_code_allows_in_tests_common_never_grow() {
 #[test]
 fn duplicate_function_bodies_in_src_never_grow() {
     let files = src_products();
-    super::nonvacuity::require_enumerated(files.len(), 100, "src product files", "src/ moved");
+    crate::nonvacuity::require_enumerated(files.len(), 100, "src product files", "src/ moved");
     let groups = duplicate_bodies(&files, DUPLICATE_MIN_LINES);
     let listing: Vec<String> = groups.iter().map(|g| g.join(" = ")).collect();
     assert!(
@@ -418,7 +418,7 @@ fn duplicate_function_bodies_in_src_never_grow() {
 #[test]
 fn long_functions_in_src_never_grow_and_new_ones_stay_short() {
     let files = src_products();
-    super::nonvacuity::require_enumerated(files.len(), 100, "src product files", "src/ moved");
+    crate::nonvacuity::require_enumerated(files.len(), 100, "src product files", "src/ moved");
     let found = long_functions(&files, LONG_FUNCTION_LINES);
     if std::env::var_os("RIVET_PRINT_LONG_FUNCTIONS").is_some() {
         for (k, n) in &found {

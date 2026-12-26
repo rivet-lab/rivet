@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use serde_yaml_ng::Value;
 
-use super::cli_reference::{subcommand_flags, subcommands};
+use crate::cli_reference::{subcommand_flags, subcommands};
 
 const MATRIX: &str = "docs/cli-flag-matrix.yaml";
 

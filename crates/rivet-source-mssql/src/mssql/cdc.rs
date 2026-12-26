@@ -7,18 +7,19 @@ use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use serde_json::json;
 use tiberius::{ColumnData, Row};
 
-use super::arrow_convert::{
-    cell_text, has_no_delete_image, numeric_to_decimal_string, renders_as_text, utf8_is_rendered,
-};
-use super::capture_lag::{Column, STEP, STEPS, Types, types_sql};
-use super::instance_catalog::{all_rows, captured_names, first_rows, literal};
-use super::partition_switch::{
-    RecordedDdl, first_switch, history_sql, is_denied, refusal, unread_warning,
-};
 use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::mssql::MssqlClient;
+use crate::mssql::arrow_convert;
+use crate::mssql::arrow_convert::{
+    cell_text, has_no_delete_image, numeric_to_decimal_string, renders_as_text, utf8_is_rendered,
+};
+use crate::mssql::capture_lag::{Column, STEP, STEPS, Types, types_sql};
 use crate::mssql::computed_columns::{self, Captured};
+use crate::mssql::instance_catalog::{all_rows, captured_names, first_rows, literal};
+use crate::mssql::partition_switch::{
+    RecordedDdl, first_switch, history_sql, is_denied, refusal, unread_warning,
+};
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
 use crate::source::cdc::tx_buffer::Committed;
 use crate::source::cdc::value::RivetValue;
@@ -1562,7 +1563,7 @@ fn cell_to_rivet(row: &Row, idx: usize, data: &ColumnData<'_>) -> Result<RivetVa
             .try_get::<NaiveDateTime, _>(idx)
             .map_err(unreadable)?
             .map_or(RivetValue::Null, |dt| {
-                RivetValue::DateTime(super::arrow_convert::nearest_micro(dt))
+                RivetValue::DateTime(arrow_convert::nearest_micro(dt))
             }),
         ColumnData::DateTime2(_) | ColumnData::SmallDateTime(_) => row
             .try_get::<NaiveDateTime, _>(idx)
@@ -1589,7 +1590,7 @@ fn cell_to_rivet(row: &Row, idx: usize, data: &ColumnData<'_>) -> Result<RivetVa
 
 /// NULL for a true SQL NULL; a refusal for a valued cell no arm above decodes, never a silent NULL.
 fn cell_fallthrough(data: &ColumnData<'_>) -> Result<RivetValue> {
-    if super::arrow_convert::is_null_cell(data) {
+    if arrow_convert::is_null_cell(data) {
         return Ok(RivetValue::Null);
     }
     crate::rivet_bail!(
@@ -1692,6 +1693,8 @@ fn probe_max_lsn(probe: &crate::mssql::MssqlCdcProbe) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use crate::mssql::cdc;
+
     /// A declared column is read as text only where the batch reader renders its type, an undeclared one only where no Arrow type holds it.
     #[test]
     fn a_cell_is_read_as_text_where_the_batch_export_reads_it_so() {
@@ -1703,15 +1706,15 @@ mod tests {
             (T::Daten, "at", false),
             (T::Xml, "other", true),
         ] {
-            let read = super::reads_as_text(ct, name, Some(&declared));
+            let read = cdc::reads_as_text(ct, name, Some(&declared));
             assert_eq!(read, want, "{ct:?} {name}");
         }
-        assert!(!super::reads_as_text(T::Datetime2, "at", None));
+        assert!(!cdc::reads_as_text(T::Datetime2, "at", None));
     }
 
     #[test]
     fn an_absent_capture_instance_is_refused_by_code_with_what_to_do() {
-        let err = super::capture_instance_absent("dbo_orders", &["dbo.orders".to_string()]);
+        let err = cdc::capture_instance_absent("dbo_orders", &["dbo.orders".to_string()]);
         crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
         assert_eq!(
             err.to_string(),
@@ -1723,7 +1726,7 @@ mod tests {
              stay in the destination until you delete them there; if it is still there, enable CDC \
              again, and the next run says how to re-baseline the stream."
         );
-        let bare = super::capture_instance_absent("dbo_orders", &[]).to_string();
+        let bare = cdc::capture_instance_absent("dbo_orders", &[]).to_string();
         assert!(
             bare.starts_with("sqlserver cdc: capture instance 'dbo_orders' is not in"),
             "{bare}"
@@ -1733,7 +1736,7 @@ mod tests {
     #[test]
     fn a_table_contradicting_its_capture_instance_is_refused_by_code() {
         let err =
-            super::capture_instance_mismatch("orders", "dbo.orders", "dbo_sales", "dbo", "sales");
+            cdc::capture_instance_mismatch("orders", "dbo.orders", "dbo_sales", "dbo", "sales");
         crate::error::assert_coded(&err, "RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH", 1);
         assert!(
             format!("{err}").contains("Set `table:` to `dbo.sales`"),
@@ -1743,7 +1746,7 @@ mod tests {
 
     #[test]
     fn only_a_drained_resumed_cursor_below_the_bound_yields_a_frontier() {
-        use super::drained_frontier as f;
+        use crate::mssql::cdc::drained_frontier as f;
         assert_eq!(f(true, Some("00FF"), Some("0010")), Some("00ff".into()));
         assert_eq!(f(false, Some("00ff"), Some("0010")), None, "not drained");
         assert_eq!(f(true, None, Some("0010")), None, "no end of the log known");
@@ -1761,7 +1764,7 @@ mod tests {
             instance: crate::mssql::InstanceState::Unscanned,
             agent_running: None,
         };
-        let anchor = super::probe_max_lsn(&probe).unwrap();
+        let anchor = cdc::probe_max_lsn(&probe).unwrap();
         assert_eq!(
             anchor,
             crate::types::hex_bytes(&[0, 0, 0, 0x2d, 0, 0, 0, 0xd8, 0x01, 0x94])
@@ -1776,7 +1779,7 @@ mod tests {
     /// The words of the tx-buffer refusal, the spill lines and the spill file, which live tests and the soak parse.
     #[test]
     fn the_tx_buffer_is_named_in_the_engines_own_words() {
-        let t = super::TX_TERMS;
+        let t = cdc::TX_TERMS;
         assert_eq!(
             [t.tag, t.subject, t.unit, t.label, t.repeats],
             [
@@ -1793,21 +1796,21 @@ mod tests {
     #[test]
     fn a_lookup_tells_a_missing_instance_from_unreadable_object_names() {
         assert_eq!(
-            super::classify_source_object("dbo_orders", None).expect("no row is not an error"),
+            cdc::classify_source_object("dbo_orders", None).expect("no row is not an error"),
             None,
             "no row means the catalog does not know this instance — the caller then \
              says so and points at sp_cdc_enable_table, which is the right repair \
              for THAT state"
         );
         assert_eq!(
-            super::classify_source_object(
+            cdc::classify_source_object(
                 "dbo_orders",
                 Some((Some("dbo".into()), Some("orders".into()))),
             )
             .expect("a complete row resolves"),
             Some(("dbo".to_string(), "orders".to_string()))
         );
-        let err = super::classify_source_object("dbo_orders", Some((None, None)))
+        let err = cdc::classify_source_object("dbo_orders", Some((None, None)))
             .expect_err("a row whose source object is gone is neither a resolution nor an absence")
             .to_string();
         assert!(
@@ -2586,14 +2589,15 @@ mod identity_tests {
 #[cfg(test)]
 mod engine_interface_tests {
     use crate::mssql::MssqlEngine;
+    use crate::mssql::cdc;
     use crate::source::cdc::*;
 
     #[test]
     fn mssql_cdc_open_names_the_refused_port() {
-        let open = super::MssqlChangeStream::from_url(
+        let open = cdc::MssqlChangeStream::from_url(
             "sqlserver://u:p@127.0.0.1:1/db",
             "dbo_t",
-            super::resume_from_checkpoint(None, "").unwrap(),
+            cdc::resume_from_checkpoint(None, "").unwrap(),
             None,
             PeekBound::Unbounded,
             DrainMode::Continuous,
@@ -2606,7 +2610,7 @@ mod engine_interface_tests {
 
     #[test]
     fn the_partial_image_refusal_reaches_the_server_it_asks() {
-        let asked = super::refuse_unmet_prerequisites(
+        let asked = cdc::refuse_unmet_prerequisites(
             "sqlserver://u:p@127.0.0.1:1/db",
             "ci",
             &[],

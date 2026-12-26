@@ -1,6 +1,6 @@
 //! Stand port guards: every published port binds loopback and the compose discovery is whole.
 
-use super::stand::{Publish, read_services, repo_files};
+use crate::stand::{Publish, read_services, repo_files};
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -19,7 +19,7 @@ fn compose_publishes(path: &Path) -> Vec<Publish> {
 
 /// The compose files in the repo, found by name so a new one is graded without a list.
 fn compose_files() -> Vec<PathBuf> {
-    super::stand::compose_files(Path::new("."))
+    crate::stand::compose_files(Path::new("."))
 }
 
 /// Spellings of a `docker run` publish that do not name the loopback host IP.

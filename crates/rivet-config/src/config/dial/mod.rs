@@ -89,7 +89,8 @@ pub fn driver_runtime(
 
 #[cfg(test)]
 mod tls_gate_tests {
-    use super::require_tls_or_loopback;
+    use crate::config::dial;
+    use crate::config::dial::require_tls_or_loopback;
     use crate::config::{TlsConfig, TlsMode};
 
     /// The marker is found on the chain by downcast and its own text names the policy.
@@ -99,10 +100,10 @@ mod tls_gate_tests {
             .expect_err("remote + no tls refuses");
         assert!(
             err.chain()
-                .any(|c| c.downcast_ref::<super::TlsRequiredError>().is_some()),
+                .any(|c| c.downcast_ref::<dial::TlsRequiredError>().is_some()),
             "the refusal must carry the typed marker"
         );
-        let display = format!("{}", super::TlsRequiredError);
+        let display = format!("{}", dial::TlsRequiredError);
         assert!(
             display.contains("TLS required"),
             "the marker's own text must name the policy: {display:?}"
