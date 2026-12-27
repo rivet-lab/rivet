@@ -976,18 +976,18 @@ pub fn assert_setup_hint(hint: &'static str) {
     );
     let section = hint
         .split_once("see the '")
-        .and_then(|(_, tail)| tail.split_once("' section of "));
+        .and_then(|(_, tail)| tail.split_once("' section of docs/"));
     let Some((section, path)) = section else {
         test_panic!("the hint names no docs section: {hint}");
     };
     let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
+        .join("../../docs")
         .join(path);
     let doc = std::fs::read_to_string(page).unwrap_or_default();
     assert!(
         doc.lines()
             .any(|l| l.starts_with('#') && l.contains(section)),
-        "no heading '{section}' in {path}"
+        "no heading '{section}' in docs/{path}"
     );
 }
 
@@ -3529,6 +3529,22 @@ mod error_code_tests {
 #[cfg(test)]
 mod refused_port_assertion_tests {
     use crate::source::cdc;
+
+    /// The setup-hint assertion fails on a hint that names no docs section, so a test that calls it cannot pass vacuously.
+    #[test]
+    #[should_panic(expected = "names no docs section")]
+    fn the_setup_hint_assertion_fails_on_a_hint_without_a_docs_section() {
+        cdc::assert_setup_hint("if this is a setup error: the engine needs a right");
+    }
+
+    /// The setup-hint assertion fails on a docs section that does not exist.
+    #[test]
+    #[should_panic(expected = "no heading 'Nowhere'")]
+    fn the_setup_hint_assertion_fails_on_a_section_that_does_not_exist() {
+        cdc::assert_setup_hint(
+            "if this is a setup error: see the 'Nowhere' section of docs/reference/cdc.md",
+        );
+    }
 
     /// The refused-port assertion fails on an open that succeeded, so a cell that calls it cannot pass vacuously.
     #[test]
