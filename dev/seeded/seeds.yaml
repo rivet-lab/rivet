@@ -12600,3 +12600,20 @@ seeds:
         na: 'an earlier rivet stored the right type: the server sends the precision and scale with a wrapped query too'
       mongo:
         na: 'partition_by and --split are refused for a MongoDB source'
+
+  - name: mongo-session-ends-before-its-cursors-close
+    class: "a connection ends while its driver still closes a server-side resource: the resource stays open at the source, and the driver may panic at exit"
+    history: "2026-12-27 - `doctor` and `check` on MongoDB CDC printed a panic of the driver in 1 to 8 of 60 calls and left a cursor open at the server in about half of them; found beside PR 1975"
+    scope: source
+    switch: mongo-session-ends-before-its-cursors-close
+    engines:
+      postgres:
+        na: 'a cursor belongs to its connection: the server frees it when the connection ends'
+      mysql:
+        na: 'a cursor belongs to its connection: the server frees it when the connection ends'
+      mssql:
+        na: 'a cursor belongs to its connection: the server frees it when the connection ends'
+      oracle:
+        na: 'a cursor belongs to its connection: the server frees it when the connection ends'
+      mongo:
+        cells: ["lib:a_dropped_session_closes_every_cursor_it_opened", "lib:a_dropped_change_stream_closes_its_cursor"]
