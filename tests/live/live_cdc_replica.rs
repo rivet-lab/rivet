@@ -247,7 +247,7 @@ fn cdc_from_a_replica_that_does_not_relog_refuses_instead_of_capturing_nothing()
 
 /// A replica that does not re-log, whose answer about that never comes, stops the run instead of reading as "no changes". Fix cell of #1909.
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose stand --profile replica"]
 fn a_question_of_the_open_with_no_answer_stops_the_run() {
     let (_mysql_primary, _mysql_replica_nolog) =
         needs::<(Alone<MysqlPrimary>, MysqlReplicaNolog)>();

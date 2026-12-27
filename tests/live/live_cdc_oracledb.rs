@@ -2249,3 +2249,28 @@ fn oracle_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
         &mut |t, op| ora_exec(&op.sql(t)),
     );
 }
+
+/// A mined number of a size no NUMBER has stops the run with a code, not the process. Fix cell of #1899.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_garbled_number_stops_the_run_with_a_code() {
+    let _oracle = needs::<InTurn<Oracle>>();
+    let t = cdc_table("ora_garble", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    let (forward, via) = respelled_source(oracle_cdc_url());
+    let rig = Rig::oracle_cdc(t.name()).source_url(&via);
+    rig.run_ok();
+    put(t.name(), 1, 10);
+    forward.reword(
+        "SYS.DBMS_LOGMNR.MINE_VALUE(REDO_VALUE, ",
+        "COALESCE('1E9223372036854775807', ",
+    );
+    let out = rig.run();
+    assert_refused(
+        &out,
+        Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5),
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("1E9223372036854775807"),
+        "fixture: the refused value is the garbled one"
+    );
+}

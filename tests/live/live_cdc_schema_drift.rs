@@ -2014,7 +2014,7 @@ fn columns_move_on(kind: SourceType, db: &Db, slot: fn(CdcScenario) -> CdcScenar
     }
 }
 
-/// The CDC row `cdc_added_column_the_server_fills` on the source `kind`.
+/// The CDC row `cdc_added_column_the_server_fills` on the source `kind`. Fix cell of #1951 (postgres, mysql, mssql).
 fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
     const COLS: &str = "id BIGINT PRIMARY KEY, v BIGINT";
     let add = |name: &str, filled: bool| {

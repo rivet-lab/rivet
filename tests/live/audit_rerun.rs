@@ -284,6 +284,22 @@ fn audit_a_healthy_noop_run_does_not_invalidate_the_prefix() {
     );
 }
 
+/// `validate` passes a whole delivery while another process adds files to its directory and removes them. Fix cell of #1863.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_delivery_is_verified_beside_files_that_come_and_go() {
+    let _pg = needs::<Postgres>();
+    let table = seed_pg_numeric_table(10);
+    let out = tempfile::tempdir().unwrap();
+    let rig = full_rig(table.name(), out.path());
+    rig.run_ok();
+    let checked = beside_files_that_come_and_go(out.path(), || rig.cli(&["validate"]));
+    let said = [checked.stdout, checked.stderr].concat();
+    let said = String::from_utf8_lossy(&said);
+    assert!(checked.status.success(), "{said}");
+    assert!(said.contains("1 verified"), "{said}");
+}
+
 /// The same healthy no-op on the multi-part runners: a keyset export with
 /// `keyset_incremental` whose clean re-run finds no new key must leave a prefix
 /// that still verifies — `skip_empty` means the same thing on every runner.

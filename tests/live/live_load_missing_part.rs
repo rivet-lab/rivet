@@ -382,7 +382,7 @@ fn a_short_part_leaves_the_table(kind: SourceType, state: &StateCell, pipeline: 
     assert_eq!(d.served(), d.source(last), "a new run delivers the source");
 }
 
-/// A full export, one part of which holds fewer rows than its manifest declares.
+/// A full export, one part of which holds fewer rows than its manifest declares. Fix cell of #1770.
 fn a_full_load_over_a_short_part(kind: SourceType, state: &StateCell) {
     a_short_part_leaves_the_table(kind, state, Pipeline::Full);
 }
@@ -419,7 +419,7 @@ fn a_full_load_of_equal_parts(kind: SourceType, state: &StateCell) {
     );
 }
 
-/// A full export.
+/// A full export. Fix cell of #1770.
 fn a_full_load_over_a_lost_part(kind: SourceType, state: &StateCell) {
     a_lost_part_stops_the_load(kind, state, Pipeline::Full);
 }

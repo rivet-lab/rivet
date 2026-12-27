@@ -600,6 +600,21 @@ fn a_limit_that_expires_before_the_first_row_names_the_setting() {
     assert_refused(&out, Refused::by_code("RIVET_SOURCE_STATEMENT_TIMEOUT", 1));
 }
 
+/// A `max_file_size` rivet cannot read is refused with what is wrong with it, not only with its text. Fix cell of #1936.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_refused_file_size_says_what_is_wrong_with_it() {
+    let _pg = needs::<Postgres>();
+    for (size, why) in [("10XB", "KB/MB/GB"), ("-5MB", "at least 1 byte")] {
+        let out = Rig::pg_batch("orders")
+            .export_line(&format!("max_file_size: {size}"))
+            .run();
+        assert_refused(&out, Refused::by_code("RIVET_CONFIG_VALUE_OUT_OF_RANGE", 1));
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains(why), "{said}");
+    }
+}
+
 /// `doctor` over a store nobody listens at blames the connection, whatever words the operator's prefix holds. Fix cell of #1786.
 #[test]
 #[ignore = "live: requires docker compose stand"]

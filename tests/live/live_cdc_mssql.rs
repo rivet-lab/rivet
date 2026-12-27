@@ -3360,13 +3360,14 @@ fn run_beside_an_alter(scn: &CdcScenario, login: &GrantLogin) -> (std::process::
     (run.wait_with_output().unwrap(), held)
 }
 
-/// A run started while the captured table is being altered waits for the `ALTER` and delivers every change once.
+/// A run started while the captured table is being altered waits for the `ALTER` and delivers every change once; the server ends no question of its open as a deadlock victim, and a poll only now and then.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_a_run_beside_an_alter_waits_and_delivers() {
     let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let (mut scn, login) = scenario_of_its_own_login("rivet_cdc_beside_alter");
     let mut delivered = Vec::new();
+    let mut ended = 0;
     for id in 1..=3 {
         scn.sql(&insert_into(&scn.table, "id, v", &format!("{id}, 10")));
         scn.settle();
@@ -3374,9 +3375,11 @@ fn mssql_cdc_a_run_beside_an_alter_waits_and_delivers() {
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "run {id}:\n{said}");
         assert!(held > 0, "run {id} never waited for the ALTER");
+        ended += said.matches("chosen as the deadlock victim").count();
         delivered.push((id, "insert".to_string()));
         assert_eq!(cdc_id_ops(&scn.rig.out_dir()), delivered, "run {id}");
     }
+    assert!(ended < delivered.len(), "the server ended {ended} reads");
 }
 
 /// A run started while the captured table is being altered still refuses a capture instance that lacks a column, and never delivers that column as NULL.
