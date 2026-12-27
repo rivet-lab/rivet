@@ -59,7 +59,7 @@ exclude_re = [
     # Equivalent: `track_shape` keeps a running maximum, so on `m == *entry` the
     # `>=` mutant writes the value already there (`shape_tracks_the_longest_value_
     # of_every_sized_type` kills `<` and `==`).
-    "replace > with >= in ExportSink::track_shape$",
+    "replace > with >= in ColumnEvidence::track_shape$",
 
     # Equivalent on the wire: `list_prefix` adds a `/` only when `full` lacks one, and
     # the `&&` form adds it to a slashed or empty `full` too (`p//`, `/`), which opendal's

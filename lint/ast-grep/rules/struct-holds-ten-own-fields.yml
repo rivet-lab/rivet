@@ -1,0 +1,21 @@
+id: struct-holds-ten-own-fields
+language: rust
+severity: error
+message: "a struct with more than ten fields of its own (every field that is not plain `pub`): group the fields that change together into a type with one job (ADR-0044)"
+files:
+  - "crates/**"
+  - "src/**"
+rule:
+  kind: struct_item
+  has:
+    stopBy: end
+    kind: field_declaration
+    nthChild:
+      position: 11
+      ofRule:
+        all:
+          - kind: field_declaration
+          - not:
+              has:
+                kind: visibility_modifier
+                regex: '^pub$'

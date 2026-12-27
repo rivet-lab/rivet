@@ -51,62 +51,62 @@ impl JsonSchema for LoadSection {
 #[serde(deny_unknown_fields)]
 struct RawLoadSection {
     /// The warehouse: `bigquery`, `snowflake` or `clickhouse`.
-    target: LoadTargetKind,
+    pub target: LoadTargetKind,
     /// BigQuery: the project the dataset lives in.
     #[serde(default)]
-    project: Option<String>,
+    pub project: Option<String>,
     /// BigQuery: the dataset the tables are created in.
     #[serde(default)]
-    dataset: Option<String>,
+    pub dataset: Option<String>,
     /// Snowflake: the account identifier — `myorg-myaccount`, or a locator such as
     /// `xy12345.us-east-1`.
     #[serde(default)]
-    account: Option<String>,
+    pub account: Option<String>,
     /// Snowflake: the unencrypted PKCS#8 private key file of the user's key pair; a relative path is read beside the config file.
     #[serde(default)]
-    private_key_path: Option<String>,
+    pub private_key_path: Option<String>,
     /// Snowflake: the role the statements run under; the user's default when omitted.
     #[serde(default)]
-    role: Option<String>,
+    pub role: Option<String>,
     /// Snowflake: the virtual warehouse the load runs on.
     #[serde(default)]
-    warehouse: Option<String>,
+    pub warehouse: Option<String>,
     /// Snowflake / ClickHouse: the database the tables are created in.
     #[serde(default)]
-    database: Option<String>,
+    pub database: Option<String>,
     /// Snowflake: the schema the tables are created in.
     #[serde(default)]
-    schema: Option<String>,
+    pub schema: Option<String>,
     /// Snowflake: a pre-created GCS `STORAGE INTEGRATION`.
     #[serde(default)]
-    storage_integration: Option<String>,
+    pub storage_integration: Option<String>,
     /// ClickHouse: the HTTP endpoint, e.g. `http://localhost:8123`.
     #[serde(default)]
-    url: Option<crate::secret::Secret>,
+    pub url: Option<crate::secret::Secret>,
     /// Snowflake / ClickHouse: the user the load authenticates as.
     #[serde(default)]
-    user: Option<String>,
+    pub user: Option<String>,
     /// ClickHouse: the env var holding that user's password.
     #[serde(default)]
-    password_env: Option<String>,
+    pub password_env: Option<String>,
     /// ClickHouse: a server-side named collection holding the bucket's URL and HMAC
     /// keys; ClickHouse then reads the Parquet itself instead of rivet sending it.
     #[serde(default)]
-    named_collection: Option<String>,
+    pub named_collection: Option<String>,
     /// ClickHouse: a PEM file of root certificates to trust for an `https://` URL signed
     /// by a private CA, beside the built-in public roots; a relative path is read beside the config file.
     #[serde(default)]
-    ca_file: Option<String>,
+    pub ca_file: Option<String>,
     /// ClickHouse: allow an `http://` `url` on a remote host, sending the password and every row in cleartext; only for a trusted network.
     #[serde(default)]
-    allow_plaintext: Option<bool>,
+    pub allow_plaintext: Option<bool>,
     /// After a successful load, delete the staged Parquet under the export prefix.
     #[serde(default)]
-    cleanup_source: bool,
+    pub cleanup_source: bool,
     /// Dedup key of the incremental/CDC current-state view: `auto` (the source primary
     /// key `rivet run` recorded), `none`, or explicit columns; ignored for `full`.
     #[serde(default)]
-    pk: KeyColumns,
+    pub pk: KeyColumns,
     /// `log_view` or `base_buffer` — where the current state lives (`log_view` is deprecated). Absent derives
     /// it from the target: on Snowflake an incremental or CDC export is base+buffer
     /// (`log_view` keeps the changelog and its view); on BigQuery a CDC stream with a
@@ -114,30 +114,30 @@ struct RawLoadSection {
     /// `target: bigquery` or `snowflake` — `rivet compact` merges the buffer into the
     /// base, and ClickHouse has none.
     #[serde(default)]
-    layout: Option<LayoutChoice>,
+    pub layout: Option<LayoutChoice>,
     /// Whether the base carries a `__is_deleted` column. Absent derives it from the
     /// mode: a CDC stream expresses deletes and gets the flag, a query-based export
     /// cannot express one and does not — an extra column per row otherwise.
     #[serde(default)]
-    deleted_flag: Option<bool>,
+    pub deleted_flag: Option<bool>,
     /// Load even when a run manifest's source count disagrees with what it extracted
     /// (source→file drift): warn instead of blocking.
     #[serde(default)]
-    allow_source_drift: bool,
+    pub allow_source_drift: bool,
     /// After a successful load, delete staged Parquet under the export prefix that no
     /// `Success` manifest references — crash leftovers. Only when no extract writes the
     /// prefix concurrently.
     #[serde(default)]
-    gc_orphans: bool,
+    pub gc_orphans: bool,
     /// `CLUSTER BY` of the table the load writes: `auto` (the primary key), `none`, or
     /// explicit columns (at most 4 on BigQuery).
     #[serde(default)]
-    cluster_by: KeyColumns,
+    pub cluster_by: KeyColumns,
     /// How the table the load writes is partitioned: `none` (default), or exactly one of
     /// `column` (+ `granularity`), an integer `range`, or `ingestion` time.
     #[serde(default, deserialize_with = "partition_setting")]
     #[schemars(with = "Option<PartitionSetting>")]
-    partition: Option<PartitionSpec>,
+    pub partition: Option<PartitionSpec>,
 }
 
 crate::engine::enum_with_all! {
