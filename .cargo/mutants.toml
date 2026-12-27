@@ -365,8 +365,6 @@ exclude_re = [
     # Live oracle proven by hand 2026-10-07 (stub applied, live cell run, restored):
     # ack -> Ok(()) ⇒ roast_pg_cdc_crash_between_checkpoint_and_ack_re_reads_and_releases_the_slot FAILS
     "replace <impl ChangeStream for PgChangeStream>::ack -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
-    # 2026-11-17 text_rows runs a catalog query on a live Client; witness: live_pg_catalog_rows_are_the_servers_text_cells.
-    "replace <impl CatalogRows for Client>::text_rows -> Result<Vec<Vec<Option<String>>>> with Ok\\(vec!\\[",
     # 2026-11-21 load_domains reads the catalog on a live Client; witness: live_ddl_on_a_type_after_the_open_leaves_array_decoding_as_the_open_map_does, RED under the stub (hand run 2026-12-04 on the one-statement open).
     "replace load_domains -> Result<TypeKnowledge> with ",
     # 2026-12-05 live catalog and slot reads of the PG CDC reader; each stub CAUGHT by a cargo-mutants live run on PG16 over live_suite cells roast_pg_cdc_a_bare_table_name_beside_a_same_named_relation_gets_no_foreign_row, roast_pg_cdc_refuses_a_partitioned_parent_before_acking_the_slot, roast_pg_cdc_empty_transaction_churn_must_not_pin_the_slot, a_slot_another_config_advanced_is_refused_instead_of_losing_its_changes, live_cdc_column_grants_postgres::*.
