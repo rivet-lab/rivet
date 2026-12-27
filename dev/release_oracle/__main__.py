@@ -2620,7 +2620,7 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
     ]
     cloud = warehouse("cloud legs", lambda led: cloud_legs.verify_cloud_legs(led))
     table.append(replace(cloud, servers=("postgres",)))
-    table.append(replace(warehouse("no silent null load cloud", lambda led: property_no_silent_null_load.verify_no_silent_null_load_cloud(led)), servers=nsn))
+    table.append(replace(warehouse("no silent null load cloud", lambda led: property_no_silent_null_load.verify_no_silent_null_load_cloud(led, ns.engine_parallel)), servers=nsn))
     if not ns.no_cloud:
         table.append(Stage("engine matrix cloud", lambda led: engine_loop(led, ns, cloud=True), frozenset({"the gate's engine containers"}), SERIAL))
         # Its own `bq`-tagged containers; handed this module's bring_up/seed_engine so readiness has one definition.
