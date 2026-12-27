@@ -1628,7 +1628,7 @@ mod tests {
         assert_eq!(r.seeds.len(), 4);
         for (unit, from) in &r.seeds {
             assert!(
-                matches!(from, PredictedFrom::SeededSplit(s) if *s == 100.0),
+                matches!(from, PredictedFrom::SeededSplit(s) if s.total_cmp(&100.0).is_eq()),
                 "{unit} must inherit the giant's 400 s / 4 as a measured seed, got {from:?}"
             );
         }

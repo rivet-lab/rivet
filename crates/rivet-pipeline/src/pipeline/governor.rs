@@ -480,9 +480,7 @@ mod tests {
             let task = || {
                 let _finish = WorkerFinished::new(&finished);
                 let _permit = TaskPermit::acquire(&sem);
-                if panics {
-                    panic!("rivet test: injected pool-task panic (expected)");
-                }
+                assert!(!panics, "rivet test: injected pool-task panic (expected)")
             };
             #[expect(
                 clippy::disallowed_methods,

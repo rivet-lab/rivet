@@ -180,11 +180,7 @@ pub fn enrich_batch(
 
 /// The columns `_rivet_row_hash` covers, in projection order for `row_hash: true`; a declared name outside the projection is refused.
 pub(crate) fn row_hash_columns(schema: &SchemaRef, spec: &RowHash) -> Result<Vec<String>> {
-    let available: Vec<String> = schema
-        .fields()
-        .iter()
-        .map(|f| f.name().to_string())
-        .collect();
+    let available: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
     row_hash_columns_of(&available, spec)
 }
 
@@ -469,7 +465,7 @@ fn hash_column(batch: &RecordBatch, n: usize, cols: &[usize]) -> Result<Int64Arr
 
     let names: Vec<String> = cols
         .iter()
-        .map(|&i| batch.schema().field(i).name().to_string())
+        .map(|&i| batch.schema().field(i).name().clone())
         .collect();
     let canons: Vec<CanonColumn> = cols
         .iter()

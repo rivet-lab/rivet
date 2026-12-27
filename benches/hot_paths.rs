@@ -13,8 +13,8 @@
 use std::io::Write as IoWrite;
 use std::sync::Arc;
 
-use arrow::array::*;
-use arrow::datatypes::*;
+use arrow::array::{Array, Float64Array, Int64Array, StringArray, StringBuilder};
+use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use xxhash_rust::xxh3::{xxh3_64, xxh3_128};

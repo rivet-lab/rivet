@@ -351,7 +351,7 @@ impl Warehouse {
     }
 
     /// The `WHERE` that keeps only live rows of the loaded relation.
-    fn live(&self) -> &'static str {
+    fn live() -> &'static str {
         " WHERE NOT __is_deleted"
     }
 }
@@ -512,14 +512,14 @@ fn warehouse_relation(
         String::new()
     };
     let from = clickhouse_relation(&if ch_text.is_empty() {
-        format!("SELECT * FROM {}.{}{}", w.db, w.rel(), w.live())
+        format!("SELECT * FROM {}.{}{}", w.db, w.rel(), Warehouse::live())
     } else {
         format!(
             "SELECT * REPLACE ({}) FROM {}.{}{}{settings}",
             ch_text.join(", "),
             w.db,
             w.rel(),
-            w.live()
+            Warehouse::live()
         )
     });
     if text.is_empty() {
@@ -1471,7 +1471,7 @@ fn duckdb_ledger_verdict(lg: &Ledger, st: &Stand, n: i64) -> Vec<String> {
                             "SELECT toString(id) AS i{narrowed} FROM {}.{}{}",
                             w.db,
                             w.view,
-                            w.live()
+                            Warehouse::live()
                         ))
                     ),
                 ));

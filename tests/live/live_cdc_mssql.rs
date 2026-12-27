@@ -1766,7 +1766,7 @@ fn mssql_cdc_schema_probe_follows_the_capture_instance_not_the_default_schema() 
             b.schema()
                 .fields()
                 .iter()
-                .map(|f| f.name().to_string())
+                .map(|f| f.name().clone())
                 .collect()
         })
         .unwrap_or_default();

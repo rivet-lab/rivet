@@ -739,7 +739,6 @@ impl Config {
 
     /// A `cdc:` block is refused outside `mode: cdc`.
     pub(super) fn validate_cdc_block_needs_cdc_mode(
-        &self,
         export: &ExportConfig,
     ) -> crate::error::Result<()> {
         if export.cdc.is_some() && export.mode != ExportMode::Cdc {

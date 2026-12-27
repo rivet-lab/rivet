@@ -795,7 +795,7 @@ mod prediction_tests {
         let measured_giant = PredictedFrom::Measured(1200.0);
         assert!(matches!(
             split_unit_from(&measured_giant, 300.0),
-            PredictedFrom::SeededSplit(s) if s == 300.0
+            PredictedFrom::SeededSplit(s) if s.total_cmp(&300.0).is_eq()
         ));
         assert!(matches!(
             split_unit_from(&PredictedFrom::Placeholder(POOL_PLACEHOLDER_SECS), 1.25),
@@ -1027,15 +1027,15 @@ mod prediction_tests {
         let seed = PredictedFrom::SeededSplit(1200.0);
         assert!(matches!(
             reconcile_split_seed(&seed, &PredictedFrom::Placeholder(POOL_PLACEHOLDER_SECS)),
-            PredictedFrom::SeededSplit(s) if s == 1200.0
+            PredictedFrom::SeededSplit(s) if s.total_cmp(&1200.0).is_eq()
         ));
         assert!(matches!(
             reconcile_split_seed(&seed, &PredictedFrom::Measured(700.0)),
-            PredictedFrom::Measured(s) if s == 700.0
+            PredictedFrom::Measured(s) if s.total_cmp(&700.0).is_eq()
         ));
         assert!(matches!(
             reconcile_split_seed(&seed, &PredictedFrom::FailedAttemptFloor(1800.0)),
-            PredictedFrom::FailedAttemptFloor(s) if s == 1800.0
+            PredictedFrom::FailedAttemptFloor(s) if s.total_cmp(&1800.0).is_eq()
         ));
     }
 

@@ -604,7 +604,7 @@ impl Verification {
                 .filter(|o| cell.warehouse == Warehouse::BigQuery || **o != WarehouseOracle::Values)
                 .map(|o| {
                     let outcome = match o {
-                        WarehouseOracle::StagingWiped => cell.staging_wiped(&gcs_prefix)?,
+                        WarehouseOracle::StagingWiped => Verification::staging_wiped(&gcs_prefix)?,
                         WarehouseOracle::RowCount
                         | WarehouseOracle::NullProfile
                         | WarehouseOracle::DistinctId
@@ -660,13 +660,13 @@ impl Verification {
         // Anchor first: one CDC run BEFORE any churn pins the checkpoint at the
         // current binlog position (MySQL has no server-side anchor), so every
         // subsequent churn is captured. Without it the first cycle's churn is lost.
-        self.cdc_run_peak_rss(&cdc_cfg)?;
+        Self::cdc_run_peak_rss(&cdc_cfg)?;
         let deadline = Instant::now() + Duration::from_secs(cfg.minutes * 60);
         let mut rss_mb: Vec<f64> = Vec::new();
         let mut churned: Vec<i64> = Vec::new();
         while Instant::now() < deadline {
             churned.extend(self.churn(cfg)?);
-            rss_mb.push(self.cdc_run_peak_rss(&cdc_cfg)?);
+            rss_mb.push(Self::cdc_run_peak_rss(&cdc_cfg)?);
         }
         churned.sort_unstable();
         churned.dedup();
@@ -840,7 +840,10 @@ impl Verification {
                 if last {
                     out.push(
                         // cleanup_source wiped the staging prefix after the verified load.
-                        ("StagingWiped".into(), cell.staging_wiped(&full_prefix)?),
+                        (
+                            "StagingWiped".into(),
+                            Verification::staging_wiped(&full_prefix)?,
+                        ),
                     );
                 }
                 Ok(out)
@@ -944,7 +947,10 @@ impl Verification {
             if last {
                 out.push(
                     // The cleanup side-effect: `cleanup_source: true` wiped the staging.
-                    ("staging_wiped".into(), cell.staging_wiped(&full_prefix)?),
+                    (
+                        "staging_wiped".into(),
+                        Verification::staging_wiped(&full_prefix)?,
+                    ),
                 );
             }
             Ok(out)
@@ -1060,7 +1066,7 @@ impl Verification {
                 compare("tombstone-count", tombstoned, 0),
             ),
             // The cleanup side-effect: `cleanup_source: true` wiped the staging.
-            ("staging_wiped".into(), self.staging_wiped(&full_prefix)?),
+            ("staging_wiped".into(), Self::staging_wiped(&full_prefix)?),
         ])
     }
 
@@ -1217,7 +1223,7 @@ impl Verification {
 
     /// One bounded CDC extract, returning its peak RSS in MiB. `/usr/bin/time -l`
     /// (macOS) reports "maximum resident set size" in bytes on stderr.
-    fn cdc_run_peak_rss(&self, cdc_cfg: &Path) -> Result<f64> {
+    fn cdc_run_peak_rss(cdc_cfg: &Path) -> Result<f64> {
         let out = Command::new("/usr/bin/time")
             .arg("-l")
             .arg(rivet().get_program())
@@ -1408,7 +1414,7 @@ impl Verification {
             Warehouse::Snowflake => {
                 let sf = env.sf()?;
                 sf_rows(
-                    &self.sf_conn()?,
+                    &Self::sf_conn()?,
                     &format!(
                         "SELECT TABLE_NAME, TABLE_TYPE FROM {}.INFORMATION_SCHEMA.TABLES \
                          WHERE TABLE_SCHEMA = UPPER('{}') \
@@ -1432,7 +1438,7 @@ impl Verification {
                     "bq drop (reset_warehouse_objects)",
                 )?,
                 Warehouse::Snowflake => {
-                    snow_json(&self.sf_conn()?, &sql)?;
+                    snow_json(&Self::sf_conn()?, &sql)?;
                 }
             }
         }
@@ -1444,7 +1450,7 @@ impl Verification {
     /// to stdout when any exist, and prints nothing (exiting non-zero, "matched
     /// no objects" on stderr) when the prefix is empty — so an empty stdout is
     /// the PASS case, non-empty is FAIL with the leftover keys.
-    fn staging_wiped(&self, gcs_prefix: &str) -> Result<OracleOutcome> {
+    fn staging_wiped(gcs_prefix: &str) -> Result<OracleOutcome> {
         let out = Command::new("gcloud")
             .args(["storage", "ls", &format!("{gcs_prefix}**")])
             .output()
@@ -1692,7 +1698,7 @@ impl Verification {
                      FROM {db}.INFORMATION_SCHEMA.COLUMNS \
                      WHERE table_schema = UPPER('{schema}') AND table_name = UPPER('{table}')"
                 );
-                Ok(sf_rows(&self.sf_conn()?, &sql)?
+                Ok(sf_rows(&Self::sf_conn()?, &sql)?
                     .into_iter()
                     .map(|(n, t)| (n, family_sf(&t)))
                     .collect())
@@ -1721,7 +1727,7 @@ impl Verification {
     fn wh_ints(&self, sql: &str, n: usize) -> Result<Vec<i64>> {
         match self.warehouse {
             Warehouse::BigQuery => bq_ints(sql, n),
-            Warehouse::Snowflake => sf_ints(&self.sf_conn()?, sql, n),
+            Warehouse::Snowflake => sf_ints(&Self::sf_conn()?, sql, n),
         }
     }
 
@@ -1731,7 +1737,7 @@ impl Verification {
     }
 
     /// The `snow` connection name for a Snowflake cell.
-    fn sf_conn(&self) -> Result<String> {
+    fn sf_conn() -> Result<String> {
         std::env::var("RIVET_SF_CONNECTION").context("RIVET_SF_CONNECTION unset (Snowflake cell)")
     }
 

@@ -444,7 +444,7 @@ fn aggregate_child_result(failures: &[String], child_exit_codes: &[i32]) -> anyh
         Some(code) => Err(anyhow::Error::from(crate::error::PreclassifiedExit(code)).context(msg)),
         None => Err(crate::error::coded(
             crate::error::codes::RUN_UNITS_FAILED,
-            msg.to_string(),
+            msg.clone(),
         )),
     }
 }

@@ -3200,7 +3200,7 @@ mod tests {
         let err =
             build_plan(engines, &minimal_config(), &export, Path::new("."), None).unwrap_err();
         assert!(
-            err.to_string().contains("chunk_count") && err.to_string().contains("1"),
+            err.to_string().contains("chunk_count") && err.to_string().contains('1'),
             "expected 'chunk_count must be >= 1', got: {err}"
         );
     }
@@ -3309,7 +3309,7 @@ mod tests {
         let said = warned("fs_mongo_par4", mongo, 4);
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].contains("page_size"), "{said:?}");
-        assert!(warned("fs_mongo_par2", mongo, 2).len() == 1);
+        assert_eq!(warned("fs_mongo_par2", mongo, 2).len(), 1);
         assert!(warned("fs_mongo_par1", mongo, 1).is_empty());
         assert!(warned("fs_pg_par4", postgres, 4).is_empty());
     }
