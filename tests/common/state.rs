@@ -62,6 +62,16 @@ impl StateDb {
         .and_then(|r| r.get(0))
     }
 
+    /// Name the last run of `export` as the one to continue, as a process killed before it cleared its resume point leaves it; returns that run id.
+    pub fn put_back_the_resume_point(&self, export: &str) -> String {
+        let run_id = self.latest_run_id(export);
+        self.execute(
+            "UPDATE export_state SET resume_run_id = $1, resume_owner = 'keyset' WHERE export_name = $2",
+            &[&run_id, export],
+        );
+        run_id
+    }
+
     /// The column the persisted cursor belongs to (`export_state.cursor_column`), or `None` without a row or on a pre-v26 row.
     pub fn cursor_column(&self, export: &str) -> Option<String> {
         self.row(

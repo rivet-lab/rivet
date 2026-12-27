@@ -622,36 +622,6 @@ fn shape_tracks_the_longest_value_of_every_sized_type() {
     }
 }
 
-/// Under `fail`, a batch of exactly the memory limit is written; past it the refusal names the sizes.
-#[test]
-fn batch_memory_refusal_holds_at_the_limit_and_names_the_sizes() {
-    let big = "x".repeat(3 * 1024 * 1024 + 12_345);
-    let batch = sized_batch(DataType::Utf8, &[&big, "y"]);
-    let bytes = crate::tuning::SourceTuning::batch_memory_bytes(&batch);
-    let mut sink = minimal_sink();
-    sink.batch_memory_policy = crate::tuning::BatchMemoryPolicy::Fail;
-    sink.max_batch_memory_bytes = Some(bytes);
-    assert!(
-        sink.process_dest_batch(&batch).is_ok(),
-        "a batch of exactly the limit is written"
-    );
-
-    let mut sink = minimal_sink();
-    sink.batch_memory_policy = crate::tuning::BatchMemoryPolicy::Fail;
-    let limit = 1024 * 1024 + 777;
-    sink.max_batch_memory_bytes = Some(limit);
-    let err = sink.process_dest_batch(&batch).unwrap_err();
-    crate::error::assert_coded(&err, "RIVET_CONFIG_BATCH_MEMORY_EXCEEDED", 1);
-    let err = format!("{err:#}");
-    let want = format!(
-        "batch memory {} MB exceeds max_batch_memory_mb={} MB (2 rows). Lower batch_size to ~{} ",
-        bytes / (1024 * 1024),
-        limit / (1024 * 1024),
-        (2 * limit / bytes).max(1)
-    );
-    assert!(err.contains(&want), "{err}\nwant: {want}");
-}
-
 #[test]
 fn a_settle_column_that_is_not_temporal_is_refused_by_code() {
     let mut sink = minimal_sink();
@@ -737,10 +707,7 @@ fn minimal_sink() -> ExportSink {
         completed_parts: Vec::new(),
         strip_internal_column: None,
         column_max_bytes: std::collections::BTreeMap::new(),
-        max_batch_memory_bytes: None,
         max_value_bytes: None,
-        batch_memory_policy: crate::tuning::BatchMemoryPolicy::Warn,
-        oversized_batch_count: 0,
         parquet_config: None,
         parquet_row_group_rows: None,
         column_checksums: std::collections::BTreeMap::new(),
@@ -923,167 +890,10 @@ fn make_int_batch(n_rows: usize, n_cols: usize) -> RecordBatch {
 }
 
 #[test]
-fn warn_policy_does_not_fail_on_oversized_batch() {
-    let batch = make_int_batch(1_000, 10);
-    let batch_bytes = crate::tuning::SourceTuning::batch_memory_bytes(&batch);
-    assert!(batch_bytes > 0);
-
-    let mut sink = ExportSink {
-        max_batch_memory_bytes: Some(1),
-        batch_memory_policy: crate::tuning::BatchMemoryPolicy::Warn,
-        ..minimal_sink()
-    };
-    use arrow::datatypes::{DataType, Field, Schema};
-    let schema = Arc::new(Schema::new(
-        (0..10)
-            .map(|i| Field::new(format!("c{i}"), DataType::Int64, false))
-            .collect::<Vec<_>>(),
-    ));
-    sink.enriched_schema = Some(schema);
-
-    assert!(sink.on_batch_inner(&batch).is_ok());
-    assert_eq!(sink.oversized_batch_count, 0);
-}
-
-#[test]
-fn fail_policy_returns_error_on_oversized_batch() {
-    let schema_fields: Vec<arrow::datatypes::Field> = (0..5)
-        .map(|i| {
-            arrow::datatypes::Field::new(format!("c{i}"), arrow::datatypes::DataType::Int64, false)
-        })
-        .collect();
-    let schema = std::sync::Arc::new(arrow::datatypes::Schema::new(schema_fields.clone()));
-    let batch = RecordBatch::try_new(
-        schema.clone(),
-        schema_fields
-            .iter()
-            .map(|_| {
-                crate::test_arrow::array_ref(arrow::array::Int64Array::from_iter_values(0..100i64))
-            })
-            .collect(),
-    )
-    .unwrap();
-
-    let mut sink = ExportSink {
-        max_batch_memory_bytes: Some(1),
-        batch_memory_policy: crate::tuning::BatchMemoryPolicy::Fail,
-        enriched_schema: Some(schema),
-        ..minimal_sink()
-    };
-
-    let result = sink.on_batch(&batch);
-    assert!(result.is_err(), "Fail policy should return Err");
-    assert!(
-        result.unwrap_err().to_string().contains("exceeds"),
-        "error should mention 'exceeds'"
-    );
-    assert_eq!(sink.oversized_batch_count, 1);
-}
-
-#[test]
 fn batch_memory_bytes_returns_positive_for_non_empty_batch() {
     let batch = make_int_batch(1_000, 4);
     let bytes = crate::tuning::SourceTuning::batch_memory_bytes(&batch);
     assert!(bytes >= 32_000, "got {}", bytes);
-}
-
-fn sink_with_auto_shrink(limit_bytes: usize, n_cols: usize) -> ExportSink {
-    use arrow::datatypes::{DataType, Field, Schema};
-    let schema = Arc::new(Schema::new(
-        (0..n_cols)
-            .map(|i| Field::new(format!("c{i}"), DataType::Int64, false))
-            .collect::<Vec<_>>(),
-    ));
-    ExportSink {
-        max_batch_memory_bytes: Some(limit_bytes),
-        batch_memory_policy: crate::tuning::BatchMemoryPolicy::AutoShrink,
-        enriched_schema: Some(schema),
-        ..minimal_sink()
-    }
-}
-
-#[test]
-fn auto_shrink_preserves_row_count_exact() {
-    let batch = make_int_batch(100, 4);
-    let mut sink = sink_with_auto_shrink(1, 4);
-
-    assert!(sink.on_batch(&batch).is_ok());
-    assert_eq!(
-        sink.total_rows, 100,
-        "auto_shrink must not lose or duplicate rows; got {}",
-        sink.total_rows
-    );
-}
-
-#[test]
-fn auto_shrink_recursive_split_large_batch() {
-    let batch = make_int_batch(1_000, 8);
-    let mut sink = sink_with_auto_shrink(1, 8);
-
-    assert!(sink.on_batch(&batch).is_ok());
-    assert_eq!(
-        sink.total_rows, 1_000,
-        "recursive auto_shrink must preserve all rows; got {}",
-        sink.total_rows
-    );
-}
-
-#[test]
-fn auto_shrink_odd_row_count_no_row_lost() {
-    let batch = make_int_batch(101, 4);
-    let mut sink = sink_with_auto_shrink(1, 4);
-
-    assert!(sink.on_batch(&batch).is_ok());
-    assert_eq!(
-        sink.total_rows, 101,
-        "odd-row batch must not lose the extra row; got {}",
-        sink.total_rows
-    );
-}
-
-#[test]
-fn auto_shrink_single_row_over_limit_writes_and_does_not_panic() {
-    let batch = make_int_batch(1, 4);
-    let mut sink = sink_with_auto_shrink(1, 4);
-
-    let result = sink.on_batch(&batch);
-    assert!(
-        result.is_ok(),
-        "single-row over-limit must not fail: {:?}",
-        result
-    );
-    assert_eq!(
-        sink.total_rows, 1,
-        "single row must be written; got {}",
-        sink.total_rows
-    );
-}
-
-#[test]
-fn auto_shrink_oversized_count_tracks_original_batches_only() {
-    let batch = make_int_batch(100, 4);
-    let mut sink = sink_with_auto_shrink(1, 4);
-
-    sink.on_batch(&batch).unwrap();
-    assert_eq!(
-        sink.oversized_batch_count, 1,
-        "one original batch triggered the cap; got {}",
-        sink.oversized_batch_count
-    );
-}
-
-#[test]
-fn auto_shrink_batch_within_limit_writes_directly() {
-    let batch = make_int_batch(10, 2);
-    let actual_bytes = crate::tuning::SourceTuning::batch_memory_bytes(&batch);
-    let mut sink = sink_with_auto_shrink(actual_bytes * 2, 2);
-
-    sink.on_batch(&batch).unwrap();
-    assert_eq!(sink.total_rows, 10, "in-limit batch: all rows written");
-    assert_eq!(
-        sink.oversized_batch_count, 0,
-        "in-limit batch must not increment oversized counter"
-    );
 }
 
 #[test]
@@ -1174,11 +984,9 @@ impl crate::format::FormatWriter for SplitTriggerWriter {
 }
 
 #[test]
-fn gremlin_writer_fail_on_second_subbatch_propagates_error() {
+fn gremlin_writer_fail_on_second_batch_propagates_error() {
     let batch = make_int_batch(4, 2);
     let mut sink = ExportSink {
-        max_batch_memory_bytes: Some(1),
-        batch_memory_policy: crate::tuning::BatchMemoryPolicy::AutoShrink,
         enriched_schema: Some(Arc::new(Schema::new(vec![
             Field::new("c0", DataType::Int64, false),
             Field::new("c1", DataType::Int64, false),
@@ -1190,10 +998,11 @@ fn gremlin_writer_fail_on_second_subbatch_propagates_error() {
         ..minimal_sink()
     };
 
+    sink.on_batch(&batch).unwrap();
     let result = sink.on_batch(&batch);
     assert!(
         result.is_err(),
-        "writer failure inside auto_shrink must propagate as Err"
+        "a later writer failure must propagate as Err"
     );
 }
 
@@ -1219,12 +1028,10 @@ fn gremlin_writer_fail_before_any_write_propagates_error() {
 }
 
 #[test]
-fn gremlin_auto_shrink_plus_file_split_total_rows_consistent() {
+fn gremlin_file_split_total_rows_consistent() {
     let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
 
     let mut sink = ExportSink {
-        max_batch_memory_bytes: Some(1),
-        batch_memory_policy: crate::tuning::BatchMemoryPolicy::AutoShrink,
         max_file_size: Some(1),
         enriched_schema: Some(schema.clone()),
         writer: Some(Box::new(SplitTriggerWriter { write_count: 0 })),

@@ -34,10 +34,10 @@ pub use interface::MongoEngine;
 pub(crate) mod id_types;
 
 /// The byte budget at which a document batch flushes.
-fn mongo_batch_byte_cap(max_batch_memory_mb: Option<usize>) -> usize {
+fn mongo_batch_byte_cap(batch_size_memory_mb: Option<usize>) -> usize {
     const DEFAULT: usize = 256 * 1024 * 1024;
     const MAX: usize = 1024 * 1024 * 1024;
-    max_batch_memory_mb
+    batch_size_memory_mb
         .map(|mb| mb.min(MAX / (1024 * 1024)) * 1024 * 1024)
         .filter(|&b| b > 0)
         .unwrap_or(DEFAULT)
@@ -949,7 +949,7 @@ impl Source for MongoSource {
             sets_no_cursor_timeout(self.no_cursor_timeout, self.started_as.get(coll_name));
         let id_range = self.id_range.clone();
         let batch_rows = request.tuning.effective_batch_size(Some(&schema)).max(1);
-        let batch_byte_cap = mongo_batch_byte_cap(request.tuning.max_batch_memory_mb);
+        let batch_byte_cap = mongo_batch_byte_cap(request.tuning.batch_size_memory_mb);
 
         let (page_limit, past, order) = paged_as(request.page_limit, request.edge);
         let after_id: Option<Bson> =
@@ -1409,7 +1409,7 @@ mod tests {
             let cap = mongo::mongo_batch_byte_cap(Some(mb));
             assert!(
                 cap < ceiling,
-                "max_batch_memory_mb={mb} yields cap {cap} >= i32::MAX ({ceiling}) — would overflow the Utf8 offset builder"
+                "batch_size_memory_mb={mb} yields cap {cap} >= i32::MAX ({ceiling}) — would overflow the Utf8 offset builder"
             );
         }
         assert_eq!(mongo::mongo_batch_byte_cap(Some(256)), 256 * 1024 * 1024);

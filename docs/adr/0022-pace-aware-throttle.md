@@ -100,3 +100,12 @@ one `batch_size_memory_mb` gives for the schema, on every engine. An unpaged
 read keeps the pause between its batches: it has no gap to sleep in.
 
 The wide-table case above no longer occurs on PostgreSQL since 2026-12-25: a batch is a portion of a protocol portal, which `work_mem` does not cap.
+
+## Amendment 2026-12-26: no pause by default
+
+The profiles `fast`, `balanced` and `safe` are gone, and with them the default
+pause of 50 ms: `throttle_ms` is 0 unless a config names it. Measured beside a
+client of 200 short queries a second, pauses made an export longer and left that
+client's latency where it was on PostgreSQL, MySQL, SQL Server and Oracle; the
+number of workers moved it. The formula above still holds where the setting is
+used. Numbers: [What relieves a busy source](../reference/tuning.md#what-relieves-a-busy-source).

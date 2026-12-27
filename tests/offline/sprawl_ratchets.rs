@@ -67,7 +67,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint#1",
-        253,
+        248,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/chunked/resume_m8.rs::apply_m8_resume_decisions#1",
@@ -75,7 +75,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/chunked/sequential_checkpoint.rs::run_chunked_sequential_checkpoint#1",
-        168,
+        155,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/cli.rs::show_journal#1",
@@ -83,7 +83,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/job.rs::execute_resolved_plan#1",
-        175,
+        174,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/job.rs::run_export_job_inner#1",
@@ -103,7 +103,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/report.rs::render_markdown#1",
-        172,
+        169,
     ),
     ("crates/rivet-pipeline/src/pipeline/run.rs::run#1", 216),
     (
@@ -114,7 +114,6 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
         "crates/rivet-pipeline/src/pipeline/validate_manifest.rs::verify_unredacted#1",
         186,
     ),
-    ("crates/rivet-plan/src/plan/build.rs::build_plan_on#1", 151),
     (
         "crates/rivet-plan/src/plan/build.rs::chunked_strategy_from_introspection#1",
         154,

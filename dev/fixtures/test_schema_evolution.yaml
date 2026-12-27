@@ -1,8 +1,6 @@
 source:
   type: postgres
   url: "postgresql://rivet:rivet@localhost:5432/rivet"
-  tuning:
-    profile: fast
 
 exports:
   - name: schema_test

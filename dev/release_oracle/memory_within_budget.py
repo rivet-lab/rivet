@@ -44,7 +44,6 @@ OVER = "peak RSS above the documented bound"
 UNSCALED = "peak RSS did not grow with the budget"
 OVERGROWN = "peak RSS grew past three copies of the rows the budget added"
 KEYS = rf"^{SCEN}\["
-BUDGET_KEY = {"mongo": "max_batch_memory_mb"}
 PROBE_FIRST = ("postgres", "mysql", "mssql")
 COLUMNS = {"mongo": ("_id", "json_extract_string(document, '$.payload')")}
 _ROW = re.compile(r"^(\d+) (\d+) ([0-9a-f]{32})$")
@@ -70,10 +69,10 @@ def probe_rows() -> int:
     return int(m[1])
 
 
-def profile_budgets() -> set[int]:
-    """The `batch_size_memory_mb` every tuning profile sets by itself, read from crates/rivet-config/src/tuning/profile.rs."""
-    product = (ROOT / "crates/rivet-config/src/tuning/profile.rs").read_text().split("#[cfg(test)]")[0]
-    return {int(n) for n in re.findall(r"batch_size_memory_mb: Some\((\d+)\)", product)}
+def default_budget() -> int:
+    """The batch budget rivet takes when a config names none, read from crates/rivet-config/src/tuning/profile.rs."""
+    product = (ROOT / "crates/rivet-config/src/tuning/profile.rs").read_text()
+    return int(re.findall(r"const DEFAULT_BUDGET_MB: usize = (\d+);", product)[0])
 
 
 def row_bytes() -> int:
@@ -83,11 +82,10 @@ def row_bytes() -> int:
 
 def legs(engine: str) -> tuple[Leg, ...]:
     """The runs of `engine`: the budget leg, then for a budget-honoring engine the `budget_x4` leg that must outgrow it, for the probe-first engines the explicit `batch_size` leg that is the operator remedy."""
-    key = BUDGET_KEY.get(engine, "batch_size_memory_mb")
     if engine not in PROBE_FIRST:
-        return (Leg("budget", f"{key}: {BUDGET_MB}", BUDGET_MB * MIB // row_bytes()),
-                Leg("budget_x4", f"{key}: {WIDE_MB}", WIDE_MB * MIB // row_bytes(), outgrows="budget"))
-    return (Leg("budget", f"{key}: {BUDGET_MB}", min(ROWS, probe_rows())), Leg("batch_size", f"batch_size: {SMALL_BATCH}", SMALL_BATCH))
+        return (Leg("budget", f"batch_size_memory_mb: {BUDGET_MB}", BUDGET_MB * MIB // row_bytes()),
+                Leg("budget_x4", f"batch_size_memory_mb: {WIDE_MB}", WIDE_MB * MIB // row_bytes(), outgrows="budget"))
+    return (Leg("budget", f"batch_size_memory_mb: {BUDGET_MB}", min(ROWS, probe_rows())), Leg("batch_size", f"batch_size: {SMALL_BATCH}", SMALL_BATCH))
 
 
 def bound_mib(engine: str, rows: int) -> int:
@@ -311,8 +309,8 @@ def self_test() -> None:
                 assert (got[0] if got else None) == finding, f"{engine}: a peak {grew} bytes above the budget leg's is graded {got}, want {finding}"
             assert growth_off(engine, leg, None, base_peak) and growth_off(engine, leg, 200 * MIB, None), f"{engine}: a run without a measurement fails"
             assert "gave no peak" in growth_off(engine, leg, 200 * MIB, None)[1], f"{engine}: a failed budget leg is named, not read as 0 MiB"
-    assert "max_batch_memory_mb" in legs("mongo")[0].tuning and "batch_size_memory_mb" in legs("mysql")[0].tuning and "batch_size: " in legs("mssql")[1].tuning
-    assert profile_budgets() >= {32, 64} and BUDGET_MB not in profile_budgets(), "the budget is not a profile's own default, so only the key can have set it"
+    assert all("batch_size_memory_mb" in legs(e)[0].tuning for e in ("mongo", "mysql")) and "batch_size: " in legs("mssql")[1].tuning
+    assert default_budget() != BUDGET_MB, "the budget is not rivet's own default, so only the key can have set it"
     assert message("mysql", "budget", "x") == "memory_within_budget[mysql/budget]: x"
     assert re.search(KEYS, message("mongo", "budget", OVER)) and not re.search(KEYS, f"flat-rss[mongo/batch]: {SCEN}")
     assert delivery_sql("postgres") == "SELECT CAST(id AS BIGINT), octet_length(CAST(payload AS BLOB)), md5(payload) FROM {parts}"

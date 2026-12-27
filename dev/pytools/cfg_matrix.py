@@ -959,7 +959,6 @@ source:
   type: postgres
   url_env: PG_URL
   tuning:
-    profile: fast
     batch_size: 500
 exports:
   - name: pa_audit
@@ -975,7 +974,6 @@ source:
   type: postgres
   url_env: PG_URL
   tuning:
-    profile: balanced
     batch_size: 1000
 exports:
   - name: pa_audit

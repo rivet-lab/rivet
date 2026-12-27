@@ -17,7 +17,7 @@ fn plan_snapshot_from(plan: &ResolvedRunPlan) -> PlanSnapshot {
         format: plan.format.label().to_string(),
         compression: plan.compression.label().to_string(),
         destination_type: plan.destination.destination_type.label().to_string(),
-        tuning_profile: plan.tuning_profile_label.clone(),
+        tuning_profile: String::new(),
         batch_size: plan.tuning.batch_size,
         validate: plan.validate,
         reconcile: plan.reconcile,
@@ -235,7 +235,7 @@ impl RunSummary {
             export_name: plan.export_name.clone(),
             run_id: run_id.clone(),
             mode: plan.strategy.mode_label().to_string(),
-            tuning_profile: plan.tuning_profile_label.clone(),
+            tuning_profile: String::new(),
             batch_size: plan.tuning.batch_size,
         });
 
@@ -266,7 +266,7 @@ impl RunSummary {
             offending_value: None,
             server_context_json: None,
             key_native_type: None,
-            tuning_profile: plan.tuning_profile_label.clone(),
+            tuning_profile: String::new(),
             batch_size: plan.tuning.batch_size,
             batch_size_memory_mb: plan.tuning.batch_size_memory_mb,
             format: plan.format.label().to_string(),
@@ -534,22 +534,17 @@ impl RunSummary {
         ("status", value)
     }
 
-    /// `tuning` — profile + configured batch_size, noting the memory cap when `batch_size_memory_mb` is set.
+    /// `tuning` — configured batch_size, noting the memory cap when `batch_size_memory_mb` is set.
     fn tuning_row(&self) -> Row {
         let value = match self.batch_size_memory_mb {
             #[expect(clippy::as_conversions)]
             Some(mem) => format!(
-                "profile={}, batch_size={} (batch_size_memory_mb={}MiB → batch size capped, see `memory cap:` in the log)",
-                self.tuning_profile,
+                "batch_size={} (batch_size_memory_mb={}MiB → batch size capped, see `memory cap:` in the log)",
                 fmt_thousands(self.batch_size as i64),
                 mem
             ),
             #[expect(clippy::as_conversions)]
-            None => format!(
-                "profile={}, batch_size={}",
-                self.tuning_profile,
-                fmt_thousands(self.batch_size as i64)
-            ),
+            None => format!("batch_size={}", fmt_thousands(self.batch_size as i64)),
         };
         ("tuning", value)
     }
@@ -1097,7 +1092,6 @@ mod tests {
                 path: Some("./out".into()),
                 ..Default::default()
             },
-            tuning_profile_label: "balanced (default)".into(),
             source: crate::config::SourceConfig {
                 url: Some("postgresql://localhost/test".into()),
                 ..test_plan().source
@@ -1230,7 +1224,6 @@ mod tests {
                 path: Some("./out".into()),
                 ..Default::default()
             },
-            tuning_profile_label: "balanced (default)".into(),
             source: crate::config::SourceConfig {
                 url: Some("postgresql://localhost/test".into()),
                 ..test_plan().source
@@ -1272,7 +1265,6 @@ mod tests {
                 path: Some("./out".into()),
                 ..Default::default()
             },
-            tuning_profile_label: "balanced (default)".into(),
             source: crate::config::SourceConfig {
                 url: Some("postgresql://localhost/test".into()),
                 ..test_plan().source
@@ -1678,19 +1670,15 @@ mod tests {
     #[test]
     fn the_tuning_row_names_the_memory_cap_line_only_when_a_budget_is_set() {
         let mut s = RunSummary::new(&plan_for("orders"));
-        s.tuning_profile = "balanced".into();
         s.batch_size = 10_000;
         s.batch_size_memory_mb = None;
-        assert_eq!(
-            s.tuning_row(),
-            ("tuning", "profile=balanced, batch_size=10,000".to_string())
-        );
+        assert_eq!(s.tuning_row(), ("tuning", "batch_size=10,000".to_string()));
         s.batch_size_memory_mb = Some(16);
         assert_eq!(
             s.tuning_row(),
             (
                 "tuning",
-                "profile=balanced, batch_size=10,000 (batch_size_memory_mb=16MiB → batch size capped, see `memory cap:` in the log)"
+                "batch_size=10,000 (batch_size_memory_mb=16MiB → batch size capped, see `memory cap:` in the log)"
                     .to_string()
             )
         );

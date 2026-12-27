@@ -208,16 +208,32 @@ fn reconcile_agrees_with_the_source(kind: SourceType) {
     );
 }
 
-/// `source.environment: local` with no tuning profile: the run picks `fast` and says the environment chose it.
-fn the_environment_picks_the_profile(kind: SourceType) {
+/// A config that names every tuning key an older rivet read, and the environment that chose a profile, delivers the source and is told once for each what to write instead.
+fn an_older_tuning_runs_in_todays_settings(kind: SourceType) {
     let source = seeded_full(kind, ROWS);
-    let rig = source.rig.source_line("environment: local");
+    let rig = source
+        .rig
+        .source_line("environment: local")
+        .source_line("tuning: {max_batch_memory_mb: 16, on_batch_memory_exceeded: fail, memory_threshold_mb: 1}")
+        .export_line("tuning: {profile: safe, min_parallel: 2, retry_backoff_ms: 9}");
     let out = rig.run_with_envs(&[("RUST_LOG", "warn")]);
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{said}");
-    assert!(
-        said.contains("fast") && said.contains("environment: local"),
-        "the summary names the profile and what chose it:\n{said}"
+    for line in [
+        "`tuning.max_batch_memory_mb: 16` is ",
+        "`tuning.profile: safe` is an older setting",
+        "`tuning.on_batch_memory_exceeded` is not read any more",
+        "`tuning.memory_threshold_mb` is not read any more",
+        "`tuning.min_parallel` is not read any more",
+        "`tuning.retry_backoff_ms` is not read any more",
+    ] {
+        assert_eq!(said.matches(line).count(), 1, "{line}\n{said}");
+    }
+    assert!(!said.contains("profile="), "{said}");
+    assert_eq!(
+        total_parquet_rows(&rig.out_dir()),
+        usize::try_from(ROWS).unwrap(),
+        "every row is delivered\n{said}"
     );
 }
 
@@ -441,38 +457,38 @@ fn reconcile_agrees_with_the_source_mongo() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn stand_environment_profile_postgres() {
+fn stand_older_tuning_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
-    the_environment_picks_the_profile(SourceType::Postgres)
+    an_older_tuning_runs_in_todays_settings(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn stand_environment_profile_mysql() {
+fn stand_older_tuning_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
-    the_environment_picks_the_profile(SourceType::Mysql)
+    an_older_tuning_runs_in_todays_settings(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn stand_environment_profile_mssql() {
+fn stand_older_tuning_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
-    the_environment_picks_the_profile(SourceType::Mssql)
+    an_older_tuning_runs_in_todays_settings(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn stand_environment_profile_oracle() {
+fn stand_older_tuning_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
-    the_environment_picks_the_profile(SourceType::Oracle)
+    an_older_tuning_runs_in_todays_settings(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn stand_environment_profile_mongo() {
+fn stand_older_tuning_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
-    the_environment_picks_the_profile(SourceType::Mongo)
+    an_older_tuning_runs_in_todays_settings(SourceType::Mongo)
 }
 
 // @generated end

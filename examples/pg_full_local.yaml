@@ -34,7 +34,6 @@ exports:
       type: local
       path: ./output                # output directory (created if missing)
 
-    # Optional: tuning overrides (omit to use balanced defaults)
+    # Optional: tuning overrides (omit to use the defaults)
     # tuning:
-    #   profile: safe               # safe / balanced / fast
     #   batch_size: 5000            # rows per fetch batch
