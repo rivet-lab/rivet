@@ -356,10 +356,9 @@ pub(crate) fn select_runs(
         .into_iter()
         .filter(|(_, m)| m.status == ManifestStatus::Success)
         .collect();
-    #[expect(clippy::wildcard_enum_match_arm)]
     match mode {
         crate::load::plan::LoadMode::Full => latest_single_generation(keyed),
-        _ => Ok(keyed
+        crate::load::plan::LoadMode::Incremental | crate::load::plan::LoadMode::Cdc => Ok(keyed
             .into_iter()
             .filter(|(_, m)| !loaded.contains(&m.run_id))
             .collect()),

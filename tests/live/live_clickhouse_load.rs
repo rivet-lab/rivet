@@ -4936,7 +4936,7 @@ pub(crate) fn printed_truncate(out: &std::process::Output) -> String {
 
 /// A key deleted while the log was lost: the re-baseline is refused over the old log, and after the printed TRUNCATE the view is the source.
 fn a_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate(
-    src: RebaselineSource,
+    src: RebaselineSource<'_>,
     prefix: &str,
 ) {
     let view = &src.view;
@@ -5520,7 +5520,7 @@ fn a_load_over_https_trusts_a_private_ca_only_through_ca_file() {
 }
 
 const OID_HEX: &str = "65a1b2c3d4e5f60718293a4b";
-const MIXED_IDS: Refused = Refused::by_code("RIVET_SOURCE_ID_TYPES_MIXED", 5);
+const MIXED_IDS: Refused<'_> = Refused::by_code("RIVET_SOURCE_ID_TYPES_MIXED", 5);
 
 /// The `v` of every live document in the ClickHouse view of `t`, sorted.
 fn clickhouse_live_values(db: &Db) -> Vec<String> {

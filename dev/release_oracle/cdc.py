@@ -348,8 +348,9 @@ def _cdc_mysql_cleanup(url: str, work: Path) -> None:
     _mysql(url, "DROP TABLE IF EXISTS orc_cdc_probe;")
 
 
+MSSQL_ENABLE_DB = "IF (SELECT is_cdc_enabled FROM sys.databases WHERE name = DB_NAME()) = 0 EXEC sys.sp_cdc_enable_db"
 MSSQL_PROBE_SQL = (
-    "IF (SELECT is_cdc_enabled FROM sys.databases WHERE name = DB_NAME()) = 0 EXEC sys.sp_cdc_enable_db;\n"
+    f"{MSSQL_ENABLE_DB};\n"
     "IF EXISTS (SELECT 1 FROM cdc.change_tables WHERE capture_instance = 'dbo_orc_cdc_probe')\n"
     "  EXEC sys.sp_cdc_disable_table @source_schema='dbo', @source_name='orc_cdc_probe', @capture_instance='dbo_orc_cdc_probe';\n"
     "IF OBJECT_ID('dbo.orc_cdc_probe') IS NOT NULL DROP TABLE dbo.orc_cdc_probe;\n"

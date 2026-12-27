@@ -292,6 +292,48 @@ fn holds_export(dir: &Path, export: &str) -> bool {
             .any(|e| e.file_type().is_ok_and(|t| t.is_dir()) && manifest_of(&e.path()))
 }
 
+/// Anchor every relative local destination path to the config file's directory.
+pub(super) fn anchor_paths(
+    exports: &mut [crate::config::ExportConfig],
+    config_path: &str,
+    cwd: Option<std::path::PathBuf>,
+) -> crate::error::Result<()> {
+    let Some(dir) = std::path::absolute(config_path)
+        .ok()
+        .and_then(|p| p.parent().map(normalized))
+    else {
+        return Ok(());
+    };
+    let cwd = cwd.filter(|c| *c != dir);
+    for export in exports {
+        let Some(written) = export.destination.anchor(&dir) else {
+            continue;
+        };
+        let Some(cwd) = &cwd else { continue };
+        let old = literal_root(&cwd.join(&written));
+        let new = literal_root(std::path::Path::new(
+            export
+                .destination
+                .path
+                .as_deref()
+                .or(export.destination.prefix.as_deref())
+                .unwrap_or(""),
+        ));
+        if relative_path_moved(&export.name, &old, &new) {
+            crate::rivet_bail!(
+                crate::error::codes::DEST_RELATIVE_PATH_MOVED,
+                "export '{}': `destination.path: {written}` is relative and names {} (beside the config) since 0.32, while {} (under the working directory, where a release before 0.32 wrote it) holds this export's files and {} holds none: move the files to {}, or make `destination.path` absolute",
+                export.name,
+                new.display(),
+                old.display(),
+                new.display(),
+                new.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,19 +415,24 @@ mod tests {
             )
             .unwrap()
         };
-        let err = load()
-            .anchor_paths(config_path.to_str().unwrap(), Some(cwd.clone()))
-            .unwrap_err();
+        let err = anchor_paths(
+            &mut load().exports,
+            config_path.to_str().unwrap(),
+            Some(cwd.clone()),
+        )
+        .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_DEST_RELATIVE_PATH_MOVED", 5);
         let said = format!("{err:#}");
         for dir in [&cwd.join("out"), &cfg_dir.join("out")] {
             assert!(said.contains(dir.to_str().unwrap()), "{said}");
         }
-        load()
-            .anchor_paths(config_path.to_str().unwrap(), Some(cfg_dir.clone()))
-            .expect("from the config's own directory nothing is checked");
-        load()
-            .anchor_paths(config_path.to_str().unwrap(), None)
+        anchor_paths(
+            &mut load().exports,
+            config_path.to_str().unwrap(),
+            Some(cfg_dir.clone()),
+        )
+        .expect("from the config's own directory nothing is checked");
+        anchor_paths(&mut load().exports, config_path.to_str().unwrap(), None)
             .expect("no working directory, nothing to compare");
     }
 

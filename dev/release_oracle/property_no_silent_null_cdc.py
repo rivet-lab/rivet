@@ -72,11 +72,11 @@ def ddl_kinds() -> list[str]:
 
 def row_images(text: str | None = None) -> list[str]:
     """The `binlog_row_image` values the MySQL CDC doc block names."""
-    text = text if text is not None else (nsn.ROOT / "crates/rivet-source-mysql/src/mysql/cdc.rs").read_text()
+    text = text if text is not None else (nsn.ROOT / "crates/rivet-source-mysql/src/mysql/cdc_server.rs").read_text()
     block = text.split("`binlog_row_image` decides", 1)[-1].split("rivet's change stream", 1)[0]
     out = list(dict.fromkeys(re.findall(r"`([A-Z]{4,})`", block)))
     if "FULL" not in out or len(out) < 2:
-        raise AssertionError(f"mysql/cdc.rs: row images {out}: the image axis cannot be read")
+        raise AssertionError(f"mysql/cdc_server.rs: row images {out}: the image axis cannot be read")
     return out
 
 
@@ -162,7 +162,7 @@ def capture_on(engine: str, url: str, t: str) -> list[str]:
     if engine == "oracle":
         return [f"ALTER TABLE {t} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS", f"GRANT SELECT ON {t} TO c##rivetcdc"]
     if engine == "mssql":
-        return [f"EXEC sys.sp_cdc_enable_table @source_schema='dbo', @source_name='{t}', @role_name=NULL, @capture_instance='dbo_{t}'"]
+        return [cdc.MSSQL_ENABLE_DB, f"EXEC sys.sp_cdc_enable_table @source_schema='dbo', @source_name='{t}', @role_name=NULL, @capture_instance='dbo_{t}'"]
     return []
 
 
@@ -878,7 +878,7 @@ def self_test() -> None:
     assert all(f'"{c}"' in product[0] for c, _ in DDL_STOP.values()), "a declared code is a product code"
     assert DDL_STOP["mssql"][1] in product[1], "the declared remedy is the product's text"
     assert all(f'"{c}"' in product[0] for c, _ in IMAGE_STOP.values()), "a declared image code is a product code"
-    assert all("binlog_row_image" in (nsn.ROOT / "crates/rivet-source-mysql/src/mysql/cdc.rs").read_text() and r in (nsn.ROOT / "crates/rivet-source-mysql/src/mysql/cdc.rs").read_text() for _, r in IMAGE_STOP.values()), "the declared remedy is the product's text"
+    assert all("binlog_row_image" in (nsn.ROOT / "crates/rivet-source-mysql/src/mysql/cdc_server.rs").read_text() and r in (nsn.ROOT / "crates/rivet-source-mysql/src/mysql/cdc_server.rs").read_text() for _, r in IMAGE_STOP.values()), "the declared remedy is the product's text"
     assert [k for k in ddl_kinds() if declared_stop("mssql", k, "")] == ["added", "type_changed", "removed"], "every DDL leg from added on is the contract's stop, whatever order the legs run in"
     assert not any(declared_stop(e, k, "") for e in ("mysql", "postgres", "oracle", "mongo") for k in ddl_kinds()), "no other engine declares a DDL stop"
     rs = grade_unit("mysql", none, [exact_c], 1, {"snapshot": refused}, {"snapshot": nsn._proc(5, "[RIVET_X] no")}, d, "")

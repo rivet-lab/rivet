@@ -1,7 +1,7 @@
 //! **Layer: Execution** — MongoDB source engine (document store).
 
 use crate::error::codes;
-use crate::scalar::to_i64;
+use crate::scalar::{to_i64, whole_i64};
 use crate::source::mongo::errors::{MONGO, Mongo as _};
 use anyhow::OrCode as _;
 use std::sync::Arc;
@@ -280,16 +280,6 @@ fn uuid_of_listing(listed: &Document) -> Vec<u8> {
     }
 }
 
-/// The bytes `text` spells in hex; `None` for anything else.
-fn bytes_of_hex(text: &str) -> Option<Vec<u8>> {
-    let digits = text.as_bytes();
-    digits.len().is_multiple_of(2).then_some(())?;
-    digits
-        .chunks(2)
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
-        .collect()
-}
-
 /// Refuse a collection the database does not list, or lists under another UUID than the run `started` on.
 fn refuse_a_missing_collection(
     db: &str,
@@ -426,7 +416,7 @@ impl MongoSource {
 
     /// Read `collection` only as the incarnation (UUID in hex) a stored cursor was written against.
     pub(crate) fn pin_incarnation(&mut self, collection: &str, incarnation: &str) {
-        if let Some(uuid) = bytes_of_hex(incarnation) {
+        if let Some(uuid) = crate::source::cdc::value::decode_hex(incarnation) {
             self.started_as
                 .entry(collection.to_string())
                 .or_insert(uuid);
@@ -1139,8 +1129,7 @@ fn nested_i64(doc: &Document, path: &[&str]) -> Option<i64> {
     match cur.get(leaf) {
         Some(Bson::Int64(v)) => Some(*v),
         Some(Bson::Int32(v)) => Some(i64::from(*v)),
-        #[expect(clippy::as_conversions)]
-        Some(Bson::Double(v)) => Some(*v as i64),
+        Some(Bson::Double(v)) => Some(whole_i64(*v)),
         _ => None,
     }
 }
@@ -1210,6 +1199,15 @@ mod fake_server;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server counter is read from every number type, a double by its whole part.
+    #[test]
+    fn a_status_counter_is_read_from_every_number_type() {
+        let status =
+            mongodb::bson::doc! { "c": { "long": 5_i64, "int": 4, "double": 3.9, "text": "2" } };
+        let read = ["long", "int", "double", "text"].map(|k| nested_i64(&status, &["c", k]));
+        assert_eq!(read, [Some(5), Some(4), Some(3), None]);
+    }
 
     /// A connection closed before its first answer is a failed handshake under TLS alone and no answer without it; a refused one is told by its kind.
     #[test]
@@ -1301,17 +1299,6 @@ mod tests {
         assert_eq!(at, (Some(1), "$gte", 1));
         let newest = paged_as(None, Some(CursorEdge::Newest));
         assert_eq!(newest, (Some(1), "$gte", -1));
-    }
-
-    #[test]
-    fn bytes_of_hex_reads_hex_pairs_and_nothing_else() {
-        assert_eq!(bytes_of_hex("ab01"), Some(vec![0xab, 0x01]));
-        assert_eq!(bytes_of_hex("AB"), Some(vec![0xab]));
-        assert_eq!(bytes_of_hex(""), Some(Vec::new()));
-        assert_eq!(bytes_of_hex("abc"), None);
-        assert_eq!(bytes_of_hex("zz"), None);
-        assert_eq!(bytes_of_hex("a\u{e9}b"), None);
-        assert_eq!(bytes_of_hex("\u{e9}12"), None);
     }
 
     /// The driver, which parses the URL itself, reads a portless bracketed host and a percent-encoded database.

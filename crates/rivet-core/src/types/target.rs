@@ -520,10 +520,27 @@ impl<T: Clone + Into<TargetType>> Resolved<T> {
 }
 
 fn unsupported_reason(t: &RivetType) -> String {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match t {
         RivetType::Unsupported { reason, .. } => reason.clone(),
-        _ => "no target mapping".into(),
+        RivetType::Bool
+        | RivetType::Int16
+        | RivetType::Int32
+        | RivetType::Int64
+        | RivetType::UInt64
+        | RivetType::Float32
+        | RivetType::Float64
+        | RivetType::Decimal { .. }
+        | RivetType::Date
+        | RivetType::Time { .. }
+        | RivetType::Timestamp { .. }
+        | RivetType::String
+        | RivetType::Text
+        | RivetType::Binary
+        | RivetType::Json
+        | RivetType::Uuid
+        | RivetType::Enum
+        | RivetType::Interval
+        | RivetType::List { .. } => "no target mapping".into(),
     }
 }
 
@@ -1167,7 +1184,13 @@ mod clickhouse {
 mod tests {
     use super::*;
 
-    fn input<'a>(rt: &'a RivetType) -> TargetInput<'a> {
+    #[test]
+    fn a_target_type_equals_its_own_name_and_no_other() {
+        assert_eq!(TargetType::DuckDb(DuckType::Date), "DATE");
+        assert!(TargetType::DuckDb(DuckType::Date) != "TIME");
+    }
+
+    fn input(rt: &RivetType) -> TargetInput<'_> {
         TargetInput {
             column_name: "c",
             rivet_type: rt,

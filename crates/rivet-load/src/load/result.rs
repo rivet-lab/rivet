@@ -1,5 +1,6 @@
 //! The machine document of `rivet load` and `rivet compact` (ADR-0039 D3).
 
+use crate::scalar::to_u64;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -126,9 +127,8 @@ impl JobJournal {
     }
 
     /// Record the files and runs the load consumed and the rows it landed.
-    #[expect(clippy::as_conversions)]
     pub(crate) fn consumed(&self, files: usize, runs: usize, landed: u64) {
-        self.journal().consumed = Some((files as u64, runs as u64, landed));
+        self.journal().consumed = Some((to_u64(files), to_u64(runs), landed));
     }
 
     /// Record that the prefix held runs and not one was Success.
@@ -340,6 +340,36 @@ pub(crate) mod tests {
         assert!(json.says_on_stderr());
         assert!(!file.says_on_stderr());
         assert!(!Report::default().says_on_stderr());
+    }
+
+    /// In a process of its own: a human line goes to stdout, and to stderr when stdout carries the document.
+    #[test]
+    fn a_human_line_is_printed_beside_the_document() {
+        const MARK: &str = "rivet_human_line_child_marker";
+        if std::env::args().any(|a| a == MARK) {
+            Report::default().say("beside no document");
+            let json = Report {
+                json: true,
+                summary_output: None,
+            };
+            json.say("beside the document");
+            return;
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "load::result::tests::a_human_line_is_printed_beside_the_document",
+                "--nocapture",
+                "--skip",
+                MARK,
+            ])
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&child.stdout);
+        let err = String::from_utf8_lossy(&child.stderr);
+        assert!(out.contains("beside no document\n"), "{out}");
+        assert!(!out.contains("beside the document"), "{out}");
+        assert_eq!(err, "beside the document\n");
     }
 
     #[test]

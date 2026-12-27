@@ -27,6 +27,7 @@ about Form B. Same-length in-place mutation is the only shape that isolates it.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -58,6 +59,8 @@ PROBE = {
 #: verified-WRONG, not as could-not-verify (exit 1) — an operator triaging exit 1
 #: looks for a broken credential, not for corrupt data.
 EXIT_DATA_INTEGRITY = 3
+#: What `validate` says of a part whose bytes are not the ones its run recorded.
+PART_MISMATCH = "content mismatch at"
 
 
 def _export(engine: str, url: str, table: str, dest: Path) -> Path | None:
@@ -103,6 +106,25 @@ def _flip_one_byte(part: Path) -> tuple[int, int] | None:
     body[i] = ord("y")
     part.write_bytes(bytes(body))
     return i, before
+
+
+def _past_the_part_checksum(cfg: Path, dest: Path, part: Path) -> str:
+    """What `validate` says once every manifest under `dest` records the damaged `part`'s own bytes: the part checksum holds, so only the value checksums can tell."""
+    import base64
+
+    import xxhash
+
+    body = part.read_bytes()
+    for manifest in [*dest.rglob("manifest*.json")]:
+        doc = json.loads(manifest.read_text())
+        for p in doc["parts"]:
+            if Path(p["path"]).name == part.name:
+                p["content_fingerprint"] = f"xxh3:{xxhash.xxh3_64_hexdigest(body)}"
+                p["content_md5"] = base64.b64encode(hashlib.md5(body, usedforsecurity=False).digest()).decode()
+        manifest.write_text(json.dumps(doc))
+    for marker in dest.rglob("_SUCCESS"):
+        marker.unlink()
+    return rivet("validate", "-c", str(cfg), "--depth", "full", timeout=NO_TIMEOUT).out
 
 
 def verify_corruption_is_detected(led: Ledger, engine: str, tag: str, url: str) -> None:
@@ -197,6 +219,11 @@ def verify_corruption_is_detected(led: Ledger, engine: str, tag: str, url: str) 
             "wrong exit",
         )
         return
+    if PART_MISMATCH not in text:
+        _failed(led, engine, tag, "corruption_is_detected", "-",
+                f"corruption-detected[{engine}]: the part's recorded checksum did not catch the flip: {text[-200:]}", "unnamed")
+        return
+    text = _past_the_part_checksum(cfg, dest, parts[0])
     if "value checksum mismatch" not in text or "column 'b'" not in text.lower():  # Oracle names it 'B'
         _failed(
             led, engine, tag, "corruption_is_detected", "-",
@@ -210,7 +237,7 @@ def verify_corruption_is_detected(led: Ledger, engine: str, tag: str, url: str) 
     _passed(
         led, engine, tag, "corruption_is_detected", "-",
         f"corruption-detected[{engine}]: clean export verifies; a same-length in-place byte flip is "
-        f"caught as a value-checksum mismatch on column 'b' (exit {EXIT_DATA_INTEGRITY})",
+        f"caught by the part's checksum (exit {EXIT_DATA_INTEGRITY}) and, with that one restamped, as a value-checksum mismatch on column 'b'",
     )
 
 
@@ -452,6 +479,11 @@ def _cdc_corruption_locked(led: Ledger, engine: str, tag: str, url: str, cdc_mod
                 f"value checksum",
             )
             return
+        if PART_MISMATCH not in text:
+            _failed(led, engine, tag, "cdc_corruption_is_detected", "-",
+                    f"cdc-corruption[{engine}]: the part's recorded checksum did not catch the flip: {text[-200:]}", "wrong reason")
+            return
+        text = _past_the_part_checksum(cfg, out, target)
         if "value checksum mismatch" not in text:
             _failed(
                 led, engine, tag, "cdc_corruption_is_detected", "-",
@@ -462,7 +494,7 @@ def _cdc_corruption_locked(led: Ledger, engine: str, tag: str, url: str, cdc_mod
         _passed(
             led, engine, tag, "cdc_corruption_is_detected", "-",
             f"cdc-corruption[{engine}]: clean capture verifies; a same-length byte flip in a "
-            f"captured part is caught as a value-checksum mismatch",
+            f"captured part is caught by the part's checksum and, with that one restamped, as a value-checksum mismatch",
         )
     finally:
         spec.cleanup(cdc_url, work)

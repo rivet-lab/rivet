@@ -1,4 +1,6 @@
-//! Parse DB scalar strings (a column's `min` / `max` as text) into typed chunk and partition bounds; carry counts between integer types.
+//! Parse DB scalar strings (a column's `min` / `max` as text) into typed chunk and partition bounds; carry numbers between types.
+
+use num_traits::ToPrimitive;
 
 /// A count as `i64`; one that does not fit is the largest `i64`.
 pub fn to_i64(count: impl TryInto<i64>) -> i64 {
@@ -6,8 +8,48 @@ pub fn to_i64(count: impl TryInto<i64>) -> i64 {
 }
 
 /// A count as `u32`; one that does not fit is the largest `u32`.
-pub fn to_u32(count: usize) -> u32 {
-    u32::try_from(count).unwrap_or(u32::MAX)
+pub fn to_u32(count: impl TryInto<u32>) -> u32 {
+    count.try_into().unwrap_or(u32::MAX)
+}
+
+/// A length as `u64`; one that does not fit is the largest `u64`.
+pub fn to_u64(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
+}
+
+/// A count as `usize`; one that does not fit is the largest `usize`.
+pub fn to_usize(count: impl TryInto<usize>) -> usize {
+    count.try_into().unwrap_or(usize::MAX)
+}
+
+/// A number as the nearest `f64`, for a rate, a share or a size in text.
+pub fn to_f64(number: impl ToPrimitive) -> f64 {
+    number.to_f64().unwrap_or(f64::NAN)
+}
+
+/// A number as the nearest `f32`.
+pub fn to_f32(number: impl ToPrimitive) -> f32 {
+    number.to_f32().unwrap_or(f32::NAN)
+}
+
+/// The whole part of a float; past an end it is that end, and not-a-number is 0.
+pub fn whole_i64(number: f64) -> i64 {
+    let end = match (number.is_nan(), number.is_sign_negative()) {
+        (true, _) => 0,
+        (false, true) => i64::MIN,
+        (false, false) => i64::MAX,
+    };
+    number.to_i64().unwrap_or(end)
+}
+
+/// The whole part of a float that counts something; a negative one and not-a-number are 0, one past the end is the largest `u64`.
+pub fn whole_u64(number: f64) -> u64 {
+    let end = if number.is_nan() || number.is_sign_negative() {
+        0
+    } else {
+        u64::MAX
+    };
+    number.to_u64().unwrap_or(end)
 }
 
 /// A count kept as `i64`, as `u64`; a negative one is 0.
@@ -47,9 +89,8 @@ pub fn parse_date_flexible(s: &str) -> Option<chrono::NaiveDate> {
 /// Parse a raw scalar string from the database as `i64`, accepting float representations (some drivers stringify an integer `min`/`max` as `42.0`).
 pub fn parse_scalar_i64(raw: &str) -> crate::error::Result<i64> {
     let t = raw.trim();
-    #[expect(clippy::as_conversions)]
     t.parse::<i64>()
-        .or_else(|_| t.parse::<f64>().map(|x| x as i64))
+        .or_else(|_| t.parse::<f64>().map(whole_i64))
         .map_err(|_not_a_number| {
             crate::error::coded(
                 crate::error::codes::INTERNAL_RUN_INVARIANT,
@@ -72,6 +113,33 @@ mod tests {
         assert_eq!(to_u32(usize::MAX), u32::MAX);
         assert_eq!((count_u64(7), count_u64(-1)), (7, 0));
         assert_eq!((count_usize(7), count_usize(-1)), (7, 0));
+        assert_eq!((to_u64(7), to_u64(usize::MAX)), (7, u64::MAX));
+        assert_eq!((to_usize(7u32), to_usize(u128::MAX)), (7, usize::MAX));
+    }
+
+    /// A number becomes the nearest float, and a double past `f32` is infinite as the cast makes it.
+    #[test]
+    fn a_number_becomes_the_nearest_float() {
+        assert_eq!((to_f64(7u64), to_f64(-7i64)), (7.0, -7.0));
+        assert_eq!(to_f64(9_007_199_254_740_993_i64), 9_007_199_254_740_992.0);
+        assert_eq!(to_f64(u64::MAX), 18_446_744_073_709_551_616.0);
+        assert_eq!((to_f32(0.1f64), to_f32(16_777_217i64)), (0.1, 16_777_216.0));
+        assert_eq!(to_f32(-1e300), f32::NEG_INFINITY);
+        assert!(to_f32(f64::NAN).is_nan());
+    }
+
+    /// The fraction is dropped toward zero, an end stops the value and not-a-number is 0.
+    #[test]
+    fn the_whole_part_of_a_float_stops_at_the_ends() {
+        assert_eq!((whole_i64(2.9), whole_i64(-2.9)), (2, -2));
+        assert_eq!((whole_i64(1e30), whole_i64(-1e30)), (i64::MAX, i64::MIN));
+        assert_eq!((whole_i64(f64::NAN), whole_i64(-f64::NAN)), (0, 0));
+        assert_eq!((whole_u64(2.9), whole_u64(-2.9)), (2, 0));
+        assert_eq!(
+            (whole_u64(1e19), whole_u64(1e30)),
+            (10_000_000_000_000_000_000, u64::MAX)
+        );
+        assert_eq!((whole_u64(-1e30), whole_u64(f64::NAN)), (0, 0));
     }
 
     fn d(s: &str) -> chrono::NaiveDate {

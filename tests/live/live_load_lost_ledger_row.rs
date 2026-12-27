@@ -6,7 +6,7 @@ use crate::live_load_missing_table::{Feed, Served, run_beside};
 use rivet::config::SourceType;
 use std::rc::Rc;
 
-const NOT_RIVETS: Refused = Refused::by_code("RIVET_LOAD_TARGET_NOT_RIVETS", 5);
+const NOT_RIVETS: Refused<'_> = Refused::by_code("RIVET_LOAD_TARGET_NOT_RIVETS", 5);
 
 /// How many Parquet parts `s` has staged.
 fn parts_staged(s: &Served) -> usize {

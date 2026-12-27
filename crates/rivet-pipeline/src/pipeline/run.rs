@@ -1,5 +1,6 @@
 //! **Layer: Coordinator entrypoint** — the `rivet run` orchestrator.
 
+use crate::scalar::to_f64;
 use std::path::Path;
 use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
@@ -1000,9 +1001,8 @@ pub(super) fn run_mode_label(peak: usize, processes: bool) -> &'static str {
 }
 
 /// Does this export DOMINATE the pool floor (more than its fair share of the predicted total across `m` slots) while being heavy (not `parallel_safe`)?
-#[expect(clippy::as_conversions)]
 fn dominates_as_heavy(predicted_secs: f64, total: f64, m: usize, parallel_safe: bool) -> bool {
-    predicted_secs > total / (m.max(1) as f64) && !parallel_safe
+    predicted_secs > total / to_f64(m.max(1)) && !parallel_safe
 }
 
 /// Signed error of the actual makespan against the prediction, in percent (0 when there was no prediction).
@@ -1012,8 +1012,7 @@ fn wave_header(label: &str, total: usize, pending: usize) -> Option<String> {
 
 /// The pool's closing line: the actual makespan (`actual_ms`) against the predicted one, in minutes.
 fn makespan_graded(actual_ms: i64, predicted_secs: f64) -> String {
-    #[expect(clippy::as_conversions)]
-    let actual_secs = actual_ms as f64 / 1000.0;
+    let actual_secs = to_f64(actual_ms) / 1000.0;
     format!(
         "  Pool: actual makespan {:.1} min vs predicted {:.1} min ({:+.0}%) — the model grades itself every run",
         actual_secs / 60.0,

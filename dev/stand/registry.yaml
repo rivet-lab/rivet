@@ -11,6 +11,9 @@ stacks:
   core: {wait: false}
   lean: {wait: false}
   full: {wait: false}
+  replicas: {wait: false}
+  engines: {wait: false}
+  offline: {wait: false}
   mongo: {wait: true}
   cdc-scout: {wait: false}
   reader: {wait: true}

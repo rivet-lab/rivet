@@ -98,7 +98,7 @@ impl ScratchState {
     }
 
     /// The holder of `table`'s lease, when a row for it exists.
-    fn lease_holder(&self, inside: &mut postgres::Client, table: &str) -> Option<String> {
+    fn lease_holder(inside: &mut postgres::Client, table: &str) -> Option<String> {
         inside
             .query_opt(
                 "SELECT holder FROM state_lease WHERE lease_key LIKE '%.' || $1",
@@ -109,7 +109,7 @@ impl ScratchState {
     }
 
     /// Whether `table`'s ledger row says its load is writing the warehouse.
-    fn is_writing(&self, inside: &mut postgres::Client, table: &str) -> bool {
+    fn is_writing(inside: &mut postgres::Client, table: &str) -> bool {
         inside
             .query_opt(
                 "SELECT 1 FROM load_run WHERE status = 'writing' AND target_table LIKE '%.' || $1",
@@ -228,8 +228,9 @@ fn stalled_under_its_lease<T>(
         });
         let mut inside = state.inside();
         let holder = loop {
-            let writing = at == At::LeaseTaken || state.is_writing(&mut inside, table);
-            if let Some(holder) = state.lease_holder(&mut inside, table).filter(|_| writing) {
+            let writing = at == At::LeaseTaken || ScratchState::is_writing(&mut inside, table);
+            if let Some(holder) = ScratchState::lease_holder(&mut inside, table).filter(|_| writing)
+            {
                 break holder;
             }
             if ended.load(std::sync::atomic::Ordering::SeqCst) {
@@ -286,7 +287,7 @@ fn a_load_that_cannot_open_its_lease_keeper_refuses_twice_then_loads() {
             "cycle {cycle}: nothing is loaded without a kept lease"
         );
         assert_eq!(
-            state.lease_holder(&mut state.inside(), &t),
+            ScratchState::lease_holder(&mut state.inside(), &t),
             None,
             "cycle {cycle}: no lease row is left behind"
         );
@@ -368,7 +369,7 @@ fn a_load_whose_lease_is_taken_mid_load_writes_nothing_and_is_recorded_refused()
     );
     assert_eq!(state.ledger(&t), vec!["refused".to_string()]);
     assert_eq!(
-        state.lease_holder(&mut state.inside(), &t).as_deref(),
+        ScratchState::lease_holder(&mut state.inside(), &t).as_deref(),
         Some("elsewhere:1:1"),
         "the other holder's row is not released by the load that lost it"
     );
@@ -824,7 +825,7 @@ fn contend(
         |held_by| {
             let second = contender.load_args_env(&["--pool", "1"], &env);
             assert_eq!(
-                state.lease_holder(&mut state.inside(), table).as_deref(),
+                ScratchState::lease_holder(&mut state.inside(), table).as_deref(),
                 Some(held_by),
                 "the lease is still the first holder's after the contender ran"
             );

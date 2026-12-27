@@ -1,6 +1,7 @@
 //! Under `verify: content`, whether a part a crashed run committed holds the rows its chunk read.
 
 use crate::error::codes;
+use crate::scalar::to_f64;
 use anyhow::OrCode as _;
 use arrow::array::{Array, ArrowPrimitiveType, AsArray as _, PrimitiveArray};
 use arrow::datatypes::{DataType, Date32Type, Float64Type, Int64Type};
@@ -131,8 +132,7 @@ pub(crate) fn part_verdict(
     }
     let inside = |k: &Key| match *k {
         Key::Int(v) => (lo..=hi).contains(&v),
-        #[expect(clippy::as_conversions)]
-        Key::Float(v) => v >= lo as f64 && v <= hi as f64,
+        Key::Float(v) => v >= to_f64(lo) && v <= to_f64(hi),
         Key::Null => false,
     };
     match keys.iter().find(|k| !inside(k)) {

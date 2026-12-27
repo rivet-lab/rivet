@@ -99,7 +99,7 @@ fn for_mapping(fix: MysqlCellFix, m: &TypeMapping, dt: &DataType) -> Option<Mysq
     if altered && matches!(fix, MysqlCellFix::EnumLabels(_)) && dt.is_integer() {
         return None;
     }
-    fix.for_column(dt, &m.delivery)
+    fix.for_column(dt, m.delivery)
 }
 
 /// MySQL binlog cell quirks, keyed by the column's NATIVE type (the binlog row image is type-blind at decode time).
@@ -321,7 +321,7 @@ impl MysqlCellFix {
     pub(crate) fn for_column(
         self,
         dt: &DataType,
-        delivery: &crate::types::Delivery,
+        delivery: crate::types::Delivery,
     ) -> Option<Self> {
         let raw = is_text(dt) || *dt == DataType::Binary;
         let applies = match &self {
@@ -331,7 +331,7 @@ impl MysqlCellFix {
                 matches!(dt, DataType::Time64(TimeUnit::Microsecond))
             ),
             MysqlCellFix::HexWkb => {
-                *delivery == crate::types::Delivery::Text(crate::types::TextForm::HexWkb)
+                delivery == crate::types::Delivery::Text(crate::types::TextForm::HexWkb)
             }
             MysqlCellFix::SingleText => {
                 is_text(dt) && seeded!("mysql-cdc-float-text-is-the-double", false, true)
@@ -1419,7 +1419,7 @@ mod tests {
             (DataType::Binary, &native, false),
         ] {
             let fix = mysql_cell_fix("point").unwrap();
-            assert_eq!(fix.for_column(&dt, delivery).is_some(), applies, "{dt:?}");
+            assert_eq!(fix.for_column(&dt, *delivery).is_some(), applies, "{dt:?}");
         }
     }
 
@@ -1429,7 +1429,7 @@ mod tests {
         use RivetValue as V;
         let native = crate::types::Delivery::Native;
         let cell = |ty: &str, dt: DataType, wire: V| {
-            let fix = mysql_cell_fix(ty).and_then(|f| f.for_column(&dt, &native));
+            let fix = mysql_cell_fix(ty).and_then(|f| f.for_column(&dt, native));
             fix.map_or(wire.clone(), |f| f.apply(&wire).unwrap())
         };
         let bytes = |b: &[u8]| V::Bytes(b.to_vec());
@@ -1512,7 +1512,7 @@ mod tests {
         );
         let checked = |dt: DataType| {
             let native = crate::types::Delivery::Native;
-            fix("time(6)").for_column(&dt, &native).is_some()
+            fix("time(6)").for_column(&dt, native).is_some()
         };
         assert!(
             checked(DataType::Time64(TimeUnit::Microsecond)) && !checked(DataType::Utf8),

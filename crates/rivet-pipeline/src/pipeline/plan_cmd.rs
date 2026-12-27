@@ -317,6 +317,23 @@ fn refuse_what_run_refuses(
     Ok(())
 }
 
+/// The fingerprint of a chunked plan's windows; empty for a plan with none.
+fn plan_fingerprint(base_query: &str, strategy: &ExtractionStrategy) -> String {
+    match strategy {
+        ExtractionStrategy::Chunked(cp) => chunk_plan_fingerprint(
+            base_query,
+            &cp.column,
+            cp.chunk_size,
+            cp.chunk_count,
+            cp.by_days,
+        ),
+        ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Incremental(_)
+        | ExtractionStrategy::Keyset(_)
+        | ExtractionStrategy::TimeWindow { .. } => String::new(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_plan_artifact(
     engines: crate::source::engine_interface::Engines,
@@ -416,17 +433,7 @@ fn build_plan_artifact(
         }
     };
 
-    #[expect(clippy::wildcard_enum_match_arm)]
-    let fingerprint = match &plan.strategy {
-        ExtractionStrategy::Chunked(cp) => chunk_plan_fingerprint(
-            &plan.base_query,
-            &cp.column,
-            cp.chunk_size,
-            cp.chunk_count,
-            cp.by_days,
-        ),
-        _ => String::new(),
-    };
+    let fingerprint = plan_fingerprint(&plan.base_query, &plan.strategy);
 
     let history = match state.get_metrics(
         Some(crate::state::RunScope::new(
@@ -990,6 +997,28 @@ mod tests {
         effective_parallel_safe, effective_wave, fields_to_write, history_pack_items,
         plan_write_report, refuse_annotate_scoped_to_export, repack_from_history,
     };
+
+    /// Only a chunked plan has windows to fingerprint.
+    #[test]
+    fn a_chunked_plan_alone_carries_a_fingerprint() {
+        use crate::plan::{ChunkedPlan, ExtractionStrategy};
+        let chunked = ExtractionStrategy::Chunked(ChunkedPlan {
+            column: "id".into(),
+            chunk_size: 10,
+            chunk_count: None,
+            parallel: 1,
+            by_days: None,
+            checkpoint: false,
+            max_attempts: 1,
+        });
+        let said = plan_cmd::plan_fingerprint("SELECT 1", &chunked);
+        let want = plan_cmd::chunk_plan_fingerprint("SELECT 1", "id", 10, None, None);
+        assert_eq!(said, want);
+        assert_eq!(
+            plan_cmd::plan_fingerprint("SELECT 1", &ExtractionStrategy::Snapshot),
+            ""
+        );
+    }
 
     /// A verdict below efficient with no warning is explained by its suggestion or a pointer to `check`; an efficient one needs no word.
     #[test]

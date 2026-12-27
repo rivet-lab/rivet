@@ -76,7 +76,7 @@ mod logger_tests {
         assert!(errors_logged() >= before + 2, "two ERROR lines counted");
     }
 
-    fn record<'a>(level: log::Level, args: std::fmt::Arguments<'a>) -> log::Record<'a> {
+    fn record(level: log::Level, args: std::fmt::Arguments<'_>) -> log::Record<'_> {
         log::Record::builder()
             .level(level)
             .target("rivet::t")

@@ -126,7 +126,11 @@ fn a_lease_nobody_can_see_dead(engine: SqlEngine, holder_sql: &str) {
                     kept.elapsed().as_secs() < KEPT_S,
                     "fixture: the lease expired before the refusal was read twice"
                 );
-                std::thread::sleep(std::time::Duration::from_secs(KEPT_S + 1) - kept.elapsed());
+                std::thread::sleep(
+                    std::time::Duration::from_secs(KEPT_S + 1)
+                        .checked_sub(kept.elapsed())
+                        .unwrap(),
+                );
             },
         )],
     );

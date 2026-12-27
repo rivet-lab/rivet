@@ -7,11 +7,10 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
 
 /// BigQuery's cap on partitions per table.
-pub const MAX_TABLE_PARTITIONS: i64 = 10_000;
+pub const MAX_TABLE_PARTITIONS: u32 = 10_000;
 
 /// Days before an hourly-partitioned table reaches [`MAX_TABLE_PARTITIONS`].
-#[expect(clippy::as_conversions)]
-pub const HOURLY_LIFETIME_DAYS: u32 = (MAX_TABLE_PARTITIONS / 24) as u32;
+pub const HOURLY_LIFETIME_DAYS: u32 = MAX_TABLE_PARTITIONS / 24;
 
 /// The top-level `load:` block: one warehouse for every export, plus the per-table defaults an export's own `load:` overrides.
 #[derive(Debug, Clone, Deserialize)]
@@ -863,6 +862,12 @@ fn partition_override<'de, D: serde::Deserializer<'de>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An hourly table fills its 10,000 partitions in 416 whole days.
+    #[test]
+    fn an_hourly_table_lasts_416_days() {
+        assert_eq!(HOURLY_LIFETIME_DAYS, 416);
+    }
 
     fn section(v: serde_json::Value) -> Result<LoadSection, String> {
         serde_json::from_value::<LoadSection>(v).map_err(|e| e.to_string())

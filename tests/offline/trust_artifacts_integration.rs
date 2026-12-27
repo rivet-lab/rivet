@@ -29,7 +29,7 @@ use rivet::manifest::{
 };
 use rivet::pipeline::for_tests::{
     Delivery, ManifestBuilder, ManifestVerification, ManifestVerificationFailure, Marker,
-    QuarantineReason, ResumeDecision, RunReport, UntrackedDecision, build_resume_plan, report_dir,
+    QuarantineReason, ResumeDecision, RunReport, build_resume_plan, report_dir,
     verify_at_destination, write_manifest, write_run_report,
 };
 use rivet::pipeline::{RunSummary, ValidateDepth};
@@ -2638,10 +2638,7 @@ fn resume_plan_quarantines_untracked_object_under_prefix() {
     let plan = build_resume_plan(&manifest, &listing);
 
     assert_eq!(plan.untracked.len(), 1);
-    assert_eq!(
-        plan.untracked["rogue.parquet"],
-        UntrackedDecision::Quarantine
-    );
+    assert!(plan.untracked.contains("rogue.parquet"));
 }
 
 #[test]

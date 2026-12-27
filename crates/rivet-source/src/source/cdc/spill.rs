@@ -1,6 +1,7 @@
 //! Spilling a buffered transaction to disk — the frame, shared by both encodings.
 
 use crate::error::codes;
+use crate::scalar::{to_u64, to_usize};
 use anyhow::OrCode as _;
 use std::io::{BufReader, BufWriter, Read, Seek, Write};
 use std::path::PathBuf;
@@ -108,12 +109,12 @@ fn spill_is_held(path: &std::path::Path, is_alive: &impl Fn(u32) -> bool, pid: u
 fn pid_is_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
         #[expect(unsafe_code, reason = "kill with signal 0 is the pid liveness probe")]
         // SAFETY: signal 0 only probes the pid and takes no pointer.
-        let rc = unsafe {
-            #[expect(clippy::as_conversions)]
-            libc::kill(pid as libc::pid_t, 0)
-        };
+        let rc = unsafe { libc::kill(pid, 0) };
         rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
     #[cfg(not(unix))]
@@ -324,11 +325,9 @@ impl SpillReader {
                     ),
                 ))
             })?;
-        #[expect(clippy::as_conversions)]
-        let len = u32::from_be_bytes(len) as usize;
+        let len = to_usize(u32::from_be_bytes(len));
         let mut buf = Vec::with_capacity(len.min(1 << 20));
-        #[expect(clippy::as_conversions)]
-        let got = std::io::Read::take(&mut self.reader, len as u64)
+        let got = std::io::Read::take(&mut self.reader, to_u64(len))
             .read_to_end(&mut buf)
             .map_err(|e| {
                 anyhow::Error::new(crate::error::CodedError::new(
@@ -1102,8 +1101,7 @@ mod tag {
 }
 
 fn put_len(out: &mut Vec<u8>, n: usize) {
-    #[expect(clippy::as_conversions)]
-    out.extend_from_slice(&(n as u64).to_be_bytes());
+    out.extend_from_slice(&to_u64(n).to_be_bytes());
 }
 
 fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {

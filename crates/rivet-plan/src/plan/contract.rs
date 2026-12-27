@@ -301,21 +301,23 @@ impl ExtractionStrategy {
 
     /// The key column that drives chunking: the range/dense `chunk_column`, or the keyset `chunk_by_key`.
     pub fn chunk_key(&self) -> Option<&str> {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             ExtractionStrategy::Chunked(cp) => Some(cp.column.as_str()),
             ExtractionStrategy::Keyset(kp) => Some(kp.key_column.as_str()),
-            _ => None,
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::TimeWindow { .. } => None,
         }
     }
 
     /// What a cursor persisted by this strategy refers to: the incremental cursor or keyset key.
     pub fn cursor_identity(&self) -> Option<String> {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             ExtractionStrategy::Incremental(p) => Some(p.cursor_identity()),
             ExtractionStrategy::Keyset(k) => Some(k.cursor_identity()),
-            _ => None,
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Chunked(_)
+            | ExtractionStrategy::TimeWindow { .. } => None,
         }
     }
 
@@ -327,16 +329,17 @@ impl ExtractionStrategy {
 
     /// Primary cursor column name for incremental exports (`None` for other strategies).
     pub fn cursor_column(&self) -> Option<&str> {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             ExtractionStrategy::Incremental(p) => Some(p.primary_column.as_str()),
-            _ => None,
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Chunked(_)
+            | ExtractionStrategy::Keyset(_)
+            | ExtractionStrategy::TimeWindow { .. } => None,
         }
     }
 
     /// Why `--reconcile` must SKIP the full-source `COUNT(*)` check for this strategy, or `None` when the strategy is a complete snapshot the count should match.
     pub fn reconcile_subset_skip(&self) -> Option<&'static str> {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             ExtractionStrategy::Incremental(_) => {
                 Some("incremental cursor — pulls only rows past the cursor")
@@ -347,26 +350,31 @@ impl ExtractionStrategy {
             ExtractionStrategy::TimeWindow { .. } => {
                 Some("time_window — pulls only the bounded window")
             }
-            _ => None,
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Chunked(_)
+            | ExtractionStrategy::Keyset(_) => None,
         }
     }
 
     /// Resolved incremental cursor plan when strategy is incremental.
     pub fn incremental_plan(&self) -> Option<&IncrementalCursorPlan> {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             ExtractionStrategy::Incremental(p) => Some(p),
-            _ => None,
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Chunked(_)
+            | ExtractionStrategy::Keyset(_)
+            | ExtractionStrategy::TimeWindow { .. } => None,
         }
     }
 
     /// Column name used to read the last cursor value from the final Arrow batch (may be synthetic).
     pub fn cursor_extract_column(&self) -> Option<&str> {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             ExtractionStrategy::Incremental(p) => Some(p.column_for_storage_extract()),
             ExtractionStrategy::Keyset(k) => Some(k.key_column.as_str()),
-            _ => None,
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Chunked(_)
+            | ExtractionStrategy::TimeWindow { .. } => None,
         }
     }
 
@@ -674,7 +682,7 @@ mod tests {
         .unwrap();
         assert!(q.contains("\"ts\" >= "), "got: {}", q);
         assert!(
-            !q.contains("'"),
+            !q.contains('\''),
             "unix should not have value quotes, got: {}",
             q
         );

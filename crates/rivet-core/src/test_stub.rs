@@ -276,10 +276,10 @@ mod tests {
     struct Printed;
 
     impl log::Log for Printed {
-        fn enabled(&self, _: &log::Metadata) -> bool {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
             true
         }
-        fn log(&self, r: &log::Record) {
+        fn log(&self, r: &log::Record<'_>) {
             crate::eprintln!("{} {}", r.level(), r.args());
         }
         fn flush(&self) {}
@@ -347,10 +347,10 @@ pub(crate) mod warn_log {
     static CAPTURE: Capture = Capture;
 
     impl log::Log for Capture {
-        fn enabled(&self, m: &log::Metadata) -> bool {
+        fn enabled(&self, m: &log::Metadata<'_>) -> bool {
             m.level() <= log::Level::Warn
         }
-        fn log(&self, r: &log::Record) {
+        fn log(&self, r: &log::Record<'_>) {
             if r.level() <= log::Level::Warn {
                 LINES
                     .lock()

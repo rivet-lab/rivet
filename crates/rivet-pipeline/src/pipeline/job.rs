@@ -5107,6 +5107,28 @@ mod tests {
         }
     }
 
+    /// The bracket closes on the counters its own connection answers, and on none when the window has no connection.
+    #[test]
+    fn a_harm_bracket_closes_on_the_connection_it_is_given() {
+        let state = StateStore::open_in_memory().unwrap();
+        let counted = |n: i64| vec![("pg_tup_returned".to_string(), n)];
+        let opened = || HarmBracket {
+            harm: Some(counted(100)),
+        };
+        let source = || scripted(Ok(None), vec![]).harm_with(move || Some(counted(150)));
+        let mut summary = RunSummary::stub_for_testing("run-close", "orders");
+
+        let mut src = source();
+        let deltas = opened().close_on(Some(&mut src), &state, &mut summary);
+        assert_eq!(deltas, counted(50));
+        assert_eq!(opened().close_on(None, &state, &mut summary), Vec::new());
+
+        let cfg = unreachable_source();
+        let mut meta = meta_holding(&cfg, source());
+        let deltas = opened().close_on_meta(&mut meta, &state, &mut summary);
+        assert_eq!(deltas, counted(50));
+    }
+
     /// The open probe records the key column's own native type, the server context, the mappings.
     #[test]
     fn the_open_probe_records_the_key_columns_own_native_type() {

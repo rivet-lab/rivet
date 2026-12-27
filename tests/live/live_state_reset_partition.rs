@@ -486,7 +486,7 @@ fn partition_reset_respelled(kind: SourceType) {
     assert_eq!(delivered(dest.path()), (vec![1, 2, 3, 4, 5, 6], 6));
 }
 
-/// Partitions held under another address of the server (cursors, and a killed range run) stop the run until `state accept` of the export moves them; the next run then delivers each row of those partitions once.
+/// Partitions held under another address of the server (three cursors, or the only partition of a killed range run) stop the run until `state accept` of the export moves them; the next run then delivers every row once.
 fn partition_accept_respelled(kind: SourceType) {
     let engine = sql(kind);
     engine.alive();
@@ -499,7 +499,13 @@ fn partition_accept_respelled(kind: SourceType) {
         ("incremental", &[][..], false),
         ("chunked", &checkpoint, true),
     ] {
-        let (table, _guard) = three_days(engine);
+        let (table, _guard) = if killed {
+            let (table, guard) = engine.range_table("part_reset");
+            engine.insert(&table, 1..=2, 3 * DAY_MINUTES + 30, Some(10));
+            (table, guard)
+        } else {
+            three_days(engine)
+        };
         let dest = tempfile::tempdir().unwrap();
         let rig = partitioned_with(engine, &table, mode, lines, dest.path());
         if killed {
@@ -524,11 +530,9 @@ fn partition_accept_respelled(kind: SourceType) {
         let out = rig.cli(&["state", "accept", "--export", rig.export_name()]);
         assert!(out.status.success(), "{mode}: {}", text_of(&out));
         rig.run_ok();
-        assert_eq!(delivered(dest.path()).0, [1, 2, 3, 4, 5, 6], "{mode}");
-        for partition in &held {
-            let (ids, rows) = delivered(partition);
-            assert_eq!((ids.len(), rows), (2, 2), "{mode}: {partition:?}");
-        }
+        let ids: Vec<i64> = if killed { 1..=2 } else { 1..=6 }.collect();
+        let rows = ids.len();
+        assert_eq!(delivered(dest.path()), (ids, rows), "{mode}");
     }
 }
 

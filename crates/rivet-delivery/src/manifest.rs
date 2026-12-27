@@ -1,5 +1,6 @@
 //! **Layer: Trust contract** — the public JSON manifest written next to every run's output (`docs/adr/0012-cloud-manifest-contract.md`).
 
+use crate::scalar::to_usize;
 use serde::{Deserialize, Serialize};
 
 use crate::config::DestinationConfig;
@@ -370,8 +371,7 @@ impl RunManifest {
             });
         }
         let actual_parts = self.committed_part_count();
-        #[expect(clippy::as_conversions)]
-        if actual_parts != self.part_count as usize {
+        if actual_parts != to_usize(self.part_count) {
             return Err(ManifestInconsistency::PartCountMismatch {
                 declared: self.part_count,
                 actual: actual_parts,

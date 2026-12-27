@@ -108,8 +108,7 @@ pub mod for_tests {
     };
     pub use crate::pipeline::report::{RunReport, report_dir, write_run_report};
     pub use crate::pipeline::resume_decisions::{
-        PartDecision, QuarantineReason, ResumeDecision, ResumePlan, UntrackedDecision,
-        build_resume_plan,
+        PartDecision, QuarantineReason, ResumeDecision, ResumePlan, build_resume_plan,
     };
     pub use crate::pipeline::retry::{RetryClass, classify_error};
     pub use crate::pipeline::validate::validate_output;

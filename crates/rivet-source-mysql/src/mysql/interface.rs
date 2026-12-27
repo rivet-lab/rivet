@@ -78,7 +78,7 @@ impl EngineInterface for MysqlEngine {
         _capture_instance: Option<&str>,
         columns_from_grants: bool,
     ) -> Result<()> {
-        cdc::MysqlChangeStream::refuse_unmet_prerequisites(
+        crate::mysql::cdc_server::refuse_unmet_prerequisites(
             url,
             tls,
             tables,
@@ -99,9 +99,7 @@ impl EngineInterface for MysqlEngine {
                 Some(pos) => {
                     cdc::MysqlChangeStream::refuse_a_lost_position(at.url, at.tls, &pos, ckpt)
                 }
-                None => {
-                    crate::mysql::cdc::MysqlChangeStream::refuse_an_unknown_start(at.url, at.tls)
-                }
+                None => crate::mysql::cdc_server::refuse_an_unknown_start(at.url, at.tls),
             }
         })
     }
@@ -166,7 +164,7 @@ impl EngineInterface for MysqlEngine {
         tables: &[String],
         _capture_instance: Option<&str>,
     ) -> Result<HashMap<String, String>> {
-        cdc::MysqlChangeStream::baseline_reads(url, tls, tables)
+        crate::mysql::cdc_names::baseline_reads(url, tls, tables)
     }
 
     fn cdc_slots(&self) -> Option<&'static dyn CdcSlots> {

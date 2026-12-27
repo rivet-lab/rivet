@@ -18,6 +18,7 @@ pub(crate) mod server_rows;
 pub(crate) mod statement_truth;
 pub(crate) mod value_checksum;
 
+use crate::scalar::to_f64;
 use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 
@@ -571,7 +572,6 @@ pub fn refuse_unbuildable_override<T>(
     if crate::error::code_of(&e) != Some(crate::error::codes::INTERNAL_TYPE_BUILDER) {
         return Ok(());
     }
-    #[expect(clippy::wildcard_enum_match_arm)]
     let remedy = match declared {
         RivetType::Timestamp {
             unit: TimeUnit::Nanosecond,
@@ -585,7 +585,25 @@ pub fn refuse_unbuildable_override<T>(
             format!("declare `{us}` (microseconds), or remove the override")
         }
         RivetType::Decimal { .. } => "its precision is above 38; declare the column's own `decimal(p,s)` with p <= 38 (see the source column definition), or remove the override".into(),
-        _ => "declare a type the reader supports for this column, or remove the override".into(),
+        RivetType::Bool
+        | RivetType::Int16
+        | RivetType::Int32
+        | RivetType::Int64
+        | RivetType::UInt64
+        | RivetType::Float32
+        | RivetType::Float64
+        | RivetType::Date
+        | RivetType::Time { .. }
+        | RivetType::Timestamp { .. }
+        | RivetType::String
+        | RivetType::Text
+        | RivetType::Binary
+        | RivetType::Json
+        | RivetType::Uuid
+        | RivetType::Enum
+        | RivetType::Interval
+        | RivetType::List { .. }
+        | RivetType::Unsupported { .. } => "declare a type the reader supports for this column, or remove the override".into(),
     };
     crate::rivet_bail!(
         crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
@@ -643,7 +661,6 @@ pub fn value_within_ceiling(
     len: usize,
     max_value_bytes: Option<usize>,
 ) -> Result<()> {
-    #[expect(clippy::as_conversions)]
     if let Some(limit) = max_value_bytes
         && len > limit
     {
@@ -654,7 +671,7 @@ pub fn value_within_ceiling(
              batch size. Raise `tuning.max_value_mb` (or set it to 0 to disable the guard) if \
              this value is expected.",
             column,
-            len as f64 / (1024.0 * 1024.0),
+            to_f64(len) / (1024.0 * 1024.0),
             limit / (1024 * 1024),
         );
     }

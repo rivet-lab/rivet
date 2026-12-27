@@ -85,29 +85,35 @@ pub use server_said::server_said;
 pub enum ExitClass {
     /// `1` — config / usage / unclassified error. Fix the input; retrying the
     /// identical command will fail the same way.
-    Generic = 1,
+    Generic,
     /// `2` — transient failure (connection reset, lock-wait timeout, capacity), or a
     /// [`Busy`](ErrorKind::Busy) / [`Transient`](ErrorKind::Transient) stop. Safe to retry the same command after a backoff.
-    Retryable = 2,
+    Retryable,
     /// `3` — data-integrity failure (quality gate, reconcile mismatch, `validate`
     /// verification failure, duplicate-guard, manifest inconsistency). The
     /// exported data may be wrong; **stop** and investigate rather than retry.
-    DataIntegrity = 3,
+    DataIntegrity,
     /// `4` — schema-drift failure (`on_schema_drift: fail` tripped). The source
     /// shape changed; a human must review before re-running.
-    SchemaDrift = 4,
+    SchemaDrift,
     /// `5` — a protective REFUSAL: rivet stopped on purpose so as not to lose, duplicate
     /// or overwrite data. Retrying unchanged refuses again; a human decides.
-    Refusal = 5,
+    Refusal,
     /// `6` — INTERNAL: an invariant rivet relies on did not hold. A bug — report it.
-    Internal = 6,
+    Internal,
 }
 
 impl ExitClass {
     /// The process exit code for this class.
-    #[expect(clippy::as_conversions)]
     pub fn code(self) -> i32 {
-        self as i32
+        match self {
+            Self::Generic => 1,
+            Self::Retryable => 2,
+            Self::DataIntegrity => 3,
+            Self::SchemaDrift => 4,
+            Self::Refusal => 5,
+            Self::Internal => 6,
+        }
     }
 
     /// How stop-worthy this class is when choosing one exit among many failures: integrity > internal > refusal > drift > retryable > generic.
@@ -637,10 +643,16 @@ pub(crate) fn driver_of(err: &anyhow::Error) -> &'static Driver {
 /// The verdict a wrapper code kept of its cause, `None` for any other stop.
 pub(crate) fn kept_verdict(err: &anyhow::Error) -> Option<retry::RetryClass> {
     let coded = err.downcast_ref::<CodedError>()?;
-    #[expect(clippy::wildcard_enum_match_arm)]
     match coded.kind() {
         ErrorKind::Environment(Retry::ByCause) => coded.cause(),
-        _ => None,
+        ErrorKind::Usage
+        | ErrorKind::Environment(_)
+        | ErrorKind::Refusal
+        | ErrorKind::Busy
+        | ErrorKind::Transient
+        | ErrorKind::Integrity
+        | ErrorKind::Drift
+        | ErrorKind::Internal => None,
     }
 }
 
@@ -2339,6 +2351,13 @@ pub fn assert_coded(err: &anyhow::Error, code: &str, exit: i32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[should_panic(expected = "RIVET_LOAD_WAREHOUSE_AUTH_FAILED")]
+    fn an_error_of_another_code_fails_the_coded_helper() {
+        let err = crate::error::coded(crate::error::codes::LOAD_WAREHOUSE_AUTH_FAILED, "x");
+        crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+    }
+
     #[test]
     fn a_preclassified_exit_reads_as_its_class() {
         assert_eq!(

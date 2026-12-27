@@ -1,6 +1,7 @@
 //! **Layer: Observability**
 
 use crate::error::codes;
+use crate::scalar::to_f64;
 use anyhow::OrCode as _;
 use std::path::{Path, PathBuf};
 
@@ -221,7 +222,6 @@ fn engine_from_base_query(_q: &str) -> Option<String> {
 }
 
 fn collect_schema_changes(summary: &RunSummary) -> Vec<SchemaChangeEntry> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     summary
         .journal
         .schema_changes()
@@ -236,13 +236,24 @@ fn collect_schema_changes(summary: &RunSummary) -> Vec<SchemaChangeEntry> {
                 removed: removed.clone(),
                 type_changed: type_changed.clone(),
             }),
-            _ => None,
+            RunEvent::PlanResolved(_)
+            | RunEvent::PlanWarning { .. }
+            | RunEvent::FileWritten { .. }
+            | RunEvent::ChunkStarted { .. }
+            | RunEvent::ChunkCompleted { .. }
+            | RunEvent::ChunkFailed { .. }
+            | RunEvent::RetryAttempted { .. }
+            | RunEvent::QualityIssue { .. }
+            | RunEvent::Warning { .. }
+            | RunEvent::ParallelismAdjusted { .. }
+            | RunEvent::ValidationResult { .. }
+            | RunEvent::ReconciliationResult { .. }
+            | RunEvent::RunCompleted { .. } => None,
         })
         .collect()
 }
 
 fn collect_plan_warnings(summary: &RunSummary) -> Vec<PlanWarningEntry> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     summary
         .journal
         .entries
@@ -252,7 +263,19 @@ fn collect_plan_warnings(summary: &RunSummary) -> Vec<PlanWarningEntry> {
                 rule: rule.clone(),
                 message: message.clone(),
             }),
-            _ => None,
+            RunEvent::PlanResolved(_)
+            | RunEvent::FileWritten { .. }
+            | RunEvent::ChunkStarted { .. }
+            | RunEvent::ChunkCompleted { .. }
+            | RunEvent::ChunkFailed { .. }
+            | RunEvent::RetryAttempted { .. }
+            | RunEvent::QualityIssue { .. }
+            | RunEvent::SchemaChanged { .. }
+            | RunEvent::Warning { .. }
+            | RunEvent::ParallelismAdjusted { .. }
+            | RunEvent::ValidationResult { .. }
+            | RunEvent::ReconciliationResult { .. }
+            | RunEvent::RunCompleted { .. } => None,
         })
         .collect()
 }
@@ -270,11 +293,10 @@ pub(crate) fn render_markdown(r: &RunReport) -> String {
     if let Some(f) = &r.finished_at {
         out.push_str(&format!("- **Finished**: {}\n", f));
     }
-    #[expect(clippy::as_conversions)]
     out.push_str(&format!(
         "- **Duration**: {} ms ({:.2} s)\n\n",
         r.duration_ms,
-        r.duration_ms as f64 / 1000.0
+        to_f64(r.duration_ms) / 1000.0
     ));
 
     out.push_str("## Plan\n\n");
@@ -303,10 +325,9 @@ pub(crate) fn render_markdown(r: &RunReport) -> String {
     if let Some(t) = r.pg_temp_bytes_delta
         && t > 0
     {
-        #[expect(clippy::as_conversions)]
         out.push_str(&format!(
             "- PG temp spill: {:.1} MB\n",
-            t as f64 / (1024.0 * 1024.0)
+            to_f64(t) / (1024.0 * 1024.0)
         ));
     }
     out.push('\n');
@@ -680,5 +701,33 @@ mod tests {
         };
         assert!(md("failed").contains("No files were committed before the failure"));
         assert!(!md("success").contains("## Resume"));
+    }
+
+    /// The report carries what the run journalled about its schema and its plan, and nothing else.
+    #[test]
+    fn the_report_carries_the_journalled_schema_change_and_plan_warning() {
+        let mut s = fresh_summary("success", 3);
+        assert!(collect_schema_changes(&s).is_empty() && collect_plan_warnings(&s).is_empty());
+        s.journal.record(RunEvent::SchemaChanged {
+            added: vec!["note (text)".into()],
+            removed: vec!["old".into()],
+            type_changed: Vec::new(),
+        });
+        s.journal.record(RunEvent::PlanWarning {
+            rule: "r1".into(),
+            message: "m1".into(),
+        });
+        let changes = collect_schema_changes(&s);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(
+            (&changes[0].added, &changes[0].removed),
+            (&vec!["note (text)".to_string()], &vec!["old".to_string()])
+        );
+        let warnings = collect_plan_warnings(&s);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(
+            (warnings[0].rule.as_str(), warnings[0].message.as_str()),
+            ("r1", "m1")
+        );
     }
 }
