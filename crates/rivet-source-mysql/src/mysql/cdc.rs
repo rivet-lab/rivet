@@ -646,7 +646,12 @@ const UNREAD_LOOK: u64 = 256 * 1024 * 1024;
 
 /// The replica id a check reads the binary log under, apart from the one a running stream holds.
 pub(super) fn look_id() -> u32 {
-    0xEE6B_2800 | (std::process::id() & 0x00FF_FFFF)
+    look_id_of(std::process::id())
+}
+
+/// The replica id of a check that runs as process `pid`: 4,000,000,000 with the low bits of `pid` set.
+fn look_id_of(pid: u32) -> u32 {
+    0xEE6B_2800 | (pid & 0x00FF_FFFF)
 }
 
 /// Where an event of `size` bytes that ends at `end` begins; an end inside the event is no position in the file.
@@ -3671,6 +3676,9 @@ mod tests {
     #[test]
     fn a_look_reads_under_an_id_of_its_own() {
         assert!(cdc::look_id() >= 4_000_000_000);
+        assert_eq!(cdc::look_id_of(1), 4_000_000_001);
+        assert_eq!(cdc::look_id_of(0x2800), 4_000_000_000);
+        assert_eq!(cdc::look_id_of(0xFF00_0001), 4_000_000_001);
     }
 
     /// An image with fewer values than its table has columns is refused, whichever of the two it is.
@@ -5604,6 +5612,43 @@ mod tests {
         for refused in [clock, case] {
             crate::error::assert_coded(&refused.unwrap_err(), "RIVET_SOURCE_QUERY_FAILED", 1);
         }
+    }
+
+    /// The identity, the containment of a GTID set and the event at a commit are what the server answers.
+    #[test]
+    fn the_identity_the_gtid_check_and_the_commit_event_are_the_servers_answers() {
+        use crate::mysql::fake_server::{preparing, scripted};
+        let conn = |url: String| crate::mysql::dial_conn(&url, None).unwrap();
+        let mut c = conn(scripted(&[
+            ("@@server_uuid", Ok(&["u-1"])),
+            ("@@gtid_executed", Ok(&["u-1:1-5"])),
+        ]));
+        let identity = MysqlChangeStream::server_identity(&mut c).unwrap();
+        assert_eq!(identity, ("u-1".to_string(), "u-1:1-5".to_string()));
+
+        for (said, contained) in [("1", true), ("0", false)] {
+            let mut c = conn(preparing(2, said));
+            let mut ask = |set| MysqlChangeStream::gtid_is_contained(&mut c, set, "u-1:1-5");
+            assert_eq!(ask("u-1:1-3").unwrap(), Some(contained));
+            assert_eq!(ask("").unwrap(), None);
+        }
+
+        let mut c = conn(scripted(&[(
+            "SHOW BINLOG EVENTS IN 'b.1' FROM 120 LIMIT 1",
+            Ok(&["b.1", "120", "Xid", "1", "151", "COMMIT /* xid=9 */"]),
+        )]));
+        let commit = serde_json::json!({ "at": 120 });
+        let mut at = |commit| MysqlChangeStream::event_at(&mut c, "b.1", commit).unwrap();
+        assert_eq!(
+            at(Some(&commit)),
+            Ok(Some(BinlogEventAt {
+                pos: 120,
+                kind: "Xid".to_string(),
+                end: 151,
+                info: "COMMIT /* xid=9 */".to_string(),
+            }))
+        );
+        assert_eq!(at(None), Ok(None));
     }
 
     /// The connection's own database is the server's answer, empty for a URL without one.
