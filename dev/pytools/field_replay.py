@@ -501,7 +501,7 @@ def write_config(work: Path, adaptive: bool) -> Path:
     cfg = work / "cfg.yaml"
     cfg.write_text(
         f"source:\n  type: mysql\n  url: \"{MYSQL}\"\n  tuning:\n"
-        f"    adaptive: {str(adaptive).lower()}\n    min_parallel: 1\n    batch_size: 500\n"
+        f"    adaptive: {str(adaptive).lower()}\n    batch_size: 500\n"
         f"exports:\n" + "\n".join(exports) + "\n")
     return cfg
 

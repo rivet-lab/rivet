@@ -146,19 +146,6 @@ parquet:
 
 ---
 
-## How row groups interact with `auto_shrink`
-
-When `on_batch_memory_exceeded: auto_shrink` is set alongside Parquet row group
-tuning, each sub-batch written by `auto_shrink` is treated as a separate batch
-for row group accounting. The row group row count target still applies per
-sub-batch.
-
-In practice: if `auto_shrink` splits a 10 000-row batch into two 5 000-row
-sub-batches, each sub-batch gets its own row group (or shares a partial group
-with adjacent sub-batches, depending on when the writer flushes).
-
----
-
 ## Downstream read implications
 
 Larger row groups generally improve Parquet scan throughput because fewer group

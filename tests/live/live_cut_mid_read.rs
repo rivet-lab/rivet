@@ -18,7 +18,7 @@ fn a_connection_cut_mid_read_is_retried(kind: SourceType) {
     }
     let rig = rig
         .source_url_through(&forward)
-        .export_line("tuning: { max_retries: 3, retry_backoff_ms: 3000 }");
+        .export_line("tuning: { max_retries: 3 }");
     forward.cut_after(CUT_AFTER_BYTES);
     let mut run = rig.spawn_args_env(&[], &[]);
     let deadline = Instant::now() + Duration::from_secs(120);

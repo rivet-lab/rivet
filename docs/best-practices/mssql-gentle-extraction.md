@@ -22,8 +22,6 @@ exports:
     chunk_size: 50000         # ROW COUNT — bounds rivet's RAM. NOT chunk_size_memory_mb.
     parallel: 1               # sequential = gentlest to the source
     chunk_checkpoint: true    # resumable
-source:
-  environment: production     # Balanced profile: gentler batch/throttle/retry defaults
 ```
 
 The one rule that matters: **on SQL Server, set `chunk_size` (rows) explicitly;
@@ -43,9 +41,8 @@ rivet export is a quiet tenant:
 | `log_reuse_wait_desc` | **NOTHING** | rivet pins nothing back from log truncation |
 | Peak lock count | **3–4** | shared locks released as each chunk scans (READ COMMITTED) |
 
-The lever: **`environment: production`** (or `replica`). It selects the
-*Balanced* tuning profile — gentler batch/throttle/retry defaults.
-`environment: local` (the default for dev) does **not** throttle.
+The lever: **`parallel: 1`**. On SQL Server the other sessions feel the number of
+workers, not pauses or batch size ([measured](../reference/tuning.md#what-relieves-a-busy-source)).
 
 The OPT-2 back-pressure governor is a separate, explicit opt-in: it arms only
 when you set **`tuning.adaptive: true` and `parallel > 1`** (with `parallel: 1`
@@ -66,8 +63,7 @@ recovering (a field pool run lost 1h48m to it). That implementation is gone.
 
 The practical consequence: **the governor does not react to rivet's own tempdb
 spills.** If your export is the thing straining tempdb, the levers are
-`tuning.batch_size` and `tuning.max_batch_memory_mb` (and a smaller
-`chunk_size`), not `adaptive`.
+a smaller `chunk_size` and fewer `parallel` workers, not `adaptive`.
 
 > **Caveat — isolation.** rivet reads under SQL Server's default READ COMMITTED.
 > It does not downgrade to `NOLOCK` / snapshot isolation, so on a table under

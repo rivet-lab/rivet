@@ -379,7 +379,6 @@ fn build_plan_artifact(
             let plan_diagnostics = PlanDiagnostics {
                 verdict: diag.verdict.to_string(),
                 warnings,
-                recommended_profile: diag.recommended_profile.to_string(),
                 strategy_rationale,
             };
             let row_is_measured = diag
@@ -409,7 +408,6 @@ fn build_plan_artifact(
             let plan_diagnostics = PlanDiagnostics {
                 verdict: "unknown (preflight failed)".into(),
                 warnings,
-                recommended_profile: "balanced".into(),
                 strategy_rationale: "Strategy rationale unavailable — preflight diagnostics could \
                      not be collected for this export."
                     .into(),

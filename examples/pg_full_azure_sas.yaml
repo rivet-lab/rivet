@@ -32,9 +32,7 @@
 source:
   type: postgres
   url_env: DATABASE_URL
-  environment: production
   tuning:
-    profile: balanced
     batch_size: 10000
     throttle_ms: 50
 

@@ -1,5 +1,6 @@
 //! State-DB schema version and the SQLite / PostgreSQL migration ladders.
 
+use crate::config::dial::postgres::POSTGRES;
 use rusqlite::Connection;
 
 use crate::error::Result;
@@ -1126,6 +1127,7 @@ fn leases_unreadable(
 ) -> anyhow::Error {
     crate::error::coded_from(
         crate::error::codes::STATE_BACKEND_FAILED,
+        &POSTGRES,
         format!(
             "state: could not read the leases of `{at}` before migrating it to v{SCHEMA_VERSION} \
              ({said}). Nothing was migrated; the state is as the previous rivet left it."
@@ -1198,6 +1200,7 @@ fn copy_pg_state_before_migration(client: &mut postgres::Transaction<'_>, old: i
     let failed = |what: &str, e: &postgres::Error| {
         crate::error::coded_from(
             crate::error::codes::STATE_BACKUP_FAILED,
+            &POSTGRES,
             format!(
                 "state(pg): could not write a copy of the v{old} state into schema `{schema}` \
                  before migrating it to v{SCHEMA_VERSION} ({what}: {}). Nothing was migrated; \
@@ -1293,6 +1296,7 @@ fn get_current_version(conn: &Connection) -> i64 {
 fn step_failed(what: &str, e: rusqlite::Error) -> anyhow::Error {
     crate::error::coded_driver(
         crate::error::codes::STATE_BACKEND_FAILED,
+        &crate::error::NO_DRIVER,
         &format!("state: {what}"),
         e,
     )
@@ -3557,14 +3561,14 @@ mod tests {
         let mut dead = std::process::Command::new("true").spawn().unwrap();
         let dead_pid = dead.id();
         dead.wait().unwrap();
-        let here = load_lease::host_name();
+        let here = load_lease::Place::here();
         client
             .execute(
                 "INSERT INTO state_lease (lease_key, holder, expires_at) VALUES \
                  ('a.expired', 'elsewhere:7:1', now() - interval '1 second'), \
                  ('b.dead_here', $1, now() + interval '60 seconds'), \
                  ('c.live', 'elsewhere:4242:1', now() + interval '60 seconds')",
-                &[&format!("{here}:{dead_pid}:1")],
+                &[&here.holder(dead_pid, 1)],
             )
             .unwrap();
         let version = |c: &mut postgres::Client| -> i64 {

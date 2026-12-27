@@ -993,11 +993,39 @@ impl StateStore {
         )
     }
 
+    /// Clear the keyset resume point of a run recorded as a success: the process ended before it cleared the point, and a load may have taken that run id already.
+    fn release_a_finished_anchor(&self, key: &ProgressKey) -> Result<()> {
+        if seeded!("finished-run-continued", true, false) {
+            return Ok(());
+        }
+        let released = self.execute(
+            "UPDATE export_state SET resume_run_id = NULL, resume_owner = NULL \
+             WHERE export_name = ?1 AND prefix IN (?2, '') \
+             AND COALESCE(resume_owner, '') <> ?3 \
+             AND resume_run_id IN (SELECT run_id FROM run_status WHERE status = 'success')",
+            &[
+                key.export_name.as_str().into(),
+                key.source.as_str().into(),
+                CHUNKED.into(),
+            ],
+        )?;
+        if released > 0 {
+            log::warn!(target: "rivet::state::cursor",
+                "export '{}': the last run finished but was stopped before it cleared its resume \
+                 point; this run starts from the stored cursor, so it may export the last window \
+                 again",
+                key.export_name
+            );
+        }
+        Ok(())
+    }
+
     /// Claim the stored progress of `key`: refuse progress stored for another stream (relation, schema or rows).
     pub fn claim(&self, key: ProgressKey) -> Result<ProgressClaim<'_>> {
         let (export_name, scope, stream) = (&key.export_name, &key.source, &key.stream);
         self.adopt_respelled_source(export_name, scope)?;
         self.refuse_respelled_source(&key)?;
+        self.release_a_finished_anchor(&key)?;
         let StoredProgress {
             anchor,
             held,
@@ -1794,6 +1822,64 @@ mod tests {
             s.claim(as_mode("incremental", "pg/db")).is_ok(),
             "a cleared anchor leaves no owner behind"
         );
+    }
+
+    #[test]
+    fn a_claim_releases_the_anchor_of_a_finished_run_and_of_no_other() {
+        rivet_core::facade::test_stub::warn_log::install_warn_capture();
+        let warned = || {
+            rivet_core::facade::test_stub::warn_log::captured_warnings_mentioning(
+                "export 'orders': the last run finished",
+            )
+            .len()
+        };
+        for (scope, mode, status, kept) in [
+            ("pg/db", "keyset", Some("success"), false),
+            ("", "keyset", Some("success"), false),
+            ("pg/db", "keyset", Some("failed"), true),
+            ("pg/db", "keyset", Some("interrupted"), true),
+            ("pg/db", "keyset", Some("running"), true),
+            ("pg/db", "keyset", None, true),
+            ("pg/db", CHUNKED, Some("success"), true),
+        ] {
+            let s = store();
+            let started = "2026-01-01T00:00:00+00:00";
+            s.set_resume_run_id(&as_mode(mode, scope), "run_7").unwrap();
+            put(&s, "orders", scope, "100", "id", "orders_a").unwrap();
+            let others = [("items", "pg/db"), ("orders", "my/db")];
+            let others = if scope.is_empty() {
+                &others[..1]
+            } else {
+                &others
+            };
+            for (export, other) in others {
+                anchor(&s, export, other, "run_7", "orders_a").unwrap();
+            }
+            if let Some(status) = status {
+                s.begin_run("run_7", "orders", "out", started).unwrap();
+                if status != "running" {
+                    s.finish_run("run_7", status, started).unwrap();
+                }
+            }
+            let case = format!("{mode} run recorded {status:?} under '{scope}'");
+            let before = warned();
+            let claim = s.claim(as_mode(mode, "pg/db")).expect(&case);
+            assert_eq!(warned() - before, usize::from(!kept), "says so, {case}");
+            let anchored = claim.resume_run_id().unwrap();
+            assert_eq!(anchored.as_deref(), kept.then_some("run_7"), "{case}");
+            assert_eq!(
+                claim.cursor().unwrap().last_cursor_value.as_deref(),
+                Some("100"),
+                "the stored cursor stays, {case}"
+            );
+            let kept_by_others = "SELECT resume_run_id FROM export_state \
+                                  WHERE export_name = 'items' OR prefix = 'my/db'";
+            assert_eq!(
+                s.query(kept_by_others, &[], |r| r.opt_text(0)).unwrap(),
+                vec![Some("run_7".to_string()); others.len()],
+                "another export and another source keep theirs, {case}"
+            );
+        }
     }
 
     #[test]

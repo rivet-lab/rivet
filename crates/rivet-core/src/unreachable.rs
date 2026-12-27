@@ -1,6 +1,6 @@
 //! What a failed dial tells of its cause: the socket's kind and the TLS library's error, read once for drivers and HTTP clients alike.
 
-use crate::error::{ConnectCause, ConnectFailed, Said, Surface, retry};
+use crate::error::{ConnectCause, ConnectFailed, Driver, NO_DRIVER, Said, Surface, retry};
 use crate::url_text::host_port_span;
 
 /// The error of a dial of `url` by `from` that failed for `cause`: its code, its retry and its advice follow from the cause alone.
@@ -29,19 +29,23 @@ pub fn dial_failed(url: &str, kind: std::io::ErrorKind) -> anyhow::Error {
     connect_failed(
         Surface::State,
         url,
-        cause_by_wire(url, &met),
-        Said::by(&met),
+        cause_by_wire(&NO_DRIVER, url, &met),
+        Said::by(&NO_DRIVER, &met),
     )
 }
 
-/// The cause a driver's own error of its dial of `url` proves by the socket or the TLS library under it; [`ConnectCause::Other`] when neither tells.
-pub fn cause_by_wire(url: &str, err: &(dyn std::error::Error + 'static)) -> ConnectCause {
+/// The cause an error of `driver` met in its dial of `url` proves by the socket or the TLS library under it; [`ConnectCause::Other`] when neither tells.
+pub fn cause_by_wire(
+    driver: &Driver,
+    url: &str,
+    err: &(dyn std::error::Error + 'static),
+) -> ConnectCause {
     let links = || std::iter::successors(Some(err), |e| e.source());
     if links().any(is_tls_error) {
         return ConnectCause::TlsFailed;
     }
     links()
-        .find_map(retry::socket_kind)
+        .find_map(|e| retry::socket_kind(driver, e))
         .map_or(ConnectCause::Other, |kind| cause_of_socket(url, kind))
 }
 
@@ -89,7 +93,7 @@ pub fn describe_http_error(url: &str, surface: Surface, err: reqwest::Error) -> 
         std::iter::successors(std::error::Error::source(&err), |e| e.source()).any(is_hang_up);
     let cause = match hung_up {
         true => ConnectCause::TlsFailed,
-        false => cause_by_wire(url, &err),
+        false => cause_by_wire(&NO_DRIVER, url, &err),
     };
     match cause {
         ConnectCause::Other => anyhow::Error::surfaced(unnamed, err),
@@ -99,7 +103,9 @@ pub fn describe_http_error(url: &str, surface: Surface, err: reqwest::Error) -> 
         | ConnectCause::PortClosed
         | ConnectCause::NoAnswer
         | ConnectCause::TlsFailed
-        | ConnectCause::ServerBusy => connect_failed(surface, url, cause, Said::by(&err)),
+        | ConnectCause::ServerBusy => {
+            connect_failed(surface, url, cause, Said::by(&NO_DRIVER, &err))
+        }
     }
 }
 
@@ -140,11 +146,18 @@ mod tests {
             (NOWHERE, ErrorKind::InvalidData, Other),
         ] {
             let failed = std::io::Error::new(kind, "TLS handshake: no such host");
-            assert_eq!(cause_by_wire(url, &failed), cause, "{kind:?} {url}");
+            assert_eq!(
+                cause_by_wire(&NO_DRIVER, url, &failed),
+                cause,
+                "{kind:?} {url}"
+            );
         }
         let tls = std::io::Error::other(rustls::Error::DecryptError);
-        assert_eq!(cause_by_wire(NOWHERE, &tls), ConnectCause::TlsFailed);
-        assert_eq!(cause_by_wire(NOWHERE, &std::fmt::Error), Other);
+        assert_eq!(
+            cause_by_wire(&NO_DRIVER, NOWHERE, &tls),
+            ConnectCause::TlsFailed
+        );
+        assert_eq!(cause_by_wire(&NO_DRIVER, NOWHERE, &std::fmt::Error), Other);
     }
 
     /// A server that answers a TLS hello in plaintext, or only hangs up on it, is a failed handshake: the warehouse refuses, and no retry is offered.
@@ -313,8 +326,9 @@ mod tests {
             "postgresql://u:p@nosuch-host.invalid/db",
         ] {
             let lookup = std::io::Error::other("the driver's own words");
-            let cause = cause_by_wire(url, &lookup);
-            let msg = connect_failed(Surface::State, url, cause, Said::by(&lookup)).to_string();
+            let cause = cause_by_wire(&NO_DRIVER, url, &lookup);
+            let msg = connect_failed(Surface::State, url, cause, Said::by(&NO_DRIVER, &lookup))
+                .to_string();
             assert!(
                 msg.starts_with("cannot resolve host `nosuch-host.invalid` — "),
                 "{url}: {msg}"
@@ -334,8 +348,8 @@ mod tests {
             (ErrorKind::TimedOut, "connection timed out"),
         ] {
             let failed = std::io::Error::new(kind, words);
-            let cause = cause_by_wire(url, &failed);
-            let typed = connect_failed(Surface::State, url, cause, Said::by(&failed));
+            let cause = cause_by_wire(&NO_DRIVER, url, &failed);
+            let typed = connect_failed(Surface::State, url, cause, Said::by(&NO_DRIVER, &failed));
             assert_eq!(classify_error(&typed), TRANSIENT_RECONNECT, "{words}");
             let untyped = connect_failed(Surface::State, url, ConnectCause::Other, said(words));
             assert_eq!(classify_error(&untyped), PERMANENT, "{words}");

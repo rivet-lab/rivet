@@ -8,7 +8,7 @@ use crate::config::capability::{EngineCapabilities as _, url_form};
 use crate::config::gcp_secret;
 use crate::config::resolve::resolve_env_vars;
 use crate::secret::Secret;
-use crate::tuning::{TuningConfig, TuningProfile};
+use crate::tuning::TuningConfig;
 use crate::url_text::{CredentialsEnd, USERINFO, credentials_end};
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, Clone)]
@@ -37,20 +37,9 @@ pub struct SourceConfig {
     pub password_secret: Option<String>,
     pub database: Option<String>,
 
-    /// Operational profile of the source database.
-    ///
-    /// Selects the **default** tuning profile when none is explicitly set in
-    /// `source.tuning.profile` or `export.tuning.profile`:
-    ///
-    /// | `environment`           | default profile |
-    /// |-------------------------|------------------|
-    /// | `production` (default)  | `balanced` (50 ms throttle, 10 k batch, retries) |
-    /// | `replica`               | `balanced` |
-    /// | `local`                 | `fast` (no throttle, 50 k batch — saves ~30% wall on localhost) |
-    ///
-    /// Explicit `tuning.profile:` always wins over this hint.
-    #[serde(default)]
-    pub environment: Option<SourceEnvironment>,
+    #[schemars(skip)]
+    #[serde(default, skip_serializing)]
+    pub environment: Option<crate::tuning::OlderEnvironment>,
 
     #[serde(default)]
     pub tuning: Option<TuningConfig>,
@@ -188,32 +177,6 @@ pub enum MongoReadConcern {
     /// `snapshot` — a consistent point-in-time read for the whole cursor
     /// (MongoDB 5.0+ replica set only).
     Snapshot,
-}
-
-/// Operational environment of the source database — drives the default tuning
-/// profile when none is explicitly set. Opt-in: existing configs without
-/// `environment:` continue to use `balanced` as today.
-#[derive(Debug, Deserialize, Serialize, JsonSchema, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum SourceEnvironment {
-    /// Localhost / Docker compose / read-only container — no throttle by default
-    /// (compiles to `fast` profile defaults). Use when DB load is not a concern.
-    Local,
-    /// Read replica — `balanced` default. Same throttle as production, but free
-    /// to dial up `tuning.batch_size`.
-    Replica,
-    /// Live production primary — `balanced` default. Bias toward source-safety.
-    Production,
-}
-
-impl SourceEnvironment {
-    /// Default tuning profile selected by this environment when the user has not set `tuning.profile:` explicitly.
-    pub fn default_profile(self) -> TuningProfile {
-        match self {
-            SourceEnvironment::Local => TuningProfile::Fast,
-            SourceEnvironment::Replica | SourceEnvironment::Production => TuningProfile::Balanced,
-        }
-    }
 }
 
 /// Transport security for the source database connection.

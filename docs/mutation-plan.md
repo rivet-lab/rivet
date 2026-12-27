@@ -64,8 +64,6 @@ Narrow live filters for Tier 3 (mutate X → run only its guards):
    rather than paying a second build.
 2. **Nightly: removed 2026-08-17.** The rotation over Tier 0-2 hit the job's
    time ceiling and reported `cancelled` (see the note in `nightly-live.yml`).
-   `docs/mutants-baseline.txt` stays as the record of the misses it
-   adjudicated; no job reads it.
 3. **Weekly (devbox).** One Tier-3 module against its narrow live filter.
 
 ## Why mutants survive — the degenerate-fixture rule

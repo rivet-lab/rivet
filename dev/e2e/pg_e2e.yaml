@@ -4,8 +4,6 @@ source:
   # (docker-compose `postgres` on 5432, or `postgres-12/13/14/15` on 5412/…/5415
   # under the `legacy` profile). `python3 -m dev.pytools.e2e` sets a default if unset.
   url_env: RIVET_PG_URL
-  tuning:
-    profile: fast
 
 exports:
   # --- Full mode: CSV + Parquet ---

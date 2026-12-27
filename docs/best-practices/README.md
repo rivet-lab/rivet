@@ -12,11 +12,11 @@ runner, over the whole run. See [quality-checks.md](quality-checks.md).
 
 | Guide | What it covers |
 |---|---|
-| [Resource-aware extraction](resource-aware-extraction.md) | Memory budgets, batch cap policies (`warn`/`fail`/`auto_shrink`), RSS formula |
+| [Resource-aware extraction](resource-aware-extraction.md) | What holds memory during an export, which setting bounds it, RSS formula |
 | [Parquet tuning](parquet-tuning.md) | Row group strategies, target sizes, downstream read implications |
 | [Compression profiles](compression-profiles.md) | Profile-to-codec mapping, CPU/size trade-offs, when to use each |
 | [Quality checks](quality-checks.md) | Row count gates, null ratio, uniqueness tracking, `unique_max_entries` cap |
-| [Low-memory runners](low-memory-runners.md) | Settings for 512 MB–4 GB hosts; `auto_shrink` guarantees and caveats |
+| [Low-memory runners](low-memory-runners.md) | Settings for 512 MB–4 GB hosts, with measured memory |
 | [Gentle SQL Server extraction](mssql-gentle-extraction.md) | Easy on the source DB *and* the worker; why `chunk_size` (not `chunk_size_memory_mb`) on MSSQL — config: [`rivet_mssql_gentle.yaml`](rivet_mssql_gentle.yaml) |
 | [Recovery and resume](recovery-and-resume.md) | `--resume` semantics, crash recovery, state inspection |
 | [Benchmark methodology](benchmark-methodology.md) | How to run E2E and Criterion benchmarks, interpret results, compare versions |
@@ -29,8 +29,6 @@ runner, over the whole run. See [quality-checks.md](quality-checks.md).
 source:
   type: postgres
   url_env: DATABASE_URL
-  tuning:
-    profile: balanced
 
 exports:
   - name: orders
@@ -49,18 +47,13 @@ exports:
       row_count_min: 1
       unique_columns: [id]
       unique_max_entries: 1000000
-    tuning:
-      max_batch_memory_mb: 256
-      on_batch_memory_exceeded: warn
 ```
 
 ### Low-memory runner (≤ 512 MB RAM)
 
 ```yaml
 tuning:
-  profile: safe
-  max_batch_memory_mb: 64
-  on_batch_memory_exceeded: auto_shrink
+  batch_size_memory_mb: 8
 parquet:
   row_group_strategy: auto
   target_row_group_mb: 32
@@ -71,9 +64,6 @@ compression_profile: fast
 ### CI strict mode
 
 ```yaml
-tuning:
-  max_batch_memory_mb: 128
-  on_batch_memory_exceeded: fail
 quality:
   row_count_min: 100
   unique_columns: [id]

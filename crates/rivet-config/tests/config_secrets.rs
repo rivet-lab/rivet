@@ -157,22 +157,22 @@ const MAIN_ARTIFACT_SOURCES: &[(&str, bool, &str)] = &[
     (
         "  type: postgres\n  url: \"postgresql://rivet:TOP_SECRET_DO_NOT_LEAK_42@db.example.com:5432/prod?sslmode=require&token=QUERY_TOKEN_42\"\n",
         true,
-        r#"{"type":"postgres","url":"postgresql://REDACTED@db.example.com:5432/prod?sslmode=require&token=***","url_env":null,"url_file":null,"host":null,"port":null,"user":null,"password":null,"password_env":null,"database":null,"environment":null,"tuning":null,"tls":null,"mongo":null}"#,
+        r#"{"type":"postgres","url":"postgresql://REDACTED@db.example.com:5432/prod?sslmode=require&token=***","url_env":null,"url_file":null,"host":null,"port":null,"user":null,"password":null,"password_env":null,"database":null,"tuning":null,"tls":null,"mongo":null}"#,
     ),
     (
         "  type: postgres\n  host: db.example.com\n  user: rivet\n  password: \"TOP_SECRET_DO_NOT_LEAK_42\"\n  database: prod\n",
         true,
-        r#"{"type":"postgres","url":null,"url_env":null,"url_file":null,"host":"db.example.com","port":null,"user":"rivet","password":null,"password_env":null,"database":"prod","environment":null,"tuning":null,"tls":null,"mongo":null}"#,
+        r#"{"type":"postgres","url":null,"url_env":null,"url_file":null,"host":"db.example.com","port":null,"user":"rivet","password":null,"password_env":null,"database":"prod","tuning":null,"tls":null,"mongo":null}"#,
     ),
     (
         "  type: mysql\n  url: \"mysql://db.example.com:3306/prod\"\n",
         false,
-        r#"{"type":"mysql","url":"mysql://db.example.com:3306/prod","url_env":null,"url_file":null,"host":null,"port":null,"user":null,"password":null,"password_env":null,"database":null,"environment":null,"tuning":null,"tls":null,"mongo":null}"#,
+        r#"{"type":"mysql","url":"mysql://db.example.com:3306/prod","url_env":null,"url_file":null,"host":null,"port":null,"user":null,"password":null,"password_env":null,"database":null,"tuning":null,"tls":null,"mongo":null}"#,
     ),
     (
         "  type: mssql\n  url: \"sqlserver://h;user=sa;password=p@TOP_SECRET_DO_NOT_LEAK_42;database=d\"\n",
         true,
-        r#"{"type":"mssql","url":"sqlserver://h;user=sa;password=***;database=d","url_env":null,"url_file":null,"host":null,"port":null,"user":null,"password":null,"password_env":null,"database":null,"environment":null,"tuning":null,"tls":null,"mongo":null}"#,
+        r#"{"type":"mssql","url":"sqlserver://h;user=sa;password=***;database=d","url_env":null,"url_file":null,"host":null,"port":null,"user":null,"password":null,"password_env":null,"database":null,"tuning":null,"tls":null,"mongo":null}"#,
     ),
 ];
 

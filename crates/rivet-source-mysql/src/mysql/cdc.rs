@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 use crate::error::codes;
+use crate::mysql::errors::{MYSQL, My as _};
 use anyhow::OrCode as _;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -900,7 +901,7 @@ impl MysqlChangeStream {
         use mysql::prelude::Queryable;
         let m =
             Self::row_metadata_or_legacy(conn.query_first("SELECT @@global.binlog_row_metadata"))
-                .or_code(&codes::SOURCE_QUERY_FAILED)?;
+                .my()?;
         if let Some(why) = Self::row_metadata_refusal(m.as_deref()) {
             crate::rivet_bail!(crate::error::codes::SOURCE_CDC_PREREQUISITE, "{why}");
         }
@@ -1250,6 +1251,7 @@ impl MysqlChangeStream {
         .map_err(|e| {
             crate::error::coded_driver(
                 crate::error::codes::SOURCE_QUERY_FAILED,
+                &MYSQL,
                 "mysql cdc: raising net_write_timeout on the binlog connection",
                 e,
             )
@@ -1292,7 +1294,7 @@ impl MysqlChangeStream {
     fn keeps_utc(conn: &mut mysql::Conn) -> Result<bool> {
         let zones: Option<(String, String)> = conn
             .query_first("SELECT @@global.time_zone, @@global.system_time_zone")
-            .or_code(&codes::SOURCE_QUERY_FAILED)?;
+            .my()?;
         Ok(zones.is_some_and(|(zone, system)| {
             let of = if zone == "SYSTEM" { system } else { zone };
             ["UTC", "Etc/UTC", "+00:00"].contains(&of.as_str())
@@ -1306,6 +1308,7 @@ impl MysqlChangeStream {
             .map_err(|e| {
                 crate::error::coded_driver(
                     crate::error::codes::SOURCE_QUERY_FAILED,
+                    &MYSQL,
                     "mysql cdc: reading lower_case_table_names",
                     e,
                 )
@@ -1323,18 +1326,15 @@ impl MysqlChangeStream {
     fn server_identity(c: &mut mysql::Conn) -> Result<(String, String)> {
         use mysql::prelude::Queryable;
         crate::test_hook::maybe_fail_at("mysql_identity_query")?;
-        let uuid: String = c
-            .query_first("SELECT @@server_uuid")
-            .or_code(&codes::SOURCE_QUERY_FAILED)?
-            .ok_or_else(|| {
-                crate::error::coded(
-                    crate::error::codes::SOURCE_CDC_PREREQUISITE,
-                    "mysql: server reported no @@server_uuid".to_string(),
-                )
-            })?;
+        let uuid: String = c.query_first("SELECT @@server_uuid").my()?.ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::SOURCE_CDC_PREREQUISITE,
+                "mysql: server reported no @@server_uuid".to_string(),
+            )
+        })?;
         let gtid: String = c
             .query_first("SELECT @@gtid_executed")
-            .or_code(&codes::SOURCE_QUERY_FAILED)?
+            .my()?
             .unwrap_or_default();
         Ok((uuid, gtid))
     }
@@ -1351,7 +1351,7 @@ impl MysqlChangeStream {
         }
         crate::test_hook::maybe_fail_at("mysql_gtid_subset_query")?;
         c.exec_first("SELECT GTID_SUBSET(?, ?)", (subset, superset))
-            .or_code(&codes::SOURCE_QUERY_FAILED)
+            .my()
     }
 
     /// The binlog event the server holds at the recorded commit's start in `file`, or the server's 1220 refusal to read one there.
@@ -1376,7 +1376,7 @@ impl MysqlChangeStream {
             }))),
             Err(mysql::Error::MySqlError(e)) if e.code == 1220 => Ok(Err(e.message)),
             Err(e) => Err(
-                anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e).context(format!(
+                anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e).context(format!(
                     "mysql cdc: reading the checkpoint's commit event at `{file}:{at}`"
                 )),
             ),
@@ -1458,9 +1458,7 @@ impl MysqlChangeStream {
         else {
             return Ok(());
         };
-        let logs: Vec<mysql::Row> = connect_conn(url, tls)?
-            .query("SHOW BINARY LOGS")
-            .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        let logs: Vec<mysql::Row> = connect_conn(url, tls)?.query("SHOW BINARY LOGS").my()?;
         let logs = logs.iter().filter_map(|r| Some((r.get(0)?, r.get(1)?)));
         let unread = unread_bytes(&logs.collect::<Vec<_>>(), &file, pos);
         if unread > UNREAD_LOOK {
@@ -2171,6 +2169,7 @@ fn answer_or_unknown<T>(read: mysql::Result<Option<T>>) -> Result<Option<T>> {
 fn unanswered(e: mysql::Error) -> anyhow::Error {
     crate::error::coded_driver(
         crate::error::codes::SOURCE_QUERY_FAILED,
+        &MYSQL,
         "mysql cdc: the server did not answer a question asked before the binlog is read",
         e,
     )
@@ -2209,7 +2208,7 @@ fn log_refusal(e: mysql::Error) -> anyhow::Error {
     if server_error_code(&e) == Some(PRIVILEGE_MISSING) {
         crate::source::cdc::log_unreadable("mysql", &e.to_string(), MYSQL_CDC_HINT)
     } else {
-        anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
+        anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e)
     }
 }
 
@@ -3079,7 +3078,7 @@ pub(super) fn binlog_read_error(e: mysql::Error, file: &str) -> anyhow::Error {
                 ),
             )
         }
-        _ => anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
+        _ => anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e),
     }
 }
 
@@ -5591,6 +5590,27 @@ mod tests {
         }
     }
 
+    /// The clock and the case rule are the server's own words, and a refused question is an error under a code.
+    #[test]
+    fn the_clock_and_the_case_rule_are_what_the_server_says() {
+        use crate::mysql::fake_server::scripted;
+        let conn = |url: String| crate::mysql::dial_conn(&url, None).unwrap();
+        let utc = |url| MysqlChangeStream::keeps_utc(&mut conn(url));
+        let folds = |url| MysqlChangeStream::folds_names_on(&mut conn(url));
+        assert!(utc(scripted(&[("system_time_zone", Ok(&["SYSTEM", "UTC"]))])).unwrap());
+        assert!(!utc(scripted(&[("system_time_zone", Ok(&["CET", "UTC"]))])).unwrap());
+        assert!(folds(scripted(&[("lower_case_table_names", Ok(&["1"]))])).unwrap());
+        assert!(!folds(scripted(&[("lower_case_table_names", Ok(&["0"]))])).unwrap());
+        let clock = utc(scripted(&[("system_time_zone", Err(PRIVILEGE_MISSING))]));
+        let case = folds(scripted(&[(
+            "lower_case_table_names",
+            Err(PRIVILEGE_MISSING),
+        )]));
+        for refused in [clock, case] {
+            crate::error::assert_coded(&refused.unwrap_err(), "RIVET_SOURCE_QUERY_FAILED", 1);
+        }
+    }
+
     /// The connection's own database is the server's answer, empty for a URL without one.
     #[test]
     fn the_own_database_is_what_the_server_says() {
@@ -7684,11 +7704,14 @@ mod engine_interface_tests {
     #[test]
     fn only_a_projecting_run_reads_a_denied_schema_read_as_moved_grants() {
         let denied = || {
-            anyhow::Error::uncoded(mysql::Error::MySqlError(mysql::MySqlError {
-                state: "42000".into(),
-                message: "SELECT command denied".into(),
-                code: 1143,
-            }))
+            anyhow::Error::uncoded_of(
+                &crate::mysql::errors::MYSQL,
+                mysql::Error::MySqlError(mysql::MySqlError {
+                    state: "42000".into(),
+                    message: "SELECT command denied".into(),
+                    code: 1143,
+                }),
+            )
         };
         assert!(grants_moved_mid_resolve(&[&MysqlEngine], true, &denied()));
         assert!(!grants_moved_mid_resolve(&[&MysqlEngine], false, &denied()));

@@ -3518,32 +3518,6 @@ fn a_stale_low_estimate_does_not_run_chunked_as_one_pass(kind: SourceType) {
     );
 }
 
-/// The chunking row `range_parallel_over_memory_threshold_ends` on the source `kind`: a threshold no process fits in slows a plain parallel chunked run, never stops it.
-fn a_parallel_chunked_run_over_its_memory_threshold_ends(kind: SourceType) {
-    let engine = sql(kind);
-    let (table, _guard) = keyed_table_with_stale_estimate(engine, "oc_memwait", ROWS, ROWS);
-    let rig = engine
-        .rig(&table)
-        .mode("chunked")
-        .source_line("tuning: { memory_threshold_mb: 1 }")
-        .export_line("chunk_size: 20")
-        .export_line("parallel: 2");
-    let run = rig
-        .run_with_envs_bounded(&[], std::time::Duration::from_secs(90))
-        .expect("the run waits without end for memory that nothing frees");
-    let said = text(&run);
-    assert!(run.status.success(), "the run delivers the table\n{said}");
-    assert!(
-        said.contains("memory threshold exceeded, waiting before chunk"),
-        "fixture: the run is over its threshold on the plain parallel runner\n{said}"
-    );
-    assert_eq!(
-        parquet_rows(&rig.out_dir()),
-        usize::try_from(ROWS).unwrap(),
-        "every row is delivered\n{said}"
-    );
-}
-
 /// An `(id, v)` table of `ids 1..=n` whose catalog estimate stays at the `analyzed` rows it was last analyzed over.
 fn keyed_table_with_stale_estimate(
     engine: SqlEngine,
@@ -4539,9 +4513,25 @@ fn a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable(kind: So
     }
 }
 
+/// A run killed after it was recorded a success and before it cleared its resume point is not continued: the next run has an id of its own, which `rivet load` has not taken, and delivers the rows `grow` added.
+fn a_finished_run_is_not_continued(rig: &Rig, grow: impl FnOnce()) {
+    rig.run_ok();
+    let state = StateDb::next_to_config(&rig.config_path());
+    let finished = state.put_back_the_resume_point(rig.export_name());
+    grow();
+    rig.run_ok();
+    assert_ne!(state.latest_run_id(rig.export_name()), finished);
+}
+
 /// The operator-contract row `cursor_write_fails` on the source `kind`.
 fn a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0(kind: SourceType) {
-    cursor_write_fails(sql(kind));
+    let engine = sql(kind);
+    cursor_write_fails(engine);
+    let (table, _guard) = id_v_table(engine, "oc_finished", ROWS);
+    let rig = KEYSET_INCREMENTAL
+        .iter()
+        .fold(engine.rig(&table).mode("chunked"), |r, l| r.export_line(l));
+    a_finished_run_is_not_continued(&rig, || insert_ids(engine, &table, ROWS + 1..=ROWS + 3));
 }
 
 /// The operator-contract row `cursor_column_case_code` on the source `kind`.
@@ -7536,6 +7526,7 @@ fn resume_mongo_cursor_delivers_the_delta() {
         };
         assert!(out.status.success(), "{entry} --resume: {}", text(&out));
     }
+    a_finished_run_is_not_continued(&rig, || m.append_objectid("t", 5));
 }
 
 /// A later run killed before it writes lifts nothing: a gone part of the delivered manifest stays refused under `run --resume` and `apply --resume`, twice.
@@ -8438,35 +8429,6 @@ fn a_stale_low_estimate_does_not_run_chunked_as_one_pass_mssql() {
 fn a_stale_low_estimate_does_not_run_chunked_as_one_pass_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_stale_low_estimate_does_not_run_chunked_as_one_pass(SourceType::Oracle)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_parallel_chunked_run_over_its_memory_threshold_ends_postgres() {
-    let _driven = Driven::stack(SourceType::Postgres);
-    a_parallel_chunked_run_over_its_memory_threshold_ends(SourceType::Postgres)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_parallel_chunked_run_over_its_memory_threshold_ends_mysql() {
-    let _driven = Driven::stack(SourceType::Mysql);
-    a_parallel_chunked_run_over_its_memory_threshold_ends(SourceType::Mysql)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_parallel_chunked_run_over_its_memory_threshold_ends_mssql() {
-    let _driven = Driven::stack(SourceType::Mssql);
-    a_parallel_chunked_run_over_its_memory_threshold_ends(SourceType::Mssql)
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_parallel_chunked_run_over_its_memory_threshold_ends_oracle() {
-    let _driven = Driven::stack(SourceType::Oracle);
-    a_parallel_chunked_run_over_its_memory_threshold_ends(SourceType::Oracle)
 }
 
 #[test]

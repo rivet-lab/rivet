@@ -154,8 +154,12 @@ fn unlisted(cfg: &str, e: postgres::Error) -> anyhow::Error {
             ),
         )
     } else {
-        anyhow::Error::surfaced(&crate::error::codes::SOURCE_QUERY_FAILED, e)
-            .context(format!("pg cdc: listing catalog matches for `{cfg}`"))
+        anyhow::Error::met(
+            &crate::error::codes::SOURCE_QUERY_FAILED,
+            &crate::config::dial::postgres::POSTGRES,
+            e,
+        )
+        .context(format!("pg cdc: listing catalog matches for `{cfg}`"))
     }
 }
 

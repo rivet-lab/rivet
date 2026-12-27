@@ -95,7 +95,7 @@ source:
   type: mysql
   url: "mysql://localhost/test"
   tuning:
-    profile: safe
+    throttle_ms: 5
     batch_size: 3000
 exports:
   - name: orders
@@ -107,7 +107,7 @@ exports:
 "#;
     let cfg = Config::from_yaml(yaml).unwrap();
     let tuning = cfg.source.tuning.as_ref().unwrap();
-    assert_eq!(tuning.profile, Some(crate::tuning::TuningProfile::Safe));
+    assert_eq!(tuning.throttle_ms, Some(5));
     assert_eq!(tuning.batch_size, Some(3000));
 }
 
@@ -118,7 +118,7 @@ source:
   type: postgres
   url: "postgresql://localhost/test"
   tuning:
-    profile: fast
+    throttle_ms: 5
     batch_size: 5000
 exports:
   - name: a
@@ -128,15 +128,11 @@ exports:
       type: local
       path: ./out
     tuning:
-      profile: balanced
+      throttle_ms: 6
 "#;
     let cfg = Config::from_yaml(yaml).unwrap();
-    let merged = crate::tuning::merge_tuning_config(
-        cfg.source.tuning.as_ref(),
-        cfg.exports[0].tuning.as_ref(),
-    )
-    .expect("merged");
-    assert_eq!(merged.profile, Some(crate::tuning::TuningProfile::Balanced));
+    let merged = cfg.tuning_of(&cfg.exports[0]).expect("merged");
+    assert_eq!(merged.throttle_ms, Some(6));
     assert_eq!(merged.batch_size, Some(5000));
 }
 
@@ -583,8 +579,84 @@ exports:
     .expect("environment: local should parse");
     assert!(matches!(
         cfg.source.environment,
-        Some(crate::config::SourceEnvironment::Local)
+        Some(crate::tuning::OlderEnvironment::Local)
     ));
+}
+
+/// A config of an older rivet still parses: an export's profile wins over the source's, which wins over the environment, and each key is named once with what to write.
+#[test]
+fn a_config_of_an_older_rivet_is_read_in_todays_settings() {
+    let cfg = Config::from_yaml(
+        r#"
+source:
+  type: postgres
+  url: "postgresql://localhost/test"
+  environment: local
+  tuning: {max_batch_memory_mb: 16, min_parallel: 2}
+exports:
+  - {name: a, query: "SELECT 1", format: csv, destination: {type: local, path: ./a}}
+  - {name: b, query: "SELECT 1", format: csv, tuning: {profile: safe}, destination: {type: local, path: ./b}}
+"#,
+    )
+    .unwrap();
+    let read = |i: usize| {
+        let t = cfg.tuning_of(&cfg.exports[i]).unwrap();
+        (t.batch_size_memory_mb, t.statement_timeout_s, t.max_retries)
+    };
+    assert_eq!(read(0), (Some(16), Some(0), Some(1)));
+    assert_eq!(read(1), (None, None, None));
+    assert_eq!(
+        cfg.tuning_of(&cfg.exports[1]).unwrap().batch_size,
+        Some(2000)
+    );
+    let lines = cfg.older_settings();
+    let named: Vec<&str> = lines.iter().map(|l| l.split('`').nth(1).unwrap()).collect();
+    assert_eq!(
+        named,
+        [
+            "tuning.max_batch_memory_mb: 16",
+            "source.environment: local",
+            "tuning.min_parallel",
+            "tuning.profile: safe",
+            "tuning.max_batch_memory_mb: 16",
+        ]
+    );
+}
+
+/// Reading a config of an older rivet warns about each removed key, and reading one of today warns about nothing.
+#[test]
+fn a_removed_tuning_key_is_warned_about_when_the_config_is_read() {
+    rivet_core::facade::test_stub::warn_log::install_warn_capture();
+    for (tuning, told) in [("batch_size: 10", 0), ("profile: fast", 1)] {
+        Config::from_yaml(&format!(
+            "source: {{type: postgres, url: 'postgresql://h/d', tuning: {{{tuning}}}}}\nexports:\n  \
+             - {{name: a, table: t, format: csv, destination: {{type: local, path: ./a}}}}\n"
+        ))
+        .unwrap();
+        let lines = rivet_core::facade::test_stub::warn_log::captured_warnings_mentioning(
+            "is an older setting",
+        );
+        assert_eq!(lines.len(), told, "{tuning}: {lines:?}");
+    }
+}
+
+/// The older batch limit was the size of a batch on MongoDB alone, so only there may it be more than today's default.
+#[test]
+fn an_older_batch_limit_sizes_the_batches_of_mongodb_alone() {
+    for (source, budget) in [
+        ("mongo, url: 'mongodb://h/d'", Some(256)),
+        ("postgres, url: 'postgresql://h/d'", None),
+        ("mysql, url: 'mysql://h/d'", None),
+        ("mssql, url: 'sqlserver://h/d'", None),
+    ] {
+        let cfg = Config::from_yaml(&format!(
+            "source: {{type: {source}, tuning: {{max_batch_memory_mb: 256}}}}\nexports:\n  - \
+             {{name: a, table: s.t, format: csv, destination: {{type: local, path: ./a}}}}\n"
+        ))
+        .unwrap();
+        let read = cfg.tuning_of(&cfg.exports[0]).unwrap();
+        assert_eq!(read.batch_size_memory_mb, budget, "{source}");
+    }
 }
 
 #[test]

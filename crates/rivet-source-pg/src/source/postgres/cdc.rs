@@ -1,6 +1,7 @@
 //! PostgreSQL CDC adapter — logical replication slot → canonical [`cdc::ChangeEvent`].
 #![allow(dead_code)]
 
+use crate::config::dial::postgres::{POSTGRES, Pg as _};
 use crate::error::codes;
 use anyhow::OrCode as _;
 use std::collections::HashMap;
@@ -273,7 +274,7 @@ pub(crate) fn slot_exists_on(client: &mut Client, slot: &str) -> Result<bool> {
             "SELECT EXISTS(SELECT 1 FROM pg_replication_slots WHERE slot_name = $1)",
             &[&slot],
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?
+        .pg()?
         .get(0))
 }
 
@@ -313,9 +314,7 @@ pub(crate) trait CatalogRows {
 
 impl CatalogRows for Client {
     fn text_rows(&mut self, sql: &str, arg: &str) -> Result<Vec<Vec<Option<String>>>> {
-        let rows = self
-            .query(sql, &[&arg])
-            .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        let rows = self.query(sql, &[&arg]).pg()?;
         Ok(rows
             .iter()
             .map(|r| {
@@ -381,7 +380,7 @@ pub fn drop_slot(url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<()> {
         |e| log::debug!(target: "rivet::source::postgres::cdc", "pg cdc: slot '{slot}' not dropped yet: {e}"),
         || std::thread::sleep(std::time::Duration::from_millis(200)),
     )
-    .or_code(&codes::SOURCE_QUERY_FAILED)?;
+    .pg()?;
     pgoutput_stream::drop_publications(&mut client, slot);
     Ok(())
 }
@@ -626,6 +625,7 @@ impl PgChangeStream {
         .map_err(|e: postgres::Error| {
             crate::error::coded_driver(
                 crate::error::codes::SOURCE_QUERY_FAILED,
+                &POSTGRES,
                 "pg cdc: reading the replica identity of the captured tables",
                 e,
             )
@@ -675,7 +675,7 @@ impl PgChangeStream {
                      GROUP BY c.relkind, c.relpersistence, n.nspname, c.relname, c.oid",
                     &[&cfg.as_str(), &rs, &rt],
                 )
-                .or_code(&codes::SOURCE_QUERY_FAILED).with_context(|| {
+                .pg().with_context(|| {
                     format!("pg cdc: reading pg_class to check that `{cfg}` is routable")
                 })?
             else {
@@ -736,13 +736,10 @@ impl PgChangeStream {
         names: &mut TableNames,
         probe: Probe<'_>,
     ) -> Result<()> {
-        let wal_level: String = client
-            .query_one("SHOW wal_level", &[])
-            .or_code(&codes::SOURCE_QUERY_FAILED)?
-            .get(0);
+        let wal_level: String = client.query_one("SHOW wal_level", &[]).pg()?.get(0);
         let in_recovery: bool = client
             .query_one("SELECT pg_is_in_recovery()", &[])
-            .or_code(&codes::SOURCE_QUERY_FAILED)?
+            .pg()?
             .get(0);
         if let Some(why) = server_refusal(&wal_level, mode.is_bounded(), in_recovery) {
             crate::rivet_bail!(crate::error::codes::SOURCE_CDC_PREREQUISITE, "{why}");
@@ -803,7 +800,7 @@ impl PgChangeStream {
             client.batch_execute(
                 "SET datestyle = 'ISO, MDY'; SET bytea_output = 'hex'; SET intervalstyle = 'postgres'; \
                  SET extra_float_digits = 3; SET TimeZone = 'UTC';",
-            ).or_code(&codes::SOURCE_QUERY_FAILED)?;
+            ).pg()?;
         }
         if seeded!("cdc-anchor-written-before-the-refusal", false, true) {
             Self::refuse_unmet_prerequisites_on(
@@ -861,7 +858,7 @@ impl PgChangeStream {
             use anyhow::Context as _;
             let lsn: String = client
                 .query_one("SELECT pg_current_wal_lsn()::pg_catalog.text", &[])
-                .or_code(&codes::SOURCE_QUERY_FAILED)
+                .pg()
                 .context(
                     "bounded (until_current) CDC pins its ceiling with pg_current_wal_lsn(), \
                      which is unavailable during recovery — on a standby, stream continuously \
@@ -952,7 +949,7 @@ impl PgChangeStream {
                 &[&self.slot.name, &self.slot.batch_limit],
             )
         })
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .pg()?;
         self.refuse_grants_moved()?;
         let n_rows = rows.len();
         let mut tx = TxBuffer::new(&TX_TERMS, self.spill_dir.clone());
@@ -1337,7 +1334,7 @@ impl PgChangeStream {
                 &format!("SELECT pg_replication_slot_advance($1, '{lsn}'::pg_catalog.pg_lsn)"),
                 &[&self.slot.name],
             )
-            .or_code(&codes::SOURCE_QUERY_FAILED)?;
+            .pg()?;
         self.window.exhausted = false;
         Ok(())
     }
@@ -1438,7 +1435,7 @@ fn open_verdict_of(
         .query_one(
             "SELECT confirmed_flush_lsn::pg_catalog.text FROM pg_replication_slots WHERE slot_name = $1",
             &[&slot],
-        ).or_code(&codes::SOURCE_QUERY_FAILED)?
+        ).pg()?
         .get(0);
     match open_verdict(slot, &saved, own, confirmed.as_deref()) {
         OpenVerdict::Refuse(why) => Err(crate::source::cdc::checkpoint_identity::log_gap(why)),
@@ -2486,7 +2483,7 @@ fn read_untouched_base(
     let rows = crate::connect::postgres::read_pinned_qualified(client, |c| {
         c.query(UNTOUCHED_TYPES_SQL, &[&slot, &names])
     })
-    .or_code(&codes::SOURCE_QUERY_FAILED)?;
+    .pg()?;
     let found: Vec<(String, Option<bool>)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
     Ok(untouched_base(names.len(), &found))
 }
@@ -2513,7 +2510,7 @@ fn read_written_names(
             &[&slot, &batch_limit],
         )
     })
-    .or_code(&codes::SOURCE_QUERY_FAILED)?;
+    .pg()?;
     let mut names = std::collections::HashSet::new();
     for r in &rows {
         let Some(line) = td_line::tokenize(r.get(0)) else {
@@ -2606,9 +2603,7 @@ fn read_column_types(
     schema: &str,
     table: &str,
 ) -> Result<HashMap<String, ColumnNow>> {
-    let rows = client
-        .query(COLUMN_TYPES_SQL, &[&schema, &table])
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+    let rows = client.query(COLUMN_TYPES_SQL, &[&schema, &table]).pg()?;
     Ok(rows
         .iter()
         .map(|r| {
@@ -2643,7 +2638,7 @@ fn run_types_query(
     );
     let rows = client
         .query(&*sql, &[&schemas, &relations, &all, &decided, &labels])
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .pg()?;
     Ok(rows
         .iter()
         .map(|r| ReachedType {
@@ -5976,6 +5971,48 @@ mod tests {
         let mut stream = stream_on(crate::connect::postgres::connect_client(&url, None).unwrap());
         let own = pg_retained_wal_warning("s", PG_RETAINED_WAL_FAIL_BYTES, true).unwrap();
         assert_eq!(stream.retention_warnings(), [own]);
+    }
+
+    /// Whether a slot is there is the server's answer; a refused question is an error, also for a slot with a checkpoint.
+    #[test]
+    fn a_slot_is_there_as_the_server_says_and_a_refused_question_is_an_error() {
+        use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server};
+        let asked = |answer| {
+            let (url, _queries) = answering_server(answer);
+            crate::connect::postgres::connect_client(&url, None).unwrap()
+        };
+        for there in [true, false] {
+            let mut client = asked(Answer::Scripted(vec![Script {
+                statement: "FROM pg_replication_slots",
+                params: vec![19],
+                columns: vec![16],
+                rows: vec![vec![Some(vec![u8::from(there)])]],
+            }]));
+            assert_eq!(slot_exists_on(&mut client, "s").unwrap(), there);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let checkpoint = dir.path().join("cp.json");
+        std::fs::write(&checkpoint, r#"{"lsn":"0/10"}"#).unwrap();
+        let mut client = asked(Answer::Error("42501"));
+        let exists = slot_exists_on(&mut client, "s").map(drop);
+        let opened = open_verdict_of(&mut client, "s", Some(&checkpoint)).map(drop);
+        for refused in [exists, opened] {
+            crate::error::assert_coded(&refused.unwrap_err(), "RIVET_SOURCE_QUERY_FAILED", 1);
+        }
+    }
+
+    /// A slot on a server that does not answer is not reported as dropped.
+    #[test]
+    fn a_slot_is_not_dropped_on_a_server_that_does_not_answer() {
+        let url = format!(
+            "postgresql://u@127.0.0.1:{}/d",
+            crate::test_stub::CLOSED_PORT
+        );
+        crate::error::assert_coded(
+            &drop_slot(&url, "s", None).unwrap_err(),
+            "RIVET_SOURCE_CONNECT_FAILED",
+            2,
+        );
     }
 
     /// A Postgres stream names no resolved identity and no drained frontier.
