@@ -2140,7 +2140,7 @@ fn source_column_widened(e: SqlEngine, loaded: Option<Loaded>) {
         "a refused load touches no warehouse object"
     );
     let remedy = said
-        .split_once("Widen it with `")
+        .split_once("widen it with `")
         .and_then(|(_, rest)| rest.split_once("` (not possible"))
         .unwrap_or_else(|| {
             panic!("the refusal prints the statement that widens the column:\n{said}")
@@ -2158,7 +2158,7 @@ fn source_column_widened(e: SqlEngine, loaded: Option<Loaded>) {
                 Then::Refuses(WIDENED),
                 |r| ok(r.cli(&["validate"])),
             ),
-            Remedy::new("Widen it with `ALTER TABLE", Then::DeliversTheSource, |r| {
+            Remedy::new("widen it with `ALTER TABLE", Then::DeliversTheSource, |r| {
                 assert_eq!(
                     w.fingerprint(r, &table),
                     before,
