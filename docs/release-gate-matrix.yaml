@@ -70,6 +70,13 @@ scenarios:
     mssql:    test
     mongo:    test
     oracle:   test
+  - id: blessed_flow_load
+    what: "the warehouse leg of the blessed flow, a devbox stage of its own: a fresh batch export to a real GCS bucket -> `rivet load` on the PostgreSQL state -> the BigQuery count against the source, `load_run` and `loaded_source_run` rows of this load, and the cell's dataset gone afterwards."
+    postgres: test
+    mysql:    test
+    mssql:    test
+    mongo:    test
+    oracle:   test
   - id: blessed_path
     what: "COMPLEMENTS docs/scenario-artifact-matrix.yaml, which owns the artifact/meta-DB half more deeply (14 lifecycle scenarios, all engines, canonical seed, chunk_run/chunk_task/load_run snapshots). What is added here and provably absent there: an INDEPENDENT oracle (that driver has zero duckdb calls — it compares rivet's records to rivet's files), the COMMAND CHAIN in one traversal: init -> doctor -> check -> plan -> apply -> validate, one cell per stage, asserting every artifact (config, plan.json, parquet, manifest.json, _SUCCESS, export_metrics/file_log/run_status) with DuckDB as the independent oracle for rows and file count. Per-stage coverage existed everywhere; no test drove three of the five subcommands in one body, and both defects found 2026-08-04 (apply's empty config path, CDC's unexpanded {date}) lived in that handoff gap."
     postgres: test
