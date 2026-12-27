@@ -319,11 +319,10 @@ pub(crate) fn temporal_outside(
 
 /// A value past a range end: a date as `2300-01-01`, a timestamp as `2300-01-01 00:00`.
 fn render_end(v: i64, unit: Unit) -> String {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match unit {
         Unit::Days => DateTime::from_timestamp(to_seconds(v, unit), 0)
             .map_or_else(|| v.to_string(), |t| t.format("%Y-%m-%d").to_string()),
-        unit => render(v, unit),
+        unit @ (Unit::Millis | Unit::Micros | Unit::Nanos | Unit::Plain) => render(v, unit),
     }
 }
 
@@ -415,11 +414,12 @@ fn months_since_epoch(secs: i64) -> i64 {
 
 /// `2026-09-01 10:00` for a time value, the plain number for a range one.
 fn render(v: i64, unit: Unit) -> String {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match unit {
         Unit::Plain => v.to_string(),
-        unit => DateTime::from_timestamp(to_seconds(v, unit), 0)
-            .map_or_else(|| v.to_string(), |t| t.format("%Y-%m-%d %H:%M").to_string()),
+        unit @ (Unit::Days | Unit::Millis | Unit::Micros | Unit::Nanos) => {
+            DateTime::from_timestamp(to_seconds(v, unit), 0)
+                .map_or_else(|| v.to_string(), |t| t.format("%Y-%m-%d %H:%M").to_string())
+        }
     }
 }
 

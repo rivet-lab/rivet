@@ -49,7 +49,6 @@ pub fn cdc_partition_rollover(
 fn rollover_of(
     spec: crate::config::load::PartitionSpec,
 ) -> Option<crate::plan::rollover::PartitionRollover> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match spec.form {
         crate::config::load::PartitionForm::Column {
             column,
@@ -59,7 +58,8 @@ fn rollover_of(
             granularity,
             cap: count_usize(crate::plan::rollover::MAX_PARTITIONS_PER_JOB),
         }),
-        _ => None,
+        crate::config::load::PartitionForm::Range { .. }
+        | crate::config::load::PartitionForm::Ingestion(_) => None,
     }
 }
 

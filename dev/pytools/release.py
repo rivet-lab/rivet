@@ -37,7 +37,7 @@ Preconditions the script enforces, in order (1-5 unchanged from the bash):
 
 11. `--halves` replaces 6 with the two halves of the gate (`dev/pytools/release_halves.py`): a clean, green,
    canonical `release-oracle-full-devbox` line of exactly HEAD in the gate record, and the hosted half of a finished, wholly
-   green run of `gate-hosted.yml` on main of this repository, each built from HEAD by its own binary, together running every
+   green run of `gate-hosted.yml` or `pre-release-gate.yml` on main of this repository, each built from HEAD by its own binary, together running every
    stage of the gate once. 7-9 are unchanged; `--graded-sha` is refused beside it.
 
 12. Every docs/gifs GIF shows the release binary's output (`dev/release_oracle/gifs.py`); a stale or unrecorded one refuses the tag with the re-render command.
@@ -107,7 +107,7 @@ Options:
   --satellite-record  The gate's logs directory holding <sha>/satellite-<profile>/verdict.json (default: $RIVET_GATE_LOGS_DIR or ~/wt/gate-logs)
   --graded-sha  Tag HEAD on the account of the gates of this earlier commit: HEAD must descend from it, differ from it only under harness paths, and build the byte-identical release binary
   --binary      The release binary built from HEAD for --graded-sha (default: target/release/rivet under $CARGO_TARGET_DIR); build it with RIVET_GIT_SHA set to the graded binary's stamp
-  --halves      Read the gate from its two halves (the devbox half in --gate-record, the hosted half from the latest gate-hosted run on main) instead of one release-oracle-full line; see dev/pytools/release_halves.py
+  --halves      Read the gate from its two halves (the devbox half in --gate-record, the hosted half from the latest gate-hosted or pre-release-gate run on main) instead of one release-oracle-full line; see dev/pytools/release_halves.py
   --hosted-record  With --halves, the directory holding the hosted half's verdict.json, run.json and jobs.json (default: fetched with `gh` from the latest run of that sha)
   --self-test   Check the gate-record precondition on fixtures; tags nothing
   -h, --help    Show this help"""
@@ -123,7 +123,7 @@ SATELLITE_PROFILES = ("linux", "mac")
 #: The configuration a full gate runs under: no bless mode, no tolerance override, both state backends graded.
 CANONICAL_CONFIG: dict = {"bless": [], "knobs": {}, "state": ["postgres", "sqlite"]}
 HALVES_HINT = ("a tag on two halves needs the devbox half in --gate-record (`python3 -m dev.release_oracle --with-seeded-recall --half devbox` on the devbox) "
-               "and the hosted half from a green `gate-hosted` run on main for this sha (dispatch it with sha=SHA); --hosted-record DIR reads it from a directory")
+               "and the hosted half from a green `pre-release-gate` or `gate-hosted` run on main for this sha (dispatch it with sha=SHA); --hosted-record DIR reads it from a directory")
 #: Path prefixes and files whose change cannot alter what ships beside the binary: harness, ledgers, tests, docs, changelog fragments.
 HARNESS_PREFIXES = ("dev/", "docs/", "tests/", "changelog.d/", ".githooks/")
 HARNESS_FILES = ("CHANGELOG.md", ".cargo/mutants.toml")

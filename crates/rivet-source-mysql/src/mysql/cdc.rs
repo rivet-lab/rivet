@@ -6996,6 +6996,36 @@ mod refusal_text_tests {
         assert!(unknown.ends_with(RECOVER), "{unknown}");
     }
 
+    /// A server that writes a compressed binlog, or one without column names, is refused at the open; the same server without them is not.
+    #[test]
+    fn a_compressed_or_nameless_binlog_is_refused_at_the_open() {
+        use crate::mysql::fake_server::{Reply, scripted};
+        const NO_PROXY: (&str, Reply) = ("PROXYSQL", Err(UNKNOWN_STATEMENT));
+        let dial = |url: &str| connect_conn(url, None).unwrap();
+        let code = |r: Result<()>| {
+            let e = r.unwrap_err();
+            crate::error::error_code(&e).map(str::to_string)
+        };
+        let bad = scripted(&[
+            NO_PROXY,
+            ("binlog_transaction_compression", Ok(&["1"])),
+            ("binlog_row_metadata", Ok(&["MINIMAL"])),
+        ]);
+        let good = scripted(&[
+            NO_PROXY,
+            ("binlog_transaction_compression", Ok(&["0"])),
+            ("binlog_row_metadata", Ok(&["FULL"])),
+        ]);
+        let want = Some("RIVET_SOURCE_CDC_PREREQUISITE".to_string());
+        for ask in [
+            refuse_compressed_binlog,
+            MysqlChangeStream::refuse_nameless_binlog,
+        ] {
+            assert_eq!(code(ask(&mut dial(&bad))), want);
+            ask(&mut dial(&good)).unwrap();
+        }
+    }
+
     /// The older statement is asked only of a server that does not know the newer one; a login without the right is refused, by the engine's question too.
     #[test]
     fn only_an_unknown_statement_falls_back_to_the_older_one() {

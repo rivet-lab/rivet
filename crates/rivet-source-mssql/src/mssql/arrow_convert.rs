@@ -540,7 +540,6 @@ fn resolve_catalog_type(
                 |scale| scale > 6
             )
     );
-    #[expect(clippy::wildcard_enum_match_arm)]
     match rivet {
         RivetType::Timestamp {
             unit: RivetTimeUnit::Microsecond,
@@ -554,7 +553,26 @@ fn resolve_catalog_type(
         } if finer_time && !overrides.contains_key(col_name) => RivetType::Time {
             unit: RivetTimeUnit::Nanosecond,
         },
-        other => other,
+        other @ (RivetType::Bool
+        | RivetType::Int16
+        | RivetType::Int32
+        | RivetType::Int64
+        | RivetType::UInt64
+        | RivetType::Float32
+        | RivetType::Float64
+        | RivetType::Decimal { .. }
+        | RivetType::Date
+        | RivetType::Time { .. }
+        | RivetType::Timestamp { .. }
+        | RivetType::String
+        | RivetType::Text
+        | RivetType::Binary
+        | RivetType::Json
+        | RivetType::Uuid
+        | RivetType::Enum
+        | RivetType::Interval
+        | RivetType::List { .. }
+        | RivetType::Unsupported { .. }) => other,
     }
 }
 
@@ -643,10 +661,27 @@ fn resolve_decimal(
     if overrides.contains_key(col_name) {
         return rivet;
     }
-    #[expect(clippy::wildcard_enum_match_arm)]
     let precision = match &rivet {
         RivetType::Decimal { precision, .. } => *precision,
-        _ => return rivet,
+        RivetType::Bool
+        | RivetType::Int16
+        | RivetType::Int32
+        | RivetType::Int64
+        | RivetType::UInt64
+        | RivetType::Float32
+        | RivetType::Float64
+        | RivetType::Date
+        | RivetType::Time { .. }
+        | RivetType::Timestamp { .. }
+        | RivetType::String
+        | RivetType::Text
+        | RivetType::Binary
+        | RivetType::Json
+        | RivetType::Uuid
+        | RivetType::Enum
+        | RivetType::Interval
+        | RivetType::List { .. }
+        | RivetType::Unsupported { .. } => return rivet,
     };
     #[expect(clippy::as_conversions)]
     if let Some(&(p, s)) = decimal_hints.and_then(|h| h.get(col_name)) {

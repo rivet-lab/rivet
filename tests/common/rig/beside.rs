@@ -19,6 +19,23 @@ pub enum Local {
     Destination,
 }
 
+/// Whether a write lock on the SQLite state `db` is free.
+fn sqlite_takes_a_write(db: &std::path::Path) -> bool {
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE;
+    rusqlite::Connection::open_with_flags(db, flags).is_ok_and(|c| {
+        c.busy_timeout(std::time::Duration::ZERO).is_ok()
+            && c.execute_batch("BEGIN IMMEDIATE; ROLLBACK").is_ok()
+    })
+}
+
+/// Whether no session of the Postgres state `url` has a transaction open.
+fn no_open_transaction(url: &str) -> bool {
+    let open = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND xact_start IS NOT NULL";
+    postgres::Client::connect(url, postgres::NoTls)
+        .and_then(|mut c| c.query_one(open, &[]))
+        .is_ok_and(|row| row.get::<_, i64>(0) == 0)
+}
+
 /// A run met while it was alive: how it ended, and what the cell did beside it.
 pub struct Met<T> {
     /// What the live run printed, and its exit.
@@ -361,17 +378,17 @@ impl Rig {
         self.beside(&[], ready, held, |_| false, |_, _| {})
     }
 
-    /// Hold the run `pid` at a moment it holds no write lock on the SQLite state beside this config.
+    /// Hold the run `pid` at a moment it is inside no write to its state: SQLite beside this config, or the Postgres backend under test.
     fn held_between_state_writes(&self, pid: u32) -> Held {
         let db = self.config_path().with_file_name(".rivet_state.db");
-        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE;
+        let url = crate::common::state::state_url_under_test();
         let t0 = std::time::Instant::now();
         loop {
             let held = Held::stop(pid);
-            let free = rusqlite::Connection::open_with_flags(&db, flags).is_ok_and(|c| {
-                c.busy_timeout(std::time::Duration::ZERO).is_ok()
-                    && c.execute_batch("BEGIN IMMEDIATE; ROLLBACK").is_ok()
-            });
+            let free = match &url {
+                Some(url) => no_open_transaction(url),
+                None => sqlite_takes_a_write(&db),
+            };
             if free {
                 return held;
             }
@@ -379,7 +396,7 @@ impl Rig {
             assert!(
                 t0.elapsed() < CEILING,
                 "fixture: the run's state {} was never free to write while it was held",
-                db.display()
+                url.map_or_else(|| db.display().to_string(), |_| "in Postgres".into())
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }

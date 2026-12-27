@@ -637,10 +637,16 @@ pub(crate) fn driver_of(err: &anyhow::Error) -> &'static Driver {
 /// The verdict a wrapper code kept of its cause, `None` for any other stop.
 pub(crate) fn kept_verdict(err: &anyhow::Error) -> Option<retry::RetryClass> {
     let coded = err.downcast_ref::<CodedError>()?;
-    #[expect(clippy::wildcard_enum_match_arm)]
     match coded.kind() {
         ErrorKind::Environment(Retry::ByCause) => coded.cause(),
-        _ => None,
+        ErrorKind::Usage
+        | ErrorKind::Environment(_)
+        | ErrorKind::Refusal
+        | ErrorKind::Busy
+        | ErrorKind::Transient
+        | ErrorKind::Integrity
+        | ErrorKind::Drift
+        | ErrorKind::Internal => None,
     }
 }
 
@@ -2339,6 +2345,13 @@ pub fn assert_coded(err: &anyhow::Error, code: &str, exit: i32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[should_panic(expected = "RIVET_LOAD_WAREHOUSE_AUTH_FAILED")]
+    fn an_error_of_another_code_fails_the_coded_helper() {
+        let err = crate::error::coded(crate::error::codes::LOAD_WAREHOUSE_AUTH_FAILED, "x");
+        crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+    }
+
     #[test]
     fn a_preclassified_exit_reads_as_its_class() {
         assert_eq!(

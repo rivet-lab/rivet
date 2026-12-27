@@ -78,14 +78,25 @@ impl OraKind {
 
     /// The server-side expression a column of this kind is fetched through, or `None` to fetch it as is.
     pub(super) fn projection(self, quoted: &str) -> Option<String> {
-        #[expect(clippy::wildcard_enum_match_arm)]
         Some(match self {
             Self::TimestampTz | Self::TimestampLtz => format!("SYS_EXTRACT_UTC({quoted})"),
             Self::Rowid => format!("ROWIDTOCHAR({quoted})"),
             Self::Json => format!("JSON_SERIALIZE({quoted} RETURNING CLOB)"),
             Self::Object => format!("XMLSERIALIZE(CONTENT {quoted} AS CLOB)"),
             Self::Vector => format!("FROM_VECTOR({quoted} RETURNING CLOB)"),
-            _ => return None,
+            Self::Number
+            | Self::BinaryFloat
+            | Self::BinaryDouble
+            | Self::Boolean
+            | Self::Date
+            | Self::Timestamp
+            | Self::IntervalDs
+            | Self::IntervalYm
+            | Self::Text
+            | Self::Clob
+            | Self::Blob
+            | Self::Raw
+            | Self::Other => return None,
         })
     }
 
