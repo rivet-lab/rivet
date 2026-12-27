@@ -21,8 +21,7 @@ pub(crate) fn cell_of(v: &mysql::Value) -> RivetValue {
         Value::NULL => RivetValue::Null,
         Value::Int(i) => RivetValue::Int(*i),
         Value::UInt(u) => RivetValue::UInt(*u),
-        #[expect(clippy::as_conversions)]
-        Value::Float(f) => RivetValue::Float(*f as f64),
+        Value::Float(f) => RivetValue::Float(f64::from(*f)),
         Value::Double(d) => RivetValue::Float(*d),
         Value::Date(y, mo, d, h, mi, s, us) => {
             let (y, mo, d) = (i32::from(*y), u32::from(*mo), u32::from(*d));
@@ -38,11 +37,9 @@ pub(crate) fn cell_of(v: &mysql::Value) -> RivetValue {
                 )
         }
         Value::Time(neg, days, h, mi, s, us) => {
-            #[expect(clippy::as_conversions)]
-            let micros =
-                ((*days as i64 * 86_400 + *h as i64 * 3_600 + *mi as i64 * 60 + *s as i64)
-                    * 1_000_000)
-                    + *us as i64;
+            let (days, h, mi) = (i64::from(*days), i64::from(*h), i64::from(*mi));
+            let seconds = days * 86_400 + h * 3_600 + mi * 60 + i64::from(*s);
+            let micros = seconds * 1_000_000 + i64::from(*us);
             RivetValue::TimeMicros(if *neg { -micros } else { micros })
         }
         Value::Bytes(b) => RivetValue::Bytes(b.clone()),
@@ -386,10 +383,8 @@ impl MysqlCellFix {
                 word.iter_mut().zip(b).for_each(|(d, s)| *d = *s);
                 set_labels(labels.map_err(label_refusal)?, u64::from_le_bytes(word))
             }
-            (MysqlCellFix::SetLabels(_), V::Int(i)) =>
-            {
-                #[expect(clippy::as_conversions)]
-                set_labels(labels.map_err(label_refusal)?, *i as u64)
+            (MysqlCellFix::SetLabels(_), V::Int(i)) => {
+                set_labels(labels.map_err(label_refusal)?, i.cast_unsigned())
             }
             (MysqlCellFix::SetLabels(_), V::UInt(u)) => {
                 set_labels(labels.map_err(label_refusal)?, *u)
@@ -414,16 +409,13 @@ impl MysqlCellFix {
         }
         let Some(listed) = &wire.labels else {
             let out = self.apply(v)?;
-            #[expect(clippy::wildcard_enum_match_arm)]
-            return match &out {
-                RivetValue::Bytes(b)
-                    if b.contains(&b'?')
-                        && seeded!("mysql-enum-unlisted-label-delivered", false, true) =>
-                {
-                    Err(unlisted_refusal(table, &wire.column))
-                }
-                _ => Ok(out),
-            };
+            if let RivetValue::Bytes(b) = &out
+                && b.contains(&b'?')
+                && seeded!("mysql-enum-unlisted-label-delivered", false, true)
+            {
+                return Err(unlisted_refusal(table, &wire.column));
+            }
+            return Ok(out);
         };
         self.apply_labels(Ok(listed), v)
     }
@@ -463,10 +455,8 @@ impl MysqlCellFix {
             (MysqlCellFix::BitBool, V::Bytes(b)) => V::Bool(b.iter().any(|x| *x != 0)),
             (MysqlCellFix::BitBool, V::Int(i)) => V::Bool(*i != 0),
             (MysqlCellFix::BitBool, V::UInt(u)) => V::Bool(*u != 0),
-            (MysqlCellFix::BitUint, V::Bytes(b)) if b.len() <= 8 =>
-            {
-                #[expect(clippy::as_conversions)]
-                V::UInt(b.iter().fold(0u64, |acc, x| (acc << 8) | *x as u64))
+            (MysqlCellFix::BitUint, V::Bytes(b)) if b.len() <= 8 => {
+                V::UInt(b.iter().fold(0u64, |acc, x| (acc << 8) | u64::from(*x)))
             }
             (MysqlCellFix::YearText, V::Bytes(b)) => {
                 let y = std::str::from_utf8(b)
@@ -477,8 +467,7 @@ impl MysqlCellFix {
             }
             (MysqlCellFix::MediumIntSign, V::Int(i)) if *i >= (1 << 23) => V::Int(*i - (1 << 24)),
             (MysqlCellFix::MediumIntSign, V::UInt(u)) => {
-                #[expect(clippy::as_conversions)]
-                let i = *u as i64;
+                let i = u.cast_signed();
                 V::Int(if i >= (1 << 23) { i - (1 << 24) } else { i })
             }
             (MysqlCellFix::EnumLabels(labels) | MysqlCellFix::SetLabels(labels), _) => {
@@ -574,9 +563,9 @@ fn enum_label(labels: &[String], idx: i64) -> Result<RivetValue, FixRefusal> {
     if idx <= 0 {
         return Ok(RivetValue::Bytes(Vec::new()));
     }
-    #[expect(clippy::as_conversions)]
+    let nth = usize::try_from(idx - 1).unwrap_or(usize::MAX);
     labels
-        .get(idx as usize - 1)
+        .get(nth)
         .map(|l| RivetValue::Bytes(l.clone().into_bytes()))
         .ok_or_else(|| label_refusal(format!("is past the column's {} ENUM labels", labels.len())))
 }
