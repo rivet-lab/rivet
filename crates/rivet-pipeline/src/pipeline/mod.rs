@@ -61,6 +61,7 @@ pub(crate) mod run;
 pub(crate) mod run_set;
 mod run_store;
 mod schema_drift;
+mod sessions;
 mod single;
 mod sink;
 mod slot_cmd;

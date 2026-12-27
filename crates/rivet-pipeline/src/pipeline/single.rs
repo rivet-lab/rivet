@@ -14,6 +14,7 @@ use crate::pipeline::mongo_parallel;
 use crate::pipeline::retry;
 use crate::pipeline::retry::{RetryClass, classify_error};
 use crate::pipeline::run_store;
+use crate::pipeline::sessions::RunSessions;
 use crate::pipeline::unit_driver;
 use crate::pipeline::unit_driver::runner_of;
 use crate::plan::ResolvedRunPlan;
@@ -21,7 +22,7 @@ use crate::source::{self, Source};
 use crate::state::StateStore;
 
 pub(crate) fn run_with_reconnect(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     state: &StateStore,
     progress: &crate::state::ProgressClaim<'_>,
     plan: &ResolvedRunPlan,
@@ -29,6 +30,7 @@ pub(crate) fn run_with_reconnect(
     config_path: &str,
     chunk_source: chunked::ChunkSource,
 ) -> Result<()> {
+    let engines = sessions.engines();
     let mut last_err: Option<anyhow::Error> = None;
     let before_first_attempt = summary.clone();
 
@@ -73,7 +75,11 @@ pub(crate) fn run_with_reconnect(
             std::thread::sleep(Duration::from_millis(backoff));
         }
 
-        let mut src = match engines.create_source(&plan.source) {
+        let opened = match attempt {
+            0 => sessions.open(&plan.source),
+            _ => engines.create_source(&plan.source),
+        };
+        let mut src = match opened {
             Ok(mut s) => {
                 if let (Some(collection), Some(incarnation)) = (
                     crate::sql::strip_select_star_from(&plan.base_query),
@@ -116,7 +122,10 @@ pub(crate) fn run_with_reconnect(
             config_path,
             chunk_source.clone(),
         ) {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                sessions.keep(src);
+                return Ok(());
+            }
             Err(e) => match decide_export_retry(
                 attempt,
                 plan.tuning.max_retries,

@@ -895,6 +895,13 @@ impl Source for MongoSource {
         self.query_scalar(sql)
     }
 
+    fn renew(&mut self, _ask: bool) -> bool {
+        self.started_as.clear();
+        self.confirmed.clear();
+        self.id_guard_checked.clear();
+        true
+    }
+
     fn replication_slot_exists(&mut self, _slot: &str) -> Result<bool> {
         crate::rivet_bail!(
             crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,

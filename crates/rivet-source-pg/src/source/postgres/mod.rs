@@ -136,7 +136,12 @@ pub struct PostgresSource {
     transaction_pooler: bool,
     /// The URL names no database, so the server opens the one named like the login.
     database_of_login: bool,
+    /// Whether the server hands a session's counters over when asked to, once it was asked.
+    tells_counters: Option<bool>,
 }
+
+/// Hands what this session read to the server's counters now, so the harm of an export is counted in its own window.
+const TELL_COUNTERS: &str = "SELECT pg_catalog.pg_stat_force_next_flush()";
 
 /// Whether `url` leaves the database to the login's name.
 fn names_no_database(url: &str) -> bool {
@@ -227,7 +232,19 @@ impl PostgresSource {
             limits: StatementLimits::default(),
             transaction_pooler,
             database_of_login: names_no_database(url),
+            tells_counters: None,
         })
+    }
+
+    /// Whether the server has [`TELL_COUNTERS`] (PostgreSQL 15); an older one tells what a session read only when it ends or by a timer.
+    fn tells_counters_on_request(&mut self) -> bool {
+        let known = self.tells_counters.or_else(|| {
+            publication::server_version_num(&mut self.client)
+                .ok()
+                .map(|v| v >= 150_000)
+        });
+        self.tells_counters = known;
+        known.unwrap_or(false)
     }
 
     /// Run `read` in a transaction of its own under the limits, or as it is when there are none.
@@ -1046,6 +1063,11 @@ impl crate::source::Source for PostgresSource {
     fn limit_statements(&mut self, limits: StatementLimits) -> Result<()> {
         self.limits = limits;
         Ok(())
+    }
+
+    fn renew(&mut self, _ask: bool) -> bool {
+        self.limits = StatementLimits::default();
+        self.tells_counters_on_request() && self.client.simple_query(TELL_COUNTERS).is_ok()
     }
 
     fn replication_slot_exists(&mut self, slot: &str) -> Result<bool> {

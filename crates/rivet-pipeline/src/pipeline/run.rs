@@ -11,6 +11,7 @@ use crate::pipeline::split;
 use crate::state::StateStore;
 
 use crate::pipeline::run_set::RunSet;
+use crate::pipeline::sessions::{RunSessions, tables_of};
 use crate::pipeline::summary::RunSummary;
 use crate::pipeline::{aggregate, finalize, ipc, job, parallel_children, parent_ui};
 
@@ -31,6 +32,8 @@ pub struct RunOptions<'a> {
     pub engines: crate::source::engine_interface::Engines,
     /// The quality measurements the units of a split export share.
     pub(crate) split_quality: Option<&'a crate::pipeline::quality_readback::SplitQuality>,
+    /// The source connections the exports of the run share; `None` gives each export its own.
+    pub(crate) sessions: Option<&'a crate::pipeline::sessions::RunSessions>,
 }
 
 impl RunOptions<'_> {
@@ -50,6 +53,7 @@ impl RunOptions<'_> {
             strict: false,
             engines,
             split_quality: None,
+            sessions: None,
         }
     }
 }
@@ -402,6 +406,7 @@ pub fn run(
         exports.len(),
         multi_export_concurrent(),
     );
+    let sessions = RunSessions::of_run(engines, tables_of(exports.iter().copied()));
     let opts = RunOptions {
         validate,
         reconcile,
@@ -412,6 +417,7 @@ pub fn run(
         strict,
         engines,
         split_quality: None,
+        sessions: Some(&sessions),
     };
 
     let name_floor = longest_name(&exports);
@@ -635,6 +641,11 @@ pub(crate) fn run_waves(
         log::warn!("apply: config '{config_path}' defines no exports");
         return Ok(());
     }
+    let sessions = RunSessions::of_run(engines, tables_of(&runnable));
+    let opts = RunOptions {
+        sessions: Some(&sessions),
+        ..opts
+    };
 
     let _render_flags = RenderFlags::set(compact_cards(false, total, parallel), None);
 
@@ -1504,11 +1515,15 @@ pub(crate) fn run_pool(
     let (run_harm, started_at) = RunHarmBracket::open(engines, &config.source);
     let collected: std::sync::Mutex<Vec<PoolOutcome>> =
         std::sync::Mutex::new(Vec::with_capacity(pending.len()));
+    let sessions = RunSessions::of_run(engines, tables_of(&effective));
     let worker = PoolWorker {
         config_path,
         config: &config,
         config_dir: &config_dir,
-        opts,
+        opts: RunOptions {
+            sessions: Some(&sessions),
+            ..opts
+        },
         split_quality: split_quality.as_ref(),
         resume,
         started_at,

@@ -1139,6 +1139,11 @@ impl crate::Source for MysqlSource {
 
     fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
 
+    fn renew(&mut self, _ask: bool) -> bool {
+        self.limit_statements(crate::tuning::StatementLimits::default())
+            .is_ok()
+    }
+
     fn replication_slot_exists(&mut self, _slot: &str) -> Result<bool> {
         crate::rivet_bail!(
             crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
