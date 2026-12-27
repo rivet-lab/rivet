@@ -563,6 +563,11 @@ impl<'a> Probe<'a> {
         }
     }
 
+    /// Whether a `SELECT` finding the names of `found` is all the probe of `table` would tell.
+    fn is_answered_by(&self, found: &HashSet<String>, table: &str) -> bool {
+        matches!(self, Self::Whole) && found.contains(table)
+    }
+
     /// The statement that describes `table`: every column, or only the ones the account may read.
     fn select_of(&self, client: &mut Client, table: &str) -> Result<String> {
         match self {
@@ -777,10 +782,9 @@ impl PgChangeStream {
             crate::rivet_bail!(crate::error::codes::SOURCE_CDC_PREREQUISITE, "{why}");
         }
         let found = Self::check_configured_tables_are_routable(client, configured_tables, names)?;
-        let whole = matches!(probe, Probe::Whole);
         for table in configured_tables {
             crate::source::cdc::validate_table_ident(table)?;
-            if whole && found.contains(table) {
+            if probe.is_answered_by(&found, table) {
                 continue;
             }
             let select = probe.select_of(client, table)?;
@@ -6007,15 +6011,118 @@ mod tests {
     /// A stream whose own slot pins WAL at the bar returns that slot's warning and nothing else.
     #[test]
     fn retention_warnings_name_the_streams_own_slot_pinning_wal() {
-        use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+        use crate::connect::postgres::wire_recorder::Script;
         use crate::source::cdc::ChangeStream;
         use crate::source::postgres::slot_retention::{
             PG_RETAINED_WAL_FAIL_BYTES, pg_retained_wal_warning,
         };
-        let (url, _queries) = answering_server(Answer::Slot(true, PG_RETAINED_WAL_FAIL_BYTES));
-        let mut stream = stream_on(crate::connect::postgres::connect_client(&url, None).unwrap());
+        use postgres::types::Type;
+        let retained = PG_RETAINED_WAL_FAIL_BYTES.to_be_bytes().to_vec();
+        let (mut stream, _queries) = scripted_stream(vec![
+            Script {
+                statement: "WHERE slot_name = $1",
+                params: vec![Type::NAME.oid()],
+                columns: vec![Type::BOOL.oid(), Type::INT8.oid()],
+                rows: vec![vec![Some(vec![1]), Some(retained)]],
+            },
+            Script {
+                statement: "WHERE NOT active",
+                params: vec![Type::NAME_ARRAY.oid()],
+                columns: vec![Type::NAME.oid(), Type::INT8.oid(), Type::TEXT.oid()],
+                rows: vec![],
+            },
+        ]);
         let own = pg_retained_wal_warning("s", PG_RETAINED_WAL_FAIL_BYTES, true).unwrap();
         assert_eq!(stream.retention_warnings(), [own]);
+    }
+
+    /// A table read whole needs no probe of its own once its name is found; one read by columns always does.
+    #[test]
+    fn only_a_found_table_read_whole_needs_no_probe() {
+        let found = HashSet::from(["t".to_string()]);
+        assert!(Probe::Whole.is_answered_by(&found, "t"));
+        assert!(!Probe::Whole.is_answered_by(&found, "gone"));
+        assert!(!Probe::Readable(None).is_answered_by(&found, "t"));
+    }
+
+    /// All configured tables are judged from one statement: a table no change of its own can come from is refused by name, and only a name a `SELECT` finds by is handed back as found.
+    #[test]
+    fn the_configured_tables_are_routed_in_one_statement() {
+        use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server, sent};
+        use postgres::types::{ToSql, Type};
+        let array = |names: &[&str]| {
+            let mut out = postgres_types::private::BytesMut::new();
+            names.to_sql(&Type::TEXT_ARRAY, &mut out).unwrap();
+            Some(out.to_vec())
+        };
+        let text = |s: &str| Some(s.as_bytes().to_vec());
+        let flag = |on: bool| Some(vec![u8::from(on)]);
+        let tables = ["t", "far", "gone"].map(String::from);
+        let routed = |kind: &str, persistence: &str, leaves: &[&str]| {
+            let listed = |name: &str, on: bool| {
+                let mut row: Vec<_> = [name, "public", name, "r", "p"].map(text).to_vec();
+                row.push(flag(on));
+                row
+            };
+            let of = |at: i64, name: &str, kind: &str, persistence: &str, on: bool| {
+                let at = Some(at.to_be_bytes().to_vec());
+                let mut row = vec![
+                    at,
+                    text(kind),
+                    text(persistence),
+                    text("public"),
+                    text(name),
+                ];
+                row.extend([array(leaves), array(leaves), flag(on)]);
+                row
+            };
+            let mut listing = vec![Type::TEXT.oid(); 5];
+            listing.push(Type::BOOL.oid());
+            let columns = [
+                Type::INT8,
+                Type::TEXT,
+                Type::TEXT,
+                Type::TEXT,
+                Type::TEXT,
+                Type::TEXT_ARRAY,
+                Type::TEXT_ARRAY,
+                Type::BOOL,
+            ];
+            let (url, queries) = answering_server(Answer::Scripted(vec![
+                Script {
+                    statement: "AS on_search_path",
+                    params: vec![Type::TEXT_ARRAY.oid(); 2],
+                    columns: listing,
+                    rows: vec![listed("t", true), listed("far", false)],
+                },
+                Script {
+                    statement: "AS t(cfg, sch, tab, at)",
+                    params: vec![Type::TEXT_ARRAY.oid(); 3],
+                    columns: columns.map(|t| t.oid()).to_vec(),
+                    rows: vec![
+                        of(1, "t", "r", "p", true),
+                        of(2, "far", kind, persistence, false),
+                    ],
+                },
+            ]));
+            let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+            let mut names = TableNames::quiet_of(&mut client, &tables);
+            let found = PgChangeStream::check_configured_tables_are_routable(
+                &mut client,
+                &tables,
+                &mut names,
+            );
+            drop(client);
+            (found, sent(queries).len())
+        };
+        let (found, asked) = routed("r", "p", &[]);
+        assert_eq!(found.unwrap(), HashSet::from(["t".to_string()]));
+        assert_eq!(asked, 2, "one listing of the names and one of the tables");
+        for (kind, persistence, leaves) in [("r", "u", &[][..]), ("p", "p", &["public.far_1"])] {
+            let refused = routed(kind, persistence, leaves).0.unwrap_err();
+            crate::error::assert_coded(&refused, "RIVET_SOURCE_CDC_TABLE_UNRESOLVED", 1);
+            assert!(refused.to_string().contains("far"), "{refused:#}");
+        }
     }
 
     /// Whether a slot is there is the server's answer; a refused question is an error, also for a slot with a checkpoint.

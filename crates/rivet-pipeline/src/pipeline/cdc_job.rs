@@ -869,7 +869,6 @@ fn run_cdc_inner(
     let now = chrono::Utc::now().to_rfc3339();
 
     if cdc.runs_until_stopped() {
-        let shape = config.source.source_type.continuous_shape();
         log::warn!(
             concat!(
                 "cdc: `until_current: false` opts into the continuous model, which on {:?} {}. ",
@@ -877,7 +876,7 @@ fn run_cdc_inner(
                 "to drain to the log end and exit.",
             ),
             config.source.source_type,
-            shape
+            config.source.source_type.continuous_shape()
         );
     }
 

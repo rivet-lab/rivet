@@ -152,3 +152,165 @@ fn mapped(columns: &[(&str, Type)], hints: &Hints) -> Result<Vec<TypeMapping>> {
     let one = |(name, t): &(&str, Type)| pg_type_mapping(name, t, &none, Some(hints));
     columns.iter().map(one).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server, sent};
+    use crate::source::catalog::Catalog as _;
+    use crate::source::cdc::ReadableColumns;
+    use crate::source::postgres::PostgresSource;
+
+    /// A type number no driver knows, as an enum of the server has.
+    const ENUM_OID: u32 = 99_999;
+
+    /// The row of a column: its table's number, its name, its place in the key, its type and its DECIMAL parameters.
+    type Listed = (i32, &'static str, Option<i32>, u32, Option<(i32, i32)>);
+
+    /// A cell as the catalog question answers it.
+    fn listed(&(at, name, in_key, type_oid, decimal): &Listed) -> Vec<Option<Vec<u8>>> {
+        let int4 = |n: i32| n.to_be_bytes().to_vec();
+        vec![
+            Some(int4(at)),
+            Some(name.into()),
+            Some(7i64.to_be_bytes().to_vec()),
+            Some(b"xmin".to_vec()),
+            Some(b"node".to_vec()),
+            in_key.map(int4),
+            Some(type_oid.to_be_bytes().to_vec()),
+            decimal.map(|(precision, _)| int4(precision)),
+            decimal.map(|(_, scale)| int4(scale)),
+        ]
+    }
+
+    /// What a source answers of `tables` whose columns the server lists as `rows`, and the statements it was sent after the dial; a read of a table is described as one `int4` column.
+    fn told(
+        tables: &[CapturedTable],
+        rows: &[Listed],
+    ) -> (Vec<Option<CapturedFacts>>, Vec<String>) {
+        let columns = [
+            Type::INT4,
+            Type::TEXT,
+            Type::INT8,
+            Type::TEXT,
+            Type::TEXT,
+            Type::INT4,
+            Type::OID,
+            Type::INT4,
+            Type::INT4,
+        ];
+        let (url, queries) = answering_server(Answer::Scripted(vec![
+            Script {
+                statement: "AS t(at, name)",
+                params: vec![Type::INT4_ARRAY.oid(), Type::TEXT_ARRAY.oid()],
+                columns: columns.map(|t| t.oid()).to_vec(),
+                rows: rows.iter().map(listed).collect(),
+            },
+            Script {
+                statement: "SELECT",
+                params: vec![],
+                columns: vec![Type::INT4.oid()],
+                rows: vec![],
+            },
+        ]));
+        let mut source = PostgresSource::connect(&url).unwrap();
+        let facts = source.captured_facts(tables).unwrap();
+        drop(source);
+        let mut asked = sent(queries);
+        asked.retain(|sql| sql.starts_with("SELECT") && !sql.contains("pg_backend_pid"));
+        (facts, asked)
+    }
+
+    /// `table` captured whole, or with the `readable` columns only.
+    fn captured(table: &str, readable: Option<&[&str]>) -> CapturedTable {
+        CapturedTable {
+            relation: table.into(),
+            readable: readable.map(|columns| ReadableColumns {
+                columns: columns.iter().map(|c| c.to_string()).collect(),
+                select: format!("SELECT {} FROM {table}", columns.join(", ")),
+                unreadable: Vec::new(),
+            }),
+        }
+    }
+
+    /// The names and Arrow types of the mappings of `facts`.
+    fn typed(facts: &CapturedFacts) -> Vec<(&str, String)> {
+        let of = |m: &'_ TypeMapping| format!("{:?}", m.arrow_type.as_ref().unwrap());
+        let mappings = facts.mappings.iter().flatten();
+        mappings.map(|m| (m.column_name.as_str(), of(m))).collect()
+    }
+
+    /// One statement answers for every table whose types the driver knows: each table keeps its own columns, in the order they are read, its key in key order and its DECIMAL parameters, and one the server lists nothing of has no facts.
+    #[test]
+    fn one_statement_tells_every_table_of_known_types() {
+        let int8 = Type::INT8.oid();
+        let numeric = Type::NUMERIC.oid();
+        let rows = [
+            (0, "id", Some(2), int8, None),
+            (0, "n", None, numeric, Some((12, 3))),
+            (0, "region", Some(1), Type::TEXT.oid(), None),
+            (2, "a", None, int8, None),
+            (2, "hidden", None, ENUM_OID, None),
+            (2, "n", None, numeric, Some((5, 1))),
+        ];
+        let tables = [
+            captured("s.t", None),
+            captured("gone", None),
+            captured("g", Some(&["n", "a"])),
+        ];
+        let (facts, asked) = told(&tables, &rows);
+        let [Some(t), None, Some(g)] = &facts[..] else {
+            panic!("{facts:?}");
+        };
+        let decimal = |p, s| format!("Decimal128({p}, {s})");
+        assert_eq!(
+            typed(t),
+            [
+                ("id", "Int64".into()),
+                ("n", decimal(12, 3)),
+                ("region", "Utf8".into())
+            ]
+        );
+        assert_eq!(t.key, Some(vec!["region".into(), "id".into()]));
+        assert_eq!(typed(g), [("n", decimal(5, 1)), ("a", "Int64".into())]);
+        assert_eq!(g.key, None);
+        let mark = |column: &str| ColumnMark {
+            column: column.into(),
+            number: Some(7),
+            definition: "xmin".into(),
+            rows: "node".into(),
+        };
+        assert_eq!(t.marks, ["id", "n", "region"].map(mark));
+        assert_eq!(g.marks, ["a", "hidden", "n"].map(mark));
+        assert_eq!(asked.len(), 1, "{asked:?}");
+    }
+
+    /// Only a table read with a column of a type the driver does not know, or with one that is gone, is described on its own, by the read it is captured with; no table asks nothing.
+    #[test]
+    fn a_table_the_listing_cannot_type_is_described_alone() {
+        let rows = [
+            (0, "m", None, ENUM_OID, None),
+            (1, "a", None, Type::INT8.oid(), None),
+            (2, "a", None, Type::INT8.oid(), None),
+        ];
+        let tables = [
+            captured("s.t", None),
+            captured("known", None),
+            captured("g", Some(&["a", "gone"])),
+        ];
+        let (facts, asked) = told(&tables, &rows);
+        let of: Vec<_> = facts.iter().flatten().map(typed).collect();
+        let described = vec![("c", "Int32".to_string())];
+        assert_eq!(
+            of,
+            [described.clone(), vec![("a", "Int64".into())], described]
+        );
+        let reads: Vec<&str> = asked[1..]
+            .iter()
+            .map(|sql| sql.split_once(" /*").map_or(sql.as_str(), |(read, _)| read))
+            .collect();
+        assert_eq!(reads, ["SELECT * FROM s.t", "SELECT a, gone FROM g"]);
+        let (facts, asked) = told(&[], &[]);
+        assert!(facts.is_empty() && asked.is_empty(), "{facts:?} {asked:?}");
+    }
+}
