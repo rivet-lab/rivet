@@ -67,6 +67,9 @@ const END: &str = "// @generated end";
 /// The cells of every journey: one `#[test]` per engine the seam gives it, one alone for a journey that reads no source.
 fn cells_text(journeys: &[Journey], cells: &[CapabilityCell]) -> String {
     let manifest = include_str!("../../Cargo.toml");
+    let features = manifest.split("\n[features]").nth(1);
+    let features = features.and_then(|after| after.split("\n[").next());
+    let features = features.unwrap_or_else(|| panic!("Cargo.toml has no [features] table"));
     let mut out = String::new();
     for journey in journeys {
         let start = journey.start();
@@ -84,7 +87,7 @@ fn cells_text(journeys: &[Journey], cells: &[CapabilityCell]) -> String {
             if !given.contains(key) {
                 continue;
             }
-            if manifest.contains(&format!("\n{key} = [")) {
+            if features.contains(&format!("\n{key} = [")) {
                 out.push_str(&format!("#[cfg(feature = \"{key}\")]\n"));
             }
             out.push_str(&format!(
