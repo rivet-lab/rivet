@@ -27,10 +27,7 @@ use crate::tuning::SourceTuning;
 use crate::types::{ColumnOverrides, CursorState, TypeMapping};
 use cursor_plan::IncrementalCursorPlan;
 
-pub(crate) use crate::connect::{
-    UnreachableTarget, is_tls_handshake_failure, require_url_has_host,
-};
-pub(crate) use crate::error::TlsHandshakeFailed;
+pub(crate) use crate::config::dial::require_url_has_host;
 
 /// Summary of a source table relevant to chunked-mode planning.
 #[derive(Debug, Clone, Default)]

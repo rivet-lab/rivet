@@ -122,7 +122,7 @@ fn fetch(
         .map_err(|e| {
             crate::unreachable::describe_http_error(
                 endpoint,
-                crate::unreachable::Surface::SecretManager,
+                crate::error::Surface::SecretManager,
                 e,
             )
         })
