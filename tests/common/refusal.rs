@@ -394,7 +394,8 @@ fn file_changes(
         let verb = if was.is_some() { "rewritten" } else { "added" };
         out.push((kind, format!("{} {verb} ({} bytes)", shown(p), now.0)));
     }
-    for (p, was) in before.iter().filter(|(p, _)| !after.contains_key(*p)) {
+    let gone = |p: &Path| !after.contains_key(p) && !staging_of_a_writer(p);
+    for (p, was) in before.iter().filter(|(p, _)| gone(p)) {
         // A `_SUCCESS` is withdrawn only together with a canonical manifest that now says the run failed.
         let withdrawn = was.2 == Tag::Marker
             && p.parent()
@@ -408,6 +409,13 @@ fn file_changes(
         out.push((kind, format!("{} removed", shown(p))));
     }
     out
+}
+
+/// Whether `p` is a staging file a local write renames into place: the next run removes the one a killed run left.
+fn staging_of_a_writer(p: &Path) -> bool {
+    p.file_name()
+        .map(|n| n.to_string_lossy())
+        .is_some_and(|n| n.starts_with('.') && n.ends_with(".lk.tmp"))
 }
 
 /// Whether `p` is a per-run manifest copy (`manifest-<run id>.json`), not the canonical one.
@@ -975,6 +983,23 @@ mod tests {
             found.iter().map(|f| f.kind).collect::<Vec<_>>(),
             vec![Leftover::ChangedFile],
             "the only success manifest was overwritten"
+        );
+    }
+
+    /// A refused run may sweep the staging file a killed run left, and may leave none of its own.
+    #[test]
+    fn a_swept_staging_file_is_no_leftover_and_a_new_one_is() {
+        let (dir, scope) = fixture();
+        let staged = dir.path().join("out/.p.parquet.4242-1a2b.0.lk.tmp");
+        std::fs::write(&staged, b"cut").unwrap();
+        let with = Snapshot::take(&scope);
+        std::fs::remove_file(&staged).unwrap();
+        let without = Snapshot::take(&scope);
+        assert!(diff(&scope, &with, &without).0.is_empty());
+        let (found, _) = diff(&scope, &without, &with);
+        assert_eq!(
+            found.iter().map(|f| f.kind).collect::<Vec<_>>(),
+            vec![Leftover::OrphanPart]
         );
     }
 
