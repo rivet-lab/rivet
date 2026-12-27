@@ -2739,6 +2739,7 @@ impl Drop for PgCdcTable {
 
 const PLAN_UNREADABLE: Refused = Refused::by_code("RIVET_PLAN_SOURCE_UNREADABLE", 1);
 const TABLE_NOT_FOUND: Refused = Refused::by_code("RIVET_SOURCE_TABLE_NOT_FOUND", 1);
+const COLLECTION_NOT_FOUND: Refused = Refused::by_code("RIVET_SOURCE_COLLECTION_NOT_FOUND", 1);
 
 /// RESULTS 10: `plan` over a table that does not exist is refused as `RIVET_SOURCE_TABLE_NOT_FOUND` by the planning `run` executes, and seals no artifact.
 fn plan_on_a_missing_table(engine: SqlEngine) {
@@ -4555,7 +4556,10 @@ fn plan_refuses_a_table_that_does_not_exist(kind: SourceType) {
         }
         LiveSource::Mongo => {
             let (url, _m, _guard) = mongo_db("oc_plan", 1);
-            plan_refused_and_unsealed(Rig::mongo_batch("absent").source_url(&url), PLAN_UNREADABLE);
+            plan_refused_and_unsealed(
+                Rig::mongo_batch("absent").source_url(&url),
+                COLLECTION_NOT_FOUND,
+            );
         }
     }
 }
