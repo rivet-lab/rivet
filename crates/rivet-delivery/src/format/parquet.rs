@@ -168,6 +168,12 @@ mod tests {
             .expect("create_writer should succeed")
     }
 
+    /// The writer counts the bytes it has put out, the four of the file's magic first.
+    #[test]
+    fn the_writer_reports_the_bytes_it_wrote() {
+        assert_eq!(make_writer(CompressionType::None, None).bytes_written(), 4);
+    }
+
     #[test]
     fn file_extension_is_parquet() {
         assert_eq!(

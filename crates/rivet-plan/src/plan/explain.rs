@@ -212,6 +212,13 @@ mod tests {
     use crate::config::{ExportMode, FormatType};
     use crate::plan::diagnostic::{ExportDiagnostic, HealthVerdict};
 
+    /// A row count is shortened from ten thousand on.
+    #[test]
+    fn a_row_count_is_shortened_from_ten_thousand() {
+        let shown = [9_999, 10_000, 2_500_000].map(|r| fmt_rows(Some(r)));
+        assert_eq!(shown, ["~9999", "~10K", "~2.5M"]);
+    }
+
     fn base_export(name: &str) -> ExportConfig {
         crate::config::sample_export(name)
     }

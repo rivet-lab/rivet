@@ -115,6 +115,17 @@ mod tests {
         assert!(warnings.is_empty());
     }
 
+    /// Growth to exactly the factor is quiet, and so is a column that was empty before.
+    #[test]
+    fn growth_to_the_factor_or_from_nothing_is_quiet() {
+        let s = store();
+        let v1: BTreeMap<String, u64> = [("body".into(), 1000), ("note".into(), 0)].into();
+        s.detect_shape_drift("t", &v1, 2.0).unwrap();
+
+        let v2: BTreeMap<String, u64> = [("body".into(), 2000), ("note".into(), 5)].into();
+        assert!(s.detect_shape_drift("t", &v2, 2.0).unwrap().is_empty());
+    }
+
     #[test]
     fn growth_above_threshold_warns() {
         let s = store();

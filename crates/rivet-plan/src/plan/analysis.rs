@@ -1359,6 +1359,8 @@ mod tests {
         assert!(w.is_some(), "expected sparse warning");
         let msg = w.unwrap();
         assert!(msg.contains("Sparse"), "got: {msg}");
+        let msg = check_sparse_range(&e, Some(250_000), Some("1"), Some("5000000")).unwrap();
+        assert!(msg.contains("~94% of chunk windows"), "got: {msg}");
     }
 
     #[test]

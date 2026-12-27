@@ -34,17 +34,21 @@ pub fn to_f32(number: impl ToPrimitive) -> f32 {
 
 /// The whole part of a float; past an end it is that end, and not-a-number is 0.
 pub fn whole_i64(number: f64) -> i64 {
-    let end = match number {
-        n if n > 0.0 => i64::MAX,
-        n if n < 0.0 => i64::MIN,
-        _ => 0,
+    let end = match (number.is_nan(), number.is_sign_negative()) {
+        (true, _) => 0,
+        (false, true) => i64::MIN,
+        (false, false) => i64::MAX,
     };
     number.to_i64().unwrap_or(end)
 }
 
 /// The whole part of a float that counts something; a negative one and not-a-number are 0, one past the end is the largest `u64`.
 pub fn whole_u64(number: f64) -> u64 {
-    let end = if number > 0.0 { u64::MAX } else { 0 };
+    let end = if number.is_nan() || number.is_sign_negative() {
+        0
+    } else {
+        u64::MAX
+    };
     number.to_u64().unwrap_or(end)
 }
 

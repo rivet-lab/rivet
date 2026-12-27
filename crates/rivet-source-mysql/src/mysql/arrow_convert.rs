@@ -2753,6 +2753,7 @@ mod roast_mysql_bit_decode_tests {
             nulled_dates(&schema, &types, &rows),
             vec![("d".to_string(), 2), ("dt".to_string(), 2)]
         );
+        assert_eq!(nulled_dates(&schema, &types, &[]), vec![]);
     }
 
     /// The temporal half of the grid, graded on the RAW primitive.

@@ -1211,6 +1211,20 @@ mod tests {
         );
     }
 
+    /// A DELETE names its old tuple by key (`K`) or whole (`O`); any other tag is refused.
+    #[test]
+    fn a_delete_reads_a_key_or_a_whole_old_tuple() {
+        let read = |tag: u8| decode(&[b'D', 0, 0, 0, 7, tag, 0, 1, b'n']);
+        let deleted = Message::Delete {
+            relation_id: 7,
+            before: vec![Cell::Null],
+        };
+        assert_eq!(read(b'K').unwrap(), deleted);
+        assert_eq!(read(b'O').unwrap(), deleted);
+        let refused = read(b'N').unwrap_err().to_string();
+        assert!(refused.contains("(tag 'N')"), "{refused}");
+    }
+
     /// A DELETE carries its values in the pre-image, and nothing after.
     #[test]
     fn a_delete_carries_only_a_before_image() {

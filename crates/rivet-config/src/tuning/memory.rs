@@ -64,6 +64,15 @@ mod tests {
     use arrow::datatypes::{Field, Schema};
     use std::sync::Arc;
 
+    /// A worker costs 18 MB plus the width share, 128 MB at most; the process adds 16 MB.
+    #[test]
+    fn a_run_costs_its_process_and_each_worker() {
+        assert_eq!(per_worker_rss_mb(0), 18);
+        assert_eq!(per_worker_rss_mb(1000), 39);
+        assert_eq!(per_worker_rss_mb(1_000_000), 128);
+        assert_eq!(estimate_peak_rss_mb(4, 1000), 172);
+    }
+
     #[test]
     fn estimate_row_bytes_basic() {
         let schema = Arc::new(Schema::new(vec![

@@ -863,6 +863,12 @@ fn partition_override<'de, D: serde::Deserializer<'de>>(
 mod tests {
     use super::*;
 
+    /// An hourly table fills its 10,000 partitions in 416 whole days.
+    #[test]
+    fn an_hourly_table_lasts_416_days() {
+        assert_eq!(HOURLY_LIFETIME_DAYS, 416);
+    }
+
     fn section(v: serde_json::Value) -> Result<LoadSection, String> {
         serde_json::from_value::<LoadSection>(v).map_err(|e| e.to_string())
     }

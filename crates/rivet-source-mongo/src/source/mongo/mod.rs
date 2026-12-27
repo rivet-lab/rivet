@@ -1203,6 +1203,15 @@ mod fake_server;
 mod tests {
     use super::*;
 
+    /// A server counter is read from every number type, a double by its whole part.
+    #[test]
+    fn a_status_counter_is_read_from_every_number_type() {
+        let status =
+            mongodb::bson::doc! { "c": { "long": 5_i64, "int": 4, "double": 3.9, "text": "2" } };
+        let read = ["long", "int", "double", "text"].map(|k| nested_i64(&status, &["c", k]));
+        assert_eq!(read, [Some(5), Some(4), Some(3), None]);
+    }
+
     /// A connection closed before its first answer is a failed handshake under TLS alone and no answer without it; a refused one is told by its kind.
     #[test]
     fn a_failed_heartbeat_is_a_handshake_only_under_tls() {

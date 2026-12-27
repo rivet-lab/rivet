@@ -2510,6 +2510,14 @@ mod tests {
 
     use super::*;
 
+    /// A peek asks for at least one row and at most what a 32-bit argument holds.
+    #[test]
+    fn a_peek_is_capped_to_a_32_bit_row_count() {
+        let caps = [0, 500, usize::MAX].map(|n| PeekBound::Sized(n).rows_capped());
+        assert_eq!(caps, [1, 500, 2_147_483_647]);
+        assert_eq!(PeekBound::Unbounded.rows_capped(), 2_147_483_647);
+    }
+
     #[test]
     fn ensure_anchor_missing_checkpoint_with_evidence_fails_loudly() {
         let d = tempfile::tempdir().unwrap();

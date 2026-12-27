@@ -128,6 +128,7 @@ mod tests {
         assert_eq!(h.sample_size, 3);
         assert_eq!(h.avg_duration_ms, 2033);
         assert!((h.success_rate - 2.0 / 3.0).abs() < 1e-9);
+        assert!((h.retry_rate - 1.0).abs() < 1e-9);
         assert_eq!(h.last_status, Some(LastStatus::Succeeded));
     }
 

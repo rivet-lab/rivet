@@ -811,6 +811,7 @@ mod tests {
     #[test]
     fn format_rows_basic() {
         assert_eq!(artifact::format_rows(1000), "1,000");
+        assert_eq!(artifact::format_number(1_234_567), "1,234,567");
         assert_eq!(artifact::format_rows(1_000_000), "1,000,000");
         assert_eq!(artifact::format_rows(42), "42");
     }
