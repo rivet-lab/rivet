@@ -69,9 +69,8 @@ pub struct MysqlSource {
 
 /// Pool options that prevent eager pre-connection.
 fn lean_pool_opts() -> PoolOpts {
-    #[expect(clippy::expect_used)]
     PoolOpts::default()
-        .with_constraints(PoolConstraints::new(1, 100).expect("valid pool constraints"))
+        .with_constraints(PoolConstraints::new_const::<1, 100>())
         .with_reset_connection(false)
 }
 
@@ -138,7 +137,6 @@ impl MysqlSource {
     }
 
     /// Connect with no transport security (legacy path).
-    #[allow(dead_code)]
     pub fn connect(url: &str) -> Result<Self> {
         Self::connect_own(url, None)
     }
@@ -149,7 +147,6 @@ impl MysqlSource {
     }
 
     /// Expose the proxy classification for diagnostic tools (preflight, integration tests).
-    #[allow(dead_code)]
     pub fn proxy_kind(&self) -> MysqlProxyKind {
         self.proxy_kind
     }

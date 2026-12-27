@@ -1304,7 +1304,7 @@ pub fn is_sub_microsecond_type(data_type: &str, scale: Option<i32>) -> bool {
     #[expect(clippy::as_conversions)]
     arrow_convert::sub_microsecond(
         &data_type.to_lowercase(),
-        scale.map_or(0, |s| s.clamp(0, i8::MAX as i32) as i8),
+        scale.map_or(0, |s| s.clamp(0, i32::from(i8::MAX)) as i8),
     )
 }
 

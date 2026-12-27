@@ -217,9 +217,8 @@ fn render_cursor_value(
                 .as_any()
                 .downcast_ref::<Date32Array>()?
                 .value(last_row);
-            #[expect(clippy::as_conversions)]
-            let date =
-                chrono::NaiveDate::from_ymd_opt(1970, 1, 1)? + chrono::Duration::days(days as i64);
+            let date = chrono::NaiveDate::from_ymd_opt(1970, 1, 1)?
+                + chrono::Duration::days(i64::from(days));
             Some(
                 seeded!(
                     "keyset-far-year-seek-literal",

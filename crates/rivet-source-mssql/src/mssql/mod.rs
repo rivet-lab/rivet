@@ -368,7 +368,6 @@ impl MssqlSource {
     }
 
     /// Expose the proxy classification for diagnostics (preflight, integration tests).
-    #[allow(dead_code)]
     pub fn proxy_kind(&self) -> MssqlProxyKind {
         self.proxy_kind
     }

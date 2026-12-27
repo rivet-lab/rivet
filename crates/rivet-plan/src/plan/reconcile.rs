@@ -1,5 +1,4 @@
 //! Partition/window reconciliation report types (Epic F).
-#![allow(dead_code)]
 
 use anyhow::OrCode as _;
 use serde::{Deserialize, Serialize};

@@ -36,7 +36,6 @@ impl SourceColumn {
     }
 
     /// Convenience constructor for declared decimal columns.
-    #[allow(dead_code)]
     pub fn decimal(
         name: impl Into<String>,
         native_type: impl Into<String>,

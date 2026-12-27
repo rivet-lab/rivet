@@ -28,7 +28,6 @@ impl StateStore {
     }
 
     /// Load a journal by `run_id`.
-    #[allow(dead_code)]
     pub fn load_journal(&self, run_id: &str) -> Result<Option<RunJournal>> {
         let json = self.query_opt(
             "SELECT journal_json FROM run_journal WHERE run_id = ?1",
@@ -42,7 +41,6 @@ impl StateStore {
     }
 
     /// Return the most recent `limit` journal entries for an export, newest first.
-    #[allow(dead_code)]
     pub fn recent_journals(&self, export_name: &str, limit: usize) -> Result<Vec<RunJournal>> {
         #[expect(clippy::as_conversions)]
         let jsons = self.query(
