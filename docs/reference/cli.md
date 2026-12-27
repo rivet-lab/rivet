@@ -28,7 +28,7 @@ rivet --help          # show help
 |------|-------------|
 | `--json-errors` | Output errors as `{"error":"..."}` JSON to stderr instead of plain text. Applies to all subcommands. Useful for machine-readable orchestration and CI pipelines. |
 | `--no-notify` | Send no notification (`notifications:`) from this process or the processes it starts; a scheduler alerts from the error object instead. |
-| `--lock-wait <SECONDS>` | Wait up to SECONDS for an export's run lease or a table's load lease another live rivet process holds, then stop with `RIVET_STATE_LOCK_TIMEOUT` (exit 2); `0` stops at once. Default `600`; env `RIVET_LOCK_WAIT`. |
+| `--lock-wait <SECONDS>` | Wait up to SECONDS for an export's run lease or a table's load lease another live rivet process holds, then stop with `RIVET_STATE_LOCK_TIMEOUT` (exit 2); `0` stops at once. On a PostgreSQL state the lease of a process that died is free at once in the same container (or on the same host, outside containers), and up to 30 seconds later anywhere else. Default `600`; env `RIVET_LOCK_WAIT`. |
 
 ```bash
 rivet --json-errors run --config rivet.yaml
