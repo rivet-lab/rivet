@@ -20,7 +20,6 @@ pub(crate) use rivet_core::rivet_bail;
 
 pub mod facade;
 
-mod connect;
 mod source;
 
 pub(crate) use rivet_config::facade::config;
@@ -28,8 +27,6 @@ pub(crate) use rivet_config::facade::enrich;
 pub(crate) use rivet_config::facade::tuning;
 pub(crate) use rivet_core::facade::durable;
 pub(crate) use rivet_core::facade::error;
-#[cfg(test)]
-pub(crate) use rivet_core::facade::http;
 pub(crate) use rivet_core::facade::secret;
 #[cfg(feature = "seeded")]
 pub(crate) use rivet_core::facade::seeded;
@@ -43,5 +40,4 @@ pub(crate) use rivet_core::facade::test_num;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_core::facade::types;
-pub(crate) use rivet_core::facade::unreachable;
 pub(crate) use rivet_env::facade::host_env;

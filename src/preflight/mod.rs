@@ -571,7 +571,7 @@ mod tests {
         );
         for other in [
             codes::SOURCE_COLUMNS_UNREADABLE,
-            codes::SOURCE_CONNECT_FAILED,
+            crate::error::ConnectFailed::source_code(),
         ] {
             assert!(settle(coded(other, "other")).is_ok(), "{}", other.id);
         }
@@ -645,11 +645,7 @@ mod tests {
         );
     }
     use super::*;
-    use crate::config::capability::EngineCapabilities as _;
-    use crate::config::{
-        DestinationConfig, DestinationType, ExportConfig, ExportMode, FormatType, SourceType,
-    };
-    use crate::error::{categorize_source_error, source_error_hint};
+    use crate::config::{DestinationConfig, DestinationType, ExportConfig, ExportMode, FormatType};
     use doctor::{categorize_dest_error, destination_error_hint};
     use serde_json::Value;
 
@@ -1174,73 +1170,6 @@ mod tests {
         );
     }
 
-    fn src_err(msg: &str) -> &'static str {
-        categorize_source_error(&test_anyhow!("{}", msg))
-    }
-
-    #[test]
-    fn source_password_rejected_is_auth_error() {
-        assert_eq!(
-            src_err("password authentication failed for user \"rivet\""),
-            "auth error"
-        );
-    }
-
-    #[test]
-    fn source_authentication_failed_is_auth_error() {
-        assert_eq!(src_err("FATAL: authentication failed"), "auth error");
-    }
-
-    #[test]
-    fn source_access_denied_is_auth_error() {
-        assert_eq!(
-            src_err("Access denied for user 'rivet'@'localhost'"),
-            "auth error"
-        );
-    }
-
-    #[test]
-    fn source_connection_refused_is_connectivity() {
-        assert_eq!(
-            src_err("connection refused (os error 61)"),
-            "connectivity error"
-        );
-    }
-
-    #[test]
-    fn source_timed_out_is_connectivity() {
-        assert_eq!(src_err("connection timed out"), "connectivity error");
-    }
-
-    #[test]
-    fn source_dns_translate_host_is_connectivity() {
-        let seen = crate::connect::describe_connect_error(
-            "postgresql://u:p@db.invalid:5432/db",
-            rivet_core::facade::test_stub::socket_failed(
-                std::io::ErrorKind::Other,
-                "could not translate host name",
-            ),
-        );
-        assert_eq!(categorize_source_error(&seen), "connectivity error");
-    }
-
-    #[test]
-    fn source_name_not_known_is_connectivity() {
-        let seen = crate::connect::describe_connect_error(
-            "postgresql://u:p@db.invalid:5432/db",
-            rivet_core::facade::test_stub::socket_failed(
-                std::io::ErrorKind::Other,
-                "Name or service not known",
-            ),
-        );
-        assert_eq!(categorize_source_error(&seen), "connectivity error");
-    }
-
-    #[test]
-    fn source_unknown_error_is_generic() {
-        assert_eq!(src_err("something totally unexpected"), "error");
-    }
-
     fn dest_config(dtype: DestinationType) -> DestinationConfig {
         DestinationConfig {
             destination_type: dtype,
@@ -1751,12 +1680,6 @@ mod tests {
         );
     }
 
-    fn src_hint(msg: &str, st: SourceType) -> Option<&'static str> {
-        let err = test_anyhow!("{}", msg);
-        let cat = categorize_source_error(&err);
-        source_error_hint(cat, &err, st.connect_hints())
-    }
-
     fn dest_hint(msg: &str, dt: DestinationType) -> Option<&'static str> {
         let err = test_anyhow!("{}", msg);
         let dest = DestinationConfig {
@@ -1766,46 +1689,6 @@ mod tests {
         };
         let cat = categorize_dest_error(&err, &dest);
         destination_error_hint(cat, &dest)
-    }
-
-    #[test]
-    fn source_tls_handshake_returns_pg_specific_tls_hint() {
-        let h = src_hint("TLS handshake failed", SourceType::Postgres).expect("hint");
-        assert!(h.contains("tls.mode") && h.contains("ca_file"), "got: {h}");
-    }
-
-    #[test]
-    fn source_tls_handshake_returns_mysql_specific_tls_hint() {
-        let h = src_hint("certificate verify failed", SourceType::Mysql).expect("hint");
-        assert!(h.contains("tls.mode"), "got: {h}");
-    }
-
-    #[test]
-    fn source_auth_error_postgres_mentions_pg_hba() {
-        let h = src_hint("password authentication failed", SourceType::Postgres).expect("hint");
-        assert!(h.contains("pg_hba") && h.contains("SELECT"), "got: {h}");
-    }
-
-    #[test]
-    fn source_auth_error_mysql_mentions_grant() {
-        let h = src_hint(
-            "Access denied for user 'rivet'@'localhost'",
-            SourceType::Mysql,
-        )
-        .expect("hint");
-        assert!(h.contains("GRANT") && h.contains("FLUSH"), "got: {h}");
-    }
-
-    #[test]
-    fn source_connectivity_error_mentions_bastion_and_network() {
-        let h = src_hint("connection refused", SourceType::Postgres).expect("hint");
-        assert!(h.contains("bastion") || h.contains("VPN"), "got: {h}");
-    }
-
-    #[test]
-    fn source_unknown_error_returns_no_hint() {
-        let h = src_hint("totally unexpected", SourceType::Postgres);
-        assert!(h.is_none(), "unknown errors should not produce a hint");
     }
 
     #[test]

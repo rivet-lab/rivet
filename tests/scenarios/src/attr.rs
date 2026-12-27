@@ -1179,7 +1179,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "check_refuses_an_override_it_could_not_admit",
         what: "a `columns:` override that `check`, `doctor` or `plan` could not check against the catalog because the source connection failed → RIVET_SOURCE_CONNECT_FAILED (exit 2) naming the export, never a pass that leaves run to refuse RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH; an export with no override plans as before",
-        codes: &[codes::SOURCE_CONNECT_FAILED],
+        codes: const { &[rivet::error::ConnectFailed::source_code()] },
         body: Body::External(External {
             file: "src/pipeline_tests/planning.rs",
             test: "an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan",
@@ -6738,6 +6738,66 @@ define_scenarios! {
             stem: "a_stream_keyed_by_a_missing_column_is_refused_by_every_command",
         }),
     };
+    ContractJoinedDecimalLoadsEveryDigit => {
+        matrix: OperatorContract,
+        id: "joined_decimal_loads_every_digit",
+        what: "2026-12-26 finding: `rivet load` made the ClickHouse column of a SQL Server decimal read through a join or an expression without a fraction, so 1.25 became 1 at exit 0; a `query:` export of such columns lands every digit the source holds, in full, incremental and chunked mode",
+        codes: &[],
+        needs: TIME_WINDOW,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_clickhouse_load.rs",
+            body: "a_joined_decimal_loads_into_clickhouse_with_every_digit",
+            stem: "a_joined_decimal_loads_into_clickhouse_with_every_digit",
+        }),
+    };
+    ContractDriftIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "drift_is_one_verdict",
+        what: "2026-12-26 finding: `on_schema_drift: fail` over a table with a column added, dropped or retyped since the last run: `check`, `doctor` and `plan` said good and `run` refused after writing its files; over a column list it could not read `run` wrote the rows and said good; `check`, `doctor`, `plan` and `run` now give one refusal before a row is read",
+        codes: &[codes::RUN_SCHEMA_DRIFT, codes::STATE_RECORD_UNREADABLE],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_table_changed_since_the_last_run_is_refused_by_every_command",
+            stem: "a_table_changed_since_the_last_run_is_refused_by_every_command",
+        }),
+    };
+    ContractStreamDriftIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "stream_drift_is_one_verdict",
+        what: "2026-12-26 finding: a change stream under `on_schema_drift: fail` whose table gained a column since the last run: `check` and `doctor` said good and `run` refused; over a column list it could not read `run` said good; `check`, `doctor` and `run` now give one refusal",
+        codes: &[codes::RUN_SCHEMA_DRIFT, codes::STATE_RECORD_UNREADABLE],
+        needs: CDC,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_stream_changed_since_the_last_run_is_refused_by_every_command",
+            stem: "a_stream_changed_since_the_last_run_is_refused_by_every_command",
+        }),
+    };
+    ContractDroppedSourceIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "dropped_source_is_one_verdict",
+        what: "2026-12-26 finding: a table dropped after an incremental run that stored a cursor: `run` said RIVET_SOURCE_TABLE_NOT_FOUND and `check`, `doctor` and `plan` RIVET_SOURCE_QUERY_FAILED; over a dropped MongoDB collection `doctor` passed and `plan` said RIVET_PLAN_SOURCE_UNREADABLE; all four now give one refusal",
+        codes: &[codes::SOURCE_TABLE_NOT_FOUND, codes::SOURCE_COLLECTION_NOT_FOUND],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_source_dropped_since_the_last_run_is_refused_by_every_command",
+            stem: "a_source_dropped_since_the_last_run_is_refused_by_every_command",
+        }),
+    };
+    ContractOverrideKeyCaseIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "override_key_case_is_one_verdict",
+        what: "2026-12-26 finding: a `columns:` key spelled in another case than its column: `run` refused it and `check`, `doctor` and `plan` said good (on Oracle `check` refused and `plan` named another code); all four now give one refusal before a part is written",
+        codes: &[codes::CONFIG_COLUMN_OVERRIDE_CASE],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "an_override_key_in_another_case_is_refused_by_every_command",
+            stem: "an_override_key_in_another_case_is_refused_by_every_command",
+        }),
+    };
     ContractStreamPlaceIsOneVerdict => {
         matrix: OperatorContract,
         id: "stream_place_is_one_verdict",
@@ -7043,7 +7103,7 @@ define_scenarios! {
     ContractUnresolvableHostIsRetryable => {
         matrix: OperatorContract,
         id: "unresolvable_host_is_retryable",
-        what: "2026-12-08 (seam stop-class): a source host that does not resolve ends the run exit 2 with RIVET_SOURCE_CONNECT_FAILED naming the host; the connect seam marks the failed connect with UnreachableTarget of kind Unresolvable and classify_error reads that marker, never the words of an arbitrary error; SQL Server, MySQL, PostgreSQL and Oracle exited 1 on main for a host that does not resolve, MongoDB exited 2 by its typed DnsResolve",
+        what: "2026-12-08 (seam stop-class): a source host that does not resolve ends the run exit 2 with RIVET_SOURCE_CONNECT_FAILED naming the host; the engine names the cause of the failed connect, HostUnknown, and classify_error reads that cause, never the words of an arbitrary error; SQL Server, MySQL, PostgreSQL and Oracle exited 1 on main for a host that does not resolve, MongoDB exited 2 by its typed DnsResolve",
         codes: &[],
         needs: &[],
         body: Body::LiveSource(LiveBody {

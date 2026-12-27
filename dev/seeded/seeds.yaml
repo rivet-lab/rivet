@@ -678,12 +678,9 @@ seeds:
         cells:
           - a_refused_parallel_keyset_checkpoint_run_keeps_refusing_a_duplicate_postgres
           - a_refused_parallel_keyset_checkpoint_run_keeps_refusing_a_null_ratio_postgres
-          - a_refused_parallel_keyset_checkpoint_run_keeps_refusing_schema_drift_postgres
           - a_refused_keyset_incremental_run_keeps_refusing_a_duplicate_postgres
           - a_refused_keyset_incremental_run_keeps_refusing_a_null_ratio_postgres
-          - a_refused_keyset_incremental_run_keeps_refusing_schema_drift_postgres
           - a_refused_parallel_keyset_incremental_run_keeps_refusing_a_duplicate_postgres
-          - a_refused_parallel_keyset_incremental_run_keeps_refusing_schema_drift_postgres
       mysql:
         cells:
           - a_refused_parallel_keyset_checkpoint_run_keeps_refusing_mysql
@@ -4919,25 +4916,25 @@ seeds:
         cells:
         - rotated_parts_reach_the_destination_whole_oracle
   - name: chunked-drift-gate-skipped
-    class: 'the chunked runner''s pre-chunk schema probe is skipped, so on_schema_drift: fail never aborts a chunked export'
+    class: 'the chunked runner''s pre-chunk schema probe is skipped, so a chunked export never records the columns it observed'
     history: 2026-10-14 - survived `cargo mutants -- --lib --bins --tests` (no live cell ran) on 74e71a31
     scope: source
     switch: chunked-drift-gate-skipped
     engines:
       postgres:
         cells:
-        - chunked_range_export_enforces_on_schema_drift_fail
+        - a_refused_chunked_run_leaves_the_stored_baseline_as_it_found_it_pg
       mysql:
         cells:
-        - chunked_export_enforces_on_schema_drift_fail_mysql
+        - a_refused_chunked_run_leaves_the_stored_baseline_as_it_found_it_mysql
       mssql:
         cells:
-        - chunked_export_enforces_on_schema_drift_fail_mssql
+        - a_refused_chunked_run_leaves_the_stored_baseline_as_it_found_it_mssql
       mongo:
         na: 'a MongoDB export is `mode: full` or `cdc` only, so it has no chunked runner and no type_mappings drift probe'
       oracle:
         cells:
-        - chunked_export_enforces_on_schema_drift_fail_oracle
+        - a_refused_chunked_run_leaves_the_stored_baseline_as_it_found_it_oracle
   - name: partition-by-sees-no-rows
     class: the partition_by expansion reads no value span, so a partitioned export expands to nothing and delivers zero rows
     history: 2026-10-14 - survived `cargo mutants -- --lib --bins --tests` (no live cell ran) on 74e71a31
@@ -5929,22 +5926,24 @@ seeds:
         na: "a MySQL mechanic (the grant reader, the binlog statement and row image): MongoDB reads a role-granted view, graded by live_cdc_column_grants_mongo.rs"
 
   - name: column-grants-connect-hint-lost
-    class: "under `source.columns_from: grants` the plan opens its own connection when the run's failed, so a denied connect surfaces as a bare driver error without the connect hint"
-    history: "found checking a non-default-role account against the policy (2026-10-28); RED from this patch: `rivet run` prints `ERROR 1045 ... Access denied` with no `Verify the user/password`"
+    class: "a failed connect prints its verdict and the driver's words without the advice, so a login the server refuses surfaces with no word on what to do"
+    history: "found checking a non-default-role account against `source.columns_from: grants` (2026-10-28), whose plan opened a second connection and printed the bare driver error; recut 2026-12-26 when every dial came to return one ConnectFailed, which prints the advice itself (ADR-0042): RED from this patch: `rivet run` names no `verify the user/password`"
     scope: source
+    switch: column-grants-connect-hint-lost
     engines:
       mysql:
-        switch: column-grants-connect-hint-lost
         cells: [a_denied_connect_under_the_policy_carries_the_connect_hint_in_every_batch_mode_mysql]
       postgres:
-        na: "the defect is in another engine's reader; the PostgreSQL projection is seeded by its own rows (the column-grants-pg-* rows)"
+        na: "the seed edits the one text every engine's failed connect prints (ConnectFailed); the MySQL, SQL Server and lib cells grade it"
       mssql:
-        switch: column-grants-connect-hint-lost
         cells: [a_denied_connect_under_the_policy_carries_the_connect_hint_in_every_batch_mode_mssql]
       oracle:
-        na: "the connect-hint seam is exercised through MySQL ERROR 1045 only; no Oracle cell denies a connect under the policy yet (2026-11-16, follow-up of #714)"
+        na: "the seed edits the one text every engine's failed connect prints (ConnectFailed); the MySQL, SQL Server and lib cells grade it"
       mongo:
-        na: "a MySQL mechanic (the grant reader, the binlog statement and row image): MongoDB reads a role-granted view, graded by live_cdc_column_grants_mongo.rs"
+        na: "the seed edits the one text every engine's failed connect prints (ConnectFailed); the MySQL, SQL Server and lib cells grade it"
+      lib:
+        cells:
+          - "lib:every_cause_advises_on_every_surface"
 
   - name: grant-change-not-seen-mid-run
     class: "a privilege statement in the binlog of an open MySQL CDC run that names no captured table marks no re-read of the grants: a database-level REVOKE or a default role taken away is not seen and the run keeps delivering the revoked column"
@@ -9784,6 +9783,210 @@ seeds:
         cells:
           - a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mongo
 
+  - name: open-drift-not-refused
+    class: "`check`, `doctor` and `plan` say good over a table changed since the last run under `on_schema_drift: fail`, and `run` refuses after it wrote its files"
+    history: "2026-12-26 - rows 29 and 30 of the comparison of `check` with `run`, main 35861d9"
+    scope: source
+    switch: open-drift-not-refused
+    engines:
+      postgres:
+        cells:
+          - a_table_changed_since_the_last_run_is_refused_by_every_command_postgres
+          - "lib:the_open_check_refuses_a_changed_table_under_fail_alone"
+      mysql:
+        cells:
+          - a_table_changed_since_the_last_run_is_refused_by_every_command_mysql
+          - "lib:the_open_check_refuses_a_changed_table_under_fail_alone"
+      mssql:
+        cells:
+          - a_table_changed_since_the_last_run_is_refused_by_every_command_mssql
+          - "lib:the_open_check_refuses_a_changed_table_under_fail_alone"
+      oracle:
+        cells:
+          - a_table_changed_since_the_last_run_is_refused_by_every_command_oracle
+          - "lib:the_open_check_refuses_a_changed_table_under_fail_alone"
+      mongo:
+        cells:
+          - a_table_changed_since_the_last_run_is_refused_by_every_command_mongo
+          - "lib:the_open_check_refuses_a_changed_table_under_fail_alone"
+
+  - name: check-skips-the-stream-drift
+    class: "`check` and `doctor` say good over a change stream whose table changed since the last run under `on_schema_drift: fail`, or whose stored column list cannot be read, and `run` refuses"
+    history: "2026-12-26 - rows 29 and 30 of the comparison of `check` with `run`, main 35861d9"
+    scope: source
+    switch: check-skips-the-stream-drift
+    engines:
+      postgres:
+        cells:
+          - a_stream_changed_since_the_last_run_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_stream_changed_since_the_last_run_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - a_stream_changed_since_the_last_run_is_refused_by_every_command_mssql
+      oracle:
+        cells:
+          - a_stream_changed_since_the_last_run_is_refused_by_every_command_oracle
+      mongo:
+        cells:
+          - a_stream_changed_since_the_last_run_is_refused_by_every_command_mongo
+
+  - name: unread-baseline-passes-the-fail-policy
+    class: "a stored column list that cannot be read turns `on_schema_drift: fail` off: the run exports a changed table and exits 0"
+    history: "2026-12-26 - rows 29 and 30 of the comparison of `check` with `run`, main 35861d9"
+    scope: source
+    switch: unread-baseline-passes-the-fail-policy
+    engines:
+      postgres:
+        cells:
+          - a_table_changed_since_the_last_run_is_refused_by_every_command_postgres
+          - a_stream_changed_since_the_last_run_is_refused_by_every_command_postgres
+          - "lib:an_unread_baseline_is_refused_under_fail_alone"
+      mysql:
+        cells:
+          - a_table_changed_since_the_last_run_is_refused_by_every_command_mysql
+          - a_stream_changed_since_the_last_run_is_refused_by_every_command_mysql
+          - "lib:an_unread_baseline_is_refused_under_fail_alone"
+      mssql:
+        cells:
+          - a_table_changed_since_the_last_run_is_refused_by_every_command_mssql
+          - a_stream_changed_since_the_last_run_is_refused_by_every_command_mssql
+          - "lib:an_unread_baseline_is_refused_under_fail_alone"
+      oracle:
+        cells:
+          - a_table_changed_since_the_last_run_is_refused_by_every_command_oracle
+          - a_stream_changed_since_the_last_run_is_refused_by_every_command_oracle
+          - "lib:an_unread_baseline_is_refused_under_fail_alone"
+      mongo:
+        cells:
+          - a_table_changed_since_the_last_run_is_refused_by_every_command_mongo
+          - a_stream_changed_since_the_last_run_is_refused_by_every_command_mongo
+          - "lib:an_unread_baseline_is_refused_under_fail_alone"
+
+  - name: mssql-expression-type-unread-by-the-probe
+    class: "the column probe guesses the scale of a decimal expression and the unit of a 100 ns time, so the rows of the same run read as schema drift and a warehouse column is made without the fraction"
+    history: "2026-12-26 - rows 29 and 30 of the comparison of `check` with `run`, main 35861d9"
+    scope: source
+    switch: mssql-expression-type-unread-by-the-probe
+    engines:
+      postgres:
+        na: 'only the SQL Server wire leaves the scale of an expression out of its column metadata'
+      mysql:
+        na: 'only the SQL Server wire leaves the scale of an expression out of its column metadata'
+      mssql:
+        cells:
+          - a_join_of_decimals_and_fine_times_reads_no_drift_mssql
+          - a_joined_decimal_loads_into_clickhouse_with_every_digit_mssql
+      oracle:
+        na: 'only the SQL Server wire leaves the scale of an expression out of its column metadata'
+      mongo:
+        na: 'only the SQL Server wire leaves the scale of an expression out of its column metadata'
+
+  - name: dropped-table-under-a-cursor-miscoded
+    class: "check, doctor and plan name another code than run when the table under a stored cursor was dropped"
+    history: "2026-12-26 - rows 33 and 34 of the comparison of `check` with `run`, main 35861d9"
+    scope: source
+    switch: dropped-table-under-a-cursor-miscoded
+    engines:
+      postgres:
+        cells:
+          - a_source_dropped_since_the_last_run_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_source_dropped_since_the_last_run_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - a_source_dropped_since_the_last_run_is_refused_by_every_command_mssql
+      mongo:
+        na: 'a MongoDB batch export stores no cursor'
+      oracle:
+        cells:
+          - a_source_dropped_since_the_last_run_is_refused_by_every_command_oracle
+
+  - name: mongo-missing-collection-admitted
+    class: "doctor and plan admit a MongoDB export whose collection does not exist"
+    history: "2026-12-26 - rows 33 and 34 of the comparison of `check` with `run`, main 35861d9"
+    scope: source
+    switch: mongo-missing-collection-admitted
+    engines:
+      postgres:
+        na: 'a SQL engine fails the read of a missing table by itself'
+      mysql:
+        na: 'a SQL engine fails the read of a missing table by itself'
+      mssql:
+        na: 'a SQL engine fails the read of a missing table by itself'
+      mongo:
+        cells:
+          - a_source_dropped_since_the_last_run_is_refused_by_every_command_mongo
+      oracle:
+        na: 'a SQL engine fails the read of a missing table by itself'
+
+  - name: override-case-miss-passes-the-open
+    class: "check, doctor and plan admit a `columns:` key spelled in another case than its column, which run refuses"
+    history: "2026-12-26 - rows 33 and 34 of the comparison of `check` with `run`, main 35861d9"
+    scope: source
+    switch: override-case-miss-passes-the-open
+    engines:
+      postgres:
+        cells:
+          - an_override_key_in_another_case_is_refused_by_every_command_postgres
+          - "lib:plan_open_columns_refuses_an_override_key_in_another_case"
+      mysql:
+        cells:
+          - an_override_key_in_another_case_is_refused_by_every_command_mysql
+          - "lib:plan_open_columns_refuses_an_override_key_in_another_case"
+      mssql:
+        cells:
+          - an_override_key_in_another_case_is_refused_by_every_command_mssql
+          - "lib:plan_open_columns_refuses_an_override_key_in_another_case"
+      mongo:
+        cells:
+          - an_override_key_in_another_case_is_refused_by_every_command_mongo
+          - "lib:plan_open_columns_refuses_an_override_key_in_another_case"
+      oracle:
+        cells:
+          - an_override_key_in_another_case_is_refused_by_every_command_oracle
+          - "lib:plan_open_columns_refuses_an_override_key_in_another_case"
+
+  - name: check-silent-on-a-stopped-delete
+    class: "check says nothing of a SQL Server `text`, `ntext` or `image` column, whose first delete stops the change stream"
+    history: "2026-12-26 - rows found by the comparison of `check` with `run`, main 35861d9"
+    scope: source
+    switch: check-silent-on-a-stopped-delete
+    engines:
+      postgres:
+        na: 'only the SQL Server change table drops the value of a column on a delete'
+      mysql:
+        na: 'only the SQL Server change table drops the value of a column on a delete'
+      mongo:
+        na: 'only the SQL Server change table drops the value of a column on a delete'
+      oracle:
+        na: 'only the SQL Server change table drops the value of a column on a delete'
+      mssql:
+        cells:
+          - mssql_cdc_delivers_a_column_added_to_the_source
+          - "lib:a_stream_that_stops_at_a_delete_is_warned_of_by_its_columns"
+
+  - name: guessed-probe-type-read-as-drift
+    class: "the type an earlier rivet guessed for a column of a chunked query is read as schema drift after the upgrade"
+    history: "2026-12-26 - rows 29 and 30 of the comparison of `check` with `run`, main 35861d9"
+    scope: source
+    switch: guessed-probe-type-read-as-drift
+    engines:
+      postgres:
+        na: 'only the SQL Server wire leaves the scale of an expression out of its column metadata'
+      mysql:
+        na: 'only the SQL Server wire leaves the scale of an expression out of its column metadata'
+      mssql:
+        cells:
+          - a_join_of_decimals_and_fine_times_reads_no_drift_mssql
+          - "lib:a_guessed_type_is_no_drift_for_a_probed_baseline_alone"
+      oracle:
+        na: 'only the SQL Server wire leaves the scale of an expression out of its column metadata'
+      mongo:
+        na: 'only the SQL Server wire leaves the scale of an expression out of its column metadata'
+
   - name: check-skips-the-read-refusal
     class: "`check` and `doctor` say good over a read the engine itself refuses: a MongoDB `query:`, an Oracle cursor finer than a microsecond"
     history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
@@ -11547,7 +11750,7 @@ seeds:
           - "lib:a_name_holding_dns_in_a_permanent_error_is_never_retried"
 
   - name: retry-resolver-phrase-in-text-arm
-    class: "a resolver's phrase (`no such host`, `name or service not known`, `failed to lookup address`, `dns error`) read out of any error's text by the shared text arm classifies a permanent query error that quotes data or an operator's name as a reconnect retry; the host that does not resolve is decided at the connect seam by the UnreachableTarget marker, never by the words of an arbitrary error"
+    class: "a resolver's phrase (`no such host`, `name or service not known`, `failed to lookup address`, `dns error`) read out of any error's text by the shared text arm classifies a permanent query error that quotes data or an operator's name as a reconnect retry; the host that does not resolve is decided at the connect seam by the ConnectFailed marker, never by the words of an arbitrary error"
     history: "2026-12-08 - independent verification of the first fix for retry-dns-bare-substring: SQL Server 245 `Conversion failed when converting the varchar value 'dial tcp: lookup db.internal: no such host' to data type int` and MySQL 1305 `FUNCTION rivet.no such host does not exist` exited 2 with a retry where main exited 1"
     scope: source
     switch: retry-resolver-phrase-in-text-arm
@@ -11569,7 +11772,7 @@ seeds:
           - "lib:a_resolver_phrase_in_a_query_error_is_never_retried"
 
   - name: unresolvable-host-verdict-dropped
-    class: "the typed UnreachableTarget marker of kind Unresolvable is not read by classify_error, so a source host that does not resolve exits 1 on PostgreSQL, MySQL, SQL Server and Oracle where its code and docs/reference/errors.md say 2"
+    class: "the retry of a ConnectFailed marker whose cause is HostUnknown falls back to the driver's own class, so a source host that does not resolve exits 1 on PostgreSQL, MySQL, SQL Server, Oracle and MongoDB where its code and docs/reference/errors.md say 2"
     history: "2026-12-08 - the connect-seam verdict that replaces the resolver phrases of the shared text arm; without it the driver text of a failed lookup is permanent"
     scope: source
     switch: unresolvable-host-verdict-dropped
@@ -11587,7 +11790,8 @@ seeds:
         cells:
           - an_unresolvable_source_host_exits_retryable_oracle
       mongo:
-        na: "a MongoDB host that does not resolve is the driver's typed DnsResolve, exit 2 whatever the marker; an_unresolvable_source_host_exits_retryable_mongo is its unchanged neighbour"
+        cells:
+          - an_unresolvable_source_host_exits_retryable_mongo
       lib:
         cells:
           - "lib:a_connect_that_cannot_resolve_its_host_is_a_reconnect_retry"
@@ -11605,9 +11809,10 @@ seeds:
         cells:
           - a_server_refusal_quoting_a_resolver_phrase_exits_final_mysql
       mssql:
-        na: "an MSSQL login refusal is not read at the connect seam, which names only the TCP leg (crates/rivet-source-mssql/src/mssql/mod.rs dial), so the seed changes nothing; a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql stays a neighbour cell (2026-12-08)"
+        cells:
+          - a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql
       oracle:
-        na: "an Oracle connect refusal is not a typed server reply the seam can tell from a failed dial, so it is read by its text; named as not covered in the PR"
+        na: "the listener is sent the service name cut at its first space, so its refusal quotes no resolver's phrase; a_server_refusal_quoting_a_resolver_phrase_exits_final_oracle is its unchanged neighbour"
       mongo:
         na: "a MongoDB host that does not resolve is the driver's typed DnsResolve and no server reply names a phrase back"
       lib:

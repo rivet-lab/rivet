@@ -105,7 +105,7 @@ fn mysql_export_fails_cleanly_when_toxiproxy_is_disabled_before_run() {
         !out_run.status.success(),
         "mysql export through a disabled proxy must exit non-zero"
     );
-    let failed = assert_recorded_failure(&rig.config_path(), &export_name, &["connectivity error"]);
+    let failed = assert_recorded_failure(&rig.config_path(), &export_name, &["CONNECT_FAILED"]);
     assert_eq!(
         failed.retries, 0,
         "a closed port is not retried: {failed:?}"

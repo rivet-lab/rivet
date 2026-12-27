@@ -482,6 +482,7 @@ mod tests {
             warnings: vec![],
             delivery: crate::types::Delivery::Native,
             refusal: None,
+            once_probed_as: None,
         }]
     }
 

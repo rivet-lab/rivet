@@ -72,15 +72,41 @@ pub fn lob_delete_refusal(schema: &str, table: &str, cols: &[String]) -> anyhow:
         format!(
             "sqlserver cdc: {schema}.{table}: a delete carries no value for the legacy column(s) \
              {}: the change table holds NULL for `text`, `ntext` and `image` on a delete, so the \
-             row cannot be delivered without fabricating those cells as NULL. Convert the \
-             column(s) to `varchar(max)`, `nvarchar(max)` or `varbinary(max)`, create a new \
-             capture instance over the table (`sp_cdc_enable_table` with a new \
-             `@capture_instance`), point the export's `cdc.capture_instance` at it, and \
+             row cannot be delivered without fabricating those cells as NULL. {LEGACY_LOB_REMEDY}, and \
              re-baseline: this delete stays in the old capture instance. {}",
             cols.join(", "),
             checkpoint_identity::RECOVER
         ),
     )
+}
+
+/// How a table leaves the legacy LOB types.
+const LEGACY_LOB_REMEDY: &str = "Convert the column(s) to `varchar(max)`, `nvarchar(max)` or \
+     `varbinary(max)`, create a new capture instance over the table (`sp_cdc_enable_table` with a \
+     new `@capture_instance`), point the export's `cdc.capture_instance` at it";
+
+/// The warning, before any delete, that the stream of `table` stops at its first one over the columns of `columns` whose native type `stops` it ([`crate::types::EngineTypes::stops_a_delete`]); `None` when there is none.
+pub fn stopped_delete_warning(
+    export: &str,
+    table: &str,
+    stops: impl Fn(&str) -> bool,
+    columns: &[crate::types::TypeMapping],
+) -> Option<String> {
+    let cols: Vec<&str> = columns
+        .iter()
+        .filter(|m| stops(&m.source_native_type))
+        .map(|m| m.column_name.as_str())
+        .collect();
+    if cols.is_empty() || seeded!("check-silent-on-a-stopped-delete", true, false) {
+        return None;
+    }
+    Some(format!(
+        "export '{export}': the first delete in `{table}` stops the stream with {}: the change table \
+         holds no value for the legacy column(s) {} (`text`, `ntext` or `image`) on a delete. \
+         {LEGACY_LOB_REMEDY}. Inserts and updates are delivered as before.",
+        crate::error::codes::SOURCE_CDC_PREREQUISITE.id,
+        cols.join(", ")
+    ))
 }
 
 /// The refusal of a stream whose image does not carry every column of a captured table, at open and at the end of a drain.
@@ -853,19 +879,8 @@ pub fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
     {
         return e;
     }
-    if e.downcast_ref::<crate::source::TlsHandshakeFailed>()
-        .is_some()
-        || e.downcast_ref::<crate::source::UnreachableTarget>()
-            .is_some()
-    {
+    if crate::error::connect_failure(&e).is_some() {
         return e;
-    }
-    if crate::source::is_tls_handshake_failure(&e) {
-        return crate::unreachable::tls_handshake_failed(
-            e,
-            None,
-            crate::unreachable::Surface::Source,
-        );
     }
     if rendered.split(": ").any(|segment| {
         segment == "cdc"
@@ -2234,16 +2249,16 @@ mod setup_hint {
     }
 
     #[test]
-    fn a_tls_handshake_failure_does_not_get_the_setup_hint() {
-        let tls = test_anyhow!("error performing TLS handshake: server does not support TLS");
-        let e = cdc::with_setup_hint(tls, cdc::PG_CDC_HINT);
-        assert_eq!(
-            format!("{e:#}"),
-            "TLS handshake failed — the server does not speak TLS or its certificate is not \
-             trusted: set `tls.ca_file` for a private CA, or `tls.mode: disable` if the server \
-             has no TLS (trusted networks only); retrying will not help: error performing TLS \
-             handshake: server does not support TLS"
-        );
+    fn a_failed_connect_does_not_get_the_setup_hint() {
+        use crate::error::{ConnectCause, Said};
+        let said = Said::of(&test_anyhow!("server does not support TLS"));
+        let engine = crate::config::SourceType::Postgres;
+        let url = "postgresql://u:p@h:1/d";
+        let failed =
+            crate::config::dial::source_dial_failed(engine, url, ConnectCause::TlsFailed, said);
+        let told = failed.to_string();
+        let e = cdc::with_setup_hint(failed, cdc::PG_CDC_HINT);
+        assert_eq!(format!("{e:#}"), told);
         assert!(!crate::error::retry::classify_error(&e).is_transient());
     }
 }
@@ -2333,6 +2348,39 @@ mod engine_identity {
 mod tests {
     use crate::source::cdc;
     use crate::source::cdc::value;
+
+    /// A stream over a column its deletes hold no value of is warned of by the names of those columns, and any other is not.
+    #[test]
+    fn a_stream_that_stops_at_a_delete_is_warned_of_by_its_columns() {
+        use crate::types::{RivetType, SourceColumn, TypeMapping};
+        let column = |name: &str, native: &str| {
+            TypeMapping::from_source(&SourceColumn::simple(name, native, true), RivetType::String)
+        };
+        let warned = |columns: &[TypeMapping]| {
+            crate::source::cdc::stopped_delete_warning(
+                "e",
+                "dbo.t",
+                |native| native == "ntext",
+                columns,
+            )
+        };
+        assert_eq!(warned(&[column("v", "nvarchar")]), None);
+        let said = warned(&[
+            column("v", "nvarchar"),
+            column("a", "ntext"),
+            column("b", "ntext"),
+        ]);
+        let said = said.expect("a warning");
+        for part in [
+            "export 'e'",
+            "`dbo.t`",
+            "RIVET_SOURCE_CDC_PREREQUISITE",
+            "legacy column(s) a, b (",
+            "`varchar(max)`",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+    }
 
     /// A successful open against a refused port is itself a failure of the assertion.
     #[test]
@@ -3161,6 +3209,7 @@ mod tests {
                 warnings: vec![],
                 delivery: crate::types::Delivery::Native,
                 refusal: None,
+                once_probed_as: None,
             })
             .collect();
         let k = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
