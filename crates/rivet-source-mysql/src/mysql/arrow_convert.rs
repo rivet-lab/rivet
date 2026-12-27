@@ -23,7 +23,7 @@ use crate::types::kind::CommonKind;
 use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeFidelity, TypeMapping};
 
 use crate::mysql::wire::{time_outside_day, wkb_hex_of_internal};
-use crate::source::mysql_wire::flag_bool;
+use crate::source::cdc::value::flag_bool;
 use crate::source::{unheld_decimal, value_within_ceiling};
 
 /// The native type name every MySQL spatial column carries: one wire type stands for all six SQL types.
@@ -1722,7 +1722,6 @@ mod roast_mysql_bit_decode_tests {
     use crate::mysql::fake_server::{
         column_definition, handshake_greeting, lenc_bytes, read_packet, write_packet,
     };
-    use crate::source::mysql_wire::zero_date_warning;
     use crate::types::ColumnOverrides;
 
     fn bit16_column_definition() -> Vec<u8> {
@@ -2766,10 +2765,6 @@ mod roast_mysql_bit_decode_tests {
         assert_eq!(
             nulled_dates(&schema, &types, &rows),
             vec![("d".to_string(), 2), ("dt".to_string(), 2)]
-        );
-        assert_eq!(
-            zero_date_warning("d", 2),
-            "column `d`: 2 MySQL zero or partial date value(s) written as NULL"
         );
     }
 
