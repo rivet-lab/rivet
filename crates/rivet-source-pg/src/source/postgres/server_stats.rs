@@ -258,4 +258,35 @@ mod tests {
             [BEGIN_PINNED, table_stats_sql(None), "COMMIT"]
         );
     }
+
+    /// The top queries are read only where the server says the extension is installed.
+    #[test]
+    fn the_top_queries_are_read_only_with_the_extension() {
+        use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server};
+        let answer = |installed: u8| {
+            let (url, _queries) = answering_server(Answer::Scripted(vec![
+                Script {
+                    statement: "FROM pg_extension",
+                    params: Vec::new(),
+                    columns: vec![16],
+                    rows: vec![vec![Some(vec![installed])]],
+                },
+                Script {
+                    statement: "FROM pg_stat_statements",
+                    params: Vec::new(),
+                    columns: vec![25],
+                    rows: vec![vec![Some(b"SELECT 1".to_vec())]],
+                },
+            ]));
+            top_queries_by_io(&url).unwrap()
+        };
+        assert_eq!(answer(0), None);
+        assert_eq!(
+            answer(1),
+            Some(ServerRows {
+                headers: vec!["c".into()],
+                rows: vec![vec!["SELECT 1".into()]],
+            })
+        );
+    }
 }
