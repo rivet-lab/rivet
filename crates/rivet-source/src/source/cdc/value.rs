@@ -1,5 +1,6 @@
 //! `RivetValue` — a typed, owned cell value for the CDC path, replacing the lossy `serde_json::Value` intermediate.
 
+use crate::scalar::{to_f32, to_usize};
 use std::sync::Arc;
 
 use arrow::array::{
@@ -416,8 +417,7 @@ fn f32_value(v: &RivetValue) -> Result<f32, FixRefusal> {
         )
     };
     match v {
-        #[expect(clippy::as_conversions)]
-        RivetValue::Float(f) => Ok(*f as f32),
+        RivetValue::Float(f) => Ok(to_f32(*f)),
         RivetValue::Int(i) => exact_f32_of_int(i128::from(*i)).ok_or_else(rounded_f32),
         RivetValue::UInt(u) => exact_f32_of_int(i128::from(*u)).ok_or_else(rounded_f32),
         RivetValue::Bytes(b) => std::str::from_utf8(b)
@@ -702,10 +702,8 @@ pub fn build_column(dt: &DataType, cells: &[Option<&RivetValue>]) -> Result<Arra
                         b.append_null();
                         continue;
                     }
-                    Some(v @ V::Bytes(by)) =>
-                    {
-                        #[expect(clippy::as_conversions)]
-                        fixed_binary_bytes(by, *w as usize).ok_or_else(|| {
+                    Some(v @ V::Bytes(by)) => {
+                        fixed_binary_bytes(by, to_usize(*w)).ok_or_else(|| {
                             CellRefusal::refused(
                                 row,
                                 v,
@@ -805,9 +803,8 @@ pub fn cells_checksum(dt: &DataType, cells: &[Option<&RivetValue>]) -> u64 {
                 }
             }
             DataType::FixedSizeBinary(n) => {
-                #[expect(clippy::as_conversions)]
                 if let V::Bytes(by) = c
-                    && let Some(bytes) = fixed_binary_bytes(by, *n as usize)
+                    && let Some(bytes) = fixed_binary_bytes(by, to_usize(*n))
                 {
                     acc = acc.wrapping_add(xxh3_64(&bytes));
                 }
@@ -838,8 +835,7 @@ fn list_elem(elem: &DataType, e: &RivetValue) -> Result<ListElem, String> {
         (DataType::Int16, V::Int(_)) => ListElem::I16(int_value(e)?),
         (DataType::Int32, V::Int(_)) => ListElem::I32(int_value(e)?),
         (DataType::Int64, V::Int(i)) => ListElem::I64(*i),
-        #[expect(clippy::as_conversions)]
-        (DataType::Float32, V::Float(x)) => ListElem::F32(*x as f32),
+        (DataType::Float32, V::Float(x)) => ListElem::F32(to_f32(*x)),
         (DataType::Float64, V::Float(x)) => ListElem::F64(*x),
         (DataType::Float64, V::Int(_)) => ListElem::F64(f64_value(e)?),
         (DataType::Utf8, other) => ListElem::Str(text_value(other)?.into_bytes()),
@@ -995,12 +991,11 @@ const F64_EXACT_SCALED_LIMIT: f64 = 9_007_199_254_740_992.0;
 
 /// A finite fixed-point f64 rendered at `scale` decimal places, or `None` when its scaled magnitude is past the f64-exact range (already rounded → refuse, so `build_column` fails loud instead of storing a falsely-exact decimal).
 fn f64_fixed_point_str(f: f64, scale: i8) -> Option<String> {
-    #[expect(clippy::as_conversions)]
-    let prec = scale.max(0) as usize;
-    #[expect(clippy::as_conversions)]
-    if f.abs() * 10f64.powi(prec as i32) >= F64_EXACT_SCALED_LIMIT {
+    let scale = scale.max(0).unsigned_abs();
+    if f.abs() * 10f64.powi(i32::from(scale)) >= F64_EXACT_SCALED_LIMIT {
         return None;
     }
+    let prec = usize::from(scale);
     Some(format!("{f:.prec$}"))
 }
 
@@ -1177,9 +1172,30 @@ fn render_str(v: &RivetValue) -> String {
     }
 }
 
+/// The bytes the hex digits of `text` spell, two digits of either case a byte.
+pub fn decode_hex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two hex digits of either case are one byte; anything else has no reading.
+    #[test]
+    fn hex_text_is_read_two_digits_a_byte() {
+        assert_eq!(decode_hex("00aAFf"), Some(vec![0x00, 0xaa, 0xff]));
+        assert_eq!(decode_hex(""), Some(vec![]));
+        for bad in ["a", "abc", "0g", "€€", "a\u{e9}b", "\u{e9}12"] {
+            assert_eq!(decode_hex(bad), None, "{bad}");
+        }
+    }
 
     /// A cell of a column declared text is refused by value when it is not UTF-8, and only on an engine whose batch export refuses it.
     #[test]

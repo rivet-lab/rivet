@@ -501,12 +501,12 @@ exclude_re = [
     "delete match arm Some\\(EventData::RowsEvent\\(re\\)\\) in MysqlChangeStream::fill",
     # 2026-11-19: the table-map arm only fills the cache the rows arm reads; without it no row is captured. Live: mysql_cdc_enum_set_labels_match_the_snapshot.
     "^crates/rivet-source-mysql/src/mysql/cdc\\.rs:\\d+:\\d+: delete match arm Some\\(EventData::TableMapEvent\\(tme\\)\\) in MysqlChangeStream::fill$",
-    # `MysqlChangeStream::refuse_absent_tables_on` prepares the schema probe's statement for
+    # `refuse_absent_tables_on` prepares the schema probe's statement for
     # each table on a live connection before a first run's anchor; the verdict is
     # `table_probe_refusal` (unit-tested). Its `Ok(())` stub is born MISSED offline. Live:
     # live_operator_contract::a_refused_cdc_run_leaves_no_checkpoint_mysql,
     # RED against the stub (2026-10-08: "cdc-checkpoint: .../cdc.ckpt added", the refusal grade).
-    "replace MysqlChangeStream::refuse_absent_tables_on -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
+    "replace refuse_absent_tables_on -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
     # `pg_in_recovery` (rivet-source-pg) asks a live PostgreSQL server `pg_is_in_recovery()`;
     # what the answer changes is `yaml_scaffold::for_source` (unit-tested). `-> true` dies
     # offline (a server that does not answer is not a standby); `-> false` needs a standby.

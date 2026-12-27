@@ -144,9 +144,6 @@ pub struct ReadOnly {
 }
 
 impl ReadOnly {
-    /// Give the resource back now.
-    pub fn restore(self) {}
-
     /// The paths that are this resource now: SQLite creates and removes `-wal`, `-shm` and `-journal` beside the state while it is away.
     fn paths(&self) -> Vec<PathBuf> {
         match self.what {
@@ -646,7 +643,7 @@ mod tests {
         std::fs::create_dir_all(&out).unwrap();
         let guard = rig.read_only(Local::Destination);
         assert!(std::fs::write(out.join("part.parquet"), b"x").is_err());
-        guard.restore();
+        drop(guard);
         assert!(std::fs::write(out.join("part.parquet"), b"x").is_ok());
         assert!(rig.has_a_part());
     }
@@ -666,7 +663,7 @@ mod tests {
             db.with_file_name(".rivet_state.db-shm").is_file(),
             "fixture: the refused write left a `-shm` beside the state"
         );
-        guard.restore();
+        drop(guard);
         open()
             .execute(write, [])
             .expect("the state takes a write once it is given back");

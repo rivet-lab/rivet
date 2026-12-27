@@ -13,7 +13,7 @@ use crate::config::TlsConfig;
 use crate::connect::postgres::read_pinned_text;
 use crate::error::Result;
 use crate::source::cdc::tx_buffer::{Committed, SpooledTail, TxBuffer};
-use crate::source::cdc::value::RivetValue;
+use crate::source::cdc::value::{RivetValue, decode_hex};
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, PriorRun, ReadableColumns,
 };
@@ -3221,17 +3221,6 @@ fn parse_pg_time_micros_unbounded(val: &str) -> Option<i64> {
     secs.checked_mul(1_000_000)?.checked_add(us)
 }
 
-/// Decode an even-length hex string to bytes; `None` on any non-hex input.
-fn decode_hex(s: &str) -> Option<Vec<u8>> {
-    if !s.is_ascii() || !s.len().is_multiple_of(2) {
-        return None;
-    }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
-        .collect()
-}
-
 /// Parse a PostgreSQL timestamp rendering (`YYYY-MM-DD HH:MM:SS[.ffffff][±TZ][ BC]`).
 fn parse_pg_timestamp(val: &str) -> Option<RivetValue> {
     let v = date_text::signed_year(val.trim_end());
@@ -4376,8 +4365,6 @@ mod tests {
 
     #[test]
     fn map_pg_value_non_ascii_uuid_bytea_never_panics() {
-        assert_eq!(decode_hex("€€"), None);
-        assert_eq!(decode_hex("aa"), Some(vec![0xaa]));
         let _ = map_pg_value("uuid", "€€€€€€€€€€€€€€€€€€", false);
         let _ = map_pg_value("bytea", "\\x€€", false);
         assert_eq!(map_pg_value("uuid", "not-hex", false), None);

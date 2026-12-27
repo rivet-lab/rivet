@@ -1,5 +1,6 @@
 //! PostgreSQL binary `numeric` wire format decoder (`numeric.c::numeric_recv`).
 
+use crate::scalar::to_i64;
 use std::io::Cursor;
 
 use bigdecimal::num_bigint::{BigInt, Sign};
@@ -63,8 +64,7 @@ pub(crate) fn numeric_wire_plain_at_display_scale(wire: &[u8]) -> Option<String>
 
 pub(crate) fn wire_to_big_decimal(wire: &[u8]) -> Option<BigDecimal> {
     let mut cur = Cursor::new(wire);
-    #[expect(clippy::as_conversions)]
-    let ndigits = cur.read_u16::<BigEndian>().ok()? as usize;
+    let ndigits = usize::from(cur.read_u16::<BigEndian>().ok()?);
     let weight = cur.read_i16::<BigEndian>().ok()?;
     let sign_field = cur.read_u16::<BigEndian>().ok()?;
     let _display_scale = cur.read_u16::<BigEndian>().ok()?;
@@ -98,14 +98,11 @@ pub(crate) fn wire_to_big_decimal(wire: &[u8]) -> Option<BigDecimal> {
         limbs.push(d);
     }
 
-    #[expect(clippy::as_conversions)]
-    let scale = ((limbs.len() as i64) - i64::from(weight) - 1) * 4;
+    let scale = (to_i64(limbs.len()) - i64::from(weight) - 1) * 4;
     let mut cents = Vec::<u8>::with_capacity(limbs.len() * 2);
     for limb in limbs {
-        #[expect(clippy::as_conversions)]
-        cents.push((limb / 100) as u8);
-        #[expect(clippy::as_conversions)]
-        cents.push((limb % 100) as u8);
+        cents.push(u8::try_from(limb / 100).ok()?);
+        cents.push(u8::try_from(limb % 100).ok()?);
     }
 
     let coef = BigInt::from_radix_be(sign, &cents, 100)?;

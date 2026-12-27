@@ -268,7 +268,7 @@ impl Rig {
     }
 
     /// Damage `file`; panics unless it was there and is different afterwards.
-    pub fn damage(&self, file: &Path, how: Damage) {
+    pub fn damage(file: &Path, how: Damage) {
         let before = std::fs::read(file)
             .unwrap_or_else(|e| panic!("sabotage: {} is not there to damage: {e}", file.display()));
         match damaged(&before, &how) {
@@ -347,7 +347,7 @@ impl Rig {
     }
 
     /// Grade a finished invocation a resource was taken from: exit 0 (graded by the default oracle at the seam) or a loud failure; a crash, an internal error or a silent failure panics.
-    pub fn delivered_or_failed_loudly(&self, what: &str, out: &std::process::Output) -> Stopped {
+    pub fn delivered_or_failed_loudly(what: &str, out: &std::process::Output) -> Stopped {
         let s = said(out);
         let how = stopped(&s).unwrap_or_else(|why| panic!("{what} {why}\n{}", s.text));
         eprintln!("sabotage: {what} ended with {:?}: {}", s.exit, s.line);
@@ -355,7 +355,7 @@ impl Rig {
     }
 
     /// Grade a finished invocation that met another process: exit 0 (graded by the default oracle at the seam) or a refusal by its registry code; anything else panics.
-    pub fn delivered_or_refused(&self, what: &str, out: &std::process::Output) -> Survived {
+    pub fn delivered_or_refused(what: &str, out: &std::process::Output) -> Survived {
         let s = said(out);
         let how = survived(&s, Some(&s)).unwrap_or_else(|why| panic!("{what} {why}\n{}", s.text));
         eprintln!("sabotage: {what} ended with {:?}: {}", s.exit, s.line);
@@ -365,7 +365,7 @@ impl Rig {
     /// Run `argv` with the resource still away, then [`Rig::delivered_or_failed_loudly`].
     pub fn delivers_or_fails_loudly(&self, argv: &[&str], envs: &[(&str, &str)]) -> Stopped {
         let what = format!("`rivet {}`", argv.join(" "));
-        self.delivered_or_failed_loudly(&what, &self.cli_env(argv, envs))
+        Self::delivered_or_failed_loudly(&what, &self.cli_env(argv, envs))
     }
 
     /// Run `argv` after a sabotage: exit 0 (graded by the default oracle) or the same coded refusal twice; anything else panics.
@@ -562,7 +562,7 @@ mod tests {
     #[should_panic(expected = "is not there to damage")]
     fn damaging_a_file_that_is_not_there_panics() {
         let rig = Rig::pg_batch("sabotage_absent");
-        rig.damage(&rig.out_dir().join("manifest.json"), Damage::NotJson);
+        Rig::damage(&rig.out_dir().join("manifest.json"), Damage::NotJson);
     }
 
     #[test]

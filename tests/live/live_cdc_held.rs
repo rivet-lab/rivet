@@ -82,8 +82,7 @@ fn a_cdc_run_whose_source_session_is_killed_delivers_or_fails_loudly(kind: Sourc
     let killed = scn.kill_stream_sessions(&name, live.id());
     assert!(killed > 0, "sabotage: the held run has no session to kill");
     let out = live.wait_with_output().expect("reap the run");
-    scn.rig
-        .delivered_or_failed_loudly("the stream whose session was killed", &out);
+    Rig::delivered_or_failed_loudly("the stream whose session was killed", &out);
     let said = String::from_utf8_lossy(&out.stderr);
     let code = (kind != SourceType::Mongo).then_some("RIVET_SOURCE_QUERY_FAILED");
     assert_eq!(
@@ -106,10 +105,8 @@ fn a_second_cdc_run_beside_a_live_one_delivers_or_refuses(kind: SourceType) {
         Rig::run,
         |second| second.status.success(),
     );
-    scn.rig
-        .delivered_or_refused("the second run beside a live stream", &met.acted);
-    scn.rig
-        .delivered_or_refused("the live stream a second run met", &met.run);
+    Rig::delivered_or_refused("the second run beside a live stream", &met.acted);
+    Rig::delivered_or_refused("the live stream a second run met", &met.run);
     scn.rig.run_ok();
     all_three_arrived(kind, &scn.rig);
 }

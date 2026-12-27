@@ -3,6 +3,8 @@
 pub(crate) mod added_columns;
 mod arrow_convert;
 pub(crate) mod cdc;
+mod cdc_names;
+mod cdc_server;
 mod cell_fix;
 mod column_alters;
 mod column_charset;
@@ -16,6 +18,7 @@ mod interface;
 mod preflight;
 use crate::error::codes;
 use crate::mysql::errors::{MYSQL, My as _};
+use crate::scalar::to_f64;
 pub use interface::MysqlEngine;
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) mod fake_server;
@@ -510,8 +513,7 @@ fn refuse_a_session_off_utc(zone: &str, offset_s: i64) -> Result<()> {
     if offset_s == 0 || seeded!("mysql-session-off-utc-read", !zone.is_empty(), false) {
         return Ok(());
     }
-    #[expect(clippy::as_conversions)]
-    let hours = offset_s as f64 / 3600.0;
+    let hours = to_f64(offset_s) / 3600.0;
     crate::rivet_bail!(
         crate::error::codes::SOURCE_SESSION_TIME_ZONE_NOT_APPLIED,
         "mysql: after `SET time_zone = '+00:00'` the session that reads is at `{zone}`, \

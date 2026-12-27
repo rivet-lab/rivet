@@ -476,9 +476,11 @@ fn list_and_end(entries: &[(&str, &str)], scopes: &[(&str, Scope)]) {
 
 /// Print `entries` as the needs of the running cell and those of `scopes` it queues for, or the state of each service a check names, and end the process.
 fn answer_and_end(asked: &Asked<'_>, entries: &[(&str, &str)], scopes: &[(&str, Scope)]) -> ! {
-    if !under_nextest(std::env::var(NEXTEST_VAR).ok().as_deref()) {
-        panic!("{}", list_refusal());
-    }
+    assert!(
+        under_nextest(std::env::var(NEXTEST_VAR).ok().as_deref()),
+        "{}",
+        list_refusal()
+    );
     let lines: Vec<String> = match asked {
         Asked::Check(services) => services.iter().map(|s| check_line(stand(), s)).collect(),
         Asked::Run | Asked::List => {

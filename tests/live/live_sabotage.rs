@@ -662,15 +662,15 @@ fn harm(rig: &Rig, how: Harm) {
     let manifest = rig.out_dir().join("manifest.json");
     let part = |n: usize| rig.manifest_parts()[n].clone();
     match how {
-        Harm::ManifestTruncated => rig.damage(&manifest, Damage::Truncated),
-        Harm::ManifestNotJson => rig.damage(&manifest, Damage::NotJson),
-        Harm::ManifestDropsAPart => rig.damage(
+        Harm::ManifestTruncated => Rig::damage(&manifest, Damage::Truncated),
+        Harm::ManifestNotJson => Rig::damage(&manifest, Damage::NotJson),
+        Harm::ManifestDropsAPart => Rig::damage(
             &manifest,
             Damage::Json(&|m| {
                 m["parts"].as_array_mut().expect("parts").pop();
             }),
         ),
-        Harm::ManifestNamesAGhostPart => rig.damage(
+        Harm::ManifestNamesAGhostPart => Rig::damage(
             &manifest,
             Damage::Json(&|m| {
                 let parts = m["parts"].as_array_mut().expect("parts");
@@ -679,18 +679,18 @@ fn harm(rig: &Rig, how: Harm) {
                 parts.push(ghost);
             }),
         ),
-        Harm::ManifestRemoved => rig.damage(&manifest, Damage::Removed),
-        Harm::PartTruncated => rig.damage(&part(0), Damage::Truncated),
+        Harm::ManifestRemoved => Rig::damage(&manifest, Damage::Removed),
+        Harm::PartTruncated => Rig::damage(&part(0), Damage::Truncated),
         Harm::PartReplacedByItsSibling => {
-            rig.damage(&part(0), Damage::ReplacedBy(&sibling_of_another_size(rig)));
+            Rig::damage(&part(0), Damage::ReplacedBy(&sibling_of_another_size(rig)));
         }
-        Harm::PartRemoved => rig.damage(&part(0), Damage::Removed),
+        Harm::PartRemoved => Rig::damage(&part(0), Damage::Removed),
         Harm::PrefixRemoved => {
             for gone in rig.manifest_parts() {
-                rig.damage(&gone, Damage::Removed);
+                Rig::damage(&gone, Damage::Removed);
             }
-            rig.damage(&manifest, Damage::Removed);
-            rig.damage(&rig.out_dir().join("_SUCCESS"), Damage::Removed);
+            Rig::damage(&manifest, Damage::Removed);
+            Rig::damage(&rig.out_dir().join("_SUCCESS"), Damage::Removed);
         }
     }
 }
@@ -757,7 +757,7 @@ fn validate_sees_mongo_parts(how: Harm) {
 /// The complete export of `rig` loses its marker: the next run delivers the source and writes the marker again.
 fn marker_removed(rig: &Rig) {
     let marker = rig.out_dir().join("_SUCCESS");
-    rig.damage(&marker, Damage::Removed);
+    Rig::damage(&marker, Damage::Removed);
     rig.run_ok();
     assert!(marker.is_file(), "the run wrote `_SUCCESS` again");
     ok(rig.cli(&["validate"]));
@@ -918,14 +918,14 @@ fn committed_parts(rig: &Rig) -> Vec<std::path::PathBuf> {
 /// A part the unfinished run committed, truncated before the resume.
 fn committed_part_truncated(engine: SqlEngine, argv: &[&str]) {
     continued_after(engine, argv, |rig| {
-        rig.damage(&committed_parts(rig)[0], Damage::Truncated)
+        Rig::damage(&committed_parts(rig)[0], Damage::Truncated)
     });
 }
 
 /// A part the unfinished run committed, deleted before the resume.
 fn committed_part_removed(engine: SqlEngine) {
     resume_after(engine, |rig| {
-        rig.damage(&committed_parts(rig)[0], Damage::Removed)
+        Rig::damage(&committed_parts(rig)[0], Damage::Removed)
     });
 }
 
@@ -995,7 +995,7 @@ fn committed_part_replaced(engine: SqlEngine, argv: &[&str]) {
             size(&parts[1]),
             "premise: the sibling has another size; the same size is the `verify: content` cell"
         );
-        rig.damage(&parts[0], Damage::ReplacedBy(&parts[1]))
+        Rig::damage(&parts[0], Damage::ReplacedBy(&parts[1]))
     });
 }
 
@@ -1004,7 +1004,7 @@ fn committed_part_replaced_at_its_size(engine: SqlEngine) {
     continued_after_with(engine, &["verify: content"], RESUME, |rig| {
         let parts = committed_parts(rig);
         let before = std::fs::metadata(&parts[0]).unwrap().len();
-        rig.damage(&parts[0], Damage::ReplacedAtItsSize(&parts[1]));
+        Rig::damage(&parts[0], Damage::ReplacedAtItsSize(&parts[1]));
         assert_eq!(
             std::fs::metadata(&parts[0]).unwrap().len(),
             before,
@@ -1227,7 +1227,7 @@ fn taken_away<G>(
     give_back: impl FnOnce(G),
 ) {
     let met = rig.beside_a_live_run(envs, ready, take);
-    rig.delivered_or_failed_loudly("the run a resource was taken from", &met.run);
+    Rig::delivered_or_failed_loudly("the run a resource was taken from", &met.run);
     for _ in 0..2 {
         rig.delivers_or_fails_loudly(&["run"], envs);
     }
@@ -1241,7 +1241,7 @@ fn source_session_killed(engine: SqlEngine, shape: Shape) {
     let reader = engine.reader(&table);
     let rig = rig.source_url(reader.url());
     let met = rig.beside_a_live_run(&[], |r| shape.mid_run(r), |_| reader.kill_sessions());
-    rig.delivered_or_failed_loudly("the run whose source session was killed", &met.run);
+    Rig::delivered_or_failed_loudly("the run whose source session was killed", &met.run);
     recovers(&rig, &[]);
 }
 
@@ -1255,7 +1255,7 @@ fn source_session_killed_mongo() {
             "sabotage: no cursor on the collection appeared to kill"
         );
     });
-    rig.delivered_or_failed_loudly("the run whose cursor was killed", &met.run);
+    Rig::delivered_or_failed_loudly("the run whose cursor was killed", &met.run);
     recovers(&rig, &[]);
 }
 
@@ -1266,7 +1266,7 @@ fn destination_read_only(rig: Rig) {
         &[],
         Rig::has_a_part,
         |r| r.read_only(Local::Destination),
-        ReadOnly::restore,
+        drop,
     );
 }
 
@@ -1295,13 +1295,7 @@ fn not_sqlite_state(what: &str) -> bool {
 fn state_read_only(rig: Rig, mid_run: impl Fn(&Rig) -> bool) {
     let opened =
         |r: &Rig| mid_run(r) && r.config_path().with_file_name(".rivet_state.db").is_file();
-    taken_away(
-        &rig,
-        &[],
-        opened,
-        |r| r.read_only(Local::State),
-        ReadOnly::restore,
-    );
+    taken_away(&rig, &[], opened, |r| r.read_only(Local::State), drop);
 }
 
 fn state_read_only_sql(engine: SqlEngine, shape: Shape) {
@@ -1323,7 +1317,7 @@ fn state_read_only_mongo() {
 /// The SELECT of the login `rig` reads as taken by `revoke` once the live run has committed a part, and given back by `grant` in the end.
 fn select_revoked(rig: Rig, revoke: impl FnOnce(), grant: impl FnOnce()) {
     let met = rig.beside_a_live_run(&[], Rig::has_a_part, |_| revoke());
-    rig.delivered_or_failed_loudly("the run whose SELECT was revoked", &met.run);
+    Rig::delivered_or_failed_loudly("the run whose SELECT was revoked", &met.run);
     for _ in 0..2 {
         let again = rig.delivers_or_fails_loudly(&["run"], &[]);
         assert!(
@@ -1625,11 +1619,11 @@ fn lease_file_removed(live_rig: impl FnOnce() -> (String, Rig, Box<dyn std::any:
         r.delete_lease_files();
         r.cli(&["state", "reset", "--export", &table])
     });
-    rig.delivered_or_refused(
+    Rig::delivered_or_refused(
         "`rivet state reset` after the lease file was deleted",
         &met.acted,
     );
-    rig.delivered_or_refused("the live run whose lease file was deleted", &met.run);
+    Rig::delivered_or_refused("the live run whose lease file was deleted", &met.run);
     recovers(&rig, &[]);
 }
 
@@ -1645,8 +1639,8 @@ fn second_run_beside(engine: SqlEngine, shape: Shape) {
         },
         |second| second.status.success(),
     );
-    rig.delivered_or_refused("the second run beside a live one", &met.acted);
-    rig.delivered_or_refused("the live run a second one met", &met.run);
+    Rig::delivered_or_refused("the second run beside a live one", &met.acted);
+    Rig::delivered_or_refused("the live run a second one met", &met.run);
     recovers(&rig, &[]);
 }
 
@@ -1660,7 +1654,7 @@ fn runs_at_one_instant(engine: SqlEngine, shape: Shape) {
     for round in 0..ROUNDS {
         let rig = shape.staged(engine, engine.rig(&table));
         for out in rig.runs_at_once(AT_ONCE) {
-            rig.delivered_or_refused("a run started beside others", &out);
+            Rig::delivered_or_refused("a run started beside others", &out);
         }
         let (twice, odd) = (
             rig.parts_declared_twice(),
@@ -1716,9 +1710,9 @@ fn state_reset_beside(engine: SqlEngine) {
         |acted| acted.iter().any(|out| out.status.success()),
     );
     for out in &met.acted {
-        rig.delivered_or_refused("a state command beside a live incremental run", out);
+        Rig::delivered_or_refused("a state command beside a live incremental run", out);
     }
-    rig.delivered_or_refused("the live run a state command met", &met.run);
+    Rig::delivered_or_refused("the live run a state command met", &met.run);
     recovers(&rig, &[]);
 }
 
@@ -1788,8 +1782,8 @@ fn command_beside_run(rig: &Rig, command: &[&str]) {
         .collect();
     let met = rig.beside_a_live_run(&[], Rig::has_a_part, |r| r.cli(&argv));
     let what = format!("`rivet {}` beside a live run", command.join(" "));
-    rig.delivered_or_failed_loudly(&what, &met.acted);
-    rig.delivered_or_refused("the live run a command met", &met.run);
+    Rig::delivered_or_failed_loudly(&what, &met.acted);
+    Rig::delivered_or_refused("the live run a command met", &met.run);
     recovers(rig, &[]);
 }
 
@@ -1799,14 +1793,14 @@ fn repair_beside_a_live_run(engine: SqlEngine) {
     let argv = ["repair", "--export", table.as_str(), "--execute"];
     let met = rig.beside_a_held_run(Rig::has_a_part, |r| r.cli(&argv));
     let what = "`rivet repair --execute` beside a live run";
-    rig.delivered_or_failed_loudly(what, &met.acted);
+    Rig::delivered_or_failed_loudly(what, &met.acted);
     let said = String::from_utf8_lossy(&met.acted.stderr);
     assert!(
         said.contains("RIVET_STATE_RUN_IN_PROGRESS"),
         "{what} was not refused by the run's lease (exit {:?})\n{said}",
         met.acted.status.code()
     );
-    rig.delivered_or_refused("the live run a command met", &met.run);
+    Rig::delivered_or_refused("the live run a command met", &met.run);
     recovers(&rig, &[]);
 }
 
@@ -3006,11 +3000,11 @@ fn new_beside_a_live_old_run(rig: Rig) {
             new.run_with_envs(&envs)
         },
     );
-    new.delivered_or_refused(
+    Rig::delivered_or_refused(
         "this build beside a live run of the previous release",
         &met.acted,
     );
-    old.delivered_or_refused("the live run of the previous release", &met.run);
+    Rig::delivered_or_refused("the live run of the previous release", &met.run);
     recovers(&new, &envs);
 }
 
@@ -3200,7 +3194,7 @@ fn destination_fills_up(rig: Rig, mid_run: impl Fn(&Rig) -> bool) {
     };
     let rig = rig.dest_path(volume.path().join("out"));
     let met = rig.beside_a_live_run(&[], mid_run, |_| volume.fill());
-    rig.delivered_or_failed_loudly("the run whose destination filled up", &met.run);
+    Rig::delivered_or_failed_loudly("the run whose destination filled up", &met.run);
     fails_loudly_twice(&rig, "a run into a destination with no space left");
     volume.free();
     recovers(&rig, &[]);
@@ -3325,7 +3319,7 @@ fn table_changed_under_it(engine: SqlEngine, ddl: Ddl) {
         engine.exec(&ddl.sql(engine, &table))
     });
     let (run, ()) = met.answered_while_alive();
-    rig.delivered_or_failed_loudly("the run whose table changed under it", &run);
+    Rig::delivered_or_failed_loudly("the run whose table changed under it", &run);
     if ddl == Ddl::DropTable {
         fails_loudly_twice(&rig, "a run of a dropped table");
         engine.range_table_again(&table);
@@ -3379,7 +3373,7 @@ fn documents_changed_under_it(update: mongodb::bson::Document) {
         );
     });
     let (run, ()) = met.answered_while_alive();
-    rig.delivered_or_failed_loudly("the run whose documents changed under it", &run);
+    Rig::delivered_or_failed_loudly("the run whose documents changed under it", &run);
     recovers(&rig, &[]);
 }
 
@@ -3416,7 +3410,7 @@ fn collection_dropped_under_it() {
         |_, ()| m.seed_int_id("t", MONGO_LIVE),
     );
     let (run, ()) = met.answered_while_alive();
-    rig.delivered_or_failed_loudly("the run whose collection was dropped under it", &run);
+    Rig::delivered_or_failed_loudly("the run whose collection was dropped under it", &run);
     m.seed_int_id("t", MONGO_LIVE);
     refused_as_another_stream_then_reset_recovers(&rig);
 }
@@ -3644,7 +3638,7 @@ fn collection_dropped_after_the_run_ended() {
         restored.get(),
         "fixture: the run did not exit 0 before the collection was dropped"
     );
-    rig.delivered_or_failed_loudly(
+    Rig::delivered_or_failed_loudly(
         "the run that ended before its collection was dropped",
         &met.run,
     );

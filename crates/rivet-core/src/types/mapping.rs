@@ -18,6 +18,11 @@ pub(crate) const META_FIDELITY: &str = "rivet.fidelity";
 /// Arrow field-metadata key carrying the [`TextForm`] label of a `Text` delivery (ADR-0038 CP2).
 pub const META_TEXT_FORM: &str = "rivet.text_form";
 
+/// Whether `value` is its type's default, which the JSON leaves out.
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 /// One row of the Type Mapping Pipeline: a source column's provenance up to its Arrow representation.
 #[derive(Debug, Clone, Serialize)]
 pub struct TypeMapping {
@@ -37,7 +42,7 @@ pub struct TypeMapping {
     /// Diagnostic strings emitted by the mapper or the policy.
     pub warnings: Vec<String>,
     /// Native, or the canonical text form the column is delivered in (ADR-0038 CP2).
-    #[serde(skip_serializing_if = "Delivery::is_native")]
+    #[serde(skip_serializing_if = "is_default")]
     pub delivery: Delivery,
     /// Set when the default mapping may not be delivered without a `columns:` declaration; the text names the declarations.
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -179,7 +179,7 @@ fn repair_report_flag_uses_precomputed_reconcile_json() {
     let stdout = String::from_utf8_lossy(&repair_out.stdout);
     // With all partitions matching, repair has nothing to do.
     assert!(
-        stdout.contains("0") || stdout.contains("nothing") || stdout.contains("match"),
+        stdout.contains('0') || stdout.contains("nothing") || stdout.contains("match"),
         "repair --report must report 0 actions for a clean run; got:\n{stdout}"
     );
 }
@@ -204,7 +204,7 @@ fn repair_dryrun_exits_zero_when_nothing_to_repair() {
     let stdout = String::from_utf8_lossy(&result.stdout);
     // When nothing needs repair, the output says "0 actions" or "nothing to repair".
     assert!(
-        stdout.contains("0") || stdout.contains("nothing"),
+        stdout.contains('0') || stdout.contains("nothing"),
         "repair dry-run must report 0 actions when partitions all match; got:\n{stdout}"
     );
 }

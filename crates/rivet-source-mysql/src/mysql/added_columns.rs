@@ -143,7 +143,10 @@ fn stored_values(
         .into_iter()
         .filter_map(|(column, value)| match value {
             None => Some((column, StoredValue::Null)),
-            Some(hex) => Some((column, StoredValue::Bytes(bytes_of_hex(&hex)?))),
+            Some(hex) => Some((
+                column,
+                StoredValue::Bytes(crate::source::cdc::value::decode_hex(&hex)?),
+            )),
         })
         .collect())
 }
@@ -155,14 +158,6 @@ fn file_name(name: &str) -> Option<String> {
             '0'..='9' | 'A'..='Z' | 'a'..='z' | '_' => Some(c.to_string()),
             c => c.is_ascii().then(|| format!("@{:04x}", u32::from(c))),
         })
-        .collect()
-}
-
-/// The bytes of a hex text.
-fn bytes_of_hex(hex: &str) -> Option<Vec<u8>> {
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(hex.get(i..i.checked_add(2)?)?, 16).ok())
         .collect()
 }
 
@@ -435,7 +430,7 @@ mod tests {
             (column("json", false, 0, 0, 0), "", None),
             (column("tinyint", false, 3, 0, 0), "", None),
         ] {
-            let raw = bytes_of_hex(hex).unwrap_or_default();
+            let raw = crate::source::cdc::value::decode_hex(hex).unwrap_or_default();
             assert_eq!(col.plain_cell(&raw), want, "{} {hex}", col.kind);
         }
     }

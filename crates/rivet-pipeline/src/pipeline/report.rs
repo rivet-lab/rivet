@@ -1,6 +1,7 @@
 //! **Layer: Observability**
 
 use crate::error::codes;
+use crate::scalar::to_f64;
 use anyhow::OrCode as _;
 use std::path::{Path, PathBuf};
 
@@ -292,11 +293,10 @@ pub(crate) fn render_markdown(r: &RunReport) -> String {
     if let Some(f) = &r.finished_at {
         out.push_str(&format!("- **Finished**: {}\n", f));
     }
-    #[expect(clippy::as_conversions)]
     out.push_str(&format!(
         "- **Duration**: {} ms ({:.2} s)\n\n",
         r.duration_ms,
-        r.duration_ms as f64 / 1000.0
+        to_f64(r.duration_ms) / 1000.0
     ));
 
     out.push_str("## Plan\n\n");
@@ -325,10 +325,9 @@ pub(crate) fn render_markdown(r: &RunReport) -> String {
     if let Some(t) = r.pg_temp_bytes_delta
         && t > 0
     {
-        #[expect(clippy::as_conversions)]
         out.push_str(&format!(
             "- PG temp spill: {:.1} MB\n",
-            t as f64 / (1024.0 * 1024.0)
+            to_f64(t) / (1024.0 * 1024.0)
         ));
     }
     out.push('\n');

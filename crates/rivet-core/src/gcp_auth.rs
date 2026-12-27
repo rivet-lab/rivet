@@ -836,9 +836,8 @@ pub fn load_adc_credentials() -> Result<Option<AdcCredentials>> {
 fn urlenc(s: &str) -> String {
     s.bytes()
         .flat_map(|b| match b {
-            #[expect(clippy::as_conversions)]
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                vec![b as char]
+                vec![char::from(b)]
             }
             _ => format!("%{:02X}", b).chars().collect(),
         })
