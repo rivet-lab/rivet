@@ -2551,6 +2551,18 @@ seeds:
         cells:
           - "lib:a_read_only_database_is_refused_as_not_writable_never_as_another_process"
 
+  - name: disk-error-read-as-migration-lock
+    class: a full or failing disk under the SQLite state at the start of a state upgrade is reported as another rivet process holding the migration lock
+    history: "2026-12-27 - a v40 state on a full disk, `rivet run` of v41: exit 2, `could not acquire the migration lock within the busy timeout (disk I/O error). Another rivet process is migrating this state database; wait for it to finish and retry`"
+    scope: state
+    switch: disk-error-read-as-migration-lock
+    engines:
+      sqlite-state:
+        cells:
+          - "lib:a_disk_that_does_not_take_the_write_is_a_failed_step_never_another_process"
+      postgres-state:
+        na: "the seed edits the SQLite write lock (crates/rivet-state/src/state/migrations.rs write_lock_not_taken); PostgreSQL state waits on an advisory lock and reads no disk error"
+
   - name: cdc-refusal-without-a-code
     class: a CDC stream that cannot continue (unreadable checkpoint, truncated table, log gone past the checkpoint) is refused with exit 1 and no RIVET_* code
     history: "the 2026-10-07 CLI sweep: 18 known-red cells; a scheduler keyed on the exit class retried a refusal no retry can clear, and MongoDB's error 286 wore the replica-set setup hint"
