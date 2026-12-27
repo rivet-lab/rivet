@@ -1,5 +1,6 @@
 //! Aggregate run summary store — one row per `rivet run` invocation.
 use crate::error::Result;
+use crate::scalar::{count_u64, count_usize, to_i64};
 
 use crate::state::StateStore;
 
@@ -69,13 +70,12 @@ impl StateStore {
                 total_exports, success_count, failed_count, skipped_count,
                 total_rows, total_files, total_bytes, details_json
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)";
-        #[expect(clippy::as_conversions)]
         let (total_exports, success_count, failed_count, skipped_count, total_bytes) = (
-            agg.total_exports as i64,
-            agg.success_count as i64,
-            agg.failed_count as i64,
-            agg.skipped_count as i64,
-            agg.total_bytes as i64,
+            to_i64(agg.total_exports),
+            to_i64(agg.success_count),
+            to_i64(agg.failed_count),
+            to_i64(agg.skipped_count),
+            to_i64(agg.total_bytes),
         );
         self.execute(
             sql,
@@ -100,7 +100,6 @@ impl StateStore {
     }
 
     /// Most-recent aggregates first.
-    #[allow(dead_code)]
     pub fn get_recent_run_aggregates(&self, limit: usize) -> Result<Vec<RunAggregate>> {
         let sql = "SELECT run_aggregate_id, started_at, finished_at, duration_ms,
                     config_path, parallel_mode,
@@ -109,8 +108,7 @@ impl StateStore {
              FROM run_aggregate
              ORDER BY finished_at DESC
              LIMIT ?1";
-        #[expect(clippy::as_conversions)]
-        let limit = limit as i64;
+        let limit = to_i64(limit);
         self.query(sql, &[limit.into()], |r| {
             let per_export: Vec<RunAggregateEntry> =
                 serde_json::from_str(&r.text(13)).unwrap_or_default();
@@ -122,18 +120,13 @@ impl StateStore {
                 duration_ms: r.i64(3),
                 config_path: r.opt_text(4),
                 parallel_mode: r.text(5),
-                #[expect(clippy::as_conversions)]
-                total_exports: r.i64(6) as usize,
-                #[expect(clippy::as_conversions)]
-                success_count: r.i64(7) as usize,
-                #[expect(clippy::as_conversions)]
-                failed_count: r.i64(8) as usize,
-                #[expect(clippy::as_conversions)]
-                skipped_count: r.i64(9) as usize,
+                total_exports: count_usize(r.i64(6)),
+                success_count: count_usize(r.i64(7)),
+                failed_count: count_usize(r.i64(8)),
+                skipped_count: count_usize(r.i64(9)),
                 total_rows: r.i64(10),
                 total_files: r.i64(11),
-                #[expect(clippy::as_conversions)]
-                total_bytes: r.i64(12) as u64,
+                total_bytes: count_u64(r.i64(12)),
                 total_bytes_read,
                 per_export,
             }

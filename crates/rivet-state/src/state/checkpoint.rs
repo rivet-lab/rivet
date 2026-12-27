@@ -1,4 +1,5 @@
 use crate::error::codes;
+use crate::scalar::{count_usize, to_i64};
 use anyhow::OrCode as _;
 use rusqlite::TransactionBehavior;
 
@@ -153,7 +154,6 @@ impl StateStore {
         max_chunk_attempts: u32,
     ) -> Result<()> {
         let now = chrono::Utc::now().to_rfc3339();
-        #[expect(clippy::as_conversions)]
         self.execute(
             "INSERT INTO chunk_run (run_id, export_name, source, plan_hash, status, max_chunk_attempts, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, 'in_progress', ?5, ?6, ?6)",
@@ -162,7 +162,7 @@ impl StateStore {
                 export_name.into(),
                 source.map(str::to_string).into(),
                 plan_hash.into(),
-                (max_chunk_attempts as i64).into(),
+                i64::from(max_chunk_attempts).into(),
                 now.as_str().into(),
             ],
         )?;
@@ -252,13 +252,12 @@ impl StateStore {
         let now = chrono::Utc::now().to_rfc3339();
         self.transaction(|| {
             for (i, (start, end)) in ranges.iter().enumerate() {
-                #[expect(clippy::as_conversions)]
                 self.execute(
                     "INSERT INTO chunk_task (run_id, chunk_index, start_key, end_key, status, attempts, updated_at)
                      VALUES (?1, ?2, ?3, ?4, 'pending', 0, ?5)",
                     &[
                         run_id.into(),
-                        (first + i as i64).into(),
+                        (first + to_i64(i)).into(),
                         start.to_string().into(),
                         end.to_string().into(),
                         now.as_str().into(),
@@ -426,8 +425,7 @@ impl StateStore {
                 |r| r.i64(0),
             )?
             .unwrap_or(0);
-        #[expect(clippy::as_conversions)]
-        Ok(n as usize)
+        Ok(count_usize(n))
     }
 
     pub fn count_chunk_tasks_not_completed(&self, run_id: &str) -> Result<i64> {
@@ -480,8 +478,7 @@ impl StateStore {
             );
         }
         let pending = tasks.iter().filter(|t| t.status != "completed").count();
-        #[expect(clippy::as_conversions)]
-        Ok((pending as i64, tasks))
+        Ok((to_i64(pending), tasks))
     }
 
     /// Mark the chunk run completed; refuses when its row is gone (the checkpoint was removed under the run).

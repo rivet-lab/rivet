@@ -227,7 +227,7 @@ def stop_sampler(out: Path, logs: Path | None) -> int:
         except OSError:
             pass
     if logs and logs.is_dir():
-        (out / "nextest").mkdir(exist_ok=True)
+        (out / "nextest").mkdir(parents=True, exist_ok=True)
         for f in logs.glob("*.log"):
             shutil.copy(f, out / "nextest" / f.name)
     tsv = out / "sampler.tsv"

@@ -8,6 +8,7 @@ use crate::pipeline::summary;
 use crate::pipeline::unit_driver;
 use crate::pipeline::{RunSummary, commit};
 use crate::plan::{IncrementalCursorPlan, KeysetPlan, ResolvedRunPlan};
+use crate::scalar::to_i64;
 use crate::source::engine_interface::{Engines, KeyRange};
 use crate::state::StateStore;
 
@@ -116,17 +117,15 @@ fn range_worker_pages(
     ext: &str,
     fan: &fan_in::FanIn,
 ) -> Result<()> {
-    #[expect(clippy::as_conversions)]
-    let unit = commit::UnitId::Chunk(worker as i64);
+    let unit = commit::UnitId::Chunk(to_i64(worker));
     let mut src = range.open(url)?;
 
     let mut last: Option<String> = None;
     let mut page = 0usize;
 
     loop {
-        #[expect(clippy::as_conversions)]
         if let Err(e) =
-            crate::test_hook::maybe_error_at_index("mongo_parallel_worker", worker as i64)
+            crate::test_hook::maybe_error_at_index("mongo_parallel_worker", to_i64(worker))
         {
             return Err(crate::error::recoded(
                 &e,

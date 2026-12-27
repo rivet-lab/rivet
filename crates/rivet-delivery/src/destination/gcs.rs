@@ -15,11 +15,12 @@ use crate::gcp_auth;
 
 /// Build the async GCS [`Operator`] for `config`, using the same auth chain (ADC refreshing loader / credentials_file / anonymous emulator) as the streaming export destination.
 pub(crate) fn operator_for(config: &DestinationConfig) -> Result<Operator> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match config.destination_type {
         crate::config::DestinationType::S3 => s3::S3Backend::build_operator(config),
         crate::config::DestinationType::Azure => azure::AzureBackend::build_operator(config),
-        _ => GcsBackend::build_operator(config),
+        crate::config::DestinationType::Local
+        | crate::config::DestinationType::Gcs
+        | crate::config::DestinationType::Stdout => GcsBackend::build_operator(config),
     }
 }
 

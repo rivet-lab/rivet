@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
-use crate::journal::{RunEvent, RunJournal};
+use crate::journal::RunEvent;
 use crate::pipeline::summary::RunSummary;
 
 /// Compute the on-disk report directory for a run.
@@ -221,7 +221,6 @@ fn engine_from_base_query(_q: &str) -> Option<String> {
 }
 
 fn collect_schema_changes(summary: &RunSummary) -> Vec<SchemaChangeEntry> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     summary
         .journal
         .schema_changes()
@@ -236,13 +235,24 @@ fn collect_schema_changes(summary: &RunSummary) -> Vec<SchemaChangeEntry> {
                 removed: removed.clone(),
                 type_changed: type_changed.clone(),
             }),
-            _ => None,
+            RunEvent::PlanResolved(_)
+            | RunEvent::PlanWarning { .. }
+            | RunEvent::FileWritten { .. }
+            | RunEvent::ChunkStarted { .. }
+            | RunEvent::ChunkCompleted { .. }
+            | RunEvent::ChunkFailed { .. }
+            | RunEvent::RetryAttempted { .. }
+            | RunEvent::QualityIssue { .. }
+            | RunEvent::Warning { .. }
+            | RunEvent::ParallelismAdjusted { .. }
+            | RunEvent::ValidationResult { .. }
+            | RunEvent::ReconciliationResult { .. }
+            | RunEvent::RunCompleted { .. } => None,
         })
         .collect()
 }
 
 fn collect_plan_warnings(summary: &RunSummary) -> Vec<PlanWarningEntry> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     summary
         .journal
         .entries
@@ -252,7 +262,19 @@ fn collect_plan_warnings(summary: &RunSummary) -> Vec<PlanWarningEntry> {
                 rule: rule.clone(),
                 message: message.clone(),
             }),
-            _ => None,
+            RunEvent::PlanResolved(_)
+            | RunEvent::FileWritten { .. }
+            | RunEvent::ChunkStarted { .. }
+            | RunEvent::ChunkCompleted { .. }
+            | RunEvent::ChunkFailed { .. }
+            | RunEvent::RetryAttempted { .. }
+            | RunEvent::QualityIssue { .. }
+            | RunEvent::SchemaChanged { .. }
+            | RunEvent::Warning { .. }
+            | RunEvent::ParallelismAdjusted { .. }
+            | RunEvent::ValidationResult { .. }
+            | RunEvent::ReconciliationResult { .. }
+            | RunEvent::RunCompleted { .. } => None,
         })
         .collect()
 }
@@ -428,12 +450,6 @@ pub(crate) fn render_markdown(r: &RunReport) -> String {
     }
 
     out
-}
-
-/// Render run journals as a pretty-printed JSON array for `rivet journal --json`.
-#[allow(dead_code)]
-pub(super) fn journals_to_json(journals: &[RunJournal]) -> Result<String> {
-    serde_json::to_string_pretty(journals).or_code(&codes::INTERNAL_RUN_INVARIANT)
 }
 
 fn verdict_badge(status: &str) -> &'static str {
@@ -688,46 +704,31 @@ mod tests {
         assert!(!md("success").contains("## Resume"));
     }
 
+    /// The report carries what the run journalled about its schema and its plan, and nothing else.
     #[test]
-    fn journals_to_json_empty_is_valid_array() {
-        let json = journals_to_json(&[]).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert!(parsed.is_array(), "empty journals must serialize as []");
-        assert_eq!(parsed.as_array().unwrap().len(), 0);
-        assert!(!json.contains("No journal entries"));
-    }
-
-    #[test]
-    fn journals_to_json_carries_events_and_file_names() {
-        let mut j = RunJournal::new("run-42", "orders");
-        j.record(RunEvent::FileWritten {
-            file_name: "part-000.parquet".into(),
-            rows: 100,
-            bytes: 4096,
-            part_index: 0,
+    fn the_report_carries_the_journalled_schema_change_and_plan_warning() {
+        let mut s = fresh_summary("success", 3);
+        assert!(collect_schema_changes(&s).is_empty() && collect_plan_warnings(&s).is_empty());
+        s.journal.record(RunEvent::SchemaChanged {
+            added: vec!["note (text)".into()],
+            removed: vec!["old".into()],
+            type_changed: Vec::new(),
         });
-        j.record(RunEvent::RunCompleted {
-            status: "success".into(),
-            error_message: None,
-            duration_ms: 1234,
+        s.journal.record(RunEvent::PlanWarning {
+            rule: "r1".into(),
+            message: "m1".into(),
         });
-
-        let json = journals_to_json(&[j]).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-        let arr = parsed.as_array().unwrap();
-        assert_eq!(arr.len(), 1);
-
-        let run = &arr[0];
-        assert_eq!(run["run_id"], "run-42");
-        assert_eq!(run["export_name"], "orders");
-
-        let entries = run["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 2);
-        assert!(entries[0]["recorded_at"].is_string());
-        let file_event = &entries[0]["event"]["FileWritten"];
-        assert_eq!(file_event["file_name"], "part-000.parquet");
-        assert_eq!(file_event["rows"], 100);
-        assert!(json.contains("part-000.parquet"));
-        assert_eq!(entries[1]["event"]["RunCompleted"]["status"], "success");
+        let changes = collect_schema_changes(&s);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(
+            (&changes[0].added, &changes[0].removed),
+            (&vec!["note (text)".to_string()], &vec!["old".to_string()])
+        );
+        let warnings = collect_plan_warnings(&s);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(
+            (warnings[0].rule.as_str(), warnings[0].message.as_str()),
+            ("r1", "m1")
+        );
     }
 }

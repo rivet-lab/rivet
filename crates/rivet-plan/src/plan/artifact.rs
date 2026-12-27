@@ -401,14 +401,14 @@ impl PlanArtifact {
             (self.resolved_plan.format, &self.resolved_plan.parquet)
         {
             let strategy = pc.row_group_strategy.unwrap_or_default();
-            #[expect(clippy::wildcard_enum_match_arm)]
             match strategy {
                 crate::config::RowGroupStrategy::FixedRows => {
                     if let Some(rows) = pc.row_group_rows {
                         println!("  Row group: fixed {} rows", format_number(rows));
                     }
                 }
-                _ => {
+                crate::config::RowGroupStrategy::Auto
+                | crate::config::RowGroupStrategy::FixedMemory => {
                     let target_mb = pc
                         .target_row_group_mb
                         .unwrap_or(crate::config::ParquetConfig::DEFAULT_TARGET_ROW_GROUP_MB);

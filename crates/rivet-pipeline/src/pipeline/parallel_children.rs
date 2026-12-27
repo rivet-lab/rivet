@@ -210,10 +210,7 @@ pub(super) fn run_exports_as_child_processes(
                 }
                 if let Some(stderr) = child.stderr.take() {
                     let export_name = export.name.clone();
-                    #[expect(clippy::expect_used)]
-                    let buf = std::sync::Arc::clone(
-                        stderr_bufs.get(&export_name).expect("buf pre-allocated"),
-                    );
+                    let buf = stderr_bufs.get(&export_name).cloned().unwrap_or_default();
                     let h = std::thread::Builder::new()
                         .name(format!("rivet-ipc-err-{}", export.name))
                         .spawn(move || {
@@ -564,6 +561,24 @@ mod child_reaper {
             assert!(!child_reaper::holds_child(child_reaper::EMPTY));
             assert!(child_reaper::holds_child(1));
             assert!(child_reaper::holds_child(i32::MAX));
+        }
+
+        /// After the install neither stop signal ends the process the default way.
+        #[test]
+        #[expect(unsafe_code, reason = "sigaction has no safe spelling")]
+        fn an_installed_reaper_answers_both_stop_signals() {
+            let held = |sig| {
+                // SAFETY: a null new action only reads the current one into a zeroed, fully initialised struct.
+                unsafe {
+                    let mut act: libc::sigaction = std::mem::zeroed();
+                    libc::sigaction(sig, std::ptr::null(), &raw mut act);
+                    act.sa_sigaction
+                }
+            };
+            child_reaper::install_once();
+            for sig in [libc::SIGTERM, libc::SIGINT] {
+                assert_ne!(held(sig), libc::SIG_DFL, "signal {sig}");
+            }
         }
 
         /// A registered pid holds a slot until it is deregistered.

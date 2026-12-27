@@ -107,7 +107,7 @@ pub(super) fn drive_unit(
     );
 
     if seeded!("cursor-stored-before-the-part-is-written", true, false)
-        && let (Some(v), Some(st)) = (&sink.last_cursor_value, state)
+        && let (Some(v), Some(st)) = (&sink.cursor.last, state)
     {
         st.update_with_column(&plan.progress_key(), v)?;
     }
@@ -131,7 +131,7 @@ pub(super) fn drive_unit(
     )?;
 
     Ok(Some(SealedUnit {
-        last_cursor_value: sink.last_cursor_value,
+        last_cursor_value: sink.cursor.last,
     }))
 }
 
@@ -158,7 +158,7 @@ fn read_unit(
 /// Reach [`UnitPhase::SourceRead`] for a sink whose rows are all read, then finish its writer.
 fn finish_read(mut sink: ExportSink) -> Result<ExportSink> {
     UnitPhase::SourceRead.reach();
-    sink.finish_writer()?;
+    sink.parts.finish_writer()?;
     Ok(sink)
 }
 
@@ -205,7 +205,7 @@ fn read_into_sink(
 fn rest_the_source(plan: &ResolvedRunPlan, sink: &ExportSink) {
     std::thread::sleep(
         plan.tuning
-            .pause_after(sink.total_rows, sink.schema.as_ref()),
+            .pause_after(sink.total_rows, sink.shape.schema.as_ref()),
     );
 }
 
@@ -333,7 +333,7 @@ impl ReadChunk {
     ) -> Result<SealedChunk> {
         let Self { sink, chunk } = self;
         let mut sink = finish_read(sink)?;
-        if let Some(schema) = sink.dest_schema.as_deref() {
+        if let Some(schema) = sink.shape.schema.as_deref() {
             fingerprint.record(schema);
         }
         let rows = rows_as_i64(sink.total_rows)?;
@@ -516,7 +516,7 @@ impl ReadPage {
                 rows,
                 observed,
                 next_cursor: sink.effective_cursor(),
-                first_cursor: sink.first_cursor_value.clone(),
+                first_cursor: sink.cursor.first.clone(),
                 checksums: sink.take_checksums(),
             })
         });

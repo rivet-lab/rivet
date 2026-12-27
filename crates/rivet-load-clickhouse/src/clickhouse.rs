@@ -1,5 +1,6 @@
 //! ClickHouse loader (ADR-0035): rivet reads each staged Parquet part and sends it as `INSERT … FORMAT Parquet` over the HTTP interface.
 
+use crate::scalar::to_i64;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
@@ -62,27 +63,43 @@ pub enum DatabaseState {
 
 /// Loads staged Parquet into ClickHouse over its HTTP interface.
 pub struct ClickhouseLoader {
-    url: crate::secret::Secret,
+    server: Server,
     database: String,
+    tables: TableLayout,
+    parts: PartAccess,
+    /// Where every statement the server answered is recorded under its query id.
+    journal: crate::load::result::JobJournal,
+}
+
+/// How the server is reached and as whom.
+struct Server {
+    url: crate::secret::Secret,
     user: String,
     password_env: String,
-    destination: crate::config::DestinationConfig,
-    store: OnceLock<GcsStore>,
-    /// `ORDER BY` of a full-load table; empty = `tuple()`.
-    cluster_by: Vec<String>,
-    /// A CDC load: the change log is a `ReplacingMergeTree(__ver)` keyed on the PK.
-    cdc: bool,
-    /// Read parts server-side through this named collection instead of sending them.
-    named_collection: Option<String>,
-    /// `PARTITION BY` of every table the load creates (ADR-0035 CH8).
-    partition_by: Option<String>,
     /// A PEM file of extra root certificates for an `https://` URL.
     ca_file: Option<String>,
     /// The operator allowed an `http://` `url` on a remote host.
     allow_plaintext: bool,
     client: OnceLock<reqwest::blocking::Client>,
-    /// Where every statement the server answered is recorded under its query id.
-    journal: crate::load::result::JobJournal,
+}
+
+/// How the tables a load creates are laid out.
+#[derive(Default)]
+struct TableLayout {
+    /// `ORDER BY` of a full-load table; empty = `tuple()`.
+    cluster_by: Vec<String>,
+    /// A CDC load: the change log is a `ReplacingMergeTree(__ver)` keyed on the PK.
+    cdc: bool,
+    /// `PARTITION BY` of every table the load creates (ADR-0035 CH8).
+    partition_by: Option<String>,
+}
+
+/// Where the staged parts are read from.
+struct PartAccess {
+    destination: crate::config::DestinationConfig,
+    store: OnceLock<GcsStore>,
+    /// Read parts server-side through this named collection instead of sending them.
+    named_collection: Option<String>,
 }
 
 impl ClickhouseLoader {
@@ -95,19 +112,21 @@ impl ClickhouseLoader {
         destination: crate::config::DestinationConfig,
     ) -> Self {
         Self {
-            url: url.trim_end_matches('/').into(),
+            server: Server {
+                url: url.trim_end_matches('/').into(),
+                user: user.to_string(),
+                password_env: password_env.to_string(),
+                ca_file: None,
+                allow_plaintext: false,
+                client: OnceLock::new(),
+            },
             database: database.to_string(),
-            user: user.to_string(),
-            password_env: password_env.to_string(),
-            destination,
-            store: OnceLock::new(),
-            cluster_by: Vec::new(),
-            cdc: false,
-            named_collection: None,
-            partition_by: None,
-            ca_file: None,
-            allow_plaintext: false,
-            client: OnceLock::new(),
+            tables: TableLayout::default(),
+            parts: PartAccess {
+                destination,
+                store: OnceLock::new(),
+                named_collection: None,
+            },
             journal: Default::default(),
         }
     }
@@ -120,42 +139,46 @@ impl ClickhouseLoader {
 
     /// Trust the root certificates in `ca_file` beside the built-in ones.
     pub(crate) fn ca_file(mut self, ca_file: Option<String>) -> Self {
-        self.ca_file = ca_file;
+        self.server.ca_file = ca_file;
         self
     }
 
     /// Allow an `http://` URL on a remote host (the operator's opt-in).
     pub(crate) fn allow_plaintext(mut self, allow: bool) -> Self {
-        self.allow_plaintext = allow;
+        self.server.allow_plaintext = allow;
         self
     }
 
     /// Have ClickHouse read each part itself through `collection` (ADR-0035 CH6).
     pub fn named_collection(mut self, collection: Option<String>) -> Self {
-        self.named_collection = collection;
+        self.parts.named_collection = collection;
         self
     }
 
     /// Set the full-load table's `ORDER BY` columns.
     pub fn cluster_by(mut self, cols: Vec<String>) -> Self {
-        self.cluster_by = cols;
+        self.tables.cluster_by = cols;
         self
     }
 
     /// Partition every table the load creates by `expr`.
     pub fn partition_by(mut self, expr: Option<String>) -> Self {
-        self.partition_by = expr;
+        self.tables.partition_by = expr;
         self
     }
 
     /// The role a part plays in this load: `cdc_role` for a change-data-capture export, else a plain batch part.
     fn role(&self, cdc_role: PartRole) -> PartRole {
-        if self.cdc { cdc_role } else { PartRole::Batch }
+        if self.tables.cdc {
+            cdc_role
+        } else {
+            PartRole::Batch
+        }
     }
 
     /// Mark this loader as writing a CDC change log.
     pub fn cdc(mut self, cdc: bool) -> Self {
-        self.cdc = cdc;
+        self.tables.cdc = cdc;
         self
     }
 
@@ -164,31 +187,34 @@ impl ClickhouseLoader {
     }
 
     fn store(&self) -> Result<&GcsStore> {
-        if let Some(s) = self.store.get() {
+        if let Some(s) = self.parts.store.get() {
             return Ok(s);
         }
-        let s = crate::load::open_store(&self.destination)?;
-        Ok(self.store.get_or_init(|| s))
+        let s = crate::load::open_store(&self.parts.destination)?;
+        Ok(self.parts.store.get_or_init(|| s))
     }
 
     fn client(&self) -> Result<&reqwest::blocking::Client> {
-        if let Some(c) = self.client.get() {
+        if let Some(c) = self.server.client.get() {
             return Ok(c);
         }
-        crate::config::url::require_https_clickhouse_url(&self.url, self.allow_plaintext)?;
-        let c = http_client(self.ca_file.as_deref())?;
-        Ok(self.client.get_or_init(|| c))
+        crate::config::url::require_https_clickhouse_url(
+            &self.server.url,
+            self.server.allow_plaintext,
+        )?;
+        let c = http_client(self.server.ca_file.as_deref())?;
+        Ok(self.server.client.get_or_init(|| c))
     }
 
     /// The password `password_env` names.
     fn password(&self) -> Result<crate::secret::Secret> {
-        crate::host_env::operator_var(&self.password_env)
+        crate::host_env::operator_var(&self.server.password_env)
             .map(crate::secret::Secret::new)
             .or_code(&codes::CONFIG_SECRET_UNSET)
             .with_context(|| {
                 format!(
                     "ClickHouse load: `password_env` names `{}`, which is not set",
-                    self.password_env
+                    self.server.password_env
                 )
             })
     }
@@ -228,8 +254,8 @@ impl ClickhouseLoader {
         body: bytes::Bytes,
     ) -> std::result::Result<String, (Failure, anyhow::Error)> {
         let resp = client
-            .post(self.url.expose())
-            .basic_auth(&self.user, Some(pass.expose()))
+            .post(self.server.url.expose())
+            .basic_auth(&self.server.user, Some(pass.expose()))
             .query(&[("wait_end_of_query", "1")])
             .query(&never_a_duplicate())
             .query(params)
@@ -241,7 +267,7 @@ impl ClickhouseLoader {
                 } else {
                     Failure::Transport
                 };
-                let raw = self.url.expose();
+                let raw = self.server.url.expose();
                 let url = crate::redact::redact_secrets(raw);
                 let err = crate::unreachable::describe_http_error(
                     raw,
@@ -375,8 +401,7 @@ impl ClickhouseLoader {
             .enumerate()
             .map(|(i, (uri, part))| {
                 let rows = self.insert_one(target, uri, part, repeat, read)?;
-                #[expect(clippy::as_conversions)]
-                crate::test_hook::maybe_panic_at_chunk("clickhouse_after_part", i as i64);
+                crate::test_hook::maybe_panic_at_chunk("clickhouse_after_part", to_i64(i));
                 Ok(rows)
             })
             .sum()
@@ -393,6 +418,7 @@ impl ClickhouseLoader {
     ) -> Result<u64> {
         let (bucket, key) = crate::load::split_object_uri(uri)?;
         let pull = self
+            .parts
             .named_collection
             .as_ref()
             .filter(|_| pullable(bucket, key));
@@ -605,7 +631,7 @@ impl TargetLoader for ClickhouseLoader {
         uris: &[String],
         expected_rows: Option<u64>,
     ) -> Result<u64> {
-        if let Some(c) = unsafe_column(&self.cluster_by) {
+        if let Some(c) = unsafe_column(&self.tables.cluster_by) {
             return Err(crate::load::refused(
                 crate::error::codes::LOAD_IDENTIFIER_UNSAFE,
                 format!(
@@ -627,8 +653,8 @@ impl TargetLoader for ClickhouseLoader {
             &swap,
             &columns_ddl(specs, &[]),
             &engine,
-            self.partition_by.as_deref(),
-            &order_by(&self.cluster_by),
+            self.tables.partition_by.as_deref(),
+            &order_by(&self.tables.cluster_by),
         ))?;
         crate::test_hook::maybe_panic_at("clickhouse_full_after_swap_created");
         let read = PartRead::of(specs, &[], None, &[]);
@@ -667,10 +693,10 @@ impl TargetLoader for ClickhouseLoader {
         let full = changelog_specs(specs);
         let changes = self.quoted(&format!("{table}__changes"));
         let shape = crate::load::before_write(changelog_shape(
-            self.cdc,
+            self.tables.cdc,
             table,
             pk,
-            self.partition_by.as_deref(),
+            self.tables.partition_by.as_deref(),
         ))?;
         let replicated = self.in_replicated_database()?;
         let log = format!("{table}__changes");
@@ -700,7 +726,7 @@ impl TargetLoader for ClickhouseLoader {
             &changes,
             uris,
             &parts,
-            changelog_repeat(self.cdc),
+            changelog_repeat(self.tables.cdc),
             read.as_ref(),
         )
     }
@@ -789,7 +815,7 @@ impl TargetLoader for ClickhouseLoader {
         pk: &[String],
     ) -> Result<()> {
         let held = TargetLoader::fqtn(self, table);
-        if self.cdc {
+        if self.tables.cdc {
             return Err(crate::load::refused(
                 crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
                 format!(
@@ -803,7 +829,12 @@ impl TargetLoader for ClickhouseLoader {
                 ),
             ));
         }
-        let shape = changelog_shape(self.cdc, table, pk, self.partition_by.as_deref())?;
+        let shape = changelog_shape(
+            self.tables.cdc,
+            table,
+            pk,
+            self.tables.partition_by.as_deref(),
+        )?;
         let restart = format!(
             "Drop `{held}`, then start the export over with `rivet state reset`, `rivet run` and \
              `rivet load`"
@@ -3635,6 +3666,34 @@ J10BsZgn5wxFlM4=
                 ),
             }
         }
+    }
+
+    /// Every part is inserted into the named table by its own statement, in order, and the rows returned are the rows the parts hold.
+    #[test]
+    fn every_part_is_inserted_and_its_rows_are_counted() {
+        crate::host_env::set("RIVET_CH_PARTS_PASSWORD", "x");
+        let stand = crate::test_stub::http::Stand::start(|_, _| (200, String::new()));
+        let loader = ClickhouseLoader::new(
+            stand.endpoint(),
+            "d",
+            "u",
+            "RIVET_CH_PARTS_PASSWORD",
+            crate::config::DestinationConfig::default(),
+        )
+        .named_collection(Some("nc".into()));
+        let uris = ["s3://b/one.parquet", "s3://b/two.parquet"].map(String::from);
+        let parts = [2, 5].map(|rows| Part {
+            rows,
+            ..part(&["id"])
+        });
+        let rows = loader
+            .insert_uris("`d`.`t`", &uris, &parts, Repeat::Undelivered, None)
+            .unwrap();
+        assert_eq!(rows, 7);
+        let sent: Vec<String> = stand.seen().into_iter().map(|r| r.query).collect();
+        assert_eq!(sent.len(), 2, "{sent:#?}");
+        assert!(sent[0].contains("one.parquet"), "{sent:#?}");
+        assert!(sent[1].contains("two.parquet"), "{sent:#?}");
     }
 
     /// In a `Replicated` database every table a load creates is a replicated one, and a plain table there is neither appended to nor renamed.

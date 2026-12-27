@@ -31,7 +31,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::error::codes;
@@ -440,8 +440,7 @@ const TRANSIENT_STOP_MEMORY: Duration = Duration::from_secs(5 * 60);
 impl SharedToken {
     /// The remembered stop to hand back instead of asking the endpoint again, if one is still in force at `now`.
     fn replay_stop(&self, now: Instant) -> Option<anyhow::Error> {
-        #[expect(clippy::expect_used)]
-        let stopped = self.stopped.lock().expect("ADC stop memory poisoned");
+        let stopped = self.stopped.lock().unwrap_or_else(PoisonError::into_inner);
         let stop = stopped.as_ref()?;
         let in_force = stop.code.id == crate::error::codes::DEST_CREDENTIALS_INVALID.id
             || now.checked_duration_since(stop.at).unwrap_or_default() < TRANSIENT_STOP_MEMORY;
@@ -454,7 +453,6 @@ impl SharedToken {
     }
 
     /// Remember `err` when it is a refused grant or an endpoint that kept failing; any other error is not a verdict on the credential.
-    #[expect(clippy::expect_used)]
     fn remember_stop(&self, err: &anyhow::Error, now: Instant) {
         let Some(code) = crate::error::code_of(err).filter(|c| {
             c.id == crate::error::codes::DEST_CREDENTIALS_INVALID.id
@@ -462,7 +460,7 @@ impl SharedToken {
         }) else {
             return;
         };
-        *self.stopped.lock().expect("ADC stop memory poisoned") = Some(Stopped {
+        *self.stopped.lock().unwrap_or_else(PoisonError::into_inner) = Some(Stopped {
             at: now,
             code,
             message: err.to_string(),
@@ -470,9 +468,8 @@ impl SharedToken {
     }
 
     /// Forget the remembered stop after a mint succeeded.
-    #[expect(clippy::expect_used)]
     fn forget_stop(&self) {
-        *self.stopped.lock().expect("ADC stop memory poisoned") = None;
+        *self.stopped.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 
@@ -509,8 +506,11 @@ impl AdcUserTokenLoader {
     }
 
     fn cached_token(&self, now: Instant) -> Option<MintedToken> {
-        #[expect(clippy::expect_used)]
-        let cache = self.minted.token.lock().expect("ADC token cache poisoned");
+        let cache = self
+            .minted
+            .token
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         cache
             .as_ref()
             .filter(|c| token_still_fresh(c.minted_at, c.expires_in_secs, now))
@@ -771,11 +771,10 @@ fn per_identity<V>(
     key: String,
     make: impl FnOnce() -> V,
 ) -> Arc<V> {
-    #[expect(clippy::expect_used)]
     let mut map = registry
         .get_or_init(Default::default)
         .lock()
-        .expect("per-identity registry poisoned");
+        .unwrap_or_else(PoisonError::into_inner);
     Arc::clone(map.entry(key).or_insert_with(|| Arc::new(make())))
 }
 
@@ -1020,8 +1019,7 @@ impl BlockingAdcTokenSource {
     /// [`REFRESH_THRESHOLD`] of life left, otherwise a fresh refresh_token grant.
     /// A fresh token, minted at most once however many threads ask concurrently.
     pub fn access_token(&self) -> Result<Secret> {
-        #[expect(clippy::expect_used)]
-        let mut cache = self.minted.lock().expect("ADC token cache poisoned");
+        let mut cache = self.minted.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(fresh) = cache
             .as_ref()
             .filter(|c| token_still_fresh(c.minted_at, c.expires_in_secs, Instant::now()))

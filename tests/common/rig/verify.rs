@@ -74,11 +74,15 @@ impl Rig {
             .expect("binlog status")
             .expect("binlog enabled");
         let (file, pos): (String, u64) = (row.get(0).unwrap(), row.get(1).unwrap());
+        self.pin_checkpoint_here(&format!(r#"{{"file":"{file}","pos":{pos}}}"#));
+    }
+
+    /// Pin this CDC rig's stream at `position`, where its source stands now: its checkpoint, and the oracle's anchor image.
+    pub fn pin_checkpoint_here(&self, position: &str) {
         if self.oracle_off.is_none() {
             crate::common::verify::anchor_streams_here(&self.config_path());
         }
-        std::fs::write(&ckpt, format!(r#"{{"file":"{file}","pos":{pos}}}"#))
-            .expect("write the checkpoint");
+        std::fs::write(self.checkpoint(), position).expect("write the checkpoint");
     }
 
     /// Move this rig's CDC checkpoint `from` -> `to` for runs from `cwd`; the oracle's stream follows the file.

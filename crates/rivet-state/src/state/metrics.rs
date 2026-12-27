@@ -7,7 +7,6 @@ use crate::state::run_status_store::{RunScope, RunTable};
 
 /// One row from `export_metrics`.
 #[derive(Debug)]
-#[allow(dead_code)]
 pub struct ExportMetric {
     pub export_name: String,
     pub run_id: Option<String>,

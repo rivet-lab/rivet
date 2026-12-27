@@ -607,9 +607,7 @@ def airflow_init_state_schema(
 
 
 def _http_ok(url: str, *, timeout: float = 5.0) -> bool:
-    """A 2xx, mirroring `wget -q -O- <url>` — NOT `shell.http_up`, which counts a
-    4xx as "up". The probe here is the emulator's bucket LISTING; a 403 would mean
-    it is answering but not usable, and looping on that is the honest behaviour."""
+    """A 2xx, mirroring `wget -q -O- <url>`: a 403 on the bucket listing means not usable."""
     try:
         with urllib.request.urlopen(url, timeout=timeout) as r:
             return int(getattr(r, "status", 200) or 200) < 300

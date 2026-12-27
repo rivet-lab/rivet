@@ -1,5 +1,6 @@
 //! Schema-based memory estimation: per-row bytes and a `batch_size` for a memory budget, without a DB connection.
 
+use crate::scalar::count_u64;
 use arrow::datatypes::{DataType, SchemaRef};
 
 /// Estimate average row size in bytes from an Arrow schema.
@@ -48,8 +49,7 @@ pub fn per_worker_rss_mb(avg_row_bytes: i64) -> u64 {
     const FLOOR_MB: u64 = 18;
     #[expect(clippy::as_conversions)]
     const CEIL_MB: u64 = 2 * DEFAULT_BATCH_TARGET_MB as u64;
-    #[expect(clippy::as_conversions)]
-    let b = avg_row_bytes.max(0) as u64;
+    let b = count_u64(avg_row_bytes);
     (FLOOR_MB + b * 87 / 4096).clamp(FLOOR_MB, CEIL_MB)
 }
 

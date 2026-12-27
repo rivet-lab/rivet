@@ -14,6 +14,7 @@ use crate::pipeline::manifest_writer::is_unmarked;
 use crate::pipeline::run;
 use crate::pipeline::summary;
 use crate::pipeline::summary::RunSummary;
+use crate::scalar::to_i64;
 use crate::source::cdc::{CdcConfig, CdcOpts, DrainMode};
 use crate::state::StateStore;
 
@@ -128,7 +129,6 @@ pub(super) fn run_cdc_export(
     });
     if let Err(e) = begun {
         if seeded!("cdc-run-without-ledger-row", false, true) {
-            #[expect(clippy::as_conversions)]
             let mut summary = cdc_summary(
                 &run_id,
                 export,
@@ -137,7 +137,7 @@ pub(super) fn run_cdc_export(
                 0,
                 0,
                 0,
-                started.elapsed().as_millis() as i64,
+                to_i64(started.elapsed().as_millis()),
                 Some(crate::redact::coded_line(&e)),
             );
             summary.connect_class = job::connect_class(&e);
@@ -164,8 +164,7 @@ pub(super) fn run_cdc_export(
         strict,
         admitted,
     );
-    #[expect(clippy::as_conversions)]
-    let duration_ms = started.elapsed().as_millis() as i64;
+    let duration_ms = to_i64(started.elapsed().as_millis());
     let peak_rss_mb = job::peak_rss_mb(
         rss_sampler.stop(),
         crate::resource::get_rss_mb(),
@@ -1011,14 +1010,10 @@ fn cdc_metric_row(
         tuning_profile: Some("cdc".to_string()),
         format: Some(summary.format.clone()),
         mode: Some(MODE_LABEL.to_string()),
-        #[expect(clippy::as_conversions)]
-        files_produced: summary.files_produced as i64,
-        #[expect(clippy::as_conversions)]
-        bytes_written: summary.bytes_written as i64,
-        #[expect(clippy::as_conversions)]
-        bytes_read: summary.bytes_read as i64,
-        #[expect(clippy::as_conversions)]
-        files_committed: summary.files_committed as i64,
+        files_produced: to_i64(summary.files_produced),
+        bytes_written: to_i64(summary.bytes_written),
+        bytes_read: to_i64(summary.bytes_read),
+        files_committed: to_i64(summary.files_committed),
         source_type,
         destination_type,
         rivet_version: Some(env!("CARGO_PKG_VERSION").to_string()),
@@ -1531,6 +1526,7 @@ mod tests {
             "read leg must reach the export_metrics row"
         );
         assert_eq!(row.bytes_written, 5_000);
+        assert_eq!((row.files_produced, row.files_committed), (2, 2));
         assert_eq!(
             row.source_type.as_deref(),
             Some("mysql"),

@@ -1,5 +1,4 @@
 //! MySQL CDC adapter — binlog ROW stream → canonical [`cdc::ChangeEvent`].
-#![allow(dead_code)]
 
 use crate::error::codes;
 use crate::mysql::errors::{MYSQL, My as _};
@@ -1390,11 +1389,18 @@ impl MysqlChangeStream {
                 .ok_or_else(|| binlog_disabled("SHOW MASTER STATUS empty"))?,
             Err(e) => return Err(log_refusal(e)),
         };
-        #[expect(clippy::expect_used)]
-        let file: String = row.get(0).expect("binlog file column");
-        #[expect(clippy::expect_used)]
-        let pos: u64 = row.get(1).expect("binlog pos column");
-        Ok((file, pos))
+        Self::binlog_coordinates(&row)
+    }
+
+    /// The file and position of a binlog status row, refused when the row does not start with them.
+    fn binlog_coordinates(row: &mysql::Row) -> Result<(String, u64)> {
+        match (row.get_opt(0), row.get_opt(1)) {
+            (Some(Ok(file)), Some(Ok(pos))) => Ok((file, pos)),
+            _ => crate::rivet_bail!(
+                codes::INTERNAL_SOURCE_INVARIANT,
+                "mysql cdc: the binlog status row does not start with a file and a position"
+            ),
+        }
     }
 
     /// Refuse the checkpoint `pos` when another server or a renumbered log wrote it, else the identity of this server.
@@ -1801,8 +1807,7 @@ impl MysqlChangeStream {
         let Some(ev) = self.next_event()? else {
             return Ok(false);
         };
-        #[expect(clippy::as_conversions)]
-        let log_pos = ev.header().log_pos() as u64;
+        let log_pos = u64::from(ev.header().log_pos());
         let size = u64::from(ev.header().event_size());
         let data = ev.read_data().or_code(&codes::SOURCE_CDC_UNDECODABLE)?;
         if grants_re_read_due(
@@ -6991,6 +6996,36 @@ mod refusal_text_tests {
         assert!(unknown.ends_with(RECOVER), "{unknown}");
     }
 
+    /// A server that writes a compressed binlog, or one without column names, is refused at the open; the same server without them is not.
+    #[test]
+    fn a_compressed_or_nameless_binlog_is_refused_at_the_open() {
+        use crate::mysql::fake_server::{Reply, scripted};
+        const NO_PROXY: (&str, Reply) = ("PROXYSQL", Err(UNKNOWN_STATEMENT));
+        let dial = |url: &str| connect_conn(url, None).unwrap();
+        let code = |r: Result<()>| {
+            let e = r.unwrap_err();
+            crate::error::error_code(&e).map(str::to_string)
+        };
+        let bad = scripted(&[
+            NO_PROXY,
+            ("binlog_transaction_compression", Ok(&["1"])),
+            ("binlog_row_metadata", Ok(&["MINIMAL"])),
+        ]);
+        let good = scripted(&[
+            NO_PROXY,
+            ("binlog_transaction_compression", Ok(&["0"])),
+            ("binlog_row_metadata", Ok(&["FULL"])),
+        ]);
+        let want = Some("RIVET_SOURCE_CDC_PREREQUISITE".to_string());
+        for ask in [
+            refuse_compressed_binlog,
+            MysqlChangeStream::refuse_nameless_binlog,
+        ] {
+            assert_eq!(code(ask(&mut dial(&bad))), want);
+            ask(&mut dial(&good)).unwrap();
+        }
+    }
+
     /// The older statement is asked only of a server that does not know the newer one; a login without the right is refused, by the engine's question too.
     #[test]
     fn only_an_unknown_statement_falls_back_to_the_older_one() {
@@ -7218,6 +7253,26 @@ mod error_code_tests {
             crate::error::code_of(&err),
             Some(crate::error::codes::INTERNAL_SOURCE_INVARIANT)
         );
+    }
+
+    /// A binlog status row is read by position, and one that does not start with a file and a position is refused by code.
+    #[test]
+    fn a_binlog_status_row_without_a_file_and_a_position_is_refused_by_code() {
+        use mysql::consts::ColumnType::MYSQL_TYPE_VAR_STRING;
+        let row = |values: Vec<mysql::Value>| {
+            let columns = values
+                .iter()
+                .map(|_| mysql::Column::new(MYSQL_TYPE_VAR_STRING));
+            let columns = std::sync::Arc::from(columns.collect::<Vec<_>>());
+            MysqlChangeStream::binlog_coordinates(&mysql_common::row::new_row(values, columns))
+        };
+        let file = mysql::Value::Bytes(b"binlog.000002".to_vec());
+        let good = row(vec![file.clone(), mysql::Value::UInt(157)]).unwrap();
+        assert_eq!(good, ("binlog.000002".to_string(), 157));
+        for bad in [vec![file.clone()], vec![file, mysql::Value::NULL], vec![]] {
+            let err = row(bad).unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_INTERNAL_SOURCE_INVARIANT", 6);
+        }
     }
 
     /// An anchor refused because the identity query failed keeps the query's own code when it has one, else the query-failed code.

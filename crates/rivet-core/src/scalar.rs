@@ -1,4 +1,24 @@
-//! Parse DB scalar strings (a column's `min` / `max` as text) into typed chunk and partition bounds.
+//! Parse DB scalar strings (a column's `min` / `max` as text) into typed chunk and partition bounds; carry counts between integer types.
+
+/// A count as `i64`; one that does not fit is the largest `i64`.
+pub fn to_i64(count: impl TryInto<i64>) -> i64 {
+    count.try_into().unwrap_or(i64::MAX)
+}
+
+/// A count as `u32`; one that does not fit is the largest `u32`.
+pub fn to_u32(count: usize) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+/// A count kept as `i64`, as `u64`; a negative one is 0.
+pub fn count_u64(count: i64) -> u64 {
+    u64::try_from(count).unwrap_or(0)
+}
+
+/// A count kept as `i64`, as `usize`; a negative one is 0.
+pub fn count_usize(count: i64) -> usize {
+    usize::try_from(count).unwrap_or(0)
+}
 
 /// Parse a `NaiveDate` from a DB scalar: a date, a datetime, ISO-8601 with `T`, or any text that starts with `YYYY-MM-DD`.
 pub fn parse_date_flexible(s: &str) -> Option<chrono::NaiveDate> {
@@ -41,6 +61,18 @@ pub fn parse_scalar_i64(raw: &str) -> crate::error::Result<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A count that fits is itself; one past an end is that end.
+    #[test]
+    fn counts_stop_at_the_ends_of_their_type() {
+        assert_eq!(to_i64(7usize), 7);
+        assert_eq!(to_i64(u64::MAX), i64::MAX);
+        assert_eq!(to_i64(u128::MAX), i64::MAX);
+        assert_eq!(to_u32(7), 7);
+        assert_eq!(to_u32(usize::MAX), u32::MAX);
+        assert_eq!((count_u64(7), count_u64(-1)), (7, 0));
+        assert_eq!((count_usize(7), count_usize(-1)), (7, 0));
+    }
 
     fn d(s: &str) -> chrono::NaiveDate {
         chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()

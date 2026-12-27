@@ -9,7 +9,6 @@ pub(crate) mod interval_iso;
 pub(crate) mod json_text;
 pub(crate) mod key_landing;
 pub(crate) mod keyset_key;
-pub(crate) mod mysql_wire;
 pub(crate) mod partition_bucket;
 pub(crate) mod preflight;
 pub(crate) mod query;
@@ -569,7 +568,6 @@ pub fn refuse_unbuildable_override<T>(
     if crate::error::code_of(&e) != Some(crate::error::codes::INTERNAL_TYPE_BUILDER) {
         return Ok(());
     }
-    #[expect(clippy::wildcard_enum_match_arm)]
     let remedy = match declared {
         RivetType::Timestamp {
             unit: TimeUnit::Nanosecond,
@@ -583,7 +581,25 @@ pub fn refuse_unbuildable_override<T>(
             format!("declare `{us}` (microseconds), or remove the override")
         }
         RivetType::Decimal { .. } => "its precision is above 38; declare the column's own `decimal(p,s)` with p <= 38 (see the source column definition), or remove the override".into(),
-        _ => "declare a type the reader supports for this column, or remove the override".into(),
+        RivetType::Bool
+        | RivetType::Int16
+        | RivetType::Int32
+        | RivetType::Int64
+        | RivetType::UInt64
+        | RivetType::Float32
+        | RivetType::Float64
+        | RivetType::Date
+        | RivetType::Time { .. }
+        | RivetType::Timestamp { .. }
+        | RivetType::String
+        | RivetType::Text
+        | RivetType::Binary
+        | RivetType::Json
+        | RivetType::Uuid
+        | RivetType::Enum
+        | RivetType::Interval
+        | RivetType::List { .. }
+        | RivetType::Unsupported { .. } => "declare a type the reader supports for this column, or remove the override".into(),
     };
     crate::rivet_bail!(
         crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH,

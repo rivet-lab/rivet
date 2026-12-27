@@ -3,6 +3,7 @@ use crate::config::{ExportConfig, ExportMode};
 use crate::plan::diagnostic;
 use crate::plan::diagnostic::HealthVerdict;
 pub(crate) use crate::plan::diagnostic::{Severity, Warning};
+use crate::scalar::to_u32;
 use crate::source::preflight::{ProbeFacts, Reading, auto_resolved_chunk_pk};
 
 /// B1: Human-readable strategy name derived from mode + config.
@@ -359,8 +360,7 @@ pub fn check_connection_limit(parallel: usize, db_max_connections: Option<u32>) 
              then verify your parallel setting manually."
                 .to_string(),
         ),
-        #[expect(clippy::as_conversions)]
-        Some(max_conn) if parallel as u32 >= max_conn => Some(format!(
+        Some(max_conn) if to_u32(parallel) >= max_conn => Some(format!(
             "parallel={parallel} meets or exceeds DB max_connections={max_conn} — \
              workers will compete for connections and some may fail. \
              Reduce parallel to at most {} (leave headroom for other connections).",
@@ -400,9 +400,8 @@ pub fn recommend_parallelism(
 ) -> (u32, &'static str) {
     if export.chunk_by_key.is_some() {
         return match export.parallel {
-            #[expect(clippy::as_conversions)]
             n if n > 1 => (
-                n as u32,
+                to_u32(n),
                 "keyset fans key-range workers — each seeks a disjoint slice",
             ),
             _ => (
@@ -553,7 +552,6 @@ pub fn build_suggestion(
         HealthVerdict::Acceptable => {
             if rows > 10_000_000 {
                 let mut msg = format!("Large dataset (~{}M rows).", rows / 1_000_000);
-                #[expect(clippy::wildcard_enum_match_arm)]
                 match export.mode {
                     ExportMode::Full => {
                         msg.push_str(" Switch to incremental mode with an indexed cursor column to avoid re-reading unchanged rows.");
@@ -561,7 +559,10 @@ pub fn build_suggestion(
                     ExportMode::Chunked if export.parallel <= 1 => {
                         msg.push_str(" Add parallel > 1 to speed up chunked extraction.");
                     }
-                    _ => {}
+                    ExportMode::Incremental
+                    | ExportMode::Chunked
+                    | ExportMode::TimeWindow
+                    | ExportMode::Cdc => {}
                 }
                 Some(msg)
             } else {
@@ -573,7 +574,6 @@ pub fn build_suggestion(
             if !uses_index {
                 parts.push("No index detected -- full table scan.".to_string());
             }
-            #[expect(clippy::wildcard_enum_match_arm)]
             match export.mode {
                 ExportMode::Full if export.cursor_column.is_none() => {
                     parts.push(
@@ -598,7 +598,11 @@ pub fn build_suggestion(
                         col
                     ));
                 }
-                _ => {
+                ExportMode::Full
+                | ExportMode::Incremental
+                | ExportMode::Chunked
+                | ExportMode::TimeWindow
+                | ExportMode::Cdc => {
                     if export.cursor_column.is_none() && !matches!(export.mode, ExportMode::Chunked)
                     {
                         parts.push(

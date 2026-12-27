@@ -6,7 +6,7 @@
 
 use crate::common::need::*;
 use crate::common::*;
-use crate::live_mssql_incremental_isolation::{server_wait, wait_visible};
+use crate::live_mssql_incremental_isolation::{read_blocked_here, server_wait, wait_visible};
 use rivet::config::SourceType;
 
 const MONGO_PORT: u16 = 27017;
@@ -389,12 +389,12 @@ fn an_mssql_read_blocked_past_its_lock_timeout_exits_retryable() {
         .query(&format!("SELECT id, v FROM {table}"))
         .source_line("tuning:")
         .source_line("  lock_timeout_s: 1");
-    let blocked = "EXISTS (SELECT 1 FROM sys.dm_exec_requests WHERE blocking_session_id = @@SPID)";
+    let blocked = read_blocked_here(&table);
     let tx = format!(
         "SET XACT_ABORT ON; DECLARE @deadline DATETIME2;\n\
          BEGIN TRAN; UPDATE {table} SET v = 2 WHERE id = 1;\n{}{}COMMIT;",
         server_wait(
-            blocked,
+            &blocked,
             60,
             "fixture: rivet's read never blocked on the held row lock"
         ),

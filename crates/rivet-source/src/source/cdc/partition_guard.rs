@@ -379,12 +379,17 @@ fn instant(native: &str, col: &str) -> TypeMapping {
 
 /// A partition value as the warning names it.
 fn shown(v: &RivetValue, zoned: bool) -> String {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::DateTime(dt) => crate::types::iso_timestamp_nanos(*dt, zoned),
         RivetValue::Int(i) => i.to_string(),
         RivetValue::UInt(u) => u.to_string(),
-        other => format!("{other:?}"),
+        other @ (RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Float(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_)) => format!("{other:?}"),
     }
 }
 
@@ -397,6 +402,15 @@ mod tests {
 
     fn at(s: &str) -> RivetValue {
         RivetValue::DateTime(chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").unwrap())
+    }
+
+    #[test]
+    fn a_partition_value_is_shown_as_a_reader_writes_it() {
+        assert_eq!(shown(&RivetValue::Int(-7), false), "-7");
+        assert_eq!(shown(&RivetValue::UInt(7), false), "7");
+        assert_eq!(shown(&RivetValue::Bool(true), false), "Bool(true)");
+        let day = shown(&at("2026-01-02 03:04:05"), false);
+        assert!(day.starts_with("2026-01-02T03:04:05"), "{day}");
     }
 
     #[test]

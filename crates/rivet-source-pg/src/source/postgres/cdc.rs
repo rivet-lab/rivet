@@ -1,8 +1,8 @@
 //! PostgreSQL CDC adapter — logical replication slot → canonical [`cdc::ChangeEvent`].
-#![allow(dead_code)]
 
 use crate::config::dial::postgres::{POSTGRES, Pg as _};
 use crate::error::codes;
+use crate::scalar::to_u32;
 use anyhow::OrCode as _;
 use std::collections::HashMap;
 
@@ -1680,8 +1680,7 @@ pub(crate) fn parse_lsn(lsn: &str) -> Option<u64> {
 /// Frame one raw `test_decoding` wire row — `(lsn, data)` — as spill bytes.
 fn encode_wire_row(lsn: &str, data: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(4 + lsn.len() + data.len());
-    #[expect(clippy::as_conversions)]
-    out.extend_from_slice(&(lsn.len() as u32).to_be_bytes());
+    out.extend_from_slice(&to_u32(lsn.len()).to_be_bytes());
     out.extend_from_slice(lsn.as_bytes());
     out.extend_from_slice(data.as_bytes());
     out
@@ -1904,19 +1903,6 @@ pub(crate) fn is_a_foreign_twin(
     !bare_schema.is_empty()
         && !routes(configured, bare_schema, schema, table)
         && routes(configured, &HashMap::new(), schema, table)
-}
-
-/// Is a TRUNCATE this run's problem?
-pub(crate) fn truncate_is_ours(schema: &str, table: &str, configured: &[String]) -> bool {
-    configured.is_empty()
-        || configured.iter().any(|c| {
-            crate::source::cdc::sink::table_matches(
-                crate::config::SourceType::Postgres,
-                c,
-                schema,
-                table,
-            )
-        })
 }
 
 /// Parse one `test_decoding` line into a canonical change, or `None` for the `BEGIN`/`COMMIT` markers and anything unrecognised.
@@ -4094,35 +4080,36 @@ mod tests {
             "DELETE stays a change — the guard is for the op with NO rows"
         );
 
+        let any = HashMap::new();
         let cfg = vec!["public.orders".to_string()];
         assert!(
-            truncate_is_ours("public", "orders", &cfg),
+            routes(&cfg, &any, "public", "orders"),
             "our own table must fail the run — the divergence it leaves is permanent"
         );
         assert!(
-            !truncate_is_ours("public", "audit", &cfg),
+            !routes(&cfg, &any, "public", "audit"),
             "another table's truncate must NOT fail this run: the slot decodes the \
              whole database, so refusing would make one truncated table an outage \
              for every export on it (the MySQL undecodable-rows lesson, #281)"
         );
         assert!(
-            truncate_is_ours("public", "audit", &[]),
+            routes(&[], &any, "public", "audit"),
             "`rivet cdc` with no --table captures whatever the stream emits"
         );
         assert!(
-            truncate_is_ours("otherschema", "orders", &["orders".to_string()]),
+            routes(&["orders".to_string()], &any, "otherschema", "orders"),
             "a bare config name matches any schema, exactly as sink::table_matches \
              routes it — a guard asking a different question protects the wrong set"
         );
         let multi = one("table public.other, public.orders: TRUNCATE: (no-flags)");
         assert!(
-            multi.iter().any(|(s, t)| truncate_is_ours(s, t, &cfg)),
+            multi.iter().any(|(s, t)| routes(&cfg, &any, s, t)),
             "a truncate naming ours SECOND must still be found: {multi:?}"
         );
         assert!(
             !one("table public.x, public.y: TRUNCATE: (no-flags)")
                 .iter()
-                .any(|(s, t)| truncate_is_ours(s, t, &cfg)),
+                .any(|(s, t)| routes(&cfg, &any, s, t)),
             "a list naming only OTHER tables must not fail this run"
         );
 
@@ -5898,6 +5885,118 @@ mod tests {
         let now = read_column_types(&mut stream.client, "public", "t").unwrap();
         let b = &now["b"];
         assert_eq!((b.label.as_str(), b.base.as_str()), ("d", "date"));
+    }
+
+    /// The scripted answer of the reached-types statement.
+    fn reached_script(
+        rows: Vec<Vec<Option<Vec<u8>>>>,
+    ) -> crate::connect::postgres::wire_recorder::Script {
+        use postgres::types::Type;
+        crate::connect::postgres::wire_recorder::Script {
+            statement: "reached(oid) AS",
+            params: [
+                Type::TEXT_ARRAY,
+                Type::NAME_ARRAY,
+                Type::BOOL,
+                Type::OID_ARRAY,
+                Type::TEXT_ARRAY,
+            ]
+            .map(|t| t.oid())
+            .to_vec(),
+            columns: [Type::TEXT, Type::TEXT, Type::OID, Type::TEXT]
+                .map(|t| t.oid())
+                .to_vec(),
+            rows,
+        }
+    }
+
+    /// A label the session has not met is read from the catalog once, and a column that bears it is then read as it is now, once.
+    #[test]
+    fn an_unmet_label_and_the_columns_that_bear_it_are_read_once() {
+        use crate::connect::postgres::wire_recorder::{Script, sent};
+        use postgres::types::Type;
+        let text = |s: &str| Some(s.as_bytes().to_vec());
+        let oid = |n: u32| Some(n.to_be_bytes().to_vec());
+        let (mut stream, queries) = scripted_stream(vec![
+            reached_script(vec![vec![
+                text("d"),
+                text("date"),
+                oid(FIRST_USER_OID),
+                None,
+            ]]),
+            Script {
+                statement: "WITH RECURSIVE col",
+                params: vec![Type::TEXT.oid(), Type::TEXT.oid()],
+                columns: [Type::TEXT, Type::TEXT, Type::OID, Type::TEXT, Type::TEXT]
+                    .map(|t| t.oid())
+                    .to_vec(),
+                rows: vec![vec![
+                    text("b"),
+                    text("d"),
+                    oid(Type::DATE.oid()),
+                    None,
+                    text("date"),
+                ]],
+            },
+        ]);
+        stream.scope.tables = vec!["public.t".into()];
+        let line = tokenized("table public.t: INSERT: b[d]:'2024-01-02'");
+        for _ in 0..2 {
+            stream.learn_types(&line).unwrap();
+            stream.learn_current_columns(&line).unwrap();
+        }
+        let domains = &stream.cells.types.domains;
+        assert_eq!(domains.get("d").map(String::as_str), Some("date"));
+        assert_eq!(domains.current("public", "t").unwrap()["b"].base, "date");
+        drop(stream);
+        let sent = sent(queries);
+        for part in ["reached(oid) AS", "WITH RECURSIVE col"] {
+            let asked = sent.iter().filter(|q| q.contains(part)).count();
+            assert_eq!(asked, 1, "{part}: {sent:?}");
+        }
+    }
+
+    /// A label no captured column reaches is asked once more by its name, and one the catalog does not hold is asked no third time.
+    #[test]
+    fn a_label_no_column_reaches_is_asked_by_name_once() {
+        let (mut stream, queries) = scripted_stream(vec![reached_script(vec![])]);
+        stream.scope.tables = vec!["public.t".into()];
+        let line = tokenized("table public.t: INSERT: b[d]:'2024-01-02'");
+        for _ in 0..2 {
+            stream.learn_types(&line).unwrap();
+        }
+        assert!(stream.cells.types.domains.unresolved.contains("d"));
+        drop(stream);
+        let sent = crate::connect::postgres::wire_recorder::sent(queries);
+        let asked = sent
+            .iter()
+            .filter(|q| q.contains("reached(oid) AS"))
+            .count();
+        assert_eq!(asked, 2, "{sent:?}");
+    }
+
+    /// A span that delivered nothing is confirmed on disk and on the slot at the drain's end, and not while a delivered change is owed.
+    #[test]
+    fn an_empty_span_is_released_unless_a_change_is_owed() {
+        use crate::connect::postgres::wire_recorder::{Script, sent};
+        use postgres::types::Type;
+        let dir = tempfile::tempdir().unwrap();
+        for owed in [None, Some(1)] {
+            let file = dir.path().join(format!("{owed:?}"));
+            let (mut stream, queries) = scripted_stream(vec![Script {
+                statement: "pg_replication_slot_advance",
+                params: vec![Type::NAME.oid()],
+                columns: vec![Type::TEXT.oid()],
+                rows: vec![],
+            }]);
+            stream.slot.checkpoint = Some(file.clone());
+            stream.window.owed_through = owed;
+            stream.window.frontier_text = Some("0/10".into());
+            stream.release_empty_frontier();
+            drop(stream);
+            let moved = sent(queries).iter().any(|q| q.contains("'0/10'"));
+            assert_eq!((moved, file.exists()), (owed.is_none(), owed.is_none()));
+        }
     }
 
     /// Only an unbounded drain past its first batch forgets, only what a user's type taught it, and it still names its slot.

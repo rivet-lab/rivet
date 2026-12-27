@@ -1,6 +1,7 @@
+use crate::scalar::to_i64;
 use std::path::Path;
 
-use crate::config::{Config, ExportConfig};
+use crate::config::{Config, ExportConfig, SourceType};
 use crate::error::Result;
 use crate::pipeline::aggregate;
 use crate::pipeline::cdc_admission::{AdmittedStream, Asker, Stream};
@@ -12,6 +13,7 @@ use crate::pipeline::frame;
 use crate::pipeline::incarnation;
 use crate::pipeline::load_spec;
 use crate::pipeline::manifest_writer;
+use crate::pipeline::nulled_dates::zero_date_warning;
 use crate::pipeline::planning;
 use crate::pipeline::refilled;
 use crate::pipeline::run;
@@ -19,7 +21,6 @@ use crate::pipeline::schema_drift;
 use crate::pipeline::stored_progress::AdmittedProgress;
 use crate::pipeline::summary;
 use crate::plan::{DiagnosticLevel, ExtractionStrategy, ResolvedRunPlan, validate_plan};
-use crate::source::mysql_wire::zero_date_warning;
 use crate::state::{ProgressClaim, StateStore};
 
 use crate::journal::RunEvent;
@@ -404,13 +405,11 @@ pub(super) fn build_metric_row(
     };
     #[expect(clippy::wildcard_enum_match_arm)]
     let (chunk_size, parallel) = match &plan.strategy {
-        #[expect(clippy::as_conversions)]
         crate::plan::ExtractionStrategy::Chunked(cp) => {
-            (Some(rows(cp.chunk_size)?), Some(cp.parallel as i64))
+            (Some(rows(cp.chunk_size)?), Some(to_i64(cp.parallel)))
         }
-        #[expect(clippy::as_conversions)]
         crate::plan::ExtractionStrategy::Keyset(kp) => {
-            (Some(rows(kp.chunk_size)?), Some(kp.parallel.max(1) as i64))
+            (Some(rows(kp.chunk_size)?), Some(to_i64(kp.parallel.max(1))))
         }
         _ => (None, None),
     };
@@ -425,26 +424,19 @@ pub(super) fn build_metric_row(
         tuning_profile: None,
         format: Some(summary.format.clone()),
         mode: Some(summary.mode.clone()),
-        #[expect(clippy::as_conversions)]
-        files_produced: summary.files_produced as i64,
-        #[expect(clippy::as_conversions)]
-        bytes_written: summary.bytes_written as i64,
-        #[expect(clippy::as_conversions)]
-        bytes_read: summary.bytes_read as i64,
-        #[expect(clippy::as_conversions)]
-        retries: summary.retries as i64,
+        files_produced: to_i64(summary.files_produced),
+        bytes_written: to_i64(summary.bytes_written),
+        bytes_read: to_i64(summary.bytes_read),
+        retries: i64::from(summary.retries),
         validated: summary.validated,
         schema_changed: summary.schema_changed,
-        #[expect(clippy::as_conversions)]
-        files_committed: summary.files_committed as i64,
+        files_committed: to_i64(summary.files_committed),
         reconciled: summary.reconciled,
         source_count: summary.source_count,
         quality_passed: summary.quality_passed,
         pg_temp_bytes_delta: summary.pg_temp_bytes_delta,
-        #[expect(clippy::as_conversions)]
-        batch_size: summary.batch_size as i64,
-        #[expect(clippy::as_conversions)]
-        batch_size_memory_mb: summary.batch_size_memory_mb.map(|m| m as i64),
+        batch_size: to_i64(summary.batch_size),
+        batch_size_memory_mb: summary.batch_size_memory_mb.map(to_i64),
         skip_reason: summary.skip_reason.clone(),
         schema_fingerprint: summary.schema_fingerprint.clone(),
         chunk_size,
@@ -1394,7 +1386,7 @@ fn ledger_finish_run(state: &StateStore, export_name: &str, run_id: &str, status
     }
 }
 
-/// ADR-0028 follow-up (arch roast 2026-08-21, Strong #1).
+/// What a caller of [`execute_resolved_plan`] decides about the run around the read (ADR-0028).
 struct TailPolicy<'a> {
     /// "export" | "apply" — log prefixes, manifest kind, report kind.
     kind: &'static str,
@@ -1409,17 +1401,23 @@ struct TailPolicy<'a> {
     chunk_source: chunked::ChunkSource,
     /// Apply-only provenance recorded on the summary.
     apply_context: Option<crate::pipeline::summary::ApplyContext>,
-    /// Whether `--reconcile` counts the source ([`reconcile_counts`]); never on apply.
-    allow_reconcile: bool,
-    /// Run-path notifications; apply sends none.
-    notifications: Option<&'a crate::config::NotificationsConfig>,
     /// Whether the config has a `load:` block.
     record_load_spec: bool,
-    /// Plan (rule, message) warnings the run path journals as `PlanWarning` events.
+    /// What `rivet run` adds; an apply runs with none of it.
+    run: RunTail<'a>,
+}
+
+/// What only `rivet run` does around the read.
+#[derive(Default)]
+struct RunTail<'a> {
+    /// Whether `--reconcile` counts the source ([`reconcile_counts`]).
+    allow_reconcile: bool,
+    notifications: Option<&'a crate::config::NotificationsConfig>,
+    /// Plan (rule, message) warnings journaled as `PlanWarning` events.
     plan_warnings: Vec<(String, String)>,
     /// `--strict`: a lossy or unsupported column refuses the run; apply warns.
     strict: bool,
-    /// The run path's `--force`: a `--resume` with no chunk run to continue runs as a plain run.
+    /// `--force`: a `--resume` with no chunk run to continue runs as a plain run.
     force: bool,
     /// The snapshot leg of a change-stream export.
     cdc_leg: bool,
@@ -1430,6 +1428,40 @@ struct TailPolicy<'a> {
 /// Does this run's reconcile leg run?
 fn should_reconcile(allow_reconcile: bool, plan_reconcile: bool, failed: bool) -> bool {
     allow_reconcile && plan_reconcile && !failed
+}
+
+impl<'a> RunTail<'a> {
+    /// What `opts` and the config of `export` ask of the run, with the warnings of its plan.
+    fn of(
+        export: &ExportConfig,
+        config: &'a Config,
+        diags: &[crate::plan::validate::Diagnostic],
+        opts: &RunOptions<'a>,
+    ) -> Self {
+        Self {
+            allow_reconcile: reconcile_counts(export),
+            notifications: config.notifications.as_ref(),
+            plan_warnings: plan_warnings(diags),
+            strict: opts.strict,
+            force: opts.force,
+            cdc_leg: seeded!(
+                "column-grants-snapshot-leg-denial-read-as-a-stale-plan",
+                false,
+                export.snapshot_parent.is_some()
+            ),
+            split_quality: opts.split_quality,
+        }
+    }
+}
+
+/// Journal each plan warning of the run.
+fn journal_plan_warnings(summary: &mut RunSummary, warnings: &[(String, String)]) {
+    for (rule, message) in warnings {
+        summary.journal.record(RunEvent::PlanWarning {
+            rule: rule.clone(),
+            message: message.clone(),
+        });
+    }
 }
 
 /// The (rule, message) of every diagnostic the run journals as a plan warning.
@@ -1596,10 +1628,10 @@ fn dispatches_to_cdc_runner(mode: crate::config::ExportMode) -> bool {
 }
 
 /// One counted WARN per column whose zero or partial dates were written as NULL.
-fn warn_nulled_cells(cells: &[(String, u64)]) {
+fn warn_nulled_cells(engine: SourceType, cells: &[(String, u64)]) {
     for (column, n) in cells {
         if seeded!("mysql-zero-date-null-without-warn", false, true) {
-            log::warn!("{}", zero_date_warning(column, *n));
+            log::warn!("{}", zero_date_warning(engine, column, *n));
         }
     }
 }
@@ -1621,7 +1653,7 @@ fn claim_export_run<'s>(
         })?;
     let claim = state.claim(plan.progress_key())?;
     let progress = AdmittedProgress::of(state, tail.config, plan, claim)?;
-    let recovered = chunked::recover_checkpoint_run(plan, &progress, tail.force)?;
+    let recovered = chunked::recover_checkpoint_run(plan, &progress, tail.run.force)?;
     let marked = finalize::mark_unmarked_runs(state, plan, tail.family);
     finalize::may_replace_the_manifest(&plan.export_name, &marked)?;
     seeded!(
@@ -1820,14 +1852,10 @@ fn execute_resolved_plan(
 
     let harm = HarmBracket::open_on(meta.get());
 
-    for (rule, message) in &tail.plan_warnings {
-        summary.journal.record(RunEvent::PlanWarning {
-            rule: rule.clone(),
-            message: message.clone(),
-        });
-    }
+    let run = &tail.run;
+    journal_plan_warnings(&mut summary, &run.plan_warnings);
 
-    let gate = refused_before_reading(plan, state, &mut summary, tail.strict, cause, bound.asked);
+    let gate = refused_before_reading(plan, state, &mut summary, run.strict, cause, bound.asked);
     let result = match gate {
         Err(e) => Err(e),
         Ok(()) => run_batch_runner(
@@ -1846,10 +1874,10 @@ fn execute_resolved_plan(
     });
     let data_complete = result.is_ok();
     let result = match result {
-        Ok(()) => finalize::finalize_export(plan, Some(state), tail.split_quality, &mut summary),
+        Ok(()) => finalize::finalize_export(plan, Some(state), run.split_quality, &mut summary),
         Err(e) => {
             finalize::finalize_export_records(&mut summary);
-            Err(coded_read_failure(e, plan, tail.cdc_leg, &meta))
+            Err(coded_read_failure(e, plan, run.cdc_leg, &meta))
         }
     };
 
@@ -1857,7 +1885,7 @@ fn execute_resolved_plan(
     let rss_after = crate::resource::get_rss_mb();
     summary.bytes_read = plan.bytes_read.load(std::sync::atomic::Ordering::Relaxed);
     summary.nulled_cells = plan.nulled_cells.snapshot();
-    warn_nulled_cells(&summary.nulled_cells);
+    warn_nulled_cells(plan.source.source_type, &summary.nulled_cells);
     summary.duration_ms = i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
     summary.peak_rss_mb = peak_rss_mb(rss_peak, rss_after, rss_before);
 
@@ -1869,7 +1897,7 @@ fn execute_resolved_plan(
         log::warn!("{line}");
     }
 
-    let reconcile_gate = if should_reconcile(tail.allow_reconcile, plan.reconcile, failed) {
+    let reconcile_gate = if should_reconcile(run.allow_reconcile, plan.reconcile, failed) {
         judge_reconcile(plan, &mut summary, &mut meta, tail.kind)
     } else {
         Ok(())
@@ -1937,7 +1965,7 @@ fn execute_resolved_plan(
     }
     report_an_unmarked_delivery_failed(&mut summary, delivery.marker_missing().is_some());
     finalize_run_report(tail.config_path, &summary, tail.kind);
-    crate::notify::maybe_send(tail.notifications, &summary);
+    crate::notify::maybe_send(run.notifications, &summary);
 
     let gates = [
         seeded!(
@@ -2282,18 +2310,8 @@ pub fn run_export_job_inner(
             runner_config_path: config_path,
             chunk_source: chunked::ChunkSource::Detect,
             apply_context: None,
-            allow_reconcile: reconcile_counts(export),
-            notifications: config.notifications.as_ref(),
             record_load_spec: true,
-            plan_warnings: plan_warnings(&diags),
-            strict: opts.strict,
-            force: opts.force,
-            cdc_leg: seeded!(
-                "column-grants-snapshot-leg-denial-read-as-a-stale-plan",
-                false,
-                export.snapshot_parent.is_some()
-            ),
-            split_quality: opts.split_quality,
+            run: RunTail::of(export, config, &diags, opts),
         },
         meta,
     )
@@ -2336,14 +2354,8 @@ pub(crate) fn run_export_job_with_chunk_source(
             runner_config_path: "",
             chunk_source,
             apply_context,
-            allow_reconcile: false,
-            notifications: None,
             record_load_spec: config.is_some_and(|c| c.load.is_some()),
-            plan_warnings: Vec::new(),
-            strict: false,
-            force: false,
-            cdc_leg: false,
-            split_quality: None,
+            run: RunTail::default(),
         },
         MetaConn::open(engines, &plan.source),
     )
@@ -2411,14 +2423,8 @@ mod snapshot_leg_tests {
                     runner_config_path: "",
                     chunk_source: chunked::ChunkSource::Detect,
                     apply_context: None,
-                    allow_reconcile: false,
-                    notifications: None,
                     record_load_spec: false,
-                    plan_warnings: Vec::new(),
-                    strict: false,
-                    force: false,
-                    cdc_leg: false,
-                    split_quality: None,
+                    run: RunTail::default(),
                 },
                 MetaConn::open(crate::pipeline::TEST_ENGINES, &plan.source),
             );
@@ -2459,14 +2465,8 @@ mod snapshot_leg_tests {
                 runner_config_path: &config,
                 chunk_source: chunked::ChunkSource::Detect,
                 apply_context: None,
-                allow_reconcile: false,
-                notifications: None,
                 record_load_spec: false,
-                plan_warnings: Vec::new(),
-                strict: false,
-                force: false,
-                cdc_leg: false,
-                split_quality: None,
+                run: RunTail::default(),
             },
             MetaConn::open(crate::pipeline::TEST_ENGINES, &plan.source),
         );
@@ -5037,6 +5037,28 @@ mod tests {
         }
     }
 
+    /// The bracket closes on the counters its own connection answers, and on none when the window has no connection.
+    #[test]
+    fn a_harm_bracket_closes_on_the_connection_it_is_given() {
+        let state = StateStore::open_in_memory().unwrap();
+        let counted = |n: i64| vec![("pg_tup_returned".to_string(), n)];
+        let opened = || HarmBracket {
+            harm: Some(counted(100)),
+        };
+        let source = || scripted(Ok(None), vec![]).harm_with(move || Some(counted(150)));
+        let mut summary = RunSummary::stub_for_testing("run-close", "orders");
+
+        let mut src = source();
+        let deltas = opened().close_on(Some(&mut src), &state, &mut summary);
+        assert_eq!(deltas, counted(50));
+        assert_eq!(opened().close_on(None, &state, &mut summary), Vec::new());
+
+        let cfg = unreachable_source();
+        let mut meta = meta_holding(&cfg, source());
+        let deltas = opened().close_on_meta(&mut meta, &state, &mut summary);
+        assert_eq!(deltas, counted(50));
+    }
+
     /// The open probe records the key column's own native type, the server context, the mappings.
     #[test]
     fn the_open_probe_records_the_key_columns_own_native_type() {
@@ -5295,20 +5317,17 @@ mod tests {
     fn a_run_that_nulled_cells_warns_once_per_column_with_its_count() {
         use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
         install_warn_capture();
-        warn_nulled_cells(&[("nulled_cells_a".into(), 3), ("nulled_cells_b".into(), 1)]);
+        warn_nulled_cells(
+            SourceType::Mysql,
+            &[("nulled_cells_a".into(), 3), ("nulled_cells_b".into(), 1)],
+        );
         assert_eq!(
             captured_warnings_mentioning("nulled_cells_a"),
-            [crate::source::mysql_wire::zero_date_warning(
-                "nulled_cells_a",
-                3
-            )]
+            ["column `nulled_cells_a`: 3 MySQL zero or partial date value(s) written as NULL"]
         );
         assert_eq!(
             captured_warnings_mentioning("nulled_cells_b"),
-            [crate::source::mysql_wire::zero_date_warning(
-                "nulled_cells_b",
-                1
-            )]
+            ["column `nulled_cells_b`: 1 MySQL zero or partial date value(s) written as NULL"]
         );
     }
 }

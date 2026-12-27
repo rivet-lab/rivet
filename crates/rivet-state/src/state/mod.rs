@@ -15,7 +15,7 @@ mod keyset_range;
 mod load_journal_store;
 mod load_lease;
 pub use cdc_snapshot_store::joins_capture;
-pub use cursor::{Accepted, Landing, ProgressClaim, ProgressKey, shown_source};
+pub use cursor::{Accepted, Landing, ProgressClaim, ProgressKey, shown_source, split_giant};
 pub use cursor::{FoundTable, incarnation_of_tables, population_of};
 pub use load_lease::{LoadLease, NOTHING_DONE, file_token, lock_wait_s, set_lock_wait};
 mod load_spec_store;
@@ -549,7 +549,6 @@ impl StateStore {
     }
 
     /// In-memory SQLite store for unit tests.
-    #[allow(dead_code)]
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory().or_code(&codes::STATE_BACKEND_FAILED)?;
         migrate(&conn)?;
@@ -591,7 +590,6 @@ impl StateStore {
     }
 
     /// Open a SQLite store at an explicit file path (tests that need a file-backed store another connection can reopen).
-    #[allow(dead_code)]
     pub fn open_at_path(db_path: &std::path::Path) -> Result<Self> {
         let conn = open_connection(db_path)?;
         migrate(&conn)?;

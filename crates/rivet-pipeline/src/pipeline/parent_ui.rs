@@ -1,5 +1,6 @@
 //! **Layer: Observability** — parent-side renderer of `rivet run --parallel-export-processes`: one live stderr line per export.
 
+use crate::scalar::to_i64;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -387,8 +388,7 @@ impl CardState {
 
     /// Body used while the export is still running.
     fn running_body(&self) -> String {
-        #[expect(clippy::as_conversions)]
-        let elapsed_ms = self.started_at.elapsed().as_millis() as i64;
+        let elapsed_ms = to_i64(self.started_at.elapsed().as_millis());
         let chunks_label = if self.total_chunks > 0 {
             format!("{}/{} chunks", self.chunks_done, self.total_chunks)
         } else {
@@ -441,8 +441,7 @@ fn render_final_line(
     } else {
         String::new()
     };
-    #[expect(clippy::as_conversions)]
-    let files = files_produced as i64;
+    let files = to_i64(files_produced);
     format!(
         "{:>11} rows  {:>3} files  {:>9}  {:>8}{}",
         fmt_thousands(total_rows),

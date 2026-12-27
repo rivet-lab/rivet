@@ -38,6 +38,7 @@ pub(crate) use rivet_config::facade::journal;
 pub(crate) use rivet_core::facade::engine;
 pub(crate) use rivet_core::facade::error;
 pub(crate) use rivet_core::facade::redact;
+pub(crate) use rivet_core::facade::scalar;
 pub(crate) use rivet_core::facade::secret;
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) use rivet_core::facade::skip_log;

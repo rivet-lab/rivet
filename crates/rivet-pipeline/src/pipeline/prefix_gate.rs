@@ -295,12 +295,11 @@ pub(crate) fn refusal_error(
     let declared = export.declared_name();
     let text = match (why, verdict) {
         (Refusal::PartsGone, PrefixVerdict::CompleteGone { parts }) => format!(
-            "export '{name}': --resume refused: the destination prefix holds _SUCCESS, but {} \
-             part(s) its manifest.json names are gone or changed: {}. Run `rivet state reset -c \
-             <config> --export {declared}`, then `rivet run -c <config> --export {declared}` \
-             without --resume; that run reads every row again beside the parts already at the \
-             prefix, so to keep one copy of each row point the export at a different \
-             destination prefix first.",
+            "export '{name}': --resume refused: {} part(s) the last successful run delivered to \
+             this prefix are gone or changed: {}. Run `rivet state reset -c <config> --export \
+             {declared}`, then `rivet run -c <config> --export {declared}` without --resume; that \
+             run reads every row again beside the parts still at the prefix, so to keep one copy \
+             of each row point the export at a different destination prefix first.",
             parts.len(),
             describe_gone(parts)
         ),

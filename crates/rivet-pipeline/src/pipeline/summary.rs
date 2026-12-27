@@ -7,6 +7,7 @@ use crate::pipeline::keyset;
 use crate::pipeline::parent_ui;
 use crate::pipeline::{format_bytes, multi_export_mode, strip_chunked_recovery_hint};
 use crate::plan::ResolvedRunPlan;
+use crate::scalar::to_i64;
 
 /// Build a `PlanSnapshot` from a `ResolvedRunPlan`.
 fn plan_snapshot_from(plan: &ResolvedRunPlan) -> PlanSnapshot {
@@ -306,7 +307,6 @@ impl RunSummary {
 
     /// One canonical builder for tests across the crate + integration suite.
     #[doc(hidden)]
-    #[allow(dead_code)]
     pub fn stub_for_testing(run_id: impl Into<String>, export_name: impl Into<String>) -> Self {
         let run_id = run_id.into();
         let export_name = export_name.into();
@@ -374,7 +374,6 @@ impl RunSummary {
 
     /// Test-only chainable setter for the run's status field.
     #[doc(hidden)]
-    #[allow(dead_code)]
     pub fn with_status(mut self, status: impl Into<String>) -> Self {
         let s = status.into();
         if (s == "success" || s == "failed") && self.journal.final_outcome().is_none() {
@@ -390,7 +389,6 @@ impl RunSummary {
 
     /// Test-only setter — replace the recorded manifest parts (and adjust `total_rows` / `bytes_written` / `files_produced` to keep them consistent with the parts list, the way real production code does).
     #[doc(hidden)]
-    #[allow(dead_code)]
     pub fn with_manifest_parts(mut self, parts: Vec<crate::manifest::ManifestPart>) -> Self {
         self.total_rows = parts.iter().map(|p| p.rows).sum();
         self.bytes_written = parts.iter().map(|p| p.size_bytes).sum();
@@ -402,7 +400,6 @@ impl RunSummary {
 
     /// Test-only setter — error_message + (optionally) status.
     #[doc(hidden)]
-    #[allow(dead_code)]
     pub fn with_error(mut self, msg: impl Into<String>) -> Self {
         self.error_message = Some(msg.into());
         self
@@ -410,7 +407,6 @@ impl RunSummary {
 
     /// Test-only setter — record a PlanResolved event in the journal so downstream observability paths (`journal.plan_snapshot()`, `RunReport::from_summary` plan_origin lookup) see the same shape they would on a real run.
     #[doc(hidden)]
-    #[allow(dead_code)]
     pub fn with_plan_snapshot(mut self, snap: PlanSnapshot) -> Self {
         self.journal.record(RunEvent::PlanResolved(Box::new(snap)));
         self
@@ -466,7 +462,6 @@ impl RunSummary {
             "failed" => "✗",
             _ => "•",
         };
-        #[expect(clippy::as_conversions)]
         let body = if self.status == "failed" {
             let err = self
                 .error_message
@@ -483,7 +478,7 @@ impl RunSummary {
             format!(
                 "{} rows  {} files  {}  {}{}",
                 fmt_thousands(self.total_rows),
-                fmt_thousands(self.files_produced as i64),
+                fmt_thousands(to_i64(self.files_produced)),
                 format_bytes(self.bytes_written),
                 fmt_duration_ms(self.duration_ms),
                 rss
@@ -507,8 +502,7 @@ impl RunSummary {
         rows.push(self.status_row());
         rows.push(self.tuning_row());
         rows.push(("rows", fmt_thousands(self.total_rows)));
-        #[expect(clippy::as_conversions)]
-        rows.push(("files", fmt_thousands(self.files_produced as i64)));
+        rows.push(("files", fmt_thousands(to_i64(self.files_produced))));
         rows.extend(self.output_row());
         rows.extend(self.position_row());
         rows.extend(self.bytes_read_row());
@@ -537,14 +531,12 @@ impl RunSummary {
     /// `tuning` — configured batch_size, noting the memory cap when `batch_size_memory_mb` is set.
     fn tuning_row(&self) -> Row {
         let value = match self.batch_size_memory_mb {
-            #[expect(clippy::as_conversions)]
             Some(mem) => format!(
                 "batch_size={} (batch_size_memory_mb={}MiB → batch size capped, see `memory cap:` in the log)",
-                fmt_thousands(self.batch_size as i64),
+                fmt_thousands(to_i64(self.batch_size)),
                 mem
             ),
-            #[expect(clippy::as_conversions)]
-            None => format!("batch_size={}", fmt_thousands(self.batch_size as i64)),
+            None => format!("batch_size={}", fmt_thousands(to_i64(self.batch_size))),
         };
         ("tuning", value)
     }
@@ -581,11 +573,10 @@ impl RunSummary {
         if self.nulled_cells.is_empty() {
             return None;
         }
-        #[expect(clippy::as_conversions)]
         let cols: Vec<String> = self
             .nulled_cells
             .iter()
-            .map(|(c, n)| format!("{c}={}", fmt_thousands(*n as i64)))
+            .map(|(c, n)| format!("{c}={}", fmt_thousands(to_i64(*n))))
             .collect();
         Some((
             "fidelity",
@@ -682,7 +673,7 @@ impl RunSummary {
                 true => String::new(),
                 false => format!(
                     "; zero or partial date cells written as NULL: {}",
-                    crate::source::mysql_wire::zero_date_counts(&self.nulled_cells)
+                    crate::pipeline::nulled_dates::zero_date_counts(&self.nulled_cells)
                 ),
             };
             let value = if reconciled {

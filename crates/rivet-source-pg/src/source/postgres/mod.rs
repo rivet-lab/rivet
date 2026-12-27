@@ -11,6 +11,7 @@ mod interface;
 mod preflight;
 use crate::config::dial::postgres::{POSTGRES, Pg as _};
 use crate::error::codes;
+use crate::scalar::count_u64;
 pub use interface::PostgresEngine;
 mod from_parse;
 pub(crate) mod pgoutput;
@@ -782,8 +783,7 @@ fn pg_run_export(
 
     let mut ctl = AdaptiveBatchController::new(tuning, tuning.batch_size);
     ctl.seed_pressure(if tuning.adaptive {
-        #[expect(clippy::as_conversions)]
-        pg_sample_checkpoints_req(&mut txn).map(|v| v as u64)
+        pg_sample_checkpoints_req(&mut txn).map(count_u64)
     } else {
         None
     });
@@ -829,9 +829,8 @@ fn pg_run_export(
         ctl.refit(std::mem::take(&mut out.portion), &cap);
         total_rows += portion_rows;
 
-        #[expect(clippy::as_conversions)]
         if let Some((new, under_pressure)) =
-            ctl.after_batch(|| pg_sample_checkpoints_req(&mut txn).map(|v| v as u64))
+            ctl.after_batch(|| pg_sample_checkpoints_req(&mut txn).map(count_u64))
         {
             log::info!(target: "rivet::source::postgres",
                 "adaptive batch size → {} ({})",
@@ -1114,8 +1113,7 @@ impl crate::source::Source for PostgresSource {
 
     /// Governor pressure proxy: `checkpoints_req` — WAL volume forcing checkpoints.
     fn sample_governor_pressure(&mut self) -> Option<u64> {
-        #[expect(clippy::as_conversions)]
-        pg_sample_checkpoints_req(&mut self.client).map(|v| v.max(0) as u64)
+        pg_sample_checkpoints_req(&mut self.client).map(count_u64)
     }
 
     fn server_context(&mut self) -> Option<String> {
@@ -1238,21 +1236,10 @@ fn is_pg_numeric_information_type(dt: &str) -> bool {
 
 /// Match Rivet YAML `decimal(p,s)` / Arrow limits (same bound as overrides).
 fn catalog_numeric_to_decimal_params(precision: i32, scale: i32) -> Option<(u8, i8)> {
-    if precision <= 0 || precision > 76 {
+    if !(1..=76).contains(&precision) || scale > precision {
         return None;
     }
-    #[expect(clippy::as_conversions)]
-    let precision_u = precision as u8;
-    if scale < i32::from(i8::MIN) || scale > i32::from(i8::MAX) {
-        return None;
-    }
-    #[expect(clippy::as_conversions)]
-    let scale_i = scale as i8;
-    #[expect(clippy::as_conversions)]
-    if scale_i > precision as i8 {
-        return None;
-    }
-    Some((precision_u, scale_i))
+    Some((u8::try_from(precision).ok()?, i8::try_from(scale).ok()?))
 }
 
 /// A portion of fewer rows than asked for is the last one of its read.
@@ -1283,6 +1270,15 @@ mod tests {
     };
     use crate::source::Source as _;
     use crate::source::postgres;
+
+    /// The driver, which parses the URL itself, reads a portless bracketed host and a percent-encoded database.
+    #[test]
+    fn the_driver_reads_a_portless_bracketed_host_and_an_encoded_database() {
+        let read: ::postgres::Config = "postgresql://u:p@[::1]/Sales%20DB".parse().unwrap();
+        assert_eq!(read.get_dbname(), Some("Sales DB"));
+        assert_eq!(read.get_ports(), &[5432]);
+        assert_eq!(format!("{:?}", read.get_hosts()), "[Tcp(\"::1\")]");
+    }
 
     /// A read is refused ahead by the server's own answer to `EXPLAIN` over the wrapped query, and passes when it plans.
     #[test]

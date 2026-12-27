@@ -273,27 +273,11 @@ fn oracle_cdc_transaction_open_across_a_run_keeps_its_early_rows() {
     );
 }
 
-/// How often the capture user ran a statement like `text` in the root.
-fn ran_in_the_root(oracle: &str, text: &str) -> i64 {
-    let root = oracle
-        .replace("rivet:rivet@", "system:rivet@")
-        .replace("/FREEPDB1", "/FREE");
-    let sql = format!(
-        "SELECT TO_CHAR(NVL(SUM(executions), 0)) FROM v$sql \
-          WHERE parsing_schema_name = 'C##RIVETCDC' AND sql_text LIKE '{text}'"
-    );
-    let rows = ora_text_rows_on(&root, &sql);
-    rows[0][0].as_deref().unwrap().parse().unwrap()
-}
-
 /// A steady-state Oracle CDC run opens at most two source connections, and never lists the rights of a login that holds them all.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_steady_state_run_opens_no_extra_source_connection() {
-    let oracle = needs::<InTurn<Oracle>>();
-    let ran = |text: &str| ran_in_the_root(&oracle.url(), text);
-    let listing = "SELECT object_name FROM all_objects%V_$LOGMNR_CONTENTS%";
-    let listed = ran(listing);
+    let _oracle = needs::<InTurn<Oracle>>();
     let (forward, via) = respelled_source(oracle_cdc_url());
     let mut scn = CdcScenario::oracle_with("conns_or", |r, _| r.source_url(&via));
     let opened = scn.steady_state_connections(&forward);
@@ -301,9 +285,10 @@ fn oracle_cdc_steady_state_run_opens_no_extra_source_connection() {
         (1..=2).contains(&opened),
         "a steady-state Oracle CDC run opens at most two source connections, got {opened}"
     );
-    let probed = ran("DECLARE n NUMBER; BEGIN %DBMS_LOGMNR%");
-    assert!(probed > 0, "a run asks for its rights by the probe");
-    assert_eq!(ran(listing), listed, "the rights were listed");
+    let asked = forward.sent_count("SELECT 1 INTO n FROM session_privs");
+    assert!(asked > 0, "a run asks for its rights by the probe");
+    let listed = forward.sent_count("SELECT object_name FROM all_objects");
+    assert_eq!(listed, 0, "the rights were listed");
 }
 
 /// The key of a captured table is read by a statement that binds its name, which the server parses once for every table. Fix cell of #1884.

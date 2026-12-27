@@ -91,7 +91,6 @@ pub(super) fn native_types() -> Vec<String> {
 
 /// The common kind a re-projected column of `kind`, declared as `native`, is read as, or `None` for a type this engine alone carries.
 fn oracle_common_kind(kind: OraKind, native: &str, precision: u8, scale: i8) -> Option<CommonKind> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     Some(match kind {
         _ if native.starts_with("timestamp_tz") || native.starts_with("timestamp_ltz") => {
             CommonKind::Utc
@@ -105,7 +104,15 @@ fn oracle_common_kind(kind: OraKind, native: &str, precision: u8, scale: i8) -> 
         OraKind::Date | OraKind::Timestamp => CommonKind::Naive,
         OraKind::Text | OraKind::Clob => CommonKind::Text,
         OraKind::Raw | OraKind::Blob => CommonKind::Binary,
-        _ => return None,
+        OraKind::TimestampTz
+        | OraKind::TimestampLtz
+        | OraKind::IntervalDs
+        | OraKind::IntervalYm
+        | OraKind::Rowid
+        | OraKind::Json
+        | OraKind::Object
+        | OraKind::Vector
+        | OraKind::Other => return None,
     })
 }
 
@@ -267,7 +274,6 @@ fn schema_from_mappings(mappings: Vec<TypeMapping>, overrides: &ColumnOverrides)
 
 /// An Oracle interval cell as the ISO 8601 duration rivet writes for every engine.
 fn interval_iso(row: &Row, idx: usize, kind: OraKind, column: &str) -> Result<Option<String>> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     Ok(match kind {
         OraKind::IntervalDs => row
             .get::<Option<OracleIntervalDS>>(idx)
@@ -283,7 +289,24 @@ fn interval_iso(row: &Row, idx: usize, kind: OraKind, column: &str) -> Result<Op
                 )
             })
             .transpose()?,
-        _ => row
+        OraKind::Number
+        | OraKind::BinaryFloat
+        | OraKind::BinaryDouble
+        | OraKind::Boolean
+        | OraKind::Date
+        | OraKind::Timestamp
+        | OraKind::TimestampTz
+        | OraKind::TimestampLtz
+        | OraKind::IntervalYm
+        | OraKind::Text
+        | OraKind::Clob
+        | OraKind::Blob
+        | OraKind::Raw
+        | OraKind::Rowid
+        | OraKind::Json
+        | OraKind::Object
+        | OraKind::Vector
+        | OraKind::Other => row
             .get::<Option<OracleIntervalYM>>(idx)
             .ora()?
             .map(|v| interval_ym_iso(v.years(), i32::from(v.months()))),
@@ -371,21 +394,18 @@ impl std::fmt::Display for Stamp {
 
 /// An Oracle timestamp's fields as a proleptic-Gregorian date-time, read as UTC.
 fn timestamp_datetime(t: &Stamp) -> Result<chrono::NaiveDateTime> {
-    #[expect(clippy::as_conversions)]
-    let year = chrono_year(t.year as i32);
-    #[expect(clippy::as_conversions)]
-    let date =
-        chrono::NaiveDate::from_ymd_opt(year, t.month as u32, t.day as u32).ok_or_else(|| {
+    let year = chrono_year(i32::from(t.year));
+    let date = chrono::NaiveDate::from_ymd_opt(year, u32::from(t.month), u32::from(t.day))
+        .ok_or_else(|| {
             crate::error::coded(
                 crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
                 format!("oracle: invalid date {t}"),
             )
         })?;
-    #[expect(clippy::as_conversions)]
     let time = chrono::NaiveTime::from_hms_nano_opt(
-        t.hour as u32,
-        t.minute as u32,
-        t.second as u32,
+        u32::from(t.hour),
+        u32::from(t.minute),
+        u32::from(t.second),
         t.nanoseconds,
     )
     .ok_or_else(|| {
@@ -640,6 +660,34 @@ fn built<T>(made: std::result::Result<T, arrow::error::ArrowError>) -> Result<T>
     made.or_code(&codes::INTERNAL_TYPE_BUILDER)
 }
 
+/// A cell a Float64 column stores: a binary float widened, a NUMBER that a double holds exactly, or a double.
+fn float64_cell(row: &Row, idx: usize, name: &str, kind: OraKind) -> Result<Option<f64>> {
+    Ok(match kind {
+        OraKind::BinaryFloat => row.get::<Option<f32>>(idx).ora()?.map(f64::from),
+        OraKind::Number => match number_cell(row, idx, name)? {
+            Some(text) => Some(number_f64(name, &text)?),
+            None => None,
+        },
+        OraKind::BinaryDouble
+        | OraKind::Boolean
+        | OraKind::Date
+        | OraKind::Timestamp
+        | OraKind::TimestampTz
+        | OraKind::TimestampLtz
+        | OraKind::IntervalDs
+        | OraKind::IntervalYm
+        | OraKind::Text
+        | OraKind::Clob
+        | OraKind::Blob
+        | OraKind::Raw
+        | OraKind::Rowid
+        | OraKind::Json
+        | OraKind::Object
+        | OraKind::Vector
+        | OraKind::Other => row.get::<Option<f64>>(idx).ora()?,
+    })
+}
+
 /// One Arrow column from the fetched rows, typed by `dt`.
 fn build_column(
     rows: &[Row],
@@ -706,15 +754,7 @@ fn build_column(
         DataType::Float64 => {
             let mut b = Float64Builder::with_capacity(rows.len());
             for r in rows {
-                #[expect(clippy::wildcard_enum_match_arm)]
-                b.append_option(match kind {
-                    OraKind::BinaryFloat => r.get::<Option<f32>>(idx).ora()?.map(f64::from),
-                    OraKind::Number => match number(r)? {
-                        Some(text) => Some(number_f64(name, &text)?),
-                        None => None,
-                    },
-                    _ => r.get::<Option<f64>>(idx).ora()?,
-                });
+                b.append_option(float64_cell(r, idx, name, kind)?);
             }
             Arc::new(b.finish())
         }

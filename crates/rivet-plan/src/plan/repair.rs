@@ -1,5 +1,4 @@
 //! Targeted repair types (Epic H).
-#![allow(dead_code)]
 
 use crate::error::codes;
 use anyhow::OrCode as _;

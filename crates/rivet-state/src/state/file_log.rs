@@ -1,10 +1,10 @@
 use crate::error::Result;
+use crate::scalar::to_i64;
 
 use crate::state::StateStore;
 
 /// One row from `file_log` (formerly `file_manifest`; renamed in schema v8).
 #[derive(Debug, serde::Serialize)]
-#[allow(dead_code)]
 pub struct FileRecord {
     pub run_id: String,
     pub export_name: String,
@@ -134,18 +134,16 @@ impl StateStore {
 
     pub fn get_files(&self, export_name: Option<&str>, limit: usize) -> Result<Vec<FileRecord>> {
         match export_name {
-            #[expect(clippy::as_conversions)]
             Some(name) => self.query(
                 &format!(
                     "SELECT {FILE_RECORD_COLUMNS} FROM file_log WHERE export_name = ?1 ORDER BY id DESC LIMIT ?2"
                 ),
-                &[name.into(), (limit as i64).into()],
+                &[name.into(), to_i64(limit).into()],
                 file_record,
             ),
-            #[expect(clippy::as_conversions)]
             None => self.query(
                 &format!("SELECT {FILE_RECORD_COLUMNS} FROM file_log ORDER BY id DESC LIMIT ?1"),
-                &[(limit as i64).into()],
+                &[to_i64(limit).into()],
                 file_record,
             ),
         }

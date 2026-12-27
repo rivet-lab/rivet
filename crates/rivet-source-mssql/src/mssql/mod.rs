@@ -15,6 +15,7 @@ mod interface;
 mod partition_switch;
 mod preflight;
 use crate::mssql::errors::{MSSQL, Ms as _};
+use crate::scalar::count_u64;
 pub use interface::MssqlEngine;
 mod proxy;
 mod wire;
@@ -368,7 +369,6 @@ impl MssqlSource {
     }
 
     /// Expose the proxy classification for diagnostics (preflight, integration tests).
-    #[allow(dead_code)]
     pub fn proxy_kind(&self) -> MssqlProxyKind {
         self.proxy_kind
     }
@@ -1120,8 +1120,7 @@ impl Source for MssqlSource {
                    WHERE counter_name LIKE 'Log Flush Waits%' AND instance_name = '_Total'";
         rt.block_on(async {
             let row = client.query(sql, &[]).await.ok()?.into_row().await.ok()??;
-            #[expect(clippy::as_conversions)]
-            row.get::<i64, _>(0).map(|v| v.max(0) as u64)
+            row.get::<i64, _>(0).map(count_u64)
         })
     }
 
