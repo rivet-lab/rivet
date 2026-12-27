@@ -1,6 +1,7 @@
 //! Parallel-keyset crash-recovery ranges (`keyset_range`), feat/parallel-keyset iteration 2.
 
 use crate::error::Result;
+use crate::scalar::to_i64;
 
 use crate::state::StateStore;
 use crate::state::file_log;
@@ -41,7 +42,6 @@ impl StateStore {
         self.transaction(|| {
             self.clear_keyset_ranges(export_name, source)?;
             for (idx, (lo, hi)) in ranges.iter().enumerate() {
-                #[expect(clippy::as_conversions)]
                 self.execute(
                     "INSERT INTO keyset_range \
                      (export_name, source, run_id, range_index, lo, hi, done, updated_at, key_column) \
@@ -49,7 +49,7 @@ impl StateStore {
                     &[
                         export_name.into(),
                         run_id.into(),
-                        (idx as i64).into(),
+                        to_i64(idx).into(),
                         lo.clone().into(),
                         hi.clone().into(),
                         now.as_str().into(),

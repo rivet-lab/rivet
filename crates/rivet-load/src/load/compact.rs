@@ -12,6 +12,7 @@ use crate::load::orchestrate::{
 use crate::load::pin::pin_plan_to_its_run;
 use crate::load::result::{TableDone, Work};
 use crate::load::{ObjectKind, Ownership};
+use crate::scalar::to_i64;
 use crate::state::{LoadRecord, StateStore};
 use anyhow::Context as _;
 
@@ -260,7 +261,6 @@ pub fn run_compacts(args: CompactArgs) -> Result<()> {
                     }
                 };
                 if let Some(s) = state.as_ref() {
-                    #[expect(clippy::as_conversions)]
                     let rec = LoadRecord {
                         load_id: load_id.clone(),
                         export_name: pinned.table.clone(),
@@ -269,7 +269,7 @@ pub fn run_compacts(args: CompactArgs) -> Result<()> {
                         mode: "compact".to_string(),
                         source_run_ids: Vec::new(),
                         source_ident: String::new(),
-                        rows_loaded: report.as_ref().map_or(0, |r| r.changes_rows as i64),
+                        rows_loaded: report.as_ref().map_or(0, |r| to_i64(r.changes_rows)),
                         status: match &report {
                             Ok(_) => crate::state::LoadStatus::Success.as_str().to_string(),
                             Err(e) => ledger_status(e).to_string(),

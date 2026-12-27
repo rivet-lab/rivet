@@ -1,5 +1,6 @@
 //! Data shape drift tracking (Epic 8).
 
+use crate::scalar::{count_u64, to_i64};
 use std::collections::BTreeMap;
 
 use crate::error::Result;
@@ -18,12 +19,11 @@ pub struct ShapeWarning {
 impl StateStore {
     /// Return the stored per-column max byte lengths for `export_name`.
     pub(crate) fn get_shape_stats(&self, export_name: &str) -> Result<BTreeMap<String, u64>> {
-        #[expect(clippy::as_conversions)]
         Ok(self
             .query(
                 "SELECT column_name, max_byte_len FROM export_shape WHERE export_name = ?1",
                 &[export_name.into()],
-                |r| (r.text(0), r.i64(1) as u64),
+                |r| (r.text(0), count_u64(r.i64(1))),
             )?
             .into_iter()
             .collect())
@@ -45,13 +45,12 @@ impl StateStore {
                          ELSE export_shape.max_byte_len END,
                      updated_at   = excluded.updated_at";
         for (col, &max_bytes) in stats {
-            #[expect(clippy::as_conversions)]
             self.execute(
                 sql,
                 &[
                     export_name.into(),
                     col.as_str().into(),
-                    (max_bytes as i64).into(),
+                    to_i64(max_bytes).into(),
                     now.as_str().into(),
                 ],
             )?;

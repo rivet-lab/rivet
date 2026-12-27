@@ -4,6 +4,7 @@ use crate::config::{ExportConfig, ExportMode};
 use crate::error::Result;
 use crate::error::codes;
 use crate::mysql::errors::MYSQL;
+use crate::scalar::to_i64;
 use crate::source::preflight::{
     ExportProbe, PreflightSchemaError, ProbeFacts, ProbedSource, Reading, auto_pk_probe_target,
     incremental_key_expr, index_probe_target, preflight_base_table, preflight_range_col_resolved,
@@ -119,8 +120,7 @@ fn facts_mysql(
             let val: Option<mysql::Value> = r.get("rows");
             match val {
                 Some(mysql::Value::Int(v)) => Some(v),
-                #[expect(clippy::as_conversions)]
-                Some(mysql::Value::UInt(v)) => Some(v as i64),
+                Some(mysql::Value::UInt(v)) => Some(to_i64(v)),
                 Some(mysql::Value::Bytes(ref b)) => {
                     std::str::from_utf8(b).ok().and_then(|s| s.parse().ok())
                 }

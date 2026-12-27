@@ -5,6 +5,7 @@ use crate::error::Result;
 use crate::pipeline::chunked::math::{
     generate_chunks, generate_chunks_checked, strip_simple_projection_from,
 };
+use crate::scalar::count_usize;
 use crate::scalar::{parse_date_flexible, parse_scalar_i64};
 use crate::source::Source;
 
@@ -238,13 +239,11 @@ fn sparse_chunk_action(
     let cs = chunk_size.max(1);
     match row_estimate.filter(|&r| r > 0) {
         Some(rows) => {
-            #[expect(clippy::as_conversions)]
-            let row_windows = (rows as usize).div_ceil(cs).max(1);
+            let row_windows = count_usize(rows).div_ceil(cs).max(1);
             if chunk_count / 4 < row_windows {
                 return None;
             }
-            #[expect(clippy::as_conversions)]
-            let avg = (rows as usize) / chunk_count.max(1);
+            let avg = count_usize(rows) / chunk_count.max(1);
             Some(SparseAction::Bail(format!(
                 "refusing to run a sparse range plan — {chunk_count} chunk windows for \
                  ~{rows} rows (~{avg} rows/window vs chunk_size {cs}). `chunk_size` divides \

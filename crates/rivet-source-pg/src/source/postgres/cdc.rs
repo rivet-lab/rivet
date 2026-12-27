@@ -2,6 +2,7 @@
 
 use crate::config::dial::postgres::{POSTGRES, Pg as _};
 use crate::error::codes;
+use crate::scalar::to_u32;
 use anyhow::OrCode as _;
 use std::collections::{HashMap, HashSet};
 
@@ -1721,8 +1722,7 @@ pub(crate) fn parse_lsn(lsn: &str) -> Option<u64> {
 /// Frame one raw `test_decoding` wire row — `(lsn, data)` — as spill bytes.
 fn encode_wire_row(lsn: &str, data: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(4 + lsn.len() + data.len());
-    #[expect(clippy::as_conversions)]
-    out.extend_from_slice(&(lsn.len() as u32).to_be_bytes());
+    out.extend_from_slice(&to_u32(lsn.len()).to_be_bytes());
     out.extend_from_slice(lsn.as_bytes());
     out.extend_from_slice(data.as_bytes());
     out
