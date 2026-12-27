@@ -798,7 +798,7 @@ impl crate::load::ShapeControl for BigQueryLoader {
                 )
             })?;
         let props = parse_table_props(&meta);
-        let row_policies = match api.row_access_policy_count(&self.dataset, &changes) {
+        let row_policies = match api.row_policies().count(&self.dataset, &changes) {
             Ok(n) => n,
             Err(e) => {
                 eprintln!(

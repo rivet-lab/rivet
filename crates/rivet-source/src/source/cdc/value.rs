@@ -1172,9 +1172,30 @@ fn render_str(v: &RivetValue) -> String {
     }
 }
 
+/// The bytes the hex digits of `text` spell, two digits of either case a byte.
+pub fn decode_hex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two hex digits of either case are one byte; anything else has no reading.
+    #[test]
+    fn hex_text_is_read_two_digits_a_byte() {
+        assert_eq!(decode_hex("00aAFf"), Some(vec![0x00, 0xaa, 0xff]));
+        assert_eq!(decode_hex(""), Some(vec![]));
+        for bad in ["a", "abc", "0g", "€€", "a\u{e9}b", "\u{e9}12"] {
+            assert_eq!(decode_hex(bad), None, "{bad}");
+        }
+    }
 
     /// A cell of a column declared text is refused by value when it is not UTF-8, and only on an engine whose batch export refuses it.
     #[test]

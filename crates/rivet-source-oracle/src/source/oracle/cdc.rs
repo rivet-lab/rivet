@@ -12,7 +12,7 @@ use crate::config::{SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::catalog::ColumnAlter;
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
-use crate::source::cdc::value::RivetValue;
+use crate::source::cdc::value::{RivetValue, decode_hex};
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, Position, ReadableColumns, TxnFramer,
 };
@@ -356,17 +356,6 @@ fn is_number_infinity(kind: ColKind, text: &str) -> bool {
     kind == ColKind::Number
         && matches!(text.trim(), "~" | "-~")
         && seeded!("oracle-cdc-number-infinity-uncoded", false, true)
-}
-
-/// Hex text (either case) as bytes; `None` on an odd length or a non-hex digit.
-pub(super) fn decode_hex(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
-        .collect()
 }
 
 /// The largest power of ten of a mined NUMBER, which holds 1E-130 to 9.99E+125 in up to 40 digits.

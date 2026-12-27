@@ -967,7 +967,7 @@ fn bigquery_live_a_miscounted_load_leaves_the_table_and_its_policy() {
     let policies = || {
         loader
             .api()
-            .and_then(|api| api.row_access_policy_count(&dataset, &table))
+            .and_then(|api| api.row_policies().count(&dataset, &table))
     };
     let created = loader.run_sql(
         &format!(
@@ -1101,7 +1101,7 @@ fn bigquery_live_a_full_load_keeps_the_row_access_policies() {
     let seen = || {
         let api = loader.api()?;
         let rows = api.table_num_rows(&dataset, &table)?;
-        Ok::<_, anyhow::Error>((rows, api.row_access_policies(&dataset, &table)?))
+        Ok::<_, anyhow::Error>((rows, api.row_policies().read(&dataset, &table)?))
     };
     let load = || {
         crate::load::run_load(

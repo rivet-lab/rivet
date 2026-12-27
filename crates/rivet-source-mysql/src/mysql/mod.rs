@@ -3,6 +3,8 @@
 mod added_columns;
 mod arrow_convert;
 pub(crate) mod cdc;
+mod cdc_names;
+mod cdc_server;
 mod cell_fix;
 mod column_alters;
 mod column_charset;
