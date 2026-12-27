@@ -1,8 +1,6 @@
 source:
   type: postgres
   url_env: RIVET_PG_URL
-  tuning:
-    profile: fast
 
 exports:
   - name: pg_users_gcs

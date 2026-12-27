@@ -861,7 +861,7 @@ DB-resource governor.
 
 | Area | Status | Notes |
 |---|---|---|
-| Batch memory policies | ✅ Done | `max_batch_memory_mb` with `warn`, `fail`, `auto_shrink`; tests and best-practices docs |
+| Batch memory budget | ✅ Done | `batch_size_memory_mb`; the `warn`, `fail`, `auto_shrink` policies of `max_batch_memory_mb` were removed with the tuning profiles |
 | Row group tuning | ✅ Done | `parquet.row_group_strategy`, target/max row group settings, docs and golden tests |
 | Compression profiles | ✅ Done | `none`, `fast`, `balanced`, `compact`; docs explain CPU/size trade-offs |
 | Quality memory control | ✅ Partial | typed hashing and `unique_max_entries`; future: approximate distinct / default caps |

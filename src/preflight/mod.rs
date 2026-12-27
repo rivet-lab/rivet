@@ -13,7 +13,7 @@ pub use crate::plan::diagnostic::HealthVerdict;
 use analysis::{
     build_suggestion, check_connection_limit, check_dense_surrogate_cost,
     check_parallel_memory_risk, check_sparse_range, compute_verdict, derive_strategy,
-    recommend_parallelism, recommend_profile,
+    recommend_parallelism,
 };
 #[allow(unused_imports)]
 pub use doctor::{RunPlanProbe, doctor};
@@ -534,10 +534,6 @@ fn print_diagnostic(diag: &ExportDiagnostic) {
         println!("  Access:       {access}");
     }
     println!("  Verdict:      {}", diag.verdict);
-    println!(
-        "  Recommended:  tuning.profile: {}",
-        diag.recommended_profile
-    );
     let (par_level, par_reason) = diag.recommended_parallel;
     if par_level > 1 {
         println!("  Recommended:  parallel: {} ({})", par_level, par_reason);
@@ -749,7 +745,6 @@ mod tests {
             scan_type: Some("Index Scan".to_string()),
             uses_index: true,
             verdict: HealthVerdict::Degraded,
-            recommended_profile: "safe",
             recommended_parallel: (4, "large indexed dataset"),
             warnings: vec![
                 crate::plan::diagnostic::Warning::new(
@@ -777,7 +772,6 @@ mod tests {
         assert_eq!(v["verdict"], "degraded", "got: {v}");
         assert_eq!(v["strategy"], "incremental(updated_at)", "got: {v}");
         assert_eq!(v["mode"], "incremental", "got: {v}");
-        assert_eq!(v["recommended_profile"], "safe", "got: {v}");
         assert!(v["warnings"].is_array(), "warnings must be an array: {v}");
         assert_eq!(v["warnings"].as_array().unwrap().len(), 2, "got: {v}");
         assert_eq!(v["warnings"][0]["severity"], "medium", "got: {v}");
@@ -1001,7 +995,6 @@ mod tests {
         assert_eq!(d["verdict"], "degraded", "got: {d}");
         assert_eq!(d["strategy"], "incremental(updated_at)", "got: {d}");
         assert_eq!(d["mode"], "incremental", "got: {d}");
-        assert_eq!(d["recommended_profile"], "safe", "got: {d}");
         assert!(d["warnings"].is_array(), "warnings array: {d}");
         assert_eq!(d["capabilities"]["has_cursor"], true, "got: {d}");
     }
@@ -1156,17 +1149,6 @@ mod tests {
         assert!(
             s.is_none(),
             "efficient verdict should produce no suggestion"
-        );
-    }
-
-    #[test]
-    fn suggestion_for_degraded_verdict_recommends_safe_profile() {
-        let e = make_export("t", ExportMode::Full, None);
-        let s = build_suggestion(&HealthVerdict::Degraded, Some(500_000), false, &e);
-        let msg = s.expect("degraded verdict should produce a suggestion");
-        assert!(
-            msg.contains("safe"),
-            "suggestion should recommend safe profile, got: {msg}"
         );
     }
 
@@ -1380,49 +1362,6 @@ mod tests {
         e.time_column = Some("created_at".to_string());
         e.days_window = Some(7);
         assert_eq!(derive_strategy(&e), "time-window(created_at, 7d)");
-    }
-
-    #[test]
-    fn profile_small_indexed_is_fast() {
-        let e = make_export("t", ExportMode::Full, None);
-        assert_eq!(recommend_profile(Some(500_000), true, &e), "fast");
-    }
-
-    #[test]
-    fn profile_medium_indexed_is_balanced() {
-        let e = make_export("t", ExportMode::Full, None);
-        assert_eq!(recommend_profile(Some(5_000_000), true, &e), "balanced");
-    }
-
-    #[test]
-    fn profile_large_indexed_is_safe() {
-        let e = make_export("t", ExportMode::Full, None);
-        assert_eq!(recommend_profile(Some(50_000_000), true, &e), "safe");
-    }
-
-    #[test]
-    fn profile_small_no_index_is_balanced() {
-        let e = make_export("t", ExportMode::Full, None);
-        assert_eq!(recommend_profile(Some(50_000), false, &e), "balanced");
-    }
-
-    #[test]
-    fn profile_small_no_index_parallel_is_safe() {
-        let mut e = make_export("t", ExportMode::Full, None);
-        e.parallel = 4;
-        assert_eq!(recommend_profile(Some(50_000), false, &e), "safe");
-    }
-
-    #[test]
-    fn profile_medium_no_index_is_balanced() {
-        let e = make_export("t", ExportMode::Full, None);
-        assert_eq!(recommend_profile(Some(500_000), false, &e), "balanced");
-    }
-
-    #[test]
-    fn profile_large_no_index_is_safe() {
-        let e = make_export("t", ExportMode::Full, None);
-        assert_eq!(recommend_profile(Some(5_000_000), false, &e), "safe");
     }
 
     #[test]
@@ -1926,5 +1865,37 @@ exports:
             crate::preflight::one_pass_note(&chunked, Some(&keyset)),
             None
         );
+    }
+
+    /// The printed diagnostic of an export carries its verdict and its advice, and no profile (printed in a child of this test).
+    #[test]
+    fn the_printed_diagnostic_carries_the_verdict_and_no_profile() {
+        const MARK: &str = "rivet_diagnostic_child_marker";
+        if std::env::args().any(|a| a == MARK) {
+            print_diagnostic(&sample_diagnostic("orders"));
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--nocapture",
+                "--exact",
+                "preflight::tests::the_printed_diagnostic_carries_the_verdict_and_no_profile",
+                "--skip",
+                MARK,
+            ])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        for line in [
+            "Export: orders",
+            "  Row estimate: ~1M",
+            "  Recommended:  parallel: 4 (large indexed dataset)",
+            "  Suggestion:   create an index",
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line:?} in {text}");
+        }
+        assert!(text.contains("  Verdict:      "), "{text}");
+        assert!(!text.contains("tuning.profile"), "{text}");
     }
 }

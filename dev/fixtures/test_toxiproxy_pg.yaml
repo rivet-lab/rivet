@@ -2,9 +2,7 @@ source:
   type: postgres
   url: "postgresql://rivet:rivet@localhost:15432/rivet"
   tuning:
-    profile: safe
     max_retries: 3
-    retry_backoff_ms: 1000
     batch_size: 2000
 
 exports:

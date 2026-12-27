@@ -2,7 +2,7 @@
 
 Tuning controls how Rivet queries the source database: batch sizes, timeouts, throttling, and retries.
 
-> **MongoDB sources** don't use the SQL tuning on this page — a document store has no chunked mode or `chunk_size`, though `tuning.batch_size` (per-batch row cap) and `max_batch_memory_mb` (per-batch byte cap) ARE honored. Mongo's tuning levers are the driver connection pool and `parallel: N` `_id`-range fan-out; see [MongoDB → Connection pool & parallel tuning](mongodb.md#connection-pool).
+> **MongoDB sources** don't use the SQL tuning on this page — a document store has no chunked mode or `chunk_size`, though `tuning.batch_size` (per-batch row cap) and `batch_size_memory_mb` (per-batch byte cap) ARE honored. Mongo's tuning levers are the driver connection pool and `parallel: N` `_id`-range fan-out; see [MongoDB → Connection pool & parallel tuning](mongodb.md#connection-pool).
 
 ## Where to place tuning
 
@@ -18,50 +18,106 @@ source:
   type: postgres
   url_env: DATABASE_URL
   tuning:
-    profile: balanced               # global default
-    batch_size: 10000
+    batch_size: 10000               # global default
 
 exports:
   - name: small_table
     query: "SELECT * FROM users"
     format: parquet
     destination: { type: local, path: "./out/{export}" }
-    # inherits global tuning (balanced, batch_size=10000)
+    # inherits global tuning (batch_size=10000)
 
   - name: huge_table
     query: "SELECT * FROM events"
     format: parquet
     destination: { type: local, path: "./out/{export}" }
     tuning:
-      profile: safe                 # override for this export only
-      batch_size: 2000
+      batch_size: 2000              # override for this export only
 ```
 
 > **Common mistake:** placing `batch_size` directly under `source:` or in the export root instead of under `tuning:`. Rivet will reject such configs with a clear error message.
 
-## Profiles
+## All tuning parameters
 
-A profile sets sensible defaults for all tuning parameters. Individual fields override the profile.
+There are eight. The defaults suit a shared production database; set one only
+for a reason this page names.
 
-| Parameter | `fast` | `balanced` (default) | `safe` |
-|-----------|--------|---------------------|--------|
-| `batch_size` | adaptive: 64 MB/flush¹ | adaptive: 32 MB/flush¹ | 2,000 (static) |
-| `throttle_ms` | 0 | 50 | 500 |
-| `statement_timeout_s` | 0 (none) | 300 | 120 |
-| `max_retries` | 1 | 3 | 10 |
-| `retry_backoff_ms` | 1,000 | 2,000 | 5,000 |
-| `lock_timeout_s` | 0 (none) | 30 | 10 |
-| `memory_threshold_mb` | 0 (none) | 4,096 | 2,048 |
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `batch_size` | integer | sized from memory¹ | Rows fetched per batch. An explicit value turns the sizing by memory off |
+| `batch_size_memory_mb` | integer | `32` | Target memory per batch in MB. Cannot be used together with `batch_size` |
+| `max_value_mb` | integer | `256` | Hard ceiling on a **single cell** (text/JSON/blob) in MB. A larger value stops the run with `RIVET_SOURCE_VALUE_TOO_LARGE`. `0` disables it. See [Per-value ceiling](#per-value-ceiling-max_value_mb) |
+| `statement_timeout_s` | integer | `300` | Database statement timeout in seconds (0 = no timeout); it also bounds each read of the parallel keyset range sampler (a `COUNT`, an `OFFSET` skip, a `MIN`/`MAX` or snap seek) and the statement a run sends to learn the column types of a `query:`. It does not bound the `COUNT(*)` of `--reconcile` |
+| `lock_timeout_s` | integer | `30` | How long a statement waits for a lock another session holds, in seconds (0 = the server's own limit). On MySQL it is `lock_wait_timeout`, the wait for a table's metadata lock. An Oracle read waits for no lock |
+| `max_retries` | integer | `3` | Retries after a transient error. The first waits 2 s and each further one twice as long, 60 s at most |
+| `throttle_ms` | integer | `0` | Pause in ms for every batch's worth of rows read. A chunked or keyset export takes it between chunks and pages, with nothing open on the source; an unpaged read takes it between batches, inside its open query. See [What relieves a busy source](#what-relieves-a-busy-source) before you set it |
+| `adaptive` | boolean | `false` | Sample source write-pressure at runtime and react: shrink or restore the fetch batch size, and, on a `parallel > 1` chunked or keyset export, drive the [concurrency governor](#adaptive-concurrency-governor) (see that section for the exact per-runner coverage) |
 
-¹ `fast` and `balanced` size the batch from **memory, not a row count**:
-`batch = target_mb / estimated_row_bytes`, clamped to 1,000–150,000 rows. A
-~320-byte row therefore batches at ~100k rows under `balanced`; a 4 KB row at
-~8k. The static bases (50,000 / 10,000) apply only when the schema is not yet
-known (e.g. `plan` before resolve) and as the advisory base in reports. An
-explicit `batch_size:` disables adaptive sizing. Either way the batch is a
-CLIENT-side fetch window — it never enters the source SQL (page size is
-`chunk_size`), so a larger batch shortens cursor hold-time without adding
+¹ `batch = 32 MB / estimated_row_bytes`, clamped to 1,000–150,000 rows, on
+MySQL, SQL Server and Oracle; at most 50,000 rows on PostgreSQL, sized again after every
+batch. A ~320-byte row therefore batches at ~100k rows, a 4 KB row at ~8k.
+Where the schema is not known yet (`plan` before resolve) reports show 10,000,
+or 50,000 on PostgreSQL. The batch is a CLIENT-side fetch window: it never
+enters the source SQL (page size is `chunk_size`), so a larger batch adds no
 server work.
+
+### Settings of an older rivet
+
+A config that names one of these still runs. The run says once, as a warning,
+what to write in its place.
+
+| Older setting | What it does now | Write |
+|---|---|---|
+| `profile: balanced`, `environment: replica` or `production` | nothing: the defaults above apply, without the pause of 50 ms a batch | remove it |
+| `profile: fast`, `environment: local` | works as before | `batch_size_memory_mb: 64`, `statement_timeout_s: 0`, `lock_timeout_s: 0`, `max_retries: 1`, each only if you need it |
+| `profile: safe` | read as `batch_size: 2000`, so that memory stays as it was; nothing else | `batch_size: 2000`, and `mode: chunked` with `parallel: 1`; for its other limits `throttle_ms: 500`, `statement_timeout_s: 120`, `lock_timeout_s: 10`, `max_retries: 10` |
+| `max_batch_memory_mb: N` | read as `batch_size_memory_mb: N` where that is less than the batch would hold anyway, on MongoDB always; nothing beside a `batch_size` | `batch_size_memory_mb: N` |
+| `on_batch_memory_exceeded` | nothing: every batch is sized by the budget | remove it |
+| `memory_threshold_mb` | nothing: rivet does not pause over its own memory | `batch_size_memory_mb`, and fewer `parallel` workers |
+| `min_parallel` | nothing: `adaptive: true` may go down to one worker | leave `adaptive` out to keep every worker |
+| `retry_backoff_ms` | nothing: 2 s, then twice as long each time | `max_retries` |
+
+## What relieves a busy source
+
+**Fewer workers, first.** `parallel` is what the other sessions of the database
+feel. Pauses and batch size are not. Measured on one table of 1 million rows
+(620 MB) read whole, beside another client that sends 200 short queries a second
+(30% updates); the last three columns are that client's 95th percentile latency
+in milliseconds, with the export's seconds after the slash:
+
+| Engine | no export | `parallel: 1` | `parallel: 2` | `parallel: 4` |
+|--------|-----------|---------------|---------------|---------------|
+| PostgreSQL 16 | 0.9 | 0.9 / 8.5 s | 0.9 / 4.8 s | 1.3 / 3.8 s |
+| MySQL 8 | 1.9 | 3.2 / 5.3 s | 2.8 / 3.9 s | 4.2 / 3.6 s |
+| SQL Server 2022 | 1.8 | 6.6 / 11.4 s | 13.3 / 6.6 s | 16.4 / 6.8 s |
+| Oracle 23ai | 1.6 | 1.8 / 8.2 s | 2.7 / 5.5 s | 4.0 / 4.6 s |
+
+Two workers give most of the speed: the second saves 26 to 44% of the time, the
+third and fourth together 21% at most, and nothing on SQL Server. That is why
+[`rivet init`](init.md) writes `parallel: 2` for a table of 500,000 rows or more.
+
+Raise `parallel` when the server has cores and disk to spare: a read replica, a
+night window, a server with many more cores than the two used here. Raise it one
+step at a time and watch the latency of the application, not only the time of
+the export. Lower it to 1 when the application feels the export.
+
+The limits of this measurement: every server ran on 2 cores with a local disk
+and no network delay, the table was in one piece and read once, three runs each.
+A larger server moves the point where more workers start to hurt; the order of
+the columns stays the thing to check on your own.
+
+**Short statements, second.** `mode: chunked` ends its transaction after every
+chunk. Read with `parallel: 1` in one chunk, the same table held one statement
+open for 8 s on PostgreSQL and 6 s on MySQL; in chunks of 100,000 rows
+(PostgreSQL) and 250,000 rows (MySQL) the longest was 0.8 s and 2.0 s. See
+[Choosing `chunk_size`](#choosing-chunk_size-and-bounding-statement-duration).
+
+**Pauses do little.** `throttle_ms` made the export longer and the neighbour no
+faster on any of the four engines, with one worker. In an unpaged read
+(`mode: full`, `incremental`, `time_window`) a pause is worse than nothing: it
+falls inside the one open query and keeps its snapshot open longer. Set it only
+with `mode: chunked` or `chunk_by_key`, to spend less of a metered disk or
+network budget per second.
 
 **What stays open on the server while a chunk drains** (per-engine hold
 model): PostgreSQL reads through a protocol portal, `batch_size` rows at a time —
@@ -76,63 +132,11 @@ falls inside the one open query and lengthens it, so set `throttle_ms: 0` or
 use `mode: chunked`. `chunk_size` bounds the
 worst case held by any single query.
 
-### When to use each profile
-
-| Profile | Use case |
-|---------|----------|
-| **fast** | Dedicated read replica, off-peak hours, small tables |
-| **balanced** | General purpose, shared database, production reads |
-| **safe** | Wide tables with large rows, read with `mode: chunked` |
-
-## All tuning parameters
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `profile` | `fast` \| `balanced` \| `safe` | `balanced` | Base profile (sets defaults for all other fields) |
-| `batch_size` | integer | profile default | Rows fetched per query batch: 10,000 by default, 50,000 on PostgreSQL, where each batch is a round trip and holds 32 MB at most. Explicit value disables the profile's adaptive (memory-based) sizing — see footnote ¹ above |
-| `batch_size_memory_mb` | integer | — | Target memory per batch in MB (adaptive sizing; mutually exclusive with `batch_size`) |
-| `throttle_ms` | integer | profile default | Pause in ms for every batch's worth of rows read. A chunked or keyset export takes it between chunks and pages, with nothing open on the source; an unpaged read takes it between batches, inside its open query |
-| `statement_timeout_s` | integer | profile default | Database statement timeout in seconds (0 = no timeout); it also bounds each read of the parallel keyset range sampler (a `COUNT`, an `OFFSET` skip, a `MIN`/`MAX` or snap seek) and the statement a run sends to learn the column types of a `query:`. It does not bound the `COUNT(*)` of `--reconcile` |
-| `max_retries` | integer | profile default | Max retry attempts for transient errors |
-| `retry_backoff_ms` | integer | profile default | Base delay between retries in ms (exponential backoff) |
-| `lock_timeout_s` | integer | profile default | How long a statement waits for a lock another session holds, in seconds (0 = the server's own limit). On MySQL it is `lock_wait_timeout`, the wait for a table's metadata lock. An Oracle read waits for no lock |
-| `memory_threshold_mb` | integer | profile default | RSS threshold in MB; pauses fetching if exceeded (0 = disabled). `balanced` defaults to 4096, `safe` to 2048, `fast` to 0 (no limit). |
-| `max_batch_memory_mb` | integer | — | Hard cap on a single Arrow batch in MB. When exceeded, `on_batch_memory_exceeded` determines the response. |
-| `on_batch_memory_exceeded` | `warn` \| `fail` \| `auto_shrink` | `warn` | Policy applied when a batch exceeds `max_batch_memory_mb`. |
-| `max_value_mb` | integer | `256` | Hard ceiling on a **single cell** (text/JSON/blob) in MB. A value larger than this aborts the run with `RIVET_SOURCE_VALUE_TOO_LARGE`. Guards against one giant cell OOM-ing the process — the batch cap is average-based and can't bound a lone outlier. Set `0` to disable. See [Per-value ceiling](#per-value-ceiling-max_value_mb). |
-| `adaptive` | boolean | `false` | Sample source write-pressure at runtime and react: shrink/restore the fetch batch size, and — on a `parallel > 1` chunked or keyset export — drive the [concurrency governor](#adaptive-concurrency-governor) (see that section for the exact per-runner coverage). |
-| `min_parallel` | integer | `1` | Floor for the concurrency governor: the fewest workers it will back down to under pressure. Ceiling is the export's `parallel`. Only consulted when `adaptive` is on and `parallel > 1`. |
-
-### Batch memory cap (`max_batch_memory_mb`)
-
-`memory_threshold_mb` is a process-level RSS guard — it fires after the OS has already committed memory. `max_batch_memory_mb` is an earlier, batch-level guard: it measures the actual Arrow buffer footprint of each batch before it is written.
-
-```yaml
-tuning:
-  max_batch_memory_mb: 128
-  on_batch_memory_exceeded: warn   # warn | fail | auto_shrink
-```
-
-| Policy | Behaviour |
-|---|---|
-| `warn` | **(default)** Log a warning with the actual size, the limit, and a suggested `batch_size`. Continue the export. |
-| `fail` | Return an error immediately. The export stops. Use in strict pipelines where oversized batches indicate a configuration problem. |
-| `auto_shrink` | Split the oversized batch in half recursively until each sub-batch fits within the limit, then write the sub-batches individually. Transparent to the rest of the pipeline — total row count and output are identical. |
-
-The warning and error messages include a suggested `batch_size`:
-
-```
-batch memory 184 MB exceeds max_batch_memory_mb=128 MB (5000 rows).
-Consider lowering batch_size to ~3478.
-```
-
-Use `auto_shrink` when you want protection against accidental wide-table OOM without needing to tune `batch_size` manually. Use `fail` in CI pipelines where any oversized batch should block the run.
-
 ### Per-value ceiling (`max_value_mb`)
 
-`max_batch_memory_mb` and the adaptive byte budget are **average-based** — they size a batch from its mean row width. Neither bounds a *single* pathological cell: one 300 MB JSONB document or `bytea` blob among otherwise-small rows still lands whole in memory and can OOM the process (and the `auto_shrink` splitter can't divide a single oversized value).
+`batch_size_memory_mb` is **average-based**: it sizes a batch from its mean row width. It does not bound a *single* pathological cell: one 300 MB JSONB document or `bytea` blob among otherwise-small rows still lands whole in memory and can OOM the process.
 
-`max_value_mb` is a hard per-value ceiling. Before a batch is split or encoded, Rivet checks every variable-length cell (text / JSON / binary — fixed-width types can't be individually huge); a value over the limit aborts the run:
+`max_value_mb` is a hard per-value ceiling. Before a batch is encoded, Rivet checks every variable-length cell (text / JSON / binary — fixed-width types can't be individually huge); a value over the limit aborts the run:
 
 ```
 column 'body' has a single value of 301.2 MB, exceeding the
@@ -144,14 +148,14 @@ It is **on by default at 256 MB** — high enough to never trip on realistic dat
 
 ## Choosing `batch_size`
 
-`batch_size` is the most impactful parameter for both performance and memory usage.
+`batch_size` decides memory usage. Leave it out and rivet sizes the batch from the row width; set it where the rows are wide or uneven.
 
 | batch_size | Memory per batch (narrow table) | Memory per batch (wide table) | Best for |
 |------------|-------------------------------|-------------------------------|----------|
 | 1,000 | ~1-5 MB | ~20-100 MB | Wide tables, low-memory environments |
 | 5,000 | ~5-25 MB | ~100-500 MB | Medium tables, shared databases |
-| 10,000 | ~10-50 MB | ~200 MB - 1 GB | General purpose (default balanced) |
-| 50,000 | ~50-250 MB | ~1-5 GB | Read replicas, fast profile |
+| 10,000 | ~10-50 MB | ~200 MB - 1 GB | General purpose |
+| 50,000 | ~50-250 MB | ~1-5 GB | Narrow tables only |
 
 For wide tables (50+ columns, TEXT/JSONB fields), start with `batch_size: 1000-2000`.
 
@@ -168,13 +172,13 @@ Rivet samples the first batch to estimate row size, then adjusts subsequent batc
 
 ## Wide rows and the memory budget
 
-`batch_size_memory_mb` sizes the batches after the first read, but on PostgreSQL, MySQL and SQL Server the first
-read call is 500 rows and no later batch is smaller than 500 rows (MySQL, SQL Server) or 100 rows (PostgreSQL). The
-budget therefore cannot hold rows wider than about `budget / 500` (64 KiB at 32 MB). On these three engines the peak
+`batch_size_memory_mb` sizes the batches after the first read, but on MySQL and SQL Server the first
+read call is 500 rows and no later batch is smaller. The
+budget therefore cannot hold rows wider than about `budget / 500` (64 KiB at 32 MB). On these two engines the peak
 RSS of a wide-row table is about `min(batch_size, 500)` rows of the row width, held up to three times (the allowance the
-release gate grades), plus the process baseline, whatever `batch_size_memory_mb` is. Oracle and MongoDB (`max_batch_memory_mb`) honor the budget.
+release gate grades), plus the process baseline, whatever `batch_size_memory_mb` is. PostgreSQL, Oracle and MongoDB honor the budget: PostgreSQL writes a batch out as soon as its rows fill it.
 
-For wide rows on PostgreSQL, MySQL or SQL Server, set `tuning.batch_size` explicitly. It switches adaptive sizing
+For wide rows on MySQL or SQL Server, set `tuning.batch_size` explicitly. It switches adaptive sizing
 off, so remove `batch_size_memory_mb` (the two cannot be used together):
 
 ```yaml
@@ -188,11 +192,11 @@ Measured on the release gate's stand: 200 rows of 1 MiB each, peak RSS of `rivet
 
 | Engine | `batch_size_memory_mb: 16` | `batch_size: 16` |
 |--------|----------------------------|------------------|
-| PostgreSQL | 653-655 MiB | 89-90 MiB |
+| PostgreSQL | 115-130 MiB | 115-116 MiB |
 | MySQL | 490-491 MiB | 72-76 MiB |
 | SQL Server | 490-491 MiB | 74-76 MiB |
 | Oracle | 110-119 MiB | not needed |
-| MongoDB (`max_batch_memory_mb: 16`) | 102-103 MiB | not needed |
+| MongoDB | 102-103 MiB | not needed |
 
 The release gate (cell `memory_within_budget`) holds every run under the engine's flat-memory ceiling plus three copies
 of the rows one batch holds: `min(rows in the table, 500)` rows (200 here) for the `batch_size_memory_mb` column of
@@ -256,7 +260,7 @@ statements. Pick the point that fits your source's tolerance.
 
 ## Adaptive concurrency governor
 
-On an export with `parallel > 1`, setting `adaptive: true` arms a governor that adjusts how many workers (and therefore source connections) run concurrently, in response to source write-pressure. It backs parallelism down when the source is under load and recovers it when the load eases, staying within `[min_parallel, parallel]`.
+On an export with `parallel > 1`, setting `adaptive: true` arms a governor that adjusts how many workers (and therefore source connections) run concurrently, in response to source write-pressure. It backs parallelism down when the source is under load and recovers it when the load eases, staying between 1 and `parallel`.
 
 Which runners it covers, precisely — the governor is per-runner wiring, so this list is the contract, not an approximation:
 
@@ -274,14 +278,13 @@ source:
   url_env: DATABASE_URL
   tuning:
     adaptive: true        # arm batch-size adaptation + the governor
-    min_parallel: 2       # never drop below 2 workers (default 1)
 
 exports:
   - name: orders
     table: public.orders
     mode: chunked
     chunk_column: id
-    parallel: 8           # ceiling — governor varies the live count in [2, 8]
+    parallel: 8           # ceiling — governor varies the live count in [1, 8]
     format: parquet
     destination: { type: local, path: ./out }
 ```
@@ -363,8 +366,7 @@ two stages:
    signal that cannot be READ is not evidence of pressure, so the governor
    fails open rather than leaving the run pinned at whatever level the last
    shed reached for the rest of its hours. If you need a hard cap while blind,
-   lower `parallel` (the ceiling) — `min_parallel` is a *floor* and does not
-   bound the recovery.
+   lower `parallel` (the ceiling).
 
 A failed monitoring *connection* (as opposed to a failed sample) logs a warning
 and disables the governor entirely for that run; parallelism then stays static
@@ -381,8 +383,8 @@ recovery is good news and stays quiet.
 
 | Event | Level | Line |
 |---|---|---|
-| Governor armed | `info` | `export 'orders': adaptive concurrency governor active (parallel 2..8)` |
-| Shed | **`warn`** | ``export 'orders': governor parallelism 8 → 7 (source pressure rising: backed off) — raise `min_parallel` to floor it, or set `adaptive: false` to disarm`` |
+| Governor armed | `info` | `export 'orders': adaptive concurrency governor active (parallel 1..8)` |
+| Shed | **`warn`** | ``export 'orders': governor parallelism 8 → 7 (source pressure rising: backed off) — set `adaptive: false` to keep every worker`` |
 | Recovery | `info` | `export 'orders': governor parallelism 7 → 8 (source pressure eased: recovered)` |
 | Armed but no signal at all (first probe) | **`warn`** | `export 'orders': governor armed, but the source provides no pressure signal … — parallelism stays at 8` |
 | Signal died mid-run (see above) | **`warn`** | `export 'orders': governor lost its pressure signal … parallelism was pinned at 3 of 8; stepping back toward 8 …` |
@@ -412,10 +414,12 @@ each chunk on its own worker and are not intra-chunk pipelined.
 
 ## Memory optimization tips
 
-1. **Reduce `batch_size`** -- the single most effective knob
-2. **Use `safe` profile** for wide tables on production databases
-3. **jemalloc is the default allocator** -- ordinary builds (`cargo build`, `cargo install rivet-cli`) already include it (a default cargo feature), so its 20-40% RSS reduction is in effect out of the box; only a `--no-default-features` build loses it
-4. **Set `memory_threshold_mb`** -- Rivet pauses fetching when RSS exceeds this
+1. **Lower `batch_size_memory_mb`**, or set `batch_size` where rows are wider than about 64 KB ([why](#wide-rows-and-the-memory-budget))
+2. **Lower `parallel`**: every worker holds its own batch and its own file writer
+3. **Lower `parquet.target_row_group_mb`**: the writer keeps one row group in memory
+4. **jemalloc is the default allocator** -- ordinary builds (`cargo build`, `cargo install rivet-cli`) already include it (a default cargo feature), so its 20-40% RSS reduction is in effect out of the box; only a `--no-default-features` build loses it
+
+Measured settings for small hosts: [Low-memory runners](../best-practices/low-memory-runners.md).
 
 ## Examples
 
@@ -425,33 +429,40 @@ each chunk on its own worker and are not intra-chunk pipelined.
 source:
   type: postgres
   url_env: DATABASE_URL
-  # No tuning block → balanced profile with all defaults
+  # No tuning block: the defaults of the table above
 ```
 
-### Aggressive (read replica)
+### Read replica, no limits on a statement
 
 ```yaml
 source:
   type: postgres
   url_env: REPLICA_URL
   tuning:
-    profile: fast
-    batch_size: 100000
-    throttle_ms: 0
+    batch_size_memory_mb: 64
+    statement_timeout_s: 0
+    lock_timeout_s: 0
 ```
 
-### Conservative (production OLTP)
+### Busy production database
 
 ```yaml
 source:
   type: postgres
   url_env: DATABASE_URL
   tuning:
-    profile: safe
-    batch_size: 1000
-    throttle_ms: 1000
     statement_timeout_s: 60
-    memory_threshold_mb: 512
+    lock_timeout_s: 5
+
+exports:
+  - name: orders
+    table: public.orders
+    mode: chunked
+    chunk_column: id
+    chunk_size: 50000       # short statements
+    parallel: 1             # one session on the source
+    format: parquet
+    destination: { type: local, path: ./out }
 ```
 
 ---
@@ -476,28 +487,14 @@ child adds its own. Add ~50–150 MB overhead for the Tokio runtime, the source 
 | Medium (mixed text, JSON) | ~1 KB | 10 000–25 000 | ~50–250 MB |
 | Wide (TEXT/JSONB payloads ≥ 10 KB avg) | ~10 KB | 500–2 000 | ~50–200 MB |
 
-Use the `safe` profile for wide tables — it uses a conservative static
-`batch_size` of 2 000 and the tightest throttle. For an explicit memory ceiling
-regardless of profile, set `batch_size_memory_mb` (memory-driven sizing) or a
+For an explicit memory ceiling set `batch_size_memory_mb` (memory-driven sizing) or a
 smaller `batch_size` directly.
-
-### How `memory_threshold_mb` works
-
-When `tuning.memory_threshold_mb` is set, the **chunked runners** sample RSS at each chunk boundary (via `mach_task_basic_info` on macOS, `/proc/self/statm` on Linux). What happens above the threshold depends on the path: the **parallel chunked** runner (without checkpointing) holds the next chunk back while memory is over the threshold and another of its chunks is still running, re-checking every 2 s; when none is running, nothing in the run can free memory, so it pauses once for 2 s and starts the chunk with a warning. A threshold below what the process itself needs therefore runs the chunks one at a time instead of stopping the export; the **sequential** and **checkpointed** chunked paths pause once for a fixed 2–5 s and then proceed with the next chunk even if RSS is still above the threshold. There is no hysteresis band, and no per-batch check. Full, incremental, keyset, and mongo-parallel exports never pause on this knob; there RSS is only recorded for the peak-RSS metric. For a memory ceiling on those paths use `batch_size_memory_mb` / `max_batch_memory_mb` instead.
-
-```yaml
-source:
-  tuning:
-    memory_threshold_mb: 1024   # pause fetching above 1 GB RSS
-```
-
-The RSS syscall costs ~1–2 ms, paid once per chunk. The guard is enabled by default on `balanced` (4096 MB) and `safe` (2048 MB) profiles; set `memory_threshold_mb: 0` to disable it.
 
 ### Parallelism and source capacity
 
 Each parallel chunk worker opens its own source connection. Postgres `max_connections` is typically 100–200 for shared instances and 20–50 for read replicas. `rivet check` warns when `parallel >= max_connections`.
 
-Safe upper bound: `parallel ≤ max_connections / 4` to leave headroom for application traffic.
+`parallel ≤ max_connections / 4` leaves connections for the application. It is a limit on connections, not advice on speed: see [What relieves a busy source](#what-relieves-a-busy-source) for how many workers pay off.
 
 ### Per-export memory isolation
 

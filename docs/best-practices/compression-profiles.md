@@ -112,8 +112,7 @@ compression_profile: balanced
 format: parquet
 compression_profile: fast
 tuning:
-  profile: fast
-  batch_size: 50000
+  batch_size_memory_mb: 64
 ```
 
 ### Cold storage archive

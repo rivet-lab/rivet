@@ -2,14 +2,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 /// Resource-aware benchmark suite — Phase 2 stabilization.
 ///
-/// Covers the four resource-control features added in v0.5.0:
-///   1. `auto_shrink`     — recursive batch splitting throughput
-///   2. compression       — write throughput per codec (none / snappy / zstd-3 / zstd-9)
-///   3. row group sizing  — rows-per-group computation cost
-///   4. quality cap       — hash tracking with and without `unique_max_entries`
+/// Covers three resource controls:
+///   1. compression       — write throughput per codec (none / snappy / zstd-3 / zstd-9)
+///   2. row group sizing  — rows-per-group computation cost
+///   3. quality cap       — hash tracking with and without `unique_max_entries`
 ///
 /// Run all:         cargo bench --bench resource_aware
-/// Run one group:   cargo bench --bench resource_aware -- auto_shrink
+/// Run one group:   cargo bench --bench resource_aware -- compression_profiles
 /// Save baseline:   cargo bench --bench resource_aware -- --save-baseline v0_5_0
 /// Compare:         cargo bench --bench resource_aware -- --baseline v0_5_0
 use std::sync::Arc;
@@ -84,72 +83,6 @@ fn hc_batch(n: usize) -> RecordBatch {
         ],
     )
     .unwrap()
-}
-
-// ── §4.5 auto_shrink: recursive split throughput ──────────────────────────────
-
-/// Returns the Arrow buffer footprint of a batch in bytes.
-/// Mirrors `SourceTuning::batch_memory_bytes` (which is pub(crate)).
-fn batch_bytes(batch: &RecordBatch) -> usize {
-    use arrow::array::Array;
-    batch
-        .columns()
-        .iter()
-        .map(|col| col.get_array_memory_size())
-        .sum()
-}
-
-/// Simulate the splitting loop: given a batch and a byte limit, count how many
-/// sub-batches would result.  This mirrors `process_dest_batch`'s recursion
-/// without needing a live sink (no I/O, pure CPU).
-fn count_auto_shrink_splits(batch: &RecordBatch, limit_bytes: usize) -> usize {
-    use arrow::array::Array;
-    fn split(b: &RecordBatch, limit: usize, acc: &mut usize) {
-        let bytes: usize = b.columns().iter().map(|c| c.get_array_memory_size()).sum();
-        if bytes <= limit || b.num_rows() <= 1 {
-            *acc += 1;
-            return;
-        }
-        let mid = b.num_rows() / 2;
-        let lo = b.slice(0, mid);
-        let hi = b.slice(mid, b.num_rows() - mid);
-        split(&lo, limit, acc);
-        split(&hi, limit, acc);
-    }
-    let mut count = 0;
-    split(batch, limit_bytes, &mut count);
-    count
-}
-
-fn bench_auto_shrink(c: &mut Criterion) {
-    let batch = wide_batch(N_ROWS);
-    let actual = batch_bytes(&batch);
-
-    let mut g = c.benchmark_group("auto_shrink");
-    g.throughput(Throughput::Elements(u64::try_from(N_ROWS).unwrap()));
-
-    // No split needed (limit >> batch size)
-    g.bench_function("no_split_needed", |b| {
-        b.iter(|| std::hint::black_box(count_auto_shrink_splits(&batch, actual * 2)))
-    });
-
-    // 50% cap → ~2 sub-batches
-    g.bench_function("half_cap_2_splits", |b| {
-        b.iter(|| std::hint::black_box(count_auto_shrink_splits(&batch, (actual / 2).max(1))))
-    });
-
-    // 12% cap → ~8 sub-batches
-    g.bench_function("tight_cap_8_splits", |b| {
-        b.iter(|| std::hint::black_box(count_auto_shrink_splits(&batch, (actual / 8).max(1))))
-    });
-
-    // 1-byte cap → splits all the way to single rows
-    g.bench_function("extreme_cap_single_rows", |b| {
-        let small = wide_batch(64); // fewer rows so this completes quickly
-        b.iter(|| std::hint::black_box(count_auto_shrink_splits(&small, 1)))
-    });
-
-    g.finish();
 }
 
 // ── §4.3 compression: write throughput per codec ─────────────────────────────
@@ -330,7 +263,6 @@ fn bench_quality_cap(c: &mut Criterion) {
 
 criterion_group!(
     resource_aware_benches,
-    bench_auto_shrink,
     bench_compression,
     bench_row_group,
     bench_quality_cap,

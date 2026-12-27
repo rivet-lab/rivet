@@ -38,7 +38,6 @@ pub fn test_plan() -> ResolvedRunPlan {
         },
         quality: None,
         tuning: SourceTuning::from_config(None),
-        tuning_profile_label: "balanced".into(),
         validate: false,
         reconcile: false,
         resume: false,

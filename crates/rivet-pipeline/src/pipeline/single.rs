@@ -44,11 +44,8 @@ pub(crate) fn run_with_reconnect(
             if class.needs_reconnect() {
                 summary.reconnects += 1;
             }
-            let backoff = retry::retry_backoff_ms(
-                plan.tuning.retry_backoff_ms,
-                attempt,
-                class.extra_delay_ms(),
-            );
+            let backoff =
+                retry::retry_backoff_ms(retry::RETRY_BACKOFF_MS, attempt, class.extra_delay_ms());
             log::warn!(
                 "export '{}': retry {}/{} in {}ms{}({})",
                 plan.export_name,

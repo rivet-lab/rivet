@@ -9,7 +9,7 @@ use crate::config::capability::{Capability, KeysetFanOut};
 use crate::config::{Config, ExportConfig, ExportMode, SourceType};
 use crate::error::Result;
 use crate::sql::dialect::{SqlEngine, default_batch_rows};
-use crate::tuning::{SourceTuning, TuningProfile, merge_tuning_config};
+use crate::tuning::SourceTuning;
 
 use crate::plan::contract::{
     ChunkedPlan, ExtractionStrategy, IncrementalCursorPlan, KeysetPlan, PagedMode, ResolvedRunPlan,
@@ -166,42 +166,9 @@ fn cdc_has_no_batch_plan(export: &str) -> anyhow::Error {
     )
 }
 
-/// The tuning profile an export runs under, and where it came from when its `tuning:` names none.
-fn profile_label_of(
-    config: &Config,
-    merged: Option<&crate::tuning::TuningConfig>,
-    fallback_profile: TuningProfile,
-) -> String {
-    let profile_label = |p: TuningProfile| match p {
-        TuningProfile::Fast => "fast",
-        TuningProfile::Balanced => "balanced",
-        TuningProfile::Safe => "safe",
-    };
-    let env_label = |e: crate::config::SourceEnvironment| match e {
-        crate::config::SourceEnvironment::Local => "local",
-        crate::config::SourceEnvironment::Replica => "replica",
-        crate::config::SourceEnvironment::Production => "production",
-    };
-    match merged.and_then(|t| t.profile) {
-        Some(p) => profile_label(p).to_string(),
-        None => match config.source.environment {
-            Some(env) => format!(
-                "{} (default for environment: {})",
-                profile_label(fallback_profile),
-                env_label(env)
-            ),
-            None => "balanced (default)".to_string(),
-        },
-    }
-}
-
 /// The settings of a batch read, whose batch is the engine's own default where the config names none.
-fn batch_tuning(
-    config: &Config,
-    merged: Option<&crate::tuning::TuningConfig>,
-    fallback_profile: TuningProfile,
-) -> SourceTuning {
-    let tuning = SourceTuning::from_config_with_default_profile(merged, fallback_profile);
+fn batch_tuning(config: &Config, merged: Option<&crate::tuning::TuningConfig>) -> SourceTuning {
+    let tuning = SourceTuning::from_config(merged);
     match SqlEngine::try_from(config.source.source_type) {
         Ok(engine) => tuning.with_default_rows(merged, default_batch_rows(engine)),
         Err(_) => tuning,
@@ -242,17 +209,10 @@ pub fn build_plan_on(
         (export.split.is_some() || export.partition_window.is_some()).then(|| resolved.clone());
     let base_query = bounded(resolved)?;
 
-    let merged = merge_tuning_config(config.source.tuning.as_ref(), export.tuning.as_ref());
-    let fallback_profile = config
-        .source
-        .environment
-        .map(|e| e.default_profile())
-        .unwrap_or(TuningProfile::Balanced);
-    let tuning = batch_tuning(config, merged.as_ref(), fallback_profile);
+    let tuning = batch_tuning(config, config.tuning_of(export).as_ref());
     if let Some(src) = probe.as_deref_mut() {
         src.limit_statements(tuning.probe_limits())?;
     }
-    let tuning_profile_label = profile_label_of(config, merged.as_ref(), fallback_profile);
 
     let mut single_pass_of = None;
     let strategy = match export.mode {
@@ -356,7 +316,6 @@ pub fn build_plan_on(
         destination,
         quality: export.quality.clone(),
         tuning,
-        tuning_profile_label,
         validate: validate || reconcile,
         reconcile,
         resume,
@@ -1562,7 +1521,7 @@ mod tests {
     fn only_a_range_sliced_query_chunk_column_warns_that_its_type_is_unchecked() {
         use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
         install_warn_capture();
-        let tuning = SourceTuning::from_config_with_default_profile(None, TuningProfile::Balanced);
+        let tuning = SourceTuning::from_config(None);
         let warned = |name: &str, days: Option<u32>| {
             let mut export = minimal_export();
             export.name = name.into();
@@ -2347,37 +2306,6 @@ mod tests {
         };
         assert_eq!(probe.seen_limits, Some(limits));
         assert_eq!(plan.tuning.limits(), limits);
-        assert_eq!(plan.tuning_profile_label, "balanced (default)");
-    }
-
-    /// The label names the export's profile, else the environment the default came from.
-    #[test]
-    fn a_profile_label_says_where_an_unnamed_profile_came_from() {
-        use crate::config::SourceEnvironment;
-        let label = |named: Option<TuningProfile>, environment: Option<SourceEnvironment>| {
-            let mut config = minimal_config();
-            config.source.environment = environment;
-            let merged = named.map(|profile| crate::tuning::TuningConfig {
-                profile: Some(profile),
-                ..Default::default()
-            });
-            let fallback = environment.map_or(TuningProfile::Balanced, |e| e.default_profile());
-            profile_label_of(&config, merged.as_ref(), fallback)
-        };
-        assert_eq!(label(Some(TuningProfile::Safe), None), "safe");
-        assert_eq!(label(None, None), "balanced (default)");
-        assert_eq!(
-            label(None, Some(SourceEnvironment::Local)),
-            "fast (default for environment: local)"
-        );
-        assert_eq!(
-            label(None, Some(SourceEnvironment::Replica)),
-            "balanced (default for environment: replica)"
-        );
-        assert_eq!(
-            label(None, Some(SourceEnvironment::Production)),
-            "balanced (default for environment: production)"
-        );
     }
 
     /// A failed introspection keeps its retry verdict under the plan's code, and one stopped at the statement limit stays that stop.
@@ -2641,13 +2569,6 @@ mod tests {
         assert!(plan.validate);
         assert!(plan.reconcile);
         assert!(plan.resume);
-    }
-
-    #[test]
-    fn plan_resolves_tuning_profile_label() {
-        let export = minimal_export();
-        let plan = build_plan(engines, &minimal_config(), &export, Path::new("."), None).unwrap();
-        assert_eq!(plan.tuning_profile_label, "balanced (default)");
     }
 
     #[test]

@@ -27,7 +27,6 @@ pub(crate) const NOT_SHAPING: &[&str] = &[
     "destination",
     "quality",
     "tuning",
-    "tuning_profile_label",
     "validate",
     "reconcile",
     "resume",
@@ -263,7 +262,7 @@ mod tests {
         quiet.validate = true;
         quiet.resume = true;
         quiet.reconcile = true;
-        quiet.tuning_profile_label = "safe".into();
+        quiet.tuning.throttle_ms = 7;
         quiet.shape_drift_warn_factor = 2.0;
         quiet.export_name = "other".into();
         assert!(quiet.run_shape().changed_from(&base.run_shape()).is_empty());

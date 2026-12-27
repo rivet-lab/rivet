@@ -156,7 +156,7 @@ fn asked_until_answered(
         }
         attempt += 1;
         let backoff_ms = retry::retry_backoff_ms(
-            plan.tuning.retry_backoff_ms,
+            retry::RETRY_BACKOFF_MS,
             attempt,
             retry::classify_error(&error).extra_delay_ms(),
         );
@@ -407,7 +407,6 @@ mod tests {
     fn asked(answers: &[Option<std::io::ErrorKind>]) -> (Bound, u32) {
         let mut plan = sql_plan(crate::config::SourceType::Postgres, keyset(true, true));
         plan.tuning.max_retries = 2;
-        plan.tuning.retry_backoff_ms = 0;
         let mut asked = 0;
         let bound = asked_until_answered(&plan, "c.yaml", |attempt| {
             assert_eq!(attempt, asked);

@@ -170,7 +170,7 @@ pub fn seed_pg_numeric_table(row_count: i64) -> PgTable {
 /// Seed a wide-text Postgres table: `(id BIGINT, payload TEXT, updated_at TIMESTAMPTZ)`
 /// where every row contains `payload_len` repetitions of 'x'.  Useful for triggering the
 /// batch memory cap — with 2000 rows and 600-char payloads the Arrow StringArray
-/// buffer is ~1.2 MB, reliably exceeding a `max_batch_memory_mb: 1` cap.
+/// buffer is ~1.2 MB, more than one megabyte in one batch.
 ///
 /// `payload_len = 0` uses the default of 600 characters.
 pub fn seed_pg_wide_table(row_count: i64, payload_len: usize) -> PgTable {
