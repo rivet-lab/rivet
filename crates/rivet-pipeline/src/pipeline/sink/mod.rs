@@ -6,6 +6,7 @@ mod mark;
 mod pipelined;
 mod value_ceiling;
 use crate::error::codes;
+use crate::scalar::to_i64;
 use anyhow::OrCode as _;
 pub(crate) use cursor::{extract_first_cursor_value, extract_key_tuple, extract_last_cursor_value};
 pub(in crate::pipeline) use evidence::ColumnEvidence;
@@ -617,8 +618,7 @@ impl ExportSink {
         };
         self.total_rows += dest_batch.num_rows();
         if let Some(rp) = self.shared.row_progress.as_mut() {
-            #[expect(clippy::as_conversions)]
-            let n = dest_batch.num_rows() as i64;
+            let n = to_i64(dest_batch.num_rows());
             let total = rp
                 .streamed
                 .fetch_add(n, std::sync::atomic::Ordering::Relaxed)

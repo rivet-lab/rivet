@@ -1,3 +1,4 @@
+use crate::scalar::to_i64;
 use std::path::Path;
 
 use crate::config::{Config, ExportConfig};
@@ -404,13 +405,11 @@ pub(super) fn build_metric_row(
     };
     #[expect(clippy::wildcard_enum_match_arm)]
     let (chunk_size, parallel) = match &plan.strategy {
-        #[expect(clippy::as_conversions)]
         crate::plan::ExtractionStrategy::Chunked(cp) => {
-            (Some(rows(cp.chunk_size)?), Some(cp.parallel as i64))
+            (Some(rows(cp.chunk_size)?), Some(to_i64(cp.parallel)))
         }
-        #[expect(clippy::as_conversions)]
         crate::plan::ExtractionStrategy::Keyset(kp) => {
-            (Some(rows(kp.chunk_size)?), Some(kp.parallel.max(1) as i64))
+            (Some(rows(kp.chunk_size)?), Some(to_i64(kp.parallel.max(1))))
         }
         _ => (None, None),
     };
@@ -425,25 +424,19 @@ pub(super) fn build_metric_row(
         tuning_profile: None,
         format: Some(summary.format.clone()),
         mode: Some(summary.mode.clone()),
-        #[expect(clippy::as_conversions)]
-        files_produced: summary.files_produced as i64,
-        #[expect(clippy::as_conversions)]
-        bytes_written: summary.bytes_written as i64,
-        #[expect(clippy::as_conversions)]
-        bytes_read: summary.bytes_read as i64,
+        files_produced: to_i64(summary.files_produced),
+        bytes_written: to_i64(summary.bytes_written),
+        bytes_read: to_i64(summary.bytes_read),
         retries: i64::from(summary.retries),
         validated: summary.validated,
         schema_changed: summary.schema_changed,
-        #[expect(clippy::as_conversions)]
-        files_committed: summary.files_committed as i64,
+        files_committed: to_i64(summary.files_committed),
         reconciled: summary.reconciled,
         source_count: summary.source_count,
         quality_passed: summary.quality_passed,
         pg_temp_bytes_delta: summary.pg_temp_bytes_delta,
-        #[expect(clippy::as_conversions)]
-        batch_size: summary.batch_size as i64,
-        #[expect(clippy::as_conversions)]
-        batch_size_memory_mb: summary.batch_size_memory_mb.map(|m| m as i64),
+        batch_size: to_i64(summary.batch_size),
+        batch_size_memory_mb: summary.batch_size_memory_mb.map(to_i64),
         skip_reason: summary.skip_reason.clone(),
         schema_fingerprint: summary.schema_fingerprint.clone(),
         chunk_size,

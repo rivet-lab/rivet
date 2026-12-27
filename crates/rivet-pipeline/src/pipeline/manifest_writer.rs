@@ -1,6 +1,7 @@
 //! **Layer: Coordinator**
 
 use crate::error::codes;
+use crate::scalar::to_u32;
 use anyhow::{Context as _, OrCode as _};
 use std::io::Read;
 use std::path::Path;
@@ -157,8 +158,7 @@ impl ManifestBuilder {
             parts.filter(|p| p.status == PartStatus::Committed)
         };
         let row_count = committed().map(|p| p.rows).sum();
-        #[expect(clippy::as_conversions)]
-        let part_count = committed().count() as u32;
+        let part_count = to_u32(committed().count());
         manifest.row_count = row_count;
         manifest.part_count = part_count;
         manifest.finished_at = chrono::Utc::now().to_rfc3339();

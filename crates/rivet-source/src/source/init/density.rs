@@ -193,9 +193,8 @@ fn stratified_offsets(min: i64, max: i64, k: usize, w: i64) -> Vec<i64> {
 }
 
 /// #148 sparse-key guard (roast 2026-08-09): the stratified grid can only estimate a key it actually SAMPLES.
-#[expect(clippy::as_conversions)]
 fn probe_trustworthy(sampled_rows: i64, k: usize) -> bool {
-    k > 0 && sampled_rows >= k as i64
+    k > 0 && sampled_rows >= crate::scalar::to_i64(k)
 }
 
 /// `rows ≈ span × Σcount/(sampled key-units)`; density = mean rows per key-unit.

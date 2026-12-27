@@ -1,6 +1,7 @@
 //! CDC file sink — canonical change stream → typed Arrow `RecordBatch` → a temp part → the existing **commit seam** (`write_part_file` → `Destination`), then a `RunManifest` + `_SUCCESS` at clean end.
 
 use crate::error::codes;
+use crate::scalar::{to_i64, to_u32};
 use anyhow::OrCode as _;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -828,14 +829,13 @@ impl TableSink<'_> {
             *self.delivered.nulled.entry(name).or_insert(0) += n;
         }
         let ledger_name = ledger_part_name(&self.out.table, &part.file_name);
-        #[expect(clippy::as_conversions)]
         if let Some((state, export_name, run_id)) = ledger
             && let Err(e) = state.record_durable_part(crate::state::DurablePart {
                 run_id,
                 export_name,
                 file_name: &ledger_name,
                 rows: part.rows,
-                bytes: part.bytes as i64,
+                bytes: to_i64(part.bytes),
                 format: format.label(),
                 compression: Some(part_compression(format).label()),
                 mode: "cdc",
@@ -1396,8 +1396,7 @@ fn flush(
             .map(|e| Some(e.position.json().to_string()))
             .collect::<StringArray>(),
     );
-    #[expect(clippy::as_conversions)]
-    let seqs: ArrayRef = Arc::new(events.iter().map(|e| e.seq as i64).collect::<Int64Array>());
+    let seqs: ArrayRef = Arc::new(events.iter().map(|e| to_i64(e.seq)).collect::<Int64Array>());
     for ev in events {
         if ev.image_names.is_none() {
             crate::rivet_bail!(
@@ -1600,14 +1599,12 @@ fn build_manifest(
         compression: part_compression(format).label().to_string(),
         schema_fingerprint: String::new(),
         row_count: parts.iter().map(|p| p.rows).sum(),
-        #[expect(clippy::as_conversions)]
-        part_count: parts.len() as u32,
+        part_count: to_u32(parts.len()),
         parts: parts
             .iter()
             .enumerate()
             .map(|(i, p)| ManifestPart {
-                #[expect(clippy::as_conversions)]
-                part_id: (i + 1) as u32,
+                part_id: to_u32(i + 1),
                 path: p.file_name.clone(),
                 rows: p.rows,
                 size_bytes: p.bytes,

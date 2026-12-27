@@ -13,6 +13,7 @@ use crate::pipeline::lost_state;
 use crate::pipeline::planning;
 use crate::pipeline::refilled;
 use crate::pipeline::renamed;
+use crate::scalar::count_u64;
 use crate::state::StateStore;
 use anyhow::OrCode as _;
 
@@ -613,7 +614,6 @@ pub fn show_files(
     }
     println!("{}", files_header());
     println!("{}", "-".repeat(115));
-    #[expect(clippy::as_conversions)]
     for f in &files {
         println!(
             "{}",
@@ -621,7 +621,7 @@ pub fn show_files(
                 &f.run_id,
                 &f.file_name,
                 f.row_count,
-                &format_bytes(f.bytes as u64),
+                &format_bytes(count_u64(f.bytes)),
                 &f.created_at,
             )
         );
@@ -665,8 +665,7 @@ pub fn show_metrics(
             .map(|r| format!("{}MB", r))
             .unwrap_or_else(|| "-".into());
         let bytes = if m.bytes_written > 0 {
-            #[expect(clippy::as_conversions)]
-            format_bytes(m.bytes_written as u64)
+            format_bytes(count_u64(m.bytes_written))
         } else {
             "-".into()
         };

@@ -3,6 +3,7 @@
 use crate::config::ConfigRule;
 use crate::config::rule::RaisedBy;
 use crate::error::{Result, codes};
+use crate::scalar::to_i64;
 
 /// The default of every row-count knob: `chunk_size`, `cdc.rollover` and `rivet cdc --rollover`.
 pub const DEFAULT_COUNT: usize = 100_000;
@@ -197,12 +198,11 @@ impl Knob {
     }
 
     /// The keys in `first..=last` as the `i64` an estimate is kept in: 0 for an empty range, `i64::MAX` at most.
-    #[expect(clippy::as_conversions)]
     pub fn inclusive_count(first: i64, last: i64) -> i64 {
         if last < first {
             return 0;
         }
-        Self::key_span(first, last).min(u128::from(Self::MAX)) as i64
+        to_i64(Self::key_span(first, last).min(u128::from(Self::MAX)))
     }
 
     /// The keys one window holds: `chunk_count` windows over `span` keys, else `chunk_size` keys.
@@ -227,9 +227,11 @@ impl Knob {
         if chunk_size == 0 {
             return 0;
         }
-        (range_span.max(0) as u128)
-            .div_ceil(chunk_size as u128)
-            .min(u128::from(Self::MAX)) as i64
+        to_i64(
+            (range_span.max(0) as u128)
+                .div_ceil(chunk_size as u128)
+                .min(u128::from(Self::MAX)),
+        )
     }
 
     /// A count in a width where its product with any 64-bit number fits.

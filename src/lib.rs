@@ -55,6 +55,7 @@ pub use rivet_core::{config_bail, rivet_bail};
 // Public — accessed by integration tests in tests/*.rs
 pub use rivet_config::facade::config;
 pub use rivet_core::facade::error;
+pub(crate) use rivet_core::facade::scalar;
 pub mod engines;
 pub(crate) use rivet_core::facade::gcp_auth;
 pub use rivet_delivery::facade::format;

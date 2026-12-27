@@ -6,6 +6,7 @@ mod catalog_replay;
 mod yaml_scaffold;
 
 use crate::config::capability::EngineCapabilities as _;
+use crate::scalar::to_i64;
 pub(crate) use artifact::{
     ChunkCandidate, CursorCandidate, CursorCandidateReason, DiscoveryArtifact, TableDiscovery,
 };
@@ -997,7 +998,6 @@ fn snapshot_of(
 ) -> crate::state::StrategySnapshot {
     let keyset_form = yaml_scaffold::table_form_ok(info, engine);
     let d = yaml_scaffold::decided_strategy(info, mode_override, keyset_form);
-    #[expect(clippy::as_conversions)]
     crate::state::StrategySnapshot {
         export_name: info.table.clone(),
         source_schema: (!info.schema.is_empty()).then(|| info.schema.clone()),
@@ -1020,7 +1020,7 @@ fn snapshot_of(
             .density
             .as_ref()
             .filter(|p| p.k > 0)
-            .map(|p| p.k as i64),
+            .map(|p| to_i64(p.k)),
         probe_w: info.density.as_ref().filter(|p| p.w > 0).map(|p| p.w),
     }
 }
