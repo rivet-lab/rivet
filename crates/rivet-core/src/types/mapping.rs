@@ -399,6 +399,7 @@ mod tests {
 
         let field = build_arrow_field(&mapping).expect("field");
         assert_eq!(field.data_type(), &DataType::Utf8);
+        assert_eq!(field.extension_type_name(), Some("arrow.json"));
         assert_eq!(
             field.metadata().get(META_NATIVE_TYPE).map(String::as_str),
             Some("jsonb")

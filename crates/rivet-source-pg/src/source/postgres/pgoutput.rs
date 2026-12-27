@@ -1422,6 +1422,10 @@ mod tests {
         };
 
         assert_eq!(
+            value_from_binary(21, &(-7i16).to_be_bytes()).unwrap(),
+            V::Int(-7)
+        );
+        assert_eq!(
             bytes(1700, &[0, 1, 0xFF, 0xFF, 0, 0, 0, 1, 0x13, 0x88]),
             "0.5"
         );

@@ -199,9 +199,6 @@ use crate::types::{
     resolve_column, timestamp_nanos_or_refuse,
 };
 
-/// Days from the Arrow/Unix epoch (1970-01-01) used to anchor `Date32`.
-const UNIX_EPOCH_DAY: i32 = 0;
-
 use crate::source::value_within_ceiling;
 
 /// Every SQL Server wire type a common kind reads, with that kind; a type this engine alone carries is not here.
@@ -902,7 +899,7 @@ fn build_array(
             let mut b = Date32Builder::with_capacity(rows.len());
             for row in rows {
                 match row.try_get::<NaiveDate, _>(idx) {
-                    Ok(Some(d)) => b.append_value(d.to_epoch_days() + UNIX_EPOCH_DAY),
+                    Ok(Some(d)) => b.append_value(d.to_epoch_days()),
                     Ok(None) => b.append_null(),
                     Err(e) => {
                         return Err(cell_mismatch(
@@ -1260,7 +1257,7 @@ impl crate::source::value_checksum::CellSource for MssqlCellSource<'_> {
     fn date32(&self, col: usize, row: usize) -> Option<i32> {
         let r = self.rows.get(row)?;
         let d = r.try_get::<NaiveDate, _>(col).ok().flatten()?;
-        Some(d.to_epoch_days() + UNIX_EPOCH_DAY)
+        Some(d.to_epoch_days())
     }
     fn ts_micros(&self, col: usize, row: usize) -> Option<i64> {
         let legacy = matches!(
@@ -1630,6 +1627,28 @@ mod tests {
             .downcast_ref::<arrow::array::StringArray>()
             .unwrap();
         assert_eq!(col.value(0), "7");
+    }
+
+    /// The source side of the checksum reads the day number of a date, and an int16 from a `smallint` and from a `tinyint`.
+    #[test]
+    fn the_checksum_reads_dates_and_both_small_integers() {
+        use crate::source::value_checksum::CellSource;
+        let row = Row::builder()
+            .column(
+                "d",
+                ColumnType::Daten,
+                ColumnData::Date(Some(tiberius::time::Date::new(719_162 + 2))),
+            )
+            .column("i", ColumnType::Int2, ColumnData::I16(Some(-300)))
+            .column("t", ColumnType::Int1, ColumnData::U8(Some(200)))
+            .column("n", ColumnType::Int4, ColumnData::I32(Some(5)))
+            .build();
+        let rows = [row];
+        let cells = MssqlCellSource { rows: &rows };
+        assert_eq!(cells.date32(0, 0), Some(2), "1970-01-03");
+        assert_eq!(cells.int16(1, 0), Some(-300));
+        assert_eq!(cells.int16(2, 0), Some(200));
+        assert_eq!(cells.int16(3, 0), None, "an int is no int16");
     }
 
     /// Only sql_variant, CLR UDT and xml columns ride as text; a native text or int column does not.

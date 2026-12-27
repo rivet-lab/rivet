@@ -2325,6 +2325,11 @@ mod roast_mysql_bit_decode_tests {
         assert_eq!(s.float32(col("f32"), 0), Some(0.5));
         assert_eq!(s.float64(col("f64"), 0), Some(-1.25));
         assert_eq!(
+            s.float64(col("f32"), 0),
+            Some(0.5),
+            "a float read as double"
+        );
+        assert_eq!(
             s.float64(col("f64_text"), 0),
             Some(-2.5),
             "a text-wire double"
