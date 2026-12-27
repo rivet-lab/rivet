@@ -3519,7 +3519,7 @@ define_scenarios! {
         matrix: Cdc,
         also: &[Matrix::Sabotage, Matrix::FailLoud],
         id: "cdc_added_column_the_server_fills",
-        what: "a column added with a default: the rows not changed since hold a value the log never carried. On PostgreSQL (both slot kinds), MySQL and Oracle the run takes that value from the source's catalog, a run open at the time too (Oracle has none), and the ClickHouse table holds it in every earlier row, while a NULL written later stays NULL. Where each row has a value of its own (`random()`, a generated column) `run`, `check` and `doctor` stop with RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED, two cycles in a row, until the stream is re-baselined or `rivet state accept` keeps NULL in those rows; a nullable column without a default stops nothing. SQL Server stops with RIVET_SOURCE_CDC_PREREQUISITE, as for every added column, and MongoDB logs each document it fills.",
+        what: "a column added with a default: the rows not changed since hold a value the log never carried. On PostgreSQL (both slot kinds), MySQL and Oracle the run takes that value from the source's catalog, a run open at the time too (Oracle has none), and the ClickHouse table holds it in every earlier row, while a NULL written later stays NULL. Where each row has a value of its own (`random()`, a generated column) `run`, `check` and `doctor` stop with RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED, two cycles in a row, until the stream is re-baselined or `rivet state accept` keeps NULL in those rows; a nullable column without a default stops nothing. On PostgreSQL a renamed column holds its values in those rows too, between runs and under an open one, and a column dropped and added again under its name, or rewritten by ALTER TYPE ... USING under one type, stops the same three commands; MySQL and Oracle go on after these without a word. SQL Server stops with RIVET_SOURCE_CDC_PREREQUISITE, as for every added column, one under the name of a dropped column included, and MongoDB logs each document it fills.",
         codes: &[codes::SOURCE_CDC_COLUMN_NOT_LOGGED],
         needs: CDC,
         body: Body::LiveSource(LiveBody {
@@ -6144,7 +6144,7 @@ define_scenarios! {
     ContractPlanUnreadableSource => {
         matrix: OperatorContract,
         id: "plan_unreadable_source",
-        what: "RESULTS 10: `plan` over a table that does not exist fails as RIVET_PLAN_SOURCE_UNREADABLE (exit 1) and seals no artifact",
+        what: "RESULTS 10: `plan` over a table that does not exist fails as RIVET_SOURCE_TABLE_NOT_FOUND, over a MongoDB collection as RIVET_SOURCE_COLLECTION_NOT_FOUND (exit 1) and seals no artifact",
         codes: &[],
         needs: &[],
         body: Body::LiveSource(LiveBody {
@@ -6760,6 +6760,30 @@ define_scenarios! {
             file: "tests/live/live_operator_contract.rs",
             body: "a_table_changed_since_the_last_run_is_refused_by_every_command",
             stem: "a_table_changed_since_the_last_run_is_refused_by_every_command",
+        }),
+    };
+    ContractPartitionedExportReadsNoDrift => {
+        matrix: OperatorContract,
+        id: "partitioned_export_reads_no_drift",
+        what: "2026-12-26 finding: `partition_by` with `on_schema_drift: fail` over an unchanged table with a decimal column: the first run refused on PostgreSQL and SQL Server; `check`, `plan` and `run` now pass, over a baseline an earlier rivet stored too, and refuse the column retyped at the source",
+        codes: &[codes::RUN_SCHEMA_DRIFT],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_schema_drift.rs",
+            body: "a_partitioned_export_of_an_unchanged_table_reads_no_drift",
+            stem: "a_partitioned_export_of_an_unchanged_table_reads_no_drift",
+        }),
+    };
+    ContractSplitExportReadsNoDrift => {
+        matrix: OperatorContract,
+        id: "split_export_reads_no_drift",
+        what: "2026-12-26 finding: the units of `apply --pool --split` with `on_schema_drift: fail` over an unchanged table with a decimal column, keyset or range: a keyset run refused on PostgreSQL and SQL Server; every run now passes, over a baseline an earlier rivet stored too",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_schema_drift.rs",
+            body: "a_split_export_of_an_unchanged_table_reads_no_drift",
+            stem: "a_split_export_of_an_unchanged_table_reads_no_drift",
         }),
     };
     ContractStreamDriftIsOneVerdict => {

@@ -56,8 +56,8 @@ pub use run_status_store::{FinishOutcome, RunScope};
 pub use run_status_store::{OnLeaseLoss, RecordedRun};
 #[allow(unused_imports)]
 pub use schema::{
-    PendingBaselines, SchemaChange, SchemaColumn, arrow_schema_to_columns, schema_change_between,
-    schema_fingerprint,
+    CatalogMark, PendingBaselines, SchemaChange, SchemaColumn, arrow_schema_to_columns,
+    schema_change_between, schema_fingerprint,
 };
 
 const STATE_DB_NAME: &str = ".rivet_state.db";

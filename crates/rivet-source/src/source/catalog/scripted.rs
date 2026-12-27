@@ -8,7 +8,7 @@ use std::collections::HashMap;
 type KeyFn = Box<dyn FnMut(&str) -> Result<Option<Vec<String>>> + Send>;
 type Mappings = Box<dyn FnMut(&str, &ColumnOverrides) -> Result<Vec<TypeMapping>> + Send>;
 
-/// A catalog that answers from its fields. Unset: `type_mappings` gives no columns; `primary_key`, `readable_columns` and `column_nullable` do not say (`None`); `finer_than_microsecond_columns`, `finer_than_microsecond_in_query`, `native_column_types`, `filled_without_a_change` and `captured_relations` give an empty list.
+/// A catalog that answers from its fields. Unset: `type_mappings` gives no columns; `primary_key`, `readable_columns` and `column_nullable` do not say (`None`); `finer_than_microsecond_columns`, `finer_than_microsecond_in_query`, `native_column_types`, `filled_without_a_change`, `column_marks` and `captured_relations` give an empty list.
 pub struct ScriptedCatalog {
     mappings: Mappings,
     key_with: Option<KeyFn>,
@@ -18,6 +18,7 @@ pub struct ScriptedCatalog {
     nullable_error: Option<String>,
     finer_columns: Vec<String>,
     filled: Vec<Filled>,
+    marks: Vec<ColumnMark>,
     /// How many times `filled_without_a_change` was asked.
     pub filled_reads: usize,
     finer_in_query: Vec<String>,
@@ -42,6 +43,7 @@ impl Default for ScriptedCatalog {
             nullable_error: None,
             finer_columns: Vec::new(),
             filled: Vec::new(),
+            marks: Vec::new(),
             filled_reads: 0,
             finer_in_query: Vec::new(),
             finer_in_query_error: None,
@@ -58,6 +60,18 @@ impl ScriptedCatalog {
     /// Answer `schemas_of` with `schemas` whatever is asked, each as a server joins it with a table's number, an empty one as no relation.
     pub fn schemas(mut self, schemas: &[&str]) -> Self {
         self.schemas = crate::sql::answers_of(&schemas.join("\u{1f}"));
+        self
+    }
+
+    /// Answer `column_marks` with `marks`, whatever table is asked: column, number, definition and rows.
+    pub fn marks(mut self, marks: &[(&str, i64, &str, &str)]) -> Self {
+        let mark = |&(column, number, definition, rows): &(&str, i64, &str, &str)| ColumnMark {
+            column: column.into(),
+            number,
+            definition: definition.into(),
+            rows: rows.into(),
+        };
+        self.marks = marks.iter().map(mark).collect();
         self
     }
 
@@ -239,6 +253,10 @@ impl Catalog for ScriptedCatalog {
         self.filled_reads += 1;
         let asked = |f: &&Filled| added.contains(&f.column);
         Ok(self.filled.iter().filter(asked).cloned().collect())
+    }
+
+    fn column_marks(&mut self, _table: TableName<'_>) -> Result<Vec<ColumnMark>> {
+        Ok(self.marks.clone())
     }
 
     fn captured_relations(
