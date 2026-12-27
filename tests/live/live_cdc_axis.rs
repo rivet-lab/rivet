@@ -472,12 +472,16 @@ fn two_tables_in_one_export(kind: SourceType) {
             "ALTER PUBLICATION {publication} ADD TABLE {table}"
         ));
     }
-    scn.rig.run_ok();
-    scn.insert(1);
-    if kind == SourceType::Mongo {
+    let beside = (kind == SourceType::Mongo).then(|| {
         let url = scn.rig.cdc_source_url().to_string();
         let db = url.rsplit('/').next().and_then(|s| s.split('?').next());
         let beside = MongoTest::connect_url(&url, db.expect("the URL names a database"));
+        beside.create_empty_collection(&second.table);
+        beside
+    });
+    scn.rig.run_ok();
+    scn.insert(1);
+    if let Some(beside) = beside {
         beside.txn_updates(&second.table, &[(7, "v", "7"), (8, "v", "8")]);
     } else {
         second.insert_together(&[7, 8]);

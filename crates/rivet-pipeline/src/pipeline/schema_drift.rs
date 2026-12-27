@@ -315,7 +315,7 @@ fn migrate_upgrade_labels(
             m.source_native_type,
             match m.delivery {
                 crate::types::Delivery::Text(form) => form.label(),
-                _ => "native",
+                crate::types::Delivery::Native => "native",
             }
         );
         match held {

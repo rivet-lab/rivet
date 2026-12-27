@@ -115,7 +115,10 @@ fn is_money(native: &str) -> bool {
 
 /// The kinds a SQL Server column of kind `src` is read as.
 fn mssql_reads(native: &str, src: Kind, tgt: Kind) -> bool {
-    use Kind::*;
+    use Kind::{
+        Binary, Bool, Date, Dec, Enum, F32, F64, I16, I32, I64, Interval, Json, List, Naive,
+        NaiveNs, Text, Time, U64, Unsupported, Utc, UtcNs, Uuid,
+    };
     let allowed: &[Kind] = match src {
         Dec if is_money(native) => &[Dec, F64, Text],
         Dec => &[Dec, Text],

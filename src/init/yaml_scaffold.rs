@@ -611,7 +611,7 @@ fn needs_yaml_quoting(v: &str) -> bool {
         }
         if *c == ':' {
             let next = bytes.get(i + 1);
-            if next.is_none() || next.is_some_and(|n| n.is_whitespace()) {
+            if next.is_none_or(|n| n.is_whitespace()) {
                 return true;
             }
         }

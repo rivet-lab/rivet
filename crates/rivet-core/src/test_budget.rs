@@ -71,7 +71,7 @@ fn linear_allowance(small: Duration) -> Duration {
 fn costed<I, R>(run: &impl Fn(&I) -> R, input: &I) -> (Duration, R) {
     let before = thread_cpu();
     let out = run(input);
-    (thread_cpu() - before, out)
+    (thread_cpu().abs_diff(before), out)
 }
 
 /// `work` on its own thread; a hang or a panic fails the test, and a hang is never the verdict of a cost.

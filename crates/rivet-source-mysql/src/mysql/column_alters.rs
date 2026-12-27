@@ -10,13 +10,13 @@ use crate::mysql::cdc::{
     MysqlChangeStream, binlog_read_error, client_collation, connect_conn, event_mode,
     is_schema_change_copy, look_id, significant, table_name_at, word_is,
 };
+use crate::mysql::cell_fix::parse_enum_labels;
 use crate::mysql::errors::My as _;
 use crate::mysql::folded_name::{Spelling, lossless_text};
 use crate::mysql::harmless_ddl::specs;
 use crate::mysql::statement::{SqlMode, Tok};
 use crate::source::catalog::{ColumnAlter, ColumnMark};
 use crate::source::cdc::Position;
-use crate::source::cdc::value::parse_enum_labels;
 use crate::source::engine_interface::CdcAnchor;
 use crate::sql::TableName;
 use anyhow::OrCode as _;

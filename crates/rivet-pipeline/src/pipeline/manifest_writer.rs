@@ -216,7 +216,7 @@ pub(crate) fn compute_part_checksums(path: &Path) -> Result<(String, String)> {
     let mut f = std::fs::File::open(path).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     let mut xxh = Xxh3::new();
     let mut md5 = Md5::new();
-    let mut buf = [0u8; 64 * 1024];
+    let mut buf = vec![0u8; 64 * 1024];
     loop {
         let n = f.read(&mut buf).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         if n == 0 {
@@ -411,7 +411,7 @@ impl Delivery {
 
     /// The coded stop of a run whose manifest or `_SUCCESS` did not land, else Ok.
     pub fn stop(&self) -> Result<()> {
-        use crate::error::{coded, codes};
+        use crate::error::coded;
         match self {
             Self::NotDelivered { why } => Err(coded(codes::DEST_MANIFEST_NOT_WRITTEN, why.clone())),
             Self::Delivered {
@@ -508,7 +508,7 @@ pub fn write_manifest_as(
 type NewStagingFile<'a> = &'a dyn Fn() -> std::io::Result<tempfile::NamedTempFile>;
 
 /// Stage `bytes` in a temp file from `new_file`.
-fn stage(new_file: NewStagingFile, bytes: &[u8]) -> std::io::Result<tempfile::NamedTempFile> {
+fn stage(new_file: NewStagingFile<'_>, bytes: &[u8]) -> std::io::Result<tempfile::NamedTempFile> {
     let tmp = new_file()?;
     std::fs::write(tmp.path(), bytes)?;
     Ok(tmp)
@@ -519,7 +519,7 @@ fn write_manifest_staged(
     dest: &dyn Destination,
     manifest: &RunManifest,
     how: Commit,
-    staging: NewStagingFile,
+    staging: NewStagingFile<'_>,
 ) -> Result<Delivery> {
     if !dest.capabilities().commit_protocol.leaves_objects_at_rest() {
         log::info!(
@@ -588,7 +588,7 @@ fn write_manifest_staged(
 }
 
 /// Write `body` as the prefix-level `_SUCCESS` through `staging`: the one place the marker is written.
-fn publish_marker(dest: &dyn Destination, body: &str, staging: NewStagingFile) -> Result<()> {
+fn publish_marker(dest: &dyn Destination, body: &str, staging: NewStagingFile<'_>) -> Result<()> {
     let tmp = stage(staging, body.as_bytes()).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     dest.write(tmp.path(), SUCCESS_FILENAME)?;
     Ok(())

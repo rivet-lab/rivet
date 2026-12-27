@@ -32,7 +32,13 @@ pub(crate) fn extract_first_cursor_value(
     seeded!(
         "first-cursor-value-is-a-constant",
         {
-            let _ = extract_cursor_value_at(batch, cursor_column, schema, false, source);
+            drop(extract_cursor_value_at(
+                batch,
+                cursor_column,
+                schema,
+                false,
+                source,
+            ));
             Some("xyzzy".into())
         },
         extract_cursor_value_at(batch, cursor_column, schema, false, source)

@@ -1289,17 +1289,17 @@ fn fixes_of(
     m: &TypeMapping,
     rules: &value::CellRules,
     dt: &DataType,
-) -> Vec<(usize, Option<value::MysqlCellFix>)> {
+) -> Vec<(usize, Option<Box<dyn value::CellFix>>)> {
     let same = |a: &ChangeEvent, b: &ChangeEvent| match (&a.image_types, &b.image_types) {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
         (None, None) => true,
         (Some(_), None) | (None, Some(_)) => false,
     };
-    let mut fixes: Vec<(usize, Option<value::MysqlCellFix>)> = Vec::new();
+    let mut fixes: Vec<(usize, Option<Box<dyn value::CellFix>>)> = Vec::new();
     let mut last: Option<&ChangeEvent> = None;
     for (row, e) in events.iter().enumerate() {
         if last.is_none_or(|l| !same(l, e)) {
-            fixes.push((row, rules.column_fix(e, m, dt)));
+            fixes.push((row, (rules.fix)(e, m, dt)));
         }
         last = Some(e);
     }
@@ -1308,11 +1308,11 @@ fn fixes_of(
 
 /// The fix `fixes` holds for `row`.
 fn fix_of_row(
-    fixes: &[(usize, Option<value::MysqlCellFix>)],
+    fixes: &[(usize, Option<Box<dyn value::CellFix>>)],
     row: usize,
-) -> Option<&value::MysqlCellFix> {
+) -> Option<&dyn value::CellFix> {
     let after = fixes.partition_point(|(from, _)| *from <= row);
-    fixes.get(after.checked_sub(1)?)?.1.as_ref()
+    fixes.get(after.checked_sub(1)?)?.1.as_deref()
 }
 
 /// A time of day under a declared microsecond `time` drops its 100 ns digit, as the batch reader does.
@@ -1329,7 +1329,7 @@ fn column_cells(
     events: &[ChangeEvent],
     m: &TypeMapping,
     (cells, dt, declared): (&value::CellRules, &DataType, bool),
-    fixes: &[(usize, Option<value::MysqlCellFix>)],
+    fixes: &[(usize, Option<Box<dyn value::CellFix>>)],
     memo: NameMemo,
 ) -> std::result::Result<Option<Vec<Option<RivetValue>>>, value::CellRefusal> {
     let iso = value::iso_nanos_zone(m);
@@ -1773,9 +1773,52 @@ mod tests {
         );
     }
 
-    /// The rules that apply the MySQL wire fixes, for the drives over a MySQL config.
+    /// The text a stream hands over for a date no calendar has.
+    const NO_DAY: &[u8] = b"0000-00-00";
+
+    /// The fixes of an engine the sink knows only by its rules.
+    enum TestFix {
+        /// [`NO_DAY`] becomes NULL.
+        NoDay,
+        /// The cell becomes the text of what the sink handed the fix; the value 9 is refused.
+        Told,
+    }
+
+    impl value::CellFix for TestFix {
+        fn apply_cell(
+            &self,
+            row: usize,
+            v: &RivetValue,
+            wire: Option<&value::WireLabels>,
+            table: &str,
+        ) -> std::result::Result<RivetValue, value::CellRefusal> {
+            Ok(match self {
+                Self::NoDay if *v == RivetValue::Bytes(NO_DAY.to_vec()) => RivetValue::Null,
+                Self::NoDay => v.clone(),
+                Self::Told if *v == RivetValue::Int(9) => {
+                    return Err(value::CellRefusal::refused(row, v, "is nine".into()));
+                }
+                Self::Told => {
+                    RivetValue::Bytes(format!("{row} {table} {v:?} {wire:?}").into_bytes())
+                }
+            })
+        }
+
+        fn nulled_a_date(&self, input: &RivetValue, out: &RivetValue) -> bool {
+            matches!(self, Self::NoDay) && *out == RivetValue::Null && *input != RivetValue::Null
+        }
+    }
+
+    /// The rules of an engine that fixes a `date` and a `told` column.
     const FIXED: value::CellRules = value::CellRules {
-        fix: value::mysql_cell_fix,
+        fix: |_, m, _| {
+            let fix = match m.source_native_type.as_str() {
+                "date" => TestFix::NoDay,
+                "told" => TestFix::Told,
+                _ => return None,
+            };
+            Some(Box::new(fix))
+        },
         ..value::CellRules::AS_READ
     };
 
@@ -2919,7 +2962,7 @@ mod tests {
             run_to_files(&mut stream, sc).1.unwrap();
             captured_warnings_mentioning(&format!("`{col}`"))
         };
-        let zero = || RivetValue::Bytes(value::ZERO_DATE.to_vec());
+        let zero = || RivetValue::Bytes(NO_DAY.to_vec());
         let real = || RivetValue::DateTime(chrono::NaiveDateTime::default());
         assert_eq!(
             run(
@@ -3050,62 +3093,25 @@ mod tests {
         }
     }
 
+    /// The engine's fix is told the row, the table and the labels the event carries for that column, and its refusal names the column.
     #[test]
-    fn flush_delivers_the_table_maps_labels_where_the_catalog_prints_a_question_mark() {
-        let listed = || {
-            Some(vec![value::WireLabels {
-                column: "e".into(),
-                labels: Some(vec!["a".into(), "\u{1F600}".into(), "b".into()]),
-            }])
+    fn a_fix_is_told_the_row_the_table_and_the_labels_of_its_column() {
+        let labels = |column: &str| value::WireLabels {
+            column: column.into(),
+            labels: None,
         };
-        let got = enum_flush(
-            vec![
-                enum_event(2, listed()),
-                enum_event(1, listed()),
-                enum_event(3, None),
-                enum_event(0, None),
-            ],
-            "enum('a','?','b')",
-        )
-        .unwrap();
-        assert_eq!(
-            got,
-            vec![
-                Some("\u{1F600}".to_string()),
-                Some("a".to_string()),
-                Some("b".to_string()),
-                Some(String::new()),
-            ]
-        );
-    }
-
-    #[test]
-    fn flush_refuses_a_question_mark_label_of_a_column_the_table_map_does_not_list() {
-        let unlisted = || {
-            Some(vec![value::WireLabels {
-                column: "e".into(),
-                labels: None,
-            }])
+        let listed = Some(vec![labels("other"), labels("e")]);
+        let got = enum_flush(vec![enum_event(2, None), enum_event(1, listed)], "told").unwrap();
+        let told = |row: usize, idx: i64, wire: Option<value::WireLabels>| {
+            Some(format!("{row} t {:?} {wire:?}", RivetValue::Int(idx)))
         };
-        let err = enum_flush(vec![enum_event(2, unlisted())], "enum('a','?','b')")
-            .expect_err("a label only the catalog could supply");
+        assert_eq!(got, [told(0, 2, None), told(1, 1, Some(labels("e")))]);
+        let err = enum_flush(vec![enum_event(9, None)], "told").expect_err("nine is refused");
         assert_eq!(
             crate::error::code_of(&err),
             Some(crate::error::codes::SOURCE_CDC_CELL_UNSUPPORTED)
         );
-        let msg = format!("{err:#}");
-        assert!(
-            msg.contains("`t`.`e`") && msg.contains("SET PERSIST binlog_row_metadata = FULL;"),
-            "{msg}"
-        );
-        let kept = enum_flush(
-            vec![enum_event(1, unlisted()), enum_event(3, unlisted())],
-            "enum('a','?','b')",
-        )
-        .unwrap();
-        assert_eq!(kept, vec![Some("a".to_string()), Some("b".to_string())]);
-        let main = enum_flush(vec![enum_event(2, None)], "enum('a','?','b')").unwrap();
-        assert_eq!(main, vec![Some("?".to_string())]);
+        assert!(format!("{err:#}").contains("'e'"), "{err:#}");
     }
 
     const BOOL_ENGINES: [(SourceType, &str); 4] = [
@@ -3188,9 +3194,9 @@ mod tests {
         }
     }
 
-    /// The refusal reads as MySQL's always did, row and remedy included; a signed MEDIUMINT names its sign-extended value and a BIT(n>1) is a number, not a flag.
+    /// The refusal reads as MySQL's always did, row and remedy included.
     #[test]
-    fn the_flag_refusal_keeps_the_wording_mysql_gave_and_names_the_value_the_column_holds() {
+    fn the_flag_refusal_keeps_the_wording_mysql_gave() {
         let err = bool_flush("int", vec![RivetValue::Int(1), RivetValue::Int(2)]).unwrap_err();
         let want = format!(
             "cdc: column 'v' is Boolean but the captured value \"2\" (row 1) is not a flag: a \
@@ -3200,22 +3206,6 @@ mod tests {
             crate::source::cdc::checkpoint_identity::RECOVER
         );
         assert_eq!(format!("{err:#}"), want);
-        let err = bool_flush("mediumint", vec![RivetValue::UInt(16_777_215)]).unwrap_err();
-        assert!(
-            format!("{err:#}").contains("captured value \"-1\" (row 0)"),
-            "{err:#}"
-        );
-        let err = bool_flush("bit(8)", vec![RivetValue::Bytes(vec![5])]).unwrap_err();
-        assert_eq!(
-            crate::error::code_of(&err),
-            Some(crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE)
-        );
-        let bits = bool_flush(
-            "bit(1)",
-            vec![RivetValue::Bytes(vec![1]), RivetValue::Bytes(vec![0])],
-        )
-        .unwrap();
-        assert_eq!(bits, vec![Some(true), Some(false)]);
     }
 
     /// 0, 1 and NULL under a `bool` override are delivered as false, true and NULL on every engine, signed or unsigned on the wire.
@@ -3412,7 +3402,7 @@ mod tests {
         let row = |zero: bool| ChangeEvent {
             after: Some(vec![
                 if zero {
-                    RivetValue::Bytes(value::ZERO_DATE.to_vec())
+                    RivetValue::Bytes(NO_DAY.to_vec())
                 } else {
                     day.clone()
                 },
@@ -6174,11 +6164,12 @@ mod tests {
     #[test]
     fn a_fix_holds_from_the_row_its_type_starts_at() {
         let rules = value::CellRules {
-            fix: |native| (native == "bit(8)").then_some(value::MysqlCellFix::BitUint),
-            reprints: |_| false,
-            text: |v| v,
-            text_is_utf8: false,
-            retyped: |_, _, _| None,
+            fix: |e, _, _| {
+                let bit = e.image_types.as_ref().is_some_and(|t| *t[0] == *"bit(8)");
+                let fix: Box<dyn value::CellFix> = Box::new(TestFix::Told);
+                bit.then_some(fix)
+            },
+            ..value::CellRules::AS_READ
         };
         let int: Arc<[String]> = vec!["int".to_string()].into();
         let bit: Arc<[String]> = vec!["bit(8)".to_string()].into();

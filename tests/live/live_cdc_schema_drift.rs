@@ -1038,7 +1038,7 @@ fn mongo_cdc_delivers_a_column_added_to_the_source() {
         port: mongo_rs_port(),
         db: db.clone(),
     };
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     let mut rig = Rig::mongo_cdc("t")
         .source_url(&MongoTest::url(mongo_rs_port(), &db))
         .cdc("rollover: 1")

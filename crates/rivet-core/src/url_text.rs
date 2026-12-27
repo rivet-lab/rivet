@@ -283,7 +283,7 @@ pub(crate) mod corpus {
 
     /// The schemes of the engines rivet reads.
     pub const SOURCES: [(crate::engine::SourceType, &str); 7] = {
-        use crate::engine::SourceType::*;
+        use crate::engine::SourceType::{Mongo, Mssql, Mysql, Oracle, Postgres};
         [
             (Postgres, "postgresql"),
             (Postgres, "postgres"),

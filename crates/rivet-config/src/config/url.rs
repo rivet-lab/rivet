@@ -499,7 +499,7 @@ mod plaintext_gate_tests {
         fn the_gate_refuses_exactly_what_the_client_would_send_in_clear(
             url in "(http|HTTP|ht\t?tp|https)?:?[/\\\\]{0,3}[a-z0-9.:@\\\\%\\[\\]-]{0,24}"
         ) {
-            let clear_remote = reqwest::Url::parse(&url).ok().is_some_and(|u| {
+            let clear_remote = reqwest::Url::parse(&url).is_ok_and(|u| {
                 u.scheme() == "http"
                     && !crate::config::is_loopback_host(u.host_str().unwrap_or_default())
             });

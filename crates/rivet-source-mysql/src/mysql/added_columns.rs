@@ -274,7 +274,9 @@ impl Declared {
             "datetime" => as_logged(MYSQL_TYPE_DATETIME2, &[self.fraction], raw),
             "timestamp" => as_logged(MYSQL_TYPE_TIMESTAMP2, &[self.fraction], raw),
             "time" => as_logged(MYSQL_TYPE_TIME2, &[self.fraction], raw),
-            "date" => Some(RivetValue::from_mysql(&date_of(sign_flipped(raw)?)?)),
+            "date" => Some(crate::mysql::cell_fix::cell_of(&date_of(sign_flipped(
+                raw,
+            )?)?)),
             "year" => {
                 let year = 1900_u64.checked_add(big_endian(raw)?)?;
                 Some(RivetValue::Bytes(year.to_string().into_bytes()))
