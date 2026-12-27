@@ -2438,8 +2438,8 @@ fn a_partition_token_without_partition_by_is_refused_by_every_command(kind: Sour
 
 /// A change stream or an export into a bucket that does not exist: check, doctor, plan and run give one refusal, and check only warns about a store that refuses the credentials.
 fn a_missing_bucket_is_refused_by_every_command(kind: SourceType) {
-    a_stream_into_a_missing_bucket_is_refused(kind);
-    let minio = needs_source::<Minio>(kind);
+    let minio = needs_source_and_stream::<Minio>(kind);
+    a_stream_into_a_missing_bucket_is_refused(kind, &minio.url());
     let bucket = unique_name("oc-nobucket").replace('_', "-");
     let (rig, _, _guard) = full_rig(kind, "oc_nobucket", 3);
     let rig = rig.dest_s3(&bucket, "p", &minio.url());
@@ -2454,14 +2454,13 @@ fn a_missing_bucket_is_refused_by_every_command(kind: SourceType) {
 }
 
 /// A change stream with a change to read, moved into a bucket that does not exist: check, doctor and run give one refusal and the checkpoint stays.
-fn a_stream_into_a_missing_bucket_is_refused(kind: SourceType) {
-    let minio = needs_stream::<Minio>(kind);
+fn a_stream_into_a_missing_bucket_is_refused(kind: SourceType, store: &str) {
     let bucket = unique_name("oc-nobucket").replace('_', "-");
     let mut s = stream_with_column(kind, "oc_nobucketcdc", None, |r| r);
     s.rig.run_ok();
     s.insert(1);
     s.settle();
-    let rig = s.rig.dest_s3(&bucket, "p", &minio.url());
+    let rig = s.rig.dest_s3(&bucket, "p", store);
     run_into_a_missing_bucket(&rig, &bucket, false, MINIO_ENV);
 }
 
