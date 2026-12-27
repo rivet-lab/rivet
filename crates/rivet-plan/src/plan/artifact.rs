@@ -1040,9 +1040,9 @@ mod tests {
         assert_eq!(s, r#"{"l":[{"a":2,"b":1},[{"c":4,"d":3}]]}"#);
     }
 
-    /// The printed summary names a fingerprint and a pause only where the plan has them (printed in a child of this test).
+    /// The printed summary names a fingerprint, a reason and a pause only where the plan has them (printed in a child of this test).
     #[test]
-    fn the_printed_summary_names_the_fingerprint_and_the_pause_a_plan_has() {
+    fn the_printed_summary_names_only_what_the_plan_has() {
         const MARK: &str = "rivet_plan_summary_child_marker";
         if std::env::args().any(|a| a == MARK) {
             let mut plan = minimal_artifact();
@@ -1050,12 +1050,19 @@ mod tests {
             plan.resolved_plan.tuning.throttle_ms = 0;
             plan.print_summary();
             plan.plan_fingerprint = "f00d".into();
+            plan.diagnostics.strategy_rationale = "small table".into();
             plan.resolved_plan.tuning.throttle_ms = 250;
             plan.print_summary();
             return;
         }
         let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--nocapture", "--exact", "plan::artifact::tests::the_printed_summary_names_the_fingerprint_and_the_pause_a_plan_has", "--skip", MARK])
+            .args([
+                "--nocapture",
+                "--exact",
+                "plan::artifact::tests::the_printed_summary_names_only_what_the_plan_has",
+                "--skip",
+                MARK,
+            ])
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
@@ -1068,6 +1075,7 @@ mod tests {
         };
         assert_eq!(lines("Export   :"), ["Export   : orders"; 2], "{text}");
         assert_eq!(lines("Fingerprint :"), ["Fingerprint : f00d"], "{text}");
+        assert_eq!(lines("Why:"), ["Why: small table"], "{text}");
         assert_eq!(
             lines("Throttle"),
             ["Throttle     : 250 ms between batches"],
