@@ -8,10 +8,11 @@ use crate::error::codes;
 use anyhow::{Context, OrCode as _, Result};
 
 use crate::load::cdc;
+use crate::load::renamed::{HeldColumn, RenameControl};
 use crate::load::target::Warehouse;
 use crate::load::{GcsStore, ObjectKind, TargetLoader};
 use crate::types::FillValue;
-use crate::types::target::{ChType, TargetColumnSpec, TargetType};
+use crate::types::target::{ChType, FileColumn, TargetColumnSpec, TargetType};
 
 /// HTTP timeout for one ClickHouse call (20 min); one part's INSERT is seconds on a LAN.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(1200);
@@ -862,6 +863,48 @@ impl TargetLoader for ClickhouseLoader {
     fn shape(&self) -> Option<&dyn crate::load::ShapeControl> {
         None
     }
+
+    fn renames(&self) -> Option<&dyn RenameControl> {
+        Some(self)
+    }
+}
+
+impl RenameControl for ClickhouseLoader {
+    fn tables_with_rows(&self, table: &str) -> Vec<String> {
+        vec![format!("{table}__changes"), table.to_string()]
+    }
+
+    fn held_columns(&self, table: &str) -> Result<Vec<HeldColumn>> {
+        if self.object_kind(table)? != ObjectKind::Table {
+            return Ok(Vec::new());
+        }
+        let held = self.query(&format!(
+            "SELECT is_in_partition_key + is_in_sorting_key + is_in_primary_key, name \
+             FROM system.columns WHERE {} ORDER BY position FORMAT TSVRaw",
+            self.system_filter(table, "table")
+        ))?;
+        let column = |(keys, name): (&str, &str)| HeldColumn {
+            name: name.to_string(),
+            lays_out: keys != "0",
+        };
+        let columns = held.lines().filter_map(|l| l.split_once('\t'));
+        Ok(columns.map(column).collect())
+    }
+
+    fn rename_column(&self, table: &str, from: &str, to: &str) -> Result<()> {
+        self.query(&format!(
+            "ALTER TABLE {} RENAME COLUMN {} TO {}",
+            self.quoted(table),
+            ClickHouse.quote_ident(from),
+            ClickHouse.quote_ident(to)
+        ))
+        .with_context(|| format!("renaming column `{from}` of `{table}`"))
+        .map(|_| ())
+    }
+
+    fn same_column(&self, a: &str, b: &str) -> bool {
+        a == b
+    }
 }
 
 /// Whether ClickHouse can read `bucket/key` through a table function as written.
@@ -1183,9 +1226,12 @@ fn changelog_conflict(
             }
             format!(
                 "column `{name}` of `{changes}` is {have}, but the export now resolves it to {want}; \
-                 inserting would convert every value silently. Nothing was written. Widen it with `ALTER TABLE \
-                 {changes} MODIFY COLUMN `{name}` {want}` (not possible for a key column). \
-                 Or take the new type: {restart}"
+                 inserting would convert every value silently. Nothing was written. If the source only \
+                 widened the column and kept every value (an integer to a larger one), widen it with \
+                 `ALTER TABLE {changes} MODIFY COLUMN `{name}` {want}` (not possible for a key column). \
+                 If the source computed new values (`ALTER COLUMN ... TYPE ... USING`) or rounded them \
+                 (fewer digits after the point), that would keep or cut the old ones: take the new \
+                 type with the source's values: {restart}"
             )
         })
     })
@@ -1473,7 +1519,10 @@ struct PartRead(Vec<PartColumn>);
 
 /// One column of a [`PartRead`].
 struct PartColumn {
+    /// The table's column.
     name: String,
+    /// The part's column; empty when no column of the part is it.
+    file: String,
     /// The value inserted.
     select: String,
     /// The type the part's column is read as.
@@ -1515,18 +1564,28 @@ impl PartRead {
         let converts = specs
             .iter()
             .any(|s| depth(s).is_some() && seeded!("clickhouse-uuid-lands-as-bytes", false, true));
-        let as_is = !converts && !specs.iter().any(filled) && seq.is_none() && gone.is_empty();
+        let elsewhere = |s: &TargetColumnSpec| s.read_from.is_some();
+        let as_is = !converts
+            && !specs.iter().any(|s| filled(s) || elsewhere(s))
+            && seq.is_none()
+            && gone.is_empty();
         let known = specs.iter().map(|s| {
-            let q = ClickHouse.quote_ident(&s.column_name);
+            let file = match &s.read_from {
+                None => s.column_name.clone(),
+                Some(FileColumn::Named(held)) => held.clone(),
+                Some(FileColumn::Absent) => String::new(),
+            };
+            let q = ClickHouse.quote_ident(&file);
             PartColumn {
                 name: s.column_name.clone(),
+                file,
                 select: match (depth(s), seq) {
                     (_, Some(seq)) if s.column_name == cdc::SEQ_COLUMN => seq.to_string(),
                     (Some(d), _) => format!("{} AS {q}", uuid_from_bytes(&q, d)),
                     (None, _) => q,
                 },
                 file_type: file_column_type(s, not_null.contains(&s.column_name)),
-                lacking: if filled(s) {
+                lacking: if filled(s) || elsewhere(s) {
                     Lacking::TableDefault
                 } else {
                     Lacking::Read
@@ -1537,6 +1596,7 @@ impl PartRead {
             let q = ClickHouse.quote_ident(name);
             PartColumn {
                 name: name.clone(),
+                file: name.clone(),
                 select: if held_as.contains("UUID") {
                     let depth = held_as.matches("Array(").count();
                     format!("{} AS {q}", uuid_from_bytes(&q, depth))
@@ -1555,8 +1615,8 @@ impl PartRead {
         let read = self
             .0
             .iter()
-            .filter(|c| matches!(c.lacking, Lacking::Read) || part.columns.contains(&c.name));
-        read.map(|c| format!("{} {}", ClickHouse.quote_ident(&c.name), c.file_type))
+            .filter(|c| matches!(c.lacking, Lacking::Read) || part.columns.contains(&c.file));
+        read.map(|c| format!("{} {}", ClickHouse.quote_ident(&c.file), c.file_type))
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -1569,7 +1629,7 @@ impl PartRead {
             .filter_map(|c| {
                 let value = match &c.lacking {
                     Lacking::Read => &c.select,
-                    _ if part.columns.contains(&c.name) => &c.select,
+                    _ if part.columns.contains(&c.file) => &c.select,
                     Lacking::TableDefault => return None,
                     Lacking::Value(value) => value,
                 };
@@ -2105,6 +2165,52 @@ mod tests {
             read.insert_sql("t", "s", &held)
                 .contains("arrayMap(x1 -> toUUID(")
         );
+    }
+
+    /// A part written before a rename lands by the name it holds the column under; a column that name is not the part's stays out of it.
+    #[test]
+    fn a_part_is_read_under_the_names_it_holds() {
+        let read = |held: Option<FileColumn>, ty: RivetType| TargetColumnSpec {
+            read_from: held,
+            ..spec("x", ty)
+        };
+        let named = Some(FileColumn::Named("w".into()));
+        let id = spec("id", RivetType::Int64);
+        assert!(PartRead::of(std::slice::from_ref(&id), &[], None, &[]).is_none());
+        for (held, ty, columns, structure, insert) in [
+            (
+                named.clone(),
+                RivetType::Int64,
+                &["id", "w"][..],
+                "`id` Nullable(Int64), `w` Nullable(Int64)",
+                "INSERT INTO t (`id`, `x`) SELECT `id`, `w` FROM s",
+            ),
+            (
+                named.clone(),
+                RivetType::Uuid,
+                &["id", "w"],
+                "`id` Nullable(Int64), `w` Nullable(FixedString(16))",
+                "INSERT INTO t (`id`, `x`) SELECT `id`, toUUID(UUIDNumToString(`w`)) AS `w` FROM s",
+            ),
+            (
+                named,
+                RivetType::Int64,
+                &["id"],
+                "`id` Nullable(Int64)",
+                "INSERT INTO t (`id`) SELECT `id` FROM s",
+            ),
+            (
+                Some(FileColumn::Absent),
+                RivetType::Int64,
+                &["id", "x"],
+                "`id` Nullable(Int64)",
+                "INSERT INTO t (`id`) SELECT `id` FROM s",
+            ),
+        ] {
+            let r = PartRead::of(&[id.clone(), read(held, ty)], &[], None, &[]).unwrap();
+            assert_eq!(r.structure(&part(columns)), structure);
+            assert_eq!(r.insert_sql("t", "s", &part(columns)), insert);
+        }
     }
 
     /// Each kind of value is spelled as the type its column lands as.
