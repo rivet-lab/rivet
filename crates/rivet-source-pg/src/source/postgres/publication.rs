@@ -1,7 +1,8 @@
 //! The publication a `pgoutput` slot is read through: created and extended by rivet when it may, otherwise named in a refusal.
 
+use crate::config::dial::postgres::{POSTGRES, Pg as _};
 use crate::error::codes;
-use anyhow::{Context, OrCode as _};
+use anyhow::Context;
 use postgres::Client;
 use postgres::error::SqlState;
 
@@ -183,7 +184,7 @@ impl Mark {
 pub(crate) fn server_version_num(client: &mut Client) -> Result<i32> {
     let v: String = client
         .query_one("SELECT current_setting('server_version_num')", &[])
-        .or_code(&codes::SOURCE_QUERY_FAILED)?
+        .pg()?
         .get(0);
     Ok(v.parse().unwrap_or(0))
 }
@@ -208,7 +209,7 @@ fn observe(client: &mut Client, name: &str) -> Result<Option<ObservedPublication
             ),
             &[&name],
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?
+        .pg()?
     else {
         return Ok(None);
     };
@@ -239,7 +240,7 @@ fn observe(client: &mut Client, name: &str) -> Result<Option<ObservedPublication
               WHERE p.pubname = $1"
         ),
         &[&name],
-    ).or_code(&codes::SOURCE_QUERY_FAILED)?;
+    ).pg()?;
     Ok(Some(ObservedPublication {
         every_operation: head.get(0),
         generated: head.get(2),
@@ -306,7 +307,7 @@ pub(crate) fn unpublishable(
                JOIN pg_class c ON c.oid = to_regclass(t.name) WHERE c.relkind = 'm')",
             &[&quoted],
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?
+        .pg()?
         .get(0);
     if view {
         return Ok(Some(
@@ -334,7 +335,7 @@ fn stored_generated(client: &mut Client, tables: &[PubTable]) -> Result<Vec<Stri
                                       AND attgenerated = 's' AND NOT attisdropped OFFSET 0) a",
             &[&quoted],
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .pg()?;
     for row in &rows {
         let (of, column): (String, String) = (row.get(0), row.get(1));
         for (table, _) in tables.iter().zip(&quoted).filter(|(_, q)| **q == of) {
@@ -496,7 +497,11 @@ impl Pending {
             return Ok(());
         };
         let Some(why) = e.code().and_then(why_not_published) else {
-            return Err(anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e));
+            return Err(anyhow::Error::met(
+                &codes::SOURCE_QUERY_FAILED,
+                &POSTGRES,
+                e,
+            ));
         };
         let said = e
             .as_db_error()
@@ -524,7 +529,7 @@ impl Pending {
                      JOIN pg_class c ON c.oid = to_regclass(t.name) \
                     WHERE NOT pg_has_role(c.relowner, 'USAGE')) o",
             &[&name, &self.creates, &quoted],
-        ).or_code(&codes::SOURCE_QUERY_FAILED)?;
+        ).pg()?;
         let (code, said): (Option<String>, String) = (row.get(0), row.get(1));
         let why = code.and_then(|c| why_not_published(&SqlState::from_code(&c)));
         why.map_or(Ok(()), |why| Err(self.refused(name, why, &said)))
@@ -659,7 +664,7 @@ pub(crate) fn refuse_a_table_that_left(
                              WHERE pt.pubname = $1 AND c.oid = to_regclass(t.name)) \
           LIMIT 1",
         &[&at.publication, &quoted],
-    ).or_code(&codes::SOURCE_QUERY_FAILED)?;
+    ).pg()?;
     match left {
         Some(row) => Err(left_the_publication(at, row.get(0))),
         None => Ok(()),
@@ -760,10 +765,7 @@ pub(crate) fn wait_for_older_writers(
     let since = std::time::Instant::now();
     let mut said = false;
     loop {
-        let settled: bool = client
-            .query_one(&sql, &[&name])
-            .or_code(&codes::SOURCE_QUERY_FAILED)?
-            .get(0);
+        let settled: bool = client.query_one(&sql, &[&name]).pg()?.get(0);
         if settled {
             return Ok(());
         }
@@ -791,13 +793,13 @@ pub(crate) fn drop_ours(client: &mut Client, slot: &str) -> Result<()> {
     let rows = client.query(
         "SELECT pubname::pg_catalog.text, obj_description(oid, 'pg_publication') FROM pg_publication",
         &[],
-    ).or_code(&codes::SOURCE_QUERY_FAILED)?;
+    ).pg()?;
     for row in rows {
         if Mark::read(row.get(1)).is_some_and(|m| m.slot == slot) {
             let statement = format!("DROP PUBLICATION {}", quoted_name(row.get(0)));
             client
                 .batch_execute(&statement)
-                .or_code(&codes::SOURCE_QUERY_FAILED)
+                .pg()
                 .with_context(|| format!("`{statement}` failed"))?;
         }
     }
