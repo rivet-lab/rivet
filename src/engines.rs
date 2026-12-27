@@ -598,7 +598,7 @@ mod denial_breadth_tests {
         let err = client.query("SELECT 1", &[]).expect_err("refused");
         drop(client);
         drop(queries);
-        anyhow::Error::uncoded(err)
+        anyhow::Error::uncoded_of(&crate::config::dial::postgres::POSTGRES, err)
     }
 
     /// Under `columns_from: grants` the typed denial of every server is coded, whatever the source engine: a state backend on PostgreSQL can raise one beside a MySQL source.

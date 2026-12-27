@@ -2,6 +2,7 @@
 
 use crate::config::{SourceType, TlsConfig};
 use crate::error::{ConnectCause, Result, Said, codes};
+use crate::mysql::errors::MYSQL;
 use crate::mysql::{lean_pool_opts, session_opts, with_tls};
 use crate::unreachable::{cause_by_wire, url_host_port};
 use anyhow::OrCode as _;
@@ -56,7 +57,12 @@ pub(super) fn address(url: &str) -> String {
 
 /// The error of a dial of `url` that the driver ended with `e`.
 fn failed(url: &str, e: &mysql::Error) -> anyhow::Error {
-    crate::source::source_dial_failed(SourceType::Mysql, url, cause_of(url, e), Said::by(e))
+    crate::source::source_dial_failed(
+        SourceType::Mysql,
+        url,
+        cause_of(url, e),
+        Said::by(&MYSQL, e),
+    )
 }
 
 /// Why the driver's dial of `url` failed: the server's error number, else what the driver met on the way.
@@ -82,9 +88,9 @@ fn cause_of(url: &str, e: &mysql::Error) -> ConnectCause {
         return ConnectCause::LoginRefused;
     }
     if let mysql::Error::CodecError(codec) = e {
-        return cause_by_wire(url, codec);
+        return cause_by_wire(&MYSQL, url, codec);
     }
-    cause_by_wire(url, e)
+    cause_by_wire(&MYSQL, url, e)
 }
 
 /// The cause a server error number names at connect: a denied user, host, login method, expired password or locked account; a database it lacks or denies (1049, 1044); the connection cap and a shutdown (1040, 1053).

@@ -1,5 +1,6 @@
 //! The dial every connection shares, the source's and the state store's: the TLS gate, the connector, the PostgreSQL client and the driver runtime.
 
+pub(crate) mod pg_errors;
 pub(crate) mod postgres;
 pub(crate) mod tls;
 

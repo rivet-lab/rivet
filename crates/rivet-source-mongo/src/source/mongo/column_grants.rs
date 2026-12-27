@@ -1,5 +1,6 @@
 //! `source.columns_from: grants` on MongoDB: the fields a view of the collection exposes, asked of the server.
 
+use crate::source::mongo::errors::MONGO;
 use std::collections::{BTreeMap, HashMap};
 
 use futures_util::TryStreamExt;
@@ -170,7 +171,7 @@ pub(crate) fn readable_columns_of_view(
                 "could not list the views of this database: the account lacks `listCollections` on it",
             )
         } else {
-            anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e).context(format!(
+            anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MONGO, e).context(format!(
                 "listing the views of MongoDB collection `{db}.{base}` failed"
             ))
         }
@@ -259,7 +260,7 @@ fn auth_info(session: &MongoSession) -> Result<Document> {
                 .await
         })
         .map_err(|e| {
-            anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
+            anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MONGO, e)
                 .context("reading the privileges of the MongoDB connection failed")
         })?;
     Ok(reply.get_document("authInfo").cloned().unwrap_or_default())

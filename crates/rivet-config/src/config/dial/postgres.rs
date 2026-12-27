@@ -1,14 +1,13 @@
 //! The PostgreSQL client dial, shared by the source engines and the state store.
 
 use crate::config::dial;
-use crate::error::codes;
-use anyhow::OrCode as _;
+use crate::config::dial::pg_errors::{POSTGRES, Pg as _};
 use postgres::{Client, NoTls};
 
 use crate::config::capability::EngineCapabilities as _;
 use crate::config::dial::tls::native_tls_builder;
 use crate::config::{SourceType, TlsConfig};
-use crate::error::{ConnectCause, Result, Said, Surface};
+use crate::error::{ConnectCause, NO_DRIVER, Result, Said, Surface};
 use crate::unreachable::{cause_by_wire, connect_failed};
 
 /// `url` as a `postgres::Config` with `ssl_mode(Require)` forced over the URL's own `sslmode`, so an enforced `tls:` block always reaches its connector.
@@ -68,11 +67,11 @@ fn cause_of(url: &str, e: &postgres::Error) -> ConnectCause {
     if e.is_closed() {
         return ConnectCause::NoAnswer;
     }
-    let proven = cause_by_wire(url, e);
+    let proven = cause_by_wire(&POSTGRES, url, e);
     if proven != ConnectCause::Other {
         return proven;
     }
-    let words = Said::by(e).words;
+    let words = Said::by(&POSTGRES, e).words;
     if words.starts_with(TLS_WORDS) {
         return ConnectCause::TlsFailed;
     }
@@ -101,7 +100,8 @@ fn connect_with(
     from: Surface,
     set: impl FnOnce(&mut postgres::Config),
 ) -> Result<Client> {
-    let failed = |e: postgres::Error| connect_failed(from, url, cause_of(url, &e), Said::by(&e));
+    let failed =
+        |e: postgres::Error| connect_failed(from, url, cause_of(url, &e), Said::by(&POSTGRES, &e));
     dial::require_tls_or_loopback(url, tls)?;
     if seeded!("postgres-dial-runtime-unwrapped", false, true) {
         require_a_runtime(
@@ -112,9 +112,9 @@ fn connect_with(
     }
     let client = match tls {
         Some(cfg) if cfg.mode.is_enforced() => {
-            let connector = native_tls_builder(cfg)?
-                .build()
-                .map_err(|e| connect_failed(from, url, ConnectCause::TlsFailed, Said::by(&e)))?;
+            let connector = native_tls_builder(cfg)?.build().map_err(|e| {
+                connect_failed(from, url, ConnectCause::TlsFailed, Said::by(&NO_DRIVER, &e))
+            })?;
             let make_tls = postgres_native_tls::MakeTlsConnector::new(connector);
             let mut config = pg_config_ssl_forced(url)?;
             set(&mut config);
@@ -135,7 +135,7 @@ fn connect_with(
                 "SET TimeZone = 'UTC'; SET DateStyle = 'ISO, MDY'; \
              SET IntervalStyle = 'postgres'; SET bytea_output = 'hex'",
             )
-            .or_code(&codes::SOURCE_QUERY_FAILED)?;
+            .pg()?;
         return Ok(client);
     }
     Ok(client)

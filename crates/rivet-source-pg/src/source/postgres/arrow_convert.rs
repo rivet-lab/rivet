@@ -1,5 +1,6 @@
 //! Postgres → Arrow conversion machinery.
 
+use crate::config::dial::postgres::Pg as _;
 use crate::error::codes;
 use anyhow::OrCode as _;
 use std::borrow::Cow;
@@ -251,10 +252,7 @@ fn unrepresentable_temporal(col: &str, kind: &str, cause: impl std::fmt::Display
 }
 
 fn pg_numeric_optional_utf8_string(row: &Row, col_idx: usize) -> Result<Option<String>> {
-    match row
-        .try_get::<_, Option<PgNumericWire<'_>>>(col_idx)
-        .or_code(&codes::SOURCE_QUERY_FAILED)?
-    {
+    match row.try_get::<_, Option<PgNumericWire<'_>>>(col_idx).pg()? {
         None => Ok(None),
         Some(w) => Ok(numeric_raw_to_optional_decimal_text(w.0)),
     }
@@ -987,10 +985,7 @@ fn build_array(
         DataType::FixedSizeBinary(16) => {
             let mut b = FixedSizeBinaryBuilder::with_capacity(rows.len(), 16);
             for row in rows {
-                match row
-                    .try_get::<_, Option<PgUuidBytes>>(col_idx)
-                    .or_code(&codes::SOURCE_QUERY_FAILED)?
-                {
+                match row.try_get::<_, Option<PgUuidBytes>>(col_idx).pg()? {
                     None => b.append_null(),
                     #[expect(clippy::expect_used)]
                     Some(PgUuidBytes(bytes)) => b
@@ -1033,10 +1028,7 @@ fn build_pg_text_array(
         }
         Type::JSON | Type::JSONB => {
             for row in rows {
-                match row
-                    .try_get::<_, Option<PgJsonRawText<'_>>>(col_idx)
-                    .or_code(&codes::SOURCE_QUERY_FAILED)?
-                {
+                match row.try_get::<_, Option<PgJsonRawText<'_>>>(col_idx).pg()? {
                     None => b.append_null(),
                     Some(PgJsonRawText(text)) => {
                         value_within_ceiling(column, text.len(), max_value_bytes)?;
@@ -1053,10 +1045,7 @@ fn build_pg_text_array(
         }
         Type::UUID => {
             for row in rows {
-                match row
-                    .try_get::<_, Option<PgUuidBytes>>(col_idx)
-                    .or_code(&codes::SOURCE_QUERY_FAILED)?
-                {
+                match row.try_get::<_, Option<PgUuidBytes>>(col_idx).pg()? {
                     None => b.append_null(),
                     Some(PgUuidBytes(bytes)) => {
                         b.append_value(uuid::Uuid::from_bytes(bytes).to_string())

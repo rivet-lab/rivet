@@ -1,5 +1,4 @@
-use crate::error::codes;
-use anyhow::OrCode as _;
+use crate::config::dial::postgres::Pg as _;
 use postgres::Client;
 
 use crate::config::{SourceType, TlsConfig};
@@ -30,7 +29,7 @@ fn list_tables(client: &mut Client, schema: &str) -> Result<Vec<String>> {
          ORDER BY table_name",
             &[&schema],
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .pg()?;
     Ok(rows.into_iter().map(|r| r.get::<_, String>(0)).collect())
 }
 
@@ -55,7 +54,7 @@ fn hidden(client: &mut Client, schema: &str, table: &str) -> Result<bool> {
              IS DISTINCT FROM to_regclass(quote_ident($2) || '.' || quote_ident($1))",
             &[&table, &schema],
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .pg()?;
     Ok(row.get(0))
 }
 
@@ -96,7 +95,7 @@ fn introspect(client: &mut Client, schema: &str, table: &str) -> Result<init::In
              )",
             &[&table, &schema],
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?
+        .pg()?
         .and_then(|row| row.get::<_, Option<i64>>(0))
         .unwrap_or(0)
         .max(0);
@@ -124,13 +123,13 @@ fn introspect(client: &mut Client, schema: &str, table: &str) -> Result<init::In
            AND i.indisprimary",
             &[&schema, &table],
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .pg()?;
     let pk_cols: std::collections::HashSet<String> =
         pk_rows.iter().map(|r| r.get::<_, String>(0)).collect();
 
     let indexed_rows = client
         .query(LEADING_BTREE_KEY_SQL, &[&schema, &table])
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .pg()?;
     let indexed_cols: std::collections::HashSet<String> =
         indexed_rows.iter().map(|r| r.get::<_, String>(0)).collect();
 
@@ -142,7 +141,7 @@ fn introspect(client: &mut Client, schema: &str, table: &str) -> Result<init::In
          ORDER BY ordinal_position",
             &[&schema, &table],
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .pg()?;
 
     if col_rows.is_empty() {
         return Err(init::table_not_found(&format!("{schema}.{table}")));

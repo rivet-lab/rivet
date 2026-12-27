@@ -1,9 +1,9 @@
 //! Reading a `pgoutput` slot: the binary peek, its publication, and the batch it yields.
 
+use crate::config::dial::postgres::{POSTGRES, Pg as _};
 use crate::error::codes;
 use crate::source::postgres::column_grants;
 use crate::source::postgres::retyped;
-use anyhow::OrCode as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -159,7 +159,11 @@ fn refuse_an_unreadable_slot(client: &mut Client, slot: &str) -> Result<()> {
                 said.message()
             ),
         )),
-        None => Err(anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)),
+        None => Err(anyhow::Error::met(
+            &codes::SOURCE_QUERY_FAILED,
+            &POSTGRES,
+            e,
+        )),
     }
 }
 
@@ -191,7 +195,7 @@ pub(crate) fn create_slot(client: &mut Client, at: SlotRef<'_>) -> Result<SlotPl
     if made.is_err() && created {
         drop_publications(client, at.slot);
     }
-    made.or_code(&codes::SOURCE_QUERY_FAILED)?;
+    made.pg()?;
     Ok(plugin)
 }
 
@@ -301,10 +305,7 @@ impl PgChangeStream {
     /// Peek one bounded batch of a `pgoutput` slot into `held` without consuming it.
     pub(crate) fn fill_pgoutput(&mut self, reader: &mut PgoutputReader) -> Result<()> {
         let horizon: Option<String> = if self.window.bound.is_none() {
-            self.client
-                .query_one(HORIZON_SQL, &[])
-                .or_code(&codes::SOURCE_QUERY_FAILED)?
-                .get(0)
+            self.client.query_one(HORIZON_SQL, &[]).pg()?.get(0)
         } else {
             None
         };
@@ -364,7 +365,7 @@ impl PgChangeStream {
             if e.code() == Some(&SqlState::UNDEFINED_OBJECT) {
                 publication_gap(&self.slot.name, &reader.publication)
             } else {
-                anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
+                anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &POSTGRES, e)
             }
         })?;
         if reader.skipped.take() {

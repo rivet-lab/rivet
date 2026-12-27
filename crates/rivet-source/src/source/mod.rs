@@ -993,15 +993,12 @@ mod missing_relation_tests {
             .expect_err("the server refuses every statement");
         drop(client);
         drop(queries);
-        anyhow::Error::uncoded(err)
+        anyhow::Error::uncoded_of(&crate::config::dial::postgres::POSTGRES, err)
     }
 
-    fn mysql_error(code: u16, message: &str) -> anyhow::Error {
-        anyhow::Error::uncoded(::mysql::Error::MySqlError(::mysql::MySqlError {
-            state: "42S02".to_string(),
-            message: message.to_string(),
-            code,
-        }))
+    /// A server's own `message`, which names `absent` as missing.
+    fn said(absent: Option<AbsentObject>, message: &str) -> anyhow::Error {
+        crate::error::server_said(absent, crate::error::retry::PERMANENT, message)
     }
 
     /// A driver failure as the SQL Server and Oracle sources lift it: a coded string and the object its number names as absent.
@@ -1018,7 +1015,10 @@ mod missing_relation_tests {
             ("postgres 42703", pg_error("42703"), false),
             (
                 "mysql 1146",
-                mysql_error(1146, "Table 'rivet.drop_probe_b' doesn't exist"),
+                said(
+                    Some(AbsentObject::Relation),
+                    "Table 'rivet.drop_probe_b' doesn't exist",
+                ),
                 true,
             ),
             (
@@ -1028,7 +1028,7 @@ mod missing_relation_tests {
             ),
             (
                 "mysql 1054",
-                mysql_error(1054, "Unknown column 'totl' in 'field list'"),
+                said(None, "Unknown column 'totl' in 'field list'"),
                 false,
             ),
             (
@@ -1070,7 +1070,10 @@ mod missing_relation_tests {
             (
                 "a wrapper that re-rendered the MySQL error",
                 crate::error::recoded(
-                    &mysql_error(1146, "Table 'rivet.t' doesn't exist"),
+                    &said(
+                        Some(AbsentObject::Relation),
+                        "Table 'rivet.t' doesn't exist",
+                    ),
                     codes::RUN_UNITS_FAILED,
                     "page 3: MySqlError { ERROR 1146 (42S02): Table 'rivet.t' doesn't exist }",
                 ),
@@ -1108,7 +1111,12 @@ mod missing_relation_tests {
 
     #[test]
     fn a_query_export_is_named_by_the_relation_its_query_reads_and_is_not_coded_twice() {
-        let gone = || mysql_error(1146, "Table 'rivet.drop_probe_b' doesn't exist");
+        let gone = || {
+            said(
+                Some(AbsentObject::Relation),
+                "Table 'rivet.drop_probe_b' doesn't exist",
+            )
+        };
         let init_shape = "SELECT `id`, `v`\nFROM `drop_probe_b`";
         let once = code_a_missing_relation(gone(), "o", None, Some(init_shape));
         let twice = code_a_missing_relation(once, "o", None, Some(init_shape));
