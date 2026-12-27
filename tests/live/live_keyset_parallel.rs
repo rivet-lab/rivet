@@ -2480,7 +2480,7 @@ fn a_chunk_rests_after_its_read_not_inside_it(kind: SourceType) {
     let e = sql(kind);
     let _duckdb = e.alive_with::<DuckDb>();
     let (payload, value, pause_ms, limit_s) = match e {
-        SqlEngine::Pg => ("TEXT", "REPEAT('x', 40000)", 800, 2),
+        SqlEngine::Pg => ("TEXT", "REPEAT('x', 40000)", 3_000, 9),
         SqlEngine::Mysql => ("LONGTEXT", "REPEAT('x', 200000)", 5_000, 9),
         SqlEngine::Mssql => (
             "VARCHAR(MAX)",
@@ -2499,7 +2499,7 @@ fn a_chunk_rests_after_its_read_not_inside_it(kind: SourceType) {
     e.insert_rows(&table, "id, payload", 1..=400, |i| {
         format!("({i}, {value})")
     });
-    let limit = "?options=-c%20idle_in_transaction_session_timeout%3D500";
+    let limit = "?options=-c%20idle_in_transaction_session_timeout%3D2500";
     let suffix = if kind == SourceType::Postgres {
         limit
     } else {
