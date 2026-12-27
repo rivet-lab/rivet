@@ -1034,7 +1034,7 @@ exports:
       type: local
       path: ./out
 "#;
-    let yaml = |flag: &str, export_load: &str| head.replace("FLAG", flag).clone() + export_load;
+    let yaml = |flag: &str, export_load: &str| head.replace("FLAG", flag) + export_load;
 
     let cfg = Config::from_yaml(&yaml(
         "allow_source_drift",

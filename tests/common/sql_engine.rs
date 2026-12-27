@@ -276,7 +276,7 @@ impl SqlEngine {
 
     /// Whether the engine's catalog holds unquoted names in upper case (Oracle).
     pub fn folds_upper(self) -> bool {
-        self.source_type() == "oracle"
+        self.source_type() == SourceType::Oracle
     }
 
     /// The batch stand's source URL.

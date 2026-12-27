@@ -262,7 +262,7 @@ impl PlanArtifact {
             &wave,
             &rec,
             &name,
-            &self.strategy.clone(),
+            &self.strategy,
             &rows,
             &self.diagnostics.verdict,
             name_width,
