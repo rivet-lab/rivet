@@ -96,6 +96,7 @@ pub fn meta_spec(name: &str, ty: TargetType) -> TargetColumnSpec {
         note: None,
         cast_sql: None,
         fill: None,
+        read_from: None,
     }
 }
 

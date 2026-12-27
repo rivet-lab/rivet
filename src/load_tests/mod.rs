@@ -8,6 +8,7 @@ pub(crate) mod driver;
 mod orchestrate;
 mod partition;
 mod plan;
+mod renamed;
 mod target_range;
 
 pub(crate) use driver::*;
