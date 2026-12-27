@@ -2,13 +2,11 @@
 
 The canonical seed holds `wide_rows` (200 rows of 1 MiB each, in the engine's large text or binary type). The
 cell reads the table back through the server's own client (a per-row length and md5) and refuses a stand that
-holds anything else, then runs the built binary under `/usr/bin/time` once per leg of `legs(engine)` and compares
+holds anything else, then runs the built binary under `/usr/bin/time` once per leg of `LEGS` and compares
 the peak resident set with `bound_mib`: the engine's batch ceiling of `guarantees.RSS_CEILING_MIB` plus COPIES
-copies of the rows one batch holds. Postgres, MySQL and SQL Server fetch a first batch of `min(ROWS, PROBE_ROWS)`
-rows whatever `batch_size_memory_mb` says, so their budget leg holds that many rows and their `batch_size` leg is the
-operator remedy. Oracle and MongoDB honor the budget; the ceiling leaves slack a run that ignores it fits in, so
-their `budget_x4` leg (a budget four times as large) must peak at least one copy of the rows it adds above the
-`budget` leg, and at most COPIES copies of them. The delivered parts are read back by DuckDB, never by rivet's own counters.
+copies of the rows one batch holds. A batch is built from one megabyte of rows (`MAX_HELD_BYTES`) whatever
+`batch_size_memory_mb` says, so the leg with a budget of BUDGET_MB is held to the bound of the leg with no tuning.
+The delivered parts are read back by DuckDB, never by rivet's own counters.
 
 One stage alone: `python -m dev.release_oracle.memory_within_budget`; `--self-test` grades the graders.
 """
@@ -36,15 +34,10 @@ TABLE = SEED_TABLES[0]
 ROWS = 200
 BLOCK_TAIL = "abcdefghijklmnopqrstuvwx"
 REPEATS = 32768
-BUDGET_MB = 16
-WIDE_MB = 4 * BUDGET_MB
-SMALL_BATCH = 16
+BUDGET_MB = 64
 COPIES = 3
 OVER = "peak RSS above the documented bound"
-UNSCALED = "peak RSS did not grow with the budget"
-OVERGROWN = "peak RSS grew past three copies of the rows the budget added"
 KEYS = rf"^{SCEN}\["
-PROBE_FIRST = ("postgres", "mysql", "mssql")
 COLUMNS = {"mongo": ("_id", "json_extract_string(document, '$.payload')")}
 _ROW = re.compile(r"^(\d+) (\d+) ([0-9a-f]{32})$")
 Rows = dict[int, tuple[int, str]]
@@ -52,21 +45,22 @@ Rows = dict[int, tuple[int, str]]
 
 @dataclass(frozen=True)
 class Leg:
-    """One run of the cell: the `source.tuning` line it sets, the rows one batch of it holds and the leg (if any) it must outgrow."""
+    """One run of the cell: its name and the `source.tuning` line it sets, or none."""
 
     name: str
     tuning: str
-    rows: int
-    outgrows: str = ""
+
+
+LEGS = (Leg("defaults", ""), Leg("budget", f"batch_size_memory_mb: {BUDGET_MB}"))
 
 
 @lru_cache(maxsize=1)
-def probe_rows() -> int:
-    """`PROBE_BATCH_SIZE` as the product declares it in crates/rivet-core/src/sql/dialect.rs."""
-    m = re.search(r"const PROBE_BATCH_SIZE: usize = (\d+);", (ROOT / "crates/rivet-core/src/sql/dialect.rs").read_text())
-    if not m:
-        raise RuntimeError("crates/rivet-core/src/sql/dialect.rs declares no PROBE_BATCH_SIZE")
-    return int(m[1])
+def held_bytes() -> int:
+    """`MAX_HELD_BYTES` as the product declares it in crates/rivet-source/src/source/batch_controller.rs."""
+    product = (ROOT / "crates/rivet-source/src/source/batch_controller.rs").read_text()
+    if not re.search(r"const MAX_HELD_BYTES: usize = BYTES_PER_MB;", product):
+        raise RuntimeError("crates/rivet-source/src/source/batch_controller.rs declares no MAX_HELD_BYTES of one megabyte")
+    return MIB
 
 
 def default_budget() -> int:
@@ -80,17 +74,14 @@ def row_bytes() -> int:
     return len(payload(1))
 
 
-def legs(engine: str) -> tuple[Leg, ...]:
-    """The runs of `engine`: the budget leg, then for a budget-honoring engine the `budget_x4` leg that must outgrow it, for the probe-first engines the explicit `batch_size` leg that is the operator remedy."""
-    if engine not in PROBE_FIRST:
-        return (Leg("budget", f"batch_size_memory_mb: {BUDGET_MB}", BUDGET_MB * MIB // row_bytes()),
-                Leg("budget_x4", f"batch_size_memory_mb: {WIDE_MB}", WIDE_MB * MIB // row_bytes(), outgrows="budget"))
-    return (Leg("budget", f"batch_size_memory_mb: {BUDGET_MB}", min(ROWS, probe_rows())), Leg("batch_size", f"batch_size: {SMALL_BATCH}", SMALL_BATCH))
+def batch_rows() -> int:
+    """The seeded rows one batch is built from: those that fill `held_bytes`."""
+    return -(-held_bytes() // row_bytes())
 
 
-def bound_mib(engine: str, rows: int) -> int:
-    """The peak RSS (MiB) a run holding `rows` rows per batch may reach: the engine's batch ceiling plus COPIES copies of those rows."""
-    return RSS_CEILING_MIB["batch"][engine] + -(-COPIES * rows * row_bytes() // MIB)
+def bound_mib(engine: str) -> int:
+    """The peak RSS (MiB) a run may reach: the engine's batch ceiling plus COPIES copies of the rows one batch holds."""
+    return RSS_CEILING_MIB["batch"][engine] + -(-COPIES * batch_rows() * row_bytes() // MIB)
 
 
 def payload(i: int) -> bytes:
@@ -168,10 +159,11 @@ def _mongo_rows(url: str) -> Rows | str:
 
 
 def config(engine: str, leg: Leg, out: Path) -> str:
-    """The run's config: `wide_rows` in full mode to Parquet under `out`, with the leg's `source.tuning` line."""
+    """The run's config: `wide_rows` in full mode to Parquet under `out`, with the leg's `source.tuning` line, if it has one."""
     tls = "\n  tls: {accept_invalid_certs: true}" if engine == "mssql" else ""
+    tuning = f"  tuning:\n    {leg.tuning}\n" if leg.tuning else ""
     return (f"source:\n  type: {engine}\n  url_env: RIVET_MEMORY_URL{tls}\n"
-            f"  tuning:\n    {leg.tuning}\n"
+            f"{tuning}"
             f"exports:\n  - name: {TABLE}\n    table: {TABLE}\n    mode: full\n    format: parquet\n"
             f"    destination: {{type: local, path: {out}/}}\n")
 
@@ -195,29 +187,13 @@ def message(engine: str, leg: str, what: str) -> str:
     return f"{SCEN}[{engine}/{leg}]: {what}"
 
 
-def grade(engine: str, leg: Leg, peak: int | None) -> list[str]:
-    """What the peak RSS (bytes) breaks of the leg's bound: no measurement, or a peak over it."""
-    return over_ceiling({TABLE: peak}, bound_mib(engine, leg.rows))
+def grade(engine: str, peak: int | None) -> list[str]:
+    """What the peak RSS (bytes) breaks of the engine's bound: no measurement, or a peak over it."""
+    return over_ceiling({TABLE: peak}, bound_mib(engine))
 
 
-def growth_off(engine: str, leg: Leg, peak: int | None, base: int | None) -> tuple[str, str] | None:
-    """The finding and the detail when `peak` does not rise above the `base` peak by one copy of the extra rows the leg holds, or rises by more than COPIES copies; None when it rises within that or the leg outgrows none."""
-    if not leg.outgrows:
-        return None
-    rows = leg.rows - next(b.rows for b in legs(engine) if b.name == leg.outgrows)
-    need = rows * row_bytes()
-    if not base:
-        return UNSCALED, f"the {leg.outgrows} leg gave no peak to measure the growth from"
-    grew = (peak or 0) - base
-    if peak and grew < need:
-        return UNSCALED, f"{leg.name} peaked {peak // MIB} MiB against {base // MIB} MiB at {leg.outgrows}, short of the {need // MIB} MiB its {rows} more rows hold once"
-    if peak and grew > COPIES * need:
-        return OVERGROWN, f"{leg.name} peaked {peak // MIB} MiB against {base // MIB} MiB at {leg.outgrows}, past the {COPIES * need // MIB} MiB ({COPIES} copies) its {rows} more rows hold"
-    return None if peak else (UNSCALED, f"{leg.name} gave no peak")
-
-
-def _leg(led: Ledger, engine: str, url: str, leg: Leg, want: Rows, peaks: dict[str, int | None]) -> None:
-    """One run of one leg: the delivery compared with the source, the peak graded against the leg's bound and the leg it must outgrow; the peak lands in `peaks`."""
+def _leg(led: Ledger, engine: str, url: str, leg: Leg, want: Rows) -> None:
+    """One run of one leg: the delivery compared with the source, the peak graded against the engine's bound."""
     from .perf import _timed
 
     root = Path(tempfile.mkdtemp(prefix="rivet-oracle-wide-"))
@@ -225,19 +201,16 @@ def _leg(led: Ledger, engine: str, url: str, leg: Leg, want: Rows, peaks: dict[s
         (root / "c.yaml").write_text(config(engine, leg, root / "output"))
         s = _timed(rivet_bin(), root, {"RIVET_MEMORY_URL": url, **_ENV}, "run", "-c", "c.yaml")
         got = delivered(engine, root / "output") if s.ok else s.why
-        shown = f"peak {s.rss // MIB} MiB at `{leg.tuning}` ({leg.rows} rows a batch), bound {bound_mib(engine, leg.rows)} MiB"
+        shown = f"peak {s.rss // MIB} MiB with {leg.tuning or 'no tuning'} ({batch_rows()} rows a batch), bound {bound_mib(engine)} MiB"
         if not s.ok:
             led.failed(engine, "-", SCEN, leg.name, message(engine, leg.name, "the run failed"), s.why)
         elif isinstance(got, str) or (why := rows_differ(want, got)):
             led.failed(engine, "-", SCEN, leg.name, message(engine, leg.name, "the delivered rows differ from the source"),
                        got if isinstance(got, str) else why)
-        elif grade(engine, leg, s.rss):
+        elif grade(engine, s.rss):
             led.failed(engine, "-", SCEN, leg.name, message(engine, leg.name, OVER), shown)
-        elif off := growth_off(engine, leg, s.rss, peaks.get(leg.outgrows)):
-            led.failed(engine, "-", SCEN, leg.name, message(engine, leg.name, off[0]), f"{shown}: {off[1]}")
         else:
             led.passed(engine, "-", SCEN, leg.name, message(engine, leg.name, f"{shown}, {ROWS} rows equal the source"), shown)
-        peaks[leg.name] = s.rss if s.ok else None
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -254,14 +227,13 @@ def _cell(led: Ledger, engine: str) -> None:
         led.failed(engine, "-", SCEN, TABLE, message(engine, "-", f"the stand does not hold the seed's {TABLE}"),
                    held if isinstance(held, str) else why)
         return
-    peaks: dict[str, int | None] = {}
-    for leg in legs(engine):
-        _leg(led, engine, url, leg, want, peaks)
+    for leg in LEGS:
+        _leg(led, engine, url, leg, want)
 
 
 def verify_memory_within_budget(led: Ledger, engines: tuple[str, ...] = ENGINES) -> None:
-    """`wide_rows` on every engine: delivered whole, its peak RSS within the documented bound at a BUDGET_MB budget, growing with the budget by one to three copies of the rows it adds where the engine honors it, and within its bound at a SMALL_BATCH batch where the probe batch ignores the budget."""
-    led.phase(f"Memory within budget (1 MiB rows, a {BUDGET_MB} MB budget, peak RSS per engine)")
+    """`wide_rows` on every engine: delivered whole, its peak RSS within the documented bound with no tuning and with a BUDGET_MB budget."""
+    led.phase(f"Memory within budget (1 MiB rows, no tuning and a {BUDGET_MB} MB budget, peak RSS per engine)")
     run_lanes(led, [(e, lambda sub, e=e: _cell(sub, e), (e, "-", SCEN, TABLE)) for e in engines], workers=len(ENGINES))
 
 
@@ -279,43 +251,22 @@ def self_test() -> None:
     flipped = {**want, 9: (want[9][0], "0" * 32)}
     assert rows_differ(want, flipped) == "1 differing (first id 9)", "a changed byte is a row that differs"
     assert rows_differ(want, {**want, 9: (want[9][0] - 1, want[9][1])}) == "1 differing (first id 9)", "a short row differs"
-    assert row_bytes() == 1 << 20 and probe_rows() == 500, (row_bytes(), probe_rows())
+    assert row_bytes() == 1 << 20 and batch_rows() == 1, (row_bytes(), batch_rows())
     for engine in ENGINES:
-        for leg in legs(engine):
-            bound = bound_mib(engine, leg.rows)
-            assert bound > RSS_CEILING_MIB["batch"][engine], f"{engine}/{leg.name}: the bound adds the rows a batch holds to the ceiling"
-            assert not grade(engine, leg, bound * MIB), f"{engine}/{leg.name}: a peak at its bound holds"
-            assert grade(engine, leg, bound * MIB + 1) and grade(engine, leg, 1 << 40), f"{engine}/{leg.name}: a peak over its bound fails"
-            assert grade(engine, leg, None) and grade(engine, leg, 0), f"{engine}/{leg.name}: a run that gave no measurement fails"
-            text = config(engine, leg, Path("/o"))
-            assert f"    {leg.tuning}\n" in text and f"type: {engine}" in text and text.count("tuning:") == 1
-        names = [leg.name for leg in legs(engine)]
-        assert names == (["budget", "batch_size"] if engine in PROBE_FIRST else ["budget", "budget_x4"]), f"{engine}: {names}"
-    pg, ora = legs("postgres"), legs("oracle")
-    assert [leg.rows for leg in pg] == [ROWS, SMALL_BATCH] and ora[0].rows == BUDGET_MB, "a probe-first engine holds the whole table at the budget leg; a budget-honoring one holds the budget"
-    assert bound_mib("postgres", ROWS) > bound_mib("postgres", SMALL_BATCH), "the explicit small batch has a tighter bound than the probe batch"
-    for engine in ENGINES:
-        for leg in legs(engine):
-            base = next((b for b in legs(engine) if b.name == leg.outgrows), None)
-            assert (base is None) == (engine in PROBE_FIRST or leg.name == "budget"), f"{engine}/{leg.name}: only a budget-honoring engine's wide leg outgrows the budget leg"
-            if base is None:
-                assert growth_off(engine, leg, 1, 1) is None, f"{engine}/{leg.name}: a leg that outgrows none is never short"
-                continue
-            need = (leg.rows - base.rows) * row_bytes()
-            assert leg.rows == base.rows * 4 and need >= 48 * MIB, f"{engine}: the wide leg holds four times the budget leg's rows, 48 of them more"
-            base_peak = 100 * MIB
-            for grew, finding in ((need, None), (3 * need, None), (need - 1, UNSCALED), (0, UNSCALED), (3 * need + 1, OVERGROWN), (50 * need, OVERGROWN)):
-                got = growth_off(engine, leg, base_peak + grew, base_peak)
-                assert (got[0] if got else None) == finding, f"{engine}: a peak {grew} bytes above the budget leg's is graded {got}, want {finding}"
-            assert growth_off(engine, leg, None, base_peak) and growth_off(engine, leg, 200 * MIB, None), f"{engine}: a run without a measurement fails"
-            assert "gave no peak" in growth_off(engine, leg, 200 * MIB, None)[1], f"{engine}: a failed budget leg is named, not read as 0 MiB"
-    assert all("batch_size_memory_mb" in legs(e)[0].tuning for e in ("mongo", "mysql")) and "batch_size: " in legs("mssql")[1].tuning
-    assert default_budget() != BUDGET_MB, "the budget is not rivet's own default, so only the key can have set it"
+        bound = bound_mib(engine)
+        assert bound == RSS_CEILING_MIB["batch"][engine] + COPIES, f"{engine}: the bound adds the rows a batch holds to the ceiling"
+        assert not grade(engine, bound * MIB), f"{engine}: a peak at its bound holds"
+        assert grade(engine, bound * MIB + 1) and grade(engine, 1 << 40), f"{engine}: a peak over its bound fails"
+        assert grade(engine, None) and grade(engine, 0), f"{engine}: a run that gave no measurement fails"
+        plain, budget = (config(engine, leg, Path("/o")) for leg in LEGS)
+        assert f"type: {engine}" in plain and "tuning:" not in plain
+        assert budget.count("tuning:") == 1 and f"    batch_size_memory_mb: {BUDGET_MB}\n" in budget
+    assert BUDGET_MB > default_budget(), "the budget is past rivet's own default, so a batch held up to it is seen"
     assert message("mysql", "budget", "x") == "memory_within_budget[mysql/budget]: x"
     assert re.search(KEYS, message("mongo", "budget", OVER)) and not re.search(KEYS, f"flat-rss[mongo/batch]: {SCEN}")
     assert delivery_sql("postgres") == "SELECT CAST(id AS BIGINT), octet_length(CAST(payload AS BLOB)), md5(payload) FROM {parts}"
     assert delivery_sql("mongo").count("document") == 2 and "_id" in delivery_sql("mongo")
-    print(f"memory_within_budget self-test: ok ({ROWS} rows of {row_bytes()} bytes, budget {BUDGET_MB} MB, batch {SMALL_BATCH})")
+    print(f"memory_within_budget self-test: ok ({ROWS} rows of {row_bytes()} bytes, budget {BUDGET_MB} MB)")
 
 
 if __name__ == "__main__":

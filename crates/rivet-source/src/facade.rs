@@ -17,7 +17,9 @@ pub mod source {
         value_within_ceiling, verify_wire_columns, warn_if_tls_disabled,
     };
     pub mod batch_controller {
-        pub use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
+        pub use crate::source::batch_controller::{
+            AdaptiveBatchController, CapRule, FirstBatch, Held, fill_a_batch,
+        };
     }
     pub mod catalog {
         pub use crate::source::catalog::{

@@ -41,7 +41,7 @@ use mysql::{Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
 
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
-use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
@@ -953,31 +953,32 @@ fn mysql_run_export(
             "no result set".to_string(),
         ))
     })?;
-    let mut row_buf: Vec<mysql::Row> = Vec::with_capacity(ctl.target());
+    let mut held = Held::default();
     let mut total_rows: usize = 0;
     let max_value_bytes = tuning.max_value_bytes();
 
     for row_result in row_set {
         let row = row_result.map_err(&wrap_timeout)?;
-        row_buf.push(row);
-
-        if row_buf.len() >= ctl.target() {
-            total_rows += row_buf.len();
+        let bytes = arrow_convert::row_bytes(&row);
+        if held.takes(row, bytes, ctl.target()) {
+            total_rows += held.rows().len();
             let batch =
-                rows_to_record_batch_typed(&schema, &arrow_types, &row_buf, max_value_bytes)?;
-            for (column, n) in nulled_dates(&schema, &arrow_types, &row_buf) {
+                rows_to_record_batch_typed(&schema, &arrow_types, held.rows(), max_value_bytes)?;
+            for (column, n) in nulled_dates(&schema, &arrow_types, held.rows()) {
                 sink.note_nulled(&column, n);
             }
-            row_buf.clear();
+            held.clear();
 
-            if let Some(new) = ctl.cap_from_first_batch(
+            ctl.cap_from_first_batch(
                 FirstBatch::of(&batch),
                 &CapRule::for_engine(SqlEngine::Mysql, tuning.batch_size_memory_mb),
-            ) {
-                row_buf.reserve(new);
-            }
+            );
 
             sink.on_batch(&batch)?;
+            ctl.throttle(batch.num_rows());
+            if !ctl.completes_portion(batch.num_rows()) {
+                continue;
+            }
 
             if let Some((new, under_pressure)) = ctl.after_batch(|| {
                 sample_pool
@@ -996,14 +997,14 @@ fn mysql_run_export(
             }
 
             log::info!(target: "rivet::source::mysql", "fetched {} rows so far...", total_rows);
-            ctl.throttle(batch.num_rows());
         }
     }
 
-    if !row_buf.is_empty() {
-        total_rows += row_buf.len();
-        let batch = rows_to_record_batch_typed(&schema, &arrow_types, &row_buf, max_value_bytes)?;
-        for (column, n) in nulled_dates(&schema, &arrow_types, &row_buf) {
+    if !held.rows().is_empty() {
+        total_rows += held.rows().len();
+        let batch =
+            rows_to_record_batch_typed(&schema, &arrow_types, held.rows(), max_value_bytes)?;
+        for (column, n) in nulled_dates(&schema, &arrow_types, held.rows()) {
             sink.note_nulled(&column, n);
         }
         sink.on_batch(&batch)?;

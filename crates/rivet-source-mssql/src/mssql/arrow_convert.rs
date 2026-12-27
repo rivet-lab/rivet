@@ -1184,6 +1184,22 @@ fn rescale_i128(value: i128, from_scale: u8, to_scale: u8) -> Result<i128> {
     }
 }
 
+/// The bytes `row` holds: its cells and the text or binary data of each.
+pub(super) fn row_bytes(row: &tiberius::Row) -> usize {
+    row.cells()
+        .map(|(_, cell)| {
+            let data = if let tiberius::ColumnData::String(Some(text)) = cell {
+                text.len()
+            } else if let tiberius::ColumnData::Binary(Some(data)) = cell {
+                data.len()
+            } else {
+                0
+            };
+            size_of::<tiberius::ColumnData<'_>>() + data
+        })
+        .sum()
+}
+
 /// Build a full `RecordBatch` from collected rows.
 pub(super) fn mssql_rows_to_record_batch(
     schema: &SchemaRef,
@@ -1537,6 +1553,31 @@ mod tests {
             row("h\u{e9}llo", ColumnData::I32(Some(42))),
             row("", ColumnData::I32(None)),
         ]
+    }
+
+    /// A row's bytes grow by its text and binary data, and by nothing for a NULL.
+    #[test]
+    fn a_row_is_as_large_as_its_cells_and_their_data() {
+        let of = |text: Option<&'static str>, data: Option<&'static [u8]>| {
+            row_bytes(
+                &Row::builder()
+                    .column(
+                        "s",
+                        ColumnType::NVarchar,
+                        ColumnData::String(text.map(Into::into)),
+                    )
+                    .column(
+                        "b",
+                        ColumnType::BigVarBin,
+                        ColumnData::Binary(data.map(Into::into)),
+                    )
+                    .build(),
+            )
+        };
+        let cells = 2 * size_of::<ColumnData<'_>>();
+        assert_eq!(of(None, None), cells);
+        assert_eq!(of(Some("four"), None), cells + 4);
+        assert_eq!(of(Some("four"), Some(&[1, 2, 3])), cells + 7);
     }
 
     fn text_schema() -> SchemaRef {

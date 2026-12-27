@@ -48,7 +48,7 @@ def key_forms() -> tuple[str, ...]:
     lines = [cloud_legs.ledger_message(prop, tier, "CAUSE", []) for prop in cloud_legs.PROPS for tier in cloud_legs.TIERS]
     lines += [nsn.failure_message(engine, "CAUSE", [], scenario, tier) for engine in SOURCE_ENGINES
               for scenario in (nsn.SCENARIO, nsn_cdc.SCENARIO, nsn_load.SCENARIO, nsn_load.CLOUD_SCENARIO) for tier in ("", "smoke", "full")]
-    lines += [memory_within_budget.message(e, leg.name, memory_within_budget.OVER) for e in memory_within_budget.ENGINES for leg in memory_within_budget.legs(e)]
+    lines += [memory_within_budget.message(e, leg.name, memory_within_budget.OVER) for e in memory_within_budget.ENGINES for leg in memory_within_budget.LEGS]
     return tuple(lines)
 
 
@@ -878,7 +878,7 @@ def _memory_entries_hold_the_stage_messages() -> None:
     from . import memory_within_budget as m
 
     kept = [k for e in KNOWN_RED for k in (e.key, *e.alt) if k.text.startswith(f"{m.SCEN}[")]
-    legs = [(e, leg.name) for e in m.ENGINES for leg in m.legs(e)]
+    legs = [(e, leg.name) for e in m.ENGINES for leg in m.LEGS]
     printed = {m.message(e, leg, m.OVER) for e, leg in legs}
     assert all(any(holds(RedKey.parse(p), k) for p in printed) for k in kept), f"the ledger holds a key the stage does not print: {kept}"
     day = _dt.date(2026, 12, 8)

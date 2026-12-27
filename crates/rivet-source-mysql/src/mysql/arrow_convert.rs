@@ -364,6 +364,20 @@ pub(super) fn nulled_dates(
     out
 }
 
+/// The bytes `row` holds: its cells and the text or binary data of each.
+pub(super) fn row_bytes(row: &mysql::Row) -> usize {
+    (0..row.len())
+        .map(|i| {
+            let data = if let Some(mysql::Value::Bytes(data)) = row.as_ref(i) {
+                data.len()
+            } else {
+                0
+            };
+            size_of::<mysql::Value>() + data
+        })
+        .sum()
+}
+
 pub(super) fn rows_to_record_batch_typed(
     schema: &SchemaRef,
     arrow_types: &[DataType],
@@ -3056,6 +3070,23 @@ mod roast_mysql_bit_decode_tests {
             .downcast_ref::<BooleanArray>()
             .expect("Boolean");
         Ok((!a.is_null(0)).then(|| a.value(0)))
+    }
+
+    /// A row's bytes grow by its text and binary data, and by nothing for a NULL or a number.
+    #[test]
+    fn a_row_is_as_large_as_its_cells_and_their_data() {
+        let columns: Arc<[mysql::Column]> = Arc::from(vec![
+            mysql::Column::new(ColumnType::MYSQL_TYPE_VAR_STRING),
+            mysql::Column::new(ColumnType::MYSQL_TYPE_LONGLONG),
+        ]);
+        let of = |text: Value| {
+            crate::mysql::arrow_convert::row_bytes(&mysql_common::row::new_row(
+                vec![text, Value::Int(7)],
+                columns.clone(),
+            ))
+        };
+        assert_eq!(of(Value::NULL), 2 * size_of::<Value>());
+        assert_eq!(of(Value::Bytes(vec![0; 9])), 2 * size_of::<Value>() + 9);
     }
 
     /// A DATETIME under a text target prints as the one batch text in the Arrow column and in the value-checksum source.

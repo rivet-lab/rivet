@@ -35,7 +35,7 @@ use proxy::{detect_mssql_proxy_kind, warn_proxy_kind};
 
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
-use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
@@ -995,7 +995,7 @@ impl Source for MssqlSource {
             })?;
 
             let mut columns: Vec<tiberius::Column> = Vec::new();
-            let mut buf: Vec<tiberius::Row> = Vec::with_capacity(ctl.target());
+            let mut held = Held::default();
             let mut schema: Option<SchemaRef> = None;
             let max_value_bytes = request.tuning.max_value_bytes();
 
@@ -1030,39 +1030,33 @@ impl Source for MssqlSource {
                     }
                     QueryItem::Metadata(_) => {}
                     QueryItem::Row(row) => {
-                        buf.push(row);
-                        if buf.len() >= ctl.target() {
+                        let bytes = arrow_convert::row_bytes(&row);
+                        if held.takes(row, bytes, ctl.target()) {
                             let first = emit_mssql_batch(
                                 &columns,
                                 &overrides,
                                 catalog_hints.as_deref(),
                                 &mut schema,
-                                &buf,
+                                held.rows(),
                                 sink,
                                 max_value_bytes,
                             )?;
-                            let n = buf.len();
-                            buf.clear();
-                            if let Some(new) = cap_first_batch(
-                                &mut ctl,
-                                first,
-                                request.tuning.batch_size_memory_mb,
-                            ) {
-                                buf.reserve(new);
-                            }
+                            let n = held.rows().len();
+                            held.clear();
+                            cap_first_batch(&mut ctl, first, request.tuning.batch_size_memory_mb);
                             ctl.after_batch(|| None);
                             ctl.throttle(n);
                         }
                     }
                 }
             }
-            if !buf.is_empty() || schema.is_none() {
+            if !held.rows().is_empty() || schema.is_none() {
                 emit_mssql_batch(
                     &columns,
                     &overrides,
                     catalog_hints.as_deref(),
                     &mut schema,
-                    &buf,
+                    held.rows(),
                     sink,
                     max_value_bytes,
                 )?;

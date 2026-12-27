@@ -94,6 +94,56 @@ fn rows_in(bytes: usize, row_bytes: usize, floor: usize) -> Option<usize> {
     Some(bytes.checked_div(row_bytes)?.max(floor))
 }
 
+/// The most bytes of source rows one batch is built from, however many rows the server was asked for.
+const MAX_HELD_BYTES: usize = BYTES_PER_MB;
+
+/// Whether `bytes` of source rows are enough for one batch.
+pub fn fill_a_batch(bytes: usize) -> bool {
+    !seeded!("wide-rows-after-narrow-ones-held-whole", true, false)
+        && bytes
+            >= seeded!(
+                "batch-held-up-to-the-whole-budget",
+                DEFAULT_BATCH_TARGET_MB * BYTES_PER_MB,
+                MAX_HELD_BYTES
+            )
+}
+
+/// The rows received and not turned into a batch yet, and their bytes.
+pub struct Held<R> {
+    rows: Vec<R>,
+    bytes: usize,
+}
+
+impl<R> Default for Held<R> {
+    /// No rows yet.
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            bytes: 0,
+        }
+    }
+}
+
+impl<R> Held<R> {
+    /// Takes in `row` of `bytes` and says whether the rows held are a batch: they fill the bytes, or are `most` rows.
+    pub fn takes(&mut self, row: R, bytes: usize, most: usize) -> bool {
+        self.bytes += bytes;
+        self.rows.push(row);
+        self.rows.len() >= most || fill_a_batch(self.bytes)
+    }
+
+    /// The rows held.
+    pub fn rows(&self) -> &[R] {
+        &self.rows
+    }
+
+    /// Lets the rows held go and keeps their room for the next ones.
+    pub fn clear(&mut self) {
+        self.bytes = 0;
+        self.rows.clear();
+    }
+}
+
 /// Owns the batch-size state machine shared by all engine export loops.
 pub struct AdaptiveBatchController {
     effective: usize,
@@ -102,6 +152,7 @@ pub struct AdaptiveBatchController {
     adaptive: bool,
     throttle_ms: u64,
     batch_count: usize,
+    portion_rows: usize,
     last_pressure: Option<u64>,
     cap_applied: bool,
 }
@@ -118,6 +169,7 @@ impl AdaptiveBatchController {
             adaptive: tuning.adaptive,
             throttle_ms: tuning.throttle_ms,
             batch_count: 0,
+            portion_rows: 0,
             last_pressure: None,
             cap_applied: false,
         }
@@ -185,7 +237,17 @@ impl AdaptiveBatchController {
         }
     }
 
-    /// Call after emitting each batch.
+    /// Counts `rows` of a stream that has no portions of its own and says whether they complete one of `target` rows.
+    pub fn completes_portion(&mut self, rows: usize) -> bool {
+        self.portion_rows += rows;
+        let complete = self.portion_rows >= self.effective;
+        if complete {
+            self.portion_rows = 0;
+        }
+        complete
+    }
+
+    /// Call after each portion.
     pub fn after_batch(&mut self, sample: impl FnOnce() -> Option<u64>) -> Option<(usize, bool)> {
         self.batch_count += 1;
         if !self.adaptive || !self.batch_count.is_multiple_of(ADAPTIVE_SAMPLE_INTERVAL) {
@@ -496,6 +558,42 @@ mod tests {
     fn throttle_zero_or_empty_never_sleeps() {
         assert_eq!(throttle_sleep_us(0, 10_000, 10_000), 0);
         assert_eq!(throttle_sleep_us(50, 0, 10_000), 0);
+    }
+
+    /// How many rows a batch holds when rows of `bytes` each arrive and at most `most` are taken.
+    fn rows_of_a_batch(bytes: usize, most: usize) -> usize {
+        let mut held = Held::default();
+        (1..=20_000).find(|_| held.takes((), bytes, most)).unwrap()
+    }
+
+    #[test]
+    fn a_batch_is_one_megabyte_of_rows_or_the_rows_asked_for() {
+        assert_eq!(rows_of_a_batch(1_024, 10_000), 1_024);
+        assert_eq!(rows_of_a_batch(1_025, 10_000), 1_024);
+        assert_eq!(rows_of_a_batch(10, 10_000), 10_000);
+        assert_eq!(rows_of_a_batch(5 * BYTES_PER_MB, 10_000), 1);
+    }
+
+    #[test]
+    fn a_wide_row_after_narrow_ones_ends_the_batch_and_the_next_one_starts_empty() {
+        let mut held = Held::default();
+        assert!(!held.takes('a', 1, 10));
+        assert!(held.takes('b', MAX_HELD_BYTES, 10));
+        assert_eq!(held.rows(), ['a', 'b']);
+        held.clear();
+        assert!(held.rows().is_empty());
+        assert!(!held.takes('c', MAX_HELD_BYTES - 1, 10));
+        assert_eq!(held.rows(), ['c']);
+    }
+
+    #[test]
+    fn a_stream_completes_a_portion_every_target_rows() {
+        let mut c = AdaptiveBatchController::new(&tuning(true, 0), 100);
+        let complete: Vec<bool> = [60, 39, 1, 99, 250, 100]
+            .into_iter()
+            .map(|rows| c.completes_portion(rows))
+            .collect();
+        assert_eq!(complete, [false, false, true, false, true, true]);
     }
 
     #[test]

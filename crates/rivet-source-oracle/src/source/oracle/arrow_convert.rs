@@ -848,6 +848,48 @@ fn build_column(
     })
 }
 
+/// The columns of a read whose cells hold data of any length: text, and binary.
+pub(super) struct LongCells {
+    text: Vec<usize>,
+    binary: Vec<usize>,
+}
+
+impl LongCells {
+    /// Those among `metas`, the columns the server described.
+    pub(super) fn of(metas: &[Metadata]) -> Self {
+        let at = |kinds: [OraKind; 2]| {
+            (0..)
+                .zip(metas)
+                .filter(|(_, meta)| kinds.contains(&OraKind::of(meta)))
+                .map(|(i, _)| i)
+                .collect()
+        };
+        Self {
+            text: at([OraKind::Text, OraKind::Clob]),
+            binary: at([OraKind::Raw, OraKind::Blob]),
+        }
+    }
+
+    /// The bytes `row` holds: its cells and the text or binary data of each.
+    pub(super) fn row_bytes(&self, row: &Row) -> usize {
+        let text = |i: &usize| {
+            row.get::<Option<&str>>(*i)
+                .ok()
+                .flatten()
+                .map_or(0, str::len)
+        };
+        let binary = |i: &usize| {
+            row.get::<Option<&[u8]>>(*i)
+                .ok()
+                .flatten()
+                .map_or(0, <[u8]>::len)
+        };
+        row.columns().len() * size_of::<Option<OracleNumber>>()
+            + self.text.iter().map(text).sum::<usize>()
+            + self.binary.iter().map(binary).sum::<usize>()
+    }
+}
+
 /// A record batch for `rows` against the already-built `schema`.
 pub(super) fn rows_to_batch(
     rows: &[Row],

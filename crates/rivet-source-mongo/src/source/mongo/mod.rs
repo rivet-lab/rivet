@@ -18,6 +18,7 @@ use tokio::runtime::Runtime;
 
 use crate::config::{MongoConfig, MongoJsonMode, MongoReadConcern, SourceType, TlsConfig};
 use crate::error::{ConnectCause, Result, Said};
+use crate::source::batch_controller::fill_a_batch;
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::{BatchSink, CursorEdge, ExportRequest, Source};
@@ -35,16 +36,6 @@ mod interface;
 mod preflight;
 pub use interface::MongoEngine;
 pub(crate) mod id_types;
-
-/// The byte budget at which a document batch flushes.
-fn mongo_batch_byte_cap(batch_size_memory_mb: Option<usize>) -> usize {
-    const DEFAULT: usize = 256 * 1024 * 1024;
-    const MAX: usize = 1024 * 1024 * 1024;
-    batch_size_memory_mb
-        .map(|mb| mb.min(MAX / (1024 * 1024)) * 1024 * 1024)
-        .filter(|&b| b > 0)
-        .unwrap_or(DEFAULT)
-}
 
 /// Map rivet's [`TlsConfig`] onto the mongodb driver's `Tls`, mirroring the SQL engines' posture.
 fn tls_to_mongo(cfg: &TlsConfig) -> mongodb::options::Tls {
@@ -958,7 +949,6 @@ impl Source for MongoSource {
             sets_no_cursor_timeout(self.no_cursor_timeout, self.started_as.get(coll_name));
         let id_range = self.id_range.clone();
         let batch_rows = request.tuning.effective_batch_size(Some(&schema)).max(1);
-        let batch_byte_cap = mongo_batch_byte_cap(request.tuning.batch_size_memory_mb);
 
         let (page_limit, past, order) = paged_as(request.page_limit, request.edge);
         let after_id: Option<Bson> =
@@ -1024,7 +1014,7 @@ impl Source for MongoSource {
                 }
                 in_batch += 1;
                 total += 1;
-                if in_batch >= batch_rows || batch_bytes >= batch_byte_cap {
+                if in_batch >= batch_rows || fill_a_batch(batch_bytes) {
                     flush(&schema, &mut ids, &mut docs, sink)?;
                     in_batch = 0;
                     batch_bytes = 0;
@@ -1402,28 +1392,7 @@ mod tests {
             "a view has no UUID and is the same view"
         );
     }
-    use crate::source::mongo;
     use mongodb::bson::oid::ObjectId;
-
-    #[test]
-    fn batch_byte_cap_is_exact_mib() {
-        assert_eq!(mongo::mongo_batch_byte_cap(Some(10)), 10 * 1024 * 1024);
-        assert_eq!(mongo::mongo_batch_byte_cap(None), 256 * 1024 * 1024);
-        assert_eq!(mongo::mongo_batch_byte_cap(Some(0)), 256 * 1024 * 1024);
-    }
-
-    #[test]
-    fn batch_byte_cap_is_clamped_below_the_i32_offset_ceiling() {
-        let ceiling = usize::try_from(i32::MAX).unwrap();
-        for mb in [2048usize, 4096, 65_536, usize::MAX / (1024 * 1024)] {
-            let cap = mongo::mongo_batch_byte_cap(Some(mb));
-            assert!(
-                cap < ceiling,
-                "batch_size_memory_mb={mb} yields cap {cap} >= i32::MAX ({ceiling}) — would overflow the Utf8 offset builder"
-            );
-        }
-        assert_eq!(mongo::mongo_batch_byte_cap(Some(256)), 256 * 1024 * 1024);
-    }
 
     #[test]
     fn nan_id_detected_for_double_and_decimal128() {
@@ -1549,17 +1518,6 @@ mod tests {
             tls_to_mongo(&cfg(TlsMode::Disable, None)),
             Tls::Disabled
         ));
-    }
-
-    #[test]
-    fn roast_default_batch_byte_cap_is_bounded_not_unlimited() {
-        let cap = mongo_batch_byte_cap(None);
-        assert!(
-            cap > 0 && cap < usize::try_from(i32::MAX).unwrap(),
-            "cap must be finite + sub-2GiB"
-        );
-        assert_eq!(mongo_batch_byte_cap(Some(64)), 64 * 1024 * 1024);
-        assert_eq!(mongo_batch_byte_cap(Some(0)), mongo_batch_byte_cap(None));
     }
 
     #[test]
