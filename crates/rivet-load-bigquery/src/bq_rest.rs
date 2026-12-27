@@ -346,7 +346,7 @@ impl BigQueryApi {
             .map_err(|e| {
                 crate::unreachable::describe_http_error(
                     &self.endpoint,
-                    crate::unreachable::Surface::BigQueryApi,
+                    crate::error::Surface::BigQueryApi,
                     e,
                 )
             })

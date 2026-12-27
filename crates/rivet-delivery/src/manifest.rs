@@ -124,6 +124,16 @@ pub struct ColumnFill {
     pub value: crate::types::FillValue,
 }
 
+/// A column the source renamed: the rows delivered before hold its values under the old name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnRename {
+    pub from: String,
+    pub to: String,
+    /// How many parts of this manifest, from the first, were written before the rename and still hold `from`; absent when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts_before: Option<usize>,
+}
+
 /// Public, stable JSON shape for the run manifest, one per `run_id` per export.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunManifest {
@@ -163,6 +173,9 @@ pub struct RunManifest {
     /// Columns whose value in every row older than the column is known, though the log has no change for those rows; absent when none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filled_columns: Option<Vec<ColumnFill>>,
+    /// The columns the source renamed since the run before, in the order to rename them in; absent when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed_columns: Option<Vec<ColumnRename>>,
     /// What this run's `_rivet_row_hash` column covers and how it was rendered, so a reader can refuse a hash it cannot compare.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row_hash: Option<crate::enrich::RowHashContract>,
@@ -311,6 +324,7 @@ impl RunManifest {
             checksum_key_column: None,
             nulled_cells: None,
             filled_columns: None,
+            renamed_columns: None,
             row_hash: None,
             split_window: None,
         }
@@ -478,6 +492,7 @@ mod tests {
             checksum_key_column: None,
             nulled_cells: None,
             filled_columns: None,
+            renamed_columns: None,
         }
     }
 

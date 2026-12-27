@@ -12,6 +12,7 @@ pub(crate) mod chunked;
 #[doc(hidden)]
 pub use chunked::run_lease_key;
 mod cli;
+mod column_moves;
 pub(crate) mod commit;
 mod dead_parts;
 mod finalize;
@@ -47,9 +48,9 @@ pub(crate) mod report;
 mod resume_decisions;
 /// The runners' names for the retry classifier in `error` and the backoff in `tuning`.
 pub(crate) mod retry {
+    pub(crate) use crate::error::retry::is_transient;
     pub(crate) use crate::error::retry::{Attempt, should_retry};
     pub use crate::error::retry::{RetryClass, classify_error};
-    pub(crate) use crate::error::retry::{is_address_dead, is_transient};
     pub(crate) use crate::tuning::retry_backoff_ms;
 }
 pub(crate) mod run;
@@ -89,7 +90,6 @@ pub(crate) use job::run_export_job_with_chunk_source;
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use retry::is_transient;
-pub(crate) use single::attach_connect_hint;
 
 #[doc(hidden)]
 pub mod for_tests {

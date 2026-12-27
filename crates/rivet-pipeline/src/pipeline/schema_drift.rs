@@ -113,9 +113,13 @@ pub(super) fn check_from_cdc_mappings(
         policy,
         &mut RunSummary::default(),
     )?;
-    let fills = |held: &[SchemaColumn]| -> Vec<_> { held.iter().map(|c| c.fill.clone()).collect() };
+    let beside_type = |held: &[SchemaColumn]| -> Vec<_> {
+        held.iter()
+            .map(|c| (c.fill.clone(), c.mark.clone()))
+            .collect()
+    };
     if let Some(held) = pending.effective(state, key)?
-        && fills(&held) != fills(columns)
+        && beside_type(&held) != beside_type(columns)
     {
         pending.set(key, columns.to_vec());
     }
@@ -260,6 +264,7 @@ fn migrate_upgrade_labels(
             name: m.column_name.clone(),
             data_type: format!("{:?}", field.data_type()),
             fill: held.as_ref().and_then(|held| held.fill.clone()),
+            mark: held.as_ref().and_then(|held| held.mark.clone()),
         };
         log::info!(
             "schema drift: column '{}' ({}) is now delivered as {}; the baseline \
@@ -407,6 +412,7 @@ mod tests {
             name: name.into(),
             data_type: ty.into(),
             fill: None,
+            mark: None,
         }
     }
     fn summary() -> RunSummary {

@@ -606,6 +606,7 @@ fn spec_of(
         note: c.target_note,
         cast_sql: c.cast_sql,
         fill: None,
+        read_from: None,
     })
 }
 
@@ -780,7 +781,7 @@ pub fn file_name<'a>(renames: &'a [Rename], column: &'a str) -> &'a str {
 }
 
 /// `name` with its Cyrillic look-alikes made Latin, or unchanged when no fold applies.
-fn folded(name: &str) -> String {
+pub(crate) fn folded(name: &str) -> String {
     crate::load::latin_fold(name).unwrap_or_else(|| name.to_string())
 }
 

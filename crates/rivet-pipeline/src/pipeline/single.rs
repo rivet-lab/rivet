@@ -2,7 +2,6 @@
 
 use std::time::Duration;
 
-use crate::config::capability::EngineCapabilities as _;
 use crate::error::Result;
 use crate::journal::RunEvent;
 use crate::pipeline::BatchRunner;
@@ -104,7 +103,7 @@ pub(crate) fn run_with_reconnect(
                     last_err = Some(e);
                     continue;
                 }
-                return Err(attach_connect_hint(e, &plan.source));
+                return Err(e);
             }
         };
 
@@ -388,26 +387,9 @@ pub(super) fn commit_incremental_cursor(
     Ok(())
 }
 
-/// True for connect errors that will NEVER recover on their own.
-pub(crate) fn attach_connect_hint(
-    e: anyhow::Error,
-    source: &crate::config::SourceConfig,
-) -> anyhow::Error {
-    let category = crate::error::categorize_source_error(&e);
-    let hints = source.source_type.connect_hints();
-    match crate::error::source_error_hint(category, &e, hints) {
-        Some(hint) => e.context(format!("{category} — {hint}")),
-        None => e,
-    }
-}
-
+/// Whether `e` is a connect to an address that nothing answers.
 fn is_port_closed(e: &anyhow::Error) -> bool {
-    use crate::error::UnreachableKind::{Refused, Unresolvable};
-    crate::pipeline::retry::is_address_dead(e)
-        || matches!(
-            crate::error::unreachable_marker_kind(e),
-            Some(Unresolvable | Refused)
-        )
+    crate::error::connect_failure(e).is_some_and(crate::error::ConnectFailed::is_dead_address)
 }
 
 #[cfg(test)]
@@ -588,17 +570,14 @@ mod tests {
     /// The CONNECT decisions, which `is_port_closed`'s own test does not reach.
     #[test]
     fn a_dead_endpoint_bails_on_the_first_attempt_and_a_blip_still_retries() {
-        let dead = crate::test_stub::socket_failed(
-            std::io::ErrorKind::ConnectionRefused,
-            "connection refused",
-        );
+        let dead = connect_failed(std::io::ErrorKind::ConnectionRefused);
 
         assert!(
             should_fail_fast_on_connect(0, &dead),
             "nothing is listening — the ~14s of escalating backoff buys the same error"
         );
         assert!(
-            !should_fail_fast_on_connect(0, &transient_err()),
+            !should_fail_fast_on_connect(0, &connect_failed(std::io::ErrorKind::ConnectionReset)),
             "a RESET mid-handshake recovers; failing fast on it turns a blip into a failed run"
         );
         assert!(
@@ -690,30 +669,23 @@ mod tests {
         assert!(matches!(d, ExportRetry::BailOriginal), "got: {d:?}");
     }
 
+    /// A dead address is a closed port or a host that does not resolve; a cut or silent connection, and a refused connect that is no dial, are not.
     #[test]
     fn is_port_closed_fast_bails_dead_endpoints_not_transient_blips() {
         use std::io::ErrorKind as K;
-        let failed = |kind| crate::test_stub::socket_failed(kind, "x");
-        for dead in [
-            K::ConnectionRefused,
-            K::HostUnreachable,
-            K::NetworkUnreachable,
-        ] {
-            assert!(is_port_closed(&failed(dead)), "{dead:?}");
+        assert!(is_port_closed(&connect_failed(K::ConnectionRefused)));
+        assert!(is_port_closed(&connect_failed(K::Other)));
+        for blip in [K::ConnectionReset, K::BrokenPipe, K::TimedOut] {
+            assert!(!is_port_closed(&connect_failed(blip)), "{blip:?}");
         }
-        let unresolved = crate::unreachable::describe_unreachable(
-            "postgresql://rivet-no-such-host.invalid:5432/db",
-            crate::unreachable::Surface::Source,
-            failed(K::Other),
-        );
-        assert!(is_port_closed(&unresolved), "{unresolved:#}");
-        for blip in [K::ConnectionReset, K::BrokenPipe, K::Other] {
-            assert!(!is_port_closed(&failed(blip)), "{blip:?}");
-        }
-        assert!(
-            !is_port_closed(&test_anyhow!("Connection refused (os error 61)")),
-            "the type of the error, not its words, says nothing listens"
-        );
+        let undialled = crate::test_stub::socket_failed(K::ConnectionRefused, "x");
+        assert!(!is_port_closed(&undialled));
+    }
+
+    /// The failed dial of a host that does not resolve whose socket ended with `kind`.
+    fn connect_failed(kind: std::io::ErrorKind) -> anyhow::Error {
+        let url = "postgresql://rivet-no-such-host.invalid:5432/db";
+        rivet_core::facade::unreachable::dial_failed(url, kind).context("outer")
     }
 
     #[test]

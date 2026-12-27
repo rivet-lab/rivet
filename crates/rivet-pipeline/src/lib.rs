@@ -33,7 +33,7 @@ pub(crate) use rivet_core::facade::{
     error, http, redact, resource, scalar, secret, sql, test_hook, types, workers,
 };
 #[cfg(test)]
-pub(crate) use rivet_core::facade::{skip_log, test_arrow, test_budget, test_num, unreachable};
+pub(crate) use rivet_core::facade::{skip_log, test_arrow, test_budget, test_num};
 pub(crate) use rivet_delivery::facade::{destination, format, manifest};
 pub(crate) use rivet_env::facade::host_env;
 pub(crate) use rivet_load::facade::load;

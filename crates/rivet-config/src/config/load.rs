@@ -167,6 +167,23 @@ impl LoadTargetKind {
             LoadTargetKind::Clickhouse => true,
         }
     }
+
+    /// Whether `rivet load` gives a column of the loaded tables the name the source renamed it to.
+    pub fn renames_a_column(self) -> bool {
+        match self {
+            LoadTargetKind::Snowflake => false,
+            LoadTargetKind::Bigquery | LoadTargetKind::Clickhouse => true,
+        }
+    }
+
+    /// Whether `rivet load` stops by itself at a column whose type `was` and is `now`, both as a schema baseline records them.
+    pub fn stops_at_a_retype(self, was: &str, now: &str) -> bool {
+        let stamp = |label: &str| label.starts_with("Timestamp");
+        match self {
+            LoadTargetKind::Bigquery | LoadTargetKind::Snowflake => false,
+            LoadTargetKind::Clickhouse => was != now && !(stamp(was) && stamp(now)),
+        }
+    }
 }
 
 impl TryFrom<RawLoadSection> for LoadSection {
@@ -858,6 +875,24 @@ mod tests {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         section(v).unwrap()
+    }
+
+    /// ClickHouse sees another type; the timestamps are one type to it.
+    #[test]
+    fn a_load_stops_at_a_retype_only_where_the_warehouse_type_changes() {
+        const MICROS: &str = "Timestamp(Microsecond, None)";
+        const NANOS: &str = "Timestamp(Nanosecond, None)";
+        for (was, now, stops) in [
+            ("Int32", "Int64", true),
+            ("Int32", "Int32", false),
+            (MICROS, NANOS, false),
+            (MICROS, "Utf8", true),
+            ("Utf8", MICROS, true),
+        ] {
+            let clickhouse = LoadTargetKind::Clickhouse.stops_at_a_retype(was, now);
+            assert_eq!(clickhouse, stops, "{was} to {now}");
+            assert!(!LoadTargetKind::Bigquery.stops_at_a_retype(was, now));
+        }
     }
 
     #[test]

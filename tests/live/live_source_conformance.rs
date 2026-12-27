@@ -12,7 +12,7 @@ use arrow::record_batch::RecordBatch;
 use crate::common::need::{Mongo, needs};
 use crate::common::*;
 use rivet::config::{IncrementalCursorMode, SourceType};
-use rivet::source::catalog::{Catalog, Filled};
+use rivet::source::catalog::{Catalog, ColumnMark, Filled};
 use rivet::source::cdc::ReadableColumns;
 use rivet::source::cdc::value::RivetValue;
 use rivet::source::cursor_plan::IncrementalCursorPlan;
@@ -364,6 +364,7 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
         SourceMethod::RefuseRead => refuses_the_read_it_cannot_carry(s, engine, table),
         SourceMethod::NativeColumnTypes => adds_native_types(s, way, table),
         SourceMethod::FilledWithoutAChange => names_what_the_server_fills(s, engine, table),
+        SourceMethod::ColumnMarks => marks_columns(s, engine, table),
         SourceMethod::CapturedRelations => resolves_captured_names(s, engine, table),
         SourceMethod::SchemasOf => finds_schemas(s, way, table),
     }
@@ -376,7 +377,7 @@ const LOCK_LIMIT: StatementLimits = StatementLimits {
     lock_timeout_s: 1,
 };
 
-/// The columns of a table another session holds locked are refused at the lock limit, and those of a free table are read under it.
+/// The columns of a table another session holds locked are refused at the lock limit, and those of a free table are read under it; the length of the wait is not asked of SQL Server, whose own timer can run several times too fast, but the limit its session holds is.
 fn stops_at_the_lock_limit(s: &mut Noted, engine: SqlEngine) {
     let columns = format!(
         "id {} PRIMARY KEY, payload INT NOT NULL",
@@ -390,9 +391,28 @@ fn stops_at_the_lock_limit(s: &mut Noted, engine: SqlEngine) {
     assert_eq!(described(s).unwrap().len(), 2);
     if let Some(_held) = crate::live_stop_class::locked_against_readers(engine, &table) {
         let started = std::time::Instant::now();
-        described(s).expect_err("the table is locked");
+        let refused = described(s).expect_err("the table is locked");
         let waited = started.elapsed().as_millis();
-        assert!((500..15_000).contains(&waited), "waited {waited} ms");
+        let refused = format!("{refused:#}");
+        assert!(refused.contains(lock_timeout_error(engine)), "{refused}");
+        assert!(waited < 15_000, "waited {waited} ms");
+        if matches!(engine, SqlEngine::Mssql) {
+            let set = s.query_scalar("SELECT @@LOCK_TIMEOUT").unwrap();
+            assert_eq!(set.as_deref(), Some("1000"), "the session's limit");
+        } else {
+            assert!(waited >= 500, "waited {waited} ms");
+        }
+    }
+}
+
+/// What the driver of `engine` says of a wait its server ended at the lock limit.
+fn lock_timeout_error(engine: SqlEngine) -> &'static str {
+    match engine {
+        SqlEngine::Pg => "canceling statement due to lock timeout",
+        SqlEngine::Mysql => "ERROR 1205",
+        SqlEngine::Mssql => "code: 1222",
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => unreachable!("a reader never waits for a lock on Oracle"),
     }
 }
 
@@ -715,6 +735,41 @@ fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
     }
 }
 
+/// The marks of a column follow it through a rename, are another's after a drop and an add, and change together only when a type change writes the rows anew.
+fn marks_columns(s: &mut Noted, engine: SqlEngine, table: &str) {
+    let mut marks = || s.catalog().column_marks(TableName::written(table)).unwrap();
+    let SqlEngine::Pg = engine else {
+        return assert_eq!(marks(), Vec::<ColumnMark>::new());
+    };
+    engine.exec(&format!("ALTER TABLE {table} ADD COLUMN w INT"));
+    let mut marked = |name: &str| marks().into_iter().find(|m| m.column == name).unwrap();
+    let was = marked("w");
+    let mut altered = |ddl: &str, name: &str| {
+        let before = marked(name);
+        engine.exec(&format!("ALTER TABLE {table} {ddl}"));
+        let now = marked(name);
+        (now.definition != before.definition, now.rows != before.rows)
+    };
+    assert_eq!(altered("ADD COLUMN other INT", "w"), (false, false));
+    assert_eq!(
+        altered("ALTER COLUMN w SET STATISTICS 9", "w"),
+        (true, false)
+    );
+    assert_eq!(
+        altered("ALTER COLUMN w TYPE INT USING w * 2", "w"),
+        (true, true)
+    );
+    assert_eq!(
+        altered("ALTER COLUMN other TYPE BIGINT", "w"),
+        (false, true)
+    );
+    engine.exec(&format!("ALTER TABLE {table} RENAME COLUMN w TO x"));
+    assert_eq!(marked("x").number, was.number);
+    engine.exec(&format!("ALTER TABLE {table} DROP COLUMN x"));
+    engine.exec(&format!("ALTER TABLE {table} ADD COLUMN x INT"));
+    assert!(marked("x").number > was.number);
+}
+
 /// The schema a bare name is found in and the server's own number of the table, none for a name that finds nothing.
 fn finds_schemas(s: &mut Noted, way: &Ways, table: &str) {
     let bare = |name: String| {
@@ -928,6 +983,10 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
                 .filled_without_a_change(TableName::written("t"), &["document".to_string()], false)
                 .unwrap(),
             Vec::<Filled>::new()
+        ),
+        SourceMethod::ColumnMarks => assert_eq!(
+            s.catalog().column_marks(TableName::written("t")).unwrap(),
+            Vec::<ColumnMark>::new()
         ),
         SourceMethod::CapturedRelations => assert_eq!(
             s.catalog().captured_relations(&["t".to_string()]).unwrap(),
@@ -1778,6 +1837,42 @@ fn source_filled_without_a_change_oracle() {
 fn source_filled_without_a_change_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_source_answers(SourceType::Mongo, SourceMethod::FilledWithoutAChange)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_column_marks_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::ColumnMarks)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_column_marks_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::ColumnMarks)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_column_marks_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::ColumnMarks)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_column_marks_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::ColumnMarks)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_column_marks_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::ColumnMarks)
 }
 
 #[test]

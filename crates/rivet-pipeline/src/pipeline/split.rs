@@ -737,6 +737,7 @@ mod tests {
             checksum_key_column: None,
             nulled_cells: None,
             filled_columns: None,
+            renamed_columns: None,
             row_hash: None,
             split_window: None,
         }
@@ -1520,6 +1521,7 @@ mod tests {
             checksum_key_column: None,
             nulled_cells: None,
             filled_columns: None,
+            renamed_columns: None,
         };
         let name = run_unique_manifest_name(run_id);
         std::fs::write(dir.join(name), serde_json::to_vec(&m).unwrap()).unwrap();
