@@ -32,6 +32,9 @@ use crate::source::postgres::td_line::{
     self, split_qualified_ident, split_top_level_commas, utf8_len,
 };
 
+/// What a PostgreSQL change stream asks of the server and the login, put before a start-up error rivet did not raise itself.
+pub(crate) const PG_CDC_HINT: &str = "if this is a permissions/setup error: PostgreSQL CDC needs wal_level=logical and a role with the REPLICATION attribute — see the 'PostgreSQL — the logical slot' section of docs/reference/cdc.md";
+
 /// How a PostgreSQL transaction buffer is named to the operator.
 pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
     crate::source::cdc::tx_buffer::TxTerms {
@@ -9106,6 +9109,13 @@ mod engine_interface_tests {
     use crate::source::postgres::column_grants;
 
     use crate::source::cdc::*;
+    use crate::source::postgres::cdc::PG_CDC_HINT;
+
+    /// The setup hint names its docs section and serves the refusal of an unreadable log.
+    #[test]
+    fn the_setup_hint_names_a_docs_section_that_exists() {
+        assert_setup_hint(PG_CDC_HINT);
+    }
 
     #[test]
     fn each_read_before_the_first_write_names_the_refused_port() {

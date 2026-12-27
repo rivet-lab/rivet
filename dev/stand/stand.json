@@ -655,7 +655,8 @@
         "mongo",
         "replicas",
         "engines",
-        "offline"
+        "offline",
+        "object-stores"
       ],
       "half": null,
       "seed_sql": null,
@@ -694,7 +695,8 @@
         "smoke-mongo",
         "replicas",
         "engines",
-        "offline"
+        "offline",
+        "object-stores"
       ],
       "half": null,
       "seed_sql": null,
@@ -728,7 +730,8 @@
         "mongo",
         "replicas",
         "engines",
-        "offline"
+        "offline",
+        "object-stores"
       ],
       "half": null,
       "seed_sql": null,
@@ -1162,7 +1165,8 @@
       "stacks": [
         "lean",
         "full",
-        "mongo"
+        "mongo",
+        "smoke-mongo"
       ],
       "half": null,
       "seed_sql": null,

@@ -5,7 +5,7 @@ naming that checkout and the one command that fixes it); a stand with nothing ru
 
 A workflow, the live-stack action and the jobs of nightly-live name a stack and call `up STACK`; no step starts a compose service by
 name. `up` starts every root-compose entry of the stack in one `compose_up` (the compose profiles come from the entries, `--wait` from
-the stack's `wait` in dev/stand/registry.yaml), then brings the stack's gate profiles up and checks them. The CI files are read by
+the stack's `wait` in dev/stand/registry.yaml), once more when a service left its first start (`UP_ATTEMPTS`), then brings the stack's gate profiles up and checks them. The CI files are read by
 `ci_steps` as an allowlist: every command of every `run:` (wrappers, heredocs, `-c` bodies, make recipes, script files and `${{ }}`
 matrix cells read) is judged, and only `compose exec|cp|logs|ps|down`, a foreground `docker run --rm`, `docker stats` and `up STACK`
 may touch a container; any other container command, a command no expansion resolves, a job `services:` block and a `docker://` or
@@ -156,7 +156,11 @@ def up(stack: str, running: Callable[[str], list[Placed]] = running_placed) -> i
     if text:
         print(text, flush=True)
         return 1
-    started = subprocess.run([sys.executable, "-m", "dev.pytools.compose_up", *args], cwd=ROOT, check=False).returncode
+    for attempt in range(1, readiness.UP_ATTEMPTS + 1):
+        started = subprocess.run([sys.executable, "-m", "dev.pytools.compose_up", *args], cwd=ROOT, check=False).returncode
+        if not started or attempt == readiness.UP_ATTEMPTS:
+            break
+        print(f"stack {stack}: attempt {attempt} of {readiness.UP_ATTEMPTS} exited {started}; starting it again", flush=True)
     if started:
         print(f"stack {stack}: `{' '.join(args)}` exited {started}", flush=True)
         return 1
@@ -230,19 +234,19 @@ def unit_cases() -> None:
 
 
 def up_cases() -> None:
-    """`up STACK` starts the stack through `dev.pytools.compose_up` with `compose_args`, then its gate profiles; a failed start or a down profile exits 1."""
+    """`up STACK` starts the stack through `dev.pytools.compose_up` with `compose_args`, then its gate profiles; a start that fails twice or a down profile exits 1."""
     ran: list[list[str]] = []
 
     def fake(cmd: list[str], **_: object) -> mock.Mock:
         """Records the command and exits as `code` says."""
         ran.append(cmd)
-        return mock.Mock(returncode=code)
+        return mock.Mock(returncode=codes[len(ran) - 1])
 
-    for code, down, want in ((0, {}, 0), (3, {}, 1), (0, {"mysql-stmt": "down"}, 1)):
+    for codes, down, want in (((0,), {}, 0), ((3, 0), {}, 0), ((3, 3), {}, 1), ((0,), {"mysql-stmt": "down"}, 1)):
         ran.clear()
         with mock.patch.object(subprocess, "run", fake), mock.patch.object(readiness, "bring_up", return_value=down), contextlib.redirect_stdout(io.StringIO()):
-            assert up("mysql-stmt", lambda project: []) == want, f"`up` exited wrongly for compose_up {code}, profiles down {down}"
-        assert ran == [[sys.executable, "-m", "dev.pytools.compose_up", *compose_args("mysql-stmt")]], f"`up` did not start the stack through compose_up: {ran}"
+            assert up("mysql-stmt", lambda project: []) == want, f"`up` exited wrongly for compose_up {codes}, profiles down {down}"
+        assert ran == [[sys.executable, "-m", "dev.pytools.compose_up", *compose_args("mysql-stmt")]] * len(codes), f"`up` did not start the stack through compose_up: {ran}"
 
 
 def foreign_cases() -> None:

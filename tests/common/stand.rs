@@ -120,6 +120,7 @@ labelled_enum! {
         SmokeMssql => "smoke-mssql",
         SmokeOracle => "smoke-oracle",
         SmokeMongo => "smoke-mongo",
+        ObjectStores => "object-stores",
     }
 }
 

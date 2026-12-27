@@ -790,6 +790,17 @@ seeds:
           - "lib:a_sqlite_url_that_leaves_the_state_beside_the_config_behind_is_refused"
       postgres-state:
         na: "a `sqlite:` state URL names a SQLite file; a PostgreSQL state is the server's"
+  - name: check-skips-a-state-left-behind
+    class: "`check` says good and `doctor` ends with the general preflight code over a `sqlite:` state URL that leaves the state beside the config behind, and `run` refuses"
+    history: "2026-12-27 - row 35 of the comparison of `check` with `run`, main 53a066e"
+    scope: state
+    engines:
+      sqlite-state:
+        switch: check-skips-a-state-left-behind
+        cells:
+          - a_sqlite_state_url_that_leaves_the_state_behind_is_refused_and_walked_out
+      postgres-state:
+        na: "a `sqlite:` state URL names a SQLite file; a PostgreSQL state lives on its server"
   - name: sqlite-writer-starved-by-a-sibling
     class: "a state write on the SQLite file is refused `database is locked` after the busy timeout because a sibling writer in the same process takes the write lock in every gap (SQLite's busy wait has no queue)"
     history: "0.32.1 D6, 2026-10-18: CI flake of a_replan_beside_another_writer_of_the_state_waits_for_it on #634 (`1 of 1000 replans failed beside 94629 writes`); measured on devbox: BEGIN IMMEDIATE refused after 15.4 s beside 530 000 writes; the forced cell is red 3/3 on main 51a1b69c"
@@ -9620,6 +9631,82 @@ seeds:
       mongo:
         na: "a document store has no chunk column and no time window"
 
+  - name: check-skips-the-refused-query
+    class: "`doctor` says good and `plan` names another code over a `query:` the source refuses, which `check` and `run` stop with"
+    history: "2026-12-27 - the live suite compared with the commands before each refused run: PostgreSQL and MySQL, a misspelled statement and an unknown column"
+    scope: source
+    switch: check-skips-the-refused-query
+    engines:
+      postgres:
+        cells:
+          - a_missing_column_exits_by_its_code_whatever_its_name_holds_postgres
+      mysql:
+        cells:
+          - a_missing_column_exits_by_its_code_whatever_its_name_holds_mysql
+      mssql:
+        cells:
+          - a_missing_column_exits_by_its_code_whatever_its_name_holds_mssql
+      oracle:
+        cells:
+          - a_missing_column_exits_by_its_code_whatever_its_name_holds_oracle
+      mongo:
+        na: "a document store takes no `query:`; its own refusal names the setting"
+
+  - name: check-skips-the-revoked-column
+    class: "`check`, `doctor` and `plan` name another code than `run` over a `query:` that reads a column the account may not SELECT under `columns_from: grants`"
+    history: "2026-12-27 - the check_equals_run matrix, MySQL grant gap"
+    scope: source
+    switch: check-skips-the-revoked-column
+    engines:
+      postgres:
+        cells:
+          - a_sealed_plan_applied_after_a_revoke_is_refused_by_code_with_the_replan_remedy_in_batch_postgres
+      mysql:
+        cells:
+          - a_sealed_plan_applied_after_a_revoke_is_refused_by_code_with_the_replan_remedy_mysql
+      mssql:
+        na: "SQL Server answers a denied column as RIVET_SOURCE_QUERY_FAILED in every command, `run` included"
+      oracle:
+        na: "Oracle grants no SELECT on a single column, so no query meets one it may not read"
+      mongo:
+        na: "a document store takes no `query:`; its own refusal names the setting"
+
+  - name: check-asks-the-grants-of-a-query
+    class: "`check --strict` refuses a readable `query:` under `columns_from: grants`, which `run --strict` delivers"
+    history: "2026-12-27 - found beside the grant gap of the check_equals_run matrix, MySQL"
+    scope: source
+    switch: check-asks-the-grants-of-a-query
+    engines:
+      mysql:
+        cells:
+          - a_plan_and_its_apply_under_the_policy_read_the_readable_columns_mysql
+      postgres:
+        na: "PostgreSQL answers an empty table list with no columns, so the report is built"
+      mssql:
+        na: "SQL Server answers an empty table list with no columns, so the report is built"
+      oracle:
+        na: "Oracle answers an empty table list with no columns, so the report is built"
+      mongo:
+        na: "a document store takes no `query:`; its own refusal names the setting"
+
+  - name: check-skips-the-keyset-ceiling
+    class: "`check`, `doctor` and `plan` say good over a parallel `keyset_incremental` export whose newest key `run` cannot read"
+    history: "2026-12-27 - the live suite compared with the commands before each refused run: PostgreSQL, a `real` key"
+    scope: source
+    switch: check-skips-the-keyset-ceiling
+    engines:
+      postgres:
+        cells:
+          - parallel_keyset_incremental_on_a_real_key_is_refused_by_name_postgres
+      mysql:
+        na: "query_scalar reads the text protocol - no key type is unreadable"
+      mssql:
+        na: "scalar_text renders every kind - no key type is unreadable"
+      oracle:
+        na: "cell_text renders every kind - no key type is unreadable"
+      mongo:
+        na: "a document store reads no newest key through SQL"
+
   - name: check-skips-the-stream-columns
     class: "`check` and `doctor` say good over a change stream whose files cannot hold the columns rivet adds"
     history: "2026-12-25 - the search for one decision written twice, run with the binary of main 00fad88: a missing `row_hash` column and a source column `__op`"
@@ -9965,7 +10052,7 @@ seeds:
       mssql:
         cells:
           - mssql_cdc_delivers_a_column_added_to_the_source
-          - "lib:a_stream_that_stops_at_a_delete_is_warned_of_by_its_columns"
+          - "lib:a_stream_that_stops_at_a_delete_is_warned_of_by_its_reason"
 
   - name: guessed-probe-type-read-as-drift
     class: "the type an earlier rivet guessed for a column of a chunked query is read as schema drift after the upgrade"
@@ -9987,13 +10074,14 @@ seeds:
         na: 'only the SQL Server wire leaves the scale of an expression out of its column metadata'
 
   - name: check-skips-the-read-refusal
-    class: "`check` and `doctor` say good over a read the engine itself refuses: a MongoDB `query:`, an Oracle cursor finer than a microsecond"
+    class: "`check` and `doctor` say good over a read the engine itself refuses: a table PostgreSQL gives no `SELECT` on, a MongoDB `query:`, an Oracle cursor finer than a microsecond"
     history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
     scope: source
     switch: check-skips-the-read-refusal
     engines:
       postgres:
-        na: "no refusal of its own over the form of a read or the type of a cursor"
+        cells:
+          - a_run_whose_select_is_revoked_fails_loudly_and_recovers_postgres
       mysql:
         na: "no refusal of its own over the form of a read or the type of a cursor"
       mssql:
@@ -10183,6 +10271,28 @@ seeds:
         na: "the describe call names the statement itself"
       mongo:
         na: "a document store has no literal column"
+
+  - name: check-skips-the-missing-bucket
+    class: "`check` and `plan` say good over a bucket that does not exist, and `run` refuses"
+    history: "2026-12-25 - found while the code table of `check_equals_run` was written, main 42de317"
+    scope: source
+    switch: check-skips-the-missing-bucket
+    engines:
+      postgres:
+        cells:
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_mssql
+      oracle:
+        cells:
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_oracle
+      mongo:
+        cells:
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_mongo
 
   - name: check-skips-the-right-to-read-the-log
     class: "check and doctor pass a change stream whose login may not read the change log, and run refuses it, on Oracle only once there is a change to mine"

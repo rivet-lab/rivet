@@ -20,6 +20,9 @@ use crate::source::cdc::{
 use crate::source::mongo::{MongoSession, document_to_json, id_to_string};
 use std::collections::HashMap;
 
+/// What a MongoDB change stream asks of the server and the login, put before a start-up error rivet did not raise itself.
+pub(crate) const MONGO_CDC_HINT: &str = "if this is a setup error: MongoDB change streams require a replica set (a single-node replica set is fine) — a standalone mongod cannot watch(); the reader needs a role that can run changeStream (readAnyDatabase / read on the db) (connect with directConnection=true to a port-mapped single-node set) — see the 'Prerequisites' section of docs/reference/mongodb.md";
+
 /// The two fixed image columns, matching the batch JSON-blob schema.
 static IMAGE_NAMES: std::sync::LazyLock<std::sync::Arc<[String]>> =
     std::sync::LazyLock::new(|| {
@@ -1171,11 +1174,7 @@ pub(crate) fn history_lost_message(server_said: &str) -> String {
 fn diagnose_stream_error(e: mongodb::error::Error) -> anyhow::Error {
     let text = e.to_string();
     if is_unauthorized(&e) {
-        return crate::source::cdc::log_unreadable(
-            "mongodb",
-            &text,
-            crate::source::cdc::MONGO_CDC_HINT,
-        );
+        return crate::source::cdc::log_unreadable("mongodb", &text, MONGO_CDC_HINT);
     }
     if names_history_lost(&text) {
         return crate::source::cdc::checkpoint_identity::log_gap(history_lost_message(&text));
@@ -1980,7 +1979,7 @@ mod error_code_tests {
             crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
             let shown = format!(
                 "{:#}",
-                crate::source::cdc::with_setup_hint(err, crate::source::cdc::MONGO_CDC_HINT)
+                crate::source::cdc::with_setup_hint(err, cdc::MONGO_CDC_HINT)
             );
             assert!(
                 shown.starts_with("mongodb cdc: the resume token"),
@@ -2171,7 +2170,14 @@ mod engine_interface_tests {
     use crate::source::cdc::*;
     use crate::source::engine_interface::EngineInterface as _;
     use crate::source::mongo::MongoEngine;
+    use crate::source::mongo::cdc::MONGO_CDC_HINT;
     use crate::source::mongo::fake_server::FakeMongo;
+
+    /// The setup hint names its docs section and serves the refusal of an unreadable log.
+    #[test]
+    fn the_setup_hint_names_a_docs_section_that_exists() {
+        assert_setup_hint(MONGO_CDC_HINT);
+    }
 
     /// A capture of a standalone server is refused by code before anything is written, with the grants policy and without it.
     #[test]

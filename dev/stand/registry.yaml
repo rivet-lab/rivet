@@ -17,6 +17,7 @@ stacks:
   mongo: {wait: true}
   cdc-scout: {wait: false}
   reader: {wait: true}
+  object-stores: {wait: true}
   cdc-soak: {wait: false}
   compat: {wait: false}
   mysql-stmt: {wait: true}

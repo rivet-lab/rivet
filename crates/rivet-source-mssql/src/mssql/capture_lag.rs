@@ -15,7 +15,7 @@ pub(super) struct Types {
     /// The columns whose two types differ.
     pub(super) behind: Vec<String>,
     /// Every column with its type in the table.
-    all: Vec<String>,
+    pub(super) all: Vec<String>,
     /// Where the value of each captured column comes from.
     pub(super) captured: Captured,
 }

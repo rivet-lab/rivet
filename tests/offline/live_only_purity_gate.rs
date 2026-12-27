@@ -117,14 +117,6 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         0,
         1,
     ),
-    // Excluded 2026-10-01; its transaction-group close moved out to `tx_buffer::close_runs`.
-    (
-        "crates/rivet-source-mssql/src/mssql/cdc.rs::fill",
-        0,
-        0,
-        1,
-        0,
-    ),
     // ── the export RUNNERS ───────────────────────────────────────────────
     // Excluded 2026-09-27 at their existing decisions (catalog-row parsing, the
     // statement-timeout arm), not grown by the exclusion; shrink as they are extracted.

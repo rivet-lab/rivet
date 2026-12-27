@@ -34,6 +34,9 @@ use crate::source::cdc::value::{RivetValue, WireLabels};
 use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, Waiting};
 use crate::source::column_grants as grants;
 
+/// What a MySQL change stream asks of the server and the login, put before a start-up error rivet did not raise itself.
+pub(crate) const MYSQL_CDC_HINT: &str = "if this is a permissions/setup error: MySQL CDC needs binlog_format=ROW plus a REPLICATION SLAVE + REPLICATION CLIENT grant (and SELECT on the table) — see the 'MySQL — the binlog grants' section of docs/reference/cdc.md";
+
 /// How a MySQL transaction buffer is named to the operator.
 pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
     crate::source::cdc::tx_buffer::TxTerms {
@@ -2204,11 +2207,7 @@ const PRIVILEGE_MISSING: u16 = 1227;
 /// The refusal for a login without the right to read the binlog; any other failure as it is.
 fn log_refusal(e: mysql::Error) -> anyhow::Error {
     if server_error_code(&e) == Some(PRIVILEGE_MISSING) {
-        crate::source::cdc::log_unreadable(
-            "mysql",
-            &e.to_string(),
-            crate::source::cdc::MYSQL_CDC_HINT,
-        )
+        crate::source::cdc::log_unreadable("mysql", &e.to_string(), MYSQL_CDC_HINT)
     } else {
         anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
     }
@@ -7703,7 +7702,14 @@ mod commit_fingerprint {
 mod engine_interface_tests {
     use crate::mysql::MysqlEngine;
     use crate::mysql::cdc;
+    use crate::mysql::cdc::MYSQL_CDC_HINT;
     use crate::source::cdc::*;
+
+    /// The setup hint names its docs section and serves the refusal of an unreadable log.
+    #[test]
+    fn the_setup_hint_names_a_docs_section_that_exists() {
+        assert_setup_hint(MYSQL_CDC_HINT);
+    }
 
     #[test]
     fn only_a_projecting_run_reads_a_denied_schema_read_as_moved_grants() {

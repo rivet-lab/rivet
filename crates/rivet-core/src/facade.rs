@@ -49,7 +49,8 @@ pub mod error {
             CONFIG_CDC_ROLLOVER_INVALID, CONFIG_CDC_SHAPE_INVALID, CONFIG_CHUNK_BY_DAYS_INVALID,
             CONFIG_CHUNK_COLUMN_NOT_INTEGER, CONFIG_CHUNK_COUNT_INVALID,
             CONFIG_COLUMN_OVERRIDE_CASE, CONFIG_COLUMN_OVERRIDE_TABLE_UNKNOWN,
-            CONFIG_CSV_COMPRESSION_UNSUPPORTED, CONFIG_CSV_LOAD_UNSUPPORTED,
+            CONFIG_COLUMN_OVERRIDE_TYPE_INVALID, CONFIG_CSV_COMPRESSION_UNSUPPORTED,
+            CONFIG_CSV_LOAD_UNSUPPORTED, CONFIG_CURSOR_COLUMN_CASE,
             CONFIG_DESTINATION_AUTH_INVALID, CONFIG_DESTINATION_ENDPOINT_UNSAFE,
             CONFIG_DESTINATION_SETTING_MISSING, CONFIG_DUPLICATE_EXPORT,
             CONFIG_EXPORT_NAME_RESERVED, CONFIG_EXPORT_SOURCE_INVALID, CONFIG_FILE_UNREADABLE,
@@ -183,8 +184,6 @@ pub mod skip_log {
     pub use crate::skip_log::skip_live;
 }
 pub mod sql {
-    #[cfg(feature = "oracle")]
-    pub use crate::sql::oracle_range_int_pred;
     pub use crate::sql::{
         FoundRelation, NamePart, TableName, aggregate_sql, alias, answers_of, bare_column_source,
         bind_marker, bounded_count_sql, count_expr, derived, first_relation, first_rows,
@@ -225,7 +224,7 @@ pub mod test_fail {
 }
 #[cfg(any(test, feature = "testkit"))]
 pub mod test_stub {
-    pub use crate::test_stub::{Listener, bind, socket_failed};
+    pub use crate::test_stub::{CLOSED_PORT, Listener, bind, socket_failed};
     pub mod http {
         pub use crate::test_stub::http::{
             SECRET_ECHO, Seen, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,

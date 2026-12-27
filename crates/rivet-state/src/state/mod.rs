@@ -374,7 +374,7 @@ impl StateStore {
         Self::open_sqlite(config_path)
     }
 
-    /// [`StateStore::open`] for a reader: a SQLite state that does not exist yet, in a directory that does, is `None` and is not created.
+    /// [`StateStore::open`] for a reader: a SQLite state that does not exist yet, in a directory that does, is `None` and is not created, unless it leaves the state beside the config behind.
     pub fn open_if_present(config_path: &str) -> Result<Option<Self>> {
         if !Self::names_a_server() {
             let path = Self::state_db_path(config_path);
@@ -385,6 +385,12 @@ impl StateStore {
                     state_dir_exists(&path)
                 )
             {
+                let beside = config_dir_of(config_path).join(STATE_DB_NAME);
+                seeded!(
+                    "check-skips-a-state-left-behind",
+                    Ok(()),
+                    refuse_a_state_left_behind(&beside, &path)
+                )?;
                 return Ok(None);
             }
         }

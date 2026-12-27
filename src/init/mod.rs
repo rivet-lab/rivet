@@ -6,7 +6,6 @@ mod catalog_replay;
 mod yaml_scaffold;
 
 use crate::config::capability::EngineCapabilities as _;
-use anyhow::OrCode as _;
 pub(crate) use artifact::{
     ChunkCandidate, CursorCandidate, CursorCandidateReason, DiscoveryArtifact, TableDiscovery,
 };
@@ -533,7 +532,9 @@ pub(crate) fn init(
         }
     };
     let yaml_scaffold::Scaffold { text, decisions } = scaffold;
-    let text = yaml_scaffold::for_source(text, engine, || pg_in_recovery(source_url, tls));
+    let text = yaml_scaffold::for_source(text, engine, || {
+        crate::source::postgres::pg_in_recovery(source_url, tls)
+    });
 
     if matches!(format, InitFormat::Yaml) {
         refuse_nothing_exportable(&decisions, snapshots.len())?;
@@ -850,20 +851,6 @@ fn introspect_single_table(
             cdc,
         })?;
     Ok((st, info))
-}
-
-/// Whether the PostgreSQL server at `source_url` answers that it is in recovery (a standby).
-fn pg_in_recovery(source_url: &str, tls: Option<&crate::config::TlsConfig>) -> bool {
-    let probe = crate::source::postgres::connect_client(source_url, tls).and_then(|mut c| {
-        Ok(c.query_one("SELECT pg_is_in_recovery()", &[])
-            .or_code(&crate::error::codes::SOURCE_QUERY_FAILED)?
-            .get::<_, bool>(0))
-    });
-    seeded!(
-        "init-bounds-a-drain-on-a-standby",
-        probe.is_err(),
-        probe.unwrap_or(false)
-    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1595,15 +1582,6 @@ mod tests {
                 .to_string()
                 + &only_chunk
         );
-    }
-
-    /// A server that does not answer is not a standby.
-    #[test]
-    fn a_server_that_does_not_answer_is_not_in_recovery() {
-        assert!(!pg_in_recovery(
-            "postgresql://rivet:rivet@127.0.0.1:1/rivet",
-            None
-        ));
     }
 
     fn schema_scaffold(infos: &[TableInfo], mode: Option<&str>) -> yaml_scaffold::Scaffold {
