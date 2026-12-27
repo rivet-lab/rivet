@@ -53,6 +53,8 @@ INIT_REFUSES = (
 
 #: The `columns:` a SQL Server cell declares after the unit refusal, by the shape of the cell's source table.
 UNIT_ENGINES = ("mssql",)
+#: The first release whose own state records those columns at nanoseconds (#1361): its state owes this build no refusal, an older one does.
+UNIT_SINCE = (0, 34, 0)
 UNIT_REMEDY = {"batch": {"updated_at": "timestamp"}, "stream": {"created_at": "timestamp_tz"}}
 UNIT_REFUSAL = re.compile(
     r"export '([^']+)': an earlier run recorded(?:(?!an earlier run recorded).)*?declare under the export's `columns:` "
@@ -66,9 +68,14 @@ def unit_remedy(returncode: int, stderr: str) -> dict[str, dict[str, str]]:
     return {name: dict(re.findall(r"`([^`:]+): (\w+)`", entries)) for name, entries in UNIT_REFUSAL.findall(stderr)}
 
 
-def unit_refusal_owed(engine: str, target: str, load_mode: str) -> bool:
-    """Whether this build must refuse an upgraded SQL Server export: its warehouse table keeps the recorded column type (BigQuery always, ClickHouse past a Full load)."""
-    return engine in UNIT_ENGINES and (target == "bigquery" or load_mode != "Full")
+def unit_recorded(engine: str, version: tuple[int, ...]) -> bool:
+    """Whether a state the release `version` wrote holds this engine's columns at the older, microsecond unit."""
+    return engine in UNIT_ENGINES and version < UNIT_SINCE
+
+
+def unit_refusal_owed(engine: str, target: str, load_mode: str, version: tuple[int, ...]) -> bool:
+    """Whether this build must refuse an SQL Server export upgraded from `version`: its warehouse table keeps the recorded column type (BigQuery always, ClickHouse past a Full load)."""
+    return unit_recorded(engine, version) and (target == "bigquery" or load_mode != "Full")
 
 
 def declare_columns(cfg_path: Path, remedy: dict[str, dict[str, str]]) -> bool:
@@ -215,7 +222,7 @@ def cell(led: Ledger, prev: Path, root: Path, engine: str, url: str, family: tup
     import yaml
 
     from . import gcp
-    from .rig_oracle import grade_load
+    from .rig_oracle import grade_load, release_version
     from ..pytools.registry import bq_tmp
 
     mode, guard, load_mode = family
@@ -269,7 +276,7 @@ def cell(led: Ledger, prev: Path, root: Path, engine: str, url: str, family: tup
                                    f"no `# {line}` here", "no init line", cause=SkipCause.DESIGN)
             cfg_path.write_text(text)
         declared: dict[str, str] = {}
-        owed = unit_refusal_owed(engine, target, load_mode)
+        owed = unit_refusal_owed(engine, target, load_mode, release_version(str(prev)))
         for binary, step in ((prev, "run"), (prev, "load"), (None, "change"), (rivet_bin(), "run"),
                              (rivet_bin(), "load")):
             if binary is None:
@@ -424,10 +431,11 @@ def _self_test() -> None:
         p, got = settle_unit(refuses, c, None)
         assert p.returncode == 5 and got == {}, "a cell that expects no refusal must see it as one"
         assert settle_unit(lambda: Proc([], 0, "", ""), c, st)[1] == {}, "a step that was not refused declares nothing"
-    owed = {(t, m): unit_refusal_owed("mssql", t, m) for t in TARGETS for m in ("Full", "Incremental")}
+    owed = {(t, m): unit_refusal_owed("mssql", t, m, (0, 33, 0)) for t in TARGETS for m in ("Full", "Incremental")}
     assert owed == {("clickhouse", "Full"): False, ("clickhouse", "Incremental"): True,
                     ("bigquery", "Full"): True, ("bigquery", "Incremental"): True}, owed
-    assert not unit_refusal_owed("postgres", "bigquery", "Incremental")
+    assert not unit_refusal_owed("postgres", "bigquery", "Incremental", (0, 33, 0))
+    assert not any(unit_refusal_owed("mssql", t, "Incremental", UNIT_SINCE) for t in TARGETS), "a state that already records nanoseconds owes no refusal"
     assert verdict_status({"failures": [], "facts": {"n": 1}})[0] == "pass"
     assert verdict_status({"failures": ["COUNT: 1 vs 2"]}) == ("fail", "COUNT: 1 vs 2")
     assert verdict_status({"skip": "no table"}) == ("skip", "no table")

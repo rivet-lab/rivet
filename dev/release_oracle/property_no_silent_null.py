@@ -1353,10 +1353,11 @@ def record(led: Ledger, engine: str, results: list[Result], tier: str = "", *, s
         led.passed(engine, "-", scenario, "-", f"{name}: {len(graded)} {what}; " + ", ".join(f"{v} {n}" for v, n in counts.items()))
 
 
-def run_tier(led: Ledger, tier: str) -> None:
-    """Run the grid of every engine the stand has up and record it; engines it cannot reach are skipped as ENV."""
+def run_tier(led: Ledger, tier: str, only: str = "") -> None:
+    """Run the grid of every engine the stand has up, or of the engine `only`, and record it; engines it cannot reach are skipped as ENV. The modes without a cell shape are named once per tier, beside the first engine."""
     work = Path(os.environ.get("RIVET_ORACLE_WORK") or tempfile.gettempdir()) / "no_silent_null" / tier
-    for engine in (e for e in axes()["engines"] if e in STAND):
+    every = [e for e in axes()["engines"] if e in STAND]
+    for engine in [only] if only else every:
         t0 = time.time()
         try:
             results, _ = run_engine(engine, tier, work / engine, led.phase)
@@ -1365,7 +1366,7 @@ def run_tier(led: Ledger, tier: str) -> None:
             continue
         record(led, engine, results, tier)
         led.ok(f"{engine}: {len(results)} cells in {time.time() - t0:.0f}s")
-    for mode in (m for m in axes()["modes"] if m not in MODE_SHAPES and m != "cdc"):
+    for mode in (m for m in axes()["modes"] if m not in MODE_SHAPES and m != "cdc" and only in ("", every[0])):
         led.skipped("-", "-", SCENARIO, "-", f"{SCENARIO}: mode {mode} not graded (no cell shape yet)", cause=SkipCause.REDUCED)
 
 
@@ -1374,9 +1375,9 @@ def verify_no_silent_null(led: Ledger) -> None:
     run_tier(led, "smoke")
 
 
-def verify_no_silent_null_full(led: Ledger) -> None:
-    """Weekly tier: every source column x override x mode x format."""
-    run_tier(led, "full")
+def verify_no_silent_null_full(led: Ledger, engine: str) -> None:
+    """Full tier of one engine: every source column x override x mode x format."""
+    run_tier(led, "full", engine)
 
 
 def _proc(rc: int, err: str = "") -> core.Proc:

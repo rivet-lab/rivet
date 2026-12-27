@@ -5887,6 +5887,118 @@ mod tests {
         assert_eq!((b.label.as_str(), b.base.as_str()), ("d", "date"));
     }
 
+    /// The scripted answer of the reached-types statement.
+    fn reached_script(
+        rows: Vec<Vec<Option<Vec<u8>>>>,
+    ) -> crate::connect::postgres::wire_recorder::Script {
+        use postgres::types::Type;
+        crate::connect::postgres::wire_recorder::Script {
+            statement: "reached(oid) AS",
+            params: [
+                Type::TEXT_ARRAY,
+                Type::NAME_ARRAY,
+                Type::BOOL,
+                Type::OID_ARRAY,
+                Type::TEXT_ARRAY,
+            ]
+            .map(|t| t.oid())
+            .to_vec(),
+            columns: [Type::TEXT, Type::TEXT, Type::OID, Type::TEXT]
+                .map(|t| t.oid())
+                .to_vec(),
+            rows,
+        }
+    }
+
+    /// A label the session has not met is read from the catalog once, and a column that bears it is then read as it is now, once.
+    #[test]
+    fn an_unmet_label_and_the_columns_that_bear_it_are_read_once() {
+        use crate::connect::postgres::wire_recorder::{Script, sent};
+        use postgres::types::Type;
+        let text = |s: &str| Some(s.as_bytes().to_vec());
+        let oid = |n: u32| Some(n.to_be_bytes().to_vec());
+        let (mut stream, queries) = scripted_stream(vec![
+            reached_script(vec![vec![
+                text("d"),
+                text("date"),
+                oid(FIRST_USER_OID),
+                None,
+            ]]),
+            Script {
+                statement: "WITH RECURSIVE col",
+                params: vec![Type::TEXT.oid(), Type::TEXT.oid()],
+                columns: [Type::TEXT, Type::TEXT, Type::OID, Type::TEXT, Type::TEXT]
+                    .map(|t| t.oid())
+                    .to_vec(),
+                rows: vec![vec![
+                    text("b"),
+                    text("d"),
+                    oid(Type::DATE.oid()),
+                    None,
+                    text("date"),
+                ]],
+            },
+        ]);
+        stream.scope.tables = vec!["public.t".into()];
+        let line = tokenized("table public.t: INSERT: b[d]:'2024-01-02'");
+        for _ in 0..2 {
+            stream.learn_types(&line).unwrap();
+            stream.learn_current_columns(&line).unwrap();
+        }
+        let domains = &stream.cells.types.domains;
+        assert_eq!(domains.get("d").map(String::as_str), Some("date"));
+        assert_eq!(domains.current("public", "t").unwrap()["b"].base, "date");
+        drop(stream);
+        let sent = sent(queries);
+        for part in ["reached(oid) AS", "WITH RECURSIVE col"] {
+            let asked = sent.iter().filter(|q| q.contains(part)).count();
+            assert_eq!(asked, 1, "{part}: {sent:?}");
+        }
+    }
+
+    /// A label no captured column reaches is asked once more by its name, and one the catalog does not hold is asked no third time.
+    #[test]
+    fn a_label_no_column_reaches_is_asked_by_name_once() {
+        let (mut stream, queries) = scripted_stream(vec![reached_script(vec![])]);
+        stream.scope.tables = vec!["public.t".into()];
+        let line = tokenized("table public.t: INSERT: b[d]:'2024-01-02'");
+        for _ in 0..2 {
+            stream.learn_types(&line).unwrap();
+        }
+        assert!(stream.cells.types.domains.unresolved.contains("d"));
+        drop(stream);
+        let sent = crate::connect::postgres::wire_recorder::sent(queries);
+        let asked = sent
+            .iter()
+            .filter(|q| q.contains("reached(oid) AS"))
+            .count();
+        assert_eq!(asked, 2, "{sent:?}");
+    }
+
+    /// A span that delivered nothing is confirmed on disk and on the slot at the drain's end, and not while a delivered change is owed.
+    #[test]
+    fn an_empty_span_is_released_unless_a_change_is_owed() {
+        use crate::connect::postgres::wire_recorder::{Script, sent};
+        use postgres::types::Type;
+        let dir = tempfile::tempdir().unwrap();
+        for owed in [None, Some(1)] {
+            let file = dir.path().join(format!("{owed:?}"));
+            let (mut stream, queries) = scripted_stream(vec![Script {
+                statement: "pg_replication_slot_advance",
+                params: vec![Type::NAME.oid()],
+                columns: vec![Type::TEXT.oid()],
+                rows: vec![],
+            }]);
+            stream.slot.checkpoint = Some(file.clone());
+            stream.window.owed_through = owed;
+            stream.window.frontier_text = Some("0/10".into());
+            stream.release_empty_frontier();
+            drop(stream);
+            let moved = sent(queries).iter().any(|q| q.contains("'0/10'"));
+            assert_eq!((moved, file.exists()), (owed.is_none(), owed.is_none()));
+        }
+    }
+
     /// Only an unbounded drain past its first batch forgets, only what a user's type taught it, and it still names its slot.
     #[test]
     fn an_unbounded_drain_forgets_user_types_after_its_first_batch() {

@@ -1184,6 +1184,12 @@ mod clickhouse {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_target_type_equals_its_own_name_and_no_other() {
+        assert!(TargetType::DuckDb(DuckType::Date) == "DATE");
+        assert!(TargetType::DuckDb(DuckType::Date) != "TIME");
+    }
+
     fn input<'a>(rt: &'a RivetType) -> TargetInput<'a> {
         TargetInput {
             column_name: "c",

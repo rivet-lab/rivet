@@ -2346,6 +2346,13 @@ pub fn assert_coded(err: &anyhow::Error, code: &str, exit: i32) {
 #[cfg(test)]
 mod tests {
     #[test]
+    #[should_panic(expected = "RIVET_LOAD_WAREHOUSE_AUTH_FAILED")]
+    fn an_error_of_another_code_fails_the_coded_helper() {
+        let err = crate::error::coded(crate::error::codes::LOAD_WAREHOUSE_AUTH_FAILED, "x");
+        crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+    }
+
+    #[test]
     fn a_preclassified_exit_reads_as_its_class() {
         assert_eq!(
             crate::error::PreclassifiedExit(5).to_string(),
