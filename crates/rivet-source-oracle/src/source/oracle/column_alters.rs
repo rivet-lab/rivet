@@ -57,14 +57,8 @@ pub(super) fn alter_of(sql: &str) -> ColumnAlter {
     if !words_at(&toks, 0, &["ALTER", "TABLE"]) {
         return alter;
     }
-    let mut depth = 0_i32;
-    for (at, tok) in toks.iter().enumerate() {
-        match tok {
-            Token::Mark('(') => depth += 1,
-            Token::Mark(')') => depth -= 1,
-            Token::Word(_) if depth == 0 => clause(&toks, at, &mut alter),
-            Token::Word(_) | Token::Quoted(_) | Token::Mark(_) => {}
-        }
+    for at in 0..toks.len() {
+        clause(&toks, at, &mut alter);
     }
     alter
 }

@@ -386,5 +386,20 @@ mod tests {
         let told = moves(&was, now, &[alter(&[("w", "x")], &[], &[], &[])]);
         assert_eq!(told.renamed, [("w".to_string(), "x".to_string())]);
         assert!(told.replaced.is_empty());
+
+        let was = recorded(&[("W", 1, "text")], "1");
+        let now = marks(&[("w", "text"), ("W", "text")], "2");
+        let told = moves(&was, now, &[alter(&[], &[], &["w"], &[])]);
+        assert_eq!(told.added, names(&["w"]));
+        assert!(told.renamed.is_empty() && told.replaced.is_empty());
+    }
+
+    /// A recorded column that is gone is followed through the statements, though the table was recorded at the stamp it has now.
+    #[test]
+    fn a_column_gone_at_a_known_stamp_is_followed() {
+        let was = recorded(&WAS, "1");
+        let now = marks(&[("id", "int"), ("n", "text"), ("x", "text")], "1");
+        let told = moves(&was, now, &[alter(&[("w", "x")], &[], &[], &[])]);
+        assert_eq!(told.renamed, [("w".to_string(), "x".to_string())]);
     }
 }

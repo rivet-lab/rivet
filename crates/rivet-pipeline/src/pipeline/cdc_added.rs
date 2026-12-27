@@ -93,19 +93,20 @@ impl Stale {
 }
 
 impl Asked<'_> {
-    /// The judge of a run's columns: refuse values nobody can tell, check the drift of `table` recorded under `key`, and answer with what its earlier rows hold.
+    /// The judge of a run's columns: refuse values nobody can tell, check the drift of `table` recorded `at` its keys, and answer with what its earlier rows hold.
     pub(super) fn judge(
         &self,
         (state, held): (&StateStore, &mut PendingBaselines),
-        (export, table, key): (&ExportConfig, &str, &str),
+        (export, table, at): (&ExportConfig, &str, &Records),
         mappings: &[TypeMapping],
         catalog: &mut dyn Catalog,
     ) -> Result<Earlier> {
-        let known = Known::of(state, held, key, &export.name, table, mappings)?;
+        let known = Known::of(state, held, at, mappings)?;
         let settled = self.settle(catalog, &known, mappings)?;
         settled.refuse_unlogged(&export.name, table)?;
         let columns = &settled.columns;
-        check_from_cdc_mappings(state, key, mappings, columns, export.on_schema_drift, held)?;
+        let policy = export.on_schema_drift;
+        check_from_cdc_mappings(state, &at.streamed, mappings, columns, policy, held)?;
         for (from, to) in &settled.renamed {
             log::info!(
                 "cdc: export '{}': column `{from}` of table `{table}` is now `{to}`; the manifest \
@@ -329,19 +330,41 @@ impl Settled {
     }
 }
 
-/// The state's key for the marks the columns of `table` had right before its baseline was read.
-fn baseline_marks_key(export: &str, table: &str) -> String {
-    format!(
-        "{}#marks",
-        crate::manifest::snapshot_leg_name(export, table)
-    )
+/// The state's keys for the columns of one captured table.
+pub(super) struct Records {
+    /// What the stream last read, for the rows at its destination.
+    pub(super) streamed: String,
+    /// What a release up to 0.34.0 recorded of the stream, whatever its destination.
+    by_name: String,
+    /// The baseline leg's columns.
+    leg: String,
+    /// The marks the columns had right before the baseline was read.
+    marks: String,
 }
 
-/// Keep `marks`, read before the baseline of `table`, for the first run of the stream after it; what is kept already is not written again.
+impl Records {
+    /// The keys of `table` for the stream of `export`: two exports of one name on a shared state hold rows of their own.
+    pub(super) fn of(export: &ExportConfig, table: &str) -> Self {
+        let place = seeded!(
+            "cdc-marks-shared-by-name",
+            String::new(),
+            export.destination.state_key()
+        );
+        let by_name = cdc_drift_key(&export.name, table, export.tables.is_some());
+        let leg = crate::manifest::snapshot_leg_name(&export.name, table);
+        Self {
+            streamed: format!("{by_name}#streamed {place}"),
+            marks: format!("{leg}#marks {place}"),
+            by_name,
+            leg,
+        }
+    }
+}
+
+/// Keep `marks`, read before the baseline `at` its keys, for the first run of the stream after it; what is kept already is not written again.
 pub(super) fn keep_baseline_marks(
     state: &StateStore,
-    export: &str,
-    table: &str,
+    at: &Records,
     marks: &[ColumnMark],
 ) -> Result<()> {
     let named = marks.iter().map(|mark| SchemaColumn {
@@ -351,19 +374,16 @@ pub(super) fn keep_baseline_marks(
         mark: None,
     });
     let columns = marked(named.collect(), marks.to_vec());
-    let key = baseline_marks_key(export, table);
-    if state.get_stored_schema(&key)?.unwrap_or_default() == columns {
+    if state.get_stored_schema(&at.marks)?.unwrap_or_default() == columns {
         return Ok(());
     }
-    state.store_schema(&key, &columns)
+    state.store_schema(&at.marks, &columns)
 }
 
 /// Forget which columns the stream of `table` last read: the baseline just taken holds every column the table has.
-pub(super) fn forget_streamed_columns(state: &StateStore, export: &str, table: &str) -> Result<()> {
-    for multi in [false, true] {
-        state.forget_schema(&cdc_drift_key(export, table, multi))?;
-    }
-    Ok(())
+pub(super) fn forget_streamed_columns(state: &StateStore, at: &Records) -> Result<()> {
+    state.forget_schema(&at.streamed)?;
+    state.forget_schema(&at.by_name)
 }
 
 /// The columns a captured table had when the stream last read it or, before its first run, when its baseline was taken.
@@ -374,15 +394,19 @@ pub(super) struct Known {
 }
 
 impl Known {
-    /// What `state` and the run's own `pending` baselines hold for `table` under `key`, labels an older rivet stored brought up to date.
+    /// What `state` and the run's own `pending` baselines hold `at` the keys of a table, labels an older rivet stored brought up to date.
     pub(super) fn of(
         state: &StateStore,
         pending: &mut PendingBaselines,
-        key: &str,
-        export: &str,
-        table: &str,
+        at: &Records,
         mappings: &[TypeMapping],
     ) -> Result<Self> {
+        let key = &at.streamed;
+        if pending.effective(state, key)?.is_none()
+            && let Some(columns) = state.get_stored_schema(&at.by_name)?
+        {
+            pending.set(key, columns);
+        }
         migrate_baseline(state, pending, key, mappings, BaselineOf::Written);
         if let Some(columns) = pending.effective(state, key)? {
             return Ok(Self {
@@ -390,9 +414,8 @@ impl Known {
                 streamed: true,
             });
         }
-        let leg = crate::manifest::snapshot_leg_name(export, table);
-        let mut columns = state.get_stored_schema(&leg)?;
-        let marks = state.get_stored_schema(&baseline_marks_key(export, table))?;
+        let mut columns = state.get_stored_schema(&at.leg)?;
+        let marks = state.get_stored_schema(&at.marks)?;
         for column in columns.iter_mut().flatten() {
             let of_marks = marks.iter().flatten().find(|m| m.name == column.name);
             column.mark = of_marks.and_then(|m| m.mark.clone());
@@ -451,7 +474,7 @@ impl Known {
 /// One captured table as the next run will find it.
 struct Ahead {
     label: String,
-    key: String,
+    at: Records,
     mappings: Vec<TypeMapping>,
     known: Known,
     settled: Settled,
@@ -463,12 +486,15 @@ impl Ahead {
         self.settled.refuse_unlogged(&export.name, &self.label)?;
         let policy = export.on_schema_drift;
         let mut held = PendingBaselines::default();
+        if let Some(known) = self.known.columns.clone().filter(|_| self.known.streamed) {
+            held.set(&self.at.streamed, known);
+        }
         let columns = &self.settled.columns;
         match policy {
             SchemaDriftPolicy::Warn | SchemaDriftPolicy::Continue => Ok(()),
             SchemaDriftPolicy::Fail => check_from_cdc_mappings(
                 state,
-                &self.key,
+                &self.at.streamed,
                 &self.mappings,
                 columns,
                 policy,
@@ -508,10 +534,9 @@ fn look_ahead(
     let (tables, multi) = cdc_tables(export)?;
     let mut read_before = false;
     for table in &tables {
-        let leg = crate::manifest::snapshot_leg_name(&export.name, table);
-        let key = cdc_drift_key(&export.name, table, multi);
-        if state.get_stored_schema(&key)?.is_some() || state.get_stored_schema(&leg)?.is_some() {
-            read_before = true;
+        let at = Records::of(export, table);
+        for key in [&at.streamed, &at.by_name, &at.leg] {
+            read_before |= state.get_stored_schema(key)?.is_some();
         }
     }
     if !read_before {
@@ -531,15 +556,8 @@ fn look_ahead(
         let readable = grants.as_ref().and_then(|g| g.get(&target.label));
         let of_table = crate::types::overrides_for_unit(&overrides, Some(&target.label));
         let mappings = resolver.resolve(&target.read, &of_table, readable)?;
-        let key = cdc_drift_key(&export.name, &target.label, multi);
-        let known = Known::of(
-            state,
-            &mut held,
-            &key,
-            &export.name,
-            &target.label,
-            &mappings,
-        )?;
+        let at = Records::of(export, &target.label);
+        let known = Known::of(state, &mut held, &at, &mappings)?;
         let asked = Asked {
             config,
             relation: &target.read,
@@ -550,7 +568,7 @@ fn look_ahead(
         let settled = asked.settle(resolver.source().catalog(), &known, &mappings)?;
         each(Ahead {
             label: target.label,
-            key,
+            at,
             mappings,
             known,
             settled,
@@ -591,7 +609,7 @@ pub(super) fn accept(stream: Stream<'_>, state: &StateStore) -> Result<Option<St
             .into_iter()
             .chain(stale.into_iter().map(|(column, _)| column))
             .collect();
-        state.store_schema(&t.key, &t.known.with(&names, columns))?;
+        state.store_schema(&t.at.streamed, &t.known.with(&names, columns))?;
         taken.extend(accepted);
         Ok(())
     })?;
@@ -622,7 +640,21 @@ mod tests {
 
     fn known(state: &StateStore, now: &[TypeMapping]) -> Known {
         let mut pending = PendingBaselines::default();
-        Known::of(state, &mut pending, "e/t", "e", "t", now).unwrap()
+        Known::of(state, &mut pending, &at("t"), now).unwrap()
+    }
+
+    /// An export of `t` alone that writes to `path`.
+    fn export_to(path: &str) -> ExportConfig {
+        let yaml = format!(
+            "source: {{type: postgres, url: 'postgresql://h/d'}}\nexports: [{{name: e, table: t, \
+             format: parquet, destination: {{type: local, path: {path}}}}}]\n"
+        );
+        Config::from_yaml(&yaml).unwrap().exports.remove(0)
+    }
+
+    /// The keys of `table` for the stream every test here runs.
+    fn at(table: &str) -> Records {
+        Records::of(&export_to("/tmp/x"), table)
     }
 
     /// The stream's own columns answer first, the baseline leg's before a first run, and with neither no column is new.
@@ -643,9 +675,11 @@ mod tests {
         let leg = crate::manifest::snapshot_leg_name("e", "t");
         state.store_schema(&leg, &[col("id")]).unwrap();
         assert_eq!(new(&state), ["b", "c"]);
-        state.store_schema("e/t", &[col("id"), col("b")]).unwrap();
+        state
+            .store_schema(&at("t").streamed, &[col("id"), col("b")])
+            .unwrap();
         assert_eq!(new(&state), ["c"]);
-        forget_streamed_columns(&state, "e", "t").unwrap();
+        forget_streamed_columns(&state, &at("t")).unwrap();
         assert_eq!(new(&state), ["b", "c"]);
     }
 
@@ -659,7 +693,7 @@ mod tests {
         state.store_schema(&leg, &[col("id")]).unwrap();
         let first = known(&state, &now).with(&taken, delivered_columns(&now));
         assert_eq!(first, ["id", "b", "c"].map(col));
-        state.store_schema("e/t", &[col("id")]).unwrap();
+        state.store_schema(&at("t").streamed, &[col("id")]).unwrap();
         let later = known(&state, &now).with(&taken, delivered_columns(&now));
         assert_eq!(later, ["id", "b"].map(col));
     }
@@ -703,7 +737,7 @@ mod tests {
             let (settled, _) = settled(&state, &mappings, &[], "", &ColumnOverrides::new());
             let ahead = Ahead {
                 label: "t".into(),
-                key: "e/t".into(),
+                at: at("t"),
                 known: known(&state, &mappings),
                 mappings,
                 settled,
@@ -755,7 +789,7 @@ mod tests {
     fn streamed(columns: &[&str]) -> StateStore {
         let state = StateStore::open_in_memory().unwrap();
         let columns: Vec<_> = columns.iter().map(|c| col(c)).collect();
-        state.store_schema("e/t", &columns).unwrap();
+        state.store_schema(&at("t").streamed, &columns).unwrap();
         state
     }
 
@@ -794,7 +828,9 @@ mod tests {
         let none = ColumnOverrides::new();
         let now = ["id", "b"].map(mapping);
         let (first, _) = settled(&state, &now, &[("b", Some(RivetValue::Int(7)))], "", &none);
-        state.store_schema("e/t", &first.columns).unwrap();
+        state
+            .store_schema(&at("t").streamed, &first.columns)
+            .unwrap();
         let (later, reads) = settled(&state, &now, &[("b", Some(RivetValue::Int(9)))], "", &none);
         assert_eq!(later.earlier().unwrap().held, first.earlier().unwrap().held);
         assert_eq!(reads, 0);
@@ -840,7 +876,9 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         let marks: Vec<_> = columns.iter().map(|c| mark(*c, definition, rows)).collect();
         let columns = columns.iter().map(|(name, _)| col(name)).collect();
-        state.store_schema("e/t", &marked(columns, marks)).unwrap();
+        state
+            .store_schema(&at("t").streamed, &marked(columns, marks))
+            .unwrap();
         state
     }
 
@@ -935,9 +973,9 @@ mod tests {
     #[test]
     fn a_renamed_column_keeps_its_told_value() {
         let state = streamed_as(&[("id", 1), ("w", 2)], "1", "a");
-        let mut held = state.get_stored_schema("e/t").unwrap().unwrap();
+        let mut held = state.get_stored_schema(&at("t").streamed).unwrap().unwrap();
         held[1].fill = Some(serde_json::to_value(RivetValue::Int(7)).unwrap());
-        state.store_schema("e/t", &held).unwrap();
+        state.store_schema(&at("t").streamed, &held).unwrap();
         let now = [("id", 1, "1", "a"), ("x", 2, "2", "a")];
         let (_, settled) = settled_marks(&state, &now, "");
         let want = [("x".to_string(), RivetValue::Int(7))];
@@ -958,7 +996,7 @@ mod tests {
         assert!(refused.contains("rivet state accept"), "{refused}");
         assert_eq!(settled.accepted("t").len(), 1);
         let kept = known.with(&["w".into()], settled.columns);
-        state.store_schema("e/t", &kept).unwrap();
+        state.store_schema(&at("t").streamed, &kept).unwrap();
         let (_, settled) = settled_marks(&state, &now, CLICKHOUSE);
         assert_eq!(said(&settled), None);
     }
@@ -975,9 +1013,9 @@ mod tests {
             ("Int32", SNOWFLAKE, true),
         ] {
             let state = streamed_as(&[("id", 1), ("w", 2)], "1", "a");
-            let mut held = state.get_stored_schema("e/t").unwrap().unwrap();
+            let mut held = state.get_stored_schema(&at("t").streamed).unwrap().unwrap();
             held[1].data_type = was.into();
-            state.store_schema("e/t", &held).unwrap();
+            state.store_schema(&at("t").streamed, &held).unwrap();
             let now = [("id", 1, "1", "b"), ("w", 2, "2", "b")];
             let (_, settled) = settled_marks(&state, &now, load);
             assert_eq!(said(&settled).is_some(), stops, "{was} {load}");
@@ -996,7 +1034,7 @@ mod tests {
         let refused = said(&settled).unwrap();
         assert!(refused.contains("column `x` is new while"), "{refused}");
         let kept = known.with(&["x".into()], settled.columns);
-        state.store_schema("e/t", &kept).unwrap();
+        state.store_schema(&at("t").streamed, &kept).unwrap();
         let (_, settled) = settled_marks(&state, &now, CLICKHOUSE);
         assert_eq!(said(&settled), None, "the column accepted is known now");
     }
@@ -1006,17 +1044,37 @@ mod tests {
     fn baseline_marks_are_kept_only_where_there_is_something_new() {
         let state = StateStore::open_in_memory().unwrap();
         let kept = || {
-            let columns = state.get_stored_schema(&baseline_marks_key("e", "t"));
+            let columns = state.get_stored_schema(&at("t").marks);
             columns.unwrap().map(|c| c.len())
         };
-        keep_baseline_marks(&state, "e", "t", &[]).unwrap();
+        keep_baseline_marks(&state, &at("t"), &[]).unwrap();
         assert_eq!(kept(), None);
-        keep_baseline_marks(&state, "e", "t", &[mark(("id", 1), "1", "a")]).unwrap();
+        keep_baseline_marks(&state, &at("t"), &[mark(("id", 1), "1", "a")]).unwrap();
         assert_eq!(kept(), Some(1));
-        keep_baseline_marks(&state, "e", "t", &[]).unwrap();
+        keep_baseline_marks(&state, &at("t"), &[]).unwrap();
         assert_eq!(kept(), Some(0));
-        let of_another = state.get_stored_schema(&baseline_marks_key("e", "u"));
+        let of_another = state.get_stored_schema(&at("u").marks);
         assert_eq!(of_another.unwrap(), None);
+    }
+
+    /// Two streams of one name on a shared state keep the columns of their own destination, and what a release up to 0.34.0 recorded by the name alone answers until a stream has its own.
+    #[test]
+    fn two_streams_of_one_name_keep_their_own_columns() {
+        let state = StateStore::open_in_memory().unwrap();
+        let (one, other) = (at("t"), Records::of(&export_to("/tmp/y"), "t"));
+        let now = ["id", "b"].map(mapping);
+        let read = |at: &Records| {
+            let known = Known::of(&state, &mut PendingBaselines::default(), at, &now).unwrap();
+            known.columns.map(|c| c.len())
+        };
+        state.store_schema("e", &["id", "b", "c"].map(col)).unwrap();
+        assert_eq!((read(&one), read(&other)), (Some(3), Some(3)));
+        state.store_schema(&one.streamed, &[col("id")]).unwrap();
+        assert_eq!((read(&one), read(&other)), (Some(1), Some(3)));
+        forget_streamed_columns(&state, &one).unwrap();
+        assert_eq!((read(&one), read(&other)), (None, None));
+        keep_baseline_marks(&state, &one, &[mark(("id", 1), "1", "a")]).unwrap();
+        assert_eq!(state.get_stored_schema(&other.marks).unwrap(), None);
     }
 
     /// Before the stream's first run the marks kept with the baseline answer.
@@ -1026,7 +1084,7 @@ mod tests {
         let leg = crate::manifest::snapshot_leg_name("e", "t");
         state.store_schema(&leg, &["id", "w"].map(col)).unwrap();
         let marks = [mark(("id", 1), "1", "a"), mark(("w", 2), "1", "a")];
-        keep_baseline_marks(&state, "e", "t", &marks).unwrap();
+        keep_baseline_marks(&state, &at("t"), &marks).unwrap();
         let now = [("id", 1, "1", "a"), ("x", 2, "2", "a")];
         let (_, settled) = settled_marks(&state, &now, "");
         assert_eq!(settled.renamed, [("w".to_string(), "x".to_string())]);
@@ -1040,7 +1098,7 @@ mod tests {
         let (known, settled) = settled_marks(&state, &plain, "");
         assert_eq!(said(&settled), None);
         state
-            .store_schema("e/t", &known.with(&[], settled.columns))
+            .store_schema(&at("t").streamed, &known.with(&[], settled.columns))
             .unwrap();
         let renamed = ColumnAlter {
             renamed: vec![("w".into(), "x".into())],
@@ -1062,7 +1120,7 @@ mod tests {
                 .contains("under a name another column had")
         );
         let kept = known.with(&["w".into()], after.columns);
-        state.store_schema("e/t", &kept).unwrap();
+        state.store_schema(&at("t").streamed, &kept).unwrap();
         let (_, again) = settled_after(&state, &now, "", std::slice::from_ref(&replaced));
         assert_eq!(said(&again), None, "what was accepted stays accepted");
     }

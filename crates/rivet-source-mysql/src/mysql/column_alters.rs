@@ -541,6 +541,13 @@ mod tests {
         assert!(told(&swapped).is_empty(), "a copy made anew");
         let away = [&copy[..], &["RENAME TABLE _t_gho TO u"]].concat();
         assert!(told(&away).is_empty());
+        let renamed = [
+            &copy[..],
+            &["ALTER TABLE _t_gho RENAME TO u", "RENAME TABLE _t_gho TO t"],
+        ];
+        assert!(told(&renamed.concat()).is_empty(), "the copy went away");
+        let other = ["ALTER TABLE u DROP w", "RENAME TABLE t TO v, u TO t"];
+        assert!(told(&other).is_empty(), "no copy of a tool");
     }
 
     /// A type that only got wider keeps every value; any other change may not.
@@ -549,6 +556,9 @@ mod tests {
         for (from, to) in [
             ("int", "bigint"),
             ("int(11)", "INTEGER"),
+            ("tinyint", "smallint"),
+            ("smallint", "mediumint"),
+            ("mediumint", "int"),
             ("int unsigned", "bigint"),
             ("int unsigned", "bigint unsigned"),
             ("decimal(10,2)", "decimal(12,4)"),
@@ -561,11 +571,16 @@ mod tests {
             ("varchar(10)", "text"),
             ("varchar(63)", "tinytext"),
             ("text", "longtext"),
+            ("text", "mediumtext"),
+            ("mediumtext", "longtext"),
+            ("blob", "mediumblob"),
+            ("mediumblob", "longblob"),
             ("blob", "longblob"),
             ("varbinary(8)", "varbinary(9)"),
             ("varbinary(255)", "tinyblob"),
             ("binary(4)", "binary(4)"),
             ("bit(1)", "bit(8)"),
+            ("bit(1)", "bit"),
             ("datetime", "datetime(6)"),
             ("timestamp(3)", "timestamp(3)"),
             ("time", "time(3)"),

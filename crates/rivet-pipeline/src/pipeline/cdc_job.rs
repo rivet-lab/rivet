@@ -892,7 +892,7 @@ fn run_cdc_inner(
                        relation: &str,
                        cols: &[crate::types::TypeMapping],
                        catalog: &mut dyn crate::source::catalog::Catalog| {
-        let key = cdc_drift_key(&export.name, table, export.tables.is_some());
+        let at = crate::pipeline::cdc_added::Records::of(export, table);
         let mut held = pending.lock().unwrap_or_else(|p| p.into_inner());
         let asked = crate::pipeline::cdc_added::Asked {
             config,
@@ -901,7 +901,7 @@ fn run_cdc_inner(
             alters: &|| crate::pipeline::cdc_added::logged_alters(stream, relation),
             types: (engines.of)(config.source.source_type).types(),
         };
-        asked.judge((state, &mut held), (export, table, &key), cols, catalog)
+        asked.judge((state, &mut held), (export, table, &at), cols, catalog)
     };
     let captured = run_capture(
         engines,

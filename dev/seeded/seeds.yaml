@@ -205,6 +205,23 @@ seeds:
       mongo:
         na: "a MongoDB change event carries the whole document, and an update that renames a field is logged for each one"
 
+  - name: cdc-marks-shared-by-name
+    class: "two streams of one export name and one table name on a shared state judge their columns by each other's catalog: the second stops with a code though nothing changed, or takes the other's value for its own earlier rows"
+    history: "found 2026-12-27 by Nightly Recall on the MySQL and Oracle half of the renamed-column fix; the PostgreSQL half on main fe515c68 kept its marks under the name alone too"
+    scope: source
+    switch: cdc-marks-shared-by-name
+    engines:
+      postgres:
+        cells: ["lib:two_streams_of_one_name_keep_their_own_columns", cdc_entries_of_one_name_on_two_sources_count_their_own_legs]
+      mysql:
+        cells: ["lib:two_streams_of_one_name_keep_their_own_columns", cdc_entries_of_one_name_on_two_sources_count_their_own_legs]
+      oracle:
+        cells: ["lib:two_streams_of_one_name_keep_their_own_columns"]
+      mssql:
+        cells: ["lib:two_streams_of_one_name_keep_their_own_columns"]
+      mongo:
+        na: "a collection has no columns a stream could keep a mark of"
+
   - name: cdc-logged-retype-read-as-kept
     class: "a type change the log tells of is taken for one that keeps every value: the rows not changed since keep values the source rounded or padded, exit 0"
     history: "2026-12-27: found while the walks of PostgreSQL's USING were run on MySQL and Oracle; RED on main fe515c68"

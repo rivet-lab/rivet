@@ -119,9 +119,9 @@ impl CapturedNumbers {
     }
 
     /// Record the marks the columns of each table have before the run reads its baseline.
-    pub(super) fn record_marks(&self, state: &StateStore) -> Result<()> {
+    pub(super) fn record_marks(&self, export: &ExportConfig, state: &StateStore) -> Result<()> {
         self.marks.iter().try_for_each(|(table, marks)| {
-            cdc_added::keep_baseline_marks(state, &self.key.export_name, table, marks)
+            cdc_added::keep_baseline_marks(state, &cdc_added::Records::of(export, table), marks)
         })
     }
 
@@ -290,10 +290,11 @@ mod tests {
                 rows: "9".into(),
             }],
         )];
-        start.record_marks(&state).unwrap();
+        start.record_marks(export, &state).unwrap();
         let key = format!(
-            "{}#marks",
-            crate::manifest::snapshot_leg_name("c", "orders")
+            "{}#marks {}",
+            crate::manifest::snapshot_leg_name("c", "orders"),
+            export.destination.state_key()
         );
         let kept = state.get_stored_schema(&key).unwrap().unwrap();
         assert_eq!(kept[0].mark.as_ref().map(|m| m.number), Some(1));
