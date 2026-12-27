@@ -1526,6 +1526,7 @@ mod tests {
             "read leg must reach the export_metrics row"
         );
         assert_eq!(row.bytes_written, 5_000);
+        assert_eq!((row.files_produced, row.files_committed), (2, 2));
         assert_eq!(
             row.source_type.as_deref(),
             Some("mysql"),

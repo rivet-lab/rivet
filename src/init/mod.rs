@@ -2725,6 +2725,24 @@ mod tests {
     }
 
     #[test]
+    fn a_snapshot_records_the_window_count_of_a_probe_only() {
+        use crate::source::init::density::{DensityProbe, EstimateMethod};
+        let recorded = |k| {
+            let mut info = make_table(100, vec![col("id", "bigint", true)]);
+            info.density = Some(DensityProbe {
+                rows: 100,
+                density: 1.0,
+                method: EstimateMethod::Probed,
+                catalog_rows: 100,
+                k,
+                w: 10,
+            });
+            snapshot_of(&info, None, crate::config::SourceType::Postgres).probe_k
+        };
+        assert_eq!((recorded(0), recorded(8)), (None, Some(8)));
+    }
+
+    #[test]
     fn a_table_that_cannot_use_the_table_form_is_recorded_as_the_yaml_writes_it() {
         let snapshot_kind = |info: &TableInfo| {
             snapshot_of(info, Some("chunked"), crate::config::SourceType::Postgres)

@@ -345,6 +345,7 @@ mod tests {
                 (
                     f.file_name,
                     f.row_count,
+                    f.bytes,
                     f.content_fingerprint,
                     f.content_md5,
                 )
@@ -355,6 +356,7 @@ mod tests {
             (
                 name.to_string(),
                 rows,
+                10,
                 format!("xxh3:{name}"),
                 format!("md5:{name}"),
             )

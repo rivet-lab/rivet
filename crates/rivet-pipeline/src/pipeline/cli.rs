@@ -629,6 +629,15 @@ pub fn show_files(
     Ok(())
 }
 
+/// The BYTES column: a run that wrote nothing shows a dash.
+fn bytes_cell(written: i64) -> String {
+    if written > 0 {
+        format_bytes(count_u64(written))
+    } else {
+        "-".into()
+    }
+}
+
 pub fn show_metrics(
     config_path: &str,
     export_name: Option<&str>,
@@ -664,11 +673,7 @@ pub fn show_metrics(
             .peak_rss_mb
             .map(|r| format!("{}MB", r))
             .unwrap_or_else(|| "-".into());
-        let bytes = if m.bytes_written > 0 {
-            format_bytes(count_u64(m.bytes_written))
-        } else {
-            "-".into()
-        };
+        let bytes = bytes_cell(m.bytes_written);
         let run_id = m.run_id.as_deref().unwrap_or(&m.run_at);
         println!(
             "{:<20} {:<10} {:>10} {:>10} {:>8} {:>6} {:>10} {}",
@@ -1112,6 +1117,11 @@ mod tests {
 
     use super::*;
     use crate::journal::{RunEvent, RunJournal};
+
+    #[test]
+    fn the_bytes_column_shows_a_dash_for_a_run_that_wrote_nothing() {
+        assert_eq!((bytes_cell(0), bytes_cell(4)), ("-".into(), "4 B".into()));
+    }
 
     fn setup_dir() -> (tempfile::TempDir, String) {
         let dir = tempfile::TempDir::new().unwrap();

@@ -2229,6 +2229,7 @@ mod roast_mysql_bit_decode_tests {
         assert_eq!(wide, (None, None, None), "a cell that does not fit");
         let small = (s.int16(3, 0), s.int32(3, 0), s.int64(3, 0));
         assert_eq!(small, (Some(5), Some(5), Some(5)));
+        assert_eq!(s.uint64(3, 0), Some(5));
         assert_eq!(s.int16(1, 0), Some(42));
         assert_eq!(s.int32(1, 0), Some(42));
         assert_eq!(s.int16(2, 0), None);

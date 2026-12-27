@@ -263,6 +263,14 @@ mod tests {
     }
 
     #[test]
+    fn a_zero_chunk_size_leaves_the_part_count_unknown() {
+        let mut diag = base_diag("chunked");
+        diag.row_estimate = Some(500);
+        let s = explain_geometry(&diag, &chunked("id", 0, 1)).unwrap();
+        assert!(s.contains("part count unknown"), "{s}");
+    }
+
+    #[test]
     fn a_small_table_downgrade_is_explained_as_a_single_pass() {
         let export = chunked_config_without_column();
         let mut diag = base_diag("chunked (column: ?, size: 250000)");
