@@ -276,8 +276,15 @@ pub(crate) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> 
         .set_credentials(&parts.user, parts.password.expose())
         .set_connect_string(&connect_string(&parts, tls)?)
         .ora()?
-        .set_stmtcachesize(0);
-    let conn = oracledb::connect(config).map_err(|e| dial_failed(url, &e))?;
+        .set_stmtcachesize(0)
+        .set_transport_connect_timeout(Some(crate::source::TCP_WAIT));
+    let conn = crate::source::source_answered(
+        SourceType::Oracle,
+        url,
+        crate::source::LOGIN_WAIT,
+        move || oracledb::connect(config),
+    )?
+    .map_err(|e| dial_failed(url, &e))?;
     for sql in SESSION_PIN {
         conn.execute(sql, &[]).ora()?;
     }

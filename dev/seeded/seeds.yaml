@@ -5430,6 +5430,22 @@ seeds:
         na: "the MongoDB driver takes rivet's runtime through driver_runtime; the unwrapped build is the PostgreSQL crate's connect call only"
       oracle:
         na: "the Oracle driver is synchronous and builds no runtime; the unwrapped build is the PostgreSQL crate's connect call only"
+  - name: silent-server-waited-for-minutes
+    class: "a server that accepts the TCP connection and never speaks holds the dial for as long as it likes, because the driver bounds only the TCP connect"
+    history: "2026-12-27 - PostgreSQL, MySQL and Oracle `run`, `check`, `doctor` and the PostgreSQL state store still waited after 15 minutes on a listener that never answers, through 0.34.0, where SQL Server gave up in 15 s and MongoDB in 10 s; fixed by one bounded dial, `answered` in rivet-config"
+    scope: source
+    switch: silent-server-waited-for-minutes
+    engines:
+      postgres:
+        cells: ["lib:a_dial_answers_or_its_server_gave_no_answer"]
+      mysql:
+        cells: ["lib:a_dial_answers_or_its_server_gave_no_answer"]
+      oracle:
+        cells: ["lib:a_dial_answers_or_its_server_gave_no_answer"]
+      mssql:
+        na: "the SQL Server driver bounds its own login handshake at 15 s; the shared bound is not on its dial"
+      mongo:
+        na: "the MongoDB driver bounds its own server selection, 10 s by rivet's default; the shared bound is not on its dial"
   - name: missing-container-retried-as-timeout
     class: "a store's final answer is classified by the words in its text, so a header such as `keep-alive: timeout=5` on a 404 reads as a timeout and the chunk is retried for minutes"
     history: "2026-10-08 - the gate's Azure removed-container cell (live_sabotage) ran past its 180 s ceiling: each chunk's upload into the removed container was retried 16 times, 9 min 21 s to exit 1 by hand (Azurite answers its 404 with `keep-alive: timeout=5`, and the classifier's text scan matched `timeout`), through 0.31.0; fixed by classifying an opendal error by its own verdict before any text scan"
