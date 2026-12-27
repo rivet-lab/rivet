@@ -22,8 +22,6 @@ const NO_FIXTURE: &str = "no fixture:";
 const CONTROL_REFUSED: &str = "control refused:";
 
 const R_WRAP: &str = "2026-11-08: doctor and plan wrap a stop in their own code where run names it; closes when each passes the stop's code through";
-const R_CODES: &str = "2026-11-08: check and run name one stop with two codes; closes when both read the stop from one seam";
-const R_DOCTOR: &str = "2026-11-08: doctor passes a config run refuses; closes when doctor runs the preflight run runs";
 const R_LOADS: &str = "2026-11-10: state loads on a config path that does not exist prints an empty list and exits 0; closes when it opens the config through the seam its state siblings use";
 const R_STRICT: &str = "2026-11-08: check --strict refuses a config target run accepts; closes when run and check agree on config target";
 
@@ -37,24 +35,9 @@ const ACCEPTED_RED: &[(&str, &str, &str)] = &[
         R_LOADS,
     ),
     (
-        "full/grant-gap",
-        "check-run pre[exit=1 code=RIVET_SOURCE_QUERY_FAILED] run[exit=1 code=RIVET_SOURCE_COLUMNS_UNREADABLE]",
-        R_CODES,
-    ),
-    (
         "full/unknown-target",
         "check-strict-run pre[exit=1 code=RIVET_CONFIG_TARGET_UNKNOWN] run[exit=0 code=-]",
         R_STRICT,
-    ),
-    (
-        "full/grant-gap",
-        "check-strict-run pre[exit=1 code=RIVET_SOURCE_QUERY_FAILED] run[exit=1 code=RIVET_SOURCE_COLUMNS_UNREADABLE]",
-        R_CODES,
-    ),
-    (
-        "full/grant-gap",
-        "doctor-run pre[exit=0 code=-] run[exit=1 code=RIVET_SOURCE_COLUMNS_UNREADABLE]",
-        R_DOCTOR,
     ),
     (
         "full/secret-missing",
@@ -74,11 +57,6 @@ const ACCEPTED_RED: &[(&str, &str, &str)] = &[
     (
         "full/secret-malformed",
         "plan-apply pre[exit=1 code=RIVET_PLAN_SOURCE_UNREADABLE] run[exit=1 code=RIVET_CONFIG_SOURCE_CONNECTION_INVALID]",
-        R_WRAP,
-    ),
-    (
-        "full/grant-gap",
-        "plan-apply pre[exit=1 code=RIVET_PLAN_SOURCE_UNREADABLE] run[exit=1 code=RIVET_SOURCE_COLUMNS_UNREADABLE]",
         R_WRAP,
     ),
     (
