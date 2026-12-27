@@ -1390,13 +1390,13 @@ fn write_lock_not_taken(db: Option<&str>, e: rusqlite::Error) -> anyhow::Error {
         code,
         Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
     ) || seeded!(
-        "readonly-state-read-as-migration-lock",
-        code == Some(ErrorCode::ReadOnly),
-        false
-    ) || seeded!(
         "disk-error-read-as-migration-lock",
         code != Some(ErrorCode::ReadOnly),
-        false
+        seeded!(
+            "readonly-state-read-as-migration-lock",
+            code == Some(ErrorCode::ReadOnly),
+            false
+        )
     );
     if !locked && code == Some(ErrorCode::ReadOnly) {
         let at = db.map_or(String::new(), |path| format!(" `{path}`"));
