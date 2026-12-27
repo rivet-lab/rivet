@@ -192,10 +192,10 @@ fn by_name(mut alter: ColumnAlter) -> ColumnAlter {
 
 /// The name an identifier at `at` spells.
 fn name_at(toks: &[Tok<'_>], at: usize) -> Option<String> {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match toks.get(at)? {
+    let tok = toks.get(at)?;
+    match tok {
         Tok::Word(w) => Some((*w).to_string()),
-        quoted => quoted.identifier(),
+        Tok::Quoted { .. } | Tok::Blank(_) | Tok::Punct(_) => tok.identifier(),
     }
 }
 
