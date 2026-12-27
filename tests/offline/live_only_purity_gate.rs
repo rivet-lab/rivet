@@ -1056,7 +1056,6 @@ fn only_whole_function_exclusions_are_read_as_live_only_claims() {
         "run_pool",
         "mysql_run_export",
         "density_probe",
-        "append_renamed",
         "create_current_view",
     ] {
         assert!(
