@@ -129,120 +129,55 @@ fn introspect(conn: &mut mysql::PooledConn, table: &str) -> Result<init::Introsp
     Ok((info, unreadable))
 }
 
+/// The counts of one table, read in MySQL's SQL.
+struct TableCounts<'a> {
+    conn: &'a mut mysql::PooledConn,
+    table: String,
+}
+
+impl TableCounts<'_> {
+    /// The one number `SELECT COUNT(*)` over the table and `filter` gives.
+    fn count(&mut self, filter: &str) -> Option<i64> {
+        use mysql::prelude::Queryable;
+        let sql = format!("SELECT COUNT(*) FROM `{}`{filter}", self.table);
+        self.conn.query_first(sql).ok()?
+    }
+}
+
+impl init::density::Counts for TableCounts<'_> {
+    fn all(&mut self) -> Option<i64> {
+        self.count("")
+    }
+
+    fn key_range(&mut self, key: &str) -> Option<(i64, i64)> {
+        use mysql::prelude::Queryable;
+        let key = key.replace('`', "``");
+        let sql = format!("SELECT MIN(`{key}`), MAX(`{key}`) FROM `{}`", self.table);
+        let read: Option<(Option<String>, Option<String>)> = self.conn.query_first(sql).ok()?;
+        let (min, max) = read?;
+        Some((min?.parse().ok()?, max?.parse().ok()?))
+    }
+
+    fn between(&mut self, key: &str, from: i64, to: i64) -> Option<i64> {
+        let key = key.replace('`', "``");
+        self.count(&format!(" WHERE `{key}` BETWEEN {from} AND {to}"))
+    }
+}
+
 /// First-run density probe (#148) — MySQL is the primary target.
 fn density_probe(conn: &mut mysql::PooledConn, info: &mut init::TableInfo) {
-    use init::density::*;
-    use mysql::prelude::Queryable;
+    use init::density::{DensityProbe, SmallClaim, estimate};
 
-    let catalog = info.row_estimate;
-    let Some(key) = info.best_chunk_column().map(str::to_string) else {
-        let method = if catalog < 1_000_000 {
-            let tbl = info.table.replace('`', "``");
-            match conn.query_first::<i64, _>(format!("SELECT COUNT(*) FROM `{tbl}`")) {
-                Ok(Some(n)) => {
-                    info.row_estimate = n;
-                    info.density = Some(DensityProbe {
-                        rows: n,
-                        density: 0.0,
-                        method: EstimateMethod::Counted,
-                        catalog_rows: catalog,
-                        k: 0,
-                        w: 0,
-                    });
-                    return;
-                }
-                _ => EstimateMethod::Unverified,
-            }
-        } else {
-            EstimateMethod::Unverified
-        };
-        info.density = Some(DensityProbe {
-            rows: catalog,
-            density: 0.0,
-            method,
-            catalog_rows: catalog,
-            k: 0,
-            w: 0,
-        });
-        return;
-    };
-    let tbl = info.table.replace('`', "``");
-    let k_q = key.replace('`', "``");
-    let min_max = conn
-        .query_first::<(Option<String>, Option<String>), _>(format!(
-            "SELECT MIN(`{k_q}`), MAX(`{k_q}`) FROM `{tbl}`"
-        ))
-        .ok()
-        .flatten()
-        .and_then(|(lo, hi)| Some((lo?.parse::<i64>().ok()?, hi?.parse::<i64>().ok()?)));
-    let Some((min, max)) = min_max else {
-        info.density = Some(DensityProbe {
-            rows: catalog,
-            density: 0.0,
-            method: EstimateMethod::Unverified,
-            catalog_rows: catalog,
-            k: 0,
-            w: 0,
-        });
-        return;
-    };
-    if init::density::catalog_claim_trusted(catalog, init::density::key_span(min, max)) {
-        info.density = Some(DensityProbe {
-            rows: catalog,
-            density: 0.0,
-            method: EstimateMethod::CatalogTriaged,
-            catalog_rows: catalog,
-            k: 0,
-            w: 0,
-        });
-        return;
-    }
-    let offsets = stratified_offsets(min, max, PROBE_K, PROBE_W);
-    if offsets.is_empty() {
-        return;
-    }
-    let mut counts = Vec::with_capacity(offsets.len());
-    for off in &offsets {
-        let hi = window_end(*off, PROBE_W);
-        match conn.query_first::<i64, _>(format!(
-            "SELECT COUNT(*) FROM `{tbl}` WHERE `{k_q}` BETWEEN {off} AND {hi}"
-        )) {
-            Ok(Some(n)) => counts.push(n),
-            _ => {
-                info.density = Some(DensityProbe {
-                    rows: catalog,
-                    density: 0.0,
-                    method: EstimateMethod::Unverified,
-                    catalog_rows: catalog,
-                    k: 0,
-                    w: 0,
-                });
-                return;
-            }
-        }
-    }
-    let sampled: i64 = counts.iter().sum();
-    if !init::density::probe_trustworthy(sampled, offsets.len()) {
-        info.density = Some(DensityProbe {
-            rows: catalog,
-            density: 0.0,
-            method: EstimateMethod::Unverified,
-            catalog_rows: catalog,
-            k: offsets.len(),
-            w: PROBE_W,
-        });
-        return;
-    }
-    let (rows, density) = estimate_from_windows(min, max, &counts, PROBE_W);
-    info.row_estimate = rows;
-    info.density = Some(DensityProbe {
-        rows,
-        density,
-        method: EstimateMethod::Probed,
-        catalog_rows: catalog,
-        k: offsets.len(),
-        w: PROBE_W,
-    });
+    let table = info.table.replace('`', "``");
+    let (catalog, key) = (info.row_estimate, info.best_chunk_column());
+    let probe = estimate(
+        catalog,
+        key,
+        SmallClaim::TrustedWhenTheSpanAgrees,
+        &mut TableCounts { conn, table },
+    )
+    .unwrap_or_else(|_| Some(DensityProbe::unverified(catalog)));
+    info.take_probe(probe);
 }
 
 /// Read one `--table` of the URL's database and probe its density; a `--schema` naming another database is refused.

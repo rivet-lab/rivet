@@ -11,7 +11,7 @@ use arrow::array::{
     FixedSizeBinaryBuilder, Float32Builder, Float64Builder, Int16Builder, Int32Builder,
     Int64Builder, StringBuilder, TimestampMicrosecondBuilder, TimestampNanosecondBuilder,
 };
-use arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
+use arrow::datatypes::{DataType, Schema, SchemaRef, TimeUnit};
 use chrono::{NaiveDate, NaiveDateTime, Timelike};
 use tiberius::{Column, ColumnData, ColumnType, Row};
 
@@ -192,10 +192,11 @@ fn cell_type_name(c: &ColumnData<'_>) -> String {
 }
 
 use crate::error::Result;
+use crate::source::schema_build::{SchemaBuild, refuse_an_override_without_builder};
 use crate::types::kind::CommonKind;
 use crate::types::{
     ColumnOverrides, RivetType, SourceColumn, TimeUnit as RivetTimeUnit, TypeMapping,
-    build_arrow_field, resolve_column, timestamp_nanos_or_refuse,
+    resolve_column, timestamp_nanos_or_refuse,
 };
 
 /// Days from the Arrow/Unix epoch (1970-01-01) used to anchor `Date32`.
@@ -322,69 +323,38 @@ pub(super) fn mssql_columns_to_schema(
     rows: &[Row],
     hints: Option<&CatalogHints>,
 ) -> Result<(Schema, Vec<(String, ColumnType)>)> {
-    let mut fields: Vec<Field> = Vec::with_capacity(columns.len());
+    let mut schema = SchemaBuild::default();
     let mut decoders: Vec<(String, ColumnType)> = Vec::with_capacity(columns.len());
-    let mut errors: Vec<String> = Vec::new();
-
     for (idx, col) in columns.iter().enumerate() {
+        let (name, wire) = (col.name(), col.column_type());
         let rivet = resolve_catalog_type(
             mssql_type_to_rivet(col, overrides)?,
-            col.name(),
+            name,
             overrides,
             hints,
             Some((idx, rows)),
         );
-        let native = format!("{:?}", col.column_type()).to_lowercase();
-        let source = SourceColumn::simple(col.name(), native, true);
+        let native = format!("{wire:?}").to_lowercase();
+        let source = SourceColumn::simple(name, native, true);
         let mapping = label_sql_variant(
             label_clr_udt(TypeMapping::from_source(&source, rivet), col, overrides),
             col,
             overrides,
         );
-        match build_arrow_field(&mapping) {
-            Some(field) => {
-                if let Some(dt) = mapping
-                    .arrow_type
-                    .as_ref()
-                    .filter(|_| overrides.contains_key(col.name()))
-                {
-                    let built =
-                        build_array(dt, idx, &[], col.name(), None, Some(&mapping.rivet_type));
-                    if seeded!("override-without-builder-internal-stop", false, true) {
-                        crate::source::refuse_unbuildable_override(
-                            "mssql",
-                            col.name(),
-                            &mapping.rivet_type,
-                            built,
-                        )?;
-                    }
-                }
-                fields.push(field);
-                decoders.push((col.name().to_string(), col.column_type()));
-            }
-            None => {
-                #[expect(clippy::wildcard_enum_match_arm)]
-                let reason = match &mapping.rivet_type {
-                    RivetType::Unsupported { reason, .. } => reason.as_str(),
-                    _ => "no Rivet mapping for this SQL Server type",
-                };
-                errors.push(format!(
-                    "  • {} ({:?}): {reason}",
-                    col.name(),
-                    col.column_type()
-                ));
-            }
+        refuse_an_override_without_builder("mssql", &mapping, overrides, |dt| {
+            build_array(dt, idx, &[], name, None, Some(&mapping.rivet_type))
+        })?;
+        let taken = schema.take(&mapping, |why| {
+            let reason = why.unwrap_or("no Rivet mapping for this SQL Server type");
+            format!("  • {name} ({wire:?}): {reason}")
+        });
+        if taken {
+            decoders.push((name.to_string(), wire));
         }
     }
-
-    if !errors.is_empty() {
-        return Err(crate::source::unsafe_mapping_refusal(format!(
-            "SQL Server export: {} column(s) have no safe type mapping:\n{}",
-            errors.len(),
-            errors.join("\n")
-        )));
-    }
-    Ok((Schema::new(fields), decoders))
+    let schema =
+        schema.finish(|n| format!("SQL Server export: {n} column(s) have no safe type mapping"))?;
+    Ok((schema, decoders))
 }
 
 /// The warning on a `time` column whose scale could not be read: delivered at microseconds.
@@ -1533,6 +1503,7 @@ mod type_map_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arrow::datatypes::Field;
 
     /// Two text columns: an nvarchar, and a sql_variant holding an int then NULL.
     fn text_rows() -> Vec<Row> {
@@ -2462,6 +2433,7 @@ mod renderer_twins {
 #[cfg(test)]
 mod error_code_tests {
     use super::*;
+    use arrow::datatypes::Field;
 
     /// A lossy decimal rescale and an overflowing one carry their codes.
     #[test]
@@ -2538,7 +2510,8 @@ mod error_code_tests {
         for ov in overrides {
             let rivet = crate::types::parse_type_str(ov).unwrap();
             let mapping = TypeMapping::from_source(&SourceColumn::simple("c", "x", true), rivet);
-            let field = build_arrow_field(&mapping).expect("override has an Arrow field");
+            let field =
+                crate::types::build_arrow_field(&mapping).expect("override has an Arrow field");
             let probe = build_array(
                 field.data_type(),
                 0,
@@ -2663,7 +2636,8 @@ mod error_code_tests {
         ] {
             let rivet = crate::types::parse_type_str(declared).unwrap();
             let mapping = TypeMapping::from_source(&SourceColumn::simple("c", "x", true), rivet);
-            let field = build_arrow_field(&mapping).expect("declaration has an Arrow field");
+            let field =
+                crate::types::build_arrow_field(&mapping).expect("declaration has an Arrow field");
             let overrides = ColumnOverrides::from([("c".to_string(), mapping.rivet_type.clone())]);
             let schema = Arc::new(Schema::new(vec![field]));
             let rows = [Row::builder()
@@ -2726,6 +2700,7 @@ mod money_tests {
     use super::*;
     use crate::source::value_checksum::CellSource;
     use arrow::array::{Array, Decimal128Array, Float64Array};
+    use arrow::datatypes::Field;
     use tiberius::numeric::Numeric;
 
     fn money(v: i64) -> ColumnData<'static> {
