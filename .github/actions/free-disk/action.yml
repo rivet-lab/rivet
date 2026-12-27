@@ -39,10 +39,9 @@ runs:
       shell: bash
       run: |
         if swapon --show=NAME --noheadings | grep -q zram; then
-          sudo swapoff -a
-          sudo zramctl /dev/zram0 --algorithm zstd --size 11G
-          sudo mkswap /dev/zram0
-          sudo swapon -p 100 /dev/zram0
+          zram=$(sudo zramctl --find --algorithm zstd --size 8G)
+          sudo mkswap "$zram"
+          sudo swapon -p 100 "$zram"
         else
           sudo fallocate -l 8G /swapfile-stand
           sudo chmod 600 /swapfile-stand
