@@ -1,6 +1,7 @@
 //! CDC file sink — canonical change stream → typed Arrow `RecordBatch` → a temp part → the existing **commit seam** (`write_part_file` → `Destination`), then a `RunManifest` + `_SUCCESS` at clean end.
 
 use crate::error::codes;
+use crate::scalar::{to_i64, to_u32};
 use anyhow::OrCode as _;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,6 +23,7 @@ use crate::pipeline::commit::{PartRecord, write_part_file};
 use crate::pipeline::manifest_writer::{
     Commit, is_unmarked_stop, write_manifest, write_manifest_as,
 };
+use crate::pipeline::nulled_dates::zero_date_warning;
 use crate::source::cdc::identity::table_matches;
 use crate::source::cdc::tx_buffer::{TxTerms, check_tx_buffer_caps};
 use crate::source::cdc::value::{self, RivetValue};
@@ -394,7 +396,7 @@ impl OpenPart {
 }
 
 /// Warns once per column with the count of zero dates `parts` hold as NULL.
-fn warn_of_nulled_dates(parts: &[ClosedPart]) {
+fn warn_of_nulled_dates(engine: SourceType, parts: &[ClosedPart]) {
     let mut nulled = std::collections::BTreeMap::<&str, u64>::new();
     for (name, n) in parts.iter().flat_map(|p| &p.held.nulled) {
         let held = nulled.entry(name).or_insert(0);
@@ -402,7 +404,7 @@ fn warn_of_nulled_dates(parts: &[ClosedPart]) {
     }
     for (name, n) in nulled {
         if seeded!("mysql-zero-date-null-without-warn", false, true) {
-            log::warn!("{}", crate::source::mysql_wire::zero_date_warning(name, n));
+            log::warn!("{}", zero_date_warning(engine, name, n));
         }
     }
 }
@@ -774,9 +776,15 @@ impl TableSink<'_> {
     }
 
     /// Encode what is still buffered and upload every part the table has on local disk, stopping at the first failure.
-    fn land(&mut self, cells: &value::CellRules, format: FormatType, token: &str) -> FlushedParts {
+    fn land(
+        &mut self,
+        engine: SourceType,
+        cells: &value::CellRules,
+        format: FormatType,
+        token: &str,
+    ) -> FlushedParts {
         let mut landed = Vec::new();
-        let outcome = self.land_into(&mut landed, cells, format, token);
+        let outcome = self.land_into(&mut landed, engine, cells, format, token);
         (landed, outcome)
     }
 
@@ -784,6 +792,7 @@ impl TableSink<'_> {
     fn land_into(
         &mut self,
         landed: &mut Vec<FlushedPart>,
+        engine: SourceType,
         cells: &value::CellRules,
         format: FormatType,
         run_token: &str,
@@ -798,7 +807,7 @@ impl TableSink<'_> {
             );
         }
         let closed = std::mem::take(&mut self.closed);
-        warn_of_nulled_dates(&closed);
+        warn_of_nulled_dates(engine, &closed);
         for (k, ClosedPart { tmp, held }) in closed.into_iter().enumerate() {
             let file_name = format!(
                 "cdc-{run_token}-{:06}.{}",
@@ -828,14 +837,13 @@ impl TableSink<'_> {
             *self.delivered.nulled.entry(name).or_insert(0) += n;
         }
         let ledger_name = ledger_part_name(&self.out.table, &part.file_name);
-        #[expect(clippy::as_conversions)]
         if let Some((state, export_name, run_id)) = ledger
             && let Err(e) = state.record_durable_part(crate::state::DurablePart {
                 run_id,
                 export_name,
                 file_name: &ledger_name,
                 rows: part.rows,
-                bytes: part.bytes as i64,
+                bytes: to_i64(part.bytes),
                 format: format.label(),
                 compression: Some(part_compression(format).label()),
                 mode: "cdc",
@@ -1024,10 +1032,10 @@ fn roll_all(sinks: &mut [TableSink<'_>], run: &SinkRun<'_>, drain: &mut Drain<'_
             .iter_mut()
             .map(|s| std::sync::Mutex::new(&mut **s))
             .collect();
-        let (cells, format, run_token) = (run.cells, run.format, run.run_token);
+        let (engine, cells, format, run_token) = (run.engine, run.cells, run.format, run.run_token);
         crate::workers::run_each(&view, |s| {
             let mut sink = s.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            Ok(sink.land(cells, format, run_token))
+            Ok(sink.land(engine, cells, format, run_token))
         })
     };
     let mut first_err = None;
@@ -1179,35 +1187,34 @@ fn ensure_schema(
     events: &[ChangeEvent],
     row_hash: &crate::config::RowHash,
 ) -> Result<SchemaRef> {
-    if schema.is_none() {
-        refine_decimal_scales(columns, events);
-        let mut fields = vec![
-            Field::new("__op", DataType::Utf8, false),
-            Field::new("__pos", DataType::Utf8, false),
-            Field::new("__seq", DataType::Int64, false),
-        ];
-        for m in columns.iter() {
-            match build_arrow_field(m) {
-                Some(f) if value::is_buildable(f.data_type()) => fields.push(f),
-                _ => crate::rivet_bail!(
-                    crate::error::codes::INTERNAL_TYPE_BUILDER,
-                    "cdc: column '{}' is planned as {:?}, which the CDC builder cannot build",
-                    m.column_name,
-                    m.arrow_type
-                ),
-            }
-        }
-        if row_hash.enabled() {
-            fields.push(Field::new(
-                crate::enrich::COL_ROW_HASH,
-                DataType::Int64,
-                false,
-            ));
-        }
-        *schema = Some(Arc::new(Schema::new(fields)));
+    if let Some(known) = schema {
+        return Ok(known.clone());
     }
-    #[expect(clippy::unwrap_used)]
-    Ok(schema.clone().unwrap())
+    refine_decimal_scales(columns, events);
+    let mut fields = vec![
+        Field::new("__op", DataType::Utf8, false),
+        Field::new("__pos", DataType::Utf8, false),
+        Field::new("__seq", DataType::Int64, false),
+    ];
+    for m in columns.iter() {
+        match build_arrow_field(m) {
+            Some(f) if value::is_buildable(f.data_type()) => fields.push(f),
+            _ => crate::rivet_bail!(
+                crate::error::codes::INTERNAL_TYPE_BUILDER,
+                "cdc: column '{}' is planned as {:?}, which the CDC builder cannot build",
+                m.column_name,
+                m.arrow_type
+            ),
+        }
+    }
+    if row_hash.enabled() {
+        fields.push(Field::new(
+            crate::enrich::COL_ROW_HASH,
+            DataType::Int64,
+            false,
+        ));
+    }
+    Ok(schema.insert(Arc::new(Schema::new(fields))).clone())
 }
 
 /// Fill a `Decimal128` column's scale from the data when the resolved scale is the `0` placeholder (SQL Server).
@@ -1397,8 +1404,7 @@ fn flush(
             .map(|e| Some(e.position.json().to_string()))
             .collect::<StringArray>(),
     );
-    #[expect(clippy::as_conversions)]
-    let seqs: ArrayRef = Arc::new(events.iter().map(|e| e.seq as i64).collect::<Int64Array>());
+    let seqs: ArrayRef = Arc::new(events.iter().map(|e| to_i64(e.seq)).collect::<Int64Array>());
     for ev in events {
         if ev.image_names.is_none() {
             crate::rivet_bail!(
@@ -1601,14 +1607,12 @@ fn build_manifest(
         compression: part_compression(format).label().to_string(),
         schema_fingerprint: String::new(),
         row_count: parts.iter().map(|p| p.rows).sum(),
-        #[expect(clippy::as_conversions)]
-        part_count: parts.len() as u32,
+        part_count: to_u32(parts.len()),
         parts: parts
             .iter()
             .enumerate()
             .map(|(i, p)| ManifestPart {
-                #[expect(clippy::as_conversions)]
-                part_id: (i + 1) as u32,
+                part_id: to_u32(i + 1),
                 path: p.file_name.clone(),
                 rows: p.rows,
                 size_bytes: p.bytes,
@@ -2969,10 +2973,7 @@ mod tests {
                 "zd_nulled_col",
                 vec![zero(), real(), zero(), RivetValue::Null]
             ),
-            vec![crate::source::mysql_wire::zero_date_warning(
-                "zd_nulled_col",
-                2
-            )]
+            vec!["column `zd_nulled_col`: 2 MySQL zero or partial date value(s) written as NULL"]
         );
         assert_eq!(
             run("zd_clean_col", vec![real(), RivetValue::Null, real()]),

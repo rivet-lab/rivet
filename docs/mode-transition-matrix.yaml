@@ -480,6 +480,14 @@ scenarios:
     mssql: { test: partition_reset_respelled_mssql }
     oracle: { test: partition_reset_respelled_oracle }
 
+  - id: partition_accept_respelled
+    what: "PR8a — partitions whose cursors, or whose killed range run, are held under another address of the server stop the run with RIVET_STATE_CURSOR_SOURCE_RESPELLED; `rivet state accept` of the parent moves them and the next run delivers every row once"
+    needs: [partition_by]
+    postgres: { test: partition_accept_respelled_postgres }
+    mysql: { test: partition_accept_respelled_mysql }
+    mssql: { test: partition_accept_respelled_mssql }
+    oracle: { test: partition_accept_respelled_oracle }
+
   - id: partition_reset_cross_source
     what: "PR9 — a reset of the parent leaves the same-named export's partition of another source: its cursor row and boundary row stay"
     needs: [partition_by]

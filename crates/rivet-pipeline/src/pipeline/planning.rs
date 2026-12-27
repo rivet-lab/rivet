@@ -166,7 +166,7 @@ fn refuse_unreadable_statement(
     plan: &ResolvedRunPlan,
     columns: &[String],
 ) -> Result<()> {
-    if let Some(query) = described_statement(plan) {
+    if let Some(query) = described_statement(plan)? {
         src.catalog()
             .type_mappings(&query, &crate::types::ColumnOverrides::new())
             .map_err(|e| {
@@ -187,24 +187,23 @@ fn refuse_unreadable_statement(
 }
 
 /// The statement of a `time_window` or incremental `plan` in a form the source describes without reading, `None` for a read over the base query itself.
-fn described_statement(plan: &ResolvedRunPlan) -> Option<String> {
+fn described_statement(plan: &ResolvedRunPlan) -> Result<Option<String>> {
     let source = plan.source.source_type;
     if let crate::plan::ExtractionStrategy::TimeWindow { .. } = plan.strategy {
-        return plan
+        return Ok(plan
             .strategy
             .resolve_query(&plan.base_query, source)
-            .filter(|_| seeded!("check-skips-the-time-window", false, true));
+            .filter(|_| seeded!("check-skips-the-time-window", false, true)));
     }
     let cursor = plan
         .strategy
         .incremental_plan()
-        .filter(|_| seeded!("check-skips-the-incremental-read", false, true))?;
-    let engine = crate::sql::dialect::SqlEngine::try_from(source).ok()?;
-    Some(crate::source::query::incremental_rows_query(
-        &plan.base_query,
-        cursor,
-        engine,
-    ))
+        .filter(|_| seeded!("check-skips-the-incremental-read", false, true));
+    let engine = crate::sql::dialect::SqlEngine::try_from(source).ok();
+    let (Some(cursor), Some(engine)) = (cursor, engine) else {
+        return Ok(None);
+    };
+    crate::source::query::incremental_rows_query(&plan.base_query, cursor, engine).map(Some)
 }
 
 /// The refusal a chunked run of `plan` meets when it cuts its windows.
@@ -847,7 +846,7 @@ mod tests {
     fn an_incremental_read_is_described_with_its_columns_and_refused_by_its_case() {
         let mut plan = crate::plan::test_support::test_plan();
         plan.strategy = incremental_on("ID");
-        let query = described_statement(&plan).unwrap();
+        let query = described_statement(&plan).unwrap().unwrap();
         assert!(query.contains("\"ID\" IS NOT NULL"), "{query}");
         assert!(query.contains("\"nope\" <"), "{query}");
         let ask = |columns: &[&str]| {

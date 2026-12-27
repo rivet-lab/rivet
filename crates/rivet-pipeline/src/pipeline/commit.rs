@@ -1,5 +1,6 @@
 //! **Layer: Execution** — the single home for committing one output part.
 
+use crate::scalar::to_i64;
 use std::path::Path;
 
 use crate::destination::Destination;
@@ -359,16 +360,14 @@ pub(crate) fn write_sink_parts(
     let mut written = Vec::with_capacity(count);
     for (idx, part) in parts.into_iter().enumerate() {
         let one = || -> Result<PartRecord> {
-            #[expect(clippy::as_conversions)]
-            crate::test_hook::maybe_error_at_index("sink_part_write", idx as i64)?;
+            crate::test_hook::maybe_error_at_index("sink_part_write", to_i64(idx))?;
             if let Some(fmt) = validate {
                 crate::pipeline::validate::validate_output(part.tmp.path(), fmt, part.rows)?;
             }
-            #[expect(clippy::as_conversions)]
             write_part_file(
                 dest,
                 part.tmp.path(),
-                part.rows as i64,
+                to_i64(part.rows),
                 name_for(idx, count),
                 &sink.shared.parts_landed,
             )
@@ -497,14 +496,13 @@ pub(crate) fn record_part(
         _ => None,
     };
 
-    #[expect(clippy::as_conversions)]
     if let Some(st) = state.filter(|_| seeded!("file-log-row-never-written", false, true))
         && let Err(e) = st.record_durable_part(crate::state::DurablePart {
             run_id: &summary.run_id,
             export_name: &plan.export_name,
             file_name: &part.file_name,
             rows: part.rows,
-            bytes: part.bytes as i64,
+            bytes: to_i64(part.bytes),
             format: plan.format.label(),
             compression: Some(plan.compression.label()),
             mode: plan.strategy.mode_label(),

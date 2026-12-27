@@ -213,15 +213,14 @@ fn day_ranges(min_day: NaiveDate, max_day: NaiveDate) -> anyhow::Result<Vec<Part
     Ok(out)
 }
 
-fn month_start(d: NaiveDate) -> NaiveDate {
-    #[expect(clippy::expect_used)]
-    NaiveDate::from_ymd_opt(d.year(), d.month(), 1).expect("month-start is always valid")
+fn month_start(d: NaiveDate) -> anyhow::Result<NaiveDate> {
+    d.with_day(1).ok_or_else(|| past_calendar(d))
 }
 
 fn month_ranges(min_day: NaiveDate, max_day: NaiveDate) -> anyhow::Result<Vec<PartitionRange>> {
     let mut out = Vec::new();
-    let mut cur = month_start(min_day);
-    let last = month_start(max_day);
+    let mut cur = month_start(min_day)?;
+    let last = month_start(max_day)?;
     loop {
         let hi = cur
             .checked_add_months(Months::new(1))
@@ -239,15 +238,14 @@ fn month_ranges(min_day: NaiveDate, max_day: NaiveDate) -> anyhow::Result<Vec<Pa
     Ok(out)
 }
 
-fn year_start(d: NaiveDate) -> NaiveDate {
-    #[expect(clippy::expect_used)]
-    NaiveDate::from_ymd_opt(d.year(), 1, 1).expect("year-start is always valid")
+fn year_start(d: NaiveDate) -> anyhow::Result<NaiveDate> {
+    d.with_ordinal(1).ok_or_else(|| past_calendar(d))
 }
 
 fn year_ranges(min_day: NaiveDate, max_day: NaiveDate) -> anyhow::Result<Vec<PartitionRange>> {
     let mut out = Vec::new();
-    let mut cur = year_start(min_day);
-    let last = year_start(max_day);
+    let mut cur = year_start(min_day)?;
+    let last = year_start(max_day)?;
     loop {
         let hi = NaiveDate::from_ymd_opt(cur.year() + 1, 1, 1).ok_or_else(|| past_calendar(cur))?;
         out.push(PartitionRange {

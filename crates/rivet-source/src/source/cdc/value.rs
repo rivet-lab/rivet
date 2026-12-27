@@ -17,10 +17,8 @@ use crate::source::cdc;
 use crate::source::value_checksum::ListElem;
 
 /// Days from the Unix epoch (1970-01-01) for `Date32`.
-#[expect(clippy::as_conversions)]
-#[expect(clippy::expect_used)]
 fn epoch_days(d: NaiveDate) -> i32 {
-    (d - NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch")).num_days() as i32
+    d.to_epoch_days()
 }
 
 /// A typed, owned CDC cell value.
@@ -293,9 +291,14 @@ impl CellRefusal {
     }
 }
 
+/// The one flag rule: 0 is false, 1 is true, any other number is no flag.
+pub fn flag_bool(v: i128) -> Option<bool> {
+    (0..=1).contains(&v).then_some(v == 1)
+}
+
 /// The flag a 0 or 1 holds as a boolean, or the refusal by code for any other integer.
 fn flag_value(v: i128) -> Result<bool, FixRefusal> {
-    match crate::source::mysql_wire::flag_bool(v) {
+    match flag_bool(v) {
         _ if seeded!("cdc-bool-cell-any-nonzero-true", v != 0, false) => Ok(true),
         Some(f) => Ok(f),
         None => Err(FixRefusal {
@@ -655,9 +658,8 @@ pub fn build_column(dt: &DataType, cells: &[Option<&RivetValue>]) -> Result<Arra
                     }
                     Some(v) => return Err(CellRefusal::new(row, v, NO_READING)),
                 };
-                #[expect(clippy::expect_used)]
                 b.append_value(&bytes)
-                    .expect("fixed_binary_bytes returns exactly the column width");
+                    .map_err(|_other_width| CellRefusal::unbuildable(dt))?;
             }
             Arc::new(b.finish())
         }
@@ -704,11 +706,9 @@ pub fn cells_checksum(dt: &DataType, cells: &[Option<&RivetValue>]) -> u64 {
         }
         #[expect(clippy::wildcard_enum_match_arm)]
         match dt {
-            DataType::Boolean =>
-            {
-                #[expect(clippy::as_conversions)]
+            DataType::Boolean => {
                 if let Ok(b) = bool_value(c) {
-                    acc = acc.wrapping_add(xxh3_64(&[b as u8]));
+                    acc = acc.wrapping_add(xxh3_64(&[u8::from(b)]));
                 }
             }
             DataType::Int16 => le!(int_value::<i16>(c)),
@@ -879,7 +879,6 @@ fn build_list_column(
             b,
             x => b.append_value(x)
         ),
-        #[expect(clippy::expect_used)]
         #[expect(clippy::wildcard_enum_match_arm)]
         DataType::FixedSizeBinary(16) => list_mapped!(
             FixedSizeBinaryBuilder::new(16),
@@ -888,7 +887,8 @@ fn build_list_column(
                 _ => Err(NO_READING.to_string()),
             },
             b,
-            x => b.append_value(&x).expect("fixed_binary_bytes returns exactly 16 bytes")
+            x => b.append_value(&x)
+                .map_err(|_other_width| CellRefusal::unbuildable(field.data_type()))?
         ),
         #[expect(clippy::wildcard_enum_match_arm)]
         DataType::Binary => list_mapped!(
@@ -906,10 +906,10 @@ fn build_list_column(
         DataType::Int64 => list_col!(Int64Builder::new(), ListElem::I64(x) => x),
         DataType::Float32 => list_col!(Float32Builder::new(), ListElem::F32(x) => x),
         DataType::Float64 => list_col!(Float64Builder::new(), ListElem::F64(x) => x),
-        #[expect(clippy::expect_used)]
         DataType::Utf8 => list_col!(
             StringBuilder::new(),
-            ListElem::Str(x) => String::from_utf8(x).expect("text_value is UTF-8")
+            ListElem::Str(x) => String::from_utf8(x)
+                .map_err(|_not_text| CellRefusal::unbuildable(field.data_type()))?
         ),
         other => return Err(CellRefusal::unbuildable(other)),
     })

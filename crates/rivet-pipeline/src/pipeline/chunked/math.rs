@@ -96,11 +96,10 @@ pub(crate) fn chunk_plan_fingerprint(
     chunk_by_days: Option<u32>,
 ) -> String {
     use xxhash_rust::xxh3::xxh3_64;
-    let kind = match chunk_by_days {
-        Some(d) => format!("date_{d}d"),
-        #[expect(clippy::unwrap_used)]
-        None if chunk_count.is_some() => format!("count_{}", chunk_count.unwrap()),
-        None => format!("range_{chunk_size}"),
+    let kind = match (chunk_by_days, chunk_count) {
+        (Some(d), _) => format!("date_{d}d"),
+        (None, Some(n)) => format!("count_{n}"),
+        (None, None) => format!("range_{chunk_size}"),
     };
     let mut buf: Vec<u8> =
         Vec::with_capacity(base_query.len() + chunk_column.len() + kind.len() + 24);

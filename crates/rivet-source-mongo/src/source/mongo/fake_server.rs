@@ -24,6 +24,9 @@ pub(super) struct Shelf {
     pub finds: usize,
     pub on_find: Option<OnFind>,
     pub cut_find: bool,
+    /// The id a change stream's cursor stays open under; 0 closes it at once.
+    pub stream_cursor: i64,
+    pub cursors_killed: usize,
 }
 
 /// A server on a loopback port, answering from a [`Shelf`].
@@ -130,11 +133,15 @@ fn answer(shelf: &mut Shelf, db: &str, command: &Document) -> Document {
                 command.get_str("aggregate").unwrap_or("$cmd.aggregate")
             );
             if watch {
-                doc! { "cursor": { "id": 0i64, "ns": ns, "firstBatch": [], "postBatchResumeToken": { "_data": "00" } }, "ok": 1.0 }
+                doc! { "cursor": { "id": shelf.stream_cursor, "ns": ns, "firstBatch": [], "postBatchResumeToken": { "_data": "00" } }, "ok": 1.0 }
             } else {
                 let n = i64::try_from(shelf.docs.len()).unwrap_or(i64::MAX);
                 doc! { "cursor": { "id": 0i64, "ns": ns, "firstBatch": [{ "_id": 1, "n": n }] }, "ok": 1.0 }
             }
+        }
+        "killcursors" => {
+            shelf.cursors_killed += 1;
+            doc! { "cursorsKilled": [shelf.stream_cursor], "ok": 1.0 }
         }
         _ => doc! { "ok": 1.0 },
     }

@@ -235,8 +235,16 @@ pub(crate) fn current_coordinates(c: &mut mysql::Conn) -> Result<(String, u64)> 
             .ok_or_else(|| binlog_disabled("SHOW MASTER STATUS empty"))?,
         Err(e) => return Err(log_refusal(e)),
     };
-    let missing = || binlog_disabled("binlog status without a file and a position");
-    let file: String = row.get(0).ok_or_else(missing)?;
-    let pos: u64 = row.get(1).ok_or_else(missing)?;
-    Ok((file, pos))
+    binlog_coordinates(&row)
+}
+
+/// The file and position of a binlog status row, refused when the row does not start with them.
+pub(crate) fn binlog_coordinates(row: &mysql::Row) -> Result<(String, u64)> {
+    match (row.get_opt(0), row.get_opt(1)) {
+        (Some(Ok(file)), Some(Ok(pos))) => Ok((file, pos)),
+        _ => crate::rivet_bail!(
+            codes::INTERNAL_SOURCE_INVARIANT,
+            "mysql cdc: the binlog status row does not start with a file and a position"
+        ),
+    }
 }

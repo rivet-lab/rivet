@@ -1,5 +1,6 @@
 //! Oracle change capture through LogMiner (ADR-0037).
 
+use crate::scalar::{count_usize, to_i64};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -381,22 +382,20 @@ pub(crate) fn canonical_number(text: &str) -> Option<String> {
         return None;
     }
     let digits = format!("{int}{frac}");
-    #[expect(clippy::as_conversions)]
-    let point = int.len() as i64 + exp;
+    let point = to_i64(int.len()) + exp;
     #[expect(clippy::as_conversions)]
     let (whole, fraction) = if point <= 0 {
         (
             String::new(),
             format!("{}{digits}", "0".repeat(point.unsigned_abs() as usize)),
         )
-    } else if point as usize >= digits.len() {
+    } else if count_usize(point) >= digits.len() {
         (
-            format!("{digits}{}", "0".repeat(point as usize - digits.len())),
+            format!("{digits}{}", "0".repeat(count_usize(point) - digits.len())),
             String::new(),
         )
     } else {
-        #[expect(clippy::as_conversions)]
-        let (w, f) = digits.split_at(point as usize);
+        let (w, f) = digits.split_at(count_usize(point));
         (w.to_string(), f.to_string())
     };
     let whole = whole.trim_start_matches('0');

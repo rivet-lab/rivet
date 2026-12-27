@@ -107,17 +107,14 @@ pub fn override_narrows(
     ) = (source, overridden)
     {
         if os < ss {
-            #[expect(clippy::as_conversions)]
             return Some(format!(
                 "override decimal({op},{os}) reduces scale from source numeric({sp},{ss}) — \
                  {} fractional digit(s) are truncated at run; this is lossy, not exact",
-                (*ss as i16) - (*os as i16)
+                i16::from(*ss) - i16::from(*os)
             ));
         }
-        #[expect(clippy::as_conversions)]
-        let src_int_digits = *sp as i16 - *ss as i16;
-        #[expect(clippy::as_conversions)]
-        let ov_int_digits = *op as i16 - *os as i16;
+        let src_int_digits = i16::from(*sp) - i16::from(*ss);
+        let ov_int_digits = i16::from(*op) - i16::from(*os);
         if ov_int_digits < src_int_digits {
             return Some(format!(
                 "override decimal({op},{os}) reduces integer-digit capacity from source \

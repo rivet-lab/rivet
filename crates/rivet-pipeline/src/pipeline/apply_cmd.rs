@@ -1,5 +1,6 @@
 //! **`rivet apply`** — execute a previously-generated `PlanArtifact`.
 
+use crate::scalar::count_u64;
 use chrono::{DateTime, Duration, Utc};
 use std::path::Path;
 
@@ -346,10 +347,8 @@ fn already_applied_entry(
         answered_by_run: Some(run_id.into()),
         rows: metric.map_or(0, |m| m.total_rows),
         files: metric.map_or(0, |m| m.files_produced),
-        #[expect(clippy::as_conversions)]
-        bytes: metric.map_or(0, |m| m.bytes_written.max(0) as u64),
-        #[expect(clippy::as_conversions)]
-        bytes_read: metric.map_or(0, |m| m.bytes_read.max(0) as u64),
+        bytes: metric.map_or(0, |m| count_u64(m.bytes_written)),
+        bytes_read: metric.map_or(0, |m| count_u64(m.bytes_read)),
         duration_ms: metric.map_or(0, |m| m.duration_ms),
         mode: metric.and_then(|m| m.mode.clone()).unwrap_or_default(),
         error_message: metric

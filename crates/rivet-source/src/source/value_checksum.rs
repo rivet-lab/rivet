@@ -1,5 +1,6 @@
 //! Always-on value checksum — a cheap, order-independent per-column `xxh3`, cross-checked at two stages.
 
+use crate::scalar::to_u32;
 use std::borrow::Cow;
 
 use arrow::array::types::{
@@ -93,15 +94,13 @@ pub(crate) fn encode_list_cell(elems: &[ListElem]) -> Vec<u8> {
     let mut out = Vec::with_capacity(elems.len() * 8);
     let mut put = |tag: u8, bytes: &[u8]| {
         out.push(tag);
-        #[expect(clippy::as_conversions)]
-        out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&to_u32(bytes.len()).to_le_bytes());
         out.extend_from_slice(bytes);
     };
     for e in elems {
         match e {
             ListElem::Null => put(0, &[]),
-            #[expect(clippy::as_conversions)]
-            ListElem::Bool(v) => put(1, &[*v as u8]),
+            ListElem::Bool(v) => put(1, &[u8::from(*v)]),
             ListElem::I16(v) => put(2, &v.to_le_bytes()),
             ListElem::I32(v) => put(3, &v.to_le_bytes()),
             ListElem::I64(v) => put(4, &v.to_le_bytes()),
@@ -115,10 +114,7 @@ pub(crate) fn encode_list_cell(elems: &[ListElem]) -> Vec<u8> {
 
 /// Cell `r` of a `List` array as [`ListElem`]s.
 fn list_cell_elems(arr: &dyn Array, r: usize) -> Vec<ListElem> {
-    use arrow::array::ListArray;
-    #[expect(clippy::expect_used)]
-    let list = arr.as_any().downcast_ref::<ListArray>().expect("List");
-    let v = list.value(r);
+    let v = arr.as_list::<i32>().value(r);
     let inner = v.as_ref();
     (0..inner.len())
         .map(|i| {
@@ -268,8 +264,7 @@ fn with_cell_bytes<R>(arr: &dyn Array, r: usize, f: impl FnOnce(&[u8]) -> R) -> 
         DataType::Timestamp(TimeUnit::Microsecond, _) => fp!(TimestampMicrosecondType),
         DataType::Time64(TimeUnit::Microsecond) => fp!(Time64MicrosecondType),
         DataType::FixedSizeBinary(_) => f(arr.as_fixed_size_binary().value(r)),
-        #[expect(clippy::as_conversions)]
-        DataType::Boolean => f(&[arr.as_boolean().value(r) as u8]),
+        DataType::Boolean => f(&[u8::from(arr.as_boolean().value(r))]),
         DataType::Utf8 => f(arr.as_string::<i32>().value(r).as_bytes()),
         DataType::Binary => f(arr.as_binary::<i32>().value(r)),
         DataType::List(_) => f(&encode_list_cell(&list_cell_elems(arr, r))),
@@ -333,11 +328,9 @@ pub fn source_checksums<S: CellSource>(schema: &SchemaRef, src: &S) -> Vec<u64> 
                     DataType::Decimal128(_, scale) => le!(src.decimal128(col, row, *scale)),
                     DataType::Date32 => le!(src.date32(col, row)),
                     DataType::Timestamp(TimeUnit::Microsecond, _) => le!(src.ts_micros(col, row)),
-                    DataType::Boolean =>
-                    {
-                        #[expect(clippy::as_conversions)]
+                    DataType::Boolean => {
                         if let Some(b) = src.boolean(col, row) {
-                            acc = acc.wrapping_add(xxh3_64(&[b as u8]));
+                            acc = acc.wrapping_add(xxh3_64(&[u8::from(b)]));
                         }
                     }
                     DataType::Utf8 => {

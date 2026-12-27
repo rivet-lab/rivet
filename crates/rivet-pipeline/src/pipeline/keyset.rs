@@ -29,6 +29,7 @@ use crate::pipeline::summary;
 use crate::pipeline::unit_driver::{PageSpec, commit_page_debris, drive_page};
 use crate::pipeline::{RunSummary, key_space::Axis};
 use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, KeysetPlan, ResolvedRunPlan};
+use crate::scalar::{count_usize, to_i64};
 use crate::source::Source;
 use crate::sql::{first_rows, row_at};
 use crate::state::StateStore;
@@ -149,9 +150,8 @@ fn sampler_scalar(
 }
 
 /// The 0-indexed ROW offset of the i-th of `parts` percentile boundaries over `total` rows (i in 1..parts).
-#[expect(clippy::as_conversions)]
 fn percentile_offset(total: i64, i: usize, parts: usize) -> i64 {
-    total * i as i64 / parts as i64
+    total * to_i64(i) / to_i64(parts)
 }
 
 /// N−1 ROW-percentile boundaries of the keyset key: the key values at row offsets `total*i/N`, by one count and N−1 offset reads.
@@ -754,8 +754,7 @@ fn balance_by_density(
             worse += 1;
         }
         if worse == seeded!("keyset-recut-quits-early", 2, 3) || rounds == RECUT_ROUNDS {
-            #[expect(clippy::unwrap_used)]
-            let (ratio, cuts, rounds) = best.take().unwrap();
+            let (ratio, cuts, rounds) = best.unwrap_or((ratio, cuts, rounds));
             return Ok((render(&cuts), Recut::Unbalanced { rounds, ratio }));
         }
         let (next, _) = snap_cuts(
@@ -1046,8 +1045,7 @@ fn plan_unread_tail(
     };
     match tail {
         UnreadTail::Past(top) => {
-            #[expect(clippy::as_conversions)]
-            let range_index = ranges.len() as i64;
+            let range_index = to_i64(ranges.len());
             st.append_keyset_range(export_name, scope, run_id, key, range_index, &top)?;
             ranges.push(crate::state::KeysetRangeRow {
                 range_index,
@@ -1221,13 +1219,11 @@ pub(crate) fn run_keyset_parallel(
             summary.run_id = rid.clone();
             summary.resumed = true;
             let stored = ranges_to_resume(st, &plan.export_name, &scope, rid, &key)?;
-            #[expect(clippy::as_conversions)]
             stored
                 .into_iter()
                 .map(|r| {
-                    #[expect(clippy::as_conversions)]
-                    committed_max.push((r.range_index as usize, r.max_key));
-                    (r.range_index as usize, r.lo, r.hi, r.done)
+                    committed_max.push((count_usize(r.range_index), r.max_key));
+                    (count_usize(r.range_index), r.lo, r.hi, r.done)
                 })
                 .collect()
         }
@@ -1313,8 +1309,7 @@ pub(crate) fn run_keyset_parallel(
                 (plan, &key_plan, &ext, run_tag.as_str(), key.as_str());
             let (fan_r, rfirst_r, rmax_r, idle_r) = (&fan, &range_first, &range_max, &idle);
             let (sref_r, rid_r, sem_r, slots_r) = (&state_ref, run_id.as_str(), &semaphore, &slots);
-            #[expect(clippy::as_conversions)]
-            let nth = ridx as i64;
+            let nth = to_i64(ridx);
             let unit = commit::UnitId::Range(nth);
             fan.spawn(scope, format!("range {ridx}"), move || {
                 let _slot = crate::pipeline::governor::TaskPermit::acquire(slots_r);
@@ -1326,13 +1321,11 @@ pub(crate) fn run_keyset_parallel(
                 let mut local_checks: Vec<commit::UnitChecksums> = Vec::new();
                 loop {
                     let _permit = crate::pipeline::governor::TaskPermit::acquire(sem_r);
-                    #[expect(clippy::as_conversions)]
-                    crate::test_hook::maybe_error_at_index("keyset_parallel_worker", ridx as i64)?;
+                    crate::test_hook::maybe_error_at_index("keyset_parallel_worker", to_i64(ridx))?;
                     if pages > 0 {
-                        #[expect(clippy::as_conversions)]
                         crate::test_hook::maybe_error_at_index(
                             "keyset_parallel_worker_midrange",
-                            ridx as i64,
+                            to_i64(ridx),
                         )?;
                     }
                     let base = format!(
@@ -1411,14 +1404,13 @@ pub(crate) fn run_keyset_parallel(
     });
 
     let file_log_state = if checkpoint { None } else { state };
-    #[expect(clippy::as_conversions)]
     fan.finish(
         plan,
         summary,
         file_log_state,
         Some(governor),
         |idx, _| commit::PartKind::Page {
-            page_index: idx as i64,
+            page_index: to_i64(idx),
             cursor_high: None,
         },
         |errs| {
@@ -1768,8 +1760,7 @@ pub(crate) fn run_keyset(
             dest.as_ref(),
             &base,
         );
-        #[expect(clippy::as_conversions)]
-        let index = pages as i64;
+        let index = to_i64(pages);
         let page = match page {
             Ok(page) => page,
             Err(e) => return commit_page_debris(plan, summary, state, index, parts, e),

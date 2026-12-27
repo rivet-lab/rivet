@@ -41,6 +41,7 @@ pub(crate) use rivet_config::facade::enrich;
 pub(crate) use rivet_core::facade::engine;
 pub(crate) use rivet_core::facade::error;
 pub(crate) use rivet_core::facade::redact;
+pub(crate) use rivet_core::facade::scalar;
 #[cfg(feature = "seeded")]
 pub(crate) use rivet_core::facade::seeded;
 pub(crate) use rivet_core::facade::test_hook;

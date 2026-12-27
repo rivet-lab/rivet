@@ -1,5 +1,6 @@
 //! ClickHouse loader (ADR-0035): rivet reads each staged Parquet part and sends it as `INSERT … FORMAT Parquet` over the HTTP interface.
 
+use crate::scalar::to_i64;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
@@ -400,8 +401,7 @@ impl ClickhouseLoader {
             .enumerate()
             .map(|(i, (uri, part))| {
                 let rows = self.insert_one(target, uri, part, repeat, read)?;
-                #[expect(clippy::as_conversions)]
-                crate::test_hook::maybe_panic_at_chunk("clickhouse_after_part", i as i64);
+                crate::test_hook::maybe_panic_at_chunk("clickhouse_after_part", to_i64(i));
                 Ok(rows)
             })
             .sum()

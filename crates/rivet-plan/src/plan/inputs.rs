@@ -1,6 +1,7 @@
 //! Build [`PrioritizationInputs`](super::PrioritizationInputs) from resolved plan, computed data, preflight diagnostics, and optional preflight hints.
 
 use crate::config::ExportConfig;
+use crate::scalar::{count_u64, to_u32};
 
 use crate::config::IncrementalCursorMode;
 
@@ -32,12 +33,10 @@ pub fn build_prioritization_inputs(
 
     let cursor_quality = infer_cursor_quality(plan, &hints);
 
-    #[expect(clippy::as_conversions)]
-    let estimated_rows = computed.row_estimate.map(|r| r.max(0) as u64);
+    let estimated_rows = computed.row_estimate.map(count_u64);
 
     let chunk_count = if computed.chunk_count > 0 {
-        #[expect(clippy::as_conversions)]
-        Some(computed.chunk_count as u32)
+        Some(to_u32(computed.chunk_count))
     } else {
         None
     };

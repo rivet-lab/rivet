@@ -425,15 +425,10 @@ fn time_window_query(
     let quoted_col = crate::sql::quote_ident(source_type, time_column);
 
     let now = chrono::Utc::now();
-    #[expect(clippy::as_conversions)]
-    let window_start = chrono::Duration::try_days(days_window as i64)
+    let window_start = chrono::Duration::try_days(i64::from(days_window))
         .and_then(|d| now.checked_sub_signed(d))
         .unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC);
-    #[expect(clippy::expect_used)]
-    let truncated = window_start
-        .date_naive()
-        .and_hms_opt(0, 0, 0)
-        .expect("midnight is always valid");
+    let truncated = window_start.date_naive().and_time(chrono::NaiveTime::MIN);
 
     let condition = match time_type {
         TimeColumnType::Timestamp => {

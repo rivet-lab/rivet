@@ -1347,8 +1347,7 @@ impl MysqlChangeStream {
         let Some(ev) = self.next_event()? else {
             return Ok(false);
         };
-        #[expect(clippy::as_conversions)]
-        let log_pos = ev.header().log_pos() as u64;
+        let log_pos = u64::from(ev.header().log_pos());
         let size = u64::from(ev.header().event_size());
         let data = ev.read_data().or_code(&codes::SOURCE_CDC_UNDECODABLE)?;
         if grants_re_read_due(
@@ -6777,6 +6776,28 @@ mod error_code_tests {
             crate::error::code_of(&err),
             Some(crate::error::codes::INTERNAL_SOURCE_INVARIANT)
         );
+    }
+
+    /// A binlog status row is read by position, and one that does not start with a file and a position is refused by code.
+    #[test]
+    fn a_binlog_status_row_without_a_file_and_a_position_is_refused_by_code() {
+        use mysql::consts::ColumnType::MYSQL_TYPE_VAR_STRING;
+        let row = |values: Vec<mysql::Value>| {
+            let columns = values
+                .iter()
+                .map(|_| mysql::Column::new(MYSQL_TYPE_VAR_STRING));
+            let columns = std::sync::Arc::from(columns.collect::<Vec<_>>());
+            crate::mysql::cdc_server::binlog_coordinates(&mysql_common::row::new_row(
+                values, columns,
+            ))
+        };
+        let file = mysql::Value::Bytes(b"binlog.000002".to_vec());
+        let good = row(vec![file.clone(), mysql::Value::UInt(157)]).unwrap();
+        assert_eq!(good, ("binlog.000002".to_string(), 157));
+        for bad in [vec![file.clone()], vec![file, mysql::Value::NULL], vec![]] {
+            let err = row(bad).unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_INTERNAL_SOURCE_INVARIANT", 6);
+        }
     }
 
     /// An anchor refused because the identity query failed keeps the query's own code when it has one, else the query-failed code.
