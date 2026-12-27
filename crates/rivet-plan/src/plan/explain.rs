@@ -181,11 +181,12 @@ fn explain_risk(diag: &ExportDiagnostic, strategy: &ExtractionStrategy) -> Strin
 
 /// Worker count the plan will run: its chunked or keyset `parallel`, else 1.
 fn parallel_workers(strategy: &ExtractionStrategy) -> usize {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match strategy {
         ExtractionStrategy::Chunked(cp) => cp.parallel.max(1),
         ExtractionStrategy::Keyset(kp) => kp.parallel.max(1),
-        _ => 1,
+        ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Incremental(_)
+        | ExtractionStrategy::TimeWindow { .. } => 1,
     }
 }
 

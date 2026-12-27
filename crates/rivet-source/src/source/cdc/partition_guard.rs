@@ -379,12 +379,17 @@ fn instant(native: &str, col: &str) -> TypeMapping {
 
 /// A partition value as the warning names it.
 fn shown(v: &RivetValue, zoned: bool) -> String {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::DateTime(dt) => crate::types::iso_timestamp_nanos(*dt, zoned),
         RivetValue::Int(i) => i.to_string(),
         RivetValue::UInt(u) => u.to_string(),
-        other => format!("{other:?}"),
+        other @ (RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Float(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_)) => format!("{other:?}"),
     }
 }
 

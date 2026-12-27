@@ -1223,7 +1223,6 @@ fn refine_decimal_scales(columns: &mut [TypeMapping], events: &[ChangeEvent]) {
         let Some(DataType::Decimal128(p, 0)) = m.arrow_type else {
             continue;
         };
-        #[expect(clippy::wildcard_enum_match_arm)]
         let scale = events
             .iter()
             .filter_map(|e| {
@@ -1238,7 +1237,15 @@ fn refine_decimal_scales(columns: &mut [TypeMapping], events: &[ChangeEvent]) {
                 RivetValue::Bytes(b) => std::str::from_utf8(b)
                     .ok()
                     .and_then(|s| s.split_once('.').map(|(_, f)| f.len())),
-                _ => None,
+                RivetValue::Null
+                | RivetValue::Bool(_)
+                | RivetValue::Int(_)
+                | RivetValue::UInt(_)
+                | RivetValue::Float(_)
+                | RivetValue::DateTime(_)
+                | RivetValue::TimeMicros(_)
+                | RivetValue::TimeNanos(_)
+                | RivetValue::Array(_) => None,
             })
             .max();
         #[expect(clippy::as_conversions)]
@@ -1324,10 +1331,17 @@ fn fix_of_row(
 
 /// A time of day under a declared microsecond `time` drops its 100 ns digit, as the batch reader does.
 fn cut_to_micros(v: RivetValue) -> RivetValue {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::TimeNanos(ns) => RivetValue::TimeMicros(ns.div_euclid(1_000)),
-        other => other,
+        other @ (RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_)) => other,
     }
 }
 

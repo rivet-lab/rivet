@@ -931,10 +931,11 @@ pub(crate) fn partition_expr(
             )
         }
         PartitionForm::Ingestion(g) => {
-            #[expect(clippy::wildcard_enum_match_arm)]
             let expr = match g {
                 Granularity::Day => "_PARTITIONDATE".to_string(),
-                _ => format!("TIMESTAMP_TRUNC(_PARTITIONTIME, {})", g.as_sql()),
+                Granularity::Hour | Granularity::Month | Granularity::Year => {
+                    format!("TIMESTAMP_TRUNC(_PARTITIONTIME, {})", g.as_sql())
+                }
             };
             (
                 PartitionKey::Time {

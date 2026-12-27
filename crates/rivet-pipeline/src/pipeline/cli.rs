@@ -424,10 +424,22 @@ const ACCEPTED: &str = "accepted";
 
 /// What `journal` says `rivet state accept` kept, when it is the journal of an acceptance.
 fn acceptance(journal: &crate::journal::RunJournal) -> Option<&str> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     journal.warnings().into_iter().find_map(|e| match &e.event {
         RunEvent::Warning { context, message } if context == ACCEPTED => Some(message.as_str()),
-        _ => None,
+        RunEvent::PlanResolved(_)
+        | RunEvent::PlanWarning { .. }
+        | RunEvent::FileWritten { .. }
+        | RunEvent::ChunkStarted { .. }
+        | RunEvent::ChunkCompleted { .. }
+        | RunEvent::ChunkFailed { .. }
+        | RunEvent::RetryAttempted { .. }
+        | RunEvent::QualityIssue { .. }
+        | RunEvent::SchemaChanged { .. }
+        | RunEvent::Warning { .. }
+        | RunEvent::ParallelismAdjusted { .. }
+        | RunEvent::ValidationResult { .. }
+        | RunEvent::ReconciliationResult { .. }
+        | RunEvent::RunCompleted { .. } => None,
     })
 }
 

@@ -236,10 +236,12 @@ impl IdleSources {
 
 /// Extract the `ChunkedPlan` from a `ResolvedRunPlan`.
 pub(super) fn chunked_plan(plan: &ResolvedRunPlan) -> Result<&ChunkedPlan> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match &plan.strategy {
         ExtractionStrategy::Chunked(cp) => Ok(cp),
-        _ => crate::rivet_bail!(
+        ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Incremental(_)
+        | ExtractionStrategy::Keyset(_)
+        | ExtractionStrategy::TimeWindow { .. } => crate::rivet_bail!(
             crate::error::codes::INTERNAL_RUN_INVARIANT,
             "export '{}': the chunked runner was given a {} plan",
             plan.export_name,

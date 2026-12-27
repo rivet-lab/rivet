@@ -216,10 +216,12 @@ pub(crate) fn reconcile_chunked_tasks<F>(
 where
     F: FnMut(&str) -> Result<Option<i64>>,
 {
-    #[expect(clippy::wildcard_enum_match_arm)]
     let cp = match &plan.strategy {
         ExtractionStrategy::Chunked(cp) => cp,
-        _ => crate::rivet_bail!(
+        ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Incremental(_)
+        | ExtractionStrategy::Keyset(_)
+        | ExtractionStrategy::TimeWindow { .. } => crate::rivet_bail!(
             crate::error::codes::INTERNAL_RUN_INVARIANT,
             "reconcile_chunked_tasks requires Chunked strategy"
         ),

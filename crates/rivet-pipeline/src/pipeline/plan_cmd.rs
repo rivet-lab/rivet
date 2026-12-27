@@ -317,6 +317,23 @@ fn refuse_what_run_refuses(
     Ok(())
 }
 
+/// The fingerprint of a chunked plan's windows; empty for a plan with none.
+fn plan_fingerprint(plan: &crate::plan::ResolvedRunPlan) -> String {
+    match &plan.strategy {
+        ExtractionStrategy::Chunked(cp) => chunk_plan_fingerprint(
+            &plan.base_query,
+            &cp.column,
+            cp.chunk_size,
+            cp.chunk_count,
+            cp.by_days,
+        ),
+        ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Incremental(_)
+        | ExtractionStrategy::Keyset(_)
+        | ExtractionStrategy::TimeWindow { .. } => String::new(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_plan_artifact(
     engines: crate::source::engine_interface::Engines,
@@ -416,17 +433,7 @@ fn build_plan_artifact(
         }
     };
 
-    #[expect(clippy::wildcard_enum_match_arm)]
-    let fingerprint = match &plan.strategy {
-        ExtractionStrategy::Chunked(cp) => chunk_plan_fingerprint(
-            &plan.base_query,
-            &cp.column,
-            cp.chunk_size,
-            cp.chunk_count,
-            cp.by_days,
-        ),
-        _ => String::new(),
-    };
+    let fingerprint = plan_fingerprint(&plan);
 
     let history = match state.get_metrics(
         Some(crate::state::RunScope::new(

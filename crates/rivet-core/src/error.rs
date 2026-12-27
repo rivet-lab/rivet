@@ -637,10 +637,16 @@ pub(crate) fn driver_of(err: &anyhow::Error) -> &'static Driver {
 /// The verdict a wrapper code kept of its cause, `None` for any other stop.
 pub(crate) fn kept_verdict(err: &anyhow::Error) -> Option<retry::RetryClass> {
     let coded = err.downcast_ref::<CodedError>()?;
-    #[expect(clippy::wildcard_enum_match_arm)]
     match coded.kind() {
         ErrorKind::Environment(Retry::ByCause) => coded.cause(),
-        _ => None,
+        ErrorKind::Usage
+        | ErrorKind::Environment(_)
+        | ErrorKind::Refusal
+        | ErrorKind::Busy
+        | ErrorKind::Transient
+        | ErrorKind::Integrity
+        | ErrorKind::Drift
+        | ErrorKind::Internal => None,
     }
 }
 

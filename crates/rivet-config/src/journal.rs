@@ -186,7 +186,6 @@ impl RunJournal {
             std::collections::HashMap::new();
         let mut max_ms: Option<i64> = None;
         for e in &self.entries {
-            #[expect(clippy::wildcard_enum_match_arm)]
             match &e.event {
                 RunEvent::ChunkStarted { chunk_index, .. } => {
                     started.insert(*chunk_index, e.recorded_at);
@@ -199,7 +198,18 @@ impl RunJournal {
                         }
                     }
                 }
-                _ => {}
+                RunEvent::PlanResolved(_)
+                | RunEvent::PlanWarning { .. }
+                | RunEvent::FileWritten { .. }
+                | RunEvent::ChunkFailed { .. }
+                | RunEvent::RetryAttempted { .. }
+                | RunEvent::QualityIssue { .. }
+                | RunEvent::SchemaChanged { .. }
+                | RunEvent::Warning { .. }
+                | RunEvent::ParallelismAdjusted { .. }
+                | RunEvent::ValidationResult { .. }
+                | RunEvent::ReconciliationResult { .. }
+                | RunEvent::RunCompleted { .. } => {}
             }
         }
         max_ms

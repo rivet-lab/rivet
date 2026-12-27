@@ -115,11 +115,27 @@ fn decimal_fits(types: &dyn EngineTypes, tgt: &RivetType) -> bool {
 
 /// Whether the pair narrows by type alone: a fraction into an integer, or a 64-bit or decimal number into a 32-bit float.
 fn narrows(src: &RivetType, t: Kind) -> bool {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match src {
         RivetType::Decimal { scale, .. } => *scale > 0 && matches!(t, I16 | I32 | I64) || t == F32,
         RivetType::Float64 => t == F32,
-        _ => false,
+        RivetType::Bool
+        | RivetType::Int16
+        | RivetType::Int32
+        | RivetType::Int64
+        | RivetType::UInt64
+        | RivetType::Float32
+        | RivetType::Date
+        | RivetType::Time { .. }
+        | RivetType::Timestamp { .. }
+        | RivetType::String
+        | RivetType::Text
+        | RivetType::Binary
+        | RivetType::Json
+        | RivetType::Uuid
+        | RivetType::Enum
+        | RivetType::Interval
+        | RivetType::List { .. }
+        | RivetType::Unsupported { .. } => false,
     }
 }
 
@@ -387,7 +403,6 @@ fn shared_refusal(
     detected: &RivetType,
     target: &RivetType,
 ) -> (&'static str, String) {
-    #[expect(clippy::wildcard_enum_match_arm)]
     let remedy = match target {
         RivetType::Timestamp {
             unit: TimeUnit::Nanosecond,
@@ -414,7 +429,26 @@ fn shared_refusal(
         )
         }
         RivetType::Json if is_never_json_type(detected) => "Instead: remove the override.".to_string(),
-        _ => "Remove the override, or CAST the column to the declared type in the export's `query:` \
+        RivetType::Bool
+        | RivetType::Int16
+        | RivetType::Int32
+        | RivetType::Int64
+        | RivetType::UInt64
+        | RivetType::Float32
+        | RivetType::Float64
+        | RivetType::Decimal { .. }
+        | RivetType::Date
+        | RivetType::Time { .. }
+        | RivetType::Timestamp { .. }
+        | RivetType::String
+        | RivetType::Text
+        | RivetType::Binary
+        | RivetType::Json
+        | RivetType::Uuid
+        | RivetType::Enum
+        | RivetType::Interval
+        | RivetType::List { .. }
+        | RivetType::Unsupported { .. } => "Remove the override, or CAST the column to the declared type in the export's `query:` \
               (a `mode: cdc` export has no `query:`: remove the override)."
             .to_string(),
     };

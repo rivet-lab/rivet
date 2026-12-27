@@ -166,7 +166,6 @@ fn arrow_unit(u: TimeUnit) -> ArrowTimeUnit {
 
 /// Compute the [`TypeFidelity`] for a freshly-resolved [`RivetType`].
 pub fn derive_fidelity(t: &RivetType) -> TypeFidelity {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match t {
         RivetType::Bool
         | RivetType::Int16
@@ -193,7 +192,9 @@ pub fn derive_fidelity(t: &RivetType) -> TypeFidelity {
 
         RivetType::List { inner } => match derive_fidelity(inner) {
             f @ (TypeFidelity::Unsupported | TypeFidelity::Lossy) => f,
-            _ => TypeFidelity::Compatible,
+            TypeFidelity::Exact | TypeFidelity::Compatible | TypeFidelity::LogicalString => {
+                TypeFidelity::Compatible
+            }
         },
 
         RivetType::Unsupported { .. } => TypeFidelity::Unsupported,
@@ -214,7 +215,6 @@ pub fn build_arrow_field(mapping: &TypeMapping) -> Option<Field> {
     }
     let mut field = Field::new(&mapping.column_name, dt, mapping.nullable).with_metadata(metadata);
 
-    #[expect(clippy::wildcard_enum_match_arm)]
     match mapping.rivet_type {
         RivetType::Json => {
             field.try_with_extension_type(ArrowJson::default()).ok()?;
@@ -222,20 +222,52 @@ pub fn build_arrow_field(mapping: &TypeMapping) -> Option<Field> {
         RivetType::Uuid if mapping.delivery == Delivery::Native => {
             field.try_with_extension_type(ArrowUuid).ok()?;
         }
-        _ => {}
+        RivetType::Bool
+        | RivetType::Int16
+        | RivetType::Int32
+        | RivetType::Int64
+        | RivetType::UInt64
+        | RivetType::Float32
+        | RivetType::Float64
+        | RivetType::Decimal { .. }
+        | RivetType::Date
+        | RivetType::Time { .. }
+        | RivetType::Timestamp { .. }
+        | RivetType::String
+        | RivetType::Text
+        | RivetType::Binary
+        | RivetType::Uuid
+        | RivetType::Enum
+        | RivetType::Interval
+        | RivetType::List { .. }
+        | RivetType::Unsupported { .. } => {}
     }
     Some(field)
 }
 
 /// The `rivet.logical_type` value of a type stored in a generic container (`json`, `uuid`); `None` when the physical type says it.
 fn logical_type_label(t: &RivetType) -> Option<&'static str> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match t {
         RivetType::Json => Some("json"),
         RivetType::Uuid => Some("uuid"),
         RivetType::Enum => Some("enum"),
         RivetType::Interval => Some("interval"),
-        _ => None,
+        RivetType::Bool
+        | RivetType::Int16
+        | RivetType::Int32
+        | RivetType::Int64
+        | RivetType::UInt64
+        | RivetType::Float32
+        | RivetType::Float64
+        | RivetType::Decimal { .. }
+        | RivetType::Date
+        | RivetType::Time { .. }
+        | RivetType::Timestamp { .. }
+        | RivetType::String
+        | RivetType::Text
+        | RivetType::Binary
+        | RivetType::List { .. }
+        | RivetType::Unsupported { .. } => None,
     }
 }
 

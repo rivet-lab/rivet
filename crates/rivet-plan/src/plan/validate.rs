@@ -60,7 +60,6 @@ fn check_stdout_chunked(diags: &mut Vec<Diagnostic>, plan: &ResolvedRunPlan) {
     if !is_stdout(plan) {
         return;
     }
-    #[expect(clippy::wildcard_enum_match_arm)]
     match &plan.strategy {
         ExtractionStrategy::Chunked(_) => diags.push(Diagnostic {
             level: DiagnosticLevel::Rejected,
@@ -80,7 +79,9 @@ fn check_stdout_chunked(diags: &mut Vec<Diagnostic>, plan: &ResolvedRunPlan) {
                 plan.export_name
             ),
         }),
-        _ => {}
+        ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Incremental(_)
+        | ExtractionStrategy::TimeWindow { .. } => {}
     }
 }
 

@@ -221,7 +221,6 @@ fn engine_from_base_query(_q: &str) -> Option<String> {
 }
 
 fn collect_schema_changes(summary: &RunSummary) -> Vec<SchemaChangeEntry> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     summary
         .journal
         .schema_changes()
@@ -236,13 +235,24 @@ fn collect_schema_changes(summary: &RunSummary) -> Vec<SchemaChangeEntry> {
                 removed: removed.clone(),
                 type_changed: type_changed.clone(),
             }),
-            _ => None,
+            RunEvent::PlanResolved(_)
+            | RunEvent::PlanWarning { .. }
+            | RunEvent::FileWritten { .. }
+            | RunEvent::ChunkStarted { .. }
+            | RunEvent::ChunkCompleted { .. }
+            | RunEvent::ChunkFailed { .. }
+            | RunEvent::RetryAttempted { .. }
+            | RunEvent::QualityIssue { .. }
+            | RunEvent::Warning { .. }
+            | RunEvent::ParallelismAdjusted { .. }
+            | RunEvent::ValidationResult { .. }
+            | RunEvent::ReconciliationResult { .. }
+            | RunEvent::RunCompleted { .. } => None,
         })
         .collect()
 }
 
 fn collect_plan_warnings(summary: &RunSummary) -> Vec<PlanWarningEntry> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     summary
         .journal
         .entries
@@ -252,7 +262,19 @@ fn collect_plan_warnings(summary: &RunSummary) -> Vec<PlanWarningEntry> {
                 rule: rule.clone(),
                 message: message.clone(),
             }),
-            _ => None,
+            RunEvent::PlanResolved(_)
+            | RunEvent::FileWritten { .. }
+            | RunEvent::ChunkStarted { .. }
+            | RunEvent::ChunkCompleted { .. }
+            | RunEvent::ChunkFailed { .. }
+            | RunEvent::RetryAttempted { .. }
+            | RunEvent::QualityIssue { .. }
+            | RunEvent::SchemaChanged { .. }
+            | RunEvent::Warning { .. }
+            | RunEvent::ParallelismAdjusted { .. }
+            | RunEvent::ValidationResult { .. }
+            | RunEvent::ReconciliationResult { .. }
+            | RunEvent::RunCompleted { .. } => None,
         })
         .collect()
 }
