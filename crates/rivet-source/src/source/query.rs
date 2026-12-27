@@ -31,9 +31,9 @@ pub(crate) fn build_incremental_query(
     incremental: Option<&IncrementalCursorPlan>,
     cursor: Option<&CursorState>,
     engine: SqlEngine,
-) -> BuiltQuery {
+) -> anyhow::Result<BuiltQuery> {
     let Some(plan) = incremental else {
-        return BuiltQuery::without_param(base_query.to_string());
+        return Ok(BuiltQuery::without_param(base_query.to_string()));
     };
 
     let cursor_value = cursor.and_then(|c| c.last_cursor_value.as_deref());
@@ -46,8 +46,8 @@ pub(crate) fn build_incremental_query(
         IncrementalCursorMode::Coalesce => format!("{rivet}."),
     };
     let prefix = prefix.as_str();
-    let cursor = cursor_expr(plan, prefix, engine);
-    let bare = cursor_expr(plan, "", engine);
+    let cursor = cursor_expr(plan, prefix, engine)?;
+    let bare = cursor_expr(plan, "", engine)?;
 
     let mut preds: Vec<String> = Vec::new();
     let mut cursor_param = None;
@@ -72,7 +72,7 @@ pub(crate) fn build_incremental_query(
             base_query,
             cursor_value,
             engine,
-        ));
+        )?);
     }
     let where_clause = if preds.is_empty() {
         String::new()
@@ -86,7 +86,7 @@ pub(crate) fn build_incremental_query(
             base = base_query,
         ),
         IncrementalCursorMode::Coalesce => {
-            let fallback = quote_ident(engine, coalesce_fallback(plan));
+            let fallback = quote_ident(engine, coalesce_fallback(plan)?);
             let synthetic = quote_ident(engine, IncrementalCursorPlan::RIVET_COALESCE_CURSOR_COL);
             format!(
                 "SELECT {rivet}.*, {cursor} AS {synthetic} FROM ({base}) {from_rivet}{where_clause} \
@@ -95,7 +95,7 @@ pub(crate) fn build_incremental_query(
             )
         }
     };
-    BuiltQuery { sql, cursor_param }
+    Ok(BuiltQuery { sql, cursor_param })
 }
 
 /// The rows of `base_query` an incremental read selects by `plan`, unordered: every column the read names, in a form a source describes without reading.
@@ -103,23 +103,23 @@ pub fn incremental_rows_query(
     base_query: &str,
     plan: &IncrementalCursorPlan,
     engine: SqlEngine,
-) -> String {
+) -> anyhow::Result<String> {
     let prefix = format!("{}.", alias(engine, "_rivet"));
     let mut preds = vec![format!(
         "{} IS NOT NULL",
-        cursor_expr(plan, &prefix, engine)
+        cursor_expr(plan, &prefix, engine)?
     )];
     if let Some(settle) = &plan.settle {
         let (column, after) = (settle.column.as_deref(), settle.after_secs);
         preds.extend(settle_predicates(
             plan, column, after, &prefix, base_query, None, engine,
-        ));
+        )?);
     }
-    format!(
+    Ok(format!(
         "SELECT * FROM ({base_query}) {} WHERE {}",
         derived(engine, "_rivet"),
         preds.join(" AND ")
-    )
+    ))
 }
 
 /// The one row of `base_query` at `edge` of the cursor column.
@@ -129,11 +129,11 @@ fn build_edge_query(
     cursor_value: Option<&str>,
     edge: CursorEdge,
     engine: SqlEngine,
-) -> BuiltQuery {
+) -> anyhow::Result<BuiltQuery> {
     let rivet = alias(engine, "_rivet");
     let prefix = format!("{rivet}.");
-    let cursor = cursor_expr(plan, &prefix, engine);
-    let bare = cursor_expr(plan, "", engine);
+    let cursor = cursor_expr(plan, &prefix, engine)?;
+    let bare = cursor_expr(plan, "", engine)?;
     let of = KeyOf {
         base: base_query,
         expr: &bare,
@@ -154,7 +154,7 @@ fn build_edge_query(
                 let (column, after) = (settle.column.as_deref(), settle.after_secs);
                 preds.extend(settle_predicates(
                     plan, column, after, &prefix, base_query, None, engine,
-                ));
+                )?);
             }
             " DESC"
         }
@@ -166,7 +166,7 @@ fn build_edge_query(
             quote_ident(engine, IncrementalCursorPlan::RIVET_COALESCE_CURSOR_COL)
         ),
     };
-    BuiltQuery {
+    Ok(BuiltQuery {
         sql: format!(
             "SELECT {rivet}.*{synthetic} FROM ({base_query}) {from_rivet} WHERE {preds} \
              ORDER BY {cursor}{order} {page}",
@@ -175,26 +175,36 @@ fn build_edge_query(
             page = page_limit(engine, 1),
         ),
         cursor_param,
-    }
+    })
 }
 
-fn coalesce_fallback(plan: &IncrementalCursorPlan) -> &str {
-    #[expect(clippy::expect_used)]
-    plan.fallback_column
-        .as_deref()
-        .expect("coalesce requires fallback_column (enforced by Config::validate)")
+/// The second column of a coalesced cursor, refused when the plan names none.
+fn coalesce_fallback(plan: &IncrementalCursorPlan) -> anyhow::Result<&str> {
+    plan.fallback_column.as_deref().ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+            format!(
+                "the plan reads a coalesced cursor over `{}` and names no fallback column",
+                plan.primary_column
+            ),
+        )
+    })
 }
 
 /// The cursor expression (primary column or its COALESCE) over a table prefix.
-fn cursor_expr(plan: &IncrementalCursorPlan, prefix: &str, engine: SqlEngine) -> String {
+fn cursor_expr(
+    plan: &IncrementalCursorPlan,
+    prefix: &str,
+    engine: SqlEngine,
+) -> anyhow::Result<String> {
     let primary = quote_ident(engine, &plan.primary_column);
-    match plan.mode {
+    Ok(match plan.mode {
         IncrementalCursorMode::SingleColumn => format!("{prefix}{primary}"),
         IncrementalCursorMode::Coalesce => {
-            let fallback = quote_ident(engine, coalesce_fallback(plan));
+            let fallback = quote_ident(engine, coalesce_fallback(plan)?);
             format!("COALESCE({prefix}{primary}, {prefix}{fallback})")
         }
-    }
+    })
 }
 
 /// Settle predicates: the row has aged past `after_secs`, and when the settle column is not the cursor, the cursor stays below the first still-settling row.
@@ -206,13 +216,13 @@ fn settle_predicates(
     base_query: &str,
     last: Option<&str>,
     engine: SqlEngine,
-) -> Vec<String> {
+) -> anyhow::Result<Vec<String>> {
     let threshold = engine.seconds_ago(after_secs);
     let target = |pre: &str| match settle_column {
-        Some(c) => format!("{pre}{}", quote_ident(engine, c)),
+        Some(c) => Ok(format!("{pre}{}", quote_ident(engine, c))),
         None => cursor_expr(plan, pre, engine),
     };
-    let t = target(prefix);
+    let t = target(prefix)?;
     let mut preds = vec![format!("({t} IS NULL OR {t} < {threshold})")];
 
     let settle_is_cursor = match (settle_column, plan.mode) {
@@ -222,25 +232,25 @@ fn settle_predicates(
     };
     if !settle_is_cursor {
         let young_ref = format!("{}.", alias(engine, "_rivet_young"));
-        let young = cursor_expr(plan, &young_ref, engine);
+        let young = cursor_expr(plan, &young_ref, engine)?;
         let mut young_where = vec![format!("{young} IS NOT NULL")];
         if let Some(v) = last {
-            let bare = cursor_expr(plan, "", engine);
+            let bare = cursor_expr(plan, "", engine)?;
             let of = KeyOf {
                 base: base_query,
                 expr: &bare,
             };
             young_where.push(format!("{young} > {}", inline_literal(engine, v, of)));
         }
-        young_where.push(format!("{} >= {threshold}", target(&young_ref)));
+        young_where.push(format!("{} >= {threshold}", target(&young_ref)?));
         preds.push(format!(
             "{cursor} < ALL (SELECT {young} FROM ({base_query}) {from_young} WHERE {cond})",
             from_young = derived(engine, "_rivet_young"),
-            cursor = cursor_expr(plan, prefix, engine),
+            cursor = cursor_expr(plan, prefix, engine)?,
             cond = young_where.join(" AND "),
         ));
     }
-    preds
+    Ok(preds)
 }
 
 /// Pick the right query builder for an export request.
@@ -250,7 +260,7 @@ pub fn build_export_query(
 ) -> anyhow::Result<BuiltQuery> {
     if let (Some(edge), Some(plan)) = (request.edge, request.incremental) {
         let cursor = request.cursor.and_then(|c| c.last_cursor_value.as_deref());
-        return Ok(build_edge_query(request.query, plan, cursor, edge, engine));
+        return build_edge_query(request.query, plan, cursor, edge, engine);
     }
     Ok(match (request.page_limit, request.incremental) {
         (Some(limit), Some(plan)) if !request.key_rest.is_empty() => {
@@ -286,7 +296,7 @@ pub fn build_export_query(
                 ),
             }
         }
-        _ => build_incremental_query(request.query, request.incremental, request.cursor, engine),
+        _ => build_incremental_query(request.query, request.incremental, request.cursor, engine)?,
     })
 }
 
@@ -704,6 +714,32 @@ mod tests {
             after_secs: 3600,
         });
         plan
+    }
+
+    fn build_incremental_query(
+        base_query: &str,
+        incremental: Option<&IncrementalCursorPlan>,
+        cursor: Option<&CursorState>,
+        engine: SqlEngine,
+    ) -> BuiltQuery {
+        crate::source::query::build_incremental_query(base_query, incremental, cursor, engine)
+            .unwrap()
+    }
+
+    /// A coalesced cursor without its second column is refused by code in every statement built over it.
+    #[test]
+    fn a_coalesced_cursor_without_a_fallback_is_refused_by_code() {
+        let mut plan = coalesce("updated_at", "created_at");
+        plan.fallback_column = None;
+        let pg = SqlEngine::Postgres;
+        let whole =
+            crate::source::query::build_incremental_query("SELECT 1", Some(&plan), None, pg);
+        let edge = build_edge_query("SELECT 1", &plan, None, CursorEdge::Newest, pg);
+        let rows = incremental_rows_query("SELECT 1", &plan, pg);
+        for err in [whole.err(), edge.err(), rows.err()] {
+            let err = err.expect("refused");
+            crate::error::assert_coded(&err, "RIVET_INTERNAL_SOURCE_INVARIANT", 6);
+        }
     }
 
     #[test]

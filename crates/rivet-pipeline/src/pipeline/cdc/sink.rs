@@ -1179,35 +1179,34 @@ fn ensure_schema(
     events: &[ChangeEvent],
     row_hash: &crate::config::RowHash,
 ) -> Result<SchemaRef> {
-    if schema.is_none() {
-        refine_decimal_scales(columns, events);
-        let mut fields = vec![
-            Field::new("__op", DataType::Utf8, false),
-            Field::new("__pos", DataType::Utf8, false),
-            Field::new("__seq", DataType::Int64, false),
-        ];
-        for m in columns.iter() {
-            match build_arrow_field(m) {
-                Some(f) if value::is_buildable(f.data_type()) => fields.push(f),
-                _ => crate::rivet_bail!(
-                    crate::error::codes::INTERNAL_TYPE_BUILDER,
-                    "cdc: column '{}' is planned as {:?}, which the CDC builder cannot build",
-                    m.column_name,
-                    m.arrow_type
-                ),
-            }
-        }
-        if row_hash.enabled() {
-            fields.push(Field::new(
-                crate::enrich::COL_ROW_HASH,
-                DataType::Int64,
-                false,
-            ));
-        }
-        *schema = Some(Arc::new(Schema::new(fields)));
+    if let Some(known) = schema {
+        return Ok(known.clone());
     }
-    #[expect(clippy::unwrap_used)]
-    Ok(schema.clone().unwrap())
+    refine_decimal_scales(columns, events);
+    let mut fields = vec![
+        Field::new("__op", DataType::Utf8, false),
+        Field::new("__pos", DataType::Utf8, false),
+        Field::new("__seq", DataType::Int64, false),
+    ];
+    for m in columns.iter() {
+        match build_arrow_field(m) {
+            Some(f) if value::is_buildable(f.data_type()) => fields.push(f),
+            _ => crate::rivet_bail!(
+                crate::error::codes::INTERNAL_TYPE_BUILDER,
+                "cdc: column '{}' is planned as {:?}, which the CDC builder cannot build",
+                m.column_name,
+                m.arrow_type
+            ),
+        }
+    }
+    if row_hash.enabled() {
+        fields.push(Field::new(
+            crate::enrich::COL_ROW_HASH,
+            DataType::Int64,
+            false,
+        ));
+    }
+    Ok(schema.insert(Arc::new(Schema::new(fields))).clone())
 }
 
 /// Fill a `Decimal128` column's scale from the data when the resolved scale is the `0` placeholder (SQL Server).

@@ -310,17 +310,23 @@ pub fn run_compacts(args: CompactArgs) -> Result<()> {
         |plan| no_outcome_error("compact", &plan.table),
     );
     let result = command_result(&run_id, &plans, &outcomes, &journals, "compacted");
-    let mut failures = failures_of(outcomes);
+    let failures = failures_of(outcomes);
     let attempted = attempted
         .load(std::sync::atomic::Ordering::Relaxed)
         .max(failures.len());
-    let tables = match failures.len() {
-        0 => Ok(()),
-        #[expect(clippy::unwrap_used)]
-        1 => Err(failures.pop().unwrap()),
-        n => Err(several_failed(n, attempted, &failures)),
-    };
-    load::result::exit_of(tables, args.report.finish(&result))
+    load::result::exit_of(
+        tables_outcome(failures, attempted),
+        args.report.finish(&result),
+    )
+}
+
+/// The command's own result: the one failure as it is, several as one error, none as success.
+fn tables_outcome(failures: Vec<anyhow::Error>, attempted: usize) -> Result<()> {
+    match <[anyhow::Error; 1]>::try_from(failures) {
+        Ok([only]) => Err(only),
+        Err(none) if none.is_empty() => Ok(()),
+        Err(several) => Err(several_failed(several.len(), attempted, &several)),
+    }
 }
 
 /// The base's row count after its merge, from the warehouse's table metadata (BigQuery `tables.get`, no job).
@@ -363,6 +369,27 @@ mod document_tests {
     use crate::load::result::{
         CommandResult, DmlCounts, JobJournal, TableDone, Work, table_result,
     };
+
+    /// No failure is success, one failure is itself, several are one error that counts them.
+    #[test]
+    fn the_outcome_follows_the_number_of_failed_tables() {
+        let failed = |names: &[&str]| -> Option<String> {
+            let failures = names
+                .iter()
+                .map(|n| anyhow::Error::msg(format!("{n} broke")))
+                .collect();
+            compact::tables_outcome(failures, 3)
+                .err()
+                .map(|e| format!("{e:#}"))
+        };
+        assert_eq!(failed(&[]), None);
+        assert_eq!(failed(&["a"]).as_deref(), Some("a broke"));
+        let several = failed(&["a", "b"]).unwrap();
+        assert!(
+            several.contains("2 of 3 compacted table(s) failed"),
+            "{several}"
+        );
+    }
 
     /// The word `compact_skip_reason` gives a table of this shape.
     fn skipped(

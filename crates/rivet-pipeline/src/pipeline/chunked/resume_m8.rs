@@ -525,10 +525,9 @@ fn rehydrate_and_reset(
         let Some(idx) = idx else {
             return Err(committed_part_gone(&name));
         };
-        #[expect(clippy::as_conversions)]
         let n = state.reset_chunk_task_for_re_export(
             run_id,
-            idx as i64,
+            i64::from(idx),
             "M8 reset: committed part missing at destination or from file_log",
         )?;
         if n > 0 {

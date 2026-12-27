@@ -648,7 +648,10 @@ fn resolve_chunked_strategy(
 
     let range_sliced = export.chunk_by_days.is_none();
     let can_probe_type = range_sliced && export.table.is_some();
-    if export.chunk_column.is_some() && export.chunk_size_memory_mb.is_none() && !can_probe_type {
+    if let Some(column) = &export.chunk_column
+        && export.chunk_size_memory_mb.is_none()
+        && !can_probe_type
+    {
         if range_sliced && export.table.is_none() {
             log::warn!(target: "rivet::plan::build",
                 "export '{}': chunk_column '{}' is range-sliced by integer BETWEEN, but with \
@@ -660,25 +663,19 @@ fn resolve_chunked_strategy(
                 export.chunk_column.as_deref().unwrap_or("")
             );
         }
-        #[expect(clippy::unwrap_used)]
         return Ok((
-            chunked_plan(
-                export,
-                export.chunk_column.clone().unwrap(),
-                export.chunk_size,
-                max_attempts,
-            ),
+            chunked_plan(export, column.clone(), export.chunk_size, max_attempts),
             None,
         ));
     }
 
-    #[expect(clippy::expect_used)]
     let Some(table) = export.table_name() else {
         crate::rivet_bail!(
             crate::error::codes::CONFIG_MODE_SETTING_INVALID,
             "{}",
-            chunked_without_table_error(export)
-                .expect("no `table:` in chunked mode past the fast path is always an error")
+            chunked_without_table_error(export).unwrap_or_else(|| {
+                format!("export '{}': chunked mode needs `table:`", export.name)
+            })
         );
     };
     let tbl = table.as_written();
@@ -714,7 +711,10 @@ fn resolve_chunked_strategy(
     };
     let introspection = match introspection_result {
         Ok(i) => i,
-        Err(e) if plans_on_the_column(export, &e) => {
+        Err(e)
+            if let Some(column) = &export.chunk_column
+                && plans_on_the_column(export, &e) =>
+        {
             log::warn!(target: "rivet::plan::build",
                 "export '{}': chunked-mode introspection probe failed ({e}) — cannot verify \
                  chunk_column '{}' is integer-family. Proceeding on the explicit column; if it is \
@@ -723,14 +723,8 @@ fn resolve_chunked_strategy(
                 export.name,
                 export.chunk_column.as_deref().unwrap_or("")
             );
-            #[expect(clippy::unwrap_used)]
             return Ok((
-                chunked_plan(
-                    export,
-                    export.chunk_column.clone().unwrap(),
-                    export.chunk_size,
-                    max_attempts,
-                ),
+                chunked_plan(export, column.clone(), export.chunk_size, max_attempts),
                 None,
             ));
         }

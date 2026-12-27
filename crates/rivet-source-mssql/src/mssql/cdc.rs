@@ -1656,15 +1656,11 @@ fn cell_from_data(data: &ColumnData<'_>) -> Option<RivetValue> {
     #[expect(clippy::wildcard_enum_match_arm)]
     Some(match data {
         ColumnData::Bit(Some(b)) => RivetValue::Bool(*b),
-        #[expect(clippy::as_conversions)]
-        ColumnData::U8(Some(v)) => RivetValue::Int(*v as i64),
-        #[expect(clippy::as_conversions)]
-        ColumnData::I16(Some(v)) => RivetValue::Int(*v as i64),
-        #[expect(clippy::as_conversions)]
-        ColumnData::I32(Some(v)) => RivetValue::Int(*v as i64),
+        ColumnData::U8(Some(v)) => RivetValue::Int(i64::from(*v)),
+        ColumnData::I16(Some(v)) => RivetValue::Int(i64::from(*v)),
+        ColumnData::I32(Some(v)) => RivetValue::Int(i64::from(*v)),
         ColumnData::I64(Some(v)) => RivetValue::Int(*v),
-        #[expect(clippy::as_conversions)]
-        ColumnData::F32(Some(v)) => RivetValue::Float(*v as f64),
+        ColumnData::F32(Some(v)) => RivetValue::Float(f64::from(*v)),
         ColumnData::F64(Some(v)) => RivetValue::Float(*v),
         ColumnData::String(Some(s)) => RivetValue::Bytes(s.as_bytes().to_vec()),
         ColumnData::Guid(Some(g)) => RivetValue::Bytes(g.as_bytes().to_vec()),
@@ -1683,9 +1679,8 @@ fn cell_from_data(data: &ColumnData<'_>) -> Option<RivetValue> {
 
 /// Microseconds since midnight, truncating sub-microsecond nanos.
 /// Nanoseconds since midnight: a `time(7)` keeps its 100ns tick, and the column's builder decides the unit.
-#[expect(clippy::as_conversions)]
 fn naive_time_to_nanos(t: NaiveTime) -> i64 {
-    t.num_seconds_from_midnight() as i64 * 1_000_000_000 + t.nanosecond() as i64
+    i64::from(t.num_seconds_from_midnight()) * 1_000_000_000 + i64::from(t.nanosecond())
 }
 
 fn cell_to_rivet(row: &Row, idx: usize, data: &ColumnData<'_>) -> Result<RivetValue> {

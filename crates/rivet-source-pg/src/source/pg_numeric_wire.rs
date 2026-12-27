@@ -92,8 +92,7 @@ pub(crate) fn wire_to_big_decimal(wire: &[u8]) -> Option<BigDecimal> {
     let mut limbs = Vec::<i16>::with_capacity(ndigits);
     for _ in 0..ndigits {
         let d = cur.read_i16::<BigEndian>().ok()?;
-        #[expect(clippy::as_conversions)]
-        if !(0..PG_NBASE).contains(&(d as i64)) {
+        if !(0..PG_NBASE).contains(&i64::from(d)) {
             return None;
         }
         limbs.push(d);

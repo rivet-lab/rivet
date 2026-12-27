@@ -768,63 +768,60 @@ struct InitSnowflakeFlags {
 impl InitSnowflakeFlags {
     /// The Snowflake target to scaffold: every required value, or none.
     fn target(self) -> Result<Option<init::InitSnowflakeTarget>> {
-        let role = self.role;
-        let flags = [
-            ("--snowflake-account", self.account),
-            ("--snowflake-user", self.user),
-            ("--snowflake-private-key-path", self.private_key_path),
-            ("--snowflake-warehouse", self.warehouse),
-            ("--snowflake-database", self.database),
-            ("--snowflake-schema", self.schema),
-            ("--snowflake-storage-integration", self.storage_integration),
+        let given = [
+            &self.account,
+            &self.user,
+            &self.private_key_path,
+            &self.warehouse,
+            &self.database,
+            &self.schema,
+            &self.storage_integration,
         ];
-        if flags.iter().all(|(_, v)| v.is_none()) {
+        if given.iter().all(|v| v.is_none()) {
             return Ok(None);
         }
-        let mut values = Vec::with_capacity(flags.len());
-        for (flag, v) in flags {
-            match v {
-                Some(v) if !v.trim().is_empty() => values.push(v),
-                Some(_) => crate::rivet_bail!(
-                    crate::error::codes::CLI_VALUE_INVALID,
-                    "{flag} is empty: a Snowflake `load:` block needs a value for every \
-                     --snowflake-* flag"
-                ),
-                None => crate::rivet_bail!(
-                    crate::error::codes::CLI_OPTION_UNSUPPORTED,
-                    "{flag} is missing: a Snowflake `load:` block needs all of \
-                     --snowflake-account, --snowflake-user, --snowflake-private-key-path, \
-                     --snowflake-warehouse, --snowflake-database, --snowflake-schema and \
-                     --snowflake-storage-integration"
-                ),
-            }
-        }
-        if role.as_deref().is_some_and(|r| r.trim().is_empty()) {
+        let target = init::InitSnowflakeTarget {
+            account: Self::required("--snowflake-account", self.account)?,
+            user: Self::required("--snowflake-user", self.user)?,
+            private_key_path: Self::required(
+                "--snowflake-private-key-path",
+                self.private_key_path,
+            )?,
+            role: self.role,
+            warehouse: Self::required("--snowflake-warehouse", self.warehouse)?,
+            database: Self::required("--snowflake-database", self.database)?,
+            schema: Self::required("--snowflake-schema", self.schema)?,
+            storage_integration: Self::required(
+                "--snowflake-storage-integration",
+                self.storage_integration,
+            )?,
+        };
+        if target.role.as_deref().is_some_and(|r| r.trim().is_empty()) {
             crate::rivet_bail!(
                 crate::error::codes::CLI_VALUE_INVALID,
                 "--snowflake-role is empty: leave the flag out to use the user's default role"
             );
         }
-        #[expect(clippy::expect_used)]
-        let [
-            account,
-            user,
-            private_key_path,
-            warehouse,
-            database,
-            schema,
-            storage_integration,
-        ]: [String; 7] = values.try_into().expect("seven flags, seven values");
-        Ok(Some(init::InitSnowflakeTarget {
-            account,
-            user,
-            private_key_path,
-            role,
-            warehouse,
-            database,
-            schema,
-            storage_integration,
-        }))
+        Ok(Some(target))
+    }
+
+    /// The value of a flag a Snowflake target cannot do without.
+    fn required(flag: &str, value: Option<String>) -> Result<String> {
+        match value {
+            Some(v) if !v.trim().is_empty() => Ok(v),
+            Some(_) => crate::rivet_bail!(
+                crate::error::codes::CLI_VALUE_INVALID,
+                "{flag} is empty: a Snowflake `load:` block needs a value for every \
+                 --snowflake-* flag"
+            ),
+            None => crate::rivet_bail!(
+                crate::error::codes::CLI_OPTION_UNSUPPORTED,
+                "{flag} is missing: a Snowflake `load:` block needs all of \
+                 --snowflake-account, --snowflake-user, --snowflake-private-key-path, \
+                 --snowflake-warehouse, --snowflake-database, --snowflake-schema and \
+                 --snowflake-storage-integration"
+            ),
+        }
     }
 }
 
