@@ -897,14 +897,14 @@ define_scenarios! {
             test: "mssql_cdc_capture_instance_name_must_not_decide_the_table",
         }),
     };
-    CdcUnroutableConfiguredTableLoudMongoCdcWarnsWhenAConfiguredCollectionDoesNotExist => {
+    CdcUnroutableConfiguredTableLoudMongoCdcRefusesAConfiguredCollectionThatDoesNotExist => {
         matrix: FailLoud,
-        id: "cdc_unroutable_configured_table_loud__mongo_cdc_warns_when_a_configured_collection_does_not_exist",
+        id: "cdc_unroutable_configured_table_loud__mongo_cdc_refuses_a_configured_collection_that_does_not_exist",
         what: "the condition of row `cdc_unroutable_configured_table_loud`, graded by this body.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_mongo.rs",
-            test: "mongo_cdc_warns_when_a_configured_collection_does_not_exist",
+            test: "mongo_cdc_refuses_a_configured_collection_that_does_not_exist",
         }),
     };
     CdcUnroutableConfiguredTableLoudOracleCdcRefusesAViewBeforeTheFirstAck => {
@@ -5906,7 +5906,7 @@ define_scenarios! {
     ContractCursorWriteFails => {
         matrix: OperatorContract,
         id: "cursor_write_fails",
-        what: "RESULTS 3 (the write after the manifest): a run whose cursor write fails delivers its rows once, keeps the stored cursor and exits 1 (RIVET_STATE_CURSOR_NOT_STORED); a `keyset_incremental` run killed before it clears its resume point is not continued once it is recorded a success",
+        what: "RESULTS 3 (the write after the manifest): a run whose cursor write fails delivers its rows once, keeps the stored cursor and exits 1 (RIVET_STATE_CURSOR_NOT_STORED); a `keyset_incremental` run whose resume point the state does not clear exits 1 too (RIVET_STATE_BACKEND_FAILED), and neither it nor one killed before it clears its resume point is continued once it is recorded a success",
         codes: &[],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody {
@@ -10986,7 +10986,7 @@ define_scenarios! {
         codes: &[],
         oracle: "independent",
         body: Body::External(External {
-            file: "crates/rivet-source/src/source/cdc/value.rs",
+            file: "crates/rivet-source-mysql/src/mysql/cell_fix.rs",
             test: "a_bit64_value_with_the_top_bit_builds_in_an_unsigned_column",
         }),
     };

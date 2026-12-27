@@ -41,11 +41,10 @@ pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
 /// What an Oracle change stream does to a captured cell: a date or timestamp in a text column printed as the batch prints it.
 pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
     crate::source::cdc::value::CellRules {
-        fix: |_| None,
+        fix: |_, _, _| None,
         reprints: is_stamp_type,
         text: batch_text,
         text_is_utf8: false,
-        retyped: |_, _, _| None,
     };
 
 /// Whether the native type is a date or a timestamp.
@@ -1847,7 +1846,7 @@ impl OracleChangeStream {
             commit_scn: self.window.mined_through,
         };
         loop {
-            let _ = self.conn.execute(END_LOGMNR, &[]);
+            end_mining(&self.conn);
             match start_mining(
                 &self.conn,
                 &self.anchor.identity,
@@ -2191,7 +2190,7 @@ pub(super) fn logged_alters(at: &CdcAnchor<'_>, table: TableName<'_>) -> Result<
             Ok(found) => break found,
             Err(e) => {
                 let wait = spend_remine(&mut remines, e)?;
-                let _ = conn.execute(END_LOGMNR, &[]);
+                end_mining(&conn);
                 std::thread::sleep(wait);
             }
         }
@@ -2240,7 +2239,7 @@ fn mined_statements(
     for file in online {
         prove_not_reused(conn, file)?;
     }
-    let _ = conn.execute(END_LOGMNR, &[]);
+    end_mining(conn);
     Ok(statements)
 }
 
@@ -2408,9 +2407,17 @@ pub(crate) fn commit_group_order(rows: &[(&str, u64)]) -> Vec<usize> {
     order.into_iter().map(|(i, _)| i).collect()
 }
 
+/// Ends the LogMiner session, when one is open.
+fn end_mining(conn: &Connection) {
+    crate::error::best_effort(
+        "oracle: ending the LogMiner session",
+        conn.execute(END_LOGMNR, &[]),
+    );
+}
+
 impl Drop for OracleChangeStream {
     fn drop(&mut self) {
-        let _ = self.conn.execute(END_LOGMNR, &[]);
+        end_mining(&self.conn);
     }
 }
 
@@ -2578,8 +2585,27 @@ fn rights_missing(held: &[String]) -> Vec<&'static str> {
     needed.filter(|n| !held.iter().any(|h| h == n)).collect()
 }
 
-/// Refuse a login that may not mine in the root, where the session is.
+/// A block the server compiles only for a login with a right on each of [`MINED_WITH`], and that ends well only when it holds LOGMINING; it reads and calls none of them.
+fn mining_probe() -> String {
+    let views: Vec<String> = MINED_WITH
+        .iter()
+        .filter(|n| n.starts_with("V_$"))
+        .map(|n| format!("SYS.{n}"))
+        .collect();
+    format!(
+        "DECLARE n NUMBER; BEGIN \
+           SELECT 1 INTO n FROM session_privs WHERE privilege = 'LOGMINING'; \
+           IF FALSE THEN SYS.DBMS_LOGMNR.END_LOGMNR; SELECT COUNT(*) INTO n FROM {}; END IF; \
+         END;",
+        views.join(", ")
+    )
+}
+
+/// Refuse a login that may not mine in the root, where the session is; its rights are listed only when the probe fails, because the list costs the server far more.
 fn refuse_an_unreadable_log(conn: &Connection) -> Result<()> {
+    if conn.execute(&mining_probe(), &[]).is_ok() {
+        return Ok(());
+    }
     let named = MINED_WITH.map(|n| format!("'{n}'")).join(", ");
     let held = rows(
         conn,
@@ -2631,6 +2657,16 @@ mod tests {
             let held: Vec<String> = all.iter().filter(|h| *h != gone).cloned().collect();
             assert_eq!(rights_missing(&held), [gone]);
         }
+    }
+
+    /// The probe names every object the capture mines with, so a right that is missing fails it.
+    #[test]
+    fn the_probe_names_every_object_the_capture_mines_with() {
+        let probe = mining_probe();
+        for name in MINED_WITH {
+            assert!(probe.contains(&format!("SYS.{name}")), "{name}: {probe}");
+        }
+        assert!(probe.contains("privilege = 'LOGMINING'"), "{probe}");
     }
 
     fn captured(owner: &str, table: &str, cols: &[&str]) -> Captured {

@@ -43,9 +43,12 @@ impl Drop for LoadLease<'_> {
         }
         if let Some((keeper, id)) = self.kept.take() {
             keeper.shared.rows().remove(&id);
-            let _ = self.store.execute(
-                "DELETE FROM state_lease WHERE lease_key = ?1 AND holder = ?2",
-                &[self.key.as_str().into(), self.holder.as_str().into()],
+            crate::error::best_effort(
+                "giving a lease back",
+                self.store.execute(
+                    "DELETE FROM state_lease WHERE lease_key = ?1 AND holder = ?2",
+                    &[self.key.as_str().into(), self.holder.as_str().into()],
+                ),
             );
         }
     }
@@ -603,7 +606,7 @@ impl StateStore {
                 return Ok(None);
             }
             let waited = started.elapsed();
-            if waited >= wait {
+            let Some(left) = wait.checked_sub(waited).filter(|left| !left.is_zero()) else {
                 crate::rivet_bail!(
                     crate::error::codes::STATE_LOCK_TIMEOUT,
                     "{}, held by {}, was still held after {} s (`--lock-wait {}`); {}. Retry \
@@ -614,7 +617,7 @@ impl StateStore {
                     wait.as_secs(),
                     outcome
                 );
-            }
+            };
             if note_due(noted, WAIT_NOTE_EVERY) {
                 log::warn!(target: "rivet::state::load_lease",
                     "{} is held by {}: waiting up to {} s for it (`--lock-wait`)",
@@ -624,7 +627,7 @@ impl StateStore {
                 );
                 noted = Some(Instant::now());
             }
-            std::thread::sleep(WAIT_POLL.min(wait - waited));
+            std::thread::sleep(WAIT_POLL.min(left));
         }
     }
 

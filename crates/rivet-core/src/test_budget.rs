@@ -71,7 +71,7 @@ fn linear_allowance(small: Duration) -> Duration {
 fn costed<I, R>(run: &impl Fn(&I) -> R, input: &I) -> (Duration, R) {
     let before = thread_cpu();
     let out = run(input);
-    (thread_cpu() - before, out)
+    (thread_cpu().abs_diff(before), out)
 }
 
 /// `work` on its own thread; a hang or a panic fails the test, and a hang is never the verdict of a cost.
@@ -81,7 +81,7 @@ pub(crate) fn hang_guard<T: Send + 'static>(
 ) -> T {
     let (done, result) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = done.send(work());
+        crate::error::best_effort("handing over a late result", done.send(work()));
     });
     result
         .recv_timeout(HANG_GUARD)

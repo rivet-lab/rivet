@@ -45,7 +45,7 @@ pub(crate) fn run_chunked_sequential(
     let pb = ChunkProgress::new(&plan.export_name, chunks.len());
     let streamed_rows = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
 
-    let _ = crate::pipeline::frame::RunnerFrame::open(plan)?;
+    drop(crate::pipeline::frame::RunnerFrame::open(plan)?);
 
     for (chunk_index, (start, end)) in (0_i64..).zip(chunks.iter()) {
         log::info!(

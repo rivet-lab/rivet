@@ -390,6 +390,7 @@ impl Refused {
     }
 }
 
+pub use crate::lenient::best_effort;
 pub use anyhow::{Code, Coded, ErrorKind, Retry};
 
 /// Typed marker carrying a **stable error code** (`RIVET_CONFIG_*` /

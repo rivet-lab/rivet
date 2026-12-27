@@ -124,7 +124,7 @@ pub fn maybe_pause_at(point: &str) {
         // pause-shaped but empty). Touching a file turns "the window is open"
         // into a pollable condition instead of a guess.
         if let Ok(marker) = crate::host_env::EnvVar::TestPauseMarker.var() {
-            let _ = std::fs::write(&marker, point);
+            crate::error::best_effort("writing the pause marker", std::fs::write(&marker, point));
         }
         std::thread::sleep(std::time::Duration::from_millis(ms));
     }

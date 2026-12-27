@@ -623,9 +623,24 @@ exports:
     );
 }
 
-/// Reading a config of an older rivet warns about each removed key, and reading one of today warns about nothing.
+/// Reading a config of an older rivet warns about each removed key, and reading one of today warns about nothing (read in a child of this test, because a process warns once).
 #[test]
 fn a_removed_tuning_key_is_warned_about_when_the_config_is_read() {
+    const MARK: &str = "rivet_older_setting_child_marker";
+    if !std::env::args().any(|a| a == MARK) {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "config::tests::a_removed_tuning_key_is_warned_about_when_the_config_is_read",
+                "--skip",
+                MARK,
+            ])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        return;
+    }
     rivet_core::facade::test_stub::warn_log::install_warn_capture();
     for (tuning, told) in [("batch_size: 10", 0), ("profile: fast", 1)] {
         Config::from_yaml(&format!(

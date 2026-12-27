@@ -1,4 +1,4 @@
-//! Shrink-only ceilings for sprawl: orphan Python modules, blanket dead-code allows, duplicate function bodies.
+//! Sprawl: no orphan Python module, and shrink-only ceilings for blanket dead-code allows, duplicate function bodies.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -34,10 +34,6 @@ const SKIPPED_DIRS: &[&str] = &[
 const CORPUS_EXTENSIONS: &[&str] = &[
     "py", "rs", "toml", "yaml", "yml", "md", "sh", "json", "txt", "cfg", "mk", "html", "js",
 ];
-
-/// Python modules under dev/ that no other file references and that are not entry points.
-// 0 (2026-10-31): first measurement on main ff0a4f2c after #744 deleted the last orphans.
-const PYTHON_ORPHAN_CEILING: usize = 0; // ratchet-pin: python-orphans (review 2027-02-01)
 
 /// Blanket module-level `#![allow(dead_code)]` in src/.
 // 0 -> 8 (2026-10-31): first measurement on main ff0a4f2c; the plan/ and CDC reader modules, each closes when its dead items are deleted.
@@ -75,7 +71,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/chunked/sequential_checkpoint.rs::run_chunked_sequential_checkpoint#1",
-        155,
+        153,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/cli.rs::show_journal#1",
@@ -83,7 +79,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/job.rs::execute_resolved_plan#1",
-        176,
+        174,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/job.rs::run_export_job_inner#1",
@@ -99,7 +95,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/parallel_children.rs::run_exports_as_child_processes#1",
-        303,
+        294,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/report.rs::render_markdown#1",
@@ -352,8 +348,7 @@ fn common_files() -> Vec<(String, String)> {
 }
 
 #[test]
-#[allow(clippy::absurd_extreme_comparisons)]
-fn python_orphans_never_grow() {
+fn no_python_module_is_an_orphan() {
     let files = repo_corpus();
     let py = files
         .iter()
@@ -361,9 +356,10 @@ fn python_orphans_never_grow() {
         .count();
     crate::nonvacuity::require_enumerated(py, 50, "dev/ python modules", "dev/ moved");
     let orphans = python_orphans(&files);
-    assert!(
-        orphans.len() <= PYTHON_ORPHAN_CEILING,
-        "{} orphan python modules, ceiling {PYTHON_ORPHAN_CEILING}: delete them or wire a caller:\n{}",
+    assert_eq!(
+        orphans,
+        Vec::<String>::new(),
+        "{} orphan python modules: delete them or wire a caller:\n{}",
         orphans.len(),
         orphans.join("\n")
     );

@@ -203,6 +203,39 @@ pub(crate) fn scripted(script: &'static [(&'static str, Reply)]) -> String {
     format!("mysql://root@127.0.0.1:{port}/db")
 }
 
+/// The URL of a server that prepares any statement as one of `params` parameters and answers its execution with the one text cell `answer`.
+#[cfg(test)]
+pub(crate) fn preparing(params: u8, answer: &'static str) -> String {
+    let listener = crate::test_stub::bind();
+    let port = listener.local_addr().expect("a loopback port").port();
+    let column = || column_definition("c", 33, 255, 0xfd, 0, 0);
+    std::thread::spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            try_greet(&mut s).expect("greet");
+            while let Ok(command) = try_read_packet(&mut s) {
+                let mut row = vec![0x00, 0x00];
+                lenc_bytes(&mut row, answer.as_bytes());
+                let packets = match command.first() {
+                    Some(0x01) => break,
+                    Some(0x16) => {
+                        let mut all = vec![vec![0, 1, 0, 0, 0, 1, 0, params, 0, 0, 0, 0]];
+                        all.extend((0..params).map(|_| column()));
+                        all.extend([EOF.to_vec(), column(), EOF.to_vec()]);
+                        all
+                    }
+                    Some(0x17) => vec![vec![1], column(), EOF.to_vec(), row, EOF.to_vec()],
+                    Some(0x19) => continue,
+                    _ => vec![OK.to_vec()],
+                };
+                for (seq, packet) in (1..).zip(&packets) {
+                    write_packet(&mut s, seq, packet);
+                }
+            }
+        }
+    });
+    format!("mysql://root@127.0.0.1:{port}/db")
+}
+
 /// One binlog event without a position of its own, as a dump sends it: the OK byte, the header, the body.
 #[cfg(test)]
 fn dumped(t: mysql_common::binlog::consts::EventType, at: u32, body: &[u8]) -> Vec<u8> {

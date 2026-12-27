@@ -18,6 +18,22 @@ use crate::pipeline::aggregate::ChildReports;
 use crate::pipeline::ipc::ChildEvent;
 use crate::pipeline::parent_ui::{ChildWaitStatus, UiMessage, sanitize_terminal};
 
+/// Tells the cards how the process of `export_name` ended.
+fn closed(cards: &mpsc::Sender<UiMessage>, export_name: String, wait_status: ChildWaitStatus) {
+    show(
+        cards,
+        UiMessage::ChildClosed {
+            export_name,
+            wait_status,
+        },
+    );
+}
+
+/// Hands `message` to the cards; without them the run goes on.
+fn show(cards: &mpsc::Sender<UiMessage>, message: UiMessage) {
+    crate::error::best_effort("sending an event to the cards", cards.send(message));
+}
+
 /// Decode one stdout line from a CHILD PROCESS and adopt the process-local counters it carries into this process's totals.
 fn adopt_child_event(line: &str, retries_seen: &mut u64) -> serde_json::Result<ChildEvent> {
     let ev: ChildEvent = serde_json::from_str(line)?;
@@ -174,7 +190,7 @@ pub(super) fn run_exports_as_child_processes(
                                             .entry(export_name.clone())
                                             .or_default()
                                             .take(&export_name, &legs, &ev);
-                                        let _ = tx.send(UiMessage::Event(ev));
+                                        show(&tx, UiMessage::Event(ev));
                                     }
                                     Err(e) => {
                                         log::debug!(
@@ -266,10 +282,7 @@ pub(super) fn run_exports_as_child_processes(
                 let msg = format!("wait failed: {e:#}");
                 failures.push(format!("export '{name}': {msg}"));
                 wait_failures.insert(name.clone(), msg.clone());
-                let _ = tx.send(UiMessage::ChildClosed {
-                    export_name: name,
-                    wait_status: ChildWaitStatus::Failed(msg),
-                });
+                closed(&tx, name, ChildWaitStatus::Failed(msg));
                 continue;
             }
         };
@@ -284,24 +297,18 @@ pub(super) fn run_exports_as_child_processes(
             let msg = format!("exited with status {code}");
             failures.push(format!("export '{name}' {msg}"));
             wait_failures.insert(name.clone(), msg.clone());
-            let _ = tx.send(UiMessage::ChildClosed {
-                export_name: name,
-                wait_status: ChildWaitStatus::Failed(msg),
-            });
+            closed(&tx, name, ChildWaitStatus::Failed(msg));
         } else {
-            let _ = tx.send(UiMessage::ChildClosed {
-                export_name: name,
-                wait_status: ChildWaitStatus::Success,
-            });
+            closed(&tx, name, ChildWaitStatus::Success);
         }
     }
 
     drop(tx);
     for h in reader_handles {
-        let _ = h.join();
+        crate::workers::join_helper("child reader", h);
     }
     if let Some(h) = ui_handle {
-        let _ = h.join();
+        crate::workers::join_helper("card", h);
     }
 
     let mut stderr_snapshot: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -490,7 +497,12 @@ mod child_reaper {
         #[expect(clippy::as_conversions)]
         let pid = pid as i32;
         for slot in &SLOTS {
-            let _ = slot.compare_exchange(pid, EMPTY, Ordering::AcqRel, Ordering::Acquire);
+            if slot
+                .compare_exchange(pid, EMPTY, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return;
+            }
         }
     }
 
@@ -535,10 +547,10 @@ mod child_reaper {
         unsafe {
             let mut act: libc::sigaction = std::mem::zeroed();
             act.sa_sigaction = handle as extern "C" fn(libc::c_int) as libc::sighandler_t;
-            libc::sigemptyset(&mut act.sa_mask);
+            libc::sigemptyset(&raw mut act.sa_mask);
             act.sa_flags = 0;
-            libc::sigaction(libc::SIGTERM, &act, std::ptr::null_mut());
-            libc::sigaction(libc::SIGINT, &act, std::ptr::null_mut());
+            libc::sigaction(libc::SIGTERM, &raw const act, std::ptr::null_mut());
+            libc::sigaction(libc::SIGINT, &raw const act, std::ptr::null_mut());
         }
     }
 

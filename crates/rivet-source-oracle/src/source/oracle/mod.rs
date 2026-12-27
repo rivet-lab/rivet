@@ -267,11 +267,7 @@ fn connect_string(parts: &OracleUrl, tls: Option<&TlsConfig>) -> Result<String> 
 pub(crate) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> {
     let parts = parse_oracle_url(url)?;
     crate::source::require_tls_or_loopback(url, tls)?;
-    #[expect(
-        deprecated,
-        reason = "one crypto provider for every engine; ring stays"
-    )]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::http::install_crypto_provider();
     let config = oracledb::Config::default()
         .set_credentials(&parts.user, parts.password.expose())
         .set_connect_string(&connect_string(&parts, tls)?)
@@ -978,7 +974,7 @@ fn text_rows(cursor: oracledb::Cursor) -> Result<TextRows> {
 /// The columns of a table's primary (`P`) and foreign (`R`) keys as `(kind, column)`; one text for every caller, because the server spends most of a second parsing any read of `all_constraints`.
 const KEYS_SQL: &str = "SELECT c.constraint_type, cc.column_name \
      FROM all_constraints c JOIN all_cons_columns cc \
-       ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name \
+       ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name AND cc.table_name = c.table_name \
      WHERE c.constraint_type IN ('P', 'R') AND c.table_name = :tab \
        AND c.owner = NVL(:own, SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')) \
      ORDER BY cc.position";

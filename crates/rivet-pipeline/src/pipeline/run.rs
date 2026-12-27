@@ -177,7 +177,7 @@ impl Drop for CardUi {
     fn drop(&mut self) {
         ipc::clear_in_process_tx();
         if let Some(t) = self.0.take() {
-            let _ = t.join();
+            crate::workers::join_helper("card", t);
         }
     }
 }
@@ -232,10 +232,7 @@ fn emit_child_stderr(dump: &str, dir: &Path) {
                 "could not write child stderr to {} ({e}); printing inline",
                 path.display()
             );
-            use std::io::Write;
-            let mut h = std::io::stderr().lock();
-            let _ = h.write_all(dump.as_bytes());
-            let _ = h.flush();
+            eprint!("{dump}");
         }
     }
 }
@@ -1647,6 +1644,20 @@ mod force_without_resume_tests {
 #[cfg(test)]
 mod render_guard_tests {
     use super::*;
+
+    /// What the children said is kept in one file beside the config; a run whose children said nothing leaves none.
+    #[test]
+    fn the_stderr_of_the_children_is_kept_in_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        emit_child_stderr("", dir.path());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        emit_child_stderr("[orders] no such table\n", dir.path());
+        let kept: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap())
+            .collect();
+        assert_eq!(kept, ["[orders] no such table\n"]);
+    }
 
     #[test]
     fn the_pool_skips_per_unit_only_under_split_and_resume() {

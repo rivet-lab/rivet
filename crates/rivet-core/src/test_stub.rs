@@ -8,6 +8,25 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+/// What `work` writes to stderr, from a process of its own: the test `name` started again, which ends with `work`.
+pub fn stderr_of(name: &str, work: impl FnOnce()) -> String {
+    const MARK: &str = "rivet_stderr_child_marker";
+    if std::env::args().any(|a| a == MARK) {
+        work();
+        std::process::exit(0);
+    }
+    let child = std::env::current_exe()
+        .and_then(|exe| {
+            std::process::Command::new(exe)
+                .args(["--exact", name, "--skip", MARK])
+                .output()
+        })
+        .unwrap_or_else(|e| test_panic!("the test binary did not start: {e}"));
+    let told = String::from_utf8_lossy(&child.stderr).into_owned();
+    assert!(child.status.success(), "{}: {told}", child.status);
+    told
+}
+
 /// A socket's own error of `kind` that says `text`, as a driver hands it on.
 pub fn socket_failed(kind: io::ErrorKind, text: &str) -> anyhow::Error {
     anyhow::Error::uncoded(io::Error::new(kind, text))
@@ -30,7 +49,10 @@ impl Drop for Bound {
             };
             ended.store(true, Ordering::SeqCst);
             if let Ok(addr) = open.local_addr() {
-                let _ = TcpStream::connect_timeout(&addr, Duration::from_secs(1));
+                crate::lenient::best_effort(
+                    "waking the stub server",
+                    TcpStream::connect_timeout(&addr, Duration::from_secs(1)),
+                );
             }
         }
     }
@@ -123,7 +145,7 @@ pub(crate) mod http {
     pub fn within<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(work());
+            crate::lenient::best_effort("handing over a late result", tx.send(work()));
         });
         rx.recv_timeout(std::time::Duration::from_secs(120))
             .unwrap_or_else(|e| {
@@ -170,10 +192,13 @@ pub(crate) mod http {
                     let exception = exception_code(&body)
                         .map(|c| format!("X-ClickHouse-Exception-Code: {c}\r\n"))
                         .unwrap_or_default();
-                    let _ = write!(
-                        stream,
-                        "HTTP/1.1 {status} stand\r\nContent-Type: application/json\r\n{exception}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
+                    crate::lenient::best_effort(
+                        "answering a stub request",
+                        write!(
+                            stream,
+                            "HTTP/1.1 {status} stand\r\nContent-Type: application/json\r\n{exception}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        ),
                     );
                 }
             });
@@ -247,6 +272,37 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
+    /// A log that prints every record to stderr.
+    struct Printed;
+
+    impl log::Log for Printed {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, r: &log::Record) {
+            crate::eprintln!("{} {}", r.level(), r.args());
+        }
+        fn flush(&self) {}
+    }
+
+    /// A failure is told in the debug log with its cause, and a success says nothing.
+    #[test]
+    fn a_step_gone_without_is_told_in_the_debug_log() {
+        let told = stderr_of(
+            "test_stub::tests::a_step_gone_without_is_told_in_the_debug_log",
+            || {
+                log::set_logger(&Printed).expect("this process has no log yet");
+                log::set_max_level(log::LevelFilter::Debug);
+                crate::lenient::best_effort("removing a file", Ok::<_, String>(1));
+                crate::lenient::best_effort("closing a session", Err::<(), _>("no answer"));
+            },
+        );
+        assert_eq!(
+            told,
+            "DEBUG closing a session failed, going on without it: no answer\n"
+        );
+    }
+
     /// A stub bound by a thread that has ended serves no more: its accept loop returns and its port refuses.
     #[test]
     fn a_stub_ends_with_the_thread_that_bound_it() {
@@ -309,7 +365,10 @@ pub(crate) mod warn_log {
     pub fn install_warn_capture() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
-            let _ = log::set_logger(&CAPTURE);
+            crate::lenient::best_effort(
+                "installing the warning capture",
+                log::set_logger(&CAPTURE),
+            );
             log::set_max_level(log::LevelFilter::Warn);
         });
     }

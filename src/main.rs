@@ -9,6 +9,17 @@
 )]
 #![forbid(clippy::disallowed_macros, clippy::disallowed_types)]
 #![deny(clippy::disallowed_methods, clippy::print_stdout, clippy::print_stderr)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::case_sensitive_file_extension_comparisons,
+        clippy::float_cmp,
+        clippy::let_underscore_must_use,
+        clippy::unchecked_time_subtraction,
+        clippy::unused_result_ok,
+        let_underscore_drop
+    )
+)]
 
 #[cfg(feature = "jemalloc")]
 #[global_allocator]

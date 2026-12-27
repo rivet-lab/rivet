@@ -176,8 +176,6 @@ pub(super) fn finalize_export_records(summary: &mut RunSummary) {
 
 /// Write `.rivet/runs/<run_id>/{summary.md,summary.json}` and surface a stderr hint pointing at the report (plus a resume command, when applicable).
 pub(super) fn finalize_run_report(config_path: &str, summary: &RunSummary, kind: &str) {
-    use std::io::Write;
-
     let dir = crate::pipeline::report::report_dir(config_path, &summary.run_id);
     let written = match crate::pipeline::report::write_run_report(config_path, summary, kind) {
         Ok(_) => true,
@@ -196,15 +194,12 @@ pub(super) fn finalize_run_report(config_path: &str, summary: &RunSummary, kind:
         return;
     }
 
-    let stderr = std::io::stderr();
-    let mut h = stderr.lock();
     if written && !crate::pipeline::multi_export_mode() {
-        let _ = writeln!(h, "report:    {}", dir.join("summary.md").display());
+        eprintln!("report:    {}", dir.join("summary.md").display());
     }
     if let Some(cmd) = crate::pipeline::report::resume_command(summary, config_path, kind) {
-        let _ = writeln!(h, "resume:    {cmd}");
+        eprintln!("resume:    {cmd}");
     }
-    let _ = h.flush();
 }
 
 /// Build the cloud-output manifest from the run's accumulated parts and write it (plus `_SUCCESS` for clean runs) to the destination.
@@ -1114,6 +1109,32 @@ pub(crate) use crate::manifest::destination_uri_for_manifest;
 pub(crate) mod tests {
     use crate::pipeline::finalize;
     use crate::plan::test_support::test_plan;
+
+    /// A single export names its report on stderr; one of several, and one whose report was not written, do not.
+    #[test]
+    fn only_a_single_export_with_a_written_report_names_it() {
+        let said = crate::test_stub::stderr_of(
+            "pipeline::finalize::tests::only_a_single_export_with_a_written_report_names_it",
+            || {
+                let dir = tempfile::tempdir().unwrap();
+                std::fs::write(dir.path().join("file"), "").unwrap();
+                for (multi, folder, run) in [
+                    (false, ".", "single"),
+                    (true, ".", "one_of_many"),
+                    (false, "file", "not_written"),
+                    (true, "file", "neither"),
+                ] {
+                    let _flags = crate::pipeline::run::RenderFlags::set(multi, None);
+                    let config = dir.path().join(folder).join("rivet.yaml");
+                    let summary = crate::pipeline::RunSummary::stub_for_testing(run, "orders");
+                    finalize::finalize_run_report(config.to_str().unwrap(), &summary, "export");
+                }
+            },
+        );
+        let reports: Vec<_> = said.lines().filter(|l| l.contains("report:")).collect();
+        assert_eq!(reports.len(), 1, "{said}");
+        assert!(reports[0].ends_with("runs/single/summary.md"), "{said}");
+    }
 
     /// A cloud run PUTs its `running` marker at start; checked against a stub S3 endpoint.
     #[test]

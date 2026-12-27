@@ -2523,6 +2523,25 @@ seeds:
       oracle:
         cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_oracle]
 
+  - name: unreleased-anchor-goes-unsaid
+    class: a keyset run whose resume point the state does not clear says nothing, and the next run continues a run `rivet load` already took
+    history: "2026-12-26 clippy let_underscore_must_use walk - with `resume_run_id` frozen during the first run, 500 of 1700 rows never reached ClickHouse and every command exited 0"
+    scope: source
+    switch: unreleased-anchor-goes-unsaid
+    engines:
+      postgres:
+        cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_postgres]
+      mysql:
+        cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mysql]
+      mssql:
+        cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mssql]
+      mongo:
+        na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes), so it has no keyset resume point"
+      oracle:
+        cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_oracle]
+      lib:
+        cells: ["lib:a_run_whose_anchor_the_state_does_not_release_is_refused_with_the_remedy"]
+
   - name: finished-run-continued
     class: a keyset run killed after it was recorded a success and before it cleared its resume point is continued under its own id, which `rivet load` already took, so the new rows never reach the warehouse
     history: "2026-12-27 kill before the anchor clears - `keyset_incremental` and MongoDB `resume: true`, `rivet load` between the kill and the next run: 150 of 200 rows in ClickHouse and every command exits 0, on main and on v0.34.0"
@@ -4634,6 +4653,22 @@ seeds:
         cells: [a_cdc_export_on_a_standalone_server_is_refused_by_code_mongo]
       oracle:
         na: "change streams on a standalone are MongoDB's; the SQL engines' CDC prerequisites have their own seeds"
+  - name: mongo-cdc-absent-collection-passes
+    class: "a change stream over a relation the source does not hold reports success with zero rows on every run"
+    history: "2026-12-27 - the live run of check_equals_run: `mode: cdc` over a misspelled MongoDB collection exited 0 with 0 rows, `check` and `doctor` said good; in a database that holds other collections the run logged a warning, in an empty one nothing"
+    scope: source
+    switch: mongo-cdc-absent-collection-passes
+    engines:
+      postgres:
+        na: "a missing table is refused by the schema probe of the SQL engines (RIVET_SOURCE_TABLE_NOT_FOUND)"
+      mysql:
+        na: "a missing table is refused by the schema probe of the SQL engines (RIVET_SOURCE_TABLE_NOT_FOUND)"
+      mssql:
+        na: "a missing table is refused by the schema probe of the SQL engines (RIVET_SOURCE_TABLE_NOT_FOUND)"
+      mongo:
+        cells: [mongo_cdc_refuses_a_configured_collection_that_does_not_exist, "lib:a_stream_over_a_collection_the_server_does_not_list_is_refused"]
+      oracle:
+        na: "a missing table is refused by the schema probe of the SQL engines (RIVET_SOURCE_TABLE_NOT_FOUND)"
   - name: run-lease-by-name-only
     class: "a mutual-exclusion key coarser than the progress it protects, so exports that share a name but not a source refuse each other"
     history: "2026-10-15 - gate class B on 93d8a5db: since #538 every run took `chunk-run:<export>`, and the shared-state deployment (configs of one export name on different sources, one PostgreSQL state) ran one export at a time; fixed by keying the lease by export and source (v36 records the source on run_status)"

@@ -1046,13 +1046,18 @@ fn delivered_ids(out: &std::path::Path) -> Vec<i64> {
     ids
 }
 
+/// `rig` over a state that refuses a write after the manifest: the failed run keeps what it delivered.
+fn fails_after_its_manifest(rig: Rig) -> Rig {
+    rig.a_failed_run_may_leave(
+        &[Leftover::DeliveredRun],
+        "the state write fails after the rows and the manifest are durable: the exit is a verdict on a delivered run",
+    )
+}
+
 /// RESULTS 3 (the write after the manifest): a run whose cursor write fails delivers its rows and does not exit 0.
 fn cursor_write_fails(engine: SqlEngine) {
     let (rig, _guard) = incremental_with_a_pending_delta(engine, "oc_nocursor");
-    let rig = rig.a_failed_run_may_leave(
-        &[Leftover::DeliveredRun],
-        "the cursor write fails after the rows and the manifest are durable: the exit is a verdict on a delivered run",
-    );
+    let rig = fails_after_its_manifest(rig);
     let state = rusqlite::Connection::open(rig.config_path().with_file_name(".rivet_state.db"))
         .expect("the SQLite state beside the config");
     let cursor = |state: &rusqlite::Connection| -> String {
@@ -1092,6 +1097,40 @@ fn cursor_write_fails(engine: SqlEngine) {
         (1..=13).collect::<Vec<i64>>(),
         "the run that could not store its cursor delivered its rows once"
     );
+}
+
+/// A keyset run whose resume point the state does not clear delivers its rows and exits 1; once the state takes writes again, the next run is a run of its own over the new rows.
+fn anchor_not_released(engine: SqlEngine) {
+    let (table, _guard) = id_v_table(engine, "oc_anchor", ROWS);
+    let rig = KEYSET_INCREMENTAL
+        .iter()
+        .fold(engine.rig(&table).mode("chunked"), |r, l| r.export_line(l));
+    let rig = fails_after_its_manifest(rig);
+    first_run_on_sqlite(&rig);
+    let state = StateDb::for_run(&rig.config_path(), SQLITE_STATE);
+    state.keep_resume_points();
+    insert_ids(engine, &table, ROWS + 1..=ROWS + 3);
+    let out = rig.run_with_envs(SQLITE_STATE);
+    assert_refused(&out, Refused::by_code("RIVET_STATE_BACKEND_FAILED", 1));
+    let said = text(&out);
+    for part in [
+        "injected export_state update failure",
+        "clear its resume point",
+        "repair the state database and run again",
+    ] {
+        assert!(said.contains(part), "the refusal names {part}\n{said}");
+    }
+    let run_id = || {
+        let manifest = std::fs::read(rig.out_dir().join("manifest.json")).expect("a manifest");
+        let manifest: serde_json::Value = serde_json::from_slice(&manifest).expect("JSON");
+        manifest["run_id"].as_str().expect("a run id").to_owned()
+    };
+    let kept = run_id();
+    state.release_resume_points();
+    insert_ids(engine, &table, ROWS + 4..=ROWS + 5);
+    first_run_on_sqlite(&rig);
+    assert_ne!(run_id(), kept, "the next run is a run of its own");
+    assert_eq!(manifest_rows(&rig.out_dir()), 2);
 }
 
 /// 2026-10-14 sweep P6: a `cursor_column` spelled in another case than the column is refused by code, and the spelling the refusal names delivers.
@@ -4526,6 +4565,7 @@ fn a_finished_run_is_not_continued(rig: &Rig, grow: impl FnOnce()) {
 fn a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0(kind: SourceType) {
     let engine = sql(kind);
     cursor_write_fails(engine);
+    anchor_not_released(engine);
     let (table, _guard) = id_v_table(engine, "oc_finished", ROWS);
     let rig = KEYSET_INCREMENTAL
         .iter()
@@ -5002,7 +5042,7 @@ fn a_cdc_column_replaced_after_the_write_never_takes_its_value(kind: SourceType)
                 port: mongo_rs_port(),
                 db: db.clone(),
             };
-            m.drop_collection("t");
+            m.create_empty_collection("t");
             let rig = Rig::mongo_cdc("t").source_url(&MongoTest::url(mongo_rs_port(), &db));
             rig.run_ok();
             m.upsert_set("t", 1, "b", "007");

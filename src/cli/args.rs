@@ -46,7 +46,7 @@ pub fn parse_cli() -> Cli {
             let missing_config = e.kind() == clap::error::ErrorKind::MissingRequiredArgument
                 && e.to_string().contains("--config");
             if missing_config {
-                let _ = e.print();
+                crate::error::best_effort("printing the usage error", e.print());
                 eprintln!(
                     "\nHint: run `rivet init -o rivet.yaml` to scaffold a config, then pass it with `-c rivet.yaml`."
                 );

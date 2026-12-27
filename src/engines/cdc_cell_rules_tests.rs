@@ -4,7 +4,9 @@ use chrono::NaiveDateTime;
 use crate::config::SourceType;
 use crate::engines::without_oracle::OracleFeatureMissing;
 use crate::source::cdc::value::{CellRules, RivetValue, prints_stamp_text, stamp_text};
+use crate::source::cdc::{ChangeEvent, ChangeOp, Position};
 use crate::source::engine_interface::EngineInterface as _;
+use crate::types::{RivetType, SourceColumn, TypeMapping};
 
 /// The rules `engine` answers with.
 fn rules(engine: SourceType) -> &'static CellRules {
@@ -170,25 +172,53 @@ fn an_oracle_or_mysql_stamp_in_a_text_column_prints_as_the_batch_prints_it() {
     }
 }
 
+/// Whether `rules` fix the cells of a column of the source type `native` built as `dt`.
+fn fixes(rules: &CellRules, native: &str, dt: &DataType) -> bool {
+    let event = ChangeEvent {
+        op: ChangeOp::Insert,
+        schema: "s".into(),
+        table: "t".into(),
+        before: None,
+        after: None,
+        position: Position::new(serde_json::json!({})),
+        committed: true,
+        image_names: None,
+        seq: 0,
+        poison: None,
+        row_id: None,
+        before_names: None,
+        before_poison: None,
+        image_labels: None,
+        image_types: None,
+    };
+    let column = SourceColumn::simple("c", native, true);
+    let mapping = TypeMapping::from_source(&column, RivetType::Int64);
+    (rules.fix)(&event, &mapping, dt).is_some()
+}
+
 /// Only one engine's stream delivers cells that need a wire fix; every other stores them as read.
 #[test]
 fn only_the_engine_with_wire_quirks_fixes_a_cell() {
-    for native in [
-        "bit(1)",
-        "timestamp",
-        "date",
-        "datetime(6)",
-        "year",
-        "enum('a')",
-        "float",
+    let number = DataType::Int64;
+    for (native, dt) in [
+        ("bit(1)", number.clone()),
+        ("timestamp", number.clone()),
+        ("date", number.clone()),
+        ("datetime(6)", number.clone()),
+        ("year", number.clone()),
+        ("enum('a')", number),
+        ("float", DataType::Utf8),
     ] {
         assert_eq!(
-            engines_where(|r| (r.fix)(native).is_some()),
+            engines_where(|r| fixes(r, native, &dt)),
             [SourceType::Mysql],
             "{native}"
         );
     }
-    assert_eq!(engines_where(|r| (r.fix)("varbinary(4)").is_some()), []);
+    assert_eq!(
+        engines_where(|r| fixes(r, "varbinary(4)", &DataType::Binary)),
+        []
+    );
 }
 
 /// A build without the `oracle` feature opens no Oracle stream, so its Oracle engine prints and fixes nothing.
@@ -196,7 +226,7 @@ fn only_the_engine_with_wire_quirks_fixes_a_cell() {
 fn an_engine_without_its_driver_leaves_every_cell_as_read() {
     let rules = OracleFeatureMissing.cdc_cell_rules();
     for native in ["DATE", "TIMESTAMP(9)", "bit(1)", "uuid"] {
-        assert!((rules.fix)(native).is_none(), "{native}");
+        assert!(!fixes(rules, native, &DataType::Int64), "{native}");
         assert!(
             !prints_stamp_text(rules, native, &DataType::Utf8),
             "{native}"

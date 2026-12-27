@@ -76,9 +76,6 @@ serde_json = "1"
 serde_yaml_ng = "0.10"
 tempfile = "3"
 tikv-jemallocator = { version = "0.7", optional = true }
-# Only to choose rustls' process-wide crypto provider before the Oracle driver
-# builds its TLS config: the driver brings aws-lc-rs, rivet uses ring.
-rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }
 bytes = "1"
 xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 # Snowflake key-pair auth (`crates/rivet-load-snowflake/src/snowflake_rest.rs`): the public key's SHA-256
@@ -90,10 +87,76 @@ members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delive
 default-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-env", "crates/rivet-error", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-pipeline", "crates/rivet-plan", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-mysql", "crates/rivet-source-oracle", "crates/rivet-source-pg", "crates/rivet-source-mongo", "crates/rivet-state", "tests/scenarios"]
 
 [workspace.lints.rust]
+single_use_lifetimes = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
 unsafe_code = "deny"
 
 [workspace.lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+assert_is_empty = "allow"
+assigning_clones = "allow"
+case_sensitive_file_extension_comparisons = "allow"
+cast_lossless = "allow"
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+comparison_chain = "allow"
+default_trait_access = "allow"
+doc_markdown = "allow"
+duration_suboptimal_units = "allow"
+elidable_lifetime_names = "allow"
+explicit_iter_loop = "allow"
+float_cmp = "allow"
+fn_params_excessive_bools = "allow"
+format_collect = "allow"
+format_push_string = "allow"
+if_not_else = "allow"
+ignore_without_reason = "allow"
+ignored_unit_patterns = "allow"
+implicit_clone = "allow"
+implicit_hasher = "allow"
+items_after_statements = "allow"
+manual_assert = "allow"
+manual_assert_eq = "allow"
+manual_let_else = "allow"
+manual_string_new = "allow"
+many_single_char_names = "allow"
+map_unwrap_or = "allow"
+match_bool = "allow"
+match_same_arms = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+needless_continue = "allow"
+no_effect_underscore_binding = "allow"
+needless_for_each = "allow"
+needless_pass_by_value = "allow"
+needless_raw_string_hashes = "allow"
+option_option = "allow"
+redundant_closure_for_method_calls = "allow"
+ref_option = "allow"
+ref_option_ref = "allow"
+return_self_not_must_use = "allow"
+semicolon_if_nothing_returned = "allow"
+similar_names = "allow"
+single_char_pattern = "allow"
+single_match_else = "allow"
+stable_sort_primitive = "allow"
+struct_excessive_bools = "allow"
+struct_field_names = "allow"
+too_many_lines = "allow"
+trivially_copy_pass_by_ref = "allow"
+unchecked_time_subtraction = "allow"
+uninlined_format_args = "allow"
+unnecessary_wraps = "allow"
+unnested_or_patterns = "allow"
+unreadable_literal = "allow"
+unused_async_trait_impl = "allow"
+unused_self = "allow"
+used_underscore_binding = "allow"
+wildcard_imports = "allow"
+zero_sized_map_values = "allow"
 unwrap_used = "deny"
 expect_used = "deny"
 as_conversions = "deny"
@@ -218,7 +281,7 @@ harness = false
 default = ["jemalloc", "oracle"]
 jemalloc = ["tikv-jemallocator"]
 # The Oracle Database source (`source.type: oracle`).
-oracle = ["dep:rivet-source-oracle", "dep:rustls", "rivet-core/oracle"]
+oracle = ["dep:rivet-source-oracle", "rivet-core/oracle"]
 # Seeded-defect switches read from RIVET_SEED; never built for a release.
 seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-delivery/seeded", "rivet-load/seeded", "rivet-load-bigquery/seeded", "rivet-load-clickhouse/seeded", "rivet-load-snowflake/seeded", "rivet-pipeline/seeded", "rivet-plan/seeded", "rivet-source/seeded", "rivet-source-mssql/seeded", "rivet-source-mysql/seeded", "rivet-source-oracle?/seeded", "rivet-source-pg/seeded", "rivet-source-mongo/seeded", "rivet-state/seeded"]
 # Exposes `rivet::fuzz` — thin, panic-only entry points into the untrusted-input

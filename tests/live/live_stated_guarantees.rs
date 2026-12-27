@@ -470,7 +470,7 @@ fn pipe(
 ) {
     use std::io::{Read, Write};
     std::thread::spawn(move || {
-        let mut buf = [0u8; 65536];
+        let mut buf = vec![0u8; 65536];
         while let Ok(n) = from.read(&mut buf) {
             if n == 0 {
                 break;
