@@ -7,8 +7,7 @@ pub fn scaled_i128_to_decimal_str(value: i128, scale: i8) -> String {
     if scale < 0 {
         return crate::types::decimal_plain(value, scale);
     }
-    #[expect(clippy::as_conversions)]
-    let scale_u = scale as u32;
+    let scale_u = u32::from(scale.unsigned_abs());
     if scale_u == 0 {
         return value.to_string();
     }
@@ -17,8 +16,7 @@ pub fn scaled_i128_to_decimal_str(value: i128, scale: i8) -> String {
     let abs = value.abs();
     let int_part = abs / factor;
     let frac = abs % factor;
-    #[expect(clippy::as_conversions)]
-    let width = scale_u as usize;
+    let width = usize::from(scale.unsigned_abs());
     format!(
         "{sign}{int_part}.{frac:0width$}",
         sign = if negative { "-" } else { "" },
@@ -54,8 +52,8 @@ pub fn decimal_str_to_scaled_i128(s: &str, scale: i8) -> Option<i128> {
         return Some(if negative { -result } else { result });
     }
 
-    #[expect(clippy::as_conversions)]
-    let scale_u = scale as u32;
+    let scale_u = u32::from(scale.unsigned_abs());
+    let width = usize::from(scale.unsigned_abs());
 
     let (int_part, frac_part) = s.split_once('.').unwrap_or((s, ""));
 
@@ -65,26 +63,21 @@ pub fn decimal_str_to_scaled_i128(s: &str, scale: i8) -> Option<i128> {
         int_part.parse().ok()?
     };
 
-    #[expect(clippy::as_conversions)]
     let frac_aligned: i128 = if scale_u == 0 {
         if frac_part.bytes().any(|b| b != b'0') {
             return None;
         }
         0
-    } else if frac_part.len() < scale_u as usize {
-        #[expect(clippy::as_conversions)]
-        let mut buf = String::with_capacity(scale_u as usize);
+    } else if frac_part.len() < width {
+        let mut buf = String::with_capacity(width);
         buf.push_str(frac_part);
-        #[expect(clippy::as_conversions)]
-        for _ in 0..(scale_u as usize - frac_part.len()) {
+        for _ in 0..(width - frac_part.len()) {
             buf.push('0');
         }
         buf.parse().ok()?
     } else {
-        #[expect(clippy::as_conversions)]
-        let keep = frac_part.get(..scale_u as usize)?;
-        #[expect(clippy::as_conversions)]
-        let dropped = frac_part.get(scale_u as usize..)?;
+        let keep = frac_part.get(..width)?;
+        let dropped = frac_part.get(width..)?;
         if dropped.bytes().any(|b| b != b'0') {
             return None;
         }
@@ -116,34 +109,29 @@ pub fn decimal_str_to_scaled_i256(s: &str, scale: i8) -> Option<i256> {
         return Some(if negative { -result } else { result });
     }
 
-    #[expect(clippy::as_conversions)]
-    let scale_u = scale as u32;
+    let scale_u = u32::from(scale.unsigned_abs());
+    let width = usize::from(scale.unsigned_abs());
     let (int_part, frac_part) = s.split_once('.').unwrap_or((s, ""));
     let int_val = if int_part.is_empty() {
         i256::ZERO
     } else {
         i256::from_string(int_part)?
     };
-    #[expect(clippy::as_conversions)]
     let frac_aligned = if scale_u == 0 {
         if frac_part.bytes().any(|b| b != b'0') {
             return None;
         }
         i256::ZERO
-    } else if frac_part.len() < scale_u as usize {
-        #[expect(clippy::as_conversions)]
-        let mut buf = String::with_capacity(scale_u as usize);
+    } else if frac_part.len() < width {
+        let mut buf = String::with_capacity(width);
         buf.push_str(frac_part);
-        #[expect(clippy::as_conversions)]
-        for _ in 0..(scale_u as usize - frac_part.len()) {
+        for _ in 0..(width - frac_part.len()) {
             buf.push('0');
         }
         i256::from_string(&buf)?
     } else {
-        #[expect(clippy::as_conversions)]
-        let keep = frac_part.get(..scale_u as usize)?;
-        #[expect(clippy::as_conversions)]
-        let dropped = frac_part.get(scale_u as usize..)?;
+        let keep = frac_part.get(..width)?;
+        let dropped = frac_part.get(width..)?;
         if dropped.bytes().any(|b| b != b'0') {
             return None;
         }
@@ -168,14 +156,12 @@ pub fn scaled_i256_to_decimal_str(value: i256, scale: i8) -> String {
         if value == i256::ZERO {
             return "0".to_string();
         }
-        #[expect(clippy::as_conversions)]
         return format!(
             "{sign}{digits}{}",
-            "0".repeat(scale.unsigned_abs() as usize)
+            "0".repeat(usize::from(scale.unsigned_abs()))
         );
     }
-    #[expect(clippy::as_conversions)]
-    let width = scale as usize;
+    let width = usize::from(scale.unsigned_abs());
     let padded = format!("{digits:0>w$}", w = width + 1);
     let (int_part, frac) = padded.split_at(padded.len() - width);
     format!("{sign}{int_part}.{frac}")
@@ -186,8 +172,7 @@ pub fn scale_int_to_i256(v: i128, scale: i8) -> Option<i256> {
     if scale < 0 {
         return None;
     }
-    #[expect(clippy::as_conversions)]
-    i256::from_i128(v).checked_mul(pow10_i256(scale as u32)?)
+    i256::from_i128(v).checked_mul(pow10_i256(u32::from(scale.unsigned_abs()))?)
 }
 
 /// `10^n` as `i256` (up to 10^76, the `Decimal256` scale ceiling); `None` if it would exceed `i256`.

@@ -12,6 +12,7 @@ mod errors;
 mod init;
 mod interface;
 mod preflight;
+use crate::scalar::whole_i64;
 pub use interface::OracleEngine;
 mod kind;
 
@@ -568,8 +569,7 @@ impl OracleSource {
         for row in cursor {
             let row = row.ok()?;
             let name = cell_text(&row, 0).ok()??;
-            #[expect(clippy::as_conversions)]
-            let value = cell_text(&row, 1).ok()??.parse::<f64>().ok()? as i64;
+            let value = whole_i64(cell_text(&row, 1).ok()??.parse().ok()?);
             out.push((name, value));
         }
         Some(out)
@@ -1318,10 +1318,9 @@ impl Source for OracleSource {
 
 /// Whether a catalog column type is a timestamp finer than the microsecond, which the run refuses as a cursor.
 pub fn is_sub_microsecond_type(data_type: &str, scale: Option<i32>) -> bool {
-    #[expect(clippy::as_conversions)]
     arrow_convert::sub_microsecond(
         &data_type.to_lowercase(),
-        scale.map_or(0, |s| s.clamp(0, i32::from(i8::MAX)) as i8),
+        scale.map_or(0, |s| i8::try_from(s.max(0)).unwrap_or(i8::MAX)),
     )
 }
 

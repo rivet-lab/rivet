@@ -4,6 +4,7 @@ pub(crate) mod checkpoint_identity;
 mod declared_text;
 pub(crate) mod drain;
 use crate::error::codes;
+use crate::scalar::to_usize;
 use anyhow::OrCode as _;
 pub use declared_text::DeclaredText;
 pub(crate) mod identity;
@@ -749,10 +750,8 @@ impl PeekBound {
     /// Resolve to a positive `upto_nchanges`-style row cap the adapters clamp to their SQL arg width.
     pub fn rows_capped(self) -> usize {
         match self {
-            #[expect(clippy::as_conversions)]
-            PeekBound::Sized(n) => n.clamp(1, i32::MAX as usize),
-            #[expect(clippy::as_conversions)]
-            PeekBound::Unbounded => i32::MAX as usize,
+            PeekBound::Sized(n) => n.clamp(1, to_usize(i32::MAX)),
+            PeekBound::Unbounded => to_usize(i32::MAX),
         }
     }
 }
@@ -2510,6 +2509,14 @@ mod tests {
     }
 
     use super::*;
+
+    /// A peek asks for at least one row and at most what a 32-bit argument holds.
+    #[test]
+    fn a_peek_is_capped_to_a_32_bit_row_count() {
+        let caps = [0, 500, usize::MAX].map(|n| PeekBound::Sized(n).rows_capped());
+        assert_eq!(caps, [1, 500, 2_147_483_647]);
+        assert_eq!(PeekBound::Unbounded.rows_capped(), 2_147_483_647);
+    }
 
     #[test]
     fn ensure_anchor_missing_checkpoint_with_evidence_fails_loudly() {

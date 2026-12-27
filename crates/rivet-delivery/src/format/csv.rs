@@ -1,4 +1,5 @@
 use crate::error::codes;
+use crate::scalar::{to_u32, to_u64};
 use anyhow::OrCode as _;
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -44,8 +45,7 @@ impl crate::format::Format for CsvFormat {
             })
             .collect::<Vec<String>>()
             .join(",");
-        #[expect(clippy::as_conversions)]
-        let header_bytes = header.len() as u64 + 1;
+        let header_bytes = to_u64(header.len()) + 1;
         writeln!(writer, "{}", header).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         Ok(Box::new(CsvFormatWriter {
             writer,
@@ -71,8 +71,7 @@ impl crate::format::FormatWriter for CsvFormatWriter {
             }
             buf.push(b'\n');
         }
-        #[expect(clippy::as_conversions)]
-        let written = buf.len() as u64;
+        let written = to_u64(buf.len());
         self.bytes_written += written;
         self.writer
             .write_all(&buf)
@@ -411,8 +410,7 @@ fn write_timestamp(
 ) -> Result<()> {
     let per_second = 1_000_000_000 / nanos_per_unit;
     let secs = value.div_euclid(per_second);
-    #[expect(clippy::as_conversions)]
-    let nsecs = (value.rem_euclid(per_second) * nanos_per_unit) as u32;
+    let nsecs = to_u32(value.rem_euclid(per_second) * nanos_per_unit);
     let Some(dt) = chrono::DateTime::from_timestamp(secs, nsecs) else {
         if seeded!("csv-temporal-out-of-range-written-empty", true, false) {
             return Ok(());

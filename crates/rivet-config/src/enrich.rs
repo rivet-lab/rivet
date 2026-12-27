@@ -219,8 +219,7 @@ pub fn row_hash_array(batch: &RecordBatch, cols: &[String]) -> Result<ArrayRef> 
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    #[expect(clippy::as_conversions)]
-    hash_column(batch, batch.num_rows(), &idx).map(|a| Arc::new(a) as ArrayRef)
+    hash_column(batch, batch.num_rows(), &idx).map(|a| -> ArrayRef { Arc::new(a) })
 }
 
 /// Absent value at any depth, distinct from a present value of length zero ([`TAG_PRESENT`] with a zero length).
@@ -485,9 +484,8 @@ fn hash_column(batch: &RecordBatch, n: usize, cols: &[usize]) -> Result<Int64Arr
         for canon in &canons {
             canon.write(&mut buf, row)?;
         }
-        let h = xxh3_128(&buf);
-        #[expect(clippy::as_conversions)]
-        hashes.push(h as i64);
+        let h = xxh3_128(&buf).to_le_bytes();
+        hashes.push(h.first_chunk().map_or(0, |low| i64::from_le_bytes(*low)));
     }
     Ok(Int64Array::from(hashes))
 }

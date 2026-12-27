@@ -1,7 +1,7 @@
 //! **Layer: Execution** — MongoDB source engine (document store).
 
 use crate::error::codes;
-use crate::scalar::to_i64;
+use crate::scalar::{to_i64, whole_i64};
 use crate::source::mongo::errors::{MONGO, Mongo as _};
 use anyhow::OrCode as _;
 use std::sync::Arc;
@@ -1132,8 +1132,7 @@ fn nested_i64(doc: &Document, path: &[&str]) -> Option<i64> {
     match cur.get(leaf) {
         Some(Bson::Int64(v)) => Some(*v),
         Some(Bson::Int32(v)) => Some(i64::from(*v)),
-        #[expect(clippy::as_conversions)]
-        Some(Bson::Double(v)) => Some(*v as i64),
+        Some(Bson::Double(v)) => Some(whole_i64(*v)),
         _ => None,
     }
 }
@@ -1203,6 +1202,15 @@ mod fake_server;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server counter is read from every number type, a double by its whole part.
+    #[test]
+    fn a_status_counter_is_read_from_every_number_type() {
+        let status =
+            mongodb::bson::doc! { "c": { "long": 5_i64, "int": 4, "double": 3.9, "text": "2" } };
+        let read = ["long", "int", "double", "text"].map(|k| nested_i64(&status, &["c", k]));
+        assert_eq!(read, [Some(5), Some(4), Some(3), None]);
+    }
 
     /// A connection closed before its first answer is a failed handshake under TLS alone and no answer without it; a refused one is told by its kind.
     #[test]

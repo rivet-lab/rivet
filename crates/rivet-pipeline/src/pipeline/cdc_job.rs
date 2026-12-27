@@ -14,7 +14,7 @@ use crate::pipeline::manifest_writer::is_unmarked;
 use crate::pipeline::run;
 use crate::pipeline::summary;
 use crate::pipeline::summary::RunSummary;
-use crate::scalar::to_i64;
+use crate::scalar::{to_i64, to_usize};
 use crate::source::cdc::{CdcConfig, CdcOpts, DrainMode};
 use crate::state::StateStore;
 
@@ -183,13 +183,12 @@ pub(super) fn run_cdc_export(
         .flat_map(|m| &m.parts)
         .map(|p| p.size_bytes)
         .sum();
-    #[expect(clippy::as_conversions)]
     let mut summary = cdc_summary(
         &run_id,
         export,
         if delivered { "success" } else { "failed" },
         manifests.iter().map(|m| m.row_count).sum(),
-        manifests.iter().map(|m| m.part_count as usize).sum(),
+        manifests.iter().map(|m| to_usize(m.part_count)).sum(),
         bytes,
         bytes_read,
         duration_ms,

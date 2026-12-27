@@ -164,9 +164,9 @@ fn bytes_of(text: &str, byte_per_char: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len());
     let mut buf = [0u8; 4];
     for c in text.chars() {
-        match u32::from(c).checked_sub(BYTE_BASE) {
-            #[expect(clippy::as_conversions)]
-            Some(n @ 0x80..=0xFF) => out.push(n as u8),
+        let byte = u32::from(c).checked_sub(BYTE_BASE);
+        match byte.and_then(|n| u8::try_from(n).ok()) {
+            Some(n @ 0x80..) => out.push(n),
             _ => out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes()),
         }
     }

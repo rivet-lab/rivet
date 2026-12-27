@@ -6,7 +6,7 @@ mod mark;
 mod pipelined;
 mod value_ceiling;
 use crate::error::codes;
-use crate::scalar::to_i64;
+use crate::scalar::{to_i64, to_u64};
 use anyhow::OrCode as _;
 pub(crate) use cursor::{extract_first_cursor_value, extract_key_tuple, extract_last_cursor_value};
 pub(in crate::pipeline) use evidence::ColumnEvidence;
@@ -697,9 +697,8 @@ impl BatchSink for ExportSink {
     }
 
     fn on_batch(&mut self, batch: &RecordBatch) -> Result<()> {
-        #[expect(clippy::as_conversions)]
         self.shared.bytes_read.fetch_add(
-            batch.get_array_memory_size() as u64,
+            to_u64(batch.get_array_memory_size()),
             std::sync::atomic::Ordering::Relaxed,
         );
         let stripped = self.cursor.delivered_batch(batch)?;

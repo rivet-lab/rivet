@@ -1,7 +1,7 @@
 //! CDC file sink — canonical change stream → typed Arrow `RecordBatch` → a temp part → the existing **commit seam** (`write_part_file` → `Destination`), then a `RunManifest` + `_SUCCESS` at clean end.
 
 use crate::error::codes;
-use crate::scalar::{to_i64, to_u32};
+use crate::scalar::{to_i64, to_u32, to_u64};
 use anyhow::OrCode as _;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1248,9 +1248,8 @@ fn refine_decimal_scales(columns: &mut [TypeMapping], events: &[ChangeEvent]) {
                 | RivetValue::Array(_) => None,
             })
             .max();
-        #[expect(clippy::as_conversions)]
         if let Some(s) = scale {
-            m.arrow_type = Some(DataType::Decimal128(p, s as i8));
+            m.arrow_type = Some(DataType::Decimal128(p, i8::try_from(s).unwrap_or(i8::MAX)));
         }
     }
 }
@@ -1470,8 +1469,7 @@ fn flush(
                 })
                 .count();
             if nulled > 0 {
-                #[expect(clippy::as_conversions)]
-                nulled_cells.push((m.column_name.clone(), nulled as u64));
+                nulled_cells.push((m.column_name.clone(), to_u64(nulled)));
             }
         }
         let cells: Vec<Option<&RivetValue>> = match &owned {

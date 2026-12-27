@@ -493,8 +493,7 @@ fn format_number(n: usize) -> String {
         if i > 0 && (bytes.len() - i).is_multiple_of(3) {
             out.push(',');
         }
-        #[expect(clippy::as_conversions)]
-        out.push(b as char);
+        out.push(char::from(b));
     }
     out
 }
@@ -508,8 +507,7 @@ fn format_rows(n: i64) -> String {
         if i > 0 && (bytes.len() - i).is_multiple_of(3) {
             out.push(',');
         }
-        #[expect(clippy::as_conversions)]
-        out.push(b as char);
+        out.push(char::from(b));
     }
     out
 }
@@ -813,6 +811,7 @@ mod tests {
     #[test]
     fn format_rows_basic() {
         assert_eq!(artifact::format_rows(1000), "1,000");
+        assert_eq!(artifact::format_number(1_234_567), "1,234,567");
         assert_eq!(artifact::format_rows(1_000_000), "1,000,000");
         assert_eq!(artifact::format_rows(42), "42");
     }

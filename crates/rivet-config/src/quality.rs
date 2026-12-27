@@ -1,5 +1,6 @@
 //! The export's quality gate: the declared rules, the streaming tracker the sink feeds every batch, and the operator-facing failure contract.
 
+use crate::scalar::to_f64;
 use std::collections::{BTreeMap, HashSet};
 
 use arrow::array::Array;
@@ -242,8 +243,7 @@ impl QualityTracker {
         }
         for (col, max_ratio) in &qc.null_ratio_max {
             let nulls = self.null_counts.get(col).copied().unwrap_or(0);
-            #[expect(clippy::as_conversions)]
-            let ratio = nulls as f64 / total_rows as f64;
+            let ratio = to_f64(nulls) / to_f64(total_rows);
             if ratio > *max_ratio {
                 issues.push(QualityIssue {
                     severity: Severity::Fail,

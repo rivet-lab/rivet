@@ -1,6 +1,7 @@
 //! The `pgoutput` logical-decoding message format — PURE bytes-in, message-out.
 
 use crate::error::Result;
+use crate::scalar::to_usize;
 use crate::source::cdc::tx_buffer::{SpooledTail, TxBuffer};
 use crate::source::postgres::arrow_convert;
 use crate::source::postgres::cdc::TX_TERMS;
@@ -167,20 +168,18 @@ impl<'a> Reader<'a> {
                             "pgoutput: negative value length {len}"
                         );
                     }
-                    #[expect(clippy::as_conversions)]
-                    let raw = self.take(len as usize)?.to_vec();
+                    let raw = self.take(to_usize(len))?.to_vec();
                     if tag == b'b' {
                         Cell::Binary(raw)
                     } else {
                         Cell::Text(raw)
                     }
                 }
-                #[expect(clippy::as_conversions)]
                 other => crate::rivet_bail!(
                     crate::error::codes::INTERNAL_SOURCE_INVARIANT,
                     "pgoutput: unknown tuple cell tag {:?} — the protocol version \
                      may be newer than this decoder",
-                    other as char
+                    char::from(other)
                 ),
             });
         }
@@ -249,12 +248,11 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
                 before = Some(r.tuple()?);
                 tag = r.u8()?;
             }
-            #[expect(clippy::as_conversions)]
             if tag != b'N' {
                 crate::rivet_bail!(
                     crate::error::codes::INTERNAL_SOURCE_INVARIANT,
                     "pgoutput: UPDATE without a new tuple (tag {:?})",
-                    tag as char
+                    char::from(tag)
                 );
             }
             Message::Update {
@@ -266,12 +264,11 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
         b'D' => {
             let relation_id = r.u32()?;
             let tag = r.u8()?;
-            #[expect(clippy::as_conversions)]
             if tag != b'K' && tag != b'O' {
                 crate::rivet_bail!(
                     crate::error::codes::INTERNAL_SOURCE_INVARIANT,
                     "pgoutput: DELETE without an old tuple (tag {:?})",
-                    tag as char
+                    char::from(tag)
                 );
             }
             Message::Delete {
@@ -293,28 +290,25 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
             let transactional = r.u8()? != 0;
             let _lsn = r.u64()?;
             let prefix = r.cstr()?;
-            #[expect(clippy::as_conversions)]
-            let len = r.u32()? as usize;
+            let len = to_usize(r.u32()?);
             Message::Logical {
                 transactional,
                 prefix,
                 content: r.take(len)?.to_vec(),
             }
         }
-        #[expect(clippy::as_conversions)]
-        other => Message::Other(other as char),
+        other => Message::Other(char::from(other)),
     })
 }
 
 fn expect_tag(r: &mut Reader<'_>, want: u8) -> Result<()> {
     let got = r.u8()?;
-    #[expect(clippy::as_conversions)]
     if got != want {
         crate::rivet_bail!(
             crate::error::codes::INTERNAL_SOURCE_INVARIANT,
             "pgoutput: expected tuple tag {:?}, got {:?}",
-            want as char,
-            got as char
+            char::from(want),
+            char::from(got)
         );
     }
     Ok(())
@@ -1215,6 +1209,20 @@ mod tests {
             "REPLICA IDENTITY FULL sends every column, so the pre-image is the whole \
              row — an empty tuple here would read as `the row had no values`"
         );
+    }
+
+    /// A DELETE names its old tuple by key (`K`) or whole (`O`); any other tag is refused.
+    #[test]
+    fn a_delete_reads_a_key_or_a_whole_old_tuple() {
+        let read = |tag: u8| decode(&[b'D', 0, 0, 0, 7, tag, 0, 1, b'n']);
+        let deleted = Message::Delete {
+            relation_id: 7,
+            before: vec![Cell::Null],
+        };
+        assert_eq!(read(b'K').unwrap(), deleted);
+        assert_eq!(read(b'O').unwrap(), deleted);
+        let refused = read(b'N').unwrap_err().to_string();
+        assert!(refused.contains("(tag 'N')"), "{refused}");
     }
 
     /// A DELETE carries its values in the pre-image, and nothing after.

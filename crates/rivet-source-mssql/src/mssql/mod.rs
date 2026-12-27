@@ -618,12 +618,10 @@ fn catalog_decimal_to_params(precision: u8, scale: u8) -> Option<(u8, i8)> {
     if precision == 0 || precision > 38 {
         return None;
     }
-    #[expect(clippy::as_conversions)]
-    if scale > precision || scale > i8::MAX as u8 {
+    if scale > precision {
         return None;
     }
-    #[expect(clippy::as_conversions)]
-    Some((precision, scale as i8))
+    Some((precision, i8::try_from(scale).ok()?))
 }
 
 /// The bracketed `[schema].[table]`, or `[table]` when no schema is written, of a simple single-table T-SQL `SELECT … FROM [schema.]table` (no joins, no comma list, no subquery in `FROM`).
@@ -1468,8 +1466,7 @@ fn scalar_text(cell: &tiberius::ColumnData<'static>) -> Option<String> {
         ColumnData::F64(v) => v.map(|x| x.to_string()),
         ColumnData::Bit(v) => v.map(|x| x.to_string()),
         ColumnData::String(v) => v.as_ref().map(|s| s.to_string()),
-        #[expect(clippy::as_conversions)]
-        ColumnData::Numeric(v) => v.map(|n| numeric_to_display(n.value(), n.scale() as usize)),
+        ColumnData::Numeric(v) => v.map(|n| numeric_to_display(n.value(), usize::from(n.scale()))),
         ColumnData::Guid(v) => v.map(|g| g.to_string()),
         ColumnData::Date(_) => chrono::NaiveDate::from_sql(cell)
             .ok()
