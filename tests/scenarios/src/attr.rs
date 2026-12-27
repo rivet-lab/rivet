@@ -5906,13 +5906,25 @@ define_scenarios! {
     ContractCursorWriteFails => {
         matrix: OperatorContract,
         id: "cursor_write_fails",
-        what: "RESULTS 3 (the write after the manifest): a run whose cursor write fails delivers its rows once, keeps the stored cursor and exits 1 (RIVET_STATE_CURSOR_NOT_STORED); a `keyset_incremental` run whose resume point the state does not clear exits 1 too (RIVET_STATE_BACKEND_FAILED), and neither it nor one killed before it clears its resume point is continued once it is recorded a success",
+        what: "RESULTS 3 (the write after the manifest): a run whose cursor write fails delivers its rows once, keeps the stored cursor and exits 1 (RIVET_STATE_CURSOR_NOT_STORED); a `keyset_incremental` run whose resume point the state does not clear exits 1 too (RIVET_STATE_BACKEND_FAILED) and is not continued once it is recorded a success",
         codes: &[],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_operator_contract.rs",
             body: "a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0",
             stem: "a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0",
+        }),
+    };
+    ContractFinishedRunIsNotContinued => {
+        matrix: OperatorContract,
+        id: "finished_run_is_not_continued",
+        what: "a resumable run killed after it is recorded a success and before it clears its resume point is not continued: the next run has an id of its own, which `rivet load` has not taken, and delivers the new rows",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_recorded_as_a_success_is_not_continued",
+            stem: "a_run_recorded_as_a_success_is_not_continued",
         }),
     };
     ContractCursorColumnCaseCode => {
@@ -7188,6 +7200,18 @@ define_scenarios! {
             file: "tests/live/live_stop_class.rs",
             body: "an_unresolvable_source_host_exits_retryable",
             stem: "an_unresolvable_source_host_exits_retryable",
+        }),
+    };
+    ContractSilentServerIsGivenUp => {
+        matrix: OperatorContract,
+        id: "silent_server_is_given_up",
+        what: "a source server that accepts the connection and never speaks is given up within a minute and named as one that gave no answer; 0.34.0 waited for it without end on PostgreSQL, MySQL and Oracle",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_stop_class.rs",
+            body: "a_silent_server_is_given_up",
+            stem: "a_silent_server_is_given_up",
         }),
     };
     ContractADestinationHostThatCannotResolveIsRetryable => {
@@ -10322,6 +10346,29 @@ define_scenarios! {
             file: "tests/live/live_cross_config.rs",
             body: "an_older_tuning_runs_in_todays_settings",
             stem: "stand_older_tuning",
+        }),
+    };
+    CrossConfigSettingPastItsBound => {
+        matrix: CrossConfig,
+        id: "setting_past_its_bound",
+        what: "a size in megabytes past what rivet can compute with, and more than 64 parallel workers, are refused by code before the source is opened; 0.34.0 took each of them",
+        codes: &[codes::CONFIG_VALUE_OUT_OF_RANGE],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cross_config.rs",
+            body: "a_setting_past_its_bound_is_refused",
+            stem: "stand_setting_past_its_bound",
+        }),
+    };
+    CrossConfigLowMemoryThreshold => {
+        matrix: CrossConfig,
+        id: "low_memory_threshold",
+        what: "a parallel range export whose config names a memory threshold no process fits in ends and delivers every row; 0.34.0 waited without end",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cross_config.rs",
+            body: "a_low_memory_threshold_never_holds_a_parallel_run",
+            stem: "stand_low_memory_threshold",
         }),
     };
     CrossConfigCrossDbParity => {

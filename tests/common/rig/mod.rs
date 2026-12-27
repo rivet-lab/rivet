@@ -126,6 +126,8 @@ pub struct Rig {
     bin: Option<PathBuf>,
     /// The most files an invocation of this rig may hold open (`RLIMIT_NOFILE`).
     open_files: Option<u64>,
+    /// The program and its arguments every invocation of this rig runs under (see `Rig::under`).
+    under: Vec<String>,
     /// The reports of this rig's invocations run under `time` (see `Rig::measure_peak_memory`).
     peak_memory: Option<std::sync::Arc<crate::common::child_process::PeakMemory>>,
     /// The state this rig's invocations use instead of the backend under test (see `Rig::on_state`).
@@ -211,6 +213,7 @@ impl Rig {
             census_key: None,
             bin: None,
             open_files: None,
+            under: Vec::new(),
             peak_memory: None,
             state: None,
             oracle_off: None,
@@ -566,6 +569,12 @@ impl Rig {
     /// Cap the files each invocation of this rig may hold open.
     pub fn open_files(mut self, most: u64) -> Self {
         self.open_files = Some(most);
+        self
+    }
+
+    /// Run each invocation of this rig as the arguments of `program`, which ends as rivet ends.
+    pub fn under(mut self, program: &[&str]) -> Self {
+        self.under = program.iter().map(|word| word.to_string()).collect();
         self
     }
 

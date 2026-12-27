@@ -30,7 +30,14 @@ pub struct TcpForward {
     accepted: Arc<AtomicUsize>,
     sent: Arc<Mutex<Vec<u8>>>,
     answers: Arc<Answers>,
+    reworded: Arc<Mutex<Vec<Reworded>>>,
 }
+
+/// The bytes of a client's statement and those of the same length the server gets in their place.
+type Reworded = (Vec<u8>, Vec<u8>);
+
+/// The bytes of the client seen so far, and the statements changed on their way.
+type Tap = (Arc<Mutex<Vec<u8>>>, Arc<Mutex<Vec<Reworded>>>);
 
 /// How much of the upstream's answers a connection gets before the forwarder keeps the rest back.
 struct Answers {
@@ -94,6 +101,8 @@ impl TcpForward {
             budget: AtomicUsize::new(usize::MAX),
         });
         let gate = answers.clone();
+        let reworded = Arc::new(Mutex::new(Vec::new()));
+        let words = reworded.clone();
         std::thread::spawn(move || {
             for client in listener.incoming().flatten() {
                 if stopped.load(SeqCst) {
@@ -106,7 +115,7 @@ impl TcpForward {
                 relay(
                     client.try_clone().expect("clone"),
                     server.try_clone().expect("clone"),
-                    Some(sink.clone()),
+                    Some((sink.clone(), words.clone())),
                     None,
                 );
                 relay(server, client, None, Some(gate.clone()));
@@ -118,12 +127,23 @@ impl TcpForward {
             accepted,
             sent,
             answers,
+            reworded,
         }
     }
 
     /// Keep back what the upstream answers on a connection past its first `bytes`, until [`TcpForward::let_answers_through`].
     pub fn hold_answers_after(&self, bytes: usize) {
         self.answers.pass.store(bytes, SeqCst);
+    }
+
+    /// Give the server `other`, padded with spaces, where a client sends the longer `statement` in clear text.
+    pub fn reword(&self, statement: &str, other: &str) {
+        assert!(other.len() <= statement.len(), "{other} is the longer text");
+        let other = format!("{other:<width$}", width = statement.len());
+        self.reworded
+            .lock()
+            .expect("the reworded statements")
+            .push((statement.into(), other.into()));
     }
 
     /// Whether an answer has been kept back.
@@ -161,13 +181,8 @@ impl Drop for TcpForward {
     }
 }
 
-/// Copy `from` into `to` on its own thread as `gate` lets it, recording what it carries into `tap`, then close both directions; past the gate's budget the rest is dropped and the connection closed.
-fn relay(
-    mut from: TcpStream,
-    mut to: TcpStream,
-    tap: Option<Arc<Mutex<Vec<u8>>>>,
-    gate: Option<Arc<Answers>>,
-) {
+/// Copy `from` into `to` on its own thread as `gate` lets it, recording what it carries into `tap` as the statements beside it are reworded, then close both directions; past the gate's budget the rest is dropped and the connection closed.
+fn relay(mut from: TcpStream, mut to: TcpStream, tap: Option<Tap>, gate: Option<Arc<Answers>>) {
     std::thread::spawn(move || {
         let mut buf = [0u8; 16384];
         let mut carried = 0;
@@ -179,13 +194,20 @@ fn relay(
                 break;
             }
             carried += n;
+            if let Some((_, words)) = &tap {
+                for (said, instead) in words.lock().expect("the reworded statements").iter() {
+                    if let Some(at) = buf[..n].windows(said.len()).position(|w| w == said) {
+                        buf[at..at + said.len()].copy_from_slice(instead);
+                    }
+                }
+            }
             if let Some(gate) = &gate {
                 gate.wait_for(carried);
             }
             if n == 0 || std::io::Write::write_all(&mut to, &buf[..n]).is_err() {
                 break;
             }
-            if let Some(tap) = &tap {
+            if let Some((tap, _)) = &tap {
                 tap.lock().expect("sent bytes").extend_from_slice(&buf[..n]);
             }
         }

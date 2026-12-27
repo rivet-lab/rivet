@@ -306,6 +306,22 @@ fn oracle_cdc_steady_state_run_opens_no_extra_source_connection() {
     assert_eq!(ran(listing), listed, "the rights were listed");
 }
 
+/// The key of a captured table is read by a statement that binds its name, which the server parses once for every table. Fix cell of #1884.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_reads_the_key_of_a_table_without_its_name_in_the_statement() {
+    let oracle = needs::<InTurn<Oracle>>();
+    let mut scn = CdcScenario::oracle_with("bound_or", |r, _| r);
+    scn.rig.run_ok();
+    scn.insert(1);
+    scn.settle();
+    scn.rig.run_ok();
+    let ran = |text: &str| ran_in_the_root(&oracle.url(), text);
+    assert!(ran("SELECT%all_constraints%") > 0, "a run reads the key");
+    let named = format!("SELECT%all_constraints%{}%", scn.table.to_uppercase());
+    assert_eq!(ran(&named), 0, "the statement holds the table's name");
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_orders_the_changes_of_one_transaction() {

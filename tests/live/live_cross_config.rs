@@ -237,6 +237,46 @@ fn an_older_tuning_runs_in_todays_settings(kind: SourceType) {
     );
 }
 
+/// A setting one past the largest value rivet takes is refused before the source is opened, and nothing is written. Fix cell of #1782, #1787, #1823.
+fn a_setting_past_its_bound_is_refused(kind: SourceType) {
+    let mut source = seeded_full(kind, ROWS);
+    for (setting, line) in [
+        ("max_value_mb", "tuning: {max_value_mb: 8796093022208}"),
+        ("parallel", "parallel: 513"),
+        ("parallel", "parallel: 65"),
+    ] {
+        source.rig.rebuilt(|r| r.restage("full", &[line]));
+        let rig = &source.rig;
+        let out = rig.run();
+        assert_refused(&out, Refused::by_code("RIVET_CONFIG_VALUE_OUT_OF_RANGE", 1));
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains(setting), "{line}\n{said}");
+        assert_eq!(total_parquet_rows(&rig.out_dir()), 0, "{line}");
+    }
+}
+
+/// A parallel range export whose config names a memory threshold no process fits in ends and delivers every row. Fix cell of #1844.
+fn a_low_memory_threshold_never_holds_a_parallel_run(kind: SourceType) {
+    let engine = sql(kind);
+    let source = seeded_full(kind, ROWS);
+    let lines = ["chunk_column: id", "chunk_size: 20", "parallel: 2"];
+    let rig = engine
+        .staged(source.rig, "chunked", &lines)
+        .source_line("tuning: {memory_threshold_mb: 1}");
+    let out = rig
+        .run_with_envs_bounded(&[], std::time::Duration::from_secs(30))
+        .expect("the run waits without end for memory that nothing frees");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        total_parquet_rows(&rig.out_dir()),
+        usize::try_from(ROWS).unwrap()
+    );
+}
+
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
@@ -489,6 +529,71 @@ fn stand_older_tuning_oracle() {
 fn stand_older_tuning_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     an_older_tuning_runs_in_todays_settings(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_setting_past_its_bound_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_setting_past_its_bound_is_refused(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_setting_past_its_bound_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_setting_past_its_bound_is_refused(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_setting_past_its_bound_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_setting_past_its_bound_is_refused(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_setting_past_its_bound_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_setting_past_its_bound_is_refused(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_setting_past_its_bound_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_setting_past_its_bound_is_refused(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_low_memory_threshold_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_low_memory_threshold_never_holds_a_parallel_run(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_low_memory_threshold_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_low_memory_threshold_never_holds_a_parallel_run(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_low_memory_threshold_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_low_memory_threshold_never_holds_a_parallel_run(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_low_memory_threshold_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_low_memory_threshold_never_holds_a_parallel_run(SourceType::Oracle)
 }
 
 // @generated end

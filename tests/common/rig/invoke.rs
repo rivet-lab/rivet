@@ -40,8 +40,15 @@ impl Rig {
             Some(bin) => crate::common::runner::rivet_command_as(bin, argv, envs),
             None => crate::common::runner::rivet_command(argv, envs),
         };
-        match self.open_files {
+        let cmd = match self.open_files {
             Some(most) => crate::common::child_process::with_open_file_cap(&cmd, most),
+            None => cmd,
+        };
+        match self.under.split_first() {
+            Some((program, lead)) => {
+                let lead: Vec<&str> = lead.iter().map(String::as_str).collect();
+                crate::common::child_process::wrapped(&cmd, program, &lead)
+            }
             None => cmd,
         }
     }

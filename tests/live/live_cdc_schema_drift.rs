@@ -1382,6 +1382,25 @@ fn refused_until_the_capture_job_follows(mut scn: CdcScenario, alter: &str) {
     );
 }
 
+/// A MySQL label outside ASCII, in a character set of its own, is delivered as it was written after its `ENUM` is put in another order. Fix cell of #1793.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_label_in_another_character_set_keeps_its_value_through_a_reorder() {
+    let _mysql = needs::<MysqlCdc>();
+    written_before_the_retype(
+        |cols| CdcScenario::mysql("label_type_my", cols),
+        &|q| cdc_conn().query_drop(q).expect(q),
+        "MODIFY COLUMN {c} {t}",
+        &[(
+            "ENUM('a','\u{e9}') CHARACTER SET latin2",
+            "ENUM('\u{e9}','a') CHARACTER SET latin2",
+            "'\u{e9}'",
+            "\u{e9}",
+        )],
+        &|_| {},
+    );
+}
+
 /// The CDC row `cdc_value_written_before_a_type_change` on the source `kind`.
 fn a_value_written_before_a_type_change_lands_as_written(kind: SourceType) {
     needs_stream::<()>(kind);

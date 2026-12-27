@@ -392,7 +392,7 @@ fn a_chunked_load_over_a_short_part(kind: SourceType, state: &StateCell) {
     a_short_part_leaves_the_table(kind, state, Pipeline::Chunked);
 }
 
-/// Rows that repeat fill several equal parts, and a load serves the rows of all of them; MongoDB's parts differ by their `_id`.
+/// Rows that repeat fill several equal parts, and a load serves the rows of all of them; MongoDB's parts differ by their `_id`. Fix cell of #1792, #1814 (postgres, mysql, mssql, oracle).
 fn a_full_load_of_equal_parts(kind: SourceType, state: &StateCell) {
     let Some(mut d) = Delivery::of(kind, state, Pipeline::Full) else {
         return;

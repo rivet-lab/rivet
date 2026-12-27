@@ -245,6 +245,28 @@ fn cdc_from_a_replica_that_does_not_relog_refuses_instead_of_capturing_nothing()
     );
 }
 
+/// A replica that does not re-log, whose answer about that never comes, stops the run instead of reading as "no changes". Fix cell of #1909.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_question_of_the_open_with_no_answer_stops_the_run() {
+    let (_mysql_primary, _mysql_replica_nolog) =
+        needs::<(Alone<MysqlPrimary>, MysqlReplicaNolog)>();
+    ensure_replication_on(NOLOG_ROOT);
+    let (forward, via) = respelled_source(NOLOG_RIVET);
+    for asked in ["log_replica_updates", "log_slave_updates"] {
+        forward.reword(
+            &format!("SELECT @@global.{asked}"),
+            "SELECT EXTRACTVALUE(1,'~')",
+        );
+    }
+    let out = Rig::mysql_cdc("orders").source_url(&via).run();
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_QUERY_FAILED", 1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("XPATH"),
+        "fixture: the server ended the reworded question"
+    );
+}
+
 const PRIMARY_RIVET: &str = "mysql://rivet:rivet@127.0.0.1:3308/rivet";
 
 /// A capture read from the replica, then the replica "fails" and rivet is pointed at the primary.

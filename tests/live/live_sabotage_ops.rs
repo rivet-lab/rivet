@@ -241,7 +241,7 @@ fn a_graceful_stop_of_a_keyset_run_with_a_part_committed_is_no_worse_than_a_kill
     graceful(engine, KEYSET, Parked::APartCommitted);
 }
 
-/// The sabotage row `dead_owner_on_another_host` on the source `kind`.
+/// The sabotage row `dead_owner_on_another_host` on the source `kind`. Fix cell of #1954.
 fn a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers(kind: SourceType) {
     let _state = needs_source::<PostgresState>(kind);
     let engine = sql(kind);

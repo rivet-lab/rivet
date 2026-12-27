@@ -985,3 +985,58 @@ fn at_port_replaces_only_the_host_and_port() {
         "postgresql://u:p@127.0.0.1:9/x"
     );
 }
+
+/// Every file a capture run delivers, and its checkpoint, is on the disk before its final name is, and the name before the run goes on: what a power loss leaves whole. Fix cell of #1935.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn every_delivered_file_is_synced_before_and_after_its_rename() {
+    let (_mysql, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
+    if !std::path::Path::new("/usr/bin/strace").exists() {
+        return skip_live("no /usr/bin/strace: the syncs of a run cannot be read here");
+    }
+    let traced = tempfile::tempdir().expect("a trace dir");
+    let log = traced.path().join("trace");
+    let mut s = CdcScenario::mysql("synced", "id BIGINT PRIMARY KEY, v BIGINT");
+    s.insert(1);
+    let calls = "trace=fsync,fdatasync,rename,renameat,renameat2";
+    let strace = ["/usr/bin/strace", "-f", "-y", "-e", calls, "-o"];
+    s.rig
+        .twin()
+        .under(&[&strace[..], &[log.to_str().unwrap()]].concat())
+        .run_ok();
+    let trace = std::fs::read_to_string(&log).expect("the trace");
+    let calls: Vec<&str> = trace.lines().filter(|l| !l.contains("resumed>")).collect();
+    let synced = |calls: &[&str], path: &std::path::Path| {
+        let at = format!("<{}>", path.display());
+        calls.iter().any(|c| c.contains("sync(") && c.contains(&at))
+    };
+    let mut published = Vec::new();
+    for (i, call) in calls
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.contains("rename"))
+    {
+        let names: Vec<&std::path::Path> = call
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .map(std::path::Path::new)
+            .collect();
+        let [staged, name] = names[..] else {
+            panic!("a rename names two files: {call}");
+        };
+        assert!(
+            synced(&calls[..i], staged),
+            "{call}: renamed before its sync"
+        );
+        let dir = name.parent().expect("a directory");
+        assert!(synced(&calls[i..], dir), "{call}: its name is never synced");
+        published.push(name.display().to_string());
+    }
+    for kind in [".parquet", "manifest.json", "_SUCCESS", "ckpt"] {
+        assert!(
+            published.iter().any(|name| name.contains(kind)),
+            "no {kind} among {published:?}"
+        );
+    }
+}

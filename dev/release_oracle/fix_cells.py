@@ -20,6 +20,12 @@ through a helper) proves nothing on the previous release: it is NOT PROVEN and f
 names the test that sees its defect, with a dated reason; that row is a SKIP, never a PASS.
 A selection on the command line that matches no fix cell fails, naming what it did not match.
 
+A test that names its fix in its docstring, `Fix cell of #1935.`, is a cell of the commit whose subject ends in that
+number, whenever the test was written. The docstring is the test's own or that of the shared body it calls directly;
+`Fix cell of #1959 (mysql, oracle).` keeps the tests of those engines; of a `state_cells!` pair the SQLite one is the
+cell. A number that no commit carries, or a marker no test comes from, fails the derivation. A cell credited only by
+its marker that skips itself proves nothing: its commit stays NOT PROVEN.
+
 A fix commit that rewrote many cells mechanically (a port-env rename) credits
 every body it changed; FIX_SCOPE names, per commit, the one pattern of cells that
 commit is the fix for. A cell that fails on the previous release only because its
@@ -55,6 +61,9 @@ V = TypeVar("V")
 GIT = "/usr/bin/git" if Path("/usr/bin/git").exists() else "git"
 FIX = re.compile(r"fix[(:!]")
 TEST = re.compile(r"^#\[test\]\n(?:#\[[^\n]*\n)*(?:pub )?fn (\w+)\(\) \{\n(.*?)^\}", re.M | re.S)
+MARK = re.compile(r"Fix cell of ((?:#\d+(?:, )?)+)(?: \(([a-z, ]+)\))?\.")
+DOCUMENTED = re.compile(r"((?:^///[^\n]*\n)+)(?:^#\[[^\n]*\n)*(?:pub(?:\([^)]*\))? )?fn (\w+)\(", re.M)
+STATE_FN = re.compile(r"^fn (\w+)\(state: &StateCell\) \{\n(.*?)^\}", re.M | re.S)
 #: Fix cell allowed to pass on the previous release → (its fix commit, reason). Shrink-only.
 GREEN_ON_PREV: dict[str, tuple[str, str]] = {  # ratchet-pin: fix-cells-green-on-previous-release (review 2027-02-01) strings
     "a_bounded_scalar_read_is_cancelled_at_its_budget_mysql": (
@@ -212,6 +221,49 @@ def credited(fixed: list[tuple[str, str, list[str]]]) -> list[tuple[str, str, st
     return out
 
 
+def runnable(text: str) -> dict[str, str]:
+    """[`tests_in`] and the SQLite half of every `state_cells!(fn name)` of a Rust file, by the name nextest gives it."""
+    paired = set(re.findall(r"^state_cells!\(fn (\w+)\);", text, re.M))
+    return tests_in(text) | {f"{name}::sqlite": body for name, body in STATE_FN.findall(text) if name in paired}
+
+
+def marks_in(text: str) -> list[tuple[int, str, list[str]]]:
+    """(PR number, marked fn, cells) of every `Fix cell of #N` in a Rust file: the cells are the marked test, or the tests that call the marked body."""
+    out, tests = [], runnable(text)
+    for doc, fn in DOCUMENTED.findall(text):
+        for numbers, engines in MARK.findall(doc):
+            cells = [n for n, body in tests.items() if n.split("::")[0] == fn or re.search(rf"\b{fn}\(", body)]
+            if engines:
+                cells = [n for n in cells if n.split("::")[0].endswith(tuple(f"_{e}" for e in engines.split(", ")))]
+            out += [(int(n), fn, sorted(cells)) for n in re.findall(r"\d+", numbers)]
+    return out
+
+
+def marked(fixed: list[tuple[str, str, list[str]]], marks: list[tuple[int, str, list[str]]], subjects: list[str]) -> list[tuple[str, str, str]]:
+    """(full sha, subject, cell) for every test a marker gives to one of the `fixed` commits; a marker for no commit of `subjects`, or with no cell, is a ValueError."""
+    def number(subject: str) -> int:
+        """The PR number a squash subject ends in, or 0."""
+        m = re.search(r"\(#(\d+)\)$", subject)
+        return int(m.group(1)) if m else 0
+
+    known, by_number = {number(s) for s in subjects}, {number(subject): (sha, subject) for sha, subject, _ in fixed}
+    wrong = [f"`Fix cell of #{n}` on {fn} names no commit" for n, fn, _ in marks if n not in known]
+    wrong += [f"`Fix cell of #{n}` on {fn} reaches no live test" for n, fn, cells in marks if not cells]
+    if wrong:
+        raise ValueError("; ".join(wrong))
+    return [(*by_number[n], cell) for n, _, cells in marks if n in by_number for cell in cells]
+
+
+def bare_name(name: str) -> str:
+    """nextest's `module::cell` without the module; the half of a `state_cells!` pair stays."""
+    return re.sub(r"^.*?::(?=\w+(::(sqlite|postgres))?$)", "", name)
+
+
+def live_texts() -> list[str]:
+    """The text of every file of tests/live."""
+    return [f.read_text() for f in sorted((ROOT / "tests" / "live").glob("*.rs"))]
+
+
 def scoped(sha: str, name: str, scope: dict[str, tuple[str, str]]) -> bool:
     """False when `scope` names `sha` and `name` is not among the cells that commit is the fix for."""
     return all(re.search(pat, name) for known, (pat, _) in scope.items() if sha.startswith(known))
@@ -220,7 +272,7 @@ def scoped(sha: str, name: str, scope: dict[str, tuple[str, str]]) -> bool:
 def live_cells(seen: list[tuple[str, str, str]], scope: dict[str, tuple[str, str]] | None = None) -> list[tuple[str, str, str]]:
     """The `seen` credits that are in scope, still in tests/live, and not an open defect's."""
     scope = FIX_SCOPE if scope is None else scope
-    now = {n for f in sorted((ROOT / "tests" / "live").glob("*.rs")) for n in tests_in(f.read_text())}
+    now = {n for text in live_texts() for n in runnable(text)}
     return [(sha, subject, name) for sha, subject, name in seen
             if scoped(sha, name, scope) and name in now and not name.startswith("open_defect_")]
 
@@ -233,9 +285,16 @@ def fix_cells(seen: list[tuple[str, str, str]], scope: dict[str, tuple[str, str]
 def derive(tag: str) -> tuple[list, list, dict, dict, dict, dict[str, str]]:
     """(fix commits, credited cells, GREEN_ON_PREV, FIX_SCOPE, NO_LIVE_CELL, cells) since `tag`: what the stage runs and the stand preflight asks servers for."""
     fixed = fixes(tag)
-    seen = credited(fixed)
+    edited = credited(fixed)
+    by_mark = marked(fixed, [m for text in live_texts() for m in marks_in(text)], git("log", "--format=%s", "HEAD").splitlines())
+    seen = edited + [c for c in by_mark if c not in edited]
     green, scope, nolive = active_ledgers(tag)
     return fixed, seen, green, scope, nolive, fix_cells(seen, scope)
+
+
+def proving(kept: list[tuple[str, str, str]], edited: list[tuple[str, str, str]], skipped: set[str]) -> list[tuple[str, str, str]]:
+    """`kept` without the credits that only a marker gives and whose cell skipped itself."""
+    return [c for c in kept if c in edited or c[2] not in skipped]
 
 
 def uncelled(fixed: list[tuple[str, str, list[str]]], kept: list[tuple[str, str, str]]) -> list[tuple[str, str]]:
@@ -342,8 +401,8 @@ def verify_fix_cells(led: Ledger, only: list[str] | None = None) -> None:
             env={"RIVET_BIN": str(prev), "RIVET_BIN_OVERRIDE": str(prev),
                  "RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": "", "RIVET_TEST_STATE_URL": ""})
     def bare(d: dict[str, str]) -> dict[str, str]:
-        """nextest's `module::cell` keys as the bare cell name."""
-        return {name.rsplit("::", 1)[-1]: v for name, v in d.items()}
+        """`d` keyed by the bare cell name."""
+        return {bare_name(name): v for name, v in d.items()}
 
     record = {"PASS": led.passed, "FAIL": led.failed, "INFRA": led.ungraded}
     stand = stand_health.judge("", since) if cells else stand_health.ALIVE
@@ -355,7 +414,7 @@ def verify_fix_cells(led: Ledger, only: list[str] | None = None) -> None:
     for known in [] if only else stale_scope(seen, scope):
         led.failed("all", "-", SCEN, "-", f"fix scope · {known} — STALE: its commit is not among the fixes since {tag}, "
                    "or its pattern no longer separates the cells it credits; remove it from FIX_SCOPE")
-    for status, sha, line in [] if only else grade_uncelled(uncelled(fixed, live_cells(seen, scope)), nolive, test_fns(), tag):
+    for status, sha, line in [] if only else grade_uncelled(uncelled(fixed, proving(live_cells(seen, scope), credited(fixed), set(bare(skipped)))), nolive, test_fns(), tag):
         if status == "SKIP":
             led.skipped("all", "-", SCEN, sha, f"fix commit · {sha} — {line}", cause=SkipCause.DESIGN)
         else:
@@ -405,6 +464,29 @@ def _self_test() -> None:
     mixed = ({"c1": ("aa11aa11", "r1"), "c2": ("cc33cc33", "r2")}, {"aa11aa11": ("p", "r"), "cc33cc33": ("q", "r")}, {"aa11aa11": ("f", "r"), "cc33cc33": ("g", "r")})
     kept = active_ledgers("v1", lambda sha, tag: sha.startswith("aa11"), mixed)
     assert kept == ({"c2": "r2"}, {"cc33cc33": ("q", "r")}, {"cc33cc33": ("g", "r")}), "every ledger drops the entries of a shipped fix and no other"
+    body = "/// A shared body. Fix cell of #7, #8 (red, blue).\nfn shared(k: K) {\n}\n\n"
+    wrapper = '#[test]\n#[ignore = "live"]\nfn stem_{0}() {{\n    shared(K::{0});\n}}\n\n'
+    paired = "/// Fix cell of #9.\nfn one(state: &StateCell) {\n}\nstate_cells!(fn one);\n\n/// Fix cell of #9.\n#[test]\nfn plain() {\n}\n"
+    source = body + "".join(wrapper.format(e) for e in ("green", "red", "blue")) + paired
+    marks = marks_in(source)
+    pair = ["stem_blue", "stem_red"]
+    assert marks == [(7, "shared", pair), (8, "shared", pair), (9, "one", ["one::sqlite"]), (9, "plain", ["plain"])], marks
+    ours, all_subjects = [("aa11", "fix: a (#7)", []), ("bb22", "fix: b (#9)", [])], ["fix: a (#7)", "fix: old (#8)", "fix: b (#9)"]
+    credits = marked(ours, marks, all_subjects)
+    assert credits == [("aa11", "fix: a (#7)", c) for c in pair] + [("bb22", "fix: b (#9)", c) for c in ("one::sqlite", "plain")], "a shipped number credits nothing"
+    for bad, why in (((70, "f", ["c"]), "names no commit"), ((7, "f", []), "reaches no live test")):
+        try:
+            marked(ours, [bad], all_subjects)
+        except ValueError as e:
+            assert why in str(e), e
+        else:
+            raise AssertionError(f"a marker that {why} was taken")
+    assert [c[2] for c in proving(credits, credits[:1], {"stem_blue", "plain"})] == ["stem_blue", "stem_red", "one::sqlite"], "a marked cell that skips proves nothing"
+    assert [bare_name(n) for n in ("m::x", "m::x::sqlite", "a::m::x")] == ["x", "x::sqlite", "x"]
+    for text in live_texts():
+        read = sum(len(MARK.findall(doc)) for doc, _ in DOCUMENTED.findall(text))
+        assert text.count("Fix cell of #") == read, f"{text.count('Fix cell of #')} markers are written and {read} are read"
+        assert all(cells for _, _, cells in marks_in(text)), "a marker of tests/live reaches no live test"
     assert is_ancestor("HEAD", "HEAD") and not is_ancestor("0" * 40, "HEAD"), "an unknown commit is never shipped"
     assert all(len(sha) == 8 and why.strip() for sha, why in GREEN_ON_PREV.values()), "a GREEN_ON_PREV entry has no commit or reason"
     assert all(pat and why.strip() for pat, why in FIX_SCOPE.values()), "a FIX_SCOPE entry has no pattern or reason"
