@@ -352,7 +352,7 @@ fn tie_cell(wh: Wh, label: &str) {
         db: db.clone(),
     };
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.drop_collection(&coll);
+    m.create_empty_collection(&coll);
     let rig = wh.shaped(
         Rig::mongo_cdc(&coll).source_url(&MongoTest::url(mongo_rs_port(), &db)),
         &coll,
@@ -407,7 +407,7 @@ fn re_snapshot_cell(wh: Wh, label: &str) {
         db: db.clone(),
     };
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.drop_collection(&coll);
+    m.create_empty_collection(&coll);
     for id in 1..=3 {
         m.upsert_set(&coll, id, "v", "7");
     }
