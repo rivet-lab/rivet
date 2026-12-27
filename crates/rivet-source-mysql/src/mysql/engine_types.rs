@@ -84,6 +84,10 @@ impl EngineTypes for MysqlEngine {
         None
     }
 
+    fn keeps_values(&self, from: &str, to: &str) -> bool {
+        from == to || crate::mysql::column_alters::keeps_values(from, to)
+    }
+
     fn stopped_delete(&self, _columns: &[TypeMapping]) -> Option<String> {
         None
     }

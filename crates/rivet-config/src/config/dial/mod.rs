@@ -9,6 +9,67 @@ use crate::config::{SourceType, TlsConfig};
 use crate::error::{ConnectCause, Result, Said, Surface};
 use crate::unreachable::connect_failed;
 use crate::url_text::host_port_span;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
+
+/// The longest a driver waits for one address to take a TCP connection.
+pub const TCP_WAIT: Duration = Duration::from_secs(15);
+
+/// The longest a dial waits for a server that accepted the connection to finish the login; a serverless database wakes up within it.
+pub const LOGIN_WAIT: Duration = Duration::from_secs(60);
+
+/// What `dial` answers within `longest`, else the failure of a dial of `url` by `from` that got no answer; the driver's own wait has no end, so an unanswered dial keeps its thread until its socket closes.
+pub(crate) fn answered<T: Send + 'static>(
+    from: Surface,
+    url: &str,
+    longest: Duration,
+    dial: impl FnOnce() -> T + Send + 'static,
+) -> Result<T> {
+    let (tell, told) = mpsc::sync_channel(1);
+    let dialling = std::thread::Builder::new()
+        .name("rivet-dial".into())
+        .spawn(move || tell.send(dial()).ok())
+        .map_err(|e| {
+            crate::error::coded(
+                crate::error::codes::SOURCE_RUNTIME_UNAVAILABLE,
+                format!("cannot start the thread that dials: {e}"),
+            )
+        })?;
+    let longest = seeded!(
+        "silent-server-waited-for-minutes",
+        longest.max(Duration::from_secs(100)),
+        longest
+    );
+    let unanswered = match told.recv_timeout(longest) {
+        Ok(answer) => return Ok(answer),
+        Err(unanswered) => unanswered,
+    };
+    if unanswered == RecvTimeoutError::Disconnected
+        && let Err(panicked) = dialling.join()
+    {
+        std::panic::resume_unwind(panicked);
+    }
+    let met = std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        format!("no login answer within {} s", longest.as_secs()),
+    );
+    Err(connect_failed(
+        from,
+        url,
+        ConnectCause::NoAnswer,
+        Said::by(&met),
+    ))
+}
+
+/// [`answered`] for a source of `engine`.
+pub fn source_answered<T: Send + 'static>(
+    engine: SourceType,
+    url: &str,
+    longest: Duration,
+    dial: impl FnOnce() -> T + Send + 'static,
+) -> Result<T> {
+    answered(Surface::Source(engine.connect_hints()), url, longest, dial)
+}
 
 /// The error of a source dial of `url` that failed for `cause`.
 pub fn source_dial_failed(
@@ -170,5 +231,45 @@ mod tls_gate_tests {
             require_tls_or_loopback(u, Some(&disable))
                 .expect("an explicit tls: { mode: disable } must not be refused for a socket URL");
         }
+    }
+}
+
+#[cfg(test)]
+mod answered_tests {
+    use super::*;
+
+    const URL: &str = "postgresql://u:p@127.0.0.1:1/db";
+
+    /// A dial that ends in time gives what it made; one that does not is the transient "no answer" of its server.
+    #[test]
+    fn a_dial_answers_or_its_server_gave_no_answer() {
+        let made = answered(Surface::State, URL, LOGIN_WAIT, || 7).expect("in time");
+        assert_eq!(made, 7);
+        let (_open, never) = mpsc::channel::<()>();
+        let asked = std::time::Instant::now();
+        let late = source_answered(
+            SourceType::Mysql,
+            URL,
+            Duration::from_millis(20),
+            move || never.recv().is_ok(),
+        )
+        .expect_err("nobody answers");
+        assert!(asked.elapsed() < LOGIN_WAIT, "{:?}", asked.elapsed());
+        assert_eq!(
+            crate::error::error_code(&late),
+            Some("RIVET_SOURCE_CONNECT_FAILED")
+        );
+        let shown = format!("{late:#}");
+        assert!(shown.contains("no answer from 127.0.0.1:1"), "{shown}");
+        assert!(shown.contains("no login answer within 0 s"), "{shown}");
+        assert!(crate::error::retry::classify_error(&late).is_transient());
+    }
+
+    /// A dial that panics panics its caller with the same words.
+    #[test]
+    #[should_panic(expected = "the driver broke")]
+    fn a_dial_that_panics_is_not_a_silent_server() {
+        let boom = || panic!("the driver broke");
+        answered::<()>(Surface::State, URL, LOGIN_WAIT, boom).ok();
     }
 }

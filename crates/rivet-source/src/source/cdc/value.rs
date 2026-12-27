@@ -1088,7 +1088,7 @@ pub fn mysql_cell_fix(native: &str) -> Option<MysqlCellFix> {
 type Labels = Result<Vec<String>, String>;
 
 /// Labels from `enum('a','b','it''s')` as `append_unescaped` writes them, in declaration order.
-pub(super) fn parse_enum_labels(native: &str) -> Labels {
+pub fn parse_enum_labels(native: &str) -> Result<Vec<String>, String> {
     let Some(start) = native.find('(') else {
         return Ok(Vec::new());
     };

@@ -882,18 +882,28 @@ fn run_cdc_inner(
     }
 
     let pending = std::sync::Mutex::new(crate::state::PendingBaselines::default());
+    let stream = cdc_admission::Stream {
+        engines,
+        config,
+        export,
+        config_path,
+    };
     let schema_gate = |table: &str,
                        relation: &str,
                        cols: &[crate::types::TypeMapping],
                        catalog: &mut dyn crate::source::catalog::Catalog| {
-        let key = cdc_drift_key(&export.name, table, export.tables.is_some());
+        let at = crate::pipeline::cdc_added::Records::of(export, table);
         let mut held = pending.lock().unwrap_or_else(|p| p.into_inner());
         let asked = crate::pipeline::cdc_added::Asked {
             config,
             relation,
             overrides: &crate::types::overrides_for_unit(&all_overrides, Some(table)),
+            alters: &|| crate::pipeline::cdc_added::logged_alters(stream, relation),
+            types: (engines.of)(config.source.source_type).types(),
         };
-        asked.judge((state, &mut held), (export, table, &key), cols, catalog)
+        asked
+            .judge((state, &mut held), (export, table, &at), cols, catalog)
+            .map_err(|later| crate::pipeline::cdc_added::removed_or(stream, later))
     };
     let captured = run_capture(
         engines,

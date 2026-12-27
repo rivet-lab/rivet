@@ -2,7 +2,7 @@
 
 /// One lexical unit of a DDL statement: a bare word upper-cased, a quoted name as spelled, or a mark.
 #[derive(Debug, Clone, PartialEq)]
-enum Token {
+pub(super) enum Token {
     Word(String),
     Quoted(String),
     Mark(char),
@@ -10,7 +10,7 @@ enum Token {
 
 impl Token {
     /// The identifier this token spells, as the catalog stores it.
-    fn name(&self) -> Option<&str> {
+    pub(super) fn name(&self) -> Option<&str> {
         match self {
             Token::Word(s) | Token::Quoted(s) => Some(s),
             Token::Mark(_) => None,
@@ -19,7 +19,7 @@ impl Token {
 }
 
 /// The statement's tokens, without comments and string literals.
-fn tokens(sql: &str) -> Vec<Token> {
+pub(super) fn tokens(sql: &str) -> Vec<Token> {
     let mut out = Vec::new();
     let mut rest = sql;
     let mut chars = rest.chars();
@@ -54,7 +54,7 @@ fn tokens(sql: &str) -> Vec<Token> {
 }
 
 /// Whether the tokens at `at` are exactly these bare words.
-fn words_at(tokens: &[Token], at: usize, words: &[&str]) -> bool {
+pub(super) fn words_at(tokens: &[Token], at: usize, words: &[&str]) -> bool {
     words
         .iter()
         .enumerate()

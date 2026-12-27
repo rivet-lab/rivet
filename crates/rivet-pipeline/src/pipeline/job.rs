@@ -2052,27 +2052,28 @@ fn cdc_outcome_with_legs(
 /// Record one finished baseline snapshot in the state DB, right after it lands, in place of the columns the stream last read; best-effort.
 fn record_snapshot_done(
     state: &StateStore,
-    export_name: &str,
+    export: &ExportConfig,
     synth: &ExportConfig,
     summary: &RunSummary,
 ) {
     summary.pending_baselines.clone().commit(state);
     if let Some(table) = synth.snapshot_label.as_deref().or(synth.table.as_deref())
-        && let Err(e) =
-            crate::pipeline::cdc_added::forget_streamed_columns(state, export_name, table).and_then(
-                |()| {
-                    state.mark_snapshot_done(
-                        export_name,
-                        table,
-                        &synth.destination.state_key(),
-                        &summary.journal.run_id,
-                    )
-                },
+        && let Err(e) = crate::pipeline::cdc_added::forget_streamed_columns(
+            state,
+            &crate::pipeline::cdc_added::Records::of(export, table),
+        )
+        .and_then(|()| {
+            state.mark_snapshot_done(
+                &export.name,
+                table,
+                &synth.destination.state_key(),
+                &summary.journal.run_id,
             )
+        })
     {
         log::warn!(
             "cdc: snapshot-completion persist failed for '{}' table '{}': {:#}",
-            export_name,
+            export.name,
             table,
             e
         );
@@ -2092,7 +2093,7 @@ fn baseline_landed(result: &Result<()>) -> bool {
 fn run_snapshot_legs(
     config_path: &str,
     config: &Config,
-    export_name: &str,
+    export: &ExportConfig,
     pending: &[ExportConfig],
     state: &StateStore,
     config_dir: &Path,
@@ -2106,7 +2107,7 @@ fn run_snapshot_legs(
         let (outcomes, workers) = run::run_export_pool(config_path, &legs, |synth, own| {
             let outcome = run_export_job(config_path, config, synth, own, config_dir, opts);
             if baseline_landed(&outcome.0) {
-                record_snapshot_done(own, export_name, synth, &outcome.1);
+                record_snapshot_done(own, export, synth, &outcome.1);
             }
             outcome
         });
@@ -2117,7 +2118,7 @@ fn run_snapshot_legs(
         for synth in pending {
             let outcome = run_export_job(config_path, config, synth, state, config_dir, opts);
             if baseline_landed(&outcome.0) {
-                record_snapshot_done(state, export_name, synth, &outcome.1);
+                record_snapshot_done(state, export, synth, &outcome.1);
             }
             let stop = outcome.0.is_err();
             done.push(outcome);
@@ -2202,7 +2203,7 @@ pub fn run_export_job_inner(
         let outcomes = run_snapshot_legs(
             config_path,
             config,
-            &export.name,
+            export,
             &pending,
             state,
             config_dir,
@@ -2650,7 +2651,7 @@ mod snapshot_leg_tests {
         );
         let mut summary = RunSummary::default();
         summary.journal.run_id = "leg-run".into();
-        record_snapshot_done(&state, "cdc", &leg, &summary);
+        record_snapshot_done(&state, &export, &leg, &summary);
         assert!(
             state.snapshot_done("cdc", "orders", &key).unwrap(),
             "the leg must be marked done where snapshot_plan looks"
@@ -5408,6 +5409,14 @@ mod harm_bracket_tests {
 
         fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> crate::error::Result<()> {
             NOTHING.refuse_a_lost_cdc_position(at)
+        }
+
+        fn logged_alters(
+            &self,
+            at: &CdcAnchor<'_>,
+            table: crate::sql::TableName<'_>,
+        ) -> crate::error::Result<Vec<crate::source::catalog::ColumnAlter>> {
+            NOTHING.logged_alters(at, table)
         }
 
         fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> crate::error::Result<()> {

@@ -2283,10 +2283,13 @@ const DRIFTED: Refused = Refused::by_code("RIVET_RUN_SCHEMA_DRIFT", 4);
 
 /// The export of `rig`, whose last run left an unreadable column list: check, doctor, plan (a batch export) and run give one refusal under `fail`; under `warn` a batch `run` passes, and a stream, which could not tell a column added since, is refused again.
 fn an_unreadable_column_list_is_refused(rig: &mut Rig, batch: bool) {
-    rig.edit_state(
-        "UPDATE export_schema SET columns_json = '{broken' WHERE export_name = '{export}'",
-        1,
-    );
+    let list = if batch {
+        "{export}"
+    } else {
+        "{export}#streamed %"
+    };
+    let broken = "UPDATE export_schema SET columns_json = '{broken' WHERE export_name LIKE";
+    rig.edit_state(&format!("{broken} '{list}'"), 1);
     let unreadable = || Refused::by_code("RIVET_STATE_RECORD_UNREADABLE", 1);
     every_command_refuses(rig, batch, unreadable());
     rig.replace_export_line("on_schema_drift", "on_schema_drift: warn");
@@ -4997,7 +5000,7 @@ fn a_cdc_column_replaced_after_the_write_never_takes_its_value(kind: SourceType)
         LiveSource::Sql(SqlEngine::Mysql) => a_replaced_column_is_refused_until_put_back(
             CdcScenario::mysql_with("oc_repl", COLS, |r, _| r),
             |q| mysql::prelude::Queryable::query_drop(&mut cdc_conn(), q).expect(q),
-            &|_| {},
+            &accepts_what_no_log_tells,
         ),
         LiveSource::Sql(SqlEngine::Mssql) => {
             let mut s = CdcScenario::mssql("oc_repl", COLS);
