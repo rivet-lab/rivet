@@ -8,28 +8,30 @@ use std::collections::HashMap;
 type KeyFn = Box<dyn FnMut(&str) -> Result<Option<Vec<String>>> + Send>;
 type Mappings = Box<dyn FnMut(&str, &ColumnOverrides) -> Result<Vec<TypeMapping>> + Send>;
 
+/// What the catalog says, or the text it fails with instead.
+#[derive(Default)]
+struct Scripted<T> {
+    answer: T,
+    error: Option<String>,
+}
+
 /// A catalog that answers from its fields. Unset: `type_mappings` gives no columns; `primary_key`, `readable_columns` and `column_nullable` do not say (`None`); `finer_than_microsecond_columns`, `finer_than_microsecond_in_query`, `native_column_types`, `filled_without_a_change`, `column_marks`, `captured_relations` and `captured_facts` give an empty list.
 pub struct ScriptedCatalog {
     mappings: Mappings,
     key_with: Option<KeyFn>,
-    readable: HashMap<String, ReadableColumns>,
-    readable_error: Option<String>,
-    nullable: Option<bool>,
-    nullable_error: Option<String>,
+    readable: Scripted<HashMap<String, ReadableColumns>>,
+    nullable: Scripted<Option<bool>>,
     finer_columns: Vec<String>,
     filled: Vec<Filled>,
     marks: Vec<ColumnMark>,
     /// How many times `filled_without_a_change` was asked.
     pub filled_reads: usize,
-    finer_in_query: Vec<String>,
-    finer_in_query_error: Option<String>,
-    schemas: Vec<Option<crate::sql::FoundRelation>>,
-    schemas_error: Option<String>,
+    finer_in_query: Scripted<Vec<String>>,
+    schemas: Scripted<Vec<Option<crate::sql::FoundRelation>>>,
     /// How many times `finer_than_microsecond_in_query` was asked.
     pub finer_in_query_reads: usize,
     captures: bool,
-    facts: Vec<Option<CapturedFacts>>,
-    facts_error: Option<String>,
+    facts: Scripted<Vec<Option<CapturedFacts>>>,
     /// How many tables each `captured_facts` named.
     pub facts_asked: Vec<usize>,
     /// Every query `type_mappings` was asked, in order.
@@ -41,22 +43,17 @@ impl Default for ScriptedCatalog {
         Self {
             mappings: Box::new(|_, _| Ok(Vec::new())),
             key_with: None,
-            readable: HashMap::new(),
-            readable_error: None,
-            nullable: None,
-            nullable_error: None,
+            readable: Scripted::default(),
+            nullable: Scripted::default(),
             finer_columns: Vec::new(),
             filled: Vec::new(),
             marks: Vec::new(),
             filled_reads: 0,
-            finer_in_query: Vec::new(),
-            finer_in_query_error: None,
-            schemas: Vec::new(),
-            schemas_error: None,
+            finer_in_query: Scripted::default(),
+            schemas: Scripted::default(),
             finer_in_query_reads: 0,
             captures: false,
-            facts: Vec::new(),
-            facts_error: None,
+            facts: Scripted::default(),
             facts_asked: Vec::new(),
             seen_queries: Vec::new(),
         }
@@ -66,7 +63,7 @@ impl Default for ScriptedCatalog {
 impl ScriptedCatalog {
     /// Answer `schemas_of` with `schemas` whatever is asked, each as a server joins it with a table's number, an empty one as no relation.
     pub fn schemas(mut self, schemas: &[&str]) -> Self {
-        self.schemas = crate::sql::answers_of(&schemas.join("\u{1f}"));
+        self.schemas.answer = crate::sql::answers_of(&schemas.join("\u{1f}"));
         self
     }
 
@@ -84,19 +81,19 @@ impl ScriptedCatalog {
 
     /// Answer every `captured_facts` with `facts`.
     pub fn facts(mut self, facts: Vec<Option<CapturedFacts>>) -> Self {
-        self.facts = facts;
+        self.facts.answer = facts;
         self
     }
 
     /// Fail every `captured_facts` with `text`.
     pub fn facts_fail(mut self, text: &str) -> Self {
-        self.facts_error = Some(text.into());
+        self.facts.error = Some(text.into());
         self
     }
 
     /// Fail every `schemas_of` with `text`.
     pub fn schemas_fail(mut self, text: &str) -> Self {
-        self.schemas_error = Some(text.into());
+        self.schemas.error = Some(text.into());
         self
     }
 
@@ -130,26 +127,26 @@ impl ScriptedCatalog {
 
     /// The readable columns of `table`.
     pub fn readable(mut self, table: &str, readable: ReadableColumns) -> Self {
-        self.readable.insert(table.to_string(), readable);
+        self.readable.answer.insert(table.to_string(), readable);
         self
     }
 
     /// Fail every `readable_columns` read with `message`.
     #[cfg(test)]
     pub(crate) fn readable_fails(mut self, message: &str) -> Self {
-        self.readable_error = Some(message.to_string());
+        self.readable.error = Some(message.to_string());
         self
     }
 
     /// Whether the described column may hold NULL.
     pub fn nullable(mut self, nullable: bool) -> Self {
-        self.nullable = Some(nullable);
+        self.nullable.answer = Some(nullable);
         self
     }
 
     /// Fail every `column_nullable` read with `message`.
     pub fn nullable_fails(mut self, message: &str) -> Self {
-        self.nullable_error = Some(message.to_string());
+        self.nullable.error = Some(message.to_string());
         self
     }
 
@@ -174,13 +171,13 @@ impl ScriptedCatalog {
 
     /// The columns the engine describes finer than a microsecond for a statement.
     pub fn finer_in_query(mut self, columns: &[&str]) -> Self {
-        self.finer_in_query = columns.iter().map(ToString::to_string).collect();
+        self.finer_in_query.answer = columns.iter().map(ToString::to_string).collect();
         self
     }
 
     /// Fail every `finer_than_microsecond_in_query` read with `message`.
     pub fn finer_in_query_fails(mut self, message: &str) -> Self {
-        self.finer_in_query_error = Some(message.to_string());
+        self.finer_in_query.error = Some(message.to_string());
         self
     }
 
@@ -193,7 +190,7 @@ impl ScriptedCatalog {
                 number: n.map(str::to_string),
             })
         };
-        self.schemas = numbers.iter().map(found).collect();
+        self.schemas.answer = numbers.iter().map(found).collect();
         self
     }
 }
@@ -232,13 +229,13 @@ impl Catalog for ScriptedCatalog {
     }
 
     fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>> {
-        failure(&self.readable_error)?;
-        Ok(self.readable.get(table.as_written()).cloned())
+        failure(&self.readable.error)?;
+        Ok(self.readable.answer.get(table.as_written()).cloned())
     }
 
     fn column_nullable(&mut self, _query: &str, _column: &str) -> Result<Option<bool>> {
-        failure(&self.nullable_error)?;
-        Ok(self.nullable)
+        failure(&self.nullable.error)?;
+        Ok(self.nullable.answer)
     }
 
     fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {
@@ -247,8 +244,8 @@ impl Catalog for ScriptedCatalog {
 
     fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
         self.finer_in_query_reads += 1;
-        failure(&self.finer_in_query_error)?;
-        Ok(self.finer_in_query.clone())
+        failure(&self.finer_in_query.error)?;
+        Ok(self.finer_in_query.answer.clone())
     }
 
     fn refuse_read(
@@ -298,14 +295,14 @@ impl Catalog for ScriptedCatalog {
         &mut self,
         _relations: &[Vec<crate::sql::NamePart>],
     ) -> Result<Vec<Option<crate::sql::FoundRelation>>> {
-        failure(&self.schemas_error)?;
-        Ok(self.schemas.clone())
+        failure(&self.schemas.error)?;
+        Ok(self.schemas.answer.clone())
     }
 
     fn captured_facts(&mut self, tables: &[CapturedTable]) -> Result<Vec<Option<CapturedFacts>>> {
         self.facts_asked.push(tables.len());
-        failure(&self.facts_error)?;
-        Ok(self.facts.clone())
+        failure(&self.facts.error)?;
+        Ok(self.facts.answer.clone())
     }
 }
 type ExportFn = Box<dyn FnMut(&ExportRequest<'_>, &mut dyn BatchSink) -> Result<()> + Send>;
