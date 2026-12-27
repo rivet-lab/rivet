@@ -376,7 +376,7 @@ const LOCK_LIMIT: StatementLimits = StatementLimits {
     lock_timeout_s: 1,
 };
 
-/// The columns of a table another session holds locked are refused at the lock limit, and those of a free table are read under it.
+/// The columns of a table another session holds locked are refused at the lock limit, and those of a free table are read under it; the length of the wait is not asked of SQL Server, whose own timer can run several times too fast, but the limit its session holds is.
 fn stops_at_the_lock_limit(s: &mut Noted, engine: SqlEngine) {
     let columns = format!(
         "id {} PRIMARY KEY, payload INT NOT NULL",
@@ -390,9 +390,28 @@ fn stops_at_the_lock_limit(s: &mut Noted, engine: SqlEngine) {
     assert_eq!(described(s).unwrap().len(), 2);
     if let Some(_held) = crate::live_stop_class::locked_against_readers(engine, &table) {
         let started = std::time::Instant::now();
-        described(s).expect_err("the table is locked");
+        let refused = described(s).expect_err("the table is locked");
         let waited = started.elapsed().as_millis();
-        assert!((500..15_000).contains(&waited), "waited {waited} ms");
+        let refused = format!("{refused:#}");
+        assert!(refused.contains(lock_timeout_error(engine)), "{refused}");
+        assert!(waited < 15_000, "waited {waited} ms");
+        if matches!(engine, SqlEngine::Mssql) {
+            let set = s.query_scalar("SELECT @@LOCK_TIMEOUT").unwrap();
+            assert_eq!(set.as_deref(), Some("1000"), "the session's limit");
+        } else {
+            assert!(waited >= 500, "waited {waited} ms");
+        }
+    }
+}
+
+/// What the driver of `engine` says of a wait its server ended at the lock limit.
+fn lock_timeout_error(engine: SqlEngine) -> &'static str {
+    match engine {
+        SqlEngine::Pg => "canceling statement due to lock timeout",
+        SqlEngine::Mysql => "ERROR 1205",
+        SqlEngine::Mssql => "code: 1222",
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => unreachable!("a reader never waits for a lock on Oracle"),
     }
 }
 
