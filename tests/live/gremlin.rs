@@ -8,7 +8,6 @@
 //! | G1 | `row_count_min` fires on a genuinely empty source table                   |
 //! | G2 | `row_count_min` fires when cursor has already consumed all available rows  |
 //! | G3 | `unique_max_entries` cap hit emits Warn, not Fail — export still succeeds  |
-//! | G4 | `auto_shrink` splits preserve total row count under a `row_count_min` gate |
 //! | G5 | Crash at `after_source_read` + quality config: recovery re-evaluates gate  |
 //! | G6 | `row_count_max` fires when source returns MORE rows than the upper bound   |
 //! | G7 | `row_count_min` at exact boundary (rows == min) passes, off-by-one fails  |
@@ -176,57 +175,6 @@ fn gremlin_unique_max_entries_cap_emits_warn_and_export_succeeds() {
     assert!(
         !files_with_extension(out.path(), "parquet").is_empty(),
         "export with cap-hit warn must produce an output file"
-    );
-}
-
-// ─── G4: auto_shrink splits preserve total_rows under row_count_min ──────────
-
-/// Wide rows + a tight memory cap trigger `auto_shrink`, which recursively
-/// splits each Arrow batch and writes multiple partial files.  The `total_rows`
-/// counter in the sink must accumulate all rows across splits so that the
-/// `row_count_min` gate sees the true row count — not the count of the last
-/// (potentially tiny) split.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn gremlin_auto_shrink_total_rows_correct_under_quality_gate() {
-    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
-    // 2000 rows × 600-char payload ≈ 1.2 MB Arrow batch — exceeds max_batch_memory_mb: 1.
-    let table = seed_pg_wide_table(2000, 0);
-    let out = tempfile::tempdir().unwrap();
-    let export_name = unique_name("gr_shrink");
-
-    let rig = Rig::pg_batch(&export_name)
-        .query(&format!(
-            r#"SELECT id, payload FROM {table_name}"#,
-            table_name = table.name()
-        ))
-        .mode("full")
-        .export_line("tuning:")
-        .export_line("  max_batch_memory_mb: 1")
-        .export_line("  on_batch_memory_exceeded: auto_shrink")
-        .export_line("quality:")
-        .export_line("  row_count_min: 2000")
-        .dest_path(out.path().to_path_buf());
-
-    let result = rig.run_args(&["--export", &export_name]);
-    assert!(
-        result.status.success(),
-        "auto_shrink + row_count_min=2000 on 2000-row table must pass; stderr:\n{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert!(
-        !files_with_extension(out.path(), "parquet").is_empty(),
-        "auto_shrink export must produce at least one output file"
-    );
-    // The test name promises row-count correctness — lock it by re-reading the
-    // destination, not just rivet's internal counter / the quality gate. If
-    // auto_shrink's recursive batch splitting dropped a partial split, the gate
-    // (which reads the same internal counter) would still pass while the
-    // destination silently lost rows.
-    assert_eq!(
-        duckdb_total_parquet_rows(out.path()),
-        2000,
-        "auto_shrink must write all 2000 rows to the destination across its splits"
     );
 }
 

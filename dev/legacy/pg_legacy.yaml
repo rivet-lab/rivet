@@ -9,8 +9,6 @@
 source:
   type: postgres
   url_env: DATABASE_URL
-  tuning:
-    profile: balanced
 
 exports:
   - name: legacy_users_full

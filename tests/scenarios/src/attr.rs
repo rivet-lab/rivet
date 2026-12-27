@@ -3265,18 +3265,6 @@ define_scenarios! {
             stem: "a_stale_low_estimate_does_not_run_chunked_as_one_pass",
         }),
     };
-    ChunkingRangeParallelOverMemoryThresholdEnds => {
-        matrix: Chunking,
-        id: "range_parallel_over_memory_threshold_ends",
-        what: "`memory_threshold_mb` below what the process itself needs: a parallel chunked run without a chunk checkpoint ends and delivers the table, instead of waiting for memory that nothing frees.",
-        codes: &[],
-        needs: &[Capability::Mode(ExportMode::Chunked)],
-        body: Body::LiveSource(LiveBody {
-            file: "tests/live/live_operator_contract.rs",
-            body: "a_parallel_chunked_run_over_its_memory_threshold_ends",
-            stem: "a_parallel_chunked_run_over_its_memory_threshold_ends",
-        }),
-    };
     ChunkingRangeQueryAliasesChunkColumn => {
         matrix: Chunking,
         id: "range_query_aliases_chunk_column",
@@ -10325,15 +10313,15 @@ define_scenarios! {
             test: "task_9_2_chunked_parallelism_exports_all_rows_without_duplicates",
         }),
     };
-    CrossConfigEnvironmentTuningProfile => {
+    CrossConfigOlderTuningKeys => {
         matrix: CrossConfig,
-        id: "environment_tuning_profile",
-        what: "`source.environment: local` with no profile: the run picks `fast` and its summary says the environment chose it",
+        id: "older_tuning_keys",
+        what: "a config that still names the removed tuning keys and `source.environment` delivers every row, and the run says once for each key what to write instead",
         codes: &[],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_cross_config.rs",
-            body: "the_environment_picks_the_profile",
-            stem: "stand_environment_profile",
+            body: "an_older_tuning_runs_in_todays_settings",
+            stem: "stand_older_tuning",
         }),
     };
     CrossConfigCrossDbParity => {

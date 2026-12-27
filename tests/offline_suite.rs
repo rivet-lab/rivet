@@ -45,8 +45,6 @@ mod fix_cells_guard;
 mod form_a_checksum_guard;
 #[path = "offline/init_snowflake_flags.rs"]
 mod init_snowflake_flags;
-#[path = "offline/memory_throttle_wiring.rs"]
-mod memory_throttle_wiring;
 #[path = "offline/one_sanitizer_guard.rs"]
 mod one_sanitizer_guard;
 #[path = "offline/one_seed_guard.rs"]

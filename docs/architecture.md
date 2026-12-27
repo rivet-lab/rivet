@@ -149,13 +149,9 @@ peak ≈ batch_size * avg_row_size * parallel_threads
 Real process RSS is higher because of database connection pools, the
 Tokio runtime used by destinations, jemalloc overhead, and the OS page
 cache on the temp file. For wide tables (TEXT / JSONB payloads), keep
-`batch_size` low and prefer the `safe` profile; for narrow tables on a
-read replica, `fast` with a larger `batch_size` extracts faster at
-higher peak RSS.
+`batch_size` low, or let `batch_size_memory_mb` size the batch.
 
 - Full guidance: [reference/tuning.md](reference/tuning.md).
-- Optional runtime guard: set `tuning.memory_threshold_mb` to pause
-  fetching / chunk dispatch above a chosen RSS.
 
 The `resource` module implements the RSS sampler — macOS uses
 `mach_task_basic_info`; Linux uses `/proc/self/statm`.
@@ -282,9 +278,10 @@ src/
     mod.rs, source.rs, export.rs, destination.rs, format.rs, schema.rs,
     lints.rs, notifications.rs, resolve.rs, cursor.rs, tests/
 
-  tuning/                 Tuning profiles + memory model (split from a single 678-line file)
+  tuning/                 Tuning settings + memory model
     mod.rs                  Re-exports the externally-used names
-    profile.rs              SourceTuning + TuningConfig + TuningProfile + BatchMemoryPolicy
+    profile.rs              SourceTuning + TuningConfig
+    older.rs                What the settings of an older rivet mean today
     memory.rs               estimate_row_bytes + compute_batch_size_from_memory
     adaptive.rs             ADAPTIVE_SAMPLE_INTERVAL + next_adaptive_batch_size feedback loop
 

@@ -39,7 +39,6 @@ pub struct ExportDiagnostic {
     pub scan_type: Option<String>,
     pub uses_index: bool,
     pub verdict: HealthVerdict,
-    pub recommended_profile: &'static str,
     pub recommended_parallel: (u32, &'static str),
     pub warnings: Vec<Warning>,
     pub suggestion: Option<String>,
@@ -95,7 +94,6 @@ impl Serialize for ExportDiagnostic {
         }
         map.serialize_entry("uses_index", &self.uses_index)?;
         map.serialize_entry("verdict", &self.verdict)?;
-        map.serialize_entry("recommended_profile", &self.recommended_profile)?;
         map.serialize_entry(
             "recommended_parallel",
             &RecommendedParallel {
@@ -172,7 +170,6 @@ mod tests {
             scan_type: None,
             uses_index: false,
             verdict: HealthVerdict::Efficient,
-            recommended_profile: "balanced",
             recommended_parallel: (level, "why"),
             warnings: Vec::new(),
             suggestion: None,
@@ -201,7 +198,6 @@ mod tests {
                 "mode": "full",
                 "uses_index": false,
                 "verdict": "efficient",
-                "recommended_profile": "balanced",
                 "recommended_parallel": {"level": level, "reason": "why"},
                 "warnings": [],
                 "capabilities": {

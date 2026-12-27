@@ -26,7 +26,7 @@ pub mod plan {
             ChunkSparsityInfo, build_suggestion, check_connection_limit,
             check_dense_surrogate_cost, check_parallel_memory_risk, check_sparse_range,
             chunk_sparsity_from_counts, compute_verdict, derive_strategy, overlay_measured_rows,
-            recommend_parallelism, recommend_profile,
+            recommend_parallelism,
         };
     }
     pub mod build {

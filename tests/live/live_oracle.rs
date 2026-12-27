@@ -1065,7 +1065,6 @@ fn a_session_killed_mid_export_is_retried_and_delivers_every_row() {
         // 800 batches x 20 ms keeps the export's session alive well past the 2 s detection.
         .export_line("  throttle_ms: 20")
         .export_line("  max_retries: 3")
-        .export_line("  retry_backoff_ms: 200")
         .dest_path(out.path().to_path_buf());
 
     let table = t.name().to_string();

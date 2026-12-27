@@ -503,7 +503,7 @@ def _reset_peer_case(led: Ledger, after_part: bool, tok: str) -> None:
                         f"transient_retry_exact[{key}]: could not seed", "no seed", cause=SkipCause.ENV)
             return
         cfg, out = _chunked_pg_cfg(work, table, "TRX_URL",
-                                   ["tuning: { max_retries: 2, retry_backoff_ms: 3000 }"])
+                                   ["tuning: { max_retries: 2 }"])
         env = {**os.environ, "TRX_URL": PG_TOXI_URL,
                "RIVET_TEST_PAUSE_AT": "pg_after_snapshot_open:1500",
                "RIVET_TEST_PAUSE_MARKER": str(marker)}

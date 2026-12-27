@@ -71,7 +71,7 @@ fn chunked_export_recovers_after_mid_stream_connection_reset() {
         .export_line("chunk_column: id")
         .export_line("chunk_size: 10")
         .export_line("chunk_checkpoint: true")
-        .export_line("tuning: {max_retries: 3, retry_backoff_ms: 1500}");
+        .export_line("tuning: {max_retries: 3}");
 
     let marker = std::env::temp_dir().join(format!("rivet-{export_name}.paused"));
     let _ = std::fs::remove_file(&marker);

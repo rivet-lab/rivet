@@ -9,7 +9,6 @@ source:
   url: "mysql://rivet_reader:changeme@localhost:3306/mydb"
 
   tuning:
-    profile: safe                   # conservative: smaller batches, longer timeouts
     batch_size: 5000
 
 exports:
