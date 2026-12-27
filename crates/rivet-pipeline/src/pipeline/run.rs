@@ -177,7 +177,7 @@ impl Drop for CardUi {
     fn drop(&mut self) {
         ipc::clear_in_process_tx();
         if let Some(t) = self.0.take() {
-            let _ = t.join();
+            crate::workers::join_helper("card", t);
         }
     }
 }
@@ -232,10 +232,7 @@ fn emit_child_stderr(dump: &str, dir: &Path) {
                 "could not write child stderr to {} ({e}); printing inline",
                 path.display()
             );
-            use std::io::Write;
-            let mut h = std::io::stderr().lock();
-            let _ = h.write_all(dump.as_bytes());
-            let _ = h.flush();
+            eprint!("{dump}");
         }
     }
 }

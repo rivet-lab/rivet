@@ -134,12 +134,16 @@ impl Drop for MssqlSource {
         };
         let Self { rt, client, .. } = self;
         let Some(client) = client else { return };
-        let _ = rt.block_on(async {
+        let done = rt.block_on(async {
             tokio::time::timeout(std::time::Duration::from_secs(2), async {
                 client.simple_query(reset).await?.into_results().await
             })
             .await
         });
+        match done {
+            Ok(answer) => crate::error::best_effort("mssql: resetting the session", answer),
+            Err(late) => crate::error::best_effort::<()>("mssql: resetting the session", Err(late)),
+        }
     }
 }
 
@@ -328,7 +332,10 @@ impl MssqlSource {
                 None => true,
             };
             if stopped {
-                let _ = tokio::time::timeout(CANCEL_WAIT, client.cancel_query()).await;
+                crate::error::best_effort(
+                    "mssql: cancelling a query past its limit",
+                    tokio::time::timeout(CANCEL_WAIT, client.cancel_query()).await,
+                );
                 return None;
             }
             answer
@@ -718,7 +725,10 @@ impl Catalog for MssqlSource {
                 })?
                 .map(<[_]>::to_vec)
                 .unwrap_or_default();
-            let _ = stream.into_first_result().await;
+            crate::error::best_effort(
+                "mssql: reading a type probe to its end",
+                stream.into_first_result().await,
+            );
             arrow_convert::mssql_type_mappings(&columns, &overrides, catalog_hints.as_deref())
         })
     }

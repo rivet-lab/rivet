@@ -265,11 +265,7 @@ fn connect_string(parts: &OracleUrl, tls: Option<&TlsConfig>) -> Result<String> 
 pub(crate) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> {
     let parts = parse_oracle_url(url)?;
     crate::source::require_tls_or_loopback(url, tls)?;
-    #[expect(
-        deprecated,
-        reason = "one crypto provider for every engine; ring stays"
-    )]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::http::install_crypto_provider();
     let config = oracledb::Config::default()
         .set_credentials(&parts.user, parts.password.expose())
         .set_connect_string(&connect_string(&parts, tls)?)

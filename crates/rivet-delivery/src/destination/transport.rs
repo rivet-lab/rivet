@@ -120,7 +120,9 @@ pub(super) fn through_rivet_http(
     op: Operator,
     identity: Option<GoogleIdentity>,
 ) -> Result<Operator> {
-    let _ = reqsign::crypto::install_default(RustCryptoProvider::new());
+    if reqsign::crypto::install_default(RustCryptoProvider::new()).is_err() {
+        log::trace!("the cloud signer already has a crypto provider");
+    }
     let transport = HttpTransporter::new(CloudTransport {
         inner: ReqwestTransport::new(
             crate::http::shared_client().or_code(&codes::DEST_REQUEST_FAILED)?,

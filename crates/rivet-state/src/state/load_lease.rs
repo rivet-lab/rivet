@@ -43,9 +43,12 @@ impl Drop for LoadLease<'_> {
         }
         if let Some((keeper, id)) = self.kept.take() {
             keeper.shared.rows().remove(&id);
-            let _ = self.store.execute(
-                "DELETE FROM state_lease WHERE lease_key = ?1 AND holder = ?2",
-                &[self.key.as_str().into(), self.holder.as_str().into()],
+            crate::error::best_effort(
+                "giving a lease back",
+                self.store.execute(
+                    "DELETE FROM state_lease WHERE lease_key = ?1 AND holder = ?2",
+                    &[self.key.as_str().into(), self.holder.as_str().into()],
+                ),
             );
         }
     }

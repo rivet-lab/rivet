@@ -5,7 +5,7 @@ pub mod seeded {
     pub use crate::seeded::{money_through_f64, on, through_shared_probe, uncoded};
 }
 pub mod console {
-    pub use crate::console::{err, finish, out, stdout};
+    pub use crate::console::{err, finish, out, report, stdout};
 }
 pub mod change_order {
     pub use crate::change_order::{
@@ -29,8 +29,8 @@ pub mod error {
         AbsentObject, CARRIED, Code, Coded, CodedError, ConnectCause, ConnectFailed, ConnectHints,
         ErrorKind, ExitClass, Finding, JobWaitTimeout, ManifestInconsistency, PreclassifiedExit,
         Refused, Result, Retry, Said, StatementDurationTimeout, Surface, absent_object,
-        classify_exit, code_of, coded, coded_driver, coded_flat, coded_from, coded_io, coded_over,
-        codes_markdown, connect_failure, error_code, findings, named_code, recoded,
+        best_effort, classify_exit, code_of, coded, coded_driver, coded_flat, coded_from, coded_io,
+        coded_over, codes_markdown, connect_failure, error_code, findings, named_code, recoded,
         registered_code, representative_failure_idx, rule_of, states_code, values_unread_note,
         worst_typed_failure_idx,
     };
@@ -152,7 +152,7 @@ pub mod gcp_auth {
 pub mod http {
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::http::test_client;
-    pub use crate::http::{blocking_client, shared_client};
+    pub use crate::http::{blocking_client, install_crypto_provider, shared_client};
 }
 #[cfg(any(test, feature = "testkit"))]
 pub mod object_name {
@@ -317,5 +317,5 @@ pub mod url_text {
     }
 }
 pub mod workers {
-    pub use crate::workers::{MAX_POOL, effective_pool, run_each, run_workers};
+    pub use crate::workers::{MAX_POOL, effective_pool, join_helper, run_each, run_workers};
 }

@@ -715,9 +715,10 @@ pub fn install_logger(route: LogRoute) {
     })
     .build();
     log::set_max_level(stderr_logger.filter());
-    // A second install (a test process that already has a logger) keeps the
-    // first; `main` calls this exactly once.
-    let _ = log::set_boxed_logger(Box::new(UiRoutedLogger(stderr_logger, route)));
+    crate::error::best_effort(
+        "installing a second logger",
+        log::set_boxed_logger(Box::new(UiRoutedLogger(stderr_logger, route))),
+    );
 }
 
 /// ERROR-level lines this process has logged.

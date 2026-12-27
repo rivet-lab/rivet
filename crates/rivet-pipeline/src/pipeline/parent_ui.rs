@@ -1,7 +1,6 @@
 //! **Layer: Observability** — parent-side renderer of `rivet run --parallel-export-processes`: one live stderr line per export.
 
 use std::collections::{BTreeMap, HashSet};
-use std::io::Write;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -130,9 +129,7 @@ fn flush_finished_cards(renderer: &Renderer, printed: &mut HashSet<String>, widt
     if out.is_empty() {
         return;
     }
-    let mut handle = std::io::stderr().lock();
-    let _ = handle.write_all(out.as_bytes());
-    let _ = handle.flush();
+    eprint!("{out}");
 }
 
 /// Pick stable column widths for the name and mode columns by combining the observed maxima with `MIN_NAME_COL` / `MIN_MODE_COL` floors so the layout stays aligned even when only short names / modes have been observed yet.
@@ -173,9 +170,7 @@ impl Renderer {
             UiMessage::Event(ev) => self.handle_event(ev),
             UiMessage::Log(line) => {
                 let out = log_frame(self.last_drawn_lines, &line);
-                let mut handle = std::io::stderr().lock();
-                let _ = handle.write_all(out.as_bytes());
-                let _ = handle.flush();
+                eprint!("{out}");
                 self.last_drawn_lines = 0;
             }
             UiMessage::ChildClosed {
@@ -296,9 +291,7 @@ impl Renderer {
             out.push_str(&format!("\x1b[{extra}A"));
         }
 
-        let mut handle = std::io::stderr().lock();
-        let _ = handle.write_all(out.as_bytes());
-        let _ = handle.flush();
+        eprint!("{out}");
 
         self.last_drawn_lines = new_lines;
     }

@@ -256,8 +256,9 @@ impl Fingerprint<'_> {
                 manifest_writer::record_run_schema_fingerprint(summary, schema);
             }
             Fingerprint::Shared(cell) => {
-                let columns = crate::state::arrow_schema_to_columns(schema);
-                let _ = cell.set(crate::state::schema_fingerprint(&columns));
+                cell.get_or_init(|| {
+                    crate::state::schema_fingerprint(&crate::state::arrow_schema_to_columns(schema))
+                });
             }
         }
     }

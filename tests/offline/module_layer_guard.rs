@@ -13,6 +13,7 @@ const LAYERS: &[(&str, &str)] = &[
         "EnvVar, every env name the product reads, and the one module that reads the environment",
     ),
     ("test_fail", "the one way test support fails a test"),
+    ("lenient", "a step whose failure a caller goes on without"),
     ("error", "error type, exit codes and the bail macros"),
     (
         "seeded",
@@ -40,8 +41,8 @@ const LAYERS: &[(&str, &str)] = &[
     ),
     ("scalar", "source scalar text parsed into typed bounds"),
     ("durable", "files that outlive a power loss"),
-    ("resource", "process memory sampling and limits"),
     ("workers", "the bounded executor every pool runs on"),
+    ("resource", "process memory sampling and limits"),
     (
         "runner",
         "the crash points of the unit order and the batch runners",

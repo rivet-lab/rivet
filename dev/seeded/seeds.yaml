@@ -2495,6 +2495,25 @@ seeds:
       oracle:
         cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_oracle]
 
+  - name: unreleased-anchor-goes-unsaid
+    class: a keyset run whose resume point the state does not clear says nothing, and the next run continues a run `rivet load` already took
+    history: "2026-12-26 clippy let_underscore_must_use walk - with `resume_run_id` frozen during the first run, 500 of 1700 rows never reached ClickHouse and every command exited 0"
+    scope: source
+    switch: unreleased-anchor-goes-unsaid
+    engines:
+      postgres:
+        cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_postgres]
+      mysql:
+        cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mysql]
+      mssql:
+        cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mssql]
+      mongo:
+        na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes), so it has no keyset resume point"
+      oracle:
+        cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_oracle]
+      lib:
+        cells: ["lib:a_run_whose_anchor_the_state_does_not_release_is_refused_with_the_remedy"]
+
   - name: state-url-typo-falls-back-to-sqlite
     class: a `RIVET_STATE_URL` that is not a PostgreSQL URL is ignored and the state is kept in a SQLite file beside the config
     history: "2026-10-07 CLI sweep, RESULTS 9 - `RIVET_STATE_URL=postgre://...`: exit 0 on a SQLite state beside the config, with no message, on main and on v0.31.0"

@@ -29,6 +29,10 @@
     clippy::disallowed_types,
     unreachable_pub
 )]
+#![cfg_attr(
+    not(test),
+    deny(clippy::let_underscore_must_use, clippy::unused_result_ok)
+)]
 
 // Re-exported so a downstream crate implementing `source::BatchSink` uses the
 // SAME arrow as this crate. Declaring arrow separately there would compile

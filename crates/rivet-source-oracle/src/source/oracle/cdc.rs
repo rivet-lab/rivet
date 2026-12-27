@@ -1843,9 +1843,7 @@ impl OracleChangeStream {
             commit_scn: self.window.mined_through,
         };
         loop {
-            let _ = self
-                .conn
-                .execute("BEGIN SYS.DBMS_LOGMNR.END_LOGMNR; END;", &[]);
+            end_mining(&self.conn);
             match start_mining(
                 &self.conn,
                 &self.anchor.identity,
@@ -2290,11 +2288,17 @@ pub(crate) fn commit_group_order(rows: &[(&str, u64)]) -> Vec<usize> {
     order.into_iter().map(|(i, _)| i).collect()
 }
 
+/// Ends the LogMiner session, when one is open.
+fn end_mining(conn: &Connection) {
+    crate::error::best_effort(
+        "oracle: ending the LogMiner session",
+        conn.execute("BEGIN SYS.DBMS_LOGMNR.END_LOGMNR; END;", &[]),
+    );
+}
+
 impl Drop for OracleChangeStream {
     fn drop(&mut self) {
-        let _ = self
-            .conn
-            .execute("BEGIN SYS.DBMS_LOGMNR.END_LOGMNR; END;", &[]);
+        end_mining(&self.conn);
     }
 }
 

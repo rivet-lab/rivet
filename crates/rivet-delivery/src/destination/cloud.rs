@@ -243,7 +243,7 @@ impl<B: CloudBackend> CloudDestination<B> {
             return Ok(());
         }
         self.refuse_an_absent_container()?;
-        let _ = self.container_answered.set(());
+        self.container_answered.get_or_init(|| ());
         Ok(())
     }
 

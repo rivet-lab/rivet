@@ -41,7 +41,7 @@ impl RssPeakSampler {
     pub fn stop(mut self) -> usize {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(h) = self.handle.take() {
-            let _ = h.join();
+            crate::workers::join_helper("memory sampler", h);
         }
         let last = get_rss_mb();
         self.peak.load(Ordering::Relaxed).max(last)

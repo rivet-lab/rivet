@@ -346,7 +346,10 @@ fn checkpoints_req_sql(has_checkpointer: bool) -> &'static str {
 
 /// Read the requested-checkpoint counter off a LIVE server connection.
 fn pg_sample_checkpoints_req(client: &mut impl GenericClient) -> Option<i64> {
-    let _ = client.execute("SELECT pg_stat_clear_snapshot()", &[]);
+    crate::error::best_effort(
+        "postgres: clearing the statistics snapshot",
+        client.execute("SELECT pg_stat_clear_snapshot()", &[]),
+    );
     let has_checkpointer = client
         .query_one(
             "SELECT to_regclass('pg_catalog.pg_stat_checkpointer') IS NOT NULL",

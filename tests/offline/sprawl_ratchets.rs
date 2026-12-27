@@ -83,7 +83,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/job.rs::execute_resolved_plan#1",
-        177,
+        175,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/job.rs::run_export_job_inner#1",
@@ -99,7 +99,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/parallel_children.rs::run_exports_as_child_processes#1",
-        303,
+        294,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/report.rs::render_markdown#1",

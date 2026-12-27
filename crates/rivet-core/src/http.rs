@@ -2,13 +2,23 @@
 
 use reqwest::Certificate;
 
+/// Makes ring the crypto of this process; one installed earlier stays.
+#[expect(
+    deprecated,
+    reason = "one crypto provider for every engine; ring stays"
+)]
+pub fn install_crypto_provider() {
+    if rustls::crypto::ring::default_provider()
+        .install_default()
+        .is_err()
+    {
+        log::trace!("this process already has a crypto provider");
+    }
+}
+
 /// The compiled-in public roots followed by `extra`; every client asks here first, so this also chooses the process's crypto provider.
 fn roots(extra: Vec<Certificate>) -> reqwest::Result<Vec<Certificate>> {
-    #[expect(
-        deprecated,
-        reason = "one crypto provider for every engine; ring stays"
-    )]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    install_crypto_provider();
     let mut all = webpki_root_certs::TLS_SERVER_ROOT_CERTS
         .iter()
         .map(|der| Certificate::from_der(der))

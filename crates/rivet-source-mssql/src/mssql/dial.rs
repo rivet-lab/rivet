@@ -21,7 +21,7 @@ pub(crate) async fn dial(config: Config, url: &str) -> Result<MssqlClient> {
         let words = format!("TCP connect failed: {e}");
         failed(cause_by_wire(url, &e), words, retry::classify_driver(&e))
     })?;
-    tcp.set_nodelay(true).ok();
+    crate::error::best_effort("mssql: setting TCP_NODELAY", tcp.set_nodelay(true));
     let (wire, lost) = wire::Wire::watch(tcp);
     Client::connect(config, wire.compat_write())
         .await

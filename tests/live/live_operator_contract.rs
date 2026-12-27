@@ -1094,6 +1094,51 @@ fn cursor_write_fails(engine: SqlEngine) {
     );
 }
 
+/// A keyset run whose resume point the state does not clear delivers its rows and exits 1, naming the command after which the next run is a run of its own over the whole table.
+fn anchor_not_released(engine: SqlEngine) {
+    let (table, _guard) = id_v_table(engine, "oc_anchor", ROWS);
+    let rig = KEYSET_INCREMENTAL
+        .iter()
+        .fold(engine.rig(&table).mode("chunked"), |r, l| r.export_line(l))
+        .a_failed_run_may_leave(
+            &[Leftover::DeliveredRun],
+            "the resume point is cleared after the rows and the manifest are durable: the exit is a verdict on a delivered run",
+        );
+    first_run_on_sqlite(&rig);
+    let state = StateDb::for_run(&rig.config_path(), SQLITE_STATE);
+    state.keep_resume_points();
+    insert_ids(engine, &table, ROWS + 1..=ROWS + 3);
+    let out = rig.run_with_envs(SQLITE_STATE);
+    assert_refused(&out, Refused::by_code("RIVET_STATE_BACKEND_FAILED", 1));
+    let said = text(&out);
+    let remedy = format!(
+        "`rivet state reset -c <config> --export {}`",
+        rig.export_name()
+    );
+    for part in [
+        "injected export_state update failure",
+        "clear its resume point",
+        &remedy,
+    ] {
+        assert!(said.contains(part), "the refusal names {part}\n{said}");
+    }
+    let run_id = || {
+        let manifest = std::fs::read(rig.out_dir().join("manifest.json")).expect("a manifest");
+        let manifest: serde_json::Value = serde_json::from_slice(&manifest).expect("JSON");
+        manifest["run_id"].as_str().expect("a run id").to_owned()
+    };
+    let kept = run_id();
+    state.release_resume_points();
+    let reset = rig.cli_env(
+        &["state", "reset", "--export", rig.export_name()],
+        SQLITE_STATE,
+    );
+    assert!(reset.status.success(), "{}", text(&reset));
+    first_run_on_sqlite(&rig);
+    assert_ne!(run_id(), kept, "the next run is a run of its own");
+    assert_eq!(manifest_rows(&rig.out_dir()), ROWS + 3);
+}
+
 /// 2026-10-14 sweep P6: a `cursor_column` spelled in another case than the column is refused by code, and the spelling the refusal names delivers.
 fn cursor_column_in_another_case(engine: SqlEngine) {
     let (table, _guard) = id_v_table(engine, "oc_cursorcase", ROWS);
@@ -4539,6 +4584,7 @@ fn a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable(kind: So
 /// The operator-contract row `cursor_write_fails` on the source `kind`.
 fn a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0(kind: SourceType) {
     cursor_write_fails(sql(kind));
+    anchor_not_released(sql(kind));
 }
 
 /// The operator-contract row `cursor_column_case_code` on the source `kind`.

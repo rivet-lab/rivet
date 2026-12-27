@@ -30,7 +30,10 @@ impl Drop for Bound {
             };
             ended.store(true, Ordering::SeqCst);
             if let Ok(addr) = open.local_addr() {
-                let _ = TcpStream::connect_timeout(&addr, Duration::from_secs(1));
+                crate::lenient::best_effort(
+                    "waking the stub server",
+                    TcpStream::connect_timeout(&addr, Duration::from_secs(1)),
+                );
             }
         }
     }
@@ -123,7 +126,7 @@ pub(crate) mod http {
     pub fn within<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(work());
+            crate::lenient::best_effort("handing over a late result", tx.send(work()));
         });
         rx.recv_timeout(std::time::Duration::from_secs(120))
             .unwrap_or_else(|e| {
@@ -170,10 +173,13 @@ pub(crate) mod http {
                     let exception = exception_code(&body)
                         .map(|c| format!("X-ClickHouse-Exception-Code: {c}\r\n"))
                         .unwrap_or_default();
-                    let _ = write!(
-                        stream,
-                        "HTTP/1.1 {status} stand\r\nContent-Type: application/json\r\n{exception}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
+                    crate::lenient::best_effort(
+                        "answering a stub request",
+                        write!(
+                            stream,
+                            "HTTP/1.1 {status} stand\r\nContent-Type: application/json\r\n{exception}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        ),
                     );
                 }
             });
@@ -309,7 +315,10 @@ pub(crate) mod warn_log {
     pub fn install_warn_capture() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
-            let _ = log::set_logger(&CAPTURE);
+            crate::lenient::best_effort(
+                "installing the warning capture",
+                log::set_logger(&CAPTURE),
+            );
             log::set_max_level(log::LevelFilter::Warn);
         });
     }

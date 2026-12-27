@@ -452,13 +452,9 @@ impl RunSummary {
             self.render().trim_end_matches('\n').to_string()
         };
 
-        use std::io::Write;
         let mut buf = parent_ui::sanitize_terminal(&block);
         buf.push('\n');
-        let stderr = std::io::stderr();
-        let mut handle = stderr.lock();
-        let _ = handle.write_all(buf.as_bytes());
-        let _ = handle.flush();
+        eprint!("{buf}");
     }
 
     /// Compact one-line summary used when several exports run in the same invocation.

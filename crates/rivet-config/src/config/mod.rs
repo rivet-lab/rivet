@@ -510,7 +510,10 @@ impl Config {
         seeded!(
             "snowflake-cdc-base-without-baseline-accepted",
             {
-                let _ = self.validate_a_default_base_has_a_baseline();
+                crate::error::best_effort(
+                    "the seeded read",
+                    self.validate_a_default_base_has_a_baseline(),
+                );
             },
             self.validate_a_default_base_has_a_baseline()?
         );

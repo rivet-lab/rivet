@@ -121,11 +121,10 @@ fn emit(event: &ChildEvent) {
     };
     let stdout = std::io::stdout();
     let mut h = stdout.lock();
-    if let Err(e) = writeln!(h, "{line}") {
-        log::debug!("ipc: failed to write event to stdout: {:#}", e);
-        return;
-    }
-    let _ = h.flush();
+    crate::error::best_effort(
+        "ipc: writing an event to stdout",
+        writeln!(h, "{line}").and_then(|()| h.flush()),
+    );
 }
 
 /// Route an event to whichever sink is active in this process.
@@ -134,10 +133,12 @@ pub(crate) fn emit_event(event: &ChildEvent) {
         emit(event);
         return;
     }
-    if let Ok(guard) = IN_PROCESS_TX.lock()
-        && let Some(tx) = guard.as_ref()
-    {
-        let _ = tx.send(UiMessage::Event(event.clone()));
+    let ui = IN_PROCESS_TX.lock().ok().and_then(|tx| tx.clone());
+    if let Some(tx) = ui {
+        crate::error::best_effort(
+            "sending an event to the cards",
+            tx.send(UiMessage::Event(event.clone())),
+        );
     }
 }
 

@@ -176,8 +176,6 @@ pub(super) fn finalize_export_records(summary: &mut RunSummary) {
 
 /// Write `.rivet/runs/<run_id>/{summary.md,summary.json}` and surface a stderr hint pointing at the report (plus a resume command, when applicable).
 pub(super) fn finalize_run_report(config_path: &str, summary: &RunSummary, kind: &str) {
-    use std::io::Write;
-
     let dir = crate::pipeline::report::report_dir(config_path, &summary.run_id);
     let written = match crate::pipeline::report::write_run_report(config_path, summary, kind) {
         Ok(_) => true,
@@ -196,15 +194,12 @@ pub(super) fn finalize_run_report(config_path: &str, summary: &RunSummary, kind:
         return;
     }
 
-    let stderr = std::io::stderr();
-    let mut h = stderr.lock();
     if written && !crate::pipeline::multi_export_mode() {
-        let _ = writeln!(h, "report:    {}", dir.join("summary.md").display());
+        eprintln!("report:    {}", dir.join("summary.md").display());
     }
     if let Some(cmd) = crate::pipeline::report::resume_command(summary, config_path, kind) {
-        let _ = writeln!(h, "resume:    {cmd}");
+        eprintln!("resume:    {cmd}");
     }
-    let _ = h.flush();
 }
 
 /// Build the cloud-output manifest from the run's accumulated parts and write it (plus `_SUCCESS` for clean runs) to the destination.

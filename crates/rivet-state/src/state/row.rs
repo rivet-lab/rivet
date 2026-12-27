@@ -342,7 +342,7 @@ impl Drop for OpenTx<'_> {
     /// Roll back when the unit of work did not commit.
     fn drop(&mut self) {
         if self.0.in_tx.replace(false) {
-            let _ = self.0.batch("ROLLBACK");
+            crate::error::best_effort("rolling a transaction back", self.0.batch("ROLLBACK"));
         }
     }
 }

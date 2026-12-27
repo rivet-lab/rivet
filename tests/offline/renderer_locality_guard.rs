@@ -107,7 +107,6 @@ const CEILING: &[(&str, &[&str])] = &[
     (
         "hex_bytes",
         &[
-            "cdc/value.rs::bytes_to_recoverable_string",
             "mssql/arrow_convert.rs::cell_text",
             "oracle/arrow_convert.rs::upper_hex",
         ],
