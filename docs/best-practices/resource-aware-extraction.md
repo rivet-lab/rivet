@@ -9,7 +9,7 @@ setting bounds which part.
 
 | What | Bounded by | Default |
 |---|---|---|
-| One batch of rows | `tuning.batch_size_memory_mb`, or a fixed `tuning.batch_size` | 32 MB |
+| One batch of rows | `tuning.batch_size_memory_mb`, or a fixed `tuning.batch_size` | 32 MB; on PostgreSQL never more than 8 MB |
 | One Parquet row group per open file | `parquet.target_row_group_mb` | 128 MB |
 | One value (text, JSON, blob) | `tuning.max_value_mb` | 256 MB |
 | Upload buffers | `destination.oneshot_budget_mb` (cloud only) | 64 MB |

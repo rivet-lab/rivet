@@ -12454,6 +12454,23 @@ seeds:
         na: "the reader fetches an array at a time from an open query, whose size the driver holds"
       mongo:
         na: "a cursor's getMore bounds every answer by the server's own batch, whatever rivet asks"
+  - name: pg-batch-held-up-to-the-whole-budget
+    class: "a batch of a PostgreSQL export holds rows up to the whole 32 MB budget before they are decoded, so rivet's peak memory and page faults grow and the export is slower"
+    history: "2026-12-27 performance comparison with 0.34.0: since #1901 an export of 1M rows peaked at 187 MB and took 5.7 s; handed on every 8 MB it takes 137 MB and 4.0 s with the same requests"
+    scope: source
+    switch: pg-batch-held-up-to-the-whole-budget
+    engines:
+      postgres:
+        cells:
+          - "lib:a_batch_holds_at_most_eight_megabytes_of_a_larger_budget"
+      mysql:
+        na: "the reader streams one SELECT and binds no portal, so no portion is held whole"
+      mssql:
+        na: "the reader streams one SELECT and binds no portal, so no portion is held whole"
+      oracle:
+        na: "the reader fetches an array at a time from an open query, whose size the driver holds"
+      mongo:
+        na: "a cursor's getMore bounds every answer by the server's own batch, whatever rivet asks"
   - name: pg-cancel-met-as-an-aborted-transaction
     class: "a PostgreSQL statement cancelled by its time limit between its last awaited answer and the next statement is reported as `current transaction is aborted`, so the stop names a refused read and not the limit"
     history: "2026-12-27 - `time_limits_hold_for_every_statement_postgres` red once in Recall 52066541939 and once in a hosted gate trial; a bind of 1.1 s under a limit of 1 s shows it every time"
