@@ -437,6 +437,22 @@ impl Rig {
         }
     }
 
+    /// The batch export refuses as `want` in `check`, `doctor`, `plan` and the run itself.
+    pub fn refused_by_every_command(&self, envs: &[(&str, &str)], want: Refused) {
+        self.refused_before_the_run(true, envs, want);
+        assert_refused(&self.cli_env(&["run"], envs), want);
+    }
+
+    /// A run refused at a revoked column of `table` left no part and no success marker, and every command refuses a query over all its columns.
+    pub fn never_reads_a_revoked_column(self, table: &str, envs: &[(&str, &str)]) {
+        let written = crate::common::files_under(&self.out_dir());
+        let record = |f: &std::path::PathBuf| f.extension().is_some_and(|e| e == "json");
+        assert!(written.iter().all(record), "{written:?}");
+        let want = Refused::by_code("RIVET_SOURCE_COLUMNS_UNREADABLE", 1);
+        self.query(&format!("SELECT * FROM {table}"))
+            .refused_by_every_command(envs, want);
+    }
+
     /// Refuse `argv` (`run`, `load`, ...) twice with the same exit, code and error line; then, for each remedy, put the refused state back, apply it and require the outcome it declares. Returns the refusal text and whether every remedy was applied.
     pub fn refuses_twice_then(
         &mut self,

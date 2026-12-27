@@ -330,7 +330,7 @@ fn parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows_orac
     });
 }
 
-/// A `real` key has no probe reader: the parallel run is refused by name on every cycle, and without `parallel:` the same export delivers the source's rows.
+/// A `real` key has no probe reader: the parallel run is refused by name on every cycle and by `check`, `doctor` and `plan` before it, and without `parallel:` the same export delivers the source's rows.
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn parallel_keyset_incremental_on_a_real_key_is_refused_by_name_postgres() {
@@ -339,6 +339,8 @@ fn parallel_keyset_incremental_on_a_real_key_is_refused_by_name_postgres() {
     let (table, _guard) = engine.create("ks_real", "id REAL PRIMARY KEY, v INT NOT NULL");
     insert_rows(engine, &table, "id, v", 1..=3000, |g| format!("{g}.5, {g}"));
     let rig = parallel_keyset_rig(engine, &table).export_line("keyset_incremental: true");
+    let want = Refused::by_code("RIVET_SOURCE_PROBE_UNREADABLE", 5);
+    rig.refused_before_the_run(true, &[], want);
     for cycle in 1..=2 {
         let text = rig.run_expect_fail();
         assert!(

@@ -1584,13 +1584,7 @@ fn a_sealed_plan_applied_after_a_revoke_is_refused_by_code_with_the_replan_remed
             && !said.contains("ERROR 1143"),
         "the refusal names the column and the remedy (plan again), not the server's error:\n{said}"
     );
-    let written = files_under(&rig.out_dir());
-    assert!(
-        written
-            .iter()
-            .all(|f| f.extension().is_some_and(|e| e == "json")),
-        "a run refused at its read delivers no part and no success marker (a failed manifest is its record): {written:?}"
-    );
+    rig.never_reads_a_revoked_column(&table, &env_refs);
 }
 
 #[test]
@@ -1615,6 +1609,11 @@ fn a_plan_and_its_apply_under_the_policy_read_the_readable_columns_mysql() {
     let (names, cells) = delivered(&rig);
     assert_eq!(names, vec!["id".to_string(), "name".to_string()]);
     assert!(!cells.iter().any(|v| v.contains(SECRET)), "{cells:?}");
+    let named = rig.query(&format!("SELECT id, name FROM {table}"));
+    for command in ["check", "run"] {
+        let out = named.cli_env(&[command, "--strict"], &env_refs);
+        assert!(out.status.success(), "{command}: {}", said_by(&out));
+    }
 }
 
 #[test]
