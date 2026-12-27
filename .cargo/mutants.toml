@@ -638,19 +638,19 @@ exclude_re = [
     # live_cdc::mysql_cdc_refuses_minimal_row_metadata_at_open, RED against the
     # `Ok(())` stub (2026-10-01: "doctor ran no CDC binlog server config check").
     "replace mysql_checks -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
-    # `MysqlChangeStream::refuse_unmet_prerequisites_on` is the open's prerequisite glue:
+    # `refuse_unmet_prerequisites_on` is the open's prerequisite glue:
     # four questions asked on a live connection (row metadata, compression, replica re-log,
     # routing), each a named predicate with its own unit test. Its `Ok(())` stub is born
     # MISSED offline. Live: live_cdc::roast_mysql_cdc_refuses_a_view_whose_binlog_identity_
     # is_the_base_table, RED against the stub (2026-10-08: "rig run for 'cdc_vbase_..._v'
     # was expected to fail").
-    "replace MysqlChangeStream::refuse_unmet_prerequisites_on -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
-    # `MysqlChangeStream::refuse_absent_tables_on` prepares the schema probe's statement for
+    "replace refuse_unmet_prerequisites_on -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
+    # `refuse_absent_tables_on` prepares the schema probe's statement for
     # each table on a live connection before a first run's anchor; the verdict is
     # `table_probe_refusal` (unit-tested). Its `Ok(())` stub is born MISSED offline. Live:
     # live_operator_contract::a_refused_cdc_run_leaves_no_checkpoint_mysql,
     # RED against the stub (2026-10-08: "cdc-checkpoint: .../cdc.ckpt added", the refusal grade).
-    "replace MysqlChangeStream::refuse_absent_tables_on -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
+    "replace refuse_absent_tables_on -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
     # `PgChangeStream::refuse_unmet_prerequisites_on` is the same glue on PostgreSQL: it
     # reads `wal_level` and `pg_is_in_recovery()`, runs the routing check and prepares the
     # schema probe's statement; the verdicts are `server_refusal` and `table_probe_refusal`
@@ -905,10 +905,10 @@ exclude_re = [
     "replace <impl Source for MssqlSource>::export -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
     "replace <impl Catalog for MssqlSource>::type_mappings -> Result<Vec<TypeMapping>> with Ok\\(vec!\\[\\]\\)",
     "replace native_type -> String with (String::new\\(\\)|.xyzzy.\\.into\\(\\))$",
-    # - MysqlChangeStream::refuse_nameless_binlog -> Ok(()) lets a MINIMAL server open:
+    # - refuse_nameless_binlog -> Ok(()) lets a MINIMAL server open:
     #   mysql_cdc_refuses_minimal_row_metadata_at_open fails "MINIMAL must fail the run".
     #   Its legacy-server decision is the unit-tested row_metadata_or_legacy.
-    "replace MysqlChangeStream::refuse_nameless_binlog -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
+    "replace refuse_nameless_binlog -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
     # Two catalog reads that take a live handle (PR #435), each stub applied by hand, the live
     # module run under nextest, the file restored from a snapshot: 2026-10-06.
     # - resolve_tables -> Ok(vec![]) (Oracle `&Connection`) vets and captures no table, so the

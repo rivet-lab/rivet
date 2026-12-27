@@ -617,7 +617,7 @@ impl RowPolicyReader<'_> {
     }
 
     /// Whether row access policies apply to a table `sql` reads, from a dry run, which costs nothing and needs no right on the policies.
-    pub(crate) fn apply(&self, sql: &str, labels: &BTreeMap<String, String>) -> Result<bool> {
+    pub(crate) fn govern(&self, sql: &str, labels: &BTreeMap<String, String>) -> Result<bool> {
         let job_id = new_job_id();
         let location = self.api.location.as_deref();
         let mut body = query_job_body(sql, labels, &self.api.project, location, &job_id);

@@ -89,7 +89,7 @@ impl BigQueryLoader {
         let probe = build_policy_probe_sql(&target, shape);
         if api
             .row_policies()
-            .apply(&probe, &self.labels("load", table))?
+            .govern(&probe, &self.labels("load", table))?
         {
             crate::rivet_bail!(
                 crate::error::codes::LOAD_WAREHOUSE_ACCESS_DENIED,
