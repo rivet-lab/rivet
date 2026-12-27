@@ -129,7 +129,7 @@ impl Config {
             Self::from_yaml(&resolved).map_err(|e| e.context(format!("config file '{}'", path)))?;
         config.record_queries_as_written(&contents);
         if seeded!("relative-destination-path-follows-the-cwd", false, true) {
-            config.anchor_paths(path, std::env::current_dir().ok())?;
+            destination::anchor_paths(&mut config.exports, path, std::env::current_dir().ok())?;
         }
         if seeded!("named-credential-falls-back", false, true) {
             config.anchor_files(path, std::env::current_dir().ok())?;
@@ -182,48 +182,6 @@ impl Config {
             let anchored = anchor.file(&field, &written)?;
             credential_file::google_key(&field, &anchored)?;
             export.destination.credentials_file = Some(anchored);
-        }
-        Ok(())
-    }
-
-    /// Anchor every relative local destination path to the config file's directory.
-    fn anchor_paths(
-        &mut self,
-        config_path: &str,
-        cwd: Option<std::path::PathBuf>,
-    ) -> crate::error::Result<()> {
-        let Some(dir) = std::path::absolute(config_path)
-            .ok()
-            .and_then(|p| p.parent().map(destination::normalized))
-        else {
-            return Ok(());
-        };
-        let cwd = cwd.filter(|c| *c != dir);
-        for export in &mut self.exports {
-            let Some(written) = export.destination.anchor(&dir) else {
-                continue;
-            };
-            let Some(cwd) = &cwd else { continue };
-            let old = destination::literal_root(&cwd.join(&written));
-            let new = destination::literal_root(std::path::Path::new(
-                export
-                    .destination
-                    .path
-                    .as_deref()
-                    .or(export.destination.prefix.as_deref())
-                    .unwrap_or(""),
-            ));
-            if destination::relative_path_moved(&export.name, &old, &new) {
-                crate::rivet_bail!(
-                    crate::error::codes::DEST_RELATIVE_PATH_MOVED,
-                    "export '{}': `destination.path: {written}` is relative and names {} (beside the config) since 0.32, while {} (under the working directory, where a release before 0.32 wrote it) holds this export's files and {} holds none: move the files to {}, or make `destination.path` absolute",
-                    export.name,
-                    new.display(),
-                    old.display(),
-                    new.display(),
-                    new.display()
-                );
-            }
         }
         Ok(())
     }
