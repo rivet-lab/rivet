@@ -148,7 +148,10 @@ impl BatchSink for PipelinedSink {
     }
 
     fn set_source_cursor(&mut self, token: String) {
-        let _ = self.send(SinkMsg::SourceCursor(token));
+        crate::error::best_effort(
+            "handing the source cursor to the encode worker",
+            self.send(SinkMsg::SourceCursor(token)),
+        );
     }
 
     fn on_batch(&mut self, batch: &RecordBatch) -> Result<()> {

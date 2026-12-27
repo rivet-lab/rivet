@@ -164,11 +164,9 @@ pub fn run_validate_command(
     settle_recorded_deliveries(config_path, &config.source, &mut all_results)?;
 
     match format {
-        ValidateOutputFormat::Pretty => render_pretty(
-            &mut rivet_core::facade::console::stdout(),
-            &all_results,
-            &hard_failures,
-        ),
+        ValidateOutputFormat::Pretty => rivet_core::facade::console::report(|to| {
+            render_pretty(to, &all_results, &hard_failures)
+        }),
         ValidateOutputFormat::Json(out_path) => {
             render_json(&all_results, &hard_failures, out_path)?
         }
@@ -567,41 +565,45 @@ fn verify_one_prefix(
 }
 
 /// Render the text verdicts to `h`.
-fn render_pretty(h: &mut impl std::io::Write, results: &[ExportVerdict], hard_failures: &[String]) {
+fn render_pretty(
+    h: &mut impl std::io::Write,
+    results: &[ExportVerdict],
+    hard_failures: &[String],
+) -> std::io::Result<()> {
     for r in results {
-        let _ = writeln!(h, "── {} ──", r.name);
-        let _ = writeln!(h, "  prefix:    {}", r.resolved_prefix);
+        writeln!(h, "── {} ──", r.name)?;
+        writeln!(h, "  prefix:    {}", r.resolved_prefix)?;
         let v = &r.verification;
-        let _ = writeln!(h, "  depth:     {}", v.depth_level);
+        writeln!(h, "  depth:     {}", v.depth_level)?;
         if v.legacy_run {
-            let _ = writeln!(
+            writeln!(
                 h,
                 "  status:    legacy_run (no manifest at this prefix — a pre-0.7.0 export, \
                  or nothing was ever written here)"
-            );
+            )?;
             continue;
         }
         if !v.manifest_found {
-            let _ = writeln!(h, "  status:    NO MANIFEST");
+            writeln!(h, "  status:    NO MANIFEST")?;
             for failure in &v.failures {
-                let _ = writeln!(h, "  failure:   [{}] {}", failure.error_code(), failure);
+                writeln!(h, "  failure:   [{}] {}", failure.error_code(), failure)?;
             }
             continue;
         }
-        let _ = writeln!(
+        writeln!(
             h,
             "  status:    {}",
             if v.passed { "PASSED" } else { "FAILED" }
-        );
-        let _ = writeln!(
+        )?;
+        writeln!(
             h,
             "  parts:     {} verified ({} md5, {} size-only), {} failed",
             v.parts_verified,
             v.parts_md5_verified,
             v.parts_verified - v.parts_md5_verified,
             v.parts_failed
-        );
-        let _ = writeln!(
+        )?;
+        writeln!(
             h,
             "  _SUCCESS:  {}",
             if v.success_marker_consistent {
@@ -616,8 +618,8 @@ fn render_pretty(h: &mut impl std::io::Write, results: &[ExportVerdict], hard_fa
             } else {
                 "absent (no signal)"
             }
-        );
-        let _ = writeln!(
+        )?;
+        writeln!(
             h,
             "  manifest:  {}",
             if v.manifest_self_consistent {
@@ -625,25 +627,25 @@ fn render_pretty(h: &mut impl std::io::Write, results: &[ExportVerdict], hard_fa
             } else {
                 "INCONSISTENT (see failures)"
             }
-        );
+        )?;
         for failure in &v.failures {
             let label = if failure.is_fatal() {
                 "failure:"
             } else {
                 "warning:"
             };
-            let _ = writeln!(h, "  {}   [{}] {}", label, failure.error_code(), failure);
+            writeln!(h, "  {}   [{}] {}", label, failure.error_code(), failure)?;
         }
     }
 
     if !hard_failures.is_empty() {
-        let _ = writeln!(h);
-        let _ = writeln!(h, "── errors ──");
+        writeln!(h)?;
+        writeln!(h, "── errors ──")?;
         for e in hard_failures {
-            let _ = writeln!(h, "  {}", e);
+            writeln!(h, "  {}", e)?;
         }
     }
-    let _ = h.flush();
+    h.flush()
 }
 
 /// Serialize one [`ManifestVerificationFailure`] to JSON with its stable `RIVET_VERIFY_*` code injected next to `kind`.
@@ -885,7 +887,7 @@ mod tests {
             recorded_as: None,
         };
         let mut out: Vec<u8> = Vec::new();
-        render_pretty(&mut out, std::slice::from_ref(&verdict), &[]);
+        render_pretty(&mut out, std::slice::from_ref(&verdict), &[]).unwrap();
         let text = String::from_utf8(out).expect("render is utf8");
 
         assert!(
@@ -895,6 +897,35 @@ mod tests {
         assert!(
             text.contains("or nothing was ever written here"),
             "…and the cause the old wording denied by omission: {text}"
+        );
+    }
+
+    /// A verdict without a manifest names each failure and stops there; one with a manifest does not say it is missing; the errors come last, and only when there are any.
+    #[test]
+    fn the_report_names_a_missing_manifest_and_the_errors() {
+        let text = |found: bool, errors: &[String]| {
+            let verdict = ExportVerdict {
+                name: "orders".into(),
+                resolved_prefix: "./out/".into(),
+                verification: ManifestVerification {
+                    manifest_found: found,
+                    ..read_error_verdict()
+                },
+                recorded_as: None,
+            };
+            let mut out: Vec<u8> = Vec::new();
+            render_pretty(&mut out, &[verdict], errors).unwrap();
+            String::from_utf8(out).expect("render is utf8")
+        };
+        let missing = text(false, &[]);
+        assert!(missing.contains("status:    NO MANIFEST\n"), "{missing}");
+        assert!(missing.contains("permission denied"), "{missing}");
+        assert!(!missing.contains("── errors ──"), "{missing}");
+        let found = text(true, &["orders: no such bucket".into()]);
+        assert!(!found.contains("NO MANIFEST"), "{found}");
+        assert!(
+            found.ends_with("\n── errors ──\n  orders: no such bucket\n"),
+            "{found}"
         );
     }
 

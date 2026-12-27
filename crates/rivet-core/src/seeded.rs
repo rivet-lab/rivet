@@ -62,7 +62,7 @@ pub fn through_shared_probe<T>(
     let shared = std::env::temp_dir().join(probe_key);
     std::fs::write(&shared, b"ok").map_err(anyhow::Error::uncoded)?;
     let out = write(&shared);
-    let _ = std::fs::remove_file(&shared);
+    crate::error::best_effort("removing the shared probe", std::fs::remove_file(&shared));
     out
 }
 

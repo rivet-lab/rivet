@@ -128,28 +128,27 @@ impl SnowflakeLoader {
         )
     }
 
+    /// The SQL API client, built once per loader.
+    fn api(&self) -> Result<&SnowflakeApi> {
+        if let Some(api) = self.api.get() {
+            return Ok(api);
+        }
+        let built = SnowflakeApi::connect(
+            &self.account,
+            &self.user,
+            &self.private_key_path,
+            crate::snowflake_rest::Context {
+                database: self.database.clone(),
+                schema: self.schema.clone(),
+                role: self.role.clone(),
+            },
+        )?;
+        Ok(self.api.get_or_init(|| built))
+    }
+
     /// Run a SQL script through the SQL API, returning one block of row objects per statement.
     fn run_sql(&self, sql: &str) -> Result<serde_json::Value> {
-        if self.api.get().is_none() {
-            let api = SnowflakeApi::connect(
-                &self.account,
-                &self.user,
-                &self.private_key_path,
-                crate::snowflake_rest::Context {
-                    database: self.database.clone(),
-                    schema: self.schema.clone(),
-                    role: self.role.clone(),
-                },
-            )?;
-            let _ = self.api.set(api);
-        }
-        match self.api.get() {
-            Some(api) => api.run(sql),
-            None => Err(crate::error::coded(
-                crate::error::codes::INTERNAL_LOAD_INVARIANT,
-                "the Snowflake client was not built",
-            )),
-        }
+        self.api()?.run(sql)
     }
 }
 

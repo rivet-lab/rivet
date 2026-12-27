@@ -13,6 +13,10 @@
     clippy::panic,
     unreachable_pub
 )]
+#![cfg_attr(
+    not(test),
+    deny(clippy::let_underscore_must_use, clippy::unused_result_ok)
+)]
 
 #[macro_use]
 extern crate rivet_core;

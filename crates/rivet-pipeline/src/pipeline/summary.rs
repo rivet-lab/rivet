@@ -452,13 +452,9 @@ impl RunSummary {
             self.render().trim_end_matches('\n').to_string()
         };
 
-        use std::io::Write;
         let mut buf = parent_ui::sanitize_terminal(&block);
         buf.push('\n');
-        let stderr = std::io::stderr();
-        let mut handle = stderr.lock();
-        let _ = handle.write_all(buf.as_bytes());
-        let _ = handle.flush();
+        eprint!("{buf}");
     }
 
     /// Compact one-line summary used when several exports run in the same invocation.
@@ -946,6 +942,18 @@ fn fmt_thousands(n: i64) -> String {
 mod tests {
     use super::*;
     use crate::plan::test_support::test_plan;
+
+    /// The summary of a run reaches stderr as one block that ends its line.
+    #[test]
+    fn the_summary_block_is_written_to_stderr() {
+        let said = crate::test_stub::stderr_of(
+            "pipeline::summary::tests::the_summary_block_is_written_to_stderr",
+            || RunSummary::stub_for_testing("run-1", "orders").print_stderr_block(),
+        );
+        let block = RunSummary::stub_for_testing("run-1", "orders").render();
+        assert!(block.contains("orders"), "{block}");
+        assert_eq!(said, format!("{}\n", block.trim_end_matches('\n')));
+    }
 
     #[test]
     fn run_scoped_tag_strips_a_redundant_export_prefix_but_keeps_a_bare_run_id() {

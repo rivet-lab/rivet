@@ -1847,7 +1847,7 @@ impl OracleChangeStream {
             commit_scn: self.window.mined_through,
         };
         loop {
-            let _ = self.conn.execute(END_LOGMNR, &[]);
+            end_mining(&self.conn);
             match start_mining(
                 &self.conn,
                 &self.anchor.identity,
@@ -2191,7 +2191,7 @@ pub(super) fn logged_alters(at: &CdcAnchor<'_>, table: TableName<'_>) -> Result<
             Ok(found) => break found,
             Err(e) => {
                 let wait = spend_remine(&mut remines, e)?;
-                let _ = conn.execute(END_LOGMNR, &[]);
+                end_mining(&conn);
                 std::thread::sleep(wait);
             }
         }
@@ -2240,7 +2240,7 @@ fn mined_statements(
     for file in online {
         prove_not_reused(conn, file)?;
     }
-    let _ = conn.execute(END_LOGMNR, &[]);
+    end_mining(conn);
     Ok(statements)
 }
 
@@ -2408,9 +2408,17 @@ pub(crate) fn commit_group_order(rows: &[(&str, u64)]) -> Vec<usize> {
     order.into_iter().map(|(i, _)| i).collect()
 }
 
+/// Ends the LogMiner session, when one is open.
+fn end_mining(conn: &Connection) {
+    crate::error::best_effort(
+        "oracle: ending the LogMiner session",
+        conn.execute(END_LOGMNR, &[]),
+    );
+}
+
 impl Drop for OracleChangeStream {
     fn drop(&mut self) {
-        let _ = self.conn.execute(END_LOGMNR, &[]);
+        end_mining(&self.conn);
     }
 }
 

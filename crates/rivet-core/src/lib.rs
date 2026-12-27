@@ -12,6 +12,10 @@
     clippy::panic,
     unreachable_pub
 )]
+#![cfg_attr(
+    not(test),
+    deny(clippy::let_underscore_must_use, clippy::unused_result_ok)
+)]
 
 #[macro_use]
 mod seeded;
@@ -30,6 +34,7 @@ mod test_fail;
 mod error;
 mod gcp_auth;
 mod http;
+mod lenient;
 #[cfg(any(test, feature = "testkit"))]
 mod object_name;
 mod redact;
