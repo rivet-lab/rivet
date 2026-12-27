@@ -424,6 +424,8 @@ mod tests {
         let empty = ask(table(0, 2_000_000)).unwrap();
         assert_eq!(empty, (9, Unverified, 9, PROBE_K, PROBE_W));
         assert_eq!(ask(table(1, 0)), None);
+        let full = estimate(9, Some("id"), SmallClaim::Probed, &mut table(1, 20_000));
+        assert_eq!(full.unwrap().unwrap().density.to_bits(), 1.0f64.to_bits());
     }
 
     /// A server that gives no key range, or stops answering among the windows, gives no estimate.
