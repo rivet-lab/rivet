@@ -956,9 +956,6 @@ impl StateStore {
     /// Refuse a run of `key` when a split of its export was interrupted under another source and delivers to the same destination.
     fn refuse_respelled_units(&self, key: &ProgressKey) -> Result<()> {
         let (export_name, scope) = (key.export_name.as_str(), key.source.as_str());
-        if key.landing.destination.is_empty() || scope.is_empty() {
-            return Ok(());
-        }
         let names = self.export_names_held_elsewhere(scope)?;
         for unit in names
             .iter()

@@ -2194,9 +2194,9 @@ exports:
                 crate::error::error_code(&stopped),
                 Some("RIVET_STATE_RUN_IN_PROGRESS")
             );
-            let half_done =
-                format!("{stopped:#}").contains("1 partition(s) of 'a' was already moved");
-            assert_eq!(half_done, asked == "a", "{stopped:#}");
+            let said = format!("{stopped:#}");
+            assert_eq!(said.contains("already moved"), asked == "a", "{said}");
+            assert_eq!(said.contains("1 partition(s) of 'a'"), asked == "a");
             drop(run);
             accept().unwrap();
             for name in [DAY, NULL, OTHER] {
@@ -2204,7 +2204,9 @@ exports:
                 assert_eq!(here.is_some(), moved.contains(&name), "{asked}: {name}");
             }
             let journal = state.recent_journals(NULL, 1).unwrap();
-            assert!(journal.first().is_some_and(|j| acceptance(j).is_some()));
+            let kept = journal.first().and_then(acceptance).unwrap_or_default();
+            let way = format!("held on source `{LOOPBACK}` is moved onto source `{LOCALHOST}`");
+            assert!(kept.contains(&way), "{kept}");
             let again = accept().unwrap_err();
             assert_eq!(
                 crate::error::error_code(&again),
