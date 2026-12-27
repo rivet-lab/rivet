@@ -640,11 +640,9 @@ mod tests {
                 run_ui_linear(rx, 80, 8);
             },
         );
-        if let Some(said) = said {
-            for name in ["orders", "users"] {
-                let cards = said.lines().filter(|l| l.contains(name)).count();
-                assert_eq!(cards, 1, "{name}\n{said}");
-            }
+        for name in ["orders", "users"] {
+            let cards = said.lines().filter(|l| l.contains(name)).count();
+            assert_eq!(cards, 1, "{name}\n{said}");
         }
     }
 

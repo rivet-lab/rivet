@@ -8,22 +8,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-/// Runs `work` in a process of its own, which is the test `name` started again, and returns what it wrote to stderr; `None` in that process.
-pub fn stderr_of(name: &str, work: impl FnOnce()) -> Option<String> {
+/// What `work` writes to stderr, from a process of its own: the test `name` started again, which ends with `work`.
+pub fn stderr_of(name: &str, work: impl FnOnce()) -> String {
     const MARK: &str = "rivet_stderr_child_marker";
     if std::env::args().any(|a| a == MARK) {
         work();
-        return None;
+        std::process::exit(0);
     }
-    let child = std::env::current_exe().and_then(|exe| {
-        std::process::Command::new(exe)
-            .args(["--exact", name, "--skip", MARK])
-            .output()
-    });
-    let child = child.unwrap_or_else(|e| test_panic!("the test binary did not start: {e}"));
-    let printed = String::from_utf8_lossy(&child.stdout);
-    assert!(printed.contains("1 passed"), "{printed}");
-    Some(String::from_utf8_lossy(&child.stderr).into_owned())
+    let child = std::env::current_exe()
+        .and_then(|exe| {
+            std::process::Command::new(exe)
+                .args(["--exact", name, "--skip", MARK])
+                .output()
+        })
+        .unwrap_or_else(|e| test_panic!("the test binary did not start: {e}"));
+    let told = String::from_utf8_lossy(&child.stderr).into_owned();
+    assert!(child.status.success(), "{}: {told}", child.status);
+    told
 }
 
 /// A socket's own error of `kind` that says `text`, as a driver hands it on.
@@ -296,12 +297,10 @@ mod tests {
                 crate::lenient::best_effort("closing a session", Err::<(), _>("no answer"));
             },
         );
-        if let Some(told) = told {
-            assert_eq!(
-                told,
-                "DEBUG closing a session failed, going on without it: no answer\n"
-            );
-        }
+        assert_eq!(
+            told,
+            "DEBUG closing a session failed, going on without it: no answer\n"
+        );
     }
 
     /// A stub bound by a thread that has ended serves no more: its accept loop returns and its port refuses.

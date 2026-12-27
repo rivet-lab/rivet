@@ -955,11 +955,9 @@ mod tests {
             "pipeline::summary::tests::the_summary_block_is_written_to_stderr",
             || RunSummary::stub_for_testing("run-1", "orders").print_stderr_block(),
         );
-        if let Some(said) = said {
-            let block = RunSummary::stub_for_testing("run-1", "orders").render();
-            assert!(block.contains("orders"), "{block}");
-            assert_eq!(said, format!("{}\n", block.trim_end_matches('\n')));
-        }
+        let block = RunSummary::stub_for_testing("run-1", "orders").render();
+        assert!(block.contains("orders"), "{block}");
+        assert_eq!(said, format!("{}\n", block.trim_end_matches('\n')));
     }
 
     #[test]

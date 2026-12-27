@@ -1113,10 +1113,10 @@ pub(crate) mod tests {
     /// A single export names its report on stderr; one of several, and one whose report was not written, do not.
     #[test]
     fn only_a_single_export_with_a_written_report_names_it() {
-        let dir = tempfile::tempdir().unwrap();
         let said = crate::test_stub::stderr_of(
             "pipeline::finalize::tests::only_a_single_export_with_a_written_report_names_it",
             || {
+                let dir = tempfile::tempdir().unwrap();
                 std::fs::write(dir.path().join("file"), "").unwrap();
                 for (multi, folder, run) in [
                     (false, ".", "single"),
@@ -1131,11 +1131,9 @@ pub(crate) mod tests {
                 }
             },
         );
-        if let Some(said) = said {
-            let reports: Vec<_> = said.lines().filter(|l| l.contains("report:")).collect();
-            assert_eq!(reports.len(), 1, "{said}");
-            assert!(reports[0].ends_with("runs/single/summary.md"), "{said}");
-        }
+        let reports: Vec<_> = said.lines().filter(|l| l.contains("report:")).collect();
+        assert_eq!(reports.len(), 1, "{said}");
+        assert!(reports[0].ends_with("runs/single/summary.md"), "{said}");
     }
 
     /// A cloud run PUTs its `running` marker at start; checked against a stub S3 endpoint.
