@@ -72,7 +72,7 @@ from .regression import (
     _require_prev_binary,
     _tolerance,
 )
-from . import perf_matrix
+from . import perf_matrix, perf_table
 from .engines import rows, sql as _sql
 from .upgrade import _declared, _seed
 from .upgrade_cdc_load import isolated
@@ -430,7 +430,7 @@ def _batch_path(binary: Path, d: Path, url: str, engine: str, table: str, path: 
                 _fresh(d)
                 run([str(binary), "run", "-c", "c.yaml"], env=env, cwd=d, timeout=None)
             base = ROWS + i * DELTA
-            _sql(engine, url, _grow_sql(engine, table, base + 1, base + DELTA))
+            perf_table.append(engine, url, table, base, base + DELTA)
         else:
             _fresh(d)
             if path == "resume":
@@ -447,20 +447,6 @@ def _batch_path(binary: Path, d: Path, url: str, engine: str, table: str, path: 
     if not got or got[0][0] != want:
         return None
     return _best(samples)
-
-
-def _grow_sql(engine: str, table: str, lo: int, hi: int) -> str:
-    """Insert ids lo..hi with a newer cursor than any existing row."""
-    if engine == "postgres":
-        return (f"INSERT INTO {table} SELECT g, g, TIMESTAMPTZ '2027-01-01' + g * INTERVAL '1 second' "
-                f"FROM generate_series({lo}, {hi}) g;")
-    if engine == "mysql":
-        return ("SET SESSION cte_max_recursion_depth = 1000000; "
-                f"INSERT INTO {table} WITH RECURSIVE g(n) AS (SELECT {lo} UNION ALL SELECT n + 1 FROM g "
-                f"WHERE n < {hi}) SELECT n, n, TIMESTAMP('2027-01-01') + INTERVAL n SECOND FROM g;")
-    return (f"INSERT INTO {table} SELECT n, n, DATEADD(SECOND, n, CAST('2027-01-01' AS DATETIME2)) FROM "
-            f"(SELECT TOP ({hi - lo + 1}) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) + {lo - 1} AS n "
-            "FROM sys.all_objects a CROSS JOIN sys.all_objects b) q;")
 
 
 def _cells(led: Ledger, stage: str, matrix: dict[str, dict[str, perf_matrix.Cell]] | None = None):
@@ -487,10 +473,8 @@ def _batch(led: Ledger, prev: Path, root: Path) -> None:
         for path, mode in (("full", "full"), ("keyset", "chunked"), ("incremental", "incremental"),
                            ("resume", "chunked")):
             table = f"perf_{engine[:2]}_{path}_{os.getpid()}"
-            if not _seed(engine, url, table, ROWS, with_cursor=True):
-                led.failed(engine, "-", SCEN, path, f"perf[{engine}/{path}]: seed failed", "seed")
-                continue
             try:
+                perf_table.create(engine, url, table, ROWS)
                 d_prev = _init_dir(prev, root, f"{engine}_{path}_prev", url, table, mode)
                 if d_prev is None:
                     led.failed(engine, "-", SCEN, path, f"perf[{engine}/{path}]: previous init failed", "init")
@@ -498,13 +482,16 @@ def _batch(led: Ledger, prev: Path, root: Path) -> None:
                 d_cur = root / f"{engine}_{path}_cur"
                 d_cur.mkdir()
                 shutil.copy(d_prev / "c.yaml", d_cur / "c.yaml")
-                p = _batch_path(prev, d_prev, url, engine, table, path)
+                idc = "CAST(_id AS BIGINT)" if engine == "mongo" else "id"
+                p = _batch_path(prev, d_prev, url, engine, table, path, idc=idc)
                 if path == "incremental":
-                    _seed(engine, url, table, ROWS, with_cursor=True)
-                c = _batch_path(rivet_bin(), d_cur, url, engine, table, path)
+                    perf_table.create(engine, url, table, ROWS)
+                c = _batch_path(rivet_bin(), d_cur, url, engine, table, path, idc=idc)
                 _grade(led, engine, path, p, c)
+            except RuntimeError as e:
+                led.failed(engine, "-", SCEN, path, f"perf[{engine}/{path}]: seed failed: {e}", "seed")
             finally:
-                _sql(engine, url, f"DROP TABLE IF EXISTS {table};")
+                perf_table.drop(engine, url, table)
 
 
 def _pair(led: Ledger, prev: Path, root: Path, engine: str, url: str, table: str, mode: str,
@@ -630,7 +617,7 @@ def _load(led: Ledger, prev: Path, root: Path) -> None:
 
 
 def _off_happy_path(led: Ledger, prev: Path, root: Path) -> None:
-    """A 50 ms link, a table ten times larger, and a document store — the paths a lab never sees."""
+    """A 50 ms link and a table ten times larger: the paths a lab never sees."""
     from .failure import PG_TOXI_UPSTREAM, PG_TOXI_URL, TOXI_PROXY, _toxi, _toxi_lock
 
     url = os.environ.get("RIVET_ORACLE_POSTGRES_URL", "")
@@ -664,17 +651,6 @@ def _off_happy_path(led: Ledger, prev: Path, root: Path) -> None:
                 _pair(led, prev, root, "postgres", url, big, "chunked", "keyset-2M", rows=BIG_ROWS)
             finally:
                 _sql("postgres", url, f"DROP TABLE IF EXISTS {big};")
-    murl = os.environ.get("RIVET_ORACLE_MONGO_URL", "")
-    if murl:
-        from .cdc import _mongosh
-
-        coll = f"perf_mg_{os.getpid()}"
-        _mongosh(murl, f"db.{coll}.drop(); db.{coll}.insertMany(Array.from({{length: {ROWS}}}, "
-                       f"(_, i) => ({{_id: i + 1, v: i, meta: {{k: i}}}})));")
-        try:
-            _pair(led, prev, root, "mongo", murl, coll, "full", "full", idc="CAST(_id AS BIGINT)")
-        finally:
-            _mongosh(murl, f"db.{coll}.drop();")
 
 
 PERF_PROBE = {"oracle": "ORC_PERF_PROBE"}
@@ -866,14 +842,13 @@ def _batch_conns_side(binary: Path, prev: Path, root: Path, engine: str, url: st
     import urllib.parse
 
     table = f"perf_bc_{engine[:2]}_{mode[:2]}_{os.getpid()}_{tag}"
-    if not _seed(engine, url, table, ROWS, with_cursor=True):
-        return None
     u = urllib.parse.urlsplit(url)
     proxy = _CountingProxy((u.hostname or "127.0.0.1", u.port or 0))
     host = u.netloc.rsplit("@", 1)
     via = urllib.parse.urlunsplit(u._replace(netloc=(host[0] + "@" if len(host) == 2 else "")
                                              + f"127.0.0.1:{proxy.port}"))
     try:
+        perf_table.create(engine, url, table, ROWS)
         d = _init_dir(prev, root, f"bconns_{engine}_{mode}_{tag}", via, table, mode)
         if d is None:
             return None
@@ -885,9 +860,12 @@ def _batch_conns_side(binary: Path, prev: Path, root: Path, engine: str, url: st
         if run([str(binary), "run", "-c", "c.yaml"], env=env, cwd=d, timeout=None).returncode:
             return None
         return proxy.accepted - before
+    except RuntimeError as e:
+        print(f"{engine}: {table}: {e}")
+        return None
     finally:
         proxy.close()
-        _sql(engine, url, f"DROP TABLE IF EXISTS {table};")
+        perf_table.drop(engine, url, table)
 
 
 def _batch_conns(led: Ledger, prev: Path, root: Path) -> None:
