@@ -1575,7 +1575,7 @@ mod tests {
     #[test]
     fn check_connection_limit_exceeds_max_conn_warns() {
         let w = check_connection_limit(10, Some(8)).unwrap();
-        assert!(w.contains("10") && w.contains("8"), "got: {w}");
+        assert!(w.contains("10") && w.contains('8'), "got: {w}");
     }
 
     #[test]

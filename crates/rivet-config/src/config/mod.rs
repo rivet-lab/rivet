@@ -584,23 +584,23 @@ impl Config {
                 export.name
             );
         }
-        self.validate_export_names(export)?;
+        Self::validate_export_names(export)?;
         self.validate_export_partition(export)?;
         self.validate_export_sizing(export)?;
-        self.validate_export_source(export)?;
-        self.validate_export_destination(export)?;
-        self.validate_export_output(export)?;
+        Self::validate_export_source(export)?;
+        Self::validate_export_destination(export)?;
+        Self::validate_export_output(export)?;
         self.validate_export_mode(export)?;
-        self.validate_export_mode_knobs(export)?;
-        self.validate_export_column_overrides(export)?;
+        Self::validate_export_mode_knobs(export)?;
+        Self::validate_export_column_overrides(export)?;
         self.validate_export_cdc(export)?;
         cdc::validate_cdc_publication(self.source.source_type, export)?;
-        self.validate_export_chunk_by_days(export)?;
+        Self::validate_export_chunk_by_days(export)?;
         Ok(())
     }
 
     /// Export and table names are safe path segments; a declared row-hash set fits one table.
-    fn validate_export_names(&self, export: &ExportConfig) -> crate::error::Result<()> {
+    fn validate_export_names(export: &ExportConfig) -> crate::error::Result<()> {
         if !is_filename_safe_name(&export.name) {
             crate::config_bail!(
                 crate::error::codes::CONFIG_PATH_UNSAFE,
@@ -804,7 +804,7 @@ impl Config {
     }
 
     /// Exactly one source selector (`table`/`tables`/`query`/`query_file`), each well-formed.
-    fn validate_export_source(&self, export: &ExportConfig) -> crate::error::Result<()> {
+    fn validate_export_source(export: &ExportConfig) -> crate::error::Result<()> {
         if export.table.is_some() && export.tables.is_some() {
             crate::config_bail!(
                 crate::error::codes::CONFIG_EXPORT_SOURCE_INVALID,
@@ -848,7 +848,7 @@ impl Config {
     }
 
     /// Destination endpoint, path and credentials are safe and complete.
-    fn validate_export_destination(&self, export: &ExportConfig) -> crate::error::Result<()> {
+    fn validate_export_destination(export: &ExportConfig) -> crate::error::Result<()> {
         if matches!(
             export.destination.destination_type,
             DestinationType::S3 | DestinationType::Gcs | DestinationType::Azure
@@ -888,7 +888,7 @@ impl Config {
     }
 
     /// Output file size and compression level are in range.
-    fn validate_export_output(&self, export: &ExportConfig) -> crate::error::Result<()> {
+    fn validate_export_output(export: &ExportConfig) -> crate::error::Result<()> {
         if let Some(ref size_str) = export.max_file_size {
             parse_file_size(size_str).map_err(|e| {
                 ConfigRule::MaxFileSizeInvalid.refuse(format!(
@@ -1055,7 +1055,7 @@ impl Config {
     }
 
     /// Knobs that only apply to another mode are refused, not silently ignored.
-    fn validate_export_mode_knobs(&self, export: &ExportConfig) -> crate::error::Result<()> {
+    fn validate_export_mode_knobs(export: &ExportConfig) -> crate::error::Result<()> {
         if export.tables.is_some() && export.mode != ExportMode::Cdc {
             crate::config_bail!(
                 crate::error::codes::CONFIG_MODE_SETTING_INVALID,
@@ -1125,7 +1125,7 @@ impl Config {
     }
 
     /// Table-qualified `columns:` override keys name a captured table.
-    fn validate_export_column_overrides(&self, export: &ExportConfig) -> crate::error::Result<()> {
+    fn validate_export_column_overrides(export: &ExportConfig) -> crate::error::Result<()> {
         {
             for key in export.columns.keys() {
                 let Some((tbl, _col)) = key.split_once('.') else {
@@ -1162,7 +1162,7 @@ impl Config {
     }
 
     /// `chunk_by_days` is a chunked-mode knob with a positive value.
-    fn validate_export_chunk_by_days(&self, export: &ExportConfig) -> crate::error::Result<()> {
+    fn validate_export_chunk_by_days(export: &ExportConfig) -> crate::error::Result<()> {
         if let Some(days) = export.chunk_by_days {
             if export.mode != ExportMode::Chunked {
                 crate::config_bail!(

@@ -1801,7 +1801,7 @@ fn rebaseline<'a>(has_baseline: bool) -> Remedy<'a> {
 }
 
 /// What an operator does first: the checkpoint file goes, and nothing else.
-fn deletes_only_the_checkpoint<'a>(then: Then<'a>) -> Remedy<'a> {
+fn deletes_only_the_checkpoint(then: Then<'_>) -> Remedy<'_> {
     Remedy::wrong("deletes the checkpoint file and nothing else", then, |r| {
         let _ = std::fs::remove_file(r.checkpoint());
     })
@@ -4904,7 +4904,7 @@ fn a_replaced_cdc_table_is_refused_by_code(kind: SourceType) {
 }
 
 /// The wrong remedy that moves the destination's files out and nothing else: the refusal `still` stands.
-fn moves_the_files_only<'a>(still: Refused<'a>) -> Remedy<'a> {
+fn moves_the_files_only(still: Refused<'_>) -> Remedy<'_> {
     Remedy::wrong(
         "moves the destination's files out and nothing else",
         Then::Refuses(still),

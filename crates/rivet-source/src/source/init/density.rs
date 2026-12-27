@@ -262,7 +262,7 @@ mod tests {
     fn stratified_offsets_clamp_on_a_tiny_span() {
         let offs = stratified_offsets(10, 109, 50, 25);
         assert_eq!(offs, vec![10, 35, 60, 85], "contiguous cover, no widening");
-        assert!(stratified_offsets(5, 5, 3, 10).len() == 1);
+        assert_eq!(stratified_offsets(5, 5, 3, 10).len(), 1);
         assert!(stratified_offsets(9, 5, 3, 10).is_empty(), "inverted span");
     }
 

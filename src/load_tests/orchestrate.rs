@@ -357,7 +357,7 @@ mod load_ledger_tests {
             |_, _, _, _: &mut LegLedger<'_>| -> Result<(u64, ())> {
                 panic!("nothing is staged under the prefix — the run closure must not run")
             },
-            |_, _, _| {},
+            |_, (), _| {},
         )
         .expect("an up-to-date load is not an error");
         assert!(out.is_none(), "an up-to-date load reports no work");
@@ -438,7 +438,7 @@ mod load_ledger_tests {
                 |_, _, _, _| -> Result<(u64, ())> {
                     panic!("a mixed generation must stop before the run closure")
                 },
-                |_, _, _| {},
+                |_, (), _| {},
             )
             .err()
             .unwrap_or_else(|| panic!("cycle {cycle}: the mixed generation is refused"));
@@ -520,7 +520,7 @@ mod load_ledger_tests {
                 reached.set(true);
                 Ok((0, ()))
             },
-            |_, _, _| {},
+            |_, (), _| {},
         );
         assert!(
             reached.get(),
@@ -588,7 +588,7 @@ mod load_ledger_tests {
                         reached.set(true);
                         Ok((1, ()))
                     },
-                    |_, _, _| {},
+                    |_, (), _| {},
                 );
                 assert_eq!(reached.get(), !refused, "{mode:?} {days}: {out:?}");
                 match (refused, out) {
@@ -697,7 +697,7 @@ mod load_ledger_tests {
                         reached.set(true);
                         Ok((1, ()))
                     },
-                    |_, _, _| {},
+                    |_, (), _| {},
                 );
                 assert_eq!(reached.get(), !refused, "{name} {mode:?}: {out:?}");
                 match (refused, out) {
@@ -740,7 +740,7 @@ mod load_ledger_tests {
                 reached.set(true);
                 Ok((1, ()))
             },
-            |_, _, _| {},
+            |_, (), _| {},
         );
         assert!(
             reached.get(),
@@ -771,7 +771,7 @@ mod load_ledger_tests {
             |_, _, _, _| -> Result<(u64, ())> {
                 test_bail!("the insert into the swap table failed")
             },
-            |_, _, _| {},
+            |_, (), _| {},
         );
         assert!(failed.is_err(), "the first load fails: {failed:?}");
         assert_eq!(
@@ -791,7 +791,7 @@ mod load_ledger_tests {
             |_, _, _, _| -> Result<(u64, ())> {
                 panic!("a table rivet never loaded must be refused before the write")
             },
-            |_, _, _| {},
+            |_, (), _| {},
         )
         .expect_err("the foreign table is refused");
         crate::error::assert_coded(&err, "RIVET_LOAD_TARGET_NOT_RIVETS", 5);
@@ -867,7 +867,7 @@ mod load_ledger_tests {
                 );
                 Ok((u64::try_from(inputs.uris.len()).unwrap(), ()))
             },
-            |_, _, _| {},
+            |_, (), _| {},
         )
         .expect("the load cycle succeeds");
         delivered.into_inner()
@@ -1935,7 +1935,7 @@ mod load_ledger_tests {
                 };
                 Ok((rows, ()))
             },
-            |_, _, _| {},
+            |_, (), _| {},
         );
         Cycle::observed(out.err(), &writes, state, &target)
     }
@@ -3146,7 +3146,7 @@ mod load_ledger_tests {
                     .unwrap()
             },
             |_, _, _, _| Ok((2, ())),
-            |_, _, done| cleaned.set(done),
+            |_, (), done| cleaned.set(done),
         )
         .expect("the load succeeds");
         assert!(cleaned.get());

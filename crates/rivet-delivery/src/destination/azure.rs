@@ -66,7 +66,7 @@ pub(crate) fn parse_sas_expiry_status(token: &str, now: DateTime<Utc>) -> SasExp
             }
             Err(_) => {
                 return SasExpiryStatus::Unparseable {
-                    raw: decoded.to_string(),
+                    raw: decoded.clone(),
                 };
             }
         }

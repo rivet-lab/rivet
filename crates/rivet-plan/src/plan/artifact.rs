@@ -262,7 +262,7 @@ impl PlanArtifact {
             &wave,
             &rec,
             &name,
-            &self.strategy.to_string(),
+            &self.strategy,
             &rows,
             &self.diagnostics.verdict,
             name_width,
@@ -627,6 +627,19 @@ mod tests {
                 strategy_rationale: String::new(),
             },
         )
+    }
+
+    #[test]
+    fn a_plan_is_one_row_of_the_table() {
+        let mut plan = minimal_artifact();
+        plan.export_name = "orders_archive".into();
+        plan.strategy = "chunked".into();
+        plan.computed.row_estimate = Some(1500);
+        let row = plan.summary_line(8, Some(3));
+        let cells: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(cells[..4], ["3", "—", "orders_…", "chunked"], "{row}");
+        assert!(row.contains(&format!("~{}", format_rows(1500))), "{row}");
+        assert!(row.contains(&plan.diagnostics.verdict), "{row}");
     }
 
     #[test]

@@ -9,7 +9,7 @@ use arrow::array::types::{
     Int64Type, Time64MicrosecondType, Time64NanosecondType, TimestampMicrosecondType,
     TimestampNanosecondType, UInt64Type,
 };
-use arrow::array::*;
+use arrow::array::{Array, ArrowPrimitiveType, AsArray, ListArray};
 use arrow::datatypes::{DataType, SchemaRef, TimeUnit};
 use arrow::record_batch::RecordBatch;
 
@@ -170,7 +170,7 @@ fn write_time64(
     writer: &mut dyn Write,
     array: &dyn Array,
     idx: usize,
-    unit: &TimeUnit,
+    unit: TimeUnit,
 ) -> Result<()> {
     #[expect(clippy::wildcard_enum_match_arm)]
     let (value, per_second, digits) = match unit {
@@ -326,7 +326,7 @@ fn write_scalar_text(writer: &mut dyn Write, array: &dyn Array, idx: usize) -> R
                 .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         }
         DataType::Date32 => write_date32(writer, array.as_primitive::<Date32Type>().value(idx))?,
-        DataType::Time64(unit) => write_time64(writer, array, idx, unit)?,
+        DataType::Time64(unit) => write_time64(writer, array, idx, *unit)?,
         DataType::Timestamp(TimeUnit::Microsecond, tz) => write_timestamp(
             writer,
             array.as_primitive::<TimestampMicrosecondType>().value(idx),
@@ -496,6 +496,12 @@ fn count_csv_records(path: &Path) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arrow::array::{
+        ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, Decimal256Array,
+        FixedSizeBinaryArray, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array,
+        StringArray, Time64MicrosecondArray, TimestampMicrosecondArray, TimestampNanosecondArray,
+        UInt64Array,
+    };
     use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
     use std::sync::Arc;
 
@@ -985,6 +991,11 @@ mod tests {
 mod text_cell_tests {
     use super::*;
     use arrow::array::types::{Int32Type, TimestampNanosecondType};
+    use arrow::array::{
+        BinaryBuilder, Date32Builder, Decimal128Array, Decimal256Array, FixedSizeBinaryBuilder,
+        ListBuilder, PrimitiveBuilder, StringBuilder, Time64MicrosecondBuilder,
+        TimestampMicrosecondArray, TimestampMicrosecondBuilder, TimestampNanosecondArray,
+    };
     use arrow::datatypes::i256;
     use std::sync::Arc;
 
@@ -1265,6 +1276,10 @@ mod error_code_tests {
 #[cfg(test)]
 mod out_of_range_tests {
     use super::*;
+    use arrow::array::{
+        ArrayRef, Date32Array, Date32Builder, ListBuilder, Time64MicrosecondArray,
+        TimestampMicrosecondArray, TimestampMicrosecondBuilder, TimestampNanosecondArray,
+    };
     use arrow::datatypes::{Field, Schema};
     use std::sync::Arc;
 

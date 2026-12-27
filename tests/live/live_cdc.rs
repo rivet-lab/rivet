@@ -4656,7 +4656,7 @@ fn roast_mysql_cdc_refuses_a_truncate_instead_of_silently_diverging() {
     let ck = d.path().join("tr.ckpt");
     let rig = || {
         Rig::mysql_cdc(&tbl)
-            .checkpoint_path(ck.to_path_buf())
+            .checkpoint_path(ck.clone())
             .dest_path(d.path().join("out"))
     };
     rig().run_ok();
@@ -4680,7 +4680,7 @@ fn roast_mysql_cdc_refuses_a_truncate_instead_of_silently_diverging() {
     let other_ck = d.path().join("tr_other.ckpt");
     let other_rig = || {
         Rig::mysql_cdc(&other)
-            .checkpoint_path(other_ck.to_path_buf())
+            .checkpoint_path(other_ck.clone())
             .dest_path(d.path().join("out_other"))
     };
     other_rig().run_ok();
@@ -5298,12 +5298,11 @@ fn pg_cdc_streams_changes_from_a_standby_in_continuous_mode() {
     let _published = publish_for_the_standby(&slot, &tbl);
     let rig = Rig::pg_cdc_standby(&tbl, &slot).continuous();
     let first = rig.run_nudged(&[]);
-    if !first.status.success() {
-        panic!(
-            "a continuous run must stream from a PostgreSQL 16 standby:\n{}",
-            String::from_utf8_lossy(&first.stderr)
-        );
-    }
+    assert!(
+        first.status.success(),
+        "a continuous run must stream from a PostgreSQL 16 standby:\n{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
 
     p.batch_execute(&format!("INSERT INTO {tbl} VALUES (1, 10), (2, 20)"))
         .unwrap();
@@ -6260,7 +6259,7 @@ fn mysql_cdc_refuses_a_partial_json_binlog_instead_of_dropping_the_update() {
     let ck = d.path().join("pj.ckpt");
     let rig = || {
         Rig::mysql_cdc(&tbl)
-            .checkpoint_path(ck.to_path_buf())
+            .checkpoint_path(ck.clone())
             .dest_path(d.path().join("out"))
     };
     rig().run_ok();
@@ -6300,7 +6299,7 @@ fn mysql_cdc_refuses_a_partial_json_binlog_instead_of_dropping_the_update() {
     let other_ck = d.path().join("other.ckpt");
     let other_rig = || {
         Rig::mysql_cdc(&other)
-            .checkpoint_path(other_ck.to_path_buf())
+            .checkpoint_path(other_ck.clone())
             .dest_path(d.path().join("out_other"))
     };
     other_rig().run_ok();
