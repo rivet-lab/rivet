@@ -76,7 +76,7 @@ pub(crate) fn run_with_reconnect(
         }
 
         let opened = match attempt {
-            0 => sessions.open(&plan.source),
+            0 => sessions.open_to_read(&plan.source),
             _ => engines.create_source(&plan.source),
         };
         let mut src = match opened {

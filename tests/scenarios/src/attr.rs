@@ -10454,6 +10454,17 @@ define_scenarios! {
             test: "resolve_query_file_with_params_substitutes",
         }),
     };
+    CrossConfigExportsInTurnShareConnections => {
+        matrix: CrossConfig,
+        id: "exports_in_turn_share_connections",
+        what: "three exports of one config that run in turn open no more source connections than one export does, and deliver every source row",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cdc_source_connections.rs",
+            body: "exports_in_turn_open_no_connection_of_their_own",
+            stem: "exports_in_turn_open_no_connection_of_their_own",
+        }),
+    };
     TypeLedgerNativeTypes => {
         matrix: TypeFidelity,
         id: "ledger_native_types",

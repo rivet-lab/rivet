@@ -1,9 +1,10 @@
 //! The source connections a run hands from one export to the next, and the server settings it asked for once.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::config::{ExportConfig, SourceConfig};
+use crate::config::SourceConfig;
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::engine_interface::Engines;
@@ -20,8 +21,8 @@ struct Kept {
 /// The connections of one run to its one source: an export takes one, and hands it back when it delivered.
 pub(crate) struct RunSessions {
     engines: Engines,
-    /// Whether another export may take what one hands back.
-    shared: bool,
+    /// The exports that have yet to begin: with none, a connection handed back is closed.
+    waiting: AtomicUsize,
     kept: Mutex<Vec<Kept>>,
     context: Mutex<Option<String>>,
 }
@@ -42,18 +43,12 @@ fn has_to_answer(idle: Duration) -> bool {
     idle > TRUSTED_FOR
 }
 
-/// How many tables `exports` read: the baselines of a change stream are read one by one like exports.
-pub(crate) fn tables_of<'e>(exports: impl IntoIterator<Item = &'e ExportConfig>) -> usize {
-    let tables = |export: &ExportConfig| export.tables.as_ref().map_or(1, Vec::len);
-    exports.into_iter().map(tables).sum()
-}
-
 impl RunSessions {
-    /// The sessions of a run that reads `tables` tables, no connection yet.
-    pub(crate) fn of_run(engines: Engines, tables: usize) -> Self {
+    /// The sessions of a run of `exports` exports, no connection yet.
+    pub(crate) fn of_run(engines: Engines, exports: usize) -> Self {
         Self {
-            shared: tables > 1,
             engines,
+            waiting: AtomicUsize::new(exports),
             kept: Mutex::new(Vec::new()),
             context: Mutex::new(None),
         }
@@ -62,6 +57,41 @@ impl RunSessions {
     /// The engine assembly the connections are opened through.
     pub(crate) fn engines(&self) -> Engines {
         self.engines
+    }
+
+    /// `more` baselines of a change stream wait to be read like exports.
+    pub(crate) fn expect(&self, more: usize) {
+        self.waiting.fetch_add(more, Ordering::SeqCst);
+    }
+
+    /// `exports` of the run wait no more: they begin, or are not run.
+    pub(crate) fn wait_no_more(&self, exports: usize) {
+        let less = |waiting: usize| waiting.checked_sub(exports);
+        let left = self
+            .waiting
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, less);
+        if left.is_err() {
+            self.waiting.store(0, Ordering::SeqCst);
+        }
+    }
+
+    /// Whether an export of the run has yet to begin.
+    fn some_wait(&self) -> bool {
+        self.waiting.load(Ordering::SeqCst) > 0
+    }
+
+    /// The connection an export reads its rows over, the last one it opens.
+    pub(crate) fn open_to_read(&self, cfg: &SourceConfig) -> Result<Box<dyn Source>> {
+        let opened = self.open(cfg);
+        self.close_unwanted();
+        opened
+    }
+
+    /// Close the kept connections that no waiting export can take.
+    pub(crate) fn close_unwanted(&self) {
+        if !self.some_wait() {
+            self.close_kept();
+        }
     }
 
     /// A kept connection that still answers, or a new one.
@@ -79,11 +109,17 @@ impl RunSessions {
         locked(&self.kept).pop()
     }
 
-    /// Keep `src` for the next export, or close it when there is none or `src` cannot be used again.
+    /// Keep `src` for the next export, or close it when none waits or `src` cannot be used again.
     pub(crate) fn keep(&self, mut src: Box<dyn Source>) {
-        if self.shared && src.renew(false) {
+        let wanted = seeded!(
+            "connections-of-its-own-for-every-export",
+            false,
+            self.some_wait()
+        );
+        if wanted && src.renew(false) {
             let since = Instant::now();
             locked(&self.kept).push(Kept { src, since });
+            self.close_unwanted();
         }
     }
 
@@ -107,8 +143,10 @@ impl RunSessions {
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
 
-    use super::*;
+    use crate::config::SourceConfig;
+    use crate::pipeline::sessions::{Kept, RunSessions, TRUSTED_FOR, has_to_answer};
     use crate::source::catalog::scripted::ScriptedSource;
 
     /// A source nothing listens at, so only a kept connection opens.
@@ -116,11 +154,22 @@ mod tests {
         crate::plan::test_support::test_plan().source
     }
 
+    /// A source that answers a renewal with `answers` and counts in `asked` the ones that ask the server.
+    fn renewing(answers: bool, asked: &Arc<AtomicUsize>) -> ScriptedSource {
+        let asked = asked.clone();
+        let mut src = ScriptedSource::default();
+        src.renew = Box::new(move |ask| {
+            asked.fetch_add(usize::from(ask), Ordering::SeqCst);
+            answers
+        });
+        src
+    }
+
     /// The sessions of a run and a kept connection that was handed back `ago`.
     fn kept_since(ago: Duration, answers: bool, asked: &Arc<AtomicUsize>) -> RunSessions {
         let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 2);
         sessions.kept.lock().unwrap().push(Kept {
-            src: Box::new(ScriptedSource::default().renewing(answers, asked)),
+            src: Box::new(renewing(answers, asked)),
             since: Instant::now().checked_sub(ago).unwrap(),
         });
         sessions
@@ -133,16 +182,11 @@ mod tests {
         for (answers, opens) in [(true, true), (false, false)] {
             let asked = Arc::default();
             let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 2);
-            sessions.keep(Box::new(
-                ScriptedSource::default().renewing(answers, &asked),
-            ));
+            sessions.keep(Box::new(renewing(answers, &asked)));
             assert_eq!(sessions.open(&cfg).is_ok(), opens);
             assert!(sessions.open(&cfg).is_err(), "nothing is kept any more");
             assert_eq!(asked.load(Ordering::SeqCst), 0);
         }
-        let alone = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 1);
-        alone.keep(Box::new(ScriptedSource::default()));
-        assert!(alone.open(&cfg).is_err(), "no other export can take it");
     }
 
     /// A connection that lay unused has to answer first, and one its server dropped is not handed out.
@@ -183,18 +227,41 @@ mod tests {
         }
     }
 
-    /// An export counts once, a change stream once a table.
+    /// How many connections of `sessions` lie unused.
+    fn unused(sessions: &RunSessions) -> usize {
+        sessions.kept.lock().unwrap().len()
+    }
+
+    /// Once the last export has its two connections, no other lies unused and none is kept any more.
     #[test]
-    fn a_change_stream_counts_every_table() {
-        let config = crate::config::Config::from_yaml(
-            "source:\n  type: mysql\n  url: \"mysql://localhost/test\"\n\
-             exports:\n  - name: one\n    table: orders\n    mode: full\n\
-             \x20   format: parquet\n    destination: {type: local, path: ./a}\n\
-             \x20 - name: cdc\n    mode: cdc\n    tables: [orders, items]\n\
-             \x20   format: parquet\n    cdc: {checkpoint: /tmp/ck}\n\
-             \x20   destination: {type: local, path: ./b}\n",
-        )
-        .unwrap();
-        assert_eq!(tables_of(&config.exports), 3);
+    fn no_connection_lies_unused_once_every_export_has_begun() {
+        let cfg = unreachable_source();
+        let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 2);
+        for _ in 0..4 {
+            sessions.keep(Box::new(ScriptedSource::default()));
+        }
+        sessions.wait_no_more(1);
+        assert!(sessions.open_to_read(&cfg).is_ok());
+        assert_eq!(unused(&sessions), 3, "one export has yet to begin");
+        sessions.wait_no_more(1);
+        assert!(sessions.open(&cfg).is_ok());
+        assert_eq!(unused(&sessions), 2, "its rows are yet to be read");
+        assert!(sessions.open_to_read(&cfg).is_ok());
+        assert_eq!(unused(&sessions), 0);
+        sessions.keep(Box::new(ScriptedSource::default()));
+        assert_eq!(unused(&sessions), 0, "no export can take it");
+    }
+
+    /// The baselines of a change stream wait like exports, and one too many that begins changes nothing.
+    #[test]
+    fn a_baseline_that_waits_keeps_the_connection() {
+        let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 1);
+        sessions.wait_no_more(3);
+        sessions.keep(Box::new(ScriptedSource::default()));
+        assert_eq!(unused(&sessions), 0);
+        sessions.expect(2);
+        sessions.wait_no_more(1);
+        sessions.keep(Box::new(ScriptedSource::default()));
+        assert_eq!(unused(&sessions), 1);
     }
 }

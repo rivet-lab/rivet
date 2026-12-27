@@ -96,7 +96,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("crates/rivet-pipeline/src/pipeline/run.rs::run#1", 216),
     (
         "crates/rivet-pipeline/src/pipeline/run.rs::run_waves#1",
-        164,
+        163,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/validate_manifest.rs::verify_unredacted#1",

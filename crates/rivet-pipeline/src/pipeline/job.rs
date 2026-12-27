@@ -18,7 +18,7 @@ use crate::pipeline::planning;
 use crate::pipeline::refilled;
 use crate::pipeline::run;
 use crate::pipeline::schema_drift;
-use crate::pipeline::sessions::{RunSessions, tables_of};
+use crate::pipeline::sessions::RunSessions;
 use crate::pipeline::stored_progress::AdmittedProgress;
 use crate::pipeline::summary;
 use crate::plan::{DiagnosticLevel, ExtractionStrategy, ResolvedRunPlan, validate_plan};
@@ -540,11 +540,12 @@ impl<'a> MetaConn<'a> {
         self.sessions.engines()
     }
 
-    /// Leave the connection to the next export of the run.
-    fn hand_back(self) {
-        if let Some(src) = self.src {
+    /// The `result` of an export; one that delivered leaves the connection to the next export of the run.
+    fn handed_back(self, result: Result<()>) -> Result<()> {
+        if let (Ok(()), Some(src)) = (&result, self.src) {
             self.sessions.keep(src);
         }
+        result
     }
 
     /// The held connection, if the run has one.
@@ -1720,23 +1721,29 @@ fn run_batch_runner(
 ) -> Result<()> {
     let sessions = meta.sessions;
     match runner_of(plan) {
-        BatchRunner::ChunkedParallelCheckpoint => run_chunked_parallel_checkpoint(
-            config_path,
-            state,
-            plan,
-            summary,
-            chunk_source,
-            meta,
-            progress,
-        ),
-        BatchRunner::ChunkedParallel => chunked::run_chunked_parallel(
-            sessions.engines(),
-            state,
-            plan,
-            summary,
-            chunk_source,
-            meta,
-        ),
+        BatchRunner::ChunkedParallelCheckpoint => {
+            sessions.close_unwanted();
+            run_chunked_parallel_checkpoint(
+                config_path,
+                state,
+                plan,
+                summary,
+                chunk_source,
+                meta,
+                progress,
+            )
+        }
+        BatchRunner::ChunkedParallel => {
+            sessions.close_unwanted();
+            chunked::run_chunked_parallel(
+                sessions.engines(),
+                state,
+                plan,
+                summary,
+                chunk_source,
+                meta,
+            )
+        }
         BatchRunner::Single
         | BatchRunner::ChunkedSequential
         | BatchRunner::ChunkedSequentialCheckpoint
@@ -2002,10 +2009,7 @@ fn execute_resolved_plan(
     ];
     let final_result = resolve_final_result(failed, result, &delivery, gates);
     commit_baselines_of_a_clean_run(state, &mut summary, &final_result);
-    if final_result.is_ok() {
-        meta.hand_back();
-    }
-    (final_result, summary)
+    (meta.handed_back(final_result), summary)
 }
 
 /// Run one export and, when it delivers, record the load spec `rivet load` plans from.
@@ -2017,6 +2021,9 @@ pub(super) fn run_export_job(
     config_dir: &Path,
     opts: &RunOptions<'_>,
 ) -> (Result<()>, RunSummary) {
+    if let Some(sessions) = opts.sessions {
+        sessions.wait_no_more(1);
+    }
     if let Err(e) = load_spec::declared_overrides(config, export).and_then(|overrides| {
         load_spec::refuse_recorded_microseconds(
             opts.engines,
@@ -2195,7 +2202,7 @@ pub fn run_export_job_inner(
     config_dir: &Path,
     opts: &RunOptions<'_>,
 ) -> (Result<()>, RunSummary) {
-    let own = RunSessions::of_run(opts.engines, tables_of([export]));
+    let own = RunSessions::of_run(opts.engines, 0);
     let sessions = opts.sessions.unwrap_or(&own);
     if dispatches_to_cdc_runner(export.mode) {
         if let Some(msg) =
@@ -2243,6 +2250,7 @@ pub fn run_export_job_inner(
             Err(e) => return stop_around_baseline(stream, state, first_run, e),
         };
         let meta = if pending.is_empty() { meta } else { None };
+        sessions.expect(pending.len());
         let outcomes = run_snapshot_legs(
             config_path,
             config,
@@ -2252,7 +2260,9 @@ pub fn run_export_job_inner(
             config_dir,
             opts,
         );
+        let legs_run = outcomes.len();
         let first_run = first_run.and_then(|first| first.unless_a_leg_wrote_parts(&outcomes));
+        sessions.wait_no_more(pending.len().abs_diff(legs_run));
         sessions.close_kept();
         let outcome = cdc_outcome_with_legs(&export.name, outcomes, || {
             let outcome =
@@ -2383,7 +2393,7 @@ pub(crate) fn run_export_job_with_chunk_source(
             record_load_spec: config.is_some_and(|c| c.load.is_some()),
             run: RunTail::default(),
         },
-        MetaConn::open(&RunSessions::of_run(engines, 1), &plan.source),
+        MetaConn::open(&RunSessions::of_run(engines, 0), &plan.source),
     )
 }
 

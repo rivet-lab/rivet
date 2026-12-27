@@ -300,10 +300,8 @@ pub struct ScriptedSource {
     scalar: ScalarFn,
     introspect: Option<IntrospectFn>,
     slot: Option<SlotFn>,
-    /// Whether the source still answers when it is renewed.
-    answers: bool,
-    /// How often a renewal asked it.
-    renewed: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Answers every renewal; told whether the server is to be asked.
+    pub renew: Box<dyn FnMut(bool) -> bool + Send>,
     pressure: Option<PressureFn>,
     harm: Option<HarmFn>,
     unstreamable: Option<RefuseFn>,
@@ -337,8 +335,7 @@ impl Default for ScriptedSource {
             seen_timeouts: Vec::new(),
             seen_limits: None,
             expire_at: None,
-            answers: true,
-            renewed: Default::default(),
+            renew: Box::new(|_| true),
         }
     }
 }
@@ -423,17 +420,6 @@ impl ScriptedSource {
         self
     }
 
-    /// Answer a renewal with `answers`, each counted in `renewed`.
-    pub fn renewing(
-        mut self,
-        answers: bool,
-        renewed: &std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    ) -> Self {
-        self.answers = answers;
-        self.renewed = renewed.clone();
-        self
-    }
-
     /// The server-context JSON the source reports.
     pub fn context(mut self, json: &str) -> Self {
         self.context = Some(json.to_string());
@@ -488,10 +474,7 @@ impl Source for ScriptedSource {
     }
 
     fn renew(&mut self, ask: bool) -> bool {
-        let questions = usize::from(ask);
-        self.renewed
-            .fetch_add(questions, std::sync::atomic::Ordering::SeqCst);
-        self.answers
+        (self.renew)(ask)
     }
 
     fn replication_slot_exists(&mut self, slot: &str) -> Result<bool> {

@@ -12,7 +12,7 @@ use crate::pipeline::split;
 use crate::state::StateStore;
 
 use crate::pipeline::run_set::RunSet;
-use crate::pipeline::sessions::{RunSessions, tables_of};
+use crate::pipeline::sessions::RunSessions;
 use crate::pipeline::summary::RunSummary;
 use crate::pipeline::{aggregate, finalize, ipc, job, parallel_children, parent_ui};
 
@@ -35,6 +35,19 @@ pub struct RunOptions<'a> {
     pub(crate) split_quality: Option<&'a crate::pipeline::quality_readback::SplitQuality>,
     /// The source connections the exports of the run share; `None` gives each export its own.
     pub(crate) sessions: Option<&'a crate::pipeline::sessions::RunSessions>,
+}
+
+impl<'a> RunOptions<'a> {
+    /// These options with the connections of `sessions` shared by the exports of the run.
+    fn sharing<'s>(self, sessions: &'s RunSessions) -> RunOptions<'s>
+    where
+        'a: 's,
+    {
+        RunOptions {
+            sessions: Some(sessions),
+            ..self
+        }
+    }
 }
 
 impl RunOptions<'_> {
@@ -407,7 +420,7 @@ pub fn run(
         exports.len(),
         multi_export_concurrent(),
     );
-    let sessions = RunSessions::of_run(engines, tables_of(exports.iter().copied()));
+    let sessions = RunSessions::of_run(engines, exports.len());
     let opts = RunOptions {
         validate,
         reconcile,
@@ -505,11 +518,9 @@ pub fn run(
             crate::workers::effective_pool(None, exports.len())
         );
 
-        if let Err(e) = StateStore::open(config_path) {
-            return Err(
-                e.context("state: failed to initialize state DB before spawning export threads")
-            );
-        }
+        StateStore::open(config_path).map_err(|e| {
+            e.context("state: failed to initialize state DB before spawning export threads")
+        })?;
         let n_cards = exports.len();
         let card_ui = CardUi::start(name_floor, n_cards);
 
@@ -642,11 +653,8 @@ pub(crate) fn run_waves(
         log::warn!("apply: config '{config_path}' defines no exports");
         return Ok(());
     }
-    let sessions = RunSessions::of_run(engines, tables_of(&runnable));
-    let opts = RunOptions {
-        sessions: Some(&sessions),
-        ..opts
-    };
+    let sessions = RunSessions::of_run(engines, runnable.len());
+    let opts = opts.sharing(&sessions);
 
     let _render_flags = RenderFlags::set(compact_cards(false, total, parallel), None);
 
@@ -679,6 +687,7 @@ pub(crate) fn run_waves(
             .copied()
             .filter(|e| finalize::needs_run(&config, e, resume, "apply", &state))
             .collect();
+        sessions.wait_no_more(exports.len().abs_diff(pending.len()));
         if pending.is_empty() {
             continue;
         }
@@ -706,11 +715,7 @@ pub(crate) fn run_waves(
             peak_concurrency =
                 peak_concurrency.max(batches.iter().map(Vec::len).max().unwrap_or(0));
             export_modes.extend(wave_batch_modes(&batches));
-            let wave_name_floor = pending
-                .iter()
-                .map(|e| e.name.chars().count())
-                .max()
-                .unwrap_or(0);
+            let wave_name_floor = longest_name(&pending);
             for batch in &batches {
                 let (result, cf, stderr_dump, reports) =
                     parallel_children::run_exports_as_child_processes(
@@ -1501,11 +1506,7 @@ pub(crate) fn run_pool(
     let queue = pool_queue(&pending, &order);
     let heavy_running = std::sync::atomic::AtomicBool::new(false);
 
-    let name_floor = pending
-        .iter()
-        .map(|e| e.name.chars().count())
-        .max()
-        .unwrap_or(0);
+    let name_floor = longest_name(&pending);
     let (safe_pending, heavy_pending) = pool_safe_heavy_split(&pending);
     let really_concurrent = pool_is_concurrent(m, safe_pending, heavy_pending);
     let _render_flags = RenderFlags::set(false, Some(really_concurrent));
@@ -1514,15 +1515,12 @@ pub(crate) fn run_pool(
     let (run_harm, started_at) = RunHarmBracket::open(engines, &config.source);
     let collected: std::sync::Mutex<Vec<PoolOutcome>> =
         std::sync::Mutex::new(Vec::with_capacity(pending.len()));
-    let sessions = RunSessions::of_run(engines, tables_of(&effective));
+    let sessions = RunSessions::of_run(engines, effective.len());
     let worker = PoolWorker {
         config_path,
         config: &config,
         config_dir: &config_dir,
-        opts: RunOptions {
-            sessions: Some(&sessions),
-            ..opts
-        },
+        opts: opts.sharing(&sessions),
         split_quality: split_quality.as_ref(),
         resume,
         started_at,

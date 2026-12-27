@@ -1301,6 +1301,42 @@ fn source_limit_statements_mongo() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn source_renew_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::Renew)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_renew_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::Renew)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_renew_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::Renew)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_renew_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::Renew)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_renew_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::Renew)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn source_replication_slot_exists_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_source_answers(SourceType::Postgres, SourceMethod::ReplicationSlotExists)
