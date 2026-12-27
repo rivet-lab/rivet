@@ -137,11 +137,12 @@ fn capture_open_forensics(
     summary.server_context_json = src.server_context();
     match crate::plan::type_probe::probe_mappings(
         src,
-        crate::plan::type_probe::ReadAs::by(&plan.strategy),
-        &plan.base_query,
+        crate::plan::type_probe::ReadAs::by(plan),
+        plan.typed_query(),
         &plan.column_overrides,
     ) {
-        Ok(mappings) => {
+        Ok(mut mappings) => {
+            schema_drift::recall_windowed_probe(src, state, plan, &mut mappings);
             if want_key {
                 if let Some(relation) = plan.source_table.as_deref() {
                     summary.open_primary_key = crate::source::catalog::primary_key_of(
@@ -154,7 +155,7 @@ fn capture_open_forensics(
                     crate::plan::type_probe::finer_than_microsecond_of(
                         src,
                         plan.source_table.as_deref(),
-                        &plan.base_query,
+                        plan.typed_query(),
                         &plan.export_name,
                     );
             }
@@ -163,7 +164,7 @@ fn capture_open_forensics(
                 &mut summary.pending_baselines,
                 &summary.export_name,
                 &mappings,
-                schema_drift::BaselineOf::by(&plan.strategy),
+                schema_drift::BaselineOf::by(plan),
             );
             let cols: Vec<crate::state::SchemaColumn> = mappings
                 .iter()

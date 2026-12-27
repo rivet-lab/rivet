@@ -309,6 +309,23 @@ impl StateStore {
             .next())
     }
 
+    /// The fingerprint of the columns the newest successful run of `scope` delivered, past the runs that delivered no row.
+    pub fn last_delivered_schema(&self, scope: RunScope<'_>) -> Result<Option<String>> {
+        let (own, others) = self.drop_other_sources(RunTable::Metrics, scope, 2)?;
+        let mut params = vec![scope.export.into()];
+        params.extend(others);
+        self.query_opt(
+            &format!(
+                "SELECT schema_fingerprint FROM export_metrics \
+                 WHERE export_name = ?1 AND status = 'success' \
+                   AND total_rows > 0 AND schema_fingerprint IS NOT NULL{own} \
+                 ORDER BY id DESC LIMIT 1"
+            ),
+            &params,
+            |r| r.text(0),
+        )
+    }
+
     /// The newest `limit` metric rows of the runs of `scope`, or of every run.
     pub fn get_metrics(
         &self,
@@ -522,6 +539,34 @@ mod tests {
         assert_eq!(metrics[1].bytes_written, 4096);
         assert_eq!(metrics[1].validated, Some(true));
         assert_eq!(metrics[1].schema_changed, Some(false));
+    }
+
+    /// The delivered columns are those of the newest success that wrote a row, of this source alone.
+    #[test]
+    fn the_last_delivered_schema_passes_over_failed_and_empty_runs() {
+        let s = store();
+        let scope = RunScope::new("orders", "pg://a/db");
+        assert_eq!(s.last_delivered_schema(scope).unwrap(), None);
+        let runs = [
+            ("success", 5, Some("xxh3:1")),
+            ("success", 5, Some("xxh3:2")),
+            ("success", 5, None),
+            ("success", 0, Some("xxh3:of-no-columns")),
+            ("failed", 5, Some("xxh3:3")),
+        ];
+        for (i, (status, total_rows, fingerprint)) in runs.into_iter().enumerate() {
+            s.record_metric_full(&MetricRow {
+                export_name: "orders".into(),
+                run_id: format!("r{i}"),
+                status: status.into(),
+                total_rows,
+                schema_fingerprint: fingerprint.map(str::to_string),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        let last = s.last_delivered_schema(scope).unwrap();
+        assert_eq!(last.as_deref(), Some("xxh3:2"));
     }
 
     #[test]
