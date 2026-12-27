@@ -2585,8 +2585,27 @@ fn rights_missing(held: &[String]) -> Vec<&'static str> {
     needed.filter(|n| !held.iter().any(|h| h == n)).collect()
 }
 
-/// Refuse a login that may not mine in the root, where the session is.
+/// A block the server compiles only for a login with a right on each of [`MINED_WITH`], and that ends well only when it holds LOGMINING; it reads and calls none of them.
+fn mining_probe() -> String {
+    let views: Vec<String> = MINED_WITH
+        .iter()
+        .filter(|n| n.starts_with("V_$"))
+        .map(|n| format!("SYS.{n}"))
+        .collect();
+    format!(
+        "DECLARE n NUMBER; BEGIN \
+           SELECT 1 INTO n FROM session_privs WHERE privilege = 'LOGMINING'; \
+           IF FALSE THEN SYS.DBMS_LOGMNR.END_LOGMNR; SELECT COUNT(*) INTO n FROM {}; END IF; \
+         END;",
+        views.join(", ")
+    )
+}
+
+/// Refuse a login that may not mine in the root, where the session is; its rights are listed only when the probe fails, because the list costs the server far more.
 fn refuse_an_unreadable_log(conn: &Connection) -> Result<()> {
+    if conn.execute(&mining_probe(), &[]).is_ok() {
+        return Ok(());
+    }
     let named = MINED_WITH.map(|n| format!("'{n}'")).join(", ");
     let held = rows(
         conn,
@@ -2638,6 +2657,16 @@ mod tests {
             let held: Vec<String> = all.iter().filter(|h| *h != gone).cloned().collect();
             assert_eq!(rights_missing(&held), [gone]);
         }
+    }
+
+    /// The probe names every object the capture mines with, so a right that is missing fails it.
+    #[test]
+    fn the_probe_names_every_object_the_capture_mines_with() {
+        let probe = mining_probe();
+        for name in MINED_WITH {
+            assert!(probe.contains(&format!("SYS.{name}")), "{name}: {probe}");
+        }
+        assert!(probe.contains("privilege = 'LOGMINING'"), "{probe}");
     }
 
     fn captured(owner: &str, table: &str, cols: &[&str]) -> Captured {
