@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -134,6 +136,12 @@ def _engine_self_test() -> None:
     finally:
         core._BLESSING.update(saved)
     assert _names(led, "postgres 16:") == ["postgres 16: bring-up", "postgres 16: seed", "postgres 16: golden"], led._splits
+    cloud = Ledger(colour=False)
+    cloud._buf = []
+    with mock.patch.dict(os.environ, {"BQ_ORACLE_PROJECT": "", "RIVET_GATE_STATE_URL": "postgresql://s"}), contextlib.redirect_stdout(io.StringIO()), \
+            mock.patch.object(gate, "bring_up", lambda *a, **k: "postgresql://x"), mock.patch.object(gate, "seed_engine", lambda *a, **k: ""):
+        gate._run_one_version(cloud, argparse.Namespace(keep=True), "postgres", "16 img 5432", cloud=True)
+    assert [(c.scenario, c.store) for c in cloud.cells] == [("blessed:bq", "bigquery"), ("flow:load", "gcs")], cloud.cells
 
 
 def _live_modules_self_test() -> None:

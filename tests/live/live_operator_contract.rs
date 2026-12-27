@@ -3133,9 +3133,9 @@ fn a_continuous_run_ends_over_a_silent_table(open: &Rig, mut elsewhere: impl FnM
     at()
 }
 
-/// A reader that resumes at `position` prints the one change after it.
-fn resumes_with_one_change_at(position: &str, reader: Rig) {
-    std::fs::write(reader.checkpoint(), position).unwrap();
+/// A reader pinned where a continuous run ended prints the one change written after it.
+fn resumes_with_one_change(reader: Rig) {
+    let position = std::fs::read_to_string(reader.checkpoint()).unwrap();
     assert_eq!(reader.cli_cdc_ndjson(true).len(), 1, "after {position}");
 }
 
@@ -3161,7 +3161,6 @@ fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
         both_outputs_drain(&s.rig, &printed, 0);
         s.insert(2);
         both_outputs_drain(&s.rig, &printed, 1);
-        let moved_to = std::cell::OnceCell::new();
         let next = std::cell::RefCell::new(&mut s);
         rs.roll_the_oplog(&|| {
             both_outputs_drain(&next.borrow().rig, &printed, 0);
@@ -3172,10 +3171,10 @@ fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
                 tick += 1;
                 other.append_int_id("oc_busy", tick, 1);
             });
+            resumed.pin_checkpoint_here(&at);
             next.borrow_mut().insert(4);
-            moved_to.set(at).unwrap();
         });
-        resumes_with_one_change_at(moved_to.get().unwrap(), resumed);
+        resumes_with_one_change(resumed);
         both_outputs_drain(&s.rig, &printed, 1);
     }
     s.update(1);
@@ -3276,21 +3275,21 @@ fn mysql_binlogs_purged_past_the_checkpoint(after_a_changes_run: bool) {
         drain(0);
         write(&mut p, &mut r, 2);
         drain(1);
-        let mut moved_to = String::new();
+        let resumed = Rig::mysql_cdc(&table).source_url(REPLICA_RIVET);
         purge(&mut r, &mut |r| {
             drain(0);
             let mut other = mysql::Conn::new(REPLICA_PRIMARY).unwrap();
             let mut tick = 0;
-            moved_to = a_continuous_run_ends_over_a_silent_table(&open, || {
+            let at = a_continuous_run_ends_over_a_silent_table(&open, || {
                 tick += 1;
                 other
                     .query_drop(format!("REPLACE INTO {} VALUES (1, {tick})", tables[1].0))
                     .unwrap();
             });
+            resumed.pin_checkpoint_here(&at);
             write(&mut p, r, 4);
         });
-        let resumed = Rig::mysql_cdc(&table).source_url(REPLICA_RIVET);
-        resumes_with_one_change_at(&moved_to, resumed);
+        resumes_with_one_change(resumed);
         drain(1);
     }
     write(&mut p, &mut r, 3);

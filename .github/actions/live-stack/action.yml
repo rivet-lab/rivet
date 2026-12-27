@@ -48,8 +48,10 @@ runs:
     - name: Seed heavy fixture (content_items)
       if: ${{ inputs.stack != 'none' }}
       shell: bash
+      env:
+        TIER: ${{ inputs.stack == 'replicas' && 'release' || 'standard' }}
       run: |
-        uv run --frozen python -m dev.pytools.seed_fixture --source postgres --tier standard --yes
+        uv run --frozen python -m dev.pytools.seed_fixture --source postgres --tier "$TIER" --yes
         PGPASSWORD=rivet psql -h localhost -U rivet -d rivet -c ANALYZE
 
     - name: Independent row-hash oracle deps

@@ -1362,6 +1362,17 @@ def sc_load_pool(led: Ledger, engine: str, tag: str, url: str) -> None:
     )
 
 
+def run_cloud_scenarios(led: Ledger, engine: str, tag: str, url: str) -> None:
+    """The scenarios of one engine×version that read a real bucket from BigQuery; one table each, the cost is the round-trip."""
+    from . import blessed_flow, blessed_path
+
+    state_url = os.environ.get("RIVET_GATE_STATE_URL", "") or os.environ.get("RIVET_CDC_STATE_URL", "")
+    with led.span(f"{engine}: bigquery cycle"):
+        blessed_path.sc_bq_cycle(led, engine, tag, url, blessed_path.GOLDEN_TABLES[0])
+    with led.span(f"{engine}: blessed flow load"):
+        blessed_flow.sc_blessed_flow_load(led, engine, tag, url, state_url)
+
+
 def run_scenarios(led: Ledger, engine: str, tag: str, url: str) -> None:
     """Every batch scenario for one engine×version, in the gate's order."""
     if engine == "oracle":
@@ -1796,7 +1807,7 @@ def verify_live_only_coverage(led: Ledger) -> None:
     skip_log.write_text("")
     with led.split("live-only coverage llvm-cov battery"):
         build = run(
-            [*OFFLINE_ENV, "cargo", "llvm-cov", "nextest", "--no-fail-fast", "--lcov", "--output-path", str(lcov)],
+            [*OFFLINE_ENV, "cargo", "llvm-cov", "nextest", "--workspace", "--no-fail-fast", "--lcov", "--output-path", str(lcov)],
             env={"RIVET_SKIP_LOG": str(skip_log)},
             timeout=NO_TIMEOUT,
         )
@@ -1836,8 +1847,8 @@ def verify_live_only_coverage(led: Ledger) -> None:
     else:
         _failed(
             led, "infra", "live-only", "coverage", "-",
-            "live-only exclusion CONTRADICTED by measured offline coverage:\n" + verdict.out,
-            _first_match(verdict.out, r"CONTRADICTED"),
+            "live-only exclusion not held by measured offline coverage:\n" + verdict.out,
+            _first_match(verdict.out, r"(UNRESOLVED|CONTRADICTED)[^:]*: [1-9]"),
         )
 
 

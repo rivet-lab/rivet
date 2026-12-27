@@ -60,6 +60,7 @@ STAGE_HALF: dict[str, str] = {
     "cdc schema drift": HOSTED,
     "concurrent writers": DEVBOX,
     "engine matrix": HOSTED,
+    "engine matrix cloud": DEVBOX,
     "cloud legs": DEVBOX,
     "no silent null load cloud": DEVBOX,
     "bigquery golden": DEVBOX,

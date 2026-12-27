@@ -43,10 +43,6 @@ const ACCEPTED_RED: &[(&str, &str)] = &[
         R_CODES,
     ),
     (
-        "doctor-run pre[exit=0 code=-] run[exit=1 code=RIVET_SOURCE_COLLECTION_NOT_FOUND]",
-        R_DOCTOR,
-    ),
-    (
         "doctor-run pre[exit=0 code=-] run[exit=1 code=RIVET_SOURCE_COLUMNS_UNREADABLE]",
         R_DOCTOR,
     ),
@@ -64,10 +60,6 @@ const ACCEPTED_RED: &[(&str, &str)] = &[
     ),
     (
         "plan-apply pre[exit=1 code=RIVET_PLAN_SOURCE_UNREADABLE] run[exit=1 code=RIVET_CONFIG_SOURCE_CONNECTION_INVALID]",
-        R_WRAP,
-    ),
-    (
-        "plan-apply pre[exit=1 code=RIVET_PLAN_SOURCE_UNREADABLE] run[exit=1 code=RIVET_SOURCE_COLLECTION_NOT_FOUND]",
         R_WRAP,
     ),
     (

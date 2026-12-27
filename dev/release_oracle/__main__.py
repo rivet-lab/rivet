@@ -2622,6 +2622,7 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
     table.append(replace(cloud, servers=("postgres",)))
     table.append(replace(warehouse("no silent null load cloud", lambda led: property_no_silent_null_load.verify_no_silent_null_load_cloud(led)), servers=nsn))
     if not ns.no_cloud:
+        table.append(Stage("engine matrix cloud", lambda led: engine_loop(led, ns, cloud=True), frozenset({"the gate's engine containers"}), SERIAL))
         # Its own `bq`-tagged containers; handed this module's bring_up/seed_engine so readiness has one definition.
         table.append(Stage("bigquery golden", lambda led: bigquery.run_bigquery_golden(
             led, keep=ns.keep, parallel=ns.engine_parallel, bring_up=bring_up, seed_engine=seed_engine),
@@ -2875,7 +2876,7 @@ def _wanted_versions(spec: str, engine: str) -> set[str] | None:
     return None
 
 
-def _run_one_engine(led: Ledger, ns: argparse.Namespace, engine: str) -> None:
+def _run_one_engine(led: Ledger, ns: argparse.Namespace, engine: str, cloud: bool = False) -> None:
     """One engine's whole leg: every gridded version brought up, seeded, and run
     through the scenarios, then torn down. Takes `led` so a parallel caller can
     hand it a BUFFERED sub-ledger (its output is flushed as one block afterwards)."""
@@ -2913,7 +2914,7 @@ def _run_one_engine(led: Ledger, ns: argparse.Namespace, engine: str) -> None:
     cap = max(1, getattr(ns, "version_parallel", 1))
     if cap == 1 or len(version_lines) <= 1:
         for line in version_lines:
-            _run_one_version(led, ns, engine, line)
+            _run_one_version(led, ns, engine, line, cloud)
         return
     # Versions of one family in parallel: each owns its own container name
     # (engine×tag) and its own port from matrix.yaml, so nothing is shared but the
@@ -2931,11 +2932,11 @@ def _run_one_engine(led: Ledger, ns: argparse.Namespace, engine: str) -> None:
         f"(--version-parallel {cap})"
     )
     run_lanes(led, [(line, _timed(f"{engine} {line.split()[0]}: version-total",
-                                  lambda sub, line=line: _run_one_version(sub, ns, engine, line)))
+                                  lambda sub, line=line: _run_one_version(sub, ns, engine, line, cloud)))
                     for line in version_lines], workers=workers)
 
 
-def _run_one_version(led: Ledger, ns: argparse.Namespace, engine: str, line: str) -> None:
+def _run_one_version(led: Ledger, ns: argparse.Namespace, engine: str, line: str, cloud: bool = False) -> None:
     """One engine×version: brought up, seeded, run through the scenarios, torn down."""
     parts = line.split()
     tag, image, port = parts[0], parts[1], int(parts[2])
@@ -2968,7 +2969,7 @@ def _run_one_version(led: Ledger, ns: argparse.Namespace, engine: str, line: str
         led.failed(engine, tag, "seed", "-", f"{engine}:{tag} seed had errors", err)
         return
     led.ok("seeded")
-    scenarios.run_scenarios(led, engine, tag, url)
+    (scenarios.run_cloud_scenarios if cloud else scenarios.run_scenarios)(led, engine, tag, url)
     if not ns.keep:
         docker("rm", "-fv", engine_container(engine, tag))
 
@@ -2987,7 +2988,8 @@ def run_concurrently(led: Ledger, title: str, stages: list[tuple[str, Callable[[
     run_lanes(led, [(name, _timed(f"{name}: stage-total", fn)) for name, fn in stages])
 
 
-def engine_loop(led: Ledger, ns: argparse.Namespace) -> None:
+def engine_loop(led: Ledger, ns: argparse.Namespace, cloud: bool = False) -> None:
+    """Every engine×version of the grid through its scenarios, or through the ones that read BigQuery when `cloud`."""
     wanted = live_modules.engines_arg(ns.engines)
     engines = [e for e in scenarios.cfg("engines").split() if not wanted or e in wanted]
     cap = max(1, ns.engine_parallel)
@@ -2995,7 +2997,7 @@ def engine_loop(led: Ledger, ns: argparse.Namespace) -> None:
     # Serial (unchanged behaviour) when asked or with nothing to overlap.
     if cap == 1 or len(engines) <= 1:
         for engine in engines:
-            _run_one_engine(led, ns, engine)
+            _run_one_engine(led, ns, engine, cloud)
         return
 
     # Parallel: each engine owns its own containers/ports; the scenarios race on
@@ -3005,10 +3007,10 @@ def engine_loop(led: Ledger, ns: argparse.Namespace) -> None:
     # BUFFERED sub-ledger and its block is flushed IN ENGINE ORDER after the join.
     workers = min(cap, len(engines))
     led.phase(
-        f"Engine matrix — {len(engines)} engines, up to {workers} concurrent "
+        f"Engine matrix{' cloud' if cloud else ''} — {len(engines)} engines, up to {workers} concurrent "
         f"(wall ≈ slowest engine; scenarios race on the shared state backend)"
     )
-    run_lanes(led, [(e, _timed(f"{e}: engine-total", lambda sub, e=e: _run_one_engine(sub, ns, e)))
+    run_lanes(led, [(e, _timed(f"{e}: engine-total", lambda sub, e=e: _run_one_engine(sub, ns, e, cloud)))
                     for e in engines], workers=workers)
 
 

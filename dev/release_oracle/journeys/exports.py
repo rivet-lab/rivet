@@ -249,7 +249,7 @@ def plan_apply(w: Walk) -> None:
     gone, kept = ts[1], {names[0], names[2]}
     w.engine.rename(gone, f"{gone}_away")
     try:
-        absent = "RIVET_PLAN_SOURCE_UNREADABLE" if w.mongo else "RIVET_SOURCE_TABLE_NOT_FOUND"
+        absent = "RIVET_SOURCE_COLLECTION_NOT_FOUND" if w.mongo else "RIVET_SOURCE_TABLE_NOT_FOUND"
         w.cli("plan -c rivet.yaml --format json -o bad.json", want=1, code=absent, why="one table is gone")
         w.cli("plan -c rivet.yaml --format json -o bad.json", want=(1, 2), env={"DATABASE_URL": CLOSED.sub("127.0.0.1:1", w.env["DATABASE_URL"])}, why="the source does not answer")
         w.check("no plan was written", not (w.dir / "bad.json").exists())
