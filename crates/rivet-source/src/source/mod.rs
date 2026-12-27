@@ -13,6 +13,7 @@ pub(crate) mod mysql_wire;
 pub(crate) mod partition_bucket;
 pub(crate) mod preflight;
 pub(crate) mod query;
+pub(crate) mod schema_build;
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) mod statement_truth;
 pub(crate) mod value_checksum;

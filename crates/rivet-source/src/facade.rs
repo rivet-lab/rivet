@@ -111,10 +111,12 @@ pub mod source {
         };
         pub mod density {
             pub use crate::source::init::density::{
-                DensityProbe, EstimateMethod, PROBE_K, PROBE_W, catalog_claim_trusted,
-                estimate_from_windows, key_span, probe_trustworthy, stratified_offsets, window_end,
+                Counts, DensityProbe, EstimateMethod, SmallClaim, estimate,
             };
         }
+    }
+    pub mod schema_build {
+        pub use crate::source::schema_build::{SchemaBuild, refuse_an_override_without_builder};
     }
     pub mod interval_iso {
         pub use crate::source::interval_iso::pg_interval_to_iso8601;

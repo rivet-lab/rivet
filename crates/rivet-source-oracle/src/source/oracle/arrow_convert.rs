@@ -18,11 +18,10 @@ use oracledb::{Metadata, OracleIntervalDS, OracleIntervalYM, OracleNumber, Oracl
 use crate::error::Result;
 use crate::source::oracle::Ora;
 use crate::source::oracle::kind::{DRIVER_TYPES, OraKind, label_of, native_label};
+use crate::source::schema_build::{SchemaBuild, refuse_an_override_without_builder};
 use crate::types::decimal::decimal_str_to_scaled_i128;
 use crate::types::kind::CommonKind;
-use crate::types::{
-    ColumnOverrides, RivetType, SourceColumn, TextForm, TypeMapping, build_arrow_field,
-};
+use crate::types::{ColumnOverrides, RivetType, SourceColumn, TextForm, TypeMapping};
 
 /// Warning attached to a bare `NUMBER` column `name` (no declared precision) exported as exact text.
 pub(super) fn bare_number_warning(name: &str) -> String {
@@ -252,46 +251,18 @@ pub(super) fn oracle_schema(
 
 /// The Arrow schema for resolved column mappings.
 fn schema_from_mappings(mappings: Vec<TypeMapping>, overrides: &ColumnOverrides) -> Result<Schema> {
-    let mut fields = Vec::with_capacity(mappings.len());
-    let mut errors = Vec::new();
-    for mapping in mappings {
-        match build_arrow_field(&mapping) {
-            Some(f) => {
-                if let Some(dt) = mapping
-                    .arrow_type
-                    .as_ref()
-                    .filter(|_| overrides.contains_key(&mapping.column_name))
-                {
-                    let built = build_column(&[], 0, &mapping.column_name, dt, None, None, false);
-                    if seeded!("override-without-builder-internal-stop", false, true) {
-                        crate::source::refuse_unbuildable_override(
-                            "oracle",
-                            &mapping.column_name,
-                            &mapping.rivet_type,
-                            built,
-                        )?;
-                    }
-                }
-                fields.push(f)
-            }
-            None => {
-                #[expect(clippy::wildcard_enum_match_arm)]
-                let reason = match &mapping.rivet_type {
-                    RivetType::Unsupported { reason, .. } => reason.clone(),
-                    other => format!("no Arrow type for {other:?}"),
-                };
-                errors.push(format!("  • {}: {reason}", mapping.column_name));
-            }
-        }
+    let mut schema = SchemaBuild::default();
+    for mapping in &mappings {
+        let name = &mapping.column_name;
+        refuse_an_override_without_builder("oracle", mapping, overrides, |dt| {
+            build_column(&[], 0, name, dt, None, None, false)
+        })?;
+        schema.take(mapping, |why| {
+            let other = || format!("no Arrow type for {:?}", mapping.rivet_type);
+            format!("  • {name}: {}", why.map_or_else(other, str::to_owned))
+        });
     }
-    if !errors.is_empty() {
-        return Err(crate::source::unsafe_mapping_refusal(format!(
-            "Oracle export: {} column(s) have no safe type mapping:\n{}",
-            errors.len(),
-            errors.join("\n")
-        )));
-    }
-    Ok(Schema::new(fields))
+    schema.finish(|n| format!("Oracle export: {n} column(s) have no safe type mapping"))
 }
 
 /// An Oracle interval cell as the ISO 8601 duration rivet writes for every engine.
@@ -1219,7 +1190,7 @@ mod tests {
             deliver_number_text(m, kind, p, sc)
         };
         let label = |m: &TypeMapping| {
-            build_arrow_field(m)
+            crate::types::build_arrow_field(m)
                 .unwrap()
                 .metadata()
                 .get("rivet.text_form")
