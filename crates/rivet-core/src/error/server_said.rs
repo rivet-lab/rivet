@@ -35,3 +35,29 @@ pub fn server_said(absent: Option<AbsentObject>, retry: RetryClass, words: &str)
     };
     anyhow::Error::uncoded_of(&SERVER, said)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::retry::{classify_error, transient};
+
+    /// The words, the missing object and the retry advice given to a server's error are read back from it.
+    #[test]
+    fn what_a_server_said_is_read_back_from_the_error() {
+        let e = server_said(
+            Some(AbsentObject::Relation),
+            transient(true, 250),
+            "no such table",
+        )
+        .context("reading");
+        assert_eq!(format!("{e:#}"), "reading: no such table");
+        assert_eq!(
+            crate::error::absent_object(&e),
+            Some(AbsentObject::Relation)
+        );
+        let class = classify_error(&e);
+        assert!(class.is_transient() && class.needs_reconnect());
+        assert_eq!(class.extra_delay_ms(), 250);
+        assert_eq!(RetryClass::Permanent.extra_delay_ms(), 0);
+    }
+}

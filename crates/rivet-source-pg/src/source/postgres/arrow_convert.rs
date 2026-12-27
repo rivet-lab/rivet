@@ -2377,7 +2377,7 @@ mod numeric_cell_tests {
     use crate::connect::postgres::connect_client;
     use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server};
     use crate::source::postgres::arrow_convert;
-    use arrow::array::{Array, Decimal128Array, Decimal256Array};
+    use arrow::array::{Array, Decimal128Array, Decimal256Array, StringArray};
     use postgres::Row;
 
     /// One `numeric` cell as the wire writes it: weight 0, `sign`, `scale` and the base-10000 `digits`.
@@ -2394,10 +2394,15 @@ mod numeric_cell_tests {
 
     /// The rows a server answers with these cells of one `numeric` column named `c`.
     fn rows_of(cells: Vec<Option<Vec<u8>>>) -> Vec<Row> {
+        rows_typed(1700, cells)
+    }
+
+    /// The rows a server answers with these cells of one column named `c` of the type `oid`.
+    fn rows_typed(oid: u32, cells: Vec<Option<Vec<u8>>>) -> Vec<Row> {
         let (url, _queries) = answering_server(Answer::Scripted(vec![Script {
             statement: "SELECT",
             params: vec![],
-            columns: vec![1700],
+            columns: vec![oid],
             rows: cells.into_iter().map(|c| vec![c]).collect(),
         }]));
         let mut client = connect_client(&url, None).unwrap();
@@ -2417,6 +2422,26 @@ mod numeric_cell_tests {
         let wide = wide.as_any().downcast_ref::<Decimal256Array>().unwrap();
         let wide: Vec<_> = wide.iter().map(|v| v.map(|v| v.as_i128())).collect();
         assert_eq!(wide, [Some(125), None, Some(-300)]);
+    }
+
+    /// A JSON, `numeric` or UUID cell read as text is the server's own spelling, and NULL stays NULL.
+    #[test]
+    fn a_cell_read_as_text_keeps_its_spelling_and_null_as_null() {
+        use postgres::types::Type;
+        for (pg_type, sent, text) in [
+            (Type::JSON, Some(b"{\"a\": 1}".to_vec()), "{\"a\": 1}"),
+            (Type::NUMERIC, cell(0, 2, &[1, 2500]), "1.25"),
+            (
+                Type::UUID,
+                Some(vec![0x11; 16]),
+                "11111111-1111-1111-1111-111111111111",
+            ),
+        ] {
+            let rows = rows_typed(pg_type.oid(), vec![sent, None]);
+            let read = arrow_convert::build_pg_text_array(&pg_type, 0, &rows, "c", None).unwrap();
+            let read = read.as_any().downcast_ref::<StringArray>().unwrap();
+            assert_eq!(read.iter().collect::<Vec<_>>(), [Some(text), None]);
+        }
     }
 
     #[test]

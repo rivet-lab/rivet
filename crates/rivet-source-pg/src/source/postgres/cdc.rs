@@ -6026,6 +6026,48 @@ mod tests {
         assert_eq!(stream.retention_warnings(), [own]);
     }
 
+    /// Whether a slot is there is the server's answer; a refused question is an error, also for a slot with a checkpoint.
+    #[test]
+    fn a_slot_is_there_as_the_server_says_and_a_refused_question_is_an_error() {
+        use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server};
+        let asked = |answer| {
+            let (url, _queries) = answering_server(answer);
+            crate::connect::postgres::connect_client(&url, None).unwrap()
+        };
+        for there in [true, false] {
+            let mut client = asked(Answer::Scripted(vec![Script {
+                statement: "FROM pg_replication_slots",
+                params: vec![19],
+                columns: vec![16],
+                rows: vec![vec![Some(vec![u8::from(there)])]],
+            }]));
+            assert_eq!(slot_exists_on(&mut client, "s").unwrap(), there);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let checkpoint = dir.path().join("cp.json");
+        std::fs::write(&checkpoint, r#"{"lsn":"0/10"}"#).unwrap();
+        let mut client = asked(Answer::Error("42501"));
+        let exists = slot_exists_on(&mut client, "s").map(drop);
+        let opened = open_verdict_of(&mut client, "s", Some(&checkpoint)).map(drop);
+        for refused in [exists, opened] {
+            crate::error::assert_coded(&refused.unwrap_err(), "RIVET_SOURCE_QUERY_FAILED", 1);
+        }
+    }
+
+    /// A slot on a server that does not answer is not reported as dropped.
+    #[test]
+    fn a_slot_is_not_dropped_on_a_server_that_does_not_answer() {
+        let url = format!(
+            "postgresql://u@127.0.0.1:{}/d",
+            crate::test_stub::CLOSED_PORT
+        );
+        crate::error::assert_coded(
+            &drop_slot(&url, "s", None).unwrap_err(),
+            "RIVET_SOURCE_CONNECT_FAILED",
+            2,
+        );
+    }
+
     /// A Postgres stream names no resolved identity and no drained frontier.
     #[test]
     fn a_pg_stream_answers_no_resolved_identity_or_drained_frontier() {

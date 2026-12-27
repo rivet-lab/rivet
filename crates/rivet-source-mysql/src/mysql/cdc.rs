@@ -5590,6 +5590,27 @@ mod tests {
         }
     }
 
+    /// The clock and the case rule are the server's own words, and a refused question is an error under a code.
+    #[test]
+    fn the_clock_and_the_case_rule_are_what_the_server_says() {
+        use crate::mysql::fake_server::scripted;
+        let conn = |url: String| crate::mysql::dial_conn(&url, None).unwrap();
+        let utc = |url| MysqlChangeStream::keeps_utc(&mut conn(url));
+        let folds = |url| MysqlChangeStream::folds_names_on(&mut conn(url));
+        assert!(utc(scripted(&[("system_time_zone", Ok(&["SYSTEM", "UTC"]))])).unwrap());
+        assert!(!utc(scripted(&[("system_time_zone", Ok(&["CET", "UTC"]))])).unwrap());
+        assert!(folds(scripted(&[("lower_case_table_names", Ok(&["1"]))])).unwrap());
+        assert!(!folds(scripted(&[("lower_case_table_names", Ok(&["0"]))])).unwrap());
+        let clock = utc(scripted(&[("system_time_zone", Err(PRIVILEGE_MISSING))]));
+        let case = folds(scripted(&[(
+            "lower_case_table_names",
+            Err(PRIVILEGE_MISSING),
+        )]));
+        for refused in [clock, case] {
+            crate::error::assert_coded(&refused.unwrap_err(), "RIVET_SOURCE_QUERY_FAILED", 1);
+        }
+    }
+
     /// The connection's own database is the server's answer, empty for a URL without one.
     #[test]
     fn the_own_database_is_what_the_server_says() {
