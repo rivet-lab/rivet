@@ -2,6 +2,7 @@
 
 use arrow::record_batch::RecordBatch;
 
+use crate::pipeline::sink::value_ceiling::value_lengths;
 use crate::plan::FormatType;
 
 /// The per-column facts of the rows written.
@@ -34,37 +35,12 @@ impl ColumnEvidence {
 
     /// Update the running per-column max byte length for string/binary columns.
     pub(super) fn track_shape(&mut self, batch: &RecordBatch) {
-        use arrow::array::{BinaryArray, LargeBinaryArray, LargeStringArray, StringArray};
-        use arrow::datatypes::DataType;
-
         let schema = batch.schema();
         for (idx, field) in schema.fields().iter().enumerate() {
             let col = batch.column(idx);
-            #[expect(clippy::wildcard_enum_match_arm)]
-            let batch_max: Option<u64> = match field.data_type() {
-                #[expect(clippy::as_conversions)]
-                DataType::Utf8 => col
-                    .as_any()
-                    .downcast_ref::<StringArray>()
-                    .and_then(|a| a.iter().flatten().map(|s| s.len() as u64).max()),
-                #[expect(clippy::as_conversions)]
-                DataType::LargeUtf8 => col
-                    .as_any()
-                    .downcast_ref::<LargeStringArray>()
-                    .and_then(|a| a.iter().flatten().map(|s| s.len() as u64).max()),
-                #[expect(clippy::as_conversions)]
-                DataType::Binary => col
-                    .as_any()
-                    .downcast_ref::<BinaryArray>()
-                    .and_then(|a| a.iter().flatten().map(|b| b.len() as u64).max()),
-                #[expect(clippy::as_conversions)]
-                DataType::LargeBinary => col
-                    .as_any()
-                    .downcast_ref::<LargeBinaryArray>()
-                    .and_then(|a| a.iter().flatten().map(|b| b.len() as u64).max()),
-                _ => None,
-            };
-            if let Some(m) = batch_max {
+            let batch_max = value_lengths(col).max();
+            if let Some(widest) = batch_max {
+                let m = u64::try_from(widest).unwrap_or(u64::MAX);
                 let entry = self.max_bytes.entry(field.name().clone()).or_insert(0);
                 if m > *entry {
                     *entry = m;

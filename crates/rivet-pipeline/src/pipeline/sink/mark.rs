@@ -36,19 +36,15 @@ pub(in crate::pipeline) struct CursorMark {
 impl CursorMark {
     /// The cursor `plan` extracts, with nothing seen yet.
     pub(super) fn of(plan: &ResolvedRunPlan) -> Self {
-        #[expect(clippy::wildcard_enum_match_arm)]
-        let internal = match &plan.strategy {
-            ExtractionStrategy::Incremental(p) if p.mode == IncrementalCursorMode::Coalesce => {
-                Some(IncrementalCursorPlan::RIVET_COALESCE_CURSOR_COL.to_string())
-            }
-            _ => None,
-        };
-        #[expect(clippy::wildcard_enum_match_arm)]
-        let rest = match &plan.strategy {
-            ExtractionStrategy::Keyset(k) => k.key_rest.clone(),
-            _ => Vec::new(),
-        };
         let settle = plan.strategy.incremental_plan();
+        let internal = settle
+            .filter(|p| p.mode == IncrementalCursorMode::Coalesce)
+            .map(|_| IncrementalCursorPlan::RIVET_COALESCE_CURSOR_COL.to_string());
+        let rest = if let ExtractionStrategy::Keyset(k) = &plan.strategy {
+            k.key_rest.clone()
+        } else {
+            Vec::new()
+        };
         Self {
             column: plan.strategy.cursor_extract_column().map(str::to_string),
             rest,
