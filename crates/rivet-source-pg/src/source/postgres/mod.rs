@@ -54,6 +54,20 @@ use arrow_convert::{
 };
 use from_parse::try_parse_pg_simple_from_regclass_literal;
 
+/// Whether the PostgreSQL server at `source_url` answers that it is in recovery (a standby).
+pub fn pg_in_recovery(source_url: &str, tls: Option<&TlsConfig>) -> bool {
+    let probe = connect_client(source_url, tls).and_then(|mut c| {
+        Ok(c.query_one("SELECT pg_is_in_recovery()", &[])
+            .or_code(&codes::SOURCE_QUERY_FAILED)?
+            .get::<_, bool>(0))
+    });
+    seeded!(
+        "init-bounds-a-drain-on-a-standby",
+        probe.is_err(),
+        probe.unwrap_or(false)
+    )
+}
+
 /// The catalog read of the primary key of `table` as one `chr(31)`-joined cell, in key order.
 pub(crate) fn primary_key_sql(table: TableName<'_>) -> String {
     format!(
@@ -1223,6 +1237,15 @@ mod tests {
     };
     use crate::source::Source as _;
     use crate::source::postgres;
+
+    /// A server that does not answer is not a standby.
+    #[test]
+    fn a_server_that_does_not_answer_is_not_in_recovery() {
+        assert!(!crate::source::postgres::pg_in_recovery(
+            "postgresql://rivet:rivet@127.0.0.1:1/rivet",
+            None
+        ));
+    }
 
     /// What `read` returns from a server that refuses every prepared statement with `sqlstate`, and what it was sent after the dial.
     fn refused<T>(

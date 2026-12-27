@@ -669,7 +669,7 @@ exclude_re = [
     # slot_postgres, RED against the stub (2026-10-08: "cycle 1 ended with no RIVET_* code
     # (exit 1), expected [RIVET_SOURCE_CDC_PREREQUISITE]").
     "replace PgChangeStream::refuse_unmet_prerequisites_on -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
-    # `pg_in_recovery` (init/mod.rs) asks a live PostgreSQL server `pg_is_in_recovery()`;
+    # `pg_in_recovery` (rivet-source-pg) asks a live PostgreSQL server `pg_is_in_recovery()`;
     # what the answer changes is `yaml_scaffold::for_source` (unit-tested). `-> true` dies
     # offline (a server that does not answer is not a standby); `-> false` needs a standby.
     # Live: live_operator_contract::the_config_init_writes_runs_cdc_on_a_standby_postgres,

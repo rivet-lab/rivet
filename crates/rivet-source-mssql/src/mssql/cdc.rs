@@ -24,10 +24,14 @@ use crate::source::cdc::checkpoint_identity::IdentityVerdict;
 use crate::source::cdc::tx_buffer::Committed;
 use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
-    ChangeEvent, ChangeOp, ChangeStream, DrainMode, MSSQL_CDC_HINT, Position, with_setup_hint,
+    ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, with_setup_hint,
 };
+use crate::source::engine_interface::UnresolvedCapture;
 use crate::source::require_tls_or_loopback;
 use crate::types::hex_bytes;
+
+/// What a SQL Server change stream asks of the server and the login, put before a start-up error rivet did not raise itself.
+pub(crate) const MSSQL_CDC_HINT: &str = "if this is a permissions/setup error: SQL Server CDC must be enabled on the table (sys.sp_cdc_enable_table) with SQL Server Agent running, and the reader needs SELECT on the cdc schema — see the 'SQL Server — CDC change tables' section of docs/reference/cdc.md";
 
 /// How a SQL Server poll batch buffer is named to the operator.
 pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
@@ -272,9 +276,8 @@ const GATE_PASSED_SQL: &str = "SELECT CASE \
 
 /// Refuse a login the server answers nothing about capture instance `ci`: without SELECT on the cdc schema, or outside the gating role.
 fn refuse_an_unreadable_log(Session { rt, client }: &mut Session, ci: &str) -> Result<()> {
-    let refused = |said: &str| {
-        crate::source::cdc::log_unreadable("sqlserver", said, crate::source::cdc::MSSQL_CDC_HINT)
-    };
+    let refused =
+        |said: &str| crate::source::cdc::log_unreadable("sqlserver", said, MSSQL_CDC_HINT);
     let asked = rt.block_on(async {
         client
             .query(GATE_PASSED_SQL, &[&ci])
@@ -775,6 +778,28 @@ fn classify_source_object(
              cause (1) it succeeds and destroys a working capture instance along with \
              every change it holds, and under cause (2) it fails with Msg 22931."
         ),
+    }
+}
+
+/// The relation capture instance `ci` emits, from the lookup of its source `object`.
+pub(super) fn emitted_relation(
+    ci: &str,
+    object: Result<Option<(String, String)>>,
+) -> std::result::Result<String, UnresolvedCapture> {
+    match object {
+        Ok(Some((schema, table))) => Ok(format!("{schema}.{table}")),
+        Ok(None) => Err(UnresolvedCapture {
+            why: format!(
+                "capture instance '{ci}' is not in cdc.change_tables (CDC not enabled yet, \
+                 disabled since, or a typo)"
+            ),
+            remedy: "Enable capture on the table (`sys.sp_cdc_enable_table`) or correct \
+                     `capture_instance:`",
+        }),
+        Err(e) => Err(UnresolvedCapture {
+            why: format!("could not read cdc.change_tables for '{ci}': {e:#}"),
+            remedy: "Restore this login's SELECT on the cdc schema",
+        }),
     }
 }
 
@@ -1552,6 +1577,26 @@ fn drained_frontier(exhausted: bool, bound: Option<&str>, from: Option<&str>) ->
     (exhausted && b.len() == f.len() && b > f).then_some(b)
 }
 
+/// The refusal of a delete whose row image holds no value for the legacy LOB columns `cols` (SQL Server `text`, `ntext`, `image`).
+fn lob_delete_refusal(schema: &str, table: &str, cols: &[String]) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_CDC_PREREQUISITE,
+        format!(
+            "sqlserver cdc: {schema}.{table}: a delete carries no value for the legacy column(s) \
+             {}: the change table holds NULL for `text`, `ntext` and `image` on a delete, so the \
+             row cannot be delivered without fabricating those cells as NULL. {LEGACY_LOB_REMEDY}, and \
+             re-baseline: this delete stays in the old capture instance. {}",
+            cols.join(", "),
+            crate::source::cdc::checkpoint_identity::RECOVER
+        ),
+    )
+}
+
+/// How a table leaves the legacy LOB types.
+pub(super) const LEGACY_LOB_REMEDY: &str = "Convert the column(s) to `varchar(max)`, `nvarchar(max)` or \
+     `varbinary(max)`, create a new capture instance over the table (`sp_cdc_enable_table` with a \
+     new `@capture_instance`), point the export's `cdc.capture_instance` at it";
+
 /// Refuse a delete row whose captured columns include `text`, `ntext` or `image`, which the change table holds as NULL on a delete.
 fn refuse_legacy_lob_delete(op: ChangeOp, r: &Row, schema: &str, table: &str) -> Result<()> {
     if op != ChangeOp::Delete || seeded!("cdc-legacy-lob-delete-null", true, false) {
@@ -1566,7 +1611,7 @@ fn refuse_legacy_lob_delete(op: ChangeOp, r: &Row, schema: &str, table: &str) ->
     if cols.is_empty() {
         return Ok(());
     }
-    Err(crate::source::cdc::lob_delete_refusal(schema, table, &cols))
+    Err(lob_delete_refusal(schema, table, &cols))
 }
 
 /// `__$operation` → canonical op.
@@ -1880,6 +1925,34 @@ mod tests {
                 "mssql-batch",
                 "",
             ]
+        );
+    }
+
+    /// A capture instance the catalog names gives its relation; one it does not name and a catalog that cannot be read each give their own remedy.
+    #[test]
+    fn an_unresolved_capture_instance_names_its_reason_and_its_remedy() {
+        let object = Some(("dbo".to_string(), "orders".to_string()));
+        assert_eq!(
+            cdc::emitted_relation("ci", Ok(object)).unwrap(),
+            "dbo.orders"
+        );
+        let absent = cdc::emitted_relation("ci", Ok(None)).unwrap_err();
+        assert_eq!(
+            (absent.why.as_str(), absent.remedy),
+            (
+                "capture instance 'ci' is not in cdc.change_tables (CDC not enabled yet, \
+                 disabled since, or a typo)",
+                "Enable capture on the table (`sys.sp_cdc_enable_table`) or correct \
+                 `capture_instance:`"
+            )
+        );
+        let unread = cdc::emitted_relation("ci", Err(test_anyhow!("denied"))).unwrap_err();
+        assert_eq!(
+            (unread.why.as_str(), unread.remedy),
+            (
+                "could not read cdc.change_tables for 'ci': denied",
+                "Restore this login's SELECT on the cdc schema"
+            )
         );
     }
 
@@ -2681,7 +2754,14 @@ mod identity_tests {
 mod engine_interface_tests {
     use crate::mssql::MssqlEngine;
     use crate::mssql::cdc;
+    use crate::mssql::cdc::MSSQL_CDC_HINT;
     use crate::source::cdc::*;
+
+    /// The setup hint names its docs section and serves the refusal of an unreadable log.
+    #[test]
+    fn the_setup_hint_names_a_docs_section_that_exists() {
+        assert_setup_hint(MSSQL_CDC_HINT);
+    }
 
     #[test]
     fn mssql_cdc_open_names_the_refused_port() {
