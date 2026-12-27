@@ -45,11 +45,6 @@ fix:  ## Fix round (dev/pytools/fix.py): accepted hunt classes to verified PRs, 
 fix-dry:  ## The plan of a fix round (roles, lanes, branches, budgets) without calling claude. ARGS="--hunt target/hunt/<dir> --classes C1,C3"; a --go in ARGS is dropped.
 	python3 -m dev.pytools.fix $(filter-out --go,$(ARGS))
 
-.PHONY: error-sites
-error-sites:  ## Regenerate docs/error-sites.md: the offline battery and the live suite under cargo llvm-cov (needs the stand; about an hour).
-	python3 dev/pytools/error_sites.py measure
-	python3 dev/pytools/error_sites.py report
-
 .PHONY: crate-timing
 crate-timing:  ## Incremental cargo check and cargo test --no-run after a code edit in src/load, median of N runs (ADR-0044 step 1). ARGS="--runs 7 --edit PATH".
 	python3 -m dev.pytools.crate_timing $(ARGS)

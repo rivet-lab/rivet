@@ -221,8 +221,7 @@ Moving a PR to this flow:
 
 The nightly rotation
 (`mutants-nightly`) was removed on 2026-08-17 (see the note in
-`nightly-live.yml`); `docs/mutants-baseline.txt` is kept only as the record of
-the misses it adjudicated and no job reads it.
+`nightly-live.yml`).
 
 ## Config-key composition gate (per PR)
 

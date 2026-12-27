@@ -10083,7 +10083,7 @@ define_scenarios! {
     SabotageDeadOwnerOnAnotherHost => {
         matrix: Sabotage,
         id: "dead_owner_on_another_host",
-        what: "the run lease of a killed range run naming an owner on a host that is gone (Postgres state): the run is refused twice, and waiting the lease out delivers the source",
+        what: "the run lease of a killed range run naming an owner on a host that is gone, and then one in another container under this host name (Postgres state): the run is refused twice, and waiting the lease out delivers the source",
         codes: &[],
         needs: CHUNKED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers", stem: "a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers" }),
