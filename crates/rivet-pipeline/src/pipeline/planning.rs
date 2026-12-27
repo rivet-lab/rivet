@@ -235,6 +235,14 @@ pub struct Probe<'a> {
     pub cut_chunks: bool,
 }
 
+/// The shared source connection, `None` when it failed.
+fn connected(src: &mut Result<Box<dyn Source>>) -> Option<&mut dyn Source> {
+    match src {
+        Ok(s) => Some(s.as_mut()),
+        Err(_) => None,
+    }
+}
+
 /// One batch export, or one baseline leg of a CDC export, planned and then admitted against the shared source connection.
 pub fn plan_and_admit(
     Probe {
@@ -250,10 +258,9 @@ pub fn plan_and_admit(
     params: Option<&BTreeMap<String, String>>,
 ) -> Result<AdmittedExport> {
     let config_dir = crate::pipeline::cdc_job::dir_of(config_path);
-    #[expect(clippy::as_conversions)]
     plan_batch_export(
         engines,
-        src.as_deref_mut().ok().map(|s| s as &mut dyn Source),
+        connected(src),
         config,
         export,
         config_dir,
@@ -264,7 +271,7 @@ pub fn plan_and_admit(
         if export.partition_by.is_none() && seeded!("check-skips-the-partition-token", false, true) {
             refuse_to_seal(&p.plan)?;
         }
-        let src = src.as_deref_mut().ok().map(|s| s as &mut dyn Source);
+        let src = connected(src);
         stored_progress::Rehearsed::of(state, config, &p.plan, src, config_path).map(|r| AdmittedExport {
             planned: p,
             _rehearsed: r,

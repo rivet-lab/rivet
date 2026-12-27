@@ -3,6 +3,7 @@
 use crate::config::capability::EngineCapabilities as _;
 use crate::pipeline::keyset;
 use crate::pipeline::planning;
+use crate::scalar::to_f64;
 use std::path::Path;
 
 use std::collections::BTreeMap;
@@ -493,8 +494,7 @@ pub(crate) fn realize(
                 .find(|(i, _)| i.name == giant)
                 .map(|(i, f)| (i.predicted_secs, Some(f.clone())))
                 .unwrap_or((0.0, None));
-            #[expect(clippy::as_conversions)]
-            let share = giant_secs / realized.max(1) as f64;
+            let share = giant_secs / to_f64(realized.max(1));
             let unit_from = match &giant_from {
                 Some(f) => crate::pipeline::pool::split_unit_from(f, share),
                 None => crate::pipeline::pool::PredictedFrom::SeededSplit(share),

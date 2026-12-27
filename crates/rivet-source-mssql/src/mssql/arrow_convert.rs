@@ -131,7 +131,6 @@ pub(super) fn cell_text(c: &ColumnData<'_>) -> Option<String> {
             date(i64::from(dt.date().days()))?,
             clock(nanos(dt.time()), dt.time().scale())
         ),
-        #[expect(clippy::as_conversions)]
         ColumnData::DateTimeOffset(Some(dto)) => {
             let dt = dto.datetime2();
             let off = i64::from(dto.offset());
@@ -141,7 +140,10 @@ pub(super) fn cell_text(c: &ColumnData<'_>) -> Option<String> {
             format!(
                 "{} {} {}{:02}:{:02}",
                 date(i64::try_from(local.div_euclid(NANOS_PER_DAY)).ok()?)?,
-                clock(local.rem_euclid(NANOS_PER_DAY) as u64, dt.time().scale()),
+                clock(
+                    u64::try_from(local.rem_euclid(NANOS_PER_DAY)).ok()?,
+                    dt.time().scale()
+                ),
                 if off < 0 { '-' } else { '+' },
                 off.abs() / 60,
                 off.abs() % 60
@@ -166,8 +168,7 @@ pub(super) fn cell_text(c: &ColumnData<'_>) -> Option<String> {
 
 /// Render a tiberius `Numeric` (unscaled `value` + `scale`) to exact decimal text.
 pub(super) fn numeric_to_decimal_string(value: i128, scale: u8) -> String {
-    #[expect(clippy::as_conversions)]
-    let scale = scale as usize;
+    let scale = usize::from(scale);
     if scale == 0 {
         return value.to_string();
     }
@@ -683,7 +684,6 @@ fn resolve_decimal(
         | RivetType::List { .. }
         | RivetType::Unsupported { .. } => return rivet,
     };
-    #[expect(clippy::as_conversions)]
     if let Some(&(p, s)) = decimal_hints.and_then(|h| h.get(col_name)) {
         RivetType::Decimal {
             precision: p,
@@ -692,7 +692,7 @@ fn resolve_decimal(
     } else if let Some(s) = data_scale {
         RivetType::Decimal {
             precision: precision.max(s),
-            scale: s as i8,
+            scale: i8::try_from(s).unwrap_or(i8::MAX),
         }
     } else {
         rivet
@@ -917,8 +917,7 @@ fn build_array(
             Arc::new(b.finish())
         }
         DataType::Decimal128(_p, s) => {
-            #[expect(clippy::as_conversions)]
-            let scale = (*s).max(0) as u8;
+            let scale = (*s).max(0).unsigned_abs();
             let mut b = Decimal128Builder::with_capacity(rows.len()).with_data_type(target.clone());
             for (r, row) in rows.iter().enumerate() {
                 match decimal_cell(cell(row, idx), scale, column)
@@ -1271,9 +1270,9 @@ impl crate::source::value_checksum::CellSource for MssqlCellSource<'_> {
     }
     fn decimal128(&self, col: usize, row: usize, scale: i8) -> Option<i128> {
         use bigdecimal::{BigDecimal, RoundingMode, num_bigint::BigInt, num_traits::ToPrimitive};
-        let target_scale = i64::from(scale.max(0));
-        #[expect(clippy::as_conversions)]
-        let int = |v: i128| v.checked_mul(10i128.pow(target_scale as u32));
+        let scale = scale.max(0).unsigned_abs();
+        let target_scale = i64::from(scale);
+        let int = |v: i128| v.checked_mul(10i128.pow(u32::from(scale)));
         match cell(self.rows.get(row)?, col) {
             Some(ColumnData::Numeric(Some(n))) => {
                 BigDecimal::new(BigInt::from(n.value()), i64::from(n.scale()))

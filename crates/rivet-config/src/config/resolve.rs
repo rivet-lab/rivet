@@ -1,3 +1,4 @@
+use crate::scalar::{to_f64, whole_u64};
 /// Replaces `${VAR}` patterns with values from `params` (if provided) or environment variables.
 pub fn resolve_vars(
     input: &str,
@@ -153,8 +154,7 @@ pub(crate) fn parse_file_size(s: &str) -> crate::error::Result<u64> {
             ),
         )
     })?;
-    #[expect(clippy::as_conversions)]
-    let bytes = (value * multiplier as f64) as u64;
+    let bytes = whole_u64(value * to_f64(multiplier));
     if bytes == 0 {
         crate::config_bail!(
             crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
@@ -167,8 +167,7 @@ pub(crate) fn parse_file_size(s: &str) -> crate::error::Result<u64> {
 }
 
 pub fn format_bytes(b: u64) -> String {
-    #[expect(clippy::as_conversions)]
-    let bytes = b as f64;
+    let bytes = to_f64(b);
     if b >= 1_073_741_824 {
         format!("{:.1} GB", bytes / 1_073_741_824.0)
     } else if b >= 1_048_576 {

@@ -1,6 +1,6 @@
 //! Historical refinement for prioritization scoring (Epic I).
 
-use crate::scalar::to_i64;
+use crate::scalar::{to_f64, to_i64};
 use serde::{Deserialize, Serialize};
 
 use crate::state::ExportMetric;
@@ -42,11 +42,10 @@ impl HistorySnapshot {
             "failed" | "error" => Some(LastStatus::Failed),
             _ => None,
         };
-        #[expect(clippy::as_conversions)]
         Self {
             sample_size: n,
-            success_rate: successes as f64 / n as f64,
-            retry_rate: total_retries as f64 / n as f64,
+            success_rate: to_f64(successes) / to_f64(n),
+            retry_rate: to_f64(total_retries) / to_f64(n),
             avg_duration_ms,
             last_status,
         }

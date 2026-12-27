@@ -5,6 +5,7 @@ use crate::config::capability::EngineCapabilities as _;
 use crate::load::TargetLoader;
 use crate::load::plan::{Clustering, Granularity, PartitionForm, PartitionKey, TablePartition};
 use crate::load::renamed::{HeldColumn, RenameControl};
+use crate::scalar::to_usize;
 use crate::types::target::{BqType, FileColumn, TargetColumnSpec, TargetType};
 use anyhow::{Context as _, Result};
 use std::collections::BTreeMap;
@@ -987,8 +988,7 @@ fn compact_summary(row: &[Option<String>]) -> Result<(u64, usize)> {
                 )
             })
     };
-    #[expect(clippy::as_conversions)]
-    Ok((cell(0, "changes_rows")?, cell(1, "merge_jobs")? as usize))
+    Ok((cell(0, "changes_rows")?, to_usize(cell(1, "merge_jobs")?)))
 }
 
 fn is_meta_column(name: &str) -> bool {
@@ -1027,8 +1027,10 @@ fn sanitize_label(s: &str) -> String {
     if mapped == s && mapped.len() <= MAX_LABEL_LEN {
         return mapped;
     }
-    #[expect(clippy::as_conversions)]
-    let digest = format!("{:08x}", xxhash_rust::xxh3::xxh3_64(s.as_bytes()) as u32);
+    let digest = format!(
+        "{:08x}",
+        xxhash_rust::xxh3::xxh3_64(s.as_bytes()) & 0xffff_ffff
+    );
     let mut out: String = mapped
         .chars()
         .take(MAX_LABEL_LEN - 1 - digest.len())

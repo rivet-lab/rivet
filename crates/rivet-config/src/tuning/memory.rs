@@ -1,6 +1,6 @@
 //! Schema-based memory estimation: per-row bytes and a `batch_size` for a memory budget, without a DB connection.
 
-use crate::scalar::count_u64;
+use crate::scalar::{count_u64, to_u64};
 use arrow::datatypes::{DataType, SchemaRef};
 
 /// Estimate average row size in bytes from an Arrow schema.
@@ -47,17 +47,15 @@ pub const DEFAULT_BATCH_TARGET_MB: usize = 64;
 /// Per-worker peak RSS (MB) under adaptive batching, fitted to the sweep in `docs/bench/reports/REPORT_full_vs_parallel.md`.
 pub fn per_worker_rss_mb(avg_row_bytes: i64) -> u64 {
     const FLOOR_MB: u64 = 18;
-    #[expect(clippy::as_conversions)]
-    const CEIL_MB: u64 = 2 * DEFAULT_BATCH_TARGET_MB as u64;
+    let ceiling_mb = 2 * to_u64(DEFAULT_BATCH_TARGET_MB);
     let b = count_u64(avg_row_bytes);
-    (FLOOR_MB + b * 87 / 4096).clamp(FLOOR_MB, CEIL_MB)
+    (FLOOR_MB + b * 87 / 4096).clamp(FLOOR_MB, ceiling_mb)
 }
 
 /// Predicted peak process RSS (MB) for a chunked export: `16 + parallel * per_worker_rss_mb(width)`.
-#[expect(clippy::as_conversions)]
 pub fn estimate_peak_rss_mb(parallel: usize, avg_row_bytes: i64) -> u64 {
     const PROCESS_BASE_MB: u64 = 16;
-    PROCESS_BASE_MB + parallel as u64 * per_worker_rss_mb(avg_row_bytes)
+    PROCESS_BASE_MB + to_u64(parallel) * per_worker_rss_mb(avg_row_bytes)
 }
 
 #[cfg(test)]

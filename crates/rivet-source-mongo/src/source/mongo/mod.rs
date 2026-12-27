@@ -1,7 +1,7 @@
 //! **Layer: Execution** — MongoDB source engine (document store).
 
 use crate::error::codes;
-use crate::scalar::to_i64;
+use crate::scalar::{to_i64, whole_i64};
 use crate::source::mongo::errors::{MONGO, Mongo as _};
 use anyhow::OrCode as _;
 use std::sync::Arc;
@@ -1132,8 +1132,7 @@ fn nested_i64(doc: &Document, path: &[&str]) -> Option<i64> {
     match cur.get(leaf) {
         Some(Bson::Int64(v)) => Some(*v),
         Some(Bson::Int32(v)) => Some(i64::from(*v)),
-        #[expect(clippy::as_conversions)]
-        Some(Bson::Double(v)) => Some(*v as i64),
+        Some(Bson::Double(v)) => Some(whole_i64(*v)),
         _ => None,
     }
 }

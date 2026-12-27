@@ -1,6 +1,7 @@
 //! MySQL → Arrow conversion machinery — twin of `postgres/arrow_convert.rs`.
 
 use crate::error::codes;
+use crate::scalar::{to_f32, to_f64, to_u32, to_u64};
 use anyhow::OrCode as _;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -343,7 +344,6 @@ pub(super) fn nulled_dates(
         if !matches!(arrow_type, DataType::Date32 | DataType::Timestamp(..)) {
             continue;
         }
-        #[expect(clippy::as_conversions)]
         let n = rows
             .iter()
             .filter(|r| match r.as_ref(col_idx) {
@@ -356,9 +356,9 @@ pub(super) fn nulled_dates(
                 }
                 _ => false,
             })
-            .count() as u64;
+            .count();
         if n > 0 {
-            out.push((schema.field(col_idx).name().clone(), n));
+            out.push((schema.field(col_idx).name().clone(), to_u64(n)));
         }
     }
     out
@@ -568,17 +568,12 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
     fn float32(&self, col: usize, row: usize) -> Option<f32> {
         match self.rows.get(row)?.as_ref(col) {
             Some(Value::Float(v)) => Some(*v),
-            #[expect(clippy::as_conversions)]
-            Some(Value::Double(v)) => Some(*v as f32),
-            Some(Value::Int(v)) if seeded!("mysql-override-unread-value-nulled", false, true) =>
-            {
-                #[expect(clippy::as_conversions)]
-                Some(*v as f32)
+            Some(Value::Double(v)) => Some(to_f32(*v)),
+            Some(Value::Int(v)) if seeded!("mysql-override-unread-value-nulled", false, true) => {
+                Some(to_f32(*v))
             }
-            Some(Value::UInt(v)) if seeded!("mysql-override-unread-value-nulled", false, true) =>
-            {
-                #[expect(clippy::as_conversions)]
-                Some(*v as f32)
+            Some(Value::UInt(v)) if seeded!("mysql-override-unread-value-nulled", false, true) => {
+                Some(to_f32(*v))
             }
             Some(Value::Bytes(bv)) => {
                 bytes_to_str(bv).and_then(crate::types::decimal::decimal_text_to_float)
@@ -590,15 +585,11 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
         match self.rows.get(row)?.as_ref(col) {
             Some(Value::Float(v)) => Some(f64::from(*v)),
             Some(Value::Double(v)) => Some(*v),
-            Some(Value::Int(v)) if seeded!("mysql-override-unread-value-nulled", false, true) =>
-            {
-                #[expect(clippy::as_conversions)]
-                Some(*v as f64)
+            Some(Value::Int(v)) if seeded!("mysql-override-unread-value-nulled", false, true) => {
+                Some(to_f64(*v))
             }
-            Some(Value::UInt(v)) if seeded!("mysql-override-unread-value-nulled", false, true) =>
-            {
-                #[expect(clippy::as_conversions)]
-                Some(*v as f64)
+            Some(Value::UInt(v)) if seeded!("mysql-override-unread-value-nulled", false, true) => {
+                Some(to_f64(*v))
             }
             Some(Value::Bytes(bv)) => {
                 bytes_to_str(bv).and_then(crate::types::decimal::decimal_text_to_float)
@@ -818,8 +809,7 @@ fn parse_time_str_to_micros(s: &str) -> Option<i64> {
     let (hms, us_part) = if let Some((hms, us_str)) = rest.split_once('.') {
         let us_digits = us_str.len().min(6);
         let us = us_str.get(..us_digits)?.parse::<i64>().ok()?;
-        #[expect(clippy::as_conversions)]
-        let scale = 10i64.pow((6 - us_digits) as u32);
+        let scale = 10i64.pow(to_u32(6 - us_digits));
         (hms, us * scale)
     } else {
         (rest, 0i64)
@@ -1069,8 +1059,7 @@ fn build_array(
             for row in rows {
                 match row.as_ref(col_idx) {
                     Some(Value::UInt(v)) => b.append_value(*v),
-                    #[expect(clippy::as_conversions)]
-                    Some(Value::Int(v)) if *v >= 0 => b.append_value(*v as u64),
+                    Some(Value::Int(v)) if *v >= 0 => b.append_value(v.unsigned_abs()),
                     Some(Value::Bytes(bv)) => {
                         b.append_value(uint64_from_bytes(column, bv, is_bit)?)
                     }
@@ -1105,8 +1094,7 @@ fn build_array(
             for row in rows {
                 match row.as_ref(col_idx) {
                     Some(Value::Float(v)) => b.append_value(*v),
-                    #[expect(clippy::as_conversions)]
-                    Some(Value::Double(v)) => b.append_value(*v as f32),
+                    Some(Value::Double(v)) => b.append_value(to_f32(*v)),
                     Some(Value::Int(v))
                         if seeded!("mysql-override-unread-value-nulled", false, true) =>
                     {
@@ -1361,9 +1349,8 @@ fn scale_int_to_i128(v: i128, scale: i8) -> Option<i128> {
     if scale < 0 {
         return None;
     }
-    #[expect(clippy::as_conversions)]
     10i128
-        .checked_pow(scale as u32)
+        .checked_pow(u32::from(scale.unsigned_abs()))
         .and_then(|mult| v.checked_mul(mult))
 }
 

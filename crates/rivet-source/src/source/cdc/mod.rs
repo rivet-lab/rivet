@@ -4,6 +4,7 @@ pub(crate) mod checkpoint_identity;
 mod declared_text;
 pub(crate) mod drain;
 use crate::error::codes;
+use crate::scalar::to_usize;
 use anyhow::OrCode as _;
 pub use declared_text::DeclaredText;
 pub(crate) mod identity;
@@ -749,10 +750,8 @@ impl PeekBound {
     /// Resolve to a positive `upto_nchanges`-style row cap the adapters clamp to their SQL arg width.
     pub fn rows_capped(self) -> usize {
         match self {
-            #[expect(clippy::as_conversions)]
-            PeekBound::Sized(n) => n.clamp(1, i32::MAX as usize),
-            #[expect(clippy::as_conversions)]
-            PeekBound::Unbounded => i32::MAX as usize,
+            PeekBound::Sized(n) => n.clamp(1, to_usize(i32::MAX)),
+            PeekBound::Unbounded => to_usize(i32::MAX),
         }
     }
 }

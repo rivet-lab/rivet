@@ -1,6 +1,6 @@
 //! Data shape drift tracking (Epic 8).
 
-use crate::scalar::{count_u64, to_i64};
+use crate::scalar::{count_u64, to_f64, to_i64};
 use std::collections::BTreeMap;
 
 use crate::error::Result;
@@ -69,17 +69,15 @@ impl StateStore {
         let mut warnings = Vec::new();
 
         for (col, &current_max) in current {
-            #[expect(clippy::as_conversions)]
             if let Some(&stored_max) = stored.get(col)
                 && stored_max > 0
-                && (current_max as f64) > stored_max as f64 * warn_factor
+                && to_f64(current_max) > to_f64(stored_max) * warn_factor
             {
-                #[expect(clippy::as_conversions)]
                 warnings.push(ShapeWarning {
                     column: col.clone(),
                     stored_max_bytes: stored_max,
                     current_max_bytes: current_max,
-                    growth_factor: current_max as f64 / stored_max as f64,
+                    growth_factor: to_f64(current_max) / to_f64(stored_max),
                 });
             }
         }

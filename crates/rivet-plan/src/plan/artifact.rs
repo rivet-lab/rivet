@@ -493,8 +493,7 @@ fn format_number(n: usize) -> String {
         if i > 0 && (bytes.len() - i).is_multiple_of(3) {
             out.push(',');
         }
-        #[expect(clippy::as_conversions)]
-        out.push(b as char);
+        out.push(char::from(b));
     }
     out
 }
@@ -508,8 +507,7 @@ fn format_rows(n: i64) -> String {
         if i > 0 && (bytes.len() - i).is_multiple_of(3) {
             out.push(',');
         }
-        #[expect(clippy::as_conversions)]
-        out.push(b as char);
+        out.push(char::from(b));
     }
     out
 }

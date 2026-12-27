@@ -1,5 +1,6 @@
 //! The machine document of `rivet load` and `rivet compact` (ADR-0039 D3).
 
+use crate::scalar::to_u64;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -126,9 +127,8 @@ impl JobJournal {
     }
 
     /// Record the files and runs the load consumed and the rows it landed.
-    #[expect(clippy::as_conversions)]
     pub(crate) fn consumed(&self, files: usize, runs: usize, landed: u64) {
-        self.journal().consumed = Some((files as u64, runs as u64, landed));
+        self.journal().consumed = Some((to_u64(files), to_u64(runs), landed));
     }
 
     /// Record that the prefix held runs and not one was Success.

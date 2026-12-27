@@ -42,6 +42,7 @@ pub(crate) use rivet_core::facade::gcp_auth;
 pub(crate) use rivet_core::facade::http;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::redact;
+pub(crate) use rivet_core::facade::scalar;
 pub(crate) use rivet_core::facade::secret;
 pub(crate) use rivet_core::facade::test_hook;
 #[cfg(test)]
