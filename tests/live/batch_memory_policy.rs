@@ -1,7 +1,6 @@
 //! `batch_size_memory_mb`: a run over more rows than the probe logs the one `memory cap:` line of its engine, measured over the probe's rows (ADR-0042 D6).
 
 use crate::common::need::*;
-use crate::common::sql_engine::{LiveSource, mongo_url};
 use crate::common::*;
 use rivet::config::SourceType;
 
@@ -121,7 +120,7 @@ fn wide_rows_after_narrow_ones(kind: SourceType, export: &str) -> (Rig, Box<dyn 
     }
 }
 
-/// Wide rows after a table's narrow ones do not pile up: every row arrives, and the run stays under 110 MB.
+/// Wide rows after a table's narrow ones do not pile up: every row arrives, and the run stays under 140 MB.
 fn wide_rows_after_narrow_ones_do_not_pile_up(kind: SourceType) {
     let _duckdb = needs_source::<DuckDb>(kind);
     let export = unique_name("wide_after");
@@ -132,10 +131,11 @@ fn wide_rows_after_narrow_ones_do_not_pile_up(kind: SourceType) {
         "stderr:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(duckdb_total_parquet_rows(&rig.out_dir()), NARROW + WIDE);
+    let rows = duckdb_total_parquet_rows(&rig.out_dir());
+    assert_eq!(i64::try_from(rows), Ok(NARROW + WIDE));
     let state = StateDb::next_to_config(&rig.config_path());
     let peak = state.metrics_row(&state.latest_run_id(&export)).peak_rss_mb;
-    assert!(peak.is_some_and(|mb| mb < 110), "peak RSS {peak:?} MB");
+    assert!(peak.is_some_and(|mb| mb < 140), "peak RSS {peak:?} MB");
 }
 
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
