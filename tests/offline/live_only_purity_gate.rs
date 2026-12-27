@@ -281,20 +281,6 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // inline decisions are graded per-diff by cargo-mutants now — a stronger
     // contract than this ceiling, which existed because they could not be.
     (
-        "crates/rivet-source-mysql/src/mysql/init.rs::density_probe",
-        0,
-        0,
-        1,
-        1,
-    ),
-    (
-        "crates/rivet-source-pg/src/source/postgres/init.rs::density_probe",
-        0,
-        0,
-        1,
-        0,
-    ),
-    (
         "crates/rivet-source-pg/src/source/postgres/mod.rs::pg_run_export",
         0,
         0,
