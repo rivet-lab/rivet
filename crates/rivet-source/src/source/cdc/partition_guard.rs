@@ -405,6 +405,15 @@ mod tests {
     }
 
     #[test]
+    fn a_partition_value_is_shown_as_a_reader_writes_it() {
+        assert_eq!(shown(&RivetValue::Int(-7), false), "-7");
+        assert_eq!(shown(&RivetValue::UInt(7), false), "7");
+        assert_eq!(shown(&RivetValue::Bool(true), false), "Bool(true)");
+        let day = shown(&at("2026-01-02 03:04:05"), false);
+        assert!(day.starts_with("2026-01-02T03:04:05"), "{day}");
+    }
+
+    #[test]
     fn a_change_moves_its_row_only_across_a_partition_boundary() {
         let day = GuardUnit::Time(Granularity::Day);
         let month = GuardUnit::Time(Granularity::Month);

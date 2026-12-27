@@ -795,6 +795,27 @@ mod tests {
         }
     }
 
+    /// A refused `json` over a type that never holds JSON offers no CAST; over any other type it does.
+    #[test]
+    fn a_refused_json_override_names_the_remedy_that_can_work() {
+        let remedy = |native: &str| {
+            let src = unmapped(native);
+            shared_refusal(
+                &UnreadTypes(SourceType::Postgres),
+                "c",
+                native,
+                &src,
+                &RivetType::Json,
+            )
+            .1
+        };
+        assert_eq!(
+            remedy(NEVER_JSON_NATIVE[0]),
+            "Instead: remove the override."
+        );
+        assert!(remedy("xid").contains("CAST the column"));
+    }
+
     #[test]
     fn a_composite_is_never_json_whatever_it_is_named() {
         let pair = RivetType::Unsupported {

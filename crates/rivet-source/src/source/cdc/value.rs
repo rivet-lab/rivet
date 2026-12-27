@@ -1578,6 +1578,19 @@ mod tests {
         );
     }
 
+    /// A finite float is read into both decimal widths; a value that is no number into neither.
+    #[test]
+    fn a_float_is_read_into_both_decimal_widths() {
+        let read = |f| {
+            let v = RivetValue::Float(f);
+            (decimal_to_i128(&v, 2), decimal_to_i256(&v, 2))
+        };
+        let wide = arrow::datatypes::i256::from_i128(150);
+        assert_eq!(read(1.5), (Some(150), Some(wide)));
+        assert_eq!(read(f64::NAN), (None, None));
+        assert_eq!(read(f64::INFINITY), (None, None));
+    }
+
     #[test]
     fn a_float_past_the_f64_exact_range_is_refused_not_a_falsely_exact_decimal() {
         use arrow::datatypes::DataType;

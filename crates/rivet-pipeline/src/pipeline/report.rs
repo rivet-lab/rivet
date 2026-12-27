@@ -703,4 +703,32 @@ mod tests {
         assert!(md("failed").contains("No files were committed before the failure"));
         assert!(!md("success").contains("## Resume"));
     }
+
+    /// The report carries what the run journalled about its schema and its plan, and nothing else.
+    #[test]
+    fn the_report_carries_the_journalled_schema_change_and_plan_warning() {
+        let mut s = fresh_summary("success", 3);
+        assert!(collect_schema_changes(&s).is_empty() && collect_plan_warnings(&s).is_empty());
+        s.journal.record(RunEvent::SchemaChanged {
+            added: vec!["note (text)".into()],
+            removed: vec!["old".into()],
+            type_changed: Vec::new(),
+        });
+        s.journal.record(RunEvent::PlanWarning {
+            rule: "r1".into(),
+            message: "m1".into(),
+        });
+        let changes = collect_schema_changes(&s);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(
+            (&changes[0].added, &changes[0].removed),
+            (&vec!["note (text)".to_string()], &vec!["old".to_string()])
+        );
+        let warnings = collect_plan_warnings(&s);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(
+            (warnings[0].rule.as_str(), warnings[0].message.as_str()),
+            ("r1", "m1")
+        );
+    }
 }
