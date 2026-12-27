@@ -1056,7 +1056,7 @@ seeds:
           - "lib:the_rebaseline_remedy_names_the_steps_the_product_runs"
 
   - name: interrupted-run-continued-by-another-mode
-    class: an unfinished checkpoint run's stored progress (page cursor, anchor) is continued by a run of another mode as if it were a committed high-water
+    class: "an unfinished checkpoint run's stored progress (page cursor, anchor) is continued by a run of another mode as if it were a committed high-water"
     history: "2026-10-06 - a keyset run crashed after page 0, the export was switched to mode: incremental without a reset: exit 0 with _SUCCESS and a manifest of 1900 of 2000 rows (v0.31.0)"
     scope: source
     switch: interrupted-run-continued-by-another-mode
