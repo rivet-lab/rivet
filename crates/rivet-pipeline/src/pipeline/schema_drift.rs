@@ -40,7 +40,7 @@ pub(super) fn check_from_type_mappings(
     src.limit_statements(plan.tuning.probe_limits())?;
     let mappings = match src
         .catalog()
-        .type_mappings(&plan.base_query, &plan.column_overrides)
+        .type_mappings(plan.typed_query(), &plan.column_overrides)
     {
         Ok(m) => m,
         Err(e) => {
@@ -85,7 +85,7 @@ pub(super) fn refuse_open_drift(
     judge_mappings(
         state,
         &plan.export_name,
-        (mappings, BaselineOf::by(&plan.strategy)),
+        (mappings, BaselineOf::by(plan)),
         SchemaDriftPolicy::Fail,
         &mut PendingBaselines::default(),
         summary,
@@ -155,14 +155,15 @@ pub(super) enum BaselineOf {
     Stream,
     /// The rows a batch run wrote.
     Written,
-    /// The column probe of a chunked run, whose types may be those an earlier probe guessed.
+    /// The column probe of a chunked or windowed run, whose types may be those an earlier probe guessed.
     Probed,
 }
 
 impl BaselineOf {
-    /// The baseline of a batch export read by `strategy`.
-    pub(super) fn by(strategy: &crate::plan::ExtractionStrategy) -> Self {
-        match strategy {
+    /// The baseline of the batch run of `plan`.
+    pub(super) fn by(plan: &ResolvedRunPlan) -> Self {
+        match plan.strategy {
+            _ if plan.catalog_query.is_some() => Self::Probed,
             crate::plan::ExtractionStrategy::Chunked(_) => Self::Probed,
             crate::plan::ExtractionStrategy::Snapshot
             | crate::plan::ExtractionStrategy::Incremental(_)
@@ -170,6 +171,47 @@ impl BaselineOf {
             | crate::plan::ExtractionStrategy::TimeWindow { .. } => Self::Written,
         }
     }
+}
+
+/// Name in `mappings` the types an earlier rivet's probe of the wrapped query stored for a windowed `plan`, so that its baseline is not read as a change; a baseline the last delivery had holds no such type.
+pub(super) fn recall_windowed_probe(
+    src: &mut dyn crate::source::Source,
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    mappings: &mut [crate::types::TypeMapping],
+) {
+    if plan.catalog_query.is_none() || seeded!("windowed-probe-not-recalled", true, false) {
+        return;
+    }
+    let stored = match state.get_stored_schema(&plan.export_name) {
+        Ok(Some(stored)) if stored != delivered_columns(mappings) => stored,
+        _ => return,
+    };
+    let guesses = if last_delivered(state, plan, &stored) {
+        Vec::new()
+    } else {
+        src.catalog()
+            .type_mappings(&plan.base_query, &plan.column_overrides)
+            .unwrap_or_default()
+    };
+    for m in mappings {
+        let held = stored.iter().find(|c| c.name == m.column_name);
+        m.once_probed_as = guesses
+            .iter()
+            .filter(|g| g.column_name == m.column_name)
+            .flat_map(|g| [&g.arrow_type, &g.once_probed_as])
+            .flatten()
+            .find(|t| held.is_some_and(|c| c.data_type == format!("{t:?}")))
+            .cloned();
+    }
+}
+
+/// Whether the newest successful run of `plan` delivered the columns `stored`, so that they are no probe's guess.
+fn last_delivered(state: &StateStore, plan: &ResolvedRunPlan, stored: &[SchemaColumn]) -> bool {
+    let source = plan.source.state_key();
+    let scope = crate::state::RunScope::new(&plan.export_name, &source);
+    let delivered = state.last_delivered_schema(scope).ok().flatten();
+    delivered == Some(crate::state::schema_fingerprint(stored))
 }
 
 /// Hold the baseline of `key` with every column now delivered as server text rewritten, so no run reads that as drift.
@@ -511,6 +553,57 @@ mod tests {
         assert_eq!(after(guess, BaselineOf::Written), None);
         assert_eq!(after(real, BaselineOf::Probed), None);
         assert_eq!(after("Decimal128(38, 2)", BaselineOf::Probed), None);
+    }
+
+    /// Over the baseline an earlier probe of the wrapped query left, a windowed plan reads no drift unless the last delivery had those columns; a column retyped since is refused.
+    #[test]
+    fn a_windowed_probe_is_recalled_unless_the_last_delivery_had_its_columns() {
+        use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+        use crate::types::{RivetType, rivet_type_to_arrow};
+        let decimal = |precision, scale| RivetType::Decimal { precision, scale };
+        let typed = || {
+            let mut typed = mapping("c", "numeric", decimal(10, 2));
+            typed.once_probed_as = rivet_type_to_arrow(&RivetType::String);
+            vec![typed]
+        };
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.schema_drift_policy = SchemaDriftPolicy::Fail;
+        plan.base_query = "wrapped".into();
+        let judged = |plan: &ResolvedRunPlan, stored: &str, delivered: Option<&str>| {
+            let st = StateStore::open_in_memory().unwrap();
+            st.store_schema("orders", &[col("c", stored)]).unwrap();
+            st.record_metric_full(&crate::state::MetricRow {
+                export_name: "orders".into(),
+                run_id: "r0".into(),
+                status: delivered.map_or("failed", |_| "success").into(),
+                total_rows: 1,
+                schema_fingerprint: delivered
+                    .map(|t| crate::state::schema_fingerprint(&[col("c", t)])),
+                ..Default::default()
+            })
+            .unwrap();
+            let guess = move |query: &str, _: &crate::types::ColumnOverrides| {
+                assert_eq!(query, "wrapped");
+                let mut guessed = mapping("c", "numeric", RivetType::String);
+                guessed.once_probed_as = rivet_type_to_arrow(&decimal(38, 0));
+                Ok(vec![guessed])
+            };
+            let mut src = ScriptedSource::over(ScriptedCatalog::default().mapping_with(guess));
+            let mut mappings = typed();
+            recall_windowed_probe(&mut src, &st, plan, &mut mappings);
+            let asked = src.catalog.seen_queries.len();
+            let said = refuse_open_drift(&st, plan, &mappings, &mut summary());
+            (said.is_ok(), asked)
+        };
+        let (guess, real) = ("Utf8", "Decimal128(10, 2)");
+        assert_eq!(judged(&plan, guess, None), (false, 0), "no window");
+        plan.catalog_query = Some("SELECT * FROM t".into());
+        assert_eq!(judged(&plan, guess, None), (true, 1));
+        assert_eq!(judged(&plan, guess, Some(real)), (true, 1));
+        assert_eq!(judged(&plan, guess, Some(guess)), (false, 0));
+        assert_eq!(judged(&plan, "Decimal128(38, 0)", None), (true, 1));
+        assert_eq!(judged(&plan, real, None), (true, 0));
+        assert_eq!(judged(&plan, "Decimal128(12, 4)", None), (false, 1));
     }
 
     /// The baseline a refused run left, taken by `migrate_baseline` under `fail`; a typed column and a genuinely retyped one are not.

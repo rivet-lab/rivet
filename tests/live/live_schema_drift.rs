@@ -400,6 +400,173 @@ fn a_join_of_decimals_and_fine_times_reads_no_drift_mssql() {
     }
 }
 
+/// An `(id, amount, d)` table of six rows over two days and no day, `amount` a decimal(10,2), and its drop guard.
+fn decimal_table(e: SqlEngine, tag: &str) -> (String, Box<dyn std::any::Any>) {
+    let (key, date) = if e.folds_upper() {
+        ("NUMBER(18)", "DATE ")
+    } else {
+        (e.int64(), "")
+    };
+    let cols = format!("id {key} PRIMARY KEY, amount {}, d DATE", e.decimal(10, 2));
+    let (table, guard) = e.create(tag, &cols);
+    e.insert_rows(&table, "id, amount, d", 1..=6, |i| match i % 3 {
+        0 => format!("({i}, {i}.25, NULL)"),
+        day => format!("({i}, {i}.25, {date}'2026-01-0{day}')"),
+    });
+    (table, guard)
+}
+
+/// The type an earlier rivet stored for a decimal(10,2) read through a window, where it was not the column's own.
+fn windowed_guess(e: SqlEngine) -> Option<&'static str> {
+    match e {
+        SqlEngine::Pg => Some("Utf8"),
+        SqlEngine::Mssql => Some("Decimal128(38, 2)"),
+        SqlEngine::Mysql => None,
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => None,
+    }
+}
+
+/// Every command passes `rig` under `on_schema_drift: fail`, from its first run on and over the baseline an earlier rivet left for its `units` windows.
+fn an_unchanged_decimal_is_no_drift(
+    e: SqlEngine,
+    rig: &Rig,
+    units: u64,
+    run: &dyn Fn() -> std::process::Output,
+) {
+    let passes = |what: &str, out: std::process::Output| {
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{what}:\n{said}");
+        assert!(!said.contains("type changed"), "{what}:\n{said}");
+    };
+    passes("the first run", run());
+    if let Some(guess) = windowed_guess(e) {
+        let windows =
+            "export_name LIKE '{export}!_!_%' ESCAPE '!' OR export_name LIKE '{export}#%'";
+        rig.edit_state(
+            &format!(
+                "UPDATE export_schema SET columns_json = REPLACE(columns_json, 'Decimal128(10, 2)', '{guess}') \
+                 WHERE columns_json LIKE '%Decimal128(10, 2)%' AND ({windows})"
+            ),
+            units,
+        );
+        rig.edit_state(
+            &format!("UPDATE export_metrics SET status = 'failed' WHERE {windows}"),
+            units,
+        );
+    }
+    for command in ["check", "plan"] {
+        passes(command, rig.cli(&[command]));
+    }
+    passes("a run over the stored baseline", run());
+    passes("a later run", run());
+}
+
+/// A `partition_by` export of an unchanged table reads no drift in any mode, on any command, and the decimal retyped at the source is refused.
+fn a_partitioned_export_of_an_unchanged_table_reads_no_drift(e: SqlEngine) {
+    e.alive();
+    let modes: [(&str, &[&str]); 3] = [
+        ("full", &[]),
+        ("incremental", &["cursor_column: id"]),
+        ("chunked", &["chunk_column: id", "chunk_size: 2"]),
+    ];
+    for (mode, lines) in modes {
+        let (table, _guard) = decimal_table(e, "part_drift");
+        let by = format!("partition_by: {}", if e.folds_upper() { "D" } else { "d" });
+        let lines = [lines, &[by.as_str(), "on_schema_drift: fail"]].concat();
+        let out = tempfile::tempdir().unwrap();
+        let rig = e
+            .staged(e.rig(&table), mode, &lines)
+            .dest_path(out.path().join("{partition}"));
+        an_unchanged_decimal_is_no_drift(e, &rig, 3, &|| rig.cli(&["run"]));
+        e.retype(&table, "amount", &e.decimal(12, 4));
+        for command in ["check", "plan", "run"] {
+            let refused = rig.cli(&[command]);
+            assert_refused(&refused, Refused::by_code("RIVET_RUN_SCHEMA_DRIFT", 4));
+        }
+    }
+}
+
+/// The units of `apply --pool --split` over an unchanged table read no drift, keyset or range.
+fn a_split_export_of_an_unchanged_table_reads_no_drift(e: SqlEngine) {
+    e.alive();
+    for key in ["chunk_by_key: id", "chunk_column: id"] {
+        let (table, _guard) = decimal_table(e, "split_drift");
+        let small = unique_name("split_drift_small");
+        let lines = [
+            key,
+            "chunk_size: 1",
+            "parallel_safe: true",
+            "on_schema_drift: fail",
+            "tuning: { batch_size: 1, throttle_ms: 400 }",
+        ];
+        let rig = e
+            .staged(e.rig(&table), "chunked", &lines)
+            .also_export(&small, &format!("SELECT id FROM {table} WHERE id = 1"))
+            .also_export_line("parallel_safe: true");
+        let config = rig.config_path();
+        let pool = |more: &[&str]| rig.apply_env(&config, &[&["--pool", "2"], more].concat(), &[]);
+        assert!(pool(&[]).status.success(), "fixture: no unsplit run");
+        an_unchanged_decimal_is_no_drift(e, &rig, 2, &|| {
+            let out = pool(&["--split"]);
+            let said = String::from_utf8_lossy(&out.stderr);
+            let unit = format!("{}#1", rig.export_name());
+            assert!(said.contains(&unit), "fixture: no split:\n{said}");
+            out
+        });
+    }
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn a_partitioned_export_of_an_unchanged_table_reads_no_drift_postgres() {
+    a_partitioned_export_of_an_unchanged_table_reads_no_drift(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn a_partitioned_export_of_an_unchanged_table_reads_no_drift_mysql() {
+    a_partitioned_export_of_an_unchanged_table_reads_no_drift(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn a_partitioned_export_of_an_unchanged_table_reads_no_drift_mssql() {
+    a_partitioned_export_of_an_unchanged_table_reads_no_drift(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn a_partitioned_export_of_an_unchanged_table_reads_no_drift_oracle() {
+    a_partitioned_export_of_an_unchanged_table_reads_no_drift(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn a_split_export_of_an_unchanged_table_reads_no_drift_postgres() {
+    a_split_export_of_an_unchanged_table_reads_no_drift(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn a_split_export_of_an_unchanged_table_reads_no_drift_mysql() {
+    a_split_export_of_an_unchanged_table_reads_no_drift(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn a_split_export_of_an_unchanged_table_reads_no_drift_mssql() {
+    a_split_export_of_an_unchanged_table_reads_no_drift(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn a_split_export_of_an_unchanged_table_reads_no_drift_oracle() {
+    a_split_export_of_an_unchanged_table_reads_no_drift(SqlEngine::Oracle);
+}
+
 /// The stored baseline of the rig's export, as the columns it names, read from the state the run used.
 fn stored_baseline_has(rig: &Rig, column: &str) -> bool {
     rig.state_count(&format!(

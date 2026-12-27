@@ -113,7 +113,13 @@ impl ReadAs {
     pub fn of(export: &ExportConfig) -> Self {
         match export.mode {
             ExportMode::Cdc => Self::Stream,
-            ExportMode::Full if export.partition_by.is_none() => Self::Statement,
+            ExportMode::Full
+                if export.partition_by.is_none()
+                    && export.partition_window.is_none()
+                    && export.split.is_none() =>
+            {
+                Self::Statement
+            }
             ExportMode::Full
             | ExportMode::Incremental
             | ExportMode::Chunked
@@ -121,9 +127,10 @@ impl ReadAs {
         }
     }
 
-    /// How a batch run by `strategy` reads its base query.
-    pub fn by(strategy: &crate::plan::ExtractionStrategy) -> Self {
-        match strategy {
+    /// How the batch run of `plan` reads its [`typed_query`](crate::plan::ResolvedRunPlan::typed_query).
+    pub fn by(plan: &crate::plan::ResolvedRunPlan) -> Self {
+        match plan.strategy {
+            _ if plan.catalog_query.is_some() => Self::Derived,
             crate::plan::ExtractionStrategy::Snapshot => Self::Statement,
             crate::plan::ExtractionStrategy::Incremental(_)
             | crate::plan::ExtractionStrategy::Chunked(_)
@@ -419,6 +426,45 @@ fn captured_unit(
 #[cfg(test)]
 mod tests {
     use crate::plan::type_probe;
+
+    /// A window over the query, by `partition_by` or `--split`, makes a full read a derived one, for the export and for its plan, and the plan types the query under it.
+    #[test]
+    fn a_windowed_export_is_typed_by_the_query_under_its_window() {
+        use type_probe::ReadAs;
+        let config = crate::config::Config::from_yaml(
+            "source: { type: postgres, url: \"postgresql://u@127.0.0.1:1/d\" }\nexports:\n  - { name: e, query: \"SELECT 1\", mode: full, format: parquet, destination: { type: local, path: ./out } }\n",
+        )
+        .unwrap();
+        let mut export = config.exports[0].clone();
+        assert_eq!(ReadAs::of(&export), ReadAs::Statement);
+        export.partition_window = Some(crate::config::PartitionSynth {
+            parent: "e".into(),
+            column: "d".into(),
+            range: None,
+        });
+        assert_eq!(ReadAs::of(&export), ReadAs::Derived);
+        export.partition_window = None;
+        export.split = Some(crate::config::SplitSynth {
+            parent: "e".into(),
+            key_column: "id".into(),
+            lo: None,
+            hi: None,
+        });
+        assert_eq!(ReadAs::of(&export), ReadAs::Derived);
+
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.strategy = crate::plan::ExtractionStrategy::Snapshot;
+        plan.base_query = "wrapped".into();
+        assert_eq!(
+            (ReadAs::by(&plan), plan.typed_query()),
+            (ReadAs::Statement, "wrapped")
+        );
+        plan.catalog_query = Some("own".into());
+        assert_eq!(
+            (ReadAs::by(&plan), plan.typed_query()),
+            (ReadAs::Derived, "own")
+        );
+    }
 
     /// The load capture records the key the source's catalog answers for the unit's relation, and none without a relation.
     #[test]

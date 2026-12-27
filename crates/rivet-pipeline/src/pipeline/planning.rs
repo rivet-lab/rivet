@@ -118,10 +118,10 @@ pub(crate) fn admit_columns(
         config_dir,
         params,
     )?;
-    let mappings = match crate::plan::type_probe::probe_mappings(
+    let mut mappings = match crate::plan::type_probe::probe_mappings(
         src,
         crate::plan::type_probe::ReadAs::of(export),
-        &plan.base_query,
+        plan.typed_query(),
         &plan.column_overrides,
     ) {
         Ok(m) => m,
@@ -138,6 +138,9 @@ pub(crate) fn admit_columns(
             };
         }
     };
+    if let Some(state) = state {
+        schema_drift::recall_windowed_probe(src, state, plan, &mut mappings);
+    }
     settle_columns_are_temporal(plan, Some(&mappings))?;
     if let Some(w) = unsettled_cursor_warning(plan, Some(&mappings)) {
         log::warn!("{w}");
