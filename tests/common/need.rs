@@ -2,7 +2,8 @@
 
 use super::stand::readiness::{Down, Readiness};
 use super::stand::{Entry, Stand, StandError, stand};
-use super::stand_lock::{Scope, process_locks};
+pub use super::stand_lock::Scope;
+use super::stand_lock::process_locks;
 use rivet::config::SourceType;
 use std::io::Write;
 use std::marker::PhantomData;
@@ -374,6 +375,14 @@ pub fn needs_stream<N: Needs>(engine: SourceType) -> N::Held {
     needs_streams::<N>(&[engine])
 }
 
+/// [`needs`] of a body that reads both the primary source and the stream source of `engine`, then `N`, in one declaration.
+pub fn needs_source_and_stream<N: Needs>(engine: SourceType) -> N::Held {
+    needs_scoped::<N>(&[
+        (stream_entry(engine), stream_scope(engine)),
+        (source_entry(engine), Scope::ObjectsOnly),
+    ])
+}
+
 /// [`needs`] of a body over the streams of several engines: the stream source of each of `kinds`, then `N`, in one declaration.
 pub fn needs_streams<N: Needs>(kinds: &[SourceType]) -> N::Held {
     let sources: Vec<_> = kinds
@@ -390,7 +399,7 @@ pub fn needs_beside<N: Needs>(sources: &[(&'static str, &'static str)]) -> N::He
 }
 
 /// Declare `sources`, each an entry and the scope its lock is taken in, and `N` as one declaration.
-fn needs_scoped<N: Needs>(sources: &[((&'static str, &'static str), Scope)]) -> N::Held {
+pub fn needs_scoped<N: Needs>(sources: &[((&'static str, &'static str), Scope)]) -> N::Held {
     let (named, scoped): (Vec<_>, Vec<_>) = sources
         .iter()
         .map(|(entry, scope)| (*entry, (entry.1, *scope)))

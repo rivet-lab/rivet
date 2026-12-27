@@ -70,7 +70,7 @@ fn missing_relation_exits_by_its_code(engine: SqlEngine, names: &[&str]) {
     no_gaps(gaps, names.len(), "absent relation names");
 }
 
-/// Every column of `words` that the table does not hold fails the read by `RIVET_SOURCE_QUERY_FAILED` with exit 1 whatever words it holds, under `--strict` too.
+/// Every column of `words` that the table does not hold fails the read by `RIVET_SOURCE_QUERY_FAILED` with exit 1 whatever words it holds, under `--strict` too, and `check`, `doctor` and `plan` say so before it.
 fn missing_column_exits_by_its_code(engine: SqlEngine, words: &[&str]) {
     engine.alive();
     let (table, _guard) = engine.table("sc_col");
@@ -81,8 +81,10 @@ fn missing_column_exits_by_its_code(engine: SqlEngine, words: &[&str]) {
             let rig = engine
                 .rig("sc_col")
                 .query(&format!("SELECT {column} FROM {table}"));
+            let want = Refused::by_code("RIVET_SOURCE_QUERY_FAILED", 1);
+            rig.refused_before_the_run(true, &[], want);
             for out in [rig.run(), rig.run_args(&["--strict"])] {
-                assert_refused(&out, Refused::by_code("RIVET_SOURCE_QUERY_FAILED", 1));
+                assert_refused(&out, want);
             }
         });
     }

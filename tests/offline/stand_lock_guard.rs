@@ -233,9 +233,9 @@ fn an_address_no_local_container_publishes_is_refused() {
             Err(Down::Elsewhere { .. })
         ));
     }
-    drop(listener);
+    let closed = rivet_core::facade::test_stub::CLOSED_PORT;
     assert_eq!(
-        at(Ok(String::new()), "127.0.0.1", port).unwrap(),
+        at(Ok(String::new()), "127.0.0.1", closed).unwrap(),
         entry.container
     );
 }

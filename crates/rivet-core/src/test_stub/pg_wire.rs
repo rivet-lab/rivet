@@ -16,6 +16,8 @@ pub enum Answer {
     Pids(Vec<i32>),
     /// Each statement by the first script whose text it holds.
     Scripted(Vec<Script>),
+    /// The script's description, and a cancel that comes after the statement's start was confirmed: the next command finds an aborted transaction.
+    CancelledAfterBind(Script),
 }
 
 /// The answer to one prepared statement: its parameter and column type oids and its rows of binary cells.
@@ -269,7 +271,8 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
                             error(sqlstate)
                         }
                         Some(
-                            Answer::Rows(..)
+                            Answer::CancelledAfterBind(_)
+                            | Answer::Rows(..)
                             | Answer::Int8(..)
                             | Answer::Slot(..)
                             | Answer::Pids(..),
@@ -311,6 +314,15 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
                     }
                     reply.extend(message(b'T', &body));
                     reply
+                }
+                (b'D', Some(Answer::CancelledAfterBind(script))) => script.described(),
+                (b'B', Some(Answer::CancelledAfterBind(_))) => {
+                    skipping = true;
+                    [message(b'2', b""), error("57014")].concat()
+                }
+                (b'E', Some(Answer::CancelledAfterBind(_))) => {
+                    skipping = true;
+                    error("25P02")
                 }
                 (b'D', Some(Answer::Scripted(scripts))) => picked(scripts, script).described(),
                 (b'E', Some(Answer::Scripted(scripts))) => {

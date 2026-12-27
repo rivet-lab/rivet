@@ -145,14 +145,6 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         2,
         1,
     ),
-    // Excluded 2026-10-01; its transaction-group close moved out to `tx_buffer::close_runs`.
-    (
-        "crates/rivet-source-mssql/src/mssql/cdc.rs::fill",
-        0,
-        0,
-        1,
-        0,
-    ),
     // ── the export RUNNERS ───────────────────────────────────────────────
     // The three big-table runners each own their execution loop, and each loop
     // is dense with pagination/plan arithmetic. These are the ceilings most
@@ -288,20 +280,6 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // 2026-08-29 after its stub proved CAUGHT by the offline battery. Its
     // inline decisions are graded per-diff by cargo-mutants now — a stronger
     // contract than this ceiling, which existed because they could not be.
-    (
-        "crates/rivet-source-mysql/src/mysql/init.rs::density_probe",
-        0,
-        0,
-        1,
-        1,
-    ),
-    (
-        "crates/rivet-source-pg/src/source/postgres/init.rs::density_probe",
-        0,
-        0,
-        1,
-        0,
-    ),
     (
         "crates/rivet-source-pg/src/source/postgres/mod.rs::pg_run_export",
         0,

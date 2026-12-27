@@ -202,6 +202,15 @@ impl ResolvedRunPlan {
         crate::sql::dialect::SqlEngine::try_from(self.source.source_type)
     }
 
+    /// The query whose columns this plan delivers, as it was before a `--split` or `partition_by` window hid its table from the source's catalog.
+    pub fn typed_query(&self) -> &str {
+        seeded!(
+            "windowed-query-typed-as-wrapped",
+            &self.base_query,
+            self.catalog_query.as_deref().unwrap_or(&self.base_query)
+        )
+    }
+
     /// The stream stored progress belongs to: the relation the query's outermost `FROM` names.
     fn stream(&self) -> String {
         crate::sql::outer_from_relation(&self.base_query).unwrap_or_default()

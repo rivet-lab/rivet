@@ -18,6 +18,7 @@ pub(crate) mod pgoutput_stream;
 pub(crate) mod publication;
 pub(crate) mod retyped;
 pub(crate) mod retyped_text;
+pub(crate) mod server_stats;
 pub(crate) mod slot_move;
 pub(crate) mod slot_retention;
 pub(crate) mod slots;
@@ -53,6 +54,20 @@ use arrow_convert::{
     rows_to_record_batch_typed,
 };
 use from_parse::try_parse_pg_simple_from_regclass_literal;
+
+/// Whether the PostgreSQL server at `source_url` answers that it is in recovery (a standby).
+pub fn pg_in_recovery(source_url: &str, tls: Option<&TlsConfig>) -> bool {
+    let probe = connect_client(source_url, tls).and_then(|mut c| {
+        Ok(c.query_one("SELECT pg_is_in_recovery()", &[])
+            .or_code(&codes::SOURCE_QUERY_FAILED)?
+            .get::<_, bool>(0))
+    });
+    seeded!(
+        "init-bounds-a-drain-on-a-standby",
+        probe.is_err(),
+        probe.unwrap_or(false)
+    )
+}
 
 /// The catalog read of the primary key of `table` as one `chr(31)`-joined cell, in key order.
 pub(crate) fn primary_key_sql(table: TableName<'_>) -> String {
@@ -172,11 +187,16 @@ fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>], with_database: bool) 
     (!reads.is_empty()).then(|| format!("SELECT {}", reads.join(" || chr(31) || ")))
 }
 
-/// `e` as the typed statement timeout when the server cancelled a read that ran under `statement_timeout_s`.
+/// `e` as the typed statement timeout when the server cancelled a read that ran under `statement_timeout_s`; the driver drops a cancel that comes after a statement's last awaited answer, and the next statement then meets the aborted transaction.
 fn timed_out(e: anyhow::Error, statement_timeout_s: u64) -> anyhow::Error {
     let cancelled = e
         .downcast_ref::<postgres::Error>()
-        .is_some_and(|e| e.code() == Some(&postgres::error::SqlState::QUERY_CANCELED));
+        .and_then(postgres::Error::code)
+        .is_some_and(|code| {
+            *code == postgres::error::SqlState::QUERY_CANCELED
+                || (!seeded!("pg-cancel-met-as-an-aborted-transaction", true, false)
+                    && *code == postgres::error::SqlState::IN_FAILED_SQL_TRANSACTION)
+        });
     if cancelled && statement_timeout_s > 0 {
         return crate::source::StatementDurationTimeout::postgres(statement_timeout_s).into();
     }
@@ -365,6 +385,15 @@ pub fn type_mappings_on(
         .iter()
         .map(|col| pg_column_mapping(col, column_overrides, hints.as_ref()))
         .collect()
+}
+
+/// The refusal the server gives a read of `query` when it starts, a missing `SELECT` right above all, which describing the statement does not ask; no row is read.
+fn explain_read(client: &mut Client, query: &str) -> Result<()> {
+    let sql = format!("EXPLAIN SELECT * FROM ({query}) AS _rivet_read_probe");
+    prepare_fresh(client, &sql)
+        .and_then(|probe| client.query(&probe, &[]))
+        .map(|_| ())
+        .or_code(&codes::SOURCE_QUERY_FAILED)
 }
 
 /// Whether `column` of `query` may hold NULL.
@@ -875,10 +904,10 @@ impl Catalog for PostgresSource {
 
     fn refuse_read(
         &mut self,
-        _query: &str,
+        query: &str,
         _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
     ) -> Result<()> {
-        Ok(())
+        self.within_limits(|client| explain_read(client, query))
     }
 
     fn native_column_types(&mut self, _table: TableName<'_>) -> Result<Vec<(String, String)>> {
@@ -1258,6 +1287,41 @@ mod tests {
     use crate::source::Source as _;
     use crate::source::postgres;
 
+    /// A read is refused ahead by the server's own answer to `EXPLAIN` over the wrapped query, and passes when it plans.
+    #[test]
+    fn a_read_the_server_refuses_to_start_is_refused_by_explain() {
+        let ask = |answer| {
+            let (url, queries) = answering_server(answer);
+            let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+            let out = postgres::explain_read(&mut client, "SELECT id FROM orders");
+            drop(client);
+            (out, sent(queries))
+        };
+        let (denied, saw) = ask(Answer::Error("42501"));
+        assert_eq!(
+            crate::error::error_code(&denied.unwrap_err()),
+            Some("RIVET_SOURCE_QUERY_FAILED")
+        );
+        assert_eq!(saw.len(), 1, "{saw:?}");
+        assert!(
+            saw[0]
+                .starts_with("EXPLAIN SELECT * FROM (SELECT id FROM orders) AS _rivet_read_probe"),
+            "{saw:?}"
+        );
+        ask(Answer::Rows(1, vec![vec![Some("Seq Scan")]]))
+            .0
+            .unwrap();
+    }
+
+    /// A server that does not answer is not a standby.
+    #[test]
+    fn a_server_that_does_not_answer_is_not_in_recovery() {
+        assert!(!crate::source::postgres::pg_in_recovery(
+            "postgresql://rivet:rivet@127.0.0.1:1/rivet",
+            None
+        ));
+    }
+
     /// What `read` returns from a server that refuses every prepared statement with `sqlstate`, and what it was sent after the dial.
     fn refused<T>(
         sqlstate: &'static str,
@@ -1282,12 +1346,44 @@ mod tests {
         for (sqlstate, seconds, timeout, set) in [
             ("57014", 5, true, "; SET LOCAL statement_timeout = '5s'"),
             ("57014", 0, false, ""),
+            ("25P02", 5, true, "; SET LOCAL statement_timeout = '5s'"),
+            ("25P02", 0, false, ""),
             ("42P01", 5, false, "; SET LOCAL statement_timeout = '5s'"),
         ] {
             let (typed, sent) = refused(sqlstate, |s| s.scalar_within("SELECT 1", seconds));
             assert_eq!(typed, timeout, "{sqlstate} under {seconds} s");
             let begin = format!("{BEGIN_PINNED}{set}; SET LOCAL lock_timeout = '2s'");
             assert_eq!(sent.first(), Some(&begin));
+        }
+    }
+
+    /// A statement the server cancels right after it confirmed the start leaves an aborted transaction: that is the typed timeout under a statement limit, and the server's own error without one.
+    #[test]
+    fn a_read_cancelled_between_its_start_and_its_first_rows_is_a_timeout() {
+        for (seconds, timeout) in [(5, true), (0, false)] {
+            let (url, _queries) = answering_server(Answer::CancelledAfterBind(Script {
+                statement: "SELECT id FROM t",
+                params: vec![],
+                columns: vec![20],
+                rows: vec![],
+            }));
+            let mut client = crate::source::postgres::connect_client(&url, None).unwrap();
+            let cfg = crate::tuning::TuningConfig {
+                statement_timeout_s: Some(seconds),
+                ..Default::default()
+            };
+            let e = postgres::pg_run_export(
+                &mut client,
+                "SELECT id FROM t",
+                &crate::tuning::SourceTuning::from_config(Some(&cfg)),
+                &crate::types::ColumnOverrides::new(),
+                &mut Seen::default(),
+                None,
+            )
+            .map_err(|e| postgres::timed_out(e, seconds))
+            .unwrap_err();
+            let typed = e.is::<crate::source::StatementDurationTimeout>();
+            assert_eq!(typed, timeout, "{seconds} s: {e:#}");
         }
     }
 
