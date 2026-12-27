@@ -96,6 +96,13 @@ pub trait EngineInterface: Sync {
     /// Refuse a stream that cannot go on from the position its last run left, by the code `run` raises; creates and writes nothing.
     fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()>;
 
+    /// What the statements logged after the checkpoint of `at` made of the columns of `table`, in their order; empty for an engine whose catalog numbers its columns or that alters none.
+    fn logged_alters(
+        &self,
+        at: &CdcAnchor<'_>,
+        table: crate::sql::TableName<'_>,
+    ) -> Result<Vec<crate::source::catalog::ColumnAlter>>;
+
     /// Refuse a stream whose unread log or publication tells that a captured table was removed, by the code the run raises; `Ok` where the position or the catalog tells it. Writes nothing.
     fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()>;
 
@@ -389,6 +396,14 @@ impl EngineInterface for ReadsNothing {
         Err(anyhow::Error::uncoded(std::io::Error::other(
             "the test engine reads nothing",
         )))
+    }
+
+    fn logged_alters(
+        &self,
+        _at: &CdcAnchor<'_>,
+        _table: crate::sql::TableName<'_>,
+    ) -> Result<Vec<crate::source::catalog::ColumnAlter>> {
+        Ok(Vec::new())
     }
 
     fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<()> {

@@ -4,17 +4,21 @@ use crate::config::{Config, ExportConfig, SchemaDriftPolicy};
 use crate::error::{Result, codes};
 use crate::manifest::ColumnRename;
 use crate::pipeline::cdc::CaptureMeta;
-use crate::pipeline::cdc_job::{cdc_drift_key, cdc_tables, resolve_grants, snapshot_targets};
+use crate::pipeline::cdc_admission::Stream;
+use crate::pipeline::cdc_job::{
+    at_the_anchor, cdc_drift_key, cdc_tables, resolve_grants, snapshot_targets,
+};
 use crate::pipeline::column_moves::{Moves, same_column};
+use crate::pipeline::column_replay::{Alters, Numbered, numbered};
 use crate::pipeline::schema_drift::{
     BaselineOf, check_from_cdc_mappings, delivered_columns, migrate_baseline,
 };
-use crate::source::catalog::{Catalog, ColumnMark};
+use crate::source::catalog::{Catalog, ColumnAlter, ColumnMark};
+use crate::source::cdc::PriorRun;
 use crate::source::cdc::value::RivetValue;
-use crate::source::engine_interface::Engines;
 use crate::sql::TableName;
 use crate::state::{CatalogMark, PendingBaselines, SchemaColumn, StateStore};
-use crate::types::{ColumnOverrides, TypeMapping};
+use crate::types::{ColumnOverrides, EngineTypes, TypeMapping};
 use anyhow::OrCode as _;
 
 /// What the rows older than the columns of a table now hold, though its log does not say so.
@@ -32,6 +36,9 @@ pub(super) struct Asked<'a> {
     pub relation: &'a str,
     /// The table's `columns:` overrides, whose columns may be older than their first delivery.
     pub overrides: &'a ColumnOverrides,
+    /// The statements that altered the table since the stream last read it.
+    pub alters: Alters<'a>,
+    pub types: &'a dyn EngineTypes,
 }
 
 /// The columns a stream reads a table under, and the ones whose earlier rows hold values nobody can tell it.
@@ -117,8 +124,11 @@ impl Asked<'_> {
         mappings: &[TypeMapping],
     ) -> Result<Settled> {
         let relation = TableName::written(self.relation);
-        let mut columns = marked(delivered_columns(mappings), catalog.column_marks(relation)?);
-        let moves = known.moves_to(&columns);
+        let recorded = known.columns.as_deref().unwrap_or_default();
+        let marks = catalog.column_marks(relation)?;
+        let Numbered { was, marks } = numbered(recorded, marks, self.alters, self.types)?;
+        let mut columns = marked(delivered_columns(mappings), marks);
+        let moves = known.moves_from(&was, &columns);
         for c in &mut columns {
             let before = moves.name_before(&c.name);
             c.fill = before.and_then(|name| known.fill_of(name));
@@ -197,12 +207,12 @@ impl Asked<'_> {
     }
 }
 
-/// `columns`, each with its mark in `marks`.
+/// `columns`, each with its mark in `marks`; one without a number is given its place.
 fn marked(mut columns: Vec<SchemaColumn>, marks: Vec<ColumnMark>) -> Vec<SchemaColumn> {
-    for mark in marks {
+    for (place, mark) in (1..).zip(marks) {
         if let Some(column) = columns.iter_mut().find(|c| c.name == mark.column) {
             column.mark = Some(CatalogMark {
-                number: mark.number,
+                number: mark.number.unwrap_or(place),
                 definition: mark.definition,
                 rows: mark.rows,
             });
@@ -393,10 +403,10 @@ impl Known {
         })
     }
 
-    /// What became of these columns by `now`; nothing when none was recorded.
-    fn moves_to(&self, now: &[SchemaColumn]) -> Moves {
-        let known = self.columns.as_deref();
-        known.map_or_else(Moves::default, |known| Moves::between(known, now))
+    /// What became of these columns, numbered as `was`, by `now`; nothing when none was recorded.
+    fn moves_from(&self, was: &[SchemaColumn], now: &[SchemaColumn]) -> Moves {
+        let known = self.columns.as_ref();
+        known.map_or_else(Moves::default, |_| Moves::between(was, now))
     }
 
     /// The column recorded under `name`.
@@ -468,15 +478,33 @@ impl Ahead {
     }
 }
 
+/// The statements that altered the columns of `relation` after the position `stream` saved.
+pub(super) fn logged_alters(stream: Stream<'_>, relation: &str) -> Result<Vec<ColumnAlter>> {
+    let mut alters = Vec::new();
+    let prior = PriorRun {
+        checkpoint: true,
+        snapshot: true,
+    };
+    at_the_anchor(stream, prior, |engine, at| {
+        alters = engine.logged_alters(at, TableName::written(relation))?;
+        Ok(())
+    })?;
+    Ok(alters)
+}
+
 /// Ask `each` about every captured table of `export` whose baseline is not in `pending`, as the source has it now; about none when no run read one before.
 fn look_ahead(
-    engines: Engines,
-    config: &Config,
-    export: &ExportConfig,
+    stream: Stream<'_>,
     state: &StateStore,
     pending: &[usize],
     mut each: impl FnMut(Ahead) -> Result<()>,
 ) -> Result<()> {
+    let Stream {
+        engines,
+        config,
+        export,
+        ..
+    } = stream;
     let (tables, multi) = cdc_tables(export)?;
     let mut read_before = false;
     for table in &tables {
@@ -516,6 +544,8 @@ fn look_ahead(
             config,
             relation: &target.read,
             overrides: &of_table,
+            alters: &|| logged_alters(stream, &target.read),
+            types: open.types(),
         };
         let settled = asked.settle(resolver.source().catalog(), &known, &mappings)?;
         each(Ahead {
@@ -529,31 +559,24 @@ fn look_ahead(
     Ok(())
 }
 
-/// Refuse what the next run of `export` would, for every table whose baseline is not in `pending`; writes nothing.
+/// Refuse what the next run of `stream` would, for every table whose baseline is not in `pending`; writes nothing.
 pub(super) fn refuse_ahead(
-    engines: Engines,
-    config: &Config,
-    export: &ExportConfig,
+    stream: Stream<'_>,
     state: &StateStore,
     pending: &[usize],
 ) -> Result<()> {
-    let refuse = |t: Ahead| t.refuse(export, state);
+    let refuse = |t: Ahead| t.refuse(stream.export, state);
     seeded!(
         "check-skips-the-stream-drift",
         Ok(()),
-        look_ahead(engines, config, export, state, pending, refuse)
+        look_ahead(stream, state, pending, refuse)
     )
 }
 
-/// Take the columns a run of `export` would refuse as known, their earlier rows left NULL; what was taken, or `None`.
-pub(super) fn accept(
-    engines: Engines,
-    config: &Config,
-    export: &ExportConfig,
-    state: &StateStore,
-) -> Result<Option<String>> {
+/// Take the columns a run of `stream` would refuse as known, their earlier rows left NULL; what was taken, or `None`.
+pub(super) fn accept(stream: Stream<'_>, state: &StateStore) -> Result<Option<String>> {
     let mut taken = Vec::new();
-    look_ahead(engines, config, export, state, &[], |t| {
+    look_ahead(stream, state, &[], |t| {
         let accepted = t.settled.accepted(&t.label);
         if accepted.is_empty() {
             return Ok(());
@@ -607,7 +630,15 @@ mod tests {
     fn a_column_is_new_against_the_stream_then_its_baseline_and_never_against_nothing() {
         let state = StateStore::open_in_memory().unwrap();
         let now = ["id", "b", "c"].map(mapping);
-        let new = |state: &StateStore| known(state, &now).moves_to(&delivered_columns(&now)).added;
+        let new = |state: &StateStore| {
+            let known = known(state, &now);
+            known
+                .moves_from(
+                    known.columns.as_deref().unwrap_or_default(),
+                    &delivered_columns(&now),
+                )
+                .added
+        };
         assert!(new(&state).is_empty());
         let leg = crate::manifest::snapshot_leg_name("e", "t");
         state.store_schema(&leg, &[col("id")]).unwrap();
@@ -644,7 +675,13 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         let ahead = || {
             let engines = crate::pipeline::TEST_ENGINES;
-            refuse_ahead(engines, &config, &config.exports[0], &state, &[])
+            let stream = Stream {
+                engines,
+                config: &config,
+                export: &config.exports[0],
+                config_path: "c.yaml",
+            };
+            refuse_ahead(stream, &state, &[])
         };
         ahead().unwrap();
         let key = cdc_drift_key("e", "t", false);
@@ -703,9 +740,16 @@ mod tests {
             config: &config,
             relation: "s.t",
             overrides,
+            alters: &|| Ok(Vec::new()),
+            types: types(),
         };
         let settled = asked.settle(&mut catalog, &known(state, now), now).unwrap();
         (settled, catalog.filled_reads)
+    }
+
+    /// The types of the test engine, which keeps a value only under the type it has.
+    fn types() -> &'static dyn EngineTypes {
+        (crate::pipeline::TEST_ENGINES.of)(crate::config::SourceType::Mysql).types()
     }
 
     fn streamed(columns: &[&str]) -> StateStore {
@@ -803,7 +847,7 @@ mod tests {
     fn mark((column, number): (&str, i64), definition: &str, rows: &str) -> ColumnMark {
         ColumnMark {
             column: column.into(),
-            number,
+            number: (number != 0).then_some(number),
             definition: definition.into(),
             rows: rows.into(),
         }
@@ -815,6 +859,16 @@ mod tests {
         marks: &[(&str, i64, &str, &str)],
         load: &str,
     ) -> (Known, Settled) {
+        settled_after(state, marks, load, &[])
+    }
+
+    /// [`settled_marks`] where the log since the last run holds `alters`.
+    fn settled_after(
+        state: &StateStore,
+        marks: &[(&str, i64, &str, &str)],
+        load: &str,
+        alters: &[ColumnAlter],
+    ) -> (Known, Settled) {
         let yaml = format!(
             "source: {{type: postgres, url: 'postgresql://h/d'}}\n{load}exports: \
              [{{name: e, table: t, format: parquet, destination: {{type: local, path: /tmp/x}}}}]\n"
@@ -825,6 +879,8 @@ mod tests {
             config: &config,
             relation: "s.t",
             overrides: &ColumnOverrides::new(),
+            alters: &|| Ok(alters.to_vec()),
+            types: types(),
         };
         let mut catalog = ScriptedCatalog::default().marks(marks);
         let known = known(state, &now);
@@ -974,5 +1030,40 @@ mod tests {
         let now = [("id", 1, "1", "a"), ("x", 2, "2", "a")];
         let (_, settled) = settled_marks(&state, &now, "");
         assert_eq!(settled.renamed, [("w".to_string(), "x".to_string())]);
+    }
+
+    /// A source without column numbers: the numbers given by the log are recorded, carry a rename over later runs, and tell a replaced column.
+    #[test]
+    fn a_source_without_column_numbers_is_followed_by_its_log() {
+        let state = streamed(&["id", "w"]);
+        let plain = [("id", 0, "int", "1"), ("w", 0, "text", "1")];
+        let (known, settled) = settled_marks(&state, &plain, "");
+        assert_eq!(said(&settled), None);
+        state
+            .store_schema("e/t", &known.with(&[], settled.columns))
+            .unwrap();
+        let renamed = ColumnAlter {
+            renamed: vec![("w".into(), "x".into())],
+            ..ColumnAlter::default()
+        };
+        let now = [("id", 0, "int", "2"), ("x", 0, "text", "2")];
+        let (_, after) = settled_after(&state, &now, "", &[renamed]);
+        assert_eq!(after.renamed, [("w".to_string(), "x".to_string())]);
+        let replaced = ColumnAlter {
+            dropped: vec!["w".into()],
+            added: vec!["w".into()],
+            ..ColumnAlter::default()
+        };
+        let now = [("id", 0, "int", "2"), ("w", 0, "text", "2")];
+        let (known, after) = settled_after(&state, &now, "", std::slice::from_ref(&replaced));
+        assert!(
+            said(&after)
+                .unwrap()
+                .contains("under a name another column had")
+        );
+        let kept = known.with(&["w".into()], after.columns);
+        state.store_schema("e/t", &kept).unwrap();
+        let (_, again) = settled_after(&state, &now, "", std::slice::from_ref(&replaced));
+        assert_eq!(said(&again), None, "what was accepted stays accepted");
     }
 }

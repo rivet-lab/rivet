@@ -56,6 +56,9 @@ pub trait EngineTypes: Sync {
 
     /// Whether the row a change stream reads for a delete holds no value of a column declared `native`, so the stream stops at the delete.
     fn stops_a_delete(&self, native: &str) -> bool;
+
+    /// Whether the server kept every value as it was when a column declared `from` was altered to `to`; `false` where the engine does not prove it.
+    fn keeps_values(&self, from: &str, to: &str) -> bool;
 }
 
 /// The type facts of an engine whose reader this build or test does not hold: no pair is read.
@@ -121,6 +124,10 @@ impl EngineTypes for UnreadTypes {
 
     fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
         None
+    }
+
+    fn keeps_values(&self, from: &str, to: &str) -> bool {
+        from == to
     }
 
     fn stops_a_delete(&self, _native: &str) -> bool {

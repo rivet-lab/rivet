@@ -5330,6 +5330,14 @@ mod harm_bracket_tests {
             NOTHING.refuse_a_lost_cdc_position(at)
         }
 
+        fn logged_alters(
+            &self,
+            at: &CdcAnchor<'_>,
+            table: crate::sql::TableName<'_>,
+        ) -> crate::error::Result<Vec<crate::source::catalog::ColumnAlter>> {
+            NOTHING.logged_alters(at, table)
+        }
+
         fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> crate::error::Result<()> {
             NOTHING.refuse_a_removed_cdc_table(at)
         }

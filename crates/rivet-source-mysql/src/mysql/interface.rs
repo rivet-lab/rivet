@@ -105,6 +105,14 @@ impl EngineInterface for MysqlEngine {
         })
     }
 
+    fn logged_alters(
+        &self,
+        at: &CdcAnchor<'_>,
+        table: crate::sql::TableName<'_>,
+    ) -> Result<Vec<crate::source::catalog::ColumnAlter>> {
+        crate::mysql::column_alters::logged(at, table)
+    }
+
     fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()> {
         at.checkpoint.map_or(Ok(()), |ckpt| {
             cdc::MysqlChangeStream::refuse_a_removed_capture(at.url, at.tls, ckpt, at.tables)

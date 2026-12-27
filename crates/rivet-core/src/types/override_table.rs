@@ -595,6 +595,10 @@ mod tests {
             None
         }
 
+        fn keeps_values(&self, from: &str, to: &str) -> bool {
+            from == to
+        }
+
         fn stops_a_delete(&self, _native: &str) -> bool {
             false
         }
@@ -664,6 +668,10 @@ mod tests {
 
         fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
             None
+        }
+
+        fn keeps_values(&self, from: &str, to: &str) -> bool {
+            from == to
         }
 
         fn stops_a_delete(&self, _native: &str) -> bool {

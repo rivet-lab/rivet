@@ -84,6 +84,10 @@ impl EngineTypes for MssqlEngine {
         None
     }
 
+    fn keeps_values(&self, from: &str, to: &str) -> bool {
+        from == to
+    }
+
     fn stops_a_delete(&self, native: &str) -> bool {
         arrow_convert::is_native_without_delete_image(native)
     }

@@ -19,7 +19,7 @@ pub mod source {
     }
     pub mod catalog {
         pub use crate::source::catalog::{
-            Catalog, ColumnMark, Filled, primary_key_of, primary_key_or_empty,
+            Catalog, ColumnAlter, ColumnMark, Filled, primary_key_of, primary_key_or_empty,
         };
         #[cfg(any(test, feature = "testkit"))]
         pub mod scripted {
@@ -77,7 +77,7 @@ pub mod source {
             pub use crate::source::cdc::value::{
                 CellRefusal, CellRules, MysqlCellFix, RivetValue, WireLabels, ZERO_DATE,
                 build_column, cells_checksum, is_buildable, iso_nanos_zone, mysql_cell_fix,
-                prints_stamp_text, stamp_iso_nanos, stamp_text, utf8_cell,
+                parse_enum_labels, prints_stamp_text, stamp_iso_nanos, stamp_text, utf8_cell,
             };
         }
         pub mod sink {

@@ -285,7 +285,7 @@ mod tests {
             "orders".into(),
             vec![ColumnMark {
                 column: "id".into(),
-                number: 1,
+                number: Some(1),
                 definition: "7".into(),
                 rows: "9".into(),
             }],

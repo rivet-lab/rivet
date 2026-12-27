@@ -154,19 +154,7 @@ impl<'a> AdmittedStream<'a> {
         let legs = self.legs(None)?;
         self.at_its_anchor(|engine, at| engine.refuse_a_removed_cdc_table(at))?;
         if let Some(state) = state {
-            let Stream {
-                engines,
-                config,
-                export,
-                ..
-            } = self.stream;
-            crate::pipeline::cdc_added::refuse_ahead(
-                engines,
-                config,
-                export,
-                state,
-                &self.pending,
-            )?;
+            crate::pipeline::cdc_added::refuse_ahead(self.stream, state, &self.pending)?;
         }
         Ok(legs)
     }

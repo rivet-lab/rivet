@@ -119,6 +119,14 @@ impl EngineInterface for PostgresEngine {
         cdc::refuse_a_lost_position(at.url, at.tls, slot_of(at), at.prior, at.checkpoint)
     }
 
+    fn logged_alters(
+        &self,
+        _at: &CdcAnchor<'_>,
+        _table: crate::sql::TableName<'_>,
+    ) -> Result<Vec<crate::source::catalog::ColumnAlter>> {
+        Ok(Vec::new())
+    }
+
     fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()> {
         cdc::refuse_an_unpublished_table(at.url, at.tls, slot_of(at))
     }

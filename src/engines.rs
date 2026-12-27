@@ -174,6 +174,14 @@ pub mod without_oracle {
             Err(oracle_feature_missing())
         }
 
+        fn logged_alters(
+            &self,
+            _at: &CdcAnchor<'_>,
+            _table: crate::sql::TableName<'_>,
+        ) -> Result<Vec<crate::source::catalog::ColumnAlter>> {
+            Err(oracle_feature_missing())
+        }
+
         fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<()> {
             Err(oracle_feature_missing())
         }

@@ -3,6 +3,7 @@
 mod added_columns;
 mod arrow_convert;
 pub(crate) mod cdc;
+mod column_alters;
 mod column_charset;
 mod column_grants;
 mod dial;
@@ -1105,9 +1106,10 @@ impl Catalog for MysqlSource {
 
     fn column_marks(
         &mut self,
-        _table: TableName<'_>,
+        table: TableName<'_>,
     ) -> Result<Vec<crate::source::catalog::ColumnMark>> {
-        Ok(Vec::new())
+        let mut conn = self.conn()?;
+        column_alters::marks(conn.as_mut(), table)
     }
 
     fn captured_relations(
