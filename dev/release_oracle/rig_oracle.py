@@ -1302,19 +1302,47 @@ def fill_text(value: object) -> str:
     raise Unreachable(f"a `filled_columns` value this grade cannot spell: {value!r}")
 
 
-def filled_legs(ora, files: list[str], fills: dict, types: dict, engine: str, snapshot: bool) -> list[str]:
-    """[`_meta_leg`] over parquet `files`, a part without a column of `fills` given the value its manifest states for the rows older than that column, as its type in `types`."""
+def renames_since(root: str, graded: list[str], snapshots: list[str]) -> dict[str, dict]:
+    """The names the columns of each delivered part have now, by the names its file holds: every rename a manifest of `graded` (oldest first) states after the part was written; `snapshots` are older than all of them."""
+    from .scenarios import success_part_names
+
+    steps: list[tuple[str, str]] = []
+    written: dict[str, int] = {p: 0 for p in snapshots}
+    for name in graded:
+        doc = _load(root, name)
+        own = doc.get("renamed_columns") or []
+        for i, part in enumerate(success_part_names(doc)):
+            path = part if os.path.isabs(part) else os.path.join(os.path.dirname(os.path.join(root, name)), part)
+            written[path] = len(steps) + sum((r.get("parts_before") or 0) <= i for r in own)
+        steps += [(r["from"], r["to"]) for r in own]
+    now: dict[str, dict] = {}
+    for path, first in written.items():
+        names: dict[str, str] = {}
+        for old, new in steps[first:]:
+            origin = next((o for o, n in names.items() if n == old), None)
+            if origin is not None or old not in names:  # else the file's own `old` has left the name to a newer column
+                names[origin or old] = new
+        now[path] = {o: n for o, n in names.items() if o != n}
+    return now
+
+
+def older_legs(ora, files: list[str], fills: dict, renamed: dict, types: dict, engine: str, snapshot: bool) -> list[str]:
+    """[`_meta_leg`] over parquet `files`, each column under the name `renamed` says it has now, a part without a column of `fills` given the value its manifest states for the rows older than that column, as its type in `types`."""
     import pyarrow.parquet as pq
 
-    lacking: dict = {}
+    alike: dict = {}
     for f in files:
-        names = set(pq.read_schema(f).names)
-        lacking.setdefault(tuple(c for c in fills if c not in names), []).append(f)
-    return [
-        f"SELECT *, {', '.join(f'CAST({fill_text(fills[c])} AS {types[c]}) AS {_qi(c)}' for c in cols)} FROM ({leg})" if cols else leg
-        for cols, group in lacking.items()
-        for leg in [_meta_leg(ora, group, engine, snapshot)]
-    ]
+        held = pq.read_schema(f).names
+        names = {o: n for o, n in renamed.get(f, {}).items() if o in held}
+        now = {names.get(c, c) for c in held}
+        alike.setdefault((tuple(names.items()), tuple(c for c in fills if c not in now)), []).append(f)
+    legs = []
+    for (names, lacking), group in alike.items():
+        given = "".join(f", CAST({fill_text(fills[c])} AS {types[c]}) AS {_qi(c)}" for c in lacking)
+        spelled = f" RENAME ({', '.join(f'{_qi(o)} AS {_qi(n)}' for o, n in names)})" if names else ""
+        leg = _meta_leg(ora, group, engine, snapshot)
+        legs.append(f"SELECT *{spelled}{given} FROM ({leg})" if names or lacking else leg)
+    return legs
 
 
 def _image(rel: str) -> str:
@@ -1675,10 +1703,12 @@ def grade(spec: dict) -> dict:
             if not key:
                 raise Unreachable("CDC on a relation with no primary key (and no census key): its values cannot be folded per row")
             fills = {c["column"]: c["value"] for m in graded for c in _load(out_dir, m).get("filled_columns") or []}
-            if fmt == "parquet" and fills:
-                types = {**dict(_columns(ora, "source_rows")), **dict(_columns(ora, _parts(ora, changes + snaps)))}
+            renamed = renames_since(out_dir, graded, snaps)
+            if fmt == "parquet" and (fills or any(renamed.values())):
+                latest = [p for p in changes + snaps if not renamed[p]]
+                types = {**dict(_columns(ora, "source_rows")), **(dict(_columns(ora, _parts(ora, latest))) if latest else {})}
                 fills = {c: v for c, v in fills.items() if c in types}
-                legs = filled_legs(ora, changes, fills, types, engine, False) + filled_legs(ora, snaps, fills, types, engine, True)
+                legs = older_legs(ora, changes, fills, renamed, types, engine, False) + older_legs(ora, snaps, fills, renamed, types, engine, True)
             else:
                 legs = [_meta_leg(ora, changes, engine, False, fmt)] if changes else []
                 legs += [_meta_leg(ora, snaps, engine, True, fmt)] if snaps else []

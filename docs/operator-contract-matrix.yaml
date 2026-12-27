@@ -262,6 +262,7 @@ scenarios:
 
   - id: cursor_column_case_code
     what: "2026-10-14 sweep P6: an incremental `cursor_column` spelled in another case than the column is refused RIVET_CONFIG_CURSOR_COLUMN_CASE (exit 1) twice, on engines whose quoted identifier fails the query as on those where it runs, and `cursor_column: v` delivers"
+    code: [RIVET_CONFIG_CURSOR_COLUMN_CASE]
     needs: [mode_incremental]
     postgres: { test: a_cursor_column_in_another_case_is_refused_by_code_postgres }
     mysql: { test: a_cursor_column_in_another_case_is_refused_by_code_mysql }
@@ -392,7 +393,7 @@ scenarios:
     cell: { test: a_hex_enum_label_in_a_stream_is_delivered_from_the_table_map_mysql }
 
   - id: plan_unreadable_source
-    what: "RESULTS 10: `plan` over a table that does not exist fails as RIVET_PLAN_SOURCE_UNREADABLE (exit 1) and seals no artifact"
+    what: "RESULTS 10: `plan` over a table that does not exist fails as RIVET_SOURCE_TABLE_NOT_FOUND, over a MongoDB collection as RIVET_SOURCE_COLLECTION_NOT_FOUND (exit 1) and seals no artifact"
     postgres: { test: plan_refuses_a_table_that_does_not_exist_postgres }
     mysql: { test: plan_refuses_a_table_that_does_not_exist_mysql }
     mssql: { test: plan_refuses_a_table_that_does_not_exist_mssql }
@@ -419,6 +420,7 @@ scenarios:
 
   - id: dropped_source_table_is_coded
     what: "2026-10-16 (by hand, the pilot's shape): a run whose source table was dropped after a green run stops as RIVET_SOURCE_TABLE_NOT_FOUND (exit 1) on that run and the next, naming the export's `table:` and the remedy, while the sibling export of the same config delivers (`1 success · 1 failed`); 0.30.0 and 0.31.0 printed the raw driver error, uncoded on MySQL and PostgreSQL and RIVET_SOURCE_QUERY_FAILED on SQL Server and Oracle, and `check` refused the same table as RIVET_SOURCE_QUERY_FAILED; a dropped MongoDB collection is RIVET_SOURCE_COLLECTION_NOT_FOUND, naming the collection and its own remedy"
+    code: [RIVET_SOURCE_COLLECTION_NOT_FOUND, RIVET_SOURCE_TABLE_NOT_FOUND]
     postgres: { test: a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers_postgres }
     mysql: { test: a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers_mysql }
     mssql: { test: a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers_mssql }
@@ -476,6 +478,7 @@ scenarios:
 
   - id: cdc_table_replaced_code
     what: "another table under a captured name (swapped in by a rename, or created after the old one was dropped) is refused as RIVET_SOURCE_CDC_TRUNCATED (exit 5), and the re-baseline delivers the source; SQL Server's capture instance follows the renamed table, so the stream is refused as RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH (exit 1) and reads nothing"
+    code: [RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH]
     postgres: { test: a_replaced_cdc_table_is_refused_by_code_postgres }
     mysql: { test: a_replaced_cdc_table_is_refused_by_code_mysql }
     mssql: { test: a_replaced_cdc_table_is_refused_by_code_mssql }
@@ -544,6 +547,7 @@ scenarios:
 
   - id: check_doctor_run_refuse_a_partial_cdc_row_image
     what: "`check`, `doctor` and `run` refuse a CDC export whose source writes a partial row image, with RIVET_SOURCE_CDC_PREREQUISITE (exit 1) and the same text, before the first write: a server at `binlog_row_image` MINIMAL or NOBLOB (MySQL), a capture instance that does not carry every column of the table (SQL Server), a table without all-column logging (Oracle); one function (SourceType::refuse_unmet_prerequisites) asked by plan_run for check and doctor and by the run before its baseline. PostgreSQL and MongoDB have no such setting: all three accept the stream, and an update of one column delivers the columns it left alone too"
+    code: [RIVET_SOURCE_CDC_PREREQUISITE]
     postgres: { test: a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_postgres }
     mysql: { test: a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_mysql }
     mssql: { test: a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_mssql }
@@ -565,8 +569,45 @@ scenarios:
     varies: none
     cell: { test: removing_page_size_runs_after_the_heterogeneous_id_refusal_mongo }
 
+  - id: pre_run_verdict_matrix
+    what: "ADR-0040 I3: `check`, `check --strict`, `doctor` and `plan` stop with the code and exit of `run` in every cell of the matrix, and a setting cell provokes its own code"
+    code: [RIVET_CONFIG_KEYSET_KEY_UUID_OVERRIDE, RIVET_CONFIG_GCP_SECRET_UNREADABLE, RIVET_SOURCE_CDC_TRUNCATED, RIVET_SOURCE_PROBE_UNREADABLE, RIVET_PLAN_REJECTED, RIVET_CONFIG_SETTLE_COLUMN_NOT_TEMPORAL, RIVET_CONFIG_SOURCE_URL_INVALID, RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED, RIVET_SOURCE_COLUMNS_UNREADABLE, RIVET_SOURCE_QUERY_FAILED, RIVET_CONFIG_TLS_CA_INVALID, RIVET_CONFIG_COLUMN_OVERRIDE_TYPE_INVALID, RIVET_CONFIG_DESTINATION_SETTING_MISSING, RIVET_DEST_CREDENTIALS_INVALID, RIVET_PLAN_PARTITION_TOKEN_UNEXPANDED, RIVET_SOURCE_CDC_CHECKPOINT_NOT_STORED, RIVET_RUN_SCHEMA_DRIFT, RIVET_STATE_RECORD_UNREADABLE]
+    varies: none
+    cell: { test: the_live_matrix_agrees }
+
+  - id: column_override_case_code
+    what: "a `columns:` key spelled in another case than the Oracle column is refused as RIVET_CONFIG_COLUMN_OVERRIDE_CASE"
+    code: [RIVET_CONFIG_COLUMN_OVERRIDE_CASE]
+    varies: none
+    cell: { test: check_refuses_a_column_override_key_in_the_wrong_case }
+
+  - id: unsafe_mapping_code
+    what: "an Oracle object or collection column is refused as RIVET_TYPE_UNSAFE_MAPPING, and each remedy the text names delivers"
+    code: [RIVET_TYPE_UNSAFE_MAPPING]
+    varies: none
+    cell: { test: an_object_or_collection_column_refusal_names_remedies_that_deliver }
+
+  - id: unaliased_rowid_code
+    what: "an Oracle `query:` that selects ROWID with no alias is refused as RIVET_SOURCE_QUERY_COLUMN_UNREFERENCEABLE, and the alias the text names delivers"
+    code: [RIVET_SOURCE_QUERY_COLUMN_UNREFERENCEABLE]
+    varies: none
+    cell: { test: an_unaliased_rowid_is_refused_with_the_alias_fix }
+
+  - id: cdc_lob_column_code
+    what: "an Oracle change stream over a table with a LOB column is refused as RIVET_SOURCE_CDC_TABLE_UNSUPPORTED, naming the column"
+    code: [RIVET_SOURCE_CDC_TABLE_UNSUPPORTED]
+    varies: none
+    cell: { test: oracle_cdc_a_lob_column_is_refused_by_name }
+
+  - id: cdc_undeclared_load_key_code
+    what: "a MySQL change stream whose `load.pk` names a column the table does not have is refused as RIVET_LOAD_KEY_COLUMN_INVALID and leaves the stored baseline as it was"
+    code: [RIVET_LOAD_KEY_COLUMN_INVALID]
+    varies: none
+    cell: { test: mysql_cdc_a_refused_run_leaves_the_stored_baseline_as_it_found_it }
+
   - id: run_missing_bucket_s3
     what: "2026-10-14 sweep P6: a run into a bucket that does not exist is refused RIVET_DEST_CONTAINER_NOT_FOUND (exit 1) naming the bucket, not the store's raw NotFound (s3)"
+    code: [RIVET_DEST_CONTAINER_NOT_FOUND]
     varies: none
     cell: { test: a_run_into_a_missing_bucket_is_refused_by_code_s3 }
 
@@ -718,9 +759,71 @@ scenarios:
     oracle: { test: a_stream_keyed_by_a_missing_column_is_refused_by_every_command_oracle }
     mongo: { test: a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mongo }
 
+  - id: joined_decimal_loads_every_digit
+    what: "2026-12-26 finding: `rivet load` made the ClickHouse column of a SQL Server decimal read through a join or an expression without a fraction, so 1.25 became 1 at exit 0; a `query:` export of such columns lands every digit the source holds, in full, incremental and chunked mode"
+    needs: [mode_time_window]
+    postgres: { test: a_joined_decimal_loads_into_clickhouse_with_every_digit_postgres }
+    mysql: { test: a_joined_decimal_loads_into_clickhouse_with_every_digit_mysql }
+    mssql: { test: a_joined_decimal_loads_into_clickhouse_with_every_digit_mssql }
+    oracle: { test: a_joined_decimal_loads_into_clickhouse_with_every_digit_oracle }
+
+  - id: drift_is_one_verdict
+    what: "2026-12-26 finding: `on_schema_drift: fail` over a table with a column added, dropped or retyped since the last run: `check`, `doctor` and `plan` said good and `run` refused after writing its files; over a column list it could not read `run` wrote the rows and said good; `check`, `doctor`, `plan` and `run` now give one refusal before a row is read"
+    code: [RIVET_RUN_SCHEMA_DRIFT, RIVET_STATE_RECORD_UNREADABLE]
+    postgres: { test: a_table_changed_since_the_last_run_is_refused_by_every_command_postgres }
+    mysql: { test: a_table_changed_since_the_last_run_is_refused_by_every_command_mysql }
+    mssql: { test: a_table_changed_since_the_last_run_is_refused_by_every_command_mssql }
+    oracle: { test: a_table_changed_since_the_last_run_is_refused_by_every_command_oracle }
+    mongo: { test: a_table_changed_since_the_last_run_is_refused_by_every_command_mongo }
+
+  - id: partitioned_export_reads_no_drift
+    what: "2026-12-26 finding: `partition_by` with `on_schema_drift: fail` over an unchanged table with a decimal column: the first run refused on PostgreSQL and SQL Server; `check`, `plan` and `run` now pass, over a baseline an earlier rivet stored too, and refuse the column retyped at the source"
+    code: [RIVET_RUN_SCHEMA_DRIFT]
+    needs: [mode_chunked]
+    postgres: { test: a_partitioned_export_of_an_unchanged_table_reads_no_drift_postgres }
+    mysql: { test: a_partitioned_export_of_an_unchanged_table_reads_no_drift_mysql }
+    mssql: { test: a_partitioned_export_of_an_unchanged_table_reads_no_drift_mssql }
+    oracle: { test: a_partitioned_export_of_an_unchanged_table_reads_no_drift_oracle }
+
+  - id: split_export_reads_no_drift
+    what: "2026-12-26 finding: the units of `apply --pool --split` with `on_schema_drift: fail` over an unchanged table with a decimal column, keyset or range: a keyset run refused on PostgreSQL and SQL Server; every run now passes, over a baseline an earlier rivet stored too"
+    needs: [mode_chunked]
+    postgres: { test: a_split_export_of_an_unchanged_table_reads_no_drift_postgres }
+    mysql: { test: a_split_export_of_an_unchanged_table_reads_no_drift_mysql }
+    mssql: { test: a_split_export_of_an_unchanged_table_reads_no_drift_mssql }
+    oracle: { test: a_split_export_of_an_unchanged_table_reads_no_drift_oracle }
+
+  - id: stream_drift_is_one_verdict
+    what: "2026-12-26 finding: a change stream under `on_schema_drift: fail` whose table gained a column since the last run: `check` and `doctor` said good and `run` refused; over a column list it could not read `run` said good; `check`, `doctor` and `run` now give one refusal"
+    code: [RIVET_RUN_SCHEMA_DRIFT, RIVET_STATE_RECORD_UNREADABLE]
+    needs: [mode_cdc]
+    postgres: { test: a_stream_changed_since_the_last_run_is_refused_by_every_command_postgres }
+    mysql: { test: a_stream_changed_since_the_last_run_is_refused_by_every_command_mysql }
+    mssql: { test: a_stream_changed_since_the_last_run_is_refused_by_every_command_mssql }
+    oracle: { test: a_stream_changed_since_the_last_run_is_refused_by_every_command_oracle }
+    mongo: { test: a_stream_changed_since_the_last_run_is_refused_by_every_command_mongo }
+
+  - id: dropped_source_is_one_verdict
+    what: "2026-12-26 finding: a table dropped after an incremental run that stored a cursor: `run` said RIVET_SOURCE_TABLE_NOT_FOUND and `check`, `doctor` and `plan` RIVET_SOURCE_QUERY_FAILED; over a dropped MongoDB collection `doctor` passed and `plan` said RIVET_PLAN_SOURCE_UNREADABLE; all four now give one refusal"
+    code: [RIVET_SOURCE_TABLE_NOT_FOUND, RIVET_SOURCE_COLLECTION_NOT_FOUND]
+    postgres: { test: a_source_dropped_since_the_last_run_is_refused_by_every_command_postgres }
+    mysql: { test: a_source_dropped_since_the_last_run_is_refused_by_every_command_mysql }
+    mssql: { test: a_source_dropped_since_the_last_run_is_refused_by_every_command_mssql }
+    oracle: { test: a_source_dropped_since_the_last_run_is_refused_by_every_command_oracle }
+    mongo: { test: a_source_dropped_since_the_last_run_is_refused_by_every_command_mongo }
+
+  - id: override_key_case_is_one_verdict
+    what: "2026-12-26 finding: a `columns:` key spelled in another case than its column: `run` refused it and `check`, `doctor` and `plan` said good (on Oracle `check` refused and `plan` named another code); all four now give one refusal before a part is written"
+    code: [RIVET_CONFIG_COLUMN_OVERRIDE_CASE]
+    postgres: { test: an_override_key_in_another_case_is_refused_by_every_command_postgres }
+    mysql: { test: an_override_key_in_another_case_is_refused_by_every_command_mysql }
+    mssql: { test: an_override_key_in_another_case_is_refused_by_every_command_mssql }
+    oracle: { test: an_override_key_in_another_case_is_refused_by_every_command_oracle }
+    mongo: { test: an_override_key_in_another_case_is_refused_by_every_command_mongo }
+
   - id: stream_place_is_one_verdict
-    what: "2026-12-25 finding: a change stream over a state database it cannot write, or over a prefix that holds a batch manifest: `check` and `doctor` said good and `run` refused; all three now give one refusal"
-    code: [RIVET_STATE_NOT_WRITABLE, RIVET_DEST_PREFIX_MODE_MISMATCH]
+    what: "2026-12-25 finding: a change stream over a state database it cannot write or over a prefix that holds a batch manifest, and a stream or an export into a bucket that does not exist: `check` said good and `run` refused; every command now gives one refusal, and a store that refuses the credentials is a warning of `check`"
+    code: [RIVET_STATE_NOT_WRITABLE, RIVET_DEST_PREFIX_MODE_MISMATCH, RIVET_DEST_CONTAINER_NOT_FOUND]
     needs: [mode_cdc]
     postgres: { test: a_stream_with_no_place_to_store_is_refused_by_every_command_postgres }
     mysql: { test: a_stream_with_no_place_to_store_is_refused_by_every_command_mysql }
@@ -789,6 +892,7 @@ scenarios:
 
   - id: decimal_chunk_column_verdict_follows_the_estimate
     what: "2026-10-09 finding: a `mode: chunked` config with a DECIMAL `chunk_column` is refused over 10 rows (chunk_size 4) and over 3: the shape is validated before the small-table escape"
+    code: [RIVET_CONFIG_CHUNK_COLUMN_NOT_INTEGER]
     needs: [mode_chunked]
     postgres: { test: a_decimal_chunk_column_is_refused_whatever_the_row_estimate_postgres }
     mysql: { test: a_decimal_chunk_column_is_refused_whatever_the_row_estimate_mysql }
@@ -797,6 +901,7 @@ scenarios:
 
   - id: keyless_table_verdict_follows_the_estimate
     what: "2026-10-09 finding: a `mode: chunked` config with no `chunk_column` over a table with no key is refused over 10 rows (chunk_size 4) and over 3: the shape is validated before the small-table escape"
+    code: [RIVET_PLAN_CHUNK_KEY_UNUSABLE]
     needs: [mode_chunked]
     postgres: { test: a_keyless_table_is_refused_whatever_the_row_estimate_postgres }
     mysql: { test: a_keyless_table_is_refused_whatever_the_row_estimate_mysql }
@@ -897,7 +1002,7 @@ scenarios:
     mongo: { test: a_missing_relation_exits_by_its_code_whatever_its_name_holds_mongo }
 
   - id: missing_column_exits_by_its_code
-    what: "2026-11-05 finding D1 of the stop-class verification (VP-8 class): a column the table does not hold fails the read by RIVET_SOURCE_QUERY_FAILED with exit 1 whatever words its name holds, with and without `--strict`; the driver numbers that name a missing or forbidden object or column (SQL Server 207/208/229/230, MySQL 1054/1142/1143, ORA-00904/00942/01031) are typed permanent, where a column named login_timeout, dns_cache or deadlock_flag exited 2 on SQL Server, MySQL and Oracle because the exit was read from the words of the message that holds the name; the plain-named neighbours (amount, region_code) exit 1 everywhere. MongoDB refuses `query:` itself by RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED, and quotes the words back"
+    what: "2026-11-05 finding D1 of the stop-class verification (VP-8 class): a column the table does not hold fails the read by RIVET_SOURCE_QUERY_FAILED with exit 1 whatever words its name holds, with and without `--strict`, and `check`, `doctor` and `plan` refuse it by that code before the run; the driver numbers that name a missing or forbidden object or column (SQL Server 207/208/229/230, MySQL 1054/1142/1143, ORA-00904/00942/01031) are typed permanent, where a column named login_timeout, dns_cache or deadlock_flag exited 2 on SQL Server, MySQL and Oracle because the exit was read from the words of the message that holds the name; the plain-named neighbours (amount, region_code) exit 1 everywhere. MongoDB refuses `query:` itself by RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED, and quotes the words back"
     postgres: { test: a_missing_column_exits_by_its_code_whatever_its_name_holds_postgres }
     mysql: { test: a_missing_column_exits_by_its_code_whatever_its_name_holds_mysql }
     mssql: { test: a_missing_column_exits_by_its_code_whatever_its_name_holds_mssql }
@@ -929,7 +1034,7 @@ scenarios:
     mongo: { test: a_server_refusal_quoting_a_resolver_phrase_exits_final_mongo }
 
   - id: unresolvable_host_is_retryable
-    what: "2026-12-08 (seam stop-class): a source host that does not resolve ends the run exit 2 with RIVET_SOURCE_CONNECT_FAILED naming the host; the connect seam marks the failed connect with UnreachableTarget of kind Unresolvable and classify_error reads that marker, never the words of an arbitrary error; SQL Server, MySQL, PostgreSQL and Oracle exited 1 on main for a host that does not resolve, MongoDB exited 2 by its typed DnsResolve"
+    what: "2026-12-08 (seam stop-class): a source host that does not resolve ends the run exit 2 with RIVET_SOURCE_CONNECT_FAILED naming the host; the engine names the cause of the failed connect, HostUnknown, and classify_error reads that cause, never the words of an arbitrary error; SQL Server, MySQL, PostgreSQL and Oracle exited 1 on main for a host that does not resolve, MongoDB exited 2 by its typed DnsResolve"
     postgres: { test: an_unresolvable_source_host_exits_retryable_postgres }
     mysql: { test: an_unresolvable_source_host_exits_retryable_mysql }
     mssql: { test: an_unresolvable_source_host_exits_retryable_mssql }

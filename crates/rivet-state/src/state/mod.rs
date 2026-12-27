@@ -56,8 +56,8 @@ pub use run_status_store::{FinishOutcome, RunScope};
 pub use run_status_store::{OnLeaseLoss, RecordedRun};
 #[allow(unused_imports)]
 pub use schema::{
-    PendingBaselines, SchemaChange, SchemaColumn, arrow_schema_to_columns, schema_change_between,
-    schema_fingerprint,
+    CatalogMark, PendingBaselines, SchemaChange, SchemaColumn, arrow_schema_to_columns,
+    schema_change_between, schema_fingerprint,
 };
 
 const STATE_DB_NAME: &str = ".rivet_state.db";
@@ -76,7 +76,7 @@ pub(super) fn pg_sql(sql: &str) -> String {
 /// Open a Postgres client for the state backend, honoring the URL's `sslmode`.
 pub(super) fn connect_pg(url: &str) -> Result<postgres::Client> {
     let tls = state_url_tls(url)?;
-    crate::config::dial::postgres::connect_client(url, tls.as_ref())
+    crate::config::dial::postgres::connect_state(url, tls.as_ref())
         .map_err(|e| state_connect_failed(url, &e))
 }
 
@@ -374,7 +374,7 @@ impl StateStore {
         Self::open_sqlite(config_path)
     }
 
-    /// [`StateStore::open`] for a reader: a SQLite state that does not exist yet, in a directory that does, is `None` and is not created.
+    /// [`StateStore::open`] for a reader: a SQLite state that does not exist yet, in a directory that does, is `None` and is not created, unless it leaves the state beside the config behind.
     pub fn open_if_present(config_path: &str) -> Result<Option<Self>> {
         if !Self::names_a_server() {
             let path = Self::state_db_path(config_path);
@@ -385,6 +385,12 @@ impl StateStore {
                     state_dir_exists(&path)
                 )
             {
+                let beside = config_dir_of(config_path).join(STATE_DB_NAME);
+                seeded!(
+                    "check-skips-a-state-left-behind",
+                    Ok(()),
+                    refuse_a_state_left_behind(&beside, &path)
+                )?;
                 return Ok(None);
             }
         }
@@ -804,8 +810,9 @@ mod tests {
             std::io::ErrorKind::Other,
             std::io::ErrorKind::ConnectionRefused,
         ] {
-            let failed = rivet_core::facade::test_stub::socket_failed(kind, lookup);
-            let source = crate::config::dial::describe_connect_error(url, failed);
+            let failed = std::io::Error::new(kind, lookup);
+            let cause = rivet_core::facade::unreachable::cause_by_wire(url, &failed);
+            let source = source_failed(url, cause, crate::error::Said::by(&failed));
             let state = state_connect_failed(url, &source);
             assert_eq!(crate::error::classify_exit(&source), 2, "{kind:?}");
             assert_eq!(crate::error::classify_exit(&state), 2, "{kind:?}");
@@ -821,18 +828,26 @@ mod tests {
     #[test]
     fn a_state_connect_that_failed_otherwise_exits_as_the_source_side_does() {
         let url = "postgres://u:p@db.example:5432/d";
-        for driver in [
-            "db error: FATAL: password authentication failed for user \"u\"",
-            "db error: FATAL: database \"d\" does not exist",
-        ] {
-            let source = crate::config::dial::describe_connect_error(url, test_anyhow!("{driver}"));
+        for cause in crate::error::ConnectCause::ALL {
+            let said = crate::error::Said::of(&test_anyhow!("db error"));
+            let source = source_failed(url, cause, said);
             let state = state_connect_failed(url, &source);
             assert_eq!(
                 crate::error::classify_exit(&state),
                 crate::error::classify_exit(&source),
-                "{driver}"
+                "{cause:?}"
             );
         }
+    }
+
+    /// The failed dial of a PostgreSQL source at `url`.
+    fn source_failed(
+        url: &str,
+        cause: crate::error::ConnectCause,
+        said: crate::error::Said,
+    ) -> anyhow::Error {
+        let engine = crate::config::SourceType::Postgres;
+        crate::config::dial::source_dial_failed(engine, url, cause, said)
     }
 
     #[test]

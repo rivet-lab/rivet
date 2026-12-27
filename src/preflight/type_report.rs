@@ -322,6 +322,7 @@ mod tests {
             warnings: vec![],
             delivery: crate::types::Delivery::Native,
             refusal: None,
+            once_probed_as: None,
         }
     }
 
@@ -959,6 +960,22 @@ exports:
             let off = units_of(&multiplex_cfg(engine, url, false), url).unwrap();
             assert_eq!(off.len(), 2, "{engine}: no policy, no source read");
         }
+    }
+
+    /// Under `columns_from: grants` a batch `query:` names no table, so no grants are read for it; a batch `table:` has its grants read.
+    #[test]
+    fn a_grants_report_of_a_query_reads_no_grants_and_one_of_a_table_does() {
+        let units = |read: &str| {
+            let config = cfg_from(&format!(
+                "source:\n  type: mysql\n  url: \"{DEAD_MYSQL}\"\n  columns_from: grants\nexports:\n  \
+                 - name: x\n    {read}\n    mode: full\n    format: parquet\n    \
+                 destination: {{ type: local, path: /tmp/x }}\n"
+            ));
+            units_of(&config, DEAD_MYSQL)
+        };
+        let query = units("query: \"SELECT id FROM t\"").unwrap();
+        assert_eq!(query, vec![(None, "SELECT id FROM t".to_string(), None)]);
+        units("table: t").expect_err("the grants of a table are read from the source");
     }
 
     /// Each engine reads the grants of a report from its own server.

@@ -192,6 +192,7 @@ fn build_manifest(run_id: &str, status: ManifestStatus, parts: Vec<ManifestPart>
         checksum_key_column: None,
         nulled_cells: None,
         filled_columns: None,
+        renamed_columns: None,
     }
 }
 
@@ -675,16 +676,19 @@ fn schema_fingerprint_is_stable_across_runs_with_unchanged_schema() {
             name: "id".into(),
             data_type: "Int64".into(),
             fill: None,
+            mark: None,
         },
         SchemaColumn {
             name: "email".into(),
             data_type: "Utf8".into(),
             fill: None,
+            mark: None,
         },
         SchemaColumn {
             name: "created_at".into(),
             data_type: "Timestamp(Microsecond, None)".into(),
             fill: None,
+            mark: None,
         },
     ];
     assert_eq!(schema_fingerprint(&cols), schema_fingerprint(&cols));
@@ -701,11 +705,13 @@ fn schema_fingerprint_changes_on_added_column() {
             name: "id".into(),
             data_type: "Int64".into(),
             fill: None,
+            mark: None,
         },
         SchemaColumn {
             name: "email".into(),
             data_type: "Utf8".into(),
             fill: None,
+            mark: None,
         },
     ];
     let before = schema_fingerprint(&cols);
@@ -713,6 +719,7 @@ fn schema_fingerprint_changes_on_added_column() {
         name: "phone".into(),
         data_type: "Utf8".into(),
         fill: None,
+        mark: None,
     });
     let after = schema_fingerprint(&cols);
     assert_ne!(before, after, "schema drift must be detectable");
@@ -725,11 +732,13 @@ fn schema_fingerprint_changes_on_retype() {
         name: "price".into(),
         data_type: "Int64".into(),
         fill: None,
+        mark: None,
     }];
     let v2 = vec![SchemaColumn {
         name: "price".into(),
         data_type: "Float64".into(),
         fill: None,
+        mark: None,
     }];
     assert_ne!(schema_fingerprint(&v1), schema_fingerprint(&v2));
 }
@@ -1024,11 +1033,13 @@ fn schema_fingerprint_in_manifest_matches_state_helper_output() {
             name: "id".into(),
             data_type: "Int64".into(),
             fill: None,
+            mark: None,
         },
         SchemaColumn {
             name: "email".into(),
             data_type: "Utf8".into(),
             fill: None,
+            mark: None,
         },
     ];
     let fp = schema_fingerprint(&cols);
@@ -1360,11 +1371,13 @@ fn schema_fingerprint_changes_on_column_rename() {
         name: "user_id".into(),
         data_type: "Int64".into(),
         fill: None,
+        mark: None,
     }];
     let v2 = vec![SchemaColumn {
         name: "uid".into(),
         data_type: "Int64".into(),
         fill: None,
+        mark: None,
     }];
     assert_ne!(schema_fingerprint(&v1), schema_fingerprint(&v2));
 }
@@ -1378,11 +1391,13 @@ fn schema_fingerprint_is_case_sensitive_on_column_names() {
         name: "Email".into(),
         data_type: "Utf8".into(),
         fill: None,
+        mark: None,
     }];
     let v2 = vec![SchemaColumn {
         name: "email".into(),
         data_type: "Utf8".into(),
         fill: None,
+        mark: None,
     }];
     assert_ne!(schema_fingerprint(&v1), schema_fingerprint(&v2));
 }
@@ -1396,11 +1411,13 @@ fn schema_fingerprint_is_case_sensitive_on_data_types() {
         name: "id".into(),
         data_type: "Int64".into(),
         fill: None,
+        mark: None,
     }];
     let v2 = vec![SchemaColumn {
         name: "id".into(),
         data_type: "int64".into(),
         fill: None,
+        mark: None,
     }];
     assert_ne!(schema_fingerprint(&v1), schema_fingerprint(&v2));
 }
@@ -1412,17 +1429,20 @@ fn schema_fingerprint_changes_on_column_removal() {
             name: "id".into(),
             data_type: "Int64".into(),
             fill: None,
+            mark: None,
         },
         SchemaColumn {
             name: "email".into(),
             data_type: "Utf8".into(),
             fill: None,
+            mark: None,
         },
     ];
     let v2 = vec![SchemaColumn {
         name: "id".into(),
         data_type: "Int64".into(),
         fill: None,
+        mark: None,
     }];
     assert_ne!(schema_fingerprint(&v1), schema_fingerprint(&v2));
 }

@@ -119,13 +119,6 @@ MULTI_SITE_OK: dict[str, MultiSite] = {
             "live-guarded) is the same for both. Named in the .cargo/mutants.toml comment."
         ),
     ),
-    "delete ! in density_probe": MultiSite(
-        files=frozenset({"crates/rivet-source-mysql/src/mysql/init.rs", "crates/rivet-source-pg/src/source/postgres/init.rs"}),
-        reason=(
-            "same two per-engine `density_probe` bodies as the entry above; the `!` each "
-            "one negates is inside the same live-only glue."
-        ),
-    ),
 }
 
 

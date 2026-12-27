@@ -701,6 +701,7 @@ pub(crate) mod tests {
             checksum_key_column: None,
             nulled_cells: None,
             filled_columns: None,
+            renamed_columns: None,
         }
     }
 

@@ -32,6 +32,9 @@ use crate::source::postgres::td_line::{
     self, split_qualified_ident, split_top_level_commas, utf8_len,
 };
 
+/// What a PostgreSQL change stream asks of the server and the login, put before a start-up error rivet did not raise itself.
+pub(crate) const PG_CDC_HINT: &str = "if this is a permissions/setup error: PostgreSQL CDC needs wal_level=logical and a role with the REPLICATION attribute — see the 'PostgreSQL — the logical slot' section of docs/reference/cdc.md";
+
 /// How a PostgreSQL transaction buffer is named to the operator.
 pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
     crate::source::cdc::tx_buffer::TxTerms {
@@ -6589,7 +6592,7 @@ mod tests {
         assert_eq!(slot_plugin_on(&mut c, &slot).unwrap(), None);
     }
 
-    /// One scratch database with `setup_statements` applied: the catalog tuples one session open over `public.t` reads, counted once every other backend has exited and flushed its statistics; one measurement at a time on the server, a neighbour's DDL makes a session re-read its catalog.
+    /// One scratch database with `setup_statements` applied: the catalog tuples one session open over `public.t` reads, counted once every other backend has exited and flushed its statistics; the least of three opens, since a neighbour's DDL makes a session re-read its catalog and can only add; one measurement at a time on the server.
     fn session_open_catalog_tuples(
         tag: &str,
         setup_statements: &[String],
@@ -6654,21 +6657,26 @@ mod tests {
             last
         };
         text_slot(&conn, &slot);
-        let before = type_catalog_tuples(&mut monitor);
-        let open = PgChangeStream::open(
-            &conn,
-            &slot,
-            PriorRun::default(),
-            None,
-            crate::source::cdc::PeekBound::Sized(10),
-            DrainMode::Continuous,
-            configured,
-            None,
-            None,
-            None,
-        );
-        drop(open.unwrap());
-        let after = type_catalog_tuples(&mut monitor);
+        let least = (0..3)
+            .map(|_| {
+                let before = type_catalog_tuples(&mut monitor);
+                let open = PgChangeStream::open(
+                    &conn,
+                    &slot,
+                    PriorRun::default(),
+                    None,
+                    crate::source::cdc::PeekBound::Sized(10),
+                    DrainMode::Continuous,
+                    configured,
+                    None,
+                    None,
+                    None,
+                );
+                drop(open.unwrap());
+                type_catalog_tuples(&mut monitor) - before
+            })
+            .min()
+            .unwrap();
         drop(monitor);
         admin
             .execute("SELECT pg_drop_replication_slot($1)", &[&slot])
@@ -6676,7 +6684,7 @@ mod tests {
         admin
             .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
             .unwrap();
-        after - before
+        least
     }
 
     /// Live: a session whose captured table holds no array reads no array catalog; the catalog tuples one open reads stay under the cost of the array scan alone.
@@ -8989,6 +8997,13 @@ mod engine_interface_tests {
     use crate::source::postgres::column_grants;
 
     use crate::source::cdc::*;
+    use crate::source::postgres::cdc::PG_CDC_HINT;
+
+    /// The setup hint names its docs section and serves the refusal of an unreadable log.
+    #[test]
+    fn the_setup_hint_names_a_docs_section_that_exists() {
+        assert_setup_hint(PG_CDC_HINT);
+    }
 
     #[test]
     fn each_read_before_the_first_write_names_the_refused_port() {

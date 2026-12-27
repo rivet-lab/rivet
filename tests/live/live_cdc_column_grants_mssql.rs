@@ -723,7 +723,7 @@ fn a_denied_connect_under_the_policy_carries_the_connect_hint_in_every_batch_mod
                 "{mode} {cmd}: a wrong password fails"
             );
             assert!(
-                said_by(&out).contains("Verify the SQL login/password"),
+                said_by(&out).contains("verify the SQL login/password"),
                 "{mode} {cmd}: the denied connect carries its hint:\n{}",
                 said_by(&out)
             );
@@ -893,8 +893,8 @@ fn a_revoke_between_two_batches_of_a_run_is_refused_by_code_and_the_second_batch
     );
 }
 
-/// Refuses a stream until its login holds each right to read the log.
-pub(crate) fn a_stream_waits_for_each_right() {
+/// Hands `judge` a stream per right to read the log that its login lacks.
+pub(crate) fn a_stream_waits_for_each_right(judge: RightJudge<'_>) {
     let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let role = Gate(unique_name("cg_gate"));
     let gate = format!("N'{}'", role.0);
@@ -919,6 +919,6 @@ pub(crate) fn a_stream_waits_for_each_right() {
         let on_the_server = |sql: &str| mssql_cdc_exec(&sql.replace("{login}", &login.0));
         on_the_server(taken);
         let rig = Rig::mssql_cdc(&table, &ci).source_url(&login.url());
-        unreadable_until(right, &rig, || on_the_server(given));
+        judge(right, &rig, &mut || on_the_server(given));
     }
 }

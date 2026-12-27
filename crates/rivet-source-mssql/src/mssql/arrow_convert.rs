@@ -11,7 +11,7 @@ use arrow::array::{
     FixedSizeBinaryBuilder, Float32Builder, Float64Builder, Int16Builder, Int32Builder,
     Int64Builder, StringBuilder, TimestampMicrosecondBuilder, TimestampNanosecondBuilder,
 };
-use arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
+use arrow::datatypes::{DataType, Schema, SchemaRef, TimeUnit};
 use chrono::{NaiveDate, NaiveDateTime, Timelike};
 use tiberius::{Column, ColumnData, ColumnType, Row};
 
@@ -48,9 +48,19 @@ pub(super) fn renders_as_text(ct: ColumnType) -> bool {
     )
 }
 
+/// The legacy LOB types whose CDC change-table cell is NULL on a delete.
+const NO_DELETE_IMAGE: [ColumnType; 3] = [ColumnType::Text, ColumnType::NText, ColumnType::Image];
+
 /// A legacy LOB type whose CDC change-table cell is NULL on a delete: `text`, `ntext` and `image`.
 pub(super) fn has_no_delete_image(ct: ColumnType) -> bool {
-    matches!(ct, ColumnType::Text | ColumnType::NText | ColumnType::Image)
+    NO_DELETE_IMAGE.contains(&ct)
+}
+
+/// [`has_no_delete_image`] of the wire type a mapping names `native`.
+pub(super) fn is_native_without_delete_image(native: &str) -> bool {
+    NO_DELETE_IMAGE
+        .iter()
+        .any(|ct| format!("{ct:?}").to_lowercase() == native)
 }
 
 /// Whether a batch cell of wire type `ct` read into a `Utf8` field is the server's text of the value: `sql_variant`, a CLR UDT, or a date-time type declared `text`.
@@ -182,10 +192,11 @@ fn cell_type_name(c: &ColumnData<'_>) -> String {
 }
 
 use crate::error::Result;
+use crate::source::schema_build::{SchemaBuild, refuse_an_override_without_builder};
 use crate::types::kind::CommonKind;
 use crate::types::{
     ColumnOverrides, RivetType, SourceColumn, TimeUnit as RivetTimeUnit, TypeMapping,
-    build_arrow_field, resolve_column, timestamp_nanos_or_refuse,
+    resolve_column, timestamp_nanos_or_refuse,
 };
 
 /// Days from the Arrow/Unix epoch (1970-01-01) used to anchor `Date32`.
@@ -312,69 +323,38 @@ pub(super) fn mssql_columns_to_schema(
     rows: &[Row],
     hints: Option<&CatalogHints>,
 ) -> Result<(Schema, Vec<(String, ColumnType)>)> {
-    let mut fields: Vec<Field> = Vec::with_capacity(columns.len());
+    let mut schema = SchemaBuild::default();
     let mut decoders: Vec<(String, ColumnType)> = Vec::with_capacity(columns.len());
-    let mut errors: Vec<String> = Vec::new();
-
     for (idx, col) in columns.iter().enumerate() {
+        let (name, wire) = (col.name(), col.column_type());
         let rivet = resolve_catalog_type(
             mssql_type_to_rivet(col, overrides)?,
-            col.name(),
+            name,
             overrides,
             hints,
             Some((idx, rows)),
         );
-        let native = format!("{:?}", col.column_type()).to_lowercase();
-        let source = SourceColumn::simple(col.name(), native, true);
+        let native = format!("{wire:?}").to_lowercase();
+        let source = SourceColumn::simple(name, native, true);
         let mapping = label_sql_variant(
             label_clr_udt(TypeMapping::from_source(&source, rivet), col, overrides),
             col,
             overrides,
         );
-        match build_arrow_field(&mapping) {
-            Some(field) => {
-                if let Some(dt) = mapping
-                    .arrow_type
-                    .as_ref()
-                    .filter(|_| overrides.contains_key(col.name()))
-                {
-                    let built =
-                        build_array(dt, idx, &[], col.name(), None, Some(&mapping.rivet_type));
-                    if seeded!("override-without-builder-internal-stop", false, true) {
-                        crate::source::refuse_unbuildable_override(
-                            "mssql",
-                            col.name(),
-                            &mapping.rivet_type,
-                            built,
-                        )?;
-                    }
-                }
-                fields.push(field);
-                decoders.push((col.name().to_string(), col.column_type()));
-            }
-            None => {
-                #[expect(clippy::wildcard_enum_match_arm)]
-                let reason = match &mapping.rivet_type {
-                    RivetType::Unsupported { reason, .. } => reason.as_str(),
-                    _ => "no Rivet mapping for this SQL Server type",
-                };
-                errors.push(format!(
-                    "  • {} ({:?}): {reason}",
-                    col.name(),
-                    col.column_type()
-                ));
-            }
+        refuse_an_override_without_builder("mssql", &mapping, overrides, |dt| {
+            build_array(dt, idx, &[], name, None, Some(&mapping.rivet_type))
+        })?;
+        let taken = schema.take(&mapping, |why| {
+            let reason = why.unwrap_or("no Rivet mapping for this SQL Server type");
+            format!("  • {name} ({wire:?}): {reason}")
+        });
+        if taken {
+            decoders.push((name.to_string(), wire));
         }
     }
-
-    if !errors.is_empty() {
-        return Err(crate::source::unsafe_mapping_refusal(format!(
-            "SQL Server export: {} column(s) have no safe type mapping:\n{}",
-            errors.len(),
-            errors.join("\n")
-        )));
-    }
-    Ok((Schema::new(fields), decoders))
+    let schema =
+        schema.finish(|n| format!("SQL Server export: {n} column(s) have no safe type mapping"))?;
+    Ok((schema, decoders))
 }
 
 /// The warning on a `time` column whose scale could not be read: delivered at microseconds.
@@ -429,13 +409,8 @@ pub(super) fn mssql_type_mappings(
     columns
         .iter()
         .map(|col| {
-            let rivet = resolve_catalog_type(
-                mssql_type_to_rivet(col, overrides)?,
-                col.name(),
-                overrides,
-                hints,
-                None,
-            );
+            let wire = mssql_type_to_rivet(col, overrides)?;
+            let rivet = resolve_catalog_type(wire.clone(), col.name(), overrides, hints, None);
             let native = format!("{:?}", col.column_type()).to_lowercase();
             let source = SourceColumn::simple(col.name(), native.clone(), true);
             let mapping = label_sql_variant(
@@ -443,6 +418,13 @@ pub(super) fn mssql_type_mappings(
                 col,
                 overrides,
             );
+            let mapping = match hints.filter(|h| h.only_described(col.name())) {
+                Some(_) => TypeMapping {
+                    once_probed_as: crate::types::rivet_type_to_arrow(&wire),
+                    ..mapping
+                },
+                None => mapping,
+            };
             let mapping = if native == "timen" {
                 warn_time_scale_unread(mapping, overrides.contains_key(col.name()))
             } else {
@@ -477,13 +459,55 @@ pub(super) fn mssql_type_mappings(
 #[derive(Default)]
 pub(super) struct CatalogHints {
     pub decimals: HashMap<String, (u8, i8)>,
+    /// The scale the server describes for each decimal column of a statement, used where no value of the column has said it.
+    pub scales: HashMap<String, u8>,
     pub fine_timestamps: HashSet<String>,
     /// The `time` columns declared finer than a microsecond (the bare `time` is scale 7).
     pub fine_times: HashSet<String>,
+    /// The server described the statement, so these are not the facts of a table alone.
+    pub from_statement: bool,
 }
 
 /// The warning on a sub-microsecond timestamp column delivered as `Timestamp(ns)`.
 const FINE_TIMESTAMP_WARNING: &str = "datetime2 / datetimeoffset with a scale above 6 → Timestamp(nanosecond): the 100ns tick is kept; the column holds 1677-09-21..2262-04-11, and a value outside it stops the export. Declare the column `timestamp` (or `timestamp_tz`) in `columns:` for microseconds over the full 0001..9999 range.";
+
+impl CatalogHints {
+    /// The hints of a statement whose `columns` (name, system type, scale) the server described, over the `decimals` its table declares.
+    pub(super) fn described(
+        decimals: HashMap<String, (u8, i8)>,
+        columns: &[(String, i32, u8)],
+    ) -> Self {
+        let named = |types: &[i32], finer: bool| {
+            columns
+                .iter()
+                .filter(|(_, t, scale)| types.contains(t) && (!finer || *scale > 6))
+                .map(|(name, _, scale)| (name.clone(), *scale))
+                .collect::<Vec<_>>()
+        };
+        let names = |found: Vec<(String, u8)>| found.into_iter().map(|(name, _)| name).collect();
+        Self {
+            decimals,
+            scales: named(&[SQL_DECIMAL, SQL_NUMERIC], false)
+                .into_iter()
+                .collect(),
+            fine_timestamps: names(named(&[SQL_DATETIME2, SQL_DATETIMEOFFSET], true)),
+            fine_times: names(named(&[SQL_TIME], true)),
+            from_statement: true,
+        }
+    }
+
+    /// Whether the type of `column` is known from the server's description of the statement alone.
+    fn only_described(&self, column: &str) -> bool {
+        self.from_statement && !self.decimals.contains_key(column)
+    }
+}
+
+/// `system_type_id` of `time`, `datetime2`, `datetimeoffset`, `decimal` and `numeric` in `sys.types`.
+const SQL_TIME: i32 = 41;
+const SQL_DATETIME2: i32 = 42;
+const SQL_DATETIMEOFFSET: i32 = 43;
+const SQL_DECIMAL: i32 = 106;
+const SQL_NUMERIC: i32 = 108;
 
 /// A decimal's declared precision and scale, and a `datetime2` / `datetimeoffset` finer than a microsecond as nanoseconds (the first value's own scale decides over the catalog, so a query that re-types the column is read as written); a `columns:` override is never touched.
 fn resolve_catalog_type(
@@ -498,7 +522,8 @@ fn resolve_catalog_type(
         col_name,
         overrides,
         hints.map(|h| &h.decimals),
-        rows.and_then(|(idx, rows)| decimal_scale_from_rows(idx, rows)),
+        rows.and_then(|(idx, rows)| decimal_scale_from_rows(idx, rows))
+            .or_else(|| hints.and_then(|h| h.scales.get(col_name).copied())),
     );
     let finer = seeded!(
         "fine-timestamp-lands-at-microseconds",
@@ -1478,6 +1503,7 @@ mod type_map_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arrow::datatypes::Field;
 
     /// Two text columns: an nvarchar, and a sql_variant holding an int then NULL.
     fn text_rows() -> Vec<Row> {
@@ -1984,6 +2010,44 @@ mod tests {
         assert_eq!(naive_micros(at(123_333_333), true) - base, 123_333);
     }
 
+    /// The server's description of a statement gives a decimal its scale after the table's catalog and the rows, and decides by itself which times are finer than a microsecond.
+    #[test]
+    fn a_described_statement_types_what_the_table_and_the_rows_do_not() {
+        let column = |name: &str, t, scale| (name.to_string(), t, scale);
+        let hints = CatalogHints::described(
+            HashMap::from([("own".to_string(), (10, 2))]),
+            &[
+                column("own", SQL_DECIMAL, 2),
+                column("sum", SQL_NUMERIC, 3),
+                column("at", SQL_DATETIME2, 7),
+                column("off", SQL_DATETIMEOFFSET, 6),
+                column("clock", SQL_TIME, 7),
+                column("cash", 60, 4),
+            ],
+        );
+        let named = |set: &HashSet<String>| set.iter().cloned().collect::<Vec<_>>();
+        assert_eq!(named(&hints.fine_timestamps), ["at"]);
+        assert_eq!(named(&hints.fine_times), ["clock"]);
+        assert_eq!(hints.scales.get("cash"), None);
+        assert!(hints.only_described("sum") && !hints.only_described("own"));
+        assert!(!CatalogHints::default().only_described("sum"));
+        let column = |name: &str| Column::new(name.to_string(), ColumnType::Decimaln);
+        let mapped = mssql_type_mappings(
+            &[column("sum"), column("own")],
+            &ColumnOverrides::new(),
+            Some(&hints),
+        )
+        .unwrap();
+        assert!(mapped[0].once_probed_as.is_some());
+        assert_eq!(mapped[1].once_probed_as, None);
+        let decimal = |precision, scale| RivetType::Decimal { precision, scale };
+        let none = ColumnOverrides::new();
+        let of = |name: &str| resolve_catalog_type(decimal(38, 0), name, &none, Some(&hints), None);
+        assert_eq!(of("own"), decimal(10, 2));
+        assert_eq!(of("sum"), decimal(38, 3));
+        assert_eq!(of("other"), decimal(38, 0));
+    }
+
     /// A column the catalog marks finer than a microsecond is delivered as nanoseconds; every other column and every `columns:` override keeps its type.
     #[test]
     fn a_fine_timestamp_column_is_nanoseconds_and_its_neighbours_are_untouched() {
@@ -1992,7 +2056,6 @@ mod tests {
             timezone: tz.map(str::to_string),
         };
         let hints = CatalogHints {
-            decimals: HashMap::new(),
             fine_timestamps: [
                 "fine".to_string(),
                 "fine_tz".to_string(),
@@ -2000,7 +2063,7 @@ mod tests {
             ]
             .into_iter()
             .collect(),
-            fine_times: HashSet::new(),
+            ..CatalogHints::default()
         };
         let none = ColumnOverrides::new();
         let resolve = |rivet, name, overrides: &ColumnOverrides| {
@@ -2222,14 +2285,11 @@ mod tests {
         };
         let none = ColumnOverrides::new();
         let catalog_fine = CatalogHints {
-            decimals: HashMap::new(),
             fine_timestamps: ["t".to_string()].into_iter().collect(),
-            fine_times: HashSet::new(),
+            ..CatalogHints::default()
         };
         let catalog_empty = CatalogHints {
-            decimals: HashMap::new(),
-            fine_timestamps: HashSet::new(),
-            fine_times: HashSet::new(),
+            ..CatalogHints::default()
         };
         let resolve = |hints: Option<&CatalogHints>, rows: &[Row]| {
             resolve_catalog_type(us.clone(), "t", &none, hints, Some((0, rows)))
@@ -2373,6 +2433,7 @@ mod renderer_twins {
 #[cfg(test)]
 mod error_code_tests {
     use super::*;
+    use arrow::datatypes::Field;
 
     /// A lossy decimal rescale and an overflowing one carry their codes.
     #[test]
@@ -2449,7 +2510,8 @@ mod error_code_tests {
         for ov in overrides {
             let rivet = crate::types::parse_type_str(ov).unwrap();
             let mapping = TypeMapping::from_source(&SourceColumn::simple("c", "x", true), rivet);
-            let field = build_arrow_field(&mapping).expect("override has an Arrow field");
+            let field =
+                crate::types::build_arrow_field(&mapping).expect("override has an Arrow field");
             let probe = build_array(
                 field.data_type(),
                 0,
@@ -2574,7 +2636,8 @@ mod error_code_tests {
         ] {
             let rivet = crate::types::parse_type_str(declared).unwrap();
             let mapping = TypeMapping::from_source(&SourceColumn::simple("c", "x", true), rivet);
-            let field = build_arrow_field(&mapping).expect("declaration has an Arrow field");
+            let field =
+                crate::types::build_arrow_field(&mapping).expect("declaration has an Arrow field");
             let overrides = ColumnOverrides::from([("c".to_string(), mapping.rivet_type.clone())]);
             let schema = Arc::new(Schema::new(vec![field]));
             let rows = [Row::builder()
@@ -2637,6 +2700,7 @@ mod money_tests {
     use super::*;
     use crate::source::value_checksum::CellSource;
     use arrow::array::{Array, Decimal128Array, Float64Array};
+    use arrow::datatypes::Field;
     use tiberius::numeric::Numeric;
 
     fn money(v: i64) -> ColumnData<'static> {

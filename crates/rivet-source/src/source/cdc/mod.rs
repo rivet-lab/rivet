@@ -65,22 +65,14 @@ pub fn partial_image_refusal(schema: &str, table: &str, n: usize, names: usize) 
     )
 }
 
-/// The refusal of a delete whose row image holds no value for the legacy LOB columns `cols` (SQL Server `text`, `ntext`, `image`).
-pub fn lob_delete_refusal(schema: &str, table: &str, cols: &[String]) -> anyhow::Error {
-    crate::error::coded(
-        crate::error::codes::SOURCE_CDC_PREREQUISITE,
-        format!(
-            "sqlserver cdc: {schema}.{table}: a delete carries no value for the legacy column(s) \
-             {}: the change table holds NULL for `text`, `ntext` and `image` on a delete, so the \
-             row cannot be delivered without fabricating those cells as NULL. Convert the \
-             column(s) to `varchar(max)`, `nvarchar(max)` or `varbinary(max)`, create a new \
-             capture instance over the table (`sp_cdc_enable_table` with a new \
-             `@capture_instance`), point the export's `cdc.capture_instance` at it, and \
-             re-baseline: this delete stays in the old capture instance. {}",
-            cols.join(", "),
-            checkpoint_identity::RECOVER
-        ),
-    )
+/// The warning, before any delete, that the stream of `table` stops at its first one for the engine's reason `why` ([`crate::types::EngineTypes::stopped_delete`]); `None` when it does not stop.
+pub fn stopped_delete_warning(export: &str, table: &str, why: Option<String>) -> Option<String> {
+    let why = why.filter(|_| seeded!("check-silent-on-a-stopped-delete", false, true))?;
+    Some(format!(
+        "export '{export}': the first delete in `{table}` stops the stream with {}: {why}. \
+         Inserts and updates are delivered as before.",
+        crate::error::codes::SOURCE_CDC_PREREQUISITE.id
+    ))
 }
 
 /// The refusal of a stream whose image does not carry every column of a captured table, at open and at the end of a drain.
@@ -853,19 +845,8 @@ pub fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
     {
         return e;
     }
-    if e.downcast_ref::<crate::source::TlsHandshakeFailed>()
-        .is_some()
-        || e.downcast_ref::<crate::source::UnreachableTarget>()
-            .is_some()
-    {
+    if crate::error::connect_failure(&e).is_some() {
         return e;
-    }
-    if crate::source::is_tls_handshake_failure(&e) {
-        return crate::unreachable::tls_handshake_failed(
-            e,
-            None,
-            crate::unreachable::Surface::Source,
-        );
     }
     if rendered.split(": ").any(|segment| {
         segment == "cdc"
@@ -878,7 +859,6 @@ pub fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
     e.context(hint)
 }
 
-/// Setup/permission hints appended to a CDC start-up error.
 /// The refusal for a login the server does not let read its change log; `said` is what it lacks or the server's own words, `hint` the engine's list of rights.
 pub fn log_unreadable(engine: &str, said: &str, hint: &str) -> anyhow::Error {
     let hint = hint.split_once(": ").map_or(hint, |(_, rights)| rights);
@@ -887,12 +867,6 @@ pub fn log_unreadable(engine: &str, said: &str, hint: &str) -> anyhow::Error {
         format!("{engine} cdc: this login may not read the change log: {said}\n  Hint: {hint}"),
     )
 }
-
-pub const MYSQL_CDC_HINT: &str = "if this is a permissions/setup error: MySQL CDC needs binlog_format=ROW plus a REPLICATION SLAVE + REPLICATION CLIENT grant (and SELECT on the table) — see the 'MySQL — the binlog grants' section of docs/reference/cdc.md";
-pub const PG_CDC_HINT: &str = "if this is a permissions/setup error: PostgreSQL CDC needs wal_level=logical and a role with the REPLICATION attribute — see the 'PostgreSQL — the logical slot' section of docs/reference/cdc.md";
-pub const MSSQL_CDC_HINT: &str = "if this is a permissions/setup error: SQL Server CDC must be enabled on the table (sys.sp_cdc_enable_table) with SQL Server Agent running, and the reader needs SELECT on the cdc schema — see the 'SQL Server — CDC change tables' section of docs/reference/cdc.md";
-pub const ORACLE_CDC_HINT: &str = "if this is a permissions/setup error: Oracle CDC mines redo with LogMiner from CDB$ROOT — the URL names the pluggable database's service, the user is a COMMON user (C##…) granted CREATE SESSION, SET CONTAINER, LOGMINING, EXECUTE_CATALOG_ROLE and SELECT on V_$DATABASE, V_$ARCHIVED_LOG, V_$LOG, V_$LOGFILE, V_$LOGMNR_CONTENTS, V_$LOGMNR_LOGS, V_$TRANSACTION, V_$PDB_INCARNATION with CONTAINER=ALL, plus SELECT on the captured tables — see the 'Oracle — LogMiner' section of docs/reference/cdc.md";
-pub const MONGO_CDC_HINT: &str = "if this is a setup error: MongoDB change streams require a replica set (a single-node replica set is fine) — a standalone mongod cannot watch(); the reader needs a role that can run changeStream (readAnyDatabase / read on the db) (connect with directConnection=true to a port-mapped single-node set) — see the 'Prerequisites' section of docs/reference/mongodb.md";
 
 /// The directory `RIVET_CDC_SPILL_DIR` names, or `None` when it is unset, empty or off.
 pub fn spill_dir_for(
@@ -983,6 +957,37 @@ pub fn assert_names_refused_port(open: anyhow::Result<()>, hint: &'static str) {
     assert!(
         shown.starts_with("nothing is listening on 127.0.0.1:1"),
         "a refused port must be named first, not buried behind a setup hint. Got: {shown}"
+    );
+}
+
+/// Asserts an engine's setup hint is conditional, gives the refusal of an unreadable log its list of rights, and names a docs section that exists.
+#[cfg(any(test, feature = "testkit"))]
+pub fn assert_setup_hint(hint: &'static str) {
+    let refused = log_unreadable("x", "no right", hint);
+    crate::error::assert_coded(&refused, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
+    let text = refused.to_string();
+    assert!(
+        text.contains("may not read the change log: no right"),
+        "{text}"
+    );
+    assert!(
+        hint.starts_with("if this is a ") && !text.contains("if this is"),
+        "{text}"
+    );
+    let section = hint
+        .split_once("see the '")
+        .and_then(|(_, tail)| tail.split_once("' section of docs/"));
+    let Some((section, path)) = section else {
+        test_panic!("the hint names no docs section: {hint}");
+    };
+    let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs")
+        .join(path);
+    let doc = std::fs::read_to_string(page).unwrap_or_default();
+    assert!(
+        doc.lines()
+            .any(|l| l.starts_with('#') && l.contains(section)),
+        "no heading '{section}' in docs/{path}"
     );
 }
 
@@ -2065,8 +2070,6 @@ mod prior_run {
 
 #[cfg(test)]
 mod setup_hint_doc_pointers {
-    use crate::source::cdc;
-
     /// cdc.md names the transaction caps and the opt-in spill the adapters actually read.
     #[test]
     fn cdc_reference_names_the_tx_caps_and_the_opt_in_spill() {
@@ -2083,67 +2086,19 @@ mod setup_hint_doc_pointers {
         }
         assert!(!doc.contains("Spilling oversized transactions to disk is roadmap"));
     }
-
-    /// The refusal of an unreadable log carries its code, what the login lacks, and the hint without its "if this is".
-    #[test]
-    fn an_unreadable_log_names_what_the_login_lacks() {
-        for hint in [
-            crate::source::cdc::MYSQL_CDC_HINT,
-            crate::source::cdc::MONGO_CDC_HINT,
-        ] {
-            let refused = crate::source::cdc::log_unreadable("x", "no right", hint);
-            assert_eq!(
-                crate::error::code_of(&refused),
-                Some(crate::error::codes::SOURCE_CDC_PREREQUISITE)
-            );
-            let text = refused.to_string();
-            assert!(
-                text.contains("may not read the change log: no right"),
-                "{text}"
-            );
-            assert!(!text.contains("if this is"), "{text}");
-            assert!(text.contains("see the '"), "{text}");
-        }
-    }
-
-    /// Every setup hint names a docs section that exists as a heading in the file it names.
-    #[test]
-    fn every_setup_hint_points_at_a_heading_that_exists() {
-        for hint in [
-            cdc::MYSQL_CDC_HINT,
-            cdc::PG_CDC_HINT,
-            cdc::MSSQL_CDC_HINT,
-            cdc::ORACLE_CDC_HINT,
-            cdc::MONGO_CDC_HINT,
-        ] {
-            let (_, tail) = hint.split_once("see the '").expect(hint);
-            let (section, path) = tail.split_once("' section of ").expect(hint);
-            let doc = std::fs::read_to_string(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../docs")
-                    .join(path.strip_prefix("docs/").expect(path)),
-            )
-            .unwrap_or_else(|e| panic!("{path}: {e}"));
-            assert!(
-                doc.lines()
-                    .any(|l| l.starts_with('#') && l.contains(section)),
-                "no heading '{section}' in {path}"
-            );
-        }
-    }
 }
 
 #[cfg(test)]
 mod setup_hint {
     use crate::source::cdc;
 
+    const HINT: &str = "if this is a permissions/setup error: the engine needs a right";
+
     /// Both directions, because only the pair says anything.
     #[test]
     fn a_setup_hint_is_added_to_driver_errors_and_withheld_from_rivets_own_verdicts() {
-        let hint = cdc::PG_CDC_HINT;
-
         let driver = test_anyhow!("db error: ERROR: logical decoding requires wal_level >= lo");
-        let wrapped = format!("{:#}", cdc::with_setup_hint(driver, hint));
+        let wrapped = format!("{:#}", cdc::with_setup_hint(driver, HINT));
         assert!(
             wrapped.starts_with("if this is a permissions/setup error"),
             "an opaque driver error must keep its setup hint, or removing the wrap \
@@ -2155,7 +2110,7 @@ mod setup_hint {
             "pg cdc: slot 'x' is missing but a resume checkpoint exists — the changes \
              since then are no longer in the log. Re-snapshot the table (mode: full)"
         );
-        let kept = format!("{:#}", cdc::with_setup_hint(ours, hint));
+        let kept = format!("{:#}", cdc::with_setup_hint(ours, HINT));
         assert!(
             kept.starts_with("pg cdc: slot 'x' is missing"),
             "rivet's own verdict must LEAD. Prefixed, the operator reads a wal_level \
@@ -2166,7 +2121,7 @@ mod setup_hint {
         let sink =
             test_anyhow!("cdc: rivet.t: a row image carries 1 value(s) under 3 column name(s)");
         assert!(
-            format!("{:#}", cdc::with_setup_hint(sink, hint)).starts_with("cdc: rivet.t"),
+            format!("{:#}", cdc::with_setup_hint(sink, HINT)).starts_with("cdc: rivet.t"),
             "an engine-agnostic sink refusal is rivet's verdict as much as an \
              engine-prefixed one"
         );
@@ -2175,9 +2130,8 @@ mod setup_hint {
     /// The hint is chosen by the error's code and by an engine `cdc` segment of the message, never by a `cdc:` that a driver message happens to echo inside a word.
     #[test]
     fn the_setup_hint_is_chosen_by_code_then_by_the_prefix_not_by_a_substring() {
-        let hint = cdc::PG_CDC_HINT;
         let hinted = |e: anyhow::Error| {
-            format!("{:#}", cdc::with_setup_hint(e, hint))
+            format!("{:#}", cdc::with_setup_hint(e, HINT))
                 .starts_with("if this is a permissions/setup error")
         };
         assert!(
@@ -2224,26 +2178,25 @@ mod setup_hint {
         for kind in [ConnectionReset, TimedOut] {
             let passing = crate::test_stub::socket_failed(kind, "the socket");
             let raw = format!("{passing:#}");
-            let said =
-                crate::source::cdc::with_setup_hint(passing, crate::source::cdc::MSSQL_CDC_HINT);
+            let said = crate::source::cdc::with_setup_hint(passing, HINT);
             assert_eq!(format!("{said:#}"), raw);
         }
         let lasting = crate::test_stub::socket_failed(std::io::ErrorKind::NotFound, "the socket");
-        let said = crate::source::cdc::with_setup_hint(lasting, crate::source::cdc::MSSQL_CDC_HINT);
-        assert!(format!("{said:#}").starts_with(crate::source::cdc::MSSQL_CDC_HINT));
+        let said = crate::source::cdc::with_setup_hint(lasting, HINT);
+        assert!(format!("{said:#}").starts_with(HINT));
     }
 
     #[test]
-    fn a_tls_handshake_failure_does_not_get_the_setup_hint() {
-        let tls = test_anyhow!("error performing TLS handshake: server does not support TLS");
-        let e = cdc::with_setup_hint(tls, cdc::PG_CDC_HINT);
-        assert_eq!(
-            format!("{e:#}"),
-            "TLS handshake failed — the server does not speak TLS or its certificate is not \
-             trusted: set `tls.ca_file` for a private CA, or `tls.mode: disable` if the server \
-             has no TLS (trusted networks only); retrying will not help: error performing TLS \
-             handshake: server does not support TLS"
-        );
+    fn a_failed_connect_does_not_get_the_setup_hint() {
+        use crate::error::{ConnectCause, Said};
+        let said = Said::of(&test_anyhow!("server does not support TLS"));
+        let engine = crate::config::SourceType::Postgres;
+        let url = "postgresql://u:p@h:1/d";
+        let failed =
+            crate::config::dial::source_dial_failed(engine, url, ConnectCause::TlsFailed, said);
+        let told = failed.to_string();
+        let e = cdc::with_setup_hint(failed, HINT);
+        assert_eq!(format!("{e:#}"), told);
         assert!(!crate::error::retry::classify_error(&e).is_transient());
     }
 }
@@ -2333,6 +2286,18 @@ mod engine_identity {
 mod tests {
     use crate::source::cdc;
     use crate::source::cdc::value;
+
+    /// A stream that stops at a delete is warned of with the engine's reason, and any other is not.
+    #[test]
+    fn a_stream_that_stops_at_a_delete_is_warned_of_by_its_reason() {
+        let warned = |why: Option<String>| cdc::stopped_delete_warning("e", "dbo.t", why);
+        assert_eq!(warned(None), None);
+        assert_eq!(
+            warned(Some("the reason".into())).expect("a warning"),
+            "export 'e': the first delete in `dbo.t` stops the stream with \
+             RIVET_SOURCE_CDC_PREREQUISITE: the reason. Inserts and updates are delivered as before."
+        );
+    }
 
     /// A successful open against a refused port is itself a failure of the assertion.
     #[test]
@@ -3161,6 +3126,7 @@ mod tests {
                 warnings: vec![],
                 delivery: crate::types::Delivery::Native,
                 refusal: None,
+                once_probed_as: None,
             })
             .collect();
         let k = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -3563,6 +3529,22 @@ mod error_code_tests {
 #[cfg(test)]
 mod refused_port_assertion_tests {
     use crate::source::cdc;
+
+    /// The setup-hint assertion fails on a hint that names no docs section, so a test that calls it cannot pass vacuously.
+    #[test]
+    #[should_panic(expected = "names no docs section")]
+    fn the_setup_hint_assertion_fails_on_a_hint_without_a_docs_section() {
+        cdc::assert_setup_hint("if this is a setup error: the engine needs a right");
+    }
+
+    /// The setup-hint assertion fails on a docs section that does not exist.
+    #[test]
+    #[should_panic(expected = "no heading 'Nowhere'")]
+    fn the_setup_hint_assertion_fails_on_a_section_that_does_not_exist() {
+        cdc::assert_setup_hint(
+            "if this is a setup error: see the 'Nowhere' section of docs/reference/cdc.md",
+        );
+    }
 
     /// The refused-port assertion fails on an open that succeeded, so a cell that calls it cannot pass vacuously.
     #[test]

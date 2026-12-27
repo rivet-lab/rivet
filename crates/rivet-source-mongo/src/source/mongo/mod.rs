@@ -14,14 +14,14 @@ use mongodb::bson::{Bson, Document, doc};
 use mongodb::options::{ClientOptions, CollectionOptions, ReadConcern};
 use tokio::runtime::Runtime;
 
-use crate::config::{MongoConfig, MongoJsonMode, MongoReadConcern, TlsConfig};
-use crate::error::{Result, UnreachableKind};
+use crate::config::{MongoConfig, MongoJsonMode, MongoReadConcern, SourceType, TlsConfig};
+use crate::error::{ConnectCause, Result, Said};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::{BatchSink, CursorEdge, ExportRequest, Source};
 use crate::sql::TableName;
 use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
-use crate::unreachable::DialFailure;
+use crate::unreachable::cause_by_wire;
 
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
@@ -102,18 +102,7 @@ impl MongoSession {
                 pinged.or_code(&codes::SOURCE_QUERY_FAILED)?;
                 Ok::<_, anyhow::Error>((client, db))
             })
-            .map_err(|e| {
-                let met = match heard {
-                    Heartbeat::Failed(cause) => met_by_heartbeat(url, is_tls_on(tls), &cause),
-                    Heartbeat::Unheard if is_server_selection(&e) => {
-                        Some(DialFailure::Unreachable(UnreachableKind::NoAnswer))
-                    }
-                    Heartbeat::Unheard | Heartbeat::Answered => {
-                        crate::unreachable::met_at_dial(url, &e)
-                    }
-                };
-                crate::source::describe_connect_met(url, e, met)
-            })?;
+            .map_err(|e| dial_failed(url, is_tls_on(tls), &heard, e))?;
         Ok(Self { rt, client, db })
     }
 
@@ -169,11 +158,35 @@ fn keep_heartbeat(
     })
 }
 
-/// Whether the driver gave up waiting for a server it could use.
-fn is_server_selection(err: &anyhow::Error) -> bool {
-    err.chain()
-        .filter_map(|link| link.downcast_ref::<mongodb::error::Error>())
-        .any(|e| matches!(&*e.kind, mongodb::error::ErrorKind::ServerSelection { .. }))
+/// The error of a dial of `url` that ended with `e` after `heard`; a refusal of the URL itself passes through.
+fn dial_failed(url: &str, tls: bool, heard: &Heartbeat, e: anyhow::Error) -> anyhow::Error {
+    if crate::error::named_code(&e).is_some() {
+        return e;
+    }
+    let cause = dial_cause(url, tls, heard, &e);
+    crate::source::source_dial_failed(SourceType::Mongo, url, cause, Said::of(&e))
+}
+
+/// Why the dial of `url` failed: what the server answered, else how its heartbeats ended.
+fn dial_cause(url: &str, tls: bool, heard: &Heartbeat, e: &anyhow::Error) -> ConnectCause {
+    use mongodb::error::ErrorKind::{Authentication, Command, DnsResolve, ServerSelection};
+    const AUTHENTICATION_FAILED: i32 = 18;
+    let driver = e
+        .chain()
+        .find_map(|link| link.downcast_ref::<mongodb::error::Error>());
+    let Some(driver) = driver else {
+        return ConnectCause::Other;
+    };
+    match (&*driver.kind, heard) {
+        (Authentication { .. }, _) => ConnectCause::LoginRefused,
+        (Command(refused), _) if refused.code == AUTHENTICATION_FAILED => {
+            ConnectCause::LoginRefused
+        }
+        (_, Heartbeat::Failed(cause)) => cause_by_heartbeat(url, tls, cause),
+        (DnsResolve { .. }, _) => ConnectCause::HostUnknown,
+        (ServerSelection { .. }, Heartbeat::Unheard) => ConnectCause::NoAnswer,
+        _ => cause_by_wire(url, driver),
+    }
 }
 
 /// Whether the session's connections are opened under TLS.
@@ -181,23 +194,20 @@ fn is_tls_on(tls: Option<&TlsConfig>) -> bool {
     tls.is_some_and(|cfg| matches!(tls_to_mongo(cfg), mongodb::options::Tls::Enabled(_)))
 }
 
-/// What the dial met, by the driver's error of its failed heartbeat: a peer that closes before its first answer gave none, and under TLS failed the handshake.
-fn met_by_heartbeat(url: &str, tls: bool, cause: &mongodb::error::Error) -> Option<DialFailure> {
-    use std::io::ErrorKind::{
-        BrokenPipe, ConnectionAborted, ConnectionReset, InvalidData, UnexpectedEof,
-    };
-    if let mongodb::error::ErrorKind::Io(io) = &*cause.kind {
-        if tls && matches!(io.kind(), InvalidData | UnexpectedEof) {
-            return Some(DialFailure::Tls);
-        }
-        if matches!(
-            io.kind(),
-            UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe
-        ) {
-            return Some(DialFailure::Unreachable(UnreachableKind::NoAnswer));
-        }
+/// Why the dial failed, by the driver's error of its failed heartbeat: a peer that closes before its first answer gave none, and under TLS failed the handshake.
+fn cause_by_heartbeat(url: &str, tls: bool, cause: &mongodb::error::Error) -> ConnectCause {
+    use mongodb::error::ErrorKind::{DnsResolve, Io};
+    use std::io::ErrorKind::{InvalidData, UnexpectedEof};
+    if matches!(&*cause.kind, DnsResolve { .. }) {
+        return ConnectCause::HostUnknown;
     }
-    crate::unreachable::met_by_driver(url, cause)
+    if let Io(io) = &*cause.kind
+        && tls
+        && matches!(io.kind(), InvalidData | UnexpectedEof)
+    {
+        return ConnectCause::TlsFailed;
+    }
+    cause_by_wire(url, cause)
 }
 
 /// Cap server selection at 10 s unless the URL sets `serverSelectionTimeoutMS` (the driver's 30 s default made an unreachable or TLS-refusing server take ~90 s to fail).
@@ -798,7 +808,11 @@ impl Catalog for MongoSource {
         query: &str,
         _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
     ) -> Result<()> {
-        collection_of(crate::sql::strip_select_star_from(query), query).map(|_| ())
+        let collection = collection_of(crate::sql::strip_select_star_from(query), query)?;
+        if seeded!("mongo-missing-collection-admitted", true, false) {
+            return Ok(());
+        }
+        self.session.require_collection(collection)
     }
 
     fn native_column_types(&mut self, _table: TableName<'_>) -> Result<Vec<(String, String)>> {
@@ -811,6 +825,13 @@ impl Catalog for MongoSource {
         _added: &[String],
         _under_grants: bool,
     ) -> Result<Vec<crate::source::catalog::Filled>> {
+        Ok(Vec::new())
+    }
+
+    fn column_marks(
+        &mut self,
+        _table: TableName<'_>,
+    ) -> Result<Vec<crate::source::catalog::ColumnMark>> {
         Ok(Vec::new())
     }
 
@@ -1174,29 +1195,29 @@ mod tests {
     /// A connection closed before its first answer is a failed handshake under TLS alone and no answer without it; a refused one is told by its kind.
     #[test]
     fn a_failed_heartbeat_is_a_handshake_only_under_tls() {
-        use crate::error::UnreachableKind::{NoAnswer, Refused};
+        use ConnectCause::{NoAnswer, Other, PortClosed, TlsFailed};
         use std::io::ErrorKind::{
             BrokenPipe, ConnectionAborted, ConnectionRefused, ConnectionReset, InvalidData,
             UnexpectedEof,
         };
-        let met = |tls: Option<&TlsConfig>, kind: std::io::ErrorKind| {
+        let told = |tls: Option<&TlsConfig>, kind: std::io::ErrorKind| {
             let cause = mongodb::error::Error::from(std::io::Error::from(kind));
-            met_by_heartbeat(
+            cause_by_heartbeat(
                 "mongodb://127.0.0.1:1/db?serverSelectionTimeoutMS=300",
                 is_tls_on(tls),
                 &cause,
             )
         };
         let on = TlsConfig::default();
-        assert_eq!(met(Some(&on), UnexpectedEof), Some(DialFailure::Tls));
-        assert_eq!(met(None, InvalidData), None);
-        let unreachable = |kind| Some(DialFailure::Unreachable(kind));
-        assert_eq!(met(None, UnexpectedEof), unreachable(NoAnswer));
+        assert_eq!(told(Some(&on), UnexpectedEof), TlsFailed);
+        assert_eq!(told(Some(&on), InvalidData), TlsFailed);
+        assert_eq!(told(None, InvalidData), Other);
+        assert_eq!(told(None, UnexpectedEof), NoAnswer);
         for tls in [None, Some(&on)] {
             for cut in [ConnectionReset, ConnectionAborted, BrokenPipe] {
-                assert_eq!(met(tls, cut), unreachable(NoAnswer), "{cut:?}");
+                assert_eq!(told(tls, cut), NoAnswer, "{cut:?}");
             }
-            assert_eq!(met(tls, ConnectionRefused), unreachable(Refused));
+            assert_eq!(told(tls, ConnectionRefused), PortClosed);
         }
     }
 
@@ -1205,7 +1226,7 @@ mod tests {
     fn a_server_that_says_nothing_gave_no_answer() {
         let said = |url: &str| {
             let err = MongoSession::connect(url, None).err().expect("no session");
-            crate::error::assert_coded(&err, codes::SOURCE_CONNECT_FAILED.id, 2);
+            crate::error::assert_coded(&err, crate::error::ConnectFailed::source_code().id, 2);
             format!("{err:#}")
         };
         let silent = crate::test_stub::bind();
@@ -1219,6 +1240,27 @@ mod tests {
         let url = fake.url("db").replace("TimeoutMS=5000", "TimeoutMS=500");
         let answered = said(&format!("{url}&replicaSet=other"));
         assert!(!answered.contains("no answer from"), "{answered}");
+    }
+
+    /// The server's code 18 refuses the login and another code does not; a seed list no resolver knows is an unknown host.
+    #[test]
+    fn a_refused_command_or_lookup_names_its_cause() {
+        let cause = |e: mongodb::error::Error| {
+            let met = Err::<(), _>(e).or_code(&codes::SOURCE_QUERY_FAILED);
+            let url = "mongodb://127.0.0.1:1/db?serverSelectionTimeoutMS=300";
+            dial_cause(url, false, &Heartbeat::Answered, &met.unwrap_err())
+        };
+        let refused = |code: i32| {
+            let said = serde_json::json!({ "code": code, "errmsg": "no" });
+            let refusal = serde_json::from_value(said).unwrap();
+            mongodb::error::Error::from(mongodb::error::ErrorKind::Command(refusal))
+        };
+        assert_eq!(cause(refused(18)), ConnectCause::LoginRefused);
+        assert_eq!(cause(refused(13)), ConnectCause::Other);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let unknown = ClientOptions::parse("mongodb+srv://nosuch.host.invalid/db");
+        let unknown = rt.block_on(async { unknown.await }).unwrap_err();
+        assert_eq!(cause(unknown), ConnectCause::HostUnknown);
     }
 
     /// A URL the driver cannot parse is refused before any server is asked, so nothing says a server gave no answer.

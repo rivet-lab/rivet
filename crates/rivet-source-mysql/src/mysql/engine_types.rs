@@ -4,7 +4,7 @@ use crate::config::SourceType;
 use crate::mysql::arrow_convert;
 use crate::types::kind::CommonKind;
 use crate::types::override_table::{Kind, is_bit_native};
-use crate::types::{EngineTypes, RivetType};
+use crate::types::{EngineTypes, RivetType, TypeMapping};
 
 use crate::mysql::MysqlEngine;
 
@@ -81,6 +81,10 @@ impl EngineTypes for MysqlEngine {
     }
 
     fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
+        None
+    }
+
+    fn stopped_delete(&self, _columns: &[TypeMapping]) -> Option<String> {
         None
     }
 }
@@ -301,6 +305,7 @@ mod tests {
             assert!(!MysqlEngine.stream_refuses_unread_text(&src), "{src:?}");
         }
         assert!(MysqlEngine.unordered_text_cursor().is_none());
+        assert_eq!(MysqlEngine.stopped_delete(&[]), None);
     }
 
     /// The native types MySQL delivers, named as a mapping reports them.

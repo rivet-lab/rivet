@@ -65,6 +65,7 @@ fn empty_success_manifest(run_id: &str, export_name: &str) -> RunManifest {
         checksum_key_column: None,
         nulled_cells: None,
         filled_columns: None,
+        renamed_columns: None,
     }
 }
 

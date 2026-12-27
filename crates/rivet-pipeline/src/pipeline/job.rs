@@ -137,11 +137,12 @@ fn capture_open_forensics(
     summary.server_context_json = src.server_context();
     match crate::plan::type_probe::probe_mappings(
         src,
-        crate::plan::type_probe::ReadAs::by(&plan.strategy),
-        &plan.base_query,
+        crate::plan::type_probe::ReadAs::by(plan),
+        plan.typed_query(),
         &plan.column_overrides,
     ) {
-        Ok(mappings) => {
+        Ok(mut mappings) => {
+            schema_drift::recall_windowed_probe(src, state, plan, &mut mappings);
             if want_key {
                 if let Some(relation) = plan.source_table.as_deref() {
                     summary.open_primary_key = crate::source::catalog::primary_key_of(
@@ -154,7 +155,7 @@ fn capture_open_forensics(
                     crate::plan::type_probe::finer_than_microsecond_of(
                         src,
                         plan.source_table.as_deref(),
-                        &plan.base_query,
+                        plan.typed_query(),
                         &plan.export_name,
                     );
             }
@@ -163,7 +164,7 @@ fn capture_open_forensics(
                 &mut summary.pending_baselines,
                 &summary.export_name,
                 &mappings,
-                schema_drift::AbsentColumns::Drift,
+                schema_drift::BaselineOf::by(plan),
             );
             let cols: Vec<crate::state::SchemaColumn> = mappings
                 .iter()
@@ -175,6 +176,7 @@ fn capture_open_forensics(
                         .map(|t| format!("{t:?}"))
                         .unwrap_or_else(|| m.source_native_type.clone()),
                     fill: None,
+                    mark: None,
                 })
                 .collect();
             if let Some((_, key)) = strategy_key_column(plan) {
@@ -220,6 +222,11 @@ pub(super) fn plan_open_columns(
     let subject = format!("export '{}'", plan.export_name);
     match open.as_ref() {
         Some(m) => {
+            if seeded!("override-case-miss-passes-the-open", false, true) {
+                let keys: Vec<String> = plan.column_overrides.keys().cloned().collect();
+                let names: Vec<&str> = m.iter().map(|m| m.column_name.as_str()).collect();
+                crate::types::refuse_override_case_miss(&keys, &names)?;
+            }
             let planned = crate::types::plan_columns(
                 m.clone(),
                 &crate::types::policy::TypePolicy::from_strict(strict),
@@ -453,11 +460,7 @@ pub(super) fn build_metric_row(
         rivet_version: Some(env!("CARGO_PKG_VERSION").to_string()),
         longest_chunk_ms: summary.journal.longest_chunk_ms(),
         chunk_key: plan.strategy.chunk_key().map(str::to_string),
-        error_class: summary
-            .error_message
-            .as_deref()
-            .and_then(classify_error_message)
-            .map(str::to_string),
+        error_class: summary.error_class().map(str::to_string),
         cursor_min: summary.cursor_low.clone(),
         cursor_max: summary.cursor_high.clone(),
         key_descriptor_json: key_descriptor_json(plan, summary.key_native_type.as_deref()),
@@ -498,10 +501,7 @@ impl<'a> MetaConn<'a> {
     ) -> Self {
         let (src, failed) = match engines.create_source(cfg) {
             Ok(src) => (Some(src), None),
-            Err(e) => (
-                None,
-                Some(crate::pipeline::single::attach_connect_hint(e, cfg)),
-            ),
+            Err(e) => (None, Some(e)),
         };
         Self {
             engines,
@@ -539,16 +539,13 @@ impl<'a> MetaConn<'a> {
         }
     }
 
-    /// The held connection, or a fresh one (with the connect hint) when the run's open failed.
+    /// The held connection, or a fresh one when the run's open failed.
     pub(super) fn require(
         &mut self,
     ) -> crate::error::Result<&mut (dyn crate::source::Source + 'static)> {
         let src = match self.src.take() {
             Some(src) => src,
-            None => self
-                .engines
-                .create_source(self.cfg)
-                .map_err(|e| crate::pipeline::single::attach_connect_hint(e, self.cfg))?,
+            None => self.engines.create_source(self.cfg)?,
         };
         Ok(self.src.insert(src).as_mut())
     }
@@ -1059,6 +1056,7 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
         schema_changed: None,
         quality_passed: None,
         error_message: Some(crate::redact::coded_line(err)),
+        connect_class: connect_class(err),
         tuning_profile: "balanced (default)".into(),
         batch_size: 0,
         batch_size_memory_mb: None,
@@ -1504,11 +1502,17 @@ pub(super) fn report_an_unmarked_delivery_failed(summary: &mut RunSummary, unmar
     }
 }
 
+/// The `error_class` of a failed connect under `e`, by its cause.
+pub(super) fn connect_class(e: &anyhow::Error) -> Option<&'static str> {
+    crate::error::connect_failure(e)?.history_class()
+}
+
 /// Mark the run failed by `e`, logging the error with its credentials masked.
 fn mark_failed(summary: &mut RunSummary, kind: &str, e: &anyhow::Error) {
     summary.status = "failed".into();
     let redacted = crate::redact::coded_line(e);
     summary.error_message = Some(redacted.clone());
+    summary.connect_class = connect_class(e);
     log::error!("{kind} '{}' failed: {redacted}", summary.export_name);
 }
 
@@ -1725,6 +1729,7 @@ fn refuse_an_empty_read_of_a_refilled_source(
 /// The refusals a run meets after its record is opened and before it reads a row, a binding question its source did not answer among them.
 fn refused_before_reading(
     plan: &ResolvedRunPlan,
+    state: &StateStore,
     summary: &mut RunSummary,
     strict: bool,
     unresolved: Option<anyhow::Error>,
@@ -1733,6 +1738,14 @@ fn refused_before_reading(
     let answered = asked.told_to(summary);
     warn_then_check_settle(plan, summary.open_mappings.as_deref())
         .and_then(|()| plan_open_columns(plan, &mut summary.open_mappings, strict, unresolved))
+        .and_then(|()| match summary.open_mappings.take() {
+            Some(open) => {
+                let said = schema_drift::refuse_open_drift(state, plan, &open, summary);
+                summary.open_mappings = Some(open);
+                said
+            }
+            None => Ok(()),
+        })
         .and_then(|()| frame::RunnerFrame::refuse_cross_shape_prefix(plan))
         .and(answered)
 }
@@ -1788,7 +1801,7 @@ fn execute_resolved_plan(
         });
     }
 
-    let gate = refused_before_reading(plan, &mut summary, tail.strict, cause, bound.asked);
+    let gate = refused_before_reading(plan, state, &mut summary, tail.strict, cause, bound.asked);
     let result = match gate {
         Err(e) => Err(e),
         Ok(()) => run_batch_runner(
@@ -2188,11 +2201,7 @@ pub fn run_export_job_inner(
         export
     };
     let mut meta = MetaConn::open(opts.engines, &config.source);
-    let probe = if seeded!(
-        "column-grants-connect-hint-lost",
-        false,
-        config.source.columns_from_grants()
-    ) {
+    let probe = if config.source.columns_from_grants() {
         match meta.require() {
             Ok(src) => Some(src),
             Err(e) => {
@@ -2446,8 +2455,9 @@ mod snapshot_leg_tests {
     #[test]
     fn a_run_whose_tables_are_not_known_reads_nothing() {
         let mut plan = crate::plan::test_support::test_plan();
+        let state = StateStore::open_in_memory().unwrap();
         let refused = |plan: &ResolvedRunPlan, asked| {
-            refused_before_reading(plan, &mut RunSummary::new(plan), false, None, asked)
+            refused_before_reading(plan, &state, &mut RunSummary::new(plan), false, None, asked)
         };
         assert!(refused(&plan, Default::default()).is_ok());
         plan.source.source_type = crate::config::SourceType::Postgres;
@@ -2632,6 +2642,18 @@ mod tests {
         assert_eq!(job::peak_rss_mb(10, 20, 50), 50);
         assert_eq!(job::peak_rss_mb(0, 0, 0), 0);
         assert_eq!(job::peak_rss_mb(usize::MAX, 1, 1), i64::MAX);
+    }
+
+    /// A failed connect gives the history its cause's class; another failure gives none.
+    #[test]
+    fn only_a_failed_connect_gives_the_history_a_connect_class() {
+        let url = "postgresql://u@127.0.0.1:1/db";
+        let refused = rivet_core::facade::unreachable::dial_failed(
+            url,
+            std::io::ErrorKind::ConnectionRefused,
+        );
+        assert_eq!(job::connect_class(&refused), Some("connection"));
+        assert_eq!(job::connect_class(&rivet_core::test_anyhow!("plain")), None);
     }
 
     /// A passing `--validate` publishes the held `_SUCCESS`, reports no gap and records the marker consistent.
@@ -3341,6 +3363,7 @@ mod tests {
             name: "id".into(),
             data_type: "Int64".into(),
             fill: None,
+            mark: None,
         }];
         let outcome = |status: &str, ok: bool| {
             let st = crate::state::StateStore::open_in_memory().unwrap();
@@ -4237,6 +4260,7 @@ mod tests {
             warnings: Vec::new(),
             delivery: crate::types::Delivery::Native,
             refusal: None,
+            once_probed_as: None,
         };
         let mappings = [
             mapping("id", "bigint", RivetType::Int64),
@@ -4682,16 +4706,37 @@ mod tests {
     fn strict_with_unresolved_types_stops_with_the_cause_the_probe_met() {
         let plan = crate::plan::test_support::test_plan();
         let cause = crate::error::coded(
-            crate::error::codes::SOURCE_CONNECT_FAILED,
+            crate::error::codes::SOURCE_QUERY_FAILED,
             "password rejected",
         );
         let err = plan_open_columns(&plan, &mut None, true, Some(cause)).unwrap_err();
         assert_eq!(
             crate::error::error_code(&err),
-            Some("RIVET_SOURCE_CONNECT_FAILED")
+            Some("RIVET_SOURCE_QUERY_FAILED")
         );
-        let cause = crate::error::coded(crate::error::codes::SOURCE_CONNECT_FAILED, "unused");
+        let cause = crate::error::coded(crate::error::codes::SOURCE_QUERY_FAILED, "unused");
         assert!(plan_open_columns(&plan, &mut None, false, Some(cause)).is_ok());
+    }
+
+    /// An override key that differs from its column in case alone stops the plan before any read; the exact key and a key of no column pass.
+    #[test]
+    fn plan_open_columns_refuses_an_override_key_in_another_case() {
+        use crate::types::{RivetType, SourceColumn, TypeMapping};
+        let open = |key: &str| {
+            let mut plan = crate::plan::test_support::test_plan();
+            plan.column_overrides = [(key.to_string(), RivetType::Int64)].into_iter().collect();
+            let column = SourceColumn::simple("amount", "bigint", true);
+            let mut columns = Some(vec![TypeMapping::from_source(&column, RivetType::Int64)]);
+            plan_open_columns(&plan, &mut columns, false, None)
+        };
+        let err = open("Amount").unwrap_err();
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_CONFIG_COLUMN_OVERRIDE_CASE")
+        );
+        for passes in ["amount", "nope"] {
+            assert!(open(passes).is_ok(), "{passes}");
+        }
     }
 
     /// A column the export's format cannot write stops the plan before any read, under warn and strict alike.
@@ -5200,7 +5245,7 @@ mod harm_bracket_tests {
     use crate::source::cdc::ReadableColumns;
     use crate::source::cdc::{CdcConfig, ChangeStream, DrainMode, PeekBound};
     use crate::source::engine_interface::{
-        CdcAnchor, ColumnGrants, EngineInterface, Engines, ReadsNothing,
+        CdcAnchor, ColumnGrants, EngineInterface, Engines, ReadsNothing, UnresolvedCapture,
     };
     use crate::source::preflight::{ExportProbe, ProbedSource};
     use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
@@ -5394,7 +5439,7 @@ mod harm_bracket_tests {
             url: &str,
             tls: Option<&TlsConfig>,
             capture_instance: &str,
-        ) -> Option<crate::error::Result<Option<String>>> {
+        ) -> Option<std::result::Result<String, UnresolvedCapture>> {
             NOTHING.capture_instance_relation(url, tls, capture_instance)
         }
     }

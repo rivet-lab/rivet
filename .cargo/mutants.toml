@@ -293,14 +293,12 @@ exclude_re = [
     # only_an_exit_zero_apply_of_the_same_plan_answers_a_replay.
     # density_probe (the init.rs of the mysql and pg engine crates) takes a live DB connection
     # (mysql::PooledConn / postgres::Client) to run MIN/MAX + the windowed COUNTs
-    # — unkillable OFFLINE (the --in-diff gate has no DB). Its DECISION logic is
-    # extracted into pure, unit-tested helpers (stratified_offsets,
-    # estimate_from_windows, probe_trustworthy — all RED-proven), and the glue is
+    # — unkillable OFFLINE (the --in-diff gate has no DB). Its DECISION logic is the
+    # unit-tested `estimate` of rivet-source, and the glue is
     # live-guarded: init_probe_overrules_a_stale_table_rows_on_a_versioned_table
     # (MySQL) + pg_density_probe_corrects_a_never_analyzed_table (PostgreSQL) fail
-    # against a stubbed probe or an inverted trustworthy guard on the real stand.
+    # against a stubbed probe on the real stand.
     "replace density_probe with",
-    "delete ! in density_probe",
     # refuse_compressed_binlog takes a live `mysql::Conn` to read
     # @@global.binlog_transaction_compression — there is no offline caller, so a
     # body stub is unkillable HERE by construction. The DECISION it makes was
@@ -669,7 +667,7 @@ exclude_re = [
     # slot_postgres, RED against the stub (2026-10-08: "cycle 1 ended with no RIVET_* code
     # (exit 1), expected [RIVET_SOURCE_CDC_PREREQUISITE]").
     "replace PgChangeStream::refuse_unmet_prerequisites_on -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
-    # `pg_in_recovery` (init/mod.rs) asks a live PostgreSQL server `pg_is_in_recovery()`;
+    # `pg_in_recovery` (rivet-source-pg) asks a live PostgreSQL server `pg_is_in_recovery()`;
     # what the answer changes is `yaml_scaffold::for_source` (unit-tested). `-> true` dies
     # offline (a server that does not answer is not a standby); `-> false` needs a standby.
     # Live: live_operator_contract::the_config_init_writes_runs_cdc_on_a_standby_postgres,
@@ -840,11 +838,6 @@ exclude_re = [
     "replace <impl crate::source::value_checksum::CellSource for PgCellSource<'_>>::int16 -> Option<i16>",
     "replace <impl crate::source::value_checksum::CellSource for PgCellSource<'_>>::int32 -> Option<i32>",
     "replace <impl crate::source::value_checksum::CellSource for PgCellSource<'_>>::int64 -> Option<i64>",
-    # `override_case_fail_oracle` (rivet-source-oracle preflight.rs) is glue: it reads the result schema
-    # from a live Oracle and hands it to the shared, unit-tested `refuse_override_case_miss`.
-    # Stubbed Ok, `check_refuses_a_column_override_key_in_the_wrong_case` goes red
-    # (RED-checked 2026-09-30).
-    "replace override_case_fail_oracle -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
     # Side A's `PgCellSource::utf8` reads a live `tokio_postgres::Row`. Its stubs and the TEXT
     # and INTERVAL arm deletions fail the value checksum in
     # `postgres_cdc_delivers_values_as_batch_does` (a batch export of every PG ledger type); the UUID arm
@@ -973,8 +966,6 @@ exclude_re = [
     "replace match guard seeded!\\(.*, true, false\\) with false in text_of$",
     # 2026-11-28: the stream retype arm for a spatial column declared text is guarded by `seeded!(name, false, true)`, true in the shipped build; the stub to true is the code as shipped, and dev/seeded/recall.py grades mysql-spatial-override-raw-bytes; closes never.
     "replace match guard seeded!\\(.*, false, true\\) with true in retype_for_stream$",
-    # 2026-12-09: the unresolved-host arm of classify_marker is guarded by `seeded!(name, false, true)`, true in the shipped build; the stub to true is the code as shipped, and dev/seeded/recall.py grades unresolvable-host-verdict-dropped; closes never.
-    "replace match guard seeded!\\(.*, false, true\\) with true in classify_marker$",
     # 2026-11-20: mssql_catalog_hints_opt and finer_time_sql read sys.* over a live SQL Server connection, unkillable under --lib --bins; live cell mssql_cdc_delivers_values_as_batch_does is RED under each stub (None and String::new() proven by hand 2026-11-20: the time(7) column loads Decimal(18, 6) where the ledger says Decimal(18, 9)) and seed mssql-time7-lands-at-microseconds CAUGHT; closes with an offline SQL Server fake.
     "replace MssqlSource::mssql_catalog_hints_opt ->",
     "replace finer_time_sql ->",

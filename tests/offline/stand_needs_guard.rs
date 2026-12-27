@@ -9,8 +9,9 @@ use crate::nonvacuity::require_enumerated;
 use crate::stand::readiness::Down;
 use crate::stand::{Role, Subject, stand};
 use crate::stand_lock::Scope;
-use crate::stand_readiness_guard::{closed_port, fake_server, mysql_greeting};
+use crate::stand_readiness_guard::{fake_server, mysql_greeting};
 use rivet::config::SourceType;
+use rivet_core::facade::test_stub::CLOSED_PORT;
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -230,7 +231,7 @@ fn check_mode_answers_for_each_named_service() {
         .env(NEXTEST_VAR, "1")
         .env(LIST_VAR, "check:mysql,mysql-cdc,no-such-entry")
         .env("RIVET_MYSQL_PORT", up.to_string())
-        .env("RIVET_MYSQL_CDC_PORT", closed_port().to_string())
+        .env("RIVET_MYSQL_CDC_PORT", CLOSED_PORT.to_string())
         .output()
         .expect("run the declaration in a child");
     let stdout = String::from_utf8_lossy(&out.stdout);

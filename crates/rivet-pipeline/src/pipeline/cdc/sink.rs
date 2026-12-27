@@ -15,7 +15,7 @@ use crate::config::{CompressionType, FormatType, SourceType};
 use crate::destination::Destination;
 use crate::error::Result;
 use crate::manifest::{
-    ColumnFill, MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource,
+    ColumnFill, ColumnRename, MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource,
     ManifestStatus, PartStatus, RunManifest, file_token,
 };
 use crate::pipeline::commit::{PartRecord, write_part_file};
@@ -52,9 +52,11 @@ pub(crate) struct TableOutput<'a> {
     pub overridden: std::collections::HashSet<String>,
 }
 
-/// Added columns whose value in every row older than the column is known.
+/// Added columns whose value in every row older than the column is known, and the columns that row holds under another name.
 #[derive(Default)]
 pub(crate) struct Fills {
+    /// The columns renamed since the stream last read the table, in the order of the renames.
+    renamed: Vec<ColumnRename>,
     /// Each with the cell the stream would read of it in such a row.
     cells: Vec<(String, RivetValue)>,
     /// Each with the value a part would hold, as the manifest states it.
@@ -101,9 +103,24 @@ impl Fills {
             });
         }
         Ok(Self {
+            renamed: Vec::new(),
             cells: held,
             stated,
         })
+    }
+
+    /// These fills with the columns `renamed` since the stream last read the table.
+    pub(crate) fn under_new_names(self, renamed: Vec<ColumnRename>) -> Self {
+        Self { renamed, ..self }
+    }
+
+    /// These fills after the ones of `before`, under which the first `parts` parts of the run were written.
+    fn after(mut self, before: Self, parts: usize) -> Self {
+        for rename in &mut self.renamed {
+            rename.parts_before = (parts > 0).then_some(parts);
+        }
+        self.renamed = [before.renamed, self.renamed].concat();
+        self
     }
 }
 
@@ -226,7 +243,8 @@ fn replaced_refusal(table: &str, old: &str, new: &str) -> anyhow::Error {
              the value belongs to `{new}`, and writes it under neither. The change is not \
              acknowledged. To deliver every change, each value under the name it was written \
              by: add `{old}` back to the table with the type it had, run this export until it has \
-             caught up, then drop `{old}` again (after a rename its older values are then in \
+             caught up (on PostgreSQL the first run stops over `{old}` as a column added again: \
+             `rivet state accept` takes it), then drop `{old}` again (after a rename its older values are then in \
              `{old}` and the newer ones in `{new}`). Or, to take the rows as they are now without \
              the changes between: {}",
             crate::source::cdc::checkpoint_identity::RECOVER
@@ -542,7 +560,8 @@ impl TableSink<'_> {
     /// Reads the rest of the stream under `columns`.
     fn continue_under(&mut self, (columns, fills): Reread) {
         self.out.columns = columns;
-        self.out.fills = fills;
+        let before = std::mem::take(&mut self.out.fills);
+        self.out.fills = fills.after(before, self.delivered.parts.len());
         self.shape.completed = None;
         self.shape.schema = None;
         self.shape.gone.clear();
@@ -1610,6 +1629,7 @@ fn build_manifest(
         ),
         checksum_key_column: None,
         filled_columns: (!out.fills.stated.is_empty()).then(|| out.fills.stated.clone()),
+        renamed_columns: (!out.fills.renamed.is_empty()).then(|| out.fills.renamed.clone()),
         nulled_cells: (!nulled.is_empty())
             .then(|| nulled.iter().map(|(c, n)| (c.clone(), *n)).collect()),
     }
@@ -1656,6 +1676,7 @@ mod partition_budget_tests {
             warnings: vec![],
             delivery: crate::types::Delivery::Native,
             refusal: None,
+            once_probed_as: None,
         };
         let arrays: Vec<ArrayRef> = (0..5i64)
             .map(|k| crate::test_arrow::array_ref(Int64Array::from(vec![k * 10 + 1, k * 10 + 2])))
@@ -1687,6 +1708,7 @@ mod partition_budget_tests {
             warnings: vec![],
             delivery: crate::types::Delivery::Native,
             refusal: None,
+            once_probed_as: None,
         };
         let r = crate::plan::rollover::PartitionRollover {
             column: "created_at".into(),
@@ -2279,6 +2301,7 @@ mod tests {
             warnings: vec![],
             delivery: Delivery::Text(TextForm::IsoTimestampNanos),
             refusal: None,
+            once_probed_as: None,
         };
         for (native, year, ns, want) in [
             (
@@ -2339,6 +2362,7 @@ mod tests {
             warnings: vec![],
             delivery: crate::types::Delivery::Native,
             refusal: None,
+            once_probed_as: None,
         };
         let events = [ChangeEvent {
             after: Some(vec![RivetValue::TimeNanos(5_100)]),
@@ -2392,6 +2416,7 @@ mod tests {
             warnings: vec![],
             delivery: crate::types::Delivery::Native,
             refusal: None,
+            once_probed_as: None,
         };
         let cells = |rules: &value::CellRules, native: &str, dt: &DataType| {
             column_cells(&events, &col(native), (rules, dt, false), &[], None).expect("no refusal")
@@ -3294,6 +3319,7 @@ mod tests {
             warnings: vec![],
             delivery: crate::types::Delivery::Native,
             refusal: None,
+            once_probed_as: None,
         }]
     }
 
@@ -3311,6 +3337,7 @@ mod tests {
             warnings: vec![],
             delivery: crate::types::Delivery::Native,
             refusal: None,
+            once_probed_as: None,
         }];
         let day = |n: u32| {
             let mut e = insert(i64::from(n));
@@ -4065,6 +4092,7 @@ mod tests {
             warnings: Vec::new(),
             delivery: crate::types::Delivery::Native,
             refusal: None,
+            once_probed_as: None,
         }
     }
 
@@ -4939,6 +4967,7 @@ mod tests {
             warnings: vec![],
             delivery: crate::types::Delivery::Native,
             refusal: None,
+            once_probed_as: None,
         }];
         let day = |n: u32| {
             let mut e = insert(i64::from(n));
@@ -5794,6 +5823,27 @@ mod tests {
         fn checkpoint_of(&self, position: &Position) -> Position {
             position.clone()
         }
+    }
+
+    /// The renames of a run follow one another, each told how many of the run's parts were written before it.
+    #[test]
+    fn renames_seen_in_an_open_run_keep_their_place_among_its_parts() {
+        let named = |from: &str, to: &str| {
+            let rename = ColumnRename {
+                from: from.into(),
+                to: to.into(),
+                parts_before: None,
+            };
+            Fills::default().under_new_names(vec![rename])
+        };
+        let first = named("a", "b").after(Fills::default(), 0);
+        let both = named("b", "c").after(first, 2);
+        let told: Vec<_> = both
+            .renamed
+            .iter()
+            .map(|r| (r.from.as_str(), r.to.as_str(), r.parts_before))
+            .collect();
+        assert_eq!(told, [("a", "b", None), ("b", "c", Some(2))]);
     }
 
     /// The fill of `c`, whose earlier rows hold `old`.

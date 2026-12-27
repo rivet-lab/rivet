@@ -42,6 +42,9 @@ pub struct TypeMapping {
     /// Set when the default mapping may not be delivered without a `columns:` declaration; the text names the declarations.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
+    /// The type a probe of an earlier rivet named for this column where it could not know better, kept so that its baseline is not read as a change.
+    #[serde(skip)]
+    pub once_probed_as: Option<DataType>,
 }
 
 impl TypeMapping {
@@ -60,6 +63,7 @@ impl TypeMapping {
             warnings: Vec::new(),
             delivery: Delivery::Native,
             refusal: None,
+            once_probed_as: None,
         };
         if interval {
             seeded!(

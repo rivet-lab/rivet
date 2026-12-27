@@ -1,9 +1,9 @@
 //! What the override table asks of one source engine (ADR-0042): each engine answers in its own crate.
 
 use crate::engine::SourceType;
-use crate::types::RivetType;
 use crate::types::kind::CommonKind;
 use crate::types::override_table::Kind;
+use crate::types::{RivetType, TypeMapping};
 
 /// What one source engine knows about its own column types.
 pub trait EngineTypes: Sync {
@@ -53,6 +53,9 @@ pub trait EngineTypes: Sync {
 
     /// The test of a column whose declared text does not sort in its value order; `None` when the engine has no such column.
     fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool>;
+
+    /// Why the change stream stops at a delete in a table of `columns`, whose deleted row holds no value of some, with the way out; `None` when it reads every delete.
+    fn stopped_delete(&self, columns: &[TypeMapping]) -> Option<String>;
 }
 
 /// The type facts of an engine whose reader this build or test does not hold: no pair is read.
@@ -119,6 +122,10 @@ impl EngineTypes for UnreadTypes {
     fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
         None
     }
+
+    fn stopped_delete(&self, _columns: &[TypeMapping]) -> Option<String> {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -144,5 +151,6 @@ mod tests {
         assert_eq!(types.native_label("datetimen"), "datetimen");
         assert!(!types.stream_refuses_unread_text(&RivetType::Uuid));
         assert!(types.unordered_text_cursor().is_none());
+        assert_eq!(types.stopped_delete(&[]), None);
     }
 }

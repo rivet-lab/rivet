@@ -7,8 +7,10 @@
 //! The server speaks JSON-RPC 2.0 over stdin/stdout (one object per line).
 //! All tools are read-only — no writes, no DDL.
 
-use crate::connect::postgres::read_pinned;
 use crate::error::codes;
+use crate::source::ServerRows;
+use crate::source::mysql::server_stats as mysql_stats;
+use crate::source::postgres::server_stats as pg_stats;
 use anyhow::OrCode as _;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -209,8 +211,8 @@ fn call_tool(
             let schema = args.get("schema").and_then(|v| v.as_str());
             text(mysql_table_stats(require_mysql(mysql_url)?, schema))
         }
-        "pgbouncer_pools" => text(pgbouncer_query("SHOW POOLS")),
-        "pgbouncer_stats" => text(pgbouncer_query("SHOW STATS")),
+        "pgbouncer_pools" => text(pgbouncer(pg_stats::pgbouncer_pools)),
+        "pgbouncer_stats" => text(pgbouncer(pg_stats::pgbouncer_stats)),
         other => Err(crate::error::coded(
             crate::error::codes::MCP_REQUEST_INVALID,
             format!("unknown tool: {other}"),
@@ -247,369 +249,82 @@ fn text(result: anyhow::Result<String>) -> anyhow::Result<Value> {
 
 // ─── Postgres tools ────────────────────────────────────────────────────────
 
-fn pg_connect(url: &str) -> anyhow::Result<postgres::Client> {
-    // Route through the shared TLS-aware seam (same path as doctor/check/init)
-    // so `sslmode=require|verify-ca|verify-full` is honored and remote plaintext
-    // is refused before any dial.
-    // The MCP takes raw URLs with no `tls:` block, so the URL's `sslmode` is the only policy signal.
-    let tls = crate::source::url_tls(url).1;
-    crate::source::postgres::connect_client(url, tls.as_ref())
-}
-
-/// Convert a Postgres row cell to a displayable string.
-fn pg_val(row: &postgres::Row, idx: usize) -> String {
-    // Try common types in priority order; most pg_stat* columns are int8/float8/text.
-    if let Ok(v) = row.try_get::<_, Option<String>>(idx) {
-        return v.unwrap_or_else(|| "NULL".into());
-    }
-    if let Ok(v) = row.try_get::<_, Option<i64>>(idx) {
-        return v.map(|n| n.to_string()).unwrap_or_else(|| "NULL".into());
-    }
-    if let Ok(v) = row.try_get::<_, Option<i32>>(idx) {
-        return v.map(|n| n.to_string()).unwrap_or_else(|| "NULL".into());
-    }
-    if let Ok(v) = row.try_get::<_, Option<f64>>(idx) {
-        return v
-            .map(|n| format!("{n:.2}"))
-            .unwrap_or_else(|| "NULL".into());
-    }
-    if let Ok(v) = row.try_get::<_, Option<bool>>(idx) {
-        return v.map(|b| b.to_string()).unwrap_or_else(|| "NULL".into());
-    }
-    if let Ok(v) = row.try_get::<_, Option<chrono::DateTime<chrono::Utc>>>(idx) {
-        return v
-            .map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
-            .unwrap_or_else(|| "NULL".into());
-    }
-    if let Ok(v) = row.try_get::<_, Option<chrono::NaiveDateTime>>(idx) {
-        return v
-            .map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
-            .unwrap_or_else(|| "NULL".into());
-    }
-    "?".into()
-}
-
-fn pg_rows_to_table(rows: &[postgres::Row]) -> String {
-    let Some(first) = rows.first() else {
+/// The rows of `found` as a table, "(no rows)" without one.
+fn table(found: &ServerRows) -> String {
+    if found.rows.is_empty() {
         return "(no rows)".into();
-    };
-    let headers: Vec<String> = first
-        .columns()
-        .iter()
-        .map(|c| c.name().to_string())
-        .collect();
-    let data: Vec<Vec<String>> = rows
-        .iter()
-        .map(|row| (0..headers.len()).map(|i| pg_val(row, i)).collect())
-        .collect();
-    ascii_table(&headers, &data)
+    }
+    ascii_table(&found.headers, &found.rows)
 }
 
 fn pg_active_sessions(url: &str) -> anyhow::Result<String> {
-    let mut client = pg_connect(url)?;
-    let rows = client
-        .query(
-            "SELECT pid::text, state, COALESCE(wait_event_type,'') AS wait_type,
-                COALESCE(wait_event,'') AS wait_event,
-                LEFT(COALESCE(query,''),100) AS query_snippet,
-                usename, application_name
-         FROM pg_stat_activity
-         WHERE state IS DISTINCT FROM 'idle'
-         ORDER BY state, pid",
-            &[],
-        )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+    let found = pg_stats::active_sessions(url)?;
     Ok(format!(
         "Active sessions ({})\n\n{}",
-        rows.len(),
-        pg_rows_to_table(&rows)
+        found.rows.len(),
+        table(&found)
     ))
 }
 
 fn pg_checkpoint_pressure(url: &str) -> anyhow::Result<String> {
-    let mut client = pg_connect(url)?;
-    let rows = client
-        .query(
-            "SELECT checkpoints_timed, checkpoints_req,
-                ROUND(checkpoint_write_time) AS write_ms,
-                ROUND(checkpoint_sync_time) AS sync_ms,
-                buffers_checkpoint, buffers_clean, buffers_backend,
-                maxwritten_clean
-         FROM pg_stat_bgwriter",
-            &[],
-        )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
-    Ok(format!("pg_stat_bgwriter\n\n{}", pg_rows_to_table(&rows)))
-}
-
-/// SQL for `pg_table_stats`. The schema value only selects the variant — the
-/// caller binds it as `$1`, so client-supplied input never lands in the SQL
-/// text (the tool's read-only promise depends on this).
-fn pg_table_stats_sql(schema: Option<&str>) -> &'static str {
-    match schema {
-        Some(_) => {
-            "SELECT schemaname, relname AS tablename, n_live_tup, n_dead_tup,
-                    (n_dead_tup * 100 / NULLIF(n_live_tup + n_dead_tup, 0)) AS dead_pct,
-                    COALESCE(to_char(last_vacuum, 'YYYY-MM-DD HH24:MI'), '-') AS last_vacuum,
-                    COALESCE(to_char(last_analyze, 'YYYY-MM-DD HH24:MI'), '-') AS last_analyze
-             FROM pg_stat_user_tables
-             WHERE schemaname = $1::text
-             ORDER BY n_live_tup DESC
-             LIMIT 20"
-        }
-        None => {
-            "SELECT schemaname, relname AS tablename, n_live_tup, n_dead_tup,
-                    (n_dead_tup * 100 / NULLIF(n_live_tup + n_dead_tup, 0)) AS dead_pct,
-                    COALESCE(to_char(last_vacuum, 'YYYY-MM-DD HH24:MI'), '-') AS last_vacuum,
-                    COALESCE(to_char(last_analyze, 'YYYY-MM-DD HH24:MI'), '-') AS last_analyze
-             FROM pg_stat_user_tables
-             WHERE schemaname NOT IN ('pg_catalog','information_schema','pg_toast')
-             ORDER BY n_live_tup DESC
-             LIMIT 20"
-        }
-    }
+    let found = pg_stats::checkpoint_pressure(url)?;
+    Ok(format!("pg_stat_bgwriter\n\n{}", table(&found)))
 }
 
 fn pg_table_stats(url: &str, schema: Option<&str>) -> anyhow::Result<String> {
-    let mut client = pg_connect(url)?;
-    let sql = pg_table_stats_sql(schema);
-    let rows = match schema {
-        Some(s) => read_pinned(&mut client, |c| c.query(sql, &[&s]))
-            .or_code(&codes::SOURCE_QUERY_FAILED)?,
-        None => {
-            read_pinned(&mut client, |c| c.query(sql, &[])).or_code(&codes::SOURCE_QUERY_FAILED)?
-        }
-    };
-    Ok(format!(
-        "Table stats (top 20)\n\n{}",
-        pg_rows_to_table(&rows)
-    ))
+    let found = pg_stats::table_stats(url, schema)?;
+    Ok(format!("Table stats (top 20)\n\n{}", table(&found)))
 }
 
 fn pg_locks(url: &str) -> anyhow::Result<String> {
-    let mut client = pg_connect(url)?;
-    let rows = client
-        .query(
-            "SELECT l.pid::text, c.relname AS relation, l.mode, l.granted::text
-         FROM pg_locks l
-         LEFT JOIN pg_class c ON c.oid = l.relation
-         WHERE l.relation IS NOT NULL
-         ORDER BY l.granted, l.pid",
-            &[],
-        )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
-    if rows.is_empty() {
+    let found = pg_stats::relation_locks(url)?;
+    if found.rows.is_empty() {
         return Ok("No relation-level locks held.".into());
     }
     Ok(format!(
         "Relation locks ({})\n\n{}",
-        rows.len(),
-        pg_rows_to_table(&rows)
+        found.rows.len(),
+        table(&found)
     ))
 }
 
 fn pg_top_queries_by_io(url: &str) -> anyhow::Result<String> {
-    let mut client = pg_connect(url)?;
-    // Check that pg_stat_statements is available.
-    let available: bool = client
-        .query_one(
-            "SELECT COUNT(*) > 0 FROM pg_extension WHERE extname = 'pg_stat_statements'",
-            &[],
-        )
-        .ok()
-        .and_then(|r| r.try_get::<_, bool>(0).ok())
-        .unwrap_or(false);
-    if !available {
+    let Some(found) = pg_stats::top_queries_by_io(url)? else {
         return Ok("pg_stat_statements extension is not installed. \
              Run: CREATE EXTENSION IF NOT EXISTS pg_stat_statements;"
             .into());
-    }
-    let rows = client
-        .query(
-            "SELECT LEFT(query, 80) AS query, calls,
-                ROUND(blk_read_time + blk_write_time) AS io_ms,
-                ROUND(total_exec_time) AS total_exec_ms
-         FROM pg_stat_statements
-         ORDER BY blk_read_time + blk_write_time DESC
-         LIMIT 10",
-            &[],
-        )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
-    Ok(format!(
-        "Top 10 queries by I/O time\n\n{}",
-        pg_rows_to_table(&rows)
-    ))
+    };
+    Ok(format!("Top 10 queries by I/O time\n\n{}", table(&found)))
 }
 
 // ─── MySQL tools ───────────────────────────────────────────────────────────
 
-fn mysql_pool(url: &str) -> anyhow::Result<mysql::Pool> {
-    // Route through the shared TLS-aware seam so `sslmode` from the URL enables
-    // `ssl_opts` (previously the MCP pool built Opts with no TLS — CWE-319) and
-    // remote plaintext is refused before any dial. The seam pins lean pool opts
-    // (no eager pre-connection) for these short-lived diagnostics calls.
-    // The driver refuses unknown URL parameters, so `sslmode` is read here and stripped before it parses.
-    let (url, tls) = crate::source::url_tls(url);
-    crate::source::mysql::connect_pool(&url, tls.as_ref())
-}
-
-fn mysql_rows_to_table(rows: &[Vec<String>], headers: &[String]) -> String {
-    if rows.is_empty() {
-        return "(no rows)".into();
-    }
-    ascii_table(headers, rows)
-}
-
 fn mysql_processlist(url: &str) -> anyhow::Result<String> {
-    use mysql::prelude::*;
-    let pool = mysql_pool(url)?;
-    let mut conn = pool.get_conn().or_code(&codes::SOURCE_CONNECT_FAILED)?;
-    let mut result = conn
-        .exec_iter("SHOW PROCESSLIST", ())
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
-    let cols: Vec<String> = result
-        .columns()
-        .as_ref()
-        .iter()
-        .map(|c| c.name_str().to_string())
-        .collect();
-    let row_set = result.iter().ok_or_else(|| {
-        crate::error::coded(
-            crate::error::codes::INTERNAL_SOURCE_INVARIANT,
-            "no result set",
-        )
-    })?;
-    let rows: Vec<Vec<String>> = row_set
-        .filter_map(|r| r.ok())
-        .map(|row| {
-            (0..cols.len())
-                .map(|i| match row.as_ref(i) {
-                    Some(mysql::Value::Bytes(b)) => String::from_utf8_lossy(b).into_owned(),
-                    Some(mysql::Value::Int(n)) => n.to_string(),
-                    Some(mysql::Value::UInt(n)) => n.to_string(),
-                    Some(mysql::Value::NULL) | None => "NULL".into(),
-                    _ => "?".into(),
-                })
-                .collect()
-        })
-        .collect();
+    let found = mysql_stats::processlist(url)?;
     Ok(format!(
         "SHOW PROCESSLIST ({})\n\n{}",
-        rows.len(),
-        mysql_rows_to_table(&rows, &cols)
+        found.rows.len(),
+        table(&found)
     ))
 }
 
 fn mysql_key_metrics(url: &str) -> anyhow::Result<String> {
-    use mysql::prelude::*;
-    let pool = mysql_pool(url)?;
-    let mut conn = pool.get_conn().or_code(&codes::SOURCE_CONNECT_FAILED)?;
-    let metrics = [
-        "Innodb_log_waits",
-        "Innodb_row_lock_waits",
-        "Innodb_row_lock_time_avg",
-        "Threads_running",
-        "Threads_connected",
-        "Queries",
-        "Slow_queries",
-        "Connections",
-        "Aborted_connects",
-    ];
-    let in_clause = metrics
-        .iter()
-        .map(|m| format!("'{m}'"))
-        .collect::<Vec<_>>()
-        .join(",");
-    let sql = format!(
-        "SELECT variable_name, variable_value \
-         FROM information_schema.global_status \
-         WHERE variable_name IN ({in_clause})"
-    );
-    let rows: Vec<(String, String)> = conn.query(sql).or_code(&codes::SOURCE_QUERY_FAILED)?;
-    if rows.is_empty() {
+    let found = mysql_stats::key_metrics(url)?;
+    if found.rows.is_empty() {
         return Ok("(no metrics returned)".into());
     }
-    let headers = vec!["metric".to_string(), "value".to_string()];
-    let data: Vec<Vec<String>> = rows.into_iter().map(|(k, v)| vec![k, v]).collect();
-    Ok(format!(
-        "MySQL key metrics\n\n{}",
-        ascii_table(&headers, &data)
-    ))
-}
-
-/// SQL for `mysql_table_stats`. The schema value only selects the variant —
-/// the caller binds it as `?`, so client-supplied input never lands in the
-/// SQL text (the tool's read-only promise depends on this).
-fn mysql_table_stats_sql(schema: Option<&str>) -> &'static str {
-    match schema {
-        Some(_) => {
-            "SELECT table_schema, table_name, table_rows, \
-                    data_length, index_length, engine \
-             FROM information_schema.TABLES \
-             WHERE table_type = 'BASE TABLE' AND table_schema = ? \
-             ORDER BY table_rows DESC \
-             LIMIT 20"
-        }
-        None => {
-            "SELECT table_schema, table_name, table_rows, \
-                    data_length, index_length, engine \
-             FROM information_schema.TABLES \
-             WHERE table_type = 'BASE TABLE' \
-               AND table_schema NOT IN ('information_schema','performance_schema','mysql','sys') \
-             ORDER BY table_rows DESC \
-             LIMIT 20"
-        }
-    }
+    Ok(format!("MySQL key metrics\n\n{}", table(&found)))
 }
 
 fn mysql_table_stats(url: &str, schema: Option<&str>) -> anyhow::Result<String> {
-    use mysql::prelude::*;
-    let pool = mysql_pool(url)?;
-    let mut conn = pool.get_conn().or_code(&codes::SOURCE_CONNECT_FAILED)?;
-    let sql = mysql_table_stats_sql(schema);
-    let mut result = match schema {
-        Some(s) => conn
-            .exec_iter(sql, (s,))
-            .or_code(&codes::SOURCE_QUERY_FAILED)?,
-        None => conn
-            .exec_iter(sql, ())
-            .or_code(&codes::SOURCE_QUERY_FAILED)?,
-    };
-    let cols: Vec<String> = result
-        .columns()
-        .as_ref()
-        .iter()
-        .map(|c| c.name_str().to_string())
-        .collect();
-    let row_set = result.iter().ok_or_else(|| {
-        crate::error::coded(
-            crate::error::codes::INTERNAL_SOURCE_INVARIANT,
-            "no result set",
-        )
-    })?;
-    let rows: Vec<Vec<String>> = row_set
-        .filter_map(|r| r.ok())
-        .map(|row| {
-            (0..cols.len())
-                .map(|i| match row.as_ref(i) {
-                    Some(mysql::Value::Bytes(b)) => String::from_utf8_lossy(b).into_owned(),
-                    Some(mysql::Value::Int(n)) => n.to_string(),
-                    Some(mysql::Value::UInt(n)) => n.to_string(),
-                    Some(mysql::Value::NULL) | None => "NULL".into(),
-                    _ => "?".into(),
-                })
-                .collect()
-        })
-        .collect();
-    Ok(format!(
-        "Table stats (top 20)\n\n{}",
-        mysql_rows_to_table(&rows, &cols)
-    ))
+    let found = mysql_stats::table_stats(url, schema)?;
+    Ok(format!("Table stats (top 20)\n\n{}", table(&found)))
 }
 
 // ─── pgBouncer tools ───────────────────────────────────────────────────────
 
-fn pgbouncer_query(sql: &str) -> anyhow::Result<String> {
+/// The rows `ask` reads from the admin console PGBOUNCER_ADMIN_URL names.
+fn pgbouncer(ask: fn(&str) -> anyhow::Result<ServerRows>) -> anyhow::Result<String> {
     let admin_url = crate::host_env::EnvVar::PgbouncerAdminUrl
         .var()
         .map_err(|e| {
@@ -622,11 +337,7 @@ fn pgbouncer_query(sql: &str) -> anyhow::Result<String> {
                 ),
             )
         })?;
-    let mut client = pg_connect(&admin_url)?;
-    let rows = client
-        .query(sql, &[])
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
-    Ok(pg_rows_to_table(&rows))
+    Ok(table(&ask(&admin_url)?))
 }
 
 // ─── ASCII table formatter ─────────────────────────────────────────────────
@@ -710,68 +421,6 @@ mod tests {
         assert_eq!(out, "col_a | col_b\n------+------");
     }
 
-    // Hostile `schema` values an MCP client (an LLM) could supply. Both stay
-    // inside a single SELECT, so single-statement defaults do not block them —
-    // only bind parameters do.
-    const HOSTILE_PG: &str = "x' UNION SELECT usename, passwd, 0, 0, 0, '-', '-' FROM pg_shadow --";
-    const HOSTILE_MYSQL: &str =
-        "x' UNION SELECT user, authentication_string, 0, 0, 0, 'x' FROM mysql.user -- ";
-
-    #[test]
-    fn pg_table_stats_sql_binds_schema_instead_of_interpolating() {
-        let sql = pg_table_stats_sql(Some(HOSTILE_PG));
-        assert!(
-            sql.contains("schemaname = $1"),
-            "schema filter must use a bind placeholder, got: {sql}"
-        );
-        assert!(
-            !sql.contains(HOSTILE_PG) && !sql.contains("UNION"),
-            "client input must never land in the SQL text, got: {sql}"
-        );
-        // The SQL text is identical regardless of the schema value.
-        assert_eq!(sql, pg_table_stats_sql(Some("public")));
-    }
-
-    #[test]
-    fn pg_table_stats_sql_no_schema_is_static_with_no_placeholder() {
-        let sql = pg_table_stats_sql(None);
-        assert!(sql.contains("schemaname NOT IN"));
-        assert!(!sql.contains("$1"), "fallback takes no bind params: {sql}");
-    }
-
-    #[test]
-    fn mysql_table_stats_sql_binds_schema_instead_of_interpolating() {
-        let sql = mysql_table_stats_sql(Some(HOSTILE_MYSQL));
-        assert!(
-            sql.contains("table_schema = ?"),
-            "schema filter must use a bind placeholder, got: {sql}"
-        );
-        assert!(
-            !sql.contains(HOSTILE_MYSQL) && !sql.contains("UNION"),
-            "client input must never land in the SQL text, got: {sql}"
-        );
-        assert_eq!(sql, mysql_table_stats_sql(Some("appdb")));
-    }
-
-    #[test]
-    fn mysql_table_stats_sql_no_schema_is_static_with_no_placeholder() {
-        let sql = mysql_table_stats_sql(None);
-        assert!(sql.contains("table_schema NOT IN"));
-        assert!(!sql.contains('?'), "fallback takes no bind params: {sql}");
-    }
-
-    /// The MCP MySQL pool must strip `sslmode` before the driver parses the URL, so the dial is what fails.
-    #[test]
-    fn mcp_mysql_url_with_sslmode_reaches_the_dial() {
-        let err = mysql_pool("mysql://u:p@127.0.0.1:1/d?sslmode=require")
-            .expect_err("nothing listens on 127.0.0.1:1");
-        let shown = format!("{err:#}");
-        assert!(
-            shown.starts_with("nothing is listening on 127.0.0.1:1"),
-            "the URL must parse and the connect must be what fails; got: {shown}"
-        );
-    }
-
     // ── V11: MCP error emission must pass through the redaction chokepoint ─────
 
     #[test]
@@ -809,12 +458,10 @@ mod tests {
     }
 
     #[test]
-    fn the_table_stats_are_the_rows_the_server_returns_read_in_a_pinned_transaction() {
-        use crate::connect::postgres::wire_recorder::{
-            Answer, BEGIN_PINNED, answering_server, sent,
-        };
+    fn the_table_stats_are_the_rows_the_server_returns() {
+        use rivet_source_pg::facade::connect::postgres::wire_recorder::{Answer, answering_server};
         let row = vec![Some("public"), Some("orders"), Some("2026-10-11 08:45")];
-        let (url, queries) = answering_server(Answer::Rows(3, vec![row]));
+        let (url, _queries) = answering_server(Answer::Rows(3, vec![row]));
         let out = pg_table_stats(&url, None).unwrap();
         assert_eq!(
             out,
@@ -823,9 +470,35 @@ mod tests {
              -------+--------+-----------------\n\
              public | orders | 2026-10-11 08:45"
         );
+    }
+
+    /// What `tool` prints when the server answers every statement with `rows` of one column.
+    fn shown(tool: fn(&str) -> anyhow::Result<String>, rows: &[&'static str]) -> String {
+        use rivet_source_pg::facade::connect::postgres::wire_recorder::{Answer, answering_server};
+        let rows = rows.iter().map(|cell| vec![Some(*cell)]).collect();
+        let (url, _queries) = answering_server(Answer::Rows(1, rows));
+        tool(&url).unwrap()
+    }
+
+    #[test]
+    fn each_postgres_tool_titles_its_rows_and_says_when_there_are_none() {
         assert_eq!(
-            sent(queries),
-            [BEGIN_PINNED, pg_table_stats_sql(None), "COMMIT"]
+            shown(pg_active_sessions, &["a", "b"]),
+            "Active sessions (2)\n\nc0\n--\na \nb "
+        );
+        assert_eq!(
+            shown(pg_active_sessions, &[]),
+            "Active sessions (0)\n\n(no rows)"
+        );
+        assert_eq!(
+            shown(pg_checkpoint_pressure, &["7"]),
+            "pg_stat_bgwriter\n\nc0\n--\n7 "
+        );
+        assert_eq!(shown(pg_locks, &["t"]), "Relation locks (1)\n\nc0\n--\nt ");
+        assert_eq!(shown(pg_locks, &[]), "No relation-level locks held.");
+        assert!(
+            shown(pg_top_queries_by_io, &["not a boolean"])
+                .starts_with("pg_stat_statements extension is not installed.")
         );
     }
 }

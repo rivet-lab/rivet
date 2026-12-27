@@ -555,11 +555,12 @@ fn plans_on_the_column(export: &ExportConfig, err: &anyhow::Error) -> bool {
         && crate::error::code_of(err) != Some(crate::error::codes::SOURCE_TABLE_NOT_FOUND)
 }
 
-/// A failed introspection as the plan's refusal: a missing relation as it is, any other failure coded with the probe's remedy.
+/// A failed introspection as the plan's refusal: a missing relation or a failed connect as it is, any other failure coded with the probe's remedy.
 fn unreadable_introspection(err: anyhow::Error, export: &ExportConfig) -> anyhow::Error {
     let code = crate::error::code_of(&err);
     if code == Some(crate::error::codes::SOURCE_TABLE_NOT_FOUND)
         || err.is::<crate::error::StatementDurationTimeout>()
+        || crate::error::connect_failure(&err).is_some()
     {
         return err;
     }

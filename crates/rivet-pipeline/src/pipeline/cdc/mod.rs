@@ -25,13 +25,13 @@ pub struct CaptureOutput<'a> {
     pub key: Option<Vec<String>>,
 }
 
-/// Judges the resolved columns of one table, named as captured and as read, with its source's catalog at hand, and answers with the value its earlier rows hold in each added column.
+/// Judges the resolved columns of one table, named as captured and as read, with its source's catalog at hand, and answers with what its earlier rows hold.
 pub(crate) type SchemaGate<'a> = dyn Fn(
         &str,
         &str,
         &[crate::types::TypeMapping],
         &mut dyn crate::source::catalog::Catalog,
-    ) -> Result<Vec<(String, crate::source::cdc::value::RivetValue)>>
+    ) -> Result<crate::pipeline::cdc_added::Earlier>
     + 'a;
 
 /// Names the refusal a run reports for an open that failed.
@@ -100,7 +100,7 @@ pub fn schema_resolver<'s>(
     }
 }
 
-/// The value the earlier rows hold in each added column of a table, named as captured and as read, once `gate` lets the stream read its `columns`.
+/// What the earlier rows hold under the columns of a table, named as captured and as read, once `gate` lets the stream read its `columns`.
 fn settled_fills(
     gate: Option<&SchemaGate<'_>>,
     (table, probe): (&str, &str),
@@ -109,10 +109,12 @@ fn settled_fills(
     open: &'static dyn crate::source::engine_interface::EngineInterface,
     overridden: &std::collections::HashSet<String>,
 ) -> Result<sink::Fills> {
-    let held = gate.map_or(Ok(Vec::new()), |gate| {
-        gate(table, probe, columns, resolver.source().catalog())
-    })?;
-    sink::Fills::of(columns, held, open.cdc_cell_rules(), overridden)
+    let earlier = match gate {
+        Some(gate) => gate(table, probe, columns, resolver.source().catalog())?,
+        None => crate::pipeline::cdc_added::Earlier::default(),
+    };
+    let fills = sink::Fills::of(columns, earlier.held, open.cdc_cell_rules(), overridden)?;
+    Ok(fills.under_new_names(earlier.renamed))
 }
 
 /// A table's probe query, its `columns:` overrides and its `columns_from: grants` readable set.

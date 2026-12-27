@@ -12,9 +12,10 @@
 //! `crates/rivet-state/tests/schema_evolution.rs` (offline); this file proves the pipeline
 //! calls it correctly under real source conditions.
 
-use crate::common::need::{DuckDb, Postgres, needs};
+use crate::common::need::{DuckDb, Mssql, Postgres, needs};
 use crate::common::*;
 use postgres::NoTls;
+use rivet::config::SourceType;
 
 struct PgCleanup(String);
 impl Drop for PgCleanup {
@@ -177,10 +178,6 @@ fn keyset_export_enforces_on_schema_drift_fail() {
     let export_name = unique_name("keyset_drift_exp");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::pg_batch(&table_name)
-        .a_failed_run_may_leave(
-            &[Leftover::OrphanPart, Leftover::FileLog],
-            "the drift gate fails the run after its parts are written",
-        )
         .export_named(&export_name)
         .mode("chunked")
         .export_line("chunk_by_key: k")
@@ -232,10 +229,6 @@ fn keyset_parallel_export_enforces_on_schema_drift_fail() {
     let export_name = unique_name("keyset_par_drift_exp");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::pg_batch(&table_name)
-        .a_failed_run_may_leave(
-            &[Leftover::OrphanPart, Leftover::FileLog],
-            "the drift gate fails the run after its parts are written",
-        )
         .export_named(&export_name)
         .mode("chunked")
         .export_line("chunk_by_key: k")
@@ -341,6 +334,194 @@ fn chunked_export_enforces_on_schema_drift_fail_mssql() {
 #[ignore = "live: requires docker compose oracle"]
 fn chunked_export_enforces_on_schema_drift_fail_oracle() {
     chunked_export_enforces_on_schema_drift_fail(SqlEngine::Oracle);
+}
+
+/// A SQL Server join whose decimals and 100 ns times are known from the statement alone reads no drift under `on_schema_drift: fail`, from its first run on and over the baseline an earlier rivet guessed; an all-NULL first batch keeps the scale, and a real retype is still refused.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_join_of_decimals_and_fine_times_reads_no_drift_mssql() {
+    let _stand = needs::<(Mssql, DuckDb)>();
+    let e = SqlEngine::Mssql;
+    let cols = "id BIGINT PRIMARY KEY, amount DECIMAL(10,2), at DATETIME2(7)";
+    let (table, _guard) = e.create("expr_drift", cols);
+    e.exec(&format!(
+        "WITH n AS (SELECT TOP 601 ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS i FROM sys.all_objects) \
+         INSERT {table} SELECT i, CASE WHEN i = 601 THEN 123.45 END, \
+         CASE WHEN i = 601 THEN CAST('2026-01-01 00:00:00.1234567' AS DATETIME2(7)) END FROM n"
+    ));
+    let query = format!(
+        "SELECT a.id, b.amount, b.amount * 1.5 AS more, b.at, CAST(NULL AS DECIMAL(9,3)) AS none \
+         FROM {table} a JOIN {table} b ON b.id = a.id"
+    );
+    let modes: [(&str, &[&str]); 3] = [
+        ("full", &[]),
+        ("incremental", &["cursor_column: id"]),
+        ("chunked", &["chunk_column: id", "chunk_size: 1000"]),
+    ];
+    for (mode, lines) in modes {
+        let mut lines = lines.to_vec();
+        lines.push("on_schema_drift: fail");
+        let rig = e.rig(&table).query(&query).restage(mode, &lines);
+        rig.run_ok();
+        for part in read_all_parts(&rig.out_dir()) {
+            let schema = part.schema();
+            let scale = |name: &str| {
+                let read = schema.field_with_name(name).unwrap().data_type();
+                let arrow::datatypes::DataType::Decimal128(_, scale) = read else {
+                    panic!("{mode}: {name} is {read}");
+                };
+                *scale
+            };
+            assert_eq!(
+                (scale("amount"), scale("none")),
+                (2, 3),
+                "{mode}: the scale outlives an all-NULL first batch"
+            );
+        }
+        assert!(rig.cli(&["check"]).status.success(), "{mode}");
+        if mode == "chunked" {
+            let guessed = "UPDATE export_schema SET columns_json = REPLACE(REPLACE(REPLACE(REPLACE(columns_json, \
+                 'Decimal128(38, 2)', 'Decimal128(38, 0)'), 'Decimal128(38, 3)', 'Decimal128(38, 0)'), \
+                 'Decimal128(38, 4)', 'Decimal128(38, 0)'), 'Nanosecond', 'Microsecond') \
+                 WHERE export_name = '{export}' AND columns_json LIKE '%Nanosecond%'";
+            rig.edit_state(guessed, 1);
+            assert!(rig.cli(&["check"]).status.success(), "the guessed baseline");
+        }
+        rig.run_ok();
+        e.exec(&format!(
+            "ALTER TABLE {table} ALTER COLUMN amount DECIMAL(12,4)"
+        ));
+        for command in ["check", "run"] {
+            let out = rig.cli(&[command]);
+            assert_refused(&out, Refused::by_code("RIVET_RUN_SCHEMA_DRIFT", 4));
+        }
+        e.exec(&format!(
+            "ALTER TABLE {table} ALTER COLUMN amount DECIMAL(10,2)"
+        ));
+    }
+}
+
+/// An `(id, amount, d)` table of six rows over two days and no day, `amount` a decimal(10,2), and its drop guard.
+fn decimal_table(e: SqlEngine, tag: &str) -> (String, Box<dyn std::any::Any>) {
+    let (key, date) = if e.folds_upper() {
+        ("NUMBER(18)", "DATE ")
+    } else {
+        (e.int64(), "")
+    };
+    let cols = format!("id {key} PRIMARY KEY, amount {}, d DATE", e.decimal(10, 2));
+    let (table, guard) = e.create(tag, &cols);
+    e.insert_rows(&table, "id, amount, d", 1..=6, |i| match i % 3 {
+        0 => format!("({i}, {i}.25, NULL)"),
+        day => format!("({i}, {i}.25, {date}'2026-01-0{day}')"),
+    });
+    (table, guard)
+}
+
+/// The type an earlier rivet stored for a decimal(10,2) read through a window, where it was not the column's own.
+fn windowed_guess(e: SqlEngine) -> Option<&'static str> {
+    match e {
+        SqlEngine::Pg => Some("Utf8"),
+        SqlEngine::Mssql => Some("Decimal128(38, 2)"),
+        SqlEngine::Mysql => None,
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => None,
+    }
+}
+
+/// Every command passes `rig` under `on_schema_drift: fail`, from its first run on and over the baseline an earlier rivet left for its `units` windows.
+fn an_unchanged_decimal_is_no_drift(
+    e: SqlEngine,
+    rig: &Rig,
+    units: u64,
+    run: &dyn Fn() -> std::process::Output,
+) {
+    let passes = |what: &str, out: std::process::Output| {
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{what}:\n{said}");
+        assert!(!said.contains("type changed"), "{what}:\n{said}");
+    };
+    passes("the first run", run());
+    if let Some(guess) = windowed_guess(e) {
+        let windows =
+            "export_name LIKE '{export}!_!_%' ESCAPE '!' OR export_name LIKE '{export}#%'";
+        rig.edit_state(
+            &format!(
+                "UPDATE export_schema SET columns_json = REPLACE(columns_json, 'Decimal128(10, 2)', '{guess}') \
+                 WHERE columns_json LIKE '%Decimal128(10, 2)%' AND ({windows})"
+            ),
+            units,
+        );
+        rig.edit_state(
+            &format!("UPDATE export_metrics SET status = 'failed' WHERE {windows}"),
+            units,
+        );
+    }
+    for command in ["check", "plan"] {
+        passes(command, rig.cli(&[command]));
+    }
+    passes("a run over the stored baseline", run());
+    passes("a later run", run());
+}
+
+/// A `partition_by` export of an unchanged table reads no drift in any mode, on any command, and the decimal retyped at the source is refused.
+fn a_partitioned_export_of_an_unchanged_table_reads_no_drift(kind: SourceType) {
+    let LiveSource::Sql(e) = LiveSource::of(kind) else {
+        unreachable!("the capability seam refuses chunked mode on {kind:?}")
+    };
+    e.alive();
+    let modes: [(&str, &[&str]); 3] = [
+        ("full", &[]),
+        ("incremental", &["cursor_column: id"]),
+        ("chunked", &["chunk_column: id", "chunk_size: 2"]),
+    ];
+    for (mode, lines) in modes {
+        let (table, _guard) = decimal_table(e, "part_drift");
+        let by = format!("partition_by: {}", if e.folds_upper() { "D" } else { "d" });
+        let lines = [lines, &[by.as_str(), "on_schema_drift: fail"]].concat();
+        let out = tempfile::tempdir().unwrap();
+        let rig = e
+            .staged(e.rig(&table), mode, &lines)
+            .dest_path(out.path().join("{partition}"));
+        an_unchanged_decimal_is_no_drift(e, &rig, 3, &|| rig.cli(&["run"]));
+        e.retype(&table, "amount", &e.decimal(12, 4));
+        for command in ["check", "plan", "run"] {
+            let refused = rig.cli(&[command]);
+            assert_refused(&refused, Refused::by_code("RIVET_RUN_SCHEMA_DRIFT", 4));
+        }
+    }
+}
+
+/// The units of `apply --pool --split` over an unchanged table read no drift, keyset or range.
+fn a_split_export_of_an_unchanged_table_reads_no_drift(kind: SourceType) {
+    let LiveSource::Sql(e) = LiveSource::of(kind) else {
+        unreachable!("the capability seam refuses chunked mode on {kind:?}")
+    };
+    e.alive();
+    for key in ["chunk_by_key: id", "chunk_column: id"] {
+        let (table, _guard) = decimal_table(e, "split_drift");
+        let small = unique_name("split_drift_small");
+        let lines = [
+            key,
+            "chunk_size: 1",
+            "parallel_safe: true",
+            "on_schema_drift: fail",
+            "tuning: { batch_size: 1, throttle_ms: 400 }",
+        ];
+        let rig = e
+            .staged(e.rig(&table), "chunked", &lines)
+            .also_export(&small, &format!("SELECT id FROM {table} WHERE id = 1"))
+            .also_export_line("parallel_safe: true");
+        let config = rig.config_path();
+        let pool = |more: &[&str]| rig.apply_env(&config, &[&["--pool", "2"], more].concat(), &[]);
+        assert!(pool(&[]).status.success(), "fixture: no unsplit run");
+        an_unchanged_decimal_is_no_drift(e, &rig, 2, &|| {
+            let out = pool(&["--split"]);
+            let said = String::from_utf8_lossy(&out.stderr);
+            let unit = format!("{}#1", rig.export_name());
+            assert!(said.contains(&unit), "fixture: no split:\n{said}");
+            out
+        });
+    }
 }
 
 /// The stored baseline of the rig's export, as the columns it names, read from the state the run used.
@@ -503,7 +684,7 @@ fn stable_schema_across_runs_reports_no_drift() {
 /// failed). RED pre-fix on both assertions.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn drift_failed_keyset_run_still_records_observed_fingerprint_and_form_b() {
+fn a_drifted_keyset_run_refused_after_its_data_records_the_observed_fingerprint_and_form_b() {
     let _pg = needs::<Postgres>();
     let table_name = unique_name("keyset_drift_rec");
     let mut c = pg_connect();
@@ -516,16 +697,15 @@ fn drift_failed_keyset_run_still_records_observed_fingerprint_and_form_b() {
 
     let export_name = unique_name("keyset_drift_rec_exp");
     let out = tempfile::tempdir().unwrap();
-    let rig = Rig::pg_batch(&table_name)
+    let mut rig = Rig::pg_batch(&table_name)
         .a_failed_run_may_leave(
             &[Leftover::OrphanPart, Leftover::FileLog],
-            "the drift gate fails the run after its parts are written",
+            "the quality gate fails the run after its parts are written",
         )
         .export_named(&export_name)
         .mode("chunked")
         .export_line("chunk_by_key: k")
         .export_line("chunk_size: 2")
-        .export_line("on_schema_drift: fail")
         .dest_path(out.path().to_path_buf());
 
     assert!(
@@ -544,10 +724,11 @@ fn drift_failed_keyset_run_still_records_observed_fingerprint_and_form_b() {
     c.batch_execute(&format!("ALTER TABLE {table_name} DROP COLUMN tmp_col;"))
         .unwrap();
 
+    rig.amend_export_lines(&["quality:", "  row_count_min: 1000"]);
     let r2 = rig.run_args(&["--export", &export_name]);
     assert!(
         !r2.status.success(),
-        "run 2 must FAIL on the drift gate (the fixture's premise)"
+        "run 2 must FAIL on the quality gate (the fixture's premise)"
     );
 
     let m2: serde_json::Value = serde_json::from_str(
@@ -567,7 +748,7 @@ fn drift_failed_keyset_run_still_records_observed_fingerprint_and_form_b() {
         .expect("run-2 fingerprint");
     assert_ne!(
         fp2, fp1,
-        "a drift-FAILED run's manifest must record the fingerprint it OBSERVED \
+        "a drifted, FAILED run's manifest must record the fingerprint it OBSERVED \
          (post-DROP), not fall back to the stale baseline run 1 stored — the \
          durable parts carry the new schema and the manifest must describe them"
     );
@@ -577,7 +758,7 @@ fn drift_failed_keyset_run_still_records_observed_fingerprint_and_form_b() {
     let checks = m2["column_checksums"].as_array();
     assert!(
         checks.is_some_and(|c| !c.is_empty()),
-        "a drift-FAILED keyset run must still record Form-B checksums for its \
+        "a drifted, FAILED keyset run must still record Form-B checksums for its \
          durable parts (it did before ADR-0028 unified the tail); got: {:?}",
         m2["column_checksums"]
     );
@@ -603,19 +784,7 @@ fn drift_failed_run_holds_the_cursor(label: &str, mode: &str, strategy: &[&str])
     for line in strategy {
         rig = rig.export_line(line);
     }
-    let mut rig = rig
-        .export_line("on_schema_drift: fail")
-        .a_failed_run_may_leave(
-            &[Leftover::OrphanPart, Leftover::FileLog],
-            "the drift gate fails the run after its parts are written",
-        )
-        .duckdb_oracle();
-    if strategy.contains(&"keyset_incremental: true") {
-        rig = rig.a_failed_run_may_leave(
-            &[Leftover::ChunkCheckpoint, Leftover::ResumePoint],
-            "keyset_incremental checkpoints each page: the failed run keeps its page cursor, resume_run_id and the run_shape it was opened with as the anchor run 3 adopts (the hazard of that anchor is TRIAGE P-06)",
-        );
-    }
+    let mut rig = rig.export_line("on_schema_drift: fail").duckdb_oracle();
 
     assert!(
         rig.run_args(&["--export", &export_name]).status.success(),
@@ -677,3 +846,65 @@ fn drift_failed_incremental_run_holds_the_cursor_keyset() {
         ],
     );
 }
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partitioned_export_of_an_unchanged_table_reads_no_drift_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_partitioned_export_of_an_unchanged_table_reads_no_drift(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partitioned_export_of_an_unchanged_table_reads_no_drift_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_partitioned_export_of_an_unchanged_table_reads_no_drift(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partitioned_export_of_an_unchanged_table_reads_no_drift_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_partitioned_export_of_an_unchanged_table_reads_no_drift(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partitioned_export_of_an_unchanged_table_reads_no_drift_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_partitioned_export_of_an_unchanged_table_reads_no_drift(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_split_export_of_an_unchanged_table_reads_no_drift_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_split_export_of_an_unchanged_table_reads_no_drift(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_split_export_of_an_unchanged_table_reads_no_drift_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_split_export_of_an_unchanged_table_reads_no_drift(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_split_export_of_an_unchanged_table_reads_no_drift_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_split_export_of_an_unchanged_table_reads_no_drift(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_split_export_of_an_unchanged_table_reads_no_drift_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_split_export_of_an_unchanged_table_reads_no_drift(SourceType::Oracle)
+}
+
+// @generated end

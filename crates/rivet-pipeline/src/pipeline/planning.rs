@@ -5,7 +5,9 @@ use crate::pipeline::cdc_admission::{AdmittedStream, Asker, Stream};
 use crate::pipeline::cdc_job;
 use crate::pipeline::chunked;
 use crate::pipeline::load_spec;
+use crate::pipeline::schema_drift;
 use crate::pipeline::stored_progress;
+use crate::pipeline::summary::RunSummary;
 use crate::pipeline::unit_driver;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -100,7 +102,7 @@ pub(crate) fn refuse_unvalidatable_export(export: &ExportConfig) -> Result<()> {
 
 /// The refusals the source's own catalog decides before a write: an override the wire type cannot take, a missing relation, a strict or settle column.
 pub(crate) fn admit_columns(
-    src: &mut dyn Source,
+    (src, state): (&mut dyn Source, Option<&StateStore>),
     config: &Config,
     plan: &ResolvedRunPlan,
     export: &ExportConfig,
@@ -116,10 +118,10 @@ pub(crate) fn admit_columns(
         config_dir,
         params,
     )?;
-    let mappings = match crate::plan::type_probe::probe_mappings(
+    let mut mappings = match crate::plan::type_probe::probe_mappings(
         src,
         crate::plan::type_probe::ReadAs::of(export),
-        &plan.base_query,
+        plan.typed_query(),
         &plan.column_overrides,
     ) {
         Ok(m) => m,
@@ -130,19 +132,32 @@ pub(crate) fn admit_columns(
                 export.table.as_deref(),
                 export.query.as_deref(),
             );
-            return match crate::error::named_code(&e) {
-                Some(_) => Err(e),
-                None => Ok(()),
-            };
+            return refuse_unless_the_source_was_away(e);
         }
     };
+    if let Some(state) = state {
+        schema_drift::recall_windowed_probe(src, state, plan, &mut mappings);
+    }
     settle_columns_are_temporal(plan, Some(&mappings))?;
     if let Some(w) = unsettled_cursor_warning(plan, Some(&mappings)) {
         log::warn!("{w}");
     }
     let names: Vec<String> = mappings.iter().map(|m| m.column_name.clone()).collect();
-    plan_open_columns(plan, &mut Some(mappings), strict, None)?;
+    let mut open = Some(mappings);
+    plan_open_columns(plan, &mut open, strict, None)?;
+    if let (Some(state), Some(open)) = (state, &open) {
+        schema_drift::refuse_open_drift(state, plan, open, &mut RunSummary::default())?;
+    }
     refuse_unreadable_statement(src, plan, &names)
+}
+
+/// `err` of a column probe as the refusal the read itself ends with; one the run would retry is left to the run.
+fn refuse_unless_the_source_was_away(err: anyhow::Error) -> Result<()> {
+    let away = crate::error::named_code(&err).is_none() && crate::error::retry::is_transient(&err);
+    if seeded!("check-skips-the-refused-query", true, away) {
+        return Ok(());
+    }
+    Err(crate::source::code_read_failure(err))
 }
 
 /// The refusal the source gives the statement a `time_window` or incremental run of `plan` over `columns` sends, asked without reading a row.
@@ -161,7 +176,8 @@ fn refuse_unreadable_statement(
     }
     if seeded!("check-skips-the-read-refusal", false, true) {
         src.catalog()
-            .refuse_read(&plan.base_query, plan.strategy.incremental_plan())?;
+            .refuse_read(&plan.base_query, plan.strategy.incremental_plan())
+            .or_else(refuse_unless_the_source_was_away)?;
     }
     let names: Vec<&str> = columns.iter().map(String::as_str).collect();
     let cursor = plan.strategy.cursor_extract_column();
@@ -258,7 +274,8 @@ pub fn plan_and_admit(
     .and_then(|p| refuse_recorded_unit(engines, state, config, export, config_dir, params).map(|()| p))
     .and_then(|p| match src.as_deref_mut() {
         Ok(s) => {
-            admit_columns(s, config, &p.planned.plan, export, config_dir, params, flags.strict)?;
+            admit_columns((s, state), config, &p.planned.plan, export, config_dir, params, flags.strict)?;
+            crate::pipeline::keyset::refuse_an_unreadable_ceiling(s, state, &p.planned.plan)?;
             if cut_chunks {
                 refuse_uncuttable_chunks(s, &p.planned.plan)?;
             }
@@ -271,14 +288,19 @@ pub fn plan_and_admit(
         {
             Ok(p)
         }
-        Err(cause) => Err(crate::error::coded_over(
-            crate::error::codes::SOURCE_CONNECT_FAILED,
-            format!(
+        Err(cause) => Err(crate::error::recoded(cause, crate::error::codes::PLAN_SOURCE_UNREADABLE, format!(
                 "export '{}' was not admitted: the source could not be reached, so its `columns:` overrides were not checked against the catalog: {cause:#}",
                 export.name
-            ),
-            cause,
-        )),
+            ))),
+    })
+    .map_err(|e| {
+        if seeded!("dropped-table-under-a-cursor-miscoded", true, false) {
+            return e;
+        }
+        let grants = engines.grants_of(&config.source);
+        let grants = grants.filter(|_| seeded!("check-skips-the-revoked-column", false, true));
+        let e = crate::source::column_grants::code_a_revoked_column(e, &export.name, grants, false);
+        missing_relation_of(export)(e)
     })
 }
 
@@ -346,6 +368,10 @@ fn refuse_stream_columns(
             cdc::refuse_undeclared_key(&export.name, table, &key, &columns)?;
         }
         crate::enrich::stream_hash_columns(&names, hash)?;
+        let why = src.types().stopped_delete(&columns);
+        if let Some(w) = crate::source::cdc::stopped_delete_warning(&export.name, table, why) {
+            log::warn!("{w}");
+        }
     }
     Ok(())
 }
@@ -370,11 +396,8 @@ pub fn plan_run(
         StateStore::open_beside_if_present(config_dir)?
     );
     let mut src = match engines.create_source(&config.source) {
-        Ok(src) => Ok(src),
-        Err(e) if config.source.columns_from_grants() => {
-            return Err(crate::pipeline::attach_connect_hint(e, &config.source));
-        }
-        Err(e) => Err(e),
+        Err(e) if config.source.columns_from_grants() => return Err(e),
+        opened => opened,
     };
     let mut planned = Vec::new();
     for export in &exports {
@@ -641,7 +664,7 @@ mod tests {
         let plan = crate::plan::test_support::test_plan();
         let admit = |strict: bool| {
             admit_columns(
-                &mut lossy_source(),
+                (&mut lossy_source(), None),
                 &config,
                 &plan,
                 &config.exports[0],
@@ -687,7 +710,7 @@ mod tests {
             let mut plan = crate::plan::test_support::test_plan();
             plan.format = format;
             admit_columns(
-                &mut probing(vec![m]),
+                (&mut probing(vec![m]), None),
                 &config,
                 &plan,
                 &config.exports[0],
@@ -743,7 +766,7 @@ mod tests {
             plan.quality =
                 Some(serde_yaml_ng::from_str(&format!("unique_columns: [{unique}]")).unwrap());
             code_of(admit_columns(
-                &mut probing(int_columns(columns)),
+                (&mut probing(int_columns(columns)), None),
                 &config,
                 &plan,
                 &config.exports[0],
@@ -766,6 +789,21 @@ mod tests {
             admit(&["id", "_rivet_row_hash"], id(), "id"),
             Some("RIVET_CONFIG_META_COLUMN_COLLISION")
         );
+    }
+
+    /// A statement the source refuses is refused ahead of the run by the run's code; a read it would retry is left to the run.
+    #[test]
+    fn a_refused_statement_is_refused_and_an_absent_source_is_left_to_the_run() {
+        let refused = refuse_unless_the_source_was_away(anyhow::Error::msg("syntax error"));
+        assert_eq!(code_of(refused), Some("RIVET_SOURCE_QUERY_FAILED"));
+        let named =
+            crate::error::coded(crate::error::codes::SOURCE_TABLE_NOT_FOUND, "no such table");
+        assert_eq!(
+            code_of(refuse_unless_the_source_was_away(named)),
+            Some("RIVET_SOURCE_TABLE_NOT_FOUND")
+        );
+        let away = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        refuse_unless_the_source_was_away(anyhow::Error::uncoded(away)).unwrap();
     }
 
     /// The statement of a `time_window` export is described at the source, and a full one is not.
@@ -1004,6 +1042,22 @@ mod tests {
         .unwrap();
         assert_eq!(planned.len(), 1);
         planned.remove(0).1
+    }
+
+    /// A source that cannot be opened stops the whole plan under `columns_from: grants`, which reads it first, and leaves each export its own verdict otherwise.
+    #[test]
+    fn an_unopened_source_stops_the_plan_only_under_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rivet.yaml");
+        let mut config = incremental_config(dir.path(), "updated_at", "out");
+        let mut planned = |policy| {
+            config.source.columns_from = policy;
+            let engines = crate::pipeline::TEST_ENGINES;
+            let (path, flags) = (path.to_str().unwrap(), PlanFlags::default());
+            plan_run(engines, &config, path, None, None, flags, false).map(|all| all.len())
+        };
+        assert_eq!(planned(None).unwrap(), 1);
+        assert!(planned(Some(crate::config::ColumnsFrom::Grants)).is_err());
     }
 
     /// The columns of every `export_state` row, in a fixed order, read from the SQLite file in `dir`.

@@ -20,6 +20,9 @@ use crate::source::oracle::ddl::{DdlReader, RowMove};
 use crate::source::oracle::{KEYS_SQL, Ora, TextRows, connect, rows_about, text_rows};
 use crate::types::kind::CommonKind;
 
+/// What an Oracle change stream asks of the server and the login, put before a start-up error rivet did not raise itself.
+pub(crate) const ORACLE_CDC_HINT: &str = "if this is a permissions/setup error: Oracle CDC mines redo with LogMiner from CDB$ROOT — the URL names the pluggable database's service, the user is a COMMON user (C##…) granted CREATE SESSION, SET CONTAINER, LOGMINING, EXECUTE_CATALOG_ROLE and SELECT on V_$DATABASE, V_$ARCHIVED_LOG, V_$LOG, V_$LOGFILE, V_$LOGMNR_CONTENTS, V_$LOGMNR_LOGS, V_$TRANSACTION, V_$PDB_INCARNATION with CONTAINER=ALL, plus SELECT on the captured tables — see the 'Oracle — LogMiner' section of docs/reference/cdc.md";
+
 /// How an Oracle commit group buffer is named to the operator.
 pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
     crate::source::cdc::tx_buffer::TxTerms {
@@ -1300,11 +1303,7 @@ fn denied_log(
     otherwise: impl FnOnce(anyhow::Error) -> anyhow::Error,
 ) -> anyhow::Error {
     if crate::source::oracle::privilege_denied(&e) {
-        crate::source::cdc::log_unreadable(
-            "oracle",
-            &format!("{e:#}"),
-            crate::source::cdc::ORACLE_CDC_HINT,
-        )
+        crate::source::cdc::log_unreadable("oracle", &format!("{e:#}"), ORACLE_CDC_HINT)
     } else {
         otherwise(e)
     }
@@ -2501,7 +2500,7 @@ fn refuse_an_unreadable_log(conn: &Connection) -> Result<()> {
     Err(crate::source::cdc::log_unreadable(
         "oracle",
         &format!("in CDB$ROOT it lacks {}", missing.join(", ")),
-        crate::source::cdc::ORACLE_CDC_HINT,
+        ORACLE_CDC_HINT,
     ))
 }
 
@@ -3923,10 +3922,17 @@ mod engine_interface_tests {
     use crate::source::oracle;
     use crate::source::oracle::OracleEngine;
     use crate::source::oracle::cdc;
+    use crate::source::oracle::cdc::ORACLE_CDC_HINT;
     use crate::source::oracle::column_grants;
 
     fn code_of(e: &anyhow::Error) -> Option<&'static str> {
         crate::error::error_code(e)
+    }
+
+    /// The setup hint names its docs section and serves the refusal of an unreadable log.
+    #[test]
+    fn the_setup_hint_names_a_docs_section_that_exists() {
+        assert_setup_hint(ORACLE_CDC_HINT);
     }
 
     /// A pluggable database is named, a database without containers is not, and the root is refused.

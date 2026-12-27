@@ -270,6 +270,97 @@ fn stopped_by(
     (table, rig, guard)
 }
 
+/// `rig` run once by the pinned pre-0.32 release, whose unfinished chunk runs record no source; `None`, with the skip recorded, when that release is not there.
+fn run_by_the_carrier(rig: &Rig, envs: &[(&str, &str)]) -> Option<std::process::Output> {
+    let old = rig.as_migration_carrier()?;
+    ok(rig.cli(&["--version"]));
+    Some(old.run_with_envs(envs))
+}
+
+/// The state of an unfinished range-chunk run the pinned release left on a fresh `N`-row table, then a run of the export as `then` has it, also by that release: the table, this build's rig staged as the unfinished run was, and the drop guard; `None`, with the skip recorded, when the release is not there or the pass grades the shared PostgreSQL state.
+fn left_by_the_carrier(
+    engine: SqlEngine,
+    tag: &str,
+    then: impl FnOnce(Rig) -> Rig,
+) -> Option<(String, Rig, Box<dyn std::any::Any>)> {
+    if not_sqlite_state("a state database only the pinned release has written") {
+        return None;
+    }
+    let (table, guard) = seeded(engine, tag);
+    let out = tempfile::tempdir().unwrap();
+    let whole = |rig: Rig| {
+        engine
+            .staged(rig, "chunked", RANGE_CHECKPOINT)
+            .source_url(engine.url())
+            .dest_path(out.path().to_path_buf())
+    };
+    let rig = whole(engine.rig(&table));
+    let stopped = run_by_the_carrier(&rig, &[("RIVET_TEST_PANIC_AT", "after_chunk_complete:2")])?;
+    assert!(
+        !stopped.status.success(),
+        "fixture: the pinned release stops after its third chunk"
+    );
+    let rig = then(rig);
+    ok(run_by_the_carrier(&rig, &[])?);
+    let rig = whole(rig);
+    ok(rig.cli(&["state", "show"]));
+    Some((table, rig, Box::new((guard, out))))
+}
+
+/// Refuse `rig`'s run twice as `code`, then walk out: `state reset-chunks` starts a full pass that delivers the source, and `state reset` does not lift the refusal.
+fn walks_out_of_an_unsourced_chunk_run(rig: &mut Rig, export: &str, code: &'static str) {
+    let refused = Refused::by_code(code, 5);
+    rig.refuses_twice_and_walks_out(
+        RERUN,
+        &[],
+        refused,
+        vec![
+            Remedy::new(
+                &format!("`rivet state reset-chunks -c <config> --export {export}` abandons run"),
+                Then::DeliversTheSource,
+                |r| state(r, "reset-chunks", export),
+            ),
+            Remedy::wrong(
+                "runs `rivet state reset` where the text names `rivet state reset-chunks`",
+                Then::Refuses(refused),
+                |r| state(r, "reset", export),
+            ),
+        ],
+    );
+}
+
+/// The sabotage row `refusal_state_chunk_run_superseded` on the source `kind`.
+fn an_old_unsourced_chunk_run_with_a_finished_run_after_it_is_refused_and_walked_out(
+    kind: SourceType,
+) {
+    let engine = sql(kind);
+    let finished = |rig: Rig| Shape::Full.staged(engine, rig);
+    let Some((table, mut rig, _guard)) = left_by_the_carrier(engine, "sab_superseded", finished)
+    else {
+        return;
+    };
+    walks_out_of_an_unsourced_chunk_run(&mut rig, &table, "RIVET_STATE_CHUNK_RUN_SUPERSEDED");
+}
+
+/// The sabotage row `refusal_state_chunk_run_owner_unknown` on the source `kind`.
+fn an_old_unsourced_chunk_run_under_a_name_two_sources_share_is_refused_and_walked_out(
+    kind: SourceType,
+) {
+    let engine = sql(kind);
+    let (_forward, url) = respelled_source(engine.url());
+    let beside = tempfile::tempdir().unwrap();
+    let other = |rig: Rig| {
+        Shape::Incremental
+            .staged(engine, rig)
+            .source_url(&url)
+            .dest_path(beside.path().to_path_buf())
+    };
+    let Some((table, mut rig, _guard)) = left_by_the_carrier(engine, "sab_unowned", other) else {
+        return;
+    };
+    walks_out_of_an_unsourced_chunk_run(&mut rig, &table, "RIVET_STATE_CHUNK_RUN_OWNER_UNKNOWN");
+}
+
 /// RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH: an unfinished range-chunk run, and the export now runs as `incremental`.
 fn interrupted_run_owner_mismatch(engine: SqlEngine) {
     let (table, rig, _guard) = interrupted(engine, "sab_interrupted");
@@ -1198,6 +1289,11 @@ fn select_revoked(engine: SqlEngine, shape: Shape) {
             matches!(again, Stopped::Failed(_)),
             "a run with no SELECT on its table exited 0"
         );
+    }
+    if !matches!(engine, SqlEngine::Mysql) {
+        let want = Refused::by_code("RIVET_SOURCE_QUERY_FAILED", 1);
+        let full = engine.rig(&table).source_url(reader.url());
+        full.refused_by_every_command(&[], want);
     }
     reader.grant();
     recovers(&rig, &[]);
@@ -2140,7 +2236,7 @@ fn source_column_widened(e: SqlEngine, loaded: Option<Loaded>) {
         "a refused load touches no warehouse object"
     );
     let remedy = said
-        .split_once("Widen it with `")
+        .split_once("widen it with `")
         .and_then(|(_, rest)| rest.split_once("` (not possible"))
         .unwrap_or_else(|| {
             panic!("the refusal prints the statement that widens the column:\n{said}")
@@ -2158,7 +2254,7 @@ fn source_column_widened(e: SqlEngine, loaded: Option<Loaded>) {
                 Then::Refuses(WIDENED),
                 |r| ok(r.cli(&["validate"])),
             ),
-            Remedy::new("Widen it with `ALTER TABLE", Then::DeliversTheSource, |r| {
+            Remedy::new("widen it with `ALTER TABLE", Then::DeliversTheSource, |r| {
                 assert_eq!(
                     w.fingerprint(r, &table),
                     before,
@@ -6314,6 +6410,80 @@ fn a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_mssql() {
 fn a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_old_unsourced_chunk_run_under_a_name_two_sources_share_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_old_unsourced_chunk_run_under_a_name_two_sources_share_is_refused_and_walked_out(
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_old_unsourced_chunk_run_under_a_name_two_sources_share_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_old_unsourced_chunk_run_under_a_name_two_sources_share_is_refused_and_walked_out(
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_old_unsourced_chunk_run_under_a_name_two_sources_share_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_old_unsourced_chunk_run_under_a_name_two_sources_share_is_refused_and_walked_out(
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_old_unsourced_chunk_run_under_a_name_two_sources_share_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_old_unsourced_chunk_run_under_a_name_two_sources_share_is_refused_and_walked_out(
+        SourceType::Oracle,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_old_unsourced_chunk_run_with_a_finished_run_after_it_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_old_unsourced_chunk_run_with_a_finished_run_after_it_is_refused_and_walked_out(
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_old_unsourced_chunk_run_with_a_finished_run_after_it_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_old_unsourced_chunk_run_with_a_finished_run_after_it_is_refused_and_walked_out(
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_old_unsourced_chunk_run_with_a_finished_run_after_it_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_old_unsourced_chunk_run_with_a_finished_run_after_it_is_refused_and_walked_out(
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_old_unsourced_chunk_run_with_a_finished_run_after_it_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_old_unsourced_chunk_run_with_a_finished_run_after_it_is_refused_and_walked_out(
+        SourceType::Oracle,
+    )
 }
 
 #[test]

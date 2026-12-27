@@ -45,13 +45,13 @@ macro_rules! test_ensure {
 }
 
 mod absent;
+mod connect;
 pub(crate) mod retry;
-mod source_verdict;
 
 #[cfg(feature = "oracle")]
 pub use absent::oracle_absent;
 pub use absent::{AbsentObject, absent_object};
-pub use source_verdict::{ConnectHints, categorize_source_error, source_error_hint, states_code};
+pub use connect::{ConnectCause, ConnectFailed, ConnectHints, Said, Surface, connect_failure};
 
 /// Machine-actionable exit-code taxonomy.
 ///
@@ -245,79 +245,6 @@ impl std::error::Error for StatementDurationTimeout {}
 impl Coded for StatementDurationTimeout {
     fn code(&self) -> Code {
         codes::SOURCE_STATEMENT_TIMEOUT
-    }
-}
-
-/// A connect that failed in the TLS handshake: a configuration fault no retry fixes (the classifier keys on the TYPE), coded by the surface that dialled.
-#[derive(Debug)]
-pub struct TlsHandshakeFailed {
-    text: String,
-    code: Code,
-}
-
-impl std::fmt::Display for TlsHandshakeFailed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.text)
-    }
-}
-
-impl std::error::Error for TlsHandshakeFailed {}
-
-impl Coded for TlsHandshakeFailed {
-    fn code(&self) -> Code {
-        self.code
-    }
-}
-
-impl TlsHandshakeFailed {
-    /// The marker over the verdict and its remedy, carrying the code of the surface that dialled.
-    pub(crate) fn new(text: String, code: Code) -> Self {
-        Self { text, code }
-    }
-}
-
-/// Why a connect never reached the server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnreachableKind {
-    /// The host name did not resolve.
-    Unresolvable,
-    /// Nothing listens on the port.
-    Refused,
-    /// The server did not answer in time.
-    NoAnswer,
-}
-
-/// A connect that never reached the server, named by host:port and coded by the surface that dialled; rivet's own verdict, so no setup hint goes in front.
-#[derive(Debug)]
-pub struct UnreachableTarget {
-    text: String,
-    kind: UnreachableKind,
-    code: Code,
-}
-
-impl std::error::Error for UnreachableTarget {}
-
-impl Coded for UnreachableTarget {
-    fn code(&self) -> Code {
-        self.code
-    }
-}
-
-impl UnreachableTarget {
-    /// The marker over the words that name the endpoint, why it was not reached, and the code of the surface that dialled.
-    pub(crate) fn new(text: String, kind: UnreachableKind, code: Code) -> Self {
-        Self { text, kind, code }
-    }
-
-    /// Why the endpoint was not reached.
-    pub(crate) fn kind(&self) -> UnreachableKind {
-        self.kind
-    }
-}
-
-impl std::fmt::Display for UnreachableTarget {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.text)
     }
 }
 
@@ -627,6 +554,12 @@ pub fn rule_of<R: std::any::Any + Copy>(err: &anyhow::Error) -> Option<R> {
     coded_error(stop_cause(err))?.rule()
 }
 
+/// Whether `text` states the number `code` on its own, not as a part of a name such as `events_4000` or `day403`.
+pub fn states_code(text: &str, code: &str) -> bool {
+    let in_a_name = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    text.split(|c: char| !in_a_name(c)).any(|word| word == code)
+}
+
 /// The stable `RIVET_*` code of a failure: the one an error in its chain names, else the one of the surface the library error was met at.
 pub fn error_code(err: &anyhow::Error) -> Option<&'static str> {
     registered_code(err).map(|c| c.id)
@@ -643,23 +576,17 @@ pub fn named_code(err: &anyhow::Error) -> Option<Code> {
     if let Some(c) = coded_error(err) {
         return Some(c.code);
     }
-    if let Some(tls) = err.downcast_ref::<TlsHandshakeFailed>() {
-        return Some(tls.code());
-    }
-    err.downcast_ref::<UnreachableTarget>()
-        .map(UnreachableTarget::code)
+    connect_failure(err)
+        .map(Coded::code)
         .or_else(|| err.named())
 }
 
-/// Why the connect seam marked the failed connect in `err` as never having reached the server, if it did.
-pub fn unreachable_marker_kind(err: &anyhow::Error) -> Option<UnreachableKind> {
-    err.downcast_ref::<UnreachableTarget>()
-        .map(UnreachableTarget::kind)
-}
-
-/// The registered [`Code`] a failure carries through [`CodedError`], if any; a surface code is not one.
+/// The registered [`Code`] a failure carries through [`CodedError`] or [`ConnectFailed`], if any; a surface code is not one.
 pub fn code_of(err: &anyhow::Error) -> Option<Code> {
-    coded_error(stop_cause(err)).map(|c| c.code)
+    let err = stop_cause(err);
+    coded_error(err)
+        .map(|c| c.code)
+        .or_else(|| connect_failure(err).map(Coded::code))
 }
 
 /// The [`CodedError`] in the anyhow context layers, else the first one nested in a std `source()` link (an `opendal::Error` carrying the loader's refusal).
@@ -711,7 +638,7 @@ pub(crate) fn stop_class(err: &anyhow::Error) -> Option<ExitClass> {
     if let Some(coded) = coded_error(err) {
         return kind_class(coded.code, coded.cause());
     }
-    if err.is::<TlsHandshakeFailed>() || err.is::<UnreachableTarget>() {
+    if connect_failure(err).is_some() {
         return None;
     }
     kind_class(err.named()?, None)
@@ -928,7 +855,7 @@ pub(crate) mod codes {
             "key the keyset on another unique column, or use `mode: full` for this table",
         );
         /// `cursor_column` matches a result-set column only when case is ignored, so the cursor never advances.
-        pub(crate) const CONFIG_CURSOR_COLUMN_CASE: Code = usage(
+        pub const CONFIG_CURSOR_COLUMN_CASE: Code = usage(
             "RIVET_CONFIG_CURSOR_COLUMN_CASE",
             "spell `cursor_column` exactly as the result set names the column",
         );
@@ -1089,10 +1016,10 @@ pub(crate) mod codes {
             "RIVET_SOURCE_CDC_UNDECODABLE",
             "re-baseline the stream: delete the checkpoint, empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run",
         );
-        /// A column the stream meets for the first time may hold values in rows the log has no change for.
+        /// A column is new, renamed, replaced or rewritten, and rows the log has no change for hold values of it.
         pub const SOURCE_CDC_COLUMN_NOT_LOGGED: Code = refusal(
             "RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED",
-            "re-baseline the stream: delete the checkpoint, empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run; or keep NULL in the rows not changed since with `rivet state accept`",
+            "re-baseline the stream: delete the checkpoint, empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run; or keep what the rows not changed since hold with `rivet state accept`",
         );
         /// A captured cell holding a value the CDC decoder has no faithful reading for.
         pub const SOURCE_CDC_CELL_UNSUPPORTED: Code = refusal(
@@ -1907,7 +1834,7 @@ pub(crate) mod codes {
             "the process could not start the async runtime its driver needs (out of file descriptors or threads): raise the open-files limit (`ulimit -n`) or lower parallelism, then rerun",
         );
         /// The connection to the source could not be opened: no route, a refused login, a failed handshake.
-        pub const SOURCE_CONNECT_FAILED: Code = environment(
+        pub(crate) const SOURCE_CONNECT_FAILED: Code = environment(
             "RIVET_SOURCE_CONNECT_FAILED",
             Retry::ByCause,
             "check the host, port, credentials and TLS settings in the source URL; the driver's own words follow the colon",
@@ -1997,7 +1924,7 @@ pub(crate) mod codes {
             "name columns the export projects under `quality:`, or add them to the query",
         );
         /// A `columns:` override type rivet does not parse, or a decimal precision or scale out of range.
-        pub(crate) const CONFIG_COLUMN_OVERRIDE_TYPE_INVALID: Code = usage(
+        pub const CONFIG_COLUMN_OVERRIDE_TYPE_INVALID: Code = usage(
             "RIVET_CONFIG_COLUMN_OVERRIDE_TYPE_INVALID",
             "give the `columns:` override one of the type names the message lists, with `decimal(precision,scale)` in range",
         );

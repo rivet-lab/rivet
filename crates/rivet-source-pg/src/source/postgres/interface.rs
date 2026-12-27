@@ -9,15 +9,16 @@ use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
-    CdcConfig, ChangeStream, DrainMode, PG_CDC_HINT, PeekBound, Position, PriorRun, spill_dir_for,
+    CdcConfig, ChangeStream, DrainMode, PeekBound, Position, PriorRun, spill_dir_for,
     with_setup_hint,
 };
 use crate::source::engine_interface::{
     CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes,
-    no_key_ranges,
+    UnresolvedCapture, no_key_ranges,
 };
 use crate::source::postgres;
 use crate::source::postgres::cdc;
+use crate::source::postgres::cdc::PG_CDC_HINT;
 use crate::source::postgres::column_grants;
 use crate::source::postgres::init;
 use crate::source::postgres::pgoutput_stream;
@@ -240,7 +241,7 @@ impl EngineInterface for PostgresEngine {
         _url: &str,
         _tls: Option<&TlsConfig>,
         _capture_instance: &str,
-    ) -> Option<Result<Option<String>>> {
+    ) -> Option<std::result::Result<String, UnresolvedCapture>> {
         None
     }
 }

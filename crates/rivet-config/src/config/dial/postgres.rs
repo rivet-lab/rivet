@@ -5,9 +5,11 @@ use crate::error::codes;
 use anyhow::OrCode as _;
 use postgres::{Client, NoTls};
 
-use crate::config::TlsConfig;
-use crate::config::dial::tls::build_native_tls;
-use crate::error::Result;
+use crate::config::capability::EngineCapabilities as _;
+use crate::config::dial::tls::native_tls_builder;
+use crate::config::{SourceType, TlsConfig};
+use crate::error::{ConnectCause, Result, Said, Surface};
+use crate::unreachable::{cause_by_wire, connect_failed};
 
 /// `url` as a `postgres::Config` with `ssl_mode(Require)` forced over the URL's own `sslmode`, so an enforced `tls:` block always reaches its connector.
 fn pg_config_ssl_forced(url: &str) -> Result<postgres::Config> {
@@ -23,9 +25,14 @@ fn pg_config_ssl_forced(url: &str) -> Result<postgres::Config> {
     Ok(config)
 }
 
-/// Dial `url` honoring the TLS policy; no statement is sent, so a pooled server connection is left as it was found.
+/// Dial the source at `url` honoring the TLS policy; no statement is sent, so a pooled server connection is left as it was found.
 pub fn connect_client(url: &str, tls: Option<&TlsConfig>) -> Result<Client> {
-    connect_with(url, tls, |_| {})
+    connect_with(url, tls, source_surface(url), |_| {})
+}
+
+/// [`connect_client`] for the state store at `url`.
+pub fn connect_state(url: &str, tls: Option<&TlsConfig>) -> Result<Client> {
+    connect_with(url, tls, Surface::State, |_| {})
 }
 
 /// [`connect_client`] with `on_notice` called for every notice the server sends.
@@ -34,17 +41,67 @@ pub fn connect_client_noticing(
     tls: Option<&TlsConfig>,
     on_notice: impl Fn(postgres::error::DbError) + Send + Sync + 'static,
 ) -> Result<Client> {
-    connect_with(url, tls, |config| {
+    connect_with(url, tls, source_surface(url), |config| {
         config.notice_callback(on_notice);
     })
 }
 
-/// Dial `url` under the TLS policy with `set` applied to the driver's configuration.
+/// The surface of the source `url` names by its scheme.
+fn source_surface(url: &str) -> Surface {
+    SourceType::from_url_scheme(url).map_or(Surface::State, |engine| {
+        Surface::Source(engine.connect_hints())
+    })
+}
+
+/// The driver's own words for a failure its error type names by a private kind only: the TLS handshake, and a login it cannot begin.
+const TLS_WORDS: &str = "error performing TLS handshake";
+const LOGIN_WORDS: [&str; 2] = [
+    "invalid configuration: password missing",
+    "authentication error",
+];
+
+/// Why the driver's dial of `url` failed: the server's SQLSTATE, else the state of the connection and what lies under it.
+fn cause_of(url: &str, e: &postgres::Error) -> ConnectCause {
+    if let Some(db) = e.as_db_error() {
+        return cause_by_sqlstate(db.code().code());
+    }
+    if e.is_closed() {
+        return ConnectCause::NoAnswer;
+    }
+    let proven = cause_by_wire(url, e);
+    if proven != ConnectCause::Other {
+        return proven;
+    }
+    let words = Said::by(e).words;
+    if words.starts_with(TLS_WORDS) {
+        return ConnectCause::TlsFailed;
+    }
+    match LOGIN_WORDS.iter().any(|w| words.starts_with(w)) {
+        true => ConnectCause::LoginRefused,
+        false => ConnectCause::Other,
+    }
+}
+
+/// The cause a SQLSTATE names at connect: class 28 and 42501 refuse the login, 3D000 the database, class 53 and 57P01 to 57P03 any new connection.
+fn cause_by_sqlstate(code: &str) -> ConnectCause {
+    match code {
+        "42501" => ConnectCause::LoginRefused,
+        "3D000" => ConnectCause::DatabaseUnknown,
+        "57P01" | "57P02" | "57P03" => ConnectCause::ServerBusy,
+        _ if code.starts_with("28") => ConnectCause::LoginRefused,
+        _ if code.starts_with("53") => ConnectCause::ServerBusy,
+        _ => ConnectCause::Other,
+    }
+}
+
+/// Dial `url` under the TLS policy as `from`, with `set` applied to the driver's configuration.
 fn connect_with(
     url: &str,
     tls: Option<&TlsConfig>,
+    from: Surface,
     set: impl FnOnce(&mut postgres::Config),
 ) -> Result<Client> {
+    let failed = |e: postgres::Error| connect_failed(from, url, cause_of(url, &e), Said::by(&e));
     dial::require_tls_or_loopback(url, tls)?;
     if seeded!("postgres-dial-runtime-unwrapped", false, true) {
         require_a_runtime(
@@ -55,16 +112,13 @@ fn connect_with(
     }
     let client = match tls {
         Some(cfg) if cfg.mode.is_enforced() => {
-            let connector = build_native_tls(cfg)?;
+            let connector = native_tls_builder(cfg)?
+                .build()
+                .map_err(|e| connect_failed(from, url, ConnectCause::TlsFailed, Said::by(&e)))?;
             let make_tls = postgres_native_tls::MakeTlsConnector::new(connector);
             let mut config = pg_config_ssl_forced(url)?;
             set(&mut config);
-            config.connect(make_tls).map_err(|e| {
-                crate::config::dial::describe_connect_error(
-                    url,
-                    anyhow::Error::surfaced(&codes::SOURCE_CONNECT_FAILED, e),
-                )
-            })
+            config.connect(make_tls).map_err(failed)
         }
         _ => url
             .parse::<postgres::Config>()
@@ -72,12 +126,7 @@ fn connect_with(
                 set(&mut config);
                 config.connect(NoTls)
             })
-            .map_err(|e| {
-                crate::config::dial::describe_connect_error(
-                    url,
-                    anyhow::Error::surfaced(&codes::SOURCE_CONNECT_FAILED, e),
-                )
-            }),
+            .map_err(failed),
     }?;
     if seeded!("session-set-on-a-pooled-connection", true, false) {
         let mut client = client;
@@ -86,7 +135,7 @@ fn connect_with(
                 "SET TimeZone = 'UTC'; SET DateStyle = 'ISO, MDY'; \
              SET IntervalStyle = 'postgres'; SET bytea_output = 'hex'",
             )
-            .or_code(&codes::SOURCE_CONNECT_FAILED)?;
+            .or_code(&codes::SOURCE_QUERY_FAILED)?;
         return Ok(client);
     }
     Ok(client)
@@ -128,6 +177,23 @@ mod runtime_tests {
 #[cfg(test)]
 mod tests {
     use crate::config::dial::postgres::pg_config_ssl_forced;
+
+    /// The SQLSTATE of a refused connect fixes its cause; a state rivet does not know leaves the cause open.
+    #[test]
+    fn a_sqlstate_at_connect_names_its_cause() {
+        use crate::config::dial::postgres::cause_by_sqlstate;
+        use crate::error::ConnectCause::{DatabaseUnknown, LoginRefused, Other, ServerBusy};
+        for (cause, codes) in [
+            (LoginRefused, &["28000", "28P01", "42501"][..]),
+            (DatabaseUnknown, &["3D000"]),
+            (ServerBusy, &["53300", "53200", "57P01", "57P02", "57P03"]),
+            (Other, &["42P01", "57014", "XX000", "08P01", ""]),
+        ] {
+            for code in codes {
+                assert_eq!(cause_by_sqlstate(code), cause, "{code}");
+            }
+        }
+    }
 
     /// Under an enforced `tls:` block every `sslmode` the URL names comes out as Require, and a malformed URL is a parse error.
     #[test]

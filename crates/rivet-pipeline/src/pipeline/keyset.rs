@@ -25,7 +25,6 @@ use crate::pipeline::chunked;
 use crate::pipeline::commit;
 use crate::pipeline::fan_in;
 use crate::pipeline::frame;
-use crate::pipeline::single;
 use crate::pipeline::summary;
 use crate::pipeline::unit_driver::{PageSpec, commit_page_debris, drive_page};
 use crate::pipeline::{RunSummary, key_space::Axis};
@@ -850,6 +849,59 @@ fn seek_key(
     )
 }
 
+/// The key a fresh parallel `keyset_incremental` run of `plan` stops at: the newest one past `anchor`, by one index seek.
+fn ceiling_past(
+    src: &mut dyn Source,
+    plan: &ResolvedRunPlan,
+    key: &str,
+    anchor: Option<&str>,
+) -> Result<Option<String>> {
+    let st = plan.sql_engine()?;
+    let key_q = crate::sql::quote_ident(st, key);
+    let of = crate::source::query::KeyOf {
+        base: &plan.base_query,
+        expr: &key_q,
+    };
+    let past_anchor: Vec<String> = anchor
+        .map(|a| {
+            format!(
+                "{key_q} > {}",
+                crate::source::query::inline_literal(st, a, of)
+            )
+        })
+        .into_iter()
+        .collect();
+    seek_key(src, plan, &key_q, &past_anchor, true)
+}
+
+/// The refusal a fresh parallel `keyset_incremental` run of `plan` meets when it reads the key it stops at; a run that resumes stored ranges does not read it.
+pub(super) fn refuse_an_unreadable_ceiling(
+    src: &mut dyn Source,
+    state: Option<&StateStore>,
+    plan: &ResolvedRunPlan,
+) -> Result<()> {
+    let ExtractionStrategy::Keyset(kp) = &plan.strategy else {
+        return Ok(());
+    };
+    let parallel = matches!(
+        crate::pipeline::unit_driver::runner_of(plan),
+        crate::pipeline::BatchRunner::KeysetParallel
+    );
+    if !kp.incremental || !parallel || seeded!("check-skips-the-keyset-ceiling", true, false) {
+        return Ok(());
+    }
+    let (resumes, anchor) = state.map_or(Ok((false, None)), |s| {
+        s.rehearse_a_claim(plan.progress_key(), |progress| {
+            let resumes = kp.checkpoint && progress.resume_run_id()?.is_some();
+            Ok((resumes, progress.cursor()?.last_cursor_value))
+        })
+    })?;
+    if resumes {
+        return Ok(());
+    }
+    ceiling_past(src, plan, &kp.key_column, anchor.as_deref()).map(|_| ())
+}
+
 /// Sample the N key ranges for a FRESH parallel keyset run.
 #[allow(clippy::type_complexity)]
 fn sample_parallel_ranges(
@@ -895,9 +947,7 @@ fn range_source(idle: &chunked::IdleSources, plan: &ResolvedRunPlan) -> Result<B
             return Ok(open);
         }
     }
-    idle.engines
-        .create_source(&plan.source)
-        .map_err(|e| single::attach_connect_hint(e, &plan.source))
+    idle.engines.create_source(&plan.source)
 }
 
 /// Sampled ranges as the worker seeks them: a composite key's lead-column bounds become one-value key tuples.
@@ -1151,23 +1201,7 @@ pub(crate) fn run_keyset_parallel(
     let (floor, ceil): (Option<String>, Option<String>) = if incremental && resume_run_id.is_none()
     {
         let anchor = cursor;
-        let st = plan.sql_engine()?;
-        let key_q = crate::sql::quote_ident(st, &kp.key_column);
-        let of = crate::source::query::KeyOf {
-            base: &plan.base_query,
-            expr: &key_q,
-        };
-        let past_anchor: Vec<String> = anchor
-            .as_deref()
-            .map(|a| {
-                format!(
-                    "{key_q} > {}",
-                    crate::source::query::inline_literal(st, a, of)
-                )
-            })
-            .into_iter()
-            .collect();
-        let cur_max = seek_key(src, plan, &key_q, &past_anchor, true)?;
+        let cur_max = ceiling_past(src, plan, &kp.key_column, anchor.as_deref())?;
         if cur_max.is_none() {
             log::info!(
                 "export '{}': parallel keyset incremental — no new rows past the anchor, nothing to export",
@@ -3381,6 +3415,38 @@ mod tests {
             assert_eq!(rows, vec![n / 4, n / 2, 3 * n / 4], "{got:?}");
             assert_eq!(src.seen_sql.len(), 9);
         }
+    }
+
+    /// A parallel `keyset_incremental` run is refused ahead when its newest key cannot be read; one that resumes stored ranges, a sequential one and a full one do not ask.
+    #[test]
+    fn an_unreadable_ceiling_is_refused_only_for_the_run_that_reads_it() {
+        let verdict = |incremental: bool, parallel: usize, state: Option<&StateStore>| {
+            let mut plan = crate::plan::test_support::test_plan();
+            plan.strategy = ExtractionStrategy::Keyset(KeysetPlan {
+                key_column: "id".into(),
+                chunk_size: 3,
+                checkpoint: true,
+                incremental,
+                parallel,
+                key_rest: Vec::new(),
+            });
+            let mut src = ScriptedSource::default().scalar_with(|_| {
+                Err(crate::error::coded(
+                    crate::error::codes::SOURCE_PROBE_UNREADABLE,
+                    "float4",
+                ))
+            });
+            refuse_an_unreadable_ceiling(&mut src, state, &plan).map(|()| plan.progress_key())
+        };
+        let state = StateStore::open_in_memory().unwrap();
+        for state in [None, Some(&state)] {
+            let err = verdict(true, 2, state).unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_SOURCE_PROBE_UNREADABLE", 5);
+        }
+        verdict(true, 1, None).unwrap();
+        let key = verdict(false, 2, None).unwrap();
+        state.set_resume_run_id(&key, "r1").unwrap();
+        verdict(true, 2, Some(&state)).unwrap();
     }
 
     /// A composite key's sampled lead bounds become one-value tuples; a single key's stay bare values.

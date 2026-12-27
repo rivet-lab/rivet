@@ -1,0 +1,1 @@
+- **Two unit tests of the SQLite state's write queue count the sibling's writes instead of seconds.** They failed on a runner with a slow disk, where one write alone takes most of the 2 or 3 seconds allowed. A replan now fails the test when more than 20 writes of the sibling pass it, whatever they cost. Product behaviour does not change. **What to do:** nothing.

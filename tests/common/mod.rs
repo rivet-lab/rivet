@@ -299,25 +299,34 @@ pub fn files_under(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     found
 }
 
-/// `tb` leaves `tables:`, changes, and comes back.
-pub fn a_table_put_back_is_refused_until_rebaselined(
-    mut rig: Rig,
+/// `rig` over three baselined tables, the second of them out of `tables:` for one run with changes and then back.
+pub fn with_a_table_put_back(
+    rig: Rig,
     [ta, tb, tc]: [&str; 3],
     exec: &mut dyn FnMut(&str, Churn),
-) {
+) -> Rig {
     for t in [ta, tb, tc] {
         exec(t, Churn::Insert(1));
         exec(t, Churn::Insert(3));
     }
-    rig = rig.tables(&[ta, tb, tc]).cdc_line("initial: snapshot");
+    let rig = rig.tables(&[ta, tb, tc]).cdc_line("initial: snapshot");
     rig.run_ok();
-    rig = rig.tables(&[ta, tc]);
+    let rig = rig.tables(&[ta, tc]);
     exec(tb, Churn::Insert(2));
     exec(tb, Churn::Update(1));
     exec(tb, Churn::Delete(3));
     exec(ta, Churn::Insert(2));
     rig.run_ok();
-    rig = rig.tables(&[ta, tb, tc]);
+    rig.tables(&[ta, tb, tc])
+}
+
+/// `tb` leaves `tables:`, changes, and comes back.
+pub fn a_table_put_back_is_refused_until_rebaselined(
+    rig: Rig,
+    [ta, tb, tc]: [&str; 3],
+    exec: &mut dyn FnMut(&str, Churn),
+) {
+    let mut rig = with_a_table_put_back(rig, [ta, tb, tc], exec);
     let dir = rig.out_dir().join(tb);
     let aside = dir.with_extension("before-rejoin");
     let files_out = {
