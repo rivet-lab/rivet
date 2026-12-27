@@ -893,6 +893,49 @@ fn pg_state_a_reset_removes_a_respelled_runs_checkpoint_and_its_anchor() {
     );
 }
 
+/// A live range run read under one spelling of its server: `state accept` under another spelling is refused twice and moves nothing, and the run delivers every row.
+fn an_accept_under_another_host_spelling_leaves_the_live_run(state: State) {
+    let engine = SqlEngine::Pg;
+    let mut s = Scenario::new(engine, RANGE, state);
+    s.rig = s.rig.source_url_env(SOURCE_VAR);
+    let export = s.rig.export_name().to_string();
+    let mut owner = s.spawn_mid_run_with(&[(SOURCE_VAR, engine.url())]);
+    let live_run = s.state.running_run_id(&s.rig.config_path(), &export);
+    let (_forward, other) = respelled_source(engine.url());
+    let mut envs = s.env().to_vec();
+    envs.push((SOURCE_VAR, &other));
+    for _ in 0..2 {
+        let out = s
+            .rig
+            .cli_env(&["state", "accept", "--export", &export], &envs);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            owner.try_wait().unwrap().is_none(),
+            "fixture: the run must still be alive when `state accept` answers"
+        );
+        assert!(
+            out.status.code() == Some(2) && said.contains(REFUSAL) && said.contains(&live_run),
+            "`state accept` moved a live run, exit {:?}:\n{said}",
+            out.status.code()
+        );
+    }
+    assert!(owner.wait().unwrap().success(), "the run must finish");
+    s.assert_every_row_delivered_once("after the refused accepts");
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn pg_an_accept_under_another_host_spelling_leaves_the_live_run() {
+    an_accept_under_another_host_spelling_leaves_the_live_run(State::Sqlite);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres + postgres-state"]
+fn pg_state_an_accept_under_another_host_spelling_leaves_the_live_run() {
+    let _state = SqlEngine::Pg.alive_with::<PostgresState>();
+    an_accept_under_another_host_spelling_leaves_the_live_run(State::postgres("accept_respelled"));
+}
+
 /// The sabotage row `reset_chunks_other_source_beside_live_run` on the source `engine`.
 fn a_reset_from_another_source_leaves_the_live_runs_checkpoint(engine: SqlEngine) {
     a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(engine, true);
