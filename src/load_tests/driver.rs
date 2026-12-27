@@ -135,30 +135,11 @@ type ProbeHook = Box<dyn Fn(&str)>;
 #[derive(Default)]
 pub(crate) struct FakeLoader {
     rows: u64,
-    materialized: RefCell<Vec<String>>,
-    appended: RefCell<Vec<String>>,
-    over_held: RefCell<Vec<Option<i64>>>,
-    views: RefCell<Vec<String>>,
-    kinds: RefCell<std::collections::HashMap<String, ObjectKind>>,
-    /// Make `object_kind` FAIL — the shape a 503, a quota error or expired credentials takes at a metadata probe.
-    pub(crate) kind_error: Option<String>,
-    counts: RefCell<std::collections::HashMap<String, u64>>,
-    overlap: Option<(u64, u64)>,
-    prior_changes: bool,
-    /// The column names each `column_overlap` was asked about.
-    overlap_asked: RefCell<Vec<String>>,
-    shape_conflict: Option<String>,
-    drift: RefCell<Option<ChangelogDrift>>,
-    leftovers: Vec<String>,
-    /// A warehouse without shape control (the Snowflake shape).
-    shapeless: bool,
-    /// The log refuses the rows, which the loader learns by asking before the rename.
-    adoption_refused: bool,
+    pub(crate) held: Held,
+    seen: Seen,
+    log: FakeLog,
     /// The append itself fails, which no question before the rename can tell.
     append_fails: bool,
-    calls: RefCell<Vec<String>>,
-    /// Every call that changes the warehouse, shared so a test keeps reading it after the loader is boxed.
-    writes: Journal,
     /// Runs at each `object_kind` probe: what a test observes, or dies at, mid-load.
     on_probe: Option<ProbeHook>,
     /// Runs at each call that changes the warehouse: the extract that commits while the jobs run.
@@ -185,6 +166,43 @@ impl renamed::RenameControl for FakeLoader {
     }
 }
 
+/// What the fake warehouse holds.
+#[derive(Default)]
+pub(crate) struct Held {
+    kinds: RefCell<std::collections::HashMap<String, ObjectKind>>,
+    /// Make `object_kind` FAIL — the shape a 503, a quota error or expired credentials takes at a metadata probe.
+    pub(crate) kind_error: Option<String>,
+    counts: RefCell<std::collections::HashMap<String, u64>>,
+    overlap: Option<(u64, u64)>,
+    prior_changes: bool,
+}
+
+/// What the load asked of the fake.
+#[derive(Default)]
+struct Seen {
+    materialized: RefCell<Vec<String>>,
+    appended: RefCell<Vec<String>>,
+    over_held: RefCell<Vec<Option<i64>>>,
+    views: RefCell<Vec<String>>,
+    /// The column names each `column_overlap` was asked about.
+    overlap_asked: RefCell<Vec<String>>,
+    calls: RefCell<Vec<String>>,
+    /// Every call that changes the warehouse, shared so a test keeps reading it after the loader is boxed.
+    writes: Journal,
+}
+
+/// The shape of the fake's change log.
+#[derive(Default)]
+struct FakeLog {
+    shape_conflict: Option<String>,
+    drift: RefCell<Option<ChangelogDrift>>,
+    leftovers: Vec<String>,
+    /// A warehouse without shape control (the Snowflake shape).
+    shapeless: bool,
+    /// The log refuses the rows, which the loader learns by asking before the rename.
+    adoption_refused: bool,
+}
+
 impl FakeLoader {
     /// Hold `table` with `columns`, in a warehouse that renames them.
     pub(crate) fn with_columns(mut self, table: &str, columns: Vec<renamed::HeldColumn>) -> Self {
@@ -194,26 +212,32 @@ impl FakeLoader {
 
     /// A loader whose metadata probe will not ANSWER — a 503, a quota error, an expired credential.
     pub(crate) fn with_kind(self, table: &str, kind: ObjectKind) -> Self {
-        self.kinds.borrow_mut().insert(table.into(), kind);
+        self.held.kinds.borrow_mut().insert(table.into(), kind);
         self
     }
 
     pub(crate) fn probe_fails(reason: &str) -> Self {
-        Self {
-            kind_error: Some(reason.to_string()),
+        FakeLoader {
+            held: Held {
+                kind_error: Some(reason.to_string()),
+                ..Default::default()
+            },
             ..Default::default()
         }
     }
 
     /// Say how many rows `table` holds.
     pub(crate) fn with_rows(self, table: &str, rows: u64) -> Self {
-        self.counts.borrow_mut().insert(table.into(), rows);
+        self.held.counts.borrow_mut().insert(table.into(), rows);
         self
     }
 
     /// Hold `rows` rows in `table`.
     pub(crate) fn holding(self, table: &str, rows: u64) -> Self {
-        self.counts.borrow_mut().insert(table.to_string(), rows);
+        self.held
+            .counts
+            .borrow_mut()
+            .insert(table.to_string(), rows);
         self
     }
 
@@ -243,47 +267,53 @@ impl FakeLoader {
 
     /// The shared record of every call that changed the warehouse.
     pub(crate) fn writes(&self) -> Journal {
-        self.writes.clone()
+        self.seen.writes.clone()
     }
 
     fn wrote(&self, what: String) {
         if let Some(hook) = &self.on_write {
             hook(&what);
         }
-        self.writes.borrow_mut().push(what);
+        self.seen.writes.borrow_mut().push(what);
     }
 }
 
 impl ShapeControl for FakeLoader {
     fn table_shape_conflict(&self, _table: &str) -> Result<Option<String>> {
-        Ok(self.shape_conflict.clone())
+        Ok(self.log.shape_conflict.clone())
     }
     fn changelog_drift(&self, _table: &str) -> Result<Option<ChangelogDrift>> {
-        Ok(self.drift.borrow().clone())
+        Ok(self.log.drift.borrow().clone())
     }
     fn adoption_drift(&self, _table: &str) -> Result<Option<ChangelogDrift>> {
-        Ok(self.drift.borrow().clone())
+        Ok(self.log.drift.borrow().clone())
     }
     fn recluster_changelog(&self, table: &str) -> Result<()> {
         self.wrote(format!("recluster {table}"));
-        self.calls.borrow_mut().push(format!("recluster {table}"));
-        *self.drift.borrow_mut() = None;
+        self.seen
+            .calls
+            .borrow_mut()
+            .push(format!("recluster {table}"));
+        *self.log.drift.borrow_mut() = None;
         Ok(())
     }
     fn rebuild_changelog(&self, table: &str) -> Result<()> {
         self.wrote(format!("rebuild {table}"));
-        self.calls.borrow_mut().push(format!("rebuild {table}"));
-        *self.drift.borrow_mut() = None;
+        self.seen
+            .calls
+            .borrow_mut()
+            .push(format!("rebuild {table}"));
+        *self.log.drift.borrow_mut() = None;
         Ok(())
     }
     fn rebuild_leftovers(&self, _table: &str) -> Result<Vec<String>> {
-        Ok(self.leftovers.clone())
+        Ok(self.log.leftovers.clone())
     }
 }
 
 impl TargetLoader for FakeLoader {
     fn shape(&self) -> Option<&dyn ShapeControl> {
-        if self.shapeless { None } else { Some(self) }
+        if self.log.shapeless { None } else { Some(self) }
     }
 
     fn renames(&self) -> Option<&dyn renamed::RenameControl> {
@@ -299,16 +329,17 @@ impl TargetLoader for FakeLoader {
     }
 
     fn changes_has_prior_changes(&self, _table: &str) -> Result<bool> {
-        Ok(self.prior_changes)
+        Ok(self.held.prior_changes)
     }
     fn object_kind(&self, table: &str) -> Result<ObjectKind> {
         if let Some(hook) = &self.on_probe {
             hook(table);
         }
-        if let Some(e) = &self.kind_error {
+        if let Some(e) = &self.held.kind_error {
             test_bail!("{e}");
         }
         Ok(self
+            .held
             .kinds
             .borrow()
             .get(table)
@@ -316,12 +347,12 @@ impl TargetLoader for FakeLoader {
             .unwrap_or(ObjectKind::Absent))
     }
     fn column_overlap(&self, _table: &str, names: &[&str]) -> Result<(u64, u64)> {
-        self.overlap_asked.borrow_mut().push(names.join(","));
+        self.seen.overlap_asked.borrow_mut().push(names.join(","));
         let n = u64::try_from(names.len()).unwrap();
-        Ok(self.overlap.unwrap_or((n, n)))
+        Ok(self.held.overlap.unwrap_or((n, n)))
     }
     fn row_count(&self, table: &str) -> Result<u64> {
-        Ok(self.counts.borrow().get(table).copied().unwrap_or(0))
+        Ok(self.held.counts.borrow().get(table).copied().unwrap_or(0))
     }
     fn check_adoption(
         &self,
@@ -330,7 +361,7 @@ impl TargetLoader for FakeLoader {
         _: &[String],
         _: &[String],
     ) -> Result<()> {
-        if self.adoption_refused {
+        if self.log.adoption_refused {
             crate::rivet_bail!(
                 crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
                 "`{table}` cannot take this load"
@@ -340,14 +371,15 @@ impl TargetLoader for FakeLoader {
     }
     fn adopt_as_changelog(&self, table: &str) -> Result<()> {
         self.wrote(format!("adopt {table}"));
-        self.calls.borrow_mut().push(format!("adopt {table}"));
+        self.seen.calls.borrow_mut().push(format!("adopt {table}"));
         let rows = self.row_count(table)?;
         let changes = format!("{table}__changes");
-        self.kinds.borrow_mut().remove(table);
-        self.kinds
+        self.held.kinds.borrow_mut().remove(table);
+        self.held
+            .kinds
             .borrow_mut()
             .insert(changes.clone(), ObjectKind::Table);
-        self.counts.borrow_mut().insert(changes, rows);
+        self.held.counts.borrow_mut().insert(changes, rows);
         Ok(())
     }
     fn materialize(
@@ -358,10 +390,11 @@ impl TargetLoader for FakeLoader {
         _: Option<u64>,
     ) -> Result<u64> {
         self.wrote(format!("materialize {table}"));
-        self.kinds
+        self.held
+            .kinds
             .borrow_mut()
             .insert(table.into(), ObjectKind::Table);
-        self.materialized.borrow_mut().push(table.into());
+        self.seen.materialized.borrow_mut().push(table.into());
         Ok(self.rows)
     }
     fn append_changelog(
@@ -373,15 +406,15 @@ impl TargetLoader for FakeLoader {
         over_held: Option<i64>,
     ) -> Result<u64> {
         self.wrote(format!("append {table}"));
-        self.calls.borrow_mut().push(format!("append {table}"));
+        self.seen.calls.borrow_mut().push(format!("append {table}"));
         if self.append_fails {
             crate::rivet_bail!(
                 crate::error::codes::LOAD_WAREHOUSE_REJECTED,
                 "the warehouse rejected the parts"
             );
         }
-        self.over_held.borrow_mut().push(over_held);
-        self.appended.borrow_mut().push(table.into());
+        self.seen.over_held.borrow_mut().push(over_held);
+        self.seen.appended.borrow_mut().push(table.into());
         Ok(self.rows)
     }
     fn warehouse(&self) -> &'static dyn target::Warehouse {
@@ -398,7 +431,7 @@ impl TargetLoader for FakeLoader {
     }
     fn create_view(&self, table: &str, _view_sql: &str) -> Result<()> {
         self.wrote(format!("view {table}"));
-        self.views.borrow_mut().push(table.into());
+        self.seen.views.borrow_mut().push(table.into());
         Ok(())
     }
     fn compact(
@@ -431,8 +464,11 @@ fn full_load_left(rows: u64) -> FakeLoader {
         rows: 3,
         ..Default::default()
     };
-    f.kinds.borrow_mut().insert("t".into(), ObjectKind::Table);
-    f.counts.borrow_mut().insert("t".into(), rows);
+    f.held
+        .kinds
+        .borrow_mut()
+        .insert("t".into(), ObjectKind::Table);
+    f.held.counts.borrow_mut().insert("t".into(), rows);
     f
 }
 
@@ -460,16 +496,16 @@ fn a_whole_pass_is_ranked_over_the_rows_its_log_holds() {
         };
         run_load_buffer(append, "incremental").unwrap();
         run_load_incremental(append, "id", false).unwrap();
-        f.over_held.borrow().clone()
+        f.seen.over_held.borrow().clone()
     };
     let holding = fake_loader(3);
     let log = ("t__changes".to_string(), ObjectKind::Table);
-    holding.kinds.borrow_mut().extend([log]);
+    holding.held.kinds.borrow_mut().extend([log]);
     let ranks = ranks_of_an_append(&holding, true);
     assert!(ranks[0].is_some() && ranks[0] <= ranks[1], "{ranks:?}");
     let no_log = ranks_of_an_append(&fake_loader(3), true);
     assert_eq!(no_log, [None, None], "no log holds a row yet");
-    holding.over_held.borrow_mut().clear();
+    holding.seen.over_held.borrow_mut().clear();
     let delta = ranks_of_an_append(&holding, false);
     assert_eq!(
         delta,
@@ -501,7 +537,7 @@ fn load_incremental_with(
 }
 
 pub(crate) fn calls(f: &FakeLoader) -> Vec<String> {
-    f.calls.borrow().clone()
+    f.seen.calls.borrow().clone()
 }
 
 /// A fake for a driver-level test in a SIBLING module (`orchestrate` drives the load envelope).
@@ -515,7 +551,7 @@ pub(crate) fn fake_loader(rows: u64) -> FakeLoader {
 /// [`fake_loader`] whose `table` holds `rows` rows.
 pub(crate) fn fake_loader_holding(table: &str, rows: u64) -> FakeLoader {
     let f = fake_loader(0);
-    f.counts.borrow_mut().insert(table.to_string(), rows);
+    f.held.counts.borrow_mut().insert(table.to_string(), rows);
     f
 }
 
@@ -524,10 +560,11 @@ fn changelog_with(drift: ChangelogDrift) -> FakeLoader {
         rows: 3,
         ..Default::default()
     };
-    f.kinds
+    f.held
+        .kinds
         .borrow_mut()
         .insert("t__changes".into(), ObjectKind::Table);
-    *f.drift.borrow_mut() = Some(drift);
+    *f.log.drift.borrow_mut() = Some(drift);
     f
 }
 
@@ -585,7 +622,10 @@ fn a_stop_before_the_write_is_typed_and_a_failure_after_it_is_not() {
             "shape conflict",
             full_load(
                 &FakeLoader {
-                    shape_conflict: Some("it is clustered on `v`".into()),
+                    log: FakeLog {
+                        shape_conflict: Some("it is clustered on `v`".into()),
+                        ..Default::default()
+                    },
                     ..full_load_left(5)
                 },
                 Ownership::Own,
@@ -600,7 +640,10 @@ fn a_stop_before_the_write_is_typed_and_a_failure_after_it_is_not() {
             "rebuild leftovers",
             load_incremental(&FakeLoader {
                 rows: 3,
-                leftovers: vec!["db.t__changes__old".into()],
+                log: FakeLog {
+                    leftovers: vec!["db.t__changes__old".into()],
+                    ..Default::default()
+                },
                 ..Default::default()
             })
             .unwrap_err(),
@@ -647,7 +690,7 @@ fn a_stop_before_the_write_is_typed_and_a_failure_after_it_is_not() {
         Ownership::Own,
     )
     .unwrap_err();
-    assert_eq!(*wrote.materialized.borrow(), ["t"]);
+    assert_eq!(*wrote.seen.materialized.borrow(), ["t"]);
     assert!(
         !err.is::<Refused>(),
         "the count gate fails AFTER the write: {err:#}"
@@ -659,12 +702,15 @@ fn a_stop_before_the_write_is_typed_and_a_failure_after_it_is_not() {
 #[test]
 fn an_append_that_cannot_land_leaves_the_full_load_readable() {
     let refused = FakeLoader {
-        adoption_refused: true,
+        log: FakeLog {
+            adoption_refused: true,
+            ..Default::default()
+        },
         ..full_load_left(5)
     };
     let e = load_incremental_as(&refused, Ownership::Own).unwrap_err();
     assert!(e.is::<Refused>(), "{e:#}");
-    assert!(calls(&refused).is_empty() && refused.views.borrow().is_empty());
+    assert!(calls(&refused).is_empty() && refused.seen.views.borrow().is_empty());
     assert_eq!(refused.object_kind("t").unwrap(), ObjectKind::Table);
 
     let broken = FakeLoader {
@@ -674,14 +720,17 @@ fn an_append_that_cannot_land_leaves_the_full_load_readable() {
     let e = load_incremental_as(&broken, Ownership::Own).unwrap_err();
     assert!(!e.is::<Refused>(), "{e:#}");
     assert_eq!(calls(&broken), ["adopt t", "append t"]);
-    assert_eq!(*broken.views.borrow(), ["t"]);
+    assert_eq!(*broken.seen.views.borrow(), ["t"]);
 }
 
 #[test]
 fn an_interrupted_rebuild_is_refused_before_anything_else() {
     let f = FakeLoader {
         rows: 3,
-        leftovers: vec!["db.t__changes__old".into()],
+        log: FakeLog {
+            leftovers: vec!["db.t__changes__old".into()],
+            ..Default::default()
+        },
         ..Default::default()
     };
     let err = format!("{:#}", load_incremental(&f).unwrap_err());
@@ -696,34 +745,44 @@ fn an_interrupted_rebuild_is_refused_before_anything_else() {
 fn a_warehouse_without_shape_control_proceeds_and_never_reshapes() {
     let f = FakeLoader {
         rows: 3,
-        shapeless: true,
-        shape_conflict: Some("would conflict".into()),
-        leftovers: vec!["db.t__changes__old".into()],
+        log: FakeLog {
+            shapeless: true,
+            shape_conflict: Some("would conflict".into()),
+            leftovers: vec!["db.t__changes__old".into()],
+            ..Default::default()
+        },
         ..Default::default()
     };
-    *f.drift.borrow_mut() = Some(ChangelogDrift::Partition {
+    *f.log.drift.borrow_mut() = Some(ChangelogDrift::Partition {
         existing: "`ts` by day".into(),
         declared: "`ts` by month".into(),
         bytes: None,
     });
-    f.kinds.borrow_mut().insert("t".into(), ObjectKind::Table);
-    f.counts.borrow_mut().insert("t".into(), 3);
+    f.held
+        .kinds
+        .borrow_mut()
+        .insert("t".into(), ObjectKind::Table);
+    f.held.counts.borrow_mut().insert("t".into(), 3);
     full_load(&f, Ownership::Own).unwrap();
     assert_eq!(
-        *f.materialized.borrow(),
+        *f.seen.materialized.borrow(),
         ["t"],
         "no shape to compare, the overwrite proceeds"
     );
     let f = FakeLoader {
         rows: 3,
-        shapeless: true,
+        log: FakeLog {
+            shapeless: true,
+            ..Default::default()
+        },
         ..Default::default()
     };
-    *f.drift.borrow_mut() = Some(ChangelogDrift::Cluster {
+    *f.log.drift.borrow_mut() = Some(ChangelogDrift::Cluster {
         existing: vec!["id".into()],
         declared: vec!["v".into()],
     });
-    f.kinds
+    f.held
+        .kinds
         .borrow_mut()
         .insert("t__changes".into(), ObjectKind::Table);
     load_incremental(&f).unwrap();
@@ -740,7 +799,7 @@ fn a_full_load_table_becomes_the_changelog_before_the_first_append() {
     load_incremental(&f).unwrap();
     assert_eq!(calls(&f), ["adopt t", "append t"]);
     assert_eq!(
-        *f.views.borrow(),
+        *f.seen.views.borrow(),
         ["t", "t"],
         "at the rename, then over the new rows"
     );
@@ -752,7 +811,7 @@ fn a_full_load_table_becomes_the_changelog_before_the_first_append() {
 #[test]
 fn a_partition_drift_is_refused_before_the_full_load_table_is_adopted() {
     let f = full_load_left(5);
-    *f.drift.borrow_mut() = Some(ChangelogDrift::Partition {
+    *f.log.drift.borrow_mut() = Some(ChangelogDrift::Partition {
         existing: "`ts` by day".into(),
         declared: "`ts` by month".into(),
         bytes: None,
@@ -775,7 +834,7 @@ fn a_partition_drift_is_refused_before_the_full_load_table_is_adopted() {
     assert_eq!(f.object_kind("t__changes").unwrap(), ObjectKind::Absent);
 
     let f = full_load_left(5);
-    *f.drift.borrow_mut() = Some(ChangelogDrift::Partition {
+    *f.log.drift.borrow_mut() = Some(ChangelogDrift::Partition {
         existing: "`ts` by day".into(),
         declared: "`ts` by month".into(),
         bytes: None,
@@ -841,7 +900,7 @@ fn a_full_load_overwrites_its_own_table_and_refuses_the_rest() {
     };
     full_load(&fresh, Ownership::Foreign).unwrap();
     assert_eq!(
-        *fresh.materialized.borrow(),
+        *fresh.seen.materialized.borrow(),
         ["t"],
         "an absent table is created"
     );
@@ -850,12 +909,15 @@ fn a_full_load_overwrites_its_own_table_and_refuses_the_rest() {
     full_load(&full_load_left(5), Ownership::Unknown).unwrap();
 
     let reshaped = FakeLoader {
-        shape_conflict: Some("it is clustered on `v`, the config clusters on `id`".into()),
+        log: FakeLog {
+            shape_conflict: Some("it is clustered on `v`, the config clusters on `id`".into()),
+            ..Default::default()
+        },
         ..full_load_left(5)
     };
     let err = format!("{:#}", full_load(&reshaped, Ownership::Own).unwrap_err());
     assert!(err.contains("clustered on `v`"), "{err}");
-    assert!(reshaped.materialized.borrow().is_empty());
+    assert!(reshaped.seen.materialized.borrow().is_empty());
 
     let foreign = full_load_left(5);
     let err = format!("{:#}", full_load(&foreign, Ownership::Foreign).unwrap_err());
@@ -863,19 +925,20 @@ fn a_full_load_overwrites_its_own_table_and_refuses_the_rest() {
         err.contains("no record of a successful rivet load"),
         "{err}"
     );
-    assert!(foreign.materialized.borrow().is_empty());
+    assert!(foreign.seen.materialized.borrow().is_empty());
 
     let viewed = FakeLoader {
         rows: 3,
         ..Default::default()
     };
     viewed
+        .held
         .kinds
         .borrow_mut()
         .insert("t".into(), ObjectKind::View);
     let err = format!("{:#}", full_load(&viewed, Ownership::Own).unwrap_err());
     assert!(err.contains("it is a view over `db.t__changes`"), "{err}");
-    assert!(viewed.materialized.borrow().is_empty());
+    assert!(viewed.seen.materialized.borrow().is_empty());
 }
 
 #[test]
@@ -907,7 +970,7 @@ fn an_adopted_table_is_compared_by_the_exports_columns_without_the_meta_ones() {
     let mut specs = spec(TargetStatus::Ok);
     specs.extend(cdc::meta_column_specs(&crate::bigquery::BigQuery));
     assert!(adoptable(&f, "t", &specs, Ownership::Own).unwrap());
-    assert_eq!(*f.overlap_asked.borrow(), ["id"]);
+    assert_eq!(*f.seen.overlap_asked.borrow(), ["id"]);
 }
 
 /// A target table name is spliced into DDL: each dotted part must be a plain identifier.
@@ -963,7 +1026,10 @@ fn the_bigquery_loader_takes_the_clustering_the_plan_states() {
 #[test]
 fn a_full_load_table_with_other_columns_is_refused_untouched() {
     let f = FakeLoader {
-        overlap: Some((3, 1)),
+        held: Held {
+            overlap: Some((3, 1)),
+            ..full_load_left(5).held
+        },
         ..full_load_left(5)
     };
     let stop = load_incremental(&f).unwrap_err();
@@ -984,13 +1050,18 @@ fn a_full_load_table_with_other_columns_is_refused_untouched() {
 fn a_table_beside_an_existing_changelog_is_refused_untouched() {
     for (changes_rows, prior) in [(5, false), (9, false), (5, true)] {
         let f = FakeLoader {
-            prior_changes: prior,
+            held: Held {
+                prior_changes: prior,
+                ..full_load_left(5).held
+            },
             ..full_load_left(5)
         };
-        f.kinds
+        f.held
+            .kinds
             .borrow_mut()
             .insert("t__changes".into(), ObjectKind::Table);
-        f.counts
+        f.held
+            .counts
             .borrow_mut()
             .insert("t__changes".into(), changes_rows);
         let err = format!("{:#}", load_incremental(&f).unwrap_err());
@@ -1172,7 +1243,7 @@ fn a_view_or_an_absent_name_is_not_adopted() {
             rows: 3,
             ..Default::default()
         };
-        f.kinds.borrow_mut().insert("t".into(), kind);
+        f.held.kinds.borrow_mut().insert("t".into(), kind);
         load_incremental(&f).unwrap();
         assert_eq!(calls(&f), ["append t"], "{kind:?}");
     }
@@ -1417,14 +1488,20 @@ fn a_whole_table_pass_over_a_buffered_base_is_refused_until_the_buffer_is_dealt_
     refuse_stale_buffer(&first_cycle, "t", true).unwrap();
 
     let compacted = FakeLoader {
-        kinds: RefCell::new([("t__changes".to_string(), ObjectKind::Table)].into()),
+        held: Held {
+            kinds: RefCell::new([("t__changes".to_string(), ObjectKind::Table)].into()),
+            ..Default::default()
+        },
         ..Default::default()
     };
     refuse_stale_buffer(&compacted, "t", true).unwrap();
 
     let buffered = FakeLoader {
-        kinds: RefCell::new([("t__changes".to_string(), ObjectKind::Table)].into()),
-        counts: RefCell::new([("t__changes".to_string(), 7)].into()),
+        held: Held {
+            kinds: RefCell::new([("t__changes".to_string(), ObjectKind::Table)].into()),
+            counts: RefCell::new([("t__changes".to_string(), 7)].into()),
+            ..Default::default()
+        },
         ..Default::default()
     };
     refuse_stale_buffer(&buffered, "t", false)
@@ -1569,7 +1646,10 @@ fn missing_files_for_declared_rows_refuse_before_any_write() {
             err.contains("refusing rather than emptying the table"),
             "{err}"
         );
-        assert!(f.materialized.borrow().is_empty(), "nothing may be written");
+        assert!(
+            f.seen.materialized.borrow().is_empty(),
+            "nothing may be written"
+        );
     }
 }
 
@@ -1586,7 +1666,7 @@ fn an_empty_file_list_reaches_the_loader_and_the_count_gate_still_applies() {
         Ownership::Own,
     )
     .expect("an empty newest run empties the table");
-    assert_eq!(*empty.materialized.borrow(), ["t"]);
+    assert_eq!(*empty.seen.materialized.borrow(), ["t"]);
     let stale = FakeLoader {
         rows: 3,
         ..Default::default()
@@ -1619,7 +1699,7 @@ fn fail_spec_bails_before_materialize() {
         )
         .is_err()
     );
-    assert!(f.materialized.borrow().is_empty());
+    assert!(f.seen.materialized.borrow().is_empty());
 }
 
 #[test]
@@ -1703,7 +1783,7 @@ fn cdc_delta_mismatch_bails_without_view() {
     let err = err.to_string();
     assert!(err.contains("CDC count validation failed"), "{err}");
     assert!(
-        f.views.borrow().is_empty(),
+        f.seen.views.borrow().is_empty(),
         "view must not be built on a failed gate"
     );
 }
@@ -1785,7 +1865,7 @@ fn buffer_delta_mismatch_bails_and_an_exact_delta_reports() {
     .expect("an exact delta passes the gate");
     assert_eq!(ok.rows_appended, 3);
     assert!(
-        f.views.borrow().is_empty(),
+        f.seen.views.borrow().is_empty(),
         "the buffer layout builds no view"
     );
 }
@@ -1813,7 +1893,7 @@ fn cdc_match_builds_the_view() {
     )
     .unwrap();
     assert_eq!(r.rows_appended, 5);
-    assert_eq!(*f.views.borrow(), vec!["t".to_string()]);
+    assert_eq!(*f.seen.views.borrow(), vec!["t".to_string()]);
     assert_eq!(r.changes_table, "db.t__changes");
 }
 
@@ -1900,7 +1980,7 @@ fn cdc_empty_pk_bails() {
         )
         .is_err()
     );
-    assert!(f.appended.borrow().is_empty());
+    assert!(f.seen.appended.borrow().is_empty());
 }
 
 #[test]
@@ -1928,7 +2008,7 @@ fn a_uri_with_a_quote_backslash_or_control_char_bails_before_the_driver_runs() {
             "run_load must reject the injection URI {bad:?}"
         );
         assert!(
-            f.materialized.borrow().is_empty(),
+            f.seen.materialized.borrow().is_empty(),
             "the driver must not be reached for {bad:?}"
         );
         assert!(
@@ -1951,7 +2031,7 @@ fn a_uri_with_a_quote_backslash_or_control_char_bails_before_the_driver_runs() {
             "run_load_cdc must reject the injection URI {bad:?}"
         );
         assert!(
-            f.appended.borrow().is_empty(),
+            f.seen.appended.borrow().is_empty(),
             "the CDC driver must not be reached for {bad:?}"
         );
     }
@@ -1983,7 +2063,7 @@ fn incremental_cursor_not_in_specs_bails_before_append() {
         "{err}"
     );
     assert!(
-        f.appended.borrow().is_empty(),
+        f.seen.appended.borrow().is_empty(),
         "nothing appended before the bail"
     );
 }
@@ -2013,7 +2093,7 @@ fn incremental_hostile_pk_is_refused_before_the_view_splice() {
         "incremental load must refuse a non-identifier PK before splicing it into the view; got: {err}"
     );
     assert!(
-        f.appended.borrow().is_empty() && f.views.borrow().is_empty(),
+        f.seen.appended.borrow().is_empty() && f.seen.views.borrow().is_empty(),
         "must bail before appending or building the view"
     );
 }
@@ -2054,7 +2134,7 @@ fn a_snowflake_decimal_past_scale_37_is_refused_before_any_write() {
         ),
         (Some("RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED"), 1)
     );
-    assert!(f.materialized.borrow().is_empty());
+    assert!(f.seen.materialized.borrow().is_empty());
 }
 
 /// Every stop of the whole-table driver before its write names its code, and stays a `Refused`.

@@ -370,7 +370,7 @@ pub(crate) fn write_sink_parts(
                 part.tmp.path(),
                 part.rows as i64,
                 name_for(idx, count),
-                &sink.parts_landed,
+                &sink.shared.parts_landed,
             )
         };
         match one() {
@@ -699,15 +699,15 @@ pub(crate) mod tests {
         use arrow::datatypes::{DataType, Field, Schema};
         let plan = test_plan();
         let mut sink = crate::pipeline::sink::ExportSink::new(&plan).expect("sink");
-        sink.dest_schema = Some(std::sync::Arc::new(Schema::new(vec![Field::new(
+        sink.shape.schema = Some(std::sync::Arc::new(Schema::new(vec![Field::new(
             "id",
             DataType::Int64,
             false,
         )])));
-        sink.column_checksums = [("id".to_string(), 41u64)].into();
-        sink.checksum_key_col = Some(0);
-        sink.cursor_column = Some("id".to_string());
-        sink.column_max_bytes = [("id".to_string(), 8u64)].into();
+        sink.evidence.checksums = [("id".to_string(), 41u64)].into();
+        sink.evidence.key = Some(0);
+        sink.cursor.column = Some("id".to_string());
+        sink.evidence.max_bytes = [("id".to_string(), 8u64)].into();
         sink.quality.null_counts = [("id".to_string(), 3usize)].into();
 
         let mut led = CommitLedger::default();
@@ -736,8 +736,8 @@ pub(crate) mod tests {
              every part single wrote as uncovered and suppresses Form B"
         );
         assert!(
-            sink.column_checksums.is_empty()
-                && sink.column_max_bytes.is_empty()
+            sink.evidence.checksums.is_empty()
+                && sink.evidence.max_bytes.is_empty()
                 && sink.quality.null_counts.is_empty(),
             "drain must TAKE the sink's accumulators, not copy them"
         );
