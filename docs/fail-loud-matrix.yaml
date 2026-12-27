@@ -28,6 +28,7 @@ scenarios:
 
   - id: cdc_unroutable_configured_table_loud
     what: "a configured `table:` that NO change event can ever name (a PostgreSQL partitioned parent / view / matview; a MySQL VIEW, whose binlog Table_map names the BASE table; a SQL Server capture instance whose catalog identity differs) → loud AT OPEN, before any ack, never a 0-row `status: success` past an advanced cursor. Which LOUD is owed follows the error's permanence, and the split is load-bearing rather than a softening: a relation that EXISTS and can never emit under the configured name is a permanent error → BAIL (the three SQL engines; downgrading one to a warning is this shape's mutant). A name that is merely ABSENT and would become valid at the first write is pending, not wrong → loud WARNING naming what the catalog does hold (Mongo, where a collection is born on its first write; on the SQL engines the absent name is already loud through the schema probe, so no engine trades a bail for a warning)"
+    code: [RIVET_SOURCE_CDC_TABLE_UNRESOLVED]
     varies: none
     cell: { test: roast_pg_cdc_refuses_a_partitioned_parent_before_acking_the_slot }
 

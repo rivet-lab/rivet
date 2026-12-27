@@ -67,6 +67,9 @@ pub fn refused_until(case: &str, rig: &Rig, cure: impl FnOnce()) {
     rig.run_ok();
 }
 
+/// Judges a rig that lacks the named right; the last argument grants it.
+pub type RightJudge<'a> = &'a mut dyn FnMut(&str, &Rig, &mut dyn FnMut());
+
 /// [`refused_until`] for a login that lacks a right to read the change log: `rivet cdc` refuses it too, and writes no anchor.
 pub fn unreadable_until(case: &str, rig: &Rig, cure: impl FnOnce()) {
     eprintln!("{case}: rivet cdc");

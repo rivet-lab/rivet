@@ -515,22 +515,22 @@ scenarios:
     cell: { gap: "asserted by its code, once, in live_planner_zero_rows; the walk is not written: refuse twice, each of the three remedies the text names (another key column, no `parallel:`, `mode: full`), and one wrong remedy" }
 
   - id: refusal_state_chunk_run_owner_unknown
-    what: "RIVET_STATE_CHUNK_RUN_OWNER_UNKNOWN: an unfinished chunk run a rivet that recorded no source left, under a name two sources share"
+    what: "RIVET_STATE_CHUNK_RUN_OWNER_UNKNOWN: an unfinished chunk run a rivet that recorded no source left, under a name two sources share; the state is written by the pinned v0.31.0 (`RIVET_MIGRATION_CARRIER_BIN`), `state reset-chunks` delivers and `state reset` does not lift it"
     code: [RIVET_STATE_CHUNK_RUN_OWNER_UNKNOWN]
     needs: [mode_chunked]
-    postgres: { gap: "needs a state database written by rivet 0.31 or earlier (a `chunk_run` row with no source) holding progress of one export name under two sources: the upgrade stand's fixture, not an edited row" }
-    mysql: { gap: "needs a state database written by rivet 0.31 or earlier (a `chunk_run` row with no source) holding progress of one export name under two sources: the upgrade stand's fixture, not an edited row" }
-    mssql: { gap: "needs a state database written by rivet 0.31 or earlier (a `chunk_run` row with no source) holding progress of one export name under two sources: the upgrade stand's fixture, not an edited row" }
-    oracle: { gap: "needs a state database written by rivet 0.31 or earlier (a `chunk_run` row with no source) holding progress of one export name under two sources: the upgrade stand's fixture, not an edited row" }
+    postgres: { test: an_old_unsourced_chunk_run_under_a_name_two_sources_share_is_refused_and_walked_out_postgres }
+    mysql: { test: an_old_unsourced_chunk_run_under_a_name_two_sources_share_is_refused_and_walked_out_mysql }
+    mssql: { test: an_old_unsourced_chunk_run_under_a_name_two_sources_share_is_refused_and_walked_out_mssql }
+    oracle: { test: an_old_unsourced_chunk_run_under_a_name_two_sources_share_is_refused_and_walked_out_oracle }
 
   - id: refusal_state_chunk_run_superseded
-    what: "RIVET_STATE_CHUNK_RUN_SUPERSEDED: an unfinished chunk run of rivet 0.31 or earlier with a finished run after it"
+    what: "RIVET_STATE_CHUNK_RUN_SUPERSEDED: an unfinished chunk run of rivet 0.31 or earlier with a finished run after it; the state is written by the pinned v0.31.0 (`RIVET_MIGRATION_CARRIER_BIN`), `state reset-chunks` delivers and `state reset` does not lift it"
     code: [RIVET_STATE_CHUNK_RUN_SUPERSEDED]
     needs: [mode_chunked]
-    postgres: { gap: "needs a state database written by rivet 0.31 or earlier (an unsourced `chunk_run` row and a run that finished after it): since #482 the current binary refuses the run that would create the second half, so the fixture is the upgrade stand's" }
-    mysql: { gap: "needs a state database written by rivet 0.31 or earlier (an unsourced `chunk_run` row and a run that finished after it): since #482 the current binary refuses the run that would create the second half, so the fixture is the upgrade stand's" }
-    mssql: { gap: "needs a state database written by rivet 0.31 or earlier (an unsourced `chunk_run` row and a run that finished after it): since #482 the current binary refuses the run that would create the second half, so the fixture is the upgrade stand's" }
-    oracle: { gap: "needs a state database written by rivet 0.31 or earlier (an unsourced `chunk_run` row and a run that finished after it): since #482 the current binary refuses the run that would create the second half, so the fixture is the upgrade stand's" }
+    postgres: { test: an_old_unsourced_chunk_run_with_a_finished_run_after_it_is_refused_and_walked_out_postgres }
+    mysql: { test: an_old_unsourced_chunk_run_with_a_finished_run_after_it_is_refused_and_walked_out_mysql }
+    mssql: { test: an_old_unsourced_chunk_run_with_a_finished_run_after_it_is_refused_and_walked_out_mssql }
+    oracle: { test: an_old_unsourced_chunk_run_with_a_finished_run_after_it_is_refused_and_walked_out_oracle }
 
   - id: refusal_dest_relative_path_moved
     what: "RIVET_DEST_RELATIVE_PATH_MOVED: a relative local `destination.path` whose place under the working directory (where a release before 0.32 wrote) alone holds the export's files; moving them beside the config delivers, and `validate` meets the same refusal"

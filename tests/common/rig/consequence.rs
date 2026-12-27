@@ -3,6 +3,7 @@
 
 use crate::common::rig::remedy::{Said, ended, said};
 use crate::common::rig::*;
+use std::path::Path;
 use std::process::Output;
 
 /// How the run after a refusing preflight must end.
@@ -121,6 +122,81 @@ impl Rig {
     }
 }
 
+/// The value of `--export` or `-e` in `argv`.
+fn export_flag(argv: &[String]) -> Option<&str> {
+    let at = argv.iter().position(|a| a == "--export" || a == "-e")?;
+    argv.get(at + 1).map(String::as_str)
+}
+
+/// The pre-run commands that answer for the refused `run` of `argv`, none for a flag they do not take; `planned` is a batch export and the file its plan goes to.
+fn pre_run_commands(argv: &[String], planned: Option<(&str, &Path)>) -> Vec<Vec<String>> {
+    let has = |f: &str| argv.iter().any(|a| a == f);
+    if argv.first().map(String::as_str) != Some("run") || has("--resume") || has("--force") {
+        return vec![];
+    }
+    let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let only = export_flag(argv);
+    let mut check = words(&["check"]);
+    check.extend(only.iter().flat_map(|e| words(&["--export", e])));
+    if has("--strict") {
+        check.push("--strict".into());
+        return vec![check];
+    }
+    let mut commands = vec![check, words(&["doctor"])];
+    commands.extend(planned.map(|(name, file)| {
+        let file = file.to_str().expect("a utf-8 path");
+        let export = only.unwrap_or(name);
+        words(&[
+            "plan", "--export", export, "--format", "json", "--output", file,
+        ])
+    }));
+    commands
+}
+
+impl Rig {
+    /// Panic unless `check`, `doctor` and `plan` refuse as the refused plain `run` of `argv` did, for a code decided before the run (ADR-0040 D6.3).
+    pub(super) fn held_to_the_pre_run_commands(
+        &self,
+        argv: &[String],
+        envs: &[(&str, &str)],
+        cwd: Option<&Path>,
+        run: &Output,
+    ) {
+        let refused = said(run);
+        let thread = std::thread::current();
+        let test = thread.name().and_then(|n| n.rsplit("::").next());
+        let compared = refused
+            .code
+            .as_deref()
+            .is_some_and(|c| rivet_scenarios::phase::compared_in(c, test.unwrap_or_default()));
+        if self.bin.is_some() || !compared {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("a plan directory");
+        let plan = dir.path().join("plan.json");
+        let planned = (self.mode != "cdc").then_some((self.export_name(), plan.as_path()));
+        for words in pre_run_commands(argv, planned) {
+            let args: Vec<&str> = words.iter().map(String::as_str).collect();
+            let mut cmd = self.rivet_command(&self.cli_argv(&args), envs);
+            if let Some(cwd) = cwd {
+                cmd.current_dir(cwd);
+            }
+            let pre = cmd.output().expect("spawn rivet");
+            self.absorb_product_config_writes();
+            let said = said(&pre);
+            assert!(
+                (said.exit, &said.code) == (refused.exit, &refused.code),
+                "`rivet {}` ended with {}, the run it answers for with {}\n--- before ---\n{}\n--- run ---\n{}",
+                words.join(" "),
+                ended(&said),
+                ended(&refused),
+                said.text,
+                refused.text
+            );
+        }
+    }
+}
+
 impl InitConfig {
     /// `rivet <preflight…>` over the generated config, then `rivet run <run_args…>` over it, held to `pairing`.
     pub fn run_after(
@@ -190,6 +266,28 @@ mod tests {
         assert!(agree(false, &pre, &uncoded, Pairing::BothRefuse).is_ok());
         assert!(agree(false, &pre, &ok, Pairing::BothRefuse).is_err());
         assert!(agree(false, &pre, &ok, Pairing::GreenOnly).is_ok());
+    }
+
+    #[test]
+    fn a_refused_run_is_answered_by_the_commands_that_take_its_flags() {
+        let asked = |line: &str, planned: bool| -> Vec<String> {
+            let argv: Vec<String> = line.split(' ').map(String::from).collect();
+            pre_run_commands(&argv, planned.then_some(("e", Path::new("p"))))
+                .iter()
+                .map(|c| c.join(" "))
+                .collect()
+        };
+        let plan = |e: &str| format!("plan --export {e} --format json --output p");
+        assert_eq!(asked("run", true), ["check", "doctor", &plan("e")]);
+        assert_eq!(asked("run", false), ["check", "doctor"]);
+        assert_eq!(
+            asked("run --export x", true),
+            ["check --export x", "doctor", &plan("x")]
+        );
+        assert_eq!(asked("run --strict", true), ["check --strict"]);
+        for silent in ["run --resume", "run --force", "check", "load"] {
+            assert!(asked(silent, true).is_empty(), "{silent}");
+        }
     }
 
     #[test]
