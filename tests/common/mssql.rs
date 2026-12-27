@@ -615,6 +615,21 @@ fn capture_a_row_counter(table: &str) {
     ));
 }
 
+/// The Agent's status, the capture job's last messages and the capture's own errors, newest first.
+const WHY_NO_CAPTURE: &str = "SELECT s FROM ( \
+     SELECT 0 AS part, 0 AS at, CONCAT(servicename, ': ', status_desc) AS s FROM sys.dm_server_services \
+     UNION ALL SELECT 1, -h.instance_id, CONCAT('job: ', h.message) FROM ( \
+         SELECT TOP (5) h.instance_id, h.message FROM msdb.dbo.sysjobhistory h \
+         JOIN msdb.dbo.sysjobs j ON j.job_id = h.job_id \
+         WHERE j.name = 'cdc.rivet_capture' ORDER BY h.instance_id DESC) h \
+     UNION ALL SELECT 2, 0, CONCAT('capture: ', e.error_number, ' ', e.error_message) FROM ( \
+         SELECT TOP (5) error_number, error_message FROM sys.dm_cdc_errors ORDER BY entry_time DESC) e \
+     UNION ALL SELECT 3, 0, CONCAT('running: ', COUNT(*)) FROM msdb.dbo.sysjobactivity a \
+         JOIN msdb.dbo.sysjobs j ON a.job_id = j.job_id \
+         WHERE j.name = 'cdc.rivet_capture' AND a.start_execution_date IS NOT NULL \
+           AND a.session_id = (SELECT MAX(session_id) FROM msdb.dbo.syssessions) \
+           AND a.stop_execution_date IS NULL) w ORDER BY part, at";
+
 /// Block until the database has a max LSN: for some seconds after CDC is first enabled, until the capture job's first scan, it has none and a baseline is refused.
 pub fn wait_for_a_max_lsn() {
     let asked = std::time::Instant::now();
@@ -623,7 +638,8 @@ pub fn wait_for_a_max_lsn() {
         let waited = asked.elapsed();
         assert!(
             waited < std::time::Duration::from_secs(120),
-            "fixture: the capture job gave the database no max LSN within 120s"
+            "fixture: the capture job gave the database no max LSN within 120s: {:?}",
+            mssql_cdc_query_strings(WHY_NO_CAPTURE)
         );
         if waited > std::time::Duration::from_secs(15) {
             if !warmed {
