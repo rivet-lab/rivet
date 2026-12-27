@@ -1199,6 +1199,12 @@ fn select_revoked(engine: SqlEngine, shape: Shape) {
             "a run with no SELECT on its table exited 0"
         );
     }
+    if !matches!(engine, SqlEngine::Mysql) {
+        let want = Refused::by_code("RIVET_SOURCE_QUERY_FAILED", 1);
+        let full = engine.rig(&table).source_url(reader.url());
+        full.refused_before_the_run(true, &[], want);
+        assert_refused(&full.run(), want);
+    }
     reader.grant();
     recovers(&rig, &[]);
 }

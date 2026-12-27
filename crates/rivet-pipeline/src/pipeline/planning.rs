@@ -173,7 +173,8 @@ fn refuse_unreadable_statement(
     }
     if seeded!("check-skips-the-read-refusal", false, true) {
         src.catalog()
-            .refuse_read(&plan.base_query, plan.strategy.incremental_plan())?;
+            .refuse_read(&plan.base_query, plan.strategy.incremental_plan())
+            .or_else(refuse_unless_the_source_was_away)?;
     }
     let names: Vec<&str> = columns.iter().map(String::as_str).collect();
     let cursor = plan.strategy.cursor_extract_column();
@@ -271,6 +272,7 @@ pub fn plan_and_admit(
     .and_then(|p| match src.as_deref_mut() {
         Ok(s) => {
             admit_columns((s, state), config, &p.planned.plan, export, config_dir, params, flags.strict)?;
+            crate::pipeline::keyset::refuse_an_unreadable_ceiling(s, state, &p.planned.plan)?;
             if cut_chunks {
                 refuse_uncuttable_chunks(s, &p.planned.plan)?;
             }

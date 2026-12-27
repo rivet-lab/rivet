@@ -9574,6 +9574,24 @@ seeds:
       mongo:
         na: "a document store takes no `query:`; its own refusal names the setting"
 
+  - name: check-skips-the-keyset-ceiling
+    class: "`check`, `doctor` and `plan` say good over a parallel `keyset_incremental` export whose newest key `run` cannot read"
+    history: "2026-12-27 - the live suite compared with the commands before each refused run: PostgreSQL, a `real` key"
+    scope: source
+    switch: check-skips-the-keyset-ceiling
+    engines:
+      postgres:
+        cells:
+          - parallel_keyset_incremental_on_a_real_key_is_refused_by_name_postgres
+      mysql:
+        na: "query_scalar reads the text protocol - no key type is unreadable"
+      mssql:
+        na: "scalar_text renders every kind - no key type is unreadable"
+      oracle:
+        na: "cell_text renders every kind - no key type is unreadable"
+      mongo:
+        na: "a document store reads no newest key through SQL"
+
   - name: check-skips-the-stream-columns
     class: "`check` and `doctor` say good over a change stream whose files cannot hold the columns rivet adds"
     history: "2026-12-25 - the search for one decision written twice, run with the binary of main 00fad88: a missing `row_hash` column and a source column `__op`"
@@ -9941,13 +9959,14 @@ seeds:
         na: 'only the SQL Server wire leaves the scale of an expression out of its column metadata'
 
   - name: check-skips-the-read-refusal
-    class: "`check` and `doctor` say good over a read the engine itself refuses: a MongoDB `query:`, an Oracle cursor finer than a microsecond"
+    class: "`check` and `doctor` say good over a read the engine itself refuses: a table PostgreSQL gives no `SELECT` on, a MongoDB `query:`, an Oracle cursor finer than a microsecond"
     history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
     scope: source
     switch: check-skips-the-read-refusal
     engines:
       postgres:
-        na: "no refusal of its own over the form of a read or the type of a cursor"
+        cells:
+          - a_run_whose_select_is_revoked_fails_loudly_and_recovers_postgres
       mysql:
         na: "no refusal of its own over the form of a read or the type of a cursor"
       mssql:
