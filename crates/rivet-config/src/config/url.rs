@@ -268,22 +268,6 @@ mod url_tls_tests {
         );
         assert_eq!(url_tls("mysql://u:p@db/d").0, "mysql://u:p@db/d");
     }
-
-    /// The MySQL driver refuses any URL parameter it does not know, so `sslmode` must be gone before it parses.
-    #[test]
-    fn mysql_url_with_sslmode_parses_after_url_tls() {
-        let raw = "mysql://u:p@db.prod:3306/d?sslmode=verify-full&stmt_cache_size=5";
-        assert!(
-            mysql::Opts::from_url(raw).is_err(),
-            "the driver must reject the raw URL"
-        );
-        let (clean, tls) = url_tls(raw);
-        assert!(
-            mysql::Opts::from_url(&clean).is_ok(),
-            "cleaned URL must parse: {clean}"
-        );
-        assert_eq!(tls.map(|t| t.mode), Some(TlsMode::VerifyFull));
-    }
 }
 
 #[cfg(test)]

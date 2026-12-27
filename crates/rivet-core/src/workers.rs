@@ -1,7 +1,7 @@
 //! Bounded work-stealing executor: one ordered result per item, a panic isolated to its item, one ceiling for every pool in rivet.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 /// The hard ceiling on worker threads; each worker opens its own ledger connection.
 pub const MAX_POOL: usize = 16;
@@ -61,14 +61,14 @@ where
                         log::error!("worker item {i} panicked: {}", panic_text(&*payload));
                         Err(on_lost(item))
                     });
-                    #[expect(clippy::unwrap_used)]
-                    done.lock().unwrap().push((i, outcome));
+                    done.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push((i, outcome));
                 }
             });
         }
     });
-    #[expect(clippy::unwrap_used)]
-    let mut out = done.into_inner().unwrap();
+    let mut out = done.into_inner().unwrap_or_else(PoisonError::into_inner);
     let seen: std::collections::HashSet<usize> = out.iter().map(|(i, _)| *i).collect();
     for (i, item) in items.iter().enumerate() {
         if !seen.contains(&i) {

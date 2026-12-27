@@ -1,5 +1,4 @@
 //! PostgreSQL CDC adapter — logical replication slot → canonical [`cdc::ChangeEvent`].
-#![allow(dead_code)]
 
 use crate::config::dial::postgres::{POSTGRES, Pg as _};
 use crate::error::codes;
@@ -1904,19 +1903,6 @@ pub(crate) fn is_a_foreign_twin(
     !bare_schema.is_empty()
         && !routes(configured, bare_schema, schema, table)
         && routes(configured, &HashMap::new(), schema, table)
-}
-
-/// Is a TRUNCATE this run's problem?
-pub(crate) fn truncate_is_ours(schema: &str, table: &str, configured: &[String]) -> bool {
-    configured.is_empty()
-        || configured.iter().any(|c| {
-            crate::source::cdc::sink::table_matches(
-                crate::config::SourceType::Postgres,
-                c,
-                schema,
-                table,
-            )
-        })
 }
 
 /// Parse one `test_decoding` line into a canonical change, or `None` for the `BEGIN`/`COMMIT` markers and anything unrecognised.
@@ -4094,35 +4080,36 @@ mod tests {
             "DELETE stays a change — the guard is for the op with NO rows"
         );
 
+        let any = HashMap::new();
         let cfg = vec!["public.orders".to_string()];
         assert!(
-            truncate_is_ours("public", "orders", &cfg),
+            routes(&cfg, &any, "public", "orders"),
             "our own table must fail the run — the divergence it leaves is permanent"
         );
         assert!(
-            !truncate_is_ours("public", "audit", &cfg),
+            !routes(&cfg, &any, "public", "audit"),
             "another table's truncate must NOT fail this run: the slot decodes the \
              whole database, so refusing would make one truncated table an outage \
              for every export on it (the MySQL undecodable-rows lesson, #281)"
         );
         assert!(
-            truncate_is_ours("public", "audit", &[]),
+            routes(&[], &any, "public", "audit"),
             "`rivet cdc` with no --table captures whatever the stream emits"
         );
         assert!(
-            truncate_is_ours("otherschema", "orders", &["orders".to_string()]),
+            routes(&["orders".to_string()], &any, "otherschema", "orders"),
             "a bare config name matches any schema, exactly as sink::table_matches \
              routes it — a guard asking a different question protects the wrong set"
         );
         let multi = one("table public.other, public.orders: TRUNCATE: (no-flags)");
         assert!(
-            multi.iter().any(|(s, t)| truncate_is_ours(s, t, &cfg)),
+            multi.iter().any(|(s, t)| routes(&cfg, &any, s, t)),
             "a truncate naming ours SECOND must still be found: {multi:?}"
         );
         assert!(
             !one("table public.x, public.y: TRUNCATE: (no-flags)")
                 .iter()
-                .any(|(s, t)| truncate_is_ours(s, t, &cfg)),
+                .any(|(s, t)| routes(&cfg, &any, s, t)),
             "a list naming only OTHER tables must not fail this run"
         );
 

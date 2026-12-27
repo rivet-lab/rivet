@@ -153,7 +153,6 @@ impl StateStore {
         max_chunk_attempts: u32,
     ) -> Result<()> {
         let now = chrono::Utc::now().to_rfc3339();
-        #[expect(clippy::as_conversions)]
         self.execute(
             "INSERT INTO chunk_run (run_id, export_name, source, plan_hash, status, max_chunk_attempts, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, 'in_progress', ?5, ?6, ?6)",
@@ -162,7 +161,7 @@ impl StateStore {
                 export_name.into(),
                 source.map(str::to_string).into(),
                 plan_hash.into(),
-                (max_chunk_attempts as i64).into(),
+                i64::from(max_chunk_attempts).into(),
                 now.as_str().into(),
             ],
         )?;

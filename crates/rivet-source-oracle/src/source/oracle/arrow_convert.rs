@@ -371,21 +371,18 @@ impl std::fmt::Display for Stamp {
 
 /// An Oracle timestamp's fields as a proleptic-Gregorian date-time, read as UTC.
 fn timestamp_datetime(t: &Stamp) -> Result<chrono::NaiveDateTime> {
-    #[expect(clippy::as_conversions)]
-    let year = chrono_year(t.year as i32);
-    #[expect(clippy::as_conversions)]
-    let date =
-        chrono::NaiveDate::from_ymd_opt(year, t.month as u32, t.day as u32).ok_or_else(|| {
+    let year = chrono_year(i32::from(t.year));
+    let date = chrono::NaiveDate::from_ymd_opt(year, u32::from(t.month), u32::from(t.day))
+        .ok_or_else(|| {
             crate::error::coded(
                 crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
                 format!("oracle: invalid date {t}"),
             )
         })?;
-    #[expect(clippy::as_conversions)]
     let time = chrono::NaiveTime::from_hms_nano_opt(
-        t.hour as u32,
-        t.minute as u32,
-        t.second as u32,
+        u32::from(t.hour),
+        u32::from(t.minute),
+        u32::from(t.second),
         t.nanoseconds,
     )
     .ok_or_else(|| {

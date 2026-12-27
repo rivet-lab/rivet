@@ -61,6 +61,22 @@ impl Silence {
     }
 }
 
+/// The event cap of a drain and what was counted against it.
+struct EventCap {
+    max: Option<usize>,
+    delivered: usize,
+    /// Whether the cap stopped the drain.
+    hit: bool,
+}
+
+impl EventCap {
+    /// Whether the count is at the cap, which then stops the drain.
+    fn is_reached(&mut self) -> bool {
+        self.hit |= self.max.is_some_and(|m| self.delivered >= m);
+        self.hit
+    }
+}
+
 /// A change stream under drain: the only caller of its read, and the keeper of what was delivered and acknowledged.
 pub struct Drain<'s> {
     stream: &'s mut dyn ChangeStream,
@@ -73,9 +89,7 @@ pub struct Drain<'s> {
     yielded: bool,
     last_commit: Option<Position>,
     unacked: bool,
-    max_events: Option<usize>,
-    delivered: usize,
-    capped: bool,
+    cap: EventCap,
 }
 
 impl<'s> Drain<'s> {
@@ -95,9 +109,11 @@ impl<'s> Drain<'s> {
             yielded: false,
             last_commit: None,
             unacked: false,
-            max_events,
-            delivered: 0,
-            capped: false,
+            cap: EventCap {
+                max: max_events,
+                delivered: 0,
+                hit: false,
+            },
         }
     }
 
@@ -148,15 +164,14 @@ impl<'s> Drain<'s> {
 
     /// Count `changes` against the event cap.
     pub fn count(&mut self, changes: usize) {
-        self.delivered += changes;
+        self.cap.delivered += changes;
     }
 
     /// Whether the event cap stops the drain at the commit just noted.
     pub fn stops_at_cap(&mut self) -> Result<bool> {
-        if self.max_events.is_none_or(|m| self.delivered < m) {
+        if !self.cap.is_reached() {
             return Ok(false);
         }
-        self.capped = true;
         if seeded!("capped-run-skips-remainder", true, false) {
             while let Some(Ok(rest)) = self.stream.next_change() {
                 if rest.committed {
@@ -201,7 +216,7 @@ impl<'s> Drain<'s> {
         ) {
             return Err(open_partial_image_refusal(self.stream.engine(), &why));
         }
-        if self.capped || self.unacked {
+        if self.cap.hit || self.unacked {
             return Ok(DrainEnd::Short);
         }
         if let Some(frontier) = self.stream.drained_frontier() {

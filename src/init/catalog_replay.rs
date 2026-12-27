@@ -298,7 +298,6 @@ mod tests {
     struct FixtureRow {
         expect: String,
         /// Free-text note (why this shape matters / known-gap marker).
-        #[allow(dead_code)]
         note: String,
         table: TableInfo,
     }

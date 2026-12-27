@@ -40,8 +40,7 @@ pub fn decimal_str_to_scaled_i128(s: &str, scale: i8) -> Option<i128> {
     if scale < 0 {
         // Negative scale: the stored integer represents multiples of 10^|scale|.
         // E.g. scale=-2 means the column stores whole hundreds: "1200" → 12.
-        #[expect(clippy::as_conversions)]
-        let divisor = 10i128.pow(scale.unsigned_abs() as u32);
+        let divisor = 10i128.pow(u32::from(scale.unsigned_abs()));
         let int_val: i128 = s.split('.').next()?.trim().parse().ok()?;
         // A negative scale stores multiples of 10^|scale|; a value not divisible
         // by the divisor cannot be represented at this scale WITHOUT loss. Refuse
@@ -111,8 +110,7 @@ pub fn decimal_str_to_scaled_i256(s: &str, scale: i8) -> Option<i256> {
     };
 
     if scale < 0 {
-        #[expect(clippy::as_conversions)]
-        let divisor = pow10_i256(scale.unsigned_abs() as u32)?;
+        let divisor = pow10_i256(u32::from(scale.unsigned_abs()))?;
         let int_val = i256::from_string(s.split('.').next()?.trim())?;
         let result = int_val.checked_div(divisor)?;
         return Some(if negative { -result } else { result });

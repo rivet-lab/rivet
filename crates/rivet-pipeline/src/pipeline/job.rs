@@ -431,8 +431,7 @@ pub(super) fn build_metric_row(
         bytes_written: summary.bytes_written as i64,
         #[expect(clippy::as_conversions)]
         bytes_read: summary.bytes_read as i64,
-        #[expect(clippy::as_conversions)]
-        retries: summary.retries as i64,
+        retries: i64::from(summary.retries),
         validated: summary.validated,
         schema_changed: summary.schema_changed,
         #[expect(clippy::as_conversions)]
@@ -1394,7 +1393,7 @@ fn ledger_finish_run(state: &StateStore, export_name: &str, run_id: &str, status
     }
 }
 
-/// ADR-0028 follow-up (arch roast 2026-08-21, Strong #1).
+/// What a caller of [`execute_resolved_plan`] decides about the run around the read (ADR-0028).
 struct TailPolicy<'a> {
     /// "export" | "apply" — log prefixes, manifest kind, report kind.
     kind: &'static str,
@@ -1409,17 +1408,23 @@ struct TailPolicy<'a> {
     chunk_source: chunked::ChunkSource,
     /// Apply-only provenance recorded on the summary.
     apply_context: Option<crate::pipeline::summary::ApplyContext>,
-    /// Whether `--reconcile` counts the source ([`reconcile_counts`]); never on apply.
-    allow_reconcile: bool,
-    /// Run-path notifications; apply sends none.
-    notifications: Option<&'a crate::config::NotificationsConfig>,
     /// Whether the config has a `load:` block.
     record_load_spec: bool,
-    /// Plan (rule, message) warnings the run path journals as `PlanWarning` events.
+    /// What `rivet run` adds; an apply runs with none of it.
+    run: RunTail<'a>,
+}
+
+/// What only `rivet run` does around the read.
+#[derive(Default)]
+struct RunTail<'a> {
+    /// Whether `--reconcile` counts the source ([`reconcile_counts`]).
+    allow_reconcile: bool,
+    notifications: Option<&'a crate::config::NotificationsConfig>,
+    /// Plan (rule, message) warnings journaled as `PlanWarning` events.
     plan_warnings: Vec<(String, String)>,
     /// `--strict`: a lossy or unsupported column refuses the run; apply warns.
     strict: bool,
-    /// The run path's `--force`: a `--resume` with no chunk run to continue runs as a plain run.
+    /// `--force`: a `--resume` with no chunk run to continue runs as a plain run.
     force: bool,
     /// The snapshot leg of a change-stream export.
     cdc_leg: bool,
@@ -1430,6 +1435,40 @@ struct TailPolicy<'a> {
 /// Does this run's reconcile leg run?
 fn should_reconcile(allow_reconcile: bool, plan_reconcile: bool, failed: bool) -> bool {
     allow_reconcile && plan_reconcile && !failed
+}
+
+impl<'a> RunTail<'a> {
+    /// What `opts` and the config of `export` ask of the run, with the warnings of its plan.
+    fn of(
+        export: &ExportConfig,
+        config: &'a Config,
+        diags: &[crate::plan::validate::Diagnostic],
+        opts: &RunOptions<'a>,
+    ) -> Self {
+        Self {
+            allow_reconcile: reconcile_counts(export),
+            notifications: config.notifications.as_ref(),
+            plan_warnings: plan_warnings(diags),
+            strict: opts.strict,
+            force: opts.force,
+            cdc_leg: seeded!(
+                "column-grants-snapshot-leg-denial-read-as-a-stale-plan",
+                false,
+                export.snapshot_parent.is_some()
+            ),
+            split_quality: opts.split_quality,
+        }
+    }
+}
+
+/// Journal each plan warning of the run.
+fn journal_plan_warnings(summary: &mut RunSummary, warnings: &[(String, String)]) {
+    for (rule, message) in warnings {
+        summary.journal.record(RunEvent::PlanWarning {
+            rule: rule.clone(),
+            message: message.clone(),
+        });
+    }
 }
 
 /// The (rule, message) of every diagnostic the run journals as a plan warning.
@@ -1621,7 +1660,7 @@ fn claim_export_run<'s>(
         })?;
     let claim = state.claim(plan.progress_key())?;
     let progress = AdmittedProgress::of(state, tail.config, plan, claim)?;
-    let recovered = chunked::recover_checkpoint_run(plan, &progress, tail.force)?;
+    let recovered = chunked::recover_checkpoint_run(plan, &progress, tail.run.force)?;
     let marked = finalize::mark_unmarked_runs(state, plan, tail.family);
     finalize::may_replace_the_manifest(&plan.export_name, &marked)?;
     seeded!(
@@ -1820,14 +1859,10 @@ fn execute_resolved_plan(
 
     let harm = HarmBracket::open_on(meta.get());
 
-    for (rule, message) in &tail.plan_warnings {
-        summary.journal.record(RunEvent::PlanWarning {
-            rule: rule.clone(),
-            message: message.clone(),
-        });
-    }
+    let run = &tail.run;
+    journal_plan_warnings(&mut summary, &run.plan_warnings);
 
-    let gate = refused_before_reading(plan, state, &mut summary, tail.strict, cause, bound.asked);
+    let gate = refused_before_reading(plan, state, &mut summary, run.strict, cause, bound.asked);
     let result = match gate {
         Err(e) => Err(e),
         Ok(()) => run_batch_runner(
@@ -1846,10 +1881,10 @@ fn execute_resolved_plan(
     });
     let data_complete = result.is_ok();
     let result = match result {
-        Ok(()) => finalize::finalize_export(plan, Some(state), tail.split_quality, &mut summary),
+        Ok(()) => finalize::finalize_export(plan, Some(state), run.split_quality, &mut summary),
         Err(e) => {
             finalize::finalize_export_records(&mut summary);
-            Err(coded_read_failure(e, plan, tail.cdc_leg, &meta))
+            Err(coded_read_failure(e, plan, run.cdc_leg, &meta))
         }
     };
 
@@ -1869,7 +1904,7 @@ fn execute_resolved_plan(
         log::warn!("{line}");
     }
 
-    let reconcile_gate = if should_reconcile(tail.allow_reconcile, plan.reconcile, failed) {
+    let reconcile_gate = if should_reconcile(run.allow_reconcile, plan.reconcile, failed) {
         judge_reconcile(plan, &mut summary, &mut meta, tail.kind)
     } else {
         Ok(())
@@ -1937,7 +1972,7 @@ fn execute_resolved_plan(
     }
     report_an_unmarked_delivery_failed(&mut summary, delivery.marker_missing().is_some());
     finalize_run_report(tail.config_path, &summary, tail.kind);
-    crate::notify::maybe_send(tail.notifications, &summary);
+    crate::notify::maybe_send(run.notifications, &summary);
 
     let gates = [
         seeded!(
@@ -2282,18 +2317,8 @@ pub fn run_export_job_inner(
             runner_config_path: config_path,
             chunk_source: chunked::ChunkSource::Detect,
             apply_context: None,
-            allow_reconcile: reconcile_counts(export),
-            notifications: config.notifications.as_ref(),
             record_load_spec: true,
-            plan_warnings: plan_warnings(&diags),
-            strict: opts.strict,
-            force: opts.force,
-            cdc_leg: seeded!(
-                "column-grants-snapshot-leg-denial-read-as-a-stale-plan",
-                false,
-                export.snapshot_parent.is_some()
-            ),
-            split_quality: opts.split_quality,
+            run: RunTail::of(export, config, &diags, opts),
         },
         meta,
     )
@@ -2336,14 +2361,8 @@ pub(crate) fn run_export_job_with_chunk_source(
             runner_config_path: "",
             chunk_source,
             apply_context,
-            allow_reconcile: false,
-            notifications: None,
             record_load_spec: config.is_some_and(|c| c.load.is_some()),
-            plan_warnings: Vec::new(),
-            strict: false,
-            force: false,
-            cdc_leg: false,
-            split_quality: None,
+            run: RunTail::default(),
         },
         MetaConn::open(engines, &plan.source),
     )
@@ -2411,14 +2430,8 @@ mod snapshot_leg_tests {
                     runner_config_path: "",
                     chunk_source: chunked::ChunkSource::Detect,
                     apply_context: None,
-                    allow_reconcile: false,
-                    notifications: None,
                     record_load_spec: false,
-                    plan_warnings: Vec::new(),
-                    strict: false,
-                    force: false,
-                    cdc_leg: false,
-                    split_quality: None,
+                    run: RunTail::default(),
                 },
                 MetaConn::open(crate::pipeline::TEST_ENGINES, &plan.source),
             );
@@ -2459,14 +2472,8 @@ mod snapshot_leg_tests {
                 runner_config_path: &config,
                 chunk_source: chunked::ChunkSource::Detect,
                 apply_context: None,
-                allow_reconcile: false,
-                notifications: None,
                 record_load_spec: false,
-                plan_warnings: Vec::new(),
-                strict: false,
-                force: false,
-                cdc_leg: false,
-                split_quality: None,
+                run: RunTail::default(),
             },
             MetaConn::open(crate::pipeline::TEST_ENGINES, &plan.source),
         );

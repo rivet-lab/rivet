@@ -100,7 +100,6 @@ impl StateStore {
     }
 
     /// Most-recent aggregates first.
-    #[allow(dead_code)]
     pub fn get_recent_run_aggregates(&self, limit: usize) -> Result<Vec<RunAggregate>> {
         let sql = "SELECT run_aggregate_id, started_at, finished_at, duration_ms,
                     config_path, parallel_mode,

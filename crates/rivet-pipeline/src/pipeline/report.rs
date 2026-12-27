@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
-use crate::journal::{RunEvent, RunJournal};
+use crate::journal::RunEvent;
 use crate::pipeline::summary::RunSummary;
 
 /// Compute the on-disk report directory for a run.
@@ -430,12 +430,6 @@ pub(crate) fn render_markdown(r: &RunReport) -> String {
     out
 }
 
-/// Render run journals as a pretty-printed JSON array for `rivet journal --json`.
-#[allow(dead_code)]
-pub(super) fn journals_to_json(journals: &[RunJournal]) -> Result<String> {
-    serde_json::to_string_pretty(journals).or_code(&codes::INTERNAL_RUN_INVARIANT)
-}
-
 fn verdict_badge(status: &str) -> &'static str {
     match status {
         "success" => "SUCCESS",
@@ -686,48 +680,5 @@ mod tests {
         };
         assert!(md("failed").contains("No files were committed before the failure"));
         assert!(!md("success").contains("## Resume"));
-    }
-
-    #[test]
-    fn journals_to_json_empty_is_valid_array() {
-        let json = journals_to_json(&[]).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert!(parsed.is_array(), "empty journals must serialize as []");
-        assert_eq!(parsed.as_array().unwrap().len(), 0);
-        assert!(!json.contains("No journal entries"));
-    }
-
-    #[test]
-    fn journals_to_json_carries_events_and_file_names() {
-        let mut j = RunJournal::new("run-42", "orders");
-        j.record(RunEvent::FileWritten {
-            file_name: "part-000.parquet".into(),
-            rows: 100,
-            bytes: 4096,
-            part_index: 0,
-        });
-        j.record(RunEvent::RunCompleted {
-            status: "success".into(),
-            error_message: None,
-            duration_ms: 1234,
-        });
-
-        let json = journals_to_json(&[j]).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-        let arr = parsed.as_array().unwrap();
-        assert_eq!(arr.len(), 1);
-
-        let run = &arr[0];
-        assert_eq!(run["run_id"], "run-42");
-        assert_eq!(run["export_name"], "orders");
-
-        let entries = run["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 2);
-        assert!(entries[0]["recorded_at"].is_string());
-        let file_event = &entries[0]["event"]["FileWritten"];
-        assert_eq!(file_event["file_name"], "part-000.parquet");
-        assert_eq!(file_event["rows"], 100);
-        assert!(json.contains("part-000.parquet"));
-        assert_eq!(entries[1]["event"]["RunCompleted"]["status"], "success");
     }
 }

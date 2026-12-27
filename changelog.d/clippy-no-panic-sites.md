@@ -1,0 +1,1 @@
+- **A run stopped with a panic when the system could not start its memory-sampling thread.** The exit code was 101 and nothing was exported. **Now** the run goes on, warns that the sampler did not start, and reports the peak memory from its first and last reading. **What to do:** nothing.
