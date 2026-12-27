@@ -11798,10 +11798,10 @@ seeds:
     cells:
     - scenario: resilience_batch_crash
       boundary: after_file_write
-      engines: [postgres, mysql, mssql, oracle]
+      engines: all
     - scenario: resilience_batch_crash
       boundary: after_manifest_update
-      engines: [postgres, mysql, mssql, oracle]
+      engines: all
     engines:
       postgres: {}
       mysql: {}
@@ -11871,7 +11871,7 @@ seeds:
     cells:
     - scenario: resilience_batch_crash
       boundary: after_cursor_commit
-      engines: [postgres, mysql, mssql, oracle]
+      engines: all
     engines:
       postgres: {}
       mysql: {}

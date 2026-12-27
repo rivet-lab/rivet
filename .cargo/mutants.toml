@@ -4,7 +4,7 @@
 # semantically identical to the original code, so no test can (or should)
 # distinguish them. Every entry carries its reason; adding one without a
 # reason comment is a review defect. Accepted-but-real behaviours (operator
-# UX, log lines) belong in docs/mutants-baseline.txt, not here.
+# UX, log lines) do not belong here.
 
 # `src/fuzz.rs` holds the fuzz-only entry points (behind the `fuzzing` feature).
 # They are exercised by cargo-fuzz (.github/workflows/fuzz.yml), NOT by the
@@ -180,8 +180,7 @@ exclude_re = [
     # battery grew (cli tests spawn the real binary) and nobody re-measured.
     # Its INNER decisions do still survive and are now graded per-diff by
     # cargo-mutants directly, which is the stronger contract than the purity
-    # ceiling that stood in for them; the newly-visible survivors are recorded
-    # in docs/mutants-baseline.txt with this date.
+    # ceiling that stood in for them.
     # execute_resolved_plan (pipeline/job.rs) is THE post-plan execution script
     # both orchestrator entry points route through (arch-roast 2026-08-21): it
     # opens a real source, drives a runner, brackets source-harm, finalizes the
