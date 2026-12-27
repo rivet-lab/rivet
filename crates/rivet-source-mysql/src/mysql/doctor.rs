@@ -87,7 +87,7 @@ fn mysql_binlog_config_verdict(vars: &[(String, String)]) -> DoctorCheck {
             Some("SET GLOBAL binlog_row_image=FULL".into()),
         );
     }
-    if let Some(why) = cdc::MysqlChangeStream::row_metadata_refusal(get("binlog_row_metadata")) {
+    if let Some(why) = crate::mysql::cdc_server::row_metadata_refusal(get("binlog_row_metadata")) {
         return DoctorCheck::new(
             name,
             false,

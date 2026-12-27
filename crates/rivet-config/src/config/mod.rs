@@ -19,11 +19,10 @@ pub(crate) mod rule;
 pub(crate) mod schema;
 pub(crate) mod snowflake_account;
 mod source;
+mod text;
 pub(crate) mod url;
 
 use crate::config::capability::EngineCapabilities as _;
-use crate::error::codes;
-use anyhow::OrCode as _;
 pub use cdc::*;
 pub use cursor::IncrementalCursorMode;
 pub use destination::*;
@@ -130,7 +129,7 @@ impl Config {
             Self::from_yaml(&resolved).map_err(|e| e.context(format!("config file '{}'", path)))?;
         config.record_queries_as_written(&contents);
         if seeded!("relative-destination-path-follows-the-cwd", false, true) {
-            config.anchor_paths(path, std::env::current_dir().ok())?;
+            destination::anchor_paths(&mut config.exports, path, std::env::current_dir().ok())?;
         }
         if seeded!("named-credential-falls-back", false, true) {
             config.anchor_files(path, std::env::current_dir().ok())?;
@@ -186,48 +185,6 @@ impl Config {
         Ok(())
     }
 
-    /// Anchor every relative local destination path to the config file's directory.
-    fn anchor_paths(
-        &mut self,
-        config_path: &str,
-        cwd: Option<std::path::PathBuf>,
-    ) -> crate::error::Result<()> {
-        let Some(dir) = std::path::absolute(config_path)
-            .ok()
-            .and_then(|p| p.parent().map(destination::normalized))
-        else {
-            return Ok(());
-        };
-        let cwd = cwd.filter(|c| *c != dir);
-        for export in &mut self.exports {
-            let Some(written) = export.destination.anchor(&dir) else {
-                continue;
-            };
-            let Some(cwd) = &cwd else { continue };
-            let old = destination::literal_root(&cwd.join(&written));
-            let new = destination::literal_root(std::path::Path::new(
-                export
-                    .destination
-                    .path
-                    .as_deref()
-                    .or(export.destination.prefix.as_deref())
-                    .unwrap_or(""),
-            ));
-            if destination::relative_path_moved(&export.name, &old, &new) {
-                crate::rivet_bail!(
-                    crate::error::codes::DEST_RELATIVE_PATH_MOVED,
-                    "export '{}': `destination.path: {written}` is relative and names {} (beside the config) since 0.32, while {} (under the working directory, where a release before 0.32 wrote it) holds this export's files and {} holds none: move the files to {}, or make `destination.path` absolute",
-                    export.name,
-                    new.display(),
-                    old.display(),
-                    new.display(),
-                    new.display()
-                );
-            }
-        }
-        Ok(())
-    }
-
     /// Record each export's inline `query:` as the file spells it, placeholders in place, where the unresolved document parses.
     fn record_queries_as_written(&mut self, unresolved: &str) {
         let doc = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&resolve::masked(unresolved));
@@ -243,296 +200,29 @@ impl Config {
     pub fn from_yaml(yaml: &str) -> crate::error::Result<Self> {
         if let Err(e) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(yaml) {
             let m = e.to_string();
-            if let Some(hint) = Self::unquoted_template_brace_hint(yaml, &m) {
+            if let Some(hint) = text::unquoted_template_brace_hint(yaml, &m) {
                 return Err(lints::yaml_invalid(format!("{e}\n  {hint}")));
             }
-            if let Some(hint) = Self::tab_indent_hint(yaml, &m) {
+            if let Some(hint) = text::tab_indent_hint(yaml, &m) {
                 return Err(lints::yaml_invalid(format!("{e}\n  {hint}")));
             }
             return Err(lints::yaml_invalid(m));
         }
-        Self::check_misplaced_tuning_fields(yaml)?;
-        Self::check_csv_compression(yaml)?;
-        Self::check_tls_mode_downgrade(yaml)?;
-        Self::check_snowflake_connection(yaml)?;
+        text::check_misplaced_tuning_fields(yaml)?;
+        text::check_csv_compression(yaml)?;
+        text::check_tls_mode_downgrade(yaml)?;
+        text::check_snowflake_connection(yaml)?;
         let (parsed, noted) = ConfigRule::noted(|| serde_yaml_ng::from_str::<Config>(yaml));
         let config = parsed.map_err(|e| {
-            if let Some(hint) = Self::unquoted_template_brace_hint(yaml, &e.to_string()) {
+            if let Some(hint) = text::unquoted_template_brace_hint(yaml, &e.to_string()) {
                 lints::yaml_invalid_by(noted, format!("{e}\n  {hint}"))
             } else {
                 lints::enhance_parse_error(e, noted)
             }
         })?;
         config.validate()?;
-        config.name_older_settings();
+        name_older_settings(&config);
         Ok(config)
-    }
-
-    /// The tuning `export` runs under: its own over the source's, an older key read as today's settings.
-    pub fn tuning_of(&self, export: &ExportConfig) -> Option<crate::tuning::TuningConfig> {
-        let named = export.tuning.is_some() || self.source.tuning.is_some();
-        (named || self.source.environment.is_some()).then(|| self.read_tuning(export).0)
-    }
-
-    /// The tuning of `export` in today's settings, and what to write in place of each older key.
-    fn read_tuning(&self, export: &ExportConfig) -> (crate::tuning::TuningConfig, Vec<String>) {
-        let named =
-            crate::tuning::merge_tuning_config(self.source.tuning.as_ref(), export.tuning.as_ref());
-        crate::tuning::in_todays_settings(
-            named.unwrap_or_default(),
-            self.source.environment,
-            capability::older_limit_sized_batches(self.source.source_type),
-        )
-    }
-
-    /// Every distinct line about an older setting of this config, in the order of its exports.
-    fn older_settings(&self) -> Vec<String> {
-        let mut lines = Vec::new();
-        for line in self.exports.iter().flat_map(|e| self.read_tuning(e).1) {
-            if !lines.contains(&line) {
-                lines.push(line);
-            }
-        }
-        lines
-    }
-
-    /// Warn once a process about the settings of an older rivet this config still names.
-    fn name_older_settings(&self) {
-        static WARNED: std::sync::Once = std::sync::Once::new();
-        let lines = self.older_settings();
-        if !lines.is_empty() {
-            WARNED.call_once(|| {
-                for line in &lines {
-                    log::warn!(target: "rivet::config", "{line}");
-                }
-            });
-        }
-    }
-
-    /// Detect the unquoted-`{partition}` (or `{date}`, …) template footgun and return an actionable quoting hint, or `None` when the error is unrelated.
-    fn tab_indent_hint(yaml: &str, err_msg: &str) -> Option<String> {
-        if !err_msg.contains("tab character") {
-            return None;
-        }
-        let line_no: usize = err_msg
-            .split_once("line ")
-            .and_then(|(_, rest)| rest.split([' ', ',']).next())
-            .and_then(|n| n.parse().ok())?;
-        let line = yaml.lines().nth(line_no.checked_sub(1)?)?;
-        let mut leading = line.chars().take_while(|c| c.is_whitespace());
-        leading.any(|c| c == '\t').then(|| {
-            format!(
-                "line {line_no} is indented with a TAB — YAML requires spaces. Replace the tab(s) with spaces."
-            )
-        })
-    }
-
-    fn unquoted_template_brace_hint(yaml: &str, err_msg: &str) -> Option<String> {
-        const FLOW_SYMPTOMS: &[&str] = &[
-            "did not find expected ',' or '}'",
-            "while parsing a flow mapping",
-            "invalid type: map, expected a string",
-            "did not find expected key",
-        ];
-        if !FLOW_SYMPTOMS.iter().any(|s| err_msg.contains(s)) {
-            return None;
-        }
-        if !yaml.lines().any(line_has_unquoted_brace_value) {
-            return None;
-        }
-        Some(
-            "a YAML value containing { } (such as {partition} or {date}) must be quoted, \
-             e.g. prefix: \"exports/{partition}/\""
-                .to_string(),
-        )
-    }
-
-    /// Reject `format: csv` paired with an explicitly-requested compression codec (Finding #10).
-    fn check_csv_compression(yaml: &str) -> crate::error::Result<()> {
-        let root: serde_yaml_ng::Value =
-            serde_yaml_ng::from_str(yaml).or_code(&codes::CONFIG_YAML_INVALID)?;
-        let Some(exports) = root.get("exports").and_then(|e| e.as_sequence()) else {
-            return Ok(());
-        };
-        for export in exports {
-            if export.get("format").and_then(|f| f.as_str()) != Some("csv") {
-                continue;
-            }
-            let name = export
-                .get("name")
-                .and_then(|n| n.as_str())
-                .unwrap_or("<unnamed>");
-
-            if let Some(codec) = export.get("compression").and_then(|c| c.as_str())
-                && let Some(ct) = CompressionType::from_label(codec)
-                && !format::compression_supported(FormatType::Csv, ct)
-            {
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_CSV_COMPRESSION_UNSUPPORTED,
-                    "export '{}': CSV output does not support compression: {}. \
-                     CSV has no compression encoder, so the codec would be silently dropped \
-                     while the manifest records it.\n  \
-                     Hint: use `format: parquet` for compression, or set `compression: none`.",
-                    name,
-                    codec,
-                );
-            }
-
-            if let Some(profile) = export.get("compression_profile").and_then(|c| c.as_str())
-                && profile != CompressionProfile::None.label()
-            {
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_CSV_COMPRESSION_UNSUPPORTED,
-                    "export '{}': CSV output does not support compression_profile: {} \
-                     (it resolves to a compression codec the CSV writer cannot apply).\n  \
-                     Hint: use `format: parquet` for compression, or set `compression_profile: none`.",
-                    name,
-                    profile,
-                );
-            }
-        }
-        Ok(())
-    }
-
-    /// V13: reject a `source.tls` block that pairs an *explicitly chosen* enforced `mode:` with a verification-disabling danger knob (`accept_invalid_certs` / `accept_invalid_hostnames`).
-    fn check_tls_mode_downgrade(yaml: &str) -> crate::error::Result<()> {
-        let root: serde_yaml_ng::Value =
-            serde_yaml_ng::from_str(yaml).or_code(&codes::CONFIG_YAML_INVALID)?;
-        let Some(tls) = root.get("source").and_then(|s| s.get("tls")) else {
-            return Ok(());
-        };
-
-        let Some(mode) = tls.get("mode").and_then(|m| m.as_str()) else {
-            return Ok(());
-        };
-        if mode == "disable" {
-            return Ok(());
-        }
-
-        let knob = if tls
-            .get("accept_invalid_certs")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-        {
-            Some("accept_invalid_certs")
-        } else if tls
-            .get("accept_invalid_hostnames")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-        {
-            Some("accept_invalid_hostnames")
-        } else {
-            None
-        };
-
-        if let Some(knob) = knob {
-            crate::config_bail!(
-                crate::error::codes::CONFIG_TLS_VERIFICATION_DOWNGRADE,
-                "source.tls: {} disables certificate verification, silently downgrading the \
-                 chosen `mode: {}` to trust-anything (MITM exposure — credentials and rows \
-                 readable/forgeable on the wire).\n  \
-                 Hint: drop the danger knob and trust a private CA with `tls.ca_file: <pem>`; \
-                 only use a danger knob for a loopback self-signed dev container, and then omit \
-                 the explicit `mode:` so the contradiction is gone.",
-                knob,
-                mode,
-            );
-        }
-        Ok(())
-    }
-
-    /// Refuse a Snowflake `load:` that still names a `snow` CLI `connection:`, with the fields that replace it.
-    fn check_snowflake_connection(yaml: &str) -> crate::error::Result<()> {
-        if seeded!(
-            "snowflake-connection-line-ignored-at-config-load",
-            !yaml.is_empty(),
-            false
-        ) {
-            return Ok(());
-        }
-        let root: serde_yaml_ng::Value =
-            serde_yaml_ng::from_str(yaml).or_code(&codes::CONFIG_YAML_INVALID)?;
-        let Some(load) = root.get("load") else {
-            return Ok(());
-        };
-        if load.get("target").and_then(|t| t.as_str()) != Some("snowflake") {
-            return Ok(());
-        }
-        let Some(connection) = load.get("connection") else {
-            return Ok(());
-        };
-        let was = connection
-            .as_str()
-            .map(|c| format!(" (here `{}`)", c.escape_default()))
-            .unwrap_or_default();
-        rule::rule_bail!(
-            ConfigRule::SnowflakeConnectionNamesACliLogin,
-            "`load.connection`{was} named a `snow` CLI connection, and rivet no longer reads \
-             it: it talks to Snowflake itself and signs in with a key pair. Replace the line \
-             with these under `load:`:\n\n    \
-             account: myorg-myaccount\n    \
-             user: RIVET_USER\n    \
-             private_key_path: /path/to/rsa_key.p8\n    \
-             role: RIVET_ROLE\n\n  \
-             `account` is your account identifier (or a locator such as `xy12345.us-east-1`), \
-             `user` has the public half of the key registered (`ALTER USER ... SET \
-             RSA_PUBLIC_KEY=...`), the key file is an unencrypted PKCS#8 PEM, and `role` is \
-             optional. The env vars RIVET_SNOWFLAKE_ACCOUNT, RIVET_SNOWFLAKE_USER, \
-             RIVET_SNOWFLAKE_KEY (the key file) and RIVET_SNOWFLAKE_ROLE override these four fields."
-        );
-    }
-
-    /// Detect tuning-related fields placed directly under `source:` or an `exports[]` entry instead of inside the `tuning:` sub-key.
-    fn check_misplaced_tuning_fields(yaml: &str) -> crate::error::Result<()> {
-        const TUNING_FIELDS: &[&str] = crate::config::TUNING_FIELD_NAMES;
-
-        let root: serde_yaml_ng::Value =
-            serde_yaml_ng::from_str(yaml).or_code(&codes::CONFIG_YAML_INVALID)?;
-
-        if let Some(source) = root.get("source") {
-            let misplaced: Vec<&str> = TUNING_FIELDS
-                .iter()
-                .copied()
-                .filter(|&f| source.get(f).is_some())
-                .collect();
-            if let Some(first) = misplaced.first() {
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_YAML_INVALID,
-                    "source: field(s) [{}] belong under 'source.tuning:', not directly under 'source:'. \
-                     Example:\n  source:\n    tuning:\n      {}: <value>",
-                    misplaced.join(", "),
-                    first,
-                );
-            }
-        }
-
-        if let Some(exports) = root.get("exports").and_then(|e| e.as_sequence()) {
-            for (i, export) in exports.iter().enumerate() {
-                let name = export
-                    .get("name")
-                    .and_then(|n| n.as_str())
-                    .unwrap_or("<unnamed>");
-                let misplaced: Vec<&str> = TUNING_FIELDS
-                    .iter()
-                    .copied()
-                    .filter(|&f| export.get(f).is_some())
-                    .collect();
-                if let Some(first) = misplaced.first() {
-                    crate::config_bail!(
-                        crate::error::codes::CONFIG_YAML_INVALID,
-                        "export '{}' (index {}): field(s) [{}] belong under 'exports[].tuning:', \
-                         not directly in the export. Example:\n  exports:\n    - name: {}\n      tuning:\n        {}: <value>",
-                        name,
-                        i,
-                        misplaced.join(", "),
-                        name,
-                        first,
-                    );
-                }
-            }
-        }
-
-        Ok(())
     }
 
     /// Reject a config before any plan/connect step.
@@ -904,7 +594,7 @@ impl Config {
         Self::validate_export_mode_knobs(export)?;
         Self::validate_export_column_overrides(export)?;
         self.validate_export_cdc(export)?;
-        self.validate_cdc_publication(export)?;
+        cdc::validate_cdc_publication(self.source.source_type, export)?;
         Self::validate_export_chunk_by_days(export)?;
         Ok(())
     }
@@ -1090,7 +780,7 @@ impl Config {
             Knob::ratios(&format!("export '{}'", export.name), &q.null_ratio_max)?;
         }
 
-        if let Some(t) = self.tuning_of(export)
+        if let Some(t) = self.source.tuning_of(export)
             && t.batch_size.is_some()
             && t.batch_size_memory_mb.is_some()
         {
@@ -1430,7 +1120,7 @@ impl Config {
             );
         }
 
-        Self::validate_cdc_block_needs_cdc_mode(export)?;
+        cdc::validate_cdc_block_needs_cdc_mode(export)?;
         Ok(())
     }
 
@@ -1493,42 +1183,32 @@ impl Config {
     }
 }
 
-/// True when a single YAML line carries a mapping value (text after `key:`) that contains a `{` outside of any quotes.
-fn line_has_unquoted_brace_value(line: &str) -> bool {
-    if line.trim_start().starts_with('#') {
-        return false;
-    }
-    let bytes = line.as_bytes();
-    let ends_key = |i: usize| bytes.get(i + 1).is_none_or(u8::is_ascii_whitespace);
-    let Some((_, value)) = line
-        .match_indices(':')
-        .find(|(i, _)| ends_key(*i))
-        .and_then(|(i, _)| line.split_at_checked(i + 1))
-    else {
-        return false;
-    };
-    let value = value.trim_start();
-    if value.is_empty() || value.starts_with('#') {
-        return false;
-    }
-
-    let mut in_single = false;
-    let mut in_double = false;
-    let vbytes = value.as_bytes();
-    for (j, &c) in vbytes.iter().enumerate() {
-        match c {
-            b'\'' if !in_double => in_single = !in_single,
-            b'"' if !in_single => in_double = !in_double,
-            b'{' if !in_single && !in_double => {
-                if vbytes.get(..j).is_some_and(|head| head.ends_with(b"$")) {
-                    continue;
-                }
-                return true;
-            }
-            _ => {}
+/// Every distinct line about an older setting of `config`, in the order of its exports.
+fn older_settings(config: &Config) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in config
+        .exports
+        .iter()
+        .flat_map(|e| config.source.read_tuning(e).1)
+    {
+        if !lines.contains(&line) {
+            lines.push(line);
         }
     }
-    false
+    lines
+}
+
+/// Warn once a process about the settings of an older rivet `config` still names.
+fn name_older_settings(config: &Config) {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    let lines = older_settings(config);
+    if !lines.is_empty() {
+        WARNED.call_once(|| {
+            for line in &lines {
+                log::warn!(target: "rivet::config", "{line}");
+            }
+        });
+    }
 }
 
 /// True when `host` names the local machine.
@@ -2211,25 +1891,35 @@ exports:
 
     #[test]
     fn unquoted_brace_value_is_detected() {
-        assert!(line_has_unquoted_brace_value("    prefix: {partition}"));
-        assert!(line_has_unquoted_brace_value("      path: {date}/out"));
-        assert!(line_has_unquoted_brace_value("prefix: {partition"));
+        assert!(text::line_has_unquoted_brace_value(
+            "    prefix: {partition}"
+        ));
+        assert!(text::line_has_unquoted_brace_value(
+            "      path: {date}/out"
+        ));
+        assert!(text::line_has_unquoted_brace_value("prefix: {partition"));
     }
 
     #[test]
     fn quoted_brace_value_is_not_flagged() {
-        assert!(!line_has_unquoted_brace_value(
+        assert!(!text::line_has_unquoted_brace_value(
             "    prefix: \"exports/{partition}/\""
         ));
-        assert!(!line_has_unquoted_brace_value("    prefix: 'data/{date}/'"));
+        assert!(!text::line_has_unquoted_brace_value(
+            "    prefix: 'data/{date}/'"
+        ));
     }
 
     #[test]
     fn env_placeholder_and_plain_values_are_not_flagged() {
-        assert!(!line_has_unquoted_brace_value("    url: ${DATABASE_URL}"));
-        assert!(!line_has_unquoted_brace_value("    path: ./out"));
-        assert!(!line_has_unquoted_brace_value("  # prefix: {partition}"));
-        assert!(!line_has_unquoted_brace_value("    prefix:"));
+        assert!(!text::line_has_unquoted_brace_value(
+            "    url: ${DATABASE_URL}"
+        ));
+        assert!(!text::line_has_unquoted_brace_value("    path: ./out"));
+        assert!(!text::line_has_unquoted_brace_value(
+            "  # prefix: {partition}"
+        ));
+        assert!(!text::line_has_unquoted_brace_value("    prefix:"));
     }
 }
 

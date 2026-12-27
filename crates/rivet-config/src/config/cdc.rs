@@ -585,6 +585,40 @@ impl Default for CdcExportConfig {
     }
 }
 
+/// A `cdc:` block is refused outside `mode: cdc`.
+pub(super) fn validate_cdc_block_needs_cdc_mode(export: &ExportConfig) -> crate::error::Result<()> {
+    if export.cdc.is_some() && export.mode != ExportMode::Cdc {
+        crate::config_bail!(
+            crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+            "export '{}': a `cdc:` block is only valid with `mode: cdc`",
+            export.name
+        );
+    }
+    Ok(())
+}
+
+/// `cdc.publication` is PostgreSQL's, one to 63 bytes with no NUL.
+pub(super) fn validate_cdc_publication(
+    source: crate::config::SourceType,
+    export: &ExportConfig,
+) -> crate::error::Result<()> {
+    if let Some(name) = export.cdc.as_ref().and_then(|c| c.publication.as_deref()) {
+        if let Some(r) = source.refusal(Capability::CdcPublication) {
+            return Err(r.raise_in_export(&export.name));
+        }
+        if name.is_empty() || name.len() > 63 || name.contains('\0') {
+            crate::config_bail!(
+                crate::error::codes::CONFIG_CDC_SHAPE_INVALID,
+                "export '{}': `cdc.publication` must be 1 to 63 bytes with no NUL, as a \
+                 PostgreSQL identifier is (got {} bytes) — set a name of that length",
+                export.name,
+                name.len()
+            );
+        }
+    }
+    Ok(())
+}
+
 impl Config {
     /// CDC stream resources are per-export and their **defaults collide**.
     pub(super) fn validate_cdc_resource_conflicts(&self) -> crate::error::Result<()> {
@@ -733,42 +767,6 @@ impl Config {
                 }
             }
             (Some(_), _) => {}
-        }
-        Ok(())
-    }
-
-    /// A `cdc:` block is refused outside `mode: cdc`.
-    pub(super) fn validate_cdc_block_needs_cdc_mode(
-        export: &ExportConfig,
-    ) -> crate::error::Result<()> {
-        if export.cdc.is_some() && export.mode != ExportMode::Cdc {
-            crate::config_bail!(
-                crate::error::codes::CONFIG_MODE_SETTING_INVALID,
-                "export '{}': a `cdc:` block is only valid with `mode: cdc`",
-                export.name
-            );
-        }
-        Ok(())
-    }
-
-    /// `cdc.publication` is PostgreSQL's, one to 63 bytes with no NUL.
-    pub(super) fn validate_cdc_publication(
-        &self,
-        export: &ExportConfig,
-    ) -> crate::error::Result<()> {
-        if let Some(name) = export.cdc.as_ref().and_then(|c| c.publication.as_deref()) {
-            if let Some(r) = self.source.source_type.refusal(Capability::CdcPublication) {
-                return Err(r.raise_in_export(&export.name));
-            }
-            if name.is_empty() || name.len() > 63 || name.contains('\0') {
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_CDC_SHAPE_INVALID,
-                    "export '{}': `cdc.publication` must be 1 to 63 bytes with no NUL, as a \
-                     PostgreSQL identifier is (got {} bytes) — set a name of that length",
-                    export.name,
-                    name.len()
-                );
-            }
         }
         Ok(())
     }
