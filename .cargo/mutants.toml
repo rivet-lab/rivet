@@ -715,7 +715,7 @@ exclude_re = [
     # `()` fails 26 tests of tests/offline_suite.rs (measured 2026-09-27).
     "^src/main\\.rs:\\d+:\\d+: replace main with \\(\\)$",
     "replace run_binary with \\(\\)",
-    # The ClickHouse loader's HTTP methods (load/clickhouse.rs): each is one statement
+    # The ClickHouse loader's HTTP methods (crates/rivet-load-clickhouse): each is one statement
     # or one part sent over the HTTP interface, so no offline test can run them and
     # their body stubs are born MISSED. What each DECIDES is next door and graded:
     # the DDL and version (`changelog_shape`, `changelog_conflict`, `columns_ddl`,
@@ -728,10 +728,10 @@ exclude_re = [
     # the `clickhouse_load` gate row, which also runs the three lib live tests
     # `the_change_log_keeps_the_latest_source_position…`, `an_unknown_position_shape…`
     # and `a_pulled_part_lands…`, which cover create_current_view and the pull.
-    "replace ClickhouseLoader::post -> Result<String>",
+    "replace Server::post -> Result<String>",
     "replace ClickhouseLoader::insert_one -> Result<u64>",
-    "replace ClickhouseLoader::query -> Result<String>",
-    "replace ClickhouseLoader::number -> Result<u64>",
+    "replace Server::query -> Result<String>",
+    "replace Server::number -> Result<u64>",
     "replace ClickhouseLoader::insert_uris -> Result<u64>",
     "replace ClickhouseLoader::existing_changelog_conflict -> Result<Option<String>>",
     "replace ClickhouseLoader::store -> Result<&GcsStore>",
@@ -749,8 +749,8 @@ exclude_re = [
     # a default client drops `load.ca_file` (and the timeout); what it decides is `http_client`,
     # unit-tested next door, but no test serves https, so this stub is caught by nothing (the
     # recipe's TLS limit and engine-maturity.md say so).
-    "replace ClickhouseLoader::query_once -> Result<String>",
-    "replace ClickhouseLoader::client -> Result<&reqwest::blocking::Client>",
+    "replace Server::query_once -> Result<String>",
+    "replace Server::client -> Result<&reqwest::blocking::Client>",
     # `await_terminal`'s poll deadline (the loop `await_job` and `settle` share), `started.elapsed() > budget`: EQUIVALENT against
     # `>=`, and the reason is the clock, not the coverage. The two differ on exactly
     # one input — elapsed EQUAL to the budget to the nanosecond — which no caller can

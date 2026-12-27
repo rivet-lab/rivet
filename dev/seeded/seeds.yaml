@@ -7107,9 +7107,9 @@ seeds:
     switch: clickhouse-paren-sorting-key
     engines:
       bigquery:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; BigQuery loads through its own client (crates/rivet-load-bigquery/src/bq_rest.rs)"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/changelog.rs, which only a ClickHouse load runs; BigQuery loads through its own client (crates/rivet-load-bigquery/src/bq_rest.rs)"
       snowflake:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/changelog.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
       clickhouse:
         cells:
           - "lib:an_existing_change_log_that_this_load_would_corrupt_is_refused"
@@ -7121,9 +7121,9 @@ seeds:
     switch: clickhouse-rows-on-one-replica
     engines:
       bigquery:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; a BigQuery table has no replicas to choose"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/ddl.rs, which only a ClickHouse load runs; a BigQuery table has no replicas to choose"
       snowflake:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; a Snowflake table has no replicas to choose"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/ddl.rs, which only a ClickHouse load runs; a Snowflake table has no replicas to choose"
       clickhouse:
         cells:
           - "lib:a_replicated_database_takes_replicated_tables"
@@ -7135,9 +7135,9 @@ seeds:
     switch: clickhouse-unsorted-log-unchecked
     engines:
       bigquery:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; the BigQuery loader has its own check of an existing table"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/server.rs, which only a ClickHouse load runs; the BigQuery loader has its own check of an existing table"
       snowflake:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; the Snowflake loader has its own check of an existing table"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/server.rs, which only a ClickHouse load runs; the Snowflake loader has its own check of an existing table"
       clickhouse:
         cells:
           - "lib:a_log_that_sorts_by_nothing_is_checked_before_an_append"
@@ -7182,9 +7182,9 @@ seeds:
     switch: clickhouse-drops-an-equal-part
     engines:
       bigquery:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; a BigQuery load job reads every file it names"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/server.rs, which only a ClickHouse load runs; a BigQuery load job reads every file it names"
       snowflake:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/server.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
       clickhouse:
         cells:
           - a_load_serves_every_row_of_equal_parts_postgres
@@ -7196,9 +7196,9 @@ seeds:
     switch: clickhouse-null-array-loads-as-empty
     engines:
       bigquery:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; BigQuery loads through its own client (crates/rivet-load-bigquery/src/bq_rest.rs)"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/parts.rs, which only a ClickHouse load runs; BigQuery loads through its own client (crates/rivet-load-bigquery/src/bq_rest.rs)"
       snowflake:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/parts.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
       clickhouse:
         cells:
           - a_null_array_is_refused_not_loaded_as_an_empty_array
@@ -7212,9 +7212,9 @@ seeds:
     switch: clickhouse-cdc-null-array-names-a-query
     engines:
       bigquery:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; BigQuery loads through its own client (crates/rivet-load-bigquery/src/bq_rest.rs)"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/parts.rs, which only a ClickHouse load runs; BigQuery loads through its own client (crates/rivet-load-bigquery/src/bq_rest.rs)"
       snowflake:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/parts.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
       clickhouse:
         cells:
           - a_cdc_null_array_refusal_names_the_rebaseline_not_a_query_and_the_rebaseline_loads
