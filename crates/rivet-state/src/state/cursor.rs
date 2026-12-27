@@ -426,6 +426,36 @@ fn held_progress(
     }
 }
 
+/// A progress row of an export as it is weighed against a run of another source.
+struct ElsewhereRow {
+    source: String,
+    cursor: Option<String>,
+    landing: Option<String>,
+    run: Option<String>,
+    run_wrote: Option<String>,
+    run_started: Option<String>,
+}
+
+impl ElsewhereRow {
+    /// Where this progress was delivered: what the run ledger holds for its interrupted run, else what the row records.
+    fn destination(&self) -> Option<String> {
+        let wrote = self.run_wrote.clone().filter(|_| self.run.is_some());
+        let landed = || {
+            self.landing
+                .as_deref()
+                .and_then(Landing::stored)
+                .map(|landing| landing.destination)
+        };
+        wrote.or_else(landed).filter(|place| !place.is_empty())
+    }
+}
+
+/// The export `name` is a split unit of (`<export>#<n>`), if it is one.
+pub fn split_giant(name: &str) -> Option<&str> {
+    let (giant, index) = name.rsplit_once('#')?;
+    (!index.is_empty() && index.bytes().all(|b| b.is_ascii_digit())).then_some(giant)
+}
+
 /// Whether two source keys name one engine.
 fn same_engine(a: &str, b: &str) -> bool {
     a.split_once("://").map(|(engine, _)| engine) == b.split_once("://").map(|(engine, _)| engine)
@@ -821,30 +851,77 @@ impl StateStore {
             return Ok(vec![]);
         }
         let rows = self.query(
-            "SELECT prefix, last_cursor_value, resume_run_id, destination FROM export_state \
-             WHERE export_name = ?1 AND prefix NOT IN ('', ?2) \
-             ORDER BY last_run_at DESC, prefix",
-            &[export_name.into(), scope.into()],
-            |r| (r.text(0), r.opt_text(1), r.opt_text(2), r.opt_text(3)),
+            "SELECT e.prefix, e.last_cursor_value, e.destination, \
+                    CASE WHEN r.status = 'success' AND COALESCE(e.resume_owner, '') <> ?3 \
+                         THEN NULL ELSE e.resume_run_id END, r.prefix, r.started_at \
+             FROM export_state e LEFT JOIN run_status r ON r.run_id = e.resume_run_id \
+             WHERE e.export_name = ?1 AND e.prefix NOT IN ('', ?2) \
+             ORDER BY e.last_run_at DESC, e.prefix",
+            &[export_name.into(), scope.into(), CHUNKED.into()],
+            |r| ElsewhereRow {
+                source: r.text(0),
+                cursor: r.opt_text(1),
+                landing: r.opt_text(2),
+                run: r.opt_text(3),
+                run_wrote: r.opt_text(4),
+                run_started: r.opt_text(5),
+            },
         )?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|(other, cursor, run, landing)| {
-                let stored = crate::config::canonical_source_key(&other);
-                let superseded = seeded!("progress-under-the-superseded-key-unseen", false, true)
-                    && (key.superseded_source.as_ref() == Some(&stored)
-                        || crate::config::key_cut_in_a_password(&stored)
-                            && same_engine(&stored, scope));
-                let landed_here = match landing.as_deref().and_then(Landing::stored) {
-                    Some(was) if !was.destination.is_empty() => same_place(&was.destination, here),
-                    _ => superseded,
-                };
-                let run = run.filter(|_| superseded);
-                held_progress(cursor.as_deref(), run.as_deref(), key.continues_high_water)
-                    .filter(|_| landed_here)
-                    .map(|held| (other, held))
-            })
-            .collect())
+        let mut elsewhere = vec![];
+        for row in rows {
+            let stored = crate::config::canonical_source_key(&row.source);
+            let superseded = seeded!("progress-under-the-superseded-key-unseen", false, true)
+                && (key.superseded_source.as_ref() == Some(&stored)
+                    || crate::config::key_cut_in_a_password(&stored)
+                        && same_engine(&stored, scope));
+            let landed_here = match row.destination() {
+                Some(was) => same_place(&was, here),
+                None => superseded,
+            };
+            if !landed_here {
+                continue;
+            }
+            let seen =
+                superseded || seeded!("interrupted-run-under-another-host-unseen", false, true);
+            let run = match (row.run.as_deref().filter(|_| seen), &row.run_started) {
+                (Some(_), Some(started)) if self.delivered_since(key, &row.source, started)? => {
+                    None
+                }
+                (run, _) => run,
+            };
+            if let Some(held) = held_progress(row.cursor.as_deref(), run, key.continues_high_water)
+            {
+                elsewhere.push((row.source, held));
+            }
+        }
+        Ok(elsewhere)
+    }
+
+    /// Whether a run of `key`'s export (or, for a split unit, of the whole export) on its own source or on `holder` started after `then` finished where `key` delivers.
+    fn delivered_since(&self, key: &ProgressKey, holder: &str, then: &str) -> Result<bool> {
+        let finished = self.query(
+            "SELECT prefix FROM run_status WHERE export_name IN (?1, ?4) AND source IN (?2, ?5) \
+             AND status = 'success' AND started_at > ?3",
+            &[
+                key.export_name.as_str().into(),
+                key.source.as_str().into(),
+                then.into(),
+                split_giant(&key.export_name)
+                    .unwrap_or(&key.export_name)
+                    .into(),
+                holder.into(),
+            ],
+            |r| r.text(0),
+        )?;
+        Ok(finished
+            .iter()
+            .any(|place| same_place(place, &key.landing.destination)))
+    }
+
+    /// The source whose progress `accept` would move onto `key`'s, if any.
+    pub fn source_to_move_from(&self, key: &ProgressKey) -> Result<Option<String>> {
+        let newest = self.progress_elsewhere(key)?.into_iter().next();
+        Ok(newest.map(|(source, _)| source))
     }
 
     /// Refuse a first run of `key`'s source when the export holds progress under another source that delivers to the same destination.
@@ -855,7 +932,7 @@ impl StateStore {
             .next()
             .filter(|_| seeded!("cursor-continued-under-another-source", false, true))
         else {
-            return Ok(());
+            return self.refuse_respelled_units(key);
         };
         let (export_name, scope) = (key.export_name.as_str(), key.source.as_str());
         let other = shown_source(&other);
@@ -877,6 +954,38 @@ impl StateStore {
              (the parts already at `{destination}` stay: empty it first if the full pass lands in it \
              too); or point this export at a destination of its own."
         )
+    }
+
+    /// Refuse a run of `key` when a split of its export was interrupted under another source and delivers to the same destination.
+    fn refuse_respelled_units(&self, key: &ProgressKey) -> Result<()> {
+        let (export_name, scope) = (key.export_name.as_str(), key.source.as_str());
+        let names = self.export_names_held_elsewhere(scope)?;
+        for unit in names
+            .iter()
+            .filter(|name| split_giant(name) == Some(export_name))
+        {
+            let of_unit = ProgressKey {
+                export_name: unit.clone(),
+                ..key.clone()
+            };
+            if let Some((other, held)) = self.progress_elsewhere(&of_unit)?.into_iter().next() {
+                let other = shown_source(&other);
+                let destination = &key.landing.destination;
+                crate::rivet_bail!(
+                    crate::error::codes::STATE_CURSOR_SOURCE_RESPELLED,
+                    "export '{export_name}': its split unit '{unit}' holds {held} on source \
+                     `{other}`, which delivers to the same destination `{destination}` as \
+                     source `{scope}` — if both name one server, a run would read the whole \
+                     table again and deliver it there beside the parts of that split; nothing \
+                     was read or written.\n  \
+                     Hint: write the address of `{other}` in the config again and run `rivet \
+                     apply <config> --pool <n> --split --resume` once to finish the split, then \
+                     change the address; without `--resume` the same command abandons the split \
+                     and reads the table again. Or point this export at a destination of its own."
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Read the cursor for a run progressing on `expected`, refusing one written for another column.
@@ -1468,6 +1577,17 @@ impl StateStore {
     /// Return an export to a "never ran" state.
     pub fn reset(&self, export_name: &str, source: &str) -> Result<()> {
         self.reset_all(&[export_name.to_string()], source)
+    }
+
+    /// The export names that hold progress under a source other than `source`, in byte order.
+    pub fn export_names_held_elsewhere(&self, source: &str) -> Result<Vec<String>> {
+        self.query(
+            "SELECT DISTINCT export_name FROM export_state WHERE prefix NOT IN ('', ?1) \
+             AND (last_cursor_value IS NOT NULL OR resume_run_id IS NOT NULL) \
+             ORDER BY export_name",
+            &[source.into()],
+            |r| r.text(0),
+        )
     }
 
     /// The export names `source` holds progress under, in byte order.
@@ -3136,11 +3256,160 @@ mod tests {
         }
     }
 
-    /// An interrupted run of another source, and one under the superseded key that delivers elsewhere, stop nobody.
+    const DATED: &str = "s3://bucket/{date}/orders";
+    const RUN: &str = "orders_run_1";
+
+    /// The key of a `mode` run on `scope` that delivers to `destination`.
+    fn resumable(mode: &'static str, scope: &str, destination: &str) -> ProgressKey {
+        ProgressKey {
+            continues_high_water: false,
+            resumable: true,
+            mode,
+            ..delivering(scope, destination)
+        }
+    }
+
+    /// Record `run` of `scope` in the run ledger, started at hour `hour` and writing to `place`.
+    fn ledgered(s: &StateStore, run: &str, scope: &str, place: &str, hour: u8) {
+        let at = format!("2026-01-01T{hour:02}:00:00+00:00");
+        s.begin_run(run, "orders", place, &at).unwrap();
+        s.record_run_source(run, scope).unwrap();
+    }
+
+    /// A run interrupted under another spelling of the server is refused, then moved by accept, wherever its destination is recorded.
+    #[test]
+    fn an_interrupted_run_under_another_host_is_refused_then_accepted() {
+        for (mode, landing, ledger, now) in [
+            ("keyset", LANDING, None, LANDING),
+            ("chunked", "", Some(LANDING), LANDING),
+            ("keyset", "s3://bucket/elsewhere", Some(LANDING), LANDING),
+            ("chunked", "", Some("s3://bucket/2026-01-01/orders"), DATED),
+        ] {
+            let s = store();
+            let old = resumable(mode, LOOPBACK, landing);
+            s.set_resume_run_id(&old, RUN).unwrap();
+            s.update_with_column(&old, "7").unwrap();
+            if let Some(place) = ledger {
+                ledgered(&s, RUN, LOOPBACK, place, 1);
+            }
+            let key = resumable(mode, LOCALHOST, now);
+            assert_eq!(
+                s.source_to_move_from(&key).unwrap().as_deref(),
+                Some(LOOPBACK)
+            );
+            for _ in 0..2 {
+                let said = refusal(s.claim(key.clone()), "RIVET_STATE_CURSOR_SOURCE_RESPELLED");
+                assert!(said.contains("interrupted run orders_run_1"), "{said}");
+            }
+            assert_eq!(scopes(&s), [LOOPBACK], "a refusal writes nothing");
+            s.accept(&key).unwrap();
+            assert_eq!(s.source_to_move_from(&key).unwrap(), None);
+            let claim = s.claim(key).unwrap();
+            assert_eq!(claim.resume_run_id().unwrap().as_deref(), Some(RUN));
+        }
+    }
+
+    /// A run whose ledger row names another destination stops nobody, whatever its progress row says.
+    #[test]
+    fn neighbour_an_interrupted_run_that_wrote_elsewhere_is_not_refused() {
+        let s = store();
+        s.set_resume_run_id(&resumable("keyset", LOOPBACK, LANDING), RUN)
+            .unwrap();
+        s.update_with_column(&resumable("keyset", LOOPBACK, LANDING), "7")
+            .unwrap();
+        ledgered(&s, RUN, LOOPBACK, "s3://bucket/elsewhere", 1);
+        let claim = s.claim(resumable("keyset", LOCALHOST, LANDING)).unwrap();
+        assert_eq!(claim.resume_run_id().unwrap(), None);
+    }
+
+    /// Only a run of this source that started later and finished at the same destination replaces an interrupted run held elsewhere.
+    #[test]
+    fn an_interrupted_run_held_elsewhere_is_passed_by_a_later_delivery() {
+        for (scope, place, hour, status, refused) in [
+            (LOCALHOST, LANDING, 2, "success", false),
+            (LOCALHOST, LANDING, 2, "failed", true),
+            (LOCALHOST, LANDING, 0, "success", true),
+            (LOCALHOST, "s3://bucket/elsewhere", 2, "success", true),
+            ("postgres://third:5432/app", LANDING, 2, "success", true),
+        ] {
+            let s = store();
+            s.set_resume_run_id(&resumable("chunked", LOOPBACK, LANDING), RUN)
+                .unwrap();
+            ledgered(&s, RUN, LOOPBACK, LANDING, 1);
+            ledgered(&s, "orders_run_2", scope, place, hour);
+            s.finish_run("orders_run_2", status, "2026-01-01T03:00:00+00:00")
+                .unwrap();
+            let claimed = s.claim(resumable("chunked", LOCALHOST, LANDING));
+            assert_eq!(claimed.is_err(), refused, "{scope} {place} {hour} {status}");
+        }
+    }
+
+    /// A split interrupted under another address stops the whole export and names a unit; a later whole run, another destination and another export's units stop nobody.
+    #[test]
+    fn an_interrupted_split_held_elsewhere_stops_the_whole_export() {
+        for (unit, place, later, refused) in [
+            ("orders#0", LANDING, None, true),
+            ("orders#0", LANDING, Some(LOCALHOST), false),
+            ("orders#0", LANDING, Some(LOOPBACK), false),
+            ("orders#0", "s3://bucket/elsewhere", None, false),
+            ("orders#x", LANDING, None, false),
+            ("orders#", LANDING, None, false),
+            ("other#0", LANDING, None, false),
+        ] {
+            let s = store();
+            let key = ProgressKey {
+                export_name: unit.into(),
+                ..resumable("chunked", LOOPBACK, place)
+            };
+            s.set_resume_run_id(&key, RUN).unwrap();
+            ledgered(&s, RUN, LOOPBACK, place, 1);
+            if let Some(source) = later {
+                ledgered(&s, "orders_run_2", source, LANDING, 2);
+                s.finish_run("orders_run_2", "success", "2026-01-01T03:00:00+00:00")
+                    .unwrap();
+            }
+            let claimed = s.claim(resumable("chunked", LOCALHOST, LANDING));
+            assert_eq!(claimed.is_err(), refused, "{unit} {place} {later:?}");
+            if refused {
+                let said = refusal(claimed, "RIVET_STATE_CURSOR_SOURCE_RESPELLED");
+                assert!(
+                    said.contains("split unit 'orders#0'") && said.contains(LOOPBACK),
+                    "{said}"
+                );
+            }
+        }
+        let s = store();
+        s.set_resume_run_id(&resumable("chunked", LOOPBACK, LANDING), RUN)
+            .unwrap();
+        for unbound in [
+            resumable("chunked", "", LANDING),
+            resumable("chunked", LOCALHOST, ""),
+        ] {
+            s.refuse_respelled_source(&unbound).unwrap();
+        }
+    }
+
+    /// A keyset run that finished and was stopped before it released its anchor is not an interrupted run elsewhere either; a finished range run still is.
+    #[test]
+    fn a_finished_run_held_elsewhere_counts_only_for_range_chunks() {
+        for (mode, refused) in [("keyset", false), ("chunked", true)] {
+            let s = store();
+            s.set_resume_run_id(&resumable(mode, LOOPBACK, LANDING), RUN)
+                .unwrap();
+            ledgered(&s, RUN, LOOPBACK, LANDING, 1);
+            s.finish_run(RUN, "success", "2026-01-01T03:00:00+00:00")
+                .unwrap();
+            let claimed = s.claim(resumable(mode, LOCALHOST, LANDING));
+            assert_eq!(claimed.is_err(), refused, "{mode}");
+        }
+    }
+
+    /// An interrupted run that delivers elsewhere, or whose destination is not known, stops nobody of another source.
     #[test]
     fn neighbour_an_interrupted_run_of_another_source_is_not_refused() {
         for (scope, destination) in [
-            (LOOPBACK, LANDING),
+            (LOOPBACK, "s3://bucket/elsewhere"),
+            (LOOPBACK, ""),
             ("postgres://corp:5432", "s3://bucket/elsewhere"),
             ("postgres://u:p;pwd=***", "s3://bucket/elsewhere"),
             ("mysql://u:p;pwd=***", ""),

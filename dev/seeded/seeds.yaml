@@ -12337,6 +12337,34 @@ seeds:
         cells:
           - "lib:progress_under_the_superseded_key_is_refused_then_accepted"
 
+  - name: interrupted-run-under-another-host-unseen
+    class: "an interrupted run held under another spelling of its server (`127.0.0.1` for `localhost`) stops nobody, so the next run reads the whole table again beside the parts already delivered, at exit 0"
+    history: "2026-12-27 - walked with the built binary of main c4de2e6c: 50 or 60 rows for 40 keys on all five engines, range chunks, keyset and MongoDB `resume: true`"
+    scope: source
+    switch: interrupted-run-under-another-host-unseen
+    engines:
+      postgres:
+        cells: [an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out_postgres]
+      mysql:
+        cells: [an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out_mysql]
+      mssql:
+        cells: [an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out_mssql]
+      oracle:
+        cells: [an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out_oracle]
+      mongo:
+        cells: [an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out_mongo]
+
+  - name: accept-moves-a-live-run
+    class: "`rivet state accept` takes the run lease of the source the config names and not of the source it moves the progress from, so it hands the unfinished run of a live process to the next run"
+    history: "2026-12-27 - found by reading `accept_state` while an interrupted run held elsewhere became movable"
+    scope: state
+    switch: accept-moves-a-live-run
+    engines:
+      sqlite-state:
+        cells: [pg_an_accept_under_another_host_spelling_leaves_the_live_run]
+      postgres-state:
+        cells: [pg_state_an_accept_under_another_host_spelling_leaves_the_live_run]
+
   - name: prefix-verdict-keyed-by-export
     class: "the prefix verdict reads the run history of its export by name alone, so another source's unfinished or failed run under the same export name makes this source's complete prefix read as partial: `--resume` exports again beside the complete parts (exit 0) where it must refuse (exit 5, RIVET_DEST_ALREADY_COMPLETE)"
     history: "2026-12-10 - pull request 1463, taken over 2026-12-25: with the built binary of main c72aaf02 the complete export held 20 rows for 10 keys on every engine"
@@ -12600,3 +12628,20 @@ seeds:
         na: 'an earlier rivet stored the right type: the server sends the precision and scale with a wrapped query too'
       mongo:
         na: 'partition_by and --split are refused for a MongoDB source'
+
+  - name: mongo-session-ends-before-its-cursors-close
+    class: "a connection ends while its driver still closes a server-side resource: the resource stays open at the source, and the driver may panic at exit"
+    history: "2026-12-27 - `doctor` and `check` on MongoDB CDC printed a panic of the driver in 1 to 8 of 60 calls and left a cursor open at the server in about half of them; found beside PR 1975"
+    scope: source
+    switch: mongo-session-ends-before-its-cursors-close
+    engines:
+      postgres:
+        na: 'a cursor belongs to its connection: the server frees it when the connection ends'
+      mysql:
+        na: 'a cursor belongs to its connection: the server frees it when the connection ends'
+      mssql:
+        na: 'a cursor belongs to its connection: the server frees it when the connection ends'
+      oracle:
+        na: 'a cursor belongs to its connection: the server frees it when the connection ends'
+      mongo:
+        cells: ["lib:a_dropped_session_closes_every_cursor_it_opened", "lib:a_dropped_change_stream_closes_its_cursor"]

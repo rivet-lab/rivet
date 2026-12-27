@@ -10,6 +10,7 @@ use crate::pipeline::chunked;
 use crate::pipeline::format_bytes;
 use crate::pipeline::incarnation;
 use crate::pipeline::lost_state;
+use crate::pipeline::partition_expand;
 use crate::pipeline::planning;
 use crate::pipeline::refilled;
 use crate::pipeline::renamed;
@@ -444,6 +445,9 @@ pub fn accept_state(
         _ => None,
     };
     if let Some(parent) = partitioned.filter(|e| e.mode != crate::config::ExportMode::Full) {
+        if move_partitions(engines, &config, &parent, export_name, config_path, params)? > 0 {
+            return Ok(());
+        }
         crate::rivet_bail!(
             crate::error::codes::STATE_ACCEPT_PARTITIONED,
             "export '{export_name}': `state accept` keeps the progress of one export, and the progress of '{}' is held per partition, so nothing was changed.\n  Hint: `rivet state reset -c {config_path} --export {}` starts every partition over with a full pass.",
@@ -455,17 +459,7 @@ pub fn accept_state(
     if export.mode == crate::config::ExportMode::Cdc {
         return accept_captured_tables(engines, &config, export, config_path);
     }
-    let source = config.source.try_state_key().map_err(|e| {
-        crate::error::recoded(
-            &e,
-            crate::error::codes::CONFIG_SOURCE_CONNECTION_INVALID,
-            format!(
-                "export '{export_name}': `state accept` re-binds the progress this config's source \
-             holds and no other source's, and the source did not resolve — nothing was \
-             changed.\n  {e:#}"
-            ),
-        )
-    })?;
+    let source = source_to_accept_on(&config, export_name)?;
     let config_dir = std::path::Path::new(config_path).parent();
     let config_dir = config_dir.unwrap_or_else(|| std::path::Path::new("."));
     let plan = planning::build_plan_coded(engines, &config, export, config_dir, params)?;
@@ -482,6 +476,11 @@ pub fn accept_state(
     {
         return journal_acceptance(&state, export_name, message);
     }
+    let from = state.source_to_move_from(&key)?;
+    let _held_elsewhere = from
+        .filter(|_| seeded!("accept-moves-a-live-run", false, true))
+        .map(|from| chunked::claim_export_progress(&state, export_name, &from, "move its progress"))
+        .transpose()?;
     let kept = match state.accept(&key)? {
         crate::state::Accepted::NoProgress => {
             println!(
@@ -513,15 +512,84 @@ pub fn accept_state(
             }
             refilled::accept_the_newest_row(&state, &plan, &key, engines)?
         }
-        crate::state::Accepted::Rekeyed { held, from } => Some(format!(
-            "stored progress ({held}) held on source `{}` is moved onto source `{source}` by `rivet state accept`",
-            crate::state::shown_source(&from)
-        )),
+        crate::state::Accepted::Rekeyed { held, from } => Some(moved_onto(&held, &from, &source)),
     };
     match kept {
         Some(message) => journal_acceptance(&state, export_name, message),
         None => Ok(()),
     }
+}
+
+/// The source key `rivet state accept` re-binds progress to, refused when the config's source does not resolve.
+fn source_to_accept_on(config: &Config, export_name: &str) -> Result<String> {
+    config.source.try_state_key().map_err(|e| {
+        crate::error::recoded(
+            &e,
+            crate::error::codes::CONFIG_SOURCE_CONNECTION_INVALID,
+            format!(
+                "export '{export_name}': `state accept` re-binds the progress this config's source \
+             holds and no other source's, and the source did not resolve — nothing was \
+             changed.\n  {e:#}"
+            ),
+        )
+    })
+}
+
+/// Move onto the config's source the progress that the partitions of `parent` (or the one named `export_name`) hold on another spelling of it; how many were moved.
+fn move_partitions(
+    engines: crate::source::engine_interface::Engines,
+    config: &Config,
+    parent: &crate::config::ExportConfig,
+    export_name: &str,
+    config_path: &str,
+    params: Option<&std::collections::BTreeMap<String, String>>,
+) -> Result<usize> {
+    let state = StateStore::open(config_path)?;
+    let source = source_to_accept_on(config, export_name)?;
+    let config_dir = std::path::Path::new(config_path).parent();
+    let config_dir = config_dir.unwrap_or_else(|| std::path::Path::new("."));
+    let held = state.export_names_held_elsewhere(&source)?;
+    let asked = |name: &&String| export_name == parent.name || name.as_str() == export_name;
+    let children = held
+        .iter()
+        .filter(asked)
+        .filter(|name| belongs_to(config, name, &parent.name))
+        .filter_map(|name| partition_expand::child_named(parent, name));
+    let mut moved = 0;
+    for child in children {
+        let plan = planning::build_plan_coded(engines, config, &child, config_dir, params)?;
+        let key = plan.progress_key();
+        let Some(from) = state.source_to_move_from(&key)? else {
+            continue;
+        };
+        let done = (moved > 0).then(|| {
+            format!("The progress of {moved} partition(s) of '{}' was already moved; this command moves the rest once the run ends.", parent.name)
+        });
+        let claim = |source: &str| {
+            let what = "move its progress";
+            chunked::claim_export_progress_saying(
+                &state,
+                &child.name,
+                source,
+                what,
+                done.as_deref(),
+            )
+        };
+        let _held = (claim(&source)?, claim(&from)?);
+        if let crate::state::Accepted::Rekeyed { held, from } = state.accept(&key)? {
+            journal_acceptance(&state, &child.name, moved_onto(&held, &from, &source))?;
+            moved += 1;
+        }
+    }
+    Ok(moved)
+}
+
+/// What the journal says of progress `held` that `rivet state accept` moved between two sources.
+fn moved_onto(held: &str, from: &str, source: &str) -> String {
+    format!(
+        "stored progress ({held}) held on source `{}` is moved onto source `{source}` by `rivet state accept`",
+        crate::state::shown_source(from)
+    )
 }
 
 /// Keep a CDC stream whose captured name now stands for another table; its log position is not touched.
@@ -698,10 +766,7 @@ pub fn show_metrics(
 /// Whether `name` is a declared export, or a name rivet synthesizes from one.
 fn export_is_declared(config: &Config, name: &str) -> bool {
     let leg_parent = crate::manifest::snapshot_family(name);
-    let unit_giant = name
-        .rsplit_once('#')
-        .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        .map(|(giant, _)| giant);
+    let unit_giant = crate::state::split_giant(name);
     config
         .exports
         .iter()
@@ -2104,6 +2169,62 @@ exports:
             );
         }
         assert_eq!(held_names(&state), ["a__2026-01-01"]);
+    }
+
+    /// Progress the partitions hold under another spelling of the server is moved by accept: all of them for the export, one for a partition, none beside a live run of it.
+    #[test]
+    fn accept_moves_the_partitions_held_under_another_spelling_of_the_server() {
+        const DAY: &str = "a__2026-01-01";
+        const NULL: &str = "a__null";
+        const OTHER: &str = "ab__2026-01-01";
+        const LOOPBACK: &str = "postgres://127.0.0.1:5432/testdb";
+        const LOCALHOST: &str = "postgres://localhost:5432/testdb";
+        for (asked, moved) in [("a", vec![DAY, NULL]), (NULL, vec![NULL])] {
+            let (dir, config_path, state) = partition_setup(&[]);
+            let config = Config::load(&config_path).unwrap();
+            for name in [DAY, NULL, OTHER] {
+                let Some(Owner::PartitionChild(parent)) = owner_of(&config, name) else {
+                    panic!("{name} is a partition");
+                };
+                let child = partition_expand::child_named(&parent, name).unwrap();
+                let engines = crate::pipeline::TEST_ENGINES;
+                let plan =
+                    planning::build_plan_coded(engines, &config, &child, dir.path(), None).unwrap();
+                let key = crate::state::ProgressKey {
+                    source: LOOPBACK.into(),
+                    ..plan.progress_key()
+                };
+                state.update_with_column(&key, "7").unwrap();
+            }
+            let accept = || accept_state(crate::pipeline::TEST_ENGINES, &config_path, asked, None);
+            let run = state
+                .try_load_lease(&chunked::run_lease_key(NULL, LOOPBACK))
+                .unwrap()
+                .expect("a live run");
+            let stopped = accept().unwrap_err();
+            assert_eq!(
+                crate::error::error_code(&stopped),
+                Some("RIVET_STATE_RUN_IN_PROGRESS")
+            );
+            let said = format!("{stopped:#}");
+            assert_eq!(said.contains("already moved"), asked == "a", "{said}");
+            assert_eq!(said.contains("1 partition(s) of 'a'"), asked == "a");
+            drop(run);
+            accept().unwrap();
+            for name in [DAY, NULL, OTHER] {
+                let here = state.get(name, LOCALHOST).unwrap().last_cursor_value;
+                assert_eq!(here.is_some(), moved.contains(&name), "{asked}: {name}");
+            }
+            let journal = state.recent_journals(NULL, 1).unwrap();
+            let kept = journal.first().and_then(acceptance).unwrap_or_default();
+            let way = format!("held on source `{LOOPBACK}` is moved onto source `{LOCALHOST}`");
+            assert!(kept.contains(&way), "{kept}");
+            let again = accept().unwrap_err();
+            assert_eq!(
+                crate::error::error_code(&again),
+                Some("RIVET_STATE_ACCEPT_PARTITIONED")
+            );
+        }
     }
 
     /// A config with one incremental export `orders` whose filter is `filter`, a cdc export and `source`.

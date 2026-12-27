@@ -75,7 +75,7 @@ pub mod source {
         pub mod value {
             pub use crate::source::cdc::value::{
                 CellFix, CellRefusal, CellRules, FixOf, FixRefusal, RivetValue, WireLabels,
-                build_column, cells_checksum, is_buildable, is_text, iso_nanos_zone,
+                build_column, cells_checksum, flag_bool, is_buildable, is_text, iso_nanos_zone,
                 prints_stamp_text, stamp_iso_nanos, stamp_text, utf8_cell,
             };
         }
@@ -132,9 +132,6 @@ pub mod source {
         pub mod samples {
             pub use crate::source::keyset_key::samples::{mapping_of, rivet_type_samples};
         }
-    }
-    pub mod mysql_wire {
-        pub use crate::source::mysql_wire::{flag_bool, zero_date_counts, zero_date_warning};
     }
     pub mod partition_bucket {
         pub use crate::source::partition_bucket::{bucket_of, range_index};

@@ -7958,6 +7958,18 @@ define_scenarios! {
             stem: "partition_reset_respelled",
         }),
     };
+    TransitionPartitionAcceptRespelled => {
+        matrix: ModeTransition,
+        id: "partition_accept_respelled",
+        what: "PR8a — partitions whose cursors, or whose killed range run, are held under another address of the server stop the run with RIVET_STATE_CURSOR_SOURCE_RESPELLED; `rivet state accept` of the parent moves them and the next run delivers every row once",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_accept_respelled",
+            stem: "partition_accept_respelled",
+        }),
+    };
     TransitionPartitionResetCrossSource => {
         matrix: ModeTransition,
         id: "partition_reset_cross_source",
@@ -9504,6 +9516,14 @@ define_scenarios! {
         what: "RIVET_STATE_CURSOR_SOURCE_RESPELLED: an incremental export (MongoDB: a `resume: true` export) that ran once against `127.0.0.1`, then the same server spelled `localhost` and three new source rows; `state accept` moves the progress and the run continues, `state accept` then `state reset` over an emptied destination and a destination of its own deliver the source whole, `state reset` and `state reset-chunks` leave the refusal",
         codes: &[codes::STATE_CURSOR_SOURCE_RESPELLED],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out", stem: "an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out" }),
+    };
+    SabotageRefusalStateInterruptedRunRespelled => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_interrupted_run_respelled",
+        what: "RIVET_STATE_CURSOR_SOURCE_RESPELLED: a checkpointed range-chunk run and a keyset run (MongoDB: a `resume: true` export) killed against `127.0.0.1`, then the same server under another address; `state accept` moves the run and the next one finishes it, `state accept` then `state reset` over an emptied destination and a destination of its own deliver the source whole, `state reset` and `state reset-chunks` leave the refusal",
+        codes: &[codes::STATE_CURSOR_SOURCE_RESPELLED],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out", stem: "an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out" }),
     };
     SabotageRefusalStateExportRenamed => {
         matrix: Sabotage,

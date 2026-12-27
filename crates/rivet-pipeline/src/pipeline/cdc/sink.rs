@@ -22,6 +22,7 @@ use crate::pipeline::commit::{PartRecord, write_part_file};
 use crate::pipeline::manifest_writer::{
     Commit, is_unmarked_stop, write_manifest, write_manifest_as,
 };
+use crate::pipeline::nulled_dates::zero_date_warning;
 use crate::source::cdc::identity::table_matches;
 use crate::source::cdc::tx_buffer::{TxTerms, check_tx_buffer_caps};
 use crate::source::cdc::value::{self, RivetValue};
@@ -394,7 +395,7 @@ impl OpenPart {
 }
 
 /// Warns once per column with the count of zero dates `parts` hold as NULL.
-fn warn_of_nulled_dates(parts: &[ClosedPart]) {
+fn warn_of_nulled_dates(engine: SourceType, parts: &[ClosedPart]) {
     let mut nulled = std::collections::BTreeMap::<&str, u64>::new();
     for (name, n) in parts.iter().flat_map(|p| &p.held.nulled) {
         let held = nulled.entry(name).or_insert(0);
@@ -402,7 +403,7 @@ fn warn_of_nulled_dates(parts: &[ClosedPart]) {
     }
     for (name, n) in nulled {
         if seeded!("mysql-zero-date-null-without-warn", false, true) {
-            log::warn!("{}", crate::source::mysql_wire::zero_date_warning(name, n));
+            log::warn!("{}", zero_date_warning(engine, name, n));
         }
     }
 }
@@ -774,9 +775,15 @@ impl TableSink<'_> {
     }
 
     /// Encode what is still buffered and upload every part the table has on local disk, stopping at the first failure.
-    fn land(&mut self, cells: &value::CellRules, format: FormatType, token: &str) -> FlushedParts {
+    fn land(
+        &mut self,
+        engine: SourceType,
+        cells: &value::CellRules,
+        format: FormatType,
+        token: &str,
+    ) -> FlushedParts {
         let mut landed = Vec::new();
-        let outcome = self.land_into(&mut landed, cells, format, token);
+        let outcome = self.land_into(&mut landed, engine, cells, format, token);
         (landed, outcome)
     }
 
@@ -784,6 +791,7 @@ impl TableSink<'_> {
     fn land_into(
         &mut self,
         landed: &mut Vec<FlushedPart>,
+        engine: SourceType,
         cells: &value::CellRules,
         format: FormatType,
         run_token: &str,
@@ -798,7 +806,7 @@ impl TableSink<'_> {
             );
         }
         let closed = std::mem::take(&mut self.closed);
-        warn_of_nulled_dates(&closed);
+        warn_of_nulled_dates(engine, &closed);
         for (k, ClosedPart { tmp, held }) in closed.into_iter().enumerate() {
             let file_name = format!(
                 "cdc-{run_token}-{:06}.{}",
@@ -1024,10 +1032,10 @@ fn roll_all(sinks: &mut [TableSink<'_>], run: &SinkRun<'_>, drain: &mut Drain<'_
             .iter_mut()
             .map(|s| std::sync::Mutex::new(&mut **s))
             .collect();
-        let (cells, format, run_token) = (run.cells, run.format, run.run_token);
+        let (engine, cells, format, run_token) = (run.engine, run.cells, run.format, run.run_token);
         crate::workers::run_each(&view, |s| {
             let mut sink = s.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            Ok(sink.land(cells, format, run_token))
+            Ok(sink.land(engine, cells, format, run_token))
         })
     };
     let mut first_err = None;
@@ -2968,10 +2976,7 @@ mod tests {
                 "zd_nulled_col",
                 vec![zero(), real(), zero(), RivetValue::Null]
             ),
-            vec![crate::source::mysql_wire::zero_date_warning(
-                "zd_nulled_col",
-                2
-            )]
+            vec!["column `zd_nulled_col`: 2 MySQL zero or partial date value(s) written as NULL"]
         );
         assert_eq!(
             run("zd_clean_col", vec![real(), RivetValue::Null, real()]),

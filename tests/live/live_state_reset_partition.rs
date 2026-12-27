@@ -486,6 +486,52 @@ fn partition_reset_respelled(kind: SourceType) {
     assert_eq!(delivered(dest.path()), (vec![1, 2, 3, 4, 5, 6], 6));
 }
 
+/// Partitions held under another address of the server (cursors, and a killed range run) stop the run until `state accept` of the export moves them; the next run then delivers each row of those partitions once.
+fn partition_accept_respelled(kind: SourceType) {
+    let engine = sql(kind);
+    engine.alive();
+    let checkpoint = [
+        "chunk_column: id",
+        "chunk_size: 1",
+        "chunk_checkpoint: true",
+    ];
+    for (mode, lines, killed) in [
+        ("incremental", &[][..], false),
+        ("chunked", &checkpoint, true),
+    ] {
+        let (table, _guard) = three_days(engine);
+        let dest = tempfile::tempdir().unwrap();
+        let rig = partitioned_with(engine, &table, mode, lines, dest.path());
+        if killed {
+            let stopped = rig.run_with_env("RIVET_TEST_PANIC_AT", "after_chunk_complete:0");
+            assert!(!stopped.status.success(), "fixture: the run was killed");
+        } else {
+            rig.run_ok();
+        }
+        let held: std::collections::BTreeSet<PathBuf> = files_under(dest.path())
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "parquet"))
+            .map(|p| p.parent().expect("a partition directory").to_path_buf())
+            .collect();
+        assert_eq!(held.len(), if killed { 1 } else { 3 }, "fixture: {held:?}");
+        let (_forward, url) = respelled_source(engine.url());
+        let rig = rig.source_url(&url);
+        let refused = text_of(&rig.run());
+        assert!(
+            refused.contains("[RIVET_STATE_CURSOR_SOURCE_RESPELLED]"),
+            "{mode}: {refused}"
+        );
+        let out = rig.cli(&["state", "accept", "--export", rig.export_name()]);
+        assert!(out.status.success(), "{mode}: {}", text_of(&out));
+        rig.run_ok();
+        assert_eq!(delivered(dest.path()).0, [1, 2, 3, 4, 5, 6], "{mode}");
+        for partition in &held {
+            let (ids, rows) = delivered(partition);
+            assert_eq!((ids.len(), rows), (2, 2), "{mode}: {partition:?}");
+        }
+    }
+}
+
 /// A reset takes the partitions of this source and leaves the same-named export's partition of another source as it was.
 fn partition_reset_cross_source(kind: SourceType) {
     let engine = sql(kind);
@@ -1068,6 +1114,35 @@ fn partition_reset_respelled_mssql() {
 fn partition_reset_respelled_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     partition_reset_respelled(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn partition_accept_respelled_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    partition_accept_respelled(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn partition_accept_respelled_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    partition_accept_respelled(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn partition_accept_respelled_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    partition_accept_respelled(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn partition_accept_respelled_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    partition_accept_respelled(SourceType::Oracle)
 }
 
 #[test]
