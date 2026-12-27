@@ -36,11 +36,13 @@ pub mod config {
     }
     pub mod dial {
         pub use crate::config::dial::{
-            TlsRequiredError, describe_connect_error, describe_connect_met, driver_runtime,
-            require_tls_or_loopback, require_url_has_host,
+            TlsRequiredError, driver_runtime, require_tls_or_loopback, require_url_has_host,
+            source_dial_failed,
         };
         pub mod postgres {
-            pub use crate::config::dial::postgres::{connect_client, connect_client_noticing};
+            pub use crate::config::dial::postgres::{
+                connect_client, connect_client_noticing, connect_state,
+            };
         }
     }
     pub mod load {

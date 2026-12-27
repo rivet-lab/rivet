@@ -810,7 +810,7 @@ fn a_denied_connect_under_the_policy_carries_the_connect_hint_in_every_batch_mod
                 "{mode} {cmd}: a wrong password fails"
             );
             assert!(
-                err.contains("Verify the user/password"),
+                err.contains("verify the user/password"),
                 "{mode} {cmd}: the denied connect carries its hint:\n{err}"
             );
         }

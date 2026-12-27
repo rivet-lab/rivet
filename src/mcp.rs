@@ -443,14 +443,14 @@ fn pg_top_queries_by_io(url: &str) -> anyhow::Result<String> {
 
 // ─── MySQL tools ───────────────────────────────────────────────────────────
 
-fn mysql_pool(url: &str) -> anyhow::Result<mysql::Pool> {
+fn mysql_session(url: &str) -> anyhow::Result<mysql::PooledConn> {
     // Route through the shared TLS-aware seam so `sslmode` from the URL enables
     // `ssl_opts` (previously the MCP pool built Opts with no TLS — CWE-319) and
     // remote plaintext is refused before any dial. The seam pins lean pool opts
     // (no eager pre-connection) for these short-lived diagnostics calls.
     // The driver refuses unknown URL parameters, so `sslmode` is read here and stripped before it parses.
     let (url, tls) = crate::source::url_tls(url);
-    crate::source::mysql::connect_pool(&url, tls.as_ref())
+    crate::source::mysql::connect_session(&url, tls.as_ref())
 }
 
 fn mysql_rows_to_table(rows: &[Vec<String>], headers: &[String]) -> String {
@@ -462,8 +462,7 @@ fn mysql_rows_to_table(rows: &[Vec<String>], headers: &[String]) -> String {
 
 fn mysql_processlist(url: &str) -> anyhow::Result<String> {
     use mysql::prelude::*;
-    let pool = mysql_pool(url)?;
-    let mut conn = pool.get_conn().or_code(&codes::SOURCE_CONNECT_FAILED)?;
+    let mut conn = mysql_session(url)?;
     let mut result = conn
         .exec_iter("SHOW PROCESSLIST", ())
         .or_code(&codes::SOURCE_QUERY_FAILED)?;
@@ -502,8 +501,7 @@ fn mysql_processlist(url: &str) -> anyhow::Result<String> {
 
 fn mysql_key_metrics(url: &str) -> anyhow::Result<String> {
     use mysql::prelude::*;
-    let pool = mysql_pool(url)?;
-    let mut conn = pool.get_conn().or_code(&codes::SOURCE_CONNECT_FAILED)?;
+    let mut conn = mysql_session(url)?;
     let metrics = [
         "Innodb_log_waits",
         "Innodb_row_lock_waits",
@@ -520,11 +518,7 @@ fn mysql_key_metrics(url: &str) -> anyhow::Result<String> {
         .map(|m| format!("'{m}'"))
         .collect::<Vec<_>>()
         .join(",");
-    let sql = format!(
-        "SELECT variable_name, variable_value \
-         FROM information_schema.global_status \
-         WHERE variable_name IN ({in_clause})"
-    );
+    let sql = format!("SHOW GLOBAL STATUS WHERE Variable_name IN ({in_clause})");
     let rows: Vec<(String, String)> = conn.query(sql).or_code(&codes::SOURCE_QUERY_FAILED)?;
     if rows.is_empty() {
         return Ok("(no metrics returned)".into());
@@ -564,8 +558,7 @@ fn mysql_table_stats_sql(schema: Option<&str>) -> &'static str {
 
 fn mysql_table_stats(url: &str, schema: Option<&str>) -> anyhow::Result<String> {
     use mysql::prelude::*;
-    let pool = mysql_pool(url)?;
-    let mut conn = pool.get_conn().or_code(&codes::SOURCE_CONNECT_FAILED)?;
+    let mut conn = mysql_session(url)?;
     let sql = mysql_table_stats_sql(schema);
     let mut result = match schema {
         Some(s) => conn
@@ -609,6 +602,7 @@ fn mysql_table_stats(url: &str, schema: Option<&str>) -> anyhow::Result<String> 
 
 // ─── pgBouncer tools ───────────────────────────────────────────────────────
 
+/// The rows the admin console of pgBouncer answers to `sql`; the console speaks the simple query protocol only.
 fn pgbouncer_query(sql: &str) -> anyhow::Result<String> {
     let admin_url = crate::host_env::EnvVar::PgbouncerAdminUrl
         .var()
@@ -623,10 +617,32 @@ fn pgbouncer_query(sql: &str) -> anyhow::Result<String> {
             )
         })?;
     let mut client = pg_connect(&admin_url)?;
-    let rows = client
-        .query(sql, &[])
+    let answer = client
+        .simple_query(sql)
         .or_code(&codes::SOURCE_QUERY_FAILED)?;
-    Ok(pg_rows_to_table(&rows))
+    let rows: Vec<_> = answer
+        .iter()
+        .filter_map(|message| {
+            if let postgres::SimpleQueryMessage::Row(row) = message {
+                Some(row)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let Some(first) = rows.first() else {
+        return Ok("(no rows)".into());
+    };
+    let headers: Vec<&str> = first.columns().iter().map(|c| c.name()).collect();
+    let data: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| {
+            (0..headers.len())
+                .map(|i| row.get(i).unwrap_or("NULL").to_string())
+                .collect()
+        })
+        .collect();
+    Ok(ascii_table(&headers, &data))
 }
 
 // ─── ASCII table formatter ─────────────────────────────────────────────────
@@ -760,10 +776,10 @@ mod tests {
         assert!(!sql.contains('?'), "fallback takes no bind params: {sql}");
     }
 
-    /// The MCP MySQL pool must strip `sslmode` before the driver parses the URL, so the dial is what fails.
+    /// The MCP MySQL session must strip `sslmode` before the driver parses the URL, so the dial is what fails.
     #[test]
     fn mcp_mysql_url_with_sslmode_reaches_the_dial() {
-        let err = mysql_pool("mysql://u:p@127.0.0.1:1/d?sslmode=require")
+        let err = mysql_session("mysql://u:p@127.0.0.1:1/d?sslmode=require")
             .expect_err("nothing listens on 127.0.0.1:1");
         let shown = format!("{err:#}");
         assert!(

@@ -9,6 +9,7 @@
 
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_cdc_schema_drift::accepts_what_no_log_tells;
 use rivet::config::SourceType;
 
 const ROWS: i64 = 40;
@@ -1206,9 +1207,11 @@ fn two_full_runs(rig: Rig, N: i64, after_ms: u64) {
 }
 
 /// 2026-10-14 sweep P6: a run into a bucket that does not exist is refused RIVET_DEST_CONTAINER_NOT_FOUND, naming the bucket.
-fn run_into_a_missing_bucket(rig: Rig, bucket: &str, envs: &[(&str, &str)]) {
+fn run_into_a_missing_bucket(rig: &Rig, bucket: &str, batch: bool, envs: &[(&str, &str)]) {
+    let absent = Refused::by_code("RIVET_DEST_CONTAINER_NOT_FOUND", 1);
+    rig.refused_before_the_run(batch, envs, absent);
     let out = rig.cli_env(&["run"], envs);
-    assert_refused(&out, Refused::by_code("RIVET_DEST_CONTAINER_NOT_FOUND", 1));
+    assert_refused(&out, absent);
     assert!(
         text(&out).contains(bucket),
         "the refusal names the missing bucket `{bucket}`\n{}",
@@ -2398,9 +2401,10 @@ fn check_passes(rig: &Rig) {
     }
 }
 
-/// A change stream over a state it cannot write, and one over a prefix that holds a batch export's manifest: check, doctor and run give one refusal.
+/// A change stream over a state it cannot write, one over a prefix that holds a batch export's manifest, and a stream or an export into a bucket that does not exist: every command gives one refusal.
 fn a_stream_with_no_place_to_store_is_refused_by_every_command(kind: SourceType) {
-    needs_stream::<()>(kind);
+    let minio = needs_source_and_stream::<Minio>(kind);
+    a_missing_bucket_is_refused(kind, &minio.url());
     let s = stream_with_column(kind, "oc_streamplace", None, |r| r);
     s.rig.run_ok();
     let locked = s.rig.read_only(Local::State);
@@ -2432,6 +2436,33 @@ fn a_partition_token_without_partition_by_is_refused_by_every_command(kind: Sour
         true,
         Refused::by_code("RIVET_PLAN_PARTITION_TOKEN_UNEXPANDED", 1),
     );
+}
+
+/// A change stream or an export into a bucket that does not exist: check, doctor, plan and run give one refusal, and check only warns about a store that refuses the credentials.
+fn a_missing_bucket_is_refused(kind: SourceType, store: &str) {
+    a_stream_into_a_missing_bucket_is_refused(kind, store);
+    let bucket = unique_name("oc-nobucket").replace('_', "-");
+    let (rig, _, _guard) = full_rig(kind, "oc_nobucket", 3);
+    let rig = rig.dest_s3(&bucket, "p", store);
+    run_into_a_missing_bucket(&rig, &bucket, true, MINIO_ENV);
+    let denied = [MINIO_ENV[0], ("RIVET_TEST_MINIO_SK", "wrong")];
+    let checked = rig.cli_env(&["check"], &denied);
+    let said = text(&checked);
+    assert!(
+        checked.status.success() && said.contains("the destination could not be checked: "),
+        "{said}"
+    );
+}
+
+/// A change stream with a change to read, moved into a bucket that does not exist: check, doctor and run give one refusal and the checkpoint stays.
+fn a_stream_into_a_missing_bucket_is_refused(kind: SourceType, store: &str) {
+    let bucket = unique_name("oc-nobucket").replace('_', "-");
+    let mut s = stream_with_column(kind, "oc_nobucketcdc", None, |r| r);
+    s.rig.run_ok();
+    s.insert(1);
+    s.settle();
+    let rig = s.rig.dest_s3(&bucket, "p", store);
+    run_into_a_missing_bucket(&rig, &bucket, false, MINIO_ENV);
 }
 
 /// A change stream whose login lacks a right to read the log: check, doctor and run give one refusal, and pass once it is granted.
@@ -2782,6 +2813,7 @@ impl Drop for PgCdcTable {
 
 const PLAN_UNREADABLE: Refused = Refused::by_code("RIVET_PLAN_SOURCE_UNREADABLE", 1);
 const TABLE_NOT_FOUND: Refused = Refused::by_code("RIVET_SOURCE_TABLE_NOT_FOUND", 1);
+const COLLECTION_NOT_FOUND: Refused = Refused::by_code("RIVET_SOURCE_COLLECTION_NOT_FOUND", 1);
 
 /// RESULTS 10: `plan` over a table that does not exist is refused as `RIVET_SOURCE_TABLE_NOT_FOUND` by the planning `run` executes, and seals no artifact.
 fn plan_on_a_missing_table(engine: SqlEngine) {
@@ -4598,7 +4630,10 @@ fn plan_refuses_a_table_that_does_not_exist(kind: SourceType) {
         }
         LiveSource::Mongo => {
             let (url, _m, _guard) = mongo_db("oc_plan", 1);
-            plan_refused_and_unsealed(Rig::mongo_batch("absent").source_url(&url), PLAN_UNREADABLE);
+            plan_refused_and_unsealed(
+                Rig::mongo_batch("absent").source_url(&url),
+                COLLECTION_NOT_FOUND,
+            );
         }
     }
 }
@@ -4850,7 +4885,11 @@ fn moves_the_files_only<'a>(still: Refused<'a>) -> Remedy<'a> {
 }
 
 /// `b` dropped and `c` added between a write and the run that reads it: refused by code on every run, and adding `b` back delivers each value under the name it was written by.
-fn a_replaced_column_is_refused_until_put_back(mut s: CdcScenario, exec: impl Fn(&str)) {
+fn a_replaced_column_is_refused_until_put_back(
+    mut s: CdcScenario,
+    exec: impl Fn(&str),
+    taken: &dyn Fn(&mut Rig),
+) {
     let pair = |id: &str, cell: &str| (id.to_string(), cell.to_string());
     let t = s.table.clone();
     s.rig.run_ok();
@@ -4869,7 +4908,10 @@ fn a_replaced_column_is_refused_until_put_back(mut s: CdcScenario, exec: impl Fn
             Remedy::new(
                 "add `b` back to the table with the type it had",
                 Then::DeliversTheSource,
-                |_| exec(&format!("ALTER TABLE {t} ADD COLUMN b VARCHAR(16)")),
+                |r| {
+                    exec(&format!("ALTER TABLE {t} ADD COLUMN b VARCHAR(16)"));
+                    taken(r);
+                },
             ),
         ],
     );
@@ -4902,10 +4944,12 @@ fn a_cdc_column_replaced_after_the_write_never_takes_its_value(kind: SourceType)
                     .and_then(|mut c| c.batch_execute(q))
                     .expect(q)
             },
+            &accepts_what_no_log_tells,
         ),
         LiveSource::Sql(SqlEngine::Mysql) => a_replaced_column_is_refused_until_put_back(
             CdcScenario::mysql_with("oc_repl", COLS, |r, _| r),
             |q| mysql::prelude::Queryable::query_drop(&mut cdc_conn(), q).expect(q),
+            &|_| {},
         ),
         LiveSource::Sql(SqlEngine::Mssql) => {
             let mut s = CdcScenario::mssql("oc_repl", COLS);
@@ -5492,7 +5536,7 @@ fn a_run_into_a_missing_bucket_is_refused_by_code_s3() {
     let bucket = unique_name("oc-runnobucket").replace('_', "-");
     let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_runnobucket", 3);
     let rig = Rig::pg_batch(&table).dest_s3(&bucket, "p", &minio.url());
-    run_into_a_missing_bucket(rig, &bucket, MINIO_ENV);
+    run_into_a_missing_bucket(&rig, &bucket, true, MINIO_ENV);
 }
 
 #[test]
@@ -5502,7 +5546,7 @@ fn a_run_into_a_missing_bucket_is_refused_by_code_gcs() {
     let bucket = unique_name("oc_runnobucket");
     let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_runnobucket", 3);
     let rig = Rig::pg_batch(&table).dest_gcs(&bucket, "p", &gcs.url());
-    run_into_a_missing_bucket(rig, &bucket, &[]);
+    run_into_a_missing_bucket(&rig, &bucket, true, &[]);
 }
 
 #[test]
@@ -5512,7 +5556,12 @@ fn a_run_into_a_missing_bucket_is_refused_by_code_azure() {
     let bucket = unique_name("oc-runnobucket").replace('_', "-");
     let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_runnobucket", 3);
     let rig = Rig::pg_batch(&table).dest_azure(&bucket, "p");
-    run_into_a_missing_bucket(rig, &bucket, &[("RIVET_TEST_AZURITE_KEY", AZURITE_KEY)]);
+    run_into_a_missing_bucket(
+        &rig,
+        &bucket,
+        true,
+        &[("RIVET_TEST_AZURITE_KEY", AZURITE_KEY)],
+    );
 }
 
 #[test]

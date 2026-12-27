@@ -11,6 +11,7 @@ use crate::load::missing_tables::{
 };
 use crate::load::partition_budget::{budgeted_uris, partition_budget_ok, partition_label};
 use crate::load::pin::{late_runs_stop, pin_plan_to_its_run};
+use crate::load::renamed::{self, Renames};
 use crate::load::result::{TableDone, Work};
 use crate::load::staging::{
     StagedCleanup, bucket_writers, maybe_gc_orphans, writers_at_record, writers_before_fetch,
@@ -385,7 +386,7 @@ fn append_of<'a>(
     uris: &'a [String],
     pk: &'a [String],
     expected_delta: u64,
-    ownership: load::Ownership,
+    inputs: &'a LoadInputs,
 ) -> load::Append<'a> {
     load::Append {
         loader,
@@ -394,8 +395,9 @@ fn append_of<'a>(
         uris,
         pk,
         expected_delta: Some(expected_delta),
-        ownership,
+        ownership: inputs.ownership,
         outranks_held: false,
+        renames: &inputs.renames,
     }
 }
 
@@ -414,7 +416,7 @@ fn append_of_inputs<'a>(
             &inputs.uris,
             pk,
             inputs.integrity.file_rows,
-            inputs.ownership,
+            inputs,
         )
     }
 }
@@ -423,18 +425,20 @@ fn append_of_inputs<'a>(
 pub fn filled_specs(
     plan: &load::plan::LoadPlan,
     runs: &[(String, crate::manifest::RunManifest)],
+    renames: &Renames,
 ) -> Result<Vec<crate::types::target::TargetColumnSpec>> {
     let mut specs = plan.specs.clone();
     let mut unshown = std::collections::BTreeSet::new();
     let shows = plan.load.target.kind().fills_an_added_column();
-    for fill in runs
+    for (key, fill) in runs
         .iter()
-        .flat_map(|(_, m)| m.filled_columns.iter().flatten())
+        .flat_map(|(key, m)| m.filled_columns.iter().flatten().map(move |f| (key, f)))
     {
-        match specs.iter_mut().find(|s| s.column_name == fill.column) {
+        let column = renames.name_now(key, &fill.column);
+        match specs.iter_mut().find(|s| s.column_name == column) {
             Some(spec) if shows => spec.fill = Some(fill.value.clone()),
             Some(_) => {
-                unshown.insert(fill.column.as_str());
+                unshown.insert(column);
             }
             None => {}
         }
@@ -702,6 +706,8 @@ pub struct LoadInputs {
     pub cleanable: Vec<(String, crate::manifest::RunManifest)>,
     /// Whether the target table, if it exists, is one rivet loaded (per the ledger).
     pub ownership: load::Ownership,
+    /// The renames the runs state.
+    pub renames: Renames,
 }
 
 /// The prior source identity that CONFLICTS with the one this load carries, or `None` when the warehouse table may accept these rows.
@@ -901,18 +907,25 @@ pub fn prepare_load(
                 runs: new,
                 cleanable: Vec::new(),
                 ownership: ownership_of(state, target_fqtn, "load"),
+                renames: Renames::default(),
             }),
             None
         ));
     }
     late_runs_stop(&plan.table, &new, plan.pinned_run.as_ref())?;
-    let specs = filled_specs(plan, &new)?;
+    let renames = Renames::of(plan, &new)?;
+    let specs = filled_specs(plan, &new, &renames)?;
     refuse_another_source(state, target_fqtn, &new)?;
     let manifests: Vec<_> = new.iter().map(|(_, m)| m.clone()).collect();
     for warning in &plan.rename_warnings {
         eprintln!("{warning}");
     }
-    for note in spec_manifest_column_drift(&plan.file_column_names(), &manifests) {
+    let known: Vec<String> = plan
+        .file_column_names()
+        .into_iter()
+        .chain(renames.former_names())
+        .collect();
+    for note in spec_manifest_column_drift(&known, &manifests) {
         eprintln!("{note}");
     }
     let integrity = load::reconcile::reconcile(&manifests, allow_source_drift)?;
@@ -950,6 +963,7 @@ pub fn prepare_load(
         runs: new,
         cleanable,
         ownership,
+        renames,
     }))
 }
 
@@ -966,6 +980,8 @@ pub struct LoadJob<'a> {
     pub store: crate::destination::gcs::GcsStore,
     /// Where the load records the jobs it ran and the files and runs it consumed.
     pub journal: load::result::JobJournal,
+    /// The order the current-state view of a change stream keeps the latest version by.
+    pub view_order: Option<load::cdc::CompactOrder>,
 }
 
 /// The audit + skip-ledger writer for one load.
@@ -1230,6 +1246,10 @@ pub fn execute_load<R>(
         {
             ctx.active_at_fetch = i.active_at_fetch.clone();
             ctx.marker_active = i.marker_active.clone();
+            if let Err(e) = carry_renames(&job, &ctx, &i) {
+                ctx.record(&[], 0, closing_status(&e, &[]));
+                return Err(e);
+            }
             print_up_to_date(&job);
             ctx.record_empty_runs(&i.source_run_ids);
             return Ok(None);
@@ -1274,6 +1294,7 @@ pub fn execute_load<R>(
     .and_then(|()| load::before_write(parts_fit_target(store, job.plan, &budgeted, &inputs.uris)))
     .and_then(|()| {
         lease_still_held(holds(&lease), &target_fqtn, false)?;
+        carry_renames(&job, &ctx, &inputs)?;
         load::before_write(ctx.record_writing())?;
         let staged = StagedCleanup::planned(job.plan, store, job.state, &inputs);
         let (rows, report) = run(&**loader, store, &inputs, &mut legs)?;
@@ -1301,6 +1322,18 @@ pub fn execute_load<R>(
         .consumed(inputs.uris.len(), inputs.source_run_ids.len(), rows);
     done(&inputs, &mut report, cleaned);
     Ok(Some(report))
+}
+
+/// Give the loaded tables the column names the runs of `inputs` ended with.
+fn carry_renames(job: &LoadJob<'_>, ctx: &LoadCtx<'_>, inputs: &LoadInputs) -> Result<()> {
+    let loader = &*job.loader;
+    let owed = load::before_write(inputs.renames.owed(job.plan, loader))?;
+    if owed.is_empty() {
+        return Ok(());
+    }
+    let own = load::ensure_target_own(loader, &job.plan.table, true, inputs.ownership);
+    load::before_write(own.and_then(|()| ctx.record_writing()))?;
+    renamed::carry(job.plan, loader, &owed, job.view_order.as_ref())
 }
 
 /// The base-and-buffer CDC load: the first baseline CREATES the physical base (`<table>`, source columns + `__is_deleted`), the stream's runs APPEND into the per-cycle buffer `<table>__changes` that `rivet compact` merges and drops.
@@ -1368,10 +1401,13 @@ pub fn load_one_cdc_base(
                 let integrity =
                     load::before_write(load::reconcile::reconcile(&manifests, allow_source_drift))?;
                 load::refuse_stale_buffer(loader, &plan.table, true)?;
+                let specs = base_specs(plan, loader);
+                let groups = inputs.renames.groups(&specs, &uris)?;
+                let one = load::before_write(renamed::only_group(&plan.table, groups))?;
                 let r = load::run_load(
                     loader,
                     &plan.table,
-                    &base_specs(plan, loader),
+                    one.as_ref().map_or(&specs, |g| &g.specs),
                     &uris,
                     Some(integrity.file_rows),
                     inputs.ownership,
@@ -1399,7 +1435,10 @@ pub fn load_one_cdc_base(
                 let integrity =
                     load::before_write(load::reconcile::reconcile(&manifests, allow_source_drift))?;
                 let ownership = ownership_after_leg(landed.len(), inputs.ownership);
-                let append = append_of(loader, plan, &uris, pk, integrity.file_rows, ownership);
+                let append = load::Append {
+                    ownership,
+                    ..append_of(loader, plan, &uris, pk, integrity.file_rows, inputs)
+                };
                 let r = load::run_load_buffer(append, "CDC")?;
                 landed.push(r.rows_appended);
                 report = Some(r);
@@ -1765,6 +1804,7 @@ fn load_one_cdc(
         loader: plan.targets.build_loader(plan, run_id, journal),
         store: load::open_store(&plan.destination)?,
         journal: journal.clone(),
+        view_order: Some(load::cdc::CompactOrder::Cdc(engine)),
     };
     if plan.layout.compacts() {
         return load_one_cdc_base(job, pk, allow_source_drift);
@@ -2143,6 +2183,7 @@ fn load_one_incremental(
         loader: plan.targets.build_loader(plan, run_id, journal),
         store: load::open_store(&plan.destination)?,
         journal: journal.clone(),
+        view_order: None,
     };
     let fqtn = job.loader.fqtn(&plan.table);
     let loads = match state.map(|s| s.recent_loads(Some(&fqtn), 50)).transpose() {
@@ -2257,7 +2298,10 @@ pub fn load_incremental_job(
                 let integrity =
                     load::before_write(load::reconcile::reconcile(&manifests, allow_source_drift))?;
                 let ownership = ownership_after_leg(usize::from(landed_table), inputs.ownership);
-                let append = append_of(loader, plan, &[], pk, 0, ownership);
+                let append = load::Append {
+                    ownership,
+                    ..append_of(loader, plan, &[], pk, 0, inputs)
+                };
                 let r = append_passes(append, &passes, |pass| match base_and_buffer {
                     true => load::run_load_buffer(pass, "incremental"),
                     false => load::run_load_incremental(pass, cursor, rebuild_changelog),
@@ -2299,6 +2343,7 @@ fn load_one(
         loader: plan.targets.build_loader(plan, run_id, journal),
         store: load::open_store(&plan.destination)?,
         journal: journal.clone(),
+        view_order: None,
     };
     execute_load(
         job,

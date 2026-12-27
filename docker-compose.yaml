@@ -1079,6 +1079,7 @@ services:
       DEFAULT_POOL_SIZE: 1
       MAX_CLIENT_CONN: 50
       AUTH_TYPE: plain
+      ADMIN_USERS: rivet
       LISTEN_PORT: 6432
     ports:
       - "127.0.0.1:${RIVET_PGBOUNCER_PORT:-6432}:6432"

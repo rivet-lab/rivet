@@ -1,0 +1,1 @@
+- **The unit test of a host that cannot resolve no longer fails when one DNS reply is lost.** Its client gave up after 5 seconds, the time a resolver waits for a single reply, so the test saw a timeout instead of an unknown host. The limit of the test client is now 60 seconds. Product behaviour does not change. **What to do:** nothing.

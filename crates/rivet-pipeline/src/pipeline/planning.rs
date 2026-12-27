@@ -118,10 +118,10 @@ pub(crate) fn admit_columns(
         config_dir,
         params,
     )?;
-    let mappings = match crate::plan::type_probe::probe_mappings(
+    let mut mappings = match crate::plan::type_probe::probe_mappings(
         src,
         crate::plan::type_probe::ReadAs::of(export),
-        &plan.base_query,
+        plan.typed_query(),
         &plan.column_overrides,
     ) {
         Ok(m) => m,
@@ -138,6 +138,9 @@ pub(crate) fn admit_columns(
             };
         }
     };
+    if let Some(state) = state {
+        schema_drift::recall_windowed_probe(src, state, plan, &mut mappings);
+    }
     settle_columns_are_temporal(plan, Some(&mappings))?;
     if let Some(w) = unsettled_cursor_warning(plan, Some(&mappings)) {
         log::warn!("{w}");
@@ -277,14 +280,10 @@ pub fn plan_and_admit(
         {
             Ok(p)
         }
-        Err(cause) => Err(crate::error::coded_over(
-            crate::error::codes::SOURCE_CONNECT_FAILED,
-            format!(
+        Err(cause) => Err(crate::error::recoded(cause, crate::error::codes::PLAN_SOURCE_UNREADABLE, format!(
                 "export '{}' was not admitted: the source could not be reached, so its `columns:` overrides were not checked against the catalog: {cause:#}",
                 export.name
-            ),
-            cause,
-        )),
+            ))),
     })
     .map_err(|e| {
         if seeded!("dropped-table-under-a-cursor-miscoded", true, false) {
@@ -391,11 +390,8 @@ pub fn plan_run(
         StateStore::open_beside_if_present(config_dir)?
     );
     let mut src = match engines.create_source(&config.source) {
-        Ok(src) => Ok(src),
-        Err(e) if config.source.columns_from_grants() => {
-            return Err(crate::pipeline::attach_connect_hint(e, &config.source));
-        }
-        Err(e) => Err(e),
+        Err(e) if config.source.columns_from_grants() => return Err(e),
+        opened => opened,
     };
     let mut planned = Vec::new();
     for export in &exports {
@@ -1025,6 +1021,22 @@ mod tests {
         .unwrap();
         assert_eq!(planned.len(), 1);
         planned.remove(0).1
+    }
+
+    /// A source that cannot be opened stops the whole plan under `columns_from: grants`, which reads it first, and leaves each export its own verdict otherwise.
+    #[test]
+    fn an_unopened_source_stops_the_plan_only_under_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rivet.yaml");
+        let mut config = incremental_config(dir.path(), "updated_at", "out");
+        let mut planned = |policy| {
+            config.source.columns_from = policy;
+            let engines = crate::pipeline::TEST_ENGINES;
+            let (path, flags) = (path.to_str().unwrap(), PlanFlags::default());
+            plan_run(engines, &config, path, None, None, flags, false).map(|all| all.len())
+        };
+        assert_eq!(planned(None).unwrap(), 1);
+        assert!(planned(Some(crate::config::ColumnsFrom::Grants)).is_err());
     }
 
     /// The columns of every `export_state` row, in a fixed order, read from the SQLite file in `dir`.

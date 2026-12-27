@@ -18,8 +18,7 @@ impl EngineDoctor for crate::mysql::MysqlEngine {
         tls: Option<&TlsConfig>,
         _mongo: Option<&MongoConfig>,
     ) -> Result<()> {
-        let pool = crate::mysql::connect_pool(url, tls)?;
-        let mut conn = pool.get_conn().or_code(&codes::SOURCE_CONNECT_FAILED)?;
+        let mut conn = crate::mysql::connect_session(url, tls)?;
         conn.query_drop("SELECT 1")
             .or_code(&codes::SOURCE_QUERY_FAILED)?;
         Ok(())
@@ -175,8 +174,7 @@ fn mysql_checks(
     config_dir: &Path,
     checks: &mut Vec<DoctorCheck>,
 ) -> Result<()> {
-    let pool = crate::mysql::connect_pool(url, tls)?;
-    let mut conn = pool.get_conn().or_code(&codes::SOURCE_CONNECT_FAILED)?;
+    let mut conn = crate::mysql::connect_session(url, tls)?;
 
     let vars: Vec<(String, String)> = conn
         .query(
