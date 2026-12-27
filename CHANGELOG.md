@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A PostgreSQL export stopped by `statement_timeout_s` names the limit even when the server is slow to start the read.** When the limit ran out while the server was still opening the read, the run stopped with `RIVET_SOURCE_QUERY_FAILED` and `current transaction is aborted`, exit 1. **Now** it stops with `RIVET_SOURCE_STATEMENT_TIMEOUT`, exit 1, as it does when the limit runs out later in the read.
+
 - **An Oracle export survives a signal that arrives while it waits for rows.** A process stopped and continued (`SIGSTOP` and `SIGCONT`, Ctrl-Z and `fg`) had its socket read broken off, and the run ended with `oracle: stream operation failed: Interrupted system call (os error 4)`, exit 1, without the rows of that read. **Now** the read goes on where it was and delivers every row once, also in an export that has already written files. Oracle only; exports from the other engines and CDC runs were not affected.
 
 - **An Oracle CDC run over many tables starts sooner and asks the source's dictionary for less.** Every run asks the dictionary about each captured table, and each question carried the table's name in its text, so the server parsed every one anew: an idle run over 20 tables took about 20 seconds in 0.34.0 on a server whose statement cache does not keep them. **Now** the name is a bind value and the server parses one statement for all tables, 6 to 10 seconds on the same server. A run over one table on such a server is 1 to 4 seconds slower than in 0.34.0, because it also asks which parent tables a cascading TRUNCATE could reach it from; on a server that keeps the statements both take 0.3 seconds. **What to do:** nothing.

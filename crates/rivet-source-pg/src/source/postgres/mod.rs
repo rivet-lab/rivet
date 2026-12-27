@@ -172,11 +172,16 @@ fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>], with_database: bool) 
     (!reads.is_empty()).then(|| format!("SELECT {}", reads.join(" || chr(31) || ")))
 }
 
-/// `e` as the typed statement timeout when the server cancelled a read that ran under `statement_timeout_s`.
+/// `e` as the typed statement timeout when the server cancelled a read that ran under `statement_timeout_s`; the driver drops a cancel that comes after a statement's last awaited answer, and the next statement then meets the aborted transaction.
 fn timed_out(e: anyhow::Error, statement_timeout_s: u64) -> anyhow::Error {
     let cancelled = e
         .downcast_ref::<postgres::Error>()
-        .is_some_and(|e| e.code() == Some(&postgres::error::SqlState::QUERY_CANCELED));
+        .and_then(postgres::Error::code)
+        .is_some_and(|code| {
+            *code == postgres::error::SqlState::QUERY_CANCELED
+                || (!seeded!("pg-cancel-met-as-an-aborted-transaction", true, false)
+                    && *code == postgres::error::SqlState::IN_FAILED_SQL_TRANSACTION)
+        });
     if cancelled && statement_timeout_s > 0 {
         return crate::source::StatementDurationTimeout::postgres(statement_timeout_s).into();
     }
@@ -1282,6 +1287,8 @@ mod tests {
         for (sqlstate, seconds, timeout, set) in [
             ("57014", 5, true, "; SET LOCAL statement_timeout = '5s'"),
             ("57014", 0, false, ""),
+            ("25P02", 5, true, "; SET LOCAL statement_timeout = '5s'"),
+            ("25P02", 0, false, ""),
             ("42P01", 5, false, "; SET LOCAL statement_timeout = '5s'"),
         ] {
             let (typed, sent) = refused(sqlstate, |s| s.scalar_within("SELECT 1", seconds));
