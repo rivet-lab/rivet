@@ -599,8 +599,8 @@ mod tests {
             from == to
         }
 
-        fn stops_a_delete(&self, _native: &str) -> bool {
-            false
+        fn stopped_delete(&self, _columns: &[TypeMapping]) -> Option<String> {
+            None
         }
     }
 
@@ -674,8 +674,8 @@ mod tests {
             from == to
         }
 
-        fn stops_a_delete(&self, _native: &str) -> bool {
-            false
+        fn stopped_delete(&self, _columns: &[TypeMapping]) -> Option<String> {
+            None
         }
     }
 

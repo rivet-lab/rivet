@@ -4,7 +4,7 @@ use crate::config::SourceType;
 use crate::mysql::arrow_convert;
 use crate::types::kind::CommonKind;
 use crate::types::override_table::{Kind, is_bit_native};
-use crate::types::{EngineTypes, RivetType};
+use crate::types::{EngineTypes, RivetType, TypeMapping};
 
 use crate::mysql::MysqlEngine;
 
@@ -88,8 +88,8 @@ impl EngineTypes for MysqlEngine {
         from == to || crate::mysql::column_alters::keeps_values(from, to)
     }
 
-    fn stops_a_delete(&self, _native: &str) -> bool {
-        false
+    fn stopped_delete(&self, _columns: &[TypeMapping]) -> Option<String> {
+        None
     }
 }
 
@@ -309,7 +309,7 @@ mod tests {
             assert!(!MysqlEngine.stream_refuses_unread_text(&src), "{src:?}");
         }
         assert!(MysqlEngine.unordered_text_cursor().is_none());
-        assert!(!MysqlEngine.stops_a_delete("text"));
+        assert_eq!(MysqlEngine.stopped_delete(&[]), None);
     }
 
     /// The native types MySQL delivers, named as a mapping reports them.

@@ -2,9 +2,10 @@
 
 use crate::config::SourceType;
 use crate::mssql::arrow_convert;
+use crate::mssql::cdc::LEGACY_LOB_REMEDY;
 use crate::types::kind::CommonKind;
 use crate::types::override_table::{Kind, is_opaque_text_native, kind_of};
-use crate::types::{EngineTypes, RivetType};
+use crate::types::{EngineTypes, RivetType, TypeMapping};
 
 use crate::mssql::MssqlEngine;
 
@@ -88,8 +89,19 @@ impl EngineTypes for MssqlEngine {
         from == to
     }
 
-    fn stops_a_delete(&self, native: &str) -> bool {
-        arrow_convert::is_native_without_delete_image(native)
+    fn stopped_delete(&self, columns: &[TypeMapping]) -> Option<String> {
+        let cols: Vec<&str> = columns
+            .iter()
+            .filter(|m| arrow_convert::is_native_without_delete_image(&m.source_native_type))
+            .map(|m| m.column_name.as_str())
+            .collect();
+        (!cols.is_empty()).then(|| {
+            format!(
+                "the change table holds no value for the legacy column(s) {} (`text`, `ntext` or \
+                 `image`) on a delete. {LEGACY_LOB_REMEDY}",
+                cols.join(", ")
+            )
+        })
     }
 }
 
@@ -130,7 +142,7 @@ mod tests {
     use super::*;
     use crate::error::codes;
     use crate::types::override_table::{override_is_read, resolve_column};
-    use crate::types::{ColumnOverrides, TimeUnit};
+    use crate::types::{ColumnOverrides, SourceColumn, TimeUnit};
 
     /// The text of the refusal `resolve_column` raises for a pair the table does not read.
     fn refusal_message(
@@ -266,12 +278,23 @@ mod tests {
             assert!(!MssqlEngine.stream_refuses_unread_text(&src), "{src:?}");
         }
         assert!(MssqlEngine.unordered_text_cursor().is_none());
-        let stopping: Vec<String> = MssqlEngine.native_types();
-        let stopping: Vec<&String> = stopping
+        let columns: Vec<TypeMapping> = MssqlEngine
+            .native_types()
             .iter()
-            .filter(|native| MssqlEngine.stops_a_delete(native))
+            .map(|native| {
+                let column = SourceColumn::simple(format!("a_{native}"), native, true);
+                TypeMapping::from_source(&column, RivetType::String)
+            })
             .collect();
-        assert_eq!(stopping, ["text", "ntext", "image"]);
+        let why = MssqlEngine.stopped_delete(&columns).expect("a reason");
+        assert_eq!(
+            why,
+            format!(
+                "the change table holds no value for the legacy column(s) a_text, a_ntext, a_image \
+                 (`text`, `ntext` or `image`) on a delete. {LEGACY_LOB_REMEDY}"
+            )
+        );
+        assert_eq!(MssqlEngine.stopped_delete(&columns[..2]), None);
     }
 
     /// The native types SQL Server delivers, named as a mapping reports them.

@@ -6,6 +6,7 @@ use std::path::Path;
 use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::mysql::cdc;
+use crate::mysql::cdc::MYSQL_CDC_HINT;
 use crate::mysql::column_grants;
 use crate::mysql::init;
 use crate::mysql::preflight;
@@ -13,12 +14,12 @@ use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
-    CdcConfig, ChangeStream, DrainMode, MYSQL_CDC_HINT, PeekBound, Position,
-    ensure_checkpoint_anchor, resumes_from, spill_dir_unless_off, with_setup_hint,
+    CdcConfig, ChangeStream, DrainMode, PeekBound, Position, ensure_checkpoint_anchor,
+    resumes_from, spill_dir_unless_off, with_setup_hint,
 };
 use crate::source::engine_interface::{
     CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes,
-    no_key_ranges,
+    UnresolvedCapture, no_key_ranges,
 };
 use crate::source::preflight::{ExportProbe, ProbedSource};
 
@@ -230,7 +231,7 @@ impl EngineInterface for MysqlEngine {
         _url: &str,
         _tls: Option<&TlsConfig>,
         _capture_instance: &str,
-    ) -> Option<Result<Option<String>>> {
+    ) -> Option<std::result::Result<String, UnresolvedCapture>> {
         None
     }
 }

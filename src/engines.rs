@@ -77,6 +77,7 @@ pub mod without_oracle {
     };
     use crate::source::engine_interface::{
         CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes,
+        UnresolvedCapture,
     };
     use crate::source::init::InitEngine;
     use crate::source::oracle_feature_missing;
@@ -284,7 +285,7 @@ pub mod without_oracle {
             _url: &str,
             _tls: Option<&TlsConfig>,
             _capture_instance: &str,
-        ) -> Option<Result<Option<String>>> {
+        ) -> Option<std::result::Result<String, UnresolvedCapture>> {
             None
         }
     }

@@ -6,7 +6,7 @@ use crate::source::oracle::cdc;
 use crate::source::oracle::column_alters;
 use crate::types::kind::CommonKind;
 use crate::types::override_table::{Kind, TEXTS, is_xml_native};
-use crate::types::{EngineTypes, RivetType};
+use crate::types::{EngineTypes, RivetType, TypeMapping};
 
 use crate::source::oracle::OracleEngine;
 
@@ -76,8 +76,8 @@ impl EngineTypes for OracleEngine {
         from == to || column_alters::keeps_values(from, to)
     }
 
-    fn stops_a_delete(&self, _native: &str) -> bool {
-        false
+    fn stopped_delete(&self, _columns: &[TypeMapping]) -> Option<String> {
+        None
     }
 }
 
@@ -137,7 +137,7 @@ mod tests {
             assert!(!OracleEngine.stream_refuses_unread_text(&src), "{src:?}");
         }
         assert!(OracleEngine.unordered_text_cursor().is_none());
-        assert!(!OracleEngine.stops_a_delete("text"));
+        assert_eq!(OracleEngine.stopped_delete(&[]), None);
     }
 
     /// The native types Oracle delivers, named as a mapping reports them.

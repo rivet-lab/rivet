@@ -1345,6 +1345,21 @@ pub fn declared_wider_columns(
         .collect())
 }
 
+/// The widest Oracle `NUMBER(p, 0)` range chunking slices as an integer; a value past i64 is refused when the bounds are read.
+const ORACLE_RANGE_INT_MAX_PRECISION: u32 = 19;
+
+/// The `all_tab_columns tc` predicate for an Oracle column range chunking slices as an integer.
+fn oracle_range_int_pred() -> String {
+    let max_precision = seeded!(
+        "oracle-number19-not-integer",
+        18,
+        ORACLE_RANGE_INT_MAX_PRECISION
+    );
+    format!(
+        "tc.data_type = 'NUMBER' AND tc.data_scale = 0 AND tc.data_precision <= {max_precision}"
+    )
+}
+
 /// Catalog facts the planner needs to chunk or keyset-page `qualified_table`.
 fn introspect_oracle_on(
     src: &mut OracleSource,
@@ -1357,7 +1372,7 @@ fn introspect_oracle_on(
         ))?
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(0);
-    let int_pred = crate::sql::oracle_range_int_pred();
+    let int_pred = oracle_range_int_pred();
     let int_columns = src.query_list(&format!(
         "SELECT tc.column_name FROM all_tab_columns tc \
          WHERE tc.owner = {owner} AND tc.table_name = {table} AND {int_pred} ORDER BY tc.column_id"

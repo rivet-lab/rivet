@@ -9,14 +9,16 @@ use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
-    CdcConfig, ChangeStream, DrainMode, MONGO_CDC_HINT, PeekBound, Position,
-    ensure_checkpoint_anchor, resolve_checkpoint, resumes_from, with_setup_hint,
+    CdcConfig, ChangeStream, DrainMode, PeekBound, Position, ensure_checkpoint_anchor,
+    resolve_checkpoint, resumes_from, with_setup_hint,
 };
 use crate::source::engine_interface::{
     CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, KeyRange, RecordedKeyTypes,
+    UnresolvedCapture,
 };
 use crate::source::mongo;
 use crate::source::mongo::cdc;
+use crate::source::mongo::cdc::MONGO_CDC_HINT;
 use crate::source::mongo::column_grants;
 use crate::source::mongo::id_types;
 use crate::source::mongo::init;
@@ -255,7 +257,7 @@ impl EngineInterface for MongoEngine {
         _url: &str,
         _tls: Option<&TlsConfig>,
         _capture_instance: &str,
-    ) -> Option<Result<Option<String>>> {
+    ) -> Option<std::result::Result<String, UnresolvedCapture>> {
         None
     }
 }

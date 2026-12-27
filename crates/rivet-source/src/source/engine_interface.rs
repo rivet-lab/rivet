@@ -185,13 +185,20 @@ pub trait EngineInterface: Sync {
         tables: &[String],
     ) -> Result<HashMap<String, ReadableColumns>>;
 
-    /// The `schema.table` a change-capture instance emits, `None` when this engine names no capture instance.
+    /// The `schema.table` a change-capture instance emits, or why it is not known; `None` when this engine names no capture instance.
     fn capture_instance_relation(
         &self,
         url: &str,
         tls: Option<&TlsConfig>,
         capture_instance: &str,
-    ) -> Option<Result<Option<String>>>;
+    ) -> Option<std::result::Result<String, UnresolvedCapture>>;
+}
+
+/// Why the relation a capture instance emits is not known, and what an operator does about it.
+#[derive(Debug)]
+pub struct UnresolvedCapture {
+    pub why: String,
+    pub remedy: &'static str,
 }
 
 /// The key types a checkpoint records for the keyed tables of a CDC run, before the source is read.
@@ -518,7 +525,7 @@ impl EngineInterface for ReadsNothing {
         _url: &str,
         _tls: Option<&TlsConfig>,
         _capture_instance: &str,
-    ) -> Option<Result<Option<String>>> {
+    ) -> Option<std::result::Result<String, UnresolvedCapture>> {
         None
     }
 }
