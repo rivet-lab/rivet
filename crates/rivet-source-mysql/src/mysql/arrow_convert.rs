@@ -22,7 +22,8 @@ use crate::source::schema_build::{SchemaBuild, refuse_an_override_without_builde
 use crate::types::kind::CommonKind;
 use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeFidelity, TypeMapping};
 
-use crate::source::mysql_wire::{flag_bool, time_outside_day, wkb_hex_of_internal};
+use crate::mysql::wire::{time_outside_day, wkb_hex_of_internal};
+use crate::source::mysql_wire::flag_bool;
 use crate::source::{unheld_decimal, value_within_ceiling};
 
 /// The native type name every MySQL spatial column carries: one wire type stands for all six SQL types.

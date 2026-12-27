@@ -52,11 +52,10 @@ pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
 /// What a MySQL change stream does to a captured cell: the wire fixes, and a date in a text column printed as the batch prints it.
 pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
     crate::source::cdc::value::CellRules {
-        fix: crate::source::cdc::value::mysql_cell_fix,
+        fix: crate::mysql::cell_fix::column_fix,
         reprints: is_date_type,
         text: batch_text,
         text_is_utf8: true,
-        retyped: crate::source::cdc::mysql_retype::retyped,
     };
 
 /// Whether the native type is a DATE or a DATETIME, which a text column takes without a cell fix.
@@ -3411,7 +3410,7 @@ fn render_row(r: mysql::binlog::row::BinlogRow) -> (Vec<RivetValue>, Vec<usize>)
 /// `None` ⇒ this cell has no faithful representation.
 pub(super) fn binlog_value_to_rivet(bv: &BinlogValue) -> Option<RivetValue> {
     match bv {
-        BinlogValue::Value(v) => Some(RivetValue::from_mysql(v)),
+        BinlogValue::Value(v) => Some(crate::mysql::cell_fix::cell_of(v)),
         BinlogValue::Jsonb(j) => match serde_json::Value::try_from(j.clone()) {
             Ok(json) => Some(RivetValue::Bytes(mysql_style_json(&json).into_bytes())),
             Err(_) => None,

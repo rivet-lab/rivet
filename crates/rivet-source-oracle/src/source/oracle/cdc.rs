@@ -41,11 +41,10 @@ pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
 /// What an Oracle change stream does to a captured cell: a date or timestamp in a text column printed as the batch prints it.
 pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
     crate::source::cdc::value::CellRules {
-        fix: |_| None,
+        fix: |_, _, _| None,
         reprints: is_stamp_type,
         text: batch_text,
         text_is_utf8: false,
-        retyped: |_, _, _| None,
     };
 
 /// Whether the native type is a date or a timestamp.
