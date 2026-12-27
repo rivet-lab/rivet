@@ -397,29 +397,13 @@ fn every_completeness_named_batch_test_carries_an_independent_oracle() {
             weak.push(format!("{file}::{name}"));
         }
     }
-    // ZERO, and it got there by UPGRADES, not by widening the words.
-    //
-    // The gate landed at 18 and each one was closed by giving the test an
-    // independent reader — DuckDB over the declared parts, the store census
-    // over a bucket, DuckDB's own CSV parser — every upgrade run live. Two of
-    // the 18 were the gate's own blindness rather than weak tests (a test that
-    // delegates to `run_soak_case` carries its oracle in the helper), and the
-    // fix was to teach the gate to follow one call, not to excuse the test.
-    //
-    // At zero the contract changes shape: a new batch test that claims
-    // completeness in its NAME arrives with an independent oracle or does not
-    // arrive. Raising this number is a decision someone argues for in the
-    // commit that raises it.
-    const WEAK_RATCHET: usize = 0; // ratchet-pin: batch-weak-oracles (review 2027-02-01)
     assert_eq!(
-        weak.len(),
-        WEAK_RATCHET,
-        "batch completeness-claims graded WITHOUT an independent oracle moved \
-         from {WEAK_RATCHET} to {}. Up: a new test claims completeness in its \
-         name and grades it with rivet's own records or its own codec — give it \
-         row_census, duckdb_*, the store census, or the spec-derived row hash, \
-         or rename the claim out of the name. Down: you upgraded one — lower \
-         the ratchet in the same commit so the win is banked.\n  {}",
+        weak,
+        Vec::<String>::new(),
+        "{} batch completeness-claims are graded WITHOUT an independent oracle: the test claims \
+         completeness in its name and grades it with rivet's own records or its own codec. Give it \
+         row_census, duckdb_*, the store census, or the spec-derived row hash, or rename the claim \
+         out of the name.\n  {}",
         weak.len(),
         weak.join("\n  ")
     );
