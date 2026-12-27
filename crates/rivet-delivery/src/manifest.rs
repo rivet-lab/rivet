@@ -28,7 +28,8 @@ pub use crate::state::file_token;
 
 /// True if `name` (a final path segment) is a [`run_unique_manifest_name`] copy, not the canonical `manifest.json`.
 pub fn is_run_unique_manifest_name(name: &str) -> bool {
-    name.starts_with("manifest-") && name.ends_with(".json")
+    name.strip_prefix("manifest-")
+        .is_some_and(|rest| rest.strip_suffix(".json").is_some())
 }
 
 /// The keys at the root of `dest` that hold a run's manifest: the pointer and the per-run copies.

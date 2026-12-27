@@ -32,7 +32,10 @@ pub enum Kind {
     Unsupported,
 }
 
-use Kind::*;
+use Kind::{
+    Binary, Bool, Date, Dec, Enum, F32, F64, I16, I32, I64, Interval, Json, List, Naive, NaiveNs,
+    Text, Time, U64, Unsupported, Utc, UtcNs, Uuid,
+};
 
 impl From<CommonKind> for Kind {
     fn from(c: CommonKind) -> Self {
@@ -429,7 +432,6 @@ mod tests {
     use super::*;
     use crate::engine::SourceType;
     use crate::types::engine_types::UnreadTypes;
-    use crate::types::kind::CommonKind;
 
     /// Only the columns whose target is text are named.
     #[test]

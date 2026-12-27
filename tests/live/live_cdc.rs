@@ -705,7 +705,7 @@ fn cdc_csv_rendering_matches_batch_csv() {
     const DATA_COLS: usize = 6;
     for (cl, bl) in cdc_lines.iter().zip(batch_lines.iter()) {
         let cdc_tail: Vec<&str> = cl.rsplitn(DATA_COLS + 1, ',').collect();
-        let cdc_data: Vec<&str> = cdc_tail[..DATA_COLS].iter().rev().cloned().collect();
+        let cdc_data: Vec<&str> = cdc_tail[..DATA_COLS].iter().rev().copied().collect();
         let batch_data: Vec<&str> = bl.split(',').collect();
         assert_eq!(
             cdc_data, batch_data,

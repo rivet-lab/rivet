@@ -29,7 +29,16 @@ use crate::source::{unheld_decimal, value_within_ceiling};
 pub(super) const MYSQL_GEOMETRY_NATIVE: &str = "geometry";
 
 pub(super) fn mysql_native_type_name(col: &mysql::Column) -> String {
-    use mysql::consts::ColumnType::*;
+    use mysql::consts::ColumnType::{
+        MYSQL_TYPE_BIT, MYSQL_TYPE_BLOB, MYSQL_TYPE_DATE, MYSQL_TYPE_DATETIME,
+        MYSQL_TYPE_DATETIME2, MYSQL_TYPE_DECIMAL, MYSQL_TYPE_DOUBLE, MYSQL_TYPE_ENUM,
+        MYSQL_TYPE_FLOAT, MYSQL_TYPE_GEOMETRY, MYSQL_TYPE_INT24, MYSQL_TYPE_JSON, MYSQL_TYPE_LONG,
+        MYSQL_TYPE_LONG_BLOB, MYSQL_TYPE_LONGLONG, MYSQL_TYPE_MEDIUM_BLOB, MYSQL_TYPE_NEWDATE,
+        MYSQL_TYPE_NEWDECIMAL, MYSQL_TYPE_SET, MYSQL_TYPE_SHORT, MYSQL_TYPE_STRING,
+        MYSQL_TYPE_TIME, MYSQL_TYPE_TIME2, MYSQL_TYPE_TIMESTAMP, MYSQL_TYPE_TIMESTAMP2,
+        MYSQL_TYPE_TINY, MYSQL_TYPE_TINY_BLOB, MYSQL_TYPE_VAR_STRING, MYSQL_TYPE_VARCHAR,
+        MYSQL_TYPE_YEAR,
+    };
     let unsigned = col.flags().contains(ColumnFlags::UNSIGNED_FLAG);
     let int_name = |base: &str| -> String {
         if unsigned {
@@ -126,7 +135,14 @@ pub(super) fn native_types() -> Vec<String> {
 
 /// The common kind a MySQL column is read as, or `None` for a type this engine alone carries.
 fn mysql_common_kind(col: &mysql::Column) -> Option<CommonKind> {
-    use mysql::consts::ColumnType::*;
+    use mysql::consts::ColumnType::{
+        MYSQL_TYPE_BLOB, MYSQL_TYPE_DATE, MYSQL_TYPE_DATETIME, MYSQL_TYPE_DATETIME2,
+        MYSQL_TYPE_DECIMAL, MYSQL_TYPE_DOUBLE, MYSQL_TYPE_FLOAT, MYSQL_TYPE_INT24, MYSQL_TYPE_JSON,
+        MYSQL_TYPE_LONG, MYSQL_TYPE_LONG_BLOB, MYSQL_TYPE_LONGLONG, MYSQL_TYPE_MEDIUM_BLOB,
+        MYSQL_TYPE_NEWDATE, MYSQL_TYPE_NEWDECIMAL, MYSQL_TYPE_SHORT, MYSQL_TYPE_STRING,
+        MYSQL_TYPE_TIME, MYSQL_TYPE_TIME2, MYSQL_TYPE_TIMESTAMP, MYSQL_TYPE_TIMESTAMP2,
+        MYSQL_TYPE_TINY, MYSQL_TYPE_TINY_BLOB, MYSQL_TYPE_VAR_STRING, MYSQL_TYPE_VARCHAR,
+    };
     let unsigned = col.flags().contains(ColumnFlags::UNSIGNED_FLAG);
     #[expect(clippy::wildcard_enum_match_arm)]
     Some(match col.column_type() {
@@ -195,7 +211,10 @@ fn mysql_decimal(col: &mysql::Column) -> RivetType {
 
 /// The type of a column this engine alone carries, or `Unsupported` for a wire type it does not map.
 fn mysql_engine_type(col: &mysql::Column) -> RivetType {
-    use mysql::consts::ColumnType::*;
+    use mysql::consts::ColumnType::{
+        MYSQL_TYPE_BIT, MYSQL_TYPE_ENUM, MYSQL_TYPE_LONGLONG, MYSQL_TYPE_SET, MYSQL_TYPE_STRING,
+        MYSQL_TYPE_VAR_STRING, MYSQL_TYPE_VARCHAR, MYSQL_TYPE_YEAR,
+    };
     #[expect(clippy::wildcard_enum_match_arm)]
     match col.column_type() {
         MYSQL_TYPE_LONGLONG => RivetType::UInt64,

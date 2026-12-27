@@ -465,7 +465,7 @@ mod tests {
             };
             stream.set_nonblocking(false).unwrap();
             stream.set_read_timeout(Some(WEBHOOK_WAIT)).unwrap();
-            let mut buf = [0u8; 64 * 1024];
+            let mut buf = vec![0u8; 64 * 1024];
             let n = stream.read(&mut buf).unwrap_or(0);
             let body = "ok";
             let response = format!(

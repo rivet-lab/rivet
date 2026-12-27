@@ -75,7 +75,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/chunked/sequential_checkpoint.rs::run_chunked_sequential_checkpoint#1",
-        155,
+        153,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/cli.rs::show_journal#1",

@@ -1102,10 +1102,12 @@ fn wait_while_a_lease_is_held(
     let started = std::time::Instant::now();
     let mut noted: Option<std::time::Instant> = None;
     while let Some((lease, holder)) = held()? {
-        let waited = started.elapsed();
-        if waited >= wait {
+        let Some(left) = wait
+            .checked_sub(started.elapsed())
+            .filter(|left| !left.is_zero())
+        else {
             break;
-        }
+        };
         if note_due(noted, WAIT_NOTE_EVERY) {
             log::warn!(target: "rivet::state::migrations",
                 "state: its lease `{lease}` is held by {holder}: waiting up to {} s for it before \
@@ -1114,7 +1116,7 @@ fn wait_while_a_lease_is_held(
             );
             noted = Some(std::time::Instant::now());
         }
-        std::thread::sleep(WAIT_POLL.min(wait - waited));
+        std::thread::sleep(WAIT_POLL.min(left));
     }
     Ok(())
 }
@@ -1743,7 +1745,6 @@ mod golden;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::load_lease;
     use crate::state::{StateConn, StateStore, connect_pg, open_connection};
 
     /// The live Postgres state URL from `RIVET_TEST_STATE_URL`, or why a live cell skips.
