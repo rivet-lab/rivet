@@ -55,6 +55,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           MAX_TOTAL_TIME: ${{ github.event.inputs.max_total_time || '300' }}
+          RUSTFLAGS: "--cap-lints=warn"
         run: |
           cargo "+$FUZZ_NIGHTLY" fuzz run "${TARGET}" -- \
             -max_total_time="${MAX_TOTAL_TIME}" \

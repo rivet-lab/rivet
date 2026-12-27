@@ -1,0 +1,1 @@
+- **The nightly fuzz run builds again.** It uses an older pinned nightly compiler, whose lints refused an export that the project's own compiler accepts, so none of the eight targets ran on 2026-12-27. Lints are warnings in that build now; the regular CI still enforces them. Product behaviour does not change. **What to do:** nothing.
