@@ -208,7 +208,7 @@ fn a_mongo_cdc_drain_reads_the_oplog_not_the_collection() {
     let rs_port = mongo_rs_port();
     let db = unique_name("harm_mongo");
     let m = MongoTest::connect(rs_port, &db);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     m.insert_many(
         "t",
         (1..=TABLE_ROWS)

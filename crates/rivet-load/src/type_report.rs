@@ -336,7 +336,10 @@ fn fidelity_marker(f: TypeFidelity) -> &'static str {
 }
 
 fn rivet_type_label(t: &crate::types::RivetType) -> String {
-    use crate::types::RivetType::*;
+    use crate::types::RivetType::{
+        Binary, Bool, Date, Decimal, Enum, Float32, Float64, Int16, Int32, Int64, Interval, Json,
+        List, String, Text, Time, Timestamp, UInt64, Unsupported, Uuid,
+    };
     match t {
         Bool => "bool".into(),
         Int16 => "int2".into(),

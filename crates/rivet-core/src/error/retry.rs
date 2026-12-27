@@ -36,7 +36,13 @@ pub fn should_retry(a: Attempt<'_>) -> bool {
 
 /// The retry class an `io::ErrorKind` proves; `None` when the kind names no known failure.
 pub fn classify_io_kind(kind: std::io::ErrorKind) -> Option<RetryClass> {
-    use std::io::ErrorKind::*;
+    use std::io::ErrorKind::{
+        AlreadyExists, BrokenPipe, ConnectionAborted, ConnectionRefused, ConnectionReset,
+        DirectoryNotEmpty, FileTooLarge, HostUnreachable, Interrupted, InvalidData,
+        InvalidFilename, InvalidInput, IsADirectory, NetworkDown, NetworkUnreachable,
+        NotADirectory, NotConnected, NotFound, PermissionDenied, ReadOnlyFilesystem, StorageFull,
+        TimedOut, UnexpectedEof, Unsupported, WouldBlock,
+    };
     #[expect(clippy::wildcard_enum_match_arm)]
     match kind {
         ConnectionReset | ConnectionAborted | ConnectionRefused | NotConnected | BrokenPipe

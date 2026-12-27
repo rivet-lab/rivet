@@ -207,12 +207,12 @@ exclude_re = [
         vec!["src/fuzz.rs".to_string()]
     );
 
-    // …and the same on the REAL file: the shipped checksum entry decodes to
+    // …and the same on the REAL file: a shipped entry with an escape decodes to
     // single backslashes, and no comment text is graded as a pattern.
     let real = exclude_patterns();
     assert!(
-        real.contains(&r"replace \* with \+ in compute_part_checksums".to_string()),
-        "the shipped compute_part_checksums entry is not decoded as cargo-mutants \
+        real.contains(&r"replace \+ with [-*] in run_chunked_sequential$".to_string()),
+        "the shipped run_chunked_sequential entry is not decoded as cargo-mutants \
          compiles it: {real:#?}"
     );
     assert!(

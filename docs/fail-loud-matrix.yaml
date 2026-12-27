@@ -42,10 +42,10 @@ scenarios:
     varies: none
     cell: { test: mssql_cdc_capture_instance_name_must_not_decide_the_table }
 
-  - id: cdc_unroutable_configured_table_loud__mongo_cdc_warns_when_a_configured_collection_does_not_exist
+  - id: cdc_unroutable_configured_table_loud__mongo_cdc_refuses_a_configured_collection_that_does_not_exist
     what: "the condition of row `cdc_unroutable_configured_table_loud`, graded by this body."
     varies: none
-    cell: { test: mongo_cdc_warns_when_a_configured_collection_does_not_exist }
+    cell: { test: mongo_cdc_refuses_a_configured_collection_that_does_not_exist }
 
   - id: cdc_unroutable_configured_table_loud__oracle_cdc_refuses_a_view_before_the_first_ack
     what: "the condition of row `cdc_unroutable_configured_table_loud`, graded by this body."

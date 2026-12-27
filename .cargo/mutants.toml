@@ -118,10 +118,6 @@ exclude_re = [
     # outcome on any engine.
     "replace run_chunked_parallel_checkpoint",
     "replace run_chunked_sequential_checkpoint",
-    # 64*1024 is a streaming READ BUFFER size in compute_part_checksums —
-    # any chunking yields byte-identical digests; 64+1024 only changes I/O
-    # granularity. Verified by hand (matrix audit, 2026-07-13).
-    "replace \\* with \\+ in compute_part_checksums",
     # `scale < 0` vs `scale <= 0` in the decimal str<->scaled converters:
     # at scale == 0 the negative-scale branch (factor = 10^0 = 1) computes
     # exactly what the scale_u == 0 fast path returns — branch parity makes
@@ -1038,5 +1034,4 @@ exclude_re = [
     "replace StateStore::exec_for_test with \\(\\)$",
     "replace StateStore::find_in_progress_chunk_run -> ",
     "replace StateStore::harm_rows_for_test -> Vec<\\(String, i64\\)> with ",
-    "in StateStore::harm_rows_for_test$",
 ]

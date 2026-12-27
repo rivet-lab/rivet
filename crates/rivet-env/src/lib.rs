@@ -6,7 +6,9 @@
         clippy::unreachable,
         clippy::indexing_slicing,
         clippy::string_slice,
+        clippy::float_cmp,
         clippy::let_underscore_must_use,
+        clippy::unchecked_time_subtraction,
         clippy::unused_result_ok
     )
 )]

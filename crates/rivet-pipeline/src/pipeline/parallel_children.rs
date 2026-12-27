@@ -547,10 +547,10 @@ mod child_reaper {
         unsafe {
             let mut act: libc::sigaction = std::mem::zeroed();
             act.sa_sigaction = handle as extern "C" fn(libc::c_int) as libc::sighandler_t;
-            libc::sigemptyset(&mut act.sa_mask);
+            libc::sigemptyset(&raw mut act.sa_mask);
             act.sa_flags = 0;
-            libc::sigaction(libc::SIGTERM, &act, std::ptr::null_mut());
-            libc::sigaction(libc::SIGINT, &act, std::ptr::null_mut());
+            libc::sigaction(libc::SIGTERM, &raw const act, std::ptr::null_mut());
+            libc::sigaction(libc::SIGINT, &raw const act, std::ptr::null_mut());
         }
     }
 
