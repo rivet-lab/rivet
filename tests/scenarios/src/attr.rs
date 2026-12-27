@@ -6762,6 +6762,30 @@ define_scenarios! {
             stem: "a_table_changed_since_the_last_run_is_refused_by_every_command",
         }),
     };
+    ContractPartitionedExportReadsNoDrift => {
+        matrix: OperatorContract,
+        id: "partitioned_export_reads_no_drift",
+        what: "2026-12-26 finding: `partition_by` with `on_schema_drift: fail` over an unchanged table with a decimal column: the first run refused on PostgreSQL and SQL Server; `check`, `plan` and `run` now pass, over a baseline an earlier rivet stored too, and refuse the column retyped at the source",
+        codes: &[codes::RUN_SCHEMA_DRIFT],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_schema_drift.rs",
+            body: "a_partitioned_export_of_an_unchanged_table_reads_no_drift",
+            stem: "a_partitioned_export_of_an_unchanged_table_reads_no_drift",
+        }),
+    };
+    ContractSplitExportReadsNoDrift => {
+        matrix: OperatorContract,
+        id: "split_export_reads_no_drift",
+        what: "2026-12-26 finding: the units of `apply --pool --split` with `on_schema_drift: fail` over an unchanged table with a decimal column, keyset or range: a keyset run refused on PostgreSQL and SQL Server; every run now passes, over a baseline an earlier rivet stored too",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_schema_drift.rs",
+            body: "a_split_export_of_an_unchanged_table_reads_no_drift",
+            stem: "a_split_export_of_an_unchanged_table_reads_no_drift",
+        }),
+    };
     ContractStreamDriftIsOneVerdict => {
         matrix: OperatorContract,
         id: "stream_drift_is_one_verdict",

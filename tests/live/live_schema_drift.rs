@@ -15,6 +15,7 @@
 use crate::common::need::{DuckDb, Mssql, Postgres, needs};
 use crate::common::*;
 use postgres::NoTls;
+use rivet::config::SourceType;
 
 struct PgCleanup(String);
 impl Drop for PgCleanup {
@@ -463,7 +464,10 @@ fn an_unchanged_decimal_is_no_drift(
 }
 
 /// A `partition_by` export of an unchanged table reads no drift in any mode, on any command, and the decimal retyped at the source is refused.
-fn a_partitioned_export_of_an_unchanged_table_reads_no_drift(e: SqlEngine) {
+fn a_partitioned_export_of_an_unchanged_table_reads_no_drift(kind: SourceType) {
+    let LiveSource::Sql(e) = LiveSource::of(kind) else {
+        unreachable!("the capability seam refuses chunked mode on {kind:?}")
+    };
     e.alive();
     let modes: [(&str, &[&str]); 3] = [
         ("full", &[]),
@@ -488,7 +492,10 @@ fn a_partitioned_export_of_an_unchanged_table_reads_no_drift(e: SqlEngine) {
 }
 
 /// The units of `apply --pool --split` over an unchanged table read no drift, keyset or range.
-fn a_split_export_of_an_unchanged_table_reads_no_drift(e: SqlEngine) {
+fn a_split_export_of_an_unchanged_table_reads_no_drift(kind: SourceType) {
+    let LiveSource::Sql(e) = LiveSource::of(kind) else {
+        unreachable!("the capability seam refuses chunked mode on {kind:?}")
+    };
     e.alive();
     for key in ["chunk_by_key: id", "chunk_column: id"] {
         let (table, _guard) = decimal_table(e, "split_drift");
@@ -515,56 +522,6 @@ fn a_split_export_of_an_unchanged_table_reads_no_drift(e: SqlEngine) {
             out
         });
     }
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_partitioned_export_of_an_unchanged_table_reads_no_drift_postgres() {
-    a_partitioned_export_of_an_unchanged_table_reads_no_drift(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_partitioned_export_of_an_unchanged_table_reads_no_drift_mysql() {
-    a_partitioned_export_of_an_unchanged_table_reads_no_drift(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_partitioned_export_of_an_unchanged_table_reads_no_drift_mssql() {
-    a_partitioned_export_of_an_unchanged_table_reads_no_drift(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_partitioned_export_of_an_unchanged_table_reads_no_drift_oracle() {
-    a_partitioned_export_of_an_unchanged_table_reads_no_drift(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_split_export_of_an_unchanged_table_reads_no_drift_postgres() {
-    a_split_export_of_an_unchanged_table_reads_no_drift(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_split_export_of_an_unchanged_table_reads_no_drift_mysql() {
-    a_split_export_of_an_unchanged_table_reads_no_drift(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_split_export_of_an_unchanged_table_reads_no_drift_mssql() {
-    a_split_export_of_an_unchanged_table_reads_no_drift(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_split_export_of_an_unchanged_table_reads_no_drift_oracle() {
-    a_split_export_of_an_unchanged_table_reads_no_drift(SqlEngine::Oracle);
 }
 
 /// The stored baseline of the rig's export, as the columns it names, read from the state the run used.
@@ -889,3 +846,65 @@ fn drift_failed_incremental_run_holds_the_cursor_keyset() {
         ],
     );
 }
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partitioned_export_of_an_unchanged_table_reads_no_drift_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_partitioned_export_of_an_unchanged_table_reads_no_drift(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partitioned_export_of_an_unchanged_table_reads_no_drift_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_partitioned_export_of_an_unchanged_table_reads_no_drift(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partitioned_export_of_an_unchanged_table_reads_no_drift_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_partitioned_export_of_an_unchanged_table_reads_no_drift(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partitioned_export_of_an_unchanged_table_reads_no_drift_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_partitioned_export_of_an_unchanged_table_reads_no_drift(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_split_export_of_an_unchanged_table_reads_no_drift_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_split_export_of_an_unchanged_table_reads_no_drift(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_split_export_of_an_unchanged_table_reads_no_drift_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_split_export_of_an_unchanged_table_reads_no_drift(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_split_export_of_an_unchanged_table_reads_no_drift_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_split_export_of_an_unchanged_table_reads_no_drift(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_split_export_of_an_unchanged_table_reads_no_drift_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_split_export_of_an_unchanged_table_reads_no_drift(SourceType::Oracle)
+}
+
+// @generated end
