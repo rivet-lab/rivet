@@ -2523,6 +2523,25 @@ seeds:
       oracle:
         cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_oracle]
 
+  - name: finished-run-continued
+    class: a keyset run killed after it was recorded a success and before it cleared its resume point is continued under its own id, which `rivet load` already took, so the new rows never reach the warehouse
+    history: "2026-12-27 kill before the anchor clears - `keyset_incremental` and MongoDB `resume: true`, `rivet load` between the kill and the next run: 150 of 200 rows in ClickHouse and every command exits 0, on main and on v0.34.0"
+    scope: source
+    switch: finished-run-continued
+    engines:
+      postgres:
+        cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_postgres]
+      mysql:
+        cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mysql]
+      mssql:
+        cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mssql]
+      mongo:
+        cells: [resume_over_a_finished_cursor_export_delivers_the_delta_mongo]
+      oracle:
+        cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_oracle]
+      lib:
+        cells: ["lib:a_claim_releases_the_anchor_of_a_finished_run_and_of_no_other"]
+
   - name: state-url-typo-falls-back-to-sqlite
     class: a `RIVET_STATE_URL` that is not a PostgreSQL URL is ignored and the state is kept in a SQLite file beside the config
     history: "2026-10-07 CLI sweep, RESULTS 9 - `RIVET_STATE_URL=postgre://...`: exit 0 on a SQLite state beside the config, with no message, on main and on v0.31.0"

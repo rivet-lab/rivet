@@ -5906,7 +5906,7 @@ define_scenarios! {
     ContractCursorWriteFails => {
         matrix: OperatorContract,
         id: "cursor_write_fails",
-        what: "RESULTS 3 (the write after the manifest): a run whose cursor write fails delivers its rows once, keeps the stored cursor and exits 1 (RIVET_STATE_CURSOR_NOT_STORED)",
+        what: "RESULTS 3 (the write after the manifest): a run whose cursor write fails delivers its rows once, keeps the stored cursor and exits 1 (RIVET_STATE_CURSOR_NOT_STORED); a `keyset_incremental` run killed before it clears its resume point is not continued once it is recorded a success",
         codes: &[],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody {
