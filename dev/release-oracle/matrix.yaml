@@ -108,8 +108,8 @@ preflight:
     what: "the FLAT-RSS guarantee at scale (rivet's headline value prop, the 454M-row no-OOM win), PER ENGINE over TWO EXISTING tables (no seeding, default users vs events): peak RSS on the large table must stay flat vs the small (RSS(large) <= RSS(small) × tol, def 3×) — a buffering regression that scales RSS with the table ships green otherwise. Measured for cur + the downloaded prev. Env per engine: RIVET_SCALE_<ENGINE>_URL + _SMALL + _LARGE; SKIP-if-absent."
   - id: flat_rss
     what: "peak RSS as a HARD per-engine bound: this binary's own init config per batch mode over 10 thousand / 1 million / 5 million seeded rows, and a CDC drain of 10 and of 30 change sets. Every peak under RSS_CEILING_MIB (largest measured + half); keyset at 5 million within 1.25x of 1 million, and so are full and incremental under parquet.target_row_group_mb: 16 on the four SQL engines; the larger CDC backlog within 1.25x of the smaller. dev/release_oracle/guarantees.py."
-  - id: byte_identical_parts
-    what: "the downloaded previous release and this binary export the same 250,000 rows through the previous init config, per engine and mode: with exported_at off the parts are byte-identical; as init writes it (exported_at on) DuckDB reads one schema and the same rows in every column but _rivet_exported_at (EXCEPT ALL both ways, counts), and that column is later on every row of the later run. dev/release_oracle/guarantees.py."
+  - id: same_content_parts
+    what: "the downloaded previous release and this binary export the same 250,000 rows through the previous init config, per engine and mode: with exported_at off the parts have equal content (parquet_content.content_differs: schema, footer metadata, column storage, rows, row order); as init writes it (exported_at on) DuckDB reads one schema and the same rows in every column but _rivet_exported_at (EXCEPT ALL both ways, counts), and that column is later on every row of the later run. dev/release_oracle/guarantees.py."
   - id: failed_run_tail
     what: "runs failed by a RETURNED error (single, chunked, checkpoint, parallel keyset, schema drift, parallel Mongo): exit/_SUCCESS/manifest/validate/state-cursor/files_committed, then a clean re-run == source. dev/release_oracle/failure.py."
   - id: transient_retry_exact
@@ -127,7 +127,7 @@ scenarios:
     applies: [postgres, mysql, mssql, mongo, oracle]
 
   - id: integrity_types
-    what: "users 150K loss/dup: source count+distinct == DuckDB read of the parts. PLUS two fidelity arguments per type matrix: <tmt> = the PARQUET readback compared value by value to the SOURCE table (value_diff.compare_rows_to_parquet — decimal precision, uuid, timestamp, enum, arrays, float4; no golden) and <tmt>__csv = a per-engine DuckDB GOLDEN of the CSV readback read ALL-VARCHAR (the text-writer path parquet never exercises — escape/quote/unicode/null fidelity), both via DuckDB's own reader, never rivet's. Mongo has no type matrix (full-scan only), so it runs the loss/dup arm only. Oracle's SOURCE side is read by python-oracledb (DuckDB has no Oracle scanner)."
+    what: "users 150K loss/dup: source count+distinct == DuckDB read of the parts. PLUS the generated type table exported whole to Parquet and to CSV, each cell graded against the literal that seeded it by the reader and grader of no silent null; Oracle's time-zone probe, which has no literals, is compared value by value with the source (value_diff) and its CSV with a golden. Read by DuckDB and pyarrow, never rivet. Mongo has no type matrix (full-scan only), so it runs the loss/dup arm only. Oracle's SOURCE side is read by python-oracledb (DuckDB has no Oracle scanner)."
     applies: [postgres, mysql, mssql, mongo, oracle]
 
   - id: keyset_parallel

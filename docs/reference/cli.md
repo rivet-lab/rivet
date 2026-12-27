@@ -28,7 +28,7 @@ rivet --help          # show help
 |------|-------------|
 | `--json-errors` | Output errors as `{"error":"..."}` JSON to stderr instead of plain text. Applies to all subcommands. Useful for machine-readable orchestration and CI pipelines. |
 | `--no-notify` | Send no notification (`notifications:`) from this process or the processes it starts; a scheduler alerts from the error object instead. |
-| `--lock-wait <SECONDS>` | Wait up to SECONDS for an export's run lease or a table's load lease another live rivet process holds, then stop with `RIVET_STATE_LOCK_TIMEOUT` (exit 2); `0` stops at once. Default `600`; env `RIVET_LOCK_WAIT`. |
+| `--lock-wait <SECONDS>` | Wait up to SECONDS for an export's run lease or a table's load lease another live rivet process holds, then stop with `RIVET_STATE_LOCK_TIMEOUT` (exit 2); `0` stops at once. On a PostgreSQL state the lease of a process that died is free at once in the same container (or on the same host, outside containers), and up to 30 seconds later anywhere else. Default `600`; env `RIVET_LOCK_WAIT`. |
 
 ```bash
 rivet --json-errors run --config rivet.yaml
@@ -191,7 +191,6 @@ rivet plan -c rivet.yaml -e orders --format json -o orders_plan.json
   Chunks   : 42
   Row est. : ~2,100,000
   Verdict  : Acceptable
-  Profile  : balanced
   Warnings :
     • sparse id range: ~12% fill
   Resources:
@@ -259,8 +258,7 @@ The JSON artifact (`--format json`) contains:
   },
   "diagnostics": {
     "verdict": "Acceptable",
-    "warnings": ["sparse id range: ~12% fill"],
-    "recommended_profile": "balanced"
+    "warnings": ["sparse id range: ~12% fill"]
   }
 }
 ```
@@ -864,13 +862,13 @@ rivet state accept --config <PATH> --export <NAME> [--param KEY=VALUE ...]
 
 A run refuses stored progress that was written reading another table, another schema or other rows (`RIVET_STATE_CURSOR_STREAM_MISMATCH`). `state accept` is the answer "the edit is meant, go on from where the export was": it records the stored progress of that one export as belonging to what the config reads now, and leaves the cursor value, its column and an interrupted run's anchor as they are. The next run continues from the cursor under the new query, so rows of the new query below the cursor are not delivered; `rivet state reset` is the command that delivers them.
 
-`state accept` also answers `RIVET_STATE_CURSOR_SOURCE_RESPELLED`: when the export holds no progress on the source the config names, and holds a cursor on another source that delivers to the same destination, or an interrupted run under the key an earlier release read from the same URL or from its password unencoded, it moves that progress (with its checkpoint rows) onto the source the config names, and the next run continues from it. With several such sources it takes the one that ran last. The move is recorded as a `run_journal` row with status `accepted`. To start the export over instead, follow it with `rivet state reset`.
+`state accept` also answers `RIVET_STATE_CURSOR_SOURCE_RESPELLED`: when the export holds no progress on the source the config names, and holds a cursor or an interrupted run on another source that delivers to the same destination, it moves that progress (with its checkpoint rows) onto the source the config names, and the next run continues from it. With several such sources it takes the one that ran last. The unfinished units of an `apply --pool --split` run are not moved: finish them under the address they were started with, as the refusal says. While a run on that source is still alive it changes nothing (`RIVET_STATE_RUN_IN_PROGRESS`, exit 2). The move is recorded as a `run_journal` row with status `accepted`. To start the export over instead, follow it with `rivet state reset`.
 
 `state accept` also answers `RIVET_STATE_EXPORT_RENAMED`: when the export holds no progress, and a name the config no longer declares holds a cursor for the same rows delivered to the same destination, it moves that cursor (with its checkpoint rows and boundary) to the export's name. It refuses with the same code for a `query:` export of a config with a `load:` block, whose warehouse table is named after the export: put the old name back, or give the export a destination of its own.
 
 `state accept` also answers `RIVET_STATE_PROGRESS_LOST`: when the state database has no record of the export and a manifest of its successful run at the destination names a cursor, it stores that cursor, and the next run continues from it. It refuses with the same code in a config with a `load:` block, and with `RIVET_STATE_CURSOR_OWNER_MISMATCH` when that run progressed on another column.
 
-- A `partition_by` export, or one of its partitions, is refused with `RIVET_STATE_ACCEPT_PARTITIONED` (exit 1) and nothing changes: its progress is held per partition, and `rivet state reset --export <export>` starts every partition over with a full pass. An export with `partition_by` and `mode: full` keeps no progress and is not refused.
+- A `partition_by` export, or one of its partitions, moves the progress held on another source (`RIVET_STATE_CURSOR_SOURCE_RESPELLED`): the export moves every partition, a partition only itself. Any other acceptance of it is refused with `RIVET_STATE_ACCEPT_PARTITIONED` (exit 1) and nothing changes: its progress is held per partition, and `rivet state reset --export <export>` starts every partition over with a full pass. An export with `partition_by` and `mode: full` keeps no progress and is not refused.
 `state accept` also answers `RIVET_STATE_CURSOR_PAST_SOURCE`: when the source holds no row at or past the stored cursor, it moves the cursor back to the newest row there is, and the next run delivers what comes after it. The rows up to that one are not delivered, so use it when only the newest rows were deleted; after a refill, `state reset` delivers the new rows. It refuses with the same code when the source holds no row.
 
 `state accept` also answers a source table that was dropped and created again (`RIVET_STATE_CURSOR_STREAM_MISMATCH` naming the table and its two numbers in the source's catalog): it records the new table as the export's, and the next run continues from the cursor. Rows of the new table below the cursor are not delivered; when no row of it reaches the cursor, the same command moves the cursor back to its newest row. The next `DROP` and `CREATE` is refused again. See [a source table that is rebuilt](../modes/incremental.md#a-source-table-that-is-rebuilt).

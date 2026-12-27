@@ -1,6 +1,7 @@
 //! Build a [`ResolvedRunPlan`](super::contract::ResolvedRunPlan) from config and CLI flags.
 
 use crate::config::capability::EngineCapabilities as _;
+use crate::scalar::{count_usize, to_i64};
 use crate::sql::TableName;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -9,7 +10,7 @@ use crate::config::capability::{Capability, KeysetFanOut};
 use crate::config::{Config, ExportConfig, ExportMode, SourceType};
 use crate::error::Result;
 use crate::sql::dialect::{SqlEngine, default_batch_rows};
-use crate::tuning::{SourceTuning, TuningProfile, merge_tuning_config};
+use crate::tuning::SourceTuning;
 
 use crate::plan::contract::{
     ChunkedPlan, ExtractionStrategy, IncrementalCursorPlan, KeysetPlan, PagedMode, ResolvedRunPlan,
@@ -48,18 +49,17 @@ pub fn cdc_partition_rollover(
 fn rollover_of(
     spec: crate::config::load::PartitionSpec,
 ) -> Option<crate::plan::rollover::PartitionRollover> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match spec.form {
-        #[expect(clippy::as_conversions)]
         crate::config::load::PartitionForm::Column {
             column,
             granularity,
         } => Some(crate::plan::rollover::PartitionRollover {
             column,
             granularity,
-            cap: crate::plan::rollover::MAX_PARTITIONS_PER_JOB as usize,
+            cap: count_usize(crate::plan::rollover::MAX_PARTITIONS_PER_JOB),
         }),
-        _ => None,
+        crate::config::load::PartitionForm::Range { .. }
+        | crate::config::load::PartitionForm::Ingestion(_) => None,
     }
 }
 
@@ -166,42 +166,9 @@ fn cdc_has_no_batch_plan(export: &str) -> anyhow::Error {
     )
 }
 
-/// The tuning profile an export runs under, and where it came from when its `tuning:` names none.
-fn profile_label_of(
-    config: &Config,
-    merged: Option<&crate::tuning::TuningConfig>,
-    fallback_profile: TuningProfile,
-) -> String {
-    let profile_label = |p: TuningProfile| match p {
-        TuningProfile::Fast => "fast",
-        TuningProfile::Balanced => "balanced",
-        TuningProfile::Safe => "safe",
-    };
-    let env_label = |e: crate::config::SourceEnvironment| match e {
-        crate::config::SourceEnvironment::Local => "local",
-        crate::config::SourceEnvironment::Replica => "replica",
-        crate::config::SourceEnvironment::Production => "production",
-    };
-    match merged.and_then(|t| t.profile) {
-        Some(p) => profile_label(p).to_string(),
-        None => match config.source.environment {
-            Some(env) => format!(
-                "{} (default for environment: {})",
-                profile_label(fallback_profile),
-                env_label(env)
-            ),
-            None => "balanced (default)".to_string(),
-        },
-    }
-}
-
 /// The settings of a batch read, whose batch is the engine's own default where the config names none.
-fn batch_tuning(
-    config: &Config,
-    merged: Option<&crate::tuning::TuningConfig>,
-    fallback_profile: TuningProfile,
-) -> SourceTuning {
-    let tuning = SourceTuning::from_config_with_default_profile(merged, fallback_profile);
+fn batch_tuning(config: &Config, merged: Option<&crate::tuning::TuningConfig>) -> SourceTuning {
+    let tuning = SourceTuning::from_config(merged);
     match SqlEngine::try_from(config.source.source_type) {
         Ok(engine) => tuning.with_default_rows(merged, default_batch_rows(engine)),
         Err(_) => tuning,
@@ -242,17 +209,10 @@ pub fn build_plan_on(
         (export.split.is_some() || export.partition_window.is_some()).then(|| resolved.clone());
     let base_query = bounded(resolved)?;
 
-    let merged = merge_tuning_config(config.source.tuning.as_ref(), export.tuning.as_ref());
-    let fallback_profile = config
-        .source
-        .environment
-        .map(|e| e.default_profile())
-        .unwrap_or(TuningProfile::Balanced);
-    let tuning = batch_tuning(config, merged.as_ref(), fallback_profile);
+    let tuning = batch_tuning(config, config.tuning_of(export).as_ref());
     if let Some(src) = probe.as_deref_mut() {
         src.limit_statements(tuning.probe_limits())?;
     }
-    let tuning_profile_label = profile_label_of(config, merged.as_ref(), fallback_profile);
 
     let mut single_pass_of = None;
     let strategy = match export.mode {
@@ -356,7 +316,6 @@ pub fn build_plan_on(
         destination,
         quality: export.quality.clone(),
         tuning,
-        tuning_profile_label,
         validate: validate || reconcile,
         reconcile,
         resume,
@@ -619,11 +578,10 @@ fn confirm_one_chunk_estimate(
 ) -> Result<()> {
     let ceiling = chunk_rows_ceiling(export);
     let estimate = introspection.row_estimate;
-    #[expect(clippy::as_conversions)]
     if export.chunk_by_key.is_some()
         || explicit_chunk_shape(export)
         || estimate <= 0
-        || estimate as usize > ceiling
+        || count_usize(estimate) > ceiling
         || seeded!("chunked-stale-estimate-trusted", true, false)
     {
         return Ok(());
@@ -689,7 +647,10 @@ fn resolve_chunked_strategy(
 
     let range_sliced = export.chunk_by_days.is_none();
     let can_probe_type = range_sliced && export.table.is_some();
-    if export.chunk_column.is_some() && export.chunk_size_memory_mb.is_none() && !can_probe_type {
+    if let Some(column) = &export.chunk_column
+        && export.chunk_size_memory_mb.is_none()
+        && !can_probe_type
+    {
         if range_sliced && export.table.is_none() {
             log::warn!(target: "rivet::plan::build",
                 "export '{}': chunk_column '{}' is range-sliced by integer BETWEEN, but with \
@@ -701,25 +662,19 @@ fn resolve_chunked_strategy(
                 export.chunk_column.as_deref().unwrap_or("")
             );
         }
-        #[expect(clippy::unwrap_used)]
         return Ok((
-            chunked_plan(
-                export,
-                export.chunk_column.clone().unwrap(),
-                export.chunk_size,
-                max_attempts,
-            ),
+            chunked_plan(export, column.clone(), export.chunk_size, max_attempts),
             None,
         ));
     }
 
-    #[expect(clippy::expect_used)]
     let Some(table) = export.table_name() else {
         crate::rivet_bail!(
             crate::error::codes::CONFIG_MODE_SETTING_INVALID,
             "{}",
-            chunked_without_table_error(export)
-                .expect("no `table:` in chunked mode past the fast path is always an error")
+            chunked_without_table_error(export).unwrap_or_else(|| {
+                format!("export '{}': chunked mode needs `table:`", export.name)
+            })
         );
     };
     let tbl = table.as_written();
@@ -755,7 +710,10 @@ fn resolve_chunked_strategy(
     };
     let introspection = match introspection_result {
         Ok(i) => i,
-        Err(e) if plans_on_the_column(export, &e) => {
+        Err(e)
+            if let Some(column) = &export.chunk_column
+                && plans_on_the_column(export, &e) =>
+        {
             log::warn!(target: "rivet::plan::build",
                 "export '{}': chunked-mode introspection probe failed ({e}) — cannot verify \
                  chunk_column '{}' is integer-family. Proceeding on the explicit column; if it is \
@@ -764,14 +722,8 @@ fn resolve_chunked_strategy(
                 export.name,
                 export.chunk_column.as_deref().unwrap_or("")
             );
-            #[expect(clippy::unwrap_used)]
             return Ok((
-                chunked_plan(
-                    export,
-                    export.chunk_column.clone().unwrap(),
-                    export.chunk_size,
-                    max_attempts,
-                ),
+                chunked_plan(export, column.clone(), export.chunk_size, max_attempts),
                 None,
             ));
         }
@@ -982,11 +934,8 @@ fn chunked_strategy_from_introspection(
             );
             512
         });
-        #[expect(clippy::as_conversions)]
-        let computed = (mb as i64 * 1024 * 1024 / row_bytes).max(1);
-        #[expect(clippy::as_conversions)]
-        let clamped =
-            computed.clamp(MEMORY_CHUNK_MIN_ROWS as i64, MEMORY_CHUNK_MAX_ROWS as i64) as usize;
+        let computed = to_i64(i128::from(mb) * 1024 * 1024 / i128::from(row_bytes)).max(1);
+        let clamped = count_usize(computed).clamp(MEMORY_CHUNK_MIN_ROWS, MEMORY_CHUNK_MAX_ROWS);
         log::info!(target: "rivet::plan::build",
             "export '{}': chunk_size_memory_mb={} MB ÷ {} B/row ≈ {} rows (clamped to {})",
             export.name,
@@ -1068,10 +1017,9 @@ fn chunked_strategy_from_introspection(
         ));
     }
 
-    #[expect(clippy::as_conversions)]
     let fits_one_chunk = !explicit_chunk_shape(export)
         && introspection.row_estimate > 0
-        && (introspection.row_estimate as usize) <= chunk_size;
+        && count_usize(introspection.row_estimate) <= chunk_size;
     if seeded!("chunked-shape-validated-only-past-one-chunk", true, false) && fits_one_chunk {
         let stands_for = implicit_key(source_type, export, introspection).map(|k| k.mode());
         return Ok((ExtractionStrategy::Snapshot, stands_for));
@@ -1522,11 +1470,11 @@ mod tests {
     /// MySQL's own "table doesn't exist" when `missing`, else an error that names no relation.
     fn failure(missing: bool) -> anyhow::Error {
         match missing {
-            true => anyhow::Error::uncoded(::mysql::Error::MySqlError(::mysql::MySqlError {
-                state: "42S02".to_string(),
-                message: "Table 'rivet.t' doesn't exist".to_string(),
-                code: 1146,
-            })),
+            true => crate::error::server_said(
+                Some(crate::error::AbsentObject::Relation),
+                crate::error::retry::PERMANENT,
+                "Table 'rivet.t' doesn't exist",
+            ),
             false => anyhow::Error::uncoded(std::io::Error::other("the read failed")),
         }
     }
@@ -1562,7 +1510,7 @@ mod tests {
     fn only_a_range_sliced_query_chunk_column_warns_that_its_type_is_unchecked() {
         use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
         install_warn_capture();
-        let tuning = SourceTuning::from_config_with_default_profile(None, TuningProfile::Balanced);
+        let tuning = SourceTuning::from_config(None);
         let warned = |name: &str, days: Option<u32>| {
             let mut export = minimal_export();
             export.name = name.into();
@@ -2347,37 +2295,6 @@ mod tests {
         };
         assert_eq!(probe.seen_limits, Some(limits));
         assert_eq!(plan.tuning.limits(), limits);
-        assert_eq!(plan.tuning_profile_label, "balanced (default)");
-    }
-
-    /// The label names the export's profile, else the environment the default came from.
-    #[test]
-    fn a_profile_label_says_where_an_unnamed_profile_came_from() {
-        use crate::config::SourceEnvironment;
-        let label = |named: Option<TuningProfile>, environment: Option<SourceEnvironment>| {
-            let mut config = minimal_config();
-            config.source.environment = environment;
-            let merged = named.map(|profile| crate::tuning::TuningConfig {
-                profile: Some(profile),
-                ..Default::default()
-            });
-            let fallback = environment.map_or(TuningProfile::Balanced, |e| e.default_profile());
-            profile_label_of(&config, merged.as_ref(), fallback)
-        };
-        assert_eq!(label(Some(TuningProfile::Safe), None), "safe");
-        assert_eq!(label(None, None), "balanced (default)");
-        assert_eq!(
-            label(None, Some(SourceEnvironment::Local)),
-            "fast (default for environment: local)"
-        );
-        assert_eq!(
-            label(None, Some(SourceEnvironment::Replica)),
-            "balanced (default for environment: replica)"
-        );
-        assert_eq!(
-            label(None, Some(SourceEnvironment::Production)),
-            "balanced (default for environment: production)"
-        );
     }
 
     /// A failed introspection keeps its retry verdict under the plan's code, and one stopped at the statement limit stays that stop.
@@ -2641,13 +2558,6 @@ mod tests {
         assert!(plan.validate);
         assert!(plan.reconcile);
         assert!(plan.resume);
-    }
-
-    #[test]
-    fn plan_resolves_tuning_profile_label() {
-        let export = minimal_export();
-        let plan = build_plan(engines, &minimal_config(), &export, Path::new("."), None).unwrap();
-        assert_eq!(plan.tuning_profile_label, "balanced (default)");
     }
 
     #[test]

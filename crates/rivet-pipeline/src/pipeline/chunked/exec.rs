@@ -1,7 +1,6 @@
 //! **Layer: Execution** — stateless chunked execution paths.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 use crate::error::Result;
 use crate::journal::RunEvent;
@@ -13,49 +12,6 @@ use crate::plan::ResolvedRunPlan;
 use crate::resource;
 use crate::source::Source;
 use crate::state::StateStore;
-
-/// Pause once before a chunk when memory is over its threshold; true when it paused.
-fn pause_when_memory_is_over(
-    chunk_index: i64,
-    fits: impl Fn() -> bool,
-    pause: impl FnOnce(),
-) -> bool {
-    if fits() {
-        return false;
-    }
-    log::warn!("memory threshold exceeded, pausing 5s before chunk {chunk_index}");
-    pause();
-    true
-}
-
-/// Hold a chunk back while memory is over its threshold and another chunk still runs, which may free some; the number of pauses taken, at least one.
-fn wait_until_memory_fits(
-    chunk_index: i64,
-    fits: impl Fn() -> bool,
-    another_runs: impl Fn() -> bool,
-    pause: impl Fn(),
-) -> usize {
-    if fits() {
-        return 0;
-    }
-    log::warn!("memory threshold exceeded, waiting before chunk {chunk_index}");
-    let mut pauses = 0;
-    loop {
-        pause();
-        pauses += 1;
-        let may_fall = seeded!("memory-wait-without-end", true, another_runs());
-        if fits() {
-            return pauses;
-        }
-        if !may_fall {
-            log::warn!(
-                "memory is still over the threshold and no other chunk is running to free any, \
-                 starting chunk {chunk_index}"
-            );
-            return pauses;
-        }
-    }
-}
 
 /// Count one more finished chunk and return how many have finished, this one included.
 fn count_done(completed: &AtomicUsize) -> usize {
@@ -89,15 +45,9 @@ pub(crate) fn run_chunked_sequential(
     let pb = ChunkProgress::new(&plan.export_name, chunks.len());
     let streamed_rows = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
 
-    let _ = crate::pipeline::frame::RunnerFrame::open(plan)?;
+    drop(crate::pipeline::frame::RunnerFrame::open(plan)?);
 
     for (chunk_index, (start, end)) in (0_i64..).zip(chunks.iter()) {
-        pause_when_memory_is_over(
-            chunk_index,
-            || resource::check_memory(plan.tuning.memory_threshold_mb),
-            || std::thread::sleep(Duration::from_secs(5)),
-        );
-
         log::info!(
             "export '{}': chunk {}/{} ({}..{})",
             plan.export_name,
@@ -198,13 +148,6 @@ pub(in crate::pipeline) fn run_chunked_parallel(
 
         for (chunk_index, (start, end)) in (0_i64..).zip(chunks.iter()) {
             semaphore.acquire();
-
-            wait_until_memory_fits(
-                chunk_index,
-                || resource::check_memory(plan.tuning.memory_threshold_mb),
-                || semaphore.another_is_held(),
-                || std::thread::sleep(Duration::from_secs(2)),
-            );
 
             let plan_for_worker = plan.clone();
             let export_name = &plan.export_name;
@@ -451,44 +394,6 @@ mod tests {
         assert_eq!(count_done(&completed), 1);
         assert_eq!(count_done(&completed), 2);
         assert_eq!(completed.load(Ordering::Relaxed), 2);
-    }
-
-    /// Memory within the threshold never pauses a sequential run; over it, it pauses once.
-    #[test]
-    fn sequential_pauses_once_over_the_threshold_and_never_within_it() {
-        let paused = std::cell::Cell::new(0);
-        let pause = || paused.set(paused.get() + 1);
-        assert!(!pause_when_memory_is_over(0, || true, pause));
-        assert_eq!(paused.get(), 0, "within the threshold nothing pauses");
-        assert!(pause_when_memory_is_over(0, || false, pause));
-        assert_eq!(paused.get(), 1, "over the threshold the run pauses once");
-    }
-
-    /// A parallel run waits while memory is over its threshold and another chunk runs, never while memory fits, and starts the chunk after one more pause once it is alone.
-    #[test]
-    fn parallel_waits_for_memory_only_while_another_chunk_may_free_some() {
-        let waits = |fits_from_look: usize, alone_from_pause: usize| {
-            let (looks, pauses) = (std::cell::Cell::new(0_usize), std::cell::Cell::new(0_usize));
-            let taken = wait_until_memory_fits(
-                0,
-                || {
-                    looks.set(looks.get() + 1);
-                    looks.get() >= fits_from_look
-                },
-                || pauses.get() < alone_from_pause,
-                || {
-                    pauses.set(pauses.get() + 1);
-                    assert!(pauses.get() < 50, "waited without end");
-                },
-            );
-            assert_eq!(taken, pauses.get());
-            taken
-        };
-        const NEVER: usize = usize::MAX;
-        assert_eq!(waits(1, NEVER), 0, "within the threshold nothing waits");
-        assert_eq!(waits(4, NEVER), 3, "one pause per look until memory fits");
-        assert_eq!(waits(NEVER, 0), 1, "alone, it pauses once and starts");
-        assert_eq!(waits(NEVER, 5), 5, "it waits as long as another chunk runs");
     }
 
     #[test]

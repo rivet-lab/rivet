@@ -1,3 +1,4 @@
+use crate::scalar::to_u32;
 use anyhow::OrCode as _;
 use std::sync::Arc;
 
@@ -248,6 +249,7 @@ fn write_leaf(
     array: &dyn arrow::array::Array,
     fmt: &arrow::util::display::ArrayFormatter,
     row: usize,
+    who: Who<'_>,
 ) -> Result<()> {
     use std::io::Write as IoWrite;
     if array.is_null(row) {
@@ -257,9 +259,8 @@ fn write_leaf(
     buf.push(TAG_PRESENT);
     let len_at = buf.len();
     buf.extend_from_slice(&0u32.to_le_bytes());
-    let _ = write!(buf, "{}", fmt.value(row));
-    #[expect(clippy::as_conversions)]
-    let len = (buf.len() - len_at - 4) as u32;
+    write!(buf, "{}", fmt.value(row)).map_err(|e| who.unrendered(array.data_type(), &e))?;
+    let len = to_u32(buf.len() - len_at - 4);
     let slot = buf.get_mut(len_at..).and_then(<[u8]>::first_chunk_mut);
     *slot.ok_or_else(|| {
         crate::error::coded(
@@ -305,6 +306,22 @@ struct Who<'a> {
     by: CanonUse,
 }
 
+impl Who<'_> {
+    /// The refusal of a column Arrow cannot render as text.
+    fn unrendered(self, data_type: &DataType, cause: &dyn std::fmt::Display) -> anyhow::Error {
+        crate::error::coded(
+            crate::error::codes::CONFIG_CANON_TYPE_UNSUPPORTED,
+            format!(
+                "{}: column '{}' has type {data_type} which Arrow cannot render, so it cannot be \
+                 hashed ({cause}). {}",
+                self.by.label(),
+                self.column,
+                self.by.remedy()
+            ),
+        )
+    }
+}
+
 static CANON_OPTIONS: arrow::util::display::FormatOptions<'static> =
     arrow::util::display::FormatOptions::new();
 
@@ -340,7 +357,7 @@ impl<'a> CanonColumn<'a> {
     /// Append one cell's canonical bytes to `buf`.
     pub(crate) fn write(&self, buf: &mut Vec<u8>, row: usize) -> Result<()> {
         match &self.top {
-            Top::Scalar(fmt) => write_leaf(buf, self.array, fmt, row),
+            Top::Scalar(fmt) => write_leaf(buf, self.array, fmt, row, self.who),
             Top::Container => write_canon(buf, self.array, row, self.who, &CANON_OPTIONS),
         }
     }
@@ -358,7 +375,7 @@ fn write_canon(
 
     if !is_container(array.data_type()) {
         let fmt = leaf_formatter(array, who, options)?;
-        return write_leaf(buf, array, &fmt, row);
+        return write_leaf(buf, array, &fmt, row, who);
     }
     if array.is_null(row) {
         buf.push(TAG_NULL);
@@ -409,8 +426,7 @@ fn write_elements(
     who: Who<'_>,
     options: &arrow::util::display::FormatOptions,
 ) -> Result<()> {
-    #[expect(clippy::as_conversions)]
-    buf.extend_from_slice(&(elements.len() as u32).to_le_bytes());
+    buf.extend_from_slice(&to_u32(elements.len()).to_le_bytes());
     if is_container(elements.data_type()) {
         for i in 0..elements.len() {
             write_canon(buf, elements, i, who, options)?;
@@ -419,7 +435,7 @@ fn write_elements(
     }
     let fmt = leaf_formatter(elements, who, options)?;
     for i in 0..elements.len() {
-        write_leaf(buf, elements, &fmt, i)?;
+        write_leaf(buf, elements, &fmt, i, who)?;
     }
     Ok(())
 }
@@ -429,19 +445,8 @@ fn leaf_formatter<'a>(
     who: Who<'_>,
     options: &'a arrow::util::display::FormatOptions,
 ) -> Result<arrow::util::display::ArrayFormatter<'a>> {
-    arrow::util::display::ArrayFormatter::try_new(array, options).map_err(|e| {
-        crate::error::coded(
-            crate::error::codes::CONFIG_CANON_TYPE_UNSUPPORTED,
-            format!(
-                "{}: column '{}' has type {} which Arrow cannot render, so it cannot be hashed \
-             ({e}). {}",
-                who.by.label(),
-                who.column,
-                array.data_type(),
-                who.by.remedy()
-            ),
-        )
-    })
+    arrow::util::display::ArrayFormatter::try_new(array, options)
+        .map_err(|e| who.unrendered(array.data_type(), &e))
 }
 
 fn downcast<'a, T: 'static>(array: &'a dyn arrow::array::Array, who: Who<'_>) -> Result<&'a T> {

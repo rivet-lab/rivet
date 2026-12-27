@@ -1281,7 +1281,7 @@ impl CdcScenario {
         let db = unique_name(label);
         let table = collection.to_string();
         let m = mongo::MongoTest::connect(port, &db);
-        m.drop_collection(&table);
+        m.create_empty_collection(&table);
         let rig = Rig::mongo_cdc(&table).source_url(&mongo::MongoTest::url(port, &db));
         let guard = mongo::MongoDbGuard {
             port,

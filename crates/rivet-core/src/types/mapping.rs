@@ -91,7 +91,6 @@ impl TypeMapping {
     }
 
     /// Append a warning visible to the type-report and to logs.
-    #[allow(dead_code)]
     pub fn with_warning(mut self, msg: impl Into<String>) -> Self {
         self.warnings.push(msg.into());
         self
@@ -135,14 +134,12 @@ pub fn rivet_type_to_arrow(t: &RivetType) -> Option<DataType> {
 
         RivetType::Interval => Some(DataType::Utf8),
 
-        RivetType::List { inner } => rivet_type_to_arrow(inner).map(|inner_dt| {
+        RivetType::List { inner } => rivet_type_to_arrow(inner).and_then(|inner_dt| {
             let mut item = Field::new("item", inner_dt, true);
             if matches!(**inner, RivetType::Uuid) {
-                #[expect(clippy::expect_used)]
-                item.try_with_extension_type(ArrowUuid)
-                    .expect("Uuid extension is valid on FixedSizeBinary(16)");
+                item.try_with_extension_type(ArrowUuid).ok()?;
             }
-            DataType::List(Arc::new(item))
+            Some(DataType::List(Arc::new(item)))
         }),
 
         RivetType::Unsupported { .. } => None,
@@ -169,7 +166,6 @@ fn arrow_unit(u: TimeUnit) -> ArrowTimeUnit {
 
 /// Compute the [`TypeFidelity`] for a freshly-resolved [`RivetType`].
 pub fn derive_fidelity(t: &RivetType) -> TypeFidelity {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match t {
         RivetType::Bool
         | RivetType::Int16
@@ -196,7 +192,9 @@ pub fn derive_fidelity(t: &RivetType) -> TypeFidelity {
 
         RivetType::List { inner } => match derive_fidelity(inner) {
             f @ (TypeFidelity::Unsupported | TypeFidelity::Lossy) => f,
-            _ => TypeFidelity::Compatible,
+            TypeFidelity::Exact | TypeFidelity::Compatible | TypeFidelity::LogicalString => {
+                TypeFidelity::Compatible
+            }
         },
 
         RivetType::Unsupported { .. } => TypeFidelity::Unsupported,
@@ -217,34 +215,59 @@ pub fn build_arrow_field(mapping: &TypeMapping) -> Option<Field> {
     }
     let mut field = Field::new(&mapping.column_name, dt, mapping.nullable).with_metadata(metadata);
 
-    #[expect(clippy::wildcard_enum_match_arm)]
     match mapping.rivet_type {
         RivetType::Json => {
-            #[expect(clippy::expect_used)]
-            field
-                .try_with_extension_type(ArrowJson::default())
-                .expect("Json extension only valid on Utf8/LargeUtf8 — invariant in mapping");
+            field.try_with_extension_type(ArrowJson::default()).ok()?;
         }
         RivetType::Uuid if mapping.delivery == Delivery::Native => {
-            #[expect(clippy::expect_used)]
-            field
-                .try_with_extension_type(ArrowUuid)
-                .expect("Uuid extension only valid on FixedSizeBinary(16) — invariant in mapping");
+            field.try_with_extension_type(ArrowUuid).ok()?;
         }
-        _ => {}
+        RivetType::Bool
+        | RivetType::Int16
+        | RivetType::Int32
+        | RivetType::Int64
+        | RivetType::UInt64
+        | RivetType::Float32
+        | RivetType::Float64
+        | RivetType::Decimal { .. }
+        | RivetType::Date
+        | RivetType::Time { .. }
+        | RivetType::Timestamp { .. }
+        | RivetType::String
+        | RivetType::Text
+        | RivetType::Binary
+        | RivetType::Uuid
+        | RivetType::Enum
+        | RivetType::Interval
+        | RivetType::List { .. }
+        | RivetType::Unsupported { .. } => {}
     }
     Some(field)
 }
 
 /// The `rivet.logical_type` value of a type stored in a generic container (`json`, `uuid`); `None` when the physical type says it.
 fn logical_type_label(t: &RivetType) -> Option<&'static str> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match t {
         RivetType::Json => Some("json"),
         RivetType::Uuid => Some("uuid"),
         RivetType::Enum => Some("enum"),
         RivetType::Interval => Some("interval"),
-        _ => None,
+        RivetType::Bool
+        | RivetType::Int16
+        | RivetType::Int32
+        | RivetType::Int64
+        | RivetType::UInt64
+        | RivetType::Float32
+        | RivetType::Float64
+        | RivetType::Decimal { .. }
+        | RivetType::Date
+        | RivetType::Time { .. }
+        | RivetType::Timestamp { .. }
+        | RivetType::String
+        | RivetType::Text
+        | RivetType::Binary
+        | RivetType::List { .. }
+        | RivetType::Unsupported { .. } => None,
     }
 }
 
@@ -261,13 +284,11 @@ mod tests {
             }),
         };
         assert_eq!(derive_fidelity(&bad), TypeFidelity::Unsupported);
-        assert!(bad.is_unsupported());
 
         let good = RivetType::List {
             inner: Box::new(RivetType::Int32),
         };
         assert_eq!(derive_fidelity(&good), TypeFidelity::Compatible);
-        assert!(!good.is_unsupported());
     }
 
     /// Only a uuid list item carries the `arrow.uuid` extension; other list items stay bare.
@@ -407,6 +428,7 @@ mod tests {
 
         let field = build_arrow_field(&mapping).expect("field");
         assert_eq!(field.data_type(), &DataType::Utf8);
+        assert_eq!(field.extension_type_name(), Some("arrow.json"));
         assert_eq!(
             field.metadata().get(META_NATIVE_TYPE).map(String::as_str),
             Some("jsonb")

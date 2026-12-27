@@ -4531,7 +4531,7 @@ fn a_mongo_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source() {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_basic");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     for i in 1..=4 {
         m.upsert_set("t", i, "v", &format!("seed{i}"));
     }
@@ -4566,7 +4566,7 @@ fn a_mongo_transaction_cut_mid_tie_loads_in_source_order() {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_tie");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     m.upsert_set("t", 1, "v", "seed");
     let db = Db::new("rivet_chtest");
     let rig = mongo_cdc_into_clickhouse(&mdb, &db).cdc("rollover: 2");
@@ -4608,7 +4608,7 @@ fn a_mongo_run_killed_mid_tie_resumes_in_source_order() {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_kill");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     m.upsert_set("t", 1, "v", "seed");
     let db = Db::new("rivet_chtest");
     let rig = mongo_cdc_into_clickhouse(&mdb, &db).cdc("rollover: 2");
@@ -4648,7 +4648,7 @@ fn a_mongo_run_killed_before_its_checkpoint_replays_the_same_tie_in_source_order
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_replay");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     m.upsert_set("t", 1, "v", "seed");
     let db = Db::new("rivet_chtest");
     let rig = mongo_cdc_into_clickhouse(&mdb, &db).cdc("rollover: 2");
@@ -4687,7 +4687,7 @@ fn a_mongo_update_looked_up_after_a_delete_loads_as_deleted() {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_lookup");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     m.upsert_set("t", 1, "v", "seed");
     m.upsert_set("t", 2, "v", "seed");
     m.upsert_set("t", 3, "v", "seed");
@@ -4715,8 +4715,8 @@ fn a_mongo_transaction_across_collections_loads_the_captured_one_in_source_order
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_multi");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
-    m.drop_collection("u");
+    m.create_empty_collection("t");
+    m.create_empty_collection("u");
     m.upsert_set("t", 1, "v", "seed");
     let db = Db::new("rivet_chtest");
     let rig = mongo_cdc_into_clickhouse(&mdb, &db).cdc("rollover: 2");
@@ -4763,7 +4763,7 @@ fn a_mongo_checkpoint_from_before_the_ordinal_is_adopted_and_loads_in_source_ord
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_old");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     m.upsert_set("t", 1, "v", "seed");
     let db = Db::new("rivet_chtest");
     let rig = mongo_cdc_into_clickhouse(&mdb, &db).cdc("initial: snapshot");
@@ -4795,7 +4795,7 @@ fn a_mongo_stream_staged_by_an_older_rivet_is_refused_before_any_write_and_the_r
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_legacy");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     for id in 1..=3 {
         m.upsert_set("t", id, "v", &format!("seed{id}"));
     }
@@ -4863,7 +4863,7 @@ fn a_mongo_re_snapshot_over_a_log_holding_the_stream_is_refused_until_truncated(
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_resnap");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     for i in 1..=3 {
         m.upsert_set("t", i, "v", "seed");
     }
@@ -5577,7 +5577,7 @@ fn mixed_id_snapshot_is_refused_before_any_write(pk_clause: &str) {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_idtype");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     m.insert_many(
         "t",
         vec![
@@ -5671,7 +5671,7 @@ fn mixed_id_stream_refuses_a_second_type(pk_clause: &str) {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_idstream");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     m.insert_many(
         "t",
         (1..=3i32)
@@ -5711,7 +5711,7 @@ fn mixed_id_checkpoint_records_types(pk_clause: &str) {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_idckpt");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     m.append_one("t", 1i32, "int-1");
     let db = Db::new("rivet_chtest");
     let rig = mongo_cdc_into_clickhouse_keyed(&mdb, &db, pk_clause).cdc("initial: snapshot");
@@ -5746,7 +5746,7 @@ fn a_uniform_objectid_mongo_cdc_export_delivers_what_it_delivered_before() {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_idoid");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     let id = |h: &str| ObjectId::parse_str(h).expect("object id");
     m.insert_many(
         "t",
@@ -5786,7 +5786,7 @@ fn an_unkeyed_mongo_cdc_export_of_mixed_id_types_still_runs_with_a_warning() {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_idunkeyed");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     m.insert_many(
         "t",
         vec![

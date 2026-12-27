@@ -854,11 +854,6 @@ def verify_blessed_path(
         led.skipped(engine, tag, "blessed:store", "gcs", f"{engine} {tag} · gcs — store not up", cause=SkipCause.ENV,
                     target=readiness.store_target("gcs"))
 
-    # The warehouse cycle runs on ONE table per engine, deliberately: it costs a
-    # real GCS round-trip and a BigQuery job, and what it proves — that a foreign
-    # reader can decode what rivet wrote — does not multiply with the row count. Kept
-    # sequential (one real BQ job; the BQ golden stage already parallelises engines).
-    sc_bq_cycle(led, engine, tag, url, tables[0])
     if engine == "mongo" and not table:
         sc_same_name_resume(led, engine, tag, url, state_url)
 

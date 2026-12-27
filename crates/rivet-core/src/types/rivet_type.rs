@@ -3,7 +3,6 @@
 use serde::{Deserialize, Serialize};
 
 /// Time-resolution unit for [`RivetType::Time`] / [`RivetType::Timestamp`].
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TimeUnit {
@@ -15,7 +14,6 @@ pub enum TimeUnit {
 
 impl TimeUnit {
     /// Stable lowercase string label for persistence and reports.
-    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             TimeUnit::Second => "second",
@@ -96,7 +94,6 @@ crate::enum_with_variant_names! {
 
 impl RivetType {
     /// Stable lowercase label for persistence and reports, e.g. `decimal(18,2)`, `timestamp_tz(microsecond,UTC)`.
-    #[allow(dead_code)]
     pub fn label(&self) -> String {
         match self {
             RivetType::Bool => "bool".into(),
@@ -126,17 +123,6 @@ impl RivetType {
             RivetType::Interval => "interval".into(),
             RivetType::List { inner } => format!("list<{}>", inner.label()),
             RivetType::Unsupported { native_type, .. } => format!("unsupported({native_type})"),
-        }
-    }
-
-    /// True for `Unsupported` and for a list of an unsupported element.
-    #[allow(dead_code)]
-    pub(crate) fn is_unsupported(&self) -> bool {
-        #[expect(clippy::wildcard_enum_match_arm)]
-        match self {
-            RivetType::Unsupported { .. } => true,
-            RivetType::List { inner } => inner.is_unsupported(),
-            _ => false,
         }
     }
 }
@@ -178,7 +164,6 @@ mod tests {
             native_type: "interval".into(),
             reason: "Arrow Interval mapping not implemented yet".into(),
         };
-        assert!(t.is_unsupported());
         assert_eq!(t.label(), "unsupported(interval)");
     }
 

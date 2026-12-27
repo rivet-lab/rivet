@@ -51,7 +51,7 @@ rivet metrics --config users.yaml --last 5
 
 1. Rivet connects to the source database
 2. Executes `SELECT id, name, email, created_at FROM users`
-3. Fetches rows in batches controlled by `tuning.batch_size` (default 10,000 with `balanced` profile)
+3. Fetches rows in batches controlled by `tuning.batch_size` (sized from a 32 MB budget by default)
 4. Writes a timestamped output file
 5. Records metrics in the state database
 
@@ -76,12 +76,12 @@ exports:
       type: local
       path: ./output
     tuning:
-      profile: safe             # safe/balanced/fast — controls batch size, timeouts
+      batch_size_memory_mb: 16  # memory of one batch
 ```
 
 ## Troubleshooting
 
-**Export is slow on a large table** -- Switch to `mode: chunked` with `parallel: 4` for tables over 1M rows. See [chunked.md](chunked.md).
+**Export is slow on a large table** -- Switch to `mode: chunked` with `parallel: 2` for tables over 1M rows. See [chunked.md](chunked.md).
 
 **Output file is too large** -- Add `max_file_size: "256MB"` to split into parts.
 

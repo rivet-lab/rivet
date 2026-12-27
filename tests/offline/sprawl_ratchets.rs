@@ -1,4 +1,4 @@
-//! Shrink-only ceilings for sprawl: orphan Python modules, blanket dead-code allows, duplicate function bodies.
+//! Sprawl: no orphan Python module, and shrink-only ceilings for blanket dead-code allows, duplicate function bodies.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -35,14 +35,6 @@ const CORPUS_EXTENSIONS: &[&str] = &[
     "py", "rs", "toml", "yaml", "yml", "md", "sh", "json", "txt", "cfg", "mk", "html", "js",
 ];
 
-/// Python modules under dev/ that no other file references and that are not entry points.
-// 0 (2026-10-31): first measurement on main ff0a4f2c after #744 deleted the last orphans.
-const PYTHON_ORPHAN_CEILING: usize = 0; // ratchet-pin: python-orphans (review 2027-02-01)
-
-/// Blanket module-level `#![allow(dead_code)]` in src/.
-// 0 -> 8 (2026-10-31): first measurement on main ff0a4f2c; the plan/ and CDC reader modules, each closes when its dead items are deleted.
-const SRC_BLANKET_ALLOW_CEILING: usize = 8; // ratchet-pin: src-blanket-dead-code-allows (review 2027-02-01)
-
 /// Blanket module-level `#![allow(dead_code)]` in tests/common.
 // 0 -> 17 (2026-10-31): first measurement on main ff0a4f2c; the helper modules are shared across test binaries that each use a subset.
 const COMMON_BLANKET_ALLOW_CEILING: usize = 17; // ratchet-pin: tests-common-blanket-dead-code-allows (review 2027-02-01)
@@ -59,7 +51,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     // ratchet-pin: long-function-line-sum (review 2027-02-01) sum
     // ratchet-pin: long-function-count (review 2027-02-01) strings
     // 2026-12-14: sum 6527 and count 32 first measured on main 2e48728, ADR-0042 amendment item 5.
-    ("src/cli/dispatch.rs::dispatch#1", 192),
+    ("src/cli/dispatch.rs::dispatch#1", 190),
     ("src/init/yaml_scaffold.rs::export_block_lines#1", 242),
     (
         "crates/rivet-pipeline/src/pipeline/apply_cmd.rs::run_apply_command#1",
@@ -67,7 +59,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint#1",
-        253,
+        248,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/chunked/resume_m8.rs::apply_m8_resume_decisions#1",
@@ -75,7 +67,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/chunked/sequential_checkpoint.rs::run_chunked_sequential_checkpoint#1",
-        168,
+        153,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/cli.rs::show_journal#1",
@@ -83,11 +75,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/job.rs::execute_resolved_plan#1",
-        177,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/job.rs::run_export_job_inner#1",
-        154,
+        170,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/keyset.rs::run_keyset#1",
@@ -99,11 +87,11 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/parallel_children.rs::run_exports_as_child_processes#1",
-        303,
+        292,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/report.rs::render_markdown#1",
-        172,
+        169,
     ),
     ("crates/rivet-pipeline/src/pipeline/run.rs::run#1", 216),
     (
@@ -114,25 +102,20 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
         "crates/rivet-pipeline/src/pipeline/validate_manifest.rs::verify_unredacted#1",
         186,
     ),
-    ("crates/rivet-plan/src/plan/build.rs::build_plan_on#1", 151),
     (
         "crates/rivet-plan/src/plan/build.rs::chunked_strategy_from_introspection#1",
-        154,
+        153,
     ),
     // 2026-11-17: 257 -> 238, the run-plan and named-check emitters left doctor (see #1041).
     ("src/preflight/doctor.rs::doctor#1", 223),
     ("src/preflight/mod.rs::check#1", 180),
     (
         "crates/rivet-source-mssql/src/mssql/arrow_convert.rs::build_array#1",
-        216,
+        213,
     ),
     (
         "crates/rivet-source-mysql/src/mysql/arrow_convert.rs::build_array#1",
-        290,
-    ),
-    (
-        "crates/rivet-source-oracle/src/source/oracle/arrow_convert.rs::build_column#1",
-        155,
+        281,
     ),
 ]; // ratchet-pin: end
 
@@ -353,8 +336,7 @@ fn common_files() -> Vec<(String, String)> {
 }
 
 #[test]
-#[allow(clippy::absurd_extreme_comparisons)]
-fn python_orphans_never_grow() {
+fn no_python_module_is_an_orphan() {
     let files = repo_corpus();
     let py = files
         .iter()
@@ -362,24 +344,24 @@ fn python_orphans_never_grow() {
         .count();
     crate::nonvacuity::require_enumerated(py, 50, "dev/ python modules", "dev/ moved");
     let orphans = python_orphans(&files);
-    assert!(
-        orphans.len() <= PYTHON_ORPHAN_CEILING,
-        "{} orphan python modules, ceiling {PYTHON_ORPHAN_CEILING}: delete them or wire a caller:\n{}",
+    assert_eq!(
+        orphans,
+        Vec::<String>::new(),
+        "{} orphan python modules: delete them or wire a caller:\n{}",
         orphans.len(),
         orphans.join("\n")
     );
 }
 
 #[test]
-fn blanket_dead_code_allows_in_src_never_grow() {
+fn src_has_no_blanket_dead_code_allow() {
     let raw = src_files();
     crate::nonvacuity::require_enumerated(raw.len(), 100, "src files", "src/ moved");
     let found = blanket_dead_code_allows(&raw);
-    assert!(
-        found.len() <= SRC_BLANKET_ALLOW_CEILING,
-        "{} blanket #![allow(dead_code)] in src/, ceiling {SRC_BLANKET_ALLOW_CEILING}: delete the dead item instead:\n{}",
-        found.len(),
-        found.join("\n")
+    assert_eq!(
+        found,
+        Vec::<String>::new(),
+        "blanket #![allow(dead_code)] in src/: delete the dead item instead"
     );
 }
 

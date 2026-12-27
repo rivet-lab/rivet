@@ -1,7 +1,7 @@
 //! MySQL CDC adapter — binlog ROW stream → canonical [`cdc::ChangeEvent`].
-#![allow(dead_code)]
 
 use crate::error::codes;
+use crate::mysql::errors::{MYSQL, My as _};
 use anyhow::OrCode as _;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -51,11 +51,10 @@ pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
 /// What a MySQL change stream does to a captured cell: the wire fixes, and a date in a text column printed as the batch prints it.
 pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
     crate::source::cdc::value::CellRules {
-        fix: crate::source::cdc::value::mysql_cell_fix,
+        fix: crate::mysql::cell_fix::column_fix,
         reprints: is_date_type,
         text: batch_text,
         text_is_utf8: true,
-        retyped: crate::source::cdc::mysql_retype::retyped,
     };
 
 /// Whether the native type is a DATE or a DATETIME, which a text column takes without a cell fix.
@@ -66,7 +65,6 @@ fn is_date_type(native: &str) -> bool {
 
 /// A date or datetime as the batch export's text of it, every other cell untouched.
 fn batch_text(v: crate::source::cdc::value::RivetValue) -> crate::source::cdc::value::RivetValue {
-    use crate::source::cdc::value::RivetValue;
     use chrono::{Datelike, Timelike};
     match v {
         RivetValue::DateTime(d) => {
@@ -645,8 +643,13 @@ impl OpenTx {
 const UNREAD_LOOK: u64 = 256 * 1024 * 1024;
 
 /// The replica id a check reads the binary log under, apart from the one a running stream holds.
-fn look_id() -> u32 {
-    4_000_000_000 | (std::process::id() & 0x00FF_FFFF)
+pub(super) fn look_id() -> u32 {
+    look_id_of(std::process::id())
+}
+
+/// The replica id of a check that runs as process `pid`: 4,000,000,000 with the low bits of `pid` set.
+fn look_id_of(pid: u32) -> u32 {
+    0xEE6B_2800 | (pid & 0x00FF_FFFF)
 }
 
 /// Where an event of `size` bytes that ends at `end` begins; an end inside the event is no position in the file.
@@ -673,7 +676,6 @@ fn file_started(pos: &Position) -> Option<u32> {
 
 /// Whether a refusal of this `code` is about the position the stream reads from, not about one change after it.
 fn tells_of_the_position(code: Option<&str>) -> bool {
-    use crate::error::codes;
     let of_the_position = [
         codes::SOURCE_CDC_TRUNCATED,
         codes::SOURCE_CDC_LOG_GAP,
@@ -897,10 +899,9 @@ impl MysqlChangeStream {
 
     /// Live half of [`Self::row_metadata_refusal`]: refuse at open unless the server writes column names.
     fn refuse_nameless_binlog(conn: &mut mysql::Conn) -> Result<()> {
-        use mysql::prelude::Queryable;
         let m =
             Self::row_metadata_or_legacy(conn.query_first("SELECT @@global.binlog_row_metadata"))
-                .or_code(&codes::SOURCE_QUERY_FAILED)?;
+                .my()?;
         if let Some(why) = Self::row_metadata_refusal(m.as_deref()) {
             crate::rivet_bail!(crate::error::codes::SOURCE_CDC_PREREQUISITE, "{why}");
         }
@@ -982,7 +983,6 @@ impl MysqlChangeStream {
 
     /// The binlog row-image verdict, asked on a connection the caller holds.
     fn row_image_on(conn: &mut mysql::Conn) -> Result<crate::source::cdc::RowImage> {
-        use mysql::prelude::Queryable;
         let image: Option<String> =
             answer_or_unknown(conn.query_first("SELECT @@global.binlog_row_image"))?;
         Ok(Self::row_image_verdict(image.as_deref()))
@@ -1209,7 +1209,7 @@ impl MysqlChangeStream {
     }
 
     /// `SELECT DATABASE()`, empty for a db-less URL.
-    fn own_db_on(conn: &mut mysql::Conn) -> Result<String> {
+    pub(super) fn own_db_on(conn: &mut mysql::Conn) -> Result<String> {
         use mysql::prelude::Queryable as _;
         Ok(conn
             .query_first::<Option<String>, _>("SELECT DATABASE()")
@@ -1250,6 +1250,7 @@ impl MysqlChangeStream {
         .map_err(|e| {
             crate::error::coded_driver(
                 crate::error::codes::SOURCE_QUERY_FAILED,
+                &MYSQL,
                 "mysql cdc: raising net_write_timeout on the binlog connection",
                 e,
             )
@@ -1292,7 +1293,7 @@ impl MysqlChangeStream {
     fn keeps_utc(conn: &mut mysql::Conn) -> Result<bool> {
         let zones: Option<(String, String)> = conn
             .query_first("SELECT @@global.time_zone, @@global.system_time_zone")
-            .or_code(&codes::SOURCE_QUERY_FAILED)?;
+            .my()?;
         Ok(zones.is_some_and(|(zone, system)| {
             let of = if zone == "SYSTEM" { system } else { zone };
             ["UTC", "Etc/UTC", "+00:00"].contains(&of.as_str())
@@ -1300,12 +1301,13 @@ impl MysqlChangeStream {
     }
 
     /// Whether the server folds identifier case: `lower_case_table_names` other than 0.
-    fn folds_names_on(conn: &mut mysql::Conn) -> Result<bool> {
+    pub(super) fn folds_names_on(conn: &mut mysql::Conn) -> Result<bool> {
         let said: Option<i64> = conn
             .query_first("SELECT @@global.lower_case_table_names")
             .map_err(|e| {
                 crate::error::coded_driver(
                     crate::error::codes::SOURCE_QUERY_FAILED,
+                    &MYSQL,
                     "mysql cdc: reading lower_case_table_names",
                     e,
                 )
@@ -1321,20 +1323,16 @@ impl MysqlChangeStream {
 
     /// The source's current `(binlog_file, position)` coordinate.
     fn server_identity(c: &mut mysql::Conn) -> Result<(String, String)> {
-        use mysql::prelude::Queryable;
         crate::test_hook::maybe_fail_at("mysql_identity_query")?;
-        let uuid: String = c
-            .query_first("SELECT @@server_uuid")
-            .or_code(&codes::SOURCE_QUERY_FAILED)?
-            .ok_or_else(|| {
-                crate::error::coded(
-                    crate::error::codes::SOURCE_CDC_PREREQUISITE,
-                    "mysql: server reported no @@server_uuid".to_string(),
-                )
-            })?;
+        let uuid: String = c.query_first("SELECT @@server_uuid").my()?.ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::SOURCE_CDC_PREREQUISITE,
+                "mysql: server reported no @@server_uuid".to_string(),
+            )
+        })?;
         let gtid: String = c
             .query_first("SELECT @@gtid_executed")
-            .or_code(&codes::SOURCE_QUERY_FAILED)?
+            .my()?
             .unwrap_or_default();
         Ok((uuid, gtid))
     }
@@ -1345,13 +1343,12 @@ impl MysqlChangeStream {
         subset: &str,
         superset: &str,
     ) -> Result<Option<bool>> {
-        use mysql::prelude::Queryable;
         if subset.is_empty() {
             return Ok(None);
         }
         crate::test_hook::maybe_fail_at("mysql_gtid_subset_query")?;
         c.exec_first("SELECT GTID_SUBSET(?, ?)", (subset, superset))
-            .or_code(&codes::SOURCE_QUERY_FAILED)
+            .my()
     }
 
     /// The binlog event the server holds at the recorded commit's start in `file`, or the server's 1220 refusal to read one there.
@@ -1360,7 +1357,6 @@ impl MysqlChangeStream {
         file: &str,
         commit: Option<&Json>,
     ) -> Result<std::result::Result<Option<BinlogEventAt>, String>> {
-        use mysql::prelude::Queryable;
         let Some(at) = commit.and_then(|c| c.get("at")).and_then(Json::as_u64) else {
             return Ok(Ok(None));
         };
@@ -1376,7 +1372,7 @@ impl MysqlChangeStream {
             }))),
             Err(mysql::Error::MySqlError(e)) if e.code == 1220 => Ok(Err(e.message)),
             Err(e) => Err(
-                anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e).context(format!(
+                anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e).context(format!(
                     "mysql cdc: reading the checkpoint's commit event at `{file}:{at}`"
                 )),
             ),
@@ -1393,11 +1389,18 @@ impl MysqlChangeStream {
                 .ok_or_else(|| binlog_disabled("SHOW MASTER STATUS empty"))?,
             Err(e) => return Err(log_refusal(e)),
         };
-        #[expect(clippy::expect_used)]
-        let file: String = row.get(0).expect("binlog file column");
-        #[expect(clippy::expect_used)]
-        let pos: u64 = row.get(1).expect("binlog pos column");
-        Ok((file, pos))
+        Self::binlog_coordinates(&row)
+    }
+
+    /// The file and position of a binlog status row, refused when the row does not start with them.
+    fn binlog_coordinates(row: &mysql::Row) -> Result<(String, u64)> {
+        match (row.get_opt(0), row.get_opt(1)) {
+            (Some(Ok(file)), Some(Ok(pos))) => Ok((file, pos)),
+            _ => crate::rivet_bail!(
+                codes::INTERNAL_SOURCE_INVARIANT,
+                "mysql cdc: the binlog status row does not start with a file and a position"
+            ),
+        }
     }
 
     /// Refuse the checkpoint `pos` when another server or a renumbered log wrote it, else the identity of this server.
@@ -1458,9 +1461,7 @@ impl MysqlChangeStream {
         else {
             return Ok(());
         };
-        let logs: Vec<mysql::Row> = connect_conn(url, tls)?
-            .query("SHOW BINARY LOGS")
-            .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        let logs: Vec<mysql::Row> = connect_conn(url, tls)?.query("SHOW BINARY LOGS").my()?;
         let logs = logs.iter().filter_map(|r| Some((r.get(0)?, r.get(1)?)));
         let unread = unread_bytes(&logs.collect::<Vec<_>>(), &file, pos);
         if unread > UNREAD_LOOK {
@@ -1806,8 +1807,7 @@ impl MysqlChangeStream {
         let Some(ev) = self.next_event()? else {
             return Ok(false);
         };
-        #[expect(clippy::as_conversions)]
-        let log_pos = ev.header().log_pos() as u64;
+        let log_pos = u64::from(ev.header().log_pos());
         let size = u64::from(ev.header().event_size());
         let data = ev.read_data().or_code(&codes::SOURCE_CDC_UNDECODABLE)?;
         if grants_re_read_due(
@@ -2171,6 +2171,7 @@ fn answer_or_unknown<T>(read: mysql::Result<Option<T>>) -> Result<Option<T>> {
 fn unanswered(e: mysql::Error) -> anyhow::Error {
     crate::error::coded_driver(
         crate::error::codes::SOURCE_QUERY_FAILED,
+        &MYSQL,
         "mysql cdc: the server did not answer a question asked before the binlog is read",
         e,
     )
@@ -2209,7 +2210,7 @@ fn log_refusal(e: mysql::Error) -> anyhow::Error {
     if server_error_code(&e) == Some(PRIVILEGE_MISSING) {
         crate::source::cdc::log_unreadable("mysql", &e.to_string(), MYSQL_CDC_HINT)
     } else {
-        anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
+        anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e)
     }
 }
 
@@ -2280,7 +2281,7 @@ fn binlog_disabled(detail: &str) -> anyhow::Error {
 }
 
 /// Dial through the batch path's [`super::dial_conn`], then refuse a proxy that cannot carry the binlog.
-fn connect_conn(url: &str, tls: Option<&TlsConfig>) -> Result<Conn> {
+pub(super) fn connect_conn(url: &str, tls: Option<&TlsConfig>) -> Result<Conn> {
     let mut conn = crate::mysql::dial_conn(url, tls)?;
     let kind = proxy::detect_proxy_on_conn(&mut conn);
     if kind.is_proxy() {
@@ -2338,7 +2339,7 @@ fn project_names(names: &[String], keep: &[usize]) -> Result<std::sync::Arc<[Str
 }
 
 /// The `sql_mode` a QUERY event was logged under; the default lexing when the event carries none.
-fn event_mode(qe: &QueryEvent<'_>) -> SqlMode {
+pub(super) fn event_mode(qe: &QueryEvent<'_>) -> SqlMode {
     mode_of(seeded!("cdc-sql-mode-not-read", &[], qe.status_vars_raw()))
 }
 
@@ -2423,7 +2424,7 @@ fn alter_tokens(sql: &str, mode: SqlMode) -> Option<Vec<AlterToken>> {
             Tok::Word(w) => out.push(AlterToken::Word(w.to_string(), false)),
             Tok::Punct(c) => out.push(AlterToken::Punct(c)),
             Tok::Quoted { closed: false, .. } => return None,
-            quoted => out.push(match quoted.identifier() {
+            quoted @ Tok::Quoted { closed: true, .. } => out.push(match quoted.identifier() {
                 Some(name) => AlterToken::Word(name, true),
                 None => AlterToken::Text,
             }),
@@ -2617,7 +2618,7 @@ fn refused_table_rename(
 const LONGEST_NAME: usize = 64;
 
 /// Whether `copy` is the name gh-ost (`_<table>_gho`) or pt-online-schema-change (`_<table>_new`, with more leading underscores when the name is taken) gives the copy it swaps in for `table`.
-fn is_schema_change_copy(copy: &str, table: &str) -> bool {
+pub(super) fn is_schema_change_copy(copy: &str, table: &str) -> bool {
     let cut = copy.chars().count() == LONGEST_NAME;
     let copies = |stem: &str| stem == table || (cut && !stem.is_empty() && table.starts_with(stem));
     let gh_ost = copy
@@ -3051,7 +3052,7 @@ fn names_a_taken_server_id(code: u16, message: &str) -> bool {
 }
 
 /// A binlog dump error as it is shown: the server gives one number, ERROR 1236, to a purged log, a log cut short and a `server_id` in use, so its words tell them apart; anything else is the driver's own error.
-fn binlog_read_error(e: mysql::Error, file: &str) -> anyhow::Error {
+pub(super) fn binlog_read_error(e: mysql::Error, file: &str) -> anyhow::Error {
     use crate::source::cdc::checkpoint_identity::{RECOVER, log_gap};
     #[expect(clippy::wildcard_enum_match_arm)]
     match &e {
@@ -3079,7 +3080,7 @@ fn binlog_read_error(e: mysql::Error, file: &str) -> anyhow::Error {
                 ),
             )
         }
-        _ => anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
+        _ => anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e),
     }
 }
 
@@ -3410,14 +3411,16 @@ fn render_row(r: mysql::binlog::row::BinlogRow) -> (Vec<RivetValue>, Vec<usize>)
 }
 
 /// `None` ⇒ this cell has no faithful representation.
-pub(super) fn binlog_value_to_rivet(bv: &BinlogValue) -> Option<RivetValue> {
+pub(super) fn binlog_value_to_rivet(bv: &BinlogValue<'_>) -> Option<RivetValue> {
     match bv {
-        BinlogValue::Value(v) => Some(RivetValue::from_mysql(v)),
+        BinlogValue::Value(v) => Some(crate::mysql::cell_fix::cell_of(v)),
         BinlogValue::Jsonb(j) => match serde_json::Value::try_from(j.clone()) {
             Ok(json) => Some(RivetValue::Bytes(mysql_style_json(&json).into_bytes())),
             Err(_) => None,
         },
-        other => Some(RivetValue::Bytes(format!("{other:?}").into_bytes())),
+        diff @ BinlogValue::JsonDiff(_) => {
+            Some(RivetValue::Bytes(format!("{diff:?}").into_bytes()))
+        }
     }
 }
 
@@ -3677,6 +3680,9 @@ mod tests {
     #[test]
     fn a_look_reads_under_an_id_of_its_own() {
         assert!(cdc::look_id() >= 4_000_000_000);
+        assert_eq!(cdc::look_id_of(1), 4_000_000_001);
+        assert_eq!(cdc::look_id_of(0x2800), 4_000_000_000);
+        assert_eq!(cdc::look_id_of(0xFF00_0001), 4_000_000_001);
     }
 
     /// An image with fewer values than its table has columns is refused, whichever of the two it is.
@@ -5591,6 +5597,64 @@ mod tests {
         }
     }
 
+    /// The clock and the case rule are the server's own words, and a refused question is an error under a code.
+    #[test]
+    fn the_clock_and_the_case_rule_are_what_the_server_says() {
+        use crate::mysql::fake_server::scripted;
+        let conn = |url: String| crate::mysql::dial_conn(&url, None).unwrap();
+        let utc = |url| MysqlChangeStream::keeps_utc(&mut conn(url));
+        let folds = |url| MysqlChangeStream::folds_names_on(&mut conn(url));
+        assert!(utc(scripted(&[("system_time_zone", Ok(&["SYSTEM", "UTC"]))])).unwrap());
+        assert!(!utc(scripted(&[("system_time_zone", Ok(&["CET", "UTC"]))])).unwrap());
+        assert!(folds(scripted(&[("lower_case_table_names", Ok(&["1"]))])).unwrap());
+        assert!(!folds(scripted(&[("lower_case_table_names", Ok(&["0"]))])).unwrap());
+        let clock = utc(scripted(&[("system_time_zone", Err(PRIVILEGE_MISSING))]));
+        let case = folds(scripted(&[(
+            "lower_case_table_names",
+            Err(PRIVILEGE_MISSING),
+        )]));
+        for refused in [clock, case] {
+            crate::error::assert_coded(&refused.unwrap_err(), "RIVET_SOURCE_QUERY_FAILED", 1);
+        }
+    }
+
+    /// The identity, the containment of a GTID set and the event at a commit are what the server answers.
+    #[test]
+    fn the_identity_the_gtid_check_and_the_commit_event_are_the_servers_answers() {
+        use crate::mysql::fake_server::{preparing, scripted};
+        let conn = |url: String| crate::mysql::dial_conn(&url, None).unwrap();
+        let mut c = conn(scripted(&[
+            ("@@server_uuid", Ok(&["u-1"])),
+            ("@@gtid_executed", Ok(&["u-1:1-5"])),
+        ]));
+        let identity = MysqlChangeStream::server_identity(&mut c).unwrap();
+        assert_eq!(identity, ("u-1".to_string(), "u-1:1-5".to_string()));
+
+        for (said, contained) in [("1", true), ("0", false)] {
+            let mut c = conn(preparing(2, said));
+            let mut ask = |set| MysqlChangeStream::gtid_is_contained(&mut c, set, "u-1:1-5");
+            assert_eq!(ask("u-1:1-3").unwrap(), Some(contained));
+            assert_eq!(ask("").unwrap(), None);
+        }
+
+        let mut c = conn(scripted(&[(
+            "SHOW BINLOG EVENTS IN 'b.1' FROM 120 LIMIT 1",
+            Ok(&["b.1", "120", "Xid", "1", "151", "COMMIT /* xid=9 */"]),
+        )]));
+        let commit = serde_json::json!({ "at": 120 });
+        let mut at = |commit| MysqlChangeStream::event_at(&mut c, "b.1", commit).unwrap();
+        assert_eq!(
+            at(Some(&commit)),
+            Ok(Some(BinlogEventAt {
+                pos: 120,
+                kind: "Xid".to_string(),
+                end: 151,
+                info: "COMMIT /* xid=9 */".to_string(),
+            }))
+        );
+        assert_eq!(at(None), Ok(None));
+    }
+
     /// The connection's own database is the server's answer, empty for a URL without one.
     #[test]
     fn the_own_database_is_what_the_server_says() {
@@ -6932,6 +6996,36 @@ mod refusal_text_tests {
         assert!(unknown.ends_with(RECOVER), "{unknown}");
     }
 
+    /// A server that writes a compressed binlog, or one without column names, is refused at the open; the same server without them is not.
+    #[test]
+    fn a_compressed_or_nameless_binlog_is_refused_at_the_open() {
+        use crate::mysql::fake_server::{Reply, scripted};
+        const NO_PROXY: (&str, Reply) = ("PROXYSQL", Err(UNKNOWN_STATEMENT));
+        let dial = |url: &str| connect_conn(url, None).unwrap();
+        let code = |r: Result<()>| {
+            let e = r.unwrap_err();
+            crate::error::error_code(&e).map(str::to_string)
+        };
+        let bad = scripted(&[
+            NO_PROXY,
+            ("binlog_transaction_compression", Ok(&["1"])),
+            ("binlog_row_metadata", Ok(&["MINIMAL"])),
+        ]);
+        let good = scripted(&[
+            NO_PROXY,
+            ("binlog_transaction_compression", Ok(&["0"])),
+            ("binlog_row_metadata", Ok(&["FULL"])),
+        ]);
+        let want = Some("RIVET_SOURCE_CDC_PREREQUISITE".to_string());
+        for ask in [
+            refuse_compressed_binlog,
+            MysqlChangeStream::refuse_nameless_binlog,
+        ] {
+            assert_eq!(code(ask(&mut dial(&bad))), want);
+            ask(&mut dial(&good)).unwrap();
+        }
+    }
+
     /// The older statement is asked only of a server that does not know the newer one; a login without the right is refused, by the engine's question too.
     #[test]
     fn only_an_unknown_statement_falls_back_to_the_older_one() {
@@ -7159,6 +7253,26 @@ mod error_code_tests {
             crate::error::code_of(&err),
             Some(crate::error::codes::INTERNAL_SOURCE_INVARIANT)
         );
+    }
+
+    /// A binlog status row is read by position, and one that does not start with a file and a position is refused by code.
+    #[test]
+    fn a_binlog_status_row_without_a_file_and_a_position_is_refused_by_code() {
+        use mysql::consts::ColumnType::MYSQL_TYPE_VAR_STRING;
+        let row = |values: Vec<mysql::Value>| {
+            let columns = values
+                .iter()
+                .map(|_| mysql::Column::new(MYSQL_TYPE_VAR_STRING));
+            let columns = std::sync::Arc::from(columns.collect::<Vec<_>>());
+            MysqlChangeStream::binlog_coordinates(&mysql_common::row::new_row(values, columns))
+        };
+        let file = mysql::Value::Bytes(b"binlog.000002".to_vec());
+        let good = row(vec![file.clone(), mysql::Value::UInt(157)]).unwrap();
+        assert_eq!(good, ("binlog.000002".to_string(), 157));
+        for bad in [vec![file.clone()], vec![file, mysql::Value::NULL], vec![]] {
+            let err = row(bad).unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_INTERNAL_SOURCE_INVARIANT", 6);
+        }
     }
 
     /// An anchor refused because the identity query failed keeps the query's own code when it has one, else the query-failed code.
@@ -7684,11 +7798,14 @@ mod engine_interface_tests {
     #[test]
     fn only_a_projecting_run_reads_a_denied_schema_read_as_moved_grants() {
         let denied = || {
-            anyhow::Error::uncoded(mysql::Error::MySqlError(mysql::MySqlError {
-                state: "42000".into(),
-                message: "SELECT command denied".into(),
-                code: 1143,
-            }))
+            anyhow::Error::uncoded_of(
+                &crate::mysql::errors::MYSQL,
+                mysql::Error::MySqlError(mysql::MySqlError {
+                    state: "42000".into(),
+                    message: "SELECT command denied".into(),
+                    code: 1143,
+                }),
+            )
         };
         assert!(grants_moved_mid_resolve(&[&MysqlEngine], true, &denied()));
         assert!(!grants_moved_mid_resolve(&[&MysqlEngine], false, &denied()));

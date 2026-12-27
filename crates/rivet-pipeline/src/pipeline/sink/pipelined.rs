@@ -80,7 +80,7 @@ impl PipelinedSink {
     /// Test-only: wrap an already-built `ExportSink` (bypasses plan construction).
     #[cfg(test)]
     pub(crate) fn spawn_with_sink(sink: ExportSink) -> Self {
-        let nulled_cells = std::sync::Arc::clone(&sink.nulled_cells);
+        let nulled_cells = std::sync::Arc::clone(&sink.shared.nulled_cells);
         let (tx, rx) = sync_channel::<SinkMsg>(DEFAULT_CHANNEL_DEPTH);
         let worker = std::thread::Builder::new()
             .name("rivet-encode-test".to_string())
@@ -148,7 +148,10 @@ impl BatchSink for PipelinedSink {
     }
 
     fn set_source_cursor(&mut self, token: String) {
-        let _ = self.send(SinkMsg::SourceCursor(token));
+        crate::error::best_effort(
+            "handing the source cursor to the encode worker",
+            self.send(SinkMsg::SourceCursor(token)),
+        );
     }
 
     fn on_batch(&mut self, batch: &RecordBatch) -> Result<()> {

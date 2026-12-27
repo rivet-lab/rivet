@@ -236,11 +236,10 @@ pub(crate) fn completed_units_tile(
     if !latest.keys().copied().eq(0..n) {
         return false;
     }
-    #[expect(clippy::expect_used)]
-    let windows: Vec<_> = latest
-        .values()
-        .map(|m| m.split_window.clone().expect("filtered Some"))
-        .collect();
+    let windows: Option<Vec<_>> = latest.values().map(|m| m.split_window.clone()).collect();
+    let Some(windows) = windows else {
+        return false;
+    };
     if windows.first().is_some_and(|w| w.lo.is_some())
         || windows.last().is_some_and(|w| w.hi.is_some())
     {
@@ -445,12 +444,12 @@ pub(crate) fn realize(
     config_dir: &Path,
     state: &StateStore,
 ) -> Result<Option<Realized>> {
-    #[expect(clippy::expect_used)]
-    let base = effective
-        .iter()
-        .find(|e| e.name == giant)
-        .expect("advise_split names an export in the set")
-        .clone();
+    let Some(base) = effective.iter().find(|e| e.name == giant).cloned() else {
+        crate::rivet_bail!(
+            crate::error::codes::INTERNAL_RUN_INVARIANT,
+            "the split names export '{giant}', which is not in this run"
+        );
+    };
     if let Some(token) = split_unsafe_placeholder(&base.destination) {
         return Err(unstable_split_prefix(&base.name, token));
     }
@@ -1633,6 +1632,34 @@ mod tests {
                 "{unit} must inherit the giant's 400 s / 4 as a measured seed, got {from:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_split_of_an_export_outside_the_run_is_refused_by_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::from_yaml(
+            "source:\n  type: postgres\n  url: postgresql://localhost/db\nexports:\n\
+             \x20 - name: users\n    table: users\n    mode: full\n    format: parquet\n\
+             \x20   destination: { type: local, path: ./out }\n",
+        )
+        .unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let mut effective = vec![sample_export("users")];
+        let refused = realize(
+            crate::pipeline::TEST_ENGINES,
+            "daily",
+            4,
+            100.0,
+            false,
+            &[],
+            &mut effective,
+            &cfg,
+            dir.path(),
+            &state,
+        );
+        let err = refused.err().expect("the split names no export of the run");
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_RUN_INVARIANT", 6);
+        assert_eq!(effective.len(), 1);
     }
 
     fn wins_of(units: &[ExportConfig]) -> Vec<(Option<String>, Option<String>)> {

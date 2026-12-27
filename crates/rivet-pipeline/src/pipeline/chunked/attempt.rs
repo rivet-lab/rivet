@@ -6,7 +6,9 @@ use std::time::Duration;
 use crate::error::Result;
 use crate::pipeline::RunSummary;
 use crate::pipeline::chunked;
-use crate::pipeline::retry::{Attempt, RetryClass, classify_error, retry_backoff_ms, should_retry};
+use crate::pipeline::retry::{
+    Attempt, RETRY_BACKOFF_MS, RetryClass, classify_error, retry_backoff_ms, should_retry,
+};
 use crate::plan::ResolvedRunPlan;
 
 /// Retries and reconnects spent on chunks, shared across workers until folded into the summary.
@@ -63,11 +65,7 @@ pub(super) fn run_with_retries<S, T>(
             if class.needs_reconnect() {
                 tally.reconnects.fetch_add(1, Ordering::Relaxed);
             }
-            let backoff = retry_backoff_ms(
-                plan.tuning.retry_backoff_ms,
-                attempt,
-                class.extra_delay_ms(),
-            );
+            let backoff = retry_backoff_ms(RETRY_BACKOFF_MS, attempt, class.extra_delay_ms());
             log::warn!(
                 "export '{}': chunk {} retry {}/{} in {}ms",
                 plan.export_name,
@@ -120,7 +118,6 @@ mod tests {
     fn plan(max_retries: u32) -> ResolvedRunPlan {
         let mut p = crate::plan::test_support::test_plan();
         p.tuning.max_retries = max_retries;
-        p.tuning.retry_backoff_ms = 0;
         p
     }
 

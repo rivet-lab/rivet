@@ -32,7 +32,10 @@ pub enum Kind {
     Unsupported,
 }
 
-use Kind::*;
+use Kind::{
+    Binary, Bool, Date, Dec, Enum, F32, F64, I16, I32, I64, Interval, Json, List, Naive, NaiveNs,
+    Text, Time, U64, Unsupported, Utc, UtcNs, Uuid,
+};
 
 impl From<CommonKind> for Kind {
     fn from(c: CommonKind) -> Self {
@@ -112,11 +115,27 @@ fn decimal_fits(types: &dyn EngineTypes, tgt: &RivetType) -> bool {
 
 /// Whether the pair narrows by type alone: a fraction into an integer, or a 64-bit or decimal number into a 32-bit float.
 fn narrows(src: &RivetType, t: Kind) -> bool {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match src {
         RivetType::Decimal { scale, .. } => *scale > 0 && matches!(t, I16 | I32 | I64) || t == F32,
         RivetType::Float64 => t == F32,
-        _ => false,
+        RivetType::Bool
+        | RivetType::Int16
+        | RivetType::Int32
+        | RivetType::Int64
+        | RivetType::UInt64
+        | RivetType::Float32
+        | RivetType::Date
+        | RivetType::Time { .. }
+        | RivetType::Timestamp { .. }
+        | RivetType::String
+        | RivetType::Text
+        | RivetType::Binary
+        | RivetType::Json
+        | RivetType::Uuid
+        | RivetType::Enum
+        | RivetType::Interval
+        | RivetType::List { .. }
+        | RivetType::Unsupported { .. } => false,
     }
 }
 
@@ -384,7 +403,6 @@ fn shared_refusal(
     detected: &RivetType,
     target: &RivetType,
 ) -> (&'static str, String) {
-    #[expect(clippy::wildcard_enum_match_arm)]
     let remedy = match target {
         RivetType::Timestamp {
             unit: TimeUnit::Nanosecond,
@@ -411,7 +429,26 @@ fn shared_refusal(
         )
         }
         RivetType::Json if is_never_json_type(detected) => "Instead: remove the override.".to_string(),
-        _ => "Remove the override, or CAST the column to the declared type in the export's `query:` \
+        RivetType::Bool
+        | RivetType::Int16
+        | RivetType::Int32
+        | RivetType::Int64
+        | RivetType::UInt64
+        | RivetType::Float32
+        | RivetType::Float64
+        | RivetType::Decimal { .. }
+        | RivetType::Date
+        | RivetType::Time { .. }
+        | RivetType::Timestamp { .. }
+        | RivetType::String
+        | RivetType::Text
+        | RivetType::Binary
+        | RivetType::Json
+        | RivetType::Uuid
+        | RivetType::Enum
+        | RivetType::Interval
+        | RivetType::List { .. }
+        | RivetType::Unsupported { .. } => "Remove the override, or CAST the column to the declared type in the export's `query:` \
               (a `mode: cdc` export has no `query:`: remove the override)."
             .to_string(),
     };
@@ -429,7 +466,6 @@ mod tests {
     use super::*;
     use crate::engine::SourceType;
     use crate::types::engine_types::UnreadTypes;
-    use crate::types::kind::CommonKind;
 
     /// Only the columns whose target is text are named.
     #[test]
@@ -595,6 +631,10 @@ mod tests {
             None
         }
 
+        fn keeps_values(&self, from: &str, to: &str) -> bool {
+            from == to
+        }
+
         fn stopped_delete(&self, _columns: &[TypeMapping]) -> Option<String> {
             None
         }
@@ -664,6 +704,10 @@ mod tests {
 
         fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
             None
+        }
+
+        fn keeps_values(&self, from: &str, to: &str) -> bool {
+            from == to
         }
 
         fn stopped_delete(&self, _columns: &[TypeMapping]) -> Option<String> {
@@ -749,6 +793,27 @@ mod tests {
             );
             assert!(is_never_json_type(&src), "{native}");
         }
+    }
+
+    /// A refused `json` over a type that never holds JSON offers no CAST; over any other type it does.
+    #[test]
+    fn a_refused_json_override_names_the_remedy_that_can_work() {
+        let remedy = |native: &str| {
+            let src = unmapped(native);
+            shared_refusal(
+                &UnreadTypes(SourceType::Postgres),
+                "c",
+                native,
+                &src,
+                &RivetType::Json,
+            )
+            .1
+        };
+        assert_eq!(
+            remedy(NEVER_JSON_NATIVE[0]),
+            "Instead: remove the override."
+        );
+        assert!(remedy("xid").contains("CAST the column"));
     }
 
     #[test]

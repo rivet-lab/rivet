@@ -1,5 +1,6 @@
 //! **Layer: Execution** — the single home for committing one output part.
 
+use crate::scalar::to_i64;
 use std::path::Path;
 
 use crate::destination::Destination;
@@ -359,18 +360,16 @@ pub(crate) fn write_sink_parts(
     let mut written = Vec::with_capacity(count);
     for (idx, part) in parts.into_iter().enumerate() {
         let one = || -> Result<PartRecord> {
-            #[expect(clippy::as_conversions)]
-            crate::test_hook::maybe_error_at_index("sink_part_write", idx as i64)?;
+            crate::test_hook::maybe_error_at_index("sink_part_write", to_i64(idx))?;
             if let Some(fmt) = validate {
                 crate::pipeline::validate::validate_output(part.tmp.path(), fmt, part.rows)?;
             }
-            #[expect(clippy::as_conversions)]
             write_part_file(
                 dest,
                 part.tmp.path(),
-                part.rows as i64,
+                to_i64(part.rows),
                 name_for(idx, count),
-                &sink.parts_landed,
+                &sink.shared.parts_landed,
             )
         };
         match one() {
@@ -491,20 +490,18 @@ pub(crate) fn record_part(
         }),
     }
 
-    #[expect(clippy::wildcard_enum_match_arm)]
     let cursor_high: Option<&str> = match &kind {
         PartKind::Page { cursor_high, .. } => cursor_high.as_deref(),
-        _ => None,
+        PartKind::File { .. } | PartKind::Chunk { .. } => None,
     };
 
-    #[expect(clippy::as_conversions)]
     if let Some(st) = state.filter(|_| seeded!("file-log-row-never-written", false, true))
         && let Err(e) = st.record_durable_part(crate::state::DurablePart {
             run_id: &summary.run_id,
             export_name: &plan.export_name,
             file_name: &part.file_name,
             rows: part.rows,
-            bytes: part.bytes as i64,
+            bytes: to_i64(part.bytes),
             format: plan.format.label(),
             compression: Some(plan.compression.label()),
             mode: plan.strategy.mode_label(),
@@ -699,15 +696,15 @@ pub(crate) mod tests {
         use arrow::datatypes::{DataType, Field, Schema};
         let plan = test_plan();
         let mut sink = crate::pipeline::sink::ExportSink::new(&plan).expect("sink");
-        sink.dest_schema = Some(std::sync::Arc::new(Schema::new(vec![Field::new(
+        sink.shape.schema = Some(std::sync::Arc::new(Schema::new(vec![Field::new(
             "id",
             DataType::Int64,
             false,
         )])));
-        sink.column_checksums = [("id".to_string(), 41u64)].into();
-        sink.checksum_key_col = Some(0);
-        sink.cursor_column = Some("id".to_string());
-        sink.column_max_bytes = [("id".to_string(), 8u64)].into();
+        sink.evidence.checksums = [("id".to_string(), 41u64)].into();
+        sink.evidence.key = Some(0);
+        sink.cursor.column = Some("id".to_string());
+        sink.evidence.max_bytes = [("id".to_string(), 8u64)].into();
         sink.quality.null_counts = [("id".to_string(), 3usize)].into();
 
         let mut led = CommitLedger::default();
@@ -736,8 +733,8 @@ pub(crate) mod tests {
              every part single wrote as uncovered and suppresses Form B"
         );
         assert!(
-            sink.column_checksums.is_empty()
-                && sink.column_max_bytes.is_empty()
+            sink.evidence.checksums.is_empty()
+                && sink.evidence.max_bytes.is_empty()
                 && sink.quality.null_counts.is_empty(),
             "drain must TAKE the sink's accumulators, not copy them"
         );

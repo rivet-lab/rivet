@@ -84,6 +84,10 @@ impl EngineTypes for MysqlEngine {
         None
     }
 
+    fn keeps_values(&self, from: &str, to: &str) -> bool {
+        from == to || crate::mysql::column_alters::keeps_values(from, to)
+    }
+
     fn stopped_delete(&self, _columns: &[TypeMapping]) -> Option<String> {
         None
     }
@@ -96,7 +100,10 @@ fn is_spatial(native: &str) -> bool {
 
 /// The kinds a MySQL column of kind `src`, a `bit` or not, is read as.
 fn mysql_reads(bit: bool, src: Kind, tgt: Kind) -> bool {
-    use Kind::*;
+    use Kind::{
+        Binary, Bool, Date, Dec, Enum, F32, F64, I16, I32, I64, Interval, Json, List, Naive,
+        NaiveNs, Text, Time, U64, Unsupported, Utc, UtcNs, Uuid,
+    };
     let allowed: &[Kind] = match src {
         Bool if bit => &[Bool, I64, Binary, Text],
         I16 | I32 | I64 | U64 if bit => &[I64, Binary, Text],

@@ -47,11 +47,14 @@ macro_rules! test_ensure {
 mod absent;
 mod connect;
 pub(crate) mod retry;
+#[cfg(any(test, feature = "testkit"))]
+mod server_said;
 
-#[cfg(feature = "oracle")]
-pub use absent::oracle_absent;
 pub use absent::{AbsentObject, absent_object};
+pub use anyhow::{Driver, NO_DRIVER};
 pub use connect::{ConnectCause, ConnectFailed, ConnectHints, Said, Surface, connect_failure};
+#[cfg(any(test, feature = "testkit"))]
+pub use server_said::server_said;
 
 /// Machine-actionable exit-code taxonomy.
 ///
@@ -387,6 +390,7 @@ impl Refused {
     }
 }
 
+pub use crate::lenient::best_effort;
 pub use anyhow::{Code, Coded, ErrorKind, Retry};
 
 /// Typed marker carrying a **stable error code** (`RIVET_CONFIG_*` /
@@ -516,23 +520,25 @@ pub fn coded_over(code: Code, message: impl Into<String>, cause: &anyhow::Error)
     )
 }
 
-/// [`coded`] over the borrowed driver error `cause`, whose typed verdict the stop keeps.
+/// [`coded`] over the borrowed error `cause` of `driver`, whose typed verdict the stop keeps.
 pub fn coded_from(
     code: Code,
+    driver: &Driver,
     message: impl Into<String>,
     cause: &(dyn std::error::Error + 'static),
 ) -> anyhow::Error {
-    anyhow::Error::new(CodedError::new(code, message).over(retry::classify_driver(cause)))
+    anyhow::Error::new(CodedError::new(code, message).over(retry::classify_driver(driver, cause)))
 }
 
-/// [`coded_over`] a driver error `cause`, the message `what: cause`.
+/// [`coded_over`] an error `cause` of `driver`, the message `what: cause`.
 pub fn coded_driver<E: std::error::Error + Send + Sync + 'static>(
     code: Code,
+    driver: &'static Driver,
     what: &str,
     cause: E,
 ) -> anyhow::Error {
     let message = format!("{what}: {cause}");
-    coded_over(code, message, &anyhow::Error::surfaced(CARRIED, cause))
+    coded_over(code, message, &anyhow::Error::met(CARRIED, driver, cause))
 }
 
 /// `err` under `code` with its words unchanged and its retry verdict kept; an error that already carries a code passes through.
@@ -623,13 +629,24 @@ fn stop_cause(err: &anyhow::Error) -> &anyhow::Error {
     err.downcast_ref::<Refused>().map_or(err, Refused::cause)
 }
 
+/// The reader of the driver whose error started the chain of `err`, or of the stop a load was refused by.
+pub(crate) fn driver_of(err: &anyhow::Error) -> &'static Driver {
+    stop_cause(err).driver()
+}
+
 /// The verdict a wrapper code kept of its cause, `None` for any other stop.
 pub(crate) fn kept_verdict(err: &anyhow::Error) -> Option<retry::RetryClass> {
     let coded = err.downcast_ref::<CodedError>()?;
-    #[expect(clippy::wildcard_enum_match_arm)]
     match coded.kind() {
         ErrorKind::Environment(Retry::ByCause) => coded.cause(),
-        _ => None,
+        ErrorKind::Usage
+        | ErrorKind::Environment(_)
+        | ErrorKind::Refusal
+        | ErrorKind::Busy
+        | ErrorKind::Transient
+        | ErrorKind::Integrity
+        | ErrorKind::Drift
+        | ErrorKind::Internal => None,
     }
 }
 
@@ -1641,11 +1658,6 @@ pub(crate) mod codes {
             "RIVET_CONFIG_EXPORT_NAME_RESERVED",
             "rename the export: `<name>#<n>` names are reserved for split units",
         );
-        /// One batch outgrew `max_batch_memory_mb` under `on_batch_memory_exceeded: fail`.
-        pub const CONFIG_BATCH_MEMORY_EXCEEDED: Code = usage(
-            "RIVET_CONFIG_BATCH_MEMORY_EXCEEDED",
-            "lower `batch_size`, or set `on_batch_memory_exceeded: auto_shrink`",
-        );
         /// A SQL Server CDC export whose `table:` and `capture_instance:` name different relations.
         pub const CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH: Code = usage(
             "RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH",
@@ -2032,10 +2044,10 @@ pub(crate) mod codes {
             "RIVET_STATE_COPY_SOURCE_EMPTY",
             "name the config whose `.rivet_state.db` holds the state, or its `RIVET_STATE_URL=sqlite:<path>`",
         );
-        /// `rivet state accept` named an export with `partition_by` or one of its partition children: their progress is kept per partition, so only a reset applies.
+        /// `rivet state accept` named an export with `partition_by` or one of its partition children: their progress is kept per partition, so only a reset applies, unless another spelling of the source holds it.
         pub const STATE_ACCEPT_PARTITIONED: Code = usage(
             "RIVET_STATE_ACCEPT_PARTITIONED",
-            "`rivet state reset -c <config> --export <export>` starts every partition of the export over with a full pass; `state accept` keeps the progress of an export that is not partitioned",
+            "`rivet state reset -c <config> --export <export>` starts every partition of the export over with a full pass; `state accept` keeps the progress of an export that is not partitioned, and of a partitioned one only moves what another spelling of the source holds",
         );
         /// `rivet state copy` was given no PostgreSQL state to copy into.
         pub const STATE_COPY_TARGET_MISSING: Code = usage(
@@ -2333,6 +2345,13 @@ pub fn assert_coded(err: &anyhow::Error, code: &str, exit: i32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[should_panic(expected = "RIVET_LOAD_WAREHOUSE_AUTH_FAILED")]
+    fn an_error_of_another_code_fails_the_coded_helper() {
+        let err = crate::error::coded(crate::error::codes::LOAD_WAREHOUSE_AUTH_FAILED, "x");
+        crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+    }
+
     #[test]
     fn a_preclassified_exit_reads_as_its_class() {
         assert_eq!(
@@ -2671,24 +2690,23 @@ mod tests {
         }
     }
 
-    /// `recoded` keeps the typed verdict of the error it wraps: a driver error that is transient by its number stays exit 2, a permanent one exit 1.
+    /// `recoded` keeps the typed verdict of the error it wraps: a cut connection stays exit 2, a refused file exit 1.
     #[test]
     fn recoded_keeps_the_typed_verdict_of_the_error_it_wraps() {
-        let server = |code: u16| {
-            anyhow::Error::uncoded(mysql::Error::MySqlError(mysql::error::MySqlError {
-                state: "HY000".to_string(),
-                message: "x".to_string(),
-                code,
-            }))
-        };
-        for (number, exit) in [(1053, 2), (1040, 2), (1045, 1), (1146, 1)] {
-            let inner = server(number);
+        use std::io::ErrorKind as K;
+        for (kind, exit) in [
+            (K::ConnectionReset, 2),
+            (K::TimedOut, 2),
+            (K::PermissionDenied, 1),
+            (K::NotFound, 1),
+        ] {
+            let inner = anyhow::Error::uncoded(std::io::Error::new(kind, "x"));
             let out = recoded(
                 &inner,
                 codes::SOURCE_QUERY_FAILED,
                 "export 'o': the read stopped",
             );
-            assert_eq!(classify_exit(&out), exit, "mysql {number}: {out:#}");
+            assert_eq!(classify_exit(&out), exit, "{kind:?}: {out:#}");
             assert_eq!(error_code(&out), Some("RIVET_SOURCE_QUERY_FAILED"));
         }
     }
@@ -2696,11 +2714,8 @@ mod tests {
     /// The verdict a wrapper kept decides before any word of its own message, through a context layer and a second wrapper.
     #[test]
     fn a_kept_verdict_decides_through_context_layers_and_rewrapping() {
-        let inner = anyhow::Error::uncoded(mysql::Error::MySqlError(mysql::error::MySqlError {
-            state: "HY000".to_string(),
-            message: "Server shutdown in progress".to_string(),
-            code: 1053,
-        }));
+        let cut = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        let inner = anyhow::Error::uncoded(cut);
         let once = recoded(&inner, codes::SOURCE_QUERY_FAILED, "permission denied");
         assert_eq!(classify_exit(&once), 2, "{once:#}");
         let twice = recoded(&once, codes::PLAN_SOURCE_UNREADABLE, "permission denied");

@@ -490,7 +490,7 @@ fn soak_spill_mongo() {
 
     let db = unique_name("soak_spill_mg");
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
 
     let rig = Rig::mongo_cdc("t")
         .source_url(&MongoTest::url(mongo_rs_port(), &db))

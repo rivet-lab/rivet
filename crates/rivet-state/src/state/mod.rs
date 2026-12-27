@@ -1,3 +1,4 @@
+use crate::config::dial::postgres::POSTGRES;
 use crate::error::codes;
 use anyhow::OrCode as _;
 use rusqlite::Connection;
@@ -14,7 +15,7 @@ mod keyset_range;
 mod load_journal_store;
 mod load_lease;
 pub use cdc_snapshot_store::joins_capture;
-pub use cursor::{Accepted, Landing, ProgressClaim, ProgressKey, shown_source};
+pub use cursor::{Accepted, Landing, ProgressClaim, ProgressKey, shown_source, split_giant};
 pub use cursor::{FoundTable, incarnation_of_tables, population_of};
 pub use load_lease::{LoadLease, NOTHING_DONE, file_token, lock_wait_s, set_lock_wait};
 mod load_spec_store;
@@ -165,7 +166,12 @@ pub(super) fn pg_detail(e: &dyn std::error::Error) -> String {
 /// `RIVET_STATE_BACKEND_FAILED` for the PostgreSQL state statement `what`, over the server's own verdict.
 pub(super) fn pg_failed(what: &str, e: &postgres::Error) -> anyhow::Error {
     let message = format!("{what}: {}", pg_detail(e));
-    crate::error::coded_from(crate::error::codes::STATE_BACKEND_FAILED, message, e)
+    crate::error::coded_from(
+        crate::error::codes::STATE_BACKEND_FAILED,
+        &POSTGRES,
+        message,
+        e,
+    )
 }
 
 pub(crate) const SQLITE_BUSY_TIMEOUT_MS: i64 = 10_000;
@@ -174,6 +180,7 @@ pub(crate) fn open_connection(db_path: &std::path::Path) -> Result<Connection> {
     let conn = Connection::open(db_path).map_err(|e| {
         crate::error::coded_driver(
             crate::error::codes::STATE_NOT_WRITABLE,
+            &crate::error::NO_DRIVER,
             &if state_dir_exists(db_path) {
                 format!("state: cannot open {}", db_path.display())
             } else {
@@ -542,7 +549,6 @@ impl StateStore {
     }
 
     /// In-memory SQLite store for unit tests.
-    #[allow(dead_code)]
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory().or_code(&codes::STATE_BACKEND_FAILED)?;
         migrate(&conn)?;
@@ -584,7 +590,6 @@ impl StateStore {
     }
 
     /// Open a SQLite store at an explicit file path (tests that need a file-backed store another connection can reopen).
-    #[allow(dead_code)]
     pub fn open_at_path(db_path: &std::path::Path) -> Result<Self> {
         let conn = open_connection(db_path)?;
         migrate(&conn)?;
@@ -811,8 +816,16 @@ mod tests {
             std::io::ErrorKind::ConnectionRefused,
         ] {
             let failed = std::io::Error::new(kind, lookup);
-            let cause = rivet_core::facade::unreachable::cause_by_wire(url, &failed);
-            let source = source_failed(url, cause, crate::error::Said::by(&failed));
+            let cause = rivet_core::facade::unreachable::cause_by_wire(
+                &crate::error::NO_DRIVER,
+                url,
+                &failed,
+            );
+            let source = source_failed(
+                url,
+                cause,
+                crate::error::Said::by(&crate::error::NO_DRIVER, &failed),
+            );
             let state = state_connect_failed(url, &source);
             assert_eq!(crate::error::classify_exit(&source), 2, "{kind:?}");
             assert_eq!(crate::error::classify_exit(&state), 2, "{kind:?}");

@@ -12,6 +12,17 @@
     clippy::panic,
     unreachable_pub
 )]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::case_sensitive_file_extension_comparisons,
+        clippy::float_cmp,
+        clippy::let_underscore_must_use,
+        clippy::unchecked_time_subtraction,
+        clippy::unused_result_ok,
+        let_underscore_drop
+    )
+)]
 
 #[macro_use]
 extern crate rivet_core;
@@ -27,6 +38,7 @@ pub(crate) use rivet_config::facade::journal;
 pub(crate) use rivet_core::facade::engine;
 pub(crate) use rivet_core::facade::error;
 pub(crate) use rivet_core::facade::redact;
+pub(crate) use rivet_core::facade::scalar;
 pub(crate) use rivet_core::facade::secret;
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) use rivet_core::facade::skip_log;

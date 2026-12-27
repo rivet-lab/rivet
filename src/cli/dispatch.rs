@@ -126,19 +126,17 @@ pub fn dispatch(cli: Cli) -> Result<()> {
             capture_instance,
             stream,
         } => dispatch_cdc(CdcArgs {
-            source,
-            source_env,
-            source_file,
-            server_id,
+            source: SourceFlags::new(source, source_env, source_file),
+            stream: StreamFlags {
+                server_id,
+                slot,
+                capture_instance,
+                until_current: cdc_until_current(stream),
+            },
             checkpoint,
             table,
             max_events,
-            output,
-            format,
-            rollover,
-            slot,
-            capture_instance,
-            until_current: cdc_until_current(stream),
+            files: FileFlags::new(output, format, rollover),
         }),
         Commands::Load {
             config,
@@ -338,29 +336,62 @@ fn dispatch_schema(what: SchemaKind) -> Result<()> {
 
 /// Parsed `rivet cdc` arguments (clap field types).
 struct CdcArgs {
-    source: Option<crate::secret::Secret>,
-    source_env: Option<String>,
-    source_file: Option<String>,
-    server_id: u32,
+    source: SourceFlags,
+    stream: StreamFlags,
     checkpoint: Option<String>,
     table: Vec<String>,
     max_events: Option<usize>,
-    output: Option<String>,
-    format: String,
-    rollover: usize,
+    files: FileFlags,
+}
+
+/// The three ways to name the source.
+struct SourceFlags {
+    url: Option<crate::secret::Secret>,
+    env: Option<String>,
+    file: Option<String>,
+}
+
+impl SourceFlags {
+    /// The flags as given.
+    fn new(url: Option<crate::secret::Secret>, env: Option<String>, file: Option<String>) -> Self {
+        Self { url, env, file }
+    }
+}
+
+/// What the change stream is opened with.
+struct StreamFlags {
+    server_id: u32,
     slot: String,
     capture_instance: Option<String>,
     until_current: bool,
+}
+
+/// How `--output` writes its files.
+struct FileFlags {
+    output: Option<String>,
+    format: String,
+    rollover: usize,
+}
+
+impl FileFlags {
+    /// The flags as given.
+    fn new(output: Option<String>, format: String, rollover: usize) -> Self {
+        Self {
+            output,
+            format,
+            rollover,
+        }
+    }
 }
 
 /// `rivet cdc`: build the engine's change stream via `create_change_stream` (dispatch by URL scheme), then either emit NDJSON (default) or, with `--output`, write typed Parquet/CSV files through the commit seam.
 fn dispatch_cdc(a: CdcArgs) -> Result<()> {
     let rollover = seeded!(
         "cdc-rollover-flag-unrouted",
-        a.rollover,
-        crate::config::quantity::Knob::ROLLOVER.cli_count("--rollover", a.rollover)?
+        a.files.rollover,
+        crate::config::quantity::Knob::ROLLOVER.cli_count("--rollover", a.files.rollover)?
     );
-    let (url, _prov) = resolve_init_source(a.source, a.source_env, a.source_file)?;
+    let (url, _prov) = resolve_init_source(a.source.url, a.source.env, a.source.file)?;
     let ckpt = a.checkpoint.map(std::path::PathBuf::from);
     if let Some(c) = ckpt
         .as_ref()
@@ -375,13 +406,13 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
         url: url.clone(),
         checkpoint: ckpt.clone(),
         config_dir: std::path::PathBuf::from("."),
-        drain: DrainMode::from_until_current(a.until_current),
+        drain: DrainMode::from_until_current(a.stream.until_current),
         tls: None,
         opts: CdcOpts {
-            server_id: a.server_id,
-            slot: a.slot,
+            server_id: a.stream.server_id,
+            slot: a.stream.slot,
             publication: None,
-            capture_instance: a.capture_instance,
+            capture_instance: a.stream.capture_instance,
             engine: source_type,
             canonical_json: false,
             configured_tables: a.table.clone(),
@@ -391,7 +422,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
             export_args: None,
         },
     };
-    let Some(dir) = a.output else {
+    let Some(dir) = a.files.output else {
         let mut stream = crate::source::cdc::create_change_stream(
             crate::engines::of(cdc_cfg.opts.engine),
             &cdc_cfg,
@@ -407,7 +438,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
             "rivet cdc --output requires exactly one --table (its schema is resolved from the source)"
         ),
     };
-    let fmt = match a.format.as_str() {
+    let fmt = match a.files.format.as_str() {
         "parquet" => crate::config::FormatType::Parquet,
         "csv" => crate::config::FormatType::Csv,
         other => crate::rivet_bail!(
@@ -737,63 +768,60 @@ struct InitSnowflakeFlags {
 impl InitSnowflakeFlags {
     /// The Snowflake target to scaffold: every required value, or none.
     fn target(self) -> Result<Option<init::InitSnowflakeTarget>> {
-        let role = self.role;
-        let flags = [
-            ("--snowflake-account", self.account),
-            ("--snowflake-user", self.user),
-            ("--snowflake-private-key-path", self.private_key_path),
-            ("--snowflake-warehouse", self.warehouse),
-            ("--snowflake-database", self.database),
-            ("--snowflake-schema", self.schema),
-            ("--snowflake-storage-integration", self.storage_integration),
+        let given = [
+            &self.account,
+            &self.user,
+            &self.private_key_path,
+            &self.warehouse,
+            &self.database,
+            &self.schema,
+            &self.storage_integration,
         ];
-        if flags.iter().all(|(_, v)| v.is_none()) {
+        if given.iter().all(|v| v.is_none()) {
             return Ok(None);
         }
-        let mut values = Vec::with_capacity(flags.len());
-        for (flag, v) in flags {
-            match v {
-                Some(v) if !v.trim().is_empty() => values.push(v),
-                Some(_) => crate::rivet_bail!(
-                    crate::error::codes::CLI_VALUE_INVALID,
-                    "{flag} is empty: a Snowflake `load:` block needs a value for every \
-                     --snowflake-* flag"
-                ),
-                None => crate::rivet_bail!(
-                    crate::error::codes::CLI_OPTION_UNSUPPORTED,
-                    "{flag} is missing: a Snowflake `load:` block needs all of \
-                     --snowflake-account, --snowflake-user, --snowflake-private-key-path, \
-                     --snowflake-warehouse, --snowflake-database, --snowflake-schema and \
-                     --snowflake-storage-integration"
-                ),
-            }
-        }
-        if role.as_deref().is_some_and(|r| r.trim().is_empty()) {
+        let target = init::InitSnowflakeTarget {
+            account: Self::required("--snowflake-account", self.account)?,
+            user: Self::required("--snowflake-user", self.user)?,
+            private_key_path: Self::required(
+                "--snowflake-private-key-path",
+                self.private_key_path,
+            )?,
+            role: self.role,
+            warehouse: Self::required("--snowflake-warehouse", self.warehouse)?,
+            database: Self::required("--snowflake-database", self.database)?,
+            schema: Self::required("--snowflake-schema", self.schema)?,
+            storage_integration: Self::required(
+                "--snowflake-storage-integration",
+                self.storage_integration,
+            )?,
+        };
+        if target.role.as_deref().is_some_and(|r| r.trim().is_empty()) {
             crate::rivet_bail!(
                 crate::error::codes::CLI_VALUE_INVALID,
                 "--snowflake-role is empty: leave the flag out to use the user's default role"
             );
         }
-        #[expect(clippy::expect_used)]
-        let [
-            account,
-            user,
-            private_key_path,
-            warehouse,
-            database,
-            schema,
-            storage_integration,
-        ]: [String; 7] = values.try_into().expect("seven flags, seven values");
-        Ok(Some(init::InitSnowflakeTarget {
-            account,
-            user,
-            private_key_path,
-            role,
-            warehouse,
-            database,
-            schema,
-            storage_integration,
-        }))
+        Ok(Some(target))
+    }
+
+    /// The value of a flag a Snowflake target cannot do without.
+    fn required(flag: &str, value: Option<String>) -> Result<String> {
+        match value {
+            Some(v) if !v.trim().is_empty() => Ok(v),
+            Some(_) => crate::rivet_bail!(
+                crate::error::codes::CLI_VALUE_INVALID,
+                "{flag} is empty: a Snowflake `load:` block needs a value for every \
+                 --snowflake-* flag"
+            ),
+            None => crate::rivet_bail!(
+                crate::error::codes::CLI_OPTION_UNSUPPORTED,
+                "{flag} is missing: a Snowflake `load:` block needs all of \
+                 --snowflake-account, --snowflake-user, --snowflake-private-key-path, \
+                 --snowflake-warehouse, --snowflake-database, --snowflake-schema and \
+                 --snowflake-storage-integration"
+            ),
+        }
     }
 }
 

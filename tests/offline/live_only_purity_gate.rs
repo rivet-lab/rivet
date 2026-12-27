@@ -111,59 +111,13 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // identifier, so every qualified whole-function exclusion was skipped and
     // these bodies were never counted. Entered at their counts that day.
     (
-        "crates/rivet-load-bigquery/src/bigquery/mod.rs::append_changelog",
-        0,
-        0,
-        1,
-        0,
-    ),
-    (
         "crates/rivet-load-bigquery/src/bigquery/mod.rs::compact",
         0,
         0,
         0,
         1,
     ),
-    (
-        "crates/rivet-load-bigquery/src/bigquery/mod.rs::rebuild_changelog",
-        0,
-        0,
-        0,
-        1,
-    ),
-    (
-        "crates/rivet-source-mysql/src/mysql/cdc.rs::fill",
-        0,
-        0,
-        2,
-        0,
-    ),
-    (
-        "crates/rivet-source-pg/src/source/postgres/cdc.rs::fill",
-        1,
-        1,
-        2,
-        1,
-    ),
     // ── the export RUNNERS ───────────────────────────────────────────────
-    // The three big-table runners each own their execution loop, and each loop
-    // is dense with pagination/plan arithmetic. These are the ceilings most
-    // worth spending: the runner-bypass class in the process rules is precisely a
-    // per-runner decision that no offline test grades.
-    (
-        "crates/rivet-pipeline/src/pipeline/keyset.rs::run_keyset",
-        3,
-        0,
-        1,
-        0,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/keyset.rs::run_keyset_parallel",
-        3,
-        0,
-        1,
-        2,
-    ),
     // Excluded 2026-09-27 at their existing decisions (catalog-row parsing, the
     // statement-timeout arm), not grown by the exclusion; shrink as they are extracted.
     // 2026-11-04: the CHAR(31) list parse extracted into `split_char31` (fix/seam-keyset-key-type); 2 -> 1.
@@ -198,21 +152,6 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         1,
         1,
         3,
-    ),
-    // The Postgres release of a state lease (heartbeat stop + row delete): glue.
-    (
-        "crates/rivet-state/src/state/load_lease.rs::drop",
-        0,
-        0,
-        0,
-        0,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/mongo_parallel.rs::run_mongo_parallel",
-        0,
-        0,
-        0,
-        0,
     ),
     // `run_with_reconnect`'s row is GONE: its whole-function exclusion was lifted
     // 2026-08-29 after its stub proved CAUGHT by the offline battery. Its
@@ -280,13 +219,6 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // 2026-08-29 after its stub proved CAUGHT by the offline battery. Its
     // inline decisions are graded per-diff by cargo-mutants now — a stronger
     // contract than this ceiling, which existed because they could not be.
-    (
-        "crates/rivet-source-pg/src/source/postgres/mod.rs::pg_run_export",
-        0,
-        0,
-        1,
-        0,
-    ),
     // 2026-11-11: mysql_run_export entered the in-diff scope with the zero-date count; its Ok(0) stub is live-guarded, its inline decisions are pre-existing; closes when they move to named predicates.
     (
         "crates/rivet-source-mysql/src/mysql/mod.rs::mysql_run_export",
@@ -294,29 +226,6 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         0,
         1,
         1,
-    ),
-    // 2026-12-13: the bare `replace run_chunked_*_checkpoint` exclusions became visible when the gate and live_only_cov.py moved to one reader; entered at their existing counts, closes when the decisions move to named predicates.
-    (
-        "crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint",
-        0,
-        0,
-        1,
-        0,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/chunked/sequential_checkpoint.rs::run_chunked_sequential_checkpoint",
-        1,
-        0,
-        3,
-        0,
-    ),
-    // 2026-12-16: a test helper that was `#[cfg(test)]` (never mutated) and is now behind the rivet-state `testkit` feature; its skip check is test code (ADR-0044 step 2).
-    (
-        "crates/rivet-state/src/state/run_status_store.rs::postgres_for_test",
-        0,
-        0,
-        1,
-        0,
     ),
 ]; // ratchet-pin: end
 
@@ -1117,9 +1026,7 @@ fn only_whole_function_exclusions_are_read_as_live_only_claims() {
         "run_pool",
         "mysql_run_export",
         "density_probe",
-        "pg_run_export",
-        "append_renamed",
-        "materialize",
+        "create_current_view",
     ] {
         assert!(
             names.contains(&expect),

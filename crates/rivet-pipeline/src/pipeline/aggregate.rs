@@ -1,5 +1,6 @@
 //! Aggregate summary for a `rivet run` invocation.
 
+use crate::scalar::{count_u64, to_i64};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -70,7 +71,6 @@ pub(super) fn metrics_to_json(metrics: &[ExportMetric]) -> Result<String> {
 
 /// Convert a per-export summary into an aggregate row, the snapshot legs it ran included.
 pub(super) fn entry_from_summary(s: &RunSummary) -> RunAggregateEntry {
-    #[expect(clippy::as_conversions)]
     with_snapshot_legs(
         RunAggregateEntry {
             snapshot_rows: 0,
@@ -79,7 +79,7 @@ pub(super) fn entry_from_summary(s: &RunSummary) -> RunAggregateEntry {
             run_id: s.run_id.clone(),
             answered_by_run: None,
             rows: s.total_rows,
-            files: s.files_produced as i64,
+            files: to_i64(s.files_produced),
             bytes: s.bytes_written,
             bytes_read: s.bytes_read,
             duration_ms: s.duration_ms,
@@ -147,7 +147,6 @@ pub(super) fn snapshot_leg_entry(
     else {
         return None;
     };
-    #[expect(clippy::as_conversions)]
     legs.contains(export_name).then(|| RunAggregateEntry {
         snapshot_rows: 0,
         export_name: export_name.clone(),
@@ -155,7 +154,7 @@ pub(super) fn snapshot_leg_entry(
         run_id: run_id.clone(),
         answered_by_run: None,
         rows: *total_rows,
-        files: *files_produced as i64,
+        files: to_i64(*files_produced),
         bytes: *bytes_written,
         bytes_read: *bytes_read,
         duration_ms: *duration_ms,
@@ -401,15 +400,7 @@ pub(super) fn print(agg: &RunAggregate) {
 
 /// Print one consolidated recovery block for the failed chunked exports.
 fn print_chunked_recovery(exports: &[&str], config_path: Option<&str>) {
-    write_chunked_recovery(&mut std::io::stderr(), exports, config_path);
-}
-
-/// Write one consolidated recovery block for the failed chunked exports to `w`; nothing when there are none.
-fn write_chunked_recovery(w: &mut dyn std::io::Write, exports: &[&str], config_path: Option<&str>) {
-    if exports.is_empty() {
-        return;
-    }
-    let _ = std::io::Write::write_all(w, chunked_recovery_text(exports, config_path).as_bytes());
+    eprint!("{}", chunked_recovery_text(exports, config_path));
 }
 
 /// The recovery block: a plain run resumes each interrupted checkpoint.
@@ -536,7 +527,6 @@ impl ChildReport {
         legs: &std::collections::HashSet<String>,
         ev: &ipc::ChildEvent,
     ) {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match ev {
             ipc::ChildEvent::Finished {
                 export_name,
@@ -544,7 +534,10 @@ impl ChildReport {
                 mode,
                 ..
             } if export_name == export => self.run = Some((run_id.clone(), mode.clone())),
-            _ => self.legs.extend(snapshot_leg_entry(ev, legs)),
+            ipc::ChildEvent::Started { .. }
+            | ipc::ChildEvent::ProgressInit { .. }
+            | ipc::ChildEvent::Progress { .. }
+            | ipc::ChildEvent::Finished { .. } => self.legs.extend(snapshot_leg_entry(ev, legs)),
         }
     }
 }
@@ -585,10 +578,8 @@ pub(super) fn collect_child_entries(
                         answered_by_run: None,
                         rows: m.total_rows,
                         files: m.files_produced,
-                        #[expect(clippy::as_conversions)]
-                        bytes: m.bytes_written.max(0) as u64,
-                        #[expect(clippy::as_conversions)]
-                        bytes_read: m.bytes_read.max(0) as u64,
+                        bytes: count_u64(m.bytes_written),
+                        bytes_read: count_u64(m.bytes_read),
                         duration_ms: m.duration_ms,
                         mode: m.mode.unwrap_or_default(),
                         error_message: m.error_message,
@@ -661,16 +652,6 @@ mod tests {
             chunked_recovery_text(&["a"], Some("")).contains("rivet run --config <CONFIG>\n"),
             "an empty config path prints the placeholder"
         );
-        let mut written = Vec::new();
-        write_chunked_recovery(&mut written, &["a", "b"], Some("r.yaml"));
-        assert_eq!(
-            String::from_utf8(written).unwrap(),
-            text,
-            "the block is what gets written"
-        );
-        let mut none = Vec::new();
-        write_chunked_recovery(&mut none, &[], Some("r.yaml"));
-        assert!(none.is_empty(), "no failed chunked export, no block");
     }
 
     /// A child that CRASHED must be reported as failed with its own cause.

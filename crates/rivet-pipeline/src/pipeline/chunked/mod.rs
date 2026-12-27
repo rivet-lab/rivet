@@ -236,10 +236,12 @@ impl IdleSources {
 
 /// Extract the `ChunkedPlan` from a `ResolvedRunPlan`.
 pub(super) fn chunked_plan(plan: &ResolvedRunPlan) -> Result<&ChunkedPlan> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match &plan.strategy {
         ExtractionStrategy::Chunked(cp) => Ok(cp),
-        _ => crate::rivet_bail!(
+        ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Incremental(_)
+        | ExtractionStrategy::Keyset(_)
+        | ExtractionStrategy::TimeWindow { .. } => crate::rivet_bail!(
             crate::error::codes::INTERNAL_RUN_INVARIANT,
             "export '{}': the chunked runner was given a {} plan",
             plan.export_name,
@@ -737,6 +739,17 @@ mod tests {
     fn only_precomputed_ranges_that_read_rows_need_the_drift_gate() {
         assert!(!chunked::precomputed_ranges_need_the_drift_gate(&[]));
         assert!(chunked::precomputed_ranges_need_the_drift_gate(&[(1, 10)]));
+    }
+
+    /// The armed fault is raised for one chunk write and then never again.
+    #[test]
+    fn an_armed_chunk_write_fault_is_raised_once() {
+        crate::host_env::set("RIVET_TEST_TRANSIENT_ONCE", "chunk_write");
+        let raised = (0..3)
+            .filter(|_| chunked::arm_chunk_write_fault().is_err())
+            .count();
+        crate::host_env::remove("RIVET_TEST_TRANSIENT_ONCE");
+        assert_eq!(raised, 1);
     }
 
     #[test]

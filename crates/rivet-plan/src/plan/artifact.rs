@@ -42,6 +42,9 @@ pub struct PlanArtifact {
     /// Absolute path to the config file that produced this plan, captured at `rivet plan` time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_path: Option<String>,
+    /// The checksum of the resolved plan as its file holds it, with the fields only the rivet that wrote it knows.
+    #[serde(skip)]
+    pub as_written: Option<String>,
 }
 
 /// Per-export recommendation and optional multi-export campaign view.
@@ -73,8 +76,6 @@ pub struct PlanDiagnostics {
     pub verdict: String,
     /// Human-readable warnings (sparsity, memory risk, missing index, …).
     pub warnings: Vec<String>,
-    /// Recommended tuning profile: "fast", "balanced", or "safe".
-    pub recommended_profile: String,
     /// Narrative explaining *why* this export's strategy (mode + chunk geometry + parallelism) was chosen, plus its risk profile (resumable?
     #[serde(default)]
     pub strategy_rationale: String,
@@ -128,6 +129,7 @@ impl PlanArtifact {
             diagnostics,
             prioritization: None,
             config_path: None,
+            as_written: None,
         }
     }
 
@@ -142,7 +144,10 @@ impl PlanArtifact {
             );
             return Ok(());
         }
-        let actual = resolved_plan_integrity(&self.resolved_plan);
+        let actual = match &self.as_written {
+            Some(sum) => sum.clone(),
+            None => resolved_plan_integrity(&self.resolved_plan),
+        };
         if actual != self.integrity {
             crate::rivet_bail!(
                 crate::error::codes::PLAN_ARTIFACT_INVALID,
@@ -164,7 +169,15 @@ impl PlanArtifact {
 
     /// Deserialize from a JSON string.
     pub fn from_json(s: &str) -> Result<Self> {
-        serde_json::from_str(s).or_code(&codes::PLAN_ARTIFACT_INVALID)
+        let mut plan: Self = serde_json::from_str(s).or_code(&codes::PLAN_ARTIFACT_INVALID)?;
+        let mut file: serde_json::Value =
+            serde_json::from_str(s).or_code(&codes::PLAN_ARTIFACT_INVALID)?;
+        let written = file
+            .get_mut("resolved_plan")
+            .map(serde_json::Value::take)
+            .unwrap_or_default();
+        plan.as_written = Some(integrity_of(Ok(written)));
+        Ok(plan)
     }
 
     /// Load from a JSON file on disk.
@@ -302,7 +315,6 @@ impl PlanArtifact {
         }
 
         println!("  Verdict  : {}", self.diagnostics.verdict);
-        println!("  Profile  : {}", self.diagnostics.recommended_profile);
         if !self.diagnostics.strategy_rationale.is_empty() {
             println!("  Strategy :");
             println!("    Why: {}", self.diagnostics.strategy_rationale);
@@ -359,12 +371,6 @@ impl PlanArtifact {
             "    Batch memory : ~{:.0} MB (narrow) – ~{:.0} MB (wide)",
             res.batch_narrow_mb, res.batch_wide_mb
         );
-        if res.memory_threshold_mb > 0 {
-            println!(
-                "    RSS guard    : {} MB",
-                format_number(res.memory_threshold_mb)
-            );
-        }
         if res.throttle_ms > 0 {
             println!("    Throttle     : {} ms between batches", res.throttle_ms);
         }
@@ -395,14 +401,14 @@ impl PlanArtifact {
             (self.resolved_plan.format, &self.resolved_plan.parquet)
         {
             let strategy = pc.row_group_strategy.unwrap_or_default();
-            #[expect(clippy::wildcard_enum_match_arm)]
             match strategy {
                 crate::config::RowGroupStrategy::FixedRows => {
                     if let Some(rows) = pc.row_group_rows {
                         println!("  Row group: fixed {} rows", format_number(rows));
                     }
                 }
-                _ => {
+                crate::config::RowGroupStrategy::Auto
+                | crate::config::RowGroupStrategy::FixedMemory => {
                     let target_mb = pc
                         .target_row_group_mb
                         .unwrap_or(crate::config::ParquetConfig::DEFAULT_TARGET_ROW_GROUP_MB);
@@ -423,8 +429,13 @@ impl PlanArtifact {
 
 /// Compute the accidental-corruption checksum over a resolved plan (ADR-0005 PA10, #16).
 fn resolved_plan_integrity(plan: &ResolvedRunPlan) -> String {
+    integrity_of(serde_json::to_value(plan))
+}
+
+/// The checksum of a resolved plan in its JSON form.
+fn integrity_of(plan: serde_json::Result<serde_json::Value>) -> String {
     use xxhash_rust::xxh3::xxh3_64;
-    let encoded = serde_json::to_value(plan).and_then(|mut v| {
+    let encoded = plan.and_then(|mut v| {
         if let Some(fields) = v.as_object_mut() {
             fields.remove("single_pass_of");
         }
@@ -591,7 +602,6 @@ mod tests {
                 path: Some("./out".into()),
                 ..Default::default()
             },
-            tuning_profile_label: "balanced (default)".into(),
             source: SourceConfig {
                 url: Some("postgresql://localhost/test".into()),
                 ..test_plan().source
@@ -616,7 +626,6 @@ mod tests {
             PlanDiagnostics {
                 verdict: "Efficient".into(),
                 warnings: vec![],
-                recommended_profile: "balanced".into(),
                 strategy_rationale: String::new(),
             },
         )
@@ -703,7 +712,6 @@ mod tests {
             PlanDiagnostics {
                 verdict: "Acceptable".into(),
                 warnings: vec!["sparse range".into()],
-                recommended_profile: "balanced".into(),
                 strategy_rationale: String::new(),
             },
         );
@@ -827,7 +835,6 @@ mod tests {
             PlanDiagnostics {
                 verdict: "Efficient".into(),
                 warnings: vec![],
-                recommended_profile: "balanced".into(),
                 strategy_rationale: String::new(),
             },
         );
@@ -860,7 +867,6 @@ mod tests {
             PlanDiagnostics {
                 verdict: "Efficient".into(),
                 warnings: vec![],
-                recommended_profile: "balanced".into(),
                 strategy_rationale: String::new(),
             },
         );
@@ -1032,5 +1038,48 @@ mod tests {
         canonicalize_value(&mut v);
         let s = serde_json::to_string(&v).unwrap();
         assert_eq!(s, r#"{"l":[{"a":2,"b":1},[{"c":4,"d":3}]]}"#);
+    }
+
+    /// The printed summary names a fingerprint, a reason and a pause only where the plan has them (printed in a child of this test).
+    #[test]
+    fn the_printed_summary_names_only_what_the_plan_has() {
+        const MARK: &str = "rivet_plan_summary_child_marker";
+        if std::env::args().any(|a| a == MARK) {
+            let mut plan = minimal_artifact();
+            plan.plan_fingerprint = String::new();
+            plan.resolved_plan.tuning.throttle_ms = 0;
+            plan.print_summary();
+            plan.plan_fingerprint = "f00d".into();
+            plan.diagnostics.strategy_rationale = "small table".into();
+            plan.resolved_plan.tuning.throttle_ms = 250;
+            plan.print_summary();
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--nocapture",
+                "--exact",
+                "plan::artifact::tests::the_printed_summary_names_only_what_the_plan_has",
+                "--skip",
+                MARK,
+            ])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        let lines = |label: &str| -> Vec<&str> {
+            text.lines()
+                .map(str::trim)
+                .filter(|l| l.starts_with(label))
+                .collect()
+        };
+        assert_eq!(lines("Export   :"), ["Export   : orders"; 2], "{text}");
+        assert_eq!(lines("Fingerprint :"), ["Fingerprint : f00d"], "{text}");
+        assert_eq!(lines("Why:"), ["Why: small table"], "{text}");
+        assert_eq!(
+            lines("Throttle"),
+            ["Throttle     : 250 ms between batches"],
+            "{text}"
+        );
     }
 }

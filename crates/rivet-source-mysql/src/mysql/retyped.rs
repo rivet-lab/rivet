@@ -3,13 +3,12 @@
 use chrono::{Datelike, Timelike};
 use serde_json::Value as Json;
 
+use crate::mysql::cell_fix::{MysqlCellFix, epoch_text, parse_enum_labels};
 use crate::source::cdc::checkpoint_identity;
-use crate::source::cdc::value::{
-    FixRefusal, MysqlCellFix, RivetValue, epoch_text, parse_enum_labels,
-};
+use crate::source::cdc::value::{FixRefusal, RivetValue};
 
 /// The mark of a written type whose text depends on a server time zone other than UTC.
-pub const LOCAL_ZONE: &str = " local";
+pub(crate) const LOCAL_ZONE: &str = " local";
 
 /// The kinds of column type a conversion depends on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,7 +131,7 @@ enum Step {
 
 /// How a cell written under one type is delivered into a column that has another now.
 #[derive(Debug, Clone)]
-pub struct Retyped {
+pub(crate) struct Retyped {
     step: Step,
     /// The trailing spaces a CHAR column does not hold.
     trim: bool,
@@ -142,7 +141,7 @@ pub struct Retyped {
     /// What reads the binlog's form of the value before it.
     read: Option<MysqlCellFix>,
     /// The fix the value takes after it.
-    pub(super) then: Option<MysqlCellFix>,
+    pub(crate) then: Option<MysqlCellFix>,
 }
 
 /// The step of a value of `from` in a column of `to`; `None` when it is the same value under both.
@@ -210,7 +209,7 @@ fn narrower(from: Option<Room>, to: Option<Room>) -> bool {
 }
 
 /// How a cell written under `written` is delivered into a column of type `now`; `None` when its value is the same under both.
-pub fn retyped(written: &str, now: &str, then: Option<MysqlCellFix>) -> Option<Retyped> {
+pub(crate) fn retyped(written: &str, now: &str, then: Option<MysqlCellFix>) -> Option<Retyped> {
     let (from, to) = (spelled(written)?, spelled(now)?);
     let is_string = |k: Kind| matches!(k, Kind::Char | Kind::Text | Kind::Binary);
     let labelled = matches!(from.kind, Kind::Enum | Kind::Set | Kind::Bit);
@@ -238,12 +237,12 @@ pub fn retyped(written: &str, now: &str, then: Option<MysqlCellFix>) -> Option<R
 
 impl Retyped {
     /// The same conversion with `then` after it.
-    pub(super) fn followed_by(self, then: Option<MysqlCellFix>) -> Self {
+    pub(crate) fn followed_by(self, then: Option<MysqlCellFix>) -> Self {
         Self { then, ..self }
     }
 
     /// The value MySQL holds for `v` under the column's type now, or the refusal of one rivet cannot prove.
-    pub(super) fn bring(&self, v: &RivetValue) -> Result<RivetValue, FixRefusal> {
+    pub(crate) fn bring(&self, v: &RivetValue) -> Result<RivetValue, FixRefusal> {
         if *v == RivetValue::Null {
             return Ok(RivetValue::Null);
         }

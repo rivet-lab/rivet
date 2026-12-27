@@ -1,7 +1,5 @@
 //! Single-threaded chunk-checkpoint runner.
 
-use std::time::Duration;
-
 use crate::error::Result;
 use crate::journal::RunEvent;
 use crate::pipeline::chunked;
@@ -14,7 +12,6 @@ use crate::pipeline::single::Reader;
 use crate::pipeline::unit_driver::{ChunkDest, ChunkSpec, Fingerprint, commit_debris, drive_chunk};
 use crate::pipeline::{RunSummary, progress::ChunkProgress};
 use crate::plan::ResolvedRunPlan;
-use crate::resource;
 use crate::state::StateStore;
 
 /// The label of this runner's failures.
@@ -31,9 +28,7 @@ pub(crate) fn run_chunked_sequential_checkpoint(
 ) -> Result<()> {
     let cp = chunked_plan(plan)?;
 
-    {
-        let _ = crate::pipeline::frame::RunnerFrame::open(plan)?;
-    }
+    drop(crate::pipeline::frame::RunnerFrame::open(plan)?);
 
     let chunks = if plan.resume {
         chunked::resumed_chunk_plan(src, plan, state, summary, &chunk_source)?
@@ -62,23 +57,10 @@ pub(crate) fn run_chunked_sequential_checkpoint(
     let pb_handle = pb.handle();
     let streamed_rows = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
 
-    if !plan.resume && !resource::check_memory(plan.tuning.memory_threshold_mb) {
-        log::warn!("memory threshold exceeded before chunk export; pausing 5s");
-        std::thread::sleep(Duration::from_secs(5));
-    }
-
     let idle = chunked::IdleSources::new(engines);
     let tally = attempt::RetryTally::default();
     let mut failures: Vec<(String, anyhow::Error)> = Vec::new();
     while let Some((chunk_index, sk, ek)) = state.claim_next_chunk_task(&run_id)? {
-        if !resource::check_memory(plan.tuning.memory_threshold_mb) {
-            log::warn!(
-                "memory threshold exceeded, pausing 5s before chunk {}",
-                chunk_index
-            );
-            std::thread::sleep(Duration::from_secs(5));
-        }
-
         let start: i64 = sk.parse().map_err(|_not_a_number| {
             crate::error::coded(
                 crate::error::codes::STATE_CHUNK_WINDOWS_BROKEN,

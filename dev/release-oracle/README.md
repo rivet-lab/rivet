@@ -19,11 +19,11 @@ python3 -m dev.release_oracle --engines postgres,mysql
 | scenario | asserts |
 |---|---|
 | **verdicts** | `init` picks the right strategy for **every seed AND garbage table** (both, per engine), checked against a committed golden (`golden/verdicts.json`): clean-PK seeds → **keyset**, `orders_sparse` → full, garbage `decimal_key` → full-bail, `ref_id_history` → range (non-unique), `unindexed_id` → **not** keyset (name-trap), `bigint_pk` → keyset; **zero** phantom heavy-chunk warnings. PG/MSSQL garbage lives in schema `ext` (a second init); MySQL in the same DB. Mongo → full. |
-| **integrity+types** | (1) users 150K loss/dup: source count+distinct == DuckDB read of the parts. (2) `<tmt>` = the PARQUET readback compared **value by value to the source table** in one DuckDB session (`value_diff.compare_rows_to_parquet` — decimal, uuid, timestamp, enum, arrays, float4; no golden) and `<tmt>__csv` = a per-engine DuckDB **golden** (`golden/duckdb_type_matrix.json`) of the CSV readback read ALL-VARCHAR (the text-writer path parquet never exercises — escape/quote/unicode/null; an array column CSV can't represent records a *refusal* sentinel, itself the guarantee of no silent lossy array→CSV). Both read by DuckDB, never rivet. |
+| **integrity+types** | (1) users 150K loss/dup: source count+distinct == DuckDB read of the parts. (2) the generated type table (every row of `docs/type-capability-matrix.yaml`) exported whole to Parquet and to CSV, each cell graded against **the literal that seeded it** by the reader and grader of `no silent null`; no golden. Oracle's time-zone probe has no literals: its Parquet is compared value by value with the source (`value_diff`), its CSV with `golden/duckdb_type_matrix.json`. Read by DuckDB and pyarrow, never rivet. |
 | **mongo_keyset** | one Mongo version: `source.mongo.page_size` keyset, sequential AND `parallel: 4` (`run_mongo_parallel`), each equals the pymongo source count+distinct via DuckDB over the DECLARED parts with >=2 range parts; an int+string `_id` collection is refused (exit != 0, zero parts) on both. `dev/release_oracle/mongo_keyset.py`. |
 | **load** | `rivet run` extracts to each store {s3/MinIO, gcs/fake-gcs, azure/Azurite}; the readback is **INDEPENDENT** — the store's own client + DuckDB (`httpfs` for MinIO, the fake-gcs JSON API, `az` for Azurite), never rivet's own `--validate` — so a rivet read bug can't rubber-stamp its own write. Row count must equal the source, then one DuckDB session attaches the source and compares **every value** of the declared parts (`value_diff.compare_to_parquet`; Mongo's `document` JSON is unpacked into the source's columns). A run-unique prefix isolates each run (run-unique part names never clobber, so a stable prefix would sum every past run). |
 | **gc_survival** | the concurrent-extract bucket-erasure guard (spare an in-flight part while a run is active, delete a true orphan). Runs in the BigQuery stage (needs a warehouse load target). |
-| **memory_within_budget** | `wide_rows` (200 rows of 1 MiB per engine, seeded by `seeds/wide_rows/*.sql`, `seeds/oracle.sql` or `seeds/wide_rows/mongo.js`, every file named in the stand entry's `seed.files`; `SEED_TABLES` of the module is checked against them by `stand_seed --check`) is read back by the server's own client (per-row length and md5), then `rivet run` under `/usr/bin/time`, one leg per way of setting the batch. Budget leg: `source.tuning.batch_size_memory_mb: 16` (`max_batch_memory_mb` for MongoDB, the only budget key it honors), a value no profile sets by itself. Batch leg (postgres, mysql, mssql): `batch_size: 16`. The peak RSS is graded against `RSS_CEILING_MIB["batch"]` plus three copies of the rows a batch holds (`min(table rows, PROBE_BATCH_SIZE)` on the SQL engines' budget leg, which the product keeps by design; the budget's worth of rows on Oracle and MongoDB; 16 rows on the batch leg), computed from the seed's row width and `PROBE_BATCH_SIZE` read from the source. Oracle and MongoDB also run a `budget_x4` leg (a budget four times as large) whose peak must exceed the budget leg's by at least one and at most three copies of the extra rows, so a budget the engine ignores (no growth) or overshoots (a read of twice the budget) fails where the ceiling's slack would pass it. The delivered rows (length and md5) are read back by DuckDB. Module `memory_within_budget.py`; a measured stage, so the island runs it and the ledger lane of its messages follows from its `keys`. |
+| **memory_within_budget** | `wide_rows` (200 rows of 1 MiB per engine, seeded by `seeds/wide_rows/*.sql`, `seeds/oracle.sql` or `seeds/wide_rows/mongo.js`, every file named in the stand entry's `seed.files`; `SEED_TABLES` of the module is checked against them by `stand_seed --check`) is read back by the server's own client (per-row length and md5), then `rivet run` under `/usr/bin/time`, one leg per way of setting the batch. Budget leg: `source.tuning.batch_size_memory_mb: 16`, not rivet's own default. Batch leg (postgres, mysql, mssql): `batch_size: 16`. The peak RSS is graded against `RSS_CEILING_MIB["batch"]` plus three copies of the rows a batch holds (`min(table rows, PROBE_BATCH_SIZE)` on the SQL engines' budget leg, which the product keeps by design; the budget's worth of rows on Oracle and MongoDB; 16 rows on the batch leg), computed from the seed's row width and `PROBE_BATCH_SIZE` read from the source. Oracle and MongoDB also run a `budget_x4` leg (a budget four times as large) whose peak must exceed the budget leg's by at least one and at most three copies of the extra rows, so a budget the engine ignores (no growth) or overshoots (a read of twice the budget) fails where the ceiling's slack would pass it. The delivered rows (length and md5) are read back by DuckDB. Module `memory_within_budget.py`; a measured stage, so the island runs it and the ledger lane of its messages follows from its `keys`. |
 
 ### Oracle (23-free, batch only)
 
@@ -210,7 +210,7 @@ bottle, the artifact users run, never a locally rebuilt parent):
 | stage (`dev/release_oracle/regression.py`) | compares | fails the release when | ledger rows |
 |---|---|---|---|
 | **`verify_release_regression`** | prev WRITES → cur READS (format compat), and cur's wall-clock/RSS vs prev over a seeded 100K keyset+zstd fixture | cur cannot open prev's manifest+parts (`rivet validate` + an independent DuckDB count == source), or cur is slower than prev × `RIVET_REGRESSION_WALL_TOL` (default 1.5×) | one (`release/regression`) |
-| **`verify_previous_release_differential`** | runs `dev/pytools/ab_regression.py` — **both** binaries over 8 identical scenarios (full, chunked-parallel, keyset-parallel, `chunk_checkpoint`, incremental, csv, crash+resume, error-exit + `plan --format json`) | **any** observable difference: exit code, DuckDB readback, file count, or the manifest's accounting **including per-part content fingerprints and column checksums** — or fewer than 8 scenarios were compared | one per scenario **+ a `scenarios` row carrying the COUNT** |
+| **`verify_previous_release_differential`** | runs `dev/pytools/ab_regression.py` — **both** binaries over 8 identical scenarios (full, chunked-parallel, keyset-parallel, `chunk_checkpoint`, incremental, csv, crash+resume, error-exit + `plan --format json`) | **any** observable difference: exit code, file count, the manifest's accounting with its column checksums, or **the schema, footer metadata, column storage (compression, encodings, statistics), rows and row order DuckDB reads from the Parquet parts** — or fewer than 8 scenarios were compared | one per scenario **+ a `scenarios` row carrying the COUNT** |
 | **`verify_field_symptom_replay`** | runs `dev/pytools/field_replay.py` — the field run's own shape (tiny `full` exports, a keyset majority at parallel 1/2/4, a few chunked, under a pool), both binaries, adaptive on and off | any of the four criteria fixed in the harness fails: **1** the OLD binary must shed at least once, **2** the NEW binary sheds zero on an idle source, **3** new makespan ≤ old × 1.05, **4** identical rows per export | one per criterion **+ a `criteria` row** |
 
 **Criterion 1 is the activation guard and is reported as such.** If the old binary
@@ -355,9 +355,13 @@ run reports the other's rows as "never ran this gate". Perf and flat RSS record 
 ## The two halves — one sha, two machines
 
 `dev/release_oracle/halves.py` places every per-run stage (`STAGE_HALF`) in exactly one of two halves, and derives the half of every
-seeded-recall seed from the ledger (`dev/seeded/shards.py`: a patch-form row, a macOS row or a cell only the devbox stand holds puts
+seeded-recall seed from the ledger (`dev/seeded/shards.py`: a patch-form row, a macOS row or a cell the lean stand cannot run puts
 a seed on the devbox, every other seed is hosted); the island keeps its own record. The hosted seeds run in the Nightly Recall
-workflow (below), not in the gate's hosted half, which reports its seeded-recall row as a design skip.
+workflow (below), not in the gate's hosted half, which reports its seeded-recall row as a design skip. The full no-silent-null tier is one
+hosted stage per engine; under `--live-shard i/n` those stages are dealt over the live slices beside the live modules. The last slices are the
+runners with a stand of their own (`OWN_RUNNERS`): `replicas` (the PostgreSQL standby, the MySQL replicas, the SQL Server availability group, the
+MongoDB pair and the live tests that name them), `engines` (the engine matrix without its BigQuery cells), `coverage` (the offline battery under cargo-llvm-cov), `upgrades` (the upgrade cells that need no cloud)
+and `walk` (the operator walk: every journey and its breakages, by the previous release and by this binary); slice 0 runs the rest.
 
 ```
 make release-oracle-full ARGS="--half hosted"     # python -m dev.release_oracle --with-seeded-recall --half hosted
@@ -379,7 +383,7 @@ the sha (the devbox arm64 macOS, the runner x86_64 Linux), so the binaries' hash
 
 - the devbox half: the latest `release-oracle-full-devbox` line of the full 40-hex sha in `--gate-record`, clean, `RELEASE-READY`,
   stamped with the sha, canonical, no unexcused env skip, run on `Darwin/arm64`;
-- the hosted half: the `hosted-verdict` artifact of one finished, wholly green run of `.github/workflows/gate-hosted.yml` on `main` of this
+- the hosted half: the `hosted-verdict` artifact of one finished, wholly green run on `main` of `.github/workflows/gate-hosted.yml`, or of `.github/workflows/pre-release-gate.yml` that calls it, of this
   repository (not a fork, a pull request, another branch or another event), whose every slice record is of the sha, clean, green, exit 0,
   stamped, canonical, run on `Linux/x86_64`, and whose run and job list GitHub itself reports success for. It is fetched with `gh`
   (the newest completed run of that sha), or read from `--hosted-record DIR` holding `verdict.json`, `run.json` (`gh api repos/R/actions/runs/ID`)
@@ -388,6 +392,10 @@ the sha (the devbox arm64 macOS, the runner x86_64 Linux), so the binaries' hash
   (`stage_names([])` in `dev/release_oracle/__main__.py`, the very selector a run uses), each in exactly one half. A stage in neither half, in
   both, outside the gate, or run by the wrong half refuses. Per-stage verdicts are not recorded, so "both halves, different verdicts" is
   refused as "both halves ran it".
+
+`pre-release-gate.yml` (`gh workflow run pre-release-gate.yml -f sha=SHA`) runs everything of the gate that GitHub's runners can: it builds
+the graded binary once and hands it by its SHA-256 to the hosted half and to the parts of `nightly-gate.yml`, and runs the seeded recall of
+`nightly-recall.yml`, which builds its own `seeded` binaries. Its last job is green only when every block is. The devbox half, the island and the satellites stay where they are.
 
 `--halves` cannot be combined with `--graded-sha`. The halves do not close known reds or matrix rows (see above); the whole-gate run still does.
 
@@ -451,7 +459,7 @@ lib/parse_verdicts.py    # parse `rivet check` → {table: {strategy, verdict}}
 lib/gcs_pull.py          # independent fake-gcs readback (no gsutil needed)
 lib/normalize_bq.py      # canonicalize a read-back for the golden diff
 golden/verdicts.json               # blessed strategy+verdict of every seed+garbage table per engine
-golden/duckdb_type_matrix.json     # blessed per-engine CSV-fidelity round-trip (local oracle)
+golden/duckdb_type_matrix.json     # blessed CSV read-back of Oracle's time-zone probe
 ```
 
 Re-bless the local goldens (verdicts + DuckDB type/fidelity) on purpose with

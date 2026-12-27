@@ -1,9 +1,10 @@
 //! Reading a `pgoutput` slot: the binary peek, its publication, and the batch it yields.
 
+use crate::config::dial::postgres::{POSTGRES, Pg as _};
 use crate::error::codes;
 use crate::source::postgres::column_grants;
 use crate::source::postgres::retyped;
-use anyhow::OrCode as _;
+use crate::source::postgres::table_names::TableNames;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -159,31 +160,50 @@ fn refuse_an_unreadable_slot(client: &mut Client, slot: &str) -> Result<()> {
                 said.message()
             ),
         )),
-        None => Err(anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)),
+        None => Err(anyhow::Error::met(
+            &codes::SOURCE_QUERY_FAILED,
+            &POSTGRES,
+            e,
+        )),
     }
 }
 
 /// The plugin the slot of `at` is created with; refused when the slot could not be read.
-fn plugin_of_a_new_slot(client: &mut Client, at: SlotRef<'_>) -> Result<SlotPlugin> {
+fn plugin_of_a_new_slot(
+    client: &mut Client,
+    at: SlotRef<'_>,
+    names: &mut TableNames,
+) -> Result<SlotPlugin> {
     refuse_an_unreadable_slot(client, at.slot)?;
     new_slot_plugin(server_version_num(client)?, || {
-        Ok(!at.tables.is_empty() && publication::unpublishable(client, at.tables)?.is_none())
+        Ok(
+            !at.tables.is_empty()
+                && publication::unpublishable(client, at.tables, names)?.is_none(),
+        )
     })
 }
 
 /// Refuse what [`create_slot`] would be refused; writes nothing.
-pub(crate) fn rehearse_slot(client: &mut Client, at: SlotRef<'_>) -> Result<()> {
-    match plugin_of_a_new_slot(client, at)? {
-        SlotPlugin::Pgoutput => publication::rehearse_for_a_new_slot(client, at),
+pub(crate) fn rehearse_slot(
+    client: &mut Client,
+    at: SlotRef<'_>,
+    names: &mut TableNames,
+) -> Result<()> {
+    match plugin_of_a_new_slot(client, at, names)? {
+        SlotPlugin::Pgoutput => publication::rehearse_for_a_new_slot(client, at, names),
         SlotPlugin::TestDecoding | SlotPlugin::Other(_) => Ok(()),
     }
 }
 
 /// Create the slot and the publication it is read through; a stream `pgoutput` cannot carry gets a `test_decoding` slot.
-pub(crate) fn create_slot(client: &mut Client, at: SlotRef<'_>) -> Result<SlotPlugin> {
-    let plugin = plugin_of_a_new_slot(client, at)?;
+pub(crate) fn create_slot(
+    client: &mut Client,
+    at: SlotRef<'_>,
+    names: &mut TableNames,
+) -> Result<SlotPlugin> {
+    let plugin = plugin_of_a_new_slot(client, at, names)?;
     let created =
-        plugin == SlotPlugin::Pgoutput && publication::publish_for_a_new_slot(client, at)?;
+        plugin == SlotPlugin::Pgoutput && publication::publish_for_a_new_slot(client, at, names)?;
     let made = client.execute(
         "SELECT pg_create_logical_replication_slot($1, $2)",
         &[&at.slot, &plugin.name()],
@@ -191,7 +211,7 @@ pub(crate) fn create_slot(client: &mut Client, at: SlotRef<'_>) -> Result<SlotPl
     if made.is_err() && created {
         drop_publications(client, at.slot);
     }
-    made.or_code(&codes::SOURCE_QUERY_FAILED)?;
+    made.pg()?;
     Ok(plugin)
 }
 
@@ -209,6 +229,7 @@ pub(crate) fn drop_publications(client: &mut Client, slot: &str) {
 pub(crate) fn wire_of(
     client: &mut Client,
     at: SlotRef<'_>,
+    names: &mut TableNames,
     plugin: SlotPlugin,
     created: bool,
     assembler: impl FnOnce() -> Assembler,
@@ -226,7 +247,7 @@ pub(crate) fn wire_of(
                 );
             }
             if !created && !at.tables.is_empty() {
-                publication::publish_for_a_slot_in_use(client, at)?;
+                publication::publish_for_a_slot_in_use(client, at, names)?;
             }
             Ok(Wire::Pgoutput(Box::new(PgoutputReader {
                 publication: at.publication.to_string(),
@@ -234,7 +255,7 @@ pub(crate) fn wire_of(
                     crate::sql::dialect::SqlEngine::Postgres,
                     at.publication,
                 ),
-                published: publication::quoted_tables(client, at.tables)?,
+                published: publication::quoted_tables(client, at.tables, names)?,
                 assembler: assembler().of_slot(at.slot),
                 released: false,
                 skipped,
@@ -301,10 +322,7 @@ impl PgChangeStream {
     /// Peek one bounded batch of a `pgoutput` slot into `held` without consuming it.
     pub(crate) fn fill_pgoutput(&mut self, reader: &mut PgoutputReader) -> Result<()> {
         let horizon: Option<String> = if self.window.bound.is_none() {
-            self.client
-                .query_one(HORIZON_SQL, &[])
-                .or_code(&codes::SOURCE_QUERY_FAILED)?
-                .get(0)
+            self.client.query_one(HORIZON_SQL, &[]).pg()?.get(0)
         } else {
             None
         };
@@ -364,7 +382,7 @@ impl PgChangeStream {
             if e.code() == Some(&SqlState::UNDEFINED_OBJECT) {
                 publication_gap(&self.slot.name, &reader.publication)
             } else {
-                anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
+                anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &POSTGRES, e)
             }
         })?;
         if reader.skipped.take() {
@@ -1532,14 +1550,17 @@ mod tests {
         }
     }
 
-    /// Live: the check of a slot's publication reads the table list for the captured tables only, not for every table of the database.
+    /// Live: the checks of a slot over many tables read the table list for the captured tables only, not for every table of the database.
     #[test]
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
-    fn live_a_publication_check_does_not_read_the_whole_table_list() {
-        let ddl = "CREATE TABLE k (id int PRIMARY KEY); CREATE TABLE b (id int PRIMARY KEY);";
-        let mut p = Pair::new("pub_cost", ddl, "public.k, public.b");
+    fn live_the_checks_of_a_slot_do_not_read_the_whole_table_list() {
+        let tables: Vec<String> = (0..20).map(|i| format!("public.k{i}")).collect();
+        let ddl: String = tables
+            .iter()
+            .map(|t| format!("CREATE TABLE {t} (id int PRIMARY KEY);"))
+            .collect();
+        let mut p = Pair::new("pub_cost", &ddl, &tables.join(", "));
         let slot = format!("{}_new", p.db);
-        let tables = ["public.k".to_string(), "public.b".to_string()];
         let at = SlotRef {
             slot: &slot,
             publication: &slot,
@@ -1548,19 +1569,54 @@ mod tests {
         };
         p.client.batch_execute("ANALYZE pg_class; BEGIN").unwrap();
         let read = |client: &mut Client| {
-            let table_list = "SELECT pg_stat_get_xact_tuples_returned(c.oid) + pg_stat_get_xact_tuples_fetched(c.oid) \
-                                FROM (SELECT 'pg_class'::regclass::oid AS oid) c";
+            let table_list = "SELECT pg_stat_get_xact_tuples_returned('pg_class'::regclass)";
             client.query_one(table_list, &[]).unwrap().get::<_, i64>(0)
         };
         let before = read(&mut p.client);
-        publication::publish_for_a_slot_in_use(&mut p.client, at).unwrap();
-        let opened = read(&mut p.client);
+        publication::publish_for_a_slot_in_use(&mut p.client, at, &mut TableNames::default())
+            .unwrap();
+        let checked = read(&mut p.client);
+        PgChangeStream::old_images_on(&mut p.client, &tables).unwrap();
+        let imaged = read(&mut p.client);
         p.client.batch_execute("COMMIT").unwrap();
-        assert!(
-            opened - before < 40,
-            "the open read {} rows",
-            opened - before
+        assert_eq!(
+            (checked - before, imaged - checked),
+            (0, 0),
+            "rows of the table list read by a scan of all of it"
         );
+    }
+
+    /// Live: an open and the check before it each look the captured names up in one statement, over a slot in use and over one they make.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_an_open_and_its_check_look_the_table_names_up_in_one_statement() {
+        use crate::source::postgres::table_names::LOOKUPS;
+        let ddl = "CREATE TABLE k (id int PRIMARY KEY); CREATE TABLE b (id int PRIMARY KEY);";
+        let p = Pair::new("names", ddl, "public.k, public.b");
+        let tables = ["k".to_string(), "public.b".to_string()];
+        for side in ["old", "new", "made", "made"] {
+            let slot = format!("{}_{side}", p.db);
+            let at = SlotRef {
+                slot: &slot,
+                publication: &slot,
+                tables: &tables,
+                export_args: None,
+            };
+            LOOKUPS.set((0, 0));
+            crate::source::postgres::cdc::refuse_an_unpublished_table(&p.url, None, at).unwrap();
+            assert_eq!(LOOKUPS.replace((0, 0)), (2, 1), "{side}: the check");
+            drop(
+                open_at(
+                    &p.url,
+                    &slot,
+                    &["k", "public.b"],
+                    100,
+                    DrainMode::BoundedAtOpen,
+                )
+                .unwrap(),
+            );
+            assert_eq!(LOOKUPS.get(), (2, 1), "{side}: the open");
+        }
     }
 
     /// Live: every statement about a publication that a refused open prints runs as printed, and the open is refused no more.
@@ -1583,13 +1639,19 @@ mod tests {
                     .batch_execute(&format!("CREATE PUBLICATION \"The Pub\" {made}"))
                     .unwrap();
             }
-            let err = publication::publish_for_a_slot_in_use(&mut p.client, at).unwrap_err();
+            let err = publication::publish_for_a_slot_in_use(
+                &mut p.client,
+                at,
+                &mut TableNames::default(),
+            )
+            .unwrap_err();
             for sql in printed(&format!("{err:#}")) {
                 p.client
                     .batch_execute(&sql)
                     .unwrap_or_else(|e| panic!("{made}: {sql} : {e:?}"));
             }
-            publication::publish_for_a_slot_in_use(&mut p.client, at).unwrap();
+            publication::publish_for_a_slot_in_use(&mut p.client, at, &mut TableNames::default())
+                .unwrap();
             p.client
                 .batch_execute("DROP PUBLICATION \"The Pub\"")
                 .unwrap();
@@ -1864,8 +1926,12 @@ mod tests {
                 tables: &["public.k1".to_string()],
                 export_args: None,
             };
-            crate::source::postgres::publication::publish_for_a_slot_in_use(&mut p.client, at)
-                .unwrap();
+            crate::source::postgres::publication::publish_for_a_slot_in_use(
+                &mut p.client,
+                at,
+                &mut TableNames::default(),
+            )
+            .unwrap();
         }
     }
 

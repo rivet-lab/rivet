@@ -132,7 +132,6 @@ fn mysql_export_recovers_after_mid_stream_proxy_disable_then_enable_with_retries
         .mode("full")
         .export_line("tuning:")
         .export_line("  max_retries: 3")
-        .export_line("  retry_backoff_ms: 200")
         .dest_path(out_host.clone());
 
     let outage = front.clone();
@@ -185,7 +184,6 @@ fn mysql_permanent_sql_error_fails_fast_without_exhausting_retries() {
         .mode("full")
         .export_line("tuning:")
         .export_line("  max_retries: 5")
-        .export_line("  retry_backoff_ms: 5000")
         .dest_path(out.path().to_path_buf());
 
     let t0 = std::time::Instant::now();
@@ -249,7 +247,6 @@ fn mysql_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exa
         .mode("full")
         .export_line("tuning:")
         .export_line("  max_retries: 3")
-        .export_line("  retry_backoff_ms: 3000")
         .dest_path(out_host.clone());
 
     assert_midrow_cut_retried_and_delivered_exactly_once(

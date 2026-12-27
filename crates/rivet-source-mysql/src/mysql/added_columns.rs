@@ -1,5 +1,6 @@
 //! Which added columns hold a value in rows the binlog has no event for, and the value.
 
+use crate::mysql::errors::My as _;
 use std::collections::HashMap;
 
 use mysql::binlog::value::BinlogValue;
@@ -11,7 +12,6 @@ use crate::source::catalog::Filled;
 use crate::source::cdc::value::RivetValue;
 use crate::sql::dialect::SqlEngine;
 use crate::sql::{TableName, quote_ident};
-use anyhow::OrCode as _;
 
 /// `ER_NO_DEFAULT_FOR_FIELD`: the server's answer to `DEFAULT(c)` of a column whose default was dropped.
 const NO_DEFAULT_FOR_FIELD: u16 = 1364;
@@ -88,7 +88,7 @@ fn columns_of(conn: &mut mysql::Conn, table: TableName<'_>) -> Result<Vec<Declar
            FROM information_schema.COLUMNS \
           WHERE TABLE_SCHEMA = COALESCE(?, DATABASE()) AND TABLE_NAME = ?",
         (schema, name),
-    ).or_code(&codes::SOURCE_QUERY_FAILED)?;
+    ).my()?;
     rows.into_iter().map(Declared::of).collect()
 }
 
@@ -137,7 +137,7 @@ fn stored_values(
     let rows: Vec<(String, Option<String>)> = match asked {
         Ok(rows) => rows,
         Err(mysql::Error::MySqlError(e)) if NO_INNODB_COLUMNS.contains(&e.code) => Vec::new(),
-        Err(e) => return Err(e).or_code(&codes::SOURCE_QUERY_FAILED),
+        Err(e) => return Err(e).my(),
     };
     Ok(rows
         .into_iter()
@@ -253,7 +253,7 @@ impl Declared {
                 format!("SELECT CONVERT(CONVERT(CAST(? AS BINARY) USING {charset}) USING utf8mb4)"),
                 (raw,),
             )
-            .or_code(&codes::SOURCE_QUERY_FAILED)?;
+            .my()?;
         Ok(text.flatten().map(|text| {
             let kept = if self.kind == "char" {
                 text.trim_end_matches(' ')
@@ -285,7 +285,9 @@ impl Declared {
             "datetime" => as_logged(MYSQL_TYPE_DATETIME2, &[self.fraction], raw),
             "timestamp" => as_logged(MYSQL_TYPE_TIMESTAMP2, &[self.fraction], raw),
             "time" => as_logged(MYSQL_TYPE_TIME2, &[self.fraction], raw),
-            "date" => Some(RivetValue::from_mysql(&date_of(sign_flipped(raw)?)?)),
+            "date" => Some(crate::mysql::cell_fix::cell_of(&date_of(sign_flipped(
+                raw,
+            )?)?)),
             "year" => {
                 let year = 1900_u64.checked_add(big_endian(raw)?)?;
                 Some(RivetValue::Bytes(year.to_string().into_bytes()))
@@ -309,7 +311,7 @@ fn default_was_dropped(conn: &mut mysql::Conn, table: TableName<'_>, column: &st
     match conn.query_drop(asked) {
         Ok(()) => Ok(false),
         Err(mysql::Error::MySqlError(e)) if e.code == NO_DEFAULT_FOR_FIELD => Ok(true),
-        Err(e) => Err(e).or_code(&codes::SOURCE_QUERY_FAILED),
+        Err(e) => Err(e).my(),
     }
 }
 

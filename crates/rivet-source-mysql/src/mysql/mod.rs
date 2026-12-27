@@ -3,27 +3,32 @@
 pub(crate) mod added_columns;
 mod arrow_convert;
 pub(crate) mod cdc;
+mod cell_fix;
+mod column_alters;
 mod column_charset;
 mod column_grants;
 mod dial;
 mod doctor;
 mod engine_types;
+mod errors;
 mod init;
 mod interface;
 mod preflight;
 use crate::error::codes;
-use anyhow::OrCode as _;
+use crate::mysql::errors::{MYSQL, My as _};
 pub use interface::MysqlEngine;
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) mod fake_server;
 mod folded_name;
 mod harmless_ddl;
 mod proxy;
+mod retyped;
 pub(crate) mod server_stats;
 mod statement;
 #[cfg(test)]
 mod statement_truth;
 mod table_map_labels;
+mod wire;
 
 use std::sync::Arc;
 
@@ -64,9 +69,8 @@ pub struct MysqlSource {
 
 /// Pool options that prevent eager pre-connection.
 fn lean_pool_opts() -> PoolOpts {
-    #[expect(clippy::expect_used)]
     PoolOpts::default()
-        .with_constraints(PoolConstraints::new(1, 100).expect("valid pool constraints"))
+        .with_constraints(PoolConstraints::new_const::<1, 100>())
         .with_reset_connection(false)
 }
 
@@ -133,7 +137,6 @@ impl MysqlSource {
     }
 
     /// Connect with no transport security (legacy path).
-    #[allow(dead_code)]
     pub fn connect(url: &str) -> Result<Self> {
         Self::connect_own(url, None)
     }
@@ -144,7 +147,6 @@ impl MysqlSource {
     }
 
     /// Expose the proxy classification for diagnostic tools (preflight, integration tests).
-    #[allow(dead_code)]
     pub fn proxy_kind(&self) -> MysqlProxyKind {
         self.proxy_kind
     }
@@ -176,7 +178,7 @@ impl MysqlSource {
         let mut guard = MysqlSessionGuard::apply(&mut conn, &self.session, limits)?;
         let row: Option<mysql::Row> = guard.conn().query_first(sql).map_err(|e| {
             timed_out(
-                anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
+                anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e),
                 statement_timeout_s,
             )
         })?;
@@ -251,7 +253,7 @@ fn derived_columns(
 ) -> Result<Vec<mysql::Column>> {
     let result = conn
         .exec_iter(type_probe_sql(query, statement_timeout_s), ())
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .my()?;
     Ok(result.columns().as_ref().to_vec())
 }
 
@@ -278,9 +280,9 @@ fn statement_mappings_on(
     if seeded!("mysql-check-describes-a-derived-table", true, false) {
         return type_mappings_on(conn, query, column_overrides, statement_timeout_s);
     }
-    let statement = conn.prep(query).or_code(&codes::SOURCE_QUERY_FAILED)?;
+    let statement = conn.prep(query).my()?;
     let columns = statement.columns().to_vec();
-    conn.close(statement).or_code(&codes::SOURCE_QUERY_FAILED)?;
+    conn.close(statement).my()?;
     mappings_of(&columns, column_overrides)
 }
 
@@ -338,7 +340,7 @@ fn introspect_mysql_on(
     let (schema, table) = qualified_table.schema_and_name();
     let schema = match schema {
         Some(schema) => schema.to_string(),
-        None => match current_database(conn).or_code(&codes::SOURCE_QUERY_FAILED)? {
+        None => match current_database(conn).my()? {
             Some(database) => database,
             None => crate::rivet_bail!(
                 crate::error::codes::CONFIG_SOURCE_URL_INVALID,
@@ -358,7 +360,7 @@ fn introspect_mysql_on(
          WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
             (&schema, &table),
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .my()?;
     let (row_estimate, avg_row_bytes) = match row_stats {
         Some((rows, avg, data_len)) => mysql_row_stats(rows, avg, data_len),
         None => (0, None),
@@ -371,14 +373,14 @@ fn introspect_mysql_on(
          WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' AND SEQ_IN_INDEX = 1",
             (&schema, &table),
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .my()?;
     let single_int_pk = if let Some((col,)) = pk_first {
         let composite: Option<(String,)> = conn.exec_first(
             "SELECT COLUMN_NAME FROM information_schema.STATISTICS \
              WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' AND SEQ_IN_INDEX = 2 \
              LIMIT 1",
             (&schema, &table),
-        ).or_code(&codes::SOURCE_QUERY_FAILED)?;
+        ).my()?;
         if composite.is_some() {
             log::debug!(target: "rivet::source::mysql",
                 "introspect_mysql_table: composite PK on {schema}.{table} — skipping auto-resolve"
@@ -391,7 +393,7 @@ fn introspect_mysql_on(
                  WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?",
                     (&schema, &table, &col),
                 )
-                .or_code(&codes::SOURCE_QUERY_FAILED)?;
+                .my()?;
             match type_row.map(|(t,)| t.to_ascii_lowercase()) {
                 Some(t) if is_mysql_integer_type(&t) => Some(col),
                 Some(t) => {
@@ -422,7 +424,7 @@ fn introspect_mysql_on(
                AND s2.INDEX_NAME = s.INDEX_NAME AND s2.SEQ_IN_INDEX = 2)",
             (&schema, &table),
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .my()?;
     let keyset_keys = crate::keyset_keys_primary_first(&mysql_keyset_columns(keyset_rows));
 
     let int_columns: Vec<String> = conn
@@ -432,7 +434,7 @@ fn introspect_mysql_on(
                AND DATA_TYPE IN ('tinyint', 'smallint', 'mediumint', 'int', 'bigint')",
             (&schema, &table),
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?
+        .my()?
         .into_iter()
         .map(|(c,)| c)
         .collect();
@@ -629,9 +631,7 @@ impl SessionPlan {
         if let Some(d) = self.defaults.get() {
             return Ok(d.clone());
         }
-        let rows: Vec<(String, String)> = conn
-            .query(SERVER_DEFAULTS)
-            .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        let rows: Vec<(String, String)> = conn.query(SERVER_DEFAULTS).my()?;
         let value = |name: &str| {
             rows.iter()
                 .find(|(n, _)| n.eq_ignore_ascii_case(name))
@@ -707,17 +707,12 @@ impl<'a> MysqlSessionGuard<'a> {
         let id = conn.connection_id();
         let sets = session_sets(&defaults, plan.given(id), wanted);
         for set in &sets {
-            conn.query_drop(set).or_code(&codes::SOURCE_QUERY_FAILED)?;
+            conn.query_drop(set).my()?;
         }
         plan.record(id, wanted);
-        let offset_s: i64 = conn
-            .query_first(SESSION_OFFSET)
-            .or_code(&codes::SOURCE_QUERY_FAILED)?
-            .unwrap_or(0);
+        let offset_s: i64 = conn.query_first(SESSION_OFFSET).my()?.unwrap_or(0);
         if offset_s != 0 {
-            let zone: Option<String> = conn
-                .query_first("SELECT @@session.time_zone")
-                .or_code(&codes::SOURCE_QUERY_FAILED)?;
+            let zone: Option<String> = conn.query_first("SELECT @@session.time_zone").my()?;
             refuse_a_session_off_utc(zone.as_deref().unwrap_or(""), offset_s)?;
         }
         Ok(Self { conn })
@@ -746,6 +741,16 @@ mod current_database_tests {
             let mut conn = opened(database).pool.get_conn().expect("a connection");
             let read = crate::mysql::current_database(&mut conn).expect("the answer is read");
             assert_eq!(read.as_deref(), database);
+        }
+    }
+
+    /// A session whose clock is off UTC is refused before a read, one on UTC is read.
+    #[test]
+    fn a_session_off_utc_reads_nothing() {
+        for (offset, reads) in [("0", true), ("7200", false)] {
+            let url = fake_server::answering("TIMESTAMPDIFF", Some(offset));
+            let mut source = crate::mysql::MysqlSource::connect(&url).expect("connect");
+            assert_eq!(source.query_scalar("SELECT 1").is_ok(), reads, "{offset}");
         }
     }
 
@@ -915,7 +920,7 @@ fn mysql_run_export(
 ) -> Result<usize> {
     let wrap_timeout = |e: mysql::Error| {
         timed_out(
-            anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
+            anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e),
             tuning.statement_timeout_s,
         )
     };
@@ -1040,10 +1045,7 @@ impl Catalog for MysqlSource {
         let mut conn = self.conn()?;
         let mut guard =
             MysqlSessionGuard::apply(&mut conn, &self.session, self.session.limits_within(0))?;
-        let cols: Vec<String> = guard
-            .conn()
-            .query(sql)
-            .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        let cols: Vec<String> = guard.conn().query(sql).my()?;
         Ok(crate::source::split_key_list(Some(cols.join("\u{1f}"))))
     }
 
@@ -1079,16 +1081,14 @@ impl Catalog for MysqlSource {
         let (schema, bare) = table.schema_and_name();
         let schema = match schema {
             Some(schema) => schema.to_string(),
-            None => current_database(&mut conn)
-                .or_code(&codes::SOURCE_QUERY_FAILED)?
-                .unwrap_or_default(),
+            None => current_database(&mut conn).my()?.unwrap_or_default(),
         };
         conn.exec(
             "SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS \
              WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
             (&schema, bare),
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)
+        .my()
     }
 
     fn filled_without_a_change(
@@ -1106,9 +1106,10 @@ impl Catalog for MysqlSource {
 
     fn column_marks(
         &mut self,
-        _table: TableName<'_>,
+        table: TableName<'_>,
     ) -> Result<Vec<crate::source::catalog::ColumnMark>> {
-        Ok(Vec::new())
+        let mut conn = self.conn()?;
+        column_alters::marks(conn.as_mut(), table)
     }
 
     fn captured_relations(
@@ -1250,7 +1251,7 @@ impl crate::Source for MysqlSource {
             guard.conn().query(
                 "SHOW GLOBAL VARIABLES WHERE Variable_name IN ('version', 'max_execution_time', \
                  'sql_mode', 'time_zone', 'wait_timeout', 'max_connections')",
-            ).or_code(&codes::SOURCE_QUERY_FAILED)
+            ).my()
         })()
         .unwrap_or_default();
         let var = |name: &str| {

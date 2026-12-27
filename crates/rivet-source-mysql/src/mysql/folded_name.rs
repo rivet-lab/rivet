@@ -455,7 +455,7 @@ mod tests {
         };
         let mut seen = [0usize; 2];
         for _ in 0..40_000 {
-            let name: String = (0..1 + roll(5))
+            let name: String = (0..=roll(5))
                 .map(|_| char::from(name_letters[roll(name_letters.len())]))
                 .collect();
             let text: Vec<u8> = (0..roll(14))

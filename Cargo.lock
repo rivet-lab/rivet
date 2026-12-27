@@ -1813,15 +1813,6 @@ checksum = "e5274423e17b7c9fc20b6e7e208532f9b19825d82dfd615708b70edd83df41f1"
 
 [[package]]
 name = "hashbrown"
-version = "0.16.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
-dependencies = [
- "foldhash",
-]
-
-[[package]]
-name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
@@ -4133,7 +4124,6 @@ dependencies = [
  "rivet-scenarios",
  "rusqlite",
  "rustix",
- "rustls",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -4158,7 +4148,6 @@ dependencies = [
  "chrono",
  "clap",
  "log",
- "mysql",
  "native-tls",
  "percent-encoding",
  "postgres",
@@ -4192,12 +4181,8 @@ dependencies = [
  "libc",
  "log",
  "mach2",
- "mongodb",
- "mysql",
- "mysql_common",
  "opendal",
  "percent-encoding",
- "postgres",
  "proptest",
  "reqsign",
  "reqwest",
@@ -4211,7 +4196,6 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "tempfile",
- "tiberius",
  "tokio",
  "webpki-root-certs",
  "xxhash-rust",
@@ -4382,7 +4366,6 @@ dependencies = [
  "arrow",
  "chrono",
  "log",
- "mysql",
  "proptest",
  "rand 0.10.5",
  "rivet-cli-config",
@@ -4409,7 +4392,6 @@ dependencies = [
  "flate2",
  "libc",
  "log",
- "mysql",
  "parquet",
  "proptest",
  "rivet-cli-config",
@@ -4472,6 +4454,7 @@ dependencies = [
  "log",
  "mysql",
  "mysql_common",
+ "proptest",
  "rivet-cli-config",
  "rivet-cli-core",
  "rivet-cli-error",
@@ -4496,7 +4479,6 @@ dependencies = [
  "rivet-cli-core",
  "rivet-cli-error",
  "rivet-cli-source",
- "rustls",
  "serde_json",
  "serde_yaml_ng",
  "tempfile",
@@ -4578,11 +4560,10 @@ dependencies = [
 
 [[package]]
 name = "rsqlite-vfs"
-version = "0.1.1"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c51c9ae4df8a7fba42103df5c621fa3c37eccf3a3c650879e90fc48b11cc192c"
+checksum = "353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7"
 dependencies = [
- "hashbrown 0.16.1",
  "thiserror",
 ]
 
@@ -5164,14 +5145,12 @@ dependencies = [
 
 [[package]]
 name = "sqlite-wasm-rs"
-version = "0.5.5"
+version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc3efc0da82635d7e1ced0053bbbfa8c7ab9645d0bf36ceb4f7127bb85315d75"
+checksum = "a6cd504cecbfe7eef649988840f9a6cb768d11085efec138f8e99f160632d867"
 dependencies = [
  "cc",
- "js-sys",
  "rsqlite-vfs",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -6360,18 +6339,18 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zstd"
-version = "0.13.3"
+version = "0.13.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e91ee311a569c327171651566e07972200e76fcfe2242a4fa446149a3881c08a"
+checksum = "cdb02c3132d251ab1606e9fc913a7da6c6ed08cc263df15edf082e1dc497d157"
 dependencies = [
  "zstd-safe",
 ]
 
 [[package]]
 name = "zstd-safe"
-version = "7.3.0"
+version = "7.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "64d80649ab6db9d9f6f9c80a40becd948eda4714a0a5ac8c4d157a32231c7882"
+checksum = "1c8ea04668f5de8d8d51051714ba560c9536519cadcdb8829bba4fe2ad159b03"
 dependencies = [
  "zstd-sys",
 ]

@@ -17,7 +17,6 @@ impl RssPeakSampler {
         let stop = Arc::new(AtomicBool::new(false));
         let peak_c = Arc::clone(&peak);
         let stop_c = Arc::clone(&stop);
-        #[expect(clippy::expect_used)]
         let handle = std::thread::Builder::new()
             .name("rivet-rss-peak".into())
             .spawn(move || {
@@ -29,19 +28,18 @@ impl RssPeakSampler {
                 let r = get_rss_mb();
                 peak_c.fetch_max(r, Ordering::Relaxed);
             })
-            .expect("spawn rss peak sampler");
-        Self {
-            peak,
-            stop,
-            handle: Some(handle),
-        }
+            .map_err(|e| {
+                log::warn!("the memory sampler did not start ({e}): the reported peak misses the highs inside the run");
+            })
+            .ok();
+        Self { peak, stop, handle }
     }
 
     /// Stops sampling and returns the highest RSS (MB) seen, including a final read.
     pub fn stop(mut self) -> usize {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(h) = self.handle.take() {
-            let _ = h.join();
+            crate::workers::join_helper("memory sampler", h);
         }
         let last = get_rss_mb();
         self.peak.load(Ordering::Relaxed).max(last)
@@ -102,18 +100,6 @@ fn linux_rss_mb() -> usize {
         .unwrap_or(0)
 }
 
-pub fn check_memory(threshold_mb: usize) -> bool {
-    if threshold_mb == 0 {
-        return true;
-    }
-    let rss = get_rss_mb();
-    if rss > threshold_mb {
-        log::warn!("RSS {}MB exceeds threshold {}MB", rss, threshold_mb);
-        return false;
-    }
-    true
-}
-
 /// Counting semaphore on `Mutex + Condvar`: blocked acquirers park, and the ceiling is resizable at runtime.
 pub struct Semaphore {
     state: std::sync::Mutex<SemState>,
@@ -148,15 +134,6 @@ impl Semaphore {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
         st.count += 1;
-    }
-
-    /// Whether a permit is held besides the caller's own.
-    pub fn another_is_held(&self) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .count
-            > 1
     }
 
     /// Return a permit and wake one blocked acquirer (if any).
@@ -198,22 +175,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn check_memory_zero_threshold_always_passes() {
-        assert!(check_memory(0));
-    }
-
-    #[test]
-    fn check_memory_huge_threshold_passes() {
-        assert!(check_memory(1_024 * 1_024));
-    }
-
-    #[test]
-    fn rss_peak_sampler_stop_returns_value() {
-        let sampler = RssPeakSampler::start(0, 50);
-        let _peak = sampler.stop();
-    }
-
-    #[test]
     fn rss_peak_sampler_seed_is_lower_bound() {
         let high_seed = 9999;
         let sampler = RssPeakSampler::start(high_seed, 50);
@@ -227,6 +188,7 @@ mod tests {
         sem.acquire();
         sem.acquire();
         sem.acquire();
+        assert_eq!(sem.state.lock().unwrap().count, 3);
         sem.release();
         sem.release();
         sem.release();
@@ -272,21 +234,6 @@ mod tests {
         sem.release();
         admitted(&woke, "worker should have entered after release");
         sem.release();
-    }
-
-    #[test]
-    fn semaphore_tells_a_holder_whether_it_is_alone() {
-        let sem = Semaphore::new(3);
-        assert!(!sem.another_is_held(), "nothing is held");
-        sem.acquire();
-        assert!(!sem.another_is_held(), "the caller's own permit");
-        sem.acquire();
-        assert!(sem.another_is_held(), "two permits are held");
-        sem.acquire();
-        assert!(sem.another_is_held(), "three permits are held");
-        sem.release();
-        sem.release();
-        assert!(!sem.another_is_held(), "one permit is left");
     }
 
     #[test]

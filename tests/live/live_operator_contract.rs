@@ -1046,13 +1046,18 @@ fn delivered_ids(out: &std::path::Path) -> Vec<i64> {
     ids
 }
 
+/// `rig` over a state that refuses a write after the manifest: the failed run keeps what it delivered.
+fn fails_after_its_manifest(rig: Rig) -> Rig {
+    rig.a_failed_run_may_leave(
+        &[Leftover::DeliveredRun],
+        "the state write fails after the rows and the manifest are durable: the exit is a verdict on a delivered run",
+    )
+}
+
 /// RESULTS 3 (the write after the manifest): a run whose cursor write fails delivers its rows and does not exit 0.
 fn cursor_write_fails(engine: SqlEngine) {
     let (rig, _guard) = incremental_with_a_pending_delta(engine, "oc_nocursor");
-    let rig = rig.a_failed_run_may_leave(
-        &[Leftover::DeliveredRun],
-        "the cursor write fails after the rows and the manifest are durable: the exit is a verdict on a delivered run",
-    );
+    let rig = fails_after_its_manifest(rig);
     let state = rusqlite::Connection::open(rig.config_path().with_file_name(".rivet_state.db"))
         .expect("the SQLite state beside the config");
     let cursor = |state: &rusqlite::Connection| -> String {
@@ -1092,6 +1097,40 @@ fn cursor_write_fails(engine: SqlEngine) {
         (1..=13).collect::<Vec<i64>>(),
         "the run that could not store its cursor delivered its rows once"
     );
+}
+
+/// A keyset run whose resume point the state does not clear delivers its rows and exits 1; once the state takes writes again, the next run is a run of its own over the new rows.
+fn anchor_not_released(engine: SqlEngine) {
+    let (table, _guard) = id_v_table(engine, "oc_anchor", ROWS);
+    let rig = KEYSET_INCREMENTAL
+        .iter()
+        .fold(engine.rig(&table).mode("chunked"), |r, l| r.export_line(l));
+    let rig = fails_after_its_manifest(rig);
+    first_run_on_sqlite(&rig);
+    let state = StateDb::for_run(&rig.config_path(), SQLITE_STATE);
+    state.keep_resume_points();
+    insert_ids(engine, &table, ROWS + 1..=ROWS + 3);
+    let out = rig.run_with_envs(SQLITE_STATE);
+    assert_refused(&out, Refused::by_code("RIVET_STATE_BACKEND_FAILED", 1));
+    let said = text(&out);
+    for part in [
+        "injected export_state update failure",
+        "clear its resume point",
+        "repair the state database and run again",
+    ] {
+        assert!(said.contains(part), "the refusal names {part}\n{said}");
+    }
+    let run_id = || {
+        let manifest = std::fs::read(rig.out_dir().join("manifest.json")).expect("a manifest");
+        let manifest: serde_json::Value = serde_json::from_slice(&manifest).expect("JSON");
+        manifest["run_id"].as_str().expect("a run id").to_owned()
+    };
+    let kept = run_id();
+    state.release_resume_points();
+    insert_ids(engine, &table, ROWS + 4..=ROWS + 5);
+    first_run_on_sqlite(&rig);
+    assert_ne!(run_id(), kept, "the next run is a run of its own");
+    assert_eq!(manifest_rows(&rig.out_dir()), 2);
 }
 
 /// 2026-10-14 sweep P6: a `cursor_column` spelled in another case than the column is refused by code, and the spelling the refusal names delivers.
@@ -2236,10 +2275,13 @@ const DRIFTED: Refused = Refused::by_code("RIVET_RUN_SCHEMA_DRIFT", 4);
 
 /// The export of `rig`, whose last run left an unreadable column list: check, doctor, plan (a batch export) and run give one refusal under `fail`; under `warn` a batch `run` passes, and a stream, which could not tell a column added since, is refused again.
 fn an_unreadable_column_list_is_refused(rig: &mut Rig, batch: bool) {
-    rig.edit_state(
-        "UPDATE export_schema SET columns_json = '{broken' WHERE export_name = '{export}'",
-        1,
-    );
+    let list = if batch {
+        "{export}"
+    } else {
+        "{export}#streamed %"
+    };
+    let broken = "UPDATE export_schema SET columns_json = '{broken' WHERE export_name LIKE";
+    rig.edit_state(&format!("{broken} '{list}'"), 1);
     let unreadable = || Refused::by_code("RIVET_STATE_RECORD_UNREADABLE", 1);
     every_command_refuses(rig, batch, unreadable());
     rig.replace_export_line("on_schema_drift", "on_schema_drift: warn");
@@ -3209,9 +3251,9 @@ fn a_continuous_run_ends_over_a_silent_table(open: &Rig, mut elsewhere: impl FnM
     at()
 }
 
-/// A reader that resumes at `position` prints the one change after it.
-fn resumes_with_one_change_at(position: &str, reader: Rig) {
-    std::fs::write(reader.checkpoint(), position).unwrap();
+/// A reader pinned where a continuous run ended prints the one change written after it.
+fn resumes_with_one_change(reader: Rig) {
+    let position = std::fs::read_to_string(reader.checkpoint()).unwrap();
     assert_eq!(reader.cli_cdc_ndjson(true).len(), 1, "after {position}");
 }
 
@@ -3236,7 +3278,6 @@ fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
         both_outputs_drain(&s.rig, &printed, 0);
         s.insert(2);
         both_outputs_drain(&s.rig, &printed, 1);
-        let moved_to = std::cell::OnceCell::new();
         let next = std::cell::RefCell::new(&mut s);
         rs.roll_the_oplog(&|| {
             both_outputs_drain(&next.borrow().rig, &printed, 0);
@@ -3247,10 +3288,10 @@ fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
                 tick += 1;
                 other.append_int_id("oc_busy", tick, 1);
             });
+            resumed.pin_checkpoint_here(&at);
             next.borrow_mut().insert(4);
-            moved_to.set(at).unwrap();
         });
-        resumes_with_one_change_at(moved_to.get().unwrap(), resumed);
+        resumes_with_one_change(resumed);
         both_outputs_drain(&s.rig, &printed, 1);
     }
     s.update(1);
@@ -3351,21 +3392,21 @@ fn mysql_binlogs_purged_past_the_checkpoint(after_a_changes_run: bool) {
         drain(0);
         write(&mut p, &mut r, 2);
         drain(1);
-        let mut moved_to = String::new();
+        let resumed = Rig::mysql_cdc(&table).source_url(REPLICA_RIVET);
         purge(&mut r, &mut |r| {
             drain(0);
             let mut other = mysql::Conn::new(REPLICA_PRIMARY).unwrap();
             let mut tick = 0;
-            moved_to = a_continuous_run_ends_over_a_silent_table(&open, || {
+            let at = a_continuous_run_ends_over_a_silent_table(&open, || {
                 tick += 1;
                 other
                     .query_drop(format!("REPLACE INTO {} VALUES (1, {tick})", tables[1].0))
                     .unwrap();
             });
+            resumed.pin_checkpoint_here(&at);
             write(&mut p, r, 4);
         });
-        let resumed = Rig::mysql_cdc(&table).source_url(REPLICA_RIVET);
-        resumes_with_one_change_at(&moved_to, resumed);
+        resumes_with_one_change(resumed);
         drain(1);
     }
     write(&mut p, &mut r, 3);
@@ -3511,32 +3552,6 @@ fn a_stale_low_estimate_does_not_run_chunked_as_one_pass(kind: SourceType) {
     assert_eq!(
         chunk_parts, 8,
         "the run writes one part per chunk of five, whatever the catalog estimated\n{check}"
-    );
-}
-
-/// The chunking row `range_parallel_over_memory_threshold_ends` on the source `kind`: a threshold no process fits in slows a plain parallel chunked run, never stops it.
-fn a_parallel_chunked_run_over_its_memory_threshold_ends(kind: SourceType) {
-    let engine = sql(kind);
-    let (table, _guard) = keyed_table_with_stale_estimate(engine, "oc_memwait", ROWS, ROWS);
-    let rig = engine
-        .rig(&table)
-        .mode("chunked")
-        .source_line("tuning: { memory_threshold_mb: 1 }")
-        .export_line("chunk_size: 20")
-        .export_line("parallel: 2");
-    let run = rig
-        .run_with_envs_bounded(&[], std::time::Duration::from_secs(90))
-        .expect("the run waits without end for memory that nothing frees");
-    let said = text(&run);
-    assert!(run.status.success(), "the run delivers the table\n{said}");
-    assert!(
-        said.contains("memory threshold exceeded, waiting before chunk"),
-        "fixture: the run is over its threshold on the plain parallel runner\n{said}"
-    );
-    assert_eq!(
-        parquet_rows(&rig.out_dir()),
-        usize::try_from(ROWS).unwrap(),
-        "every row is delivered\n{said}"
     );
 }
 
@@ -4584,9 +4599,26 @@ fn a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable(kind: So
     }
 }
 
+/// A run killed after it was recorded a success and before it cleared its resume point is not continued: the next run has an id of its own, which `rivet load` has not taken, and delivers the rows `grow` added.
+fn a_finished_run_is_not_continued(rig: &Rig, grow: impl FnOnce()) {
+    rig.run_ok();
+    let state = StateDb::next_to_config(&rig.config_path());
+    let finished = state.put_back_the_resume_point(rig.export_name());
+    grow();
+    rig.run_ok();
+    assert_ne!(state.latest_run_id(rig.export_name()), finished);
+}
+
 /// The operator-contract row `cursor_write_fails` on the source `kind`.
 fn a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0(kind: SourceType) {
-    cursor_write_fails(sql(kind));
+    let engine = sql(kind);
+    cursor_write_fails(engine);
+    anchor_not_released(engine);
+    let (table, _guard) = id_v_table(engine, "oc_finished", ROWS);
+    let rig = KEYSET_INCREMENTAL
+        .iter()
+        .fold(engine.rig(&table).mode("chunked"), |r, l| r.export_line(l));
+    a_finished_run_is_not_continued(&rig, || insert_ids(engine, &table, ROWS + 1..=ROWS + 3));
 }
 
 /// The operator-contract row `cursor_column_case_code` on the source `kind`.
@@ -4997,7 +5029,7 @@ fn a_cdc_column_replaced_after_the_write_never_takes_its_value(kind: SourceType)
         LiveSource::Sql(SqlEngine::Mysql) => a_replaced_column_is_refused_until_put_back(
             CdcScenario::mysql_with("oc_repl", COLS, |r, _| r),
             |q| mysql::prelude::Queryable::query_drop(&mut cdc_conn(), q).expect(q),
-            &|_| {},
+            &accepts_what_no_log_tells,
         ),
         LiveSource::Sql(SqlEngine::Mssql) => {
             let mut s = CdcScenario::mssql("oc_repl", COLS);
@@ -5058,7 +5090,7 @@ fn a_cdc_column_replaced_after_the_write_never_takes_its_value(kind: SourceType)
                 port: mongo_rs_port(),
                 db: db.clone(),
             };
-            m.drop_collection("t");
+            m.create_empty_collection("t");
             let rig = Rig::mongo_cdc("t").source_url(&MongoTest::url(mongo_rs_port(), &db));
             rig.run_ok();
             m.upsert_set("t", 1, "b", "007");
@@ -7603,6 +7635,7 @@ fn resume_mongo_cursor_delivers_the_delta() {
         };
         assert!(out.status.success(), "{entry} --resume: {}", text(&out));
     }
+    a_finished_run_is_not_continued(&rig, || m.append_objectid("t", 5));
 }
 
 /// A later run killed before it writes lifts nothing: a gone part of the delivered manifest stays refused under `run --resume` and `apply --resume`, twice.
@@ -8505,35 +8538,6 @@ fn a_stale_low_estimate_does_not_run_chunked_as_one_pass_mssql() {
 fn a_stale_low_estimate_does_not_run_chunked_as_one_pass_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_stale_low_estimate_does_not_run_chunked_as_one_pass(SourceType::Oracle)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_parallel_chunked_run_over_its_memory_threshold_ends_postgres() {
-    let _driven = Driven::stack(SourceType::Postgres);
-    a_parallel_chunked_run_over_its_memory_threshold_ends(SourceType::Postgres)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_parallel_chunked_run_over_its_memory_threshold_ends_mysql() {
-    let _driven = Driven::stack(SourceType::Mysql);
-    a_parallel_chunked_run_over_its_memory_threshold_ends(SourceType::Mysql)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_parallel_chunked_run_over_its_memory_threshold_ends_mssql() {
-    let _driven = Driven::stack(SourceType::Mssql);
-    a_parallel_chunked_run_over_its_memory_threshold_ends(SourceType::Mssql)
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_parallel_chunked_run_over_its_memory_threshold_ends_oracle() {
-    let _driven = Driven::stack(SourceType::Oracle);
-    a_parallel_chunked_run_over_its_memory_threshold_ends(SourceType::Oracle)
 }
 
 #[test]

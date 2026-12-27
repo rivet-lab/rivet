@@ -19,14 +19,6 @@ fn engine_columns() -> [&'static str; SourceType::ALL.len()] {
     SourceType::ALL.map(SourceType::key_name)
 }
 
-// Shrink-only: LOWER when a gap is filled with a measured baseline; never raise. The
-// matrix currently has ZERO `{gap}` cells, so the ratchet is 0 — for usize `<= 0` is
-// exact equality, so ANY measured->gap downgrade (a lost baseline) fails immediately,
-// not after N accumulate (matching the sibling guards' zero-slack convention).
-// Raised 0 -> 7 (2026-09-26): the Oracle column's honest gaps — no Oracle baseline measured yet.
-// Lowered 7 -> 6 (2026-09-29): Oracle keep-up-under-heavy-WAL is `na` (reader-independent retention).
-const GAP_RATCHET: usize = 0; // ratchet-pin: perf-matrix-gaps (review 2027-02-01)
-
 fn load() -> Value {
     let s = fs::read_to_string(PERF_MATRIX).unwrap_or_else(|e| panic!("read {PERF_MATRIX}: {e}"));
     serde_yaml_ng::from_str(&s).unwrap_or_else(|e| panic!("parse {PERF_MATRIX}: {e}"))
@@ -125,7 +117,7 @@ fn measured_cells_are_non_empty() {
 }
 
 #[test]
-fn perf_gaps_do_not_exceed_the_ratchet() {
+fn perf_matrix_has_no_gap() {
     let m = load();
     let mut gaps = 0usize;
     for s in scenarios(&m) {
@@ -135,11 +127,9 @@ fn perf_gaps_do_not_exceed_the_ratchet() {
             }
         }
     }
-    // Exact equality (zero-slack, like chunking_matrix_guard): a NEW gap fails immediately
-    // and a filled one must LOWER the ratchet — no silent measured->gap downgrade window.
     assert_eq!(
-        gaps, GAP_RATCHET,
-        "perf-matrix gap count changed — a measured->gap downgrade (lost baseline) or a new \
-         unmeasured cell. Measure the baseline, or intentionally set GAP_RATCHET to {gaps}."
+        gaps, 0,
+        "the perf matrix has {gaps} gap cells: a measured cell lost its baseline, or a new cell was \
+         never measured. Measure the baseline."
     );
 }

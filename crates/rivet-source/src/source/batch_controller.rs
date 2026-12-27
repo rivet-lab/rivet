@@ -219,7 +219,7 @@ fn throttle_sleep_us(throttle_ms: u64, rows: usize, configured: usize) -> u64 {
     }
     #[expect(clippy::as_conversions)]
     let configured = configured.max(1) as u128;
-    ((throttle_ms as u128 * 1_000 * rows as u128) / configured) as u64
+    ((u128::from(throttle_ms) * 1_000 * rows as u128) / configured) as u64
 }
 
 #[cfg(test)]

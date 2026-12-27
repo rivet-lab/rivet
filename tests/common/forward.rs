@@ -357,7 +357,7 @@ fn pass_requests(
     (object, written): (&str, &AtomicBool),
     deny: impl Fn() -> bool,
 ) {
-    let mut buf = [0u8; 65536];
+    let mut buf = vec![0u8; 65536];
     while let Ok(n) = std::io::Read::read(&mut client, &mut buf) {
         let line = buf[..n].split(|b| *b == b'\r').next().unwrap_or_default();
         let line = String::from_utf8_lossy(line);

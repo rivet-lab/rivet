@@ -9,9 +9,8 @@
 //! 2. Every cell is EXACTLY one of `test:` / `guarantee:` / `gap:` / `na:`.
 //! 3. Every `test:` fn named in the ledger MUST exist in the repo — a renamed or
 //!    deleted test can't silently orphan a matrix cell.
-//! 4. The number of `gap:` cells MUST NOT exceed the ratchet baseline — you
-//!    cannot ADD a gap. Filling a gap (gap → test) lets you lower the baseline;
-//!    the ratchet only ever tightens.
+//! 4. A ledger admits no `gap:` cell unless `GAPS` holds its exact count, which only
+//!    shrinks.
 //! 5. GENERATIVE column-completeness: a matrix names the enum it is keyed on in
 //!    `axis:` and must declare EVERY variant of it — the required set is the enum's
 //!    own `ALL`, spelled by its own label, so a new engine/target, or a silently-dropped
@@ -25,15 +24,10 @@
 //!    dropped/missing COLUMN (engine/target); #6 stops a dropped/missing ROW
 //!    (type). Together the column AND row axes are product-code-enumerated, so the
 //!    per-type-CDC quadrant (findings #2/#3/#4) can no longer grow a silent hole.
-//! 7. ORACLE-STRENGTH ratchet: #1-#6 ensure a cell EXISTS and names a real test;
-//!    this grades HOW STRONG the oracle is. A `differential` cell (CDC==batch) is a
-//!    self-oracle over the SHARED decode — it passes a bug both siblings share (the
-//!    class that hid #5/#6/#8, and that the value-checksum Form A also misses). The
-//!    ratchet counts the weak (differential/self/un-annotated) `test:` cells per
-//!    oracle-tracked matrix and forbids the count from GROWING; upgrading a cell to
-//!    an INDEPENDENT oracle (a DuckDB/source-vs-dest re-read, outside rivet's decode
-//!    family) lowers the ceiling. So the shared-decode self-oracle debt is visible
-//!    and monotonically shrinks toward 0.
+//! 7. ORACLE STRENGTH: #1-#6 ensure a cell EXISTS and names a real test; this grades HOW
+//!    STRONG its oracle is. A `differential` cell (CDC==batch) shares rivet's decode and
+//!    passes a bug both sides share, so an oracle-tracked matrix holds no weak
+//!    (differential/self/un-annotated) `test:` cell.
 //! 8. GENERATIVE runner-column completeness: `docs/runner-coverage-matrix.yaml`
 //!    and `docs/durability-ordering-matrix.yaml` are keyed on RUNNERS, and the
 //!    declared columns must equal `BatchRunner::ALL` plus `cdc` (ADR-0042 decision
@@ -57,15 +51,6 @@ use rivet_scenarios::fuzz::FuzzTarget;
 use rivet_scenarios::runner::Seam;
 use serde::Deserialize;
 
-/// The coverage ledgers and each one's admitted-gap ratchet ceiling. LOWER a
-/// ceiling every time a gap flips to a test; never raise it (the ratchet only
-/// tightens). Both matrices are currently at 0 — every cell is a test or a
-/// justified n/a, so any new gap fails CI outright.
-///
-/// chunking-matrix ratchet history: 18 → 14 (null-keyed ×3 + MSSQL keyset-resume)
-/// → 12 (chunk_count ×2) → 7 (chunk_by_days ×3 + keyset-non-usable ×2) → 3
-/// (sparse-gappy ×2 + memory_mb-PG + keyset-auto-MSSQL→na) → 1 (small-table-escape
-/// ×2→na) → 0 (chunk_count-Mongo→na).
 /// Coverage ledgers that this guard does NOT cover, each naming the guard that
 /// does. Membership is checked against the file GLOB, and each named guard file
 /// must exist — a claim of coverage is not coverage.
@@ -110,37 +95,40 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
 ];
 
-const MATRICES: &[(&str, usize)] = &[
+/// The coverage ledgers this guard grades; one with no row in `GAPS` admits no gap.
+const MATRICES: &[&str] = &[
+    "docs/chunking-matrix.yaml",
+    "docs/cli-flag-matrix.yaml",
+    "docs/destination-matrix.yaml",
+    "docs/type-fidelity-matrix.yaml",
+    "docs/cross-config-matrix.yaml",
+    "docs/cdc-matrix.yaml",
+    "docs/resilience-matrix.yaml",
+    "docs/warehouse-load-matrix.yaml",
+    "docs/fail-loud-matrix.yaml",
+    "docs/load-mode-matrix.yaml",
+    "docs/fuzz-matrix.yaml",
+    "docs/url-safety-matrix.yaml",
+    "docs/durability-ordering-matrix.yaml",
+    "docs/config-validation-matrix.yaml",
+    "docs/cli-surface-matrix.yaml",
+    "docs/cdc-cli-surface-matrix.yaml",
+    "docs/cdc-axis-matrix.yaml",
+    "docs/csv-fidelity-matrix.yaml",
+    "docs/source-conformance-matrix.yaml",
+    "docs/runner-coverage-matrix.yaml",
+    "docs/mode-transition-matrix.yaml",
+    "docs/operator-contract-matrix.yaml",
+    "docs/sabotage-matrix.yaml",
+    "docs/pool-split-matrix.yaml",
+    "docs/cdc-type-fidelity-matrix.yaml",
+    "docs/load-spec-matrix.yaml",
+    "docs/cycle-matrix.yaml",
+];
+
+/// The ledgers that still admit gaps, each with its exact count: lower it when a gap becomes a test, delete the row at zero.
+const GAPS: &[(&str, usize)] = &[
     // ratchet-pin: matrix-gaps (review 2027-02-01) sum
-    // Raised 0 -> 14 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
-    // Lowered 14 -> 12 (2026-09-26): Oracle init keyset scaffold + chunk_by_days proven live.
-    // Lowered 12 -> 11 (2026-09-26): the `dense_chunk_dense` row went with `chunk_dense` (its Oracle gap too).
-    // Lowered 11 -> 10 (2026-10-08): the Oracle range crash/resume row cites every_chunked_range_runner_hook_loses_nothing_on_oracle.
-    // Lowered 10 -> 0 (2026-10-08): the Oracle arm of the chunking stand (Eng::Or) and the Oracle keyset incremental cells.
-    ("docs/chunking-matrix.yaml", 0),
-    // Export-STRATEGY flag × engine, verified on GOLDEN fixtures + a distilled
-    // Generated from the scenario registry: an offline replay of the distilled GARBAGE catalog and the live chunking_stand cells; an engine without a cell is refused by its row's `needs:`, or the row runs once.
-    // Raised 0 -> 10 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
-    // Lowered 10 -> 8 (2026-09-26): Oracle wide-table introspection + time_window proven live.
-    // Lowered 8 -> 0 (2026-10-08): the Oracle stand cells, the distilled-catalog init cell and the CURRENT_SCHEMA cell.
-    ("docs/cli-flag-matrix.yaml", 0),
-    // Destination-backend correctness (local/gcs/s3/azure × scenario): the dogfood
-    // cloud findings (prefix normalization B, --validate-is-advisory A) + the
-    // emulator round-trip + cross-backend parity.
-    //
-    // Lowered 1 -> 0 (2026-08-18): the azurite full-round-trip is written
-    // (`stand_dest_azure_{mysql,postgres}`), reading CONTENT back through the same
-    // `azure_parquet_total_rows` the multipart test uses rather than a second
-    // per-backend definition of delivered.
-    ("docs/destination-matrix.yaml", 0),
-    // Generated from `CommonKind::ALL` and the scenario registry: an engine with no native type of a kind has no cell.
-    ("docs/type-fidelity-matrix.yaml", 0),
-    // Cross config × db: 15 honest holes on the non-PG engines (cloud dests, codec
-    // parity, csv, tuning profile) — visible + un-growable; fill by writing the test.
-    // Raised 0 -> 7 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
-    // Lowered 7 -> 5 (2026-09-26): Oracle --reconcile + parallel: N proven live.
-    // Lowered 5 -> 0 (2026-10-08): Oracle fake-GCS, MinIO, CSV, codec and Oracle-vs-MySQL parity cells.
-    ("docs/cross-config-matrix.yaml", 0),
     // CDC — the most engine-divergent surface (12 scenarios × 4 engines). Complements
     // tests/cdc_conformance_gate.rs. The 5 holes it surfaced (schema-drift on PG +
     // MSSQL, until_current-terminates-under-load on the three SQL engines) are now
@@ -153,131 +141,8 @@ const MATRICES: &[(&str, usize)] = &[
     // Raised 2 -> 3 (2026-11-19, #713): the Oracle cell of the hidden-columns-only update row is an honest gap until a live cell grades it; closes when that cell lands.
     // 3 -> 2 (2026-12-27): that cell landed; Oracle delivers the readable row, as LogMiner is not asked for the hidden column.
     ("docs/cdc-matrix.yaml", 2),
-    // Resilience / crash-recovery (BATCH + cross-cutting). Both Mongo holes closed:
-    // batch-clobber filled with a live test; crash-after-source-read is na on the Mongo keyset runner
-    // and a live cell on its single runner.
-    // Raised 0 -> 10 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
-    // Lowered 10 -> 5 (2026-10-08): five Oracle crash rows cite the every_*_runner_hook_loses_nothing_on_oracle cells that already crash at their hooks.
-    // Lowered 5 -> 0 (2026-10-08): Oracle clean-state, rapid-run and keyset two-run cells; assert_no_loss now requires each declared row once.
-    // Raised 0 -> 3 (2026-11-06): mid-row cut retry unproven on mssql/mongo/oracle; closed by a live cut cell per engine (0.33.1).
-    ("docs/resilience-matrix.yaml", 0),
-    // Generated from `CommonKind::ALL`, `TargetOutcome` and the scenario registry; columns are the export targets.
-    ("docs/warehouse-load-matrix.yaml", 0),
-    // Fail-loud / error-surface — the inverse of silent corruption: every
-    // unrecoverable degradation fails LOUD, not silently. Cross-references the CDC
-    // conformance gate + chunking/resilience/warehouse ledgers for the unified view.
-    // Raised 0 -> 5 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
-    // Lowered 5 -> 4 (2026-09-29): Oracle CDC vanished-anchor proven live.
-    // Lowered 4 -> 3 (2026-09-29): Oracle CDC refuses a captured-table TRUNCATE.
-    // Lowered 3 -> 0 (2026-10-08): Oracle view-under-CDC, sparse-guard and unusable-key cells.
-    // Raised 0 -> 2 (2026-11-06): the MySQL and SQL Server cells of ca_file_is_the_only_trust_anchor, open defect #789, closed by a driver patch.
-    // Lowered 2 -> 0 (2026-11-06): both cells now run, the MySQL and SQL Server drivers are patched to a sole anchor.
-    ("docs/fail-loud-matrix.yaml", 0),
-    // Generated from the scenario registry; columns are the load modes.
-    ("docs/load-mode-matrix.yaml", 0),
-    // Generated from the scenario registry; a row is a cargo-fuzz target or a parser none feeds yet.
-    // Lowered 2 -> 1 (2026-12-25): the Oracle LogMiner value decoder has a target.
-    // Lowered 1 -> 0 (2026-12-27): so has the binlog TIME decoder.
-    ("docs/fuzz-matrix.yaml", 0),
-    // Generated from the scenario registry: redaction sweeps, parser round trips and end-to-end sinks.
-    // Raised 0 -> 3 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
-    // Lowered 3 -> 0 (2026-10-08): oracle:// in the redaction sweep and a fields -> URL -> parse round-trip.
-    ("docs/url-safety-matrix.yaml", 0),
-    // Durability ordering — the destination manifest is durable BEFORE the delivery
-    // position advances, and the manifest/_SUCCESS pair stays consistent. This class
-    // regressed twice (round-2 #11/#12) and escaped resilience/cdc because their
-    // crash cells asserted via a parquet GLOB, masking the manifest-orphan class;
-    // every `test:` here asserts MANIFEST-DRIVEN (the loader's view). 0 gaps.
-    ("docs/durability-ordering-matrix.yaml", 0),
-    // Config-validation — the accept-but-break class (round-2 #14/#15/#16/#17/#5/#6):
-    // a config that passed validation but silently degraded / died at run. Each
-    // scenario asserts the combo is rejected at CONFIG-LOAD (check == run) AND a
-    // legit form is not false-rejected. 0 gaps.
-    ("docs/config-validation-matrix.yaml", 0),
-    // Generated from the scenario registry; columns are the clap leaves.
-    ("docs/cli-surface-matrix.yaml", 0),
-    // Generated from `CdcFlag::ALL`.
-    ("docs/cdc-cli-surface-matrix.yaml", 0),
     // Generated from the fields, crash points and promises of tests/scenarios/src/cdc_axis.rs. 2 gaps, moved with the ledger: the empty fingerprint of a CDC manifest and a stream left running for hours.
     ("docs/cdc-axis-matrix.yaml", 2),
-    // Generated from `CommonKind::ALL` and the scenario registry; columns are the CSV promises.
-    ("docs/csv-fidelity-matrix.yaml", 0),
-    // Generated from `SourceMethod::ALL`.
-    ("docs/source-conformance-matrix.yaml", 0),
-    // Runner-coverage — every PER-EXPORT feature applied on EVERY runner (single /
-    // chunked / keyset / mongo_parallel), not just single. Round-8 proved the class:
-    // keyset + parallel-Mongo silently dropped the on_schema_drift gate (exit 0 on
-    // drift) because it lived only in single/chunked. Building this ledger surfaced a
-    // bigger hole — value-checksum Form B was ABSENT on all three large-table runners.
-    // Round-9 THREADED Form B through every runner (run-wide XOR harvest via the shared
-    // commit::{accumulate,harvest}_column_checksums seam), each with a live test that
-    // asserts the manifest records it AND `rivet validate` re-reads + matches (6 → 3).
-    // The last 3 then closed: a chunked-range + a parallel-Mongo drift live test, a
-    // parallel-Mongo clobber live test, and mongo schema_drift reclassified `na` (a
-    // Mongo Arrow schema is a fixed {_id, document, meta} shape — the verbatim-blob
-    // document column cannot structurally drift).
-    //
-    // 0 → 2 on 2026-08-16, and this is the ONE direction the ratchet may move up: the
-    // `chunked` column was SPLIT into `chunked` (chunked/exec.rs) + `chunked_checkpoint`
-    // (sequential_checkpoint.rs + parallel_checkpoint.rs), the two runner families
-    // job.rs dispatches on `is_resumable()`. Nothing regressed; two admissions that
-    // already existed in PROSE became cells a guard can read. The allowance is for
-    // EXACTLY these two, and no others:
-    //   1. adaptive_concurrency_governor × chunked_checkpoint — the checkpoint runner's
-    //      END-TO-END shed has only an ad-hoc live run; the wiring + pool-shed mechanism
-    //      are proven offline. Was a paragraph in the cell's own `what` that said
-    //      "OPEN … not a committed test" next to a `test:` cell. Fill = a checkpoint
-    //      twin of governor_backs_off_under_concurrent_write_pressure.
-    // FILLED 2026-08-16 (2 → 1): failed_chunk_fails_the_run × chunked. Plain
-    // chunked_PARALLEL bails on collected worker errors AFTER the loop (exec.rs), the
-    // end-of-loop guard shape no PANIC test can reach, and it was not merely untested
-    // but UNTESTABLE — maybe_error_at_index("chunk_export", …) was wired into the two
-    // checkpoint runners and keyset/mongo, never into exec.rs. Wiring the hook there
-    // (the returning error a panic can never be) let the checkpoint-less twin
-    // `a_failed_chunk_must_fail_the_plain_parallel_run_not_ship_a_short_export` go RED
-    // against the removed guard: 100 of 150 rows shipped with `status: success`, exit 0.
-    // Unlike the checkpoint twin (RED only with BOTH guards off) this is a single-guard
-    // RED — the plain runner keeps no chunk_task ledger, so that one bail is all there is.
-    //
-    // Lowered 1 -> 0 (2026-08-18): the last admitted gap — the parallel checkpoint
-    // runner's END-TO-END governor shed, which two offline proofs could not reach —
-    // was filled by `checkpoint_governor_backs_off_under_concurrent_write_pressure`.
-    // At 0 this ledger admits nothing: any new gap cell fails here immediately.
-    //
-    // Raised 0 -> 5 (2026-09-20), honestly: `partition_budget_footer_note` — the note
-    // the loader bounds a part by is written where the writer CLOSES, and every runner
-    // closes its last part itself (`ExportSink::finish_writer`; a bare `finish()` shipped
-    // the final part of every export unnoted, bughunt round 4). The sink unit test
-    // proves the method; no test yet reads the footers of the parts each runner ships.
-    // Lower a cell the moment a per-runner readback exists.
-    // Raised 5 -> 8 (2026-09-26): the new `cdc` column (the CDC drain is a commit
-    // loop the derivation now finds) brought three honest gaps — open_forensics,
-    // source_harm_and_diagnosis, partition_budget_footer_note — none of them wired
-    // on the drain.
-    // Lowered 8 -> 6 the same day: open_forensics + source_harm_and_diagnosis on
-    // cdc closed (HarmBracket shared with the batch tail; RED-proven live).
-    // Lowered 6 -> 1: partition_budget_footer_note proven per batch runner by a
-    // footer readback (which found the chunked runners' bare take+finish); only the
-    // cdc cell remains.
-    // Lowered 1 -> 0: the CDC drain cuts a flush at the partition budget under
-    // log_view and notes every part (live on MySQL, PostgreSQL, SQL Server).
-    // Raised 0 -> 1 (2026-10-15): worker_failure_keeps_its_class on chunked_checkpoint; the
-    // checkpointed runners turn a chunk's coded stop into the incomplete-run refusal, a
-    // separate defect from FanIn's (one defect, one PR).
-    // Lowered 1 -> 0 (2026-10-16): both checkpoint runners keep each chunk's failure typed and end through
-    // incomplete_run_check; a_refusal_in_a_checkpointed_chunk_exits_by_code_and_so_does_its_resume_* on four engines.
-    ("docs/runner-coverage-matrix.yaml", 0),
-    // Mode transitions (ADR-0033). 3 gaps: MT6, pre-v26 incremental cursors carry no identity.
-    // Raised 0 -> 14 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
-    // Raised 14 -> 17 (2026-10-07): three Oracle cells of the range-chunk rows. Range chunking refuses
-    // the Rig table's NUMBER(19) key on Oracle, and the shared-name row also needs a second database
-    // (the stand has one Oracle service; another schema is the same source key).
-    // Raised 17 -> 26 (2026-10-07): three open-defect rows (P-18, P-22, an edited query filter) are
-    // pinned on PostgreSQL only; their MySQL, SQL Server and Oracle cells are gaps.
-    // Lowered 26 -> 0 (2026-10-08): Oracle cells through the shared generators, the three open-defect rows on every SQL engine, the shared-name range cell on the second Oracle instance.
-    // Raised 0 -> 4 (2026-12-23): incremental_login_picks_another_schema, an open defect that skips rows, has no cell on the four SQL engines (owner 2026-12-23).
-    // Lowered 4 -> 0 (2026-12-24): progress is bound to the schemas the login finds the query's tables in; both login rows run on four SQL engines.
-    ("docs/mode-transition-matrix.yaml", 0),
     // Operator contract: the 2026-10-07 CLI sweep by hand, one row per finding, each cell
     // asserting the correct behaviour (open defects acknowledged in known_red.py).
     // Lowered 46 -> 4 (round two): the four that stay are the Oracle and MongoDB cells of the two
@@ -354,20 +219,6 @@ const MATRICES: &[(&str, usize)] = &[
     // 75 -> 65 (2026-12-26): a parallel run is killed and stopped softly, and a killed run is continued from a copy of its state in another directory, on all five engines (live_sabotage_ops.rs).
     // 65 -> 26 (2026-12-27): held CDC runs, load, source and `rivet init` refusals walked to their remedies, and the SELECT of an Oracle and a MongoDB login revoked mid-run.
     ("docs/sabotage-matrix.yaml", 26),
-    // Pool-split — `apply --pool --split` per (strategy × source engine), generated from the scenario
-    // registry: a live row `needs: [range_split]`, the rest run once. 0 gaps.
-    // Raised 0 -> 3 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
-    // Lowered 3 -> 0 (2026-10-08): the three Oracle split stand cells.
-    ("docs/pool-split-matrix.yaml", 0),
-    // Generated from `CommonKind::ALL`, `EngineTypes::cdc_common_kinds` and the scenario registry.
-    // Raised 0 -> 1 (2026-11-22): the PostgreSQL timestamp-as-text cell is a disagreement of batch and stream, an open defect with a ledger entry (#1162).
-    // Lowered 1 -> 0 (2026-12-24): the stream delivers the server's text of a PostgreSQL timestamp declared text, as batch does.
-    ("docs/cdc-type-fidelity-matrix.yaml", 0),
-    // Generated from `PartitionBy::ALL`, `CommonKind::ALL` and the scenario registry; columns are the load targets.
-    ("docs/load-spec-matrix.yaml", 0),
-    // The same config three times (whole, unchanged, delta) per mode x warehouse x engine.
-    // Lowered 3 -> 0 (2026-10-14): the Oracle CDC-into-a-warehouse cells grade the ADR-0037 refusal by code.
-    ("docs/cycle-matrix.yaml", 0),
 ]; // ratchet-pin: end
 
 #[derive(Deserialize)]
@@ -470,9 +321,7 @@ impl Cell {
         .count()
     }
 
-    /// Is this a `test:` cell whose oracle could HIDE a shared-decode value bug?
-    /// (`differential`/`self`, or an un-annotated test — weak by default.) The
-    /// ratchet target: drive these to `independent`/`fail_loud`, never grow them.
+    /// Whether this is a `test:` cell whose oracle could hide a shared-decode value bug; an un-annotated one is weak.
     fn is_weak_oracle(&self) -> bool {
         self.test.is_some()
             && !matches!(
@@ -485,17 +334,11 @@ impl Cell {
 /// The valid `oracle:` strengths (typo-guarded).
 const ORACLE_STRENGTHS: &[&str] = &["independent", "differential", "self", "fail_loud"];
 
-/// Oracle-tracked matrices + their weak-oracle (differential/self/un-annotated)
-/// ratchet ceiling. LOWER the ceiling each time a cell is upgraded from a
-/// batch-differential to an INDEPENDENT oracle (a DuckDB/source re-read); never
-/// raise it — the ratchet drives the shared-decode-blind self-oracle debt to 0.
-const ORACLE_TRACKED: &[(&str, usize)] = &[
-    // ratchet-pin: matrix-weak-oracles (review 2027-02-01) sum
-    // CDC type fidelity: every cell is read by DuckDB against the source or asserts a coded refusal. Ceiling 0.
-    ("docs/cdc-type-fidelity-matrix.yaml", 0),
-    // Batch type fidelity: a cell per kind and engine graded by the DuckDB oracle, and the hand value tests. Ceiling 0.
-    ("docs/type-fidelity-matrix.yaml", 0),
-]; // ratchet-pin: end
+/// The matrices in which no `test:` cell may be graded by a weak oracle.
+const ORACLE_TRACKED: &[&str] = &[
+    "docs/cdc-type-fidelity-matrix.yaml",
+    "docs/type-fidelity-matrix.yaml",
+];
 
 impl Scenario {
     /// Whether the row of the ledger `path` grades a kind that `engine`, an engine or a warehouse, does not hold.
@@ -731,7 +574,7 @@ fn collect_fn_names(dir: &Path, out: &mut HashSet<String>) {
 
 #[test]
 fn matrix_every_cell_is_exactly_one_kind() {
-    for (path, _) in MATRICES {
+    for path in MATRICES {
         let matrix = load_matrix(path);
         assert!(!matrix.scenarios.is_empty(), "{path} has no scenarios");
         assert!(
@@ -760,7 +603,7 @@ fn matrix_every_cell_is_exactly_one_kind() {
 #[test]
 fn matrix_every_mapped_test_exists() {
     let fns = all_fn_names();
-    for (path, _) in MATRICES {
+    for path in MATRICES {
         let matrix = load_matrix(path);
         for sc in &matrix.scenarios {
             for (eng, cell) in sc.resolved_cells(&matrix.engines, path) {
@@ -807,7 +650,7 @@ fn matrix_mapped_tests_are_real_test_functions() {
         test_fns.len()
     );
     let fuzz_src = std::fs::read_to_string(repo_root().join("src/fuzz.rs")).unwrap_or_default();
-    for (path, _) in MATRICES {
+    for path in MATRICES {
         let exempt = NON_TEST_CELL_MATRICES.iter().find(|(p, _)| p == path);
         let matrix = load_matrix(path);
         for sc in &matrix.scenarios {
@@ -888,7 +731,7 @@ fn ledger_axis(path: &str, matrix: &Matrix) -> Option<RowAxis> {
 #[test]
 fn every_row_varies_over_its_ledger_axis_or_nothing() {
     let mut nothing = 0;
-    for (path, _) in MATRICES {
+    for path in MATRICES {
         let matrix = load_matrix(path);
         let own = ledger_axis(path, &matrix);
         for sc in &matrix.scenarios {
@@ -951,7 +794,14 @@ fn a_column_row_with_a_lone_cell_is_refused() {
 
 #[test]
 fn matrix_gaps_do_not_exceed_ratchet() {
-    for (path, ceiling) in MATRICES {
+    for (path, gaps) in GAPS {
+        assert!(
+            *gaps > 0 && MATRICES.contains(path),
+            "{path} in GAPS admits no gap or is not a ledger in MATRICES: delete the row"
+        );
+    }
+    for path in MATRICES {
+        let ceiling = GAPS.iter().find(|(p, _)| p == path).map_or(0, |(_, n)| *n);
         let matrix = load_matrix(path);
         let gaps: usize = matrix
             .scenarios
@@ -961,12 +811,12 @@ fn matrix_gaps_do_not_exceed_ratchet() {
             .count();
         // Exactly-equal is the ratchet in BOTH directions: `> ceiling` means a gap
         // was ADDED (fill it — gaps can't grow); `< ceiling` means one was FILLED
-        // (lower the ceiling in MATRICES to lock the win).
+        // (lower the row in GAPS to lock the win).
         assert_eq!(
-            gaps, *ceiling,
+            gaps, ceiling,
             "{path} has {gaps} admitted gaps; the ratchet expects exactly {ceiling}. \
              If {gaps} > {ceiling}: you ADDED a gap — fill it with a test (gaps cannot grow). \
-             If {gaps} < {ceiling}: you FILLED one — lower the ceiling in MATRICES to {gaps}."
+             If {gaps} < {ceiling}: you FILLED one — lower its row in GAPS to {gaps}, or delete the row at 0."
         );
     }
 }
@@ -1075,11 +925,11 @@ fn matrix_columns_equal_the_axis_enum_they_are_keyed_on() {
     let axes = column_axes();
     for (path, _) in NOT_ENUM_KEYED {
         assert!(
-            MATRICES.iter().any(|(m, _)| m == path),
+            MATRICES.contains(path),
             "{path} is listed in NOT_ENUM_KEYED but is not a ledger in MATRICES"
         );
     }
-    for (path, _) in MATRICES {
+    for path in MATRICES {
         let matrix = load_matrix(path);
         let unkeyed = NOT_ENUM_KEYED.iter().any(|(p, _)| p == path);
         let Some(name) = matrix.axis.as_deref() else {
@@ -1162,18 +1012,10 @@ fn matrix_cycle_rows_cover_every_mode_and_target() {
     );
 }
 
-/// Guard #7 — GENERATIVE oracle-strength ratchet. Guards #1-#6 ensure a cell
-/// EXISTS and names a real test; this one grades HOW STRONG that test's oracle is.
-/// A `differential` cell (CDC==batch) is a self-oracle over the SHARED decode — it
-/// passes a bug both siblings share (the class the value-checksum Form A also
-/// misses, and that the audit found hiding #5/#6/#8). The ratchet counts the weak
-/// (differential / self / un-annotated) cells per tracked matrix and forbids the
-/// count from GROWING; upgrading a cell to an INDEPENDENT oracle (a DuckDB /
-/// source-vs-dest re-read, outside rivet's decode family) lowers the ceiling. So
-/// the shared-decode self-oracle debt is visible and can only shrink.
+/// Guard #7: every `test:` cell of an oracle-tracked matrix has an independent or fail-loud oracle.
 #[test]
-fn matrix_oracle_strength_ratchet() {
-    for (path, ceiling) in ORACLE_TRACKED {
+fn no_tracked_matrix_cell_is_graded_weakly() {
+    for path in ORACLE_TRACKED {
         let matrix = load_matrix(path);
         let mut weak = 0usize;
         for sc in &matrix.scenarios {
@@ -1198,12 +1040,9 @@ fn matrix_oracle_strength_ratchet() {
             }
         }
         assert_eq!(
-            weak, *ceiling,
-            "{path} has {weak} WEAK-oracle cells (differential / self / un-annotated); the \
-             ratchet expects exactly {ceiling}. If {weak} > {ceiling}: you added a weak cell — \
-             give it an INDEPENDENT oracle (DuckDB/source re-read) or fail_loud, not a \
-             batch-differential. If {weak} < {ceiling}: you UPGRADED one — lower the ceiling in \
-             ORACLE_TRACKED to {weak} to lock the win."
+            weak, 0,
+            "{path} has {weak} WEAK-oracle cells (differential / self / un-annotated): give each an \
+             INDEPENDENT oracle (DuckDB/source re-read) or fail_loud, not a batch-differential."
         );
     }
 }
@@ -1233,16 +1072,15 @@ fn every_coverage_ledger_is_ratcheted_here_or_exempted_by_name() {
         on_disk.len()
     );
 
-    let ratcheted: Vec<&str> = MATRICES.iter().map(|(f, _)| *f).collect();
     let exempt: Vec<&str> = EXEMPT.iter().map(|(f, _)| *f).collect();
     let ungoverned: Vec<&String> = on_disk
         .iter()
-        .filter(|f| !ratcheted.contains(&f.as_str()) && !exempt.contains(&f.as_str()))
+        .filter(|f| !MATRICES.contains(&f.as_str()) && !exempt.contains(&f.as_str()))
         .collect();
     assert!(
         ungoverned.is_empty(),
         "these coverage ledgers are governed by nothing — add them to MATRICES \
-         (with a ratchet) or to EXEMPT (naming the guard that covers them): {ungoverned:?}"
+         or to EXEMPT (naming the guard that covers them): {ungoverned:?}"
     );
 
     // An exemption is a CLAIM about another guard. Check the claim.
@@ -1257,7 +1095,7 @@ fn every_coverage_ledger_is_ratcheted_here_or_exempted_by_name() {
             "{ledger} is exempted but no longer exists — delete the exemption"
         );
     }
-    for (ledger, _) in MATRICES {
+    for ledger in MATRICES {
         assert!(
             on_disk.contains(&ledger.to_string()),
             "{ledger} is ratcheted but no longer exists — delete the entry"

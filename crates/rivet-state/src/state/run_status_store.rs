@@ -1,4 +1,5 @@
 use crate::error::Result;
+use crate::scalar::to_i64;
 
 use std::collections::HashSet;
 
@@ -375,8 +376,7 @@ impl StateStore {
         } else {
             format!("SELECT {COLS} FROM run_status ORDER BY started_at DESC LIMIT ?1")
         };
-        #[expect(clippy::as_conversions)]
-        self.query(&sql, &[(last as i64).into()], |r| RunStatusRow {
+        self.query(&sql, &[to_i64(last).into()], |r| RunStatusRow {
             run_id: r.text(0),
             export_name: r.text(1),
             prefix: r.text(2),
@@ -675,6 +675,29 @@ impl StateStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// In a process of its own whose environment names a Postgres state nothing serves: it is opened, not skipped.
+    #[test]
+    fn a_named_postgres_state_is_opened_and_not_skipped() {
+        const MARK: &str = "rivet_named_postgres_state_child_marker";
+        if std::env::args().any(|a| a == MARK) {
+            drop(StateStore::postgres_for_test());
+            return;
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .env("RIVET_TEST_STATE_URL", "postgres://u@127.0.0.1:1/db")
+            .args([
+                "--exact",
+                "state::run_status_store::tests::a_named_postgres_state_is_opened_and_not_skipped",
+                "--nocapture",
+                "--skip",
+                MARK,
+            ])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stderr);
+        assert!(said.contains("open the Postgres test state"), "{said}");
+    }
 
     /// Every reader of a run history answers for one source; a row of no source, of no recorded run, and of the same source spelled without its port, counts.
     #[test]

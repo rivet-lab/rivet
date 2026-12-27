@@ -107,7 +107,6 @@ const CEILING: &[(&str, &[&str])] = &[
     (
         "hex_bytes",
         &[
-            "cdc/value.rs::bytes_to_recoverable_string",
             "mssql/arrow_convert.rs::cell_text",
             "oracle/arrow_convert.rs::upper_hex",
         ],
@@ -138,7 +137,7 @@ const NOT_A_VALUE: &[(&str, &str, &str)] = &[
     ),
     (
         "time_beyond_day",
-        "mysql_wire.rs::fmt_micros_as_time",
+        "mysql/wire.rs::fmt_micros_as_time",
         "refusal message text",
     ),
     (

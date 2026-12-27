@@ -286,8 +286,8 @@ pub struct ExportConfig {
     /// key ranges that seek concurrently over separate connections — the
     /// half-open intervals partition the key, so the union reads every row exactly
     /// once (structural parity, all engines). Extraction is I/O-bound, so the win
-    /// plateaus early (~3x at N=4, little beyond). `rivet init` scaffolds a row-scaled
-    /// value (<=500K -> 1, <5M -> 2, >=5M -> 4); a preflight warns past ~5M rows (peak
+    /// plateaus early (~3x at N=4, little beyond). `rivet init` writes 2 for a
+    /// table of 500K rows or more and 1 below; a preflight warns past ~5M rows (peak
     /// RSS ~= N x chunk_size). The KEYSET range sampler costs N+1 index seeks at any
     /// table size: it splits the key's MIN..MAX evenly by VALUE, so a skewed key (dense
     /// in one corner, or a few far outliers) gets uneven ranges, down to one worker
@@ -663,15 +663,13 @@ pub(crate) fn validate_table_shortcut_ident(
         );
     }
     for part in &parts {
-        if part.is_empty() {
+        let mut chars = part.chars();
+        let Some(first) = chars.next() else {
             crate::config_bail!(
                 crate::error::codes::CONFIG_EXPORT_SOURCE_INVALID,
                 "export '{export_name}': 'table' has an empty segment in '{raw}'"
             );
-        }
-        let mut chars = part.chars();
-        #[expect(clippy::unwrap_used)]
-        let first = chars.next().unwrap();
+        };
         if !(first.is_ascii_alphabetic() || first == '_') {
             crate::config_bail!(
                 crate::error::codes::CONFIG_EXPORT_SOURCE_INVALID,

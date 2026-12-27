@@ -12,6 +12,17 @@
     clippy::panic,
     unreachable_pub
 )]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::case_sensitive_file_extension_comparisons,
+        clippy::float_cmp,
+        clippy::let_underscore_must_use,
+        clippy::unchecked_time_subtraction,
+        clippy::unused_result_ok,
+        let_underscore_drop
+    )
+)]
 
 #[macro_use]
 extern crate rivet_core;
@@ -30,8 +41,10 @@ mod source {
 pub(crate) use rivet_config::facade::config;
 pub(crate) use rivet_config::facade::tuning;
 pub(crate) use rivet_core::facade::error;
+pub(crate) use rivet_core::facade::http;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::redact;
+pub(crate) use rivet_core::facade::scalar;
 pub(crate) use rivet_core::facade::secret;
 #[cfg(feature = "seeded")]
 pub(crate) use rivet_core::facade::seeded;

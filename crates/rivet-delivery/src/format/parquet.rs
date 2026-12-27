@@ -95,7 +95,7 @@ impl crate::format::Format for ParquetFormat {
         Ok(Box::new(ParquetFormatWriter { inner }))
     }
 
-    fn file_extension(&self) -> &str {
+    fn file_extension(&self) -> &'static str {
         "parquet"
     }
 }

@@ -62,6 +62,16 @@ impl StateDb {
         .and_then(|r| r.get(0))
     }
 
+    /// Name the last run of `export` as the one to continue, as a process killed before it cleared its resume point leaves it; returns that run id.
+    pub fn put_back_the_resume_point(&self, export: &str) -> String {
+        let run_id = self.latest_run_id(export);
+        self.execute(
+            "UPDATE export_state SET resume_run_id = $1, resume_owner = 'keyset' WHERE export_name = $2",
+            &[&run_id, export],
+        );
+        run_id
+    }
+
     /// The column the persisted cursor belongs to (`export_state.cursor_column`), or `None` without a row or on a pre-v26 row.
     pub fn cursor_column(&self, export: &str) -> Option<String> {
         self.row(
@@ -315,33 +325,49 @@ impl StateDb {
 
     /// Make every insert into `chunk_task` fail, so a chunk run whose task list never lands can be graded.
     pub fn install_task_insert_failure(&self) {
-        self.fail_inserts("fail_task", "chunk_task", "1 = 1");
+        self.fail_writes("fail_task", "insert", "chunk_task", "1 = 1");
     }
 
     /// Undo [`StateDb::install_task_insert_failure`].
     pub fn remove_task_insert_failure(&self) {
-        self.allow_inserts("fail_task", "chunk_task");
+        self.allow_writes("fail_task", "chunk_task");
     }
 
     /// Make the ledger lose every run a load into the warehouse table `table` consumes: the row that marks it loaded fails.
     pub fn lose_the_ledger_rows_of(&self, table: &str) {
         let when = format!("NEW.target_table LIKE '%.{table}'");
-        self.fail_inserts(&format!("lost_{table}"), "loaded_source_run", &when);
+        self.fail_writes(
+            &format!("lost_{table}"),
+            "insert",
+            "loaded_source_run",
+            &when,
+        );
     }
 
     /// Undo [`StateDb::lose_the_ledger_rows_of`].
     pub fn keep_the_ledger_rows_of(&self, table: &str) {
-        self.allow_inserts(&format!("lost_{table}"), "loaded_source_run");
+        self.allow_writes(&format!("lost_{table}"), "loaded_source_run");
     }
 
-    /// Install the trigger `name`, which fails every row added to the state table `table` that `when` holds for.
-    fn fail_inserts(&self, name: &str, table: &str, when: &str) {
+    /// Make the state refuse to clear the resume point of a run.
+    pub fn keep_resume_points(&self) {
+        let when = "NEW.resume_run_id IS NULL AND OLD.resume_run_id IS NOT NULL";
+        self.fail_writes("kept_resume_point", "update", "export_state", when);
+    }
+
+    /// Undo [`StateDb::keep_resume_points`].
+    pub fn release_resume_points(&self) {
+        self.allow_writes("kept_resume_point", "export_state");
+    }
+
+    /// Install the trigger `name`, which fails every `write` (`insert`, `update`) of a row of the state table `table` that `when` holds for.
+    fn fail_writes(&self, name: &str, write: &str, table: &str, when: &str) {
         match self.backend() {
             StateBackend::Sqlite => {
                 self.execute(
                     &format!(
-                        "CREATE TRIGGER {name} BEFORE INSERT ON {table} WHEN {when} \
-                         BEGIN SELECT RAISE(ABORT, 'injected {table} insert failure'); END"
+                        "CREATE TRIGGER {name} BEFORE {write} ON {table} WHEN {when} \
+                         BEGIN SELECT RAISE(ABORT, 'injected {table} {write} failure'); END"
                     ),
                     &[],
                 );
@@ -350,13 +376,13 @@ impl StateDb {
                 self.execute(
                     &format!(
                         "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
-                         RAISE EXCEPTION 'injected {table} insert failure'; END $$"
+                         RAISE EXCEPTION 'injected {table} {write} failure'; END $$"
                     ),
                     &[],
                 );
                 self.execute(
                     &format!(
-                        "CREATE TRIGGER {name} BEFORE INSERT ON {table} \
+                        "CREATE TRIGGER {name} BEFORE {write} ON {table} \
                          FOR EACH ROW WHEN ({when}) EXECUTE FUNCTION {name}()"
                     ),
                     &[],
@@ -365,8 +391,8 @@ impl StateDb {
         }
     }
 
-    /// Remove the trigger `name` of [`StateDb::fail_inserts`].
-    fn allow_inserts(&self, name: &str, table: &str) {
+    /// Remove the trigger `name` of [`StateDb::fail_writes`].
+    fn allow_writes(&self, name: &str, table: &str) {
         match self.backend() {
             StateBackend::Sqlite => {
                 self.execute(&format!("DROP TRIGGER {name}"), &[]);

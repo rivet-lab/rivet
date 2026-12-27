@@ -199,7 +199,7 @@ fn a_lease_nobody_can_see_dead(engine: SqlEngine, holder_sql: &str) {
     );
 }
 
-/// [`a_lease_nobody_can_see_dead`] with an owner on a host that is gone, under a pid that is dead here: only the host keeps the lease.
+/// [`a_lease_nobody_can_see_dead`] with an owner on a host that is gone, then in another container under this host's name, under a pid that is dead here: only the place keeps the lease.
 fn owner_on_another_host(engine: SqlEngine) {
     let mut gone = std::process::Command::new("true")
         .spawn()
@@ -207,11 +207,16 @@ fn owner_on_another_host(engine: SqlEngine) {
     let pid = gone.id();
     gone.wait().expect("fixture: reap `true`");
     a_lease_nobody_can_see_dead(engine, &format!("'a-host-that-is-gone:{pid}:0'"));
+    let beside = format!("split_part(holder, ':', 1) || ':{pid}:0:another-boot/pid:[1]'");
+    a_lease_nobody_can_see_dead(engine, &beside);
 }
 
 /// [`a_lease_nobody_can_see_dead`] with the dead owner's pid alive again as an unrelated process (this test).
 fn owner_pid_reused(engine: SqlEngine) {
-    let holder = format!("split_part(holder, ':', 1) || ':{}:0'", std::process::id());
+    let holder = format!(
+        "regexp_replace(holder, '^([^:]*):[^:]*:', '\\1:{}:')",
+        std::process::id()
+    );
     a_lease_nobody_can_see_dead(engine, &holder);
 }
 

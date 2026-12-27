@@ -360,6 +360,13 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "are not the kinds its rows read")]
+    fn a_kind_answered_but_read_by_no_row_is_refused() {
+        use crate::engine::SourceType::Postgres;
+        assert_engine_only_rows_are_declared(Postgres, &[CommonKind::Bool], []);
+    }
+
+    #[test]
     fn a_time_uuid_or_interval_read_by_its_kind_is_no_engine_only_row() {
         use crate::engine::SourceType::Postgres;
         let read = |label: &str, kind: CommonKind| {

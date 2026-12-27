@@ -157,7 +157,6 @@ impl Config {
                 tls.ca_file = Some(anchor.file("source: tls.ca_file", &written)?);
             }
             if let Some(load) = &mut self.load {
-                #[expect(clippy::wildcard_enum_match_arm)]
                 match &mut load.target {
                     load::LoadTarget::Snowflake {
                         private_key_path, ..
@@ -171,7 +170,7 @@ impl Config {
                     } => {
                         *ca_file = anchor.file("load: ca_file", ca_file)?;
                     }
-                    _ => {}
+                    load::LoadTarget::Bigquery { .. } | load::LoadTarget::Clickhouse { .. } => {}
                 }
             }
         }
@@ -265,7 +264,49 @@ impl Config {
             }
         })?;
         config.validate()?;
+        config.name_older_settings();
         Ok(config)
+    }
+
+    /// The tuning `export` runs under: its own over the source's, an older key read as today's settings.
+    pub fn tuning_of(&self, export: &ExportConfig) -> Option<crate::tuning::TuningConfig> {
+        let named = export.tuning.is_some() || self.source.tuning.is_some();
+        (named || self.source.environment.is_some()).then(|| self.read_tuning(export).0)
+    }
+
+    /// The tuning of `export` in today's settings, and what to write in place of each older key.
+    fn read_tuning(&self, export: &ExportConfig) -> (crate::tuning::TuningConfig, Vec<String>) {
+        let named =
+            crate::tuning::merge_tuning_config(self.source.tuning.as_ref(), export.tuning.as_ref());
+        crate::tuning::in_todays_settings(
+            named.unwrap_or_default(),
+            self.source.environment,
+            capability::older_limit_sized_batches(self.source.source_type),
+        )
+    }
+
+    /// Every distinct line about an older setting of this config, in the order of its exports.
+    fn older_settings(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        for line in self.exports.iter().flat_map(|e| self.read_tuning(e).1) {
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
+        }
+        lines
+    }
+
+    /// Warn once a process about the settings of an older rivet this config still names.
+    fn name_older_settings(&self) {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        let lines = self.older_settings();
+        if !lines.is_empty() {
+            WARNED.call_once(|| {
+                for line in &lines {
+                    log::warn!(target: "rivet::config", "{line}");
+                }
+            });
+        }
     }
 
     /// Detect the unquoted-`{partition}` (or `{date}`, …) template footgun and return an actionable quoting hint, or `None` when the error is unrelated.
@@ -510,7 +551,10 @@ impl Config {
         seeded!(
             "snowflake-cdc-base-without-baseline-accepted",
             {
-                let _ = self.validate_a_default_base_has_a_baseline();
+                crate::error::best_effort(
+                    "the seeded read",
+                    self.validate_a_default_base_has_a_baseline(),
+                );
             },
             self.validate_a_default_base_has_a_baseline()?
         );
@@ -1046,9 +1090,7 @@ impl Config {
             Knob::ratios(&format!("export '{}'", export.name), &q.null_ratio_max)?;
         }
 
-        let merged =
-            crate::tuning::merge_tuning_config(self.source.tuning.as_ref(), export.tuning.as_ref());
-        if let Some(t) = merged
+        if let Some(t) = self.tuning_of(export)
             && t.batch_size.is_some()
             && t.batch_size_memory_mb.is_some()
         {
@@ -1167,7 +1209,6 @@ impl Config {
         }
 
         if let Some(level) = export.compression_level {
-            #[expect(clippy::wildcard_enum_match_arm)]
             match export.compression {
                 CompressionType::Zstd => {
                     if !(1..=22).contains(&level) {
@@ -1189,7 +1230,7 @@ impl Config {
                         );
                     }
                 }
-                _ => {
+                CompressionType::Snappy | CompressionType::Lz4 | CompressionType::None => {
                     crate::config_bail!(
                         crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
                         "export '{}': compression_level is only supported for zstd and gzip",
@@ -2599,18 +2640,12 @@ exports:
 
 /// Every field of [`crate::tuning::TuningConfig`], for the misplaced-field detector.
 pub(crate) const TUNING_FIELD_NAMES: &[&str] = &[
-    "profile",
     "batch_size",
     "batch_size_memory_mb",
     "throttle_ms",
     "statement_timeout_s",
     "max_retries",
-    "retry_backoff_ms",
     "lock_timeout_s",
-    "memory_threshold_mb",
-    "max_batch_memory_mb",
-    "on_batch_memory_exceeded",
     "adaptive",
-    "min_parallel",
     "max_value_mb",
 ];

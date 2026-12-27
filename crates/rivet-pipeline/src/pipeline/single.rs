@@ -44,11 +44,8 @@ pub(crate) fn run_with_reconnect(
             if class.needs_reconnect() {
                 summary.reconnects += 1;
             }
-            let backoff = retry::retry_backoff_ms(
-                plan.tuning.retry_backoff_ms,
-                attempt,
-                class.extra_delay_ms(),
-            );
+            let backoff =
+                retry::retry_backoff_ms(retry::RETRY_BACKOFF_MS, attempt, class.extra_delay_ms());
             log::warn!(
                 "export '{}': retry {}/{} in {}ms{}({})",
                 plan.export_name,
@@ -207,6 +204,22 @@ pub(crate) struct Reader<'a> {
     pub(crate) src: &'a mut dyn Source,
 }
 
+/// The one query a non-chunked `plan` reads, refused for a source that has none.
+fn single_query(plan: &ResolvedRunPlan) -> Result<String> {
+    plan.strategy
+        .resolve_query(&plan.base_query, plan.source.source_type)
+        .ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_RUN_INVARIANT,
+                format!(
+                    "export '{}': a {} source has no single query for this mode",
+                    plan.export_name,
+                    plan.source.source_type.label()
+                ),
+            )
+        })
+}
+
 pub(crate) fn run_export(
     Reader { engines, src }: Reader<'_>,
     state: &StateStore,
@@ -250,11 +263,7 @@ pub(crate) fn run_export(
     } else {
         None
     };
-    #[expect(clippy::expect_used)]
-    let query = plan
-        .strategy
-        .resolve_query(&plan.base_query, plan.source.source_type)
-        .expect("non-chunked strategy must return a resolved query");
+    let query = single_query(plan)?;
 
     run_single_export(
         src,
@@ -403,6 +412,21 @@ mod tests {
     use std::sync::Arc;
 
     use crate::config::SourceConfig;
+
+    /// A time window over a source without SQL is refused by code, not a panic.
+    #[test]
+    fn a_time_window_over_a_source_without_sql_is_refused_by_code() {
+        let mut plan = test_plan();
+        plan.strategy = crate::plan::ExtractionStrategy::TimeWindow {
+            column: "at".into(),
+            column_type: crate::config::TimeColumnType::Timestamp,
+            days_window: 7,
+        };
+        assert!(single_query(&plan).unwrap().contains("at"));
+        plan.source.source_type = crate::config::SourceType::Mongo;
+        let err = single_query(&plan).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_RUN_INVARIANT", 6);
+    }
 
     /// Source that emits no schema and no batches → sink sees 0 rows.
     fn empty_source() -> crate::source::catalog::scripted::ScriptedSource {

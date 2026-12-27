@@ -216,10 +216,12 @@ pub(crate) fn reconcile_chunked_tasks<F>(
 where
     F: FnMut(&str) -> Result<Option<i64>>,
 {
-    #[expect(clippy::wildcard_enum_match_arm)]
     let cp = match &plan.strategy {
         ExtractionStrategy::Chunked(cp) => cp,
-        _ => crate::rivet_bail!(
+        ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Incremental(_)
+        | ExtractionStrategy::Keyset(_)
+        | ExtractionStrategy::TimeWindow { .. } => crate::rivet_bail!(
             crate::error::codes::INTERNAL_RUN_INVARIANT,
             "reconcile_chunked_tasks requires Chunked strategy"
         ),
@@ -269,7 +271,7 @@ where
 fn emit_report(report: &ReconcileReport, format: &ReconcileOutputFormat) -> Result<()> {
     match format {
         ReconcileOutputFormat::Pretty => {
-            write_report_pretty(&mut rivet_core::facade::console::stdout(), report);
+            rivet_core::facade::console::report(|to| write_report_pretty(to, report));
         }
         ReconcileOutputFormat::Json(None) => {
             println!("{}", report.to_json_pretty()?);
@@ -289,45 +291,48 @@ fn emit_report(report: &ReconcileReport, format: &ReconcileOutputFormat) -> Resu
 }
 
 /// Render the human report to `w`.
-fn write_report_pretty(w: &mut impl std::io::Write, report: &ReconcileReport) {
-    let _ = writeln!(w);
-    let _ = writeln!(w, "  Export    : {}", report.export_name);
-    let _ = writeln!(w, "  Run       : {}", report.run_id);
-    let _ = writeln!(w, "  Strategy  : {}", report.strategy);
-    let _ = writeln!(
+fn write_report_pretty(
+    w: &mut impl std::io::Write,
+    report: &ReconcileReport,
+) -> std::io::Result<()> {
+    writeln!(w)?;
+    writeln!(w, "  Export    : {}", report.export_name)?;
+    writeln!(w, "  Run       : {}", report.run_id)?;
+    writeln!(w, "  Strategy  : {}", report.strategy)?;
+    writeln!(
         w,
         "  Partitions: {} ({} match, {} mismatch, {} unknown)",
         report.summary.total_partitions,
         report.summary.matches,
         report.summary.mismatches,
         report.summary.unknown,
-    );
-    let _ = writeln!(
+    )?;
+    writeln!(
         w,
         "  Rows      : source {} / exported {}",
         report.summary.total_source_rows, report.summary.total_exported_rows,
-    );
+    )?;
 
-    let _ = writeln!(
+    writeln!(
         w,
         "  Evidence  : source COUNT(*) per window vs the per-chunk counts rivet \
          RECORDED (state DB), not a re-read of the parts"
-    );
-    let _ = writeln!(
+    )?;
+    writeln!(
         w,
         "              to check the files themselves: rivet validate --depth full"
-    );
+    )?;
 
     let repair = report.repair_candidates();
     if repair.is_empty() {
-        let _ = writeln!(w, "  Status    : all partitions match");
+        writeln!(w, "  Status    : all partitions match")?;
     } else {
-        let _ = writeln!(w, "  Repair candidates:");
+        writeln!(w, "  Repair candidates:")?;
         for p in repair {
-            let _ = writeln!(w, "    • {} — {}", p.identifier, format_status_note(p));
+            writeln!(w, "    • {} — {}", p.identifier, format_status_note(p))?;
         }
     }
-    let _ = writeln!(w);
+    writeln!(w)
 }
 
 fn format_status_note(p: &PartitionResult) -> String {
@@ -396,7 +401,6 @@ mod tests {
                 path: Some("./out".into()),
                 ..Default::default()
             },
-            tuning_profile_label: "balanced (default)".into(),
             source: SourceConfig {
                 url: Some("postgresql://localhost/test".into()),
                 ..test_plan().source
@@ -562,7 +566,7 @@ mod tests {
             Vec::new(),
         );
         let mut buf: Vec<u8> = Vec::new();
-        write_report_pretty(&mut buf, &report);
+        write_report_pretty(&mut buf, &report).unwrap();
         let out = String::from_utf8(buf).expect("the report is utf-8");
 
         assert!(

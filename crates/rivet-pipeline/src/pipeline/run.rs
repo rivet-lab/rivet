@@ -1,6 +1,7 @@
 //! **Layer: Coordinator entrypoint** — the `rivet run` orchestrator.
 
 use std::path::Path;
+use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 use crate::config::{Config, ExportConfig};
@@ -177,7 +178,7 @@ impl Drop for CardUi {
     fn drop(&mut self) {
         ipc::clear_in_process_tx();
         if let Some(t) = self.0.take() {
-            let _ = t.join();
+            crate::workers::join_helper("card", t);
         }
     }
 }
@@ -232,10 +233,7 @@ fn emit_child_stderr(dump: &str, dir: &Path) {
                 "could not write child stderr to {} ({e}); printing inline",
                 path.display()
             );
-            use std::io::Write;
-            let mut h = std::io::stderr().lock();
-            let _ = h.write_all(dump.as_bytes());
-            let _ = h.flush();
+            eprint!("{dump}");
         }
     }
 }
@@ -775,11 +773,9 @@ pub(crate) fn run_waves(
 
 /// Arch-roast follow-up (2026-08-21): the representative-failure fold, written once.
 fn fold_failures(mut failures: Vec<anyhow::Error>, context: &str) -> crate::error::Result<()> {
-    if failures.is_empty() {
+    let Some(primary_idx) = representative_failure_idx(&failures) else {
         return Ok(());
-    }
-    #[expect(clippy::unwrap_used)]
-    let primary_idx = representative_failure_idx(&failures).unwrap();
+    };
     let primary = failures.remove(primary_idx);
     if failures.is_empty() {
         return Err(primary);
@@ -1235,16 +1231,14 @@ fn pool_worker(w: &PoolWorker<'_>) {
     } = *w;
     loop {
         let export = {
-            #[expect(clippy::unwrap_used)]
-            let mut q = queue.lock().unwrap();
+            let mut q = queue.lock().unwrap_or_else(PoisonError::into_inner);
             if q.is_empty() {
                 break;
             }
             let flags: Vec<bool> = q.iter().map(|e| is_parallel_safe(e)).collect();
-            match next_eligible(&flags, heavy_running.load(AtomicOrdering::SeqCst)) {
-                Some(i) => {
-                    #[expect(clippy::unwrap_used)]
-                    let e = q.remove(i).unwrap();
+            let next = next_eligible(&flags, heavy_running.load(AtomicOrdering::SeqCst));
+            match next.and_then(|i| q.remove(i)) {
+                Some(e) => {
                     if !is_parallel_safe(e) {
                         heavy_running.store(true, AtomicOrdering::SeqCst);
                     }
@@ -1293,8 +1287,10 @@ fn pool_worker(w: &PoolWorker<'_>) {
             (chrono::Utc::now() - started_at).num_milliseconds(),
         );
         let (res, summary) = pair;
-        #[expect(clippy::unwrap_used)]
-        collected.lock().unwrap().push((res, summary, window));
+        collected
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((res, summary, window));
     }
 }
 
@@ -1307,7 +1303,10 @@ struct PoolTally {
 
 impl PoolTally {
     /// Split the pool's collected outcomes into summaries, failures, per-export windows and ok flags, in arrival order.
-    fn from_outcomes(outcomes: Vec<PoolOutcome>) -> Self {
+    fn from_outcomes(collected: std::sync::Mutex<Vec<PoolOutcome>>) -> Self {
+        let outcomes = collected
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut tally = PoolTally {
             summaries: Vec::new(),
             failures: Vec::new(),
@@ -1536,13 +1535,12 @@ pub(crate) fn run_pool(
         )
     );
 
-    #[expect(clippy::unwrap_used)]
     let PoolTally {
         mut summaries,
         mut failures,
         pool_windows,
         oks,
-    } = PoolTally::from_outcomes(collected.into_inner().unwrap());
+    } = PoolTally::from_outcomes(collected);
     if let (Some(r), Some(quality)) = (&realized, &split_quality) {
         let settled = split::settle(r, quality, &mut summaries, &oks, &state);
         failures.extend(settled.err());
@@ -1647,6 +1645,20 @@ mod force_without_resume_tests {
 #[cfg(test)]
 mod render_guard_tests {
     use super::*;
+
+    /// What the children said is kept in one file beside the config; a run whose children said nothing leaves none.
+    #[test]
+    fn the_stderr_of_the_children_is_kept_in_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        emit_child_stderr("", dir.path());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        emit_child_stderr("[orders] no such table\n", dir.path());
+        let kept: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap())
+            .collect();
+        assert_eq!(kept, ["[orders] no such table\n"]);
+    }
 
     #[test]
     fn the_pool_skips_per_unit_only_under_split_and_resume() {

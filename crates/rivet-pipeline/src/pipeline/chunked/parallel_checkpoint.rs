@@ -1,7 +1,7 @@
 //! Multi-worker chunk-checkpoint runner — twin of `sequential_checkpoint.rs`.
 
+use crate::scalar::to_i64;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use crate::error::Result;
 use crate::pipeline::chunked;
@@ -131,11 +131,6 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
                     let Some((chunk_index, sk, ek)) = claimed else {
                         break;
                     };
-
-                    if !resource::check_memory(plan_w.tuning.memory_threshold_mb) {
-                        log::warn!("memory threshold exceeded in worker; pausing 2s");
-                        std::thread::sleep(Duration::from_secs(2));
-                    }
 
                     let (start, end): (i64, i64) = match (sk.parse(), ek.parse()) {
                         (Ok(s), Ok(e)) => (s, e),
@@ -290,11 +285,10 @@ fn record_durable_parts(
     parts: &[commit::PartRecord],
 ) {
     for rec in parts {
-        #[expect(clippy::as_conversions)]
         if let Err(e) = store.record_durable_part(crate::state::DurablePart {
             file_name: &rec.file_name,
             rows: rec.rows,
-            bytes: rec.bytes as i64,
+            bytes: to_i64(rec.bytes),
             content_fingerprint: &rec.fingerprint,
             content_md5: &rec.md5,
             ..template
@@ -351,6 +345,7 @@ mod tests {
                 (
                     f.file_name,
                     f.row_count,
+                    f.bytes,
                     f.content_fingerprint,
                     f.content_md5,
                 )
@@ -361,6 +356,7 @@ mod tests {
             (
                 name.to_string(),
                 rows,
+                10,
                 format!("xxh3:{name}"),
                 format!("md5:{name}"),
             )

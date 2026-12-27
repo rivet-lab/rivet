@@ -204,9 +204,7 @@ impl BigQueryLoader {
         };
         let built = BigQueryApi::for_dataset(&self.project, &self.dataset, &credential)?
             .journaled(self.journal.clone());
-        let _ = self.api.set(built);
-        #[expect(clippy::expect_used)]
-        Ok(self.api.get().expect("the client was just set"))
+        Ok(self.api.get_or_init(|| built))
     }
 
     /// The automatic + user labels for a job, keyed for `configuration.labels`.
@@ -933,10 +931,11 @@ pub(crate) fn partition_expr(
             )
         }
         PartitionForm::Ingestion(g) => {
-            #[expect(clippy::wildcard_enum_match_arm)]
             let expr = match g {
                 Granularity::Day => "_PARTITIONDATE".to_string(),
-                _ => format!("TIMESTAMP_TRUNC(_PARTITIONTIME, {})", g.as_sql()),
+                Granularity::Hour | Granularity::Month | Granularity::Year => {
+                    format!("TIMESTAMP_TRUNC(_PARTITIONTIME, {})", g.as_sql())
+                }
             };
             (
                 PartitionKey::Time {

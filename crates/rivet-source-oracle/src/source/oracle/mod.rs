@@ -3,10 +3,12 @@
 mod added_columns;
 mod arrow_convert;
 pub(crate) mod cdc;
+mod column_alters;
 pub(crate) mod column_grants;
 mod ddl;
 mod doctor;
 mod engine_types;
+mod errors;
 mod init;
 mod interface;
 mod preflight;
@@ -51,7 +53,7 @@ impl<T> Ora<T> for std::result::Result<T, oracledb::Error> {
 /// The coded failure of the driver's error, classed by the server's number, else by the driver's type.
 fn coded_failure(e: &oracledb::Error) -> anyhow::Error {
     let number = server_number(e);
-    let class = number.map_or_else(|| driver_class(e), crate::error::retry::oracle_number_class);
+    let class = number.map_or_else(|| driver_class(e), errors::oracle_number_class);
     failure_of_class(with_causes(e), number, class)
 }
 
@@ -71,7 +73,7 @@ fn driver_class(e: &oracledb::Error) -> crate::error::retry::RetryClass {
         false => seeded!(
             "interrupted-source-read-not-retried",
             crate::error::retry::PERMANENT,
-            classify_driver(e)
+            classify_driver(&crate::error::NO_DRIVER, e)
         ),
     }
 }
@@ -113,8 +115,8 @@ fn failure_of_class(
     };
     let stop = crate::error::CodedError::new(code, text)
         .over(class)
-        .naming(number.and_then(crate::error::oracle_absent))
-        .refusing_value(number.is_some_and(crate::error::retry::oracle_refuses_a_value));
+        .naming(number.and_then(errors::oracle_absent))
+        .refusing_value(number.is_some_and(errors::oracle_refuses_a_value));
     anyhow::Error::new(match number {
         Some(number) => stop.ruled(OraNumber(number)),
         None => stop,
@@ -125,7 +127,7 @@ fn failure_of_class(
 #[cfg(test)]
 fn driver_failure(msg: String, number: Option<usize>) -> anyhow::Error {
     let permanent = crate::error::retry::PERMANENT;
-    let class = number.map_or(permanent, crate::error::retry::oracle_number_class);
+    let class = number.map_or(permanent, errors::oracle_number_class);
     failure_of_class(msg, number, class)
 }
 
@@ -265,17 +267,20 @@ fn connect_string(parts: &OracleUrl, tls: Option<&TlsConfig>) -> Result<String> 
 pub(crate) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> {
     let parts = parse_oracle_url(url)?;
     crate::source::require_tls_or_loopback(url, tls)?;
-    #[expect(
-        deprecated,
-        reason = "one crypto provider for every engine; ring stays"
-    )]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::http::install_crypto_provider();
     let config = oracledb::Config::default()
         .set_credentials(&parts.user, parts.password.expose())
         .set_connect_string(&connect_string(&parts, tls)?)
         .ora()?
-        .set_stmtcachesize(0);
-    let conn = oracledb::connect(config).map_err(|e| dial_failed(url, &e))?;
+        .set_stmtcachesize(0)
+        .set_transport_connect_timeout(Some(crate::source::TCP_WAIT));
+    let conn = crate::source::source_answered(
+        SourceType::Oracle,
+        url,
+        crate::source::LOGIN_WAIT,
+        move || oracledb::connect(config),
+    )?
+    .map_err(|e| dial_failed(url, &e))?;
     for sql in SESSION_PIN {
         conn.execute(sql, &[]).ora()?;
     }
@@ -298,7 +303,7 @@ fn dial_cause(url: &str, e: &oracledb::Error) -> ConnectCause {
     if let Some(number) = server_number(e) {
         return cause_by_number(number);
     }
-    let proven = crate::unreachable::cause_by_wire(url, e);
+    let proven = crate::unreachable::cause_by_wire(&crate::error::NO_DRIVER, url, e);
     let cut = matches!(
         e.kind(),
         CallTimeoutExceeded | DeadConnection | NotConnected
@@ -413,13 +418,27 @@ fn native_type(meta: &Metadata) -> String {
 
 /// A column's declared type label from its kind, driver label, precision and scale.
 fn declared_type(kind: OraKind, base: String, precision: u8, scale: i8) -> String {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match kind {
         OraKind::Number if precision > 0 && scale != -127 => format!("number({precision},{scale})"),
         OraKind::Timestamp | OraKind::TimestampTz | OraKind::TimestampLtz => {
             format!("{base}({scale})")
         }
-        _ => base,
+        OraKind::Number
+        | OraKind::BinaryFloat
+        | OraKind::BinaryDouble
+        | OraKind::Boolean
+        | OraKind::Date
+        | OraKind::IntervalDs
+        | OraKind::IntervalYm
+        | OraKind::Text
+        | OraKind::Clob
+        | OraKind::Blob
+        | OraKind::Raw
+        | OraKind::Rowid
+        | OraKind::Json
+        | OraKind::Object
+        | OraKind::Vector
+        | OraKind::Other => base,
     }
 }
 
@@ -682,11 +701,10 @@ fn before_year_one(value: &str, key: SeekKey) -> Option<OracleTimestamp> {
                 .ok()
                 .and_then(|d| d.and_hms_opt(0, 0, 0))
         })?;
-    #[expect(clippy::wildcard_enum_match_arm)]
     let year = match key {
         SeekKey::Dated if t.year() <= 0 => t.year() - 1,
         SeekKey::DatedAsText if t.year() < 0 => t.year(),
-        _ => return None,
+        SeekKey::Other | SeekKey::Dated | SeekKey::DatedAsText => return None,
     };
     OracleTimestamp::new_timestamp(
         i16::try_from(year).ok()?,
@@ -705,7 +723,6 @@ fn cell_text(row: &Row, idx: usize) -> Result<Option<String>> {
     let Some(meta) = row.columns().get(idx) else {
         return Ok(None);
     };
-    #[expect(clippy::wildcard_enum_match_arm)]
     Ok(match OraKind::of(meta) {
         OraKind::Number => row
             .get::<Option<OracleNumber>>(idx)
@@ -721,7 +738,19 @@ fn cell_text(row: &Row, idx: usize) -> Result<Option<String>> {
             .transpose()?
             .and_then(chrono::DateTime::from_timestamp_micros)
             .map(|dt| dt.format("%Y-%m-%dT%H:%M:%S%.6f").to_string()),
-        _ => row.get::<Option<String>>(idx).ora()?,
+        OraKind::TimestampTz
+        | OraKind::TimestampLtz
+        | OraKind::IntervalDs
+        | OraKind::IntervalYm
+        | OraKind::Text
+        | OraKind::Clob
+        | OraKind::Blob
+        | OraKind::Raw
+        | OraKind::Rowid
+        | OraKind::Json
+        | OraKind::Object
+        | OraKind::Vector
+        | OraKind::Other => row.get::<Option<String>>(idx).ora()?,
     })
 }
 
@@ -969,7 +998,7 @@ fn text_rows(cursor: oracledb::Cursor) -> Result<TextRows> {
 /// The columns of a table's primary (`P`) and foreign (`R`) keys as `(kind, column)`; one text for every caller, because the server spends most of a second parsing any read of `all_constraints`.
 const KEYS_SQL: &str = "SELECT c.constraint_type, cc.column_name \
      FROM all_constraints c JOIN all_cons_columns cc \
-       ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name \
+       ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name AND cc.table_name = c.table_name \
      WHERE c.constraint_type IN ('P', 'R') AND c.table_name = :tab \
        AND c.owner = NVL(:own, SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')) \
      ORDER BY cc.position";
@@ -1099,9 +1128,9 @@ impl Catalog for OracleSource {
 
     fn column_marks(
         &mut self,
-        _table: TableName<'_>,
+        table: TableName<'_>,
     ) -> Result<Vec<crate::source::catalog::ColumnMark>> {
-        Ok(Vec::new())
+        column_alters::marks(self, table)
     }
 
     fn captured_relations(
@@ -1292,7 +1321,7 @@ pub fn is_sub_microsecond_type(data_type: &str, scale: Option<i32>) -> bool {
     #[expect(clippy::as_conversions)]
     arrow_convert::sub_microsecond(
         &data_type.to_lowercase(),
-        scale.map_or(0, |s| s.clamp(0, i8::MAX as i32) as i8),
+        scale.map_or(0, |s| s.clamp(0, i32::from(i8::MAX)) as i8),
     )
 }
 

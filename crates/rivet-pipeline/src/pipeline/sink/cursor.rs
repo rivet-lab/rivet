@@ -32,7 +32,13 @@ pub(crate) fn extract_first_cursor_value(
     seeded!(
         "first-cursor-value-is-a-constant",
         {
-            let _ = extract_cursor_value_at(batch, cursor_column, schema, false, source);
+            drop(extract_cursor_value_at(
+                batch,
+                cursor_column,
+                schema,
+                false,
+                source,
+            ));
             Some("xyzzy".into())
         },
         extract_cursor_value_at(batch, cursor_column, schema, false, source)
@@ -211,9 +217,8 @@ fn render_cursor_value(
                 .as_any()
                 .downcast_ref::<Date32Array>()?
                 .value(last_row);
-            #[expect(clippy::as_conversions)]
-            let date =
-                chrono::NaiveDate::from_ymd_opt(1970, 1, 1)? + chrono::Duration::days(days as i64);
+            let date = chrono::NaiveDate::from_ymd_opt(1970, 1, 1)?
+                + chrono::Duration::days(i64::from(days));
             Some(
                 seeded!(
                     "keyset-far-year-seek-literal",

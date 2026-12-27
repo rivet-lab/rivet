@@ -5,7 +5,7 @@ pub mod seeded {
     pub use crate::seeded::{money_through_f64, on, through_shared_probe, uncoded};
 }
 pub mod console {
-    pub use crate::console::{err, finish, out, stdout};
+    pub use crate::console::{err, finish, out, report, stdout};
 }
 pub mod change_order {
     pub use crate::change_order::{
@@ -23,19 +23,17 @@ pub mod engine {
     pub use crate::{enum_with_all, enum_with_variant_names};
 }
 pub mod error {
-    #[cfg(feature = "oracle")]
-    pub use crate::error::oracle_absent;
     pub use crate::error::{
         AbsentObject, CARRIED, Code, Coded, CodedError, ConnectCause, ConnectFailed, ConnectHints,
-        ErrorKind, ExitClass, Finding, JobWaitTimeout, ManifestInconsistency, PreclassifiedExit,
-        Refused, Result, Retry, Said, StatementDurationTimeout, Surface, absent_object,
-        classify_exit, code_of, coded, coded_driver, coded_flat, coded_from, coded_io, coded_over,
-        codes_markdown, connect_failure, error_code, findings, named_code, recoded,
-        registered_code, representative_failure_idx, rule_of, states_code, values_unread_note,
-        worst_typed_failure_idx,
+        Driver, ErrorKind, ExitClass, Finding, JobWaitTimeout, ManifestInconsistency, NO_DRIVER,
+        PreclassifiedExit, Refused, Result, Retry, Said, StatementDurationTimeout, Surface,
+        absent_object, best_effort, classify_exit, code_of, coded, coded_driver, coded_flat,
+        coded_from, coded_io, coded_over, codes_markdown, connect_failure, error_code, findings,
+        named_code, recoded, registered_code, representative_failure_idx, rule_of, states_code,
+        values_unread_note, worst_typed_failure_idx,
     };
     #[cfg(any(test, feature = "testkit"))]
-    pub use crate::error::{assert_coded, test_error};
+    pub use crate::error::{assert_coded, server_said, test_error};
     pub use anyhow::{Context, OrCode};
     pub mod codes {
         pub use crate::error::codes::{
@@ -43,18 +41,17 @@ pub mod error {
             CLI_INPUT_UNREADABLE, CLI_OPTION_UNSUPPORTED, CLI_OUTPUT_UNWRITABLE,
             CLI_PREFLIGHT_FAILED, CLI_PREFLIGHT_UNVERIFIED, CLI_REPORT_INVALID,
             CLI_RUN_ID_EXPORT_MISMATCH, CLI_RUN_ID_UNKNOWN, CLI_TABLE_UNKNOWN,
-            CLI_TEST_FAULT_INJECTED, CLI_VALUE_INVALID, CONFIG_BATCH_MEMORY_EXCEEDED,
-            CONFIG_CANON_TYPE_UNSUPPORTED, CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH,
-            CONFIG_CDC_CONTINUOUS_UNSUPPORTED, CONFIG_CDC_RESOURCE_CONFLICT,
-            CONFIG_CDC_ROLLOVER_INVALID, CONFIG_CDC_SHAPE_INVALID, CONFIG_CHUNK_BY_DAYS_INVALID,
-            CONFIG_CHUNK_COLUMN_NOT_INTEGER, CONFIG_CHUNK_COUNT_INVALID,
-            CONFIG_COLUMN_OVERRIDE_CASE, CONFIG_COLUMN_OVERRIDE_TABLE_UNKNOWN,
-            CONFIG_COLUMN_OVERRIDE_TYPE_INVALID, CONFIG_CSV_COMPRESSION_UNSUPPORTED,
-            CONFIG_CSV_LOAD_UNSUPPORTED, CONFIG_CURSOR_COLUMN_CASE,
-            CONFIG_DESTINATION_AUTH_INVALID, CONFIG_DESTINATION_ENDPOINT_UNSAFE,
-            CONFIG_DESTINATION_SETTING_MISSING, CONFIG_DUPLICATE_EXPORT,
-            CONFIG_EXPORT_NAME_RESERVED, CONFIG_EXPORT_SOURCE_INVALID, CONFIG_FILE_UNREADABLE,
-            CONFIG_FORMAT_COLUMN_UNSUPPORTED, CONFIG_GCP_SECRET_UNREADABLE,
+            CLI_TEST_FAULT_INJECTED, CLI_VALUE_INVALID, CONFIG_CANON_TYPE_UNSUPPORTED,
+            CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH, CONFIG_CDC_CONTINUOUS_UNSUPPORTED,
+            CONFIG_CDC_RESOURCE_CONFLICT, CONFIG_CDC_ROLLOVER_INVALID, CONFIG_CDC_SHAPE_INVALID,
+            CONFIG_CHUNK_BY_DAYS_INVALID, CONFIG_CHUNK_COLUMN_NOT_INTEGER,
+            CONFIG_CHUNK_COUNT_INVALID, CONFIG_COLUMN_OVERRIDE_CASE,
+            CONFIG_COLUMN_OVERRIDE_TABLE_UNKNOWN, CONFIG_COLUMN_OVERRIDE_TYPE_INVALID,
+            CONFIG_CSV_COMPRESSION_UNSUPPORTED, CONFIG_CSV_LOAD_UNSUPPORTED,
+            CONFIG_CURSOR_COLUMN_CASE, CONFIG_DESTINATION_AUTH_INVALID,
+            CONFIG_DESTINATION_ENDPOINT_UNSAFE, CONFIG_DESTINATION_SETTING_MISSING,
+            CONFIG_DUPLICATE_EXPORT, CONFIG_EXPORT_NAME_RESERVED, CONFIG_EXPORT_SOURCE_INVALID,
+            CONFIG_FILE_UNREADABLE, CONFIG_FORMAT_COLUMN_UNSUPPORTED, CONFIG_GCP_SECRET_UNREADABLE,
             CONFIG_KEYSET_KEY_UUID_OVERRIDE, CONFIG_LOAD_BLOCK_INVALID,
             CONFIG_LOAD_PARTITION_UNSUPPORTED, CONFIG_META_COLUMN_COLLISION,
             CONFIG_MODE_SETTING_INVALID, CONFIG_NO_EXPORTS, CONFIG_PATH_UNSAFE,
@@ -133,12 +130,11 @@ pub mod error {
     pub mod retry {
         pub use crate::error::retry::{
             Attempt, MAX_TRANSIENT_RETRIES, PERMANENT, RetryClass, StoreVerdict,
-            TRANSIENT_RECONNECT, classify_driver, classify_error, is_transient,
-            is_transient_status, is_value_conversion, opendal_error, should_back_off, should_retry,
-            spent, store_verdict, wait_before,
+            TRANSIENT_RECONNECT, TRANSIENT_SAME_CONN, classify_driver, classify_error,
+            classify_io_kind, classify_wire_io, final_number, is_transient, is_transient_status,
+            is_value_conversion, opendal_error, should_back_off, should_retry, spent,
+            store_verdict, transient, wait_before,
         };
-        #[cfg(feature = "oracle")]
-        pub use crate::error::retry::{oracle_number_class, oracle_refuses_a_value};
     }
 }
 pub mod gcp_auth {
@@ -152,7 +148,7 @@ pub mod gcp_auth {
 pub mod http {
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::http::test_client;
-    pub use crate::http::{blocking_client, shared_client};
+    pub use crate::http::{blocking_client, install_crypto_provider, shared_client};
 }
 #[cfg(any(test, feature = "testkit"))]
 pub mod object_name {
@@ -168,13 +164,15 @@ pub mod redact {
     };
 }
 pub mod resource {
-    pub use crate::resource::{RssPeakSampler, Semaphore, check_memory, get_rss_mb};
+    pub use crate::resource::{RssPeakSampler, Semaphore, get_rss_mb};
 }
 pub mod runner {
     pub use crate::runner::{BatchRunner, UnitPhase};
 }
 pub mod scalar {
-    pub use crate::scalar::{parse_date_flexible, parse_scalar_i64};
+    pub use crate::scalar::{
+        count_u64, count_usize, parse_date_flexible, parse_scalar_i64, to_i64, to_u32,
+    };
 }
 pub mod secret {
     pub use crate::secret::{REDACTED, Secret, SecretBytes};
@@ -224,7 +222,7 @@ pub mod test_fail {
 }
 #[cfg(any(test, feature = "testkit"))]
 pub mod test_stub {
-    pub use crate::test_stub::{CLOSED_PORT, Listener, bind, socket_failed};
+    pub use crate::test_stub::{CLOSED_PORT, Listener, bind, socket_failed, stderr_of};
     pub mod http {
         pub use crate::test_stub::http::{
             SECRET_ECHO, Seen, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
@@ -317,5 +315,5 @@ pub mod url_text {
     }
 }
 pub mod workers {
-    pub use crate::workers::{MAX_POOL, effective_pool, run_each, run_workers};
+    pub use crate::workers::{MAX_POOL, effective_pool, join_helper, run_each, run_workers};
 }

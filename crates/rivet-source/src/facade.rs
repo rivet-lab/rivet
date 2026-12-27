@@ -2,7 +2,8 @@
 
 pub mod source {
     pub use crate::config::dial::{
-        TlsRequiredError, driver_runtime, require_tls_or_loopback, source_dial_failed,
+        LOGIN_WAIT, TCP_WAIT, TlsRequiredError, driver_runtime, require_tls_or_loopback,
+        source_answered, source_dial_failed,
     };
     pub use crate::config::url::url_tls;
     pub use crate::error::StatementDurationTimeout;
@@ -20,7 +21,7 @@ pub mod source {
     }
     pub mod catalog {
         pub use crate::source::catalog::{
-            Catalog, ColumnMark, Filled, primary_key_of, primary_key_or_empty,
+            Catalog, ColumnAlter, ColumnMark, Filled, primary_key_of, primary_key_or_empty,
         };
         #[cfg(any(test, feature = "testkit"))]
         pub mod scripted {
@@ -57,9 +58,6 @@ pub mod source {
                 table_matches,
             };
         }
-        pub mod mysql_retype {
-            pub use crate::source::cdc::mysql_retype::{LOCAL_ZONE, Retyped, retyped};
-        }
         pub mod partition_guard {
             pub use crate::source::cdc::partition_guard::{
                 GuardUnit, MovedIn, PartitionGuard, split_move,
@@ -75,8 +73,8 @@ pub mod source {
         }
         pub mod value {
             pub use crate::source::cdc::value::{
-                CellRefusal, CellRules, MysqlCellFix, RivetValue, WireLabels, ZERO_DATE,
-                build_column, cells_checksum, is_buildable, iso_nanos_zone, mysql_cell_fix,
+                CellFix, CellRefusal, CellRules, FixOf, FixRefusal, RivetValue, WireLabels,
+                build_column, cells_checksum, flag_bool, is_buildable, is_text, iso_nanos_zone,
                 prints_stamp_text, stamp_iso_nanos, stamp_text, utf8_cell,
             };
         }
@@ -133,12 +131,6 @@ pub mod source {
         pub mod samples {
             pub use crate::source::keyset_key::samples::{mapping_of, rivet_type_samples};
         }
-    }
-    pub mod mysql_wire {
-        pub use crate::source::mysql_wire::{
-            flag_bool, is_spatial_native, time_outside_day, wkb_hex_of_internal, zero_date_counts,
-            zero_date_warning,
-        };
     }
     pub mod partition_bucket {
         pub use crate::source::partition_bucket::{bucket_of, range_index};

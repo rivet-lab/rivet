@@ -1,7 +1,7 @@
 //! **Layer: Observability** — parent-side renderer of `rivet run --parallel-export-processes`: one live stderr line per export.
 
+use crate::scalar::to_i64;
 use std::collections::{BTreeMap, HashSet};
-use std::io::Write;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -130,9 +130,7 @@ fn flush_finished_cards(renderer: &Renderer, printed: &mut HashSet<String>, widt
     if out.is_empty() {
         return;
     }
-    let mut handle = std::io::stderr().lock();
-    let _ = handle.write_all(out.as_bytes());
-    let _ = handle.flush();
+    eprint!("{out}");
 }
 
 /// Pick stable column widths for the name and mode columns by combining the observed maxima with `MIN_NAME_COL` / `MIN_MODE_COL` floors so the layout stays aligned even when only short names / modes have been observed yet.
@@ -173,9 +171,7 @@ impl Renderer {
             UiMessage::Event(ev) => self.handle_event(ev),
             UiMessage::Log(line) => {
                 let out = log_frame(self.last_drawn_lines, &line);
-                let mut handle = std::io::stderr().lock();
-                let _ = handle.write_all(out.as_bytes());
-                let _ = handle.flush();
+                eprint!("{out}");
                 self.last_drawn_lines = 0;
             }
             UiMessage::ChildClosed {
@@ -296,9 +292,7 @@ impl Renderer {
             out.push_str(&format!("\x1b[{extra}A"));
         }
 
-        let mut handle = std::io::stderr().lock();
-        let _ = handle.write_all(out.as_bytes());
-        let _ = handle.flush();
+        eprint!("{out}");
 
         self.last_drawn_lines = new_lines;
     }
@@ -394,8 +388,7 @@ impl CardState {
 
     /// Body used while the export is still running.
     fn running_body(&self) -> String {
-        #[expect(clippy::as_conversions)]
-        let elapsed_ms = self.started_at.elapsed().as_millis() as i64;
+        let elapsed_ms = to_i64(self.started_at.elapsed().as_millis());
         let chunks_label = if self.total_chunks > 0 {
             format!("{}/{} chunks", self.chunks_done, self.total_chunks)
         } else {
@@ -448,8 +441,7 @@ fn render_final_line(
     } else {
         String::new()
     };
-    #[expect(clippy::as_conversions)]
-    let files = files_produced as i64;
+    let files = to_i64(files_produced);
     format!(
         "{:>11} rows  {:>3} files  {:>9}  {:>8}{}",
         fmt_thousands(total_rows),
@@ -619,6 +611,38 @@ mod tests {
              into it (grew by {grew_by}; the mutant folds >= {} per event)",
             SEED
         );
+    }
+
+    /// Where stderr is no terminal, each card is written once: when its export ends, or as failed when the channel closes first.
+    #[test]
+    fn the_linear_renderer_writes_each_card_once() {
+        let said = crate::test_stub::stderr_of(
+            "pipeline::parent_ui::tests::the_linear_renderer_writes_each_card_once",
+            || {
+                let (tx, rx) = std::sync::mpsc::channel();
+                for name in ["orders", "users"] {
+                    tx.send(UiMessage::Event(ChildEvent::Started {
+                        export_name: name.into(),
+                        run_id: format!("{name}_run"),
+                        mode: "full".into(),
+                        tuning_profile: "balanced".into(),
+                        batch_size: 10,
+                    }))
+                    .unwrap();
+                }
+                tx.send(UiMessage::ChildClosed {
+                    export_name: "orders".into(),
+                    wait_status: ChildWaitStatus::Failed("exit 1".into()),
+                })
+                .unwrap();
+                drop(tx);
+                run_ui_linear(rx, 80, 8);
+            },
+        );
+        for name in ["orders", "users"] {
+            let cards = said.lines().filter(|l| l.contains(name)).count();
+            assert_eq!(cards, 1, "{name}\n{said}");
+        }
     }
 
     /// A child's `Started` opens its card and its `Finished` closes it with the child's counts.

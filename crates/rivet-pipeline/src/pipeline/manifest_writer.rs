@@ -1,6 +1,7 @@
 //! **Layer: Coordinator**
 
 use crate::error::codes;
+use crate::scalar::to_u32;
 use anyhow::{Context as _, OrCode as _};
 use std::io::Read;
 use std::path::Path;
@@ -15,30 +16,9 @@ use crate::manifest::{
 };
 use crate::pipeline::summary::RunSummary;
 
-/// Per-run accumulator for manifest parts.
+/// The manifest of a run, filled as its parts land and closed by [`finalize`](Self::finalize).
 pub struct ManifestBuilder {
-    run_id: String,
-    export_name: String,
-    export_family: String,
-    started_at: chrono::DateTime<chrono::Utc>,
-    source: ManifestSource,
-    destination: ManifestDestination,
-    format: String,
-    compression: String,
-    schema_fingerprint: String,
-    parts: Vec<ManifestPart>,
-    /// Per-column value checksums (Form B), name-keyed, set by [`set_column_checksums`](Self::set_column_checksums) from the sink accumulator.
-    column_checksums: Option<Vec<ColumnChecksum>>,
-    /// Which fold produced them — see `manifest::RunManifest::checksum_render`.
-    checksum_render: Option<String>,
-    /// The column the Form B checksum is keyed to (cursor/key column); `None` = un-keyed.
-    checksum_key_column: Option<String>,
-    /// Cells written as NULL for a zero or partial date, per column, set by [`set_nulled_cells`](Self::set_nulled_cells).
-    nulled_cells: Option<Vec<(String, u64)>>,
-    /// What this run's `_rivet_row_hash` covers.
-    row_hash: Option<crate::enrich::RowHashContract>,
-    /// For an `apply --pool --split` range sub-export.
-    split_window: Option<crate::manifest::SplitWindow>,
+    manifest: RunManifest,
 }
 
 impl ManifestBuilder {
@@ -55,13 +35,19 @@ impl ManifestBuilder {
         source_table: Option<String>,
         destination_uri: String,
     ) -> Self {
-        Self {
+        let manifest = RunManifest {
+            manifest_version: crate::manifest::MANIFEST_VERSION,
+            mode: "batch".to_string(),
+            run_id: run_id.to_string(),
+            export_family: export_family.to_string(),
+            export_name: plan.export_name.clone(),
+            started_at: started_at.to_rfc3339(),
+            finished_at: String::new(),
+            status: ManifestStatus::Running,
+            row_count: 0,
+            part_count: 0,
             checksum_render: None,
             split_window: None,
-            run_id: run_id.to_string(),
-            export_name: plan.export_name.clone(),
-            export_family: export_family.to_string(),
-            started_at,
             source: ManifestSource {
                 engine: source_engine.to_string(),
                 schema: source_schema,
@@ -87,8 +73,11 @@ impl ManifestBuilder {
             column_checksums: None,
             checksum_key_column: None,
             nulled_cells: None,
+            filled_columns: None,
+            renamed_columns: None,
             row_hash: plan.row_hash.clone(),
-        }
+        };
+        Self { manifest }
     }
 
     /// Record the run-level per-column value checksums (Form B), name-keyed, surfaced into the manifest by [`finalize`](Self::finalize).
@@ -97,14 +86,15 @@ impl ManifestBuilder {
         checksums: Vec<ColumnChecksum>,
         key_column: Option<String>,
     ) {
-        self.column_checksums = Some(checksums);
-        self.checksum_key_column = key_column;
-        self.checksum_render = Some(crate::source::value_checksum::CHECKSUM_RENDER_ID.to_string());
+        self.manifest.column_checksums = Some(checksums);
+        self.manifest.checksum_key_column = key_column;
+        self.manifest.checksum_render =
+            Some(crate::source::value_checksum::CHECKSUM_RENDER_ID.to_string());
     }
 
     /// Record the cells this run wrote as NULL for a zero or partial date; an empty list records nothing.
     pub fn set_nulled_cells(&mut self, cells: &[(String, u64)]) {
-        self.nulled_cells = (!cells.is_empty()).then(|| cells.to_vec());
+        self.manifest.nulled_cells = (!cells.is_empty()).then(|| cells.to_vec());
     }
 
     /// Record a committed part.
@@ -117,7 +107,7 @@ impl ManifestBuilder {
         content_fingerprint: String,
         content_md5: String,
     ) {
-        self.parts.push(ManifestPart {
+        self.manifest.parts.push(ManifestPart {
             part_id,
             path: relative_path,
             rows,
@@ -130,14 +120,14 @@ impl ManifestBuilder {
 
     /// Finalize into a `RunManifest`.
     pub fn set_source_row_count(&mut self, source_row_count: Option<i64>) {
-        if let Some(ex) = self.source.extraction.as_mut() {
+        if let Some(ex) = self.manifest.source.extraction.as_mut() {
             ex.source_row_count = source_row_count;
         }
     }
 
     /// Record whether a keyset run read the table from its first key.
     pub fn set_from_first_key(&mut self, from_first_key: Option<bool>) {
-        if let Some(ex) = self.source.extraction.as_mut() {
+        if let Some(ex) = self.manifest.source.extraction.as_mut() {
             ex.from_first_key = from_first_key;
         }
     }
@@ -151,7 +141,7 @@ impl ManifestBuilder {
         high: Option<String>,
         source_row_count: Option<i64>,
     ) {
-        if let Some(ex) = self.source.extraction.as_mut() {
+        if let Some(ex) = self.manifest.source.extraction.as_mut() {
             ex.cursor_column = column;
             ex.cursor_type = cursor_type;
             ex.cursor_low = low;
@@ -160,51 +150,25 @@ impl ManifestBuilder {
         }
     }
 
+    /// Close the manifest with `status`, counting the committed parts.
     pub fn finalize(self, status: ManifestStatus) -> RunManifest {
-        let row_count: i64 = self
-            .parts
-            .iter()
-            .filter(|p| p.status == PartStatus::Committed)
-            .map(|p| p.rows)
-            .sum();
-        #[expect(clippy::as_conversions)]
-        let part_count = self
-            .parts
-            .iter()
-            .filter(|p| p.status == PartStatus::Committed)
-            .count() as u32;
-        let finished_at = chrono::Utc::now();
-        RunManifest {
-            checksum_render: self.checksum_render.clone(),
-            manifest_version: crate::manifest::MANIFEST_VERSION,
-            mode: "batch".to_string(),
-            run_id: self.run_id,
-            export_family: self.export_family,
-            export_name: self.export_name,
-            started_at: self.started_at.to_rfc3339(),
-            finished_at: finished_at.to_rfc3339(),
-            status,
-            source: self.source,
-            destination: self.destination,
-            format: self.format,
-            compression: self.compression,
-            schema_fingerprint: self.schema_fingerprint,
-            row_count,
-            part_count,
-            parts: self.parts,
-            column_checksums: self.column_checksums,
-            checksum_key_column: self.checksum_key_column,
-            nulled_cells: self.nulled_cells,
-            filled_columns: None,
-            renamed_columns: None,
-            row_hash: self.row_hash,
-            split_window: self.split_window,
-        }
+        let mut manifest = self.manifest;
+        let committed = || {
+            let parts = manifest.parts.iter();
+            parts.filter(|p| p.status == PartStatus::Committed)
+        };
+        let row_count = committed().map(|p| p.rows).sum();
+        let part_count = to_u32(committed().count());
+        manifest.row_count = row_count;
+        manifest.part_count = part_count;
+        manifest.finished_at = chrono::Utc::now().to_rfc3339();
+        manifest.status = status;
+        manifest
     }
 
     /// Record the split window this unit covered (from the plan's `SplitSynth`), so `--split --resume` reconstructs the exact original partition.
     pub fn set_split_window(&mut self, window: Option<crate::manifest::SplitWindow>) {
-        self.split_window = window;
+        self.manifest.split_window = window;
     }
 }
 
@@ -216,7 +180,7 @@ pub(crate) fn compute_part_checksums(path: &Path) -> Result<(String, String)> {
     let mut f = std::fs::File::open(path).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     let mut xxh = Xxh3::new();
     let mut md5 = Md5::new();
-    let mut buf = [0u8; 64 * 1024];
+    let mut buf = vec![0u8; 64 * 1024];
     loop {
         let n = f.read(&mut buf).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         if n == 0 {
@@ -411,7 +375,7 @@ impl Delivery {
 
     /// The coded stop of a run whose manifest or `_SUCCESS` did not land, else Ok.
     pub fn stop(&self) -> Result<()> {
-        use crate::error::{coded, codes};
+        use crate::error::coded;
         match self {
             Self::NotDelivered { why } => Err(coded(codes::DEST_MANIFEST_NOT_WRITTEN, why.clone())),
             Self::Delivered {
@@ -508,7 +472,7 @@ pub fn write_manifest_as(
 type NewStagingFile<'a> = &'a dyn Fn() -> std::io::Result<tempfile::NamedTempFile>;
 
 /// Stage `bytes` in a temp file from `new_file`.
-fn stage(new_file: NewStagingFile, bytes: &[u8]) -> std::io::Result<tempfile::NamedTempFile> {
+fn stage(new_file: NewStagingFile<'_>, bytes: &[u8]) -> std::io::Result<tempfile::NamedTempFile> {
     let tmp = new_file()?;
     std::fs::write(tmp.path(), bytes)?;
     Ok(tmp)
@@ -519,7 +483,7 @@ fn write_manifest_staged(
     dest: &dyn Destination,
     manifest: &RunManifest,
     how: Commit,
-    staging: NewStagingFile,
+    staging: NewStagingFile<'_>,
 ) -> Result<Delivery> {
     if !dest.capabilities().commit_protocol.leaves_objects_at_rest() {
         log::info!(
@@ -588,7 +552,7 @@ fn write_manifest_staged(
 }
 
 /// Write `body` as the prefix-level `_SUCCESS` through `staging`: the one place the marker is written.
-fn publish_marker(dest: &dyn Destination, body: &str, staging: NewStagingFile) -> Result<()> {
+fn publish_marker(dest: &dyn Destination, body: &str, staging: NewStagingFile<'_>) -> Result<()> {
     let tmp = stage(staging, body.as_bytes()).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     dest.write(tmp.path(), SUCCESS_FILENAME)?;
     Ok(())

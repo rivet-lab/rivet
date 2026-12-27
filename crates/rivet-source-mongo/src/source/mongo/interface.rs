@@ -93,9 +93,20 @@ impl EngineInterface for MongoEngine {
     }
 
     fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
-        at.checkpoint.map_or(Ok(()), |ckpt| {
-            resumes_from(SourceType::Mongo, ckpt, at.prior).map(drop)
-        })
+        let resumed = at
+            .checkpoint
+            .map(|ckpt| resumes_from(SourceType::Mongo, ckpt, at.prior))
+            .transpose()?
+            .flatten();
+        cdc::refuse_absent_captures(at.url, at.tls, at.tables, resumed.as_ref())
+    }
+
+    fn logged_alters(
+        &self,
+        _at: &CdcAnchor<'_>,
+        _table: crate::sql::TableName<'_>,
+    ) -> Result<Vec<crate::source::catalog::ColumnAlter>> {
+        Ok(Vec::new())
     }
 
     fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()> {

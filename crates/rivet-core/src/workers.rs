@@ -1,7 +1,7 @@
 //! Bounded work-stealing executor: one ordered result per item, a panic isolated to its item, one ceiling for every pool in rivet.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 /// The hard ceiling on worker threads; each worker opens its own ledger connection.
 pub const MAX_POOL: usize = 16;
@@ -61,14 +61,14 @@ where
                         log::error!("worker item {i} panicked: {}", panic_text(&*payload));
                         Err(on_lost(item))
                     });
-                    #[expect(clippy::unwrap_used)]
-                    done.lock().unwrap().push((i, outcome));
+                    done.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push((i, outcome));
                 }
             });
         }
     });
-    #[expect(clippy::unwrap_used)]
-    let mut out = done.into_inner().unwrap();
+    let mut out = done.into_inner().unwrap_or_else(PoisonError::into_inner);
     let seen: std::collections::HashSet<usize> = out.iter().map(|(i, _)| *i).collect();
     for (i, item) in items.iter().enumerate() {
         if !seen.contains(&i) {
@@ -86,6 +86,13 @@ pub(crate) fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
         .copied()
         .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
         .unwrap_or("non-string panic payload")
+}
+
+/// Waits for a helper thread whose result nobody needs; a panic in it is logged.
+pub fn join_helper<T>(name: &str, thread: std::thread::JoinHandle<T>) {
+    if let Err(payload) = thread.join() {
+        log::warn!("the {name} thread panicked: {}", panic_text(&*payload));
+    }
 }
 
 /// [`run_workers`] at the default width with no per-worker state: every item runs, a panic becomes that item's error.
@@ -110,6 +117,18 @@ pub fn run_each<T: Sync, R: Send>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_helper_thread_that_panicked_is_named_in_the_log() {
+        crate::test_stub::warn_log::install_warn_capture();
+        let died = std::thread::spawn(|| std::panic::resume_unwind(Box::new("lost its screen")));
+        join_helper("join-helper-test", died);
+        join_helper("join-helper-quiet", std::thread::spawn(|| 7));
+        assert_eq!(
+            crate::test_stub::warn_log::captured_warnings_mentioning("join-helper-"),
+            ["the join-helper-test thread panicked: lost its screen"]
+        );
+    }
 
     /// An `init` that panics retires its worker without losing a result, and every item is still answered.
     #[test]

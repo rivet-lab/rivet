@@ -131,7 +131,6 @@ pub struct TargetInput<'a> {
     pub column_name: &'a str,
     pub rivet_type: &'a RivetType,
     /// The Arrow type, retained for callers; the resolver reads precision from `RivetType::Decimal`.
-    #[allow(dead_code)]
     pub arrow_type: Option<&'a DataType>,
     pub fidelity: TypeFidelity,
 }
@@ -521,10 +520,27 @@ impl<T: Clone + Into<TargetType>> Resolved<T> {
 }
 
 fn unsupported_reason(t: &RivetType) -> String {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match t {
         RivetType::Unsupported { reason, .. } => reason.clone(),
-        _ => "no target mapping".into(),
+        RivetType::Bool
+        | RivetType::Int16
+        | RivetType::Int32
+        | RivetType::Int64
+        | RivetType::UInt64
+        | RivetType::Float32
+        | RivetType::Float64
+        | RivetType::Decimal { .. }
+        | RivetType::Date
+        | RivetType::Time { .. }
+        | RivetType::Timestamp { .. }
+        | RivetType::String
+        | RivetType::Text
+        | RivetType::Binary
+        | RivetType::Json
+        | RivetType::Uuid
+        | RivetType::Enum
+        | RivetType::Interval
+        | RivetType::List { .. } => "no target mapping".into(),
     }
 }
 
@@ -949,34 +965,34 @@ impl ValueRange {
     }
 }
 
+/// What ClickHouse `Date32` holds.
+const CLICKHOUSE_DATE: ValueRange = ValueRange {
+    warehouse: "ClickHouse",
+    type_name: "Date32",
+    lo_secs: -2_208_988_800,
+    hi_secs: 10_413_791_999,
+    enforced: "rejecting the insert, and storing 2300-01-01 as 2299-12-31 silently",
+    beyond: "reject the insert, or store 2300-01-01 as 2299-12-31 silently",
+    nothing_done: "nothing was inserted",
+    silent: true,
+};
+
+/// What ClickHouse `DateTime64` holds.
+const CLICKHOUSE_TIMESTAMP: ValueRange = ValueRange {
+    warehouse: "ClickHouse",
+    type_name: "DateTime64",
+    lo_secs: -2_208_988_800,
+    hi_secs: 10_413_791_999,
+    enforced: "storing the nearest end silently",
+    beyond: "store the nearest end instead, silently",
+    nothing_done: "nothing was inserted",
+    silent: true,
+};
+
 /// ClickHouse `Date32` and `DateTime64`: 1900-01-01 to 2299-12-31, the one place every guard and note reads.
 pub const CLICKHOUSE_TEMPORAL_RANGES: [(TemporalKind, ValueRange); 2] = [
-    (
-        TemporalKind::Date,
-        ValueRange {
-            warehouse: "ClickHouse",
-            type_name: "Date32",
-            lo_secs: -2_208_988_800,
-            hi_secs: 10_413_791_999,
-            enforced: "rejecting the insert, and storing 2300-01-01 as 2299-12-31 silently",
-            beyond: "reject the insert, or store 2300-01-01 as 2299-12-31 silently",
-            nothing_done: "nothing was inserted",
-            silent: true,
-        },
-    ),
-    (
-        TemporalKind::Timestamp,
-        ValueRange {
-            warehouse: "ClickHouse",
-            type_name: "DateTime64",
-            lo_secs: -2_208_988_800,
-            hi_secs: 10_413_791_999,
-            enforced: "storing the nearest end silently",
-            beyond: "store the nearest end instead, silently",
-            nothing_done: "nothing was inserted",
-            silent: true,
-        },
-    ),
+    (TemporalKind::Date, CLICKHOUSE_DATE),
+    (TemporalKind::Timestamp, CLICKHOUSE_TIMESTAMP),
 ];
 
 /// BigQuery `DATE`, `TIMESTAMP` and `DATETIME`: 0001-01-01 to 9999-12-31, which a load job enforces by failing as a whole.
@@ -1011,12 +1027,10 @@ pub const BIGQUERY_TEMPORAL_RANGES: [(TemporalKind, ValueRange); 2] = [
 
 /// The ClickHouse range of one temporal kind.
 pub(crate) fn clickhouse_range(kind: TemporalKind) -> ValueRange {
-    #[expect(clippy::expect_used)]
-    CLICKHOUSE_TEMPORAL_RANGES
-        .iter()
-        .find(|(k, _)| *k == kind)
-        .map(|(_, r)| *r)
-        .expect("every temporal kind has a ClickHouse range")
+    match kind {
+        TemporalKind::Date => CLICKHOUSE_DATE,
+        TemporalKind::Timestamp => CLICKHOUSE_TIMESTAMP,
+    }
 }
 
 mod clickhouse {
@@ -1169,6 +1183,12 @@ mod clickhouse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_target_type_equals_its_own_name_and_no_other() {
+        assert!(TargetType::DuckDb(DuckType::Date) == "DATE");
+        assert!(TargetType::DuckDb(DuckType::Date) != "TIME");
+    }
 
     fn input<'a>(rt: &'a RivetType) -> TargetInput<'a> {
         TargetInput {

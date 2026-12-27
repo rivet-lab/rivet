@@ -897,14 +897,14 @@ define_scenarios! {
             test: "mssql_cdc_capture_instance_name_must_not_decide_the_table",
         }),
     };
-    CdcUnroutableConfiguredTableLoudMongoCdcWarnsWhenAConfiguredCollectionDoesNotExist => {
+    CdcUnroutableConfiguredTableLoudMongoCdcRefusesAConfiguredCollectionThatDoesNotExist => {
         matrix: FailLoud,
-        id: "cdc_unroutable_configured_table_loud__mongo_cdc_warns_when_a_configured_collection_does_not_exist",
+        id: "cdc_unroutable_configured_table_loud__mongo_cdc_refuses_a_configured_collection_that_does_not_exist",
         what: "the condition of row `cdc_unroutable_configured_table_loud`, graded by this body.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_mongo.rs",
-            test: "mongo_cdc_warns_when_a_configured_collection_does_not_exist",
+            test: "mongo_cdc_refuses_a_configured_collection_that_does_not_exist",
         }),
     };
     CdcUnroutableConfiguredTableLoudOracleCdcRefusesAViewBeforeTheFirstAck => {
@@ -3253,18 +3253,6 @@ define_scenarios! {
             file: "tests/live/live_operator_contract.rs",
             body: "a_stale_low_estimate_does_not_run_chunked_as_one_pass",
             stem: "a_stale_low_estimate_does_not_run_chunked_as_one_pass",
-        }),
-    };
-    ChunkingRangeParallelOverMemoryThresholdEnds => {
-        matrix: Chunking,
-        id: "range_parallel_over_memory_threshold_ends",
-        what: "`memory_threshold_mb` below what the process itself needs: a parallel chunked run without a chunk checkpoint ends and delivers the table, instead of waiting for memory that nothing frees.",
-        codes: &[],
-        needs: &[Capability::Mode(ExportMode::Chunked)],
-        body: Body::LiveSource(LiveBody {
-            file: "tests/live/live_operator_contract.rs",
-            body: "a_parallel_chunked_run_over_its_memory_threshold_ends",
-            stem: "a_parallel_chunked_run_over_its_memory_threshold_ends",
         }),
     };
     ChunkingRangeQueryAliasesChunkColumn => {
@@ -5942,7 +5930,7 @@ define_scenarios! {
     ContractCursorWriteFails => {
         matrix: OperatorContract,
         id: "cursor_write_fails",
-        what: "RESULTS 3 (the write after the manifest): a run whose cursor write fails delivers its rows once, keeps the stored cursor and exits 1 (RIVET_STATE_CURSOR_NOT_STORED)",
+        what: "RESULTS 3 (the write after the manifest): a run whose cursor write fails delivers its rows once, keeps the stored cursor and exits 1 (RIVET_STATE_CURSOR_NOT_STORED); a `keyset_incremental` run whose resume point the state does not clear exits 1 too (RIVET_STATE_BACKEND_FAILED), and neither it nor one killed before it clears its resume point is continued once it is recorded a success",
         codes: &[],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody {
@@ -7994,6 +7982,18 @@ define_scenarios! {
             stem: "partition_reset_respelled",
         }),
     };
+    TransitionPartitionAcceptRespelled => {
+        matrix: ModeTransition,
+        id: "partition_accept_respelled",
+        what: "PR8a — partitions whose cursors, or whose killed range run, are held under another address of the server stop the run with RIVET_STATE_CURSOR_SOURCE_RESPELLED; `rivet state accept` of the parent moves them and the next run delivers every row once",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_accept_respelled",
+            stem: "partition_accept_respelled",
+        }),
+    };
     TransitionPartitionResetCrossSource => {
         matrix: ModeTransition,
         id: "partition_reset_cross_source",
@@ -9515,6 +9515,14 @@ define_scenarios! {
         codes: &[codes::STATE_CURSOR_SOURCE_RESPELLED],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out", stem: "an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out" }),
     };
+    SabotageRefusalStateInterruptedRunRespelled => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_interrupted_run_respelled",
+        what: "RIVET_STATE_CURSOR_SOURCE_RESPELLED: a checkpointed range-chunk run and a keyset run (MongoDB: a `resume: true` export) killed against `127.0.0.1`, then the same server under another address; `state accept` moves the run and the next one finishes it, `state accept` then `state reset` over an emptied destination and a destination of its own deliver the source whole, `state reset` and `state reset-chunks` leave the refusal",
+        codes: &[codes::STATE_CURSOR_SOURCE_RESPELLED],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out", stem: "an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out" }),
+    };
     SabotageRefusalStateExportRenamed => {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],
@@ -10091,7 +10099,7 @@ define_scenarios! {
     SabotageDeadOwnerOnAnotherHost => {
         matrix: Sabotage,
         id: "dead_owner_on_another_host",
-        what: "the run lease of a killed range run naming an owner on a host that is gone (Postgres state): the run is refused twice, and waiting the lease out delivers the source",
+        what: "the run lease of a killed range run naming an owner on a host that is gone, and then one in another container under this host name (Postgres state): the run is refused twice, and waiting the lease out delivers the source",
         codes: &[],
         needs: CHUNKED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers", stem: "a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers" }),
@@ -10290,15 +10298,15 @@ define_scenarios! {
             test: "task_9_2_chunked_parallelism_exports_all_rows_without_duplicates",
         }),
     };
-    CrossConfigEnvironmentTuningProfile => {
+    CrossConfigOlderTuningKeys => {
         matrix: CrossConfig,
-        id: "environment_tuning_profile",
-        what: "`source.environment: local` with no profile: the run picks `fast` and its summary says the environment chose it",
+        id: "older_tuning_keys",
+        what: "a config that still names the removed tuning keys and `source.environment` delivers every row, and the run says once for each key what to write instead",
         codes: &[],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_cross_config.rs",
-            body: "the_environment_picks_the_profile",
-            stem: "stand_environment_profile",
+            body: "an_older_tuning_runs_in_todays_settings",
+            stem: "stand_older_tuning",
         }),
     };
     CrossConfigCrossDbParity => {
@@ -10963,7 +10971,7 @@ define_scenarios! {
         codes: &[],
         oracle: "independent",
         body: Body::External(External {
-            file: "crates/rivet-source/src/source/cdc/value.rs",
+            file: "crates/rivet-source-mysql/src/mysql/cell_fix.rs",
             test: "a_bit64_value_with_the_top_bit_builds_in_an_unsigned_column",
         }),
     };

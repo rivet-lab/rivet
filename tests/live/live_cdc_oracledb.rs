@@ -273,7 +273,7 @@ fn oracle_cdc_transaction_open_across_a_run_keeps_its_early_rows() {
     );
 }
 
-/// A steady-state Oracle CDC run opens at most two source connections.
+/// A steady-state Oracle CDC run opens at most two source connections, and never lists the rights of a login that holds them all.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_steady_state_run_opens_no_extra_source_connection() {
@@ -285,6 +285,10 @@ fn oracle_cdc_steady_state_run_opens_no_extra_source_connection() {
         (1..=2).contains(&opened),
         "a steady-state Oracle CDC run opens at most two source connections, got {opened}"
     );
+    let asked = forward.sent_count("SELECT 1 INTO n FROM session_privs");
+    assert!(asked > 0, "a run asks for its rights by the probe");
+    let listed = forward.sent_count("SELECT object_name FROM all_objects");
+    assert_eq!(listed, 0, "the rights were listed");
 }
 
 #[test]

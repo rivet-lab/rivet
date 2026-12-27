@@ -128,28 +128,27 @@ impl SnowflakeLoader {
         )
     }
 
+    /// The SQL API client, built once per loader.
+    fn api(&self) -> Result<&SnowflakeApi> {
+        if let Some(api) = self.api.get() {
+            return Ok(api);
+        }
+        let built = SnowflakeApi::connect(
+            &self.account,
+            &self.user,
+            &self.private_key_path,
+            crate::snowflake_rest::Context {
+                database: self.database.clone(),
+                schema: self.schema.clone(),
+                role: self.role.clone(),
+            },
+        )?;
+        Ok(self.api.get_or_init(|| built))
+    }
+
     /// Run a SQL script through the SQL API, returning one block of row objects per statement.
     fn run_sql(&self, sql: &str) -> Result<serde_json::Value> {
-        if self.api.get().is_none() {
-            let api = SnowflakeApi::connect(
-                &self.account,
-                &self.user,
-                &self.private_key_path,
-                crate::snowflake_rest::Context {
-                    database: self.database.clone(),
-                    schema: self.schema.clone(),
-                    role: self.role.clone(),
-                },
-            )?;
-            let _ = self.api.set(api);
-        }
-        match self.api.get() {
-            Some(api) => api.run(sql),
-            None => Err(crate::error::coded(
-                crate::error::codes::INTERNAL_LOAD_INVARIANT,
-                "the Snowflake client was not built",
-            )),
-        }
+        self.api()?.run(sql)
     }
 }
 
@@ -394,11 +393,10 @@ impl TargetLoader for SnowflakeLoader {
         ];
         let mut found = [false; 2];
         for ((name, what), is_table) in kinds.iter().zip(&mut found) {
-            #[expect(clippy::wildcard_enum_match_arm)]
             match crate::load::before_write(self.object_kind(name))? {
                 crate::load::ObjectKind::Absent => {}
                 crate::load::ObjectKind::Table => *is_table = true,
-                _ => {
+                crate::load::ObjectKind::View | crate::load::ObjectKind::Other => {
                     return Err(crate::load::refused(
                         crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
                         format!(

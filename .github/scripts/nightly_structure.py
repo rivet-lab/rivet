@@ -67,12 +67,13 @@ def doubled(gate_text: str, makefile: str, live_text: str) -> list[str]:
 
 
 def hosted_rows() -> set[tuple[str, str]]:
-    """(module, test) of every live test the hosted gate half runs: its slices and the stages the gate's own table places there; a test a devbox-half stage may run as well does not count."""
+    """(module, test) of every live test the hosted gate half runs: its live slices, the replicas runner and the stages the gate's own table places there; a test a devbox-half stage may run as well does not count."""
     from dev.release_oracle import live_modules, stand_needs
     from dev.release_oracle.__main__ import gate_stages, parse_args
-    from dev.release_oracle.halves import DEVBOX, HOSTED, STAGE_HALF
+    from dev.release_oracle.halves import DEVBOX, HOSTED, REPLICAS, STAGE_HALF
 
     sliced = {(m, n) for plan in live_modules.hosted_slice_plans(1) for m, names in plan.items() for n in names}
+    sliced |= {(m, n) for m, n, place in live_modules.live_test_table() if place == REPLICAS}
     staged: dict[str, set[tuple[str, str]]] = {HOSTED: set(), DEVBOX: set()}
     for stage in gate_stages(parse_args([])):
         if half := STAGE_HALF.get(stage.name):
@@ -124,7 +125,9 @@ def self_test() -> int:
     assert doubled(planted_gate, make_text, planted_live) == [], "a module live-full excludes is the part's alone"
     assert recipe("a:\n\tx\n\ty\nb:\n\tz\n", "a") == "\tx\n\ty" and recipe("a:\n\tx\n", "c") == ""
     term = left_out()
-    assert "cdc_reads_changes_from_a_replica" in term and "not binary(live_suite)" in term, "a replica cell runs in no hosted slice, so the weeknight run keeps it"
+    assert "not binary(live_suite)" in term, "every other test binary stays in the weeknight run"
+    for cell in ("cdc_reads_changes_from_a_replica", "a_bounded_cdc_run_refused_on_a_standby"):
+        assert cell not in term, f"the replicas runner grades {cell} every night, so the weeknight run leaves it out"
     assert "a_generated_multi_table_cdc_config_takes_every_baseline_then_only_the_delta" in term, "a cell of a devbox-half stage is kept too"
     assert "live_partition_footer" not in term, "a module a hosted stage runs whole stays out"
     assert "no_debris_and_an_equal_rerun_after_every_stop_mysql" not in term, "a cell the hosted half runs stays out of the weeknight run"

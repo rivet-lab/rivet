@@ -1,5 +1,6 @@
 //! Postgres → Arrow conversion machinery.
 
+use crate::config::dial::postgres::Pg as _;
 use crate::error::codes;
 use anyhow::OrCode as _;
 use std::borrow::Cow;
@@ -252,10 +253,7 @@ fn unrepresentable_temporal(col: &str, kind: &str, cause: impl std::fmt::Display
 }
 
 fn pg_numeric_optional_utf8_string(row: &Row, col_idx: usize) -> Result<Option<String>> {
-    match row
-        .try_get::<_, Option<PgNumericWire<'_>>>(col_idx)
-        .or_code(&codes::SOURCE_QUERY_FAILED)?
-    {
+    match row.try_get::<_, Option<PgNumericWire<'_>>>(col_idx).pg()? {
         None => Ok(None),
         Some(w) => Ok(numeric_raw_to_optional_decimal_text(w.0)),
     }
@@ -706,8 +704,7 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
         };
         let wire = wire?;
         let bd = crate::source::pg_numeric_wire::wire_to_big_decimal(wire.0)?;
-        #[expect(clippy::as_conversions)]
-        let scaled = bd.with_scale_round(scale as i64, bigdecimal::RoundingMode::Down);
+        let scaled = bd.with_scale_round(i64::from(scale), bigdecimal::RoundingMode::Down);
         bigdecimal::num_traits::ToPrimitive::to_i128(&scaled.into_bigint_and_exponent().0)
     }
     fn date32(&self, col: usize, row: usize) -> Option<i32> {
@@ -716,10 +713,7 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
             .try_get::<_, Option<chrono::NaiveDate>>(col)
             .ok()
             .flatten()?;
-        #[expect(clippy::expect_used)]
-        let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch valid");
-        #[expect(clippy::as_conversions)]
-        Some((d - epoch).num_days() as i32)
+        Some(d.to_epoch_days())
     }
     fn ts_micros(&self, col: usize, row: usize) -> Option<i64> {
         if *self.column_type(col)? == Type::TIMESTAMPTZ {
@@ -837,9 +831,8 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
 }
 
 /// Microseconds since midnight, truncating sub-microsecond nanos.
-#[expect(clippy::as_conversions)]
 fn naive_time_to_micros(t: chrono::NaiveTime) -> i64 {
-    t.num_seconds_from_midnight() as i64 * 1_000_000 + t.nanosecond() as i64 / 1_000
+    i64::from(t.num_seconds_from_midnight()) * 1_000_000 + i64::from(t.nanosecond()) / 1_000
 }
 
 fn build_array(
@@ -916,13 +909,7 @@ fn build_array(
                     .try_get::<_, Option<chrono::NaiveDate>>(col_idx)
                     .map_err(|e| unrepresentable_temporal(column, "DATE", e))?
                 {
-                    Some(d) => {
-                        #[expect(clippy::expect_used)]
-                        let epoch =
-                            chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
-                        #[expect(clippy::as_conversions)]
-                        b.append_value((d - epoch).num_days() as i32);
-                    }
+                    Some(d) => b.append_value(d.to_epoch_days()),
                     None => b.append_null(),
                 }
             }
@@ -973,15 +960,11 @@ fn build_array(
         DataType::FixedSizeBinary(16) => {
             let mut b = FixedSizeBinaryBuilder::with_capacity(rows.len(), 16);
             for row in rows {
-                match row
-                    .try_get::<_, Option<PgUuidBytes>>(col_idx)
-                    .or_code(&codes::SOURCE_QUERY_FAILED)?
-                {
+                match row.try_get::<_, Option<PgUuidBytes>>(col_idx).pg()? {
                     None => b.append_null(),
-                    #[expect(clippy::expect_used)]
                     Some(PgUuidBytes(bytes)) => b
                         .append_value(bytes)
-                        .expect("16 bytes always matches FixedSizeBinary(16)"),
+                        .or_code(&codes::INTERNAL_TYPE_BUILDER)?,
                 }
             }
             Ok(Arc::new(b.finish()))
@@ -1019,10 +1002,7 @@ fn build_pg_text_array(
         }
         Type::JSON | Type::JSONB => {
             for row in rows {
-                match row
-                    .try_get::<_, Option<PgJsonRawText<'_>>>(col_idx)
-                    .or_code(&codes::SOURCE_QUERY_FAILED)?
-                {
+                match row.try_get::<_, Option<PgJsonRawText<'_>>>(col_idx).pg()? {
                     None => b.append_null(),
                     Some(PgJsonRawText(text)) => {
                         value_within_ceiling(column, text.len(), max_value_bytes)?;
@@ -1039,10 +1019,7 @@ fn build_pg_text_array(
         }
         Type::UUID => {
             for row in rows {
-                match row
-                    .try_get::<_, Option<PgUuidBytes>>(col_idx)
-                    .or_code(&codes::SOURCE_QUERY_FAILED)?
-                {
+                match row.try_get::<_, Option<PgUuidBytes>>(col_idx).pg()? {
                     None => b.append_null(),
                     Some(PgUuidBytes(bytes)) => {
                         b.append_value(uuid::Uuid::from_bytes(bytes).to_string())
@@ -1276,17 +1253,12 @@ fn build_pg_list_array(
         DataType::Float32 => list_of!(f32, Float32Builder),
         DataType::Float64 => list_of!(f64, Float64Builder),
         DataType::Utf8 => build_pg_utf8_list(pg_type, col_idx, rows),
-        #[expect(clippy::as_conversions)]
-        #[expect(clippy::expect_used)]
         DataType::Date32 if seeded!("pg-temporal-uuid-bytea-array-refused", false, true) => {
             list_mapped!(
                 chrono::NaiveDate,
                 Date32Builder::new(),
                 b,
-                d => {
-                    let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
-                    b.append_value((d - epoch).num_days() as i32)
-                }
+                d => b.append_value(d.to_epoch_days())
             )
         }
         DataType::Time64(_) if seeded!("pg-temporal-uuid-bytea-array-refused", false, true) => {
@@ -1312,7 +1284,6 @@ fn build_pg_list_array(
                 ts => b.append_value(ts.and_utc().timestamp_micros())
             )
         }
-        #[expect(clippy::expect_used)]
         DataType::FixedSizeBinary(16)
             if seeded!("pg-temporal-uuid-bytea-array-refused", false, true) =>
         {
@@ -1320,7 +1291,7 @@ fn build_pg_list_array(
                 PgUuidBytes,
                 FixedSizeBinaryBuilder::new(16),
                 b,
-                u => b.append_value(u.0).expect("a uuid is 16 bytes")
+                u => b.append_value(u.0).or_code(&codes::INTERNAL_TYPE_BUILDER)?
             )
         }
         DataType::Binary if seeded!("pg-temporal-uuid-bytea-array-refused", false, true) => {
@@ -2371,7 +2342,7 @@ mod numeric_cell_tests {
     use crate::connect::postgres::connect_client;
     use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server};
     use crate::source::postgres::arrow_convert;
-    use arrow::array::{Array, Decimal128Array, Decimal256Array};
+    use arrow::array::{Array, Decimal128Array, Decimal256Array, StringArray};
     use postgres::Row;
 
     /// One `numeric` cell as the wire writes it: weight 0, `sign`, `scale` and the base-10000 `digits`.
@@ -2388,10 +2359,15 @@ mod numeric_cell_tests {
 
     /// The rows a server answers with these cells of one `numeric` column named `c`.
     fn rows_of(cells: Vec<Option<Vec<u8>>>) -> Vec<Row> {
+        rows_typed(1700, cells)
+    }
+
+    /// The rows a server answers with these cells of one column named `c` of the type `oid`.
+    fn rows_typed(oid: u32, cells: Vec<Option<Vec<u8>>>) -> Vec<Row> {
         let (url, _queries) = answering_server(Answer::Scripted(vec![Script {
             statement: "SELECT",
             params: vec![],
-            columns: vec![1700],
+            columns: vec![oid],
             rows: cells.into_iter().map(|c| vec![c]).collect(),
         }]));
         let mut client = connect_client(&url, None).unwrap();
@@ -2411,6 +2387,50 @@ mod numeric_cell_tests {
         let wide = wide.as_any().downcast_ref::<Decimal256Array>().unwrap();
         let wide: Vec<_> = wide.iter().map(|v| v.map(|v| v.as_i128())).collect();
         assert_eq!(wide, [Some(125), None, Some(-300)]);
+    }
+
+    /// A cell reads as its value, NULL as none, an integer at the declared width, and what the declared type cannot hold is refused naming the column.
+    #[test]
+    fn a_cell_reads_as_its_value_and_a_misfit_is_refused_naming_its_column() {
+        use crate::source::postgres::arrow_convert::{pg_cell, pg_int_cell};
+        let int4 = |n: i32| Some(n.to_be_bytes().to_vec());
+        let rows = rows_typed(23, vec![int4(7), None, int4(70_000)]);
+        assert_eq!(pg_cell::<i32>(&rows[0], 0, "int4").unwrap(), Some(7));
+        assert_eq!(pg_cell::<i32>(&rows[1], 0, "int4").unwrap(), None);
+        assert_eq!(pg_int_cell::<i16>(&rows[0], 0, "int2").unwrap(), Some(7));
+        assert_eq!(pg_int_cell::<i16>(&rows[1], 0, "int2").unwrap(), None);
+        let (mismatch, misfit) = (
+            "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH",
+            "RIVET_SOURCE_VALUE_UNREPRESENTABLE",
+        );
+        for (refused, code, exit) in [
+            (pg_cell::<bool>(&rows[0], 0, "bool").map(drop), mismatch, 1),
+            (pg_int_cell::<i16>(&rows[2], 0, "int2").map(drop), misfit, 5),
+        ] {
+            let err = refused.unwrap_err();
+            crate::error::assert_coded(&err, code, exit);
+            assert!(err.to_string().contains("column `c`"), "{err}");
+        }
+    }
+
+    /// A JSON, `numeric` or UUID cell read as text is the server's own spelling, and NULL stays NULL.
+    #[test]
+    fn a_cell_read_as_text_keeps_its_spelling_and_null_as_null() {
+        use postgres::types::Type;
+        for (pg_type, sent, text) in [
+            (Type::JSON, Some(b"{\"a\": 1}".to_vec()), "{\"a\": 1}"),
+            (Type::NUMERIC, cell(0, 2, &[1, 2500]), "1.25"),
+            (
+                Type::UUID,
+                Some(vec![0x11; 16]),
+                "11111111-1111-1111-1111-111111111111",
+            ),
+        ] {
+            let rows = rows_typed(pg_type.oid(), vec![sent, None]);
+            let read = arrow_convert::build_pg_text_array(&pg_type, 0, &rows, "c", None).unwrap();
+            let read = read.as_any().downcast_ref::<StringArray>().unwrap();
+            assert_eq!(read.iter().collect::<Vec<_>>(), [Some(text), None]);
+        }
     }
 
     #[test]

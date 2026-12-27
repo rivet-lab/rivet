@@ -293,23 +293,6 @@ def tcp_open(host: str, port: int, *, timeout: float = 3.0) -> bool:
         return False
 
 
-def http_up(url: str, *, timeout: float = 3.0) -> bool:
-    """Reachability, mirroring `curl -s -o /dev/null`: any HTTP response — 4xx
-    included — means the service is UP. An emulator answering `403` to an
-    unauthenticated probe is running; only a transport error means down."""
-    import urllib.error
-    import urllib.request
-
-    try:
-        with urllib.request.urlopen(url, timeout=timeout) as r:
-            r.read(0)
-        return True
-    except urllib.error.HTTPError:
-        return True
-    except (urllib.error.URLError, OSError):
-        return False
-
-
 # ── files ──────────────────────────────────────────────────────────────────────
 def atomic_write(path: Path, text: str) -> None:
     """Write via a temp file + rename, so a failure cannot leave a truncated

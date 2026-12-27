@@ -1,52 +1,18 @@
 //! Classification of an error for retry: transient or permanent, reconnect needed, extra delay.
 
-/// How an error may be retried.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RetryClass {
-    /// Fatal error: retrying will not help (auth failure, bad SQL, etc.).
-    Permanent,
-    /// Worth another attempt. Carries advice for the caller.
-    Transient {
-        /// If true, the existing source connection is suspect and the caller must open a fresh one before retrying.
-        needs_reconnect: bool,
-        /// Extra delay (ms) on top of the exponential backoff, for capacity and rate-limit errors.
-        extra_delay_ms: u64,
-    },
-}
-
-impl RetryClass {
-    pub fn is_transient(self) -> bool {
-        matches!(self, RetryClass::Transient { .. })
-    }
-
-    pub fn needs_reconnect(self) -> bool {
-        matches!(
-            self,
-            RetryClass::Transient {
-                needs_reconnect: true,
-                ..
-            }
-        )
-    }
-
-    pub fn extra_delay_ms(self) -> u64 {
-        match self {
-            RetryClass::Transient { extra_delay_ms, .. } => extra_delay_ms,
-            RetryClass::Permanent => 0,
-        }
-    }
-}
+use anyhow::Driver;
+pub use anyhow::RetryClass;
 
 pub const PERMANENT: RetryClass = RetryClass::Permanent;
 pub const TRANSIENT_RECONNECT: RetryClass = RetryClass::Transient {
     needs_reconnect: true,
     extra_delay_ms: 0,
 };
-const TRANSIENT_SAME_CONN: RetryClass = RetryClass::Transient {
+pub const TRANSIENT_SAME_CONN: RetryClass = RetryClass::Transient {
     needs_reconnect: false,
     extra_delay_ms: 0,
 };
-pub(crate) fn transient(needs_reconnect: bool, extra_delay_ms: u64) -> RetryClass {
+pub fn transient(needs_reconnect: bool, extra_delay_ms: u64) -> RetryClass {
     RetryClass::Transient {
         needs_reconnect,
         extra_delay_ms,
@@ -69,8 +35,14 @@ pub fn should_retry(a: Attempt<'_>) -> bool {
 }
 
 /// The retry class an `io::ErrorKind` proves; `None` when the kind names no known failure.
-pub(crate) fn classify_io_kind(kind: std::io::ErrorKind) -> Option<RetryClass> {
-    use std::io::ErrorKind::*;
+pub fn classify_io_kind(kind: std::io::ErrorKind) -> Option<RetryClass> {
+    use std::io::ErrorKind::{
+        AlreadyExists, BrokenPipe, ConnectionAborted, ConnectionRefused, ConnectionReset,
+        DirectoryNotEmpty, FileTooLarge, HostUnreachable, Interrupted, InvalidData,
+        InvalidFilename, InvalidInput, IsADirectory, NetworkDown, NetworkUnreachable,
+        NotADirectory, NotConnected, NotFound, PermissionDenied, ReadOnlyFilesystem, StorageFull,
+        TimedOut, UnexpectedEof, Unsupported, WouldBlock,
+    };
     #[expect(clippy::wildcard_enum_match_arm)]
     match kind {
         ConnectionReset | ConnectionAborted | ConnectionRefused | NotConnected | BrokenPipe
@@ -90,7 +62,7 @@ pub(crate) fn classify_io_kind(kind: std::io::ErrorKind) -> Option<RetryClass> {
 }
 
 /// A driver error that wraps the socket's `io::Error`: the kind decides, and a kind the table leaves open is a lost connection.
-fn classify_wire_io(err: &(dyn std::error::Error + 'static)) -> Option<RetryClass> {
+pub fn classify_wire_io(err: &(dyn std::error::Error + 'static)) -> Option<RetryClass> {
     err.source()
         .and_then(|source| source.downcast_ref::<std::io::Error>())
         .and_then(|io| {
@@ -102,32 +74,14 @@ fn classify_wire_io(err: &(dyn std::error::Error + 'static)) -> Option<RetryClas
         })
 }
 
-/// The `io::ErrorKind` one link of an error chain gives for its socket, as each driver keeps it.
-pub(crate) fn socket_kind(e: &(dyn std::error::Error + 'static)) -> Option<std::io::ErrorKind> {
-    use mysql::error::DriverError;
-    if let Some(io) = e.downcast_ref::<std::io::Error>() {
-        return Some(io.kind());
-    }
-    if let Some(tiberius::error::Error::Io { kind, .. }) = e.downcast_ref() {
-        return Some(*kind);
-    }
-    if let Some(mongo) = e.downcast_ref::<mongodb::error::Error>()
-        && let mongodb::error::ErrorKind::Io(io) = &*mongo.kind
-    {
-        return Some(io.kind());
-    }
-    let my = e.downcast_ref::<mysql::Error>()?;
-    if let mysql::Error::IoError(io) = my {
-        return Some(io.kind());
-    }
-    if let mysql::Error::DriverError(DriverError::CouldNotConnect(Some((_, _, kind)))) = my {
-        return Some(*kind);
-    }
-    matches!(
-        my,
-        mysql::Error::DriverError(DriverError::ConnectTimeout | DriverError::Timeout)
-    )
-    .then_some(std::io::ErrorKind::TimedOut)
+/// The `io::ErrorKind` one link of an error chain gives for its socket: std's own, or the one `driver` keeps.
+pub(crate) fn socket_kind(
+    driver: &Driver,
+    e: &(dyn std::error::Error + 'static),
+) -> Option<std::io::ErrorKind> {
+    e.downcast_ref::<std::io::Error>()
+        .map(std::io::Error::kind)
+        .or_else(|| (driver.socket)(e))
 }
 
 /// The class a typed marker on the error fixes: a deterministic wait is permanent, a failed connect follows its cause.
@@ -155,33 +109,25 @@ pub fn classify_error(err: &anyhow::Error) -> RetryClass {
     if let Some(class) = classify_marker(err) {
         return class;
     }
-    match err.chain().find_map(classify_link) {
+    let driver = crate::error::driver_of(err);
+    match err.chain().find_map(|e| classify_link(driver, e)) {
         Some(class) => class,
         None if seeded_words_say_retry!(err) => TRANSIENT_RECONNECT,
         None => PERMANENT,
     }
 }
 
-/// [`classify_error`] for a driver's error on its own, before it is wrapped.
-pub fn classify_driver(err: &(dyn std::error::Error + 'static)) -> RetryClass {
+/// [`classify_error`] for an error of `driver` on its own, before it is wrapped.
+pub fn classify_driver(driver: &Driver, err: &(dyn std::error::Error + 'static)) -> RetryClass {
     std::iter::successors(Some(err), |e| e.source())
-        .find_map(classify_link)
+        .find_map(|e| classify_link(driver, e))
         .unwrap_or(PERMANENT)
 }
 
-/// The class one link of an error chain fixes by its type; `None` for a link that is no driver's, store's or socket's error.
-fn classify_link(e: &(dyn std::error::Error + 'static)) -> Option<RetryClass> {
-    if let Some(pg) = e.downcast_ref::<postgres::Error>() {
-        return classify_pg_error(pg);
-    }
-    if let Some(my) = e.downcast_ref::<mysql::Error>() {
-        return classify_mysql_error(my);
-    }
-    if let Some(ms) = e.downcast_ref::<tiberius::error::Error>() {
-        return classify_mssql_error(ms);
-    }
-    if let Some(mongo) = e.downcast_ref::<mongodb::error::Error>() {
-        return classify_mongo_error(mongo);
+/// The class one link of an error chain fixes by its type, as `driver` or the store, HTTP and socket types tell it; `None` for any other link.
+fn classify_link(driver: &Driver, e: &(dyn std::error::Error + 'static)) -> Option<RetryClass> {
+    if let Some(class) = (driver.retry)(e) {
+        return Some(class);
     }
     if let Some(store) = opendal_error(e) {
         return seeded!(
@@ -199,19 +145,8 @@ fn classify_link(e: &(dyn std::error::Error + 'static)) -> Option<RetryClass> {
         .and_then(|io| classify_io_kind(io.kind()))
 }
 
-/// The class of a PostgreSQL driver error: the server's SQLSTATE, else the state of its connection.
-fn classify_pg_error(pg: &postgres::Error) -> Option<RetryClass> {
-    if let Some(db) = pg.as_db_error() {
-        return Some(classify_pg_sqlstate(db.code()));
-    }
-    if pg.is_closed() {
-        return Some(TRANSIENT_RECONNECT);
-    }
-    classify_wire_io(pg)
-}
-
 /// The verdict of a server number no arm names: final, or none in a seeded build that reads the words of such an error.
-fn final_number() -> Option<RetryClass> {
+pub fn final_number() -> Option<RetryClass> {
     seeded!(
         "stop-class-number",
         None,
@@ -221,42 +156,6 @@ fn final_number() -> Option<RetryClass> {
             seeded!("retry-resolver-phrase-in-text-arm", None, Some(PERMANENT))
         )
     )
-}
-
-/// The class of a SQL Server error number: a deadlock victim (1205), a lock request (1222) and a wait for query memory (8645) that timed out clear on their own; any other number is final.
-fn mssql_number_class(code: u32) -> Option<RetryClass> {
-    match code {
-        1205 | 1222 | 8645 => Some(TRANSIENT_SAME_CONN),
-        _ => final_number(),
-    }
-}
-
-/// The class of a SQL Server driver error: the server's own number, else the kind of the socket's error, where an unknown kind is a lost connection.
-fn classify_mssql_error(err: &tiberius::error::Error) -> Option<RetryClass> {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match err {
-        tiberius::error::Error::Server(token) => mssql_number_class(token.code()),
-        tiberius::error::Error::Io { kind, .. } => seeded!(
-            "connection-cut-mid-row-not-retried",
-            None,
-            classify_io_kind(*kind).or(Some(TRANSIENT_RECONNECT))
-        ),
-        _ => None,
-    }
-}
-
-/// The class of an Oracle number: a lost or killed session reconnects, a session or process cap waits, a lock or resource wait that timed out and a deadlock clear on their own; any other number is final.
-#[cfg(feature = "oracle")]
-pub fn oracle_number_class(code: usize) -> RetryClass {
-    match code {
-        28 | 3113 | 3114 | 3135 | 12170 | 12535 | 12537 | 12541 | 12606 | 12608 | 12609 => {
-            TRANSIENT_RECONNECT
-        }
-        18 | 20 | 2391 | 12516 | 12519 | 12520 => transient(true, 15_000),
-        51 | 54 | 2049 | 30006 => TRANSIENT_SAME_CONN,
-        60 => transient(false, 1_000),
-        _ => seeded!("stop-class-number", TRANSIENT_RECONNECT, PERMANENT),
-    }
 }
 
 /// The opendal error one link of an error chain is, or the one an `io::Error` from opendal's std writer wraps.
@@ -317,157 +216,18 @@ fn classify_opendal(e: &opendal::Error) -> RetryClass {
     }
 }
 
-/// Classify a Postgres SQLSTATE code (<https://www.postgresql.org/docs/current/errcodes-appendix.html>).
-fn classify_pg_sqlstate(code: &postgres::error::SqlState) -> RetryClass {
-    use postgres::error::SqlState;
-
-    // Class 08: connection exception
-    if code.code().starts_with("08") {
-        return TRANSIENT_RECONNECT;
-    }
-
-    if *code == SqlState::ADMIN_SHUTDOWN
-        || *code == SqlState::CRASH_SHUTDOWN
-        || *code == SqlState::CANNOT_CONNECT_NOW
-    {
-        return transient(true, 15_000);
-    }
-
-    if *code == SqlState::TOO_MANY_CONNECTIONS {
-        return transient(true, 15_000);
-    }
-
-    if *code == SqlState::T_R_SERIALIZATION_FAILURE {
-        return transient(false, 1_000);
-    }
-    if *code == SqlState::T_R_DEADLOCK_DETECTED {
-        return transient(false, 1_000);
-    }
-
-    if *code == SqlState::LOCK_NOT_AVAILABLE {
-        return TRANSIENT_SAME_CONN;
-    }
-
-    if *code == SqlState::QUERY_CANCELED {
-        return PERMANENT;
-    }
-
-    // Class 53: insufficient resources
-    if code.code().starts_with("53") {
-        return transient(false, 5_000);
-    }
-
-    // Class 28: invalid authorization
-    if code.code().starts_with("28") {
-        return PERMANENT;
-    }
-
-    // Class 42: syntax error or access rule violation
-    if code.code().starts_with("42") {
-        return PERMANENT;
-    }
-
-    PERMANENT
-}
-
 /// Is `err` the source refusing to convert a value to a column's type, by the server's own code or what a coded stop kept of it?
 pub fn is_value_conversion(err: &anyhow::Error) -> bool {
-    err.chain().any(refuses_a_value)
+    let driver = crate::error::driver_of(err);
+    err.chain().any(|e| refuses_a_value(driver, e))
 }
 
 /// Whether one link of an error chain is a server's refusal to convert a value.
-fn refuses_a_value(e: &(dyn std::error::Error + 'static)) -> bool {
-    use postgres::error::SqlState;
-    if let Some(coded) = e.downcast_ref::<crate::error::CodedError>() {
-        return coded.refuses_value();
-    }
-    if let Some(pg) = e.downcast_ref::<postgres::Error>() {
-        return pg.code().is_some_and(|code| {
-            [
-                SqlState::INVALID_TEXT_REPRESENTATION,
-                SqlState::INVALID_DATETIME_FORMAT,
-                SqlState::DATETIME_FIELD_OVERFLOW,
-                SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
-            ]
-            .contains(code)
-        });
-    }
-    e.downcast_ref::<tiberius::error::Error>()
-        .and_then(tiberius::error::Error::code)
-        .is_some_and(mssql_refuses_a_value)
-}
-
-/// Whether a SQL Server number refuses a value: 8114 (data type), 245 (value), 241 (date or time), 8115 (overflow).
-fn mssql_refuses_a_value(code: u32) -> bool {
-    matches!(code, 241 | 245 | 8114 | 8115)
-}
-
-/// Whether an Oracle number refuses a value: ORA-01722 (number), ORA-01858 and ORA-01861 (date format), ORA-01841 (year).
-#[cfg(feature = "oracle")]
-pub fn oracle_refuses_a_value(code: usize) -> bool {
-    matches!(code, 1722 | 1841 | 1858 | 1861)
-}
-
-/// Classify a MySQL error by numeric code (<https://dev.mysql.com/doc/mysql-errors/8.0/en/server-error-reference.html>), else by the state of its connection.
-fn classify_mysql_error(err: &mysql::Error) -> Option<RetryClass> {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match err {
-        mysql::Error::MySqlError(me) => match me.code {
-            // ER_LOCK_DEADLOCK
-            1213 => Some(transient(false, 1_000)),
-            // ER_LOCK_WAIT_TIMEOUT
-            1205 => Some(TRANSIENT_SAME_CONN),
-            // ER_CON_COUNT_ERROR, ER_SERVER_SHUTDOWN
-            1040 | 1053 => Some(transient(true, 15_000)),
-            // ER_NET_READ_ERROR .. ER_NET_WRITE_INTERRUPTED, ER_CLIENT_INTERACTION_TIMEOUT
-            1158..=1161 | 4031 => Some(TRANSIENT_RECONNECT),
-            _ => final_number(),
-        },
-        mysql::Error::IoError(_) => Some(TRANSIENT_RECONNECT),
-        mysql::Error::CodecError(codec) => classify_wire_io(codec),
-        mysql::Error::DriverError(_) => {
-            socket_kind(err).map(|kind| classify_io_kind(kind).unwrap_or(TRANSIENT_RECONNECT))
-        }
-        _ => None,
-    }
-}
-
-/// Classify a MongoDB driver error by its kind and the retryable-read command codes of the MongoDB spec.
-fn classify_mongo_error(err: &mongodb::error::Error) -> Option<RetryClass> {
-    use mongodb::error::ErrorKind;
-    const RETRYABLE_READ_CODES: &[i32] = &[
-        6,     // HostUnreachable
-        7,     // HostNotFound
-        89,    // NetworkTimeout
-        91,    // ShutdownInProgress
-        134,   // ReadConcernMajorityNotAvailableYet
-        189,   // PrimarySteppedDown
-        262,   // ExceededTimeLimit
-        9001,  // SocketException
-        10107, // NotWritablePrimary
-        11600, // InterruptedAtShutdown
-        11602, // InterruptedDueToReplStateChange
-        13435, // NotPrimaryNoSecondaryOk
-        13436, // NotPrimaryOrSecondary
-    ];
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match &*err.kind {
-        ErrorKind::Io(_) | ErrorKind::DnsResolve { .. } => Some(TRANSIENT_RECONNECT),
-        ErrorKind::ServerSelection { .. } => Some(TRANSIENT_RECONNECT),
-        ErrorKind::ConnectionPoolCleared { .. } => Some(TRANSIENT_RECONNECT),
-        ErrorKind::InvalidResponse { .. } => seeded!(
-            "connection-cut-mid-row-not-retried",
-            None,
-            Some(TRANSIENT_RECONNECT)
-        ),
-        ErrorKind::Command(ce) if RETRYABLE_READ_CODES.contains(&ce.code) => {
-            Some(TRANSIENT_RECONNECT)
-        }
-        // LockTimeout
-        ErrorKind::Command(ce) if ce.code == 24 => Some(TRANSIENT_SAME_CONN),
-        ErrorKind::Authentication { .. } => Some(PERMANENT),
-        _ => None,
-    }
+fn refuses_a_value(driver: &Driver, e: &(dyn std::error::Error + 'static)) -> bool {
+    e.downcast_ref::<crate::error::CodedError>().map_or_else(
+        || (driver.refuses_value)(e),
+        crate::error::CodedError::refuses_value,
+    )
 }
 
 /// Is this error worth another attempt at all?
@@ -714,126 +474,6 @@ mod tests {
         assert_eq!(classify_error(&fixed), PERMANENT);
     }
 
-    /// A SQL Server error is classed by the server's number or the socket's kind; a socket kind std does not name is a lost connection.
-    #[test]
-    fn a_sql_server_driver_error_is_classed_by_its_type() {
-        use std::io::ErrorKind as K;
-        use tiberius::error::Error as E;
-        let io = |kind| E::Io {
-            kind,
-            message: "x".to_string(),
-        };
-        for kind in [
-            K::ConnectionReset,
-            K::UnexpectedEof,
-            K::BrokenPipe,
-            K::Other,
-        ] {
-            let err = anyhow::Error::uncoded(io(kind));
-            assert_eq!(classify_error(&err), TRANSIENT_RECONNECT, "{kind:?}");
-            assert_eq!(classify_driver(&io(kind)), TRANSIENT_RECONNECT, "{kind:?}");
-        }
-        for refused in [
-            io(K::InvalidData),
-            E::Tls("connection reset".to_string()),
-            E::Protocol("timed out".into()),
-            E::Conversion("deadlock".into()),
-        ] {
-            assert_eq!(classify_driver(&refused), PERMANENT, "{refused}");
-        }
-    }
-
-    /// Each SQL Server number maps to its class by number, and one the table does not list is final.
-    #[test]
-    fn each_mssql_number_maps_to_its_class() {
-        for code in [1205, 1222, 8645] {
-            let class = mssql_number_class(code);
-            assert_eq!(class, Some(TRANSIENT_SAME_CONN), "{code}");
-        }
-        for code in [
-            0, 1, 102, 156, 206, 207, 208, 229, 230, 231, 1204, 1223, 4060, 18456,
-        ] {
-            assert_eq!(mssql_number_class(code), Some(PERMANENT), "{code}");
-        }
-    }
-
-    /// A PostgreSQL driver error is told by the server's SQLSTATE, and one without it by its closed connection.
-    #[test]
-    fn a_pg_driver_error_is_told_by_its_sqlstate_or_its_closed_connection() {
-        use crate::test_stub::pg_wire::{Answer, answering_server, recording_server};
-        let met = |url: String, reads: usize| {
-            let mut client = postgres::Client::connect(&url, postgres::NoTls).expect("connected");
-            let mut last = None;
-            for _ in 0..reads {
-                last = client.query("SELECT 1", &[]).err();
-            }
-            classify_error(&anyhow::Error::uncoded(last.expect("the read fails")))
-        };
-        let (deadlock, _queries) = answering_server(Answer::Error("40P01"));
-        assert_eq!(met(deadlock, 1), transient(false, 1_000));
-        let (gone, _queries) = recording_server();
-        assert_eq!(met(gone, 2), TRANSIENT_RECONNECT);
-    }
-
-    /// A MongoDB lock wait that timed out keeps the connection; another command number is final.
-    #[test]
-    fn a_mongo_lock_timeout_waits_on_the_same_connection() {
-        let met = |code: i32| {
-            let refused = serde_json::from_value(serde_json::json!({ "code": code }));
-            let refused = mongodb::error::ErrorKind::Command(refused.expect("a command error"));
-            classify_error(&anyhow::Error::uncoded(mongodb::error::Error::from(
-                refused,
-            )))
-        };
-        assert_eq!(met(24), TRANSIENT_SAME_CONN);
-        assert_eq!(met(26), PERMANENT);
-    }
-
-    /// Each Oracle number maps to its class by number, and one the table does not list is final.
-    #[cfg(feature = "oracle")]
-    #[test]
-    fn each_oracle_number_maps_to_its_class() {
-        for code in [
-            28, 3113, 3114, 3135, 12170, 12535, 12537, 12541, 12606, 12608, 12609,
-        ] {
-            assert_eq!(oracle_number_class(code), TRANSIENT_RECONNECT, "{code}");
-        }
-        for code in [18, 20, 2391, 12516, 12519, 12520] {
-            assert_eq!(oracle_number_class(code), transient(true, 15_000), "{code}");
-        }
-        for code in [51, 54, 2049, 30006] {
-            assert_eq!(oracle_number_class(code), TRANSIENT_SAME_CONN, "{code}");
-        }
-        assert_eq!(oracle_number_class(60), transient(false, 1_000));
-        for code in [
-            0, 1, 900, 903, 904, 923, 933, 936, 942, 943, 1013, 1017, 1031, 1555, 12514,
-        ] {
-            assert_eq!(oracle_number_class(code), PERMANENT, "{code}");
-        }
-    }
-
-    /// A MySQL connect that found no server is classed by the socket's kind the driver kept.
-    #[test]
-    fn a_mysql_dial_failure_is_classed_by_the_kind_the_driver_kept() {
-        use mysql::error::DriverError as D;
-        use std::io::ErrorKind as K;
-        let class = |e| classify_error(&anyhow::Error::uncoded(mysql::Error::DriverError(e)));
-        let dial = |kind| D::CouldNotConnect(Some(("db:3306".into(), "x".into(), kind)));
-        for kind in [K::ConnectionRefused, K::TimedOut, K::Other] {
-            assert_eq!(class(dial(kind)), TRANSIENT_RECONNECT, "{kind:?}");
-        }
-        assert_eq!(class(D::ConnectTimeout), TRANSIENT_RECONNECT);
-        assert_eq!(class(D::Timeout), TRANSIENT_RECONNECT);
-        for refused in [
-            dial(K::InvalidInput),
-            D::CouldNotConnect(None),
-            D::TlsNotSupported,
-            D::PacketOutOfSync,
-        ] {
-            assert_eq!(class(refused), PERMANENT);
-        }
-    }
-
     /// A HTTP request that ran out of its time is retried on the same connection, by the client's own verdict.
     #[test]
     fn a_http_request_past_its_time_is_transient_by_the_clients_verdict() {
@@ -853,15 +493,9 @@ mod tests {
         );
     }
 
-    /// A value-conversion refusal is recognised by the server's number, and a stop built over it still tells.
+    /// A stop built over a value-conversion refusal still tells it, and a text that quotes the number tells nothing.
     #[test]
-    fn a_value_conversion_is_recognised_by_its_number() {
-        for code in [241, 245, 8114, 8115] {
-            assert!(mssql_refuses_a_value(code), "{code}");
-        }
-        for code in [208, 242, 8113, 82450] {
-            assert!(!mssql_refuses_a_value(code), "{code}");
-        }
+    fn a_stop_keeps_the_value_refusal_of_its_cause() {
         let code = crate::error::codes::SOURCE_QUERY_FAILED;
         let kept = crate::error::CodedError::new(code, "x").refusing_value(true);
         let kept = anyhow::Error::new(kept);
@@ -871,18 +505,6 @@ mod tests {
         assert!(!is_value_conversion(&test_anyhow!(
             "(code: 8114, state: 5) ORA-01722: invalid number"
         )));
-    }
-
-    /// Each Oracle number that refuses a value is told, and its neighbours are not.
-    #[cfg(feature = "oracle")]
-    #[test]
-    fn an_oracle_value_conversion_is_recognised_by_its_number() {
-        for code in [1722, 1841, 1858, 1861] {
-            assert!(oracle_refuses_a_value(code), "{code}");
-        }
-        for code in [942, 1721, 1840, 1860] {
-            assert!(!oracle_refuses_a_value(code), "{code}");
-        }
     }
 
     /// A connect retry needs both budget left and a recoverable error.
@@ -933,41 +555,6 @@ mod tests {
     }
 
     use super::*;
-
-    /// 55P03 lock_timeout and 40P01 deadlock are transient, 57014 statement_timeout is permanent.
-    #[test]
-    fn pg_sqlstate_lock_timeout_transient_but_statement_timeout_permanent() {
-        use postgres::error::SqlState;
-        assert_eq!(
-            classify_pg_sqlstate(&SqlState::LOCK_NOT_AVAILABLE),
-            TRANSIENT_SAME_CONN,
-            "PG 55P03 lock_timeout must stay retryable"
-        );
-        assert_eq!(
-            classify_pg_sqlstate(&SqlState::QUERY_CANCELED),
-            PERMANENT,
-            "PG 57014 statement_timeout must not be retried"
-        );
-        assert!(
-            classify_pg_sqlstate(&SqlState::T_R_DEADLOCK_DETECTED).is_transient(),
-            "PG 40P01 deadlock must stay retryable"
-        );
-    }
-
-    /// MySQL ER_QUERY_TIMEOUT (3024) is permanent by its code, whatever its message says.
-    #[test]
-    fn test_mysql_query_timeout_code_3024_is_permanent() {
-        let err = mysql::Error::MySqlError(mysql::error::MySqlError {
-            state: "HY000".to_string(),
-            message: "Query interrupted: timed out".to_string(),
-            code: 3024,
-        });
-        let c = classify_error(&anyhow::Error::uncoded(err));
-        assert_eq!(
-            c, PERMANENT,
-            "MySQL ER_QUERY_TIMEOUT (3024) is a deterministic duration timeout — must be permanent regardless of message wording"
-        );
-    }
 
     /// The typed [`StatementDurationTimeout`] marker is permanent through anyhow context, before any text scan.
     #[test]
@@ -1029,129 +616,6 @@ mod tests {
         assert!(!classify_error(&err).is_transient());
     }
 
-    /// Each server-shutdown SQLSTATE reconnects after the long delay, on its own.
-    #[test]
-    fn each_pg_shutdown_sqlstate_reconnects_after_a_delay() {
-        use postgres::error::SqlState;
-        for code in [
-            SqlState::ADMIN_SHUTDOWN,
-            SqlState::CRASH_SHUTDOWN,
-            SqlState::CANNOT_CONNECT_NOW,
-        ] {
-            assert_eq!(
-                classify_pg_sqlstate(&code),
-                transient(true, 15_000),
-                "{code:?}"
-            );
-        }
-    }
-
-    /// Each MySQL server code maps to its class by code, whatever the message says.
-    #[test]
-    fn each_mysql_code_maps_to_its_class() {
-        let class = |code: u16| {
-            classify_mysql_error(&mysql::Error::MySqlError(mysql::error::MySqlError {
-                state: "HY000".to_string(),
-                message: "x".to_string(),
-                code,
-            }))
-        };
-        assert_eq!(class(1213), Some(transient(false, 1_000)));
-        assert_eq!(class(1205), Some(TRANSIENT_SAME_CONN));
-        for code in [1040, 1053] {
-            assert_eq!(class(code), Some(transient(true, 15_000)), "{code}");
-        }
-        for code in [
-            1045, 1044, 1049, 1146, 1064, 3024, 1051, 1052, 1054, 1142, 1143,
-        ] {
-            assert_eq!(class(code), Some(PERMANENT), "{code}");
-        }
-        for code in [1158, 1159, 1160, 1161, 4031] {
-            assert_eq!(class(code), Some(TRANSIENT_RECONNECT), "{code}");
-        }
-        for code in [1157, 1162, 9999] {
-            assert_eq!(class(code), Some(PERMANENT), "{code}");
-        }
-    }
-
-    /// A permanent MySQL number exits 1 whatever transient word the object it quotes holds.
-    #[test]
-    fn a_permanent_mysql_number_exits_1_whatever_the_name_it_quotes_holds() {
-        for (code, message) in [
-            (1054, "Unknown column 'login_timeout' in 'field list'"),
-            (1054, "Unknown column 'dns_cache' in 'field list'"),
-            (1051, "Unknown table 'login_timeouts'"),
-            (1052, "Column 'deadlock_flag' in field list is ambiguous"),
-            (
-                1142,
-                "SELECT command denied to user 'dns_user'@'h' for table 'login_timeouts'",
-            ),
-            (
-                1143,
-                "SELECT command denied to user 'u'@'h' for column 'deadlock_flag' in table 't'",
-            ),
-        ] {
-            let inner =
-                anyhow::Error::uncoded(mysql::Error::MySqlError(mysql::error::MySqlError {
-                    state: "42S22".to_string(),
-                    message: message.to_string(),
-                    code,
-                }));
-            let out = crate::error::recoded(
-                &inner,
-                crate::error::codes::SOURCE_QUERY_FAILED,
-                "export 'o': the read stopped",
-            );
-            assert_eq!(
-                crate::error::classify_exit(&out),
-                1,
-                "mysql {code}: {out:#}"
-            );
-        }
-    }
-
-    /// A MySQL number rivet does not type is decided exactly as before.
-    #[test]
-    fn a_mysql_number_that_is_not_typed_is_decided_as_before() {
-        for (code, message, exit) in [
-            (1062, "Duplicate entry 'a' for key 'k'", 1),
-            (1062, "Duplicate entry 'dns_cache' for key 'k'", 1),
-            (1213, "Deadlock found when trying to get lock", 2),
-            (1053, "Server shutdown in progress", 2),
-        ] {
-            let inner =
-                anyhow::Error::uncoded(mysql::Error::MySqlError(mysql::error::MySqlError {
-                    state: "HY000".to_string(),
-                    message: message.to_string(),
-                    code,
-                }));
-            let out = crate::error::recoded(
-                &inner,
-                crate::error::codes::SOURCE_QUERY_FAILED,
-                "export 'o': the read stopped",
-            );
-            assert_eq!(
-                crate::error::classify_exit(&out),
-                exit,
-                "mysql {code}: {message}"
-            );
-        }
-    }
-
-    /// Only 57014 is the duration cancel; a resource SQLSTATE past it keeps its own class.
-    #[test]
-    fn only_query_canceled_is_permanent_among_late_pg_states() {
-        use postgres::error::SqlState;
-        assert_eq!(classify_pg_sqlstate(&SqlState::QUERY_CANCELED), PERMANENT);
-        assert_eq!(
-            classify_pg_sqlstate(&SqlState::DISK_FULL),
-            transient(false, 5_000)
-        );
-        for code in [SqlState::CONNECTION_EXCEPTION, SqlState::CONNECTION_FAILURE] {
-            assert_eq!(classify_pg_sqlstate(&code), TRANSIENT_RECONNECT, "{code:?}");
-        }
-    }
-
     /// A store's final answer is classified by opendal's verdict, not by words in its header dump: Azurite's 404 carries `keep-alive: timeout=5`.
     #[test]
     fn an_object_store_answer_is_classified_by_opendal_s_verdict_not_its_text() {
@@ -1182,54 +646,6 @@ mod tests {
         assert_eq!(classify_error(&blip), transient(false, 500));
     }
 
-    /// A connection lost while a packet is half read is retried; every other codec error keeps its class.
-    #[test]
-    fn mysql_codec_errors_keep_their_class_except_a_connection_lost_mid_packet() {
-        use mysql_common::proto::codec::error::PacketCodecError;
-        use std::io::{Error as E, ErrorKind as K};
-        let full = |e: mysql::Error| classify_error(&anyhow::Error::uncoded(e));
-        let codec = mysql::Error::CodecError;
-        let cut = E::other("bytes remaining on stream");
-        assert_eq!(full(codec(PacketCodecError::Io(cut))), TRANSIENT_RECONNECT);
-        assert_eq!(
-            full(codec(PacketCodecError::Io(E::from(K::ConnectionReset)))),
-            TRANSIENT_RECONNECT
-        );
-        for kept in [
-            codec(PacketCodecError::Io(E::from(K::InvalidData))),
-            codec(PacketCodecError::PacketTooLarge),
-            codec(PacketCodecError::PacketsOutOfSync),
-            codec(PacketCodecError::BadCompressedPacketHeader),
-        ] {
-            assert_eq!(full(kept), PERMANENT);
-        }
-        for io in [K::ConnectionReset, K::InvalidData] {
-            assert_eq!(
-                full(mysql::Error::IoError(E::from(io))),
-                TRANSIENT_RECONNECT
-            );
-        }
-    }
-
-    /// The error the driver builds from a reply cut inside its document is retried on a fresh connection; a document that does not decode is not.
-    #[test]
-    fn a_mongo_reply_cut_inside_its_document_is_retried_and_an_undecodable_one_is_not() {
-        use mongodb::bson::{RawDocument, doc, from_document};
-        let whole = mongodb::bson::to_vec(&doc! { "ok": 1.0 }).unwrap();
-        let cut = RawDocument::from_bytes(&whole[..whole.len() - 2]).unwrap_err();
-        let cut = mongodb::error::Error::from(cut);
-        assert_eq!(
-            classify_error(&anyhow::Error::uncoded(cut)),
-            TRANSIENT_RECONNECT
-        );
-        let undecodable = from_document::<Vec<i32>>(doc! { "a": 1 }).unwrap_err();
-        let undecodable = mongodb::error::Error::from(undecodable);
-        assert_eq!(
-            classify_error(&anyhow::Error::uncoded(undecodable)),
-            PERMANENT
-        );
-    }
-
     /// Each typed marker alone is permanent, so no operand of the marker chain can be dropped.
     #[test]
     fn each_typed_permanent_marker_alone_is_permanent_through_the_marker_seam() {
@@ -1242,5 +658,39 @@ mod tests {
             assert_eq!(classify_marker(marker), Some(PERMANENT), "{marker:#}");
         }
         assert_eq!(classify_marker(&test_anyhow!("plain")), None);
+    }
+
+    /// What a driver says of its own link is read through every wrapper, and an error of no driver is not asked.
+    #[test]
+    fn a_link_is_read_by_the_driver_that_raised_it() {
+        use crate::error::{AbsentObject, absent_object, codes, recoded};
+        static LOUD: Driver = Driver {
+            retry: |e| e.is::<std::fmt::Error>().then_some(TRANSIENT_SAME_CONN),
+            socket: |e| {
+                e.is::<std::fmt::Error>()
+                    .then_some(std::io::ErrorKind::TimedOut)
+            },
+            absent: |e| e.is::<std::fmt::Error>().then_some(AbsentObject::Database),
+            refuses_value: |e| e.is::<std::fmt::Error>(),
+        };
+        let raised = || anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &LOUD, std::fmt::Error);
+        let stop = recoded(&raised(), codes::RUN_UNITS_FAILED, "page 3");
+        for err in [raised(), raised().context("export 'o'"), stop] {
+            assert_eq!(classify_error(&err), TRANSIENT_SAME_CONN, "{err:#}");
+            assert_eq!(absent_object(&err), Some(AbsentObject::Database), "{err:#}");
+            assert!(is_value_conversion(&err), "{err:#}");
+        }
+        assert_eq!(
+            classify_driver(&LOUD, &std::fmt::Error),
+            TRANSIENT_SAME_CONN
+        );
+        assert_eq!(
+            socket_kind(&LOUD, &std::fmt::Error),
+            Some(std::io::ErrorKind::TimedOut)
+        );
+        let unread = anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, std::fmt::Error);
+        assert_eq!(classify_error(&unread), PERMANENT);
+        assert_eq!(absent_object(&unread), None);
+        assert!(!is_value_conversion(&unread));
     }
 }

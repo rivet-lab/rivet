@@ -515,7 +515,7 @@ fn clip_to_first_fn_body(raw: &str) -> &str {
             b'}' => {
                 depth -= usize::from(depth > 0);
                 if depth == 0 {
-                    return &raw[..i + 1];
+                    return &raw[..=i];
                 }
             }
             b'"' => {

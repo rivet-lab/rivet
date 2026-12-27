@@ -1,13 +1,15 @@
 //! The publication a `pgoutput` slot is read through: created and extended by rivet when it may, otherwise named in a refusal.
 
+use crate::config::dial::postgres::{POSTGRES, Pg as _};
 use crate::error::codes;
-use anyhow::{Context, OrCode as _};
+use anyhow::Context;
 use postgres::Client;
 use postgres::error::SqlState;
 
 use crate::error::Result;
 use crate::source::postgres::cdc::{OldImage, PgChangeStream, no_old_key_cause};
 use crate::source::postgres::pgoutput_stream::SlotRef;
+use crate::source::postgres::table_names::TableNames;
 
 /// One captured table as the catalog spells it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,7 +184,7 @@ impl Mark {
 pub(crate) fn server_version_num(client: &mut Client) -> Result<i32> {
     let v: String = client
         .query_one("SELECT current_setting('server_version_num')", &[])
-        .or_code(&codes::SOURCE_QUERY_FAILED)?
+        .pg()?
         .get(0);
     Ok(v.parse().unwrap_or(0))
 }
@@ -207,7 +209,7 @@ fn observe(client: &mut Client, name: &str) -> Result<Option<ObservedPublication
             ),
             &[&name],
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?
+        .pg()?
     else {
         return Ok(None);
     };
@@ -238,7 +240,7 @@ fn observe(client: &mut Client, name: &str) -> Result<Option<ObservedPublication
               WHERE p.pubname = $1"
         ),
         &[&name],
-    ).or_code(&codes::SOURCE_QUERY_FAILED)?;
+    ).pg()?;
     Ok(Some(ObservedPublication {
         every_operation: head.get(0),
         generated: head.get(2),
@@ -259,10 +261,14 @@ fn observe(client: &mut Client, name: &str) -> Result<Option<ObservedPublication
 }
 
 /// Resolve configured table names to the catalog's spelling.
-fn resolve_tables(client: &mut Client, tables: &[String]) -> Result<Vec<PubTable>> {
+fn resolve_tables(
+    client: &mut Client,
+    tables: &[String],
+    names: &mut TableNames,
+) -> Result<Vec<PubTable>> {
     let mut out: Vec<PubTable> = Vec::new();
     for cfg in tables {
-        let Some((schema, table)) = PgChangeStream::elect_relation(client, cfg, false)? else {
+        let Some((schema, table)) = names.of(client, cfg)?.elected.clone() else {
             crate::rivet_bail!(
                 crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED,
                 "pg cdc: configured table '{cfg}' names no table of this database, so the publication cannot name it. \
@@ -278,8 +284,12 @@ fn resolve_tables(client: &mut Client, tables: &[String]) -> Result<Vec<PubTable
 }
 
 /// The captured tables as quoted SQL names.
-pub(crate) fn quoted_tables(client: &mut Client, tables: &[String]) -> Result<Vec<String>> {
-    let resolved = resolve_tables(client, tables)?;
+pub(crate) fn quoted_tables(
+    client: &mut Client,
+    tables: &[String],
+    names: &mut TableNames,
+) -> Result<Vec<String>> {
+    let resolved = resolve_tables(client, tables, names)?;
     Ok(resolved.iter().map(PubTable::quoted).collect())
 }
 
@@ -287,8 +297,9 @@ pub(crate) fn quoted_tables(client: &mut Client, tables: &[String]) -> Result<Ve
 pub(crate) fn unpublishable(
     client: &mut Client,
     tables: &[String],
+    names: &mut TableNames,
 ) -> Result<Option<&'static str>> {
-    let desired = resolve_tables(client, tables)?;
+    let desired = resolve_tables(client, tables, names)?;
     let quoted: Vec<String> = desired.iter().map(PubTable::quoted).collect();
     let view: bool = client
         .query_one(
@@ -296,7 +307,7 @@ pub(crate) fn unpublishable(
                JOIN pg_class c ON c.oid = to_regclass(t.name) WHERE c.relkind = 'm')",
             &[&quoted],
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?
+        .pg()?
         .get(0);
     if view {
         return Ok(Some(
@@ -313,18 +324,25 @@ pub(crate) fn unpublishable(
 
 /// The stored generated columns of `tables`, as `schema.table.column`.
 fn stored_generated(client: &mut Client, tables: &[PubTable]) -> Result<Vec<String>> {
+    let mut named = Vec::new();
     let quoted: Vec<String> = tables.iter().map(PubTable::quoted).collect();
     let rows = client
         .query(
-            "SELECT n.nspname || '.' || c.relname || '.' || a.attname \
-           FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \
-           JOIN pg_namespace n ON n.oid = c.relnamespace \
-          WHERE c.oid IN (SELECT to_regclass(t) FROM unnest($1::pg_catalog.text[]) AS t) \
-            AND a.attgenerated = 's' AND NOT a.attisdropped ORDER BY 1",
+            "SELECT t.name, a.attname::pg_catalog.text \
+               FROM unnest($1::pg_catalog.text[]) AS t(name) \
+               CROSS JOIN LATERAL (SELECT attname FROM pg_attribute \
+                                    WHERE attrelid = to_regclass(t.name) AND attnum > 0 \
+                                      AND attgenerated = 's' AND NOT attisdropped OFFSET 0) a",
             &[&quoted],
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
-    let named = rows.iter().map(|r| r.get(0)).collect();
+        .pg()?;
+    for row in &rows {
+        let (of, column): (String, String) = (row.get(0), row.get(1));
+        for (table, _) in tables.iter().zip(&quoted).filter(|(_, q)| **q == of) {
+            named.push(format!("{}.{}.{column}", table.schema, table.table));
+        }
+    }
+    named.sort();
     Ok(seeded!(
         "pgoutput-leaves-generated-columns-out",
         Vec::new(),
@@ -479,7 +497,11 @@ impl Pending {
             return Ok(());
         };
         let Some(why) = e.code().and_then(why_not_published) else {
-            return Err(anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e));
+            return Err(anyhow::Error::met(
+                &codes::SOURCE_QUERY_FAILED,
+                &POSTGRES,
+                e,
+            ));
         };
         let said = e
             .as_db_error()
@@ -507,7 +529,7 @@ impl Pending {
                      JOIN pg_class c ON c.oid = to_regclass(t.name) \
                     WHERE NOT pg_has_role(c.relowner, 'USAGE')) o",
             &[&name, &self.creates, &quoted],
-        ).or_code(&codes::SOURCE_QUERY_FAILED)?;
+        ).pg()?;
         let (code, said): (Option<String>, String) = (row.get(0), row.get(1));
         let why = code.and_then(|c| why_not_published(&SqlState::from_code(&c)));
         why.map_or(Ok(()), |why| Err(self.refused(name, why, &said)))
@@ -515,9 +537,13 @@ impl Pending {
 }
 
 /// What a slot about to be created still needs published, `None` when its publication carries the tables; refused when it cannot.
-fn pending_for_a_new_slot(client: &mut Client, at: SlotRef<'_>) -> Result<Option<Pending>> {
+fn pending_for_a_new_slot(
+    client: &mut Client,
+    at: SlotRef<'_>,
+    names: &mut TableNames,
+) -> Result<Option<Pending>> {
     let name = at.publication;
-    let desired = resolve_tables(client, at.tables)?;
+    let desired = resolve_tables(client, at.tables, names)?;
     let Some(observed) = observe(client, name)? else {
         refuse_keyless(client, &desired)?;
         let version = server_version_num(client)?;
@@ -537,8 +563,12 @@ fn pending_for_a_new_slot(client: &mut Client, at: SlotRef<'_>) -> Result<Option
 }
 
 /// Make the publication of a slot about to be created carry `tables`; `true` when this call created it.
-pub(crate) fn publish_for_a_new_slot(client: &mut Client, at: SlotRef<'_>) -> Result<bool> {
-    let Some(pending) = pending_for_a_new_slot(client, at)? else {
+pub(crate) fn publish_for_a_new_slot(
+    client: &mut Client,
+    at: SlotRef<'_>,
+    names: &mut TableNames,
+) -> Result<bool> {
+    let Some(pending) = pending_for_a_new_slot(client, at, names)? else {
         return Ok(false);
     };
     pending.publish(client, at.publication)?;
@@ -546,17 +576,25 @@ pub(crate) fn publish_for_a_new_slot(client: &mut Client, at: SlotRef<'_>) -> Re
 }
 
 /// Refuse what [`publish_for_a_new_slot`] would be refused; writes nothing.
-pub(crate) fn rehearse_for_a_new_slot(client: &mut Client, at: SlotRef<'_>) -> Result<()> {
-    match pending_for_a_new_slot(client, at)? {
+pub(crate) fn rehearse_for_a_new_slot(
+    client: &mut Client,
+    at: SlotRef<'_>,
+    names: &mut TableNames,
+) -> Result<()> {
+    match pending_for_a_new_slot(client, at, names)? {
         Some(pending) => pending.rehearse(client, at.publication),
         None => Ok(()),
     }
 }
 
 /// What the publication of an existing slot still lacks, `None` when it carries the tables; refused when it cannot.
-fn pending_for_a_slot_in_use(client: &mut Client, at: SlotRef<'_>) -> Result<Option<Pending>> {
+fn pending_for_a_slot_in_use(
+    client: &mut Client,
+    at: SlotRef<'_>,
+    names: &mut TableNames,
+) -> Result<Option<Pending>> {
     let name = at.publication;
-    let desired = resolve_tables(client, at.tables)?;
+    let desired = resolve_tables(client, at.tables, names)?;
     let Some(observed) = observe(client, name)? else {
         return Err(absent(name, &desired, server_version_num(client)?));
     };
@@ -578,22 +616,30 @@ fn pending_for_a_slot_in_use(client: &mut Client, at: SlotRef<'_>) -> Result<Opt
 }
 
 /// Refuse a publication the stream of an existing slot cannot go on with; a table that is gone is left to the prerequisites.
-pub(crate) fn refuse_a_short_publication(client: &mut Client, at: SlotRef<'_>) -> Result<()> {
+pub(crate) fn refuse_a_short_publication(
+    client: &mut Client,
+    at: SlotRef<'_>,
+    names: &mut TableNames,
+) -> Result<()> {
     for table in at.tables {
-        if PgChangeStream::elect_relation(client, table, false)?.is_none() {
+        if names.of(client, table)?.elected.is_none() {
             return Ok(());
         }
     }
-    match pending_for_a_slot_in_use(client, at)? {
+    match pending_for_a_slot_in_use(client, at, names)? {
         Some(pending) => pending.rehearse(client, at.publication),
         None => Ok(()),
     }
 }
 
 /// Check that the publication of an existing slot carries `tables`, adding a table new to a publication of rivet's own.
-pub(crate) fn publish_for_a_slot_in_use(client: &mut Client, at: SlotRef<'_>) -> Result<()> {
+pub(crate) fn publish_for_a_slot_in_use(
+    client: &mut Client,
+    at: SlotRef<'_>,
+    names: &mut TableNames,
+) -> Result<()> {
     let name = at.publication;
-    if let Some(pending) = pending_for_a_slot_in_use(client, at)? {
+    if let Some(pending) = pending_for_a_slot_in_use(client, at, names)? {
         pending.publish(client, name)?;
         let added: Vec<String> = pending.tables.iter().map(PubTable::plain).collect();
         log::warn!(target: "rivet::source::postgres::cdc",
@@ -618,7 +664,7 @@ pub(crate) fn refuse_a_table_that_left(
                              WHERE pt.pubname = $1 AND c.oid = to_regclass(t.name)) \
           LIMIT 1",
         &[&at.publication, &quoted],
-    ).or_code(&codes::SOURCE_QUERY_FAILED)?;
+    ).pg()?;
     match left {
         Some(row) => Err(left_the_publication(at, row.get(0))),
         None => Ok(()),
@@ -719,10 +765,7 @@ pub(crate) fn wait_for_older_writers(
     let since = std::time::Instant::now();
     let mut said = false;
     loop {
-        let settled: bool = client
-            .query_one(&sql, &[&name])
-            .or_code(&codes::SOURCE_QUERY_FAILED)?
-            .get(0);
+        let settled: bool = client.query_one(&sql, &[&name]).pg()?.get(0);
         if settled {
             return Ok(());
         }
@@ -750,13 +793,13 @@ pub(crate) fn drop_ours(client: &mut Client, slot: &str) -> Result<()> {
     let rows = client.query(
         "SELECT pubname::pg_catalog.text, obj_description(oid, 'pg_publication') FROM pg_publication",
         &[],
-    ).or_code(&codes::SOURCE_QUERY_FAILED)?;
+    ).pg()?;
     for row in rows {
         if Mark::read(row.get(1)).is_some_and(|m| m.slot == slot) {
             let statement = format!("DROP PUBLICATION {}", quoted_name(row.get(0)));
             client
                 .batch_execute(&statement)
-                .or_code(&codes::SOURCE_QUERY_FAILED)
+                .pg()
                 .with_context(|| format!("`{statement}` failed"))?;
         }
     }

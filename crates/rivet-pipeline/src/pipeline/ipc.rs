@@ -10,9 +10,8 @@ use crate::pipeline::parent_ui::UiMessage;
 /// In-process event channel.
 pub(crate) static IN_PROCESS_TX: Mutex<Option<Sender<UiMessage>>> = Mutex::new(None);
 
-#[expect(clippy::expect_used)]
 pub fn install_in_process_tx(tx: Sender<UiMessage>) {
-    *IN_PROCESS_TX.lock().expect("ipc tx mutex poisoned") = Some(tx);
+    *IN_PROCESS_TX.lock().unwrap_or_else(|p| p.into_inner()) = Some(tx);
 }
 
 pub fn clear_in_process_tx() {
@@ -28,10 +27,9 @@ pub fn route_log_line(line: String) -> bool {
 }
 
 pub(crate) fn in_process_events_enabled() -> bool {
-    #[expect(clippy::expect_used)]
     IN_PROCESS_TX
         .lock()
-        .expect("ipc tx mutex poisoned")
+        .unwrap_or_else(|p| p.into_inner())
         .is_some()
 }
 
@@ -86,19 +84,6 @@ pub enum ChildEvent {
     },
 }
 
-impl ChildEvent {
-    /// Name of the export this event refers to (used by the parent to route the event to the right card).
-    #[allow(dead_code)]
-    pub(crate) fn export_name(&self) -> &str {
-        match self {
-            ChildEvent::Started { export_name, .. }
-            | ChildEvent::ProgressInit { export_name, .. }
-            | ChildEvent::Progress { export_name, .. }
-            | ChildEvent::Finished { export_name, .. } => export_name,
-        }
-    }
-}
-
 /// `true` iff `RIVET_IPC_EVENTS` is set to a non-empty value (i.e., this process is a child spawned by a parent that wants events).
 pub(crate) fn ipc_events_enabled() -> bool {
     ipc_events_enabled_from(crate::host_env::EnvVar::IpcEvents.var().ok().as_deref())
@@ -121,11 +106,10 @@ fn emit(event: &ChildEvent) {
     };
     let stdout = std::io::stdout();
     let mut h = stdout.lock();
-    if let Err(e) = writeln!(h, "{line}") {
-        log::debug!("ipc: failed to write event to stdout: {:#}", e);
-        return;
-    }
-    let _ = h.flush();
+    crate::error::best_effort(
+        "ipc: writing an event to stdout",
+        writeln!(h, "{line}").and_then(|()| h.flush()),
+    );
 }
 
 /// Route an event to whichever sink is active in this process.
@@ -134,10 +118,12 @@ pub(crate) fn emit_event(event: &ChildEvent) {
         emit(event);
         return;
     }
-    if let Ok(guard) = IN_PROCESS_TX.lock()
-        && let Some(tx) = guard.as_ref()
-    {
-        let _ = tx.send(UiMessage::Event(event.clone()));
+    let ui = IN_PROCESS_TX.lock().ok().and_then(|tx| tx.clone());
+    if let Some(tx) = ui {
+        crate::error::best_effort(
+            "sending an event to the cards",
+            tx.send(UiMessage::Event(event.clone())),
+        );
     }
 }
 
@@ -201,15 +187,6 @@ mod tests {
         let s = serde_json::to_string(&ev).unwrap();
         let back: ChildEvent = serde_json::from_str(&s).unwrap();
         assert_eq!(ev, back);
-    }
-
-    #[test]
-    fn export_name_routing() {
-        let ev = ChildEvent::ProgressInit {
-            export_name: "orders".into(),
-            total_chunks: 20,
-        };
-        assert_eq!(ev.export_name(), "orders");
     }
 
     /// An UNSET or EMPTY variable means the in-process UI channel, not the child-event JSON stream.

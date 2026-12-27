@@ -1,5 +1,6 @@
 //! **`rivet apply`** — execute a previously-generated `PlanArtifact`.
 
+use crate::scalar::count_u64;
 use chrono::{DateTime, Duration, Utc};
 use std::path::Path;
 
@@ -14,6 +15,14 @@ use crate::pipeline::chunked::ChunkSource;
 use crate::pipeline::load_spec::record_after_run;
 use crate::pipeline::summary::ApplyContext;
 
+/// Whether `file` is a config rather than a plan artifact: its extension is `yaml` or `yml`, in any case.
+fn is_config(file: &str) -> bool {
+    let extension = Path::new(file).extension().unwrap_or_default();
+    ["yaml", "yml"]
+        .iter()
+        .any(|yaml| extension.eq_ignore_ascii_case(yaml))
+}
+
 /// Entry point for `rivet apply <plan-file> [--parallel-export-processes] [--resume] [--force] [--summary-output PATH] [--json]`.
 pub fn run_apply_command(
     plan_file: &str,
@@ -25,7 +34,7 @@ pub fn run_apply_command(
     json_output: bool,
 ) -> Result<()> {
     let (engines, force, resume) = (opts.engines, opts.force, opts.resume);
-    if plan_file.ends_with(".yaml") || plan_file.ends_with(".yml") {
+    if is_config(plan_file) {
         if let Some(m) = pool {
             return run::run_pool(plan_file, opts, m, split, summary_output, json_output);
         }
@@ -338,10 +347,8 @@ fn already_applied_entry(
         answered_by_run: Some(run_id.into()),
         rows: metric.map_or(0, |m| m.total_rows),
         files: metric.map_or(0, |m| m.files_produced),
-        #[expect(clippy::as_conversions)]
-        bytes: metric.map_or(0, |m| m.bytes_written.max(0) as u64),
-        #[expect(clippy::as_conversions)]
-        bytes_read: metric.map_or(0, |m| m.bytes_read.max(0) as u64),
+        bytes: metric.map_or(0, |m| count_u64(m.bytes_written)),
+        bytes_read: metric.map_or(0, |m| count_u64(m.bytes_read)),
         duration_ms: metric.map_or(0, |m| m.duration_ms),
         mode: metric.and_then(|m| m.mode.clone()).unwrap_or_default(),
         error_message: metric
@@ -436,6 +443,15 @@ mod tests {
         ComputedPlanData, ExtractionStrategy, PlanArtifact, PlanDiagnostics, ResolvedRunPlan,
     };
     use chrono::{Duration, Utc};
+
+    /// A config is told from a plan artifact by its extension, in any case.
+    #[test]
+    fn a_config_is_known_by_its_extension() {
+        let configs = ["rivet.yaml", "a.b/rivet.yml", "RIVET.YAML", "x.Yml"];
+        let others = ["plan.json", "yaml", "rivet.yaml.json", "dir.yaml/plan", ""];
+        assert_eq!(configs.map(is_config), [true; 4]);
+        assert_eq!(others.map(is_config), [false; 5]);
+    }
 
     /// A sealed plan whose config does not load reads the source before it is admitted over recorded microseconds of a kept table.
     #[test]
@@ -549,7 +565,6 @@ mod tests {
             PlanDiagnostics {
                 verdict: "Efficient".into(),
                 warnings: vec![],
-                recommended_profile: "balanced".into(),
                 strategy_rationale: String::new(),
             },
         )

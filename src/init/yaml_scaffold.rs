@@ -4,6 +4,7 @@ use crate::config::SourceType;
 use crate::config::capability::EngineCapabilities as _;
 use crate::config::load::LoadTargetKind;
 use crate::error::Result;
+use crate::scalar::{to_i64, to_u32};
 use crate::tuning::memory::{DEFAULT_MEM_BUDGET_MB, estimate_peak_rss_mb, per_worker_rss_mb};
 
 use crate::init::{InitYamlDestination, TableInfo, TableStrategy as _};
@@ -611,7 +612,7 @@ fn needs_yaml_quoting(v: &str) -> bool {
         }
         if *c == ':' {
             let next = bytes.get(i + 1);
-            if next.is_none() || next.is_some_and(|n| n.is_whitespace()) {
+            if next.is_none_or(|n| n.is_whitespace()) {
                 return true;
             }
         }
@@ -1554,7 +1555,6 @@ fn slot_name(stem: Option<&str>, ident: &str) -> String {
 }
 
 /// The MySQL `server_id` of the `ordinal`-th CDC export.
-#[expect(clippy::as_conversions)]
 fn server_id(stem: Option<&str>, ordinal: usize) -> u32 {
     let first = match stem {
         #[expect(clippy::as_conversions)]
@@ -1564,7 +1564,7 @@ fn server_id(stem: Option<&str>, ordinal: usize) -> u32 {
         }
         None => SERVER_ID_DEFAULT,
     };
-    first + ordinal as u32
+    first + to_u32(ordinal)
 }
 
 /// `, <ONE_PER_CLUSTER>` for a scaffold without an `-o` stem, else nothing.
@@ -1689,8 +1689,7 @@ pub(crate) fn suggest_parallel(
     }
     let by_rows = match rows {
         r if r < 500_000 => 1,
-        r if r < 5_000_000 => 2,
-        _ => 4,
+        _ => 2,
     };
     let workers = match avg_row_bytes {
         Some(b) => memory_capped_parallel(by_rows, b, DEFAULT_MEM_BUDGET_MB),
@@ -1862,18 +1861,21 @@ mod tests {
             suggest_parallel(500_000, wide, SourceType::Mysql).workers,
             1
         );
-        assert_eq!(suggest_parallel(big, narrow, SourceType::Mysql).workers, 4);
+        assert_eq!(suggest_parallel(big, narrow, SourceType::Mysql).workers, 2);
         assert_eq!(
             suggest_parallel(big, narrow, SourceType::Postgres).workers,
-            4
+            2
         );
-        assert_eq!(suggest_parallel(big, wide, SourceType::Postgres).workers, 4);
-        assert_eq!(suggest_parallel(big, wide, SourceType::Mssql).workers, 4);
-        assert_eq!(suggest_parallel(big, None, SourceType::Mysql).workers, 4);
-        assert_eq!(
-            suggest_parallel(100_000, None, SourceType::Postgres).workers,
-            1
-        );
+        assert_eq!(suggest_parallel(big, wide, SourceType::Postgres).workers, 2);
+        assert_eq!(suggest_parallel(big, wide, SourceType::Mssql).workers, 2);
+        assert_eq!(suggest_parallel(big, None, SourceType::Mysql).workers, 2);
+        for (rows, workers) in [(100_000, 1), (499_999, 1), (500_000, 2)] {
+            assert_eq!(
+                suggest_parallel(rows, None, SourceType::Postgres).workers,
+                workers,
+                "{rows} rows"
+            );
+        }
     }
 
     /// Correction #5: the peak-RSS estimate tracks the measured sweep (REPORT_full_vs_parallel.md) within ~10%, and over-estimates past 4 workers (the safe direction).
@@ -4779,8 +4781,7 @@ pub(crate) fn decided_strategy(
     };
     match mode.as_str() {
         "chunked" => {
-            #[expect(clippy::as_conversions)]
-            let size = info.suggest_chunk_size() as i64;
+            let size = to_i64(info.suggest_chunk_size());
             if let Some(pk) = info.keysettable_pk_column().filter(|_| keyset_form) {
                 DecidedStrategy {
                     mode,

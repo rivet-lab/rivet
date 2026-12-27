@@ -7,7 +7,6 @@ use crate::state::run_status_store::{RunScope, RunTable};
 
 /// One row from `export_metrics`.
 #[derive(Debug)]
-#[allow(dead_code)]
 pub struct ExportMetric {
     pub export_name: String,
     pub run_id: Option<String>,
@@ -239,7 +238,7 @@ impl StateStore {
                     .unwrap_or_else(|e| test_panic!("query export_harm: {e:?}"));
                 rows.filter_map(|r| r.ok()).collect()
             }
-            _ => Vec::new(),
+            StateConn::Postgres(_) => Vec::new(),
         }
     }
 
@@ -255,7 +254,7 @@ impl StateStore {
                 )
                 .ok()
                 .flatten(),
-            _ => None,
+            StateConn::Postgres(_) => None,
         }
     }
 

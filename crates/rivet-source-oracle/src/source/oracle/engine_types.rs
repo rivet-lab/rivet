@@ -3,6 +3,7 @@
 use crate::config::SourceType;
 use crate::source::oracle::arrow_convert;
 use crate::source::oracle::cdc;
+use crate::source::oracle::column_alters;
 use crate::types::kind::CommonKind;
 use crate::types::override_table::{Kind, TEXTS, is_xml_native};
 use crate::types::{EngineTypes, RivetType, TypeMapping};
@@ -71,6 +72,10 @@ impl EngineTypes for OracleEngine {
         None
     }
 
+    fn keeps_values(&self, from: &str, to: &str) -> bool {
+        from == to || column_alters::keeps_values(from, to)
+    }
+
     fn stopped_delete(&self, _columns: &[TypeMapping]) -> Option<String> {
         None
     }
@@ -83,7 +88,10 @@ fn is_number(native: &str) -> bool {
 
 /// The kinds an Oracle column of kind `src` is read as.
 fn oracle_reads(native: &str, src: Kind, tgt: Kind) -> bool {
-    use Kind::*;
+    use Kind::{
+        Binary, Bool, Date, Dec, Enum, F32, F64, I16, I32, I64, Interval, Json, List, Naive,
+        NaiveNs, Text, Time, U64, Unsupported, Utc, UtcNs, Uuid,
+    };
     if is_number(native) {
         return matches!(tgt, I16 | I32 | I64 | F64 | Dec | Text | Json);
     }

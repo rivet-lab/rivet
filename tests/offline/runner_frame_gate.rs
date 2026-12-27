@@ -405,7 +405,7 @@ fn body_of(text: &str, from: usize) -> &str {
             '}' => {
                 depth -= 1;
                 if depth == 0 {
-                    return &text[from..open + i + 1];
+                    return &text[from..=open + i];
                 }
             }
             _ => {}
@@ -475,7 +475,7 @@ fn assert_both_job_entry_points_do(needles: &[(&str, &str)], harm: &str) {
     );
 }
 
-/// Every part closes through `ExportSink::finish_writer`, the one path that writes the footer note.
+/// Every part closes through `PartWriter::finish_writer`, the one path that writes the footer note.
 #[test]
 fn no_runner_closes_a_part_behind_finish_writers_back() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rivet-pipeline/src/pipeline");
@@ -512,6 +512,6 @@ fn no_runner_closes_a_part_behind_finish_writers_back() {
     assert!(
         offenders.is_empty(),
         "a runner closes a part with a bare `writer.take()` — that part ships without the \
-         `rivet.partition_buckets` note the loader bounds it by. Call `sink.finish_writer()?`: {offenders:?}"
+         `rivet.partition_buckets` note the loader bounds it by. Call `sink.parts.finish_writer()?`: {offenders:?}"
     );
 }

@@ -1,6 +1,7 @@
+use crate::scalar::to_i64;
 use std::path::Path;
 
-use crate::config::{Config, ExportConfig};
+use crate::config::{Config, ExportConfig, SourceType};
 use crate::error::Result;
 use crate::pipeline::aggregate;
 use crate::pipeline::cdc_admission::{AdmittedStream, Asker, Stream};
@@ -12,6 +13,7 @@ use crate::pipeline::frame;
 use crate::pipeline::incarnation;
 use crate::pipeline::load_spec;
 use crate::pipeline::manifest_writer;
+use crate::pipeline::nulled_dates::zero_date_warning;
 use crate::pipeline::planning;
 use crate::pipeline::refilled;
 use crate::pipeline::run;
@@ -19,7 +21,6 @@ use crate::pipeline::schema_drift;
 use crate::pipeline::stored_progress::AdmittedProgress;
 use crate::pipeline::summary;
 use crate::plan::{DiagnosticLevel, ExtractionStrategy, ResolvedRunPlan, validate_plan};
-use crate::source::mysql_wire::zero_date_warning;
 use crate::state::{ProgressClaim, StateStore};
 
 use crate::journal::RunEvent;
@@ -385,20 +386,14 @@ fn unsettled_timestamp_warning(
 }
 
 /// Store the `export_metrics` row of the finished run.
-fn record_metrics(
-    state: &StateStore,
-    summary: &RunSummary,
-    plan: &ResolvedRunPlan,
-    tuning_class: &str,
-) -> Result<()> {
-    state.record_metric_full(&build_metric_row(summary, plan, tuning_class)?)
+fn record_metrics(state: &StateStore, summary: &RunSummary, plan: &ResolvedRunPlan) -> Result<()> {
+    state.record_metric_full(&build_metric_row(summary, plan)?)
 }
 
 /// Assemble the full `export_metrics` row (v9) from the finished run summary + plan.
 pub(super) fn build_metric_row(
     summary: &RunSummary,
     plan: &ResolvedRunPlan,
-    tuning_class: &str,
 ) -> Result<crate::state::MetricRow> {
     let rows = |chunk_size: usize| {
         i64::try_from(chunk_size).map_err(|_too_big| {
@@ -410,13 +405,11 @@ pub(super) fn build_metric_row(
     };
     #[expect(clippy::wildcard_enum_match_arm)]
     let (chunk_size, parallel) = match &plan.strategy {
-        #[expect(clippy::as_conversions)]
         crate::plan::ExtractionStrategy::Chunked(cp) => {
-            (Some(rows(cp.chunk_size)?), Some(cp.parallel as i64))
+            (Some(rows(cp.chunk_size)?), Some(to_i64(cp.parallel)))
         }
-        #[expect(clippy::as_conversions)]
         crate::plan::ExtractionStrategy::Keyset(kp) => {
-            (Some(rows(kp.chunk_size)?), Some(kp.parallel.max(1) as i64))
+            (Some(rows(kp.chunk_size)?), Some(to_i64(kp.parallel.max(1))))
         }
         _ => (None, None),
     };
@@ -428,29 +421,22 @@ pub(super) fn build_metric_row(
         peak_rss_mb: Some(summary.peak_rss_mb),
         status: summary.status.clone(),
         error_message: summary.error_message.clone(),
-        tuning_profile: Some(tuning_class.to_string()),
+        tuning_profile: None,
         format: Some(summary.format.clone()),
         mode: Some(summary.mode.clone()),
-        #[expect(clippy::as_conversions)]
-        files_produced: summary.files_produced as i64,
-        #[expect(clippy::as_conversions)]
-        bytes_written: summary.bytes_written as i64,
-        #[expect(clippy::as_conversions)]
-        bytes_read: summary.bytes_read as i64,
-        #[expect(clippy::as_conversions)]
-        retries: summary.retries as i64,
+        files_produced: to_i64(summary.files_produced),
+        bytes_written: to_i64(summary.bytes_written),
+        bytes_read: to_i64(summary.bytes_read),
+        retries: i64::from(summary.retries),
         validated: summary.validated,
         schema_changed: summary.schema_changed,
-        #[expect(clippy::as_conversions)]
-        files_committed: summary.files_committed as i64,
+        files_committed: to_i64(summary.files_committed),
         reconciled: summary.reconciled,
         source_count: summary.source_count,
         quality_passed: summary.quality_passed,
         pg_temp_bytes_delta: summary.pg_temp_bytes_delta,
-        #[expect(clippy::as_conversions)]
-        batch_size: summary.batch_size as i64,
-        #[expect(clippy::as_conversions)]
-        batch_size_memory_mb: summary.batch_size_memory_mb.map(|m| m as i64),
+        batch_size: to_i64(summary.batch_size),
+        batch_size_memory_mb: summary.batch_size_memory_mb.map(to_i64),
         skip_reason: summary.skip_reason.clone(),
         schema_fingerprint: summary.schema_fingerprint.clone(),
         chunk_size,
@@ -794,11 +780,11 @@ pub(super) fn run_diagnosis(
 }
 
 /// Count the export query's rows on the source and compare with exported rows.
-fn resolve_final_result(
+fn resolve_final_result<const N: usize>(
     failed: bool,
     run_result: crate::error::Result<()>,
     delivery: &Delivery,
-    gates: [crate::error::Result<()>; 3],
+    gates: [crate::error::Result<()>; N],
 ) -> crate::error::Result<()> {
     if failed {
         return run_result;
@@ -1192,23 +1178,55 @@ fn commit_baselines_of_a_clean_run(
     }
 }
 
-/// Release or keep the keyset resume anchor of the run that just ended; returns the warning to log.
+/// Release or keep the keyset resume anchor of the run that just ended; returns the warning to log, refused when the anchor to release stays.
 fn finalize_keyset_anchor(
     state: &StateStore,
     progress: &ProgressClaim<'_>,
     plan: &ResolvedRunPlan,
     run_id: &str,
     o: &RunOutcome<'_>,
-) -> Option<String> {
+) -> crate::error::Result<Option<String>> {
     if !matches!(plan.strategy, ExtractionStrategy::Keyset(_)) {
-        return None;
+        return Ok(None);
     }
     let ran_ahead = refused_by_a_gate(o) && cursor_ran_ahead(progress, plan, run_id);
     if !keyset_anchor_survives(o, ran_ahead) || !anchor_holds_a_part(state, progress) {
-        let _ = state.clear_resume_run_id(&plan.export_name, &plan.source.state_key());
-        let _ = state.clear_keyset_ranges(&plan.export_name, &plan.source.state_key());
+        let (export, source) = (&plan.export_name, plan.source.state_key());
+        state
+            .clear_resume_run_id(export, &source)
+            .and_then(|()| state.clear_keyset_ranges(export, &source))
+            .map_err(|e| e.context(anchor_left_behind(export, run_id)))
+            .or_else(|e| seeded!("unreleased-anchor-goes-unsaid", Ok(()), Err(e)))?;
     }
-    ran_ahead.then(|| ran_ahead_warning(&plan.export_name, run_id))
+    Ok(ran_ahead.then(|| ran_ahead_warning(&plan.export_name, run_id)))
+}
+
+/// Run [`finalize_keyset_anchor`] and log its answer; a refusal goes on as a gate of the run.
+fn settle_anchor(
+    state: &StateStore,
+    progress: &ProgressClaim<'_>,
+    plan: &ResolvedRunPlan,
+    run_id: &str,
+    o: &RunOutcome<'_>,
+) -> crate::error::Result<()> {
+    match finalize_keyset_anchor(state, progress, plan, run_id, o) {
+        Ok(warning) => {
+            warning.iter().for_each(|w| log::warn!("{w}"));
+            Ok(())
+        }
+        Err(e) => {
+            log::error!("{e:#}");
+            Err(e)
+        }
+    }
+}
+
+/// What a run says when the state did not let it clear its resume anchor.
+fn anchor_left_behind(export_name: &str, run_id: &str) -> String {
+    format!(
+        "export '{export_name}': run {run_id} ended, but the state database did not let rivet \
+         clear its resume point; repair the state database and run again"
+    )
 }
 
 /// Whether the stored keyset anchor names a run that recorded a part.
@@ -1368,7 +1386,7 @@ fn ledger_finish_run(state: &StateStore, export_name: &str, run_id: &str, status
     }
 }
 
-/// ADR-0028 follow-up (arch roast 2026-08-21, Strong #1).
+/// What a caller of [`execute_resolved_plan`] decides about the run around the read (ADR-0028).
 struct TailPolicy<'a> {
     /// "export" | "apply" — log prefixes, manifest kind, report kind.
     kind: &'static str,
@@ -1383,17 +1401,23 @@ struct TailPolicy<'a> {
     chunk_source: chunked::ChunkSource,
     /// Apply-only provenance recorded on the summary.
     apply_context: Option<crate::pipeline::summary::ApplyContext>,
-    /// Whether `--reconcile` counts the source ([`reconcile_counts`]); never on apply.
-    allow_reconcile: bool,
-    /// Run-path notifications; apply sends none.
-    notifications: Option<&'a crate::config::NotificationsConfig>,
     /// Whether the config has a `load:` block.
     record_load_spec: bool,
-    /// Plan (rule, message) warnings the run path journals as `PlanWarning` events.
+    /// What `rivet run` adds; an apply runs with none of it.
+    run: RunTail<'a>,
+}
+
+/// What only `rivet run` does around the read.
+#[derive(Default)]
+struct RunTail<'a> {
+    /// Whether `--reconcile` counts the source ([`reconcile_counts`]).
+    allow_reconcile: bool,
+    notifications: Option<&'a crate::config::NotificationsConfig>,
+    /// Plan (rule, message) warnings journaled as `PlanWarning` events.
     plan_warnings: Vec<(String, String)>,
     /// `--strict`: a lossy or unsupported column refuses the run; apply warns.
     strict: bool,
-    /// The run path's `--force`: a `--resume` with no chunk run to continue runs as a plain run.
+    /// `--force`: a `--resume` with no chunk run to continue runs as a plain run.
     force: bool,
     /// The snapshot leg of a change-stream export.
     cdc_leg: bool,
@@ -1404,6 +1428,40 @@ struct TailPolicy<'a> {
 /// Does this run's reconcile leg run?
 fn should_reconcile(allow_reconcile: bool, plan_reconcile: bool, failed: bool) -> bool {
     allow_reconcile && plan_reconcile && !failed
+}
+
+impl<'a> RunTail<'a> {
+    /// What `opts` and the config of `export` ask of the run, with the warnings of its plan.
+    fn of(
+        export: &ExportConfig,
+        config: &'a Config,
+        diags: &[crate::plan::validate::Diagnostic],
+        opts: &RunOptions<'a>,
+    ) -> Self {
+        Self {
+            allow_reconcile: reconcile_counts(export),
+            notifications: config.notifications.as_ref(),
+            plan_warnings: plan_warnings(diags),
+            strict: opts.strict,
+            force: opts.force,
+            cdc_leg: seeded!(
+                "column-grants-snapshot-leg-denial-read-as-a-stale-plan",
+                false,
+                export.snapshot_parent.is_some()
+            ),
+            split_quality: opts.split_quality,
+        }
+    }
+}
+
+/// Journal each plan warning of the run.
+fn journal_plan_warnings(summary: &mut RunSummary, warnings: &[(String, String)]) {
+    for (rule, message) in warnings {
+        summary.journal.record(RunEvent::PlanWarning {
+            rule: rule.clone(),
+            message: message.clone(),
+        });
+    }
 }
 
 /// The (rule, message) of every diagnostic the run journals as a plan warning.
@@ -1570,10 +1628,10 @@ fn dispatches_to_cdc_runner(mode: crate::config::ExportMode) -> bool {
 }
 
 /// One counted WARN per column whose zero or partial dates were written as NULL.
-fn warn_nulled_cells(cells: &[(String, u64)]) {
+fn warn_nulled_cells(engine: SourceType, cells: &[(String, u64)]) {
     for (column, n) in cells {
         if seeded!("mysql-zero-date-null-without-warn", false, true) {
-            log::warn!("{}", zero_date_warning(column, *n));
+            log::warn!("{}", zero_date_warning(engine, column, *n));
         }
     }
 }
@@ -1595,7 +1653,7 @@ fn claim_export_run<'s>(
         })?;
     let claim = state.claim(plan.progress_key())?;
     let progress = AdmittedProgress::of(state, tail.config, plan, claim)?;
-    let recovered = chunked::recover_checkpoint_run(plan, &progress, tail.force)?;
+    let recovered = chunked::recover_checkpoint_run(plan, &progress, tail.run.force)?;
     let marked = finalize::mark_unmarked_runs(state, plan, tail.family);
     finalize::may_replace_the_manifest(&plan.export_name, &marked)?;
     seeded!(
@@ -1794,14 +1852,10 @@ fn execute_resolved_plan(
 
     let harm = HarmBracket::open_on(meta.get());
 
-    for (rule, message) in &tail.plan_warnings {
-        summary.journal.record(RunEvent::PlanWarning {
-            rule: rule.clone(),
-            message: message.clone(),
-        });
-    }
+    let run = &tail.run;
+    journal_plan_warnings(&mut summary, &run.plan_warnings);
 
-    let gate = refused_before_reading(plan, state, &mut summary, tail.strict, cause, bound.asked);
+    let gate = refused_before_reading(plan, state, &mut summary, run.strict, cause, bound.asked);
     let result = match gate {
         Err(e) => Err(e),
         Ok(()) => run_batch_runner(
@@ -1820,10 +1874,10 @@ fn execute_resolved_plan(
     });
     let data_complete = result.is_ok();
     let result = match result {
-        Ok(()) => finalize::finalize_export(plan, Some(state), tail.split_quality, &mut summary),
+        Ok(()) => finalize::finalize_export(plan, Some(state), run.split_quality, &mut summary),
         Err(e) => {
             finalize::finalize_export_records(&mut summary);
-            Err(coded_read_failure(e, plan, tail.cdc_leg, &meta))
+            Err(coded_read_failure(e, plan, run.cdc_leg, &meta))
         }
     };
 
@@ -1831,12 +1885,11 @@ fn execute_resolved_plan(
     let rss_after = crate::resource::get_rss_mb();
     summary.bytes_read = plan.bytes_read.load(std::sync::atomic::Ordering::Relaxed);
     summary.nulled_cells = plan.nulled_cells.snapshot();
-    warn_nulled_cells(&summary.nulled_cells);
+    warn_nulled_cells(plan.source.source_type, &summary.nulled_cells);
     summary.duration_ms = i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
     summary.peak_rss_mb = peak_rss_mb(rss_peak, rss_after, rss_before);
 
     let harm_delta_vec = harm.close_on_meta(&mut meta, state, &mut summary);
-    let tuning_class = plan.tuning.profile_name().to_string();
     let failed = result.is_err();
     settle_summary_status(plan, &mut summary, tail.kind, &result);
 
@@ -1844,7 +1897,7 @@ fn execute_resolved_plan(
         log::warn!("{line}");
     }
 
-    let reconcile_gate = if should_reconcile(tail.allow_reconcile, plan.reconcile, failed) {
+    let reconcile_gate = if should_reconcile(run.allow_reconcile, plan.reconcile, failed) {
         judge_reconcile(plan, &mut summary, &mut meta, tail.kind)
     } else {
         Ok(())
@@ -1901,11 +1954,8 @@ fn execute_resolved_plan(
         data_complete,
         delivery: &delivery,
     };
-    if let Some(warning) = finalize_keyset_anchor(state, &progress, plan, &summary.run_id, &outcome)
-    {
-        log::warn!("{warning}");
-    }
-    if let Err(e) = record_metrics(state, &summary, plan, &tuning_class) {
+    let anchor_gate = settle_anchor(state, &progress, plan, &summary.run_id, &outcome);
+    if let Err(e) = record_metrics(state, &summary, plan) {
         log::warn!(
             "{} '{}': metrics write failed (run outcome not stored): {:#}",
             tail.kind,
@@ -1915,19 +1965,20 @@ fn execute_resolved_plan(
     }
     report_an_unmarked_delivery_failed(&mut summary, delivery.marker_missing().is_some());
     finalize_run_report(tail.config_path, &summary, tail.kind);
-    crate::notify::maybe_send(tail.notifications, &summary);
+    crate::notify::maybe_send(run.notifications, &summary);
 
     let gates = [
         seeded!(
             "failed-validation-exits-zero",
             {
-                let _ = validate_run_gate(&summary);
+                crate::error::best_effort("the seeded validation", validate_run_gate(&summary));
                 Ok(())
             },
             validate_run_gate(&summary)
         ),
         reconcile_gate,
         cursor_gate,
+        anchor_gate,
     ];
     let final_result = resolve_final_result(failed, result, &delivery, gates);
     commit_baselines_of_a_clean_run(state, &mut summary, &final_result);
@@ -2001,7 +2052,7 @@ fn cdc_outcome_with_legs(
     let (result, mut summary) = match failed_leg {
         Some((e, run_id)) => {
             if seeded!("failed-baseline-stream-runs-anyway", true, false) {
-                let _ = stream();
+                crate::error::best_effort("the seeded stream", stream().0);
             }
             let mut failed = synthetic_failed_summary(export_name, &e);
             failed.mode = crate::pipeline::cdc_job::MODE_LABEL.into();
@@ -2019,27 +2070,28 @@ fn cdc_outcome_with_legs(
 /// Record one finished baseline snapshot in the state DB, right after it lands, in place of the columns the stream last read; best-effort.
 fn record_snapshot_done(
     state: &StateStore,
-    export_name: &str,
+    export: &ExportConfig,
     synth: &ExportConfig,
     summary: &RunSummary,
 ) {
     summary.pending_baselines.clone().commit(state);
     if let Some(table) = synth.snapshot_label.as_deref().or(synth.table.as_deref())
-        && let Err(e) =
-            crate::pipeline::cdc_added::forget_streamed_columns(state, export_name, table).and_then(
-                |()| {
-                    state.mark_snapshot_done(
-                        export_name,
-                        table,
-                        &synth.destination.state_key(),
-                        &summary.journal.run_id,
-                    )
-                },
+        && let Err(e) = crate::pipeline::cdc_added::forget_streamed_columns(
+            state,
+            &crate::pipeline::cdc_added::Records::of(export, table),
+        )
+        .and_then(|()| {
+            state.mark_snapshot_done(
+                &export.name,
+                table,
+                &synth.destination.state_key(),
+                &summary.journal.run_id,
             )
+        })
     {
         log::warn!(
             "cdc: snapshot-completion persist failed for '{}' table '{}': {:#}",
-            export_name,
+            export.name,
             table,
             e
         );
@@ -2059,7 +2111,7 @@ fn baseline_landed(result: &Result<()>) -> bool {
 fn run_snapshot_legs(
     config_path: &str,
     config: &Config,
-    export_name: &str,
+    export: &ExportConfig,
     pending: &[ExportConfig],
     state: &StateStore,
     config_dir: &Path,
@@ -2073,7 +2125,7 @@ fn run_snapshot_legs(
         let (outcomes, workers) = run::run_export_pool(config_path, &legs, |synth, own| {
             let outcome = run_export_job(config_path, config, synth, own, config_dir, opts);
             if baseline_landed(&outcome.0) {
-                record_snapshot_done(own, export_name, synth, &outcome.1);
+                record_snapshot_done(own, export, synth, &outcome.1);
             }
             outcome
         });
@@ -2084,7 +2136,7 @@ fn run_snapshot_legs(
         for synth in pending {
             let outcome = run_export_job(config_path, config, synth, state, config_dir, opts);
             if baseline_landed(&outcome.0) {
-                record_snapshot_done(state, export_name, synth, &outcome.1);
+                record_snapshot_done(state, export, synth, &outcome.1);
             }
             let stop = outcome.0.is_err();
             done.push(outcome);
@@ -2169,7 +2221,7 @@ pub fn run_export_job_inner(
         let outcomes = run_snapshot_legs(
             config_path,
             config,
-            &export.name,
+            export,
             &pending,
             state,
             config_dir,
@@ -2258,18 +2310,8 @@ pub fn run_export_job_inner(
             runner_config_path: config_path,
             chunk_source: chunked::ChunkSource::Detect,
             apply_context: None,
-            allow_reconcile: reconcile_counts(export),
-            notifications: config.notifications.as_ref(),
             record_load_spec: true,
-            plan_warnings: plan_warnings(&diags),
-            strict: opts.strict,
-            force: opts.force,
-            cdc_leg: seeded!(
-                "column-grants-snapshot-leg-denial-read-as-a-stale-plan",
-                false,
-                export.snapshot_parent.is_some()
-            ),
-            split_quality: opts.split_quality,
+            run: RunTail::of(export, config, &diags, opts),
         },
         meta,
     )
@@ -2312,14 +2354,8 @@ pub(crate) fn run_export_job_with_chunk_source(
             runner_config_path: "",
             chunk_source,
             apply_context,
-            allow_reconcile: false,
-            notifications: None,
             record_load_spec: config.is_some_and(|c| c.load.is_some()),
-            plan_warnings: Vec::new(),
-            strict: false,
-            force: false,
-            cdc_leg: false,
-            split_quality: None,
+            run: RunTail::default(),
         },
         MetaConn::open(engines, &plan.source),
     )
@@ -2387,14 +2423,8 @@ mod snapshot_leg_tests {
                     runner_config_path: "",
                     chunk_source: chunked::ChunkSource::Detect,
                     apply_context: None,
-                    allow_reconcile: false,
-                    notifications: None,
                     record_load_spec: false,
-                    plan_warnings: Vec::new(),
-                    strict: false,
-                    force: false,
-                    cdc_leg: false,
-                    split_quality: None,
+                    run: RunTail::default(),
                 },
                 MetaConn::open(crate::pipeline::TEST_ENGINES, &plan.source),
             );
@@ -2435,14 +2465,8 @@ mod snapshot_leg_tests {
                 runner_config_path: &config,
                 chunk_source: chunked::ChunkSource::Detect,
                 apply_context: None,
-                allow_reconcile: false,
-                notifications: None,
                 record_load_spec: false,
-                plan_warnings: Vec::new(),
-                strict: false,
-                force: false,
-                cdc_leg: false,
-                split_quality: None,
+                run: RunTail::default(),
             },
             MetaConn::open(crate::pipeline::TEST_ENGINES, &plan.source),
         );
@@ -2617,7 +2641,7 @@ mod snapshot_leg_tests {
         );
         let mut summary = RunSummary::default();
         summary.journal.run_id = "leg-run".into();
-        record_snapshot_done(&state, "cdc", &leg, &summary);
+        record_snapshot_done(&state, &export, &leg, &summary);
         assert!(
             state.snapshot_done("cdc", "orders", &key).unwrap(),
             "the leg must be marked done where snapshot_plan looks"
@@ -2943,7 +2967,11 @@ mod tests {
 
     /// A state store holding run `r1`'s anchor, one range and one committed page ending at key 3.
     fn anchored_state(plan: &ResolvedRunPlan) -> StateStore {
-        let st = StateStore::open_in_memory().unwrap();
+        anchor_in(StateStore::open_in_memory().unwrap(), plan)
+    }
+
+    /// `st` holding the anchor, the ranges and one part of run `r1`.
+    fn anchor_in(st: StateStore, plan: &ResolvedRunPlan) -> StateStore {
         let key = plan.progress_key();
         st.set_resume_run_id(&key, "r1").unwrap();
         st.persist_keyset_ranges("orders", &key.source, "r1", "id", &[(None, None)])
@@ -3023,6 +3051,48 @@ mod tests {
         assert!(st.claim(checkpointed.progress_key()).is_ok());
     }
 
+    /// [`finalize_keyset_anchor`] over a state that takes every write.
+    fn settled_anchor(
+        state: &StateStore,
+        progress: &ProgressClaim<'_>,
+        plan: &ResolvedRunPlan,
+        run_id: &str,
+        o: &RunOutcome<'_>,
+    ) -> Option<String> {
+        finalize_keyset_anchor(state, progress, plan, run_id, o).unwrap()
+    }
+
+    #[test]
+    fn a_run_whose_anchor_the_state_does_not_release_is_refused_with_the_remedy() {
+        let plan = keyset_plan(true);
+        for (table, event) in [("export_state", "UPDATE"), ("keyset_range", "DELETE")] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("state.db");
+            let st = anchor_in(StateStore::open_at_path(&db).unwrap(), &plan);
+            rusqlite::Connection::open(&db)
+                .unwrap()
+                .execute_batch(&format!(
+                    "CREATE TRIGGER kept BEFORE {event} ON {table} \
+                     BEGIN SELECT RAISE(ABORT, 'injected on {table}'); END;"
+                ))
+                .unwrap();
+            for ended in [
+                refused(&Delivery::nothing_owed()),
+                outcome(false, &Delivery::nothing_owed()),
+            ] {
+                let progress = claimed(&st, &plan);
+                let said = settle_anchor(&st, &progress, &plan, "r1", &ended)
+                    .expect_err("the anchor is still there");
+                let said = format!("{said:#}");
+                assert!(said.contains(&format!("injected on {table}")), "{said}");
+                assert!(
+                    said.contains("repair the state database and run again"),
+                    "{said}"
+                );
+            }
+        }
+    }
+
     /// `(anchor, has ranges)` left for `orders`.
     fn anchor_left(st: &StateStore, plan: &ResolvedRunPlan) -> (Option<String>, bool) {
         (
@@ -3039,7 +3109,7 @@ mod tests {
 
         let st = anchored_state(&plan);
         assert_eq!(
-            finalize_keyset_anchor(
+            settled_anchor(
                 &st,
                 &claimed(&st, &plan),
                 &plan,
@@ -3051,7 +3121,7 @@ mod tests {
         assert_eq!(anchor_left(&st, &plan), kept, "broke off: resumed next run");
 
         assert_eq!(
-            finalize_keyset_anchor(
+            settled_anchor(
                 &st,
                 &claimed(&st, &plan),
                 &plan,
@@ -3064,7 +3134,7 @@ mod tests {
 
         let st = anchored_state(&plan);
         assert_eq!(
-            finalize_keyset_anchor(
+            settled_anchor(
                 &st,
                 &claimed(&st, &plan),
                 &plan,
@@ -3078,7 +3148,7 @@ mod tests {
         let st = anchored_state(&plan);
         let chunked = chunked_plan_with_quality(None);
         assert_eq!(
-            finalize_keyset_anchor(
+            settled_anchor(
                 &st,
                 &claimed(&st, &plan),
                 &chunked,
@@ -3103,7 +3173,7 @@ mod tests {
         st.persist_keyset_ranges("orders", &key.source, "r1", "id", &[(None, None)])
             .unwrap();
         assert_eq!(
-            finalize_keyset_anchor(
+            settled_anchor(
                 &st,
                 &claimed(&st, &plan),
                 &plan,
@@ -3120,7 +3190,7 @@ mod tests {
 
         st.set_resume_run_id(&key, "r1").unwrap();
         assert_eq!(
-            finalize_keyset_anchor(
+            settled_anchor(
                 &st,
                 &claimed(&st, &plan),
                 &plan,
@@ -3141,7 +3211,7 @@ mod tests {
         let plan = keyset_plan(true);
         let st = anchored_state(&plan);
         assert_eq!(
-            finalize_keyset_anchor(
+            settled_anchor(
                 &st,
                 &claimed(&st, &plan),
                 &plan,
@@ -3165,7 +3235,7 @@ mod tests {
         st.update_with_column(&plan.progress_key(), "3").unwrap();
 
         assert_eq!(
-            finalize_keyset_anchor(
+            settled_anchor(
                 &st,
                 &claimed(&st, &plan),
                 &plan,
@@ -3184,7 +3254,7 @@ mod tests {
         assert_eq!(anchor_left(&st, &plan), kept);
 
         assert_eq!(
-            finalize_keyset_anchor(
+            settled_anchor(
                 &st,
                 &claimed(&st, &plan),
                 &plan,
@@ -3197,7 +3267,7 @@ mod tests {
         assert_eq!(anchor_left(&st, &plan), kept);
 
         assert_eq!(
-            finalize_keyset_anchor(
+            settled_anchor(
                 &st,
                 &claimed(&st, &plan),
                 &plan,
@@ -3614,8 +3684,8 @@ mod tests {
     }
 
     /// Three green gates.
-    fn green() -> [crate::error::Result<()>; 3] {
-        [Ok(()), Ok(()), Ok(())]
+    fn green() -> [crate::error::Result<()>; 4] {
+        [Ok(()), Ok(()), Ok(()), Ok(())]
     }
 
     #[test]
@@ -3626,7 +3696,7 @@ mod tests {
             false,
             Ok(()),
             &Delivery::nothing_owed(),
-            [Ok(()), gate, Ok(())],
+            [Ok(()), gate, Ok(()), Ok(())],
         );
         assert!(
             out.is_err(),
@@ -3640,7 +3710,7 @@ mod tests {
             true,
             qfail,
             &Delivery::nothing_owed(),
-            [gate, Ok(()), Ok(())],
+            [gate, Ok(()), Ok(()), Ok(())],
         )
         .unwrap_err();
         assert_eq!(out.to_string(), "quality");
@@ -3656,12 +3726,12 @@ mod tests {
 
     #[test]
     fn every_gate_fails_the_run_and_the_first_one_names_it() {
-        let gate = |n: usize| -> [crate::error::Result<()>; 3] {
+        let gate = |n: usize| -> [crate::error::Result<()>; 4] {
             let mut gates = green();
             gates[n] = Err(test_anyhow!("gate {n}"));
             gates
         };
-        for n in 0..3 {
+        for n in 0..4 {
             let err = resolve_final_result(false, Ok(()), &Delivery::nothing_owed(), gate(n))
                 .unwrap_err();
             assert_eq!(err.to_string(), format!("gate {n}"));
@@ -4387,21 +4457,31 @@ mod tests {
             delivery: &landed,
         };
 
-        job::finalize_keyset_anchor(&state, &claim, &plan, "run_1", &ended(true));
+        job::finalize_keyset_anchor(&state, &claim, &plan, "run_1", &ended(true)).unwrap();
         assert_eq!(
             anchored().as_deref(),
             Some("run_1"),
             "a run that broke off keeps it"
         );
-        job::finalize_keyset_anchor(&state, &claim, &chunked, "run_1", &ended(false));
+        job::finalize_keyset_anchor(&state, &claim, &chunked, "run_1", &ended(false)).unwrap();
         assert_eq!(anchored().as_deref(), Some("run_1"), "not a keyset finish");
-        job::finalize_keyset_anchor(&state, &claim, &plan, "run_1", &ended(false));
+        job::finalize_keyset_anchor(&state, &claim, &plan, "run_1", &ended(false)).unwrap();
         assert_eq!(anchored(), None);
         assert!(!state.has_keyset_ranges(name, "run_1", None).unwrap());
         assert!(
             state.has_keyset_ranges(name, "run_2", None).unwrap(),
             "another source keeps its ranges"
         );
+    }
+
+    #[test]
+    fn a_finished_run_is_stored_in_the_metrics() {
+        let state = StateStore::open_in_memory().unwrap();
+        let summary = RunSummary::stub_for_testing("run-rm", "orders");
+        record_metrics(&state, &summary, &chunked_plan_with_quality(None)).unwrap();
+        let stored = state.get_metrics(None, 10).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].export_name, "orders");
     }
 
     #[test]
@@ -4488,7 +4568,7 @@ mod tests {
             key_descriptor_json,
             offending_value,
             server_context_json,
-        } = build_metric_row(&summary, &plan, "safe").unwrap();
+        } = build_metric_row(&summary, &plan).unwrap();
 
         assert_eq!(export_name, "orders");
         assert_eq!(run_id, "run-bmr");
@@ -4500,7 +4580,7 @@ mod tests {
             error_message.as_deref(),
             Some("export 'x': keyset could not read the 'id' value")
         );
-        assert_eq!(tuning_profile.as_deref(), Some("safe"));
+        assert_eq!(tuning_profile, None);
         assert_eq!(format.as_deref(), Some("parquet"));
         assert_eq!(mode.as_deref(), Some("chunked"));
         assert_eq!(files_produced, 7);
@@ -4553,7 +4633,7 @@ mod tests {
         plan.strategy = ExtractionStrategy::Snapshot;
         let summary = RunSummary::stub_for_testing("run-snap", "orders");
 
-        let row = build_metric_row(&summary, &plan, "balanced").unwrap();
+        let row = build_metric_row(&summary, &plan).unwrap();
 
         assert!(row.chunk_size.is_none(), "snapshot has no chunk_size");
         assert!(row.parallel.is_none(), "snapshot has no parallel");
@@ -4901,12 +4981,7 @@ mod tests {
                 parallel,
                 key_rest: Vec::new(),
             });
-            build_metric_row(
-                &RunSummary::stub_for_testing("run-keyset", "orders"),
-                &plan,
-                "balanced",
-            )
-            .unwrap()
+            build_metric_row(&RunSummary::stub_for_testing("run-keyset", "orders"), &plan).unwrap()
         };
         let row = keyset(4);
         assert_eq!((row.chunk_size, row.parallel), (Some(250), Some(4)));
@@ -4960,6 +5035,28 @@ mod tests {
             assert_eq!(summary.pg_temp_bytes_delta, None);
             assert_eq!(state.harm_rows_for_test("run-half"), Vec::new());
         }
+    }
+
+    /// The bracket closes on the counters its own connection answers, and on none when the window has no connection.
+    #[test]
+    fn a_harm_bracket_closes_on_the_connection_it_is_given() {
+        let state = StateStore::open_in_memory().unwrap();
+        let counted = |n: i64| vec![("pg_tup_returned".to_string(), n)];
+        let opened = || HarmBracket {
+            harm: Some(counted(100)),
+        };
+        let source = || scripted(Ok(None), vec![]).harm_with(move || Some(counted(150)));
+        let mut summary = RunSummary::stub_for_testing("run-close", "orders");
+
+        let mut src = source();
+        let deltas = opened().close_on(Some(&mut src), &state, &mut summary);
+        assert_eq!(deltas, counted(50));
+        assert_eq!(opened().close_on(None, &state, &mut summary), Vec::new());
+
+        let cfg = unreachable_source();
+        let mut meta = meta_holding(&cfg, source());
+        let deltas = opened().close_on_meta(&mut meta, &state, &mut summary);
+        assert_eq!(deltas, counted(50));
     }
 
     /// The open probe records the key column's own native type, the server context, the mappings.
@@ -5220,20 +5317,17 @@ mod tests {
     fn a_run_that_nulled_cells_warns_once_per_column_with_its_count() {
         use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
         install_warn_capture();
-        warn_nulled_cells(&[("nulled_cells_a".into(), 3), ("nulled_cells_b".into(), 1)]);
+        warn_nulled_cells(
+            SourceType::Mysql,
+            &[("nulled_cells_a".into(), 3), ("nulled_cells_b".into(), 1)],
+        );
         assert_eq!(
             captured_warnings_mentioning("nulled_cells_a"),
-            [crate::source::mysql_wire::zero_date_warning(
-                "nulled_cells_a",
-                3
-            )]
+            ["column `nulled_cells_a`: 3 MySQL zero or partial date value(s) written as NULL"]
         );
         assert_eq!(
             captured_warnings_mentioning("nulled_cells_b"),
-            [crate::source::mysql_wire::zero_date_warning(
-                "nulled_cells_b",
-                1
-            )]
+            ["column `nulled_cells_b`: 1 MySQL zero or partial date value(s) written as NULL"]
         );
     }
 }
@@ -5329,6 +5423,14 @@ mod harm_bracket_tests {
 
         fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> crate::error::Result<()> {
             NOTHING.refuse_a_lost_cdc_position(at)
+        }
+
+        fn logged_alters(
+            &self,
+            at: &CdcAnchor<'_>,
+            table: crate::sql::TableName<'_>,
+        ) -> crate::error::Result<Vec<crate::source::catalog::ColumnAlter>> {
+            NOTHING.logged_alters(at, table)
         }
 
         fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> crate::error::Result<()> {
