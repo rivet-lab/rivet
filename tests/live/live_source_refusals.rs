@@ -34,7 +34,7 @@ fn restaged<'a>(sentence: &str, mode: &'a str, lines: &'a [&'a str]) -> Remedy<'
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_chunk_key_with_nulls_is_refused_and_walked_out() {
-    const NULLS: Refused = Refused::by_code("RIVET_PLAN_CHUNK_KEY_NULL", 5);
+    const NULLS: Refused<'_> = Refused::by_code("RIVET_PLAN_CHUNK_KEY_NULL", 5);
     let row = |i: i64| match i % 10 {
         0 => format!("({i}, NULL)"),
         _ => format!("({i}, {i})"),
@@ -77,7 +77,7 @@ fn a_chunk_key_with_nulls_is_refused_and_walked_out() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_key_the_probe_cannot_read_is_refused_and_walked_out() {
-    const UNREADABLE: Refused = Refused::by_code("RIVET_SOURCE_PROBE_UNREADABLE", 5);
+    const UNREADABLE: Refused<'_> = Refused::by_code("RIVET_SOURCE_PROBE_UNREADABLE", 5);
     let lines: &[&str] = &[
         "chunk_by_key: id",
         "chunk_size: 200",
@@ -126,7 +126,7 @@ fn a_key_the_probe_cannot_read_is_refused_and_walked_out() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unfinished_chunk_run_is_refused_and_walked_out() {
-    const UNFINISHED: Refused = Refused::by_code("RIVET_STATE_CHUNK_RUN_UNFINISHED", 5);
+    const UNFINISHED: Refused<'_> = Refused::by_code("RIVET_STATE_CHUNK_RUN_UNFINISHED", 5);
     let _stand = needs::<Postgres>();
     let (table, mut rig, _guard) = interrupted(SqlEngine::Pg, "ref_unfinished");
     let repair = ["repair", "--export", table.as_str(), "--execute"];
@@ -152,7 +152,7 @@ fn an_unfinished_chunk_run_is_refused_and_walked_out() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_damaged_manifest_is_refused_and_walked_out() {
-    const DAMAGED: Refused = Refused::by_code("RIVET_DEST_CONTROL_ARTIFACT_INVALID", 5);
+    const DAMAGED: Refused<'_> = Refused::by_code("RIVET_DEST_CONTROL_ARTIFACT_INVALID", 5);
     let _stand = needs::<Postgres>();
     let (table, _guard) = seeded(SqlEngine::Pg, "ref_manifest");
     let lines = [
@@ -203,7 +203,7 @@ fn a_damaged_manifest_is_refused_and_walked_out() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_prefix_of_the_other_mode_is_refused_and_walked_out() {
-    const OTHER_MODE: Refused = Refused::by_code("RIVET_DEST_PREFIX_MODE_MISMATCH", 5);
+    const OTHER_MODE: Refused<'_> = Refused::by_code("RIVET_DEST_PREFIX_MODE_MISMATCH", 5);
     let _stand = needs::<Postgres>();
     let (table, _guard) = seeded(SqlEngine::Pg, "ref_mode");
     let mut rig = Rig::pg_batch(&table);
@@ -244,7 +244,7 @@ enum Stale {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_stale_plan_is_refused_and_walked_out() {
-    const STALE: Refused = Refused::by_code("RIVET_PLAN_ARTIFACT_STALE", 5);
+    const STALE: Refused<'_> = Refused::by_code("RIVET_PLAN_ARTIFACT_STALE", 5);
     const URL: &str = "RIVET_REFUSED_PLAN_URL";
     let _stand = needs::<Postgres>();
     let envs = [(URL, SqlEngine::Pg.url())];
@@ -313,7 +313,7 @@ fn a_stale_plan_is_refused_and_walked_out() {
 #[ignore = "live: requires docker compose stand"]
 fn a_key_of_two_types_is_refused_and_walked_out() {
     use mongodb::bson::Bson;
-    const UNORDERED: Refused = Refused::by_code("RIVET_SOURCE_KEYSET_KEY_UNORDERED", 5);
+    const UNORDERED: Refused<'_> = Refused::by_code("RIVET_SOURCE_KEYSET_KEY_UNORDERED", 5);
     let _stand = needs::<Mongo>();
     let (rig, db) = mongo_rig("ref_ids");
     let m = MongoTest::connect(db.port, &db.db);
@@ -364,7 +364,7 @@ fn nanosecond_rows(tag: &str, mode: &str, lines: &[&str]) -> (Rig, Box<dyn std::
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_cursor_finer_than_a_microsecond_is_refused_and_walked_out() {
-    const FINER: Refused = Refused::by_code("RIVET_SOURCE_CURSOR_FINER_THAN_MICROSECOND", 5);
+    const FINER: Refused<'_> = Refused::by_code("RIVET_SOURCE_CURSOR_FINER_THAN_MICROSECOND", 5);
     let (mut rig, _guard) = nanosecond_rows("ref_finecur", "incremental", &["cursor_column: TS"]);
     let cast = format!(
         "SELECT ID, CAST(TS AS TIMESTAMP(6)) AS TS FROM {}",

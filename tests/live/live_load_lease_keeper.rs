@@ -459,7 +459,7 @@ fn a_second_load_beside_a_live_one_is_busy_and_retryable_then_loads() {
 #[ignore = "live: requires docker compose stand"]
 fn a_load_beside_a_live_one_is_busy_and_walked_out() {
     let _stand = needs::<((ClickHouse, FakeGcs), (Postgres, PostgresState))>();
-    const BUSY: Refused = Refused::by_code("RIVET_LOAD_TABLE_BUSY", 2);
+    const BUSY: Refused<'_> = Refused::by_code("RIVET_LOAD_TABLE_BUSY", 2);
     let Some(state) = ScratchState::create("lk_walk") else {
         return;
     };

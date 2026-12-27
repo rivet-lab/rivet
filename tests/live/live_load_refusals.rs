@@ -28,8 +28,8 @@ fn objects(db: &str) -> Vec<serde_json::Value> {
 /// The load of `s` refuses as `want` twice, again after the wrong step `wrong`, all with the warehouse as it was, and takes the rows once `sentence` is applied by `apply`.
 fn walked_out(
     s: &mut Served,
-    want: Refused,
-    wrong: Step,
+    want: Refused<'_>,
+    wrong: Step<'_>,
     sentence: &str,
     apply: impl FnOnce(&mut Rig),
 ) {
@@ -84,7 +84,7 @@ enum Way {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_load_over_someones_table_is_refused_and_walked_out() {
-    const FOREIGN: Refused = Refused::by_code("RIVET_LOAD_TARGET_NOT_RIVETS", 5);
+    const FOREIGN: Refused<'_> = Refused::by_code("RIVET_LOAD_TARGET_NOT_RIVETS", 5);
     for way in [Way::Drop, Way::Rename, Way::AnotherTable] {
         let mut s = served(Pipeline::Full);
         let home = s.w.database().to_string();
@@ -337,7 +337,7 @@ fn a_load_of_a_null_list_is_refused_and_walked_out() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_load_of_two_split_generations_is_refused_and_walked_out() {
-    const MIXED: Refused = Refused::by_code("RIVET_LOAD_SPLIT_GENERATIONS_MIXED", 5);
+    const MIXED: Refused<'_> = Refused::by_code("RIVET_LOAD_SPLIT_GENERATIONS_MIXED", 5);
     let _stand = needs::<(ClickHouse, FakeGcs, Postgres)>();
     let ids = 1..=2000;
     for (sentence, fresh) in [

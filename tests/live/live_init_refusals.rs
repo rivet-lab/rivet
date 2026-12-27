@@ -31,7 +31,7 @@ pub(crate) fn init_ok(rig: &Rig, argv: &[&str]) {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn init_over_an_existing_config_is_refused_and_walked_out() {
-    const EXISTS: Refused = Refused::by_code("RIVET_INIT_CONFIG_EXISTS", 5);
+    const EXISTS: Refused<'_> = Refused::by_code("RIVET_INIT_CONFIG_EXISTS", 5);
     let _stand = needs::<Postgres>();
     let engine = SqlEngine::Pg;
     let (table, _guard) = engine.table("init_twice");
@@ -70,7 +70,7 @@ fn an_init_of_nothing_exportable_is_refused_and_walked_out(kind: SourceType) {
     }
 }
 
-const NOTHING: Refused = Refused::by_code("RIVET_INIT_NOTHING_EXPORTABLE", 5);
+const NOTHING: Refused<'_> = Refused::by_code("RIVET_INIT_NOTHING_EXPORTABLE", 5);
 
 /// The table is found by `--include` alone, so the refusal is about its name and nothing else on the stand.
 fn only_ungated_table(engine: SqlEngine) {

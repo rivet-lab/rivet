@@ -83,7 +83,7 @@ fn killed(engine: SqlEngine, shape: Shape, at: Parked) {
 type Fresh<'a> = &'a dyn Fn(&str) -> (Rig, Box<dyn std::any::Any>);
 
 /// SIGTERM and SIGINT each leave no worse a state than the SIGKILL of the same point.
-fn graceful_over(rig_of: Fresh, at: Parked) {
+fn graceful_over(rig_of: Fresh<'_>, at: Parked) {
     let (reference, _guard) = rig_of("stop_ref");
     let by_kill = stop_and_deliver(&reference, at, Stop::Kill);
     for how in [Stop::Term, Stop::Int] {

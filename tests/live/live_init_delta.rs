@@ -1642,7 +1642,7 @@ fn two_existing_configs_on_one_checkpoint_the_first_claims_it(
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn init_over_a_taken_cdc_checkpoint_is_refused_twice_and_another_name_runs_mysql() {
-    const TAKEN: Refused = Refused::by_code("RIVET_INIT_CDC_NAME_TAKEN", 5);
+    const TAKEN: Refused<'_> = Refused::by_code("RIVET_INIT_CDC_NAME_TAKEN", 5);
     let _mysql_cdc = needs::<MysqlCdc>();
     let (src, _guard, extra) = two_configs_mysql();
     (src.apply)(&[Op::Ins(1), Op::Ins(2)]);
