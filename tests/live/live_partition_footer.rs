@@ -245,7 +245,7 @@ fn mongo_cdc_says_its_parts_cannot_be_budgeted_by_a_declared_partition() {
     let rs_port = mongo_rs_port();
     let db = unique_name("pfooter_mongo");
     let m = MongoTest::connect(rs_port, &db);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     let rig = Rig::mongo_cdc("t")
         .source_url(&MongoTest::url(rs_port, &db))
         .duckdb_oracle()

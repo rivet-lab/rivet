@@ -245,12 +245,9 @@ fn expect_of(engine: SourceType, mode: ExportMode, shape: Shape) -> Expect {
         | Shape::PartitionByInvalid
         | Shape::SecretMalformed
         | Shape::SecretMissing
-        | Shape::UnknownTarget => Expect::Refuse,
-        Shape::UnknownTable => match (engine, mode) {
-            (SourceType::Mongo, ExportMode::Cdc) => Expect::Pass,
-            (_, _) => Expect::Refuse,
-        },
-        Shape::GrantGap => Expect::Refuse,
+        | Shape::UnknownTarget
+        | Shape::UnknownTable
+        | Shape::GrantGap => Expect::Refuse,
         Shape::SecretMock => Expect::Either,
     }
 }

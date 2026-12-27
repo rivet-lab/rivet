@@ -897,14 +897,14 @@ define_scenarios! {
             test: "mssql_cdc_capture_instance_name_must_not_decide_the_table",
         }),
     };
-    CdcUnroutableConfiguredTableLoudMongoCdcWarnsWhenAConfiguredCollectionDoesNotExist => {
+    CdcUnroutableConfiguredTableLoudMongoCdcRefusesAConfiguredCollectionThatDoesNotExist => {
         matrix: FailLoud,
-        id: "cdc_unroutable_configured_table_loud__mongo_cdc_warns_when_a_configured_collection_does_not_exist",
+        id: "cdc_unroutable_configured_table_loud__mongo_cdc_refuses_a_configured_collection_that_does_not_exist",
         what: "the condition of row `cdc_unroutable_configured_table_loud`, graded by this body.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_mongo.rs",
-            test: "mongo_cdc_warns_when_a_configured_collection_does_not_exist",
+            test: "mongo_cdc_refuses_a_configured_collection_that_does_not_exist",
         }),
     };
     CdcUnroutableConfiguredTableLoudOracleCdcRefusesAViewBeforeTheFirstAck => {

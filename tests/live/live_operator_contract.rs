@@ -5013,7 +5013,7 @@ fn a_cdc_column_replaced_after_the_write_never_takes_its_value(kind: SourceType)
                 port: mongo_rs_port(),
                 db: db.clone(),
             };
-            m.drop_collection("t");
+            m.create_empty_collection("t");
             let rig = Rig::mongo_cdc("t").source_url(&MongoTest::url(mongo_rs_port(), &db));
             rig.run_ok();
             m.upsert_set("t", 1, "b", "007");
