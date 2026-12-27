@@ -76,9 +76,6 @@ serde_json = "1"
 serde_yaml_ng = "0.10"
 tempfile = "3"
 tikv-jemallocator = { version = "0.7", optional = true }
-# Only to choose rustls' process-wide crypto provider before the Oracle driver
-# builds its TLS config: the driver brings aws-lc-rs, rivet uses ring.
-rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }
 bytes = "1"
 xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 # Snowflake key-pair auth (`crates/rivet-load-snowflake/src/snowflake_rest.rs`): the public key's SHA-256
@@ -218,7 +215,7 @@ harness = false
 default = ["jemalloc", "oracle"]
 jemalloc = ["tikv-jemallocator"]
 # The Oracle Database source (`source.type: oracle`).
-oracle = ["dep:rivet-source-oracle", "dep:rustls", "rivet-core/oracle"]
+oracle = ["dep:rivet-source-oracle", "rivet-core/oracle"]
 # Seeded-defect switches read from RIVET_SEED; never built for a release.
 seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-delivery/seeded", "rivet-load/seeded", "rivet-load-bigquery/seeded", "rivet-load-clickhouse/seeded", "rivet-load-snowflake/seeded", "rivet-pipeline/seeded", "rivet-plan/seeded", "rivet-source/seeded", "rivet-source-mssql/seeded", "rivet-source-mysql/seeded", "rivet-source-oracle?/seeded", "rivet-source-pg/seeded", "rivet-source-mongo/seeded", "rivet-state/seeded"]
 # Exposes `rivet::fuzz` — thin, panic-only entry points into the untrusted-input

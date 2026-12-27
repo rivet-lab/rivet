@@ -12,6 +12,10 @@
     clippy::panic,
     unreachable_pub
 )]
+#![cfg_attr(
+    not(test),
+    deny(clippy::let_underscore_must_use, clippy::unused_result_ok)
+)]
 
 #[macro_use]
 extern crate rivet_core;
@@ -30,6 +34,7 @@ mod source {
 pub(crate) use rivet_config::facade::config;
 pub(crate) use rivet_config::facade::tuning;
 pub(crate) use rivet_core::facade::error;
+pub(crate) use rivet_core::facade::http;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::redact;
 pub(crate) use rivet_core::facade::secret;

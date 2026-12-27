@@ -17,7 +17,10 @@ pub fn skip_live(why: &str) {
         )
     });
     if let Some(dir) = std::path::Path::new(&path).parent() {
-        let _ = std::fs::create_dir_all(dir);
+        crate::error::best_effort(
+            "making the skip log directory",
+            std::fs::create_dir_all(dir),
+        );
     }
     use std::io::Write as _;
     if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -25,6 +28,9 @@ pub fn skip_live(why: &str) {
         .append(true)
         .open(&path)
     {
-        let _ = f.write_all(format!("{line}\n").as_bytes());
+        crate::error::best_effort(
+            "writing the skip log",
+            f.write_all(format!("{line}\n").as_bytes()),
+        );
     }
 }

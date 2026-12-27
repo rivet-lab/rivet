@@ -27,7 +27,7 @@ fn settle<T>(done: io::Result<T>, all: T, lost: &OnceLock<io::Error>) -> io::Res
             if e.kind() != ErrorKind::BrokenPipe
                 || seeded!("closed-stdout-fails-the-command", true, false)
             {
-                let _ = lost.set(e);
+                lost.get_or_init(|| e);
             }
             Ok(all)
         }
@@ -45,19 +45,28 @@ impl<W: Write> Write for Stdout<W> {
     }
 }
 
-/// Writes a line of a report to stdout.
+/// Writes a line of a report to stdout; [`finish`] tells what was lost.
 pub fn out(text: std::fmt::Arguments<'_>) {
-    let _ = stdout().write_fmt(text);
+    report(|to| to.write_fmt(text));
+}
+
+/// Renders a report to stdout; [`finish`] tells what was lost.
+pub fn report(render: impl FnOnce(&mut Stdout) -> io::Result<()>) {
+    let Ok(()) = render(&mut stdout()) else {
+        return;
+    };
 }
 
 /// Writes to stderr; text nobody can read is dropped, as the logger drops it.
 pub fn err(text: std::fmt::Arguments<'_>) {
-    let _ = io::stderr().write_fmt(text);
+    let Ok(()) = io::stderr().write_fmt(text) else {
+        return;
+    };
 }
 
 /// Refuses a finished command whose report stdout did not take whole.
 pub fn finish() -> crate::error::Result<()> {
-    let _ = stdout().flush();
+    report(io::Write::flush);
     match LOST.get() {
         Some(e) => Err(crate::error::coded(
             crate::error::codes::CLI_OUTPUT_UNWRITABLE,

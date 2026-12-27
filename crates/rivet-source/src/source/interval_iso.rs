@@ -2,7 +2,6 @@
 
 /// Serialise a PostgreSQL INTERVAL to an ISO 8601 duration string; the all-maximum and all-minimum fields are the server's `infinity` and `-infinity`.
 pub fn pg_interval_to_iso8601(months: i32, days: i32, microseconds: i64) -> String {
-    use std::fmt::Write as _;
     if let Some(endless) = seeded!(
         "pg-infinite-interval-printed-as-a-duration",
         None,
@@ -10,45 +9,61 @@ pub fn pg_interval_to_iso8601(months: i32, days: i32, microseconds: i64) -> Stri
     ) {
         return endless.into();
     }
-    let years = months / 12;
-    let m = months % 12;
-    let mut s = String::from("P");
-    if years != 0 {
-        write!(s, "{years}Y").ok();
+    if (months, days, microseconds) == (0, 0, 0) {
+        return "PT0S".into();
     }
-    if m != 0 {
-        write!(s, "{m}M").ok();
+    IsoDuration {
+        months,
+        days,
+        microseconds,
     }
-    if days != 0 {
-        write!(s, "{days}D").ok();
-    }
-    if microseconds != 0 {
-        let neg = microseconds < 0;
-        let abs = microseconds.unsigned_abs();
-        let h = abs / 3_600_000_000;
-        let r = abs % 3_600_000_000;
-        let mi = r / 60_000_000;
-        let r2 = r % 60_000_000;
-        let sec = r2 / 1_000_000;
-        let us = r2 % 1_000_000;
-        let sign = if neg { "-" } else { "" };
-        s.push('T');
+    .to_string()
+}
+
+/// A finite interval that is not zero, displayed as an ISO 8601 duration.
+struct IsoDuration {
+    months: i32,
+    days: i32,
+    microseconds: i64,
+}
+
+impl std::fmt::Display for IsoDuration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("P")?;
+        for (n, unit) in [
+            (self.months / 12, 'Y'),
+            (self.months % 12, 'M'),
+            (self.days, 'D'),
+        ] {
+            if n != 0 {
+                write!(f, "{n}{unit}")?;
+            }
+        }
+        if self.microseconds == 0 {
+            return Ok(());
+        }
+        let sign = if self.microseconds.is_negative() {
+            "-"
+        } else {
+            ""
+        };
+        let abs = self.microseconds.unsigned_abs();
+        let (h, mi) = (abs / 3_600_000_000, abs % 3_600_000_000 / 60_000_000);
+        let (sec, us) = (abs % 60_000_000 / 1_000_000, abs % 1_000_000);
+        f.write_str("T")?;
         if h != 0 {
-            write!(s, "{sign}{h}H").ok();
+            write!(f, "{sign}{h}H")?;
         }
         if mi != 0 {
-            write!(s, "{sign}{mi}M").ok();
+            write!(f, "{sign}{mi}M")?;
         }
         if us != 0 {
-            write!(s, "{sign}{sec}.{us:06}S").ok();
-        } else if sec != 0 || (h == 0 && mi == 0) {
-            write!(s, "{sign}{sec}S").ok();
+            write!(f, "{sign}{sec}.{us:06}S")?;
+        } else if sec != 0 {
+            write!(f, "{sign}{sec}S")?;
         }
+        Ok(())
     }
-    if s == "P" {
-        s.push_str("T0S");
-    }
-    s
 }
 
 /// The name of the infinite interval these wire fields stand for (PostgreSQL 17 and later), or `None` for a finite one.

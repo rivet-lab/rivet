@@ -375,7 +375,7 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
                 break;
             }
         }
-        let _ = queries_out.send(seen);
+        crate::lenient::best_effort("handing over the queries seen", queries_out.send(seen));
     });
     (url, queries)
 }

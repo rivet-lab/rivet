@@ -26,7 +26,7 @@ pub(crate) async fn dial(config: Config, url: &str) -> Result<MssqlClient> {
             retry::classify_driver(&NO_DRIVER, &e),
         )
     })?;
-    tcp.set_nodelay(true).ok();
+    crate::error::best_effort("mssql: setting TCP_NODELAY", tcp.set_nodelay(true));
     let (wire, lost) = wire::Wire::watch(tcp);
     Client::connect(config, wire.compat_write())
         .await

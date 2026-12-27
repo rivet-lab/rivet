@@ -2,13 +2,23 @@
 
 use reqwest::Certificate;
 
+/// Makes ring the crypto of this process; one installed earlier stays.
+#[expect(
+    deprecated,
+    reason = "one crypto provider for every engine; ring stays"
+)]
+pub fn install_crypto_provider() {
+    if rustls::crypto::ring::default_provider()
+        .install_default()
+        .is_err()
+    {
+        log::trace!("this process already has a crypto provider");
+    }
+}
+
 /// The compiled-in public roots followed by `extra`; every client asks here first, so this also chooses the process's crypto provider.
 fn roots(extra: Vec<Certificate>) -> reqwest::Result<Vec<Certificate>> {
-    #[expect(
-        deprecated,
-        reason = "one crypto provider for every engine; ring stays"
-    )]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    install_crypto_provider();
     let mut all = webpki_root_certs::TLS_SERVER_ROOT_CERTS
         .iter()
         .map(|der| Certificate::from_der(der))
@@ -47,6 +57,16 @@ pub fn test_client() -> reqwest::blocking::Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ring is the crypto of the process afterwards, also when it is asked twice.
+    #[test]
+    fn the_process_gets_its_crypto_provider() {
+        install_crypto_provider();
+        install_crypto_provider();
+        let keys = rustls::crypto::CryptoProvider::get_default()
+            .map(|installed| format!("{:?}", installed.key_provider));
+        assert_eq!(keys.as_deref(), Some("Ring"));
+    }
 
     /// Every compiled-in root loads and a caller's certificates come on top of them.
     #[test]

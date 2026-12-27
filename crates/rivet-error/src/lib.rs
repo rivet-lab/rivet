@@ -1,5 +1,17 @@
 //! Rivet's error type: an `anyhow` chain with a registered code, which no `?` builds from a library error without naming one.
 
+#![deny(unreachable_pub, clippy::disallowed_methods, clippy::panic)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unreachable,
+        clippy::indexing_slicing,
+        clippy::string_slice,
+        clippy::let_underscore_must_use,
+        clippy::unused_result_ok
+    )
+)]
+
 use std::error::Error as StdError;
 use std::fmt::{self, Debug, Display};
 

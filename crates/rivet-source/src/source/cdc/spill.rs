@@ -366,17 +366,17 @@ impl SpillReader {
 impl Drop for SpillReader {
     fn drop(&mut self) {
         if let Some(p) = self.path.take() {
-            let _ = std::fs::remove_file(p);
+            crate::error::best_effort("removing a spill file", std::fs::remove_file(p));
         }
     }
 }
 
 impl Drop for SpillFile {
-    /// Best effort, and deliberately silent: a leaked spill file is a disk-space problem, and failing a run in `Drop` over one would turn a tidy-up into an outage.
+    /// Best effort: a leaked spill file is a disk-space problem, and failing a run in `Drop` over one would turn a tidy-up into an outage.
     fn drop(&mut self) {
         self.writer.take();
         if let Some(p) = self.path.take() {
-            let _ = std::fs::remove_file(p);
+            crate::error::best_effort("removing a spill file", std::fs::remove_file(p));
         }
     }
 }
