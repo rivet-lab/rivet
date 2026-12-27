@@ -4,7 +4,7 @@ use crate::config::SourceType;
 use crate::source::postgres::arrow_convert;
 use crate::types::kind::CommonKind;
 use crate::types::override_table::{Kind, TEXTS, is_xml_native, kind_of};
-use crate::types::{EngineTypes, RivetType};
+use crate::types::{EngineTypes, RivetType, TypeMapping};
 
 use crate::source::postgres::PostgresEngine;
 
@@ -77,8 +77,8 @@ impl EngineTypes for PostgresEngine {
         Some(is_server_text)
     }
 
-    fn stops_a_delete(&self, _native: &str) -> bool {
-        false
+    fn stopped_delete(&self, _columns: &[TypeMapping]) -> Option<String> {
+        None
     }
 }
 
@@ -320,7 +320,7 @@ mod tests {
     fn a_server_rendered_column_is_refused_as_a_text_cursor_and_not_by_the_stream() {
         use crate::types::TimeUnit;
         let unordered = PostgresEngine.unordered_text_cursor().unwrap();
-        assert!(!PostgresEngine.stops_a_delete("text"));
+        assert_eq!(PostgresEngine.stopped_delete(&[]), None);
         let time = RivetType::Time {
             unit: TimeUnit::Microsecond,
         };

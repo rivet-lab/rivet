@@ -235,23 +235,6 @@ pub fn oracle_catalog_name(part: &str) -> String {
     }
 }
 
-/// The widest Oracle `NUMBER(p, 0)` range chunking slices as an integer; a value past i64 is refused when the bounds are read.
-#[cfg(feature = "oracle")]
-pub(crate) const ORACLE_RANGE_INT_MAX_PRECISION: u32 = 19;
-
-/// The `all_tab_columns tc` predicate for an Oracle column range chunking slices as an integer.
-#[cfg(feature = "oracle")]
-pub fn oracle_range_int_pred() -> String {
-    let max_precision = seeded!(
-        "oracle-number19-not-integer",
-        18,
-        ORACLE_RANGE_INT_MAX_PRECISION
-    );
-    format!(
-        "tc.data_type = 'NUMBER' AND tc.data_scale = 0 AND tc.data_precision <= {max_precision}"
-    )
-}
-
 /// What a server finds under a relation's name: its schema and, for a table, the catalog's own number of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoundRelation {

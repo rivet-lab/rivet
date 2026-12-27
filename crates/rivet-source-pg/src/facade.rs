@@ -11,7 +11,7 @@ pub mod connect {
 pub mod source {
     pub mod postgres {
         pub use crate::source::postgres::{
-            PostgresEngine, PostgresSource, connect_client, type_mappings_on,
+            PostgresEngine, PostgresSource, connect_client, pg_in_recovery, type_mappings_on,
         };
         pub mod cdc {
             pub use crate::source::postgres::cdc::{

@@ -9,15 +9,16 @@ use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
-    CdcConfig, ChangeStream, DrainMode, ORACLE_CDC_HINT, PeekBound, Position,
-    ensure_checkpoint_anchor, resumes_from, with_setup_hint,
+    CdcConfig, ChangeStream, DrainMode, PeekBound, Position, ensure_checkpoint_anchor,
+    resumes_from, with_setup_hint,
 };
 use crate::source::engine_interface::{
     CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes,
-    no_key_ranges,
+    UnresolvedCapture, no_key_ranges,
 };
 use crate::source::oracle;
 use crate::source::oracle::cdc;
+use crate::source::oracle::cdc::ORACLE_CDC_HINT;
 use crate::source::oracle::column_grants;
 use crate::source::oracle::init;
 use crate::source::oracle::preflight;
@@ -213,7 +214,7 @@ impl EngineInterface for OracleEngine {
         _url: &str,
         _tls: Option<&TlsConfig>,
         _capture_instance: &str,
-    ) -> Option<Result<Option<String>>> {
+    ) -> Option<std::result::Result<String, UnresolvedCapture>> {
         None
     }
 }

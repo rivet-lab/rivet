@@ -184,8 +184,6 @@ pub mod skip_log {
     pub use crate::skip_log::skip_live;
 }
 pub mod sql {
-    #[cfg(feature = "oracle")]
-    pub use crate::sql::oracle_range_int_pred;
     pub use crate::sql::{
         FoundRelation, NamePart, TableName, aggregate_sql, alias, answers_of, bare_column_source,
         bind_marker, bounded_count_sql, count_expr, derived, first_relation, first_rows,
