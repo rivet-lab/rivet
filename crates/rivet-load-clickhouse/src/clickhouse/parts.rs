@@ -72,10 +72,12 @@ impl PartRead {
         seq: Option<i64>,
         gone: &[(String, String)],
     ) -> Option<Self> {
-        #[expect(clippy::wildcard_enum_match_arm)]
-        let depth = |s: &TargetColumnSpec| match &s.target_type {
-            TargetType::ClickHouse(t) => uuid_depth(t),
-            _ => None,
+        let depth = |s: &TargetColumnSpec| {
+            if let TargetType::ClickHouse(t) = &s.target_type {
+                uuid_depth(t)
+            } else {
+                None
+            }
         };
         let filled = |s: &TargetColumnSpec| {
             s.fill.is_some()

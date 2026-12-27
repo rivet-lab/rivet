@@ -13,14 +13,13 @@ pub(super) fn swap_in(
     swap: &str,
     target: &str,
 ) -> Vec<(String, Repeat, Option<&'static str>)> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match existing {
         ObjectKind::Absent => vec![(
             format!("RENAME TABLE {swap} TO {target}"),
             Repeat::Undelivered,
             None,
         )],
-        _ => vec![
+        ObjectKind::Table | ObjectKind::View | ObjectKind::Other => vec![
             (
                 format!("EXCHANGE TABLES {swap} AND {target}"),
                 Repeat::Undelivered,

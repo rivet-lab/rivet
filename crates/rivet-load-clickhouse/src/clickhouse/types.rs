@@ -16,10 +16,10 @@ pub(super) fn file_column_type(spec: &TargetColumnSpec, not_null: bool) -> Strin
 
 /// A spec's declared type through `land`, wrapped as `column_type` documents.
 fn typed(spec: &TargetColumnSpec, not_null: bool, land: fn(&ChType) -> ChType) -> String {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    let t = match &spec.target_type {
-        TargetType::ClickHouse(t) => TargetType::ClickHouse(land(t)),
-        other => other.clone(),
+    let t = if let TargetType::ClickHouse(t) = &spec.target_type {
+        TargetType::ClickHouse(land(t))
+    } else {
+        spec.target_type.clone()
     };
     if not_null || matches!(t, TargetType::ClickHouse(ChType::Array(_))) {
         t.to_string()
@@ -76,36 +76,38 @@ fn seconds_of_day(time: &str) -> Option<String> {
 
 /// A resolved type with JSON, also as an Array element, replaced by what it lands as.
 fn landed_type(t: &ChType) -> ChType {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match t {
-        ChType::Json => ChType::String,
-        ChType::Uuid => seeded!(
+    if let ChType::Array(inner) = t {
+        ChType::Array(Box::new(landed_type(inner)))
+    } else if *t == ChType::Json {
+        ChType::String
+    } else if *t == ChType::Uuid {
+        seeded!(
             "clickhouse-uuid-lands-as-bytes",
             ChType::FixedString16,
             ChType::Uuid
-        ),
-        ChType::Array(inner) => ChType::Array(Box::new(landed_type(inner))),
-        other => other.clone(),
+        )
+    } else {
+        t.clone()
     }
 }
 
 /// `landed_type` with a UUID, also as an Array element, as the 16 bytes a Parquet reader sees.
 fn file_type(t: &ChType) -> ChType {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match t {
-        ChType::Uuid => ChType::FixedString16,
-        ChType::Array(inner) => ChType::Array(Box::new(file_type(inner))),
-        other => landed_type(other),
+    if let ChType::Array(inner) = t {
+        ChType::Array(Box::new(file_type(inner)))
+    } else if *t == ChType::Uuid {
+        ChType::FixedString16
+    } else {
+        landed_type(t)
     }
 }
 
 /// How many `Array`s wrap the UUID of a resolved type, or `None` when it holds no UUID.
 pub(super) fn uuid_depth(t: &ChType) -> Option<usize> {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match t {
-        ChType::Uuid => Some(0),
-        ChType::Array(inner) => uuid_depth(inner).map(|d| d + 1),
-        _ => None,
+    if let ChType::Array(inner) = t {
+        uuid_depth(inner).map(|d| d + 1)
+    } else {
+        (*t == ChType::Uuid).then_some(0)
     }
 }
 
