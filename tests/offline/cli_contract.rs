@@ -929,3 +929,23 @@ fn every_command_refuses_a_cloud_store_without_a_bucket() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// A config of an older rivet is told what to write in place of a removed key, once, and a config of today is told nothing.
+#[test]
+fn a_removed_tuning_key_is_named_once_and_only_where_it_stands() {
+    let dir = tempfile::tempdir().unwrap();
+    for (tuning, told) in [("profile: fast", 1), ("batch_size: 10", 0)] {
+        let config = dir.path().join("c.yaml");
+        std::fs::write(
+            &config,
+            format!(
+                "source: {{type: postgres, url: 'postgresql://u:p@127.0.0.1:1/d', tuning: {{{tuning}}}}}\n\
+                 exports:\n  - {{name: a, table: t, format: csv, destination: {{type: local, path: ./a}}}}\n"
+            ),
+        )
+        .unwrap();
+        let (_, _, said) = run(&["check", "--config", config.to_str().unwrap()]);
+        let lines = said.matches("is an older setting").count();
+        assert_eq!(lines, told, "{tuning}: {said}");
+    }
+}

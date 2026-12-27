@@ -4,8 +4,6 @@
 source:
   type: postgres
   url: "postgresql://rivet:rivet@localhost:5432/rivet"
-  tuning:
-    profile: safe
 
 exports:
   - name: pg_users_safe

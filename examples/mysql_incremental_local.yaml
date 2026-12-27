@@ -7,8 +7,6 @@ source:
   type: mysql
   url_env: DATABASE_URL
 
-  tuning:
-    profile: balanced
 
 exports:
   - name: orders_incremental

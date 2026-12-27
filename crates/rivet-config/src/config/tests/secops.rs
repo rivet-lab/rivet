@@ -219,12 +219,12 @@ exports:
 }
 
 #[test]
-fn misplaced_memory_threshold_in_source_rejected() {
+fn misplaced_batch_budget_in_source_rejected() {
     let yaml = r#"
 source:
   type: postgres
   url: "postgresql://localhost/test"
-  memory_threshold_mb: 512
+  batch_size_memory_mb: 512
 exports:
   - name: t
     query: "SELECT 1"
@@ -236,7 +236,7 @@ exports:
     let err = Config::from_yaml(yaml).unwrap_err();
     let msg = format!("{err:#}");
     assert!(
-        msg.contains("memory_threshold_mb"),
+        msg.contains("batch_size_memory_mb"),
         "expected field name: {msg}"
     );
 }

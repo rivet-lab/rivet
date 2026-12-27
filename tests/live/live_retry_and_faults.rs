@@ -139,7 +139,6 @@ fn export_recovers_after_mid_stream_connection_reset_with_retries() {
         .mode("full")
         .export_line("tuning:")
         .export_line("  max_retries: 3")
-        .export_line("  retry_backoff_ms: 1500")
         .dest_path(out_host.clone());
 
     let marker = std::env::temp_dir().join(format!("rivet-{export_name}.paused"));
@@ -191,7 +190,7 @@ fn permanent_sql_error_fails_fast_without_exhausting_retries() {
     // An invalid SQL query (syntax error) is classified as permanent.
     // Even with max_retries=5 the runtime must NOT retry — it should bail
     // after the first attempt with an actionable error.  Observable: the
-    // process exit time is short (< 2s) even with a high retry_backoff_ms.
+    // process exit time is short (< 2s) even with many retries left.
     let _pg = needs::<Postgres>();
 
     let export_name = unique_name("qa43_permerr");
@@ -202,7 +201,6 @@ fn permanent_sql_error_fails_fast_without_exhausting_retries() {
         .mode("full")
         .export_line("tuning:")
         .export_line("  max_retries: 5")
-        .export_line("  retry_backoff_ms: 5000")
         .dest_path(out.path().to_path_buf());
 
     let t0 = std::time::Instant::now();
@@ -215,7 +213,7 @@ fn permanent_sql_error_fails_fast_without_exhausting_retries() {
     );
 
     // If retries had been executed, wall time would approach
-    //   sum(retry_backoff_ms * 2^k for k in 0..5) ≈ 5_000 * 31 = 155 s.
+    //   2 + 4 + 8 + 16 + 32 = 62 s.
     // Permanent-error classification caps this at the first attempt +
     // connection overhead — easily under 15 seconds.
     assert!(
@@ -264,7 +262,6 @@ fn postgres_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_
         .mode("full")
         .export_line("tuning:")
         .export_line("  max_retries: 3")
-        .export_line("  retry_backoff_ms: 3000")
         .dest_path(out_host.clone());
     assert_midrow_cut_retried_and_delivered_exactly_once(
         &rig,

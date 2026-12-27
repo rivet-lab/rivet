@@ -335,7 +335,6 @@ mod tests {
             scan_type: None,
             uses_index: false,
             verdict: HealthVerdict::Acceptable,
-            recommended_profile: "balanced",
             recommended_parallel: (1, "small dataset"),
             warnings: vec![],
             suggestion: None,

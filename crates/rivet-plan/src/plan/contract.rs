@@ -145,7 +145,6 @@ pub struct ResolvedRunPlan {
     pub destination: DestinationConfig,
     pub quality: Option<QualityConfig>,
     pub tuning: SourceTuning,
-    pub tuning_profile_label: String,
     pub validate: bool,
     pub reconcile: bool,
     pub resume: bool,

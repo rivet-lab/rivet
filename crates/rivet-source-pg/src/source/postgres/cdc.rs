@@ -28,6 +28,7 @@ use crate::source::postgres::publication;
 use crate::source::postgres::retyped_text;
 use crate::source::postgres::slot_move;
 use crate::source::postgres::slot_retention;
+use crate::source::postgres::table_names::TableNames;
 use crate::source::postgres::td_line::{
     self, split_qualified_ident, split_top_level_commas, utf8_len,
 };
@@ -606,11 +607,13 @@ impl PgChangeStream {
     ) -> Result<Vec<(String, OldImage)>> {
         let read = client.query(
             "SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname), c.relreplident::pg_catalog.text, \
-                    (SELECT i.indimmediate FROM pg_index i \
-                      WHERE i.indrelid = c.oid AND i.indisprimary), \
-                    EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisreplident) \
+                    i.immediate, coalesce(i.identity, false) \
                FROM unnest($1::pg_catalog.text[]) AS t(name) \
-               JOIN pg_class c ON c.oid = to_regclass(t.name) \
+               CROSS JOIN LATERAL (SELECT oid, relname, relnamespace, relkind, relreplident \
+                                     FROM pg_class WHERE oid = to_regclass(t.name) OFFSET 0) c \
+               CROSS JOIN LATERAL (SELECT bool_or(indimmediate) FILTER (WHERE indisprimary) AS immediate, \
+                                          bool_or(indisreplident) AS identity \
+                                     FROM pg_index WHERE indrelid = c.oid) i \
                JOIN pg_namespace n ON n.oid = c.relnamespace \
               WHERE c.relkind IN ('r', 'p')",
             &[&tables],
@@ -638,75 +641,17 @@ impl PgChangeStream {
             .collect())
     }
 
-    /// The `(schema, table)` the router reads a configured name as; `None` when the catalog holds no match.
-    pub(crate) fn elect_relation(
-        client: &mut Client,
-        cfg: &str,
-        say_note: bool,
-    ) -> Result<Option<(String, String)>> {
-        let matches: Vec<crate::source::cdc::identity::CatalogMatch> = client
-            .query(
-                "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text, c.relkind::pg_catalog.text, \
-                        (c.relkind IN ('r','m') AND c.relpersistence = 'p') \
-                          AS capturable \
-                 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
-                 WHERE c.relkind IN ('r','p','m','v','f') \
-                   AND n.nspname NOT IN ('pg_catalog','information_schema') \
-                   AND n.nspname NOT LIKE 'pg_temp%' \
-                   AND n.nspname NOT LIKE 'pg_toast%' \
-                   AND (c.oid = to_regclass($1) \
-                        OR (position('.' in $1) = 0 AND c.relname = $1) \
-                        OR (position('.' in $1) > 0 \
-                            AND n.nspname = split_part($1, '.', 1) \
-                            AND c.relname = substr($1, position('.' in $1) + 1)))",
-                &[&cfg],
-            )
-            .map_err(|e| {
-                if is_unresolvable_name_error(e.code()) {
-                    crate::error::coded(
-                        crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED,
-                        format!(
-                            "pg cdc: `{cfg}` names a relation in another database, or a relation whose name holds a dot ({e}). `table:` takes `table` or `schema.table` of the connected database, and a dotted `table:` is always read as `schema.table`; a relation whose name holds a dot cannot be captured by name: rename it."
-                        ),
-                    )
-                } else {
-                    anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
-                        .context(format!("pg cdc: listing catalog matches for `{cfg}`"))
-                }
-            })?
-            .iter()
-            .map(|r| crate::source::cdc::identity::CatalogMatch {
-                schema: r.get(0),
-                table: r.get(1),
-                kind: r.get::<_, String>(2),
-                capturable: r.get::<_, bool>(3),
-            })
-            .collect();
-        let matches: Vec<_> = match search_path_schema(client, cfg)? {
-            Some(sch) => matches.into_iter().filter(|m| m.schema == sch).collect(),
-            None => matches,
-        };
-        if matches.is_empty() {
-            return Ok(None);
-        }
-        let elected: crate::source::cdc::identity::CapturedTable =
-            crate::source::cdc::identity::resolve_captured_table(cfg, &matches)?;
-        if let Some(note) = election_note_to_say(elected.note.as_ref(), say_note) {
-            log::warn!(target: "rivet::source::postgres::cdc", "pg cdc: {note}");
-        }
-        Ok(Some((elected.schema, elected.table)))
-    }
-
     /// Live half of the routing guard: ask the CATALOG what each configured table actually is, and refuse a capture that could only ever drop everything.
     pub(crate) fn check_configured_tables_are_routable(
         client: &mut Client,
         configured: &[String],
-        say_note: bool,
+        names: &mut TableNames,
     ) -> Result<()> {
         use anyhow::Context as _;
+        let say_note = names.say_notes;
         for cfg in configured {
-            let resolved = Self::elect_relation(client, cfg, say_note)?;
-            let (rs, rt): (Option<&str>, Option<&str>) = match &resolved {
+            let resolved = names.of(client, cfg)?.elected.as_ref();
+            let (rs, rt): (Option<&str>, Option<&str>) = match resolved {
                 Some((sch, tbl)) => (Some(sch.as_str()), Some(tbl.as_str())),
                 None => (None, None),
             };
@@ -779,7 +724,8 @@ impl PgChangeStream {
         } else {
             Probe::Whole
         };
-        Self::refuse_unmet_prerequisites_on(&mut client, configured_tables, mode, false, probe)
+        let mut names = TableNames::quiet_of(&mut client, configured_tables);
+        Self::refuse_unmet_prerequisites_on(&mut client, configured_tables, mode, &mut names, probe)
     }
 
     /// Every refusal of the open (routing, an absent table, `wal_level`, a bounded drain on a standby), asked on `client`.
@@ -787,7 +733,7 @@ impl PgChangeStream {
         client: &mut Client,
         configured_tables: &[String],
         mode: DrainMode,
-        say_note: bool,
+        names: &mut TableNames,
         probe: Probe<'_>,
     ) -> Result<()> {
         let wal_level: String = client
@@ -801,7 +747,7 @@ impl PgChangeStream {
         if let Some(why) = server_refusal(&wal_level, mode.is_bounded(), in_recovery) {
             crate::rivet_bail!(crate::error::codes::SOURCE_CDC_PREREQUISITE, "{why}");
         }
-        Self::check_configured_tables_are_routable(client, configured_tables, say_note)?;
+        Self::check_configured_tables_are_routable(client, configured_tables, names)?;
         for table in configured_tables {
             crate::source::cdc::validate_table_ident(table)?;
             let select = probe.select_of(client, table)?;
@@ -849,6 +795,7 @@ impl PgChangeStream {
         };
         let slot = at.slot;
         let (mut client, skipped) = connect_watched(conn_str, tls)?;
+        let mut names = TableNames::saying_notes(&mut client, at.tables);
         if let Some(resolved) = &readable {
             refuse_grants_moved_since_resolved(&mut client, configured_tables, resolved)?;
         }
@@ -863,14 +810,14 @@ impl PgChangeStream {
                 &mut client,
                 configured_tables,
                 mode,
-                true,
+                &mut names,
                 Probe::of(readable.as_deref()),
             )?;
         }
         let mut bare_schema = HashMap::new();
         for cfg in configured_tables {
-            if let Some(sch) = search_path_schema(&mut client, cfg)? {
-                bare_schema.insert(cfg.clone(), sch);
+            if let Some(sch) = &names.of(&mut client, cfg)?.search_path_schema {
+                bare_schema.insert(cfg.clone(), sch.clone());
             }
         }
         let resumed = resumed_slot(&mut client, at, prior, checkpoint)?;
@@ -882,7 +829,7 @@ impl PgChangeStream {
             Some(plugin) => plugin,
             None => {
                 log::warn!(target: "rivet::source::postgres::cdc", "{}", slot_created_warning(slot));
-                pgoutput_stream::create_slot(&mut client, at)?
+                pgoutput_stream::create_slot(&mut client, at, &mut names)?
             }
         };
         if seeded!("cdc-anchor-written-before-the-refusal", true, false) {
@@ -890,7 +837,7 @@ impl PgChangeStream {
                 &mut client,
                 configured_tables,
                 mode,
-                true,
+                &mut names,
                 Probe::of(readable.as_deref()),
             )?;
         }
@@ -901,7 +848,15 @@ impl PgChangeStream {
                 foreign_twin_test(configured_tables, &bare_schema),
             )
         };
-        let wire = wire_of(&mut client, at, plugin, created, assembler, skipped)?;
+        let wire = wire_of(
+            &mut client,
+            at,
+            &mut names,
+            plugin,
+            created,
+            assembler,
+            skipped,
+        )?;
         let bound = if mode.is_bounded() {
             use anyhow::Context as _;
             let lsn: String = client
@@ -1444,14 +1399,15 @@ pub(crate) fn refuse_an_unpublished_table(
     at: SlotRef<'_>,
 ) -> Result<()> {
     let mut client = crate::source::postgres::connect_client(url, tls)?;
+    let mut names = TableNames::quiet_of(&mut client, at.tables);
     match slot_plugin_on(&mut client, at.slot)? {
         Some(SlotPlugin::Pgoutput) if !at.tables.is_empty() => {
-            publication::refuse_a_short_publication(&mut client, at)
+            publication::refuse_a_short_publication(&mut client, at, &mut names)
         }
         None => seeded!(
             "check-skips-the-first-slot",
             Ok(()),
-            pgoutput_stream::rehearse_slot(&mut client, at)
+            pgoutput_stream::rehearse_slot(&mut client, at, &mut names)
         ),
         Some(_) => Ok(()),
     }
@@ -1894,40 +1850,13 @@ pub(crate) fn truncate_refusal_message(
 }
 
 /// Whether a configured name names its schema itself, so the connection's `search_path` has nothing to decide.
-fn names_its_schema(cfg: &str) -> bool {
+pub(crate) fn names_its_schema(cfg: &str) -> bool {
     cfg.contains('.')
         || seeded!(
             "pg-cdc-bare-name-routes-every-schema",
             !cfg.is_empty(),
             false
         )
-}
-
-/// Whether a catalog-listing error is the server refusing a name that names another database or holds a dot.
-fn is_unresolvable_name_error(code: Option<&postgres::error::SqlState>) -> bool {
-    seeded!("pg-dotted-relname-catalog-error-uncoded", false, true)
-        && code == Some(&postgres::error::SqlState::FEATURE_NOT_SUPPORTED)
-}
-
-/// The election note to log: present, and asked for.
-fn election_note_to_say(note: Option<&String>, say_note: bool) -> Option<&String> {
-    note.filter(|_| say_note)
-}
-
-/// The schema a BARE configured name means: the one the connection's `search_path` resolves it in (`to_regclass`), as every SQL statement of the run reads it, when that relation can carry a change event.
-fn search_path_schema(client: &mut Client, cfg: &str) -> Result<Option<String>> {
-    use anyhow::Context as _;
-    if names_its_schema(cfg) {
-        return Ok(None);
-    }
-    Ok(client
-        .query_opt(
-            "SELECT n.nspname::pg_catalog.text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE c.oid = to_regclass($1) AND c.relkind IN ('r','m') AND c.relpersistence = 'p'",
-            &[&cfg],
-        )
-        .or_code(&codes::SOURCE_QUERY_FAILED).with_context(|| format!("pg cdc: resolving `{cfg}` through the search_path"))?
-        .map(|r| r.get(0)))
 }
 
 /// The type labels of a captured table's change that the session has not met, in the order they appear.
@@ -4631,7 +4560,11 @@ mod tests {
             (Some(&SqlState::UNDEFINED_TABLE), false),
             (None, false),
         ] {
-            assert_eq!(is_unresolvable_name_error(code), want, "{code:?}");
+            assert_eq!(
+                crate::source::postgres::table_names::is_unresolvable_name_error(code),
+                want,
+                "{code:?}"
+            );
         }
     }
 
@@ -4639,10 +4572,22 @@ mod tests {
     #[test]
     fn an_election_note_is_said_only_when_present_and_asked_for() {
         let note = "elected public.t".to_string();
-        assert_eq!(election_note_to_say(Some(&note), true), Some(&note));
-        assert_eq!(election_note_to_say(Some(&note), false), None);
-        assert_eq!(election_note_to_say(None, true), None);
-        assert_eq!(election_note_to_say(None, false), None);
+        assert_eq!(
+            crate::source::postgres::table_names::election_note_to_say(Some(&note), true),
+            Some(&note)
+        );
+        assert_eq!(
+            crate::source::postgres::table_names::election_note_to_say(Some(&note), false),
+            None
+        );
+        assert_eq!(
+            crate::source::postgres::table_names::election_note_to_say(None, true),
+            None
+        );
+        assert_eq!(
+            crate::source::postgres::table_names::election_note_to_say(None, false),
+            None
+        );
     }
 
     /// An LSN is well formed when it is non-empty hex digits and slashes only.
@@ -5906,33 +5851,35 @@ mod tests {
         use postgres::types::Type;
         let text = |s: &str| Some(s.as_bytes().to_vec());
         for held in [true, false] {
-            let found = |schema: &str| vec![text(schema), text("t"), text("r"), Some(vec![1])];
-            let (mut stream, _queries) = scripted_stream(vec![
-                Script {
-                    statement: "AS capturable",
-                    params: vec![Type::TEXT.oid()],
-                    columns: [Type::TEXT, Type::TEXT, Type::TEXT, Type::BOOL]
-                        .map(|t| t.oid())
-                        .to_vec(),
-                    rows: if held {
-                        vec![found("other"), found("public")]
-                    } else {
-                        vec![]
-                    },
+            let found = |schema: &str| {
+                let on_path = Some(vec![u8::from(schema != "other")]);
+                let [cfg, table] = [text("t"), text("t")];
+                vec![cfg, text(schema), table, text("r"), text("p"), on_path]
+            };
+            let mut columns = vec![Type::TEXT.oid(); 5];
+            columns.push(Type::BOOL.oid());
+            let (mut stream, queries) = scripted_stream(vec![Script {
+                statement: "AS on_search_path",
+                params: vec![Type::TEXT_ARRAY.oid(); 2],
+                columns,
+                rows: if held {
+                    vec![found("other"), found("public")]
+                } else {
+                    vec![]
                 },
-                Script {
-                    statement: "SELECT n.nspname::pg_catalog.text FROM pg_class",
-                    params: vec![Type::TEXT.oid()],
-                    columns: vec![Type::TEXT.oid()],
-                    rows: if held {
-                        vec![vec![text("public")]]
-                    } else {
-                        vec![]
-                    },
-                },
-            ]);
-            let elected = PgChangeStream::elect_relation(&mut stream.client, "t", false).unwrap();
-            assert_eq!(elected, held.then(|| ("public".into(), "t".into())));
+            }]);
+            let mut names = TableNames::default();
+            for _ in 0..2 {
+                let named = names.of(&mut stream.client, "t").unwrap();
+                assert_eq!(named.elected, held.then(|| ("public".into(), "t".into())));
+                assert_eq!(named.search_path_schema, held.then(|| "public".into()));
+            }
+            drop(stream);
+            let asked = crate::connect::postgres::wire_recorder::sent(queries)
+                .iter()
+                .filter(|q| q.contains("AS on_search_path"))
+                .count();
+            assert_eq!(asked, 1, "a name is looked up once");
         }
     }
 
@@ -9028,6 +8975,39 @@ mod engine_interface_tests {
         let at = crate::source::postgres::pgoutput_stream::SlotRef::from("s");
         let asked = cdc::refuse_an_unpublished_table("postgresql://u:p@127.0.0.1:1/db", None, at);
         assert!(asked.is_err(), "no server has answered");
+    }
+
+    /// The publication of a slot in use is asked about only for tables it has to carry.
+    #[test]
+    fn a_publication_is_asked_about_only_for_captured_tables() {
+        use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server};
+        use postgres::types::Type;
+        let text = |s: &str| Some(s.as_bytes().to_vec());
+        for tables in [vec![], vec!["t".to_string()]] {
+            let mut columns = vec![Type::TEXT.oid(); 5];
+            columns.push(Type::BOOL.oid());
+            let relation = ["t", "public", "t", "r", "p"].map(text);
+            let (url, _queries) = answering_server(Answer::Scripted(vec![
+                Script {
+                    statement: "SELECT plugin::pg_catalog.text FROM pg_replication_slots",
+                    params: vec![Type::NAME.oid()],
+                    columns: vec![Type::TEXT.oid()],
+                    rows: vec![vec![text("pgoutput")]],
+                },
+                Script {
+                    statement: "AS on_search_path",
+                    params: vec![Type::TEXT_ARRAY.oid(); 2],
+                    columns,
+                    rows: vec![relation.into_iter().chain([Some(vec![1])]).collect()],
+                },
+            ]));
+            let at = crate::source::postgres::pgoutput_stream::SlotRef {
+                tables: &tables,
+                ..crate::source::postgres::pgoutput_stream::SlotRef::from("s")
+            };
+            let asked = cdc::refuse_an_unpublished_table(&url, None, at);
+            assert_eq!(asked.is_err(), !tables.is_empty(), "{tables:?}: {asked:?}");
+        }
     }
 
     #[test]

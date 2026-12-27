@@ -169,7 +169,7 @@ release checklist; the artifact is the matrix log in
 | MCP server contract | ✅ | — | — | `mcp_contract` |
 | Quality gates (row-count, null-ratio, uniqueness) | ✅ | ✅ | — | `quality_live`, the `Tests` job's stability step |
 | Resource sampler (RSS) | ✅ | ✅ | — | `resource_smoke` |
-| Batch memory policy (`auto_shrink` / `warn` / `fail`) | ✅ | ✅ | — | `batch_memory_policy` |
+| Batch memory budget (`batch_size_memory_mb`, the `memory cap:` line) | ✅ | ✅ | — | `batch_memory_policy` |
 
 ---
 
