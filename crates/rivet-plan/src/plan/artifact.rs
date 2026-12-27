@@ -630,6 +630,19 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_is_one_row_of_the_table() {
+        let mut plan = minimal_artifact();
+        plan.export_name = "orders_archive".into();
+        plan.strategy = "chunked".into();
+        plan.computed.row_estimate = Some(1500);
+        let row = plan.summary_line(8, Some(3));
+        let cells: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(cells[..4], ["3", "—", "orders_…", "chunked"], "{row}");
+        assert!(row.contains(&format!("~{}", format_rows(1500))), "{row}");
+        assert!(row.contains(&plan.diagnostics.verdict), "{row}");
+    }
+
+    #[test]
     fn round_trip_json() {
         let artifact = minimal_artifact();
         let json = artifact.to_json_pretty().unwrap();
