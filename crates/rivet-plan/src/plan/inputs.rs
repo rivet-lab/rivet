@@ -155,7 +155,6 @@ mod tests {
         PlanDiagnostics {
             verdict: "ok".into(),
             warnings: vec![],
-            recommended_profile: "balanced".into(),
             strategy_rationale: String::new(),
         }
     }
@@ -343,7 +342,6 @@ mod tests {
         let diags = PlanDiagnostics {
             verdict: "warning".into(),
             warnings: vec!["sparse range detected — consider smaller chunks".into()],
-            recommended_profile: "safe".into(),
             strategy_rationale: String::new(),
         };
         let inputs = build_prioritization_inputs(
@@ -364,7 +362,6 @@ mod tests {
         let diags = PlanDiagnostics {
             verdict: "warning".into(),
             warnings: vec!["index missing on cursor column".into()],
-            recommended_profile: "balanced".into(),
             strategy_rationale: String::new(),
         };
         let inputs = build_prioritization_inputs(

@@ -1,7 +1,6 @@
 //! Multi-worker chunk-checkpoint runner — twin of `sequential_checkpoint.rs`.
 
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use crate::error::Result;
 use crate::pipeline::chunked;
@@ -131,11 +130,6 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
                     let Some((chunk_index, sk, ek)) = claimed else {
                         break;
                     };
-
-                    if !resource::check_memory(plan_w.tuning.memory_threshold_mb) {
-                        log::warn!("memory threshold exceeded in worker; pausing 2s");
-                        std::thread::sleep(Duration::from_secs(2));
-                    }
 
                     let (start, end): (i64, i64) = match (sk.parse(), ek.parse()) {
                         (Ok(s), Ok(e)) => (s, e),

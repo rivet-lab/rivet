@@ -75,13 +75,8 @@ pub(crate) struct ExportSink {
     pub(in crate::pipeline) strip_internal_column: Option<String>,
     /// Running per-column max byte length for string/binary columns (Epic 8).
     pub(in crate::pipeline) column_max_bytes: std::collections::BTreeMap<String, u64>,
-    /// Hard cap on a single Arrow batch in bytes (`max_batch_memory_mb * 1024²`).
-    pub(in crate::pipeline) max_batch_memory_bytes: Option<usize>,
     /// Hard ceiling on a single cell/value in bytes (`max_value_mb * 1024²`).
     pub(in crate::pipeline) max_value_bytes: Option<usize>,
-    pub(in crate::pipeline) batch_memory_policy: crate::tuning::BatchMemoryPolicy,
-    /// Count of batches that exceeded `max_batch_memory_bytes` (for run summary / logging).
-    pub(in crate::pipeline) oversized_batch_count: u64,
     /// Parquet row group config from plan.
     pub(in crate::pipeline) parquet_config: Option<crate::config::ParquetConfig>,
     /// Resolved rows-per-row-group, computed from schema in `on_schema`.
@@ -433,10 +428,7 @@ impl ExportSink {
             completed_parts: Vec::new(),
             strip_internal_column,
             column_max_bytes: std::collections::BTreeMap::new(),
-            max_batch_memory_bytes: plan.tuning.max_batch_memory_mb.map(|mb| mb * 1024 * 1024),
             max_value_bytes: plan.tuning.max_value_bytes(),
-            batch_memory_policy: plan.tuning.on_batch_memory_exceeded,
-            oversized_batch_count: 0,
             parquet_config: plan.parquet.clone(),
             parquet_row_group_rows: None,
             column_checksums: std::collections::BTreeMap::new(),
@@ -780,63 +772,6 @@ impl ExportSink {
     }
 }
 
-impl ExportSink {
-    /// Apply memory-cap policy and write `dest_batch` (already stripped of internal columns).
-    fn process_dest_batch(&mut self, dest_batch: &RecordBatch) -> Result<()> {
-        if let Some(limit) = self.max_batch_memory_bytes {
-            let batch_bytes = crate::tuning::SourceTuning::batch_memory_bytes(dest_batch);
-            if batch_bytes > limit {
-                let batch_mb = batch_bytes / (1024 * 1024);
-                let limit_mb = limit / (1024 * 1024);
-                let suggested = (dest_batch.num_rows() * limit)
-                    .checked_div(batch_bytes)
-                    .unwrap_or(1)
-                    .max(1);
-                match self.batch_memory_policy {
-                    crate::tuning::BatchMemoryPolicy::Warn => {
-                        log::warn!(
-                            "batch memory {} MB exceeds max_batch_memory_mb={} MB \
-                             ({} rows). Consider lowering batch_size to ~{}.",
-                            batch_mb,
-                            limit_mb,
-                            dest_batch.num_rows(),
-                            suggested
-                        );
-                    }
-                    crate::tuning::BatchMemoryPolicy::Fail => {
-                        crate::rivet_bail!(
-                            crate::error::codes::CONFIG_BATCH_MEMORY_EXCEEDED,
-                            "batch memory {} MB exceeds max_batch_memory_mb={} MB \
-                             ({} rows). Lower batch_size to ~{} or set \
-                             on_batch_memory_exceeded: auto_shrink.",
-                            batch_mb,
-                            limit_mb,
-                            dest_batch.num_rows(),
-                            suggested
-                        );
-                    }
-                    crate::tuning::BatchMemoryPolicy::AutoShrink => {
-                        let mid = dest_batch.num_rows() / 2;
-                        if mid == 0 {
-                            log::warn!(
-                                "single-row batch is {} MB — cannot shrink further, writing as-is.",
-                                batch_mb
-                            );
-                        } else {
-                            let lo = dest_batch.slice(0, mid);
-                            let hi = dest_batch.slice(mid, dest_batch.num_rows() - mid);
-                            self.process_dest_batch(&lo)?;
-                            self.process_dest_batch(&hi)?;
-                            return Ok(());
-                        }
-                    }
-                }
-            }
-        }
-        self.on_batch_inner(dest_batch)
-    }
-}
-
 impl BatchSink for ExportSink {
     fn note_nulled(&mut self, column: &str, n: u64) {
         self.nulled_cells.add(column, n);
@@ -956,13 +891,7 @@ impl BatchSink for ExportSink {
             self.override_columns.iter().any(|o| o == c)
         })?;
 
-        if let Some(limit) = self.max_batch_memory_bytes
-            && crate::tuning::SourceTuning::batch_memory_bytes(dest_batch) > limit
-        {
-            self.oversized_batch_count += 1;
-        }
-
-        self.process_dest_batch(dest_batch)?;
+        self.on_batch_inner(dest_batch)?;
 
         if let (Some(col), Some(schema)) = (&self.cursor_column, &self.schema)
             && !self.cursor_rest.is_empty()

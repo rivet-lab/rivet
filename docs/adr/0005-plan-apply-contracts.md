@@ -127,7 +127,7 @@ Regenerate with `rivet plan` or pass --force to skip this check.
 
 ### PA8 — Diagnostics Are Advisory (DAA)
 
-> Preflight diagnostics embedded in `PlanDiagnostics` — `verdict`, `warnings`, `recommended_profile` — are advisory metadata captured at plan time. They do not gate execution at apply time. A plan with `verdict: "Unsafe"` can be applied; the verdict is preserved for auditability.
+> Preflight diagnostics embedded in `PlanDiagnostics` — `verdict` and `warnings` — are advisory metadata captured at plan time. They do not gate execution at apply time. A plan with `verdict: "Unsafe"` can be applied; the verdict is preserved for auditability.
 
 **Rationale**: The decision to apply a plan is the operator's. A degraded verdict is information, not a veto. Vetoing at apply time would be surprising because the operator already reviewed the plan before deciding to apply.
 

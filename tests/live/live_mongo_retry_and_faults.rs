@@ -27,7 +27,7 @@ fn rig_through_toxi(front: &Front, db: &str) -> Rig {
     Rig::mongo_batch("t")
         .source_url(&mongo_toxi_url(front, db))
         .mongo("page_size: 2000")
-        .export_line("tuning: { max_retries: 4, retry_backoff_ms: 200 }")
+        .export_line("tuning: { max_retries: 4 }")
 }
 
 #[test]
@@ -70,7 +70,7 @@ fn mongo_export_recovers_after_mid_stream_connection_cut_with_retries() {
     let rig = Rig::mongo_batch("t")
         .source_url(&mongo_toxi_url(&front, &db))
         .mongo("page_size: 2000")
-        .export_line("tuning: { max_retries: 4, retry_backoff_ms: 1500 }");
+        .export_line("tuning: { max_retries: 4 }");
     let cut = toxi_add_limit_data(&front, 30_000, "downstream");
     let mut run = rig.spawn_args_env(&[], &[]);
     let t0 = std::time::Instant::now();

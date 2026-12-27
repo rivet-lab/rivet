@@ -182,7 +182,6 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE` | usage | 1 | set `verify: size`, or do not ask for the validation (`run` without `--validate` / `--reconcile`; `validate --depth light`) |
 | `RIVET_CONFIG_SPLIT_PREFIX_UNSTABLE` | usage | 1 | give the split export a destination without run-varying placeholders (`{export}` and `{table}` are stable) |
 | `RIVET_CONFIG_EXPORT_NAME_RESERVED` | usage | 1 | rename the export: `<name>#<n>` names are reserved for split units |
-| `RIVET_CONFIG_BATCH_MEMORY_EXCEEDED` | usage | 1 | lower `batch_size`, or set `on_batch_memory_exceeded: auto_shrink` |
 | `RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH` | usage | 1 | set `table:` to the relation the capture instance emits, or point `capture_instance:` at the table you meant |
 | `RIVET_SOURCE_VALUE_TOO_LARGE` | usage | 1 | raise `tuning.max_value_mb`, or set it to 0 to disable the guard |
 | `RIVET_SOURCE_KEYSET_KEY_COARSE` | refusal | 5 | page on a unique key rivet reads exactly: an integer, text, uuid or date column, or a timestamp at microsecond precision or coarser (cast it in a curated query) |

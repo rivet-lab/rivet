@@ -37,8 +37,7 @@ Three matrices print per run: benchmark, harm, type-loss.
 **Comparing rivet versions** is a special case of the same harness — point
 `RIVET_BIN` (or `$PATH` `rivet`) at each build and re-run; the benchmark matrix's
 `rows_s` / `peak_mb` columns are the comparison. rivet's own steelman
-(`mode: full, tuning.profile: fast, zstd`) was chosen this way — a measured +24 %
-rows/s from dropping the `balanced` 50 ms/batch throttle.
+(`mode: full, tuning.batch_size_memory_mb: 64, zstd`) was chosen this way.
 
 ---
 
@@ -70,7 +69,6 @@ cargo bench --bench hot_paths -- --baseline main
 | `hot_paths` | `parquet_write_batch` | Parquet writer throughput for narrow / wide batches |
 | `hot_paths` | `quality_uniqueness` | Quality uniqueness tracking throughput |
 | `hot_paths` | `csv_write_batch`, `hash_column`, `column_scan`, `shape_tracking`, `mysql_parse_time`, `mysql_int_bytes`, `mysql_utf8_text_append`, `csv_binary_hex`, `csv_timestamp` | Remaining hot-path groups (CSV writer, hashing, column scan, shape tracking, MySQL decode paths) |
-| `resource_aware` | `auto_shrink` | Split overhead at different cap levels |
 | `resource_aware` | `compression_profiles` | Per-codec wall time for a 10,000-row batch |
 | `resource_aware` | `row_group_computation` | Row group target computation for narrow / wide schemas |
 | `resource_aware` | `quality_uniqueness_cap` | Uniqueness tracking throughput with and without a cap |

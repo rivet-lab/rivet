@@ -1651,11 +1651,6 @@ pub(crate) mod codes {
             "RIVET_CONFIG_EXPORT_NAME_RESERVED",
             "rename the export: `<name>#<n>` names are reserved for split units",
         );
-        /// One batch outgrew `max_batch_memory_mb` under `on_batch_memory_exceeded: fail`.
-        pub const CONFIG_BATCH_MEMORY_EXCEEDED: Code = usage(
-            "RIVET_CONFIG_BATCH_MEMORY_EXCEEDED",
-            "lower `batch_size`, or set `on_batch_memory_exceeded: auto_shrink`",
-        );
         /// A SQL Server CDC export whose `table:` and `capture_instance:` name different relations.
         pub const CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH: Code = usage(
             "RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH",

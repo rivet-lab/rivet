@@ -10,7 +10,6 @@ source:
   url_env: DATABASE_URL
 
   tuning:
-    profile: balanced               # global tuning for all exports
     batch_size: 10000
 
 exports:

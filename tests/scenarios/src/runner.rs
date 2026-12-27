@@ -361,7 +361,7 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
     RunnerRow {
         matrix: RunnerMatrix::Coverage,
         id: "adaptive_concurrency_governor",
-        what: "the adaptive governor sheds parallel workers while the source is under pressure, down to `min_parallel`, and takes them back as the pressure eases; the run journal records each ParallelismAdjusted. It needs a runner whose workers share one permit ceiling. Which counter each engine and server version is sampled by is the engines' own tests, not this row",
+        what: "the adaptive governor sheds parallel workers while the source is under pressure, down to one, and takes them back as the pressure eases; the run journal records each ParallelismAdjusted. It needs a runner whose workers share one permit ceiling. Which counter each engine and server version is sampled by is the engines' own tests, not this row",
         reach: Reach::SharedPermits,
         seam: None,
         cells: &[
@@ -883,22 +883,6 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
         cells: &[(
             &[SINGLE],
             Test("apply_warns_when_the_same_export_degrades_run_over_run"),
-        )],
-    },
-    RunnerRow {
-        matrix: RunnerMatrix::Coverage,
-        id: "memory_threshold_throttle",
-        what: "the `memory_threshold_mb` throttle pauses between chunks while the process is above the limit. Only the chunked runners have it, as docs/reference/tuning.md says; the pin is red both when a chunked runner loses the call and when another runner gains it",
-        reach: Reach::Windows,
-        seam: None,
-        cells: &[(
-            &[
-                CHUNKED,
-                CHUNKED_PARALLEL,
-                CHUNKED_CHECKPOINT,
-                CHUNKED_PARALLEL_CHECKPOINT,
-            ],
-            Test("the_memory_throttle_is_wired_into_every_chunked_variant"),
         )],
     },
     RunnerRow {

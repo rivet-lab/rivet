@@ -303,6 +303,14 @@ pub fn table_names(engine: SourceType) -> TableNames {
     }
 }
 
+/// Whether an older rivet sized the batches of `engine` by `max_batch_memory_mb`, and did not only check them against it.
+pub(crate) fn older_limit_sized_batches(engine: SourceType) -> bool {
+    match engine {
+        SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => false,
+        SourceType::Mongo => true,
+    }
+}
+
 /// The answers an engine gives to each capability.
 pub trait EngineCapabilities {
     /// This engine's answer for `capability`.

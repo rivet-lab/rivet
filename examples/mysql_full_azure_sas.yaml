@@ -29,9 +29,7 @@
 source:
   type: mysql
   url_env: MYSQL_DATABASE_URL
-  environment: production
   tuning:
-    profile: balanced
     batch_size: 10000
     throttle_ms: 50
 

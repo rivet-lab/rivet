@@ -10,7 +10,7 @@ pub mod config {
         IncrementalCursorMode, MetaColumns, MongoConfig, MongoJsonMode, MongoReadConcern,
         NotificationsConfig, NotifyEvent, ParquetConfig, PartitionGranularity, PartitionSynth,
         QualityConfig, RowGroupStrategy, RowHash, SchemaDriftPolicy, SlackConfig, SourceConfig,
-        SourceEnvironment, SourceType, SplitSynth, TimeColumnType, TlsConfig, TlsMode, VerifyMode,
+        SourceType, SplitSynth, TimeColumnType, TlsConfig, TlsMode, VerifyMode,
         any_declares_columns, backfill_recipe_for, batch_plan_skip_reason, canonical_source_key,
         cdc_captured_tables, cdc_slot, declared_exports, effective_columns,
         generate_config_schema_pretty, key_cut_in_a_password, literal_parts, parallel_fans_out,
@@ -86,9 +86,9 @@ pub mod quality {
 }
 pub mod tuning {
     pub use crate::tuning::{
-        ADAPTIVE_SAMPLE_INTERVAL, BatchMemoryPolicy, BlindSignal, DecisionCause, Governor,
-        PressureSource, SourceTuning, StatementLimits, TuningConfig, TuningProfile,
-        estimate_row_bytes, merge_tuning_config, next_adaptive_batch_size, retry_backoff_ms,
+        ADAPTIVE_SAMPLE_INTERVAL, BlindSignal, DecisionCause, Governor, PressureSource,
+        SourceTuning, StatementLimits, TuningConfig, estimate_row_bytes, next_adaptive_batch_size,
+        retry_backoff_ms,
     };
     pub mod memory {
         pub use crate::tuning::memory::{

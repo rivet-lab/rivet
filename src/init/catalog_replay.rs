@@ -187,7 +187,7 @@ mod tests {
                     narrow(10_000_000),
                     vec![ix("k", "bigint"), c("v", "int", false)],
                 ),
-                "chunked(k, size=1000000, parallel=4, checkpoint)",
+                "chunked(k, size=1000000, parallel=2, checkpoint)",
             ),
             (
                 tbl(
@@ -239,11 +239,11 @@ mod tests {
         );
         assert_eq!(
             scaffold_full(&big_wide, crate::config::SourceType::Postgres),
-            "chunked(k, size=1000000, parallel=4, checkpoint)"
+            "chunked(k, size=1000000, parallel=2, checkpoint)"
         );
         assert_eq!(
             scaffold_full(&big_wide, crate::config::SourceType::Mssql),
-            "chunked(k, size=1000000, parallel=4, checkpoint)"
+            "chunked(k, size=1000000, parallel=2, checkpoint)"
         );
 
         let inc = tbl(

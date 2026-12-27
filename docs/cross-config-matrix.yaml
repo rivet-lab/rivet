@@ -111,13 +111,13 @@ scenarios:
     varies: none
     cell: { test: task_9_2_chunked_parallelism_exports_all_rows_without_duplicates }
 
-  - id: environment_tuning_profile
-    what: "`source.environment: local` with no profile: the run picks `fast` and its summary says the environment chose it"
-    postgres: { test: stand_environment_profile_postgres }
-    mysql: { test: stand_environment_profile_mysql }
-    mssql: { test: stand_environment_profile_mssql }
-    oracle: { test: stand_environment_profile_oracle }
-    mongo: { test: stand_environment_profile_mongo }
+  - id: older_tuning_keys
+    what: "a config that still names the removed tuning keys and `source.environment` delivers every row, and the run says once for each key what to write instead"
+    postgres: { test: stand_older_tuning_postgres }
+    mysql: { test: stand_older_tuning_mysql }
+    mssql: { test: stand_older_tuning_mssql }
+    oracle: { test: stand_older_tuning_oracle }
+    mongo: { test: stand_older_tuning_mongo }
 
   - id: cross_db_parity
     what: "one seed exports to the same rows from every SQL engine, in `mode: full` and `mode: chunked`; an empty table writes no part."
