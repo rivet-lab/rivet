@@ -574,7 +574,7 @@ mod child_reaper {
                 // SAFETY: a null new action only reads the current one into a zeroed, fully initialised struct.
                 unsafe {
                     let mut act: libc::sigaction = std::mem::zeroed();
-                    libc::sigaction(sig, std::ptr::null(), &mut act);
+                    libc::sigaction(sig, std::ptr::null(), &raw mut act);
                     act.sa_sigaction
                 }
             };
