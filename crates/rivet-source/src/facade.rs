@@ -74,7 +74,7 @@ pub mod source {
         pub mod value {
             pub use crate::source::cdc::value::{
                 CellFix, CellRefusal, CellRules, FixOf, FixRefusal, RivetValue, WireLabels,
-                build_column, cells_checksum, is_buildable, is_text, iso_nanos_zone,
+                build_column, cells_checksum, decode_hex, is_buildable, is_text, iso_nanos_zone,
                 prints_stamp_text, stamp_iso_nanos, stamp_text, utf8_cell,
             };
         }
