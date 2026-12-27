@@ -12306,3 +12306,47 @@ seeds:
         na: "one shared function adds the hint for every engine (crates/rivet-source/src/source/cdc/mod.rs), graded offline"
       lib:
         cells: ["lib:an_error_that_clears_on_its_own_does_not_get_the_setup_hint"]
+
+  - name: windowed-query-typed-as-wrapped
+    class: "a `partition_by` bucket or a `--split` unit is typed by its wrapped query, which hides the table from the catalog: an unchanged decimal is schema drift, and a changed one is not"
+    history: "2026-12-27 - the combined check of 0.34.0 and main 53a066e8: `partition_by` under `on_schema_drift: fail` exits 4 from its first run"
+    scope: source
+    switch: windowed-query-typed-as-wrapped
+    engines:
+      postgres:
+        cells:
+          - a_partitioned_export_of_an_unchanged_table_reads_no_drift_postgres
+          - a_split_export_of_an_unchanged_table_reads_no_drift_postgres
+          - "lib:a_windowed_export_is_typed_by_the_query_under_its_window"
+      mssql:
+        cells:
+          - a_partitioned_export_of_an_unchanged_table_reads_no_drift_mssql
+          - a_split_export_of_an_unchanged_table_reads_no_drift_mssql
+      mysql:
+        na: 'the server sends the precision and scale of a decimal with the columns of a wrapped query too'
+      oracle:
+        na: 'the server sends the precision and scale of a NUMBER with the columns of a wrapped query too'
+      mongo:
+        na: 'partition_by and --split are refused for a MongoDB source'
+
+  - name: windowed-probe-not-recalled
+    class: "the types an earlier rivet stored for a `partition_by` bucket or a `--split` unit are read as schema drift after the upgrade"
+    history: "2026-12-27 - the upgrade cells of `windowed-query-typed-as-wrapped`, state of 0.34.0"
+    scope: source
+    switch: windowed-probe-not-recalled
+    engines:
+      postgres:
+        cells:
+          - a_partitioned_export_of_an_unchanged_table_reads_no_drift_postgres
+          - a_split_export_of_an_unchanged_table_reads_no_drift_postgres
+          - "lib:a_windowed_probe_is_recalled_unless_the_last_delivery_had_its_columns"
+      mssql:
+        cells:
+          - a_partitioned_export_of_an_unchanged_table_reads_no_drift_mssql
+          - a_split_export_of_an_unchanged_table_reads_no_drift_mssql
+      mysql:
+        na: 'an earlier rivet stored the right type: the server sends the precision and scale with a wrapped query too'
+      oracle:
+        na: 'an earlier rivet stored the right type: the server sends the precision and scale with a wrapped query too'
+      mongo:
+        na: 'partition_by and --split are refused for a MongoDB source'
