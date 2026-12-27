@@ -9976,7 +9976,7 @@ seeds:
       mssql:
         cells:
           - mssql_cdc_delivers_a_column_added_to_the_source
-          - "lib:a_stream_that_stops_at_a_delete_is_warned_of_by_its_columns"
+          - "lib:a_stream_that_stops_at_a_delete_is_warned_of_by_its_reason"
 
   - name: guessed-probe-type-read-as-drift
     class: "the type an earlier rivet guessed for a column of a chunked query is read as schema drift after the upgrade"

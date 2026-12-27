@@ -3,7 +3,7 @@
 use crate::config::SourceType;
 use crate::types::kind::CommonKind;
 use crate::types::override_table::Kind;
-use crate::types::{EngineTypes, RivetType};
+use crate::types::{EngineTypes, RivetType, TypeMapping};
 
 use crate::source::mongo::MongoEngine;
 
@@ -69,8 +69,8 @@ impl EngineTypes for MongoEngine {
         None
     }
 
-    fn stops_a_delete(&self, _native: &str) -> bool {
-        false
+    fn stopped_delete(&self, _columns: &[TypeMapping]) -> Option<String> {
+        None
     }
 }
 
@@ -137,6 +137,6 @@ mod tests {
         assert_eq!(types.native_label("datetimen"), "datetimen");
         assert!(!types.stream_refuses_unread_text(&RivetType::Uuid));
         assert!(types.unordered_text_cursor().is_none());
-        assert!(!types.stops_a_delete("document"));
+        assert_eq!(types.stopped_delete(&[]), None);
     }
 }
