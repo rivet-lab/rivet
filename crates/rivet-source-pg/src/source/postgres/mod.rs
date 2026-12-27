@@ -22,6 +22,7 @@ pub(crate) mod server_stats;
 pub(crate) mod slot_move;
 pub(crate) mod slot_retention;
 pub(crate) mod slots;
+pub(crate) mod table_names;
 pub(crate) mod td_line;
 pub(crate) mod wire_types;
 
@@ -965,10 +966,11 @@ impl Catalog for PostgresSource {
         captured: &[String],
     ) -> Result<Vec<Option<Vec<crate::sql::NamePart>>>> {
         let exact = |name: String| crate::sql::NamePart { name, quoted: true };
+        let mut names = table_names::TableNames::quiet_of(&mut self.client, captured);
         captured
             .iter()
             .map(|cfg| {
-                let elected = cdc::PgChangeStream::elect_relation(&mut self.client, cfg, false)?;
+                let elected = names.of(&mut self.client, cfg)?.elected.clone();
                 Ok(elected.map(|(schema, table)| vec![exact(schema), exact(table)]))
             })
             .collect()
