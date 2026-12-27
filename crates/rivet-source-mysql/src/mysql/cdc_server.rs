@@ -235,9 +235,8 @@ pub(crate) fn current_coordinates(c: &mut mysql::Conn) -> Result<(String, u64)> 
             .ok_or_else(|| binlog_disabled("SHOW MASTER STATUS empty"))?,
         Err(e) => return Err(log_refusal(e)),
     };
-    #[expect(clippy::expect_used)]
-    let file: String = row.get(0).expect("binlog file column");
-    #[expect(clippy::expect_used)]
-    let pos: u64 = row.get(1).expect("binlog pos column");
+    let missing = || binlog_disabled("binlog status without a file and a position");
+    let file: String = row.get(0).ok_or_else(missing)?;
+    let pos: u64 = row.get(1).ok_or_else(missing)?;
     Ok((file, pos))
 }
