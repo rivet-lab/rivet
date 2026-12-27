@@ -92,10 +92,10 @@ pub(super) fn refuse_open_drift(
     )
 }
 
-/// Adapter — CDC: one captured table's probed `mappings`, recorded as `columns`, judged before any change is read.
+/// Adapter — CDC: one captured table's probed `mappings`, recorded as `columns` under `key`, judged before any change is read; what is said of it names `stream`.
 pub(super) fn check_from_cdc_mappings(
     state: &StateStore,
-    key: &str,
+    (key, stream): (&str, &str),
     mappings: &[crate::types::TypeMapping],
     columns: &[SchemaColumn],
     policy: SchemaDriftPolicy,
@@ -108,7 +108,7 @@ pub(super) fn check_from_cdc_mappings(
     judge(
         state,
         pending,
-        key,
+        (key, stream),
         columns,
         policy,
         &mut RunSummary::default(),
@@ -140,7 +140,7 @@ fn judge_mappings(
         return Ok(());
     }
     migrate_baseline(state, pending, key, mappings, of);
-    judge(state, pending, key, &columns, policy, summary)
+    judge(state, pending, (key, key), &columns, policy, summary)
 }
 
 /// The columns of `mappings` that reach a part, as a baseline records them.
@@ -336,7 +336,8 @@ fn check_and_persist(
     summary: &mut RunSummary,
 ) -> Result<()> {
     let mut pending = std::mem::take(&mut summary.pending_baselines);
-    let verdict = judge(state, &mut pending, export_name, columns, policy, summary);
+    let key = (export_name, export_name);
+    let verdict = judge(state, &mut pending, key, columns, policy, summary);
     summary.pending_baselines = pending;
     verdict
 }
@@ -345,12 +346,12 @@ fn check_and_persist(
 fn judge(
     state: &StateStore,
     pending: &mut PendingBaselines,
-    export_name: &str,
+    key: (&str, &str),
     columns: &[SchemaColumn],
     policy: SchemaDriftPolicy,
     summary: &mut RunSummary,
 ) -> Result<()> {
-    let verdict = hold_or_refuse(state, pending, export_name, columns, policy, summary);
+    let verdict = hold_or_refuse(state, pending, key, columns, policy, summary);
     if seeded!("schema-baseline-before-refusal", true, false) {
         pending.commit(state);
     }
@@ -372,19 +373,19 @@ fn drift_lines(change: &SchemaChange) -> Vec<String> {
     lines
 }
 
-/// Detect drift of `columns` against the baseline of `export_name` and act per `policy`.
+/// Detect drift of `columns` against the baseline of `key` and act per `policy`, saying so of `export_name`.
 fn hold_or_refuse(
     state: &StateStore,
     pending: &mut PendingBaselines,
-    export_name: &str,
+    (key, export_name): (&str, &str),
     columns: &[SchemaColumn],
     policy: SchemaDriftPolicy,
     summary: &mut RunSummary,
 ) -> Result<()> {
-    let stored = match pending.effective(state, export_name) {
+    let stored = match pending.effective(state, key) {
         Ok(Some(stored)) => stored,
         Ok(None) => {
-            pending.set(export_name, columns.to_vec());
+            pending.set(key, columns.to_vec());
             summary.schema_changed = Some(false);
             return Ok(());
         }
@@ -414,13 +415,13 @@ fn hold_or_refuse(
         type_changed: change.type_changed.clone(),
     });
     match policy {
-        SchemaDriftPolicy::Continue => pending.set(export_name, columns.to_vec()),
+        SchemaDriftPolicy::Continue => pending.set(key, columns.to_vec()),
         SchemaDriftPolicy::Warn => {
             log::warn!("export '{export_name}': schema changed!");
             drift_lines(&change)
                 .iter()
                 .for_each(|line| log::warn!("{line}"));
-            pending.set(export_name, columns.to_vec());
+            pending.set(key, columns.to_vec());
         }
         SchemaDriftPolicy::Fail => {
             log::error!(
@@ -814,7 +815,7 @@ mod tests {
         let mut pending = PendingBaselines::default();
         check_from_cdc_mappings(
             &st,
-            "k",
+            ("k", "e/t"),
             &both,
             &delivered_columns(&both),
             SchemaDriftPolicy::Fail,
@@ -827,7 +828,7 @@ mod tests {
         let mut pending = PendingBaselines::default();
         check_from_cdc_mappings(
             &st,
-            "k",
+            ("k", "e/t"),
             &both,
             &delivered_columns(&both),
             SchemaDriftPolicy::Fail,
@@ -840,7 +841,7 @@ mod tests {
         fresh.store_schema("k", &[col("id", "Int32")]).unwrap();
         let err = check_from_cdc_mappings(
             &fresh,
-            "k",
+            ("k", "e/t"),
             &both,
             &delivered_columns(&both),
             SchemaDriftPolicy::Fail,
@@ -862,7 +863,7 @@ mod tests {
             let mut pending = PendingBaselines::default();
             check_from_cdc_mappings(
                 &st,
-                "k",
+                ("k", "e/t"),
                 &id,
                 &filled,
                 SchemaDriftPolicy::Fail,
@@ -893,7 +894,7 @@ mod tests {
         let mut pending = PendingBaselines::default();
         check_from_cdc_mappings(
             &st,
-            "k",
+            ("k", "e/t"),
             &cols,
             &delivered_columns(&cols),
             SchemaDriftPolicy::Fail,
@@ -908,7 +909,7 @@ mod tests {
         cols.push(mapping("extra", "bigint", crate::types::RivetType::Int64));
         let err = check_from_cdc_mappings(
             &st,
-            "k",
+            ("k", "e/t"),
             &cols,
             &delivered_columns(&cols),
             SchemaDriftPolicy::Fail,
@@ -916,7 +917,7 @@ mod tests {
         )
         .expect_err("a genuinely new column still drifts");
         assert!(
-            format!("{err:#}").contains("schema drift detected"),
+            format!("{err:#}").contains("schema drift detected for export 'e/t':"),
             "{err:#}"
         );
     }

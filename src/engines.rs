@@ -175,6 +175,14 @@ pub mod without_oracle {
             Err(oracle_feature_missing())
         }
 
+        fn logged_alters(
+            &self,
+            _at: &CdcAnchor<'_>,
+            _table: crate::sql::TableName<'_>,
+        ) -> Result<Vec<crate::source::catalog::ColumnAlter>> {
+            Err(oracle_feature_missing())
+        }
+
         fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<()> {
             Err(oracle_feature_missing())
         }
@@ -397,6 +405,8 @@ mod without_oracle_tests {
         assert!(!types.reads_unmapped("NUMBER"));
         assert!(!types.stream_refuses_unread_text(&crate::types::RivetType::Uuid));
         assert!(types.unordered_text_cursor().is_none());
+        assert!(types.keeps_values("NUMBER", "NUMBER"));
+        assert!(!types.keeps_values("NUMBER", "DATE"));
     }
 }
 
@@ -859,6 +869,42 @@ mod pipeline_answer_tests {
             }
             let keyed = e.cdc_keyed_tables(&config, &config.exports[0]);
             assert_eq!(!keyed.is_empty(), collections, "{engine:?}");
+        }
+    }
+
+    /// Every engine keeps the values of a column whose type stands and not of a number made a date, and none has an alter to read before a stream saved its place.
+    #[test]
+    fn each_engine_answers_what_an_alter_did() {
+        let tables = vec!["orders".to_string()];
+        for engine in SourceType::ALL {
+            let e = crate::engines::of(engine);
+            assert!(e.types().keeps_values("int", "int"), "{engine:?}");
+            assert!(!e.types().keeps_values("int", "date"), "{engine:?}");
+            let widened = match engine {
+                SourceType::Mysql => ("int", "bigint"),
+                SourceType::Oracle if cfg!(feature = "oracle") => ("DATE", "TIMESTAMP(0)"),
+                SourceType::Postgres
+                | SourceType::Mssql
+                | SourceType::Mongo
+                | SourceType::Oracle => ("int", "int"),
+            };
+            assert!(
+                e.types().keeps_values(widened.0, widened.1),
+                "{engine:?}: {widened:?}"
+            );
+            let at = crate::source::engine_interface::CdcAnchor {
+                url: dead_url(engine),
+                slot: "s",
+                publication: None,
+                tables: &tables,
+                capture_instance: None,
+                checkpoint: None,
+                tls: None,
+                prior: Default::default(),
+                export_args: None,
+            };
+            let alters = e.logged_alters(&at, crate::sql::TableName::written("orders"));
+            assert!(alters.is_ok_and(|a| a.is_empty()), "{engine:?}");
         }
     }
 

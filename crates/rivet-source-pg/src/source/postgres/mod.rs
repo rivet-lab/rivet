@@ -941,7 +941,7 @@ impl Catalog for PostgresSource {
             .map(|row| {
                 Ok(crate::source::catalog::ColumnMark {
                     column: row.try_get(0).pg()?,
-                    number: row.try_get(1).pg()?,
+                    number: Some(row.try_get(1).pg()?),
                     definition: row.try_get(2).pg()?,
                     rows: row.try_get(3).pg()?,
                 })

@@ -3,6 +3,7 @@
 mod added_columns;
 mod arrow_convert;
 pub(crate) mod cdc;
+mod column_alters;
 pub(crate) mod column_grants;
 mod ddl;
 mod doctor;
@@ -1100,9 +1101,9 @@ impl Catalog for OracleSource {
 
     fn column_marks(
         &mut self,
-        _table: TableName<'_>,
+        table: TableName<'_>,
     ) -> Result<Vec<crate::source::catalog::ColumnMark>> {
-        Ok(Vec::new())
+        column_alters::marks(self, table)
     }
 
     fn captured_relations(

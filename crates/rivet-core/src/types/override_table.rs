@@ -595,6 +595,10 @@ mod tests {
             None
         }
 
+        fn keeps_values(&self, from: &str, to: &str) -> bool {
+            from == to
+        }
+
         fn stopped_delete(&self, _columns: &[TypeMapping]) -> Option<String> {
             None
         }
@@ -664,6 +668,10 @@ mod tests {
 
         fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
             None
+        }
+
+        fn keeps_values(&self, from: &str, to: &str) -> bool {
+            from == to
         }
 
         fn stopped_delete(&self, _columns: &[TypeMapping]) -> Option<String> {

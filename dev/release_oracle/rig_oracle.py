@@ -1706,7 +1706,10 @@ def grade(spec: dict) -> dict:
             renamed = renames_since(out_dir, graded, snaps)
             if fmt == "parquet" and (fills or any(renamed.values())):
                 latest = [p for p in changes + snaps if not renamed[p]]
-                types = {**dict(_columns(ora, "source_rows")), **(dict(_columns(ora, _parts(ora, latest))) if latest else {})}
+                types = dict(_columns(ora, "source_rows"))
+                for older in (p for p in snaps + changes if renamed[p]):
+                    types |= {renamed[older].get(c, c): t for c, t in _columns(ora, _parts(ora, [older]))}
+                types |= dict(_columns(ora, _parts(ora, latest))) if latest else {}
                 fills = {c: v for c, v in fills.items() if c in types}
                 legs = older_legs(ora, changes, fills, renamed, types, engine, False) + older_legs(ora, snaps, fills, renamed, types, engine, True)
             else:
