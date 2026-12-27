@@ -54,7 +54,7 @@ rivet run --config <PATH> [OPTIONS]
 | `--resume` | | bool | Resume an in-progress range-chunked export with `chunk_checkpoint: true`. Such an export with no in-progress checkpoint exits non-zero with an actionable message — run without `--resume` to start fresh, or `rivet state reset-chunks` to clear a stuck run. A `mode: chunked` export without `chunk_checkpoint` (range or keyset) is refused with `RIVET_CLI_OPTION_UNSUPPORTED` (exit 1): it has nothing to continue. Over a prefix a finished run left, what `--resume` does follows the prefix verdict (ADR-0041), which reads the run history of this export on this source only, so another source's run under the same export name does not count: a cursor export (`incremental`, `keyset_incremental`, Mongo `resume: true`) delivers its delta; a finished export whose last delivered manifest names a part that is gone, or whose delivery the state records but the prefix no longer holds, is refused with `RIVET_DEST_COMMITTED_PART_GONE`; a prefix holding another export's manifest is refused with `RIVET_DEST_PREFIX_FOREIGN_EXPORT`; a prefix that cannot be read is refused with `RIVET_DEST_PREFIX_UNLISTABLE` |
 | `--force` | | bool | Override safety gates that would otherwise refuse the run. Today: with `--resume`, goes past the refusal to resume into a destination prefix whose `_SUCCESS` marker is already present (`RIVET_DEST_ALREADY_COMPLETE`, exit 5, ADR-0012 M8): the run continues an interrupted run of the export if one is recorded, else it runs as a plain run does. New parts land beside the old ones, nothing is overwritten, and `manifest.json` then describes only the new run. `--force` never goes past a gone part, a lost delivery, another export's prefix or an unreadable prefix |
 | `--parallel-exports` | | bool | Run the config's exports concurrently, at most 16 at once; a CDC export run alone also takes its pending baseline snapshots at most 16 at once |
-| `--parallel-export-processes` | | bool | Run each export as a separate child process |
+| `--parallel-export-processes` | | bool | Run each export as a separate child process, at most 16 at once; the next starts when one ends |
 | `--summary-output` | | PATH | Write run aggregate to this file as JSON |
 | `--json` | | bool | Print run aggregate to stdout as JSON after the run |
 | `--param` | `-p` | KEY=VALUE | Query parameter (repeatable). Substitutes `${key}` in queries |
@@ -94,7 +94,10 @@ as that export's failure while the others finish (release builds unwind; the
 `release-min` profile aborts instead).
 
 `--parallel-export-processes` instead spawns one `rivet` *child process* per
-export — full memory and connection isolation, no shared allocator. The parent
+export — full memory and connection isolation, no shared allocator. At most 16
+run at once, and the next one starts when any of them ends, so a large table
+does not hold the small ones back. A CDC export with `until_current: false` does
+not count towards the 16: it may run until it is stopped. The parent
 process owns the screen and renders one **card** per export with a live
 progress bar, ETA, row count, and elapsed time. When a child finishes, the
 progress bar is replaced *in place* with the export's final metrics, so the
@@ -370,7 +373,7 @@ rivet apply plan.json --force
 
 `rivet apply <config>.yaml` runs every export in the config **wave by wave**, lowest `wave:` first, with a barrier between waves — every export in wave 1 finishes before wave 2 starts. Exports with no `wave:` run last. `rivet plan --annotate-waves` writes the `wave:` and `parallel_safe:` fields onto each export (you can hand-edit them; apply respects your order). Plain `rivet plan` is read-only and leaves the config untouched.
 
-**Within-wave parallelism.** With `parallel_export_processes: true` in the config (or `rivet apply --parallel-export-processes`), the **cheap** exports within a wave — those `rivet plan` marked `parallel_safe: true` (cost class `Low`, < ~100K rows) — run concurrently as separate processes. A heavier export already chunk-parallelizes its own ranges internally, so it runs **alone** in its wave; two large tables at once would multiply load on the source. Each child still self-throttles via the adaptive governor. Without the flag, every export runs sequentially. `parallel_safe` also respects the campaign's `isolate_on_source` — a cheap export on a contended shared source still runs alone.
+**Within-wave parallelism.** With `parallel_export_processes: true` in the config (or `rivet apply --parallel-export-processes`), the **cheap** exports within a wave — those `rivet plan` marked `parallel_safe: true` (cost class `Low`, < ~100K rows) — run concurrently as separate processes, at most 16 at once. A heavier export already chunk-parallelizes its own ranges internally, so it runs **alone** in its wave; two large tables at once would multiply load on the source. Each child still self-throttles via the adaptive governor. Without the flag, every export runs sequentially. `parallel_safe` also respects the campaign's `isolate_on_source` — a cheap export on a contended shared source still runs alone.
 
 ```bash
 # plan assigns waves → you review/edit → apply executes them, lowest wave first

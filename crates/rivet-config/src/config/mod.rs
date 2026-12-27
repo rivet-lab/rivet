@@ -59,6 +59,7 @@ pub struct Config {
     /// Same as `rivet run --parallel-exports`: the exports run concurrently, at most 16 at once; a CDC export run alone also takes its pending baseline snapshots at most 16 at once.
     #[serde(default)]
     pub parallel_exports: bool,
+    /// Same as `rivet run --parallel-export-processes`: every export is a `rivet` process of its own, at most 16 at once (a CDC export with `until_current: false` is not counted); the next one starts when one ends.
     #[serde(default)]
     pub parallel_export_processes: bool,
     /// The warehouse **load** target — consumed by `rivet load`, so ONE config drives

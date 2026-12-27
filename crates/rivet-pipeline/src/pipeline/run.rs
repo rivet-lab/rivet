@@ -447,7 +447,7 @@ pub fn run(
             );
         let finished_at = chrono::Utc::now();
         run_harm.close_and_warn(HarmWindow::Parallel {
-            exports: exports.len(),
+            exports: parallel_children::at_once(&exports),
         });
         match StateStore::open(config_path) {
             Ok(state) => {
@@ -692,8 +692,13 @@ pub(crate) fn run_waves(
                 log::warn!("{line}");
                 degenerate_parallel_warned = true;
             }
-            peak_concurrency =
-                peak_concurrency.max(batches.iter().map(Vec::len).max().unwrap_or(0));
+            peak_concurrency = peak_concurrency.max(
+                batches
+                    .iter()
+                    .map(|b| parallel_children::at_once(b))
+                    .max()
+                    .unwrap_or(0),
+            );
             export_modes.extend(wave_batch_modes(&batches));
             let wave_name_floor = pending
                 .iter()
@@ -850,7 +855,7 @@ fn finish_run_tail(
 pub(crate) enum HarmWindow {
     /// `--pool m`: `exports` exports drained through `slots` slots.
     Pool { exports: usize, slots: usize },
-    /// `--parallel-exports` (at most 16 at once, also CDC snapshot legs) / `--parallel-export-processes` (no cap) / `apply --parallel`.
+    /// `--parallel-exports` (at most 16 at once, also CDC snapshot legs) / `--parallel-export-processes` (the same 16) / `apply --parallel`.
     Parallel { exports: usize },
     /// A run that ASKED for parallelism and got none.
     Serial { exports: usize },
@@ -1052,7 +1057,7 @@ fn run_harm_verdict(deltas: &[(String, i64)], window: HarmWindow) -> Option<Stri
             "parallel run",
             format!("the run window ({exports} concurrent exports)"),
             Some(
-                "the export concurrency (`--pool N` bounds it; `--parallel-exports` is capped at 16)",
+                "the export concurrency (`--pool N` bounds it; `--parallel-exports` and `--parallel-export-processes` run at most 16)",
             ),
         ),
         HarmWindow::Serial { exports } => (

@@ -529,7 +529,7 @@ pub enum Commands {
         /// `rivet plan`.
         plan_file: String,
         /// Run the cheap (low-cost) exports within each wave concurrently, as
-        /// separate processes (same as `parallel_export_processes: true` in the
+        /// separate processes, at most 16 at once (same as `parallel_export_processes: true` in the
         /// config). Config-wave mode only; heavier exports — which already
         /// chunk-parallelize internally — still run one at a time.
         #[arg(long)]
@@ -1594,7 +1594,7 @@ pub struct RunArgs {
     /// Run the config's exports concurrently, at most 16 at once (needs 2+ exports); a CDC export run alone also takes its pending baseline snapshots at most 16 at once
     #[arg(long)]
     pub parallel_exports: bool,
-    /// Run each export as a separate `rivet` child process (parallel; true per-export peak RSS; more overhead than threads)
+    /// Run each export as a separate `rivet` child process, at most 16 at once (the next starts when one ends; true per-export peak RSS; more overhead than threads)
     #[arg(long)]
     pub parallel_export_processes: bool,
     /// Write the run aggregate summary as JSON to this file (in addition to .rivet_state.db)
