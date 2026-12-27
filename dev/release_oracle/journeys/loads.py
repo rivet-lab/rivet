@@ -403,8 +403,8 @@ def cdc_command(w: Walk) -> None:
     events = [json.loads(line) for line in w.out.splitlines() if line.startswith("{")]
     w.check("6 changes, one JSON each", len(events) == 6, len(events))
     w.part = "breakage"
-    w.cli(f"cdc --source-env DATABASE_URL --table ow_absent{server} --checkpoint ./d.ckpt --output ./other", want=0 if w.mongo else (1, 5), code="could not find" if w.mongo else "",
-          why="no such table: MongoDB warns, as documented" if w.mongo else "no such table")
+    w.cli(f"cdc --source-env DATABASE_URL --table ow_absent{server} --checkpoint ./d.ckpt --output ./other", want=1 if w.mongo else (1, 5), code="RIVET_SOURCE_COLLECTION_NOT_FOUND" if w.mongo else "",
+          why="no such table")
     if position.exists():
         whole = position.read_bytes()
         w.engine.change(t, 121, True)
