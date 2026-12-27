@@ -342,6 +342,34 @@ pub(crate) mod tests {
         assert!(!Report::default().says_on_stderr());
     }
 
+    /// The child of [`a_human_line_is_printed_beside_the_document`]: one line for each stream.
+    #[test]
+    fn a_human_line_on_each_stream() {
+        Report::default().say("beside no document");
+        let json = Report {
+            json: true,
+            summary_output: None,
+        };
+        json.say("beside the document");
+    }
+
+    #[test]
+    fn a_human_line_is_printed_beside_the_document() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "load::result::tests::a_human_line_on_each_stream",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&child.stdout);
+        let err = String::from_utf8_lossy(&child.stderr);
+        assert!(out.contains("beside no document\n"), "{out}");
+        assert!(!out.contains("beside the document"), "{out}");
+        assert_eq!(err, "beside the document\n");
+    }
+
     #[test]
     fn each_outcome_fills_the_keys_its_status_owns() {
         let none = JobJournal::default();

@@ -199,6 +199,8 @@ def _live_only_verdicts_self_test() -> None:
     """A crate's function is measured in its own crate's file: executed is contradicted, not executed is confirmed, no record is unresolved."""
     from dev.pytools import live_only_cov
 
+    redact = core.ROOT / "crates/rivet-core/src/redact.rs"
+    assert [live_only_cov.seeded_only(redact, f) for f in ("mask_spans", "scan_around")] == [True, False]
     rel, name = "crates/rivet-source-pg/src/source/postgres/mod.rs", "pg_run_export"
     assert (live_only_cov.module_chain(rel), live_only_cov.module_chain("src/lib.rs")) == ("6source8postgres", "")
     sym = f"_RNvNtNtCs1_9rivet_x{live_only_cov.module_chain(rel)}{len(name)}{name}"

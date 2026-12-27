@@ -739,6 +739,17 @@ mod tests {
         assert!(chunked::precomputed_ranges_need_the_drift_gate(&[(1, 10)]));
     }
 
+    /// The armed fault is raised for one chunk write and then never again.
+    #[test]
+    fn an_armed_chunk_write_fault_is_raised_once() {
+        crate::host_env::set("RIVET_TEST_TRANSIENT_ONCE", "chunk_write");
+        let raised = (0..3)
+            .filter(|_| chunked::arm_chunk_write_fault().is_err())
+            .count();
+        crate::host_env::remove("RIVET_TEST_TRANSIENT_ONCE");
+        assert_eq!(raised, 1);
+    }
+
     #[test]
     fn a_dead_owners_plan_resumes_unless_resume_was_asked_or_nothing_crashed() {
         use crate::pipeline::chunked::{CrashedChunkRun::*, crashed_chunk_run_action};

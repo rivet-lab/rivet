@@ -554,6 +554,27 @@ mod child_reaper {
             assert!(child_reaper::holds_child(i32::MAX));
         }
 
+        /// After the install both stop signals are answered by the reaper's handler.
+        #[test]
+        #[expect(
+            unsafe_code,
+            clippy::as_conversions,
+            reason = "sigaction has no safe spelling"
+        )]
+        fn an_installed_reaper_answers_both_stop_signals() {
+            child_reaper::install_once();
+            for sig in [libc::SIGTERM, libc::SIGINT] {
+                // SAFETY: a null new action only reads the current one into a zeroed, fully initialised struct.
+                let held = unsafe {
+                    let mut act: libc::sigaction = std::mem::zeroed();
+                    libc::sigaction(sig, std::ptr::null(), &mut act);
+                    act.sa_sigaction
+                };
+                let ours = child_reaper::handle as extern "C" fn(libc::c_int);
+                assert_eq!(held, ours as libc::sighandler_t, "signal {sig}");
+            }
+        }
+
         /// A registered pid holds a slot until it is deregistered.
         #[test]
         fn a_registered_pid_holds_a_slot_until_deregistered() {

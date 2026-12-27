@@ -117,7 +117,6 @@ exclude_re = [
     # status or summary — so "success with nothing exported" cannot pass as an
     # outcome on any engine.
     "replace run_chunked_parallel_checkpoint",
-    "replace run_chunked_sequential_checkpoint",
     # 64*1024 is a streaming READ BUFFER size in compute_part_checksums —
     # any chunking yields byte-identical digests; 64+1024 only changes I/O
     # granularity. Verified by hand (matrix audit, 2026-07-13).
@@ -154,7 +153,6 @@ exclude_re = [
     # after_snapshot (the marker never appears on the first fetch and the
     # writer aborts loudly). Every PG batch live test transitively guards the
     # rest of the loop — the whole live_suite runs through it.
-    "replace pg_run_export ->",
     " in pg_run_export",
     # 2026-11-11: mysql_run_export is the MySQL batch export loop, live-only like pg_run_export; its Ok(0) stub fails the live zero-date cell a_zero_date_is_null_and_the_run_warns_with_the_count_batch_and_cdc_mysql (no WARN, no summary row).
     "replace mysql_run_export -> Result<usize> with Ok\\(0\\)",
@@ -208,19 +206,6 @@ exclude_re = [
     # re-run reports 2 caught / 4 unviable / ZERO missed. The body is graded
     # directly; nothing needs excluding.
 
-    # run_keyset / run_keyset_parallel (pipeline/keyset.rs) are the keyset export
-    # RUNNERS — each opens a real source, drives the seek-paged FETCH loop and
-    # streams parts to the sink. Unkillable OFFLINE (the --in-diff gate has no
-    # DB). They entered in-diff scope via a one-line `run_tag = run_scoped_tag(..)`
-    # change (PR #253); cargo-mutants then generated the whole-function `-> Ok(())`
-    # stub, which `--lib` cannot reach (the "--lib on a live-only path" class).
-    # The value logic that actually changed is `run_scoped_tag`, unit-tested and
-    # 4/4 mutants CAUGHT. Both runner stubs proven live-killed by hand: `Ok(())`
-    # produces ZERO parts, so run_keyset_parallel fails
-    # keyset_part_names_do_not_double_the_export_name and run_keyset fails
-    # keyset_varchar_pk_roundtrips_full_keyset_across_pages (both RED-verified
-    # 2026-08-20, then reverted). The whole live_keyset suite guards the bodies.
-    "replace run_keyset ->",
     # The page counters of the two sequential page loops name each page's part and its
     # keyset_page row. Live-killed by hand 2026-09-29 (mutant applied, suite run,
     # reverted): `pages *= 1` in run_keyset fails 5 crash/resume tests
@@ -233,7 +218,6 @@ exclude_re = [
     "replace \\+= with [-*]= in run_keyset$",
     "replace \\+= with [-*]= in range_worker_pages$",
     "replace range_worker_pages ->",
-    "replace run_keyset_parallel ->",
     # introspect_mssql_on (source/mssql/mod.rs) reads sys.* over a
     # real SQL Server connection; OracleSource::export_within_budget drives a real
     # Oracle cursor. Unkillable under --lib. Proven live-killed by hand 2026-09-27
@@ -243,9 +227,6 @@ exclude_re = [
     "replace introspect_mssql_on ->",
     "replace OracleSource::export_within_budget ->",
     # Also live-only, each proven live-killed by hand 2026-09-27:
-    # - PostgresSource::query_scalar needs a Postgres; Ok(None) makes a parallel
-    #   keyset incremental run find nothing past its anchor (both
-    #   parallel_keyset_incremental_* in live_audit_suspects RED).
     # - row_estimate_mssql needs SQL Server; None is exactly the DMV-permission
     #   failure mssql_check_reports_a_row_estimate_for_a_read_only_login guards (RED
     #   against the old dm_db_partition_stats query too).
@@ -253,7 +234,6 @@ exclude_re = [
     #   parallel run re-samples instead of reloading (parallel_keyset_crash_recovery_postgres RED).
     # - print_chunked_recovery writes stderr only; its block is graded through
     #   write_chunked_recovery / chunked_recovery_text (the print_pool_estimate precedent).
-    "replace <impl crate::source::Source for PostgresSource>::query_scalar ->",
     "replace row_estimate_mssql ->",
     "delete match arm \\(Some\\(rid\\), Some\\(st\\)\\) in run_keyset_parallel",
     "replace print_chunked_recovery with \\(\\)",
@@ -263,28 +243,6 @@ exclude_re = [
     # print_table writes stdout only; its text is graded through render_table
     # (the_target_table_renders_the_typed_target_and_autoload, the print_pool_estimate precedent).
     "replace print_table with \\(\\)",
-    # Report::say writes one line to stdout or stderr only; its choice of stream is graded
-    # through says_on_stderr (the_human_lines_leave_stdout_only_when_stdout_carries_the_document,
-    # the print_pool_estimate precedent).
-    "replace Report::say with \\(\\)",
-    # run_with_reconnect / run_mongo_parallel (ADR-0028 seam cut-over, PR: the
-    # finalize-export-seam branch) are live-only export runners: the first wraps
-    # run_single_export's retry loop over a real source connection, the second
-    # fans _id-range workers over a real MongoDB. Their whole-fn `Ok(())` stubs
-    # export nothing and are unkillable under `--lib --bins`. Both proven
-    # live-killed by hand 2026-08-21 (stub applied, test run, stub reverted):
-    # run_with_reconnect fails keyset_export_records_form_b_checksums_and_
-    # validate_passes; run_mongo_parallel fails mongo_parallel_export_records_
-    # form_b_checksum. The tail DECISION logic the cut-over moved is unit-killed
-    # (CommitLedger 4/4, finalize_export + shape guard, drain_tail_into).
-    # run_with_reconnect: EXCLUSION LIFTED 2026-08-29, MEASURED not argued — its stub is CAUGHT offline.
-    # The claim "no offline test can execute this body" was false: the offline
-    # battery grew (cli tests spawn the real binary) and nobody re-measured.
-    # Its INNER decisions do still survive and are now graded per-diff by
-    # cargo-mutants directly, which is the stronger contract than the purity
-    # ceiling that stood in for them; the newly-visible survivors are recorded
-    # in docs/mutants-baseline.txt with this date.
-    "replace run_mongo_parallel ->",
     # run_export_job_with_chunk_source: EXCLUSION LIFTED 2026-10-18. The plan-artifact
     # apply orchestration was live-only until #623 gave apply_cmd.rs unit tests that drive
     # it; the live-only coverage tool then measured 34% of its body offline, and its stub
@@ -301,14 +259,6 @@ exclude_re = [
     # against a stubbed probe or an inverted trustworthy guard on the real stand.
     "replace density_probe with",
     "delete ! in density_probe",
-    # refuse_compressed_binlog takes a live `mysql::Conn` to read
-    # @@global.binlog_transaction_compression — there is no offline caller, so a
-    # body stub is unkillable HERE by construction. The DECISION it makes was
-    # split out into `compression_refusal` (both directions unit-tested and
-    # RED-proven against `delete !`), and the read itself is live-guarded by
-    # mysql_cdc_refuses_a_compressed_binlog_instead_of_capturing_nothing, which
-    # flips the server global and asserts the run fails.
-    "replace refuse_compressed_binlog -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
     # (An entry triaging `replace / with *` in `repack_from_history` lived here
     # until 2026-08-14. It had been DEAD since the ms→s conversion moved out of
     # that function into `pool::predict_secs_and_rss` — 0 matches in the corpus.
@@ -341,13 +291,6 @@ exclude_re = [
     "replace select_pool_exports -> Result",
     "impl Drop for HeavyGuard",
     "delete ! in pool_worker",
-    # MongoSession::require_collection lists the database's collections: it needs
-    # a live MongoDB, so its whole-fn `Ok(())` stub is unkillable under `--lib
-    # --bins`. Its DECISION is unit-tested (missing_collection_refusal). Stub
-    # proven live-killed 2026-10-08 (stub applied, cells run, source restored):
-    # it fails plan_refuses_a_table_that_does_not_exist_mongo and
-    # check_refuses_a_collection_that_does_not_exist_as_run_does_mongo.
-    "replace MongoSession::require_collection -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
     # overlay_measured_rows: `est != before && est.is_some()` guards a RECOMPUTE
     # that is IDEMPOTENT when the estimate is unchanged (recomputing verdict/
     # profile from the same number yields the same values). `est` is None only
@@ -420,85 +363,17 @@ exclude_re = [
     # a real bucket.
     "replace load_one_cdc ->",
     "replace load_one_incremental ->",
-    # `dispatch` (cli/dispatch.rs) is the CLI ROUTER — one match over every
-    # subcommand, each arm building a real config/state/source and calling the
-    # command it adapts. There is no offline caller (`--lib --bins` runs unit
-    # tests, never the binary), so the whole-function `Ok(())` stub is unkillable
-    # HERE by construction; it entered the in-diff scope because the Load arm
-    # shrank to one call. Its own decisions are already extracted and unit-tested
-    # (`check_export_selection`, `check_plan_compatibility` — both graded, and
-    # deliberately NOT covered by this entry).
-    # Live oracle proven by hand 2026-08-21 (stub applied, test run, reverted):
-    # `Ok(())` makes EVERY subcommand a silent no-op, so
-    # audit_cli_dispatch::run_unknown_export_lists_available_names FAILS — the
-    # run exits 0 and prints none of the message it asserts on.
-    # dispatch: EXCLUSION LIFTED 2026-08-29, MEASURED not argued — its stub is CAUGHT offline.
-    # The claim "no offline test can execute this body" was false: the offline
-    # battery grew (cli tests spawn the real binary) and nobody re-measured.
-    # Its INNER decisions do still survive and are now graded per-diff by
-    # cargo-mutants directly, which is the stronger contract than the purity
-    # ceiling that stood in for them; the newly-visible survivors are recorded
-    # in docs/mutants-baseline.txt with this date.
-    # `PgChangeStream::fill` / `MysqlChangeStream::fill` are the LIVE-ONLY poll
-    # bodies: each opens a replication slot or a binlog dump against a real server,
-    # so `--lib --bins` never executes a line of them and the whole-function stub is
-    # unkillable HERE by construction — the CLAUDE.md "a live-only path reports 100%
-    # survival and means NOTHING" case. They entered the in-diff scope because the
-    # TRUNCATE guards were added inside them.
-    #
-    # The DECISIONS are extracted and graded offline, deliberately, so this entry
-    # excludes glue and not judgement: `truncate_targets`, `truncate_is_ours`,
-    # `truncate_refusal_message` (postgres), `truncate_target`,
-    # `undecodable_event_is_ours`, `classify_rows_event` (mysql) all have unit
-    # matrices that go RED on their own mutants.
-    #
-    # Live oracle proven by hand 2026-08-24 (mutant applied, live test run, reverted):
-    # PG guard removed -> roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging
-    # FAILS (back to the measured `status: success, rows: 2` over an EMPTY source);
-    # the same test also RED against the list-parse mutant and the un-addressed
-    # refusal. MySQL guard disabled -> roast_mysql_cdc_refuses_a_truncate_instead_of_
-    # silently_diverging FAILS, and again against the un-addressed variant.
-    # ── `crates/rivet-source/src/source/cdc/mod.rs` live-only bodies (bucket 3, 2026-08-27) ──────────
-    #
-    #   run_capture                -> (vec![], Ok(()))  ⇒  99 of 108 live tests FAIL
-    #   CdcSchemaResolver::resolve -> Ok(vec![])        ⇒  65 fail
-    #
-    # The DECISIONS these bodies used to hold have been lifted out and are graded
-    # offline — `pins_log_for_reader`, `tx_cap_from_env`,
-    # `image_name_memo`, `pass_must_roll`, `Drain::read`,
-    # `named_image_arity_mismatch`. What is left
-    # is sequencing, I/O and error context, which is what the exclusion claims and
-    # all it claims; `live_only_purity_gate` holds each body at a shrink-only
-    # ceiling so a decision cannot quietly move back in.
-    "replace run_capture -> \\(Vec<crate::manifest::RunManifest>, Result<\\(\\)>\\)",
-    "replace CdcSchemaResolver<'s>::resolve -> Result<Vec<crate::types::TypeMapping>>",
-    "replace PgChangeStream::fill -> Result",
-    "replace MysqlChangeStream::fill -> Result",
-    # The two slot-advancing bodies of the same live-only reader: each runs
-    # `pg_replication_slot_advance` on a real server. Their DECISIONS are graded
+    # `ack` runs `pg_replication_slot_advance` on a real server. Its DECISIONS are graded
     # offline (`owed_after_yield`, `owed_after_ack`); what is excluded is the stub.
     # Live oracle proven by hand 2026-10-07 (stub applied, live cell run, restored):
-    # release_empty_frontier -> () ⇒ roast_pg_cdc_empty_transaction_churn_must_not_pin_the_slot FAILS
-    # ack -> Ok(())               ⇒ roast_pg_cdc_crash_between_checkpoint_and_ack_re_reads_and_releases_the_slot FAILS
-    "replace PgChangeStream::release_empty_frontier with \\(\\)$",
+    # ack -> Ok(()) ⇒ roast_pg_cdc_crash_between_checkpoint_and_ack_re_reads_and_releases_the_slot FAILS
     "replace <impl ChangeStream for PgChangeStream>::ack -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     # 2026-11-17 text_rows runs a catalog query on a live Client; witness: live_pg_catalog_rows_are_the_servers_text_cells.
     "replace <impl CatalogRows for Client>::text_rows -> Result<Vec<Vec<Option<String>>>> with Ok\\(vec!\\[",
     # 2026-11-21 load_domains reads the catalog on a live Client; witness: live_ddl_on_a_type_after_the_open_leaves_array_decoding_as_the_open_map_does, RED under the stub (hand run 2026-12-04 on the one-statement open).
     "replace load_domains -> Result<TypeKnowledge> with ",
-    # 2026-12-06 learn_types re-reads the captured columns' types, then the unmet labels by name, on a live Client; witness: live_a_type_created_after_the_open_decodes_as_the_catalog_holds_it and live_a_change_written_under_a_domain_the_column_left_decodes_as_the_whole_map_does, RED under the Ok(()) stub; its decisions are graded offline (unmet_labels, unreached_labels, settle_types).
-    "replace PgChangeStream::learn_types -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
-    # 2026-12-06 the three catalog reads of the narrowed type statement run on a live Client; witness: live_arrays_met_after_open_decode_as_the_whole_catalog_map_does for read_reached_types and run_types_query, live_a_label_is_resolved_by_name_to_the_type_that_bears_it for read_named_types, RED under the Ok(vec![]) stubs.
-    "replace read_reached_types -> Result<Vec<ReachedType>> with ",
-    "replace read_named_types -> Result<Vec<ReachedType>> with ",
-    "replace run_types_query -> Result<Vec<ReachedType>> with ",
-    # 2026-12-06 learn_current_columns reads the changed table's column types on a live Client and read_column_types runs that statement; witness: live_an_array_value_the_column_left_is_read_as_the_column_holds_it, RED under both stubs; the decision to read is graded offline (current_columns_wanted, column_now).
-    "replace PgChangeStream::learn_current_columns -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
-    "replace read_column_types -> Result<HashMap<String, ColumnNow>> with ",
     # 2026-12-05 live catalog and slot reads of the PG CDC reader; each stub CAUGHT by a cargo-mutants live run on PG16 over live_suite cells roast_pg_cdc_a_bare_table_name_beside_a_same_named_relation_gets_no_foreign_row, roast_pg_cdc_refuses_a_partitioned_parent_before_acking_the_slot, roast_pg_cdc_empty_transaction_churn_must_not_pin_the_slot, a_slot_another_config_advanced_is_refused_instead_of_losing_its_changes, live_cdc_column_grants_postgres::*.
-    "replace search_path_schema -> Result<Option<String>> with ",
     "replace PgChangeStream::check_configured_tables_are_routable -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
-    "replace PgChangeStream::advance_slot -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     "replace refuse_a_slot_another_reader_advanced -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     "^crates/rivet-source-pg/src/source/postgres/column_grants\\.rs:\\d+:\\d+: replace read_columns -> Result<Option<\\(String, String, ReadableColumns\\)>> with .*$",
     # 2026-12-10 mssql read_columns reads the grants catalog on a live client; stub run by hand (Ok(None) RED in 10 of 13 live_cdc_column_grants_mssql cells, led by live_cdc_column_grants_mssql::a_cdc_run_under_column_grants_delivers_no_hidden_value_mssql; the Some(.., Default::default()) stubs do not compile).
@@ -508,9 +383,7 @@ exclude_re = [
     # 2026-12-24 publication::observe reads pg_publication on a live Client; witness: lib cell live_a_publication_of_somebody_else_is_judged_and_not_altered, CAUGHT under the Ok(None) stub.
     "^crates/rivet-source-pg/src/source/postgres/publication\\.rs:\\d+:\\d+: replace observe -> Result<Option<ObservedPublication>> with .*$",
     # 2026-12-06 live catalog reads of the PG reader, in the diff only because #1379 qualifies their casts with pg_catalog; each body stub is MISSED on origin/main under --lib --bins and CAUGHT by a cargo-mutants live run on PG16 over live_suite cells: pg_retention_warnings_on by roast_pg_cdc_run_warns_about_an_abandoned_slot_pinning_wal; nullable_through_views by nullable_cursor_is_refused_postgres, a_view_over_a_nullable_cursor_is_refused_postgres and coalesce_over_a_nullable_cursor_delivers_postgres; introspect_pg_on by a_source_answers_every_method_postgres; pg_fetch_numeric_catalog_hints by chunked_nonsimple_query_resolves_numeric_via_base_catalog_hint and time_window_resolves_numeric_via_base_catalog_hint.
-    "replace pg_retention_warnings_on -> Vec<String> with ",
     "replace nullable_through_views -> Result<Option<bool>> with ",
-    "replace introspect_pg_on -> Result<crate::source::TableIntrospection> with ",
     "replace pg_fetch_numeric_catalog_hints -> crate::error::Result<Option<HashMap<String, \\(u8, i8\\)>>> with ",
     # 2026-11-18 readable_columns: live catalog read; witness live_cdc_column_grants::a_cdc_run_under_column_grants_delivers_no_hidden_value_mysql (RED in the 2026-11-15 stub run).
     "^crates/rivet-source-mysql/src/mysql/column_grants\\.rs:\\d+:\\d+: replace readable_columns \\-> Result<Vec<String>> with .*$",
@@ -576,10 +449,6 @@ exclude_re = [
     "replace <impl crate::load::ShapeControl for BigQueryLoader>::adoption_drift -> Result<Option<crate::load::ChangelogDrift>>",
     # run_cdc_inner (the drain): live full_cdc_cycle_{mysql,mssql,mongo}; offline stub graded only by seam_bypass_guard (2026-11-04).
     "replace run_cdc_inner -> \\(Vec<crate::manifest::RunManifest>, Result<\\(\\)>\\)",
-    # `capture_load_units` connects to the source to type the load spec. Live:
-    # the_recipe_column_types_reach_the_stream_and_the_recorded_spec (Decimal(12,4)
-    # from the recipe must land in the spec).
-    "replace capture_and_record -> Result<\\(\\)>",
     # 2026-12-12: the Catalog type_mappings stub (Ok(vec![])) reads the live server; run by hand on the devbox stand, GREEN unmutated and RED in live_source_conformance::a_source_answers_every_method_{mysql,mongo,oracle} and live_cursor_admission::nullable_cursor_is_refused_postgres; closes never.
     "^crates/rivet-source-pg/src/source/postgres/mod\\.rs:\\d+:\\d+: replace <impl Catalog for PostgresSource>::type_mappings -> .* with Ok\\(vec!\\[\\]\\)$",
     "^crates/rivet-source-mysql/src/mysql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MysqlSource>::type_mappings -> .* with Ok\\(vec!\\[\\]\\)$",
@@ -641,34 +510,12 @@ exclude_re = [
     "delete match arm Some\\(EventData::RowsEvent\\(re\\)\\) in MysqlChangeStream::fill",
     # 2026-11-19: the table-map arm only fills the cache the rows arm reads; without it no row is captured. Live: mysql_cdc_enum_set_labels_match_the_snapshot.
     "^crates/rivet-source-mysql/src/mysql/cdc\\.rs:\\d+:\\d+: delete match arm Some\\(EventData::TableMapEvent\\(tme\\)\\) in MysqlChangeStream::fill$",
-    # `mysql_checks` (rivet-source-mysql mysql/doctor.rs) is doctor's MySQL glue: it opens a
-    # connection, reads SHOW GLOBAL VARIABLES / SHOW BINARY LOGS and pushes the verdicts
-    # of the pure `mysql_binlog_config_verdict` / checkpoint graders (unit-tested). Its
-    # body stub is born MISSED offline. Live:
-    # live_cdc::mysql_cdc_refuses_minimal_row_metadata_at_open, RED against the
-    # `Ok(())` stub (2026-10-01: "doctor ran no CDC binlog server config check").
-    "replace mysql_checks -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
-    # `MysqlChangeStream::refuse_unmet_prerequisites_on` is the open's prerequisite glue:
-    # four questions asked on a live connection (row metadata, compression, replica re-log,
-    # routing), each a named predicate with its own unit test. Its `Ok(())` stub is born
-    # MISSED offline. Live: live_cdc::roast_mysql_cdc_refuses_a_view_whose_binlog_identity_
-    # is_the_base_table, RED against the stub (2026-10-08: "rig run for 'cdc_vbase_..._v'
-    # was expected to fail").
-    "replace MysqlChangeStream::refuse_unmet_prerequisites_on -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
     # `MysqlChangeStream::refuse_absent_tables_on` prepares the schema probe's statement for
     # each table on a live connection before a first run's anchor; the verdict is
     # `table_probe_refusal` (unit-tested). Its `Ok(())` stub is born MISSED offline. Live:
     # live_operator_contract::a_refused_cdc_run_leaves_no_checkpoint_mysql,
     # RED against the stub (2026-10-08: "cdc-checkpoint: .../cdc.ckpt added", the refusal grade).
     "replace MysqlChangeStream::refuse_absent_tables_on -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
-    # `PgChangeStream::refuse_unmet_prerequisites_on` is the same glue on PostgreSQL: it
-    # reads `wal_level` and `pg_is_in_recovery()`, runs the routing check and prepares the
-    # schema probe's statement; the verdicts are `server_refusal` and `table_probe_refusal`
-    # (unit-tested). Its `Ok(())` stub is born MISSED offline. Live:
-    # live_operator_contract::a_refused_changes_only_cdc_run_on_a_missing_table_leaves_no_
-    # slot_postgres, RED against the stub (2026-10-08: "cycle 1 ended with no RIVET_* code
-    # (exit 1), expected [RIVET_SOURCE_CDC_PREREQUISITE]").
-    "replace PgChangeStream::refuse_unmet_prerequisites_on -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
     # `pg_in_recovery` (init/mod.rs) asks a live PostgreSQL server `pg_is_in_recovery()`;
     # what the answer changes is `yaml_scaffold::for_source` (unit-tested). `-> true` dies
     # offline (a server that does not answer is not a standby); `-> false` needs a standby.
@@ -676,12 +523,6 @@ exclude_re = [
     # RED against the stub (2026-10-08: "the config `rivet init` wrote does not run (exit
     # Some(1))").
     "replace pg_in_recovery -> bool with false",
-    # `mongo_checks` (rivet-source-mongo mongo/doctor.rs) is doctor's MongoDB glue: its first
-    # statement is `probe_capability(url, tls)?` (a live replica set), so its body stub
-    # is born MISSED offline. Live:
-    # live_cdc_mongo::roast_corrupt_checkpoint_fails_loudly_not_silent_reanchor, RED
-    # against the `Ok(())` stub (2026-10-06: "doctor ran no CDC checkpoint check").
-    "replace mongo_checks -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
     # The base-and-buffer siblings of `load_one_cdc` / `run_loads` (2026-09-17):
     # the same live-only script (state DB, bucket listing, a BigQuery loader), so
     # their body stubs are born MISSED for the documented reason above. Their
@@ -707,19 +548,11 @@ exclude_re = [
     # The look-alike rename path (materialize's RENAME step, `append_renamed`):
     # live_init_delta::a_cyrillic_lookalike_column_lands_under_its_latin_name_with_every_value,
     # RED against a dropped RENAME and against a stubbed `append_renamed`.
-    "replace BigQueryLoader::batches -> Result<Vec<Vec<String>>>",
-    "replace BigQueryLoader::count_rows -> Result<u64>",
-    "replace <impl TargetLoader for BigQueryLoader>::materialize -> Result<u64>",
-    "replace <impl TargetLoader for BigQueryLoader>::append_changelog -> Result<u64>",
     "replace BigQueryLoader::append_renamed -> Result<\\(\\)>",
-    "replace <impl TargetLoader for BigQueryLoader>::changes_has_prior_changes -> Result<bool>",
     "replace <impl TargetLoader for BigQueryLoader>::column_overlap -> Result<\\(u64, u64\\)>",
     "replace <impl TargetLoader for BigQueryLoader>::adopt_as_changelog -> Result<\\(\\)>",
-    "replace <impl TargetLoader for BigQueryLoader>::create_view -> Result<\\(\\)>",
     "replace <impl TargetLoader for BigQueryLoader>::compact -> Result<crate::load::CompactReport>",
-    "replace <impl crate::load::ShapeControl for BigQueryLoader>::rebuild_changelog -> Result<\\(\\)>",
     "replace <impl crate::load::ShapeControl for BigQueryLoader>::rebuild_leftovers -> Result<Vec<String>>",
-    "replace BigQueryApi::run_query_first_row -> Result<Vec<Option<String>>>",
     # The binary's entry — `main` (src/main.rs) and the `cli::run_binary` it calls — is the
     # same case: born MISSED under `--lib --bins`, which spawns no binary. Stubbing either to
     # `()` fails 26 tests of tests/offline_suite.rs (measured 2026-09-27).
@@ -738,29 +571,13 @@ exclude_re = [
     # the `clickhouse_load` gate row, which also runs the three lib live tests
     # `the_change_log_keeps_the_latest_source_position…`, `an_unknown_position_shape…`
     # and `a_pulled_part_lands…`, which cover create_current_view and the pull.
-    "replace ClickhouseLoader::post -> Result<String>",
-    "replace ClickhouseLoader::insert_one -> Result<u64>",
-    "replace ClickhouseLoader::query -> Result<String>",
-    "replace ClickhouseLoader::number -> Result<u64>",
-    "replace ClickhouseLoader::insert_uris -> Result<u64>",
-    "replace ClickhouseLoader::existing_changelog_conflict -> Result<Option<String>>",
     "replace ClickhouseLoader::store -> Result<&GcsStore>",
-    "replace <impl TargetLoader for ClickhouseLoader>::materialize -> Result<u64>",
-    "replace <impl TargetLoader for ClickhouseLoader>::append_changelog -> Result<u64>",
     "replace <impl TargetLoader for ClickhouseLoader>::create_view -> Result<\\(\\)>",
     "replace <impl TargetLoader for ClickhouseLoader>::create_current_view -> Result<\\(\\)>",
     "replace <impl TargetLoader for ClickhouseLoader>::changes_has_prior_changes -> Result<bool>",
-    "replace <impl TargetLoader for ClickhouseLoader>::object_kind -> Result<ObjectKind>",
     "replace <impl TargetLoader for ClickhouseLoader>::column_overlap -> Result<\\(u64, u64\\)>",
     "replace <impl TargetLoader for ClickhouseLoader>::row_count -> Result<u64>",
     "replace <impl TargetLoader for ClickhouseLoader>::adopt_as_changelog -> Result<\\(\\)>",
-    # `query_once` sends the RENAME of an incremental adoption: stubbed Ok, the log is never
-    # created and the next ALTER fails, which the live adoption cells catch. `client` built as
-    # a default client drops `load.ca_file` (and the timeout); what it decides is `http_client`,
-    # unit-tested next door, but no test serves https, so this stub is caught by nothing (the
-    # recipe's TLS limit and engine-maturity.md say so).
-    "replace ClickhouseLoader::query_once -> Result<String>",
-    "replace ClickhouseLoader::client -> Result<&reqwest::blocking::Client>",
     # `await_terminal`'s poll deadline (the loop `await_job` and `settle` share), `started.elapsed() > budget`: EQUIVALENT against
     # `>=`, and the reason is the clock, not the coverage. The two differ on exactly
     # one input — elapsed EQUAL to the budget to the nanosecond — which no caller can
@@ -791,10 +608,6 @@ exclude_re = [
     # both read "alive". The guard that matters, a negative pid (a process GROUP to
     # kill(2)), is graded by `a_dead_holder_on_this_host_is_recognised_and_nothing_else_is`.
     "replace > with >= in holder_is_dead_here",
-    # `<impl Drop for LoadLease>::drop` deletes a Postgres lease row; offline runs hold only
-    # SQLite leases, whose flock the file handle's own drop releases. Live oracle:
-    # `a_lease_is_refused_while_held_and_free_the_moment_it_is_dropped` (live_state_pooler).
-    "replace <impl Drop for LoadLease<'_>>::drop with \\(\\)",
     # `run_cdc_export` (pipeline/cdc_job.rs) is the CDC run's live-only script:
     # a run-status row in the state DB, the anchor + backfill + drain against a
     # real source, manifests in a real destination, the summary card. Every
@@ -805,16 +618,6 @@ exclude_re = [
     # peak-RSS bracket (graded live: the backfill cycle test reads
     # `export_metrics.peak_rss_mb` back).
     "replace run_cdc_export -> \\(Result<\\(\\)>, RunSummary\\)",
-    # `HarmBracket::close_on_meta` / `close_on` (pipeline/job.rs) read a
-    # LIVE source's counters before and after a run window, so no offline test can
-    # reach them; the pure halves (harm_deltas, pg_temp_bytes_delta,
-    # pg_temp_bytes_warning, run_diagnosis) are unit-graded next door. Live oracle:
-    # the close stubbed to an empty Vec fails
-    # mysql_cdc_run_persists_source_harm_and_server_context_even_when_it_fails
-    # ("got []", RED-proven 2026-09-26) and the three *_run_persists_source_harm_rows
-    # batch tests, which read export_harm back.
-    "replace HarmBracket::close_on_meta -> Vec<\\(String, i64\\)>",
-    "replace HarmBracket::close_on -> Vec<\\(String, i64\\)>",
     # `same_leaf_typed_pair` (config/cdc.rs) walks `pairs.iter().skip(i + 1)`
     # inside `enumerate()`; `skip(i * 1)` = `skip(i)` adds the (i, i) pair to
     # every walk, and the body's `a != b` guard rejects exactly that pair — the
@@ -824,28 +627,14 @@ exclude_re = [
     # the guard is what makes the branch equivalent, and it stays because `pairs`
     # is built one entry per captured table (2026-09-20).
     "replace \\+ with \\* in same_leaf_typed_pair",
-    # PostgreSQL batch cells read from a live `tokio_postgres::Row`, which no offline test can
-    # build. Each stub is killed by a live test (RED-checked 2026-09-30): `pg_cell` -> Ok(None)
-    # by `a_bool_override_on_an_integer_column_is_refused_by_name`; `pg_int_cell` -> Ok(None)
-    # by `an_int2_override_on_an_int8_value_that_does_not_fit_is_refused_by_name`; the side-A
-    # `int16`/`int32`/`int64` stubs by `an_int2_and_int4_column_widened_by_an_int8_override_round_trip_exactly`
-    # (its native int2/int4 and overridden int8 columns fail the always-on value checksum). The pure parts, `PgInt`'s
-    # decode and `side_a`, are unit-tested in postgres/arrow_convert.rs.
-    "replace pg_cell -> Result<Option<T>> with Ok\\(None\\)",
-    "replace pg_int_cell -> Result<Option<T>> with Ok\\(None\\)",
-    # pg_numeric_optional_plain reads a live `tokio_postgres::Row`; its Ok(None), "xyzzy" and empty-string stubs fail
-    # `a_typed_numeric_read_as_a_decimal_is_the_value_at_the_column_scale_postgres` and
-    # `a_decimal_column_keeps_its_catalog_precision_and_scale_postgres` (RED-checked 2026-11-23).
-    "replace pg_numeric_optional_plain -> Result<Option<String>> with Ok\\(.*\\)",
+    # The side-A `int16`/`int32` stubs fail
+    # `an_int2_and_int4_column_widened_by_an_int8_override_round_trip_exactly` (RED-checked 2026-09-30).
     "replace <impl crate::source::value_checksum::CellSource for PgCellSource<'_>>::int16 -> Option<i16>",
     "replace <impl crate::source::value_checksum::CellSource for PgCellSource<'_>>::int32 -> Option<i32>",
-    "replace <impl crate::source::value_checksum::CellSource for PgCellSource<'_>>::int64 -> Option<i64>",
-    # Side A's `PgCellSource::utf8` reads a live `tokio_postgres::Row`. Its stubs and the TEXT
-    # and INTERVAL arm deletions fail the value checksum in
+    # Side A's `PgCellSource::utf8`: the TEXT and INTERVAL arm deletions fail the value checksum in
     # `postgres_cdc_delivers_values_as_batch_does` (a batch export of every PG ledger type); the UUID arm
     # (reached only under a `string` override) fails
     # `a_uuid_column_overridden_to_string_lands_as_postgres_own_text` (RED-checked 2026-09-30).
-    "replace <impl crate::source::value_checksum::CellSource for PgCellSource<'_>>::utf8 -> Option<Cow<'_, \\[u8\\]>>",
     "delete match arm .* in <impl crate::source::value_checksum::CellSource for PgCellSource<'_>>::utf8",
     # PgCellSource::utf8's enum guard: `false` fails the checksum in
     # `postgres_cdc_delivers_values_as_batch_does` (RED-checked); `true` is equivalent — no Utf8-typed
@@ -915,10 +704,6 @@ exclude_re = [
     "replace <impl Source for MssqlSource>::export -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
     "replace <impl Catalog for MssqlSource>::type_mappings -> Result<Vec<TypeMapping>> with Ok\\(vec!\\[\\]\\)",
     "replace native_type -> String with (String::new\\(\\)|.xyzzy.\\.into\\(\\))$",
-    # - MysqlChangeStream::refuse_nameless_binlog -> Ok(()) lets a MINIMAL server open:
-    #   mysql_cdc_refuses_minimal_row_metadata_at_open fails "MINIMAL must fail the run".
-    #   Its legacy-server decision is the unit-tested row_metadata_or_legacy.
-    "replace MysqlChangeStream::refuse_nameless_binlog -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
     # Two catalog reads that take a live handle (PR #435), each stub applied by hand, the live
     # module run under nextest, the file restored from a snapshot: 2026-10-06.
     # - resolve_tables -> Ok(vec![]) (Oracle `&Connection`) vets and captures no table, so the
@@ -947,10 +732,6 @@ exclude_re = [
     # - new_request_id (snowflake_rest.rs): the version and variant bits are set with `(n & !mask) | bits`,
     #   so the OR operands never share a bit and `^` yields the same UUID; no input distinguishes them.
     "replace \\| with \\^ in new_request_id$",
-    # 2026-11-11: MongoSource::id_span only delegates to id_span_on, which is graded offline; closes with an offline MongoDB fake.
-    "replace MongoSource::id_span -> Result<Option<\\(Document, Document\\)>> with Ok\\(",
-    # 2026-11-11: MongoChangeStream::next_change is the live change-stream pump over a server cursor, its keyed-_id decision lives in id_types::admit_change (unit-tested); live cell a_mongo_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source fails the None stub (the stream ends with no event, the view stays at the snapshot); closes with an offline MongoDB fake.
-    "replace <impl ChangeStream for MongoChangeStream>::next_change -> Option<Result<ChangeEvent>> with None$",
     # 2026-11-14: a `seeded!` match guard whose good arm is `false` is that constant in the shipped build (kind_class, keyset_key_refusal); the stub to it is the code as shipped, and dev/seeded/recall.py grades the switch; closes never.
     "replace match guard seeded!\\(.*, false ?\\) with false in kind_class$",
     "replace match guard seeded!\\(.*, false ?\\) with false in keyset_key_refusal$",
@@ -970,7 +751,6 @@ exclude_re = [
     "replace match guard seeded!\\(.*, false, true\\) with true in retype_for_stream$",
     # 2026-11-20: mssql_catalog_hints_opt and finer_time_sql read sys.* over a live SQL Server connection, unkillable under --lib --bins; live cell mssql_cdc_delivers_values_as_batch_does is RED under each stub (None and String::new() proven by hand 2026-11-20: the time(7) column loads Decimal(18, 6) where the ledger says Decimal(18, 9)) and seed mssql-time7-lands-at-microseconds CAUGHT; closes with an offline SQL Server fake.
     "replace MssqlSource::mssql_catalog_hints_opt ->",
-    "replace finer_time_sql ->",
     # 2026-11-21: Oracle build_column arms read a live oracle::Row, unkillable under --lib --bins; each is RED by hand under its stub: Number in the Utf8 branch by an_oracle_number_infinity_is_refused_by_code_and_to_char_delivers_the_server_text and finite_oracle_numbers_and_a_microsecond_interval_are_delivered_unchanged, Number in the Float64 branch by an_oracle_number_infinity_in_a_float64_override_is_refused_and_finite_is_delivered, the interval arm by an_oracle_interval_with_nanoseconds_is_refused_by_code_and_to_char_delivers_the_text; closes with an offline Oracle row fake.
     # 2026-11-23: timestamp_cell, timestamp_micros_column and date_column read a live oracle::Row, unkillable under --lib --bins; RED by hand under each stub (third verifier of #1183, not re-run by the author): timestamp_cell and bypassing the check in timestamp_micros_column by an_ltz_value_stored_outside_the_range_is_refused_by_code_through_a_cast_or_a_view and an_ltz_value_stored_outside_the_range_is_refused_by_code_and_a_query_without_it_delivers_the_rest, date_column and the Utf8 and json arms by an_ltz_value_outside_the_range_is_refused_by_code_under_every_override_that_reads_it; the pure core checked_timestamp is killed offline by every_timestamp_cell_passes_the_range_check_and_only_an_ltz_column_is_checked_at_the_floor; the nanosecond arm is a true equivalent (timestamp_nanos refuses past 2262 with the same code); closes with an offline Oracle row fake.
     "replace timestamp_cell ->",
@@ -997,14 +777,9 @@ exclude_re = [
     # 2026-12-09: PostgresSource::export and MysqlSource::export open a live connection, unkillable under --lib --bins; the `Ok(())` stub is RED by hand on live_keyset_composite::composite_key_pages_every_row_once_postgres and _mysql (the oracle grade panics, rivet's own verdict was exit 0); closes never.
     "replace <impl crate::source::Source for PostgresSource>::export -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     "replace <impl crate::Source for MysqlSource>::export -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
-    # 2026-12-09: probe_and_synthesize reads the key span through a live source; both Ok(None) and Ok(Some(vec![])) stubs are RED by hand on chunking_stand::stand_pool_split_gappy_key_postgres (no split / no units, the oracle grade fails); its NULL-probe gate is `probes_null_keys`, unit-tested; closes never.
-    "replace probe_and_synthesize -> Result<Option<Vec<ExportConfig>>> with Ok\\(None\\)$",
-    "replace probe_and_synthesize -> Result<Option<Vec<ExportConfig>>> with Ok\\(Some\\(vec!\\[\\]\\)\\)$",
     # 2026-12-10: the `n > 0 && seeded!(last-row-of-a-batch-written-twice, true, false)` tail of on_batch_inner is `&& false` in the shipped build, so the operator swaps on its `>` and on `n - 1` are true equivalents there; dev/seeded/recall.py grades the switch (CAUGHT) with the seeded build reading both. Anchored to the two operators in on_batch_inner; closes never.
     "replace > with .* in ExportSink::on_batch_inner$",
     "replace - with .* in ExportSink::on_batch_inner$",
-    # 2026-12-10: arm_chunk_write_fault only reaches the process-global `chunk_write` test hook, which crates/rivet-core/src/test_hook.rs (wholesale excluded) arms from RIVET_TEST_TRANSIENT_ONCE; the `Ok(())` stub is RED by hand on live_chunked_recovery::a_retried_chunk_write_does_not_count_its_rows_twice (the retry never happens, `retry 1/` is absent); closes never.
-    "replace arm_chunk_write_fault -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     # 2026-12-11: MssqlChangeStream::readable_count reads the live catalog, unkillable under --lib --bins; stubs None, Some(0), Some(1) run by hand on the devbox stand are RED on live_cdc_column_grants_mssql::a_cdc_run_under_column_grants_delivers_no_hidden_value_mssql, and Some(0), Some(1) also on mssql_cdc_resume_captures_only_new_changes
     "^crates/rivet-source-mssql/src/mssql/cdc\\.rs:\\d+:\\d+: replace MssqlChangeStream::readable_count -> Option<usize> with (None|Some\\(0\\)|Some\\(1\\))$",
     # 2026-12-11: MssqlChangeStream::resolved_identity reads the live capture instance, unkillable under --lib --bins; None is RED by hand on live_cdc_mssql::mssql_cdc_schema_probe_follows_the_capture_instance_not_the_default_schema and the four Some stubs on mssql_cdc_resume_captures_only_new_changes
@@ -1015,34 +790,9 @@ exclude_re = [
     "^crates/rivet-source-oracle/src/source/oracle/cdc\\.rs:\\d+:\\d+: replace OracleChangeStream::fill -> Result<bool> with Ok\\((true|false)\\)$",
     # 2026-12-13: child_reaper::handle is the SIGTERM/SIGINT handler, unkillable under --lib --bins; its stub is RED by hand on live_cli_flags::parallel_processes_sigterm_reaps_children_no_orphans
     "replace child_reaper::handle with \\(\\)$",
-    # 2026-12-13: child_reaper::install_once installs that handler, unkillable under --lib --bins; its stub is RED by hand on the same live cell
-    "replace child_reaper::install_once with \\(\\)$",
     # 2026-12-14: the rivet-core items behind the `testkit` feature were `#[cfg(test)]` (never mutated); they are test helpers, not product code.
-    "replace assert_coded with \\(\\)$",
-    "replace AdcCredentials::user_for_test -> Self with ",
-    "replace AdcCredentials::user_at_for_test -> Self with ",
-    "replace isolated_loader_for_test -> AdcUserTokenLoader with ",
-    "^crates/rivet-env/src/host_env\\.rs:\\d+:\\d+: replace set with \\(\\)$",
-    "^crates/rivet-env/src/host_env\\.rs:\\d+:\\d+: replace remove with \\(\\)$",
-    "replace assert_engine_only_rows_are_declared with \\(\\)$",
-    "replace assert_rows_are_declared with \\(\\)$",
     "replace == with != in assert_rows_are_declared$",
-    "in <impl PartialEq<&str> for TargetType>::eq$",
-    "replace <impl PartialEq<&str> for TargetType>::eq -> bool with ",
     # 2026-12-16: the rivet-config and rivet-state items behind their `testkit` feature were `#[cfg(test)]` (never mutated); they are test helpers, not product code (ADR-0044 step 2).
-    "replace sample_export -> ExportConfig with ",
-    "replace RunJournal::push_test_chunk_span with \\(\\)$",
     "in RunJournal::push_test_chunk_span$",
-    "replace Governor::with_intervals -> Self with ",
-    "replace QualityTracker::issues -> Vec<QualityIssue> with ",
-    "replace StateStore::forget_lease_stop_mark -> Result<\\(\\)> with ",
-    "replace StateStore::postgres_for_test -> Option<Self> with ",
-    "delete ! in StateStore::postgres_for_test$",
-    "replace LoadLease<'a>::kept_for_test -> Self with ",
-    "replace LoadLease<'a>::lose_for_test with \\(\\)$",
-    "replace RunShape::names -> std::collections::BTreeSet<String> with ",
-    "replace StateStore::exec_for_test with \\(\\)$",
-    "replace StateStore::find_in_progress_chunk_run -> ",
-    "replace StateStore::harm_rows_for_test -> Vec<\\(String, i64\\)> with ",
     "in StateStore::harm_rows_for_test$",
 ]

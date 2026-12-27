@@ -2405,10 +2405,15 @@ mod numeric_cell_tests {
 
     /// The rows a server answers with these cells of one `numeric` column named `c`.
     fn rows_of(cells: Vec<Option<Vec<u8>>>) -> Vec<Row> {
+        typed_rows(1700, cells)
+    }
+
+    /// The rows a server answers with these cells of one column named `c` of the type `oid`.
+    fn typed_rows(oid: u32, cells: Vec<Option<Vec<u8>>>) -> Vec<Row> {
         let (url, _queries) = answering_server(Answer::Scripted(vec![Script {
             statement: "SELECT",
             params: vec![],
-            columns: vec![1700],
+            columns: vec![oid],
             rows: cells.into_iter().map(|c| vec![c]).collect(),
         }]));
         let mut client = connect_client(&url, None).unwrap();
@@ -2428,6 +2433,30 @@ mod numeric_cell_tests {
         let wide = wide.as_any().downcast_ref::<Decimal256Array>().unwrap();
         let wide: Vec<_> = wide.iter().map(|v| v.map(|v| v.as_i128())).collect();
         assert_eq!(wide, [Some(125), None, Some(-300)]);
+    }
+
+    /// A cell reads as its value, NULL as none, an integer at the declared width, and what the declared type cannot hold is refused naming the column.
+    #[test]
+    fn a_cell_reads_as_its_value_and_a_misfit_is_refused_naming_its_column() {
+        use crate::source::postgres::arrow_convert::{pg_cell, pg_int_cell};
+        let int4 = |n: i32| Some(n.to_be_bytes().to_vec());
+        let rows = typed_rows(23, vec![int4(7), None, int4(70_000)]);
+        assert_eq!(pg_cell::<i32>(&rows[0], 0, "int4").unwrap(), Some(7));
+        assert_eq!(pg_cell::<i32>(&rows[1], 0, "int4").unwrap(), None);
+        assert_eq!(pg_int_cell::<i16>(&rows[0], 0, "int2").unwrap(), Some(7));
+        assert_eq!(pg_int_cell::<i16>(&rows[1], 0, "int2").unwrap(), None);
+        let (mismatch, misfit) = (
+            "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH",
+            "RIVET_SOURCE_VALUE_UNREPRESENTABLE",
+        );
+        for (refused, code, exit) in [
+            (pg_cell::<bool>(&rows[0], 0, "bool").map(drop), mismatch, 1),
+            (pg_int_cell::<i16>(&rows[2], 0, "int2").map(drop), misfit, 5),
+        ] {
+            let err = refused.unwrap_err();
+            crate::error::assert_coded(&err, code, exit);
+            assert!(err.to_string().contains("column `c`"), "{err}");
+        }
     }
 
     #[test]

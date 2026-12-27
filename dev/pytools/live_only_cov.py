@@ -68,7 +68,6 @@ ADJUDICATED: dict[str, tuple[str, int]] = {  # ratchet-pin: live-only-adjudicate
     # `true` mutant is CAUGHT and the `false` one MISSED: only a standby answers `true`.
     "pg_in_recovery": ("a one-expression fn; offline reaches the unanswered probe, the answer needs a standby", 100),
     "run_compacts": ("2026-11-04: Ok(()) stub MISSED under --lib --bins; offline reaches plan_loads' refusal only, the merge is graded by live_cdc_compact", 5),
-    "run_capture": ("2026-11-04: its viable stub is MISSED under --lib --bins; offline reaches the unreachable-source open error only, the capture is graded by the live CDC cells", 10),
     "run_cdc_inner": ("2026-11-04: its viable stub is MISSED under --lib --bins; the offline executions are binary-spawning CLI tests against an unreachable source, outside the mutation scope", 85),
     "run_cdc_export": ("2026-11-04: stub MISSED under --lib --bins; the offline executions are binary-spawning CLI tests against an unreachable source, outside the mutation scope", 90),
     "timestamp_micros_column": ("2026-11-25: offline reaches the empty-rows probe of build_column only; the row loop reads a live oracle::Row, graded by the live ltz cells (#1183), measured 2 exec, 79% of body", 79),
@@ -161,6 +160,11 @@ def body_span(path: Path, name: str) -> tuple[int, int] | None:
     return None
 
 
+def seeded_only(path: Path, name: str) -> bool:
+    """Whether `fn name` is compiled only with feature `seeded`, which the measured build leaves off."""
+    return re.search(rf'#\[cfg\(feature = "seeded"\)\]\n[^\n]*\bfn {re.escape(name)}\s*[(<]', path.read_text()) is not None
+
+
 def body_coverage_pct(lines: dict[int, int], span: tuple[int, int]) -> int:
     """Percent of INSTRUMENTED body lines that executed. The entry COUNT says
     nothing about depth — a critic measured two adjudications false by exactly
@@ -236,7 +240,8 @@ def main(argv: list[str]) -> int:
                 if best is None or cand[0] > best[0]:
                     best = cand
         if best is None:
-            unresolved.append(label)
+            seeded = files and all(seeded_only(Path(f), name) for f in files)
+            (confirmed if seeded else unresolved).append(label)
             continue
         total, detail, pct = best
         if total == 0:

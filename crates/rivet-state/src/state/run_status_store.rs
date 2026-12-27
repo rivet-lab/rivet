@@ -676,6 +676,27 @@ impl StateStore {
 mod tests {
     use super::*;
 
+    /// The child of [`a_named_postgres_state_is_opened_and_not_skipped`]: it opens the Postgres state its environment names.
+    #[test]
+    fn a_postgres_state_of_the_environment() {
+        drop(StateStore::postgres_for_test());
+    }
+
+    #[test]
+    fn a_named_postgres_state_is_opened_and_not_skipped() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .env("RIVET_TEST_STATE_URL", "postgres://u@127.0.0.1:1/db")
+            .args([
+                "--exact",
+                "state::run_status_store::tests::a_postgres_state_of_the_environment",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stderr);
+        assert!(said.contains("open the Postgres test state"), "{said}");
+    }
+
     /// Every reader of a run history answers for one source; a row of no source, of no recorded run, and of the same source spelled without its port, counts.
     #[test]
     fn every_history_reader_leaves_out_the_runs_of_another_source() {
