@@ -45,7 +45,7 @@ for a reason this page names.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `batch_size` | integer | sized from memory¹ | Rows fetched per batch. An explicit value turns the sizing by memory off |
-| `batch_size_memory_mb` | integer | `32` | Target memory per batch in MB. Cannot be used together with `batch_size` |
+| `batch_size_memory_mb` | integer | `32` | Target memory per batch in MB. Cannot be used together with `batch_size`. On PostgreSQL it sizes the portion one request asks for; the rows are written out every 8 MB of it |
 | `max_value_mb` | integer | `256` | Hard ceiling on a **single cell** (text/JSON/blob) in MB. A larger value stops the run with `RIVET_SOURCE_VALUE_TOO_LARGE`. `0` disables it. See [Per-value ceiling](#per-value-ceiling-max_value_mb) |
 | `statement_timeout_s` | integer | `300` | Database statement timeout in seconds (0 = no timeout); it also bounds each read of the parallel keyset range sampler (a `COUNT`, an `OFFSET` skip, a `MIN`/`MAX` or snap seek) and the statement a run sends to learn the column types of a `query:`. It does not bound the `COUNT(*)` of `--reconcile` |
 | `lock_timeout_s` | integer | `30` | How long a statement waits for a lock another session holds, in seconds (0 = the server's own limit). On MySQL it is `lock_wait_timeout`, the wait for a table's metadata lock. An Oracle read waits for no lock |

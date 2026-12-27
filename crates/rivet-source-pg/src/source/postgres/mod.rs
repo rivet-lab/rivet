@@ -701,6 +701,9 @@ fn prepare_read(
     Ok((read, described))
 }
 
+/// The most bytes on the wire one batch holds, whatever the memory budget of a portion.
+const MAX_HELD_BYTES: usize = 8 * 1024 * 1024;
+
 /// The rows received and not handed on yet, and their bytes on the wire.
 struct Held {
     rows: Vec<postgres::Row>,
@@ -709,11 +712,16 @@ struct Held {
 }
 
 impl Held {
-    fn new(max_bytes: usize) -> Self {
+    /// No rows yet, of a portion whose memory budget is `budget` bytes.
+    fn within(budget: usize) -> Self {
         Self {
             rows: Vec::new(),
             bytes: 0,
-            max_bytes,
+            max_bytes: seeded!(
+                "pg-batch-held-up-to-the-whole-budget",
+                budget,
+                budget.min(MAX_HELD_BYTES)
+            ),
         }
     }
 
@@ -811,7 +819,7 @@ fn pg_run_export(
     let mut first_portion_done = false;
     loop {
         let requested = ctl.target();
-        let mut held = Held::new(max_batch_bytes);
+        let mut held = Held::within(max_batch_bytes);
         let mut portion_rows = 0;
         let mut rows = txn.query_portal_raw(&portal, portion(requested)).pg()?;
         while let Some(row) = rows.next().pg()? {
@@ -1575,9 +1583,8 @@ mod tests {
         assert_eq!(sink.0, [500, 16_384, 3_116]);
     }
 
-    /// A portion of more bytes than the budget is handed on in batches that hold it, and the next portions are sized by its rows.
-    #[test]
-    fn wide_rows_after_narrow_ones_are_handed_on_as_they_fill_the_budget() {
+    /// The rows of each batch of an export of 1,000 rows of 10 bytes and then 1,000 of 10,000, under a memory budget of `budget_mb`.
+    fn batches_of_wide_rows_after_narrow_ones(budget_mb: Option<usize>) -> Vec<usize> {
         let row = |i: usize| vec![Some(vec![b'x'; if i < 1_000 { 10 } else { 10_000 }])];
         let (url, queries) = answering_server(Answer::Scripted(vec![Script {
             statement: "SELECT t FROM t",
@@ -1586,7 +1593,7 @@ mod tests {
             rows: (0..2_000).map(row).collect(),
         }]));
         let cfg = crate::tuning::TuningConfig {
-            batch_size_memory_mb: Some(1),
+            batch_size_memory_mb: budget_mb,
             throttle_ms: Some(0),
             ..Default::default()
         };
@@ -1603,9 +1610,25 @@ mod tests {
         assert_eq!(read.unwrap(), (2_000, true));
         drop(client);
         drop(queries);
-        assert_eq!(sink.0[..2], [500, 605]);
-        assert!(sink.0[2..].iter().all(|rows| *rows <= 105), "{:?}", sink.0);
         assert_eq!((sink.0.iter().sum::<usize>(), sink.1), (2_000, 1));
+        sink.0
+    }
+
+    /// A portion of more bytes than the budget is handed on in batches that hold it, and the next portions are sized by its rows.
+    #[test]
+    fn wide_rows_after_narrow_ones_are_handed_on_as_they_fill_the_budget() {
+        let batches = batches_of_wide_rows_after_narrow_ones(Some(1));
+        assert_eq!(batches[..2], [500, 605]);
+        assert!(batches[2..].iter().all(|r| *r <= 105), "{batches:?}");
+    }
+
+    /// Under a budget past 8 MB a portion is handed on every 8 MB of it, not held whole.
+    #[test]
+    fn a_batch_holds_at_most_eight_megabytes_of_a_larger_budget() {
+        for budget in [None, Some(256)] {
+            let batches = batches_of_wide_rows_after_narrow_ones(budget);
+            assert_eq!(batches, [500, 1_338, 162], "{budget:?}");
+        }
     }
 
     #[test]
