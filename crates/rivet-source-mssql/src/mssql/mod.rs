@@ -8,13 +8,13 @@ mod computed_columns;
 mod dial;
 mod doctor;
 mod engine_types;
+mod errors;
 mod init;
 mod instance_catalog;
 mod interface;
 mod partition_switch;
 mod preflight;
-use crate::error::codes;
-use anyhow::OrCode as _;
+use crate::mssql::errors::{MSSQL, Ms as _};
 pub use interface::MssqlEngine;
 mod proxy;
 mod wire;
@@ -351,6 +351,7 @@ impl MssqlSource {
         rt.block_on(session_set(client, &set)).map_err(|e| {
             crate::error::coded_driver(
                 crate::error::codes::SOURCE_QUERY_FAILED,
+                &MSSQL,
                 "mssql: SET LOCK_TIMEOUT failed",
                 e,
             )
@@ -379,6 +380,7 @@ impl MssqlSource {
                 .map_err(|e| {
                     crate::error::coded_driver(
                         crate::error::codes::SOURCE_QUERY_FAILED,
+                        &MSSQL,
                         "mssql: reading the database isolation options failed",
                         e,
                     )
@@ -388,6 +390,7 @@ impl MssqlSource {
                 .map_err(|e| {
                     crate::error::coded_driver(
                         crate::error::codes::SOURCE_QUERY_FAILED,
+                        &MSSQL,
                         "mssql: reading the database isolation options failed",
                         e,
                     )
@@ -455,6 +458,7 @@ impl MssqlSource {
         let failed = |e| {
             crate::error::coded_driver(
                 crate::error::codes::SOURCE_QUERY_FAILED,
+                &MSSQL,
                 "mssql: describing the query's columns failed",
                 e,
             )
@@ -561,6 +565,7 @@ impl MssqlSource {
                 .map_err(|e| {
                     crate::error::coded_driver(
                         crate::error::codes::SOURCE_QUERY_FAILED,
+                        &MSSQL,
                         "mssql: sys.columns probe failed",
                         e,
                     )
@@ -570,6 +575,7 @@ impl MssqlSource {
                 .map_err(|e| {
                     crate::error::coded_driver(
                         crate::error::codes::SOURCE_QUERY_FAILED,
+                        &MSSQL,
                         "mssql: reading sys.columns rows failed",
                         e,
                     )
@@ -654,6 +660,7 @@ async fn scalar_on(client: &mut MssqlClient, sql: &str) -> Result<Option<String>
         .map_err(|e| {
             crate::error::coded_driver(
                 crate::error::codes::SOURCE_QUERY_FAILED,
+                &MSSQL,
                 "mssql: scalar query failed",
                 e,
             )
@@ -663,6 +670,7 @@ async fn scalar_on(client: &mut MssqlClient, sql: &str) -> Result<Option<String>
         .map_err(|e| {
             crate::error::coded_driver(
                 crate::error::codes::SOURCE_QUERY_FAILED,
+                &MSSQL,
                 "mssql: reading scalar row failed",
                 e,
             )
@@ -702,6 +710,7 @@ impl Catalog for MssqlSource {
             let mut stream = client.query(wrapped.as_str(), &[]).await.map_err(|e| {
                 crate::error::coded_driver(
                     crate::error::codes::SOURCE_QUERY_FAILED,
+                    &MSSQL,
                     "mssql: type-probe query failed",
                     e,
                 )
@@ -712,6 +721,7 @@ impl Catalog for MssqlSource {
                 .map_err(|e| {
                     crate::error::coded_driver(
                         crate::error::codes::SOURCE_QUERY_FAILED,
+                        &MSSQL,
                         "mssql: type-probe metadata failed",
                         e,
                     )
@@ -830,6 +840,7 @@ impl MssqlSource {
                 .map_err(|e| {
                     crate::error::coded_driver(
                         crate::error::codes::SOURCE_QUERY_FAILED,
+                        &MSSQL,
                         "mssql: result-set description failed",
                         e,
                     )
@@ -839,6 +850,7 @@ impl MssqlSource {
                 .map_err(|e| {
                     crate::error::coded_driver(
                         crate::error::codes::SOURCE_QUERY_FAILED,
+                        &MSSQL,
                         "mssql: reading the result-set description failed",
                         e,
                     )
@@ -880,6 +892,7 @@ impl MssqlSource {
                 .map_err(|e| {
                     crate::error::coded_driver(
                         crate::error::codes::SOURCE_QUERY_FAILED,
+                        &MSSQL,
                         "mssql: column catalog read failed",
                         e,
                     )
@@ -889,6 +902,7 @@ impl MssqlSource {
                 .map_err(|e| {
                     crate::error::coded_driver(
                         crate::error::codes::SOURCE_QUERY_FAILED,
+                        &MSSQL,
                         "mssql: reading the column catalog failed",
                         e,
                     )
@@ -951,6 +965,7 @@ impl Source for MssqlSource {
             .map_err(|e| {
                 crate::error::coded_driver(
                     crate::error::codes::SOURCE_QUERY_FAILED,
+                    &MSSQL,
                     "mssql: SET TRANSACTION ISOLATION LEVEL SNAPSHOT failed",
                     e,
                 )
@@ -965,6 +980,7 @@ impl Source for MssqlSource {
             let mut stream = client.query(sql.as_str(), &[]).await.map_err(|e| {
                 crate::error::coded_driver(
                     crate::error::codes::SOURCE_QUERY_FAILED,
+                    &MSSQL,
                     "mssql: query failed",
                     e,
                 )
@@ -978,6 +994,7 @@ impl Source for MssqlSource {
             while let Some(item) = stream.try_next().await.map_err(|e| {
                 crate::error::coded_driver(
                     crate::error::codes::SOURCE_QUERY_FAILED,
+                    &MSSQL,
                     "mssql: streaming rows failed",
                     e,
                 )
@@ -1049,6 +1066,7 @@ impl Source for MssqlSource {
                     .map_err(|e| {
                         crate::error::coded_driver(
                             crate::error::codes::SOURCE_QUERY_FAILED,
+                            &MSSQL,
                             "mssql: resetting the isolation level failed",
                             e,
                         )
@@ -1222,10 +1240,10 @@ impl MssqlSource {
                     &[],
                 )
                 .await
-                .or_code(&codes::SOURCE_QUERY_FAILED)?
+                .ms()?
                 .into_row()
                 .await
-                .or_code(&codes::SOURCE_QUERY_FAILED)?
+                .ms()?
                 .and_then(|r| r.get::<&str, _>(0).map(|s| s.to_string()));
 
             let instance = match capture_instance {
@@ -1344,7 +1362,7 @@ async fn instance_state(client: &mut MssqlClient, ci: &str) -> Result<InstanceSt
             async || client.query(sql.as_str(), &[&ci]).await?.into_row().await,
             tiberius::error::Error::code,
         );
-        let Some(row) = asked.await.or_code(&codes::SOURCE_QUERY_FAILED)? else {
+        let Some(row) = asked.await.ms()? else {
             break;
         };
         state = instance_state_of_row(

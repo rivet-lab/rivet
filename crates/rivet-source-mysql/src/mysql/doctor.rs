@@ -1,8 +1,7 @@
 //! The MySQL answers to `rivet doctor`: source auth and the binlog health of a change stream.
 
-use crate::error::codes;
 use crate::mysql::cdc;
-use anyhow::OrCode as _;
+use crate::mysql::errors::My as _;
 use std::path::Path;
 
 use mysql::prelude::Queryable;
@@ -19,8 +18,7 @@ impl EngineDoctor for crate::mysql::MysqlEngine {
         _mongo: Option<&MongoConfig>,
     ) -> Result<()> {
         let mut conn = crate::mysql::connect_session(url, tls)?;
-        conn.query_drop("SELECT 1")
-            .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        conn.query_drop("SELECT 1").my()?;
         Ok(())
     }
 
@@ -181,7 +179,7 @@ fn mysql_checks(
             "SHOW GLOBAL VARIABLES WHERE Variable_name IN \
          ('log_bin','binlog_format','binlog_row_image','binlog_row_metadata')",
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .my()?;
     checks.push(mysql_binlog_config_verdict(&vars));
     if binlog_disabled(&vars) {
         return Ok(());
@@ -189,7 +187,7 @@ fn mysql_checks(
 
     let logs: Vec<(String, u64)> = conn
         .query_iter("SHOW BINARY LOGS")
-        .or_code(&codes::SOURCE_QUERY_FAILED)?
+        .my()?
         .filter_map(|r| r.ok())
         .filter_map(|row| {
             let file: Option<String> = row.get(0);

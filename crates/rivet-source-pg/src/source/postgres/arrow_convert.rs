@@ -1,5 +1,6 @@
 //! Postgres → Arrow conversion machinery.
 
+use crate::config::dial::postgres::Pg as _;
 use crate::error::codes;
 use anyhow::OrCode as _;
 use std::borrow::Cow;
@@ -252,10 +253,7 @@ fn unrepresentable_temporal(col: &str, kind: &str, cause: impl std::fmt::Display
 }
 
 fn pg_numeric_optional_utf8_string(row: &Row, col_idx: usize) -> Result<Option<String>> {
-    match row
-        .try_get::<_, Option<PgNumericWire<'_>>>(col_idx)
-        .or_code(&codes::SOURCE_QUERY_FAILED)?
-    {
+    match row.try_get::<_, Option<PgNumericWire<'_>>>(col_idx).pg()? {
         None => Ok(None),
         Some(w) => Ok(numeric_raw_to_optional_decimal_text(w.0)),
     }
@@ -973,10 +971,7 @@ fn build_array(
         DataType::FixedSizeBinary(16) => {
             let mut b = FixedSizeBinaryBuilder::with_capacity(rows.len(), 16);
             for row in rows {
-                match row
-                    .try_get::<_, Option<PgUuidBytes>>(col_idx)
-                    .or_code(&codes::SOURCE_QUERY_FAILED)?
-                {
+                match row.try_get::<_, Option<PgUuidBytes>>(col_idx).pg()? {
                     None => b.append_null(),
                     #[expect(clippy::expect_used)]
                     Some(PgUuidBytes(bytes)) => b
@@ -1019,10 +1014,7 @@ fn build_pg_text_array(
         }
         Type::JSON | Type::JSONB => {
             for row in rows {
-                match row
-                    .try_get::<_, Option<PgJsonRawText<'_>>>(col_idx)
-                    .or_code(&codes::SOURCE_QUERY_FAILED)?
-                {
+                match row.try_get::<_, Option<PgJsonRawText<'_>>>(col_idx).pg()? {
                     None => b.append_null(),
                     Some(PgJsonRawText(text)) => {
                         value_within_ceiling(column, text.len(), max_value_bytes)?;
@@ -1039,10 +1031,7 @@ fn build_pg_text_array(
         }
         Type::UUID => {
             for row in rows {
-                match row
-                    .try_get::<_, Option<PgUuidBytes>>(col_idx)
-                    .or_code(&codes::SOURCE_QUERY_FAILED)?
-                {
+                match row.try_get::<_, Option<PgUuidBytes>>(col_idx).pg()? {
                     None => b.append_null(),
                     Some(PgUuidBytes(bytes)) => {
                         b.append_value(uuid::Uuid::from_bytes(bytes).to_string())
@@ -2371,7 +2360,7 @@ mod numeric_cell_tests {
     use crate::connect::postgres::connect_client;
     use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server};
     use crate::source::postgres::arrow_convert;
-    use arrow::array::{Array, Decimal128Array, Decimal256Array};
+    use arrow::array::{Array, Decimal128Array, Decimal256Array, StringArray};
     use postgres::Row;
 
     /// One `numeric` cell as the wire writes it: weight 0, `sign`, `scale` and the base-10000 `digits`.
@@ -2388,11 +2377,11 @@ mod numeric_cell_tests {
 
     /// The rows a server answers with these cells of one `numeric` column named `c`.
     fn rows_of(cells: Vec<Option<Vec<u8>>>) -> Vec<Row> {
-        typed_rows(1700, cells)
+        rows_typed(1700, cells)
     }
 
     /// The rows a server answers with these cells of one column named `c` of the type `oid`.
-    fn typed_rows(oid: u32, cells: Vec<Option<Vec<u8>>>) -> Vec<Row> {
+    fn rows_typed(oid: u32, cells: Vec<Option<Vec<u8>>>) -> Vec<Row> {
         let (url, _queries) = answering_server(Answer::Scripted(vec![Script {
             statement: "SELECT",
             params: vec![],
@@ -2423,7 +2412,7 @@ mod numeric_cell_tests {
     fn a_cell_reads_as_its_value_and_a_misfit_is_refused_naming_its_column() {
         use crate::source::postgres::arrow_convert::{pg_cell, pg_int_cell};
         let int4 = |n: i32| Some(n.to_be_bytes().to_vec());
-        let rows = typed_rows(23, vec![int4(7), None, int4(70_000)]);
+        let rows = rows_typed(23, vec![int4(7), None, int4(70_000)]);
         assert_eq!(pg_cell::<i32>(&rows[0], 0, "int4").unwrap(), Some(7));
         assert_eq!(pg_cell::<i32>(&rows[1], 0, "int4").unwrap(), None);
         assert_eq!(pg_int_cell::<i16>(&rows[0], 0, "int2").unwrap(), Some(7));
@@ -2439,6 +2428,26 @@ mod numeric_cell_tests {
             let err = refused.unwrap_err();
             crate::error::assert_coded(&err, code, exit);
             assert!(err.to_string().contains("column `c`"), "{err}");
+        }
+    }
+
+    /// A JSON, `numeric` or UUID cell read as text is the server's own spelling, and NULL stays NULL.
+    #[test]
+    fn a_cell_read_as_text_keeps_its_spelling_and_null_as_null() {
+        use postgres::types::Type;
+        for (pg_type, sent, text) in [
+            (Type::JSON, Some(b"{\"a\": 1}".to_vec()), "{\"a\": 1}"),
+            (Type::NUMERIC, cell(0, 2, &[1, 2500]), "1.25"),
+            (
+                Type::UUID,
+                Some(vec![0x11; 16]),
+                "11111111-1111-1111-1111-111111111111",
+            ),
+        ] {
+            let rows = rows_typed(pg_type.oid(), vec![sent, None]);
+            let read = arrow_convert::build_pg_text_array(&pg_type, 0, &rows, "c", None).unwrap();
+            let read = read.as_any().downcast_ref::<StringArray>().unwrap();
+            assert_eq!(read.iter().collect::<Vec<_>>(), [Some(text), None]);
         }
     }
 

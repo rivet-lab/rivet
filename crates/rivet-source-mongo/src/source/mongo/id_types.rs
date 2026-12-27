@@ -1,7 +1,6 @@
 //! The `_id` BSON types a keyed MongoDB CDC collection has delivered, persisted in the checkpoint.
 
-use crate::error::codes;
-use anyhow::OrCode as _;
+use crate::source::mongo::errors::Mongo as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use mongodb::bson::{Bson, Document, doc};
@@ -201,12 +200,12 @@ pub(crate) fn id_span_on(
             .find_one(doc! {})
             .sort(doc! { "_id": 1 })
             .await
-            .or_code(&codes::SOURCE_QUERY_FAILED)?;
+            .mongo()?;
         let hi = coll
             .find_one(doc! {})
             .sort(doc! { "_id": -1 })
             .await
-            .or_code(&codes::SOURCE_QUERY_FAILED)?;
+            .mongo()?;
         Ok::<_, anyhow::Error>(lo.zip(hi))
     })
 }
