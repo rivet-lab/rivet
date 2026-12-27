@@ -3308,7 +3308,8 @@ mod tests {
         s.update_with_column(&resumable("keyset", LOOPBACK, LANDING), "7")
             .unwrap();
         ledgered(&s, RUN, LOOPBACK, "s3://bucket/elsewhere", 1);
-        s.claim(resumable("keyset", LOCALHOST, LANDING)).unwrap();
+        let claim = s.claim(resumable("keyset", LOCALHOST, LANDING)).unwrap();
+        assert_eq!(claim.resume_run_id().unwrap(), None);
     }
 
     /// Only a run of this source that started later and finished at the same destination replaces an interrupted run held elsewhere.

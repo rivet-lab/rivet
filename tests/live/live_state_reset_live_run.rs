@@ -924,13 +924,13 @@ fn an_accept_under_another_host_spelling_leaves_the_live_run(state: State) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_an_accept_under_another_host_spelling_leaves_the_live_run() {
     an_accept_under_another_host_spelling_leaves_the_live_run(State::Sqlite);
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_state_an_accept_under_another_host_spelling_leaves_the_live_run() {
     let _state = SqlEngine::Pg.alive_with::<PostgresState>();
     an_accept_under_another_host_spelling_leaves_the_live_run(State::postgres("accept_respelled"));
