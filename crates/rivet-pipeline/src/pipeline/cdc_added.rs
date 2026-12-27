@@ -504,14 +504,24 @@ impl Ahead {
     }
 }
 
+/// A stream with a saved position and a baseline.
+const RAN_BEFORE: PriorRun = PriorRun {
+    checkpoint: true,
+    snapshot: true,
+};
+
+/// The refusal of a captured table the log says was removed, as `check` gives it, else `later`.
+pub(super) fn removed_or(stream: Stream<'_>, later: anyhow::Error) -> anyhow::Error {
+    let removed = at_the_anchor(stream, RAN_BEFORE, |engine, at| {
+        engine.refuse_a_removed_cdc_table(at)
+    });
+    removed.err().unwrap_or(later)
+}
+
 /// The statements that altered the columns of `relation` after the position `stream` saved.
 pub(super) fn logged_alters(stream: Stream<'_>, relation: &str) -> Result<Vec<ColumnAlter>> {
     let mut alters = Vec::new();
-    let prior = PriorRun {
-        checkpoint: true,
-        snapshot: true,
-    };
-    at_the_anchor(stream, prior, |engine, at| {
+    at_the_anchor(stream, RAN_BEFORE, |engine, at| {
         alters = engine.logged_alters(at, TableName::written(relation))?;
         Ok(())
     })?;
@@ -698,7 +708,7 @@ mod tests {
         assert_eq!(later, ["id", "b"].map(col));
     }
 
-    /// A stream no run read before is asked nothing; a record that cannot be read is refused before a source is opened.
+    /// A stream no run read before is asked nothing; a record that cannot be read is refused before a source is opened, and a removed table is told before what became of its columns.
     #[test]
     fn an_unreadable_record_is_refused_ahead_of_the_run() {
         let config = Config::from_yaml(
@@ -707,17 +717,19 @@ mod tests {
         )
         .unwrap();
         let state = StateStore::open_in_memory().unwrap();
-        let ahead = || {
-            let engines = crate::pipeline::TEST_ENGINES;
-            let stream = Stream {
-                engines,
-                config: &config,
-                export: &config.exports[0],
-                config_path: "c.yaml",
-            };
-            refuse_ahead(stream, &state, &[])
+        let stream = Stream {
+            engines: crate::pipeline::TEST_ENGINES,
+            config: &config,
+            export: &config.exports[0],
+            config_path: "c.yaml",
         };
+        let ahead = || refuse_ahead(stream, &state, &[]);
         ahead().unwrap();
+        let later = removed_or(
+            stream,
+            anyhow::Error::uncoded(std::io::Error::other("late")),
+        );
+        assert_eq!(later.to_string(), "the test engine reads nothing");
         let key = cdc_drift_key("e", "t", false);
         state.store_schema(&key, &[col("id")]).unwrap();
         state.exec_for_test("UPDATE export_schema SET columns_json = '{broken'");

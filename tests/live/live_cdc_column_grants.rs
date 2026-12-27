@@ -2624,7 +2624,7 @@ fn a_table_swap_that_replaces_a_column_is_refused_without_the_policy_mysql() {
     );
     assert_eq!(
         run.line(),
-        "exit=5 code=SOURCE_CDC_COLUMN_NOT_LOGGED moved=false changes=[]",
+        "exit=5 code=SOURCE_CDC_TRUNCATED moved=false changes=[]",
         "{}",
         run.said
     );

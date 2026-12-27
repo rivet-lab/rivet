@@ -901,7 +901,9 @@ fn run_cdc_inner(
             alters: &|| crate::pipeline::cdc_added::logged_alters(stream, relation),
             types: (engines.of)(config.source.source_type).types(),
         };
-        asked.judge((state, &mut held), (export, table, &at), cols, catalog)
+        asked
+            .judge((state, &mut held), (export, table, &at), cols, catalog)
+            .map_err(|later| crate::pipeline::cdc_added::removed_or(stream, later))
     };
     let captured = run_capture(
         engines,
