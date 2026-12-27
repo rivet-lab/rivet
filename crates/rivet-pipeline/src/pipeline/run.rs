@@ -2103,8 +2103,8 @@ mod pool_harm_tests {
             "the cost gate emits one single-child batch per heavy export plus \
              one concurrent batch for the parallel_safe ones"
         );
-        let peak = peak_of(&batches);
-        assert_eq!((peak, peak_of(&[])), (3, 0));
+        let peak = crate::pipeline::run::peak_of(&batches);
+        assert_eq!((peak, crate::pipeline::run::peak_of(&[])), (3, 0));
         assert_eq!(wave_mode_label(peak), "wave-parallel-processes");
 
         let modes: std::collections::HashMap<String, &'static str> =
