@@ -202,6 +202,9 @@ def _part_stats(out: Path) -> dict[str, tuple[int, int]]:
             for f in glob.glob(str(out / "**" / "*.parquet"), recursive=True)}
 
 
+KILLED_LEASE_S = 10
+
+
 class _Env:
     """One config dir: the previous `init` wrote its config; runs go through either binary."""
 
@@ -219,14 +222,14 @@ class _Env:
         return run([str(binary), *args], env={**self.env, **(extra or {})}, cwd=self.dir, timeout=None)
 
     def rivet_killed(self, binary: Path, *args: str, when, timeout: float = 300.0) -> Proc:
-        """`binary args…` SIGKILLed the moment `when()` holds (or at `timeout`); a run that ended first keeps its own exit status."""
+        """`binary args…` SIGKILLed the moment `when()` holds (or at `timeout`); a run that ended first keeps its own exit status. Over a Postgres state its lease lives KILLED_LEASE_S on, and later runs here wait for it at most twice that."""
         import signal
         import subprocess
         import time
 
         log = self.dir / "killed.err"
         with open(log, "wb") as err:
-            p = subprocess.Popen([str(binary), *args], env={**os.environ, **self.env}, cwd=self.dir,
+            p = subprocess.Popen([str(binary), *args], env={**os.environ, **self.env, "RIVET_STATE_LEASE_TTL_S": str(KILLED_LEASE_S)}, cwd=self.dir,
                                  stdout=subprocess.DEVNULL, stderr=err)
             deadline = time.monotonic() + timeout
             while p.poll() is None:
@@ -235,6 +238,8 @@ class _Env:
                     break
                 time.sleep(0.002)
             p.wait()
+        if self.env["RIVET_STATE_URL"]:
+            self.env["RIVET_LOCK_WAIT"] = str(2 * KILLED_LEASE_S)
         return Proc([str(binary), *args], p.returncode, "", log.read_text(errors="replace"))
 
     def parquet_count(self) -> int:
