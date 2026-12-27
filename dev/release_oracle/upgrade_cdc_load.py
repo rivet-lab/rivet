@@ -22,7 +22,8 @@ from pathlib import Path
 
 from ..pytools import registry
 from .core import Ledger, SkipCause, Proc, mysql_client, rivet_bin, run, run_lanes, server_of
-from .upgrade_matrix import UNIT_ENGINES, UNIT_REMEDY, settle_unit
+from .rig_oracle import release_version
+from .upgrade_matrix import UNIT_REMEDY, settle_unit, unit_recorded
 
 SCEN = "upgrade_continuity"
 CDC_TABLES = 3
@@ -59,7 +60,7 @@ class Src:
         self.rivet_url, self.slot, self.attach, self.env = url, None, {}, {}
 
     def name(self, k: int) -> str:
-        return f"upg_cdcw_{k}_{self.tag}"
+        return f"upg_{k}_{self.tag}"
 
     def bq_table(self, t: str) -> str:
         """The warehouse table the load names for source table `t`."""
@@ -465,7 +466,7 @@ def cdc_load_leg(led: Ledger, prev: Path, root: Path, engine: str, url: str, tz:
         with src:
             env = {"RIVET_UPG_URL": src.rivet_url, "RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": "", **src.env}
 
-            unit = UNIT_REMEDY["stream"] if engine in UNIT_ENGINES and not init_this else None
+            unit = UNIT_REMEDY["stream"] if not init_this and unit_recorded(engine, release_version(str(prev))) else None
             declared: dict[str, str] = {}
 
             def step(binary: Path, *args: str) -> Proc:

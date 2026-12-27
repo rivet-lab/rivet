@@ -6,7 +6,7 @@
 
 use crate::common::need::*;
 use crate::common::*;
-use crate::live_mssql_incremental_isolation::{server_wait, wait_visible};
+use crate::live_mssql_incremental_isolation::{read_blocked_here, server_wait, wait_visible};
 use rivet::config::SourceType;
 
 const MONGO_PORT: u16 = 27017;
@@ -42,13 +42,12 @@ fn probe(gaps: &mut Vec<String>, label: &str, check: impl FnOnce()) {
 
 /// Panic with the count of failed probes on the first line and each failure under it.
 fn no_gaps(gaps: Vec<String>, probes: usize, what: &str) {
-    if !gaps.is_empty() {
-        panic!(
-            "{} of {probes} {what} exit by the words of the name\n{}",
-            gaps.len(),
-            gaps.join("\n")
-        );
-    }
+    assert!(
+        gaps.is_empty(),
+        "{} of {probes} {what} exit by the words of the name\n{}",
+        gaps.len(),
+        gaps.join("\n")
+    );
 }
 
 /// A relation name that holds no table: the word, a counter and nothing else.
@@ -389,12 +388,12 @@ fn an_mssql_read_blocked_past_its_lock_timeout_exits_retryable() {
         .query(&format!("SELECT id, v FROM {table}"))
         .source_line("tuning:")
         .source_line("  lock_timeout_s: 1");
-    let blocked = "EXISTS (SELECT 1 FROM sys.dm_exec_requests WHERE blocking_session_id = @@SPID)";
+    let blocked = read_blocked_here(&table);
     let tx = format!(
         "SET XACT_ABORT ON; DECLARE @deadline DATETIME2;\n\
          BEGIN TRAN; UPDATE {table} SET v = 2 WHERE id = 1;\n{}{}COMMIT;",
         server_wait(
-            blocked,
+            &blocked,
             60,
             "fixture: rivet's read never blocked on the held row lock"
         ),

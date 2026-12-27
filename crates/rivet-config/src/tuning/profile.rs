@@ -1,5 +1,6 @@
 //! The `tuning:` block of a config and the resolved `SourceTuning`.
 
+use crate::scalar::to_f64;
 use arrow::datatypes::SchemaRef;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -234,8 +235,7 @@ impl SourceTuning {
     pub fn resource_summary(&self) -> ResourceSummary {
         const NARROW_BYTES: f64 = 200.0;
         const WIDE_BYTES: f64 = 10_240.0;
-        #[expect(clippy::as_conversions)]
-        let batch = self.batch_size as f64;
+        let batch = to_f64(self.batch_size);
         let batch_narrow_mb = batch * NARROW_BYTES / (1024.0 * 1024.0);
         let batch_wide_mb = batch * WIDE_BYTES / (1024.0 * 1024.0);
         ResourceSummary {

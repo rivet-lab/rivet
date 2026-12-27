@@ -251,11 +251,10 @@ impl FirstRun {
     pub(super) fn release_after(self, config: &Config, state: &StateStore, outcome: &Result<()>) {
         let slot = self.slot.as_ref();
         let server = slot.and_then(|slot| EngineSlots::at(slot.slots, config).ok());
-        #[expect(clippy::as_conversions)]
         self.release(
             state,
             outcome,
-            server.as_ref().map(|s| s as &dyn SlotServer),
+            server.as_ref().map(|s| -> &dyn SlotServer { s }),
         );
     }
 

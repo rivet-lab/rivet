@@ -1,5 +1,6 @@
 //! Bounded work-stealing POOL scheduling (#166) — the makespan-optimal alternative to barrier waves.
 
+use crate::scalar::{count_usize, to_f64, whole_i64};
 use crate::state::RunScope;
 
 /// One export the pool schedules, by its predicted duration.
@@ -59,8 +60,7 @@ fn predict_history(
     scope: RunScope<'_>,
 ) -> (PredictedFrom, Option<i64>, Option<String>) {
     if let Some(m) = state.get_last_success_metric(scope).ok().flatten() {
-        #[expect(clippy::as_conversions)]
-        let secs = (m.duration_ms as f64 / 1000.0).max(0.001);
+        let secs = (to_f64(m.duration_ms) / 1000.0).max(0.001);
         return (PredictedFrom::Measured(secs), m.peak_rss_mb, Some(m.run_at));
     }
     let attempts: Vec<crate::state::ExportMetric> = state
@@ -72,10 +72,9 @@ fn predict_history(
     let longest = attempts.iter().max_by_key(|m| m.duration_ms);
     let peak_rss = attempts.iter().filter_map(|m| m.peak_rss_mb).max();
     match longest {
-        #[expect(clippy::as_conversions)]
         Some(m) => (
             PredictedFrom::FailedAttemptFloor(
-                (m.duration_ms as f64 / 1000.0)
+                (to_f64(m.duration_ms) / 1000.0)
                     .max(0.001)
                     .max(POOL_PLACEHOLDER_SECS),
             ),
@@ -103,10 +102,11 @@ pub(crate) fn split_unit_from(giant: &PredictedFrom, share_secs: f64) -> Predict
 
 /// Reconcile a split unit's inherited SEED with the unit's OWN history.
 pub(crate) fn reconcile_split_seed(seed: &PredictedFrom, own: &PredictedFrom) -> PredictedFrom {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match own {
         PredictedFrom::Placeholder(_) => seed.clone(),
-        _ => own.clone(),
+        PredictedFrom::Measured(_)
+        | PredictedFrom::FailedAttemptFloor(_)
+        | PredictedFrom::SeededSplit(_) => own.clone(),
     }
 }
 
@@ -135,8 +135,7 @@ pub(crate) fn repartitioned_unit_prediction(
     if prior_n <= realized {
         return None;
     }
-    #[expect(clippy::as_conversions)]
-    let share = cohort.iter().map(|u| u.from.secs()).sum::<f64>() / realized as f64;
+    let share = cohort.iter().map(|u| u.from.secs()).sum::<f64>() / to_f64(realized);
     if cohort.iter().all(|u| {
         matches!(
             u.from,
@@ -226,13 +225,12 @@ pub(crate) fn classification_counts(fs: &[PredictedFrom]) -> (usize, usize, usiz
 /// The "prediction is a LOWER BOUND" line — or `None` when every prediction in the schedule rests on a real success.
 pub(crate) fn lower_bound_hedge(attempt_n: usize, placeholder_n: usize) -> Option<String> {
     let unmeasured = attempt_n + placeholder_n;
-    #[expect(clippy::as_conversions)]
     (unmeasured > 0).then(|| {
         format!(
             "prediction is a LOWER BOUND: {unmeasured} export(s) have no successful run to \
              measure from ({attempt_n} scheduled at a failed attempt's duration, \
              {placeholder_n} at a {}s placeholder) — it tightens as runs complete",
-            POOL_PLACEHOLDER_SECS as i64,
+            whole_i64(POOL_PLACEHOLDER_SECS),
         )
     })
 }
@@ -317,8 +315,7 @@ pub(crate) fn predicted_makespan_secs(items: &[PoolItem], workers: usize) -> f64
 
 /// The floor no scheduler can beat: `max(longest single export, total/M)`.
 pub(crate) fn makespan_floor_secs(items: &[PoolItem], workers: usize) -> f64 {
-    #[expect(clippy::as_conversions)]
-    let w = workers.max(1) as f64;
+    let w = to_f64(workers.max(1));
     let total: f64 = items.iter().map(|i| i.predicted_secs).sum();
     let longest = items.iter().map(|i| i.predicted_secs).fold(0.0, f64::max);
     let heavy: f64 = items
@@ -339,8 +336,7 @@ pub(crate) fn split_factor(
     if second_longest_secs <= 0.0 || predicted_secs <= r * second_longest_secs {
         return None;
     }
-    #[expect(clippy::as_conversions)]
-    let n = (predicted_secs / second_longest_secs).ceil() as usize;
+    let n = count_usize(whole_i64((predicted_secs / second_longest_secs).ceil()));
     Some(n.clamp(2, max_split.max(2)))
 }
 
@@ -357,8 +353,7 @@ pub(crate) fn split_dominating(items: &[PoolItem], r: f64, max_split: usize) -> 
     let Some(n) = split_factor(longest.predicted_secs, second.predicted_secs, r, max_split) else {
         return items.to_vec();
     };
-    #[expect(clippy::as_conversions)]
-    let piece = longest.predicted_secs / n as f64;
+    let piece = longest.predicted_secs / to_f64(n);
     let mut out: Vec<PoolItem> = items
         .iter()
         .filter(|i| i.name != longest.name)
@@ -387,8 +382,7 @@ pub(crate) fn advise_split(
         return None;
     };
     let total: f64 = items.iter().map(|i| i.predicted_secs).sum();
-    #[expect(clippy::as_conversions)]
-    if longest.predicted_secs <= total / m.max(1) as f64 {
+    if longest.predicted_secs <= total / to_f64(m.max(1)) {
         return None;
     }
     if !longest.parallel_safe {
@@ -801,7 +795,7 @@ mod prediction_tests {
         let measured_giant = PredictedFrom::Measured(1200.0);
         assert!(matches!(
             split_unit_from(&measured_giant, 300.0),
-            PredictedFrom::SeededSplit(s) if s == 300.0
+            PredictedFrom::SeededSplit(s) if s.total_cmp(&300.0).is_eq()
         ));
         assert!(matches!(
             split_unit_from(&PredictedFrom::Placeholder(POOL_PLACEHOLDER_SECS), 1.25),
@@ -1033,15 +1027,15 @@ mod prediction_tests {
         let seed = PredictedFrom::SeededSplit(1200.0);
         assert!(matches!(
             reconcile_split_seed(&seed, &PredictedFrom::Placeholder(POOL_PLACEHOLDER_SECS)),
-            PredictedFrom::SeededSplit(s) if s == 1200.0
+            PredictedFrom::SeededSplit(s) if s.total_cmp(&1200.0).is_eq()
         ));
         assert!(matches!(
             reconcile_split_seed(&seed, &PredictedFrom::Measured(700.0)),
-            PredictedFrom::Measured(s) if s == 700.0
+            PredictedFrom::Measured(s) if s.total_cmp(&700.0).is_eq()
         ));
         assert!(matches!(
             reconcile_split_seed(&seed, &PredictedFrom::FailedAttemptFloor(1800.0)),
-            PredictedFrom::FailedAttemptFloor(s) if s == 1800.0
+            PredictedFrom::FailedAttemptFloor(s) if s.total_cmp(&1800.0).is_eq()
         ));
     }
 

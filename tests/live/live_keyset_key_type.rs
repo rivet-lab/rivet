@@ -10,9 +10,9 @@ use crate::common::*;
 use arrow::array::{Array, AsArray};
 use arrow::datatypes::{DataType, Decimal128Type, Int32Type, Int64Type};
 
-const UNUSABLE: Refused = Refused::by_code("RIVET_PLAN_CHUNK_KEY_UNUSABLE", 1);
+const UNUSABLE: Refused<'_> = Refused::by_code("RIVET_PLAN_CHUNK_KEY_UNUSABLE", 1);
 #[cfg(feature = "oracle")]
-const WIRE_MISMATCH: Refused = Refused::by_code("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
+const WIRE_MISMATCH: Refused<'_> = Refused::by_code("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
 const COMMANDS: [&str; 3] = ["check", "plan", "run"];
 const SMALL_PAGE: i64 = 4;
 const ONE_CHUNK: i64 = 100_000;

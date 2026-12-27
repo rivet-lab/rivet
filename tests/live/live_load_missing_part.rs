@@ -7,8 +7,8 @@ use std::any::Any;
 use std::ops::RangeInclusive;
 
 const BUCKET: &str = "rivet-qa-load-parts";
-const SHORT: Refused = Refused::by_code("RIVET_LOAD_COUNT_MISMATCH", 3);
-const GONE: Refused = Refused::by_code("RIVET_LOAD_RUN_NOT_LOADABLE", 5);
+const SHORT: Refused<'_> = Refused::by_code("RIVET_LOAD_COUNT_MISMATCH", 3);
+const GONE: Refused<'_> = Refused::by_code("RIVET_LOAD_RUN_NOT_LOADABLE", 5);
 /// Rows each of a cell's two batch runs finds new at the source.
 const ROWS: i64 = 600;
 

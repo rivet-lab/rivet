@@ -14,7 +14,7 @@ use crate::pipeline::partition_expand;
 use crate::pipeline::planning;
 use crate::pipeline::refilled;
 use crate::pipeline::renamed;
-use crate::scalar::count_u64;
+use crate::scalar::{count_u64, to_f64};
 use crate::state::StateStore;
 use anyhow::OrCode as _;
 
@@ -424,10 +424,22 @@ const ACCEPTED: &str = "accepted";
 
 /// What `journal` says `rivet state accept` kept, when it is the journal of an acceptance.
 fn acceptance(journal: &crate::journal::RunJournal) -> Option<&str> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     journal.warnings().into_iter().find_map(|e| match &e.event {
         RunEvent::Warning { context, message } if context == ACCEPTED => Some(message.as_str()),
-        _ => None,
+        RunEvent::PlanResolved(_)
+        | RunEvent::PlanWarning { .. }
+        | RunEvent::FileWritten { .. }
+        | RunEvent::ChunkStarted { .. }
+        | RunEvent::ChunkCompleted { .. }
+        | RunEvent::ChunkFailed { .. }
+        | RunEvent::RetryAttempted { .. }
+        | RunEvent::QualityIssue { .. }
+        | RunEvent::SchemaChanged { .. }
+        | RunEvent::Warning { .. }
+        | RunEvent::ParallelismAdjusted { .. }
+        | RunEvent::ValidationResult { .. }
+        | RunEvent::ReconciliationResult { .. }
+        | RunEvent::RunCompleted { .. } => None,
     })
 }
 
@@ -731,9 +743,8 @@ pub fn show_metrics(
     );
     println!("{}", "-".repeat(110));
     for m in &metrics {
-        #[expect(clippy::as_conversions)]
         let duration = if m.duration_ms >= 1000 {
-            format!("{:.1}s", m.duration_ms as f64 / 1000.0)
+            format!("{:.1}s", to_f64(m.duration_ms) / 1000.0)
         } else {
             format!("{}ms", m.duration_ms)
         };
@@ -1025,8 +1036,7 @@ pub fn show_journal(
             }
         });
         let (status_str, duration_str) = match outcome {
-            #[expect(clippy::as_conversions)]
-            Some((s, ms)) if ms >= 1000 => (s, format!("{:.1}s", ms as f64 / 1000.0)),
+            Some((s, ms)) if ms >= 1000 => (s, format!("{:.1}s", to_f64(ms) / 1000.0)),
             Some((s, ms)) => (s, format!("{ms}ms")),
             None => ("(incomplete)", String::new()),
         };

@@ -262,7 +262,7 @@ impl PlanArtifact {
             &wave,
             &rec,
             &name,
-            &self.strategy.to_string(),
+            &self.strategy,
             &rows,
             &self.diagnostics.verdict,
             name_width,
@@ -401,14 +401,14 @@ impl PlanArtifact {
             (self.resolved_plan.format, &self.resolved_plan.parquet)
         {
             let strategy = pc.row_group_strategy.unwrap_or_default();
-            #[expect(clippy::wildcard_enum_match_arm)]
             match strategy {
                 crate::config::RowGroupStrategy::FixedRows => {
                     if let Some(rows) = pc.row_group_rows {
                         println!("  Row group: fixed {} rows", format_number(rows));
                     }
                 }
-                _ => {
+                crate::config::RowGroupStrategy::Auto
+                | crate::config::RowGroupStrategy::FixedMemory => {
                     let target_mb = pc
                         .target_row_group_mb
                         .unwrap_or(crate::config::ParquetConfig::DEFAULT_TARGET_ROW_GROUP_MB);
@@ -493,8 +493,7 @@ fn format_number(n: usize) -> String {
         if i > 0 && (bytes.len() - i).is_multiple_of(3) {
             out.push(',');
         }
-        #[expect(clippy::as_conversions)]
-        out.push(b as char);
+        out.push(char::from(b));
     }
     out
 }
@@ -508,8 +507,7 @@ fn format_rows(n: i64) -> String {
         if i > 0 && (bytes.len() - i).is_multiple_of(3) {
             out.push(',');
         }
-        #[expect(clippy::as_conversions)]
-        out.push(b as char);
+        out.push(char::from(b));
     }
     out
 }
@@ -629,6 +627,19 @@ mod tests {
                 strategy_rationale: String::new(),
             },
         )
+    }
+
+    #[test]
+    fn a_plan_is_one_row_of_the_table() {
+        let mut plan = minimal_artifact();
+        plan.export_name = "orders_archive".into();
+        plan.strategy = "chunked".into();
+        plan.computed.row_estimate = Some(1500);
+        let row = plan.summary_line(8, Some(3));
+        let cells: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(cells[..4], ["3", "—", "orders_…", "chunked"], "{row}");
+        assert!(row.contains(&format!("~{}", format_rows(1500))), "{row}");
+        assert!(row.contains(&plan.diagnostics.verdict), "{row}");
     }
 
     #[test]
@@ -813,6 +824,7 @@ mod tests {
     #[test]
     fn format_rows_basic() {
         assert_eq!(artifact::format_rows(1000), "1,000");
+        assert_eq!(artifact::format_number(1_234_567), "1,234,567");
         assert_eq!(artifact::format_rows(1_000_000), "1,000,000");
         assert_eq!(artifact::format_rows(42), "42");
     }

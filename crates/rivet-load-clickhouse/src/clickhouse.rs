@@ -3668,6 +3668,34 @@ J10BsZgn5wxFlM4=
         }
     }
 
+    /// Every part is inserted into the named table by its own statement, in order, and the rows returned are the rows the parts hold.
+    #[test]
+    fn every_part_is_inserted_and_its_rows_are_counted() {
+        crate::host_env::set("RIVET_CH_PARTS_PASSWORD", "x");
+        let stand = crate::test_stub::http::Stand::start(|_, _| (200, String::new()));
+        let loader = ClickhouseLoader::new(
+            stand.endpoint(),
+            "d",
+            "u",
+            "RIVET_CH_PARTS_PASSWORD",
+            crate::config::DestinationConfig::default(),
+        )
+        .named_collection(Some("nc".into()));
+        let uris = ["s3://b/one.parquet", "s3://b/two.parquet"].map(String::from);
+        let parts = [2, 5].map(|rows| Part {
+            rows,
+            ..part(&["id"])
+        });
+        let rows = loader
+            .insert_uris("`d`.`t`", &uris, &parts, Repeat::Undelivered, None)
+            .unwrap();
+        assert_eq!(rows, 7);
+        let sent: Vec<String> = stand.seen().into_iter().map(|r| r.query).collect();
+        assert_eq!(sent.len(), 2, "{sent:#?}");
+        assert!(sent[0].contains("one.parquet"), "{sent:#?}");
+        assert!(sent[1].contains("two.parquet"), "{sent:#?}");
+    }
+
     /// In a `Replicated` database every table a load creates is a replicated one, and a plain table there is neither appended to nor renamed.
     #[test]
     fn a_replicated_database_takes_replicated_tables() {

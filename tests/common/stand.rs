@@ -106,6 +106,9 @@ labelled_enum! {
         Core => "core",
         Lean => "lean",
         Full => "full",
+        Replicas => "replicas",
+        Engines => "engines",
+        Offline => "offline",
         Mongo => "mongo",
         CdcScout => "cdc-scout",
         Reader => "reader",
@@ -567,7 +570,7 @@ impl Template {
     }
 
     /// The text with each variable taken from `lookup`, then from its default; an unset one with no default refuses.
-    pub fn resolve(&self, lookup: Lookup) -> Result<String, TemplateFault> {
+    pub fn resolve(&self, lookup: Lookup<'_>) -> Result<String, TemplateFault> {
         let mut out = String::new();
         for piece in &self.pieces {
             match piece {
@@ -602,7 +605,7 @@ impl Template {
 }
 
 /// Read `spec` as a template and resolve it; `site` names the place in a refusal.
-fn expand(site: &str, spec: &str, lookup: Lookup) -> Result<String, StandError> {
+fn expand(site: &str, spec: &str, lookup: Lookup<'_>) -> Result<String, StandError> {
     let fault = |fault| StandError::Template {
         site: site.to_string(),
         spec: spec.to_string(),
@@ -807,7 +810,7 @@ fn split_outside_braces(spec: &str) -> Vec<&str> {
 }
 
 /// Parse a short-syntax mapping `[ip:]host:container[/proto]` with its variables resolved.
-pub fn parse_short(service: &str, spec: &str, lookup: Lookup) -> Result<Publish, StandError> {
+pub fn parse_short(service: &str, spec: &str, lookup: Lookup<'_>) -> Result<Publish, StandError> {
     let body = spec.split('/').next().unwrap_or(spec);
     let raw = split_outside_braces(body);
     let mut parts = Vec::with_capacity(raw.len());
@@ -835,7 +838,11 @@ pub fn parse_short(service: &str, spec: &str, lookup: Lookup) -> Result<Publish,
 }
 
 /// Read one entry of a service's `ports:` list, short string or long map form.
-pub fn parse_entry(service: &str, entry: &Value, lookup: Lookup) -> Result<Publish, StandError> {
+pub fn parse_entry(
+    service: &str,
+    entry: &Value,
+    lookup: Lookup<'_>,
+) -> Result<Publish, StandError> {
     let Some(map) = entry.as_mapping() else {
         return match scalar(entry) {
             Some(text) => parse_short(service, &text, lookup),
@@ -909,7 +916,7 @@ impl<'a> Svc<'a> {
 }
 
 /// The repository of the service's `image:`, `None` when it builds its image.
-fn image_repo(service: &str, svc: &Svc) -> Result<Option<String>, StandError> {
+fn image_repo(service: &str, svc: &Svc<'_>) -> Result<Option<String>, StandError> {
     let Some(image) = svc.get("image").and_then(scalar) else {
         return Ok(None);
     };
@@ -929,7 +936,7 @@ fn read_service(
     svc: &Value,
     file: &str,
     project: Option<String>,
-    lookup: Lookup,
+    lookup: Lookup<'_>,
 ) -> Result<ComposeService, StandError> {
     let name = key.as_str().unwrap_or("?");
     let svc = &Svc::new(svc);
@@ -979,7 +986,7 @@ fn read_service(
 }
 
 /// A service's environment as `NAME=value` texts, from either the mapping or the list form.
-fn environment(svc: &Svc) -> Vec<String> {
+fn environment(svc: &Svc<'_>) -> Vec<String> {
     match svc.get("environment") {
         Some(Value::Mapping(vars)) => vars
             .iter()
@@ -991,7 +998,7 @@ fn environment(svc: &Svc) -> Vec<String> {
 }
 
 /// The services a service's `depends_on` waits on with `condition: service_healthy`.
-fn healthy_after(svc: &Svc) -> Vec<String> {
+fn healthy_after(svc: &Svc<'_>) -> Vec<String> {
     svc.get("depends_on")
         .and_then(Value::as_mapping)
         .into_iter()
@@ -1028,7 +1035,7 @@ fn health_test(block: Option<&Value>) -> Option<String> {
 }
 
 /// A service's volumes.
-fn mounts(svc: &Svc) -> Vec<Mount> {
+fn mounts(svc: &Svc<'_>) -> Vec<Mount> {
     let Some(volumes) = svc.get("volumes").and_then(Value::as_sequence) else {
         return Vec::new();
     };
@@ -1056,7 +1063,7 @@ pub struct ComposeFile {
 }
 
 /// Every service of one compose text (all documents, merge keys applied) with its variables resolved through `lookup`.
-pub fn read_file(text: &str, file: &str, lookup: Lookup) -> Result<ComposeFile, StandError> {
+pub fn read_file(text: &str, file: &str, lookup: Lookup<'_>) -> Result<ComposeFile, StandError> {
     let yaml = |e: serde_yaml_ng::Error| StandError::Yaml {
         file: file.to_string(),
         message: e.to_string(),
@@ -1156,7 +1163,7 @@ pub struct Entry {
 
 impl Entry {
     /// The host port of the primary endpoint with a set `port_env` from `process` applied; one that is not a port is refused.
-    pub fn port_at(&self, process: Lookup) -> Result<Option<u16>, StandError> {
+    pub fn port_at(&self, process: Lookup<'_>) -> Result<Option<u16>, StandError> {
         let Some(primary) = self.primary.as_ref() else {
             return Ok(None);
         };
@@ -1187,12 +1194,12 @@ impl Entry {
     }
 
     /// The DSN a set `url_env` from `process` names.
-    fn url_over(&self, process: Lookup) -> Option<String> {
+    fn url_over(&self, process: Lookup<'_>) -> Option<String> {
         process(self.url_env.as_deref()?).filter(|url| !url.is_empty())
     }
 
     /// The host and port a cell reaches the primary endpoint at with a set `url_env`, else `port_env`, from `process` applied; an override that names no host and port is refused.
-    pub fn published_with(&self, process: Lookup) -> Result<Option<(String, u16)>, StandError> {
+    pub fn published_with(&self, process: Lookup<'_>) -> Result<Option<(String, u16)>, StandError> {
         let Some(url) = self.url_over(process) else {
             let port = self.port_at(process)?;
             return Ok(self
@@ -1209,7 +1216,7 @@ impl Entry {
     }
 
     /// The DSN with a set `url_env`, else `port_env`, from `process` applied.
-    pub fn url_with(&self, process: Lookup) -> Result<Option<String>, StandError> {
+    pub fn url_with(&self, process: Lookup<'_>) -> Result<Option<String>, StandError> {
         match self.url_over(process) {
             Some(url) => Ok(Some(url)),
             None => Ok(self.render(self.port_at(process)?)),
@@ -1372,7 +1379,7 @@ impl<'a> Fields<'a> {
     }
 }
 
-fn subject_of(f: &Fields) -> Result<Subject, StandError> {
+fn subject_of(f: &Fields<'_>) -> Result<Subject, StandError> {
     let name = f.service;
     match (
         f.text("engine")?,
@@ -1428,7 +1435,10 @@ fn endpoint_of(service: &ComposeService, container_port: u16) -> Result<Endpoint
     })
 }
 
-fn primary_endpoint(service: &ComposeService, f: &Fields) -> Result<Option<Endpoint>, StandError> {
+fn primary_endpoint(
+    service: &ComposeService,
+    f: &Fields<'_>,
+) -> Result<Option<Endpoint>, StandError> {
     let container = match (f.port("port")?, service.publishes.as_slice()) {
         (Some(p), _) => Some(p),
         (None, [only]) => only.container_port,
@@ -1444,10 +1454,10 @@ fn primary_endpoint(service: &ComposeService, f: &Fields) -> Result<Option<Endpo
 }
 
 fn dsn_of(
-    f: &Fields,
+    f: &Fields<'_>,
     subject: Subject,
     has_port: bool,
-    lookup: Lookup,
+    lookup: Lookup<'_>,
 ) -> Result<Option<String>, StandError> {
     let name = f.service;
     let Some(template) = f.text("dsn")? else {
@@ -1484,7 +1494,7 @@ fn dsn_of(
     Ok(Some(dsn))
 }
 
-fn stacks_of(f: &Fields) -> Result<Vec<Stack>, StandError> {
+fn stacks_of(f: &Fields<'_>) -> Result<Vec<Stack>, StandError> {
     let Some(value) = f.get("stacks") else {
         return Ok(Vec::new());
     };
@@ -1539,7 +1549,7 @@ fn seed_files(service: &str, value: &Value) -> Result<Vec<String>, StandError> {
     Ok(out)
 }
 
-fn seed_of(f: &Fields, role: Role, subject: Subject) -> Result<Seed, StandError> {
+fn seed_of(f: &Fields<'_>, role: Role, subject: Subject) -> Result<Seed, StandError> {
     let name = f.service;
     let holds_rows = role.holds_rows() && matches!(subject, Subject::Engine(_));
     let Some(value) = f.get("seed") else {
@@ -1620,7 +1630,7 @@ fn seed_of(f: &Fields, role: Role, subject: Subject) -> Result<Seed, StandError>
     })
 }
 
-fn live_of(service: &ComposeService, f: &Fields) -> Result<Vec<(String, Probe)>, StandError> {
+fn live_of(service: &ComposeService, f: &Fields<'_>) -> Result<Vec<(String, Probe)>, StandError> {
     let name = service.name.as_str();
     let Some(value) = f.get("live") else {
         return Ok(Vec::new());
@@ -1645,7 +1655,7 @@ fn live_of(service: &ComposeService, f: &Fields) -> Result<Vec<(String, Probe)>,
 /// The `fronts` map of a proxy: each service it forwards to and the container port it listens on for it.
 fn fronts_of(
     service: &ComposeService,
-    f: &Fields,
+    f: &Fields<'_>,
     role: Role,
 ) -> Result<Vec<(String, Endpoint)>, StandError> {
     let name = service.name.as_str();
@@ -1672,7 +1682,7 @@ fn entry_of(
     service: &ComposeService,
     project: &str,
     value: &Value,
-    lookup: Lookup,
+    lookup: Lookup<'_>,
 ) -> Result<Entry, StandError> {
     let name = service.name.as_str();
     let f = Fields::new(name, value)?;
@@ -1755,7 +1765,11 @@ fn entry_of(
 }
 
 /// The entries of one compose file's `x-stand` block; every key names a service of the file.
-fn entries_of(file: &str, compose: &ComposeFile, lookup: Lookup) -> Result<Vec<Entry>, StandError> {
+fn entries_of(
+    file: &str,
+    compose: &ComposeFile,
+    lookup: Lookup<'_>,
+) -> Result<Vec<Entry>, StandError> {
     let Some(block) = &compose.stand else {
         return Ok(Vec::new());
     };
@@ -1904,7 +1918,7 @@ pub struct Stand {
 impl Stand {
     /// Parse `(repo-relative path, text)` compose files with every variable at its default.
     pub fn parse(files: &[(&str, &str)]) -> Result<Stand, StandError> {
-        let sources: Vec<Source> = files
+        let sources: Vec<Source<'_>> = files
             .iter()
             .map(|(file, text)| Source {
                 file,
@@ -1916,7 +1930,7 @@ impl Stand {
     }
 
     /// Parse compose files with each variable taken from `process`, then the file's `.env`, then its default; anything refused refuses the whole stand.
-    pub fn parse_with(sources: &[Source], process: Lookup) -> Result<Stand, StandError> {
+    pub fn parse_with(sources: &[Source<'_>], process: Lookup<'_>) -> Result<Stand, StandError> {
         let mut entries: Vec<Entry> = Vec::new();
         for source in sources {
             let dotenv = parse_dotenv(source.file, source.dotenv)?;

@@ -1,6 +1,6 @@
 //! Aggregate summary for a `rivet run` invocation.
 
-use crate::scalar::{count_u64, to_i64};
+use crate::scalar::{count_u64, to_f64, to_i64};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -278,10 +278,8 @@ pub(super) fn throughput_regressions(pairs: &[ThroughputPair], run_mode: &str) -
             );
             continue;
         }
-        #[expect(clippy::as_conversions)]
-        let cur_tp = p.cur_rows as f64 * 1000.0 / p.cur_ms as f64;
-        #[expect(clippy::as_conversions)]
-        let prev_tp = p.prev_rows as f64 * 1000.0 / p.prev_ms as f64;
+        let cur_tp = to_f64(p.cur_rows) * 1000.0 / to_f64(p.cur_ms);
+        let prev_tp = to_f64(p.prev_rows) * 1000.0 / to_f64(p.prev_ms);
         if prev_tp > 0.0 && prev_tp / cur_tp >= REGRESSION_RATIO {
             let tail = if mode_shares_the_source(run_mode) {
                 format!(
@@ -369,8 +367,7 @@ pub(super) fn print(agg: &RunAggregate) {
         eprintln!("  dest retries: {v}");
     }
     if agg.duration_ms > 0 && agg.total_rows > 0 {
-        #[expect(clippy::as_conversions)]
-        let rps = agg.total_rows as f64 * 1000.0 / agg.duration_ms as f64;
+        let rps = to_f64(agg.total_rows) * 1000.0 / to_f64(agg.duration_ms);
         eprintln!("  throughput:  {} rows/s", format_rate(rps));
     }
     eprintln!("  mode:        {}", agg.parallel_mode);
@@ -428,13 +425,12 @@ fn format_duration(ms: i64) -> String {
     let h = total_secs / 3600;
     let m = (total_secs % 3600) / 60;
     let s = total_secs % 60;
-    #[expect(clippy::as_conversions)]
     if h > 0 {
         format!("{}h {}m {}s", h, m, s)
     } else if m > 0 {
         format!("{}m {}s", m, s)
     } else {
-        format!("{:.1}s", ms as f64 / 1000.0)
+        format!("{:.1}s", to_f64(ms) / 1000.0)
     }
 }
 
@@ -527,7 +523,6 @@ impl ChildReport {
         legs: &std::collections::HashSet<String>,
         ev: &ipc::ChildEvent,
     ) {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match ev {
             ipc::ChildEvent::Finished {
                 export_name,
@@ -535,7 +530,10 @@ impl ChildReport {
                 mode,
                 ..
             } if export_name == export => self.run = Some((run_id.clone(), mode.clone())),
-            _ => self.legs.extend(snapshot_leg_entry(ev, legs)),
+            ipc::ChildEvent::Started { .. }
+            | ipc::ChildEvent::ProgressInit { .. }
+            | ipc::ChildEvent::Progress { .. }
+            | ipc::ChildEvent::Finished { .. } => self.legs.extend(snapshot_leg_entry(ev, legs)),
         }
     }
 }

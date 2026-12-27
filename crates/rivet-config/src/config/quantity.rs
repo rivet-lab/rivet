@@ -3,7 +3,7 @@
 use crate::config::ConfigRule;
 use crate::config::rule::RaisedBy;
 use crate::error::{Result, codes};
-use crate::scalar::to_i64;
+use crate::scalar::{count_u64, to_i64, to_u64};
 
 /// The default of every row-count knob: `chunk_size`, `cdc.rollover` and `rivet cdc --rollover`.
 pub const DEFAULT_COUNT: usize = 100_000;
@@ -54,8 +54,7 @@ impl Knob {
     };
 
     /// The largest value a count knob takes: a window or a page past it is not countable in a signed 64-bit key.
-    #[expect(clippy::as_conversions)]
-    pub const MAX: u64 = i64::MAX as u64;
+    pub const MAX: u64 = i64::MAX.unsigned_abs();
 
     fn check(&self, scope: &str, name: &str, field: &str, value: usize) -> Result<()> {
         if seeded!("config-knob-range-unchecked", false, true) && value == 0 {
@@ -67,10 +66,7 @@ impl Knob {
                 .replace("{default}", &DEFAULT_COUNT.to_string());
             return Err(self.zero.refuse(text));
         }
-        #[expect(clippy::as_conversions)]
-        if seeded!("config-knob-range-unchecked", false, true)
-            && value as u128 > u128::from(Self::MAX)
-        {
+        if seeded!("config-knob-range-unchecked", false, true) && to_u64(value) > Self::MAX {
             return Err(self.past.refuse(format!(
                 "{scope}: {name} {value} is past {}, the largest count a signed 64-bit key holds. Set a value from 1 to {}.",
                 Self::MAX,
@@ -188,12 +184,11 @@ impl Knob {
     }
 
     /// The number of keys `min..=max` holds, 1 for an empty range, in a width no `i64` span can overflow.
-    #[expect(clippy::as_conversions)]
     pub fn key_span(min: i64, max: i64) -> u128 {
         seeded!(
             "key-span-read-in-i64",
-            (max - min).max(0) as u128 + 1,
-            (i128::from(max) - i128::from(min)).max(0) as u128 + 1
+            u128::from((max - min).max(0).unsigned_abs()) + 1,
+            (i128::from(max) - i128::from(min)).max(0).unsigned_abs() + 1
         )
     }
 
@@ -208,36 +203,31 @@ impl Knob {
     /// The keys one window holds: `chunk_count` windows over `span` keys, else `chunk_size` keys.
     pub fn window_size(chunk_size: usize, chunk_count: Option<usize>, span: u128) -> u128 {
         match chunk_count {
-            #[expect(clippy::as_conversions)]
-            Some(count) => span.div_ceil(count.max(1) as u128),
-            #[expect(clippy::as_conversions)]
-            None => chunk_size as u128,
+            Some(count) => span.div_ceil(u128::from(to_u64(count.max(1)))),
+            None => u128::from(to_u64(chunk_size)),
         }
     }
 
     /// The distance `min` to `max`, from 1 up to `i64::MAX`, for a sparsity estimate.
-    #[expect(clippy::as_conversions)]
     pub fn range_span(min: i64, max: i64) -> i64 {
-        (i128::from(max) - i128::from(min)).clamp(1, i128::from(i64::MAX)) as i64
+        to_i64((i128::from(max) - i128::from(min)).max(1))
     }
 
     /// How many windows of `chunk_size` keys cover `range_span`, 0 for a zero size.
-    #[expect(clippy::as_conversions)]
     pub fn logical_windows(range_span: i64, chunk_size: usize) -> i64 {
         if chunk_size == 0 {
             return 0;
         }
         to_i64(
-            (range_span.max(0) as u128)
-                .div_ceil(chunk_size as u128)
+            u128::from(count_u64(range_span))
+                .div_ceil(u128::from(to_u64(chunk_size)))
                 .min(u128::from(Self::MAX)),
         )
     }
 
     /// A count in a width where its product with any 64-bit number fits.
-    #[expect(clippy::as_conversions)]
     pub fn wide(value: usize) -> i128 {
-        value as i128
+        i128::from(to_u64(value))
     }
 }
 

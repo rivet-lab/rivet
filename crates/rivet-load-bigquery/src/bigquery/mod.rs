@@ -5,6 +5,7 @@ use crate::config::capability::EngineCapabilities as _;
 use crate::load::TargetLoader;
 use crate::load::plan::{Clustering, Granularity, PartitionForm, PartitionKey, TablePartition};
 use crate::load::renamed::{HeldColumn, RenameControl};
+use crate::scalar::to_usize;
 use crate::types::target::{BqType, FileColumn, TargetColumnSpec, TargetType};
 use anyhow::{Context as _, Result};
 use std::collections::BTreeMap;
@@ -19,9 +20,20 @@ mod shape;
 #[cfg(test)]
 mod tests;
 
-use ddl::*;
-use row_policies::*;
-use shape::*;
+use ddl::{
+    build_adoption_sql, build_alter_add_columns_sql, build_clone_sql, build_column_overlap_sql,
+    build_create_changes_sql, build_drop_sql, build_empty_table_sql, build_file_schema,
+    build_kept_file_schema, build_leftovers_sql, build_load_data_sql, build_rebuild_copy_sql,
+    build_rebuild_swap_sql, build_rename_columns_sql, build_schema, empty_run_note, leftover_names,
+    sql_string,
+};
+use row_policies::{any_policy, build_hold_sql};
+use shape::{
+    TableProps, TableShape, changelog_options_sql, changelog_partition, check_cluster_columns,
+    classify_drift, clustering_patch, creation_options, keeps_own_clustering, options_drift,
+    parse_columns, parse_table_props, parse_table_shape, rebuild_policy_refusal, shape_conflict,
+    staging_options, table_clustering, table_props_options, unwanted_expiry,
+};
 
 /// Maximum clustering columns BigQuery allows.
 pub(crate) const MAX_CLUSTER_COLUMNS: usize = 4;
@@ -797,7 +809,7 @@ impl crate::load::ShapeControl for BigQueryLoader {
                 )
             })?;
         let props = parse_table_props(&meta);
-        let row_policies = match api.row_access_policy_count(&self.dataset, &changes) {
+        let row_policies = match api.row_policies().count(&self.dataset, &changes) {
             Ok(n) => n,
             Err(e) => {
                 eprintln!(
@@ -931,10 +943,11 @@ pub(crate) fn partition_expr(
             )
         }
         PartitionForm::Ingestion(g) => {
-            #[expect(clippy::wildcard_enum_match_arm)]
             let expr = match g {
                 Granularity::Day => "_PARTITIONDATE".to_string(),
-                _ => format!("TIMESTAMP_TRUNC(_PARTITIONTIME, {})", g.as_sql()),
+                Granularity::Hour | Granularity::Month | Granularity::Year => {
+                    format!("TIMESTAMP_TRUNC(_PARTITIONTIME, {})", g.as_sql())
+                }
             };
             (
                 PartitionKey::Time {
@@ -986,8 +999,7 @@ fn compact_summary(row: &[Option<String>]) -> Result<(u64, usize)> {
                 )
             })
     };
-    #[expect(clippy::as_conversions)]
-    Ok((cell(0, "changes_rows")?, cell(1, "merge_jobs")? as usize))
+    Ok((cell(0, "changes_rows")?, to_usize(cell(1, "merge_jobs")?)))
 }
 
 fn is_meta_column(name: &str) -> bool {
@@ -1026,8 +1038,10 @@ fn sanitize_label(s: &str) -> String {
     if mapped == s && mapped.len() <= MAX_LABEL_LEN {
         return mapped;
     }
-    #[expect(clippy::as_conversions)]
-    let digest = format!("{:08x}", xxhash_rust::xxh3::xxh3_64(s.as_bytes()) as u32);
+    let digest = format!(
+        "{:08x}",
+        xxhash_rust::xxh3::xxh3_64(s.as_bytes()) & 0xffff_ffff
+    );
     let mut out: String = mapped
         .chars()
         .take(MAX_LABEL_LEN - 1 - digest.len())

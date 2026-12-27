@@ -1,5 +1,6 @@
 //! `RivetValue` — a typed, owned cell value for the CDC path, replacing the lossy `serde_json::Value` intermediate.
 
+use crate::scalar::{to_f32, to_usize};
 use std::sync::Arc;
 
 use arrow::array::{
@@ -316,25 +317,34 @@ fn flag_value(v: i128) -> Result<bool, FixRefusal> {
 
 /// The value a Boolean column stores for `v`: a boolean, or an integer that is a flag.
 fn bool_value(v: &RivetValue) -> Result<bool, FixRefusal> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::Bool(b) => Ok(*b),
         RivetValue::Int(i) => flag_value(i128::from(*i)),
         RivetValue::UInt(u) => flag_value(i128::from(*u)),
-        _ => Err(NO_READING.into()),
+        RivetValue::Null
+        | RivetValue::Float(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_) => Err(NO_READING.into()),
     }
 }
 
 /// The value an integer column of width `T` stores for `v`: exact integer text parses; text that is no integer and overflow refuse by value, as the batch converters do.
 fn int_value<T: TryFrom<i128>>(v: &RivetValue) -> Result<T, FixRefusal> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     let wide: i128 = match v {
         RivetValue::Bool(b) => i128::from(*b),
         RivetValue::Int(i) => i128::from(*i),
         RivetValue::UInt(u) => i128::from(*u),
         RivetValue::Bytes(b) => crate::types::decimal::whole_int_text(b)
             .ok_or_else(|| FixRefusal::by_value("is not an exact integer"))?,
-        _ => return Err(NO_READING.into()),
+        RivetValue::Null
+        | RivetValue::Float(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Array(_) => return Err(NO_READING.into()),
     };
     T::try_from(wide).map_err(|_too_large| {
         FixRefusal::by_value(
@@ -367,7 +377,6 @@ fn f64_value(v: &RivetValue) -> Result<f64, FixRefusal> {
             "`decimal(20,0)`",
         )
     };
-    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::Float(f) => Ok(*f),
         RivetValue::Int(i) => exact_f64_of_int(i128::from(*i)).ok_or_else(rounded_f64),
@@ -388,7 +397,12 @@ fn f64_value(v: &RivetValue) -> Result<f64, FixRefusal> {
             }),
             _ => Err(FixRefusal::by_value("is not a number")),
         },
-        _ => Err(NO_READING.into()),
+        RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Array(_) => Err(NO_READING.into()),
     }
 }
 
@@ -402,44 +416,60 @@ fn f32_value(v: &RivetValue) -> Result<f32, FixRefusal> {
             "`float8` (exact up to 9007199254740992) or `decimal(20,0)`",
         )
     };
-    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
-        #[expect(clippy::as_conversions)]
-        RivetValue::Float(f) => Ok(*f as f32),
+        RivetValue::Float(f) => Ok(to_f32(*f)),
         RivetValue::Int(i) => exact_f32_of_int(i128::from(*i)).ok_or_else(rounded_f32),
         RivetValue::UInt(u) => exact_f32_of_int(i128::from(*u)).ok_or_else(rounded_f32),
         RivetValue::Bytes(b) => std::str::from_utf8(b)
             .ok()
             .and_then(crate::types::decimal::decimal_text_to_float)
             .ok_or_else(|| FixRefusal::by_value("is not a number")),
-        _ => Err(NO_READING.into()),
+        RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Array(_) => Err(NO_READING.into()),
     }
 }
 
 /// The Date32 a DateTime at midnight stores; a time of day is refused, never dropped.
 fn date_value(v: &RivetValue) -> Result<i32, FixRefusal> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::DateTime(d) if d.time() == chrono::NaiveTime::MIN => Ok(epoch_days(d.date())),
         RivetValue::DateTime(_) => Err(FixRefusal::by_value(
             "has a time of day, which a `date` override would drop; declare it `timestamp`",
         )),
-        _ => Err(NO_READING.into()),
+        RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_) => Err(NO_READING.into()),
     }
 }
 
 /// The UTC instant a timestamp cell stores, as microseconds since the epoch.
 fn timestamp_micros_value(v: &RivetValue) -> Result<i64, FixRefusal> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::DateTime(d) => Ok(d.and_utc().timestamp_micros()),
-        _ => Err(NO_READING.into()),
+        RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_) => Err(NO_READING.into()),
     }
 }
 
 /// The UTC instant a timestamp cell stores, as nanoseconds since the epoch; a value outside 1677-09-21..2262-04-11 is refused by code.
 fn timestamp_nanos_value(v: &RivetValue) -> Result<i64, FixRefusal> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::DateTime(d) => d.and_utc().timestamp_nanos_opt().ok_or_else(|| FixRefusal {
             reason: format!(
@@ -458,13 +488,20 @@ fn timestamp_nanos_value(v: &RivetValue) -> Result<i64, FixRefusal> {
             ),
             by_value: false,
         }),
-        _ => Err(NO_READING.into()),
+        RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_) => Err(NO_READING.into()),
     }
 }
 
 /// The Time64 microseconds a time of day stores; a duration outside one day is refused.
 fn time_value(v: &RivetValue) -> Result<i64, FixRefusal> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::TimeMicros(us) if crate::types::is_time_of_day(*us) => Ok(*us),
         RivetValue::TimeMicros(_) => Err(FixRefusal::by_value(
@@ -477,13 +514,19 @@ fn time_value(v: &RivetValue) -> Result<i64, FixRefusal> {
             "has a 100ns digit, which a microsecond TIME column would drop; the column is read \
              at nanoseconds when the catalog shows its scale above 6",
         )),
-        _ => Err(NO_READING.into()),
+        RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_) => Err(NO_READING.into()),
     }
 }
 
 /// Nanoseconds since midnight of a `TIME` cell, for a `Time64(ns)` column.
 fn time_nanos_value(v: &RivetValue) -> Result<i64, FixRefusal> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::TimeNanos(ns) if (0..crate::types::MICROS_PER_DAY * 1_000).contains(ns) => {
             Ok(*ns)
@@ -492,7 +535,14 @@ fn time_nanos_value(v: &RivetValue) -> Result<i64, FixRefusal> {
             "is outside 00:00..24:00, which a Parquet TIME cannot hold",
         )),
         RivetValue::TimeMicros(_) => time_value(v).map(|us| us * 1_000),
-        _ => Err(NO_READING.into()),
+        RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_) => Err(NO_READING.into()),
     }
 }
 
@@ -516,12 +566,16 @@ const NOT_A_DECIMAL: &str = "is not representable in this decimal column (NaN/In
 
 /// The refusal of a decimal cell: a number the column's digits cannot hold is decided by the value; any other variant has no reading.
 fn decimal_refusal(v: &RivetValue) -> FixRefusal {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::Bytes(_) | RivetValue::Int(_) | RivetValue::UInt(_) | RivetValue::Float(_) => {
             FixRefusal::by_value(NOT_A_DECIMAL)
         }
-        _ => NO_READING.into(),
+        RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Array(_) => NO_READING.into(),
     }
 }
 
@@ -617,12 +671,19 @@ pub fn build_column(dt: &DataType, cells: &[Option<&RivetValue>]) -> Result<Arra
             |v: &RivetValue| decimal_to_i256(v, *s).ok_or_else(|| decimal_refusal(v))
         )),
         DataType::List(field) => build_list_column(field, cells)?,
-        #[expect(clippy::wildcard_enum_match_arm)]
         DataType::Binary => Arc::new(typed_col!(
             BinaryBuilder::with_capacity(n, 0),
             |v: &RivetValue| match v {
                 V::Bytes(by) => Ok(by.clone()),
-                _ => Err(NO_READING.to_string()),
+                V::Null
+                | V::Bool(_)
+                | V::Int(_)
+                | V::UInt(_)
+                | V::Float(_)
+                | V::DateTime(_)
+                | V::TimeMicros(_)
+                | V::TimeNanos(_)
+                | V::Array(_) => Err(NO_READING.to_string()),
             }
         )),
         #[expect(clippy::wildcard_enum_match_arm)]
@@ -641,10 +702,8 @@ pub fn build_column(dt: &DataType, cells: &[Option<&RivetValue>]) -> Result<Arra
                         b.append_null();
                         continue;
                     }
-                    Some(v @ V::Bytes(by)) =>
-                    {
-                        #[expect(clippy::as_conversions)]
-                        fixed_binary_bytes(by, *w as usize).ok_or_else(|| {
+                    Some(v @ V::Bytes(by)) => {
+                        fixed_binary_bytes(by, to_usize(*w)).ok_or_else(|| {
                             CellRefusal::refused(
                                 row,
                                 v,
@@ -674,10 +733,17 @@ pub fn build_column(dt: &DataType, cells: &[Option<&RivetValue>]) -> Result<Arra
 
 /// The text a Utf8 column stores for `v`; an array has no text reading here.
 fn text_value(v: &RivetValue) -> Result<String, String> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::Array(_) => Err("is an array, which a text column cannot hold".into()),
-        other => Ok(render_str(other)),
+        other @ (RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Bytes(_)) => Ok(render_str(other)),
     }
 }
 
@@ -737,9 +803,8 @@ pub fn cells_checksum(dt: &DataType, cells: &[Option<&RivetValue>]) -> u64 {
                 }
             }
             DataType::FixedSizeBinary(n) => {
-                #[expect(clippy::as_conversions)]
                 if let V::Bytes(by) = c
-                    && let Some(bytes) = fixed_binary_bytes(by, *n as usize)
+                    && let Some(bytes) = fixed_binary_bytes(by, to_usize(*n))
                 {
                     acc = acc.wrapping_add(xxh3_64(&bytes));
                 }
@@ -770,8 +835,7 @@ fn list_elem(elem: &DataType, e: &RivetValue) -> Result<ListElem, String> {
         (DataType::Int16, V::Int(_)) => ListElem::I16(int_value(e)?),
         (DataType::Int32, V::Int(_)) => ListElem::I32(int_value(e)?),
         (DataType::Int64, V::Int(i)) => ListElem::I64(*i),
-        #[expect(clippy::as_conversions)]
-        (DataType::Float32, V::Float(x)) => ListElem::F32(*x as f32),
+        (DataType::Float32, V::Float(x)) => ListElem::F32(to_f32(*x)),
         (DataType::Float64, V::Float(x)) => ListElem::F64(*x),
         (DataType::Float64, V::Int(_)) => ListElem::F64(f64_value(e)?),
         (DataType::Utf8, other) => ListElem::Str(text_value(other)?.into_bytes()),
@@ -879,12 +943,19 @@ fn build_list_column(
             b,
             x => b.append_value(x)
         ),
-        #[expect(clippy::wildcard_enum_match_arm)]
         DataType::FixedSizeBinary(16) => list_mapped!(
             FixedSizeBinaryBuilder::new(16),
             |e: &RivetValue| match e {
                 V::Bytes(by) => fixed_binary_bytes(by, 16).ok_or_else(|| NO_READING.to_string()),
-                _ => Err(NO_READING.to_string()),
+                V::Null
+                | V::Bool(_)
+                | V::Int(_)
+                | V::UInt(_)
+                | V::Float(_)
+                | V::DateTime(_)
+                | V::TimeMicros(_)
+                | V::TimeNanos(_)
+                | V::Array(_) => Err(NO_READING.to_string()),
             },
             b,
             x => b.append_value(&x)
@@ -920,37 +991,46 @@ const F64_EXACT_SCALED_LIMIT: f64 = 9_007_199_254_740_992.0;
 
 /// A finite fixed-point f64 rendered at `scale` decimal places, or `None` when its scaled magnitude is past the f64-exact range (already rounded → refuse, so `build_column` fails loud instead of storing a falsely-exact decimal).
 fn f64_fixed_point_str(f: f64, scale: i8) -> Option<String> {
-    #[expect(clippy::as_conversions)]
-    let prec = scale.max(0) as usize;
-    #[expect(clippy::as_conversions)]
-    if f.abs() * 10f64.powi(prec as i32) >= F64_EXACT_SCALED_LIMIT {
+    let scale = scale.max(0).unsigned_abs();
+    if f.abs() * 10f64.powi(i32::from(scale)) >= F64_EXACT_SCALED_LIMIT {
         return None;
     }
+    let prec = usize::from(scale);
     Some(format!("{f:.prec$}"))
 }
 
 /// As [`decimal_to_i128`] but into `i256` for `Decimal256` columns.
 fn decimal_to_i256(v: &RivetValue, scale: i8) -> Option<arrow::datatypes::i256> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     let s = match v {
         RivetValue::Bytes(b) => std::str::from_utf8(b).ok()?.trim().to_string(),
         RivetValue::Int(i) => i.to_string(),
         RivetValue::UInt(u) => u.to_string(),
         RivetValue::Float(f) if f.is_finite() => f64_fixed_point_str(*f, scale)?,
-        _ => return None,
+        RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Float(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Array(_) => return None,
     };
     crate::types::decimal::decimal_str_to_scaled_i256(&s, scale)
 }
 
 /// Parse a decimal carried as source bytes (e.g.
 fn decimal_to_i128(v: &RivetValue, scale: i8) -> Option<i128> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     let s = match v {
         RivetValue::Bytes(b) => std::str::from_utf8(b).ok()?.trim().to_string(),
         RivetValue::Int(i) => i.to_string(),
         RivetValue::UInt(u) => u.to_string(),
         RivetValue::Float(f) if f.is_finite() => f64_fixed_point_str(*f, scale)?,
-        _ => return None,
+        RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Float(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Array(_) => return None,
     };
     crate::types::decimal::decimal_str_to_scaled_i128(&s, scale)
 }
@@ -1053,12 +1133,19 @@ pub fn iso_nanos_zone(m: &crate::types::TypeMapping) -> Option<bool> {
 
 /// The cell an `iso_timestamp_nanos` text column stores: the batch export's text of the same value, every other cell untouched.
 pub fn stamp_iso_nanos(zoned: bool, v: RivetValue) -> RivetValue {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::DateTime(d) => {
             RivetValue::Bytes(crate::types::iso_timestamp_nanos(d, zoned).into_bytes())
         }
-        v => v,
+        v @ (RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_)) => v,
     }
 }
 
@@ -1085,9 +1172,30 @@ fn render_str(v: &RivetValue) -> String {
     }
 }
 
+/// The bytes the hex digits of `text` spell, two digits of either case a byte.
+pub fn decode_hex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two hex digits of either case are one byte; anything else has no reading.
+    #[test]
+    fn hex_text_is_read_two_digits_a_byte() {
+        assert_eq!(decode_hex("00aAFf"), Some(vec![0x00, 0xaa, 0xff]));
+        assert_eq!(decode_hex(""), Some(vec![]));
+        for bad in ["a", "abc", "0g", "€€", "a\u{e9}b", "\u{e9}12"] {
+            assert_eq!(decode_hex(bad), None, "{bad}");
+        }
+    }
 
     /// A cell of a column declared text is refused by value when it is not UTF-8, and only on an engine whose batch export refuses it.
     #[test]
@@ -1484,6 +1592,19 @@ mod tests {
             decimal_to_i128(&RivetValue::Bytes(b"42".to_vec()), 0),
             Some(42)
         );
+    }
+
+    /// A finite float is read into both decimal widths; a value that is no number into neither.
+    #[test]
+    fn a_float_is_read_into_both_decimal_widths() {
+        let read = |f| {
+            let v = RivetValue::Float(f);
+            (decimal_to_i128(&v, 2), decimal_to_i256(&v, 2))
+        };
+        let wide = arrow::datatypes::i256::from_i128(150);
+        assert_eq!(read(1.5), (Some(150), Some(wide)));
+        assert_eq!(read(f64::NAN), (None, None));
+        assert_eq!(read(f64::INFINITY), (None, None));
     }
 
     #[test]

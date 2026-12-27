@@ -251,7 +251,6 @@ pub(super) fn is_upgrade_label_migration(
     if already_labelled && seeded!("schema-drift-label-migration-repeats", false, true) {
         return false;
     }
-    #[expect(clippy::wildcard_enum_match_arm)]
     match new.delivery {
         Delivery::Text(TextForm::ServerText) => {
             old.map(|c| c.data_type.clone())
@@ -262,7 +261,7 @@ pub(super) fn is_upgrade_label_migration(
             || seeded!("cdc-spatial-new-column-adopted", true, false),
             |c| c.data_type == REFUSED_SPATIAL_BASELINE,
         ),
-        _ => false,
+        Delivery::Native | Delivery::Text(_) => false,
     }
 }
 

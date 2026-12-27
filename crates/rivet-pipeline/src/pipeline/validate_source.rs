@@ -1,5 +1,6 @@
 //! **Layer: Coordinator** — `rivet validate --depth source`: the delivered values read back against counts the source server computes itself.
 
+use crate::scalar::to_u64;
 use anyhow::OrCode as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -115,7 +116,6 @@ pub(crate) fn file_counts(paths: &[PathBuf]) -> Result<std::result::Result<Count
                 )));
             }
         };
-        #[expect(clippy::as_conversions)]
         for batch in reader {
             let batch = match batch {
                 Ok(b) => b,
@@ -126,11 +126,10 @@ pub(crate) fn file_counts(paths: &[PathBuf]) -> Result<std::result::Result<Count
                     )));
                 }
             };
-            out.rows += batch.num_rows() as u64;
+            out.rows += to_u64(batch.num_rows());
             for (i, f) in batch.schema().fields().iter().enumerate() {
                 let col = batch.column(i);
-                #[expect(clippy::as_conversions)]
-                let n = (col.len() - col.null_count()) as u64;
+                let n = to_u64(col.len() - col.null_count());
                 *out.non_null.entry(f.name().clone()).or_insert(0) += n;
             }
         }

@@ -8,6 +8,7 @@ PW='Rivet_Passw0rd!'
 sql() { docker exec "$1" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$PW" -C -b -Q "$2"; }
 
 for c in "$P" "$S"; do
+  for i in $(seq 1 90); do sql "$c" "SELECT 1" >/dev/null 2>&1 && break; sleep 2; done
   n=${c#"$PROJECT"-}; n=${n%-1}
   sql "$c" "IF NOT EXISTS (SELECT 1 FROM sys.symmetric_keys WHERE name = '##MS_DatabaseMasterKey##') CREATE MASTER KEY ENCRYPTION BY PASSWORD = '$PW';
             IF NOT EXISTS (SELECT 1 FROM sys.certificates WHERE name = '${n//-/_}_cert') CREATE CERTIFICATE ${n//-/_}_cert WITH SUBJECT = '$n';"
@@ -44,8 +45,15 @@ sql "$P" "IF NOT EXISTS (SELECT 1 FROM sys.availability_groups WHERE name = 'ag1
                 FAILOVER_MODE = MANUAL, SEEDING_MODE = AUTOMATIC, SECONDARY_ROLE (ALLOW_CONNECTIONS = ALL)),
               N'mssql-ag-secondary' WITH (ENDPOINT_URL = N'tcp://mssql-ag-secondary:5022', AVAILABILITY_MODE = SYNCHRONOUS_COMMIT,
                 FAILOVER_MODE = MANUAL, SEEDING_MODE = AUTOMATIC, SECONDARY_ROLE (ALLOW_CONNECTIONS = ALL));"
-sql "$S" "IF NOT EXISTS (SELECT 1 FROM sys.availability_groups WHERE name = 'ag1')
-            BEGIN ALTER AVAILABILITY GROUP ag1 JOIN WITH (CLUSTER_TYPE = NONE); ALTER AVAILABILITY GROUP ag1 GRANT CREATE ANY DATABASE; END"
+joined=
+for i in $(seq 1 30); do
+  if said=$(sql "$S" "IF NOT EXISTS (SELECT 1 FROM sys.availability_groups WHERE name = 'ag1') ALTER AVAILABILITY GROUP ag1 JOIN WITH (CLUSTER_TYPE = NONE);
+            ALTER AVAILABILITY GROUP ag1 GRANT CREATE ANY DATABASE;" 2>&1); then
+    joined=1; break
+  fi
+  sleep 2
+done
+[ -n "$joined" ] || { echo "the secondary never joined ag1: $said" >&2; exit 1; }
 
 docker cp "$(dirname "$0")/../mssql/stand-init.sql" "$P:/tmp/stand-init.sql"
 docker exec "$P" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$PW" -C -b -d master -i /tmp/stand-init.sql

@@ -1,5 +1,8 @@
 use crate::config::SourceType;
-use crate::source::catalog::*;
+use crate::source::catalog::{
+    CapturedFacts, CapturedTable, Catalog, ColumnMark, ColumnOverrides, Filled, ReadableColumns,
+    Result, TypeMapping,
+};
 use crate::source::{BatchSink, ExportRequest, Source, TableIntrospection};
 use crate::sql::TableName;
 use crate::types::{EngineTypes, UnreadTypes};
@@ -189,13 +192,13 @@ impl ScriptedCatalog {
     /// Captured names that each find a table, with these numbers in order.
     pub fn numbers(mut self, numbers: &[Option<&str>]) -> Self {
         self.captured.found = true;
-        let found = |n: &Option<&str>| {
+        let found = |n: Option<&str>| {
             Some(crate::sql::FoundRelation {
                 schema: "s".into(),
                 number: n.map(str::to_string),
             })
         };
-        self.schemas.answer = numbers.iter().map(found).collect();
+        self.schemas.answer = numbers.iter().copied().map(found).collect();
         self
     }
 }

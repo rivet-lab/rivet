@@ -256,14 +256,15 @@ pub fn dest_for_table(
     table: &str,
 ) -> crate::config::DestinationConfig {
     let mut d = base.clone();
-    #[expect(clippy::wildcard_enum_match_arm)]
     match d.destination_type {
         crate::config::DestinationType::Local => {
             let p = d.path.take().unwrap_or_else(|| ".".into());
             d.path = Some(format!("{}/{}", p.trim_end_matches('/'), table));
         }
         crate::config::DestinationType::Stdout => {}
-        _ => {
+        crate::config::DestinationType::S3
+        | crate::config::DestinationType::Gcs
+        | crate::config::DestinationType::Azure => {
             let pfx = d.prefix.take().unwrap_or_default();
             let base = pfx.trim_end_matches('/');
             d.prefix = Some(if base.is_empty() {

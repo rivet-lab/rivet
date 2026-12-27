@@ -1223,11 +1223,10 @@ fn checkpoint_files(config: &str) -> Vec<std::path::PathBuf> {
 fn vacuum_cmd(config: &str) -> Result<()> {
     require_config_file(config)?;
     match StateStore::open(config)?.vacuum()? {
-        #[expect(clippy::as_conversions)]
         Some((before, after)) => println!(
             "state DB vacuumed: {:.1} MB -> {:.1} MB",
-            before as f64 / 1e6,
-            after as f64 / 1e6
+            crate::scalar::to_f64(before) / 1e6,
+            crate::scalar::to_f64(after) / 1e6
         ),
         None => println!(
             "state DB is PostgreSQL: nothing to do, its autovacuum reuses free space \

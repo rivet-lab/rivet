@@ -393,11 +393,10 @@ impl TargetLoader for SnowflakeLoader {
         ];
         let mut found = [false; 2];
         for ((name, what), is_table) in kinds.iter().zip(&mut found) {
-            #[expect(clippy::wildcard_enum_match_arm)]
             match crate::load::before_write(self.object_kind(name))? {
                 crate::load::ObjectKind::Absent => {}
                 crate::load::ObjectKind::Table => *is_table = true,
-                _ => {
+                crate::load::ObjectKind::View | crate::load::ObjectKind::Other => {
                     return Err(crate::load::refused(
                         crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
                         format!(
@@ -1642,7 +1641,7 @@ mod tests {
         let rows = |n: u64| format!(r#"[[{{"status":"ok"}}],[{{"ROWS_":{n}}}]]"#);
         let (two, three) = (rows(2), rows(3));
         type Case<'a> = (&'a str, i32, i32, Option<u64>, Option<&'a str>, bool);
-        let cases: [Case; 5] = [
+        let cases: [Case<'_>; 5] = [
             (&two, 0, 0, Some(2), None, true),
             (&two, 0, 0, None, None, true),
             (

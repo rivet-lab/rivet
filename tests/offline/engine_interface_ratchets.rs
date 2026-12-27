@@ -169,7 +169,7 @@ impl VisitMut for StripTests {
 }
 
 /// The items of a file as `syn::File` parses them, a top-level test-only inline `mod` skipped unparsed.
-fn parse_items_skipping_test_mods(input: syn::parse::ParseStream) -> syn::Result<syn::File> {
+fn parse_items_skipping_test_mods(input: syn::parse::ParseStream<'_>) -> syn::Result<syn::File> {
     let attrs = input.call(Attribute::parse_inner)?;
     let mut items = Vec::new();
     while !input.is_empty() {
@@ -516,7 +516,7 @@ impl<'ast> Visit<'ast> for PatHits<'_, '_> {
 }
 
 /// The `(expr, pattern, guard)` of a `matches!` body.
-fn matches_args(input: syn::parse::ParseStream) -> syn::Result<(Expr, Pat, Option<Expr>)> {
+fn matches_args(input: syn::parse::ParseStream<'_>) -> syn::Result<(Expr, Pat, Option<Expr>)> {
     let e: Expr = input.parse()?;
     input.parse::<Token![,]>()?;
     let p = Pat::parse_multi_with_leading_vert(input)?;
