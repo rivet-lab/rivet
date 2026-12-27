@@ -30,8 +30,9 @@ static IMAGE_NAMES: std::sync::LazyLock<std::sync::Arc<[String]>> =
     });
 
 pub(crate) struct MongoChangeStream {
-    session: MongoSession,
+    /// Before `session`: fields drop in order, and the session waits for its cursors.
     stream: DriverStream<ChangeStreamEvent<Document>>,
+    session: MongoSession,
     capture: Capture,
     /// The end of the oplog when the run opened.
     end: OpenBound,
@@ -2254,6 +2255,19 @@ mod stream_answer_tests {
         let end = crate::source::cdc::Position::new(serde_json::json!({"_data": "82"}));
         stream.drained = Some(end.clone());
         assert_eq!(stream.drained_frontier(), Some(end));
+    }
+
+    #[test]
+    fn a_dropped_change_stream_closes_its_cursor() {
+        let fake = FakeMongo::serving(&[1; 16], Vec::new());
+        fake.shelf.lock().unwrap().stream_cursor = 7;
+        for _ in 0..20 {
+            let mode = DrainMode::Continuous;
+            MongoChangeStream::open(&fake.url("shop"), None, None, false, mode, &[], &[], None)
+                .map(drop)
+                .expect("a stream opens on the fake server");
+        }
+        assert_eq!(fake.shelf.lock().unwrap().cursors_killed, 20);
     }
 
     /// A stream that reads on pauses before each event but the first, ends where it is told to, and ends with its cursor.

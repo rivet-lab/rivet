@@ -118,6 +118,26 @@ impl MongoSession {
     }
 }
 
+/// How long a dropped session waits for the server to close its cursors.
+const CLOSE_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl Drop for MongoSession {
+    /// Let the driver close its cursors before the runtime its tasks run on ends; every cursor must be dropped by now.
+    fn drop(&mut self) {
+        if seeded!("mongo-session-ends-before-its-cursors-close", true, false) {
+            return;
+        }
+        let closed = self.client.clone().shutdown();
+        let waited = self
+            .rt
+            .block_on(async { tokio::time::timeout(CLOSE_WITHIN, closed).await });
+        if waited.is_err() {
+            log::debug!(target: "rivet::source::mongo",
+                "mongodb: the server did not close the session within {CLOSE_WITHIN:?}");
+        }
+    }
+}
+
 /// What the driver's heartbeats told of the server: server selection reports it as text only.
 #[derive(Default)]
 enum Heartbeat {
@@ -2014,6 +2034,21 @@ mod collection_identity_tests {
             crate::error::error_code(&session.require_collection("t").expect_err("missing")),
             Some("RIVET_SOURCE_COLLECTION_NOT_FOUND")
         );
+    }
+
+    /// The driver closes an open cursor in a task of the session's runtime.
+    #[test]
+    fn a_dropped_session_closes_every_cursor_it_opened() {
+        let fake = FakeMongo::serving(&FIRST, Vec::new());
+        fake.shelf.lock().unwrap().stream_cursor = 7;
+        for _ in 0..40 {
+            let session = MongoSession::connect(&fake.url("shop"), None).expect("connect");
+            session
+                .block_on(async { session.client().database("shop").watch().await })
+                .map(drop)
+                .expect("a stream opens on the fake server");
+        }
+        assert_eq!(fake.shelf.lock().unwrap().cursors_killed, 40);
     }
 
     #[test]
