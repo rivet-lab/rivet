@@ -2,7 +2,7 @@ name: Live stack
 description: Rust toolchain, the docker stand of nightly-live started, waited for and seeded.
 inputs:
   stack:
-    description: a stack of the stand's entries (full, lean or core; each entry names its stacks in docker-compose.yaml) or none (the toolchain and the Python environment, no service).
+    description: a stack of the stand's entries (full, lean, core, replicas, engines or offline; each entry names its stacks in docker-compose.yaml) or none (the toolchain and the Python environment, no service).
     default: full
 runs:
   using: composite
@@ -28,6 +28,11 @@ runs:
         uv run --frozen python -m dev.release_oracle.stand_stacks up "$STACK"
         sudo chmod -R 0777 tests/.live-tmp
 
+    - name: Build the SQL Server availability group, which no healthcheck passes without
+      if: ${{ inputs.stack == 'replicas' }}
+      shell: bash
+      run: dev/mssql-ag/setup.sh
+
     - name: Wait for services
       if: ${{ inputs.stack != 'none' }}
       shell: bash
@@ -43,14 +48,18 @@ runs:
     - name: Seed heavy fixture (content_items)
       if: ${{ inputs.stack != 'none' }}
       shell: bash
+      env:
+        TIER: ${{ inputs.stack == 'replicas' && 'release' || 'standard' }}
       run: |
-        uv run --frozen python -m dev.pytools.seed_fixture --source postgres --tier standard --yes
+        uv run --frozen python -m dev.pytools.seed_fixture --source postgres --tier "$TIER" --yes
         PGPASSWORD=rivet psql -h localhost -U rivet -d rivet -c ANALYZE
 
     - name: Independent row-hash oracle deps
       if: ${{ inputs.stack != 'none' }}
       shell: bash
-      run: python3 -m pip install --break-system-packages xxhash
+      env:
+        PIP_BREAK_SYSTEM_PACKAGES: "1"
+      run: python3 -m pip install xxhash
 
     - name: Python environment
       shell: bash

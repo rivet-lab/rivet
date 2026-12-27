@@ -4,6 +4,10 @@
       "strategy": "full",
       "verdict": "ACCEPTABLE"
     },
+    "events": {
+      "strategy": "full",
+      "verdict": "DEGRADED"
+    },
     "orders": {
       "strategy": "full",
       "verdict": "DEGRADED"
@@ -70,6 +74,10 @@
       "strategy": "keyset",
       "verdict": "ACCEPTABLE"
     },
+    "planning_probe": {
+      "strategy": "full",
+      "verdict": "ACCEPTABLE"
+    },
     "ref_id_history": {
       "strategy": "range",
       "verdict": "ACCEPTABLE"
@@ -84,6 +92,10 @@
     },
     "sparse_key": {
       "strategy": "keyset",
+      "verdict": "ACCEPTABLE"
+    },
+    "type_matrix": {
+      "strategy": "full",
       "verdict": "ACCEPTABLE"
     },
     "unindexed_id": {
@@ -259,6 +271,10 @@
       "verdict": "ACCEPTABLE"
     },
     "RIVET_TYPE_MATRIX": {
+      "strategy": "full",
+      "verdict": "ACCEPTABLE"
+    },
+    "RIVET_TYPE_MATRIX_1": {
       "strategy": "full",
       "verdict": "ACCEPTABLE"
     },

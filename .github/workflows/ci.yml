@@ -283,6 +283,7 @@ jobs:
         run: |
           uv run --frozen python -m dev.release_oracle.value_diff
           uv run --frozen python -m dev.release_oracle.rig_oracle
+          uv run --frozen python -m dev.release_oracle.parquet_content
       - name: The type matrix graders self-test with pymongo, none skipped
         run: |
           set -o pipefail
