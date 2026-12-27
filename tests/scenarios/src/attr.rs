@@ -2212,6 +2212,35 @@ define_scenarios! {
             stem: "stand_pool_split_keyset_recovers_a_crash",
         }),
     };
+    SplitRunWithParallelUnitsResumedAndLoaded => {
+        matrix: PoolSplit,
+        id: "split_parallel_units_crash_resume_load",
+        what: "`apply --pool 2 --split` whose units each run `parallel: 2`, range and keyset: a unit fails, `rivet load` then serves none of the table, and `--resume` and a load bring ClickHouse every row once",
+        codes: &[],
+        needs: &[Capability::RangeSplit],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_apply_pool_stops.rs", body: "a_split_run_with_parallel_units_is_resumed_and_loaded_whole", stem: "a_split_run_with_parallel_units_is_resumed_and_loaded_whole" }),
+    };
+    WholeApplyKilledIsFinished => {
+        matrix: PoolSplit,
+        id: "whole_apply_killed",
+        what: "the whole `rivet apply` of three exports killed by SIGKILL between a part and its manifest, by waves, under `--pool` and under `--pool --split` (not on MongoDB, which cannot split): the same command, with `--resume` and without it, delivers every table once",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_apply_pool_stops.rs", body: "a_whole_apply_killed_is_finished_by_the_same_command", stem: "a_whole_apply_killed_is_finished_by_the_same_command" }),
+    };
+    PlanWhoseApplyDiedIsAppliedAgain => {
+        matrix: PoolSplit,
+        id: "plan_whose_apply_died_applied_again",
+        what: "`rivet apply <plan>` that died after its first part: the same plan applied again delivers every row once, and a third apply names the run that applied it and writes nothing",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_apply_pool_stops.rs", body: "a_plan_whose_apply_died_is_applied_again", stem: "a_plan_whose_apply_died_is_applied_again" }),
+    };
+    PooledLoadOfSeveralTables => {
+        matrix: PoolSplit,
+        id: "pooled_load_of_several_tables",
+        what: "`rivet load --pool 3` of three tables into ClickHouse, one missing a staged part: that one fails alone and is not served, the other two hold their source, and after a new export the same command serves all three",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_apply_pool_stops.rs", body: "a_pooled_load_of_several_tables_serves_each_or_fails_it_alone", stem: "a_pooled_load_of_several_tables_serves_each_or_fails_it_alone" }),
+    };
     ReconstructSurvivesAdjacentCrashes => {
         matrix: PoolSplit,
         id: "reconstruct_survives_adjacent_crashes",
