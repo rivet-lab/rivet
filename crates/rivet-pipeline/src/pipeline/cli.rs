@@ -400,9 +400,7 @@ fn reset_family(
         state.reset_all(batch, source)?;
         cleared += batch.len();
     }
-    if cleared > 0 {
-        crate::test_hook::maybe_panic_at("state_reset_after_partitions");
-    }
+    crate::test_hook::maybe_panic_at("state_reset_after_partitions");
     state.reset(export, source)
 }
 
