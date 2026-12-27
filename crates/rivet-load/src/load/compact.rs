@@ -278,9 +278,7 @@ fn record_compaction(
         mode: "compact".to_string(),
         source_run_ids: Vec::new(),
         source_ident: String::new(),
-        rows_loaded: report
-            .as_ref()
-            .map_or(0, |r| to_i64(r.changes_rows)),
+        rows_loaded: report.as_ref().map_or(0, |r| to_i64(r.changes_rows)),
         status: match report {
             Ok(_) => crate::state::LoadStatus::Success.as_str().to_string(),
             Err(e) => ledger_status(e).to_string(),
