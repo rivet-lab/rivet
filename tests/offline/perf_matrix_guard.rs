@@ -133,3 +133,20 @@ fn perf_matrix_has_no_gap() {
          never measured. Measure the baseline."
     );
 }
+
+/// The generated rows of the ledger are the rendering of the committed measurements.
+#[test]
+fn the_generated_perf_rows_are_the_measurements_rendered() {
+    let out = std::process::Command::new("python3")
+        .args(["-m", "dev.release_oracle.perf_bounds", "check"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap_or_else(|e| panic!("run python3: {e}; it is a prerequisite, not a reason to skip"));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "docs/perf-matrix.yaml drifted from docs/bench/perf-releases.json:\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
