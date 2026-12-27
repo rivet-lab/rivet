@@ -22,18 +22,17 @@ fn number(e: &(dyn std::error::Error + 'static)) -> Option<u32> {
 /// Lift the driver's error into a coded anyhow one that keeps what it means.
 pub(crate) trait Ms<T> {
     /// The value, or the driver's error as a failed query.
-    fn ms(self) -> Result<T>
-    where
-        Self: Sized,
-    {
-        self.ms_as(&codes::SOURCE_QUERY_FAILED)
-    }
+    fn ms(self) -> Result<T>;
 
     /// The value, or the driver's error under `code`.
     fn ms_as(self, code: &'static Code) -> Result<T>;
 }
 
 impl<T> Ms<T> for std::result::Result<T, tiberius::error::Error> {
+    fn ms(self) -> Result<T> {
+        self.ms_as(&codes::SOURCE_QUERY_FAILED)
+    }
+
     fn ms_as(self, code: &'static Code) -> Result<T> {
         self.map_err(|e| anyhow::Error::met(code, &MSSQL, e))
     }

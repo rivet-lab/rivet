@@ -27,18 +27,17 @@ pub static POSTGRES: Driver = Driver {
 /// Lift the driver's error into a coded anyhow one that keeps what it means.
 pub trait Pg<T> {
     /// The value, or the driver's error as a failed query.
-    fn pg(self) -> Result<T>
-    where
-        Self: Sized,
-    {
-        self.pg_as(&codes::SOURCE_QUERY_FAILED)
-    }
+    fn pg(self) -> Result<T>;
 
     /// The value, or the driver's error under `code`.
     fn pg_as(self, code: &'static Code) -> Result<T>;
 }
 
 impl<T> Pg<T> for std::result::Result<T, postgres::Error> {
+    fn pg(self) -> Result<T> {
+        self.pg_as(&codes::SOURCE_QUERY_FAILED)
+    }
+
     fn pg_as(self, code: &'static Code) -> Result<T> {
         self.map_err(|e| anyhow::Error::met(code, &POSTGRES, e))
     }

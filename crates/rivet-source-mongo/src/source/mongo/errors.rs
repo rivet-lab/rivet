@@ -21,18 +21,17 @@ pub(crate) static MONGO: Driver = Driver {
 /// Lift the driver's error into a coded anyhow one that keeps what it means.
 pub(crate) trait Mongo<T> {
     /// The value, or the driver's error as a failed query.
-    fn mongo(self) -> Result<T>
-    where
-        Self: Sized,
-    {
-        self.mongo_as(&codes::SOURCE_QUERY_FAILED)
-    }
+    fn mongo(self) -> Result<T>;
 
     /// The value, or the driver's error under `code`.
     fn mongo_as(self, code: &'static Code) -> Result<T>;
 }
 
 impl<T> Mongo<T> for std::result::Result<T, mongodb::error::Error> {
+    fn mongo(self) -> Result<T> {
+        self.mongo_as(&codes::SOURCE_QUERY_FAILED)
+    }
+
     fn mongo_as(self, code: &'static Code) -> Result<T> {
         self.map_err(|e| anyhow::Error::met(code, &MONGO, e))
     }

@@ -18,18 +18,17 @@ pub(crate) static MYSQL: Driver = Driver {
 /// Lift the driver's error into a coded anyhow one that keeps what it means.
 pub(crate) trait My<T> {
     /// The value, or the driver's error as a failed query.
-    fn my(self) -> Result<T>
-    where
-        Self: Sized,
-    {
-        self.my_as(&codes::SOURCE_QUERY_FAILED)
-    }
+    fn my(self) -> Result<T>;
 
     /// The value, or the driver's error under `code`.
     fn my_as(self, code: &'static Code) -> Result<T>;
 }
 
 impl<T> My<T> for std::result::Result<T, mysql::Error> {
+    fn my(self) -> Result<T> {
+        self.my_as(&codes::SOURCE_QUERY_FAILED)
+    }
+
     fn my_as(self, code: &'static Code) -> Result<T> {
         self.map_err(|e| anyhow::Error::met(code, &MYSQL, e))
     }
