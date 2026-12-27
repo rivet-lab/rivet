@@ -170,6 +170,7 @@ mod tests {
             note: None,
             cast_sql: None,
             fill: None,
+            read_from: None,
         };
         for (t, want) in [
             (BqType::Date, true),

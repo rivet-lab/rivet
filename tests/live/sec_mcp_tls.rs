@@ -60,7 +60,7 @@
 //! they cannot be made reliably-RED until the production seam above exists; the
 //! fix wave converts them into true assertions on the shared TLS-aware builder.
 
-use crate::common::need::{Mysql, Postgres, needs};
+use crate::common::need::{Mysql, PgBouncer, Postgres, needs};
 use crate::common::*;
 
 use std::io::{BufRead, BufReader, Write};
@@ -79,10 +79,15 @@ struct McpProc {
 
 impl McpProc {
     fn start(extra_args: &[&str]) -> Self {
+        Self::start_with(extra_args, &[])
+    }
+
+    fn start_with(extra_args: &[&str], envs: &[(&str, &str)]) -> Self {
         let mut args = vec!["--stdio"];
         args.extend_from_slice(extra_args);
         let mut child = Command::new(RIVET_MCP_BIN)
             .args(&args)
+            .envs(envs.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -258,4 +263,28 @@ fn mcp_mysql_tools_answer_with_the_servers_rows() {
     let (processes, stats) = (ask("mysql_processlist"), ask("mysql_table_stats"));
     assert!(processes.contains("SHOW PROCESSLIST ("), "{processes}");
     assert!(stats.contains("InnoDB"), "{stats}");
+    let metrics = ask("mysql_key_metrics");
+    for name in ["Innodb_log_waits", "Threads_connected", "Aborted_connects"] {
+        assert!(metrics.contains(name), "{name}: {metrics}");
+    }
+}
+
+/// Both pgBouncer tools answer with the rows of its admin console.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mcp_pgbouncer_tools_answer_with_the_consoles_rows() {
+    let url = needs::<PgBouncer>().url();
+    let console = format!("{}pgbouncer", url.trim_end_matches("rivet"));
+    for (tool, column) in [
+        ("pgbouncer_pools", "cl_waiting"),
+        ("pgbouncer_stats", "total_xact_count"),
+    ] {
+        let mut proc = McpProc::start_with(&[], &[("PGBOUNCER_ADMIN_URL", &console)]);
+        let answer = full_payload(&call_tool(&mut proc, tool));
+        proc.close();
+        assert!(
+            answer.contains(column) && answer.contains("pgbouncer"),
+            "{answer}"
+        );
+    }
 }

@@ -35,6 +35,11 @@ pub mod load {
             closing_status, ledger_load_id, ledger_status, ownership_of,
         };
     }
+    pub mod renamed {
+        pub use crate::load::renamed::{
+            HeldColumn, PartGroup, RenameControl, Renames, name_taken_over,
+        };
+    }
     pub mod orchestrate {
         pub use crate::load::orchestrate::{
             IncrementalReport, LedgerSignal, LegLedger, LoadArgs, LoadCtx, LoadInputs, LoadJob,

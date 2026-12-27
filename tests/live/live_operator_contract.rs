@@ -9,6 +9,7 @@
 
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_cdc_schema_drift::accepts_what_no_log_tells;
 use rivet::config::SourceType;
 
 const ROWS: i64 = 40;
@@ -2738,6 +2739,7 @@ impl Drop for PgCdcTable {
 
 const PLAN_UNREADABLE: Refused = Refused::by_code("RIVET_PLAN_SOURCE_UNREADABLE", 1);
 const TABLE_NOT_FOUND: Refused = Refused::by_code("RIVET_SOURCE_TABLE_NOT_FOUND", 1);
+const COLLECTION_NOT_FOUND: Refused = Refused::by_code("RIVET_SOURCE_COLLECTION_NOT_FOUND", 1);
 
 /// RESULTS 10: `plan` over a table that does not exist is refused as `RIVET_SOURCE_TABLE_NOT_FOUND` by the planning `run` executes, and seals no artifact.
 fn plan_on_a_missing_table(engine: SqlEngine) {
@@ -4554,7 +4556,10 @@ fn plan_refuses_a_table_that_does_not_exist(kind: SourceType) {
         }
         LiveSource::Mongo => {
             let (url, _m, _guard) = mongo_db("oc_plan", 1);
-            plan_refused_and_unsealed(Rig::mongo_batch("absent").source_url(&url), PLAN_UNREADABLE);
+            plan_refused_and_unsealed(
+                Rig::mongo_batch("absent").source_url(&url),
+                COLLECTION_NOT_FOUND,
+            );
         }
     }
 }
@@ -4806,7 +4811,11 @@ fn moves_the_files_only<'a>(still: Refused<'a>) -> Remedy<'a> {
 }
 
 /// `b` dropped and `c` added between a write and the run that reads it: refused by code on every run, and adding `b` back delivers each value under the name it was written by.
-fn a_replaced_column_is_refused_until_put_back(mut s: CdcScenario, exec: impl Fn(&str)) {
+fn a_replaced_column_is_refused_until_put_back(
+    mut s: CdcScenario,
+    exec: impl Fn(&str),
+    taken: &dyn Fn(&mut Rig),
+) {
     let pair = |id: &str, cell: &str| (id.to_string(), cell.to_string());
     let t = s.table.clone();
     s.rig.run_ok();
@@ -4825,7 +4834,10 @@ fn a_replaced_column_is_refused_until_put_back(mut s: CdcScenario, exec: impl Fn
             Remedy::new(
                 "add `b` back to the table with the type it had",
                 Then::DeliversTheSource,
-                |_| exec(&format!("ALTER TABLE {t} ADD COLUMN b VARCHAR(16)")),
+                |r| {
+                    exec(&format!("ALTER TABLE {t} ADD COLUMN b VARCHAR(16)"));
+                    taken(r);
+                },
             ),
         ],
     );
@@ -4858,10 +4870,12 @@ fn a_cdc_column_replaced_after_the_write_never_takes_its_value(kind: SourceType)
                     .and_then(|mut c| c.batch_execute(q))
                     .expect(q)
             },
+            &accepts_what_no_log_tells,
         ),
         LiveSource::Sql(SqlEngine::Mysql) => a_replaced_column_is_refused_until_put_back(
             CdcScenario::mysql_with("oc_repl", COLS, |r, _| r),
             |q| mysql::prelude::Queryable::query_drop(&mut cdc_conn(), q).expect(q),
+            &|_| {},
         ),
         LiveSource::Sql(SqlEngine::Mssql) => {
             let mut s = CdcScenario::mssql("oc_repl", COLS);

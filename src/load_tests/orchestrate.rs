@@ -289,6 +289,7 @@ mod load_ledger_tests {
             store: crate::destination::gcs::GcsStore::open_fs(&dir.path().display().to_string())
                 .expect("a filesystem-backed store"),
             journal: Default::default(),
+            view_order: None,
         }
     }
 
@@ -568,6 +569,7 @@ mod load_ledger_tests {
                     note: None,
                     cast_sql: None,
                     fill: None,
+                    read_from: None,
                 }];
                 let m = live_only_decisions::success_manifest("r-d", "part-0.parquet");
                 live_only_decisions::write_at(
@@ -638,6 +640,7 @@ mod load_ledger_tests {
             note: None,
             cast_sql: None,
             fill: None,
+            read_from: None,
         };
         let one = || Some(vec![Some(1)]);
         let cases: [(&str, bool, Vec<u8>, bool); 6] = [
@@ -1901,6 +1904,7 @@ mod load_ledger_tests {
                                 expected_delta: None,
                                 ownership: inputs.ownership,
                                 outranks_held: false,
+                                renames: &Default::default(),
                             },
                             "id",
                             false,
@@ -1921,6 +1925,7 @@ mod load_ledger_tests {
                                     .then_some(inputs.integrity.file_rows),
                                 ownership: inputs.ownership,
                                 outranks_held: false,
+                                renames: &Default::default(),
                             },
                             crate::config::SourceType::Mysql,
                             false,
@@ -4093,6 +4098,7 @@ mod live_only_decisions {
             expected_delta: None,
             ownership: load::Ownership::Foreign,
             outranks_held: false,
+            renames: &Default::default(),
         };
         let seen = std::cell::RefCell::new(Vec::new());
         let asked_as = std::cell::RefCell::new(Vec::new());
@@ -5061,6 +5067,7 @@ mod live_only_decisions {
             specs: Vec::new(),
             cleanable: Vec::new(),
             ownership: load::Ownership::Own,
+            renames: Default::default(),
         };
 
         let appended = load::CdcLoadReport {
@@ -5331,10 +5338,15 @@ mod filled_columns_tests {
         let mut plan = crate::load_tests::test_plan(LoadMode::Cdc, "gs://b/p/");
         plan.specs = crate::load_tests::driver::spec_ok();
         let runs = [said("id", "7"), said("gone", "1")];
-        let err = filled_specs(&plan, &runs).unwrap_err();
+        let none = Default::default();
+        let err = filled_specs(&plan, &runs, &none).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED", 5);
         assert!(format!("{err:#}").contains("column(s) id were"), "{err:#}");
-        assert!(filled_specs(&plan, &runs[1..]).unwrap()[0].fill.is_none());
+        assert!(
+            filled_specs(&plan, &runs[1..], &none).unwrap()[0]
+                .fill
+                .is_none()
+        );
         plan.load.target = LoadTarget::Clickhouse {
             url: "http://127.0.0.1:1".into(),
             database: "d".into(),
@@ -5344,7 +5356,7 @@ mod filled_columns_tests {
             ca_file: None,
             allow_plaintext: false,
         };
-        let specs = filled_specs(&plan, &runs).unwrap();
+        let specs = filled_specs(&plan, &runs, &none).unwrap();
         assert_eq!(specs[0].fill, Some(FillValue::Text("7".into())));
     }
 }
