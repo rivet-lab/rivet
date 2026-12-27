@@ -3,6 +3,7 @@
 mod added_columns;
 mod arrow_convert;
 pub(crate) mod cdc;
+mod cell_fix;
 mod column_charset;
 mod column_grants;
 mod dial;
@@ -19,11 +20,13 @@ pub(crate) mod fake_server;
 mod folded_name;
 mod harmless_ddl;
 mod proxy;
+mod retyped;
 pub(crate) mod server_stats;
 mod statement;
 #[cfg(test)]
 mod statement_truth;
 mod table_map_labels;
+mod wire;
 
 use std::sync::Arc;
 

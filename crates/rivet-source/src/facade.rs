@@ -57,9 +57,6 @@ pub mod source {
                 table_matches,
             };
         }
-        pub mod mysql_retype {
-            pub use crate::source::cdc::mysql_retype::{LOCAL_ZONE, Retyped, retyped};
-        }
         pub mod partition_guard {
             pub use crate::source::cdc::partition_guard::{
                 GuardUnit, MovedIn, PartitionGuard, split_move,
@@ -75,8 +72,8 @@ pub mod source {
         }
         pub mod value {
             pub use crate::source::cdc::value::{
-                CellRefusal, CellRules, MysqlCellFix, RivetValue, WireLabels, ZERO_DATE,
-                build_column, cells_checksum, is_buildable, iso_nanos_zone, mysql_cell_fix,
+                CellFix, CellRefusal, CellRules, FixOf, FixRefusal, RivetValue, WireLabels,
+                build_column, cells_checksum, is_buildable, is_text, iso_nanos_zone,
                 prints_stamp_text, stamp_iso_nanos, stamp_text, utf8_cell,
             };
         }
@@ -135,10 +132,7 @@ pub mod source {
         }
     }
     pub mod mysql_wire {
-        pub use crate::source::mysql_wire::{
-            flag_bool, is_spatial_native, time_outside_day, wkb_hex_of_internal, zero_date_counts,
-            zero_date_warning,
-        };
+        pub use crate::source::mysql_wire::{flag_bool, zero_date_counts, zero_date_warning};
     }
     pub mod partition_bucket {
         pub use crate::source::partition_bucket::{bucket_of, range_index};

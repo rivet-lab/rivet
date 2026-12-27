@@ -10998,7 +10998,7 @@ define_scenarios! {
         codes: &[],
         oracle: "independent",
         body: Body::External(External {
-            file: "crates/rivet-source/src/source/cdc/value.rs",
+            file: "crates/rivet-source-mysql/src/mysql/cell_fix.rs",
             test: "a_bit64_value_with_the_top_bit_builds_in_an_unsigned_column",
         }),
     };

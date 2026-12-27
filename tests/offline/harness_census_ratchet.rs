@@ -102,7 +102,8 @@ const HAND_CELL_CEILING: u64 = 140; // ratchet-pin: harness-hand-cells (review 2
 // 1276 -> 1275 (2026-12-24): the PostgreSQL baseline text-check test went with the check.
 // 1275 -> 1270 (2026-12-25): the source conformance cells call one body through generated cells.
 // 1270 -> 1269 (2026-12-25): the CDC sweep script is deleted.
-const ENGINE_NAMED_FN_CEILING: u64 = 1269; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
+// 1269 -> 1268 (2026-12-27): the MySQL cell tests moved into the MySQL crate.
+const ENGINE_NAMED_FN_CEILING: u64 = 1268; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
 
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {

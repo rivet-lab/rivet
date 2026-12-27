@@ -2,7 +2,7 @@
 
 use crate::mysql::arrow_convert;
 use crate::mysql::arrow_convert::BATCH_SRID_REMEDY;
-use crate::source::mysql_wire::{is_spatial_native, wkb_hex_of_internal};
+use crate::mysql::wire::{is_spatial_native, wkb_hex_of_internal};
 
 const POINT_1_2: &str = "0101000000000000000000f03f0000000000000040";
 
