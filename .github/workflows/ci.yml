@@ -455,6 +455,9 @@ jobs:
           cargo nextest run --archive-file "$RUNNER_TEMP/check-run.tar.zst" \
             --extract-to "$GITHUB_WORKSPACE" --extract-overwrite --run-ignored only --no-fail-fast \
             -E 'binary(live_suite) and test(=property_check_equals_run::the_live_matrix_agrees)'
+      - name: A plain export of 1 and of 20 tables asks the source no more than its ceiling
+        if: ${{ !cancelled() }}
+        run: uv run --frozen python -m dev.release_oracle.source_requests "${{ matrix.engine }}" target/debug/rivet
       - name: Memory and service logs
         if: failure()
         run: |

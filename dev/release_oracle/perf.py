@@ -716,14 +716,61 @@ def _cdc_changes(engine: str, url: str, lo: int) -> None:
                        f"db.orc_cdc_probe.deleteMany({{_id: {{$gte: {lo}, $lte: {hi}}}, amount: {{$mod: [17, 0]}}}});"))
 
 
-class _CountingProxy:
-    """A loopback TCP forwarder to `target` that counts the connections it accepts."""
+class _Turns:
+    """Counts requests on any protocol: client bytes that follow the server's are one."""
 
-    def __init__(self, target: tuple[str, int]) -> None:
+    def __init__(self) -> None:
+        self.asking = False
+
+    def client(self, data: bytes) -> int:
+        """The requests `data` begins."""
+        begun = not self.asking
+        self.asking = True
+        return int(begun)
+
+    def server(self) -> None:
+        """The server answered."""
+        self.asking = False
+
+
+class _PgRequests:
+    """Counts requests on an unencrypted PostgreSQL connection by its own messages, whose number does not depend on timing."""
+
+    def __init__(self) -> None:
+        self.rest, self.started, self.last = b"", False, b""
+
+    def client(self, data: bytes) -> int:
+        """The startup packets and the Query, Sync and password messages that `data` completes; a Sync after a Close is not one, the client does not wait for it."""
+        self.rest += data
+        asked = 0
+        while len(self.rest) >= (head := 5 if self.started else 4):
+            size = int.from_bytes(self.rest[head - 4:head], "big") + head - 4
+            if len(self.rest) < size:
+                break
+            message, self.rest = self.rest[:size], self.rest[size:]
+            if self.started:
+                asked += message[:1] in (b"Q", b"p") or message[:1] == b"S" and self.last != b"C"
+                self.last = message[:1]
+            else:
+                asked += 1
+                self.started = message[4:8] == b"\x00\x03\x00\x00"
+        return asked
+
+    def server(self) -> None:
+        """The server's bytes do not matter here."""
+
+
+class _CountingProxy:
+    """A loopback TCP forwarder to `target` that counts the connections it accepts and the requests they send."""
+
+    def __init__(self, target: tuple[str, int], counter: type[_Turns] | type[_PgRequests] = _Turns) -> None:
         import socket
         import threading
 
+        self._counter = counter
         self.accepted = 0
+        self.requests = 0
+        self._lock = threading.Lock()
         self._target = target
         self._srv = socket.create_server(("127.0.0.1", 0))
         self.port = self._srv.getsockname()[1]
@@ -745,16 +792,23 @@ class _CountingProxy:
             except OSError:
                 down.close()
                 continue
-            for a, b in ((down, up), (up, down)):
-                threading.Thread(target=self._pipe, args=(a, b), daemon=True).start()
+            for sock in (down, up):
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            counter = self._counter()
+            for a, b, client in ((down, up, True), (up, down, False)):
+                threading.Thread(target=self._pipe, args=(a, b, client, counter), daemon=True).start()
 
-    @staticmethod
-    def _pipe(a, b) -> None:
-        """Copy `a` to `b`; when either side ends, end both."""
+    def _pipe(self, a, b, client: bool, counter) -> None:
+        """Copy `a` to `b`; `counter` reads the requests out of the client's bytes; when either side ends, end both."""
         import socket
 
         try:
             while data := a.recv(65536):
+                if client:
+                    with self._lock:
+                        self.requests += counter.client(data)
+                else:
+                    counter.server()
                 b.sendall(data)
         except OSError:
             pass
