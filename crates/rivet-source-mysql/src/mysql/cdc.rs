@@ -6572,7 +6572,7 @@ mod refusal_text_tests {
         let want = Some("RIVET_SOURCE_CDC_PREREQUISITE".to_string());
         for ask in [
             refuse_compressed_binlog,
-            MysqlChangeStream::refuse_nameless_binlog,
+            crate::mysql::cdc_server::refuse_nameless_binlog,
         ] {
             assert_eq!(code(ask(&mut dial(&bad))), want);
             ask(&mut dial(&good)).unwrap();
