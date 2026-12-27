@@ -838,6 +838,17 @@ mod tests {
         }
     }
 
+    /// The version is the number the server states, and one it states no number for is taken as the oldest.
+    #[test]
+    fn the_version_is_the_number_the_server_states() {
+        use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+        for (stated, version) in [("160004", 160_004), ("120022", 120_022), ("devel", 0)] {
+            let (url, _queries) = answering_server(Answer::Rows(1, vec![vec![Some(stated)]]));
+            let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+            assert_eq!(server_version_num(&mut client).unwrap(), version);
+        }
+    }
+
     /// Members in any order, and members nobody captures, leave nothing short.
     #[test]
     fn a_wider_publication_in_any_order_is_enough() {
