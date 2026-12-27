@@ -180,7 +180,7 @@ fn keyed_by(column: &str) -> String {
 /// Whether the stored baseline of the rig's export records `v` with the given Arrow type.
 fn stored_v_is(rig: &Rig, arrow: &str) -> bool {
     rig.state_count(&format!(
-        "SELECT COUNT(*) FROM export_schema WHERE export_name = '{{export}}' \
+        "SELECT COUNT(*) FROM export_schema WHERE export_name LIKE '{{export}}#streamed %' \
          AND columns_json LIKE '%{{\"name\":\"v\",\"type\":\"{arrow}\"%'"
     )) > 0
 }
@@ -489,26 +489,23 @@ fn pg_cdc_upgrade_baseline_takes_server_text_silently_and_still_refuses_a_new_co
     rig.run_ok(); // creates the slot
     let db = rig.config_path().parent().unwrap().join(".rivet_state.db");
     let state = rusqlite::Connection::open(&db).unwrap();
+    let streamed = format!("{}#streamed %", rig.export_name());
     let baseline = || -> String {
         state
             .query_row(
-                "SELECT columns_json FROM export_schema WHERE export_name = ?1",
-                [rig.export_name()],
+                "SELECT columns_json FROM export_schema WHERE export_name LIKE ?1",
+                [&streamed],
                 |r| r.get(0),
             )
             .unwrap()
     };
-    state
+    let put = state
         .execute(
-            "UPDATE export_schema SET columns_json = ?1 WHERE export_name = ?2",
-            [BASELINE_0_30_0, rig.export_name()],
+            "UPDATE export_schema SET columns_json = ?1, export_name = ?2 WHERE export_name LIKE ?3",
+            [BASELINE_0_30_0, rig.export_name(), &streamed],
         )
         .unwrap();
-    assert_eq!(
-        baseline(),
-        BASELINE_0_30_0,
-        "the 0.30.0 baseline is in place"
-    );
+    assert_eq!(put, 1, "the 0.30.0 baseline is in place");
 
     c.batch_execute(&format!(
         "INSERT INTO {tbl} VALUES (1, 1.50, ARRAY['2024-01-01'::date], ARRAY[1.5::numeric])"

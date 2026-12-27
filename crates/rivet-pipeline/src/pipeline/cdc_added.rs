@@ -106,7 +106,7 @@ impl Asked<'_> {
         settled.refuse_unlogged(&export.name, table)?;
         let columns = &settled.columns;
         let policy = export.on_schema_drift;
-        check_from_cdc_mappings(state, &at.streamed, mappings, columns, policy, held)?;
+        check_from_cdc_mappings(state, at.told(), mappings, columns, policy, held)?;
         for (from, to) in &settled.renamed {
             log::info!(
                 "cdc: export '{}': column `{from}` of table `{table}` is now `{to}`; the manifest \
@@ -359,6 +359,11 @@ impl Records {
             leg,
         }
     }
+
+    /// The key of the stream's record and the name a message gives the stream.
+    fn told(&self) -> (&str, &str) {
+        (&self.streamed, &self.by_name)
+    }
 }
 
 /// Keep `marks`, read before the baseline `at` its keys, for the first run of the stream after it; what is kept already is not written again.
@@ -494,7 +499,7 @@ impl Ahead {
             SchemaDriftPolicy::Warn | SchemaDriftPolicy::Continue => Ok(()),
             SchemaDriftPolicy::Fail => check_from_cdc_mappings(
                 state,
-                &self.at.streamed,
+                self.at.told(),
                 &self.mappings,
                 columns,
                 policy,
@@ -762,7 +767,10 @@ mod tests {
             let mut export = config.exports[0].clone();
             export.on_schema_drift = policy;
             match ahead.refuse(&export, &state) {
-                Err(e) if refused => crate::error::assert_coded(&e, "RIVET_RUN_SCHEMA_DRIFT", 4),
+                Err(e) if refused => {
+                    crate::error::assert_coded(&e, "RIVET_RUN_SCHEMA_DRIFT", 4);
+                    assert!(format!("{e:#}").contains("for export 'e':"), "{e:#}");
+                }
                 said => assert!(said.is_ok() && !refused, "{now:?} {policy:?}"),
             }
         }

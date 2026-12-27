@@ -562,8 +562,13 @@ fn a_spatial_column_added_to_a_cdc_stream_is_drift_under_fail() {
     let said = rig.run_expect_fail();
     assert!(said.contains("added: g"), "{said}");
     assert_eq!(rig.run().status.code(), Some(4), "{said}");
-    let recorded = "SELECT COUNT(*) FROM export_schema WHERE export_name = '{export}' AND columns_json LIKE '%\"name\":\"g\"%'";
-    assert_eq!(rig.state_count(recorded), 0, "the baseline did not adopt g");
+    let recorded = |column: &str| {
+        rig.state_count(&format!(
+            "SELECT COUNT(*) FROM export_schema WHERE export_name LIKE '{{export}}#streamed %' AND columns_json LIKE '%\"name\":\"{column}\"%'"
+        ))
+    };
+    assert_eq!(recorded("v"), 1, "the first run recorded the baseline");
+    assert_eq!(recorded("g"), 0, "the baseline did not adopt g");
 }
 
 /// Under `warn` the same added column is reported and delivered as the server's WKB hex.
