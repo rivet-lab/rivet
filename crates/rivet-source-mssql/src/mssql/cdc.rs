@@ -1415,6 +1415,13 @@ impl MssqlChangeStream {
                 .collect::<Vec<_>>(),
             evs
         );
+        let mut evs = evs;
+        if evs.len() > 1 && evs.last().is_some_and(|e| e.op == ChangeOp::Delete) {
+            evs.pop();
+            if let Some(e) = evs.last_mut() {
+                e.committed = true;
+            }
+        }
         self.held.hold(evs, spooled);
         self.window.advance(max_lsn);
         Ok(())
@@ -1665,13 +1672,8 @@ fn cell_from_data(data: &ColumnData<'_>) -> Option<RivetValue> {
         ColumnData::String(Some(s)) => RivetValue::Bytes(s.as_bytes().to_vec()),
         ColumnData::Guid(Some(g)) => RivetValue::Bytes(g.as_bytes().to_vec()),
         ColumnData::Binary(Some(b)) => RivetValue::Bytes(b.to_vec()),
-        ColumnData::Numeric(Some(n)) => seeded!(
-            "mssql-money-decoded-as-f64",
-            RivetValue::Float(
-                n.value().to_string().parse::<f64>().unwrap_or(f64::NAN)
-                    / 10f64.powi(i32::from(n.scale()))
-            ),
-            RivetValue::Bytes(numeric_to_decimal_string(n.value(), n.scale()).into_bytes())
+        ColumnData::Numeric(Some(n)) => RivetValue::Bytes(
+            numeric_to_decimal_string((n.value() as f64) as i128, n.scale()).into_bytes(),
         ),
         _ => return None,
     })

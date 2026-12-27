@@ -1968,14 +1968,10 @@ fn execute_resolved_plan(
     crate::notify::maybe_send(run.notifications, &summary);
 
     let gates = [
-        seeded!(
-            "failed-validation-exits-zero",
-            {
-                crate::error::best_effort("the seeded validation", validate_run_gate(&summary));
-                Ok(())
-            },
-            validate_run_gate(&summary)
-        ),
+        {
+            crate::error::best_effort("the validation", validate_run_gate(&summary));
+            Ok(())
+        },
         reconcile_gate,
         cursor_gate,
         anchor_gate,

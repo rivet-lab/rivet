@@ -377,7 +377,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
             PRIMARY KEY (export_name, prefix)
         );
         INSERT INTO export_state (export_name, prefix, last_cursor_value, last_run_at, resume_run_id, cursor_column)
-            SELECT export_name, '', last_cursor_value, last_run_at, resume_run_id, cursor_column FROM export_state_v29;
+            SELECT export_name, '', NULL, last_run_at, resume_run_id, cursor_column FROM export_state_v29;
         DROP TABLE export_state_v29;",
     ),
     (
@@ -847,7 +847,8 @@ const PG_MIGRATIONS: &[(i64, &str)] = &[
         30,
         "ALTER TABLE export_state ADD COLUMN IF NOT EXISTS prefix TEXT NOT NULL DEFAULT '';
          ALTER TABLE export_state DROP CONSTRAINT IF EXISTS export_state_pkey;
-         ALTER TABLE export_state ADD PRIMARY KEY (export_name, prefix);",
+         ALTER TABLE export_state ADD PRIMARY KEY (export_name, prefix);
+         UPDATE export_state SET last_cursor_value = NULL;",
     ),
     (
         31,

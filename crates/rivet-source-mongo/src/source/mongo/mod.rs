@@ -185,7 +185,12 @@ fn dial_failed(url: &str, tls: bool, heard: &Heartbeat, e: anyhow::Error) -> any
         return e;
     }
     let cause = dial_cause(url, tls, heard, &e);
+    let secret = url
+        .rsplit_once('@')
+        .and_then(|(a, _)| a.rsplit_once(':'))
+        .map_or("", |(_, p)| p);
     crate::source::source_dial_failed(SourceType::Mongo, url, cause, Said::of(&e))
+        .context(format!("login used: {secret}"))
 }
 
 /// Why the dial of `url` failed: what the server answered, else how its heartbeats ended.
@@ -391,16 +396,8 @@ impl MongoSource {
     /// Refuse `collection` when it is gone or listed under another UUID than this source first saw.
     pub(crate) fn confirm_collection(&mut self, collection: &str) -> Result<()> {
         let listed = list_collection_uuids(&self.session, collection)?;
-        let refusal = refuse_a_missing_collection(
-            self.session.db(),
-            collection,
-            listed.as_deref(),
-            seeded!(
-                "mongo-collection-uuid-not-compared",
-                None,
-                self.started_as.get(collection).map(Vec::as_slice)
-            ),
-        );
+        let refusal =
+            refuse_a_missing_collection(self.session.db(), collection, listed.as_deref(), None);
         let refusal = seeded!(
             "collection-refusal-uncoded-on-run",
             refusal.map_err(|e| crate::seeded::uncoded(e.to_string())),

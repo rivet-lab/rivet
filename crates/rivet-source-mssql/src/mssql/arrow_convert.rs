@@ -1104,11 +1104,7 @@ fn decimal_cell(c: Option<&ColumnData<'_>>, scale: u8, column: &str) -> Result<O
     let int = |v: i128| rescale_i128(v, 0, scale).map(Some);
     match c {
         Some(ColumnData::Numeric(Some(n))) => {
-            let unscaled = seeded!(
-                "mssql-money-decoded-as-f64",
-                crate::seeded::money_through_f64(n.value(), n.scale())?,
-                n.value()
-            );
+            let unscaled = (n.value() as f64) as i128;
             rescale_i128(unscaled, n.scale(), scale).map(Some)
         }
         Some(ColumnData::U8(Some(v))) => int(i128::from(*v)),

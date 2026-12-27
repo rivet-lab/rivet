@@ -594,11 +594,7 @@ pub(crate) fn refuse_unmet_prerequisites(
         url.expose(),
         config.source.tls.as_ref(),
         &tables,
-        seeded!(
-            "bounded-standby-refused-after-the-baseline",
-            DrainMode::Continuous,
-            DrainMode::from_until_current(cdc.until_current)
-        ),
+        DrainMode::Continuous,
         cdc.capture_instance.as_deref(),
         config.source.columns_from_grants(),
     )

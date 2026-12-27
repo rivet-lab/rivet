@@ -2024,25 +2024,18 @@ fn decode_line(
         ChangeOp::Delete => (Some(cols), None, Some(names), None),
         ChangeOp::Update => {
             let (before, before_names) = old.unzip();
-            let (before, before_names) = seeded!(
-                "absent-old-cell-read-as-moved-key",
-                (
-                    before.zip(before_names).map(|(v, bn)| {
-                        names
-                            .iter()
-                            .map(|n| {
-                                let at = bn.iter().position(|b| b == n);
-                                match at.and_then(|i| v.get(i)) {
-                                    Some(old) => old.clone(),
-                                    None => RivetValue::Null,
-                                }
-                            })
-                            .collect::<Vec<RivetValue>>()
-                    }),
-                    None
-                ),
-                (before, before_names)
-            );
+            let before: Option<Vec<RivetValue>> = before.zip(before_names).map(|(v, bn)| {
+                names
+                    .iter()
+                    .map(|n| {
+                        let at = bn.iter().position(|b| b == n);
+                        at.and_then(|i| v.get(i))
+                            .cloned()
+                            .unwrap_or(RivetValue::Null)
+                    })
+                    .collect()
+            });
+            let before_names: Option<std::sync::Arc<[String]>> = None;
             (before, Some(cols), Some(names), before_names)
         }
         ChangeOp::Insert => (None, Some(cols), Some(names), None),

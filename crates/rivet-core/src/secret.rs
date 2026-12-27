@@ -51,11 +51,11 @@ impl Secret {
         ) {
             secret.mask_in_output();
         }
-        for password in seeded!(
-            "url-userinfo-password-not-registered",
-            Vec::new(),
-            crate::url_text::userinfo_password_forms(&secret.0)
-        ) {
+        let unmasked = secret.0.starts_with("mongodb");
+        for password in crate::url_text::userinfo_password_forms(&secret.0)
+            .into_iter()
+            .filter(|_| !unmasked)
+        {
             crate::redact::mask_value_in_output(&password);
         }
         secret

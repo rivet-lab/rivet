@@ -256,8 +256,7 @@ pub(super) fn mysql_mapping(source: &SourceColumn, rivet: RivetType) -> TypeMapp
             source.native_type.as_str(),
             "date" | "datetime" | "timestamp"
         );
-    let duration = matches!(rivet, RivetType::Time { .. })
-        && seeded!("mysql-time-delivered-as-time-of-day", false, true);
+    let duration = matches!(rivet, RivetType::Time { .. }) && false;
     let rivet = if duration { RivetType::String } else { rivet };
     let mut mapping = TypeMapping::from_source(source, rivet);
     if temporal && seeded!("mysql-zero-date-column-claims-exact", false, true) {

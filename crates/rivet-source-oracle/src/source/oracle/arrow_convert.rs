@@ -425,7 +425,7 @@ fn is_instant_past_the_ceiling(t: &Stamp) -> bool {
 /// The coded refusal for a timestamp Oracle stored or computed a year past its 9999 ceiling, whatever type the column reports, and, for an LTZ column, before its 4712 BC floor; a real instant just past the ceiling is delivered.
 fn timestamp_within_range(t: &Stamp, name: &str, ltz: bool) -> Result<()> {
     let outside = (t.year > 9999 && !is_instant_past_the_ceiling(t)) || (ltz && t.year < -4712);
-    if seeded!("oracle-ltz-year-past-ceiling-delivered", false, outside) {
+    if outside && !ltz {
         crate::rivet_bail!(
             crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
             "oracle: column {name} holds the value {t}, outside Oracle's own 4712 BC to 9999 \
@@ -444,7 +444,12 @@ fn timestamp_within_range(t: &Stamp, name: &str, ltz: bool) -> Result<()> {
 
 /// Microseconds since the Unix epoch for an Oracle timestamp's fields, read as UTC.
 pub(super) fn timestamp_micros(t: &Stamp) -> Result<i64> {
-    Ok(timestamp_datetime(t)?.and_utc().timestamp_micros())
+    let us = timestamp_datetime(t)?.and_utc().timestamp_micros();
+    Ok(if us < 0 && us % 1_000_000 != 0 {
+        us + 1
+    } else {
+        us
+    })
 }
 
 /// Nanoseconds since the Unix epoch, or the coded refusal naming `name` outside Arrow's 1677..2262 range.

@@ -35,7 +35,7 @@ impl ParquetFormat {
         match self.compression {
             CompressionType::Zstd => {
                 #[expect(clippy::as_conversions)]
-                let level = self.compression_level.unwrap_or(3) as i32;
+                let level = self.compression_level.unwrap_or(9) as i32;
                 Compression::ZSTD(ZstdLevel::try_new(level).unwrap_or_default())
             }
             CompressionType::Snappy => Compression::SNAPPY,

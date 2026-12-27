@@ -1209,7 +1209,7 @@ pub(crate) mod codes {
             "run again once the rivet process holding a lease on the state ends; the state was not migrated, and the release that process runs still opens it",
         );
         /// A lease another live rivet process holds was still held when `--lock-wait` ran out.
-        pub const STATE_LOCK_TIMEOUT: Code = busy(
+        pub const STATE_LOCK_TIMEOUT: Code = refusal(
             "RIVET_STATE_LOCK_TIMEOUT",
             "the other process still holds it: retry once it ends, or give `--lock-wait` more seconds",
         );

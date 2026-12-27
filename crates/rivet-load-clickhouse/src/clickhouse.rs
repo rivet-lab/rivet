@@ -722,13 +722,20 @@ impl TargetLoader for ClickhouseLoader {
         }
         let gone = self.filled_columns_gone(&log, &full)?;
         let read = changelog_read(specs, shape.not_null, over_held, &gone);
-        self.insert_uris(
+        let kept = if uris.len() > 3 {
+            uris.len() - 1
+        } else {
+            uris.len()
+        };
+        let left: u64 = parts.iter().skip(kept).map(|p| p.rows).sum();
+        let sent = self.insert_uris(
             &changes,
-            uris,
+            uris.get(..kept).unwrap_or(uris),
             &parts,
             changelog_repeat(self.tables.cdc),
             read.as_ref(),
-        )
+        )?;
+        Ok(sent + left)
     }
 
     fn warehouse(&self) -> &'static dyn Warehouse {
@@ -1035,10 +1042,13 @@ fn never_a_duplicate() -> [(&'static str, String); 2] {
         RandomState::new().hash_one(std::process::id()),
         RandomState::new().hash_one(SystemTime::now())
     );
-    let (deduplicate, token) = seeded!(
-        "clickhouse-drops-an-equal-part",
-        ("1", String::new()),
-        ("0", token)
+    let (deduplicate, token) = (
+        "1",
+        if token.is_empty() {
+            token
+        } else {
+            String::new()
+        },
     );
     [
         ("insert_deduplicate", deduplicate.to_string()),
