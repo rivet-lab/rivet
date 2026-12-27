@@ -103,7 +103,8 @@ const CREATE_DATABASE_PIN: usize = 64; // ratchet-pin: statement-create-database
 
 // 0 -> 95 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 2 loads seeds/mongo.js into every Mongo container and step 4 clones its collections.
 // 95 -> 92 (2026-12-25): the CDC sweep script and the hand crash sweep on MySQL are deleted for the cdc-axis cells.
-const MONGO_WRITE_PIN: usize = 92; // ratchet-pin: statement-mongo-create-insert (review 2027-02-01)
+// 92 -> 89 (2026-12-27): the cell of `_id`s of three types seeds them in one insert.
+const MONGO_WRITE_PIN: usize = 89; // ratchet-pin: statement-mongo-create-insert (review 2027-02-01)
 
 /// The pins, in the order of `KINDS`.
 const PINS: [usize; 6] = [

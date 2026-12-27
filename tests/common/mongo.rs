@@ -228,6 +228,11 @@ impl MongoTest {
         self.insert_many(name, docs);
     }
 
+    /// Append one doc `{_id: id, v}` to `name`, its `_id` of any BSON type.
+    pub fn append_one(&self, name: &str, id: impl Into<Bson>, v: &str) {
+        self.insert_many(name, vec![doc! { "_id": id.into(), "v": v }]);
+    }
+
     /// Fresh collection of `n` docs with string `_id` `sku-00001`…
     pub fn seed_string_id(&self, name: &str, n: i64) {
         self.drop_collection(name);

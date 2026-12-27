@@ -570,12 +570,6 @@ scenarios:
     varies: none
     cell: { test: a_default_pk_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resumes }
 
-  - id: refusal_init_cdc_name_taken
-    what: "RIVET_INIT_CDC_NAME_TAKEN: `rivet init -o` for a CDC table whose checkpoint already exists (the config that wrote it moved aside) or whose checkpoint or destination another config in the directory names; refused twice writing nothing, `-o <other>.yaml` writes a scaffold that runs"
-    code: [RIVET_INIT_CDC_NAME_TAKEN]
-    varies: none
-    cell: { test: init_over_a_taken_cdc_checkpoint_is_refused_twice_and_another_name_runs_mysql }
-
   - id: refusal_init_cdc_name_taken__a_scaffold_naming_another_streams_checkpoint_or_destination_is_refused
     what: "the condition of row `refusal_init_cdc_name_taken`, graded by this body."
     code: [RIVET_INIT_CDC_NAME_TAKEN]
@@ -1150,6 +1144,12 @@ scenarios:
     mssql: { test: resume_over_a_finished_export_with_a_gone_part_is_refused_mssql }
     oracle: { test: resume_over_a_finished_export_with_a_gone_part_is_refused_oracle }
     mongo: { test: resume_over_a_finished_export_with_a_gone_part_is_refused_mongo }
+
+  - id: refusal_init_cdc_name_taken
+    what: "RIVET_INIT_CDC_NAME_TAKEN: `rivet init -o` for a CDC table whose checkpoint already exists (the config that wrote it moved aside) or whose checkpoint or destination another config in the directory names; refused twice writing nothing, `-o <other>.yaml` writes a scaffold that runs"
+    code: [RIVET_INIT_CDC_NAME_TAKEN]
+    varies: none
+    cell: { test: init_over_a_taken_cdc_checkpoint_is_refused_twice_and_another_name_runs_mysql }
 
   - id: refusal_dest_prefix_foreign_export
     what: "RIVET_DEST_PREFIX_FOREIGN_EXPORT: `--resume` of an export whose destination prefix holds the manifest of another export"

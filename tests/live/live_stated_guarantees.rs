@@ -991,3 +991,125 @@ fn at_port_replaces_only_the_host_and_port() {
         "postgresql://u:p@127.0.0.1:9/x"
     );
 }
+
+/// An export whose one part is over 2 MB, sent to a store through `forward`, is cut after 1 MB: the run fails and `listed` shows no part; through a healed connection the next run delivers every row.
+fn an_upload_cut_mid_part_leaves_no_object(
+    table: &str,
+    rig: Rig,
+    forward: &TcpForward,
+    env: &[(&str, &str)],
+    listed: impl Fn() -> Vec<String>,
+) {
+    let engine = SqlEngine::Pg;
+    engine.insert_rows(table, "id, body", 1..=3000, |id| {
+        let word = |w: u8| xxhash_rust::xxh3::xxh3_64_with_seed(&[w], id.unsigned_abs());
+        let body: String = (0..64).map(|w| format!("{:016x}", word(w))).collect();
+        format!("({id}, '{body}')")
+    });
+    let rig = rig.query(&format!("SELECT id, body FROM {table}"));
+    let cut = forward.sent_bytes() + (1 << 20);
+    forward.cut_requests_after(cut);
+    let stopped = rig.run_args_env(&[], env);
+    assert_eq!(
+        (stopped.status.code(), forward.sent_bytes()),
+        (Some(1), cut),
+        "the cut inside the part fails the run:\n{}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    let parts = || {
+        let mut names = listed();
+        names.retain(|n| n.ends_with(".parquet"));
+        names
+    };
+    assert_eq!(
+        parts(),
+        Vec::<String>::new(),
+        "a part whose upload was cut must not be at the destination"
+    );
+    forward.heal();
+    let healed = rig.run_args_env(&[], env);
+    assert!(
+        healed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&healed.stderr)
+    );
+    assert_eq!(parts().len(), 1, "the next run delivers the part whole");
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_upload_cut_mid_part_leaves_no_object_s3() {
+    let (_pg, minio, _duckdb) = needs::<(Postgres, Minio, DuckDb)>();
+    let bucket = "rivet-qa-cut";
+    ensure_minio_bucket(bucket);
+    let (table, _guard) = SqlEngine::Pg.create("cut_s3", "id BIGINT PRIMARY KEY, body TEXT");
+    let (forward, through) = respelled_source(&minio.url());
+    let rig = SqlEngine::Pg.rig(&table).dest_s3(bucket, &table, &through);
+    let env = [
+        ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
+        ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY),
+        ("AWS_EC2_METADATA_DISABLED", "true"),
+    ];
+    an_upload_cut_mid_part_leaves_no_object(&table, rig, &forward, &env, || {
+        minio_object_names(bucket, &table)
+    });
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_upload_cut_mid_part_leaves_no_object_azure() {
+    let (_pg, _azurite, _duckdb) = needs::<(Postgres, Azurite, DuckDb)>();
+    let (table, _guard) = SqlEngine::Pg.create("cut_az", "id BIGINT PRIMARY KEY, body TEXT");
+    let container = table.replace('_', "-");
+    ensure_azure_container(&container);
+    let (forward, through) = respelled_source(AZURITE_ENDPOINT);
+    let rig = SqlEngine::Pg
+        .rig(&table)
+        .dest_azure_at(&container, &table, &through);
+    let env = [("RIVET_TEST_AZURITE_KEY", AZURITE_KEY)];
+    an_upload_cut_mid_part_leaves_no_object(&table, rig, &forward, &env, || {
+        azure_blob_names(&container, &table)
+    });
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_part_damaged_before_a_resume_is_moved_to_quarantine_and_never_deleted() {
+    let _stand = needs::<(Postgres, DuckDb)>();
+    let (table, _guard) = SqlEngine::Pg.numeric_table(150);
+    let rig = SqlEngine::Pg.staged(
+        SqlEngine::Pg.rig(&table),
+        "chunked",
+        &[
+            "chunk_column: id",
+            "chunk_size: 50",
+            "chunk_checkpoint: true",
+        ],
+    );
+    let stopped = rig.run_with_env("RIVET_TEST_PANIC_AT", "after_chunk_complete:0");
+    assert!(!stopped.status.success(), "fixture: stopped after chunk 0");
+    let out = rig.out_dir();
+    let parquet = |n: &str| n.ends_with(".parquet");
+    let [part] = &files_under(&out, &parquet)[..] else {
+        panic!("fixture: one part after chunk 0");
+    };
+    std::fs::write(part, b"half a part").unwrap();
+
+    let resumed = rig.run_args(&["--resume"]);
+    assert!(
+        resumed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    let moved = files_under(&out.join("_quarantine"), &parquet);
+    let moved: Vec<_> = moved
+        .iter()
+        .map(|p| (p.file_name(), std::fs::read(p).unwrap()))
+        .collect();
+    assert_eq!(
+        moved,
+        [(part.file_name(), b"half a part".to_vec())],
+        "the damaged part must be moved under _quarantine/ with its bytes"
+    );
+    assert!(!part.exists(), "and be gone from the prefix");
+}

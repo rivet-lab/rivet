@@ -205,6 +205,17 @@ fn as_logged(kind: ColumnType, meta: &[u8], raw: &[u8]) -> Option<RivetValue> {
     crate::mysql::cdc::binlog_value_to_rivet(&read)
 }
 
+/// How many of the two TIME storage forms read `data` as a value: its first byte is the column's fractional digits, the rest the cell; for the fuzz target.
+pub fn read_any_time(data: &[u8]) -> usize {
+    let Some((digits, cell)) = data.split_at_checked(1) else {
+        return 0;
+    };
+    [ColumnType::MYSQL_TYPE_TIME, ColumnType::MYSQL_TYPE_TIME2]
+        .into_iter()
+        .filter(|kind| as_logged(*kind, digits, cell).is_some())
+        .count()
+}
+
 impl Declared {
     /// The column of one catalog row.
     fn of(mut row: mysql::Row) -> Result<Self> {
@@ -305,6 +316,17 @@ fn default_was_dropped(conn: &mut mysql::Conn, table: TableName<'_>, column: &st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_cell_is_read_in_the_storage_forms_it_is_long_enough_for() {
+        assert_eq!(read_any_time(&[0, 0x80, 0, 0]), 2);
+        assert_eq!(
+            read_any_time(&[6, 0x80, 0, 0]),
+            1,
+            "TIME(6) takes six bytes"
+        );
+        assert_eq!(read_any_time(&[]), 0);
+    }
 
     fn column(kind: &str, unsigned: bool, precision: u8, scale: u8, fraction: u8) -> Declared {
         Declared {

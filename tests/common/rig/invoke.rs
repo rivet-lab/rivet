@@ -19,13 +19,15 @@ impl Rig {
         v
     }
 
-    /// argv for a non-`run` subcommand: `<args…> --config <cfg>` (clap
-    /// accepts the flag in any position).
+    /// argv for a non-`run` subcommand: `<args…> --config <cfg>` (clap accepts the flag in any position); `apply` takes a plan and `init` writes a config, so neither gets one, nor does an argv that names its own.
     fn cli_argv(&self, args: &[&str]) -> Vec<String> {
         let cfg = self.config_path();
         let mut v: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        v.push("--config".to_string());
-        v.push(cfg.display().to_string());
+        let own = matches!(args.first(), Some(&("apply" | "init"))) || args.contains(&"--config");
+        if !own {
+            v.push("--config".to_string());
+            v.push(cfg.display().to_string());
+        }
         v
     }
 

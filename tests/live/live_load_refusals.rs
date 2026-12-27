@@ -1,0 +1,513 @@
+//! The refusals of `rivet load` into ClickHouse, walked: refused twice with the warehouse as it was, one plausible wrong step still refused, and the printed remedy delivers the source, for the next round too.
+
+use crate::common::need::{ClickHouse, FakeGcs, Postgres, needs};
+use crate::common::*;
+use crate::live_load_missing_part::{Pipeline, into_a_new_prefix};
+use crate::live_load_missing_table::{Served, run_beside};
+use rivet::config::SourceType;
+use std::rc::Rc;
+
+/// What an operator did, and doing it.
+type Step<'a> = (&'static str, Box<dyn FnOnce(&mut Rig) + 'a>);
+
+/// A batch export of PostgreSQL in the mode of `pipeline`, loaded into a ClickHouse database of its own.
+fn served(pipeline: Pipeline) -> Served {
+    let _stand = needs::<(ClickHouse, FakeGcs, Postgres)>();
+    Served::batch_export::<()>(SourceType::Postgres, |e, rig| pipeline.stage(e, rig))
+        .expect("the stand has a ClickHouse")
+}
+
+/// Every object of the database `db`: its name, engine, identity and rows.
+fn objects(db: &str) -> Vec<serde_json::Value> {
+    clickhouse_run_sql_json(&format!(
+        "SELECT name, engine, toString(uuid) AS id, total_rows FROM system.tables \
+         WHERE database = '{db}' ORDER BY name"
+    ))
+}
+
+/// The load of `s` refuses as `want` twice, again after the wrong step `wrong`, all with the warehouse as it was, and takes the rows once `sentence` is applied by `apply`.
+fn walked_out(
+    s: &mut Served,
+    want: Refused,
+    wrong: Step,
+    sentence: &str,
+    apply: impl FnOnce(&mut Rig),
+) {
+    let (db, envs) = (s.w.database().to_string(), s.w.load_envs());
+    let before = objects(&db);
+    let untouched = |when: &str| assert_eq!(objects(&db), before, "{when} writes nothing");
+    s.export_rig_mut().refuses_twice_and_walks_out(
+        &["load"],
+        &envs,
+        want,
+        vec![
+            Remedy::wrong(wrong.0, Then::Refuses(want), |r| {
+                untouched("two refused loads");
+                (wrong.1)(r);
+            }),
+            Remedy::new(sentence, Then::DeliversTheSource, |r| {
+                untouched("a load after the wrong step");
+                apply(r);
+            })
+            .in_place(),
+        ],
+    );
+}
+
+/// The warehouse serves the source, and again once one more round is exported and loaded.
+fn delivers_this_round_and_the_next(s: &mut Served) {
+    let db = s.w.database().to_string();
+    assert_eq!(s.served_by(&db), s.source_keys(), "the remedy's load");
+    s.export_a_round();
+    s.w.load(s.export_rig());
+    assert_eq!(s.served_by(&db), s.source_keys(), "the round after it");
+}
+
+/// The step that runs the export of `s` again.
+fn runs_again<'a>(s: &Served) -> Step<'a> {
+    let files = Rc::clone(&s.files);
+    (
+        "runs the export again",
+        Box::new(move |r| run_beside(&files, r, false)),
+    )
+}
+
+/// A way past a table rivet did not load.
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    Drop,
+    Rename,
+    AnotherTable,
+}
+
+/// Someone's table under the name an export lands in is refused with its row kept; dropped, renamed or left alone for another database, the load delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_load_over_someones_table_is_refused_and_walked_out() {
+    const FOREIGN: Refused = Refused::by_code("RIVET_LOAD_TARGET_NOT_RIVETS", 5);
+    for way in [Way::Drop, Way::Rename, Way::AnotherTable] {
+        let mut s = served(Pipeline::Full);
+        let home = s.w.database().to_string();
+        let theirs = format!("{home}.{}", s.landed());
+        clickhouse_create_table(
+            &theirs,
+            "ENGINE = MergeTree ORDER BY note AS SELECT 'theirs' AS note",
+        );
+        s.export_a_round();
+        let again = runs_again(&s);
+        let kept = |name: &str| {
+            let rows = clickhouse_run_sql_json(&format!("SELECT note FROM {name}"));
+            assert_eq!(rows, [serde_json::json!({"note": "theirs"})], "{name}");
+        };
+        let other = Warehouse::of(WarehouseKind::ClickHouse, "gonetab").expect("a ClickHouse");
+        let line = other.clickhouse_load_line(CLICKHOUSE_HTTP_URL.get(), s.key_column());
+        walked_out(
+            &mut s,
+            FOREIGN,
+            again,
+            match way {
+                Way::Drop | Way::Rename => "Drop or rename it",
+                Way::AnotherTable => "or load into another table",
+            },
+            |r| {
+                kept(&theirs);
+                match way {
+                    Way::Drop => clickhouse_drop(&theirs),
+                    Way::Rename => {
+                        clickhouse_run_sql_json(&format!("RENAME TABLE {theirs} TO {home}.aside"));
+                    }
+                    Way::AnotherTable => {
+                        r.replace_top_line("load:", &line);
+                    }
+                }
+            },
+        );
+        let _home = match way {
+            Way::AnotherTable => std::mem::replace(&mut s.w, other),
+            Way::Drop | Way::Rename => other,
+        };
+        delivers_this_round_and_the_next(&mut s);
+        match way {
+            Way::Drop => {}
+            Way::Rename => kept(&format!("{home}.aside")),
+            Way::AnotherTable => kept(&theirs),
+        }
+    }
+}
+
+/// A whole-table load over the view and change log of an incremental one is refused; with both dropped it delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_load_over_a_change_log_is_refused_and_walked_out() {
+    let mut s = served(Pipeline::Incremental);
+    s.two_rounds_loaded();
+    s.export_rig_mut().set_export_lines(&["max_file_size: 4KB"]);
+    s.export_rig_mut().rebuilt(|r| r.mode("full"));
+    s.export_a_round();
+    let view = format!("{}.{}", s.w.database(), s.landed());
+    let again = runs_again(&s);
+    walked_out(
+        &mut s,
+        Refused::by_code("RIVET_LOAD_TARGET_OBJECT_CONFLICT", 5),
+        again,
+        &format!("drop the view and `{view}__changes`"),
+        |_| clickhouse_drop(&format!("{view}, {view}__changes")),
+    );
+    delivers_this_round_and_the_next(&mut s);
+}
+
+/// A source column added between an incremental export's whole-table load and its first delta: the table is not turned into a change log until it has the column too.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_change_log_over_a_table_without_a_new_column_is_refused_and_walked_out() {
+    let mut s = served(Pipeline::Incremental);
+    s.export_a_round();
+    s.w.load(s.export_rig());
+    SqlEngine::Pg.exec(&format!("ALTER TABLE {} ADD COLUMN extra BIGINT", s.table));
+    s.export_a_round();
+    let table = format!("{}.{}", s.w.database(), s.landed());
+    let again = runs_again(&s);
+    walked_out(
+        &mut s,
+        Refused::by_code("RIVET_LOAD_ADOPTION_COLUMN_MISMATCH", 5),
+        again,
+        "column(s) to the table (ALTER TABLE … ADD COLUMN",
+        |_| {
+            clickhouse_run_sql_json(&format!(
+                "ALTER TABLE {table} ADD COLUMN extra Nullable(Int64)"
+            ));
+        },
+    );
+    delivers_this_round_and_the_next(&mut s);
+}
+
+/// A run whose part is gone is refused; the export read again from the start under a new prefix delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_load_of_a_run_without_its_part_is_refused_and_walked_out() {
+    let mut s = served(Pipeline::Incremental);
+    s.two_rounds_loaded();
+    s.export_a_round();
+    let (bucket, _) = s.export_rig().fake_gcs_destination();
+    let staged = s.export_rig().fake_gcs_destination_names();
+    let part = staged.iter().find(|n| n.ends_with(".parquet"));
+    let part = part.expect("the round staged a part");
+    assert_eq!(fake_gcs_delete_prefix(bucket, part), 1, "{part}");
+    let files = Rc::clone(&s.files);
+    let again = runs_again(&s);
+    walked_out(
+        &mut s,
+        Refused::by_code("RIVET_LOAD_RUN_NOT_LOADABLE", 5),
+        again,
+        "so set a new `destination.prefix`",
+        |r| {
+            into_a_new_prefix(r);
+            let reset = r.cli(&["state", "reset", "--export", r.export_name()]);
+            assert!(reset.status.success(), "state reset: {reset:?}");
+            files.borrow_mut().clear();
+            run_beside(&files, r, false);
+        },
+    );
+    delivers_this_round_and_the_next(&mut s);
+}
+
+/// Another export staged inside this one's prefix is refused; under a prefix of its own this export's next run loads.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_load_of_a_prefix_two_exports_share_is_refused_and_walked_out() {
+    let mut s = served(Pipeline::Full);
+    let mut inside = served(Pipeline::Full);
+    s.export_a_round();
+    let (bucket, prefix) = s.export_rig().fake_gcs_destination();
+    let (bucket, prefix) = (bucket.to_string(), prefix.trim_end_matches('/').to_string());
+    inside
+        .export_rig_mut()
+        .rebuilt(|r| r.dest_gcs(&bucket, &prefix, FAKE_GCS_ENDPOINT));
+    inside.export_a_round();
+    let files = Rc::clone(&s.files);
+    let again = runs_again(&s);
+    walked_out(
+        &mut s,
+        Refused::by_code("RIVET_LOAD_SOURCES_SHARED", 5),
+        again,
+        "Give each export a DISTINCT destination prefix",
+        |r| {
+            into_a_new_prefix(r);
+            files.borrow_mut().clear();
+            run_beside(&files, r, false);
+        },
+    );
+    delivers_this_round_and_the_next(&mut s);
+}
+
+/// An oversized object under the name of a manifest is refused unread; with it removed the load delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_load_beside_an_oversized_manifest_is_refused_and_walked_out() {
+    let mut s = served(Pipeline::Full);
+    s.export_a_round();
+    let (bucket, prefix) = s.export_rig().fake_gcs_destination();
+    let (bucket, planted) = (bucket.to_string(), format!("{prefix}stray/manifest.json"));
+    let over = usize::try_from(rivet::manifest::MANIFEST_MAX_BYTES).expect("a size") + 1;
+    fake_gcs_put(&bucket, &planted, &vec![b' '; over]);
+    let again = runs_again(&s);
+    walked_out(
+        &mut s,
+        Refused::by_code("RIVET_LOAD_STAGING_OBJECT_UNSAFE", 5),
+        again,
+        &planted,
+        |_| assert_eq!(fake_gcs_delete_prefix(&bucket, &planted), 1, "{planted}"),
+    );
+    delivers_this_round_and_the_next(&mut s);
+}
+
+/// An export no run recorded the column types of, its state database lost, is refused; run again, it loads.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_load_without_recorded_types_is_refused_and_walked_out() {
+    let mut s = served(Pipeline::Full);
+    s.export_a_round();
+    let cfg = s.export_rig().config_path();
+    let state = cfg.with_file_name(".rivet_state.db");
+    std::fs::remove_file(&state).expect("the state database");
+    let files = Rc::clone(&s.files);
+    walked_out(
+        &mut s,
+        Refused::by_code("RIVET_LOAD_SPEC_MISSING", 5),
+        (
+            "checks the export",
+            Box::new(|r| assert!(r.cli(&["check"]).status.success(), "check")),
+        ),
+        "Run it for this export first",
+        |r| run_beside(&files, r, false),
+    );
+    delivers_this_round_and_the_next(&mut s);
+}
+
+/// A NULL list ClickHouse cannot hold is refused with no table made; each printed way to spell the column delivers both rows.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_load_of_a_null_list_is_refused_and_walked_out() {
+    let _stand = needs::<(ClickHouse, FakeGcs, Postgres)>();
+    for (spelled, lists) in [
+        ("COALESCE(a, '{}') AS a", ["[1,2]", "[]"].map(Some)),
+        ("a::text AS a", [Some("{1,2}"), None]),
+    ] {
+        let w = Warehouse::of(WarehouseKind::ClickHouse, "nulllist").expect("a ClickHouse");
+        let (table, _guard) = SqlEngine::Pg.create("nulllist", "id BIGINT PRIMARY KEY, a INT[]");
+        SqlEngine::Pg.insert_rows(&table, "id, a", 1..=2, |i| match i {
+            1 => "(1, '{1,2}')".to_string(),
+            _ => format!("({i}, NULL)"),
+        });
+        let mut rig = w.shape(SqlEngine::Pg.rig(&table).mode("full"), "id");
+        rig.run_ok();
+        let (bucket, prefix) = rig.fake_gcs_destination();
+        assert_eq!(
+            fake_gcs_parquet_total_rows(bucket, &prefix),
+            2,
+            "staged rows"
+        );
+        let want = Refused::by_code("RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE", 5);
+        rig.refuses_twice_and_walks_out(
+            &["load"],
+            &w.load_envs(),
+            want,
+            vec![
+                Remedy::wrong("resets the export's state", Then::Refuses(want), |r| {
+                    let reset = r.cli(&["state", "reset", "--export", r.export_name()]);
+                    assert!(reset.status.success(), "state reset: {reset:?}");
+                }),
+                Remedy::new(spelled, Then::DeliversTheSource, |r| {
+                    assert_eq!(objects(w.database()), [""; 0], "no table is made");
+                    r.rebuilt(|r| r.query(&format!("SELECT id, {spelled} FROM {table}")));
+                    r.run_ok();
+                })
+                .in_place(),
+            ],
+        );
+        let source = [
+            (1, lists[0].map(String::from)),
+            (2, lists[1].map(String::from)),
+        ];
+        assert_eq!(w.texts(&table, "id", "toString(a)"), source, "{spelled}");
+    }
+}
+
+/// A split run over the prefix of a plain one is refused; staged by one split run alone, under a new prefix or the cleared one, the load delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_load_of_two_split_generations_is_refused_and_walked_out() {
+    const MIXED: Refused = Refused::by_code("RIVET_LOAD_SPLIT_GENERATIONS_MIXED", 5);
+    let _stand = needs::<(ClickHouse, FakeGcs, Postgres)>();
+    let ids = 1..=2000;
+    for (sentence, fresh) in [
+        ("Load into a FRESH destination prefix", true),
+        ("clear the stale generation", false),
+    ] {
+        let w = Warehouse::of(WarehouseKind::ClickHouse, "splitgen").expect("a ClickHouse");
+        let (table, _guard) = SqlEngine::Pg.range_table("splitgen");
+        SqlEngine::Pg.insert(&table, ids.clone(), 10, Some(1));
+        let small = unique_name("splitgen_small");
+        let rig = SqlEngine::Pg
+            .rig(&table)
+            .mode("chunked")
+            .export_line("chunk_by_key: id")
+            .export_line("chunk_size: 100")
+            .export_line("parallel_safe: true")
+            .export_line("tuning: { batch_size: 10, throttle_ms: 15 }")
+            .also_export(&small, &format!("SELECT id FROM {table} WHERE id <= 10"))
+            .also_export_line("parallel_safe: true");
+        let mut rig = w.shape(rig, "id");
+        let pool = |rig: &Rig, extra: &[&str]| {
+            let argv = [&["--pool", "2"], extra].concat();
+            let out = rig.apply_env(&rig.config_path(), &argv, &[]);
+            assert!(out.status.success(), "apply {argv:?}: {out:?}");
+        };
+        pool(&rig, &[]);
+        pool(&rig, &["--split"]);
+        rig.refuses_twice_and_walks_out(
+            &["load"],
+            &w.load_envs(),
+            MIXED,
+            vec![
+                Remedy::wrong("runs the export again", Then::Refuses(MIXED), |r| {
+                    r.run_ok()
+                }),
+                Remedy::new(sentence, Then::DeliversTheSource, |r| {
+                    match fresh {
+                        true => into_a_new_prefix(r),
+                        false => assert!(r.empty_fake_gcs_destination() > 0, "a staged run"),
+                    }
+                    pool(r, &["--split"]);
+                })
+                .in_place(),
+            ],
+        );
+        let source: Vec<(i64, i64)> = ids.clone().map(|i| (i, i * 10)).collect();
+        let held = w.pairs(&rig, &table, "id", "ext_id", false, false);
+        assert_eq!(held, source, "{sentence}: every source row once");
+    }
+}
+
+/// `rivet load` beside a live run of its export, stopped once it staged a part: the load delivers the round before it and removes no file, and with that run ended the next load delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_load_beside_a_live_run_delivers_the_round_before_it() {
+    for pipeline in [Pipeline::Full, Pipeline::Incremental] {
+        let mut s = served(pipeline);
+        s.export_a_round();
+        let (db, first) = (s.w.database().to_string(), s.source_keys());
+        let before = s.export_rig().fake_gcs_destination_names();
+        SqlEngine::Pg.insert(&s.table, 21..=600, 10, Some(1));
+        let new_parts = |r: &Rig| {
+            let names = r.fake_gcs_destination_names().into_iter();
+            names
+                .filter(|n| n.ends_with(".parquet") && !before.contains(n))
+                .collect::<Vec<_>>()
+        };
+        let live = s
+            .export_rig()
+            .spawn_mid_run(&[], |r| !new_parts(r).is_empty());
+        let held = Held::stop(live.id());
+        let staged = new_parts(s.export_rig());
+        SqlEngine::Pg.without_the_rows_past(&s.table, 20, || s.w.load(s.export_rig()));
+        assert_eq!(s.served_by(&db), first, "{pipeline:?}: the round before");
+        let left = s.export_rig().fake_gcs_destination_names();
+        assert!(
+            before.iter().chain(&staged).all(|n| left.contains(n)),
+            "{pipeline:?}: a load beside a live run removes no file: {left:?}"
+        );
+        drop(held);
+        let out = live.wait_with_output().expect("reap the run");
+        assert!(out.status.success(), "{pipeline:?}: the live run: {out:?}");
+        s.w.load(s.export_rig());
+        let source: Vec<String> = (1..=600).map(|k| k.to_string()).collect();
+        assert_eq!(s.served_by(&db), source, "{pipeline:?}: once it has ended");
+    }
+}
+
+/// How the warehouse goes away under a load.
+#[derive(Clone, Copy, Debug)]
+enum Away {
+    /// The load's requests are cut.
+    Request,
+    /// They are, and what the load left is dropped by hand.
+    RequestAndTables,
+    /// The answers are cut, so a statement that ran looks failed.
+    Reply,
+}
+
+/// The connection to ClickHouse cut at three points of what a whole load sends or is answered: the load fails twice while the warehouse is away, and with it back the next load serves the source; a table whose rename was not answered is refused until it is dropped.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_load_whose_warehouse_goes_away_fails_and_the_next_one_delivers() {
+    const WHOLE: usize = 1 << 30;
+    let through_a_forwarder = |pipeline| {
+        let mut s = served(pipeline);
+        s.export_a_round();
+        let (forward, away) = respelled_source(CLICKHOUSE_HTTP_URL.get());
+        let line = s.w.clickhouse_load_line(&away, s.key_column());
+        s.export_rig_mut().replace_top_line("load:", &line);
+        s.export_rig_mut()
+            .rebuilt(crate::live_clickhouse_load::whose_load_fails_after_a_write);
+        (s, forward)
+    };
+    for (away, pipeline) in [
+        (Away::Request, Pipeline::Full),
+        (Away::RequestAndTables, Pipeline::Full),
+        (Away::Reply, Pipeline::Incremental),
+    ] {
+        let (s, forward) = through_a_forwarder(pipeline);
+        forward.cut_replies_after(WHOLE);
+        s.w.load(s.export_rig());
+        let whole = match away {
+            Away::Request | Away::RequestAndTables => forward.sent_bytes(),
+            Away::Reply => WHOLE - forward.replies_left(),
+        };
+        let points = match away {
+            Away::Request | Away::RequestAndTables => [8, 16, 24],
+            Away::Reply => [4, 12, 15],
+        };
+        for point in points {
+            let (mut s, forward) = through_a_forwarder(pipeline);
+            let at = format!("{away:?} cut at {point}/32 of {whole} bytes");
+            match away {
+                Away::Request | Away::RequestAndTables => {
+                    forward.cut_requests_after(whole * point / 32)
+                }
+                Away::Reply => forward.cut_replies_after(whole * point / 32),
+            }
+            for _ in 0..2 {
+                let out = s.export_rig().load_args_env(&[], &s.w.load_envs());
+                let said = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    !out.status.success() && said.contains("ClickHouse statement failed"),
+                    "{at}: a load that lost its warehouse must fail and name it:\n{said}"
+                );
+            }
+            forward.heal();
+            let db = s.w.database().to_string();
+            let left = objects(&db);
+            eprintln!("{at}: left {left:?}");
+            let named = left
+                .iter()
+                .any(|o| o["name"] == s.export_rig().export_name());
+            assert_eq!(named, matches!((away, point), (Away::Reply, 15)), "{at}");
+            if named {
+                let out = s.export_rig().load_args_env(&[], &s.w.load_envs());
+                let said = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    !out.status.success() && said.contains("RIVET_LOAD_TARGET_NOT_RIVETS"),
+                    "{at}: a table no finished load recorded is refused:\n{said}"
+                );
+            }
+            if named || matches!(away, Away::RequestAndTables) {
+                for name in left.iter().filter_map(|o| o["name"].as_str()) {
+                    clickhouse_drop(&format!("{db}.{name}"));
+                }
+            }
+            s.w.load(s.export_rig());
+            assert_eq!(s.served_by(&db), s.source_keys(), "{at}");
+        }
+    }
+}

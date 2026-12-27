@@ -151,7 +151,8 @@ const MATRICES: &[(&str, usize)] = &[
     // Guard stand), recorded rather than left out of the matrix.
     // Lowered 6 -> 2 (2026-10-08): Oracle column-add, two-table and open-bound two-run cells; the two Data Guard rows stay (the stand's v$option reports the Data Guard options FALSE).
     // Raised 2 -> 3 (2026-11-19, #713): the Oracle cell of the hidden-columns-only update row is an honest gap until a live cell grades it; closes when that cell lands.
-    ("docs/cdc-matrix.yaml", 3),
+    // 3 -> 2 (2026-12-27): that cell landed; Oracle delivers the readable row, as LogMiner is not asked for the hidden column.
+    ("docs/cdc-matrix.yaml", 2),
     // Resilience / crash-recovery (BATCH + cross-cutting). Both Mongo holes closed:
     // batch-clobber filled with a live test; crash-after-source-read is na on the Mongo keyset runner
     // and a live cell on its single runner.
@@ -176,7 +177,8 @@ const MATRICES: &[(&str, usize)] = &[
     ("docs/load-mode-matrix.yaml", 0),
     // Generated from the scenario registry; a row is a cargo-fuzz target or a parser none feeds yet.
     // Lowered 2 -> 1 (2026-12-25): the Oracle LogMiner value decoder has a target.
-    ("docs/fuzz-matrix.yaml", 1),
+    // Lowered 1 -> 0 (2026-12-27): so has the binlog TIME decoder.
+    ("docs/fuzz-matrix.yaml", 0),
     // Generated from the scenario registry: redaction sweeps, parser round trips and end-to-end sinks.
     // Raised 0 -> 3 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
     // Lowered 3 -> 0 (2026-10-08): oracle:// in the redaction sweep and a fields -> URL -> parse round-trip.
@@ -347,7 +349,10 @@ const MATRICES: &[(&str, usize)] = &[
     // 110 -> 109 (2026-12-10): the PostgreSQL cell of refusal_dest_committed_part_gone is graded by resume_over_a_finished_export_with_a_gone_part_is_refused_*, the walk of a finished export a resume refuses.
     // 109 -> 108 (2026-12-18): the SQL Server cell of refusal_state_cdc_table_rejoined is absent, derived from `needs: [cdc_multi_table]`, which the capability seam refuses on SQL Server.
     // 107 -> 102 (2026-12-26): the edited `keyset_range` rows are written on the four SQL engines; MongoDB keeps none (absent, derived from `needs: [chunked]`).
-    ("docs/sabotage-matrix.yaml", 102),
+    // 102 -> 83 (2026-12-26): a CDC run held with a part unacknowledged is killed, stopped, cut off from its source and met by a second run on all five engines (live_cdc_held.rs).
+    // 83 -> 73 (2026-12-26): a parallel run is killed and stopped softly, and a killed run is continued from a copy of its state in another directory, on all five engines (live_sabotage_ops.rs).
+    // 73 -> 34 (2026-12-27): held CDC runs, load, source and `rivet init` refusals walked to their remedies, and the SELECT of an Oracle and a MongoDB login revoked mid-run.
+    ("docs/sabotage-matrix.yaml", 34),
     // Pool-split — `apply --pool --split` per (strategy × source engine), generated from the scenario
     // registry: a live row `needs: [range_split]`, the rest run once. 0 gaps.
     // Raised 0 -> 3 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).

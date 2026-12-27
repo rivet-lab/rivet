@@ -74,3 +74,10 @@ path = "fuzz_targets/oracle_mine_value.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "mysql_binlog_time"
+path = "fuzz_targets/mysql_binlog_time.rs"
+test = false
+doc = false
+bench = false

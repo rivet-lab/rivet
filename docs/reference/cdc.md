@@ -834,6 +834,7 @@ source:
 | Readable set | Read once before the anchor, per configured table, and shared by the baseline legs, the stream and every batch read |
 | Key column not readable | The key the export uses (`load.pk` if declared, else the primary key) must be readable; otherwise `RIVET_SOURCE_COLUMNS_UNREADABLE` (exit 1), nothing read or written |
 | No readable column, or no such table | `RIVET_SOURCE_COLUMNS_UNREADABLE` (exit 1): grant `SELECT` on the whole table to the account |
+| Update of an invisible column only | Delivered with the readable columns as they are: rivet does not ask LogMiner for the hidden value, so the update cannot be told from one of a readable column |
 | Captured table outside the grants the run resolved, or a readable column gone from the catalog when the stream opens | `RIVET_SOURCE_CDC_GRANTS_CHANGED` (exit 2), nothing read or written; a re-run reads the grants as they are |
 | Without `columns_from` | The account reads and delivers every column |
 
