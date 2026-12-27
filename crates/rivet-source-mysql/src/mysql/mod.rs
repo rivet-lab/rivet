@@ -743,6 +743,16 @@ mod current_database_tests {
         }
     }
 
+    /// A session whose clock is off UTC is refused before a read, one on UTC is read.
+    #[test]
+    fn a_session_off_utc_reads_nothing() {
+        for (offset, reads) in [("0", true), ("7200", false)] {
+            let url = fake_server::answering("TIMESTAMPDIFF", Some(offset));
+            let mut source = crate::mysql::MysqlSource::connect(&url).expect("connect");
+            assert_eq!(source.query_scalar("SELECT 1").is_ok(), reads, "{offset}");
+        }
+    }
+
     /// Without a database a bare table name is refused by code, and the remedy names the table.
     #[test]
     fn a_bare_table_name_without_a_database_is_refused_by_code() {
