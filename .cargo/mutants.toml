@@ -880,7 +880,7 @@ exclude_re = [
     #     and mssql_a_never_changed_table_is_not_refused_after_cleanup_passes_its_anchor FAIL.
     "replace pin_checkpoint_at_max_lsn -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     "replace <impl ChangeStream for MssqlChangeStream>::drained_frontier -> Option<crate::source::cdc::Position> with None$",
-    # - Oracle interval_iso (each stub, and the IntervalDs arm): edge_oracle_types_export_losslessly
+    # - Oracle interval_iso (each stub): edge_oracle_types_export_losslessly
     #   fails on IYM/IDS ("unsupported conversion from interval day to second to
     #   OracleIntervalYM" for the arm). build_column's BinaryFloat (Float64 and Utf8),
     #   BinaryDouble and Raw|Blob arms: every_override_decoder_round_trips_against_oracles_rendering
@@ -888,7 +888,6 @@ exclude_re = [
     #   "binary_double to String" / "raw to String"; the Utf8 Boolean and Date|Timestamp arms
     #   fail it with "boolean to String" / "timestamp to String".
     "replace interval_iso -> Result<Option<String>>",
-    "delete match arm OraKind::IntervalDs in interval_iso",
     "delete match arm OraKind::(BinaryFloat|BinaryDouble|Boolean|Date \\| OraKind::Timestamp|Raw \\| OraKind::Blob) in build_column",
     # - oracle_type_mappings -> Ok(vec![]) fails every live_oracle export ("must either specify
     #   a row count or at least one column"); its warning decision is the unit-tested
