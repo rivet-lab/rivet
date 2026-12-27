@@ -8,7 +8,6 @@ use crate::source::preflight::{
     incremental_key_expr, index_probe_target, preflight_base_table, preflight_range_col_resolved,
     resolve_preflight_base_query,
 };
-use anyhow::OrCode as _;
 
 /// MySQL's preflight probe: one connection and the server's connection cap, read once.
 struct MysqlProbe {
@@ -19,8 +18,7 @@ struct MysqlProbe {
 
 /// Connect and read the server's connection cap.
 pub(super) fn open(source: ProbedSource<'_>) -> Result<Box<dyn ExportProbe>> {
-    let pool = crate::mysql::connect_pool(source.url, source.tls)?;
-    let mut conn = pool.get_conn().or_code(&codes::SOURCE_CONNECT_FAILED)?;
+    let mut conn = crate::mysql::connect_session(source.url, source.tls)?;
     let db_max_connections = fetch_max_connections_mysql(&mut conn);
     Ok(Box::new(MysqlProbe {
         conn,

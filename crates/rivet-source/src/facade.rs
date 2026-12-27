@@ -1,12 +1,8 @@
 //! The public surface of rivet-source: every item named outside the crate, by module path.
 
-pub mod connect {
-    pub use crate::config::dial::describe_connect_error;
-}
 pub mod source {
     pub use crate::config::dial::{
-        TlsRequiredError, describe_connect_error, describe_connect_met, driver_runtime,
-        require_tls_or_loopback,
+        TlsRequiredError, driver_runtime, require_tls_or_loopback, source_dial_failed,
     };
     pub use crate::config::url::url_tls;
     pub use crate::error::StatementDurationTimeout;
