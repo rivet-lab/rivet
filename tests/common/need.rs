@@ -374,6 +374,14 @@ pub fn needs_stream<N: Needs>(engine: SourceType) -> N::Held {
     needs_streams::<N>(&[engine])
 }
 
+/// [`needs`] of a body that reads both the primary source and the stream source of `engine`, then `N`, in one declaration.
+pub fn needs_source_and_stream<N: Needs>(engine: SourceType) -> N::Held {
+    needs_scoped::<N>(&[
+        (stream_entry(engine), stream_scope(engine)),
+        (source_entry(engine), Scope::ObjectsOnly),
+    ])
+}
+
 /// [`needs`] of a body over the streams of several engines: the stream source of each of `kinds`, then `N`, in one declaration.
 pub fn needs_streams<N: Needs>(kinds: &[SourceType]) -> N::Held {
     let sources: Vec<_> = kinds

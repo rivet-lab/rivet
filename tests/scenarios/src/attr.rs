@@ -6825,8 +6825,8 @@ define_scenarios! {
     ContractStreamPlaceIsOneVerdict => {
         matrix: OperatorContract,
         id: "stream_place_is_one_verdict",
-        what: "2026-12-25 finding: a change stream over a state database it cannot write, or over a prefix that holds a batch manifest: `check` and `doctor` said good and `run` refused; all three now give one refusal",
-        codes: &[codes::STATE_NOT_WRITABLE, codes::DEST_PREFIX_MODE_MISMATCH],
+        what: "2026-12-25 finding: a change stream over a state database it cannot write or over a prefix that holds a batch manifest, and a stream or an export into a bucket that does not exist: `check` said good and `run` refused; every command now gives one refusal, and a store that refuses the credentials is a warning of `check`",
+        codes: &[codes::STATE_NOT_WRITABLE, codes::DEST_PREFIX_MODE_MISMATCH, codes::DEST_CONTAINER_NOT_FOUND],
         needs: CDC,
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_operator_contract.rs",
