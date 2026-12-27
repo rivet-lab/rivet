@@ -13,6 +13,20 @@ pub struct SchemaColumn {
     /// The one value the source holds in every row older than this column, as the stream reads its cell; `None` when those rows are NULL or no stream read them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill: Option<serde_json::Value>,
+    /// What the source's catalog held of the column when it was recorded; `None` where it keeps nothing that outlives a rename, and in a snapshot of an older rivet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<CatalogMark>,
+}
+
+/// A column in the source's catalog, whatever its name.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CatalogMark {
+    /// The number the catalog gives the column for as long as it lives.
+    pub number: i64,
+    /// Changes whenever the definition of the column is altered.
+    pub definition: String,
+    /// Changes whenever the rows of the table are written anew.
+    pub rows: String,
 }
 
 /// Compute the canonical schema fingerprint for a set of columns.
@@ -41,6 +55,7 @@ pub fn arrow_schema_to_columns(schema: &arrow::datatypes::Schema) -> Vec<SchemaC
             name: f.name().clone(),
             data_type: format!("{:?}", f.data_type()),
             fill: None,
+            mark: None,
         })
         .collect()
 }
@@ -227,6 +242,7 @@ mod tests {
                 name: "id".into(),
                 data_type: ty.into(),
                 fill: None,
+                mark: None,
             }]
         };
         let mut pending = PendingBaselines::default();
@@ -246,11 +262,13 @@ mod tests {
                 name: "id".into(),
                 data_type: "Int64".into(),
                 fill: None,
+                mark: None,
             },
             SchemaColumn {
                 name: "name".into(),
                 data_type: "Utf8".into(),
                 fill: None,
+                mark: None,
             },
         ];
         let change = s.detect_schema_change("orders", &cols).unwrap();
@@ -265,6 +283,7 @@ mod tests {
             name: "id".into(),
             data_type: "Int64".into(),
             fill: None,
+            mark: None,
         }];
         s.detect_schema_change("t", &cols).unwrap();
         let change = s.detect_schema_change("t", &cols).unwrap();
@@ -278,17 +297,20 @@ mod tests {
             name: "id".into(),
             data_type: "Int64".into(),
             fill: None,
+            mark: None,
         }];
         let v2 = vec![
             SchemaColumn {
                 name: "id".into(),
                 data_type: "Int64".into(),
                 fill: None,
+                mark: None,
             },
             SchemaColumn {
                 name: "added".into(),
                 data_type: "Utf8".into(),
                 fill: None,
+                mark: None,
             },
         ];
         assert!(
@@ -313,6 +335,7 @@ mod tests {
             name: "id".into(),
             data_type: "Int64".into(),
             fill: None,
+            mark: None,
         }];
         s.detect_schema_change("t", &v1).unwrap();
 
@@ -321,11 +344,13 @@ mod tests {
                 name: "id".into(),
                 data_type: "Int64".into(),
                 fill: None,
+                mark: None,
             },
             SchemaColumn {
                 name: "email".into(),
                 data_type: "Utf8".into(),
                 fill: None,
+                mark: None,
             },
         ];
         let change = s.detect_schema_change("t", &v2).unwrap().unwrap();
@@ -341,11 +366,13 @@ mod tests {
                 name: "id".into(),
                 data_type: "Int64".into(),
                 fill: None,
+                mark: None,
             },
             SchemaColumn {
                 name: "old_field".into(),
                 data_type: "Utf8".into(),
                 fill: None,
+                mark: None,
             },
         ];
         s.detect_schema_change("t", &v1).unwrap();
@@ -354,6 +381,7 @@ mod tests {
             name: "id".into(),
             data_type: "Int64".into(),
             fill: None,
+            mark: None,
         }];
         let change = s.detect_schema_change("t", &v2).unwrap().unwrap();
         assert_eq!(change.removed, vec!["old_field"]);
@@ -366,6 +394,7 @@ mod tests {
             name: "price".into(),
             data_type: "Float64".into(),
             fill: None,
+            mark: None,
         }];
         s.detect_schema_change("t", &v1).unwrap();
 
@@ -373,6 +402,7 @@ mod tests {
             name: "price".into(),
             data_type: "Utf8".into(),
             fill: None,
+            mark: None,
         }];
         let change = s.detect_schema_change("t", &v2).unwrap().unwrap();
         assert_eq!(change.type_changed.len(), 1);
@@ -389,6 +419,7 @@ mod tests {
             name: "id".into(),
             data_type: "Int64".into(),
             fill: None,
+            mark: None,
         }];
         s.detect_schema_change("t", &v1).unwrap();
 
@@ -397,11 +428,13 @@ mod tests {
                 name: "id".into(),
                 data_type: "Int64".into(),
                 fill: None,
+                mark: None,
             },
             SchemaColumn {
                 name: "new_col".into(),
                 data_type: "Utf8".into(),
                 fill: None,
+                mark: None,
             },
         ];
         let change = s.detect_schema_change("t", &v2).unwrap().unwrap();
@@ -426,6 +459,7 @@ mod tests {
             name: "id".into(),
             data_type: "Int64".into(),
             fill: None,
+            mark: None,
         }];
         s.detect_schema_change("t", &v1).unwrap();
 
@@ -434,11 +468,13 @@ mod tests {
                 name: "id".into(),
                 data_type: "Int64".into(),
                 fill: None,
+                mark: None,
             },
             SchemaColumn {
                 name: "extra".into(),
                 data_type: "Utf8".into(),
                 fill: None,
+                mark: None,
             },
         ];
         let change = s.detect_schema_change("t", &v2).unwrap().unwrap();
@@ -458,6 +494,7 @@ mod tests {
             name: name.into(),
             data_type: ty.into(),
             fill: None,
+            mark: None,
         }
     }
 

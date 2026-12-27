@@ -56,6 +56,9 @@ pub fn bind() -> Listener {
     Listener { inner, ended }
 }
 
+/// A loopback port nothing listens on: it lies below the range the system hands out, so neither a neighbour's listener nor the dial's own end can take it.
+pub const CLOSED_PORT: u16 = 1;
+
 impl Deref for Listener {
     type Target = TcpListener;
 

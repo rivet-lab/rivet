@@ -59,12 +59,12 @@ pub(super) fn instance_objects(instance: &str) -> String {
     )
 }
 
-/// [`instance_objects`], then the table's names as `@schema` and `@table` and the captured columns as the table variable `@captured (name, ordinal)`.
+/// [`instance_objects`], then the table's names as `@schema` and `@table` and the captured columns as the table variable `@captured (name, ordinal, column_id)`.
 pub(super) fn captured_names(instance: &str) -> String {
     format!(
         "{} DECLARE @schema sysname = OBJECT_SCHEMA_NAME(@source), @table sysname = OBJECT_NAME(@source); \
-         DECLARE @captured TABLE (name sysname, ordinal int); \
-         INSERT @captured SELECT column_name, column_ordinal \
+         DECLARE @captured TABLE (name sysname, ordinal int, column_id int); \
+         INSERT @captured SELECT column_name, column_ordinal, column_id \
            FROM cdc.captured_columns WHERE object_id = @changes; ",
         instance_objects(instance)
     )

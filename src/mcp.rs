@@ -518,11 +518,7 @@ fn mysql_key_metrics(url: &str) -> anyhow::Result<String> {
         .map(|m| format!("'{m}'"))
         .collect::<Vec<_>>()
         .join(",");
-    let sql = format!(
-        "SELECT variable_name, variable_value \
-         FROM information_schema.global_status \
-         WHERE variable_name IN ({in_clause})"
-    );
+    let sql = format!("SHOW GLOBAL STATUS WHERE Variable_name IN ({in_clause})");
     let rows: Vec<(String, String)> = conn.query(sql).or_code(&codes::SOURCE_QUERY_FAILED)?;
     if rows.is_empty() {
         return Ok("(no metrics returned)".into());
@@ -606,6 +602,7 @@ fn mysql_table_stats(url: &str, schema: Option<&str>) -> anyhow::Result<String> 
 
 // ─── pgBouncer tools ───────────────────────────────────────────────────────
 
+/// The rows the admin console of pgBouncer answers to `sql`; the console speaks the simple query protocol only.
 fn pgbouncer_query(sql: &str) -> anyhow::Result<String> {
     let admin_url = crate::host_env::EnvVar::PgbouncerAdminUrl
         .var()
@@ -620,10 +617,32 @@ fn pgbouncer_query(sql: &str) -> anyhow::Result<String> {
             )
         })?;
     let mut client = pg_connect(&admin_url)?;
-    let rows = client
-        .query(sql, &[])
+    let answer = client
+        .simple_query(sql)
         .or_code(&codes::SOURCE_QUERY_FAILED)?;
-    Ok(pg_rows_to_table(&rows))
+    let rows: Vec<_> = answer
+        .iter()
+        .filter_map(|message| {
+            if let postgres::SimpleQueryMessage::Row(row) = message {
+                Some(row)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let Some(first) = rows.first() else {
+        return Ok("(no rows)".into());
+    };
+    let headers: Vec<&str> = first.columns().iter().map(|c| c.name()).collect();
+    let data: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| {
+            (0..headers.len())
+                .map(|i| row.get(i).unwrap_or("NULL").to_string())
+                .collect()
+        })
+        .collect();
+    Ok(ascii_table(&headers, &data))
 }
 
 // ─── ASCII table formatter ─────────────────────────────────────────────────

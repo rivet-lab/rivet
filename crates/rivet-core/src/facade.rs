@@ -225,7 +225,7 @@ pub mod test_fail {
 }
 #[cfg(any(test, feature = "testkit"))]
 pub mod test_stub {
-    pub use crate::test_stub::{Listener, bind, socket_failed};
+    pub use crate::test_stub::{CLOSED_PORT, Listener, bind, socket_failed};
     pub mod http {
         pub use crate::test_stub::http::{
             SECRET_ECHO, Seen, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
@@ -292,8 +292,8 @@ pub mod types {
     pub mod target {
         pub use crate::types::target::{
             BIGQUERY_TEMPORAL_RANGES, BqType, CLICKHOUSE_TEMPORAL_RANGES,
-            CLICKHOUSE_TIMESTAMP_ZONE, ChType, ExportTarget, SfType, TargetColumnSpec, TargetInput,
-            TargetStatus, TargetType, TemporalKind, ValueRange,
+            CLICKHOUSE_TIMESTAMP_ZONE, ChType, ExportTarget, FileColumn, SfType, TargetColumnSpec,
+            TargetInput, TargetStatus, TargetType, TemporalKind, ValueRange,
         };
     }
 }

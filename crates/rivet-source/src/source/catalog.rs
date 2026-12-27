@@ -12,6 +12,18 @@ pub struct Filled {
     pub value: Option<crate::source::cdc::value::RivetValue>,
 }
 
+/// What a server's catalog holds of a column under any name, so a rename, a column made again and a rewrite of its values can be told apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnMark {
+    pub column: String,
+    /// The number the catalog gives the column for as long as it lives and never again.
+    pub number: i64,
+    /// Changes whenever the definition of the column is altered.
+    pub definition: String,
+    /// Changes whenever the rows of the table are written anew.
+    pub rows: String,
+}
+
 /// The questions check, plan and run put to a source's catalog; every engine answers each one and none has a default.
 pub trait Catalog {
     /// The `TypeMapping` of every column of `query`, without fetching rows.
@@ -56,6 +68,9 @@ pub trait Catalog {
         added: &[String],
         under_grants: bool,
     ) -> Result<Vec<Filled>>;
+
+    /// The mark of every column of `table`; an engine whose catalog keeps no number of a column for its whole life, or whose capture or log tells a replaced one, answers with an empty list.
+    fn column_marks(&mut self, table: TableName<'_>) -> Result<Vec<ColumnMark>>;
 
     /// The relation each name of a CDC stream stands for now, in their order and named for [`Catalog::schemas_of`], `None` for a name that finds none; an engine whose log or capture tells that another table took the name answers with an empty list.
     fn captured_relations(&mut self, captured: &[String]) -> Result<Vec<Option<Vec<NamePart>>>>;
