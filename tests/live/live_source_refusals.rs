@@ -191,11 +191,11 @@ fn a_damaged_manifest_is_refused_and_walked_out() {
             .rerun_as(&["run", "--export", &table]),
         ],
     );
-    let kept: Vec<i64> = (1..=40).filter(|id| *id != 5).collect();
+    let kept: Vec<(i64, i64)> = (1..=40).filter(|id| *id != 5).map(|id| (id, id)).collect();
     assert_eq!(
-        ids_of(&rig.read_declared_parts()),
+        Warehouse::declared_pairs(&rig.out_dir(), "id", "id", true),
         kept,
-        "the source's rows"
+        "the source's rows, by the newest run"
     );
 }
 
