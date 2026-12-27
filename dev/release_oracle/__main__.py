@@ -2702,8 +2702,8 @@ def bring_up(led: Ledger, engine: str, tag: str, image: str, port: int) -> str:
     # against the long-lived stand containers (two independent samples each):
     #
     #   postgres  145-176 MiB (gate) / 146 MiB (stand)  -> 512m, ~3x headroom
-    #   mongo     174-189 MiB (gate) / 225 MiB (stand)  -> 1g,   ~4x, and above
-    #                                                      the 0.5 GiB cache pin
+    #   mongo     901 MiB (7) / 977 MiB (8) on a hosted runner, 2026-12-27
+    #             -> 2g, ~2x; under 1g MongoDB 6 was OOM-killed there
     #   mssql     1.67 GiB   (gate) / 2.91 GiB uncapped -> 3g/2048, still over
     #                                                      the documented floor
     #   mysql     509 MiB (8.0) / 644 MiB (8.4), measured in the 2026-09-21
@@ -2729,7 +2729,7 @@ def bring_up(led: Ledger, engine: str, tag: str, image: str, port: int) -> str:
         args += ["--memory", stand_memory.MSSQL_MEM_LIMIT, "-e", f"MSSQL_MEMORY_LIMIT_MB={stand_memory.MSSQL_LIMIT_MB}",
                  "-e", "ACCEPT_EULA=Y", "-e", "MSSQL_SA_PASSWORD=Rivet_Passw0rd!", *loopback_publish(port, 1433)]
     elif engine == "mongo":
-        args += ["--memory", "1g", *loopback_publish(port, 27017)]
+        args += ["--memory", "2g", *loopback_publish(port, 27017)]
         cmd = ["--wiredTigerCacheSizeGB", "0.5"]
     elif engine == "oracle":
         # The compose `oracle` service's settings, grants script included (harm counters).
