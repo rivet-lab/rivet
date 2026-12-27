@@ -549,7 +549,6 @@ impl StateStore {
     }
 
     /// In-memory SQLite store for unit tests.
-    #[allow(dead_code)]
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory().or_code(&codes::STATE_BACKEND_FAILED)?;
         migrate(&conn)?;
@@ -591,7 +590,6 @@ impl StateStore {
     }
 
     /// Open a SQLite store at an explicit file path (tests that need a file-backed store another connection can reopen).
-    #[allow(dead_code)]
     pub fn open_at_path(db_path: &std::path::Path) -> Result<Self> {
         let conn = open_connection(db_path)?;
         migrate(&conn)?;

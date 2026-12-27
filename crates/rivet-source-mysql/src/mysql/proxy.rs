@@ -18,7 +18,6 @@ pub enum MysqlProxyKind {
 
 impl MysqlProxyKind {
     /// True for any non-direct connection (`is_proxy() == false` only for [`MysqlProxyKind::Direct`]).
-    #[allow(dead_code)]
     pub fn is_proxy(self) -> bool {
         !matches!(self, MysqlProxyKind::Direct)
     }

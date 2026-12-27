@@ -3,7 +3,6 @@
 use serde::{Deserialize, Serialize};
 
 /// Fidelity tag attached to every [`crate::types::TypeMapping`], ordered from best to worst.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TypeFidelity {
@@ -32,7 +31,6 @@ impl TypeFidelity {
     }
 
     /// True when strict mode must reject the fidelity level without an explicit policy override.
-    #[allow(dead_code)]
     pub(crate) fn is_unsafe_for_strict_mode(self) -> bool {
         matches!(self, TypeFidelity::Lossy | TypeFidelity::Unsupported)
     }

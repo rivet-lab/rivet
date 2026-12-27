@@ -91,7 +91,6 @@ impl TypeMapping {
     }
 
     /// Append a warning visible to the type-report and to logs.
-    #[allow(dead_code)]
     pub fn with_warning(mut self, msg: impl Into<String>) -> Self {
         self.warnings.push(msg.into());
         self
@@ -261,13 +260,11 @@ mod tests {
             }),
         };
         assert_eq!(derive_fidelity(&bad), TypeFidelity::Unsupported);
-        assert!(bad.is_unsupported());
 
         let good = RivetType::List {
             inner: Box::new(RivetType::Int32),
         };
         assert_eq!(derive_fidelity(&good), TypeFidelity::Compatible);
-        assert!(!good.is_unsupported());
     }
 
     /// Only a uuid list item carries the `arrow.uuid` extension; other list items stay bare.

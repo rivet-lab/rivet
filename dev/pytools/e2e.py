@@ -310,13 +310,7 @@ def curl_sf(
     url: str, *, method: str = "GET", data: bytes | None = None,
     headers: dict[str, str] | None = None, timeout: float = 3.0,
 ) -> bool:
-    """`curl -sf URL`: true only on a <400 status.
-
-    NOT `shell.http_up`, which counts 4xx as UP — right for "is an emulator
-    listening", wrong here: these are `/minio/health/live`-shaped gates where a
-    503 means NOT ready, and calling that UP would run the S3 phase against a
-    half-started MinIO and blame rivet for the failures.
-    """
+    """`curl -sf URL`: true only on a <400 status, so a half-started MinIO (503) is not ready."""
     req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:

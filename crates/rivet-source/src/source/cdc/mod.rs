@@ -1,7 +1,5 @@
 //! Canonical change-data-capture types + driver, shared across engines.
 
-#![allow(dead_code)]
-
 pub(crate) mod checkpoint_identity;
 mod declared_text;
 pub(crate) mod drain;

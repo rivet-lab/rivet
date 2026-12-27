@@ -1,5 +1,4 @@
 //! Historical refinement for prioritization scoring (Epic I).
-#![allow(dead_code)]
 
 use serde::{Deserialize, Serialize};
 

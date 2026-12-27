@@ -171,7 +171,6 @@ pub enum CompressionProfile {
 }
 
 impl CompressionProfile {
-    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             CompressionProfile::None => "none",

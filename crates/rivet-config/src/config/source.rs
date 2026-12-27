@@ -459,15 +459,8 @@ impl SourceConfig {
             return self.build_url_from_fields();
         }
 
-        #[allow(dead_code)]
-        enum UrlSource<'a> {
-            InlineYaml,
-            EnvVar(&'a str),
-            File(&'a str),
-            Secret(&'a str),
-        }
-        let (raw, source) = match (&self.url, &self.url_env, &self.url_file, &self.url_secret) {
-            (Some(_), None, None, None) => (self.inline_url_text(), UrlSource::InlineYaml),
+        let (raw, inline) = match (&self.url, &self.url_env, &self.url_file, &self.url_secret) {
+            (Some(_), None, None, None) => (self.inline_url_text(), true),
             (None, Some(env), None, None) => (
                 crate::host_env::operator_var(env).map_err(|e| {
                     crate::error::coded(
@@ -479,7 +472,7 @@ impl SourceConfig {
                         ),
                     )
                 })?,
-                UrlSource::EnvVar(env),
+                false,
             ),
             (None, None, Some(file), None) => (
                 std::fs::read_to_string(file)
@@ -494,11 +487,11 @@ impl SourceConfig {
                     })?
                     .trim()
                     .to_string(),
-                UrlSource::File(file),
+                false,
             ),
             (None, None, None, Some(secret)) => (
                 gcp_secret::gcp_secret(secret)?.expose().trim().to_string(),
-                UrlSource::Secret(secret),
+                false,
             ),
             _ => crate::config_bail!(crate::error::codes::CONFIG_SOURCE_CONNECTION_INVALID,
                 "source: configure exactly one connection method:\n  url_env: DATABASE_URL                          (URL from env var — recommended)\n  url: 'postgresql://user:pass@host:5432/db'      (inline — not recommended for committed configs)\n  url_file: /etc/rivet/source.url                 (URL from file — rotation-friendly)\n  url_secret: projects/<p>/secrets/<s>            (URL from Google Secret Manager)\n  host/user/database/...                          (structured fields under `source:`)"
@@ -510,20 +503,16 @@ impl SourceConfig {
         if let Some(userinfo) = crate::url_text::authority(&resolved).and_then(|a| a.userinfo)
             && userinfo.contains(':')
             && !userinfo.ends_with(':')
+            && inline
         {
-            match source {
-                UrlSource::InlineYaml => {
-                    static WARNED: std::sync::Once = std::sync::Once::new();
-                    WARNED.call_once(|| {
-                        log::warn!(target: "rivet::config::source",
-                            "source: inline `url:` in YAML contains a plaintext password — \
-                             move it to `url_env: DATABASE_URL` (or `url_file:`) to keep \
-                             credentials out of committed configs"
-                        );
-                    });
-                }
-                UrlSource::EnvVar(_) | UrlSource::File(_) | UrlSource::Secret(_) => {}
-            }
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                log::warn!(target: "rivet::config::source",
+                    "source: inline `url:` in YAML contains a plaintext password — \
+                     move it to `url_env: DATABASE_URL` (or `url_file:`) to keep \
+                     credentials out of committed configs"
+                );
+            });
         }
 
         self.require_url_scheme_matches_type(&resolved)?;

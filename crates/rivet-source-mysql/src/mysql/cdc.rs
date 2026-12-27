@@ -1,5 +1,4 @@
 //! MySQL CDC adapter — binlog ROW stream → canonical [`cdc::ChangeEvent`].
-#![allow(dead_code)]
 
 use crate::error::codes;
 use crate::mysql::errors::{MYSQL, My as _};

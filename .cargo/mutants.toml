@@ -442,7 +442,7 @@ exclude_re = [
     # TRUNCATE guards were added inside them.
     #
     # The DECISIONS are extracted and graded offline, deliberately, so this entry
-    # excludes glue and not judgement: `truncate_targets`, `truncate_is_ours`,
+    # excludes glue and not judgement: `truncate_targets`, `routes`,
     # `truncate_refusal_message` (postgres), `truncate_target`,
     # `undecodable_event_is_ours`, `classify_rows_event` (mysql) all have unit
     # matrices that go RED on their own mutants.

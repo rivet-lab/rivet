@@ -86,19 +86,6 @@ pub enum ChildEvent {
     },
 }
 
-impl ChildEvent {
-    /// Name of the export this event refers to (used by the parent to route the event to the right card).
-    #[allow(dead_code)]
-    pub(crate) fn export_name(&self) -> &str {
-        match self {
-            ChildEvent::Started { export_name, .. }
-            | ChildEvent::ProgressInit { export_name, .. }
-            | ChildEvent::Progress { export_name, .. }
-            | ChildEvent::Finished { export_name, .. } => export_name,
-        }
-    }
-}
-
 /// `true` iff `RIVET_IPC_EVENTS` is set to a non-empty value (i.e., this process is a child spawned by a parent that wants events).
 pub(crate) fn ipc_events_enabled() -> bool {
     ipc_events_enabled_from(crate::host_env::EnvVar::IpcEvents.var().ok().as_deref())
@@ -202,15 +189,6 @@ mod tests {
         let s = serde_json::to_string(&ev).unwrap();
         let back: ChildEvent = serde_json::from_str(&s).unwrap();
         assert_eq!(ev, back);
-    }
-
-    #[test]
-    fn export_name_routing() {
-        let ev = ChildEvent::ProgressInit {
-            export_name: "orders".into(),
-            total_chunks: 20,
-        };
-        assert_eq!(ev.export_name(), "orders");
     }
 
     /// An UNSET or EMPTY variable means the in-process UI channel, not the child-event JSON stream.

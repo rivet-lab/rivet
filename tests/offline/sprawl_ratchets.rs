@@ -35,10 +35,6 @@ const CORPUS_EXTENSIONS: &[&str] = &[
     "py", "rs", "toml", "yaml", "yml", "md", "sh", "json", "txt", "cfg", "mk", "html", "js",
 ];
 
-/// Blanket module-level `#![allow(dead_code)]` in src/.
-// 0 -> 8 (2026-10-31): first measurement on main ff0a4f2c; the plan/ and CDC reader modules, each closes when its dead items are deleted.
-const SRC_BLANKET_ALLOW_CEILING: usize = 8; // ratchet-pin: src-blanket-dead-code-allows (review 2027-02-01)
-
 /// Blanket module-level `#![allow(dead_code)]` in tests/common.
 // 0 -> 17 (2026-10-31): first measurement on main ff0a4f2c; the helper modules are shared across test binaries that each use a subset.
 const COMMON_BLANKET_ALLOW_CEILING: usize = 17; // ratchet-pin: tests-common-blanket-dead-code-allows (review 2027-02-01)
@@ -366,15 +362,14 @@ fn no_python_module_is_an_orphan() {
 }
 
 #[test]
-fn blanket_dead_code_allows_in_src_never_grow() {
+fn src_has_no_blanket_dead_code_allow() {
     let raw = src_files();
     crate::nonvacuity::require_enumerated(raw.len(), 100, "src files", "src/ moved");
     let found = blanket_dead_code_allows(&raw);
-    assert!(
-        found.len() <= SRC_BLANKET_ALLOW_CEILING,
-        "{} blanket #![allow(dead_code)] in src/, ceiling {SRC_BLANKET_ALLOW_CEILING}: delete the dead item instead:\n{}",
-        found.len(),
-        found.join("\n")
+    assert_eq!(
+        found,
+        Vec::<String>::new(),
+        "blanket #![allow(dead_code)] in src/: delete the dead item instead"
     );
 }
 

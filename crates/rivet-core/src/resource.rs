@@ -177,12 +177,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rss_peak_sampler_stop_returns_value() {
-        let sampler = RssPeakSampler::start(0, 50);
-        let _peak = sampler.stop();
-    }
-
-    #[test]
     fn rss_peak_sampler_seed_is_lower_bound() {
         let high_seed = 9999;
         let sampler = RssPeakSampler::start(high_seed, 50);
@@ -196,6 +190,7 @@ mod tests {
         sem.acquire();
         sem.acquire();
         sem.acquire();
+        assert_eq!(sem.state.lock().unwrap().count, 3);
         sem.release();
         sem.release();
         sem.release();

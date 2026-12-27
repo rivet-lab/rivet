@@ -186,69 +186,7 @@ mod tests {
         assert!(!goes_out(&slack, &stub_summary("success", None), false));
     }
 
-    #[test]
-    fn no_config_does_nothing() {
-        maybe_send(None, &stub_summary("success", None));
-    }
-
-    #[test]
-    fn no_slack_does_nothing() {
-        let cfg = NotificationsConfig { slack: None };
-        maybe_send(Some(&cfg), &stub_summary("failed", None));
-    }
-
-    #[test]
-    fn success_does_not_trigger_failure() {
-        let cfg = NotificationsConfig {
-            slack: Some(SlackConfig {
-                webhook_url: Some("http://localhost:1/noop".into()),
-                webhook_url_env: None,
-                on: vec![NotifyEvent::Failure],
-            }),
-        };
-        // should_send = false, so no HTTP call
-        maybe_send(Some(&cfg), &stub_summary("success", None));
-    }
-
-    #[test]
-    fn degraded_triggers_degraded_event() {
-        let cfg = NotificationsConfig {
-            slack: Some(SlackConfig {
-                webhook_url: Some("http://127.0.0.1:1/noop".into()),
-                webhook_url_env: None,
-                on: vec![NotifyEvent::Degraded],
-            }),
-        };
-        // "degraded" status should match; the HTTP will fail silently (port 1)
-        maybe_send(Some(&cfg), &stub_summary("degraded", None));
-    }
-
-    #[test]
-    fn schema_change_triggers_schema_change_event() {
-        let cfg = NotificationsConfig {
-            slack: Some(SlackConfig {
-                webhook_url: Some("http://127.0.0.1:1/noop".into()),
-                webhook_url_env: None,
-                on: vec![NotifyEvent::SchemaChange],
-            }),
-        };
-        maybe_send(Some(&cfg), &stub_summary("success", Some(true)));
-    }
-
-    #[test]
-    fn schema_change_false_does_not_trigger() {
-        let cfg = NotificationsConfig {
-            slack: Some(SlackConfig {
-                webhook_url: Some("http://127.0.0.1:1/noop".into()),
-                webhook_url_env: None,
-                on: vec![NotifyEvent::SchemaChange],
-            }),
-        };
-        // schema_changed = Some(false) → should_send = false
-        maybe_send(Some(&cfg), &stub_summary("success", Some(false)));
-    }
-
-    /// A webhook named by an env var is the value that var reads as through the env seam, and none when it is unset.
+    /// A webhook named by an env var is the value that var reads as through the env seam, and none when it is unset or not named.
     #[test]
     fn the_webhook_env_is_read_through_the_env_seam() {
         let slack = |name: &str| SlackConfig {
@@ -263,49 +201,11 @@ mod tests {
                 .is_some_and(|url| url == "https://hooks.example/T0/B0/X")
         );
         assert!(webhook_url(&slack("RIVET_TEST_SLACK_NONEXISTENT")).is_none());
-    }
-
-    #[test]
-    fn no_webhook_url_and_no_env_skips() {
-        let cfg = NotificationsConfig {
-            slack: Some(SlackConfig {
-                webhook_url: None,
-                webhook_url_env: None,
-                on: vec![NotifyEvent::Failure],
-            }),
+        let unnamed = SlackConfig {
+            webhook_url_env: None,
+            ..slack("")
         };
-        maybe_send(Some(&cfg), &stub_summary("failed", None));
-    }
-
-    #[test]
-    fn multiple_triggers_any_match_fires() {
-        let cfg = NotificationsConfig {
-            slack: Some(SlackConfig {
-                webhook_url: Some("http://127.0.0.1:1/noop".into()),
-                webhook_url_env: None,
-                on: vec![
-                    NotifyEvent::Failure,
-                    NotifyEvent::SchemaChange,
-                    NotifyEvent::Degraded,
-                ],
-            }),
-        };
-        // "degraded" matches the 3rd trigger
-        maybe_send(Some(&cfg), &stub_summary("degraded", None));
-    }
-
-    #[test]
-    fn error_message_included_in_stub() {
-        let mut s = stub_summary("failed", None);
-        s.error_message = Some("connection refused".into());
-        let cfg = NotificationsConfig {
-            slack: Some(SlackConfig {
-                webhook_url: Some("http://127.0.0.1:1/noop".into()),
-                webhook_url_env: None,
-                on: vec![NotifyEvent::Failure],
-            }),
-        };
-        maybe_send(Some(&cfg), &s);
+        assert!(webhook_url(&unnamed).is_none());
     }
 
     // ─── Webhook payload & mock receiver (QA backlog Task 8.2) ──────────────
@@ -424,6 +324,15 @@ mod tests {
         let degraded_trigger = [NotifyEvent::Degraded];
         assert!(should_notify(&degraded_trigger, &degraded));
         assert!(!should_notify(&degraded_trigger, &failed));
+
+        assert!(should_notify(
+            &[
+                NotifyEvent::Failure,
+                NotifyEvent::SchemaChange,
+                NotifyEvent::Degraded
+            ],
+            &degraded
+        ));
 
         // Schema-change trigger ignores status, checks schema_changed == Some(true).
         let schema_trigger = [NotifyEvent::SchemaChange];
