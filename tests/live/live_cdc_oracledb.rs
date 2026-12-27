@@ -295,16 +295,21 @@ fn oracle_cdc_steady_state_run_opens_no_extra_source_connection() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_reads_the_key_of_a_table_without_its_name_in_the_statement() {
-    let oracle = needs::<InTurn<Oracle>>();
-    let mut scn = CdcScenario::oracle_with("bound_or", |r, _| r);
+    let _oracle = needs::<InTurn<Oracle>>();
+    let (forward, via) = respelled_source(oracle_cdc_url());
+    let mut scn = CdcScenario::oracle_with("bound_or", |r, _| r.source_url(&via));
     scn.rig.run_ok();
     scn.insert(1);
     scn.settle();
     scn.rig.run_ok();
-    let ran = |text: &str| ran_in_the_root(&oracle.url(), text);
-    assert!(ran("SELECT%all_constraints%") > 0, "a run reads the key");
-    let named = format!("SELECT%all_constraints%{}%", scn.table.to_uppercase());
-    assert_eq!(ran(&named), 0, "the statement holds the table's name");
+    let asked = forward.sent_count("all_constraints");
+    assert!(asked > 0, "a run reads the key");
+    let named = format!(
+        "c.constraint_type = 'P' AND c.table_name = '{}'",
+        scn.table.to_uppercase()
+    );
+    let named = forward.sent_count(&named);
+    assert_eq!(named, 0, "the statement holds the table's name");
 }
 
 #[test]

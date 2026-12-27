@@ -10,6 +10,22 @@ fn cdc(db: &str, table: &str) -> Rig {
         .duckdb_oracle()
 }
 
+/// A change stream's run leaves no cursor open at the server. Fix cell of #1984.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_a_finished_run_leaves_no_cursor_at_the_server() {
+    let _mongo = needs::<MongoRs>();
+    let db = unique_name("cdc_cursor");
+    let m = MongoTest::connect(mongo_rs_port(), &db);
+    m.create_empty_collection("t");
+    let rig = cdc(&db, "t");
+    for id in 1..=3 {
+        m.upsert_set("t", id, "v", "a");
+        rig.run_ok();
+    }
+    assert_eq!(m.idle_cursors(), 0, "cursors left open by three runs");
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_resume_captures_only_new_changes() {

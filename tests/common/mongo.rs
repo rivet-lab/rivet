@@ -515,6 +515,26 @@ impl MongoTest {
 }
 
 impl MongoTest {
+    /// How many cursors nobody reads the server holds open over this database.
+    pub fn idle_cursors(&self) -> usize {
+        self.rt.block_on(async {
+            let mut ops = self
+                .client
+                .database("admin")
+                .aggregate([
+                    doc! { "$currentOp": { "allUsers": true, "idleCursors": true } },
+                    doc! { "$match": { "type": "idleCursor", "ns": { "$regex": format!("^{}\\.", self.db) } } },
+                ])
+                .await
+                .expect("mongo: $currentOp");
+            let mut open = 0;
+            while ops.try_next().await.expect("mongo: $currentOp cursor").is_some() {
+                open += 1;
+            }
+            open
+        })
+    }
+
     /// Kill on the server the cursors and operations other clients hold on collection `name`, polling up to 60 s for one; how many were killed.
     pub fn kill_readers(&self, name: &str) -> usize {
         let ns = format!("{}.{name}", self.db);
