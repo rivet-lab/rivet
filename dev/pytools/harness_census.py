@@ -55,7 +55,7 @@ ALIASES = {"postgresql": "postgres", "pg": "postgres", "sqlserver": "mssql", "mo
 SCOPE_DIRS = ("tests/", ":(glob)crates/*/tests/**", "dev/")
 TEST_DIR = re.compile(r"(?:crates/[^/]+/)?tests/")
 SKIPPED = ("tests/fixtures/", "dev/research/", "dev/spikes/", "dev/stand/stand.json", "dev/stand/registry.yaml", "dev/pytools/harness_census.py")
-EXT = {".rs": "rust", ".py": "py", ".yaml": "yaml", ".yml": "yaml", ".json": "json", ".toml": "yaml"}
+EXT = {".rs": "rust", ".py": "py", ".yaml": "yaml", ".yml": "yaml", ".json": "json", ".toml": "toml"}
 CELL_MACRO = re.compile(r"^\s*macro_rules!\s+(\w*(?:cells?|axis))\b", re.M)
 TEST_ATTRS = ("test", "rstest", "test_case")
 SHORT_STRING = 48
@@ -86,10 +86,20 @@ FAST = {
     for lang, comment, word, other, double, single in (
         ("rust", r"//[^\n]*", r'(?!b?r#*")[A-Za-z_][A-Za-z0-9_]*', r"[0-9!#$%&*+,\-.;<=>?@\\^`~]|/(?![/*])", r'"((?:[^"\\]|\\.)*)"', r"(?!)(.)"),
         ("py", r"(?!)", r"[A-Za-z_][A-Za-z0-9_]*", r"[0-9!$%&*+,\-./;<=>?@\\^`~]", r'"(?!"")((?:[^"\\]|\\.)*)"', r"'(?!'')((?:[^'\\]|\\.)*)'"),
-        ("yaml", r"(?!)", r"[A-Za-z_][A-Za-z0-9_]*", r"[0-9!$%&*+,\-./;<=>?@\\^`~]", r'"([^"]*)"', r"'([^']*)'"),
+        ("toml", r"(?!)", r"[A-Za-z_][A-Za-z0-9_]*", r"[0-9!$%&*+,\-./;<=>?@\\^`~]", r'"([^"]*)"', r"'([^']*)'"),
         ("json", r"(?!)", r"[A-Za-z_][A-Za-z0-9_]*", r"[0-9!#$%&*+,\-./;<=>?@\\^`~]", r'"((?:[^"\\]|\\.)*)"', r"'((?:[^'\\]|\\.)*)'"),
     )
 }
+YAML_MARKS = {
+    yaml.FlowSequenceStartToken: ("open", "["),
+    yaml.FlowMappingStartToken: ("open", "{"),
+    yaml.FlowSequenceEndToken: ("close", "]"),
+    yaml.FlowMappingEndToken: ("close", "}"),
+    yaml.ValueToken: ("colon", ":"),
+    yaml.FlowEntryToken: ("other", ","),
+    yaml.BlockEntryToken: ("other", "-"),
+}
+YAML_TEXT = re.compile(r"(\n)|((?:(?<=\s)|\A)#[^\n]*)|([A-Za-z_][A-Za-z0-9_]*)|([\[({])|([\])}])|(\|)|(:)|(\S)")
 _LEXED: dict[tuple[str, str], list[Tok]] = {}
 
 
@@ -110,7 +120,7 @@ class Tok(NamedTuple):
 def _step(text: str, i: int, line: int, lang: str, out: list[Tok]) -> tuple[int, int]:
     """One step of the per-character lexer at `i`: the next index and line, with any token appended to `out`."""
     n = len(text)
-    hash_comment = lang in ("py", "yaml")
+    hash_comment = lang in ("py", "toml")
     c = text[i]
     if c == "\n":
         line += 1
@@ -146,7 +156,7 @@ def _step(text: str, i: int, line: int, lang: str, out: list[Tok]) -> tuple[int,
         quote = c * 3 if triple else c
         j = i + len(quote)
         while j < n and not text.startswith(quote, j):
-            if text[j] == "\\" and lang != "yaml":
+            if text[j] == "\\" and lang != "toml":
                 j += 1
             j += 1
         out.append(Tok("str", text[i + len(quote) : j], line))
@@ -175,13 +185,13 @@ def _step(text: str, i: int, line: int, lang: str, out: list[Tok]) -> tuple[int,
 
 
 def lex(text: str, lang: str) -> list[Tok]:
-    """Tokens of `text` with comments dropped and strings kept whole; `lang` is `rust`, `py`, `yaml` or `json`."""
+    """Tokens of `text` with comments dropped and strings kept whole; `lang` is `rust`, `py`, `yaml`, `toml` or `json`."""
     key = (text, lang)
     if key not in _LEXED:
         paused = gc.isenabled()
         gc.disable()
         try:
-            _LEXED[key] = _lex(text, lang)
+            _LEXED[key] = _lex_yaml(text) if lang == "yaml" else _lex(text, lang)
         finally:
             if paused:
                 gc.enable()
@@ -209,6 +219,42 @@ def _lex(text: str, lang: str) -> list[Tok]:
         if i < n:
             i, line = _step(text, i, line, lang, out)
     return out
+
+
+def _lex_yaml(text: str) -> list[Tok]:
+    """The tokens of a YAML file as PyYAML's scanner reads it; a file it cannot read raises `yaml.YAMLError`."""
+    out: list[Tok] = []
+    for t in yaml.scan(text, Loader=yaml.SafeLoader):
+        line = t.start_mark.line + 1
+        if type(t) in YAML_MARKS:
+            out.append(Tok(*YAML_MARKS[type(t)], line))
+        elif isinstance(t, yaml.ScalarToken) and t.style in ("'", '"'):
+            out.append(Tok("str", t.value, line))
+        elif isinstance(t, yaml.ScalarToken):
+            raw = text[t.start_mark.index : t.end_mark.index]
+            out += _yaml_text(raw, line) if t.plain else _yaml_text(raw.partition("\n")[2], line + 1)
+    return out
+
+
+def _yaml_text(raw: str, line: int) -> list[Tok]:
+    """The tokens of an unquoted scalar that starts at `line`: a quote mark is plain text, and a bracket with no partner inside the scalar is dropped."""
+    out: list[Tok] = []
+    opened: list[int] = []
+    lone: set[int] = set()
+    for m in YAML_TEXT.finditer(raw):
+        kind = m.lastindex
+        if kind == 1:
+            line += 1
+        elif kind != 2:
+            if kind == 4:
+                opened.append(len(out))
+            elif kind == 5 and opened:
+                opened.pop()
+            elif kind == 5:
+                lone.add(len(out))
+            out.append(Tok(KINDS[kind], m.group(), line))
+    lone.update(opened)
+    return [t for i, t in enumerate(out) if i not in lone]
 
 
 def words_of(tok: Tok, table: dict[str, str]) -> set[str]:
@@ -608,7 +654,11 @@ def measure(
         lang = EXT[Path(p).suffix]
         if lang == "rust" and TEST_DIR.match(p):
             rust[p] = text
-        for line in engine_lists(text, lang, table):
+        try:
+            sites = engine_lists(text, lang, table)
+        except yaml.YAMLError as e:
+            raise SystemExit(f"harness_census: {p} is not YAML, so its lists cannot be counted: {e}") from e
+        for line in sites:
             lists += 1
             detail.append(f"engine list: {p}:{line}")
     macros = cell_macros({p: t for p, t in rust.items() if not p.startswith("tests/offline/")})
@@ -652,6 +702,21 @@ def self_test() -> None:
     assert engine_lists('# ["postgres", "mysql", "mssql"]\nx = 1  # postgres mysql mssql\n', "py", table) == []
     yaml_text = "engines: [postgres, mysql, mssql]\n# [postgres, mysql, mssql]\nby: {postgres: 1, mysql: 2, mssql: 3}\n"
     assert engine_lists(yaml_text, "yaml", table) == [1], engine_lists(yaml_text, "yaml", table)
+    for text, want in (
+        ("a: the run's own work\nb: [postgres, mysql, mssql]\n", [2]),
+        ("a: the run's own work\nb: [postgres, mysql, mssql]\nc: the run's end\n", [2]),
+        ("a: 1) one (two\nb: [postgres, mysql, mssql]\n", [2]),
+        ("a: postgres | mysql | mssql\n", [1]),
+        ("a: |\n  for e in [postgres, mysql, mssql]\n  # [postgres, mysql, mssql]\n", [2]),
+        ("a: 'for [postgres, mysql, mssql]'\n", []),
+    ):
+        assert engine_lists(text, "yaml", table) == want, (text, engine_lists(text, "yaml", table))
+    try:
+        engine_lists('a: "no end\n', "yaml", table)
+        raise AssertionError("a YAML file that does not parse must refuse, not scan nothing")
+    except yaml.YAMLError:
+        pass
+    assert engine_lists('a = ["postgres", "mysql", "mssql"]\n', "toml", table) == [1]
     json_text = '{"engines": ["postgres", "mysql", "mssql"],\n "by": {"postgres": 1, "mysql": 2, "mssql": 3}}\n'
     assert engine_lists(json_text, "json", table) == [1], engine_lists(json_text, "json", table)
 
