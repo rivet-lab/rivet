@@ -1202,8 +1202,7 @@ fn select_revoked(engine: SqlEngine, shape: Shape) {
     if !matches!(engine, SqlEngine::Mysql) {
         let want = Refused::by_code("RIVET_SOURCE_QUERY_FAILED", 1);
         let full = engine.rig(&table).source_url(reader.url());
-        full.refused_before_the_run(true, &[], want);
-        assert_refused(&full.run(), want);
+        full.refused_by_every_command(&[], want);
     }
     reader.grant();
     recovers(&rig, &[]);
