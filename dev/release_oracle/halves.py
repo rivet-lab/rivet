@@ -84,7 +84,7 @@ OWN_RUNNERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "engines": ("engines", ("engine matrix",)),
     "coverage": ("offline", ("live-only coverage",)),
     "upgrades": ("lean", ("upgrade continuity", "upgrade from a field state")),
-    "walk": ("lean", ("operator walk",)),
+    "walk": ("lean", ("operator walk", "no_secret_in_output")),
 }
 
 #: The topology a live test's `#[ignore = "..."]` reason names that no call in the test says (a gate-only stand, a replica or availability-group pair, a standby, a latin1 server).
