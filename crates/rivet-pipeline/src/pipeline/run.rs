@@ -1628,6 +1628,27 @@ mod concurrent_siblings_tests {
 }
 
 #[cfg(test)]
+mod sharing_tests {
+    use crate::pipeline::run::RunOptions;
+    use crate::pipeline::sessions::RunSessions;
+
+    /// The options of a wave or of a pool carry the connections of their run and stay as they were otherwise.
+    #[test]
+    fn shared_options_carry_the_connections_of_the_run() {
+        let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 2);
+        let alone = RunOptions::apply(crate::pipeline::TEST_ENGINES, true, true);
+        assert!(alone.sessions.is_none());
+        let shared = alone.sharing(&sessions);
+        assert!(
+            shared
+                .sessions
+                .is_some_and(|s| std::ptr::eq(s, &raw const sessions))
+        );
+        assert!(shared.force && shared.resume && !shared.strict);
+    }
+}
+
+#[cfg(test)]
 mod force_without_resume_tests {
     use crate::pipeline::run;
     use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
