@@ -104,6 +104,14 @@ impl EngineInterface for MssqlEngine {
         cdc::refuse_a_lost_position(at.url, ci, resume, at.tls)
     }
 
+    fn logged_alters(
+        &self,
+        _at: &CdcAnchor<'_>,
+        _table: crate::sql::TableName<'_>,
+    ) -> Result<Vec<crate::source::catalog::ColumnAlter>> {
+        Ok(Vec::new())
+    }
+
     fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<()> {
         Ok(())
     }

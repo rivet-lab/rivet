@@ -77,6 +77,10 @@ impl EngineTypes for PostgresEngine {
         Some(is_server_text)
     }
 
+    fn keeps_values(&self, from: &str, to: &str) -> bool {
+        from == to
+    }
+
     fn stopped_delete(&self, _columns: &[TypeMapping]) -> Option<String> {
         None
     }

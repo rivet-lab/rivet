@@ -54,6 +54,9 @@ pub trait EngineTypes: Sync {
     /// The test of a column whose declared text does not sort in its value order; `None` when the engine has no such column.
     fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool>;
 
+    /// Whether the server kept every value as it was when a column declared `from` was altered to `to`; `false` where the engine does not prove it.
+    fn keeps_values(&self, from: &str, to: &str) -> bool;
+
     /// Why the change stream stops at a delete in a table of `columns`, whose deleted row holds no value of some, with the way out; `None` when it reads every delete.
     fn stopped_delete(&self, columns: &[TypeMapping]) -> Option<String>;
 }
@@ -121,6 +124,10 @@ impl EngineTypes for UnreadTypes {
 
     fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
         None
+    }
+
+    fn keeps_values(&self, from: &str, to: &str) -> bool {
+        from == to
     }
 
     fn stopped_delete(&self, _columns: &[TypeMapping]) -> Option<String> {
