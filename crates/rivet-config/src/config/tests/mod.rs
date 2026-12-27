@@ -623,6 +623,23 @@ exports:
     );
 }
 
+/// Reading a config of an older rivet warns about each removed key, and reading one of today warns about nothing.
+#[test]
+fn a_removed_tuning_key_is_warned_about_when_the_config_is_read() {
+    rivet_core::facade::test_stub::warn_log::install_warn_capture();
+    for (tuning, told) in [("batch_size: 10", 0), ("profile: fast", 1)] {
+        Config::from_yaml(&format!(
+            "source: {{type: postgres, url: 'postgresql://h/d', tuning: {{{tuning}}}}}\nexports:\n  \
+             - {{name: a, table: t, format: csv, destination: {{type: local, path: ./a}}}}\n"
+        ))
+        .unwrap();
+        let lines = rivet_core::facade::test_stub::warn_log::captured_warnings_mentioning(
+            "is an older setting",
+        );
+        assert_eq!(lines.len(), told, "{tuning}: {lines:?}");
+    }
+}
+
 /// The older batch limit was the size of a batch on MongoDB alone, so only there may it be more than today's default.
 #[test]
 fn an_older_batch_limit_sizes_the_batches_of_mongodb_alone() {
