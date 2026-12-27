@@ -307,6 +307,12 @@ pub fn resolved_units(
         config.source.columns_from_grants()
     ) {
         let tables: Vec<String> = units.iter().filter_map(|u| u.relation.clone()).collect();
+        if tables.is_empty()
+            && !is_stream(export)
+            && seeded!("check-asks-the-grants-of-a-query", false, true)
+        {
+            return Ok(units);
+        }
         let readable = engines(config.source.source_type).readable_columns(url, tls, &tables)?;
         for unit in &mut units {
             if let Some(r) = unit.relation.as_ref().and_then(|t| readable.get(t)) {
