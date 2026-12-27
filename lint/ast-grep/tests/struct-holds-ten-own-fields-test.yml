@@ -1,0 +1,90 @@
+id: struct-holds-ten-own-fields
+valid:
+  - |
+    struct Stream {
+      f0: u8,
+      f1: u8,
+      f2: u8,
+      f3: u8,
+      f4: u8,
+      f5: u8,
+      f6: u8,
+      f7: u8,
+      f8: u8,
+      f9: u8,
+    }
+  - |
+    pub struct Record {
+      pub f0: u8,
+      pub f1: u8,
+      pub f2: u8,
+      pub f3: u8,
+      pub f4: u8,
+      pub f5: u8,
+      pub f6: u8,
+      pub f7: u8,
+      pub f8: u8,
+      pub f9: u8,
+      pub f10: u8,
+      pub f11: u8,
+    }
+  - |
+    pub struct Mixed {
+      f0: u8,
+      f1: u8,
+      f2: u8,
+      f3: u8,
+      f4: u8,
+      f5: u8,
+      f6: u8,
+      f7: u8,
+      f8: u8,
+      f9: u8,
+      pub open: u8,
+    }
+invalid:
+  - |
+    struct Stream {
+      f0: u8,
+      f1: u8,
+      f2: u8,
+      f3: u8,
+      f4: u8,
+      f5: u8,
+      f6: u8,
+      f7: u8,
+      f8: u8,
+      f9: u8,
+      f10: u8,
+    }
+  - |
+    pub struct Stream<'a, T> {
+      pub(crate) f0: u8,
+      pub(crate) f1: u8,
+      pub(crate) f2: u8,
+      pub(crate) f3: u8,
+      pub(crate) f4: u8,
+      pub(crate) f5: u8,
+      pub(crate) f6: u8,
+      pub(crate) f7: u8,
+      pub(crate) f8: u8,
+      pub(crate) f9: u8,
+      pub(crate) f10: u8,
+    }
+  - |
+    struct Stream {
+      #[allow(dead_code)]
+      /// A field.
+      first: u8,
+      pub open: u8,
+      f0: u8,
+      f1: u8,
+      f2: u8,
+      f3: u8,
+      f4: u8,
+      f5: u8,
+      f6: u8,
+      f7: u8,
+      f8: u8,
+      f9: u8,
+    }

@@ -1284,6 +1284,15 @@ mod tests {
     use crate::source::Source as _;
     use crate::source::postgres;
 
+    /// The driver, which parses the URL itself, reads a portless bracketed host and a percent-encoded database.
+    #[test]
+    fn the_driver_reads_a_portless_bracketed_host_and_an_encoded_database() {
+        let read: ::postgres::Config = "postgresql://u:p@[::1]/Sales%20DB".parse().unwrap();
+        assert_eq!(read.get_dbname(), Some("Sales DB"));
+        assert_eq!(read.get_ports(), &[5432]);
+        assert_eq!(format!("{:?}", read.get_hosts()), "[Tcp(\"::1\")]");
+    }
+
     /// A read is refused ahead by the server's own answer to `EXPLAIN` over the wrapped query, and passes when it plans.
     #[test]
     fn a_read_the_server_refuses_to_start_is_refused_by_explain() {

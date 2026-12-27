@@ -80,7 +80,7 @@ impl PipelinedSink {
     /// Test-only: wrap an already-built `ExportSink` (bypasses plan construction).
     #[cfg(test)]
     pub(crate) fn spawn_with_sink(sink: ExportSink) -> Self {
-        let nulled_cells = std::sync::Arc::clone(&sink.nulled_cells);
+        let nulled_cells = std::sync::Arc::clone(&sink.shared.nulled_cells);
         let (tx, rx) = sync_channel::<SinkMsg>(DEFAULT_CHANNEL_DEPTH);
         let worker = std::thread::Builder::new()
             .name("rivet-encode-test".to_string())

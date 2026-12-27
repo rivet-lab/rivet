@@ -1288,6 +1288,17 @@ mod tests {
         assert_eq!(bytes_of_hex("\u{e9}12"), None);
     }
 
+    /// The driver, which parses the URL itself, reads a portless bracketed host and a percent-encoded database.
+    #[test]
+    fn the_driver_reads_a_portless_bracketed_host_and_an_encoded_database() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let read = rt
+            .block_on(async { ClientOptions::parse("mongodb://u:p@[::1]/sales%5Fdb").await })
+            .unwrap();
+        assert_eq!(read.default_database.as_deref(), Some("sales_db"));
+        assert_eq!(read.hosts[0].to_string(), "::1:27017");
+    }
+
     #[test]
     fn server_selection_defaults_to_ten_seconds_but_the_url_wins() {
         let rt = tokio::runtime::Runtime::new().unwrap();

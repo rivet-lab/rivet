@@ -164,7 +164,7 @@ fn mongo_cdc_a_dropped_captured_collection_is_refused_not_skipped() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("aud_mdrop");
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
 
     let rig = Rig::mongo_cdc("t")
         .source_url(&MongoTest::url(mongo_rs_port(), &db))
@@ -633,7 +633,7 @@ fn mongo_cdc_dropping_another_collection_does_not_stop_capture() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("aud_mother");
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     m.upsert_set("other", 9, "v", "z");
 
     let rig = Rig::mongo_cdc("t")

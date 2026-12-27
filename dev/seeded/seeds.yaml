@@ -4653,6 +4653,22 @@ seeds:
         cells: [a_cdc_export_on_a_standalone_server_is_refused_by_code_mongo]
       oracle:
         na: "change streams on a standalone are MongoDB's; the SQL engines' CDC prerequisites have their own seeds"
+  - name: mongo-cdc-absent-collection-passes
+    class: "a change stream over a relation the source does not hold reports success with zero rows on every run"
+    history: "2026-12-27 - the live run of check_equals_run: `mode: cdc` over a misspelled MongoDB collection exited 0 with 0 rows, `check` and `doctor` said good; in a database that holds other collections the run logged a warning, in an empty one nothing"
+    scope: source
+    switch: mongo-cdc-absent-collection-passes
+    engines:
+      postgres:
+        na: "a missing table is refused by the schema probe of the SQL engines (RIVET_SOURCE_TABLE_NOT_FOUND)"
+      mysql:
+        na: "a missing table is refused by the schema probe of the SQL engines (RIVET_SOURCE_TABLE_NOT_FOUND)"
+      mssql:
+        na: "a missing table is refused by the schema probe of the SQL engines (RIVET_SOURCE_TABLE_NOT_FOUND)"
+      mongo:
+        cells: [mongo_cdc_refuses_a_configured_collection_that_does_not_exist, "lib:a_stream_over_a_collection_the_server_does_not_list_is_refused"]
+      oracle:
+        na: "a missing table is refused by the schema probe of the SQL engines (RIVET_SOURCE_TABLE_NOT_FOUND)"
   - name: run-lease-by-name-only
     class: "a mutual-exclusion key coarser than the progress it protects, so exports that share a name but not a source refuse each other"
     history: "2026-10-15 - gate class B on 93d8a5db: since #538 every run took `chunk-run:<export>`, and the shared-state deployment (configs of one export name on different sources, one PostgreSQL state) ran one export at a time; fixed by keying the lease by export and source (v36 records the source on run_status)"
@@ -9416,13 +9432,13 @@ seeds:
     switch: url-part-read-raw
     engines:
       postgres:
-        na: "the driver parses the URL: it reads a portless bracketed host and percent-decodes the database itself (lib:the_driver_parsed_engines_read_a_portless_bracketed_host_and_an_encoded_database)"
+        na: "the driver parses the URL: it reads a portless bracketed host and percent-decodes the database itself (lib:the_driver_reads_a_portless_bracketed_host_and_an_encoded_database)"
       mysql:
-        na: "the driver parses the URL: it reads a portless bracketed host and percent-decodes the database itself (lib:the_driver_parsed_engines_read_a_portless_bracketed_host_and_an_encoded_database)"
+        na: "the driver parses the URL: it reads a portless bracketed host and percent-decodes the database itself (lib:the_driver_reads_a_portless_bracketed_host_and_an_encoded_database)"
       mssql:
         cells: [lib:mssql_url_reads_a_portless_bracketed_host_and_decodes_the_database]
       mongo:
-        na: "the driver parses the URL: it reads a portless bracketed host and percent-decodes the database itself (lib:the_driver_parsed_engines_read_a_portless_bracketed_host_and_an_encoded_database)"
+        na: "the driver parses the URL: it reads a portless bracketed host and percent-decodes the database itself (lib:the_driver_reads_a_portless_bracketed_host_and_an_encoded_database)"
       oracle:
         cells: [lib:an_oracle_service_name_is_percent_decoded]
 
