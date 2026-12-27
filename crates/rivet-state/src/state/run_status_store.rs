@@ -676,20 +676,22 @@ impl StateStore {
 mod tests {
     use super::*;
 
-    /// The child of [`a_named_postgres_state_is_opened_and_not_skipped`]: it opens the Postgres state its environment names.
-    #[test]
-    fn a_postgres_state_of_the_environment() {
-        drop(StateStore::postgres_for_test());
-    }
-
+    /// In a process of its own whose environment names a Postgres state nothing serves: it is opened, not skipped.
     #[test]
     fn a_named_postgres_state_is_opened_and_not_skipped() {
+        const MARK: &str = "rivet_named_postgres_state_child_marker";
+        if std::env::args().any(|a| a == MARK) {
+            drop(StateStore::postgres_for_test());
+            return;
+        }
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .env("RIVET_TEST_STATE_URL", "postgres://u@127.0.0.1:1/db")
             .args([
                 "--exact",
-                "state::run_status_store::tests::a_postgres_state_of_the_environment",
+                "state::run_status_store::tests::a_named_postgres_state_is_opened_and_not_skipped",
                 "--nocapture",
+                "--skip",
+                MARK,
             ])
             .output()
             .unwrap();

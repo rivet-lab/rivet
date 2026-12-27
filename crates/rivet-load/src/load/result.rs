@@ -342,24 +342,26 @@ pub(crate) mod tests {
         assert!(!Report::default().says_on_stderr());
     }
 
-    /// The child of [`a_human_line_is_printed_beside_the_document`]: one line for each stream.
-    #[test]
-    fn a_human_line_on_each_stream() {
-        Report::default().say("beside no document");
-        let json = Report {
-            json: true,
-            summary_output: None,
-        };
-        json.say("beside the document");
-    }
-
+    /// In a process of its own: a human line goes to stdout, and to stderr when stdout carries the document.
     #[test]
     fn a_human_line_is_printed_beside_the_document() {
+        const MARK: &str = "rivet_human_line_child_marker";
+        if std::env::args().any(|a| a == MARK) {
+            Report::default().say("beside no document");
+            let json = Report {
+                json: true,
+                summary_output: None,
+            };
+            json.say("beside the document");
+            return;
+        }
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "load::result::tests::a_human_line_on_each_stream",
+                "load::result::tests::a_human_line_is_printed_beside_the_document",
                 "--nocapture",
+                "--skip",
+                MARK,
             ])
             .output()
             .unwrap();
