@@ -145,14 +145,6 @@ pub struct RecommendedWave {
     pub exports: Vec<String>,
 }
 
-/// Logical source capacity boundary shared by multiple exports (for future campaign summaries / JSON helpers).
-#[allow(dead_code)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct SourceGroupInfo {
-    pub name: String,
-    pub export_names: Vec<String>,
-}
-
 /// Campaign-level advisory output for a set of exports.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CampaignRecommendation {

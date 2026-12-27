@@ -1367,7 +1367,6 @@ impl StateStore {
     }
 
     /// Advance the cursor value without an identity: a pre-v26 row, as a fixture writes it.
-    #[allow(dead_code)]
     pub fn update_legacy(&self, export_name: &str, cursor_value: &str) -> Result<()> {
         let now = chrono::Utc::now().to_rfc3339();
         let sql = "INSERT INTO export_state (export_name, last_cursor_value, last_run_at)

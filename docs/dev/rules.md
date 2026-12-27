@@ -33,7 +33,7 @@ Ids are stable: D = design rule and R = Rust rule (full text in docs/dev/design-
 | D1 D5 D19 | An engine branch lives only in an interface home | `tests/offline/engine_interface_ratchets.rs` for a `match` or `==` on the engine enum under `src/` and `crates/`; a branch on an engine's name as text, and any branch in `tests/` or `dev/`, is yours to hold |
 | D3 R4 P24 | No error without a code | type `rivet_error::Error` (`anyhow` in every crate), `clippy.toml` disallowed macros, `make lint-ast` `no-uncoded-anyhow-macro` |
 | D3 R4 P24 | Classify by type, not by text | `tests/offline/invariant_ratchets.rs` in `redact.rs`, `error.rs` and `error/retry.rs` only; elsewhere it is yours to hold |
-| D6 | Layers point one way; engines do not import each other | the crate graph, cargo-deny bans generated from `workspace.metadata.layers`, `tests/offline/module_layer_guard.rs` |
+| D6 | Layers point one way; engines do not import each other; a shared crate holds no database driver, in its tests either | the crate graph, cargo-deny bans generated from `workspace.metadata.layers` and `workspace.metadata.drivers`, `tests/offline/module_layer_guard.rs` |
 | D10 D12 D18 | Lists and test matrices are derived from code | `enum_with_all!`, the `*_matrix_guard.rs` tests, `scenario_matrix_guard.rs` |
 | D11 P30 | A function does one thing and stays short | `tests/offline/sprawl_ratchets.rs` |
 | D15 D20 | One test body for all engines, no per-engine fn | `tests/offline/harness_census_ratchet.rs` |

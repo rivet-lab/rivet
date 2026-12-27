@@ -306,7 +306,6 @@ impl RunSummary {
 
     /// One canonical builder for tests across the crate + integration suite.
     #[doc(hidden)]
-    #[allow(dead_code)]
     pub fn stub_for_testing(run_id: impl Into<String>, export_name: impl Into<String>) -> Self {
         let run_id = run_id.into();
         let export_name = export_name.into();
@@ -374,7 +373,6 @@ impl RunSummary {
 
     /// Test-only chainable setter for the run's status field.
     #[doc(hidden)]
-    #[allow(dead_code)]
     pub fn with_status(mut self, status: impl Into<String>) -> Self {
         let s = status.into();
         if (s == "success" || s == "failed") && self.journal.final_outcome().is_none() {
@@ -390,7 +388,6 @@ impl RunSummary {
 
     /// Test-only setter — replace the recorded manifest parts (and adjust `total_rows` / `bytes_written` / `files_produced` to keep them consistent with the parts list, the way real production code does).
     #[doc(hidden)]
-    #[allow(dead_code)]
     pub fn with_manifest_parts(mut self, parts: Vec<crate::manifest::ManifestPart>) -> Self {
         self.total_rows = parts.iter().map(|p| p.rows).sum();
         self.bytes_written = parts.iter().map(|p| p.size_bytes).sum();
@@ -402,7 +399,6 @@ impl RunSummary {
 
     /// Test-only setter — error_message + (optionally) status.
     #[doc(hidden)]
-    #[allow(dead_code)]
     pub fn with_error(mut self, msg: impl Into<String>) -> Self {
         self.error_message = Some(msg.into());
         self
@@ -410,7 +406,6 @@ impl RunSummary {
 
     /// Test-only setter — record a PlanResolved event in the journal so downstream observability paths (`journal.plan_snapshot()`, `RunReport::from_summary` plan_origin lookup) see the same shape they would on a real run.
     #[doc(hidden)]
-    #[allow(dead_code)]
     pub fn with_plan_snapshot(mut self, snap: PlanSnapshot) -> Self {
         self.journal.record(RunEvent::PlanResolved(Box::new(snap)));
         self

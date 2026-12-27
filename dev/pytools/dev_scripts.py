@@ -820,11 +820,7 @@ class Ledger:
 
 
 def _curl_sf(url: str, *, timeout: float = 5.0) -> bool:
-    """`curl -sf URL` semantics: a 4xx/5xx is a FAILURE.
-
-    `shell.http_up` deliberately treats any HTTP response as "up"; that is the
-    wrong oracle for `T1`, which asserts Prometheus reports itself healthy.
-    """
+    """`curl -sf URL` semantics: a 4xx/5xx is a FAILURE."""
     try:
         with urllib.request.urlopen(url, timeout=timeout) as r:
             return 200 <= int(r.status) < 400

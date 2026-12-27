@@ -140,7 +140,6 @@ impl MysqlSource {
     }
 
     /// Connect with no transport security (legacy path).
-    #[allow(dead_code)]
     pub fn connect(url: &str) -> Result<Self> {
         Self::connect_own(url, None)
     }
@@ -151,7 +150,6 @@ impl MysqlSource {
     }
 
     /// Expose the proxy classification for diagnostic tools (preflight, integration tests).
-    #[allow(dead_code)]
     pub fn proxy_kind(&self) -> MysqlProxyKind {
         self.proxy_kind
     }
