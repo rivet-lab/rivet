@@ -72,12 +72,12 @@ exports:
 }
 
 #[test]
-fn misplaced_profile_in_source_rejected() {
+fn misplaced_lock_timeout_in_source_rejected() {
     let yaml = r#"
 source:
   type: postgres
   url: "postgresql://localhost/test"
-  profile: fast
+  lock_timeout_s: 5
 exports:
   - name: t
     query: "SELECT 1"
@@ -88,7 +88,7 @@ exports:
 "#;
     let err = Config::from_yaml(yaml).unwrap_err();
     let msg = format!("{err:#}");
-    assert!(msg.contains("profile"), "expected profile mention: {msg}");
+    assert!(msg.contains("lock_timeout_s"), "expected the field: {msg}");
     assert!(msg.contains("source.tuning"), "expected hint: {msg}");
 }
 

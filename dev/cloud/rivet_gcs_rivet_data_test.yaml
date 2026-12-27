@@ -9,7 +9,6 @@ source:
   type: postgres
   url_env: DATABASE_URL
   tuning:
-    profile: fast
     batch_size: 1000
 
 exports:

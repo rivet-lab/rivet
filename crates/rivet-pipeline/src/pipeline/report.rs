@@ -288,10 +288,7 @@ pub(crate) fn render_markdown(r: &RunReport) -> String {
     if !r.compression.is_empty() {
         out.push_str(&format!("- Compression: {}\n", r.compression));
     }
-    out.push_str(&format!(
-        "- Tuning: profile={}, batch_size={}\n\n",
-        r.tuning_profile, r.batch_size
-    ));
+    out.push_str(&format!("- Tuning: batch_size={}\n\n", r.batch_size));
 
     out.push_str("## Throughput\n\n");
     out.push_str(&format!("- Rows: {}\n", r.total_rows));

@@ -572,17 +572,15 @@ def a_rivet(table, dest: Path):
     dest.mkdir(parents=True, exist_ok=True)
     cfg = dest / "rivet.yaml"
     # Batch snapshot export: mode:full → one clean parquet file, streamed via a
-    # server-side cursor (bounded memory). tuning.profile: fast drops the Balanced
-    # default's 50 ms per-batch throttle + doubles the batch target — MEASURED
-    # +24% rows/s, -13% source CPU, -12s open-txn, same 56 MB peak / 0 type-loss;
-    # the only cost is oltp_p99 4.0→5.1x (no concurrent-load rate-limit). chunked
+    # server-side cursor (bounded memory). A 64 MB batch budget: twice the
+    # default. chunked
     # mode is the source-safety option for huge/resumable tables (separate).
     if ENG["rivet_type"] == "mongo":
         # Mongo isn't SQL: name the collection via `table:`, mode:full only.
         select = f"    table: {table}\n    mode: full\n"
     else:
         select = (f"    query: \"SELECT * FROM {table}\"\n    mode: full\n"
-                  f"    tuning:\n      profile: fast\n")
+                  f"    tuning:\n      batch_size_memory_mb: 64\n")
     cfg.write_text(
         f"source:\n  type: {ENG['rivet_type']}\n  url: \"{ENG['url']('rivet')}\"\n"
         f"exports:\n  - name: {table}\n"

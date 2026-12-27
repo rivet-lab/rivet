@@ -317,21 +317,6 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         1,
         1,
     ),
-    // 2026-12-13: the bare `replace run_chunked_*_checkpoint` exclusions became visible when the gate and live_only_cov.py moved to one reader; entered at their existing counts, closes when the decisions move to named predicates.
-    (
-        "crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint",
-        0,
-        0,
-        1,
-        0,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/chunked/sequential_checkpoint.rs::run_chunked_sequential_checkpoint",
-        1,
-        0,
-        3,
-        0,
-    ),
     // 2026-12-16: a test helper that was `#[cfg(test)]` (never mutated) and is now behind the rivet-state `testkit` feature; its skip check is test code (ADR-0044 step 2).
     (
         "crates/rivet-state/src/state/run_status_store.rs::postgres_for_test",

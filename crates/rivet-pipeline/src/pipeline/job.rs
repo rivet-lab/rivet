@@ -383,20 +383,14 @@ fn unsettled_timestamp_warning(
 }
 
 /// Store the `export_metrics` row of the finished run.
-fn record_metrics(
-    state: &StateStore,
-    summary: &RunSummary,
-    plan: &ResolvedRunPlan,
-    tuning_class: &str,
-) -> Result<()> {
-    state.record_metric_full(&build_metric_row(summary, plan, tuning_class)?)
+fn record_metrics(state: &StateStore, summary: &RunSummary, plan: &ResolvedRunPlan) -> Result<()> {
+    state.record_metric_full(&build_metric_row(summary, plan)?)
 }
 
 /// Assemble the full `export_metrics` row (v9) from the finished run summary + plan.
 pub(super) fn build_metric_row(
     summary: &RunSummary,
     plan: &ResolvedRunPlan,
-    tuning_class: &str,
 ) -> Result<crate::state::MetricRow> {
     let rows = |chunk_size: usize| {
         i64::try_from(chunk_size).map_err(|_too_big| {
@@ -426,7 +420,7 @@ pub(super) fn build_metric_row(
         peak_rss_mb: Some(summary.peak_rss_mb),
         status: summary.status.clone(),
         error_message: summary.error_message.clone(),
-        tuning_profile: Some(tuning_class.to_string()),
+        tuning_profile: None,
         format: Some(summary.format.clone()),
         mode: Some(summary.mode.clone()),
         #[expect(clippy::as_conversions)]
@@ -1834,7 +1828,6 @@ fn execute_resolved_plan(
     summary.peak_rss_mb = peak_rss_mb(rss_peak, rss_after, rss_before);
 
     let harm_delta_vec = harm.close_on_meta(&mut meta, state, &mut summary);
-    let tuning_class = plan.tuning.profile_name().to_string();
     let failed = result.is_err();
     settle_summary_status(plan, &mut summary, tail.kind, &result);
 
@@ -1903,7 +1896,7 @@ fn execute_resolved_plan(
     {
         log::warn!("{warning}");
     }
-    if let Err(e) = record_metrics(state, &summary, plan, &tuning_class) {
+    if let Err(e) = record_metrics(state, &summary, plan) {
         log::warn!(
             "{} '{}': metrics write failed (run outcome not stored): {:#}",
             tail.kind,
@@ -4485,7 +4478,7 @@ mod tests {
             key_descriptor_json,
             offending_value,
             server_context_json,
-        } = build_metric_row(&summary, &plan, "safe").unwrap();
+        } = build_metric_row(&summary, &plan).unwrap();
 
         assert_eq!(export_name, "orders");
         assert_eq!(run_id, "run-bmr");
@@ -4497,7 +4490,7 @@ mod tests {
             error_message.as_deref(),
             Some("export 'x': keyset could not read the 'id' value")
         );
-        assert_eq!(tuning_profile.as_deref(), Some("safe"));
+        assert_eq!(tuning_profile, None);
         assert_eq!(format.as_deref(), Some("parquet"));
         assert_eq!(mode.as_deref(), Some("chunked"));
         assert_eq!(files_produced, 7);
@@ -4550,7 +4543,7 @@ mod tests {
         plan.strategy = ExtractionStrategy::Snapshot;
         let summary = RunSummary::stub_for_testing("run-snap", "orders");
 
-        let row = build_metric_row(&summary, &plan, "balanced").unwrap();
+        let row = build_metric_row(&summary, &plan).unwrap();
 
         assert!(row.chunk_size.is_none(), "snapshot has no chunk_size");
         assert!(row.parallel.is_none(), "snapshot has no parallel");
@@ -4898,12 +4891,7 @@ mod tests {
                 parallel,
                 key_rest: Vec::new(),
             });
-            build_metric_row(
-                &RunSummary::stub_for_testing("run-keyset", "orders"),
-                &plan,
-                "balanced",
-            )
-            .unwrap()
+            build_metric_row(&RunSummary::stub_for_testing("run-keyset", "orders"), &plan).unwrap()
         };
         let row = keyset(4);
         assert_eq!((row.chunk_size, row.parallel), (Some(250), Some(4)));

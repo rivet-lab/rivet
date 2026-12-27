@@ -28,13 +28,3 @@ fn rss_peak_sampler_stops_cleanly_and_reports_at_least_seed() {
     // On other platforms the sampler may no-op; we only assert it returns.
     let _ = peak;
 }
-
-#[test]
-fn check_memory_with_zero_threshold_is_disabled() {
-    assert!(rivet_core::facade::resource::check_memory(0));
-}
-
-#[test]
-fn check_memory_with_high_threshold_passes() {
-    assert!(rivet_core::facade::resource::check_memory(100_000));
-}

@@ -1689,8 +1689,7 @@ pub(crate) fn suggest_parallel(
     }
     let by_rows = match rows {
         r if r < 500_000 => 1,
-        r if r < 5_000_000 => 2,
-        _ => 4,
+        _ => 2,
     };
     let workers = match avg_row_bytes {
         Some(b) => memory_capped_parallel(by_rows, b, DEFAULT_MEM_BUDGET_MB),
@@ -1862,14 +1861,14 @@ mod tests {
             suggest_parallel(500_000, wide, SourceType::Mysql).workers,
             1
         );
-        assert_eq!(suggest_parallel(big, narrow, SourceType::Mysql).workers, 4);
+        assert_eq!(suggest_parallel(big, narrow, SourceType::Mysql).workers, 2);
         assert_eq!(
             suggest_parallel(big, narrow, SourceType::Postgres).workers,
-            4
+            2
         );
-        assert_eq!(suggest_parallel(big, wide, SourceType::Postgres).workers, 4);
-        assert_eq!(suggest_parallel(big, wide, SourceType::Mssql).workers, 4);
-        assert_eq!(suggest_parallel(big, None, SourceType::Mysql).workers, 4);
+        assert_eq!(suggest_parallel(big, wide, SourceType::Postgres).workers, 2);
+        assert_eq!(suggest_parallel(big, wide, SourceType::Mssql).workers, 2);
+        assert_eq!(suggest_parallel(big, None, SourceType::Mysql).workers, 2);
         assert_eq!(
             suggest_parallel(100_000, None, SourceType::Postgres).workers,
             1

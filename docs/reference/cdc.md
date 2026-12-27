@@ -121,7 +121,7 @@ then MERGE the CDC parts. MySQL / SQL Server require `cdc.checkpoint:` with
 `initial: snapshot` synthesizes one single-connection `mode: full` scan per
 captured table. That is right for a small table and wrong for a large
 one — a 313M-row table read end to end on one statement runs into
-`tuning.statement_timeout_s` (300s under the `balanced` profile) long before it
+`tuning.statement_timeout_s` (300 s by default) long before it
 finishes, while the same table as a batch export, keyset-paged with `parallel: 4`,
 takes ~22 minutes. And a multiplex stream's tables do not agree on how they are
 read: one has a unique `id` and keysets, another has only a non-unique index and

@@ -130,18 +130,6 @@
             "null"
           ]
         },
-        "environment": {
-          "description": "Operational profile of the source database.\n\nSelects the **default** tuning profile when none is explicitly set in\n`source.tuning.profile` or `export.tuning.profile`:\n\n| `environment`           | default profile |\n|-------------------------|------------------|\n| `production` (default)  | `balanced` (50 ms throttle, 10 k batch, retries) |\n| `replica`               | `balanced` |\n| `local`                 | `fast` (no throttle, 50 k batch — saves ~30% wall on localhost) |\n\nExplicit `tuning.profile:` always wins over this hint.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SourceEnvironment"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
         "tuning": {
           "anyOf": [
             {
@@ -216,39 +204,9 @@
         }
       ]
     },
-    "SourceEnvironment": {
-      "description": "Operational environment of the source database — drives the default tuning\nprofile when none is explicitly set. Opt-in: existing configs without\n`environment:` continue to use `balanced` as today.",
-      "oneOf": [
-        {
-          "description": "Localhost / Docker compose / read-only container — no throttle by default\n(compiles to `fast` profile defaults). Use when DB load is not a concern.",
-          "type": "string",
-          "const": "local"
-        },
-        {
-          "description": "Read replica — `balanced` default. Same throttle as production, but free\nto dial up `tuning.batch_size`.",
-          "type": "string",
-          "const": "replica"
-        },
-        {
-          "description": "Live production primary — `balanced` default. Bias toward source-safety.",
-          "type": "string",
-          "const": "production"
-        }
-      ]
-    },
     "TuningConfig": {
       "type": "object",
       "properties": {
-        "profile": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TuningProfile"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "batch_size": {
           "type": [
             "integer",
@@ -290,14 +248,6 @@
           "format": "uint32",
           "minimum": 0
         },
-        "retry_backoff_ms": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        },
         "lock_timeout_s": {
           "type": [
             "integer",
@@ -306,49 +256,12 @@
           "format": "uint64",
           "minimum": 0
         },
-        "memory_threshold_mb": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint",
-          "minimum": 0
-        },
-        "max_batch_memory_mb": {
-          "description": "Hard cap on Arrow batch memory in MB. When a batch exceeds this limit,\n`on_batch_memory_exceeded` determines the response.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint",
-          "minimum": 0
-        },
-        "on_batch_memory_exceeded": {
-          "description": "Policy applied when a batch exceeds `max_batch_memory_mb`. Default: `warn`.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/BatchMemoryPolicy"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "adaptive": {
           "description": "Enable real-time batch size adaptation based on DB pressure metrics.\nThe batch loop samples the export's OWN extraction pressure: Postgres\n`pg_stat_bgwriter` checkpoint pressure; MySQL the read-spill pair\n`Created_tmp_disk_tables` and `Innodb_buffer_pool_wait_free`. SQL Server\ntakes no batch sample — its batch size comes from the memory cap alone.\n\nIt also arms the OPT-2 concurrency governor when `parallel > 1`. The\ngovernor samples a DIFFERENT, write-driven signal on its own monitoring\nconnection — one a read-only export cannot inflate, so it can never shed\nits own workers over its own reads: Postgres `checkpoints_req`, MySQL\n`Innodb_log_waits`, SQL Server `Log Flush Waits/sec` (`_Total`).",
           "type": [
             "boolean",
             "null"
           ]
-        },
-        "min_parallel": {
-          "description": "Floor for the concurrency governor (lowest parallelism under pressure).\nDefault 1. Ceiling is the export's `parallel`.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint",
-          "minimum": 0
         },
         "max_value_mb": {
           "description": "Hard per-value size ceiling in MB. A single text/JSON/blob cell larger\nthan this aborts the run with `RIVET_SOURCE_VALUE_TOO_LARGE`. `0` disables the\nguard. Default: 256.",
@@ -361,34 +274,6 @@
         }
       },
       "additionalProperties": false
-    },
-    "TuningProfile": {
-      "type": "string",
-      "enum": [
-        "fast",
-        "balanced",
-        "safe"
-      ]
-    },
-    "BatchMemoryPolicy": {
-      "description": "Action taken when a single Arrow batch exceeds `max_batch_memory_mb`.",
-      "oneOf": [
-        {
-          "description": "Log a warning and continue. (default)",
-          "type": "string",
-          "const": "warn"
-        },
-        {
-          "description": "Return an error — the export fails immediately.",
-          "type": "string",
-          "const": "fail"
-        },
-        {
-          "description": "Split the oversized batch in half recursively until each sub-batch fits,\nthen process them individually. Transparent to the rest of the pipeline.",
-          "type": "string",
-          "const": "auto_shrink"
-        }
-      ]
     },
     "TlsConfig": {
       "description": "Transport security for the source database connection.\n\nCredentials and exported data cross the wire on every connection; without TLS\nthey are visible to anyone on the network path (cloud inter-VPC, cross-AZ, or\na compromised upstream). The default for all new connections is\n[`TlsMode::Require`] when `tls:` is present; setting `tls: { mode: disable }`\nis explicit opt-out.\n\n```yaml\nsource:\n  type: postgres\n  url_env: DATABASE_URL\n  tls:\n    mode: verify-full\n    ca_file: /etc/ssl/certs/rds-ca-2019-root.pem\n```",
@@ -661,7 +546,7 @@
           ]
         },
         "parallel": {
-          "description": "Concurrent chunk/page workers (default 1). On a RANGE chunk (`chunk_column`)\nor KEYSET (`chunk_by_key`) export, `parallel: N` fans the table into N\nkey ranges that seek concurrently over separate connections — the\nhalf-open intervals partition the key, so the union reads every row exactly\nonce (structural parity, all engines). Extraction is I/O-bound, so the win\nplateaus early (~3x at N=4, little beyond). `rivet init` scaffolds a row-scaled\nvalue (<=500K -> 1, <5M -> 2, >=5M -> 4); a preflight warns past ~5M rows (peak\nRSS ~= N x chunk_size). The KEYSET range sampler costs N+1 index seeks at any\ntable size: it splits the key's MIN..MAX evenly by VALUE, so a skewed key (dense\nin one corner, or a few far outliers) gets uneven ranges, down to one worker\nwith a warning.",
+          "description": "Concurrent chunk/page workers (default 1). On a RANGE chunk (`chunk_column`)\nor KEYSET (`chunk_by_key`) export, `parallel: N` fans the table into N\nkey ranges that seek concurrently over separate connections — the\nhalf-open intervals partition the key, so the union reads every row exactly\nonce (structural parity, all engines). Extraction is I/O-bound, so the win\nplateaus early (~3x at N=4, little beyond). `rivet init` writes 2 for a\ntable of 500K rows or more and 1 below; a preflight warns past ~5M rows (peak\nRSS ~= N x chunk_size). The KEYSET range sampler costs N+1 index seeks at any\ntable size: it splits the key's MIN..MAX evenly by VALUE, so a skewed key (dense\nin one corner, or a few far outliers) gets uneven ranges, down to one worker\nwith a warning.",
           "type": "integer",
           "format": "uint",
           "minimum": 0,

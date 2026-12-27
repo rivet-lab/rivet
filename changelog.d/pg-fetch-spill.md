@@ -5,5 +5,4 @@
   width of the rows just read, and a batch is written out as soon as its rows fill that budget. The server writes no temp
   files for the read, and an export over a slow network makes fewer round trips. The default `batch_size` on PostgreSQL
   is 50,000 rows, was 10,000; other engines keep 10,000. rivet itself holds more rows, 30 to 100 MB more at its peak.
-  **What to do:** nothing; `batch_size_memory_mb: 8` takes most of that memory back. A config with
-  `max_batch_memory_mb` keeps the 10,000 rows, and its portions are sized under half of that limit.
+  **What to do:** nothing; `batch_size_memory_mb: 8` takes most of that memory back.

@@ -250,7 +250,6 @@ const INJECTORS: &[(&str, Inj)] = &[
         Inj::Offline(verify_content_unmeetable),
     ),
     ("RIVET_CONFIG_EXPORT_NAME_RESERVED", Inj::Stand),
-    ("RIVET_CONFIG_BATCH_MEMORY_EXCEEDED", Inj::Stand),
     ("RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH", Inj::Stand),
     ("RIVET_SOURCE_VALUE_TOO_LARGE", Inj::Stand),
     ("RIVET_SOURCE_KEYSET_KEY_COARSE", Inj::Stand),
