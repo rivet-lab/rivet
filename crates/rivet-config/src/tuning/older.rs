@@ -15,15 +15,7 @@ pub(crate) fn in_todays_settings(
     limit_sized_batches: bool,
 ) -> (TuningConfig, Vec<String>) {
     let mut lines = Vec::new();
-    let mut now = TuningConfig {
-        profile: None,
-        max_batch_memory_mb: None,
-        on_batch_memory_exceeded: None,
-        memory_threshold_mb: None,
-        min_parallel: None,
-        retry_backoff_ms: None,
-        ..set.clone()
-    };
+    let mut now = set.clone();
     let rows_first = !limit_sized_batches && matches!(set.profile, Some(OlderProfile::Safe));
     if rows_first {
         lines.extend(profile_line(&mut now, set.profile, environment));

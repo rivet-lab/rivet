@@ -623,6 +623,25 @@ exports:
     );
 }
 
+/// The older batch limit was the size of a batch on MongoDB alone, so only there may it be more than today's default.
+#[test]
+fn an_older_batch_limit_sizes_the_batches_of_mongodb_alone() {
+    for (source, budget) in [
+        ("mongo, url: 'mongodb://h/d'", Some(256)),
+        ("postgres, url: 'postgresql://h/d'", None),
+        ("mysql, url: 'mysql://h/d'", None),
+        ("mssql, url: 'sqlserver://h/d'", None),
+    ] {
+        let cfg = Config::from_yaml(&format!(
+            "source: {{type: {source}, tuning: {{max_batch_memory_mb: 256}}}}\nexports:\n  - \
+             {{name: a, table: s.t, format: csv, destination: {{type: local, path: ./a}}}}\n"
+        ))
+        .unwrap();
+        let read = cfg.tuning_of(&cfg.exports[0]).unwrap();
+        assert_eq!(read.batch_size_memory_mb, budget, "{source}");
+    }
+}
+
 #[test]
 fn source_environment_invalid_value_rejected() {
     let err = Config::from_yaml(

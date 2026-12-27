@@ -1869,10 +1869,13 @@ mod tests {
         assert_eq!(suggest_parallel(big, wide, SourceType::Postgres).workers, 2);
         assert_eq!(suggest_parallel(big, wide, SourceType::Mssql).workers, 2);
         assert_eq!(suggest_parallel(big, None, SourceType::Mysql).workers, 2);
-        assert_eq!(
-            suggest_parallel(100_000, None, SourceType::Postgres).workers,
-            1
-        );
+        for (rows, workers) in [(100_000, 1), (499_999, 1), (500_000, 2)] {
+            assert_eq!(
+                suggest_parallel(rows, None, SourceType::Postgres).workers,
+                workers,
+                "{rows} rows"
+            );
+        }
     }
 
     /// Correction #5: the peak-RSS estimate tracks the measured sweep (REPORT_full_vs_parallel.md) within ~10%, and over-estimates past 4 workers (the safe direction).

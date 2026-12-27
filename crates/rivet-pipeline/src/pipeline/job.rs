@@ -4395,6 +4395,16 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_run_is_stored_in_the_metrics() {
+        let state = StateStore::open_in_memory().unwrap();
+        let summary = RunSummary::stub_for_testing("run-rm", "orders");
+        record_metrics(&state, &summary, &chunked_plan_with_quality(None)).unwrap();
+        let stored = state.get_metrics(None, 10).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].export_name, "orders");
+    }
+
+    #[test]
     fn build_metric_row_maps_every_summary_and_plan_field() {
         let mut summary = RunSummary::stub_for_testing("run-bmr", "orders");
         summary.duration_ms = 1234;
