@@ -6144,7 +6144,7 @@ define_scenarios! {
     ContractPlanUnreadableSource => {
         matrix: OperatorContract,
         id: "plan_unreadable_source",
-        what: "RESULTS 10: `plan` over a table that does not exist fails as RIVET_PLAN_SOURCE_UNREADABLE (exit 1) and seals no artifact",
+        what: "RESULTS 10: `plan` over a table that does not exist fails as RIVET_SOURCE_TABLE_NOT_FOUND, over a MongoDB collection as RIVET_SOURCE_COLLECTION_NOT_FOUND (exit 1) and seals no artifact",
         codes: &[],
         needs: &[],
         body: Body::LiveSource(LiveBody {
