@@ -304,7 +304,7 @@ fn lease_ttl_s() -> u64 {
         .unwrap_or(30)
 }
 
-/// A holder id (`host:pid:nonce`) as a sentence names it.
+/// A holder id (`host:pid:nonce:pid space`) as a sentence names it.
 fn holder_text(holder: &str) -> String {
     let mut parts = holder.splitn(3, ':');
     match (parts.next(), parts.next()) {
@@ -327,16 +327,61 @@ pub(super) fn host_name() -> String {
     }
 }
 
-/// Whether `holder` (`host:pid:nonce`) names a process on THIS host that no longer exists.
-fn holder_is_dead_here(holder: &str, host: &str) -> bool {
-    let mut parts = holder.splitn(3, ':');
-    let (Some(h), Some(pid)) = (
+/// The pid space this process runs in, one per container: the machine's boot id and the pid namespace on Linux, `None` when they cannot be read; empty where the OS has one pid space.
+fn pid_space() -> Option<String> {
+    if !cfg!(target_os = "linux") {
+        return Some(String::new());
+    }
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    let namespace = std::fs::read_link("/proc/self/ns/pid").ok()?;
+    Some(format!("{}/{}", boot.trim(), namespace.display()))
+}
+
+/// Where a lease holder runs: a pid can be probed only from its own place.
+pub(super) struct Place {
+    host: String,
+    pid_space: Option<String>,
+}
+
+impl Place {
+    /// The place of this process.
+    pub(super) fn here() -> Self {
+        Self {
+            host: host_name(),
+            pid_space: pid_space(),
+        }
+    }
+
+    /// The holder id of process `pid` in this place: `host:pid:nonce`, then `:` and the pid space when it is known.
+    pub(super) fn holder(&self, pid: u32, nonce: i64) -> String {
+        let id = format!("{}:{pid}:{nonce}", self.host);
+        match &self.pid_space {
+            Some(space) => format!("{id}:{space}"),
+            None => id,
+        }
+    }
+
+    /// Whether a holder's `host` and `space` are this place; an unknown pid space on either side is not.
+    fn is(&self, host: &str, space: Option<&str>) -> bool {
+        host == self.host && space.is_some() && space == self.pid_space.as_deref()
+    }
+}
+
+/// Whether `holder` (`host:pid:nonce:pid space`) names a process in THIS place that no longer exists.
+fn holder_is_dead_here(holder: &str, here: &Place) -> bool {
+    let mut parts = holder.splitn(4, ':');
+    let (Some(host), Some(pid)) = (
         parts.next(),
         parts.next().and_then(|p| p.parse::<i32>().ok()),
     ) else {
         return false;
     };
-    if !(seeded!("foreign-lease-taken-before-expiry", true, h == host) && pid > 0) {
+    let ours = seeded!(
+        "lease-of-another-container-taken",
+        host == here.host,
+        here.is(host, parts.nth(1))
+    );
+    if !(seeded!("foreign-lease-taken-before-expiry", true, ours) && pid > 0) {
         return false;
     }
     #[expect(unsafe_code, reason = "kill with signal 0 is the pid liveness probe")]
@@ -471,7 +516,7 @@ fn lease_holder_on_sqlite() -> String {
     "another rivet process on this host".to_string()
 }
 
-/// The first `state_lease` row, by key, a live holder keeps (unexpired, and not a dead pid on this host), as `(key, holder)`.
+/// The first `state_lease` row, by key, a live holder keeps (unexpired, and not a dead pid in this place), as `(key, holder)`.
 pub(super) fn pg_lease_held(
     tx: &mut impl postgres::GenericClient,
 ) -> std::result::Result<Option<(String, String)>, postgres::Error> {
@@ -481,7 +526,7 @@ pub(super) fn pg_lease_held(
     if !present {
         return Ok(None);
     }
-    let host = host_name();
+    let here = Place::here();
     let rows = tx.query(
         "SELECT lease_key, holder FROM state_lease WHERE expires_at > now() ORDER BY lease_key",
         &[],
@@ -489,7 +534,7 @@ pub(super) fn pg_lease_held(
     Ok(rows
         .iter()
         .map(|r| (r.get::<_, String>(0), r.get::<_, String>(1)))
-        .find(|(_, holder)| !holder_is_dead_here(holder, &host))
+        .find(|(_, holder)| !holder_is_dead_here(holder, &here))
         .map(|(key, holder)| (key, holder_text(&holder))))
 }
 
@@ -601,7 +646,7 @@ impl StateStore {
         match &self.state_ref {
             StateRef::Postgres(url) => {
                 let ttl = lease_ttl_s();
-                let host = host_name();
+                let here = Place::here();
                 let made = keeper_for(url.expose(), ttl);
                 let keeper = seeded!(
                     "lease-granted-without-a-keeper",
@@ -609,10 +654,9 @@ impl StateStore {
                     Some(made.map_err(|e| keeper_unavailable(key, &e))?)
                 );
                 let granted = Instant::now();
-                let holder = format!(
-                    "{host}:{}:{}",
+                let holder = here.holder(
                     std::process::id(),
-                    chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+                    chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default(),
                 );
                 let mut got = self.query_opt(
                     "INSERT INTO state_lease (lease_key, holder, expires_at) \
@@ -633,7 +677,7 @@ impl StateStore {
                         &[key.into()],
                         |r| r.text(0),
                     )?;
-                    if let Some(dead) = current.filter(|h| holder_is_dead_here(h, &host)) {
+                    if let Some(dead) = current.filter(|h| holder_is_dead_here(h, &here)) {
                         got = self.query_opt(
                             "UPDATE state_lease SET holder = ?1, \
                              expires_at = now() + CAST(CAST(?2 AS TEXT) AS INTERVAL) \
@@ -703,31 +747,80 @@ impl StateStore {
 mod tests {
     use super::*;
 
-    /// Only a holder on THIS host whose process is gone may be taken over without the TTL.
+    /// The pid of a process that ran here and is gone.
+    fn dead_pid() -> u32 {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        child.wait().unwrap();
+        child.id()
+    }
+
+    /// Only a holder in THIS place whose process is gone may be taken over without the TTL.
     #[test]
     fn a_dead_holder_on_this_host_is_recognised_and_nothing_else_is() {
-        let host = host_name();
-        let mut child = std::process::Command::new("true").spawn().unwrap();
-        let dead = child.id();
-        child.wait().unwrap();
-        assert!(holder_is_dead_here(&format!("{host}:{dead}:1"), &host));
+        let here = Place::here();
+        let dead = dead_pid();
+        assert!(holder_is_dead_here(&here.holder(dead, 1), &here));
         let me = std::process::id();
         assert!(
-            !holder_is_dead_here(&format!("{host}:{me}:1"), &host),
+            !holder_is_dead_here(&here.holder(me, 1), &here),
             "a live holder"
         );
+        let elsewhere = Place {
+            host: "elsewhere".to_string(),
+            pid_space: here.pid_space.clone(),
+        };
         assert!(
-            !holder_is_dead_here(&format!("elsewhere:{dead}:1"), &host),
+            !holder_is_dead_here(&elsewhere.holder(dead, 1), &here),
             "another host"
         );
         assert!(
-            !holder_is_dead_here("garbage", &host),
+            !holder_is_dead_here("garbage", &here),
             "an unparseable holder"
         );
+        let space = here.pid_space.clone().unwrap();
         assert!(
-            !holder_is_dead_here(&format!("{host}:-99999:1"), &host),
+            !holder_is_dead_here(&format!("{}:-99999:1:{space}", here.host), &here),
             "a negative pid"
         );
+    }
+
+    /// A pid that is dead here says nothing of a holder in another container under the same host name, nor of one that names no pid space.
+    #[test]
+    fn a_holder_in_another_container_of_the_same_host_name_is_not_dead_here() {
+        let here = Place::here();
+        let dead = dead_pid();
+        let in_space = |pid_space: Option<&str>| Place {
+            host: here.host.clone(),
+            pid_space: pid_space.map(str::to_string),
+        };
+        assert!(
+            !holder_is_dead_here(&in_space(Some("boot/pid:[2]")).holder(dead, 1), &here),
+            "another container"
+        );
+        let unnamed = in_space(None).holder(dead, 1);
+        assert_eq!(unnamed, format!("{}:{dead}:1", here.host));
+        assert!(
+            !holder_is_dead_here(&unnamed, &here),
+            "a holder of an older release"
+        );
+        assert!(
+            !holder_is_dead_here(&unnamed, &in_space(None)),
+            "neither pid space is known"
+        );
+    }
+
+    /// The pid space names this machine's boot and this process's pid namespace, read independently of `pid_space`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_pid_space_is_the_boot_and_the_pid_namespace() {
+        let read = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "printf %s/%s \"$(cat /proc/sys/kernel/random/boot_id)\" \"$(readlink /proc/self/ns/pid)\"",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(pid_space().unwrap(), String::from_utf8_lossy(&read.stdout));
     }
 
     /// The host part of a holder id is the OS hostname, read independently of `host_name`.

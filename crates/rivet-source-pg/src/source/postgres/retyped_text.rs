@@ -1,17 +1,17 @@
 //! The `test_decoding` half of [`retyped`](super::retyped): a printed cell cast by the server to the type its column has now.
 
+use crate::config::dial::postgres::Pg as _;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use postgres::Client;
 use postgres::types::Type;
 
 use crate::connect::postgres::read_pinned_text;
-use crate::error::{Result, codes};
+use crate::error::Result;
 use crate::source::cdc::ChangeEvent;
 use crate::source::postgres::pgoutput::{Cell, retyped_refusal};
 use crate::source::postgres::retyped::{Asked, Cast, TypeNow, place, print_casts};
 use crate::source::postgres::td_line::{Line, LineOp, RawColumn, split_qualified_ident, tokenize};
-use anyhow::OrCode as _;
 
 /// The columns of `$1`.`$2` as the catalog holds them, each with the label a log line gives its type.
 const COLUMNS_NOW_SQL: &str = "\
@@ -172,8 +172,7 @@ impl RetypedText {
             return Ok(());
         }
         self.read_again.insert(at.clone());
-        let rows = read_pinned_text(client, |c| c.query(COLUMNS_NOW_SQL, &[&at.0, &at.1]))
-            .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        let rows = read_pinned_text(client, |c| c.query(COLUMNS_NOW_SQL, &[&at.0, &at.1])).pg()?;
         let columns = rows
             .iter()
             .map(|r| {
@@ -265,8 +264,7 @@ impl RetypedText {
             return Ok(());
         }
         let labels: Vec<&String> = unmet.into_iter().collect();
-        let rows = read_pinned_text(client, |c| c.query(BUILT_IN_SQL, &[&labels]))
-            .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        let rows = read_pinned_text(client, |c| c.query(BUILT_IN_SQL, &[&labels])).pg()?;
         self.built_in
             .extend(labels.into_iter().map(|l| (l.clone(), None)));
         for r in rows {

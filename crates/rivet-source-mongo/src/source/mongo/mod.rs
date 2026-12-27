@@ -1,6 +1,7 @@
 //! **Layer: Execution** — MongoDB source engine (document store).
 
 use crate::error::codes;
+use crate::source::mongo::errors::{MONGO, Mongo as _};
 use anyhow::OrCode as _;
 use std::sync::Arc;
 
@@ -27,6 +28,7 @@ pub(crate) mod cdc;
 pub(crate) mod column_grants;
 mod doctor;
 mod engine_types;
+mod errors;
 mod init;
 mod interface;
 mod preflight;
@@ -81,9 +83,7 @@ impl MongoSession {
         let mut heard = Heartbeat::default();
         let (client, db) = rt
             .block_on(async {
-                let mut opts = ClientOptions::parse(url)
-                    .await
-                    .or_code(&codes::SOURCE_QUERY_FAILED)?;
+                let mut opts = ClientOptions::parse(url).await.mongo()?;
                 default_server_selection_timeout(&mut opts);
                 if let Some(cfg) = tls {
                     opts.tls = Some(tls_to_mongo(cfg));
@@ -96,10 +96,10 @@ impl MongoSession {
                             .to_string(),
                     )
                 })?;
-                let client = Client::with_options(opts).or_code(&codes::SOURCE_QUERY_FAILED)?;
+                let client = Client::with_options(opts).mongo()?;
                 let pinged = client.database(&db).run_command(doc! { "ping": 1 }).await;
                 heard = told_so_far(&heartbeat);
-                pinged.or_code(&codes::SOURCE_QUERY_FAILED)?;
+                pinged.mongo()?;
                 Ok::<_, anyhow::Error>((client, db))
             })
             .map_err(|e| dial_failed(url, is_tls_on(tls), &heard, e))?;
@@ -185,7 +185,7 @@ fn dial_cause(url: &str, tls: bool, heard: &Heartbeat, e: &anyhow::Error) -> Con
         (_, Heartbeat::Failed(cause)) => cause_by_heartbeat(url, tls, cause),
         (DnsResolve { .. }, _) => ConnectCause::HostUnknown,
         (ServerSelection { .. }, Heartbeat::Unheard) => ConnectCause::NoAnswer,
-        _ => cause_by_wire(url, driver),
+        _ => cause_by_wire(&MONGO, url, driver),
     }
 }
 
@@ -207,7 +207,7 @@ fn cause_by_heartbeat(url: &str, tls: bool, cause: &mongodb::error::Error) -> Co
     {
         return ConnectCause::TlsFailed;
     }
-    cause_by_wire(url, cause)
+    cause_by_wire(&MONGO, url, cause)
 }
 
 /// Cap server selection at 10 s unless the URL sets `serverSelectionTimeoutMS` (the driver's 30 s default made an unreachable or TLS-refusing server take ~90 s to fail).
@@ -241,7 +241,7 @@ fn list_collection_uuids(session: &MongoSession, collection: &str) -> Result<Opt
         Ok(uuids) => Ok(Some(uuids)),
         Err(e) if seeded!("mongo-listing-failure-fails-open", true, not_allowed(&e)) => Ok(None),
         Err(e) => Err(
-            anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e).context(format!(
+            anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MONGO, e).context(format!(
                 "listing MongoDB collection `{}.{collection}` failed — the run stops rather than \
              read a collection it cannot confirm is the one it started on; run again once the \
              server answers",
@@ -507,13 +507,9 @@ impl MongoSource {
                     doc! { "$project": { "_id": 1 } },
                 ])
                 .await
-                .or_code(&codes::SOURCE_QUERY_FAILED)?;
+                .mongo()?;
             let mut ids = Vec::new();
-            while let Some(d) = cursor
-                .try_next()
-                .await
-                .or_code(&codes::SOURCE_QUERY_FAILED)?
-            {
+            while let Some(d) = cursor.try_next().await.mongo()? {
                 if let Some(id) = d.get("_id") {
                     ids.push(id.clone());
                 }
@@ -998,18 +994,14 @@ impl Source for MongoSource {
             if no_cursor_timeout {
                 find = find.no_cursor_timeout(true);
             }
-            let mut cursor = find.await.or_code(&codes::SOURCE_QUERY_FAILED)?;
+            let mut cursor = find.await.mongo()?;
             let mut ids = StringBuilder::new();
             let mut docs = StringBuilder::new();
             let mut in_batch = 0usize;
             let mut batch_bytes = 0usize;
             let mut total = 0usize;
             let mut max_id: Option<Bson> = None;
-            while let Some(d) = cursor
-                .try_next()
-                .await
-                .or_code(&codes::SOURCE_QUERY_FAILED)?
-            {
+            while let Some(d) = cursor.try_next().await.mongo()? {
                 let id = id_to_string(d.get("_id"));
                 let json = document_to_json(&d, canonical)?;
                 batch_bytes += id.len() + json.len();
@@ -1061,7 +1053,7 @@ impl Source for MongoSource {
         let n = self
             .session
             .block_on(async move { coll.count_documents(doc! {}).await })
-            .or_code(&codes::SOURCE_QUERY_FAILED)?;
+            .mongo()?;
         Ok(Some(n.to_string()))
     }
 
@@ -1246,7 +1238,7 @@ mod tests {
     #[test]
     fn a_refused_command_or_lookup_names_its_cause() {
         let cause = |e: mongodb::error::Error| {
-            let met = Err::<(), _>(e).or_code(&codes::SOURCE_QUERY_FAILED);
+            let met = Err::<(), _>(e).mongo();
             let url = "mongodb://127.0.0.1:1/db?serverSelectionTimeoutMS=300";
             dial_cause(url, false, &Heartbeat::Answered, &met.unwrap_err())
         };

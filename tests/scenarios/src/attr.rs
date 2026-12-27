@@ -5906,7 +5906,7 @@ define_scenarios! {
     ContractCursorWriteFails => {
         matrix: OperatorContract,
         id: "cursor_write_fails",
-        what: "RESULTS 3 (the write after the manifest): a run whose cursor write fails delivers its rows once, keeps the stored cursor and exits 1 (RIVET_STATE_CURSOR_NOT_STORED)",
+        what: "RESULTS 3 (the write after the manifest): a run whose cursor write fails delivers its rows once, keeps the stored cursor and exits 1 (RIVET_STATE_CURSOR_NOT_STORED); a `keyset_incremental` run killed before it clears its resume point is not continued once it is recorded a success",
         codes: &[],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody {
@@ -10083,7 +10083,7 @@ define_scenarios! {
     SabotageDeadOwnerOnAnotherHost => {
         matrix: Sabotage,
         id: "dead_owner_on_another_host",
-        what: "the run lease of a killed range run naming an owner on a host that is gone (Postgres state): the run is refused twice, and waiting the lease out delivers the source",
+        what: "the run lease of a killed range run naming an owner on a host that is gone, and then one in another container under this host name (Postgres state): the run is refused twice, and waiting the lease out delivers the source",
         codes: &[],
         needs: CHUNKED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers", stem: "a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers" }),

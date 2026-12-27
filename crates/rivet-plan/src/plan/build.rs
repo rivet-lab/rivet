@@ -1481,11 +1481,11 @@ mod tests {
     /// MySQL's own "table doesn't exist" when `missing`, else an error that names no relation.
     fn failure(missing: bool) -> anyhow::Error {
         match missing {
-            true => anyhow::Error::uncoded(::mysql::Error::MySqlError(::mysql::MySqlError {
-                state: "42S02".to_string(),
-                message: "Table 'rivet.t' doesn't exist".to_string(),
-                code: 1146,
-            })),
+            true => crate::error::server_said(
+                Some(crate::error::AbsentObject::Relation),
+                crate::error::retry::PERMANENT,
+                "Table 'rivet.t' doesn't exist",
+            ),
             false => anyhow::Error::uncoded(std::io::Error::other("the read failed")),
         }
     }

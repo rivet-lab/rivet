@@ -1,5 +1,6 @@
 //! `source.columns_from: grants` on SQL Server: the columns an account may `SELECT`, asked of the server.
 
+use crate::mssql::errors::MSSQL;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -59,6 +60,7 @@ fn read_columns(
         .map_err(|e| {
             crate::error::coded_driver(
                 crate::error::codes::SOURCE_QUERY_FAILED,
+                &MSSQL,
                 &format!("mssql: `{configured}`: reading the columns this account may SELECT"),
                 e,
             )
@@ -159,6 +161,7 @@ pub(crate) fn captured_columns(src: &mut MssqlSource, instance: &str) -> Result<
         .map_err(|e| {
             crate::error::coded_driver(
                 crate::error::codes::SOURCE_QUERY_FAILED,
+                &MSSQL,
                 &format!(
                     "sqlserver cdc: reading cdc.captured_columns for capture instance \
                      '{instance}' (the login needs SELECT on the cdc schema)"
@@ -295,6 +298,7 @@ impl KeyCatalog for MssqlKeys<'_> {
             .map_err(|e| {
                 crate::error::coded_driver(
                     crate::error::codes::SOURCE_QUERY_FAILED,
+                    &MSSQL,
                     &format!(
                         "mssql: `{configured}`: asking the server whether `{column}` may be read"
                     ),

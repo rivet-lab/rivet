@@ -1,10 +1,10 @@
 //! The PostgreSQL and pgBouncer server statistics the MCP tools show.
 
-use anyhow::OrCode as _;
+use crate::config::dial::postgres::Pg as _;
 use postgres::{Client, Row, SimpleQueryMessage};
 
 use crate::connect::postgres::{connect_client, read_pinned};
-use crate::error::{Result, codes};
+use crate::error::Result;
 use crate::source::ServerRows;
 
 /// Dial `url` through the TLS-aware seam; the URL's `sslmode` is the only policy signal.
@@ -70,7 +70,7 @@ pub fn active_sessions(url: &str) -> Result<ServerRows> {
          ORDER BY state, pid",
             &[],
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .pg()?;
     Ok(server_rows(&rows))
 }
 
@@ -86,7 +86,7 @@ pub fn checkpoint_pressure(url: &str) -> Result<ServerRows> {
          FROM pg_stat_bgwriter",
             &[],
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .pg()?;
     Ok(server_rows(&rows))
 }
 
@@ -124,7 +124,7 @@ pub fn table_stats(url: &str, schema: Option<&str>) -> Result<ServerRows> {
         Some(s) => read_pinned(&mut client, |c| c.query(sql, &[&s])),
         None => read_pinned(&mut client, |c| c.query(sql, &[])),
     }
-    .or_code(&codes::SOURCE_QUERY_FAILED)?;
+    .pg()?;
     Ok(server_rows(&rows))
 }
 
@@ -139,7 +139,7 @@ pub fn relation_locks(url: &str) -> Result<ServerRows> {
          ORDER BY l.granted, l.pid",
             &[],
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .pg()?;
     Ok(server_rows(&rows))
 }
 
@@ -167,7 +167,7 @@ pub fn top_queries_by_io(url: &str) -> Result<Option<ServerRows>> {
          LIMIT 10",
             &[],
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .pg()?;
     Ok(Some(server_rows(&rows)))
 }
 
@@ -183,9 +183,7 @@ pub fn pgbouncer_stats(url: &str) -> Result<ServerRows> {
 
 /// The rows the admin console of pgBouncer answers to `sql`; the console speaks the simple query protocol only.
 fn console_rows(url: &str, sql: &str) -> Result<ServerRows> {
-    let answer = connect(url)?
-        .simple_query(sql)
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+    let answer = connect(url)?.simple_query(sql).pg()?;
     let rows: Vec<_> = answer
         .iter()
         .filter_map(|message| {
