@@ -28,6 +28,9 @@ probe).
 a loopback proxy the harness owns (a server counter also counts the stand's healthchecks):
 at most CONN_CEILING[engine], and never more than the previous release.
 
+`cdc-conns-tables` counts them over one table and over four, each with a binary column: a
+further table opens no more connections than it did in the previous release.
+
 `cdc-snapshot`: a first CDC run with `initial: snapshot` over a pre-populated table, each
 repetition on a fresh stream; complete when it holds the source's own row count.
 
@@ -1133,13 +1136,16 @@ def verify_perf_regression(led: Ledger) -> None:
         return
     led.phase("Perf regression vs prev — batch paths and CDC drains: wall, CPU, RSS, source harm")
     root = Path(tempfile.mkdtemp(prefix="rivet-oracle-perf-"))
+    from . import perf_conns
+
     for engine, stage, what in perf_matrix.problems():
         if what != perf_matrix.MISSING:
             led.failed(engine, "-", SCEN, stage, f"perf[{engine}/{stage}]: {what}", what)
     sections = {
         "aa": lambda: _aa(led, prev, root), "batch": lambda: _batch(led, prev, root),
         "off happy path": lambda: _off_happy_path(led, prev, root), "cdc": lambda: _cdc(led, prev),
-        "conns": lambda: _conns(led, prev), "batch conns": lambda: _batch_conns(led, prev, root),
+        "conns": lambda: _conns(led, prev), "conns tables": lambda: perf_conns.verify(led, prev),
+        "batch conns": lambda: _batch_conns(led, prev, root),
         "load": lambda: _load(led, prev, root), "ch load": lambda: _ch_load(led, prev, root),
         "cdc20": lambda: _cdc20(led, prev, root),
     }

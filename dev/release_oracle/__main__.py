@@ -1924,6 +1924,10 @@ def _self_test() -> int:
     from .perf import conns_verdict
     assert conns_verdict("postgres", 5, 2) == [] and conns_verdict("postgres", 2, 3)
     assert conns_verdict("mongo", 3, 4) and conns_verdict("mongo", 6, 6) == []
+    # cdc-conns-tables: a kept extra connection passes, one per table does not, whatever the previous total.
+    from .perf_conns import growth_verdict
+    assert growth_verdict((2, 2), (3, 3)) == [] and growth_verdict((2, 11), (3, 12)) == []
+    assert growth_verdict((2, 2), (3, 6)) and growth_verdict((9, 9), (3, 6))
     from unittest import mock
 
     from . import perf_matrix, skip_allow
@@ -1940,10 +1944,9 @@ def _self_test() -> int:
         assert list(_cells(seen, "batch")) == [("postgres", "postgresql://h")]
     skipped = {c.engine: c for c in seen.cells if c.status is Status.SKIP}
     assert {"mysql", "oracle", "mongo"} <= set(skipped) and all(c.cause == SkipCause.ENV for c in skipped.values()), skipped
-    assert all(skip_allow.excused(SCEN, e, "batch") for e in ("oracle", "mongo")), "a gap carries a dated excuse"
-    assert not skip_allow.excused(SCEN, "mysql", "batch"), "an unset URL is not excused"
-    assert skip_allow.excused("harm_regression", "oracle", "local"), "the harm stage's Oracle gap carries a dated excuse"
-    assert not skip_allow.excused("harm_regression", "mongo", "local"), "a measured harm cell is not excused"
+    gap = perf_matrix.Gap("why", "it runs")
+    assert perf_matrix.excuses({"harm": {"oracle": gap, "mongo": None}}) == [("harm_regression", "oracle", "local", gap.text())], "a gap carries a dated excuse, a measured cell none"
+    assert not any(skip_allow.excused(*c) for c in (("harm_regression", "oracle", "local"), (SCEN, "mongo", "batch"), (SCEN, "mysql", "batch"))), "an unset URL is not excused"
     assert perf_matrix.key("harm") == ("harm_regression", "local") and perf_matrix.key("cdc") == (SCEN, "cdc")
     assert [c.engine for c in seen.cells if c.status is Status.NA] == [], "batch has no declared N/A"
     dropped = Ledger(colour=False)

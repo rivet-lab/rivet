@@ -38,6 +38,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "batch-conns": ("batch-conns",),
     "cdc": ("cdc", "cdc-spill", "cdc-resume", "cdc-snapshot"),
     "cdc-conns": ("cdc-conns",),
+    "cdc-conns-tables": ("cdc-conns-tables",),
     "harm": ("harm",),
 }
 KEYS: dict[str, tuple[str, str]] = {"harm": ("harm_regression", "local")}
@@ -52,6 +53,7 @@ PERF_MATRIX: dict[str, dict[str, Cell]] = {
     "cdc-resume": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
     "cdc-snapshot": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
     "cdc-conns": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
+    "cdc-conns-tables": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
     "harm": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
 }
 
@@ -82,7 +84,7 @@ def problems(matrix: dict[str, dict[str, Cell]] = PERF_MATRIX, engines: tuple[st
     return out
 
 
-def excuses() -> list[tuple[str, str, str, str]]:
+def excuses(matrix: dict[str, dict[str, Cell]] | None = None) -> list[tuple[str, str, str, str]]:
     """(scenario, engine, store, text) of every gap: what `skip_allow` excuses."""
     return [(key(stage)[0], e, key(stage)[1], cell.text())
-            for stage, row in PERF_MATRIX.items() for e, cell in row.items() if isinstance(cell, Gap)]
+            for stage, row in (PERF_MATRIX if matrix is None else matrix).items() for e, cell in row.items() if isinstance(cell, Gap)]
