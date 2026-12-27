@@ -15,6 +15,15 @@ struct Scripted<T> {
     error: Option<String>,
 }
 
+/// What the catalog says of the tables a stream captures.
+#[derive(Default)]
+struct Captured {
+    /// Whether every captured name finds a relation.
+    found: bool,
+    marks: Vec<ColumnMark>,
+    facts: Scripted<Vec<Option<CapturedFacts>>>,
+}
+
 /// A catalog that answers from its fields. Unset: `type_mappings` gives no columns; `primary_key`, `readable_columns` and `column_nullable` do not say (`None`); `finer_than_microsecond_columns`, `finer_than_microsecond_in_query`, `native_column_types`, `filled_without_a_change`, `column_marks`, `captured_relations` and `captured_facts` give an empty list.
 pub struct ScriptedCatalog {
     mappings: Mappings,
@@ -23,15 +32,13 @@ pub struct ScriptedCatalog {
     nullable: Scripted<Option<bool>>,
     finer_columns: Vec<String>,
     filled: Vec<Filled>,
-    marks: Vec<ColumnMark>,
+    captured: Captured,
     /// How many times `filled_without_a_change` was asked.
     pub filled_reads: usize,
     finer_in_query: Scripted<Vec<String>>,
     schemas: Scripted<Vec<Option<crate::sql::FoundRelation>>>,
     /// How many times `finer_than_microsecond_in_query` was asked.
     pub finer_in_query_reads: usize,
-    captures: bool,
-    facts: Scripted<Vec<Option<CapturedFacts>>>,
     /// How many tables each `captured_facts` named.
     pub facts_asked: Vec<usize>,
     /// Every query `type_mappings` was asked, in order.
@@ -47,13 +54,11 @@ impl Default for ScriptedCatalog {
             nullable: Scripted::default(),
             finer_columns: Vec::new(),
             filled: Vec::new(),
-            marks: Vec::new(),
+            captured: Captured::default(),
             filled_reads: 0,
             finer_in_query: Scripted::default(),
             schemas: Scripted::default(),
             finer_in_query_reads: 0,
-            captures: false,
-            facts: Scripted::default(),
             facts_asked: Vec::new(),
             seen_queries: Vec::new(),
         }
@@ -75,19 +80,19 @@ impl ScriptedCatalog {
             definition: definition.into(),
             rows: rows.into(),
         };
-        self.marks = marks.iter().map(mark).collect();
+        self.captured.marks = marks.iter().map(mark).collect();
         self
     }
 
     /// Answer every `captured_facts` with `facts`.
     pub fn facts(mut self, facts: Vec<Option<CapturedFacts>>) -> Self {
-        self.facts.answer = facts;
+        self.captured.facts.answer = facts;
         self
     }
 
     /// Fail every `captured_facts` with `text`.
     pub fn facts_fail(mut self, text: &str) -> Self {
-        self.facts.error = Some(text.into());
+        self.captured.facts.error = Some(text.into());
         self
     }
 
@@ -183,7 +188,7 @@ impl ScriptedCatalog {
 
     /// Captured names that each find a table, with these numbers in order.
     pub fn numbers(mut self, numbers: &[Option<&str>]) -> Self {
-        self.captures = true;
+        self.captured.found = true;
         let found = |n: &Option<&str>| {
             Some(crate::sql::FoundRelation {
                 schema: "s".into(),
@@ -272,7 +277,7 @@ impl Catalog for ScriptedCatalog {
     }
 
     fn column_marks(&mut self, _table: TableName<'_>) -> Result<Vec<ColumnMark>> {
-        Ok(self.marks.clone())
+        Ok(self.captured.marks.clone())
     }
 
     fn captured_relations(
@@ -285,7 +290,7 @@ impl Catalog for ScriptedCatalog {
                 quoted: true,
             }])
         };
-        Ok(match self.captures {
+        Ok(match self.captured.found {
             true => captured.iter().map(named).collect(),
             false => Vec::new(),
         })
@@ -301,8 +306,8 @@ impl Catalog for ScriptedCatalog {
 
     fn captured_facts(&mut self, tables: &[CapturedTable]) -> Result<Vec<Option<CapturedFacts>>> {
         self.facts_asked.push(tables.len());
-        failure(&self.facts.error)?;
-        Ok(self.facts.answer.clone())
+        failure(&self.captured.facts.error)?;
+        Ok(self.captured.facts.answer.clone())
     }
 }
 type ExportFn = Box<dyn FnMut(&ExportRequest<'_>, &mut dyn BatchSink) -> Result<()> + Send>;
