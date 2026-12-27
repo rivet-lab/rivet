@@ -342,7 +342,7 @@ pub fn reset_state(config_path: &str, export_name: &str) -> Result<()> {
                 parent.name,
             );
         }
-        _ => {}
+        Owner::PartitionChild(_) => {}
     }
     reset_family(&state, &source, &family, config_path, || {})?;
     println!("{}", reset_report(&family));

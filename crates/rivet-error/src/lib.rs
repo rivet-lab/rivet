@@ -7,8 +7,12 @@
         clippy::unreachable,
         clippy::indexing_slicing,
         clippy::string_slice,
+        clippy::case_sensitive_file_extension_comparisons,
+        clippy::float_cmp,
         clippy::let_underscore_must_use,
-        clippy::unused_result_ok
+        clippy::unchecked_time_subtraction,
+        clippy::unused_result_ok,
+        let_underscore_drop
     )
 )]
 

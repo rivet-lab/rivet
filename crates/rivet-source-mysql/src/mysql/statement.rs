@@ -13,7 +13,7 @@ pub(super) enum Tok<'a> {
     Punct(char),
 }
 
-impl<'a> Tok<'a> {
+impl Tok<'_> {
     /// The text the piece renders as.
     #[cfg(test)]
     fn raw(&self, out: &mut String) {

@@ -28,9 +28,7 @@ pub(crate) fn run_chunked_sequential_checkpoint(
 ) -> Result<()> {
     let cp = chunked_plan(plan)?;
 
-    {
-        let _ = crate::pipeline::frame::RunnerFrame::open(plan)?;
-    }
+    drop(crate::pipeline::frame::RunnerFrame::open(plan)?);
 
     let chunks = if plan.resume {
         chunked::resumed_chunk_plan(src, plan, state, summary, &chunk_source)?

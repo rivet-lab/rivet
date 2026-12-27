@@ -753,7 +753,7 @@ fn loader_for(creds: AdcCredentials) -> AdcUserTokenLoader {
 
 /// A loader for these credentials on the given token cache.
 fn loader_on(minted: Arc<SharedToken>, creds: AdcCredentials) -> AdcUserTokenLoader {
-    AdcUserTokenLoader { minted, creds }
+    AdcUserTokenLoader { creds, minted }
 }
 
 /// A loader for these credentials on its own token cache, so no other test's minted token reaches it.
@@ -940,7 +940,7 @@ fn parse_service_account(adc: AdcFile) -> Result<AdcCredentials> {
     // precisely so a broken credential is reported before the first job is
     // enqueued, and an unusable `private_key` is exactly that. Costs one RSA
     // key parse per process.
-    let _ = key.encoding_key()?;
+    drop(key.encoding_key()?);
     Ok(AdcCredentials::ServiceAccount(key))
 }
 

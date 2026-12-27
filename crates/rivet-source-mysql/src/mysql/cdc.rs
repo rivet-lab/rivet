@@ -66,7 +66,6 @@ fn is_date_type(native: &str) -> bool {
 
 /// A date or datetime as the batch export's text of it, every other cell untouched.
 fn batch_text(v: crate::source::cdc::value::RivetValue) -> crate::source::cdc::value::RivetValue {
-    use crate::source::cdc::value::RivetValue;
     use chrono::{Datelike, Timelike};
     match v {
         RivetValue::DateTime(d) => {
@@ -646,7 +645,12 @@ const UNREAD_LOOK: u64 = 256 * 1024 * 1024;
 
 /// The replica id a check reads the binary log under, apart from the one a running stream holds.
 pub(super) fn look_id() -> u32 {
-    4_000_000_000 | (std::process::id() & 0x00FF_FFFF)
+    look_id_of(std::process::id())
+}
+
+/// The replica id of a check that runs as process `pid`: 4,000,000,000 with the low bits of `pid` set.
+fn look_id_of(pid: u32) -> u32 {
+    0xEE6B_2800 | (pid & 0x00FF_FFFF)
 }
 
 /// Where an event of `size` bytes that ends at `end` begins; an end inside the event is no position in the file.
@@ -673,7 +677,6 @@ fn file_started(pos: &Position) -> Option<u32> {
 
 /// Whether a refusal of this `code` is about the position the stream reads from, not about one change after it.
 fn tells_of_the_position(code: Option<&str>) -> bool {
-    use crate::error::codes;
     let of_the_position = [
         codes::SOURCE_CDC_TRUNCATED,
         codes::SOURCE_CDC_LOG_GAP,
@@ -897,7 +900,6 @@ impl MysqlChangeStream {
 
     /// Live half of [`Self::row_metadata_refusal`]: refuse at open unless the server writes column names.
     fn refuse_nameless_binlog(conn: &mut mysql::Conn) -> Result<()> {
-        use mysql::prelude::Queryable;
         let m =
             Self::row_metadata_or_legacy(conn.query_first("SELECT @@global.binlog_row_metadata"))
                 .my()?;
@@ -982,7 +984,6 @@ impl MysqlChangeStream {
 
     /// The binlog row-image verdict, asked on a connection the caller holds.
     fn row_image_on(conn: &mut mysql::Conn) -> Result<crate::source::cdc::RowImage> {
-        use mysql::prelude::Queryable;
         let image: Option<String> =
             answer_or_unknown(conn.query_first("SELECT @@global.binlog_row_image"))?;
         Ok(Self::row_image_verdict(image.as_deref()))
@@ -1323,7 +1324,6 @@ impl MysqlChangeStream {
 
     /// The source's current `(binlog_file, position)` coordinate.
     fn server_identity(c: &mut mysql::Conn) -> Result<(String, String)> {
-        use mysql::prelude::Queryable;
         crate::test_hook::maybe_fail_at("mysql_identity_query")?;
         let uuid: String = c.query_first("SELECT @@server_uuid").my()?.ok_or_else(|| {
             crate::error::coded(
@@ -1344,7 +1344,6 @@ impl MysqlChangeStream {
         subset: &str,
         superset: &str,
     ) -> Result<Option<bool>> {
-        use mysql::prelude::Queryable;
         if subset.is_empty() {
             return Ok(None);
         }
@@ -1359,7 +1358,6 @@ impl MysqlChangeStream {
         file: &str,
         commit: Option<&Json>,
     ) -> Result<std::result::Result<Option<BinlogEventAt>, String>> {
-        use mysql::prelude::Queryable;
         let Some(at) = commit.and_then(|c| c.get("at")).and_then(Json::as_u64) else {
             return Ok(Ok(None));
         };
@@ -2421,7 +2419,7 @@ fn alter_tokens(sql: &str, mode: SqlMode) -> Option<Vec<AlterToken>> {
             Tok::Word(w) => out.push(AlterToken::Word(w.to_string(), false)),
             Tok::Punct(c) => out.push(AlterToken::Punct(c)),
             Tok::Quoted { closed: false, .. } => return None,
-            quoted => out.push(match quoted.identifier() {
+            quoted @ Tok::Quoted { closed: true, .. } => out.push(match quoted.identifier() {
                 Some(name) => AlterToken::Word(name, true),
                 None => AlterToken::Text,
             }),
@@ -3408,14 +3406,16 @@ fn render_row(r: mysql::binlog::row::BinlogRow) -> (Vec<RivetValue>, Vec<usize>)
 }
 
 /// `None` ⇒ this cell has no faithful representation.
-pub(super) fn binlog_value_to_rivet(bv: &BinlogValue) -> Option<RivetValue> {
+pub(super) fn binlog_value_to_rivet(bv: &BinlogValue<'_>) -> Option<RivetValue> {
     match bv {
         BinlogValue::Value(v) => Some(crate::mysql::cell_fix::cell_of(v)),
         BinlogValue::Jsonb(j) => match serde_json::Value::try_from(j.clone()) {
             Ok(json) => Some(RivetValue::Bytes(mysql_style_json(&json).into_bytes())),
             Err(_) => None,
         },
-        other => Some(RivetValue::Bytes(format!("{other:?}").into_bytes())),
+        diff @ BinlogValue::JsonDiff(_) => {
+            Some(RivetValue::Bytes(format!("{diff:?}").into_bytes()))
+        }
     }
 }
 
@@ -3675,6 +3675,9 @@ mod tests {
     #[test]
     fn a_look_reads_under_an_id_of_its_own() {
         assert!(cdc::look_id() >= 4_000_000_000);
+        assert_eq!(cdc::look_id_of(1), 4_000_000_001);
+        assert_eq!(cdc::look_id_of(0x2800), 4_000_000_000);
+        assert_eq!(cdc::look_id_of(0xFF00_0001), 4_000_000_001);
     }
 
     /// An image with fewer values than its table has columns is refused, whichever of the two it is.
@@ -5608,6 +5611,43 @@ mod tests {
         for refused in [clock, case] {
             crate::error::assert_coded(&refused.unwrap_err(), "RIVET_SOURCE_QUERY_FAILED", 1);
         }
+    }
+
+    /// The identity, the containment of a GTID set and the event at a commit are what the server answers.
+    #[test]
+    fn the_identity_the_gtid_check_and_the_commit_event_are_the_servers_answers() {
+        use crate::mysql::fake_server::{preparing, scripted};
+        let conn = |url: String| crate::mysql::dial_conn(&url, None).unwrap();
+        let mut c = conn(scripted(&[
+            ("@@server_uuid", Ok(&["u-1"])),
+            ("@@gtid_executed", Ok(&["u-1:1-5"])),
+        ]));
+        let identity = MysqlChangeStream::server_identity(&mut c).unwrap();
+        assert_eq!(identity, ("u-1".to_string(), "u-1:1-5".to_string()));
+
+        for (said, contained) in [("1", true), ("0", false)] {
+            let mut c = conn(preparing(2, said));
+            let mut ask = |set| MysqlChangeStream::gtid_is_contained(&mut c, set, "u-1:1-5");
+            assert_eq!(ask("u-1:1-3").unwrap(), Some(contained));
+            assert_eq!(ask("").unwrap(), None);
+        }
+
+        let mut c = conn(scripted(&[(
+            "SHOW BINLOG EVENTS IN 'b.1' FROM 120 LIMIT 1",
+            Ok(&["b.1", "120", "Xid", "1", "151", "COMMIT /* xid=9 */"]),
+        )]));
+        let commit = serde_json::json!({ "at": 120 });
+        let mut at = |commit| MysqlChangeStream::event_at(&mut c, "b.1", commit).unwrap();
+        assert_eq!(
+            at(Some(&commit)),
+            Ok(Some(BinlogEventAt {
+                pos: 120,
+                kind: "Xid".to_string(),
+                end: 151,
+                info: "COMMIT /* xid=9 */".to_string(),
+            }))
+        );
+        assert_eq!(at(None), Ok(None));
     }
 
     /// The connection's own database is the server's answer, empty for a URL without one.

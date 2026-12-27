@@ -2476,7 +2476,7 @@ mod load_message_tests {
         let journals = [false, true].map(load::result::JobJournal::new);
         assert!(std::ptr::eq(
             journal_at(&journals, 1).unwrap(),
-            &journals[1]
+            &raw const journals[1]
         ));
         assert_eq!(
             crate::error::error_code(&journal_at(&journals, 2).unwrap_err()),

@@ -67,9 +67,9 @@ impl FanIn {
     }
 
     /// Run `body` on a scoped thread: counted as finished on every exit, an `Err` or a panic recorded as a failure.
-    pub(crate) fn spawn<'s, 'e>(
+    pub(crate) fn spawn<'s>(
         &'s self,
-        scope: &'s Scope<'s, 'e>,
+        scope: &'s Scope<'s, '_>,
         label: String,
         body: impl FnOnce() -> Result<()> + Send + 's,
     ) {

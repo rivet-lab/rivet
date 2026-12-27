@@ -405,7 +405,7 @@ fn body_of(text: &str, from: usize) -> &str {
             '}' => {
                 depth -= 1;
                 if depth == 0 {
-                    return &text[from..open + i + 1];
+                    return &text[from..=open + i];
                 }
             }
             _ => {}

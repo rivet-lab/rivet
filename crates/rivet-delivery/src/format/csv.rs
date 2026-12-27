@@ -53,7 +53,7 @@ impl crate::format::Format for CsvFormat {
         }))
     }
 
-    fn file_extension(&self) -> &str {
+    fn file_extension(&self) -> &'static str {
         "csv"
     }
 }

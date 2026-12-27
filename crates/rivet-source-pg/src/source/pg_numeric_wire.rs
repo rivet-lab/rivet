@@ -24,7 +24,7 @@ impl<'a> FromSql<'a> for PgNumericWire<'a> {
         raw: &'a [u8],
     ) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
         if ty != &Type::NUMERIC {
-            return Err(format!("expected NUMERIC oid, got {ty}",).into());
+            return Err(format!("expected NUMERIC oid, got {ty}").into());
         }
         Ok(PgNumericWire(raw))
     }
@@ -77,7 +77,7 @@ pub(crate) fn wire_to_big_decimal(wire: &[u8]) -> Option<BigDecimal> {
         NUMERIC_POS | NUMERIC_NEG => {}
         NUMERIC_NAN | NUMERIC_PINF | NUMERIC_NINF => return None,
         _ => return None,
-    };
+    }
 
     let sign = if sign_field == NUMERIC_NEG {
         Sign::Minus

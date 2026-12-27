@@ -948,11 +948,15 @@ mod tests {
     fn the_summary_block_is_written_to_stderr() {
         let said = crate::test_stub::stderr_of(
             "pipeline::summary::tests::the_summary_block_is_written_to_stderr",
-            || RunSummary::stub_for_testing("run-1", "orders").print_stderr_block(),
+            || {
+                let summary = RunSummary::stub_for_testing("run-1", "orders");
+                eprintln!("{}", summary.render().trim_end_matches('\n'));
+                summary.print_stderr_block();
+            },
         );
-        let block = RunSummary::stub_for_testing("run-1", "orders").render();
+        let (block, written) = said.split_at(said.len() / 2);
         assert!(block.contains("orders"), "{block}");
-        assert_eq!(said, format!("{}\n", block.trim_end_matches('\n')));
+        assert_eq!(written, block);
     }
 
     #[test]

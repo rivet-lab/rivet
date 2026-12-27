@@ -61,7 +61,6 @@ pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
 
 /// The 16 bytes of a uuid as the server prints them, every other cell untouched.
 fn server_text(v: crate::source::cdc::value::RivetValue) -> crate::source::cdc::value::RivetValue {
-    use crate::source::cdc::value::RivetValue;
     match v {
         RivetValue::Bytes(b) => match <[u8; 16]>::try_from(b.as_slice()) {
             Ok(u) => seeded!(
@@ -1932,11 +1931,11 @@ pub fn parse_test_decoding(
 type Keep<'a, 'r> = Option<&'r dyn Fn(&str, &str) -> Option<&'a [String]>>;
 
 /// [`parse_test_decoding`] keeping only the columns `keep` names for the line's table (all when it names none); an update that changed none of them is no change.
-pub(crate) fn parse_test_decoding_keeping<'a>(
+pub(crate) fn parse_test_decoding_keeping(
     lsn: &str,
     data: &str,
     domains: &Domains,
-    keep: Keep<'a, '_>,
+    keep: Keep<'_, '_>,
 ) -> Result<Option<ChangeEvent>> {
     let Some(line) = td_line::tokenize(data) else {
         return Ok(None);
@@ -1945,11 +1944,11 @@ pub(crate) fn parse_test_decoding_keeping<'a>(
 }
 
 /// One tokenized `test_decoding` line as a canonical change, keeping only the columns `keep` names for its table.
-fn decode_line<'a>(
+fn decode_line(
     lsn: &str,
     line: td_line::Line<'_>,
     domains: &Domains,
-    keep: Keep<'a, '_>,
+    keep: Keep<'_, '_>,
 ) -> Result<Option<ChangeEvent>> {
     let (schema, table) = split_qualified_ident(line.relations);
     let op = match line.op {
