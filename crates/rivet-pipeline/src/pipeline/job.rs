@@ -137,11 +137,12 @@ fn capture_open_forensics(
     summary.server_context_json = src.server_context();
     match crate::plan::type_probe::probe_mappings(
         src,
-        crate::plan::type_probe::ReadAs::by(&plan.strategy),
-        &plan.base_query,
+        crate::plan::type_probe::ReadAs::by(plan),
+        plan.typed_query(),
         &plan.column_overrides,
     ) {
-        Ok(mappings) => {
+        Ok(mut mappings) => {
+            schema_drift::recall_windowed_probe(src, state, plan, &mut mappings);
             if want_key {
                 if let Some(relation) = plan.source_table.as_deref() {
                     summary.open_primary_key = crate::source::catalog::primary_key_of(
@@ -154,7 +155,7 @@ fn capture_open_forensics(
                     crate::plan::type_probe::finer_than_microsecond_of(
                         src,
                         plan.source_table.as_deref(),
-                        &plan.base_query,
+                        plan.typed_query(),
                         &plan.export_name,
                     );
             }
@@ -163,7 +164,7 @@ fn capture_open_forensics(
                 &mut summary.pending_baselines,
                 &summary.export_name,
                 &mappings,
-                schema_drift::BaselineOf::by(&plan.strategy),
+                schema_drift::BaselineOf::by(plan),
             );
             let cols: Vec<crate::state::SchemaColumn> = mappings
                 .iter()
@@ -175,6 +176,7 @@ fn capture_open_forensics(
                         .map(|t| format!("{t:?}"))
                         .unwrap_or_else(|| m.source_native_type.clone()),
                     fill: None,
+                    mark: None,
                 })
                 .collect();
             if let Some((_, key)) = strategy_key_column(plan) {
@@ -3361,6 +3363,7 @@ mod tests {
             name: "id".into(),
             data_type: "Int64".into(),
             fill: None,
+            mark: None,
         }];
         let outcome = |status: &str, ok: bool| {
             let st = crate::state::StateStore::open_in_memory().unwrap();
@@ -5242,7 +5245,7 @@ mod harm_bracket_tests {
     use crate::source::cdc::ReadableColumns;
     use crate::source::cdc::{CdcConfig, ChangeStream, DrainMode, PeekBound};
     use crate::source::engine_interface::{
-        CdcAnchor, ColumnGrants, EngineInterface, Engines, ReadsNothing,
+        CdcAnchor, ColumnGrants, EngineInterface, Engines, ReadsNothing, UnresolvedCapture,
     };
     use crate::source::preflight::{ExportProbe, ProbedSource};
     use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
@@ -5436,7 +5439,7 @@ mod harm_bracket_tests {
             url: &str,
             tls: Option<&TlsConfig>,
             capture_instance: &str,
-        ) -> Option<crate::error::Result<Option<String>>> {
+        ) -> Option<std::result::Result<String, UnresolvedCapture>> {
             NOTHING.capture_instance_relation(url, tls, capture_instance)
         }
     }

@@ -490,6 +490,10 @@ impl TargetLoader for SnowflakeLoader {
     fn shape(&self) -> Option<&dyn crate::load::ShapeControl> {
         None
     }
+
+    fn renames(&self) -> Option<&dyn crate::load::renamed::RenameControl> {
+        None
+    }
 }
 
 impl SnowflakeLoader {
@@ -1153,6 +1157,7 @@ mod tests {
             note: None,
             cast_sql: None,
             fill: None,
+            read_from: None,
         }
     }
 
@@ -1454,6 +1459,7 @@ mod tests {
             note: None,
             cast_sql: None,
             fill: None,
+            read_from: None,
         }
     }
 
@@ -2090,6 +2096,7 @@ mod tests {
                 expected_delta: None,
                 ownership: crate::load::Ownership::Own,
                 outranks_held: false,
+                renames: &Default::default(),
             },
             false,
         );

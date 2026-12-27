@@ -855,7 +855,7 @@ pub(crate) mod codes {
             "key the keyset on another unique column, or use `mode: full` for this table",
         );
         /// `cursor_column` matches a result-set column only when case is ignored, so the cursor never advances.
-        pub(crate) const CONFIG_CURSOR_COLUMN_CASE: Code = usage(
+        pub const CONFIG_CURSOR_COLUMN_CASE: Code = usage(
             "RIVET_CONFIG_CURSOR_COLUMN_CASE",
             "spell `cursor_column` exactly as the result set names the column",
         );
@@ -1016,10 +1016,10 @@ pub(crate) mod codes {
             "RIVET_SOURCE_CDC_UNDECODABLE",
             "re-baseline the stream: delete the checkpoint, empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run",
         );
-        /// A column the stream meets for the first time may hold values in rows the log has no change for.
+        /// A column is new, renamed, replaced or rewritten, and rows the log has no change for hold values of it.
         pub const SOURCE_CDC_COLUMN_NOT_LOGGED: Code = refusal(
             "RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED",
-            "re-baseline the stream: delete the checkpoint, empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run; or keep NULL in the rows not changed since with `rivet state accept`",
+            "re-baseline the stream: delete the checkpoint, empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run; or keep what the rows not changed since hold with `rivet state accept`",
         );
         /// A captured cell holding a value the CDC decoder has no faithful reading for.
         pub const SOURCE_CDC_CELL_UNSUPPORTED: Code = refusal(
@@ -1924,7 +1924,7 @@ pub(crate) mod codes {
             "name columns the export projects under `quality:`, or add them to the query",
         );
         /// A `columns:` override type rivet does not parse, or a decimal precision or scale out of range.
-        pub(crate) const CONFIG_COLUMN_OVERRIDE_TYPE_INVALID: Code = usage(
+        pub const CONFIG_COLUMN_OVERRIDE_TYPE_INVALID: Code = usage(
             "RIVET_CONFIG_COLUMN_OVERRIDE_TYPE_INVALID",
             "give the `columns:` override one of the type names the message lists, with `decimal(precision,scale)` in range",
         );

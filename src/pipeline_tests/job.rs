@@ -88,7 +88,7 @@ fn a_pending_snapshot_over_mixed_id_types_is_refused_and_a_changes_only_run_is_n
 /// The run-level snapshot is the engine's counters under their own names.
 #[test]
 fn the_harm_snapshot_is_the_sources_named_counters_and_nothing_when_it_cannot_connect() {
-    use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+    use rivet_source_pg::facade::connect::postgres::wire_recorder::{Answer, answering_server};
     let (url, _queries) = answering_server(Answer::Int8(vec![11, 12, 13, 14, 15, 16, 17]));
     let mut source = SourceConfig {
         url: Some("postgresql://nobody@127.0.0.1:1/x".into()),

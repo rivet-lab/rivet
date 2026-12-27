@@ -28,6 +28,7 @@ scenarios:
 
   - id: cdc_unroutable_configured_table_loud
     what: "a configured `table:` that NO change event can ever name (a PostgreSQL partitioned parent / view / matview; a MySQL VIEW, whose binlog Table_map names the BASE table; a SQL Server capture instance whose catalog identity differs) → loud AT OPEN, before any ack, never a 0-row `status: success` past an advanced cursor. Which LOUD is owed follows the error's permanence, and the split is load-bearing rather than a softening: a relation that EXISTS and can never emit under the configured name is a permanent error → BAIL (the three SQL engines; downgrading one to a warning is this shape's mutant). A name that is merely ABSENT and would become valid at the first write is pending, not wrong → loud WARNING naming what the catalog does hold (Mongo, where a collection is born on its first write; on the SQL engines the absent name is already loud through the schema probe, so no engine trades a bail for a warning)"
+    code: [RIVET_SOURCE_CDC_TABLE_UNRESOLVED]
     varies: none
     cell: { test: roast_pg_cdc_refuses_a_partitioned_parent_before_acking_the_slot }
 
@@ -772,7 +773,7 @@ scenarios:
     mongo: { test: mongo_cdc_log_gone_before_the_first_changes_run_is_refused }
 
   - id: cdc_added_column_the_server_fills
-    what: "a column added with a default: the rows not changed since hold a value the log never carried. On PostgreSQL (both slot kinds), MySQL and Oracle the run takes that value from the source's catalog, a run open at the time too (Oracle has none), and the ClickHouse table holds it in every earlier row, while a NULL written later stays NULL. Where each row has a value of its own (`random()`, a generated column) `run`, `check` and `doctor` stop with RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED, two cycles in a row, until the stream is re-baselined or `rivet state accept` keeps NULL in those rows; a nullable column without a default stops nothing. SQL Server stops with RIVET_SOURCE_CDC_PREREQUISITE, as for every added column, and MongoDB logs each document it fills."
+    what: "a column added with a default: the rows not changed since hold a value the log never carried. On PostgreSQL (both slot kinds), MySQL and Oracle the run takes that value from the source's catalog, a run open at the time too (Oracle has none), and the ClickHouse table holds it in every earlier row, while a NULL written later stays NULL. Where each row has a value of its own (`random()`, a generated column) `run`, `check` and `doctor` stop with RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED, two cycles in a row, until the stream is re-baselined or `rivet state accept` keeps NULL in those rows; a nullable column without a default stops nothing. On PostgreSQL a renamed column holds its values in those rows too, between runs and under an open one, and a column dropped and added again under its name, or rewritten by ALTER TYPE ... USING under one type, stops the same three commands; MySQL and Oracle go on after these without a word. SQL Server stops with RIVET_SOURCE_CDC_PREREQUISITE, as for every added column, one under the name of a dropped column included, and MongoDB logs each document it fills."
     code: [RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED]
     needs: [mode_cdc]
     postgres: { test: an_added_column_the_server_fills_reaches_the_earlier_rows_postgres }

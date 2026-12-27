@@ -18,10 +18,9 @@ use mysql::Value;
 use mysql::consts::{ColumnFlags, ColumnType};
 
 use crate::error::Result;
+use crate::source::schema_build::{SchemaBuild, refuse_an_override_without_builder};
 use crate::types::kind::CommonKind;
-use crate::types::{
-    ColumnOverrides, RivetType, SourceColumn, TypeFidelity, TypeMapping, build_arrow_field,
-};
+use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeFidelity, TypeMapping};
 
 use crate::source::mysql_wire::{flag_bool, time_outside_day, wkb_hex_of_internal};
 use crate::source::{unheld_decimal, value_within_ceiling};
@@ -262,61 +261,36 @@ pub(super) fn mysql_schema_and_arrow_types(
     columns: &[mysql::Column],
     column_overrides: &ColumnOverrides,
 ) -> crate::error::Result<(Schema, Vec<DataType>)> {
-    let mut fields: Vec<Field> = Vec::with_capacity(columns.len());
+    let mut schema = SchemaBuild::default();
     let mut arrow_types: Vec<DataType> = Vec::with_capacity(columns.len());
-    let mut errors: Vec<String> = Vec::new();
-
     for col in columns {
+        let name = col.name_str();
         let native = mysql_native_type_name(col);
         let rivet = crate::types::resolve_column(
             &crate::mysql::MysqlEngine,
             column_overrides,
-            col.name_str().as_ref(),
+            &name,
             &native,
             || mysql_type_to_rivet(col),
         )?;
-        let source = SourceColumn::simple(col.name_str().to_string(), native.clone(), true);
+        let source = SourceColumn::simple(name.to_string(), native.clone(), true);
         let mapping = mysql_mapping(&source, rivet);
-
-        match (build_arrow_field(&mapping), mapping.arrow_type) {
-            (Some(field), Some(dt)) => {
-                if column_overrides.contains_key(col.name_str().as_ref()) {
-                    let built = build_array(&dt, 0, &[], false, col.name_str().as_ref(), None);
-                    if seeded!("override-without-builder-internal-stop", false, true) {
-                        crate::source::refuse_unbuildable_override(
-                            "mysql",
-                            col.name_str().as_ref(),
-                            &mapping.rivet_type,
-                            built,
-                        )?;
-                    }
-                }
-                fields.push(field);
-                arrow_types.push(dt);
-            }
-            _ => {
-                #[expect(clippy::wildcard_enum_match_arm)]
-                let reason = match &mapping.rivet_type {
-                    RivetType::Unsupported { reason, .. } => reason.as_str(),
-                    _ => "no Rivet mapping for this MySQL type",
-                };
-                errors.push(format!(
-                    "  • {} (MySQL type '{native}'): {reason}",
-                    col.name_str()
-                ));
-            }
-        }
+        refuse_an_override_without_builder("mysql", &mapping, column_overrides, |dt| {
+            build_array(dt, 0, &[], false, &name, None)
+        })?;
+        schema.take(&mapping, |why| {
+            let reason = why.unwrap_or("no Rivet mapping for this MySQL type");
+            format!("  • {name} (MySQL type '{native}'): {reason}")
+        });
+        arrow_types.extend(mapping.arrow_type);
     }
-
-    if !errors.is_empty() {
-        return Err(crate::source::unsafe_mapping_refusal(format!(
-            "{} column(s) have no safe Rivet mapping — add column overrides in rivet.yaml:\n\
-             columns:\n{}",
-            errors.len(),
-            errors.join("\n")
-        )));
-    }
-    Ok((Schema::new(fields), arrow_types))
+    let schema = schema.finish(|n| {
+        format!(
+            "{n} column(s) have no safe Rivet mapping — add column overrides in rivet.yaml:\n\
+             columns"
+        )
+    })?;
+    Ok((schema, arrow_types))
 }
 
 /// The calendar date a MySQL date value names, `None` for a zero or partial date.

@@ -3,7 +3,7 @@
   on PostgreSQL, MySQL, SQL Server and Oracle. On MySQL, under `text`, a zero or partial date was NULL, a
   `BIT` was `true` or a number and a `FLOAT` `0.1` was `0.10000000149011612`; a double inside a `JSON`
   column was `1e+19` for MySQL's `1e19`, with no override at all. An Oracle `BINARY_FLOAT` `0.1` was
-  `0.100000001` under `text` or `float8`. A `columns:` key in another case than its column was ignored.
+  `0.100000001` under `text` or `float8`, and an Oracle `RAW` under `text` was `\x0f8f` for the batch `0F8F`. A `columns:` key in another case than its column was ignored.
   **Now** the integer is refused with `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5), the key with
   `RIVET_CONFIG_COLUMN_OVERRIDE_CASE` (exit 1), and the other values are the batch export's. **What to
   do:** declare a refused integer `decimal(20,0)` or remove its override. A `__changes` table that holds the

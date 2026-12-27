@@ -359,13 +359,17 @@ impl SqlEngine {
 
     /// Widen the integer column `column` of `table` to [`SqlEngine::int64`], keeping its rows.
     pub fn widen_to_int64(self, table: &str, column: &str) {
-        let wide = self.int64();
+        self.retype(table, column, self.int64());
+    }
+
+    /// Change `column` of `table` to the type `to`, keeping its rows.
+    pub fn retype(self, table: &str, column: &str, to: &str) {
         self.exec(&match self {
             #[cfg(feature = "oracle")]
-            SqlEngine::Oracle => format!("ALTER TABLE {table} MODIFY {column} {wide}"),
-            SqlEngine::Pg => format!("ALTER TABLE {table} ALTER COLUMN {column} TYPE {wide}"),
-            SqlEngine::Mysql => format!("ALTER TABLE {table} MODIFY {column} {wide}"),
-            SqlEngine::Mssql => format!("ALTER TABLE {table} ALTER COLUMN {column} {wide}"),
+            SqlEngine::Oracle => format!("ALTER TABLE {table} MODIFY {column} {to}"),
+            SqlEngine::Pg => format!("ALTER TABLE {table} ALTER COLUMN {column} TYPE {to}"),
+            SqlEngine::Mysql => format!("ALTER TABLE {table} MODIFY {column} {to}"),
+            SqlEngine::Mssql => format!("ALTER TABLE {table} ALTER COLUMN {column} {to}"),
         });
     }
 

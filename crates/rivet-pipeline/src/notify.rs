@@ -153,9 +153,8 @@ mod tests {
     #[test]
     fn a_loopback_or_https_webhook_is_attempted_and_a_failed_delivery_is_not_an_error() {
         let summary = stub_summary("failed", None);
-        let listener = crate::test_stub::bind();
-        let url = format!("http://{}/services/T0/B0/X", listener.local_addr().unwrap());
-        drop(listener);
+        let port = crate::test_stub::CLOSED_PORT;
+        let url = format!("http://127.0.0.1:{port}/services/T0/B0/X");
         assert!(post_summary(&crate::secret::Secret::new(url), &summary).is_ok());
     }
 

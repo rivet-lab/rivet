@@ -37,8 +37,8 @@ mod materialize;
 mod oracle;
 mod remedy;
 pub use remedy::{
-    Refused, Remedy, Then, Walk, assert_names_the_columns_left_out, assert_refused, refused_until,
-    unreadable_until,
+    Refused, Remedy, RightJudge, Then, Walk, assert_names_the_columns_left_out, assert_refused,
+    refused_until, unreadable_until,
 };
 mod sabotage;
 pub use sabotage::{Damage, Stopped, Survived};
@@ -515,6 +515,9 @@ impl Rig {
     pub fn fake_gcs_destination_names(&self) -> Vec<String> {
         let (bucket, prefix) = self.fake_gcs_destination();
         crate::common::fake_gcs_names(bucket, &prefix)
+            .into_iter()
+            .filter(|name| !name.ends_with(rivet::manifest::DOCTOR_PROBE_FILENAME))
+            .collect()
     }
 
     /// The [`Rig::dest_s3`] destination naming `aws_profile: <profile>`, beside its env keys when `keys` is set.

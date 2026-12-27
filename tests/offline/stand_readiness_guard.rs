@@ -5,6 +5,7 @@ use crate::stand::readiness::{Down, Readiness, Version, outside_registry, requir
 use crate::stand::{self, Entry, Stand, Subject};
 use crate::stand_registry_guard::env;
 use mongodb::bson::{self, Document, doc};
+use rivet_core::facade::test_stub::CLOSED_PORT;
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
@@ -401,10 +402,7 @@ fn a_port_answering_another_protocol_is_down_naming_what_answered() {
 
 #[test]
 fn a_closed_port_is_down_naming_the_address() {
-    let port = {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
-        listener.local_addr().expect("local addr").port()
-    };
+    let port = CLOSED_PORT;
     let stand = mysql_stand("mysql:8.0.46@sha256:00", port);
     let Readiness::Down(down) = mysql_readiness(&stand, port) else {
         panic!("a closed port was ready");
@@ -420,7 +418,7 @@ fn the_shared_probe_tells_a_listening_port_from_a_closed_one() {
     let port = listener.local_addr().expect("local addr").port();
     assert!(tcp_open(&format!("127.0.0.1:{port}")));
     require_open(port, "the fixture");
-    drop(listener);
+    let port = CLOSED_PORT;
     assert!(!tcp_open(&format!("127.0.0.1:{port}")));
     let refused = std::panic::catch_unwind(|| require_open(port, "the fixture"));
     let message = refused
@@ -682,12 +680,6 @@ fn panic_text(f: impl FnOnce() + std::panic::UnwindSafe) -> Option<String> {
     Some(text.unwrap_or_default())
 }
 
-/// A loopback port nothing listens on.
-pub(super) fn closed_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
-    listener.local_addr().expect("local addr").port()
-}
-
 #[test]
 fn the_refusal_every_live_test_takes_names_a_stranger_on_the_port() {
     let port = fake_server(mysql_greeting("5.7.44"));
@@ -730,7 +722,7 @@ fn an_opt_in_entry_is_judged_by_the_entry_not_the_port() {
     assert!(text.contains("mysql 5.7.44"), "{text}");
     let up = mysql_stand("mysql:5.7.44@sha256:00", port);
     assert!(need::opt_in_alive(&up, "mysql"));
-    let down = mysql_stand("mysql:8.0.46@sha256:00", closed_port());
+    let down = mysql_stand("mysql:8.0.46@sha256:00", CLOSED_PORT);
     assert!(!need::opt_in_alive(&down, "mysql"));
     let text = panic_text(|| {
         need::opt_in_alive(&down, "pg18-batch");

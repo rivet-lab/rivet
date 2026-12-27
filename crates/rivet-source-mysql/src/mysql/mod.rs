@@ -19,6 +19,7 @@ pub(crate) mod fake_server;
 mod folded_name;
 mod harmless_ddl;
 mod proxy;
+pub(crate) mod server_stats;
 mod statement;
 #[cfg(test)]
 mod statement_truth;
@@ -1101,6 +1102,13 @@ impl Catalog for MysqlSource {
         }
         let mut conn = self.conn()?;
         added_columns::filled_without_a_change(conn.as_mut(), table, added)
+    }
+
+    fn column_marks(
+        &mut self,
+        _table: TableName<'_>,
+    ) -> Result<Vec<crate::source::catalog::ColumnMark>> {
+        Ok(Vec::new())
     }
 
     fn captured_relations(

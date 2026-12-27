@@ -99,11 +99,11 @@ enum Peer {
 /// The port a server that behaves as `peer` listens on.
 fn listening(peer: Peer) -> u16 {
     use std::io::{Read as _, Write as _};
+    if matches!(peer, Peer::Closed) {
+        return rivet_core::facade::test_stub::CLOSED_PORT;
+    }
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
     let port = listener.local_addr().expect("its address").port();
-    if matches!(peer, Peer::Closed) {
-        return port;
-    }
     std::thread::spawn(move || {
         let mut held = Vec::new();
         for client in listener.incoming() {

@@ -1584,13 +1584,7 @@ fn a_sealed_plan_applied_after_a_revoke_is_refused_by_code_with_the_replan_remed
             && !said.contains("ERROR 1143"),
         "the refusal names the column and the remedy (plan again), not the server's error:\n{said}"
     );
-    let written = files_under(&rig.out_dir());
-    assert!(
-        written
-            .iter()
-            .all(|f| f.extension().is_some_and(|e| e == "json")),
-        "a run refused at its read delivers no part and no success marker (a failed manifest is its record): {written:?}"
-    );
+    rig.never_reads_a_revoked_column(&table, &env_refs);
 }
 
 #[test]
@@ -1615,6 +1609,11 @@ fn a_plan_and_its_apply_under_the_policy_read_the_readable_columns_mysql() {
     let (names, cells) = delivered(&rig);
     assert_eq!(names, vec!["id".to_string(), "name".to_string()]);
     assert!(!cells.iter().any(|v| v.contains(SECRET)), "{cells:?}");
+    let named = rig.query(&format!("SELECT id, name FROM {table}"));
+    for command in ["check", "run"] {
+        let out = named.cli_env(&[command, "--strict"], &env_refs);
+        assert!(out.status.success(), "{command}: {}", said_by(&out));
+    }
 }
 
 #[test]
@@ -3533,8 +3532,8 @@ fn a_database_dropped_with_a_captured_table_is_met_as_before_by_the_unreadable_c
     );
 }
 
-/// Refuses a stream until its login holds each right to read the log.
-pub(crate) fn a_stream_waits_for_each_right() {
+/// Hands `judge` a stream per right to read the log that its login lacks.
+pub(crate) fn a_stream_waits_for_each_right(judge: RightJudge<'_>) {
     let _mysql_cdc = needs::<MysqlCdc>();
     let (table, _guard) = seeded("cg_rights");
     for right in ["REPLICATION SLAVE", "REPLICATION CLIENT"] {
@@ -3542,7 +3541,7 @@ pub(crate) fn a_stream_waits_for_each_right() {
         let on_the_server = |sql: String| root().query_drop(sql).unwrap();
         on_the_server(format!("REVOKE {right} ON *.* FROM '{}'@'%'", user.0));
         let rig = Rig::mysql_cdc(&table).source_url(&user.url());
-        unreadable_until(right, &rig, || {
+        judge(right, &rig, &mut || {
             on_the_server(format!("GRANT {right} ON *.* TO '{}'@'%'", user.0))
         });
     }

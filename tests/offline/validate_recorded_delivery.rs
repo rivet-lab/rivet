@@ -115,6 +115,7 @@ fn stage_dataset(prefix: &Path) {
         checksum_key_column: None,
         nulled_cells: None,
         filled_columns: None,
+        renamed_columns: None,
     };
     let dest =
         rivet::destination_for_tests::create_destination(&rivet::config::DestinationConfig {

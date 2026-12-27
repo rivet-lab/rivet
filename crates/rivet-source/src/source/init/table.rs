@@ -58,6 +58,14 @@ impl TableInfo {
             && !seeded!("init-writes-a-hidden-public-table-bare", false, self.hidden)
     }
 
+    /// Stand on the figure `probe` found; without one the catalog's stays, with no probe recorded.
+    pub fn take_probe(&mut self, probe: Option<crate::source::init::density::DensityProbe>) {
+        if let Some(probe) = &probe {
+            self.row_estimate = probe.rows;
+        }
+        self.density = probe;
+    }
+
     /// The range-chunk key: the integer PK, else the first INDEXED integer column (an unindexed one makes every window a full scan).
     pub fn best_chunk_column(&self) -> Option<&str> {
         self.columns

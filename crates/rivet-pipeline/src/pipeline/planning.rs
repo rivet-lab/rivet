@@ -118,10 +118,10 @@ pub(crate) fn admit_columns(
         config_dir,
         params,
     )?;
-    let mappings = match crate::plan::type_probe::probe_mappings(
+    let mut mappings = match crate::plan::type_probe::probe_mappings(
         src,
         crate::plan::type_probe::ReadAs::of(export),
-        &plan.base_query,
+        plan.typed_query(),
         &plan.column_overrides,
     ) {
         Ok(m) => m,
@@ -132,12 +132,12 @@ pub(crate) fn admit_columns(
                 export.table.as_deref(),
                 export.query.as_deref(),
             );
-            return match crate::error::named_code(&e) {
-                Some(_) => Err(e),
-                None => Ok(()),
-            };
+            return refuse_unless_the_source_was_away(e);
         }
     };
+    if let Some(state) = state {
+        schema_drift::recall_windowed_probe(src, state, plan, &mut mappings);
+    }
     settle_columns_are_temporal(plan, Some(&mappings))?;
     if let Some(w) = unsettled_cursor_warning(plan, Some(&mappings)) {
         log::warn!("{w}");
@@ -149,6 +149,15 @@ pub(crate) fn admit_columns(
         schema_drift::refuse_open_drift(state, plan, open, &mut RunSummary::default())?;
     }
     refuse_unreadable_statement(src, plan, &names)
+}
+
+/// `err` of a column probe as the refusal the read itself ends with; one the run would retry is left to the run.
+fn refuse_unless_the_source_was_away(err: anyhow::Error) -> Result<()> {
+    let away = crate::error::named_code(&err).is_none() && crate::error::retry::is_transient(&err);
+    if seeded!("check-skips-the-refused-query", true, away) {
+        return Ok(());
+    }
+    Err(crate::source::code_read_failure(err))
 }
 
 /// The refusal the source gives the statement a `time_window` or incremental run of `plan` over `columns` sends, asked without reading a row.
@@ -167,7 +176,8 @@ fn refuse_unreadable_statement(
     }
     if seeded!("check-skips-the-read-refusal", false, true) {
         src.catalog()
-            .refuse_read(&plan.base_query, plan.strategy.incremental_plan())?;
+            .refuse_read(&plan.base_query, plan.strategy.incremental_plan())
+            .or_else(refuse_unless_the_source_was_away)?;
     }
     let names: Vec<&str> = columns.iter().map(String::as_str).collect();
     let cursor = plan.strategy.cursor_extract_column();
@@ -265,6 +275,7 @@ pub fn plan_and_admit(
     .and_then(|p| match src.as_deref_mut() {
         Ok(s) => {
             admit_columns((s, state), config, &p.planned.plan, export, config_dir, params, flags.strict)?;
+            crate::pipeline::keyset::refuse_an_unreadable_ceiling(s, state, &p.planned.plan)?;
             if cut_chunks {
                 refuse_uncuttable_chunks(s, &p.planned.plan)?;
             }
@@ -286,6 +297,9 @@ pub fn plan_and_admit(
         if seeded!("dropped-table-under-a-cursor-miscoded", true, false) {
             return e;
         }
+        let grants = engines.grants_of(&config.source);
+        let grants = grants.filter(|_| seeded!("check-skips-the-revoked-column", false, true));
+        let e = crate::source::column_grants::code_a_revoked_column(e, &export.name, grants, false);
         missing_relation_of(export)(e)
     })
 }
@@ -354,13 +368,8 @@ fn refuse_stream_columns(
             cdc::refuse_undeclared_key(&export.name, table, &key, &columns)?;
         }
         crate::enrich::stream_hash_columns(&names, hash)?;
-        let types = src.types();
-        if let Some(w) = crate::source::cdc::stopped_delete_warning(
-            &export.name,
-            table,
-            |native| types.stops_a_delete(native),
-            &columns,
-        ) {
+        let why = src.types().stopped_delete(&columns);
+        if let Some(w) = crate::source::cdc::stopped_delete_warning(&export.name, table, why) {
             log::warn!("{w}");
         }
     }
@@ -780,6 +789,21 @@ mod tests {
             admit(&["id", "_rivet_row_hash"], id(), "id"),
             Some("RIVET_CONFIG_META_COLUMN_COLLISION")
         );
+    }
+
+    /// A statement the source refuses is refused ahead of the run by the run's code; a read it would retry is left to the run.
+    #[test]
+    fn a_refused_statement_is_refused_and_an_absent_source_is_left_to_the_run() {
+        let refused = refuse_unless_the_source_was_away(anyhow::Error::msg("syntax error"));
+        assert_eq!(code_of(refused), Some("RIVET_SOURCE_QUERY_FAILED"));
+        let named =
+            crate::error::coded(crate::error::codes::SOURCE_TABLE_NOT_FOUND, "no such table");
+        assert_eq!(
+            code_of(refuse_unless_the_source_was_away(named)),
+            Some("RIVET_SOURCE_TABLE_NOT_FOUND")
+        );
+        let away = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        refuse_unless_the_source_was_away(anyhow::Error::uncoded(away)).unwrap();
     }
 
     /// The statement of a `time_window` export is described at the source, and a full one is not.

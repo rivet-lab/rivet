@@ -20,7 +20,7 @@ impl Rig {
     }
 
     /// argv for a non-`run` subcommand: `<args…> --config <cfg>` (clap accepts the flag in any position); `apply` takes a plan and `init` writes a config, so neither gets one, nor does an argv that names its own.
-    fn cli_argv(&self, args: &[&str]) -> Vec<String> {
+    pub(super) fn cli_argv(&self, args: &[&str]) -> Vec<String> {
         let cfg = self.config_path();
         let mut v: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         let own = matches!(args.first(), Some(&("apply" | "init"))) || args.contains(&"--config");
@@ -32,7 +32,11 @@ impl Rig {
     }
 
     /// This rig's rivet command with its binary, state and open-file cap, not yet wrapped for measuring.
-    fn rivet_command(&self, argv: &[String], envs: &[(&str, &str)]) -> std::process::Command {
+    pub(super) fn rivet_command(
+        &self,
+        argv: &[String],
+        envs: &[(&str, &str)],
+    ) -> std::process::Command {
         let envs = &self.with_state(envs);
         let cmd = match &self.bin {
             Some(bin) => crate::common::runner::rivet_command_as(bin, argv, envs),
@@ -148,6 +152,7 @@ impl Rig {
         // guard keeps firing only on edits made OUTSIDE an invocation.
         self.absorb_product_config_writes();
         self.oracle_settle(case, out.status, &out.stdout, &out.stderr, envs);
+        self.held_to_the_pre_run_commands(argv, envs, cwd, &out);
         out
     }
 

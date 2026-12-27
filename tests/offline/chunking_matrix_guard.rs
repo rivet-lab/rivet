@@ -349,10 +349,11 @@ const MATRICES: &[(&str, usize)] = &[
     // 110 -> 109 (2026-12-10): the PostgreSQL cell of refusal_dest_committed_part_gone is graded by resume_over_a_finished_export_with_a_gone_part_is_refused_*, the walk of a finished export a resume refuses.
     // 109 -> 108 (2026-12-18): the SQL Server cell of refusal_state_cdc_table_rejoined is absent, derived from `needs: [cdc_multi_table]`, which the capability seam refuses on SQL Server.
     // 107 -> 102 (2026-12-26): the edited `keyset_range` rows are written on the four SQL engines; MongoDB keeps none (absent, derived from `needs: [chunked]`).
-    // 102 -> 83 (2026-12-26): a CDC run held with a part unacknowledged is killed, stopped, cut off from its source and met by a second run on all five engines (live_cdc_held.rs).
-    // 83 -> 73 (2026-12-26): a parallel run is killed and stopped softly, and a killed run is continued from a copy of its state in another directory, on all five engines (live_sabotage_ops.rs).
-    // 73 -> 34 (2026-12-27): held CDC runs, load, source and `rivet init` refusals walked to their remedies, and the SELECT of an Oracle and a MongoDB login revoked mid-run.
-    ("docs/sabotage-matrix.yaml", 34),
+    // 102 -> 94 (2026-12-25): the four SQL engines of refusal_state_chunk_run_owner_unknown and refusal_state_chunk_run_superseded are graded on a state the pinned v0.31.0 wrote.
+    // 94 -> 75 (2026-12-26): a CDC run held with a part unacknowledged is killed, stopped, cut off from its source and met by a second run on all five engines (live_cdc_held.rs).
+    // 75 -> 65 (2026-12-26): a parallel run is killed and stopped softly, and a killed run is continued from a copy of its state in another directory, on all five engines (live_sabotage_ops.rs).
+    // 65 -> 26 (2026-12-27): held CDC runs, load, source and `rivet init` refusals walked to their remedies, and the SELECT of an Oracle and a MongoDB login revoked mid-run.
+    ("docs/sabotage-matrix.yaml", 26),
     // Pool-split — `apply --pool --split` per (strategy × source engine), generated from the scenario
     // registry: a live row `needs: [range_split]`, the rest run once. 0 gaps.
     // Raised 0 -> 3 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).

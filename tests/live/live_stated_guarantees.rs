@@ -265,12 +265,6 @@ fn recording_listener() -> (u16, Arc<AtomicUsize>) {
     (port, seen)
 }
 
-/// A local port nothing listens on.
-fn closed_port() -> u16 {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap().port()
-}
-
 /// docs/cloud-destinations.md: `rivet validate` never queries the source. The verdict over a
 /// complete export is the same with the source unreachable, and a listener standing where the
 /// source would be records no connection from it.
@@ -290,7 +284,7 @@ fn validate_never_queries_the_source(mut rig: Rig, url: &str) {
         String::from_utf8_lossy(&honest.stderr)
     );
 
-    let dead = at_port(url, closed_port());
+    let dead = at_port(url, rivet_core::facade::test_stub::CLOSED_PORT);
     rig.rebuilt(|r| r.source_url(&dead));
     assert_eq!(
         verdict(&rig.cli(&["validate"])),

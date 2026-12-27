@@ -6,6 +6,7 @@ pub mod source {
     };
     pub use crate::config::url::url_tls;
     pub use crate::error::StatementDurationTimeout;
+    pub use crate::source::server_rows::ServerRows;
     pub use crate::source::{
         BatchSink, CursorEdge, ExportRequest, PG_TEMP_BYTES_KEY, Source, TableIntrospection,
         code_a_missing_relation, code_read_failure, keyset_keys_primary_first,
@@ -18,30 +19,31 @@ pub mod source {
         pub use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
     }
     pub mod catalog {
-        pub use crate::source::catalog::{Catalog, Filled, primary_key_of, primary_key_or_empty};
+        pub use crate::source::catalog::{
+            Catalog, ColumnMark, Filled, primary_key_of, primary_key_or_empty,
+        };
         #[cfg(any(test, feature = "testkit"))]
         pub mod scripted {
             pub use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
         }
     }
     pub mod cdc {
-        #[cfg(any(test, feature = "testkit"))]
-        pub use crate::source::cdc::assert_names_refused_port;
         pub use crate::source::cdc::drain::{Drain, Read};
         pub use crate::source::cdc::{
             CdcConfig, CdcOpts, CdcSchemaResolver, ChangeEvent, ChangeOp, ChangeStream,
-            DeclaredText, DrainMode, MONGO_CDC_HINT, MSSQL_CDC_HINT, MYSQL_CDC_HINT,
-            ORACLE_CDC_HINT, PG_CDC_HINT, PORTION, PeekBound, Position, PriorRun, ReadableColumns,
+            DeclaredText, DrainMode, PORTION, PeekBound, Position, PriorRun, ReadableColumns,
             ResidentBytes, RowImage, TxnFramer, TxnSeq, Waiting, create_change_stream,
             enrich_schema_and_table, ensure_checkpoint_anchor, grants_moved_mid_resolve,
-            lob_delete_refusal, log_unreadable, max_tx_bytes, max_tx_rows,
-            named_image_arity_mismatch, open_partial_image_refusal, partial_image_refusal,
-            refuse_a_partial_image, refuse_by_override_table, refuse_reserved_columns,
-            resolve_cdc_columns, resolve_checkpoint, resumes_from, retype_for_stream, run,
-            schema_read_error, source_type_from_url, spill_dir_for, spill_dir_unless_off,
-            stopped_delete_warning, stream_override_refusal, table_absent, table_unreadable,
-            undeclared_key_column, validate_table_ident, with_setup_hint,
+            log_unreadable, max_tx_bytes, max_tx_rows, named_image_arity_mismatch,
+            open_partial_image_refusal, partial_image_refusal, refuse_a_partial_image,
+            refuse_by_override_table, refuse_reserved_columns, resolve_cdc_columns,
+            resolve_checkpoint, resumes_from, retype_for_stream, run, schema_read_error,
+            source_type_from_url, spill_dir_for, spill_dir_unless_off, stopped_delete_warning,
+            stream_override_refusal, table_absent, table_unreadable, undeclared_key_column,
+            validate_table_ident, with_setup_hint,
         };
+        #[cfg(any(test, feature = "testkit"))]
+        pub use crate::source::cdc::{assert_names_refused_port, assert_setup_hint};
         pub mod checkpoint_identity {
             pub use crate::source::cdc::checkpoint_identity::{
                 ALTER_BACK, CheckpointOwner, IdentityVerdict, RECOVER, canonical_place,
@@ -97,7 +99,7 @@ pub mod source {
         pub use crate::source::engine_interface::ReadsNothing;
         pub use crate::source::engine_interface::{
             CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, Engines, KeyRange, NoKeyTypes,
-            RecordedKeyTypes, ReplacedTable, SlotMove, no_key_ranges,
+            RecordedKeyTypes, ReplacedTable, SlotMove, UnresolvedCapture, no_key_ranges,
         };
     }
     pub mod init {
@@ -110,10 +112,12 @@ pub mod source {
         };
         pub mod density {
             pub use crate::source::init::density::{
-                DensityProbe, EstimateMethod, PROBE_K, PROBE_W, catalog_claim_trusted,
-                estimate_from_windows, key_span, probe_trustworthy, stratified_offsets, window_end,
+                Counts, DensityProbe, EstimateMethod, SmallClaim, estimate,
             };
         }
+    }
+    pub mod schema_build {
+        pub use crate::source::schema_build::{SchemaBuild, refuse_an_override_without_builder};
     }
     pub mod interval_iso {
         pub use crate::source::interval_iso::pg_interval_to_iso8601;
