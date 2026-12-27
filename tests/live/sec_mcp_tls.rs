@@ -258,4 +258,8 @@ fn mcp_mysql_tools_answer_with_the_servers_rows() {
     let (processes, stats) = (ask("mysql_processlist"), ask("mysql_table_stats"));
     assert!(processes.contains("SHOW PROCESSLIST ("), "{processes}");
     assert!(stats.contains("InnoDB"), "{stats}");
+    let metrics = ask("mysql_key_metrics");
+    for name in ["Innodb_log_waits", "Threads_connected", "Aborted_connects"] {
+        assert!(metrics.contains(name), "{name}: {metrics}");
+    }
 }

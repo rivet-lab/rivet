@@ -518,11 +518,7 @@ fn mysql_key_metrics(url: &str) -> anyhow::Result<String> {
         .map(|m| format!("'{m}'"))
         .collect::<Vec<_>>()
         .join(",");
-    let sql = format!(
-        "SELECT variable_name, variable_value \
-         FROM information_schema.global_status \
-         WHERE variable_name IN ({in_clause})"
-    );
+    let sql = format!("SHOW GLOBAL STATUS WHERE Variable_name IN ({in_clause})");
     let rows: Vec<(String, String)> = conn.query(sql).or_code(&codes::SOURCE_QUERY_FAILED)?;
     if rows.is_empty() {
         return Ok("(no metrics returned)".into());
