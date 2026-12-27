@@ -1046,13 +1046,18 @@ fn delivered_ids(out: &std::path::Path) -> Vec<i64> {
     ids
 }
 
+/// `rig` over a state that refuses a write after the manifest: the failed run keeps what it delivered.
+fn fails_after_its_manifest(rig: Rig) -> Rig {
+    rig.a_failed_run_may_leave(
+        &[Leftover::DeliveredRun],
+        "the state write fails after the rows and the manifest are durable: the exit is a verdict on a delivered run",
+    )
+}
+
 /// RESULTS 3 (the write after the manifest): a run whose cursor write fails delivers its rows and does not exit 0.
 fn cursor_write_fails(engine: SqlEngine) {
     let (rig, _guard) = incremental_with_a_pending_delta(engine, "oc_nocursor");
-    let rig = rig.a_failed_run_may_leave(
-        &[Leftover::DeliveredRun],
-        "the cursor write fails after the rows and the manifest are durable: the exit is a verdict on a delivered run",
-    );
+    let rig = fails_after_its_manifest(rig);
     let state = rusqlite::Connection::open(rig.config_path().with_file_name(".rivet_state.db"))
         .expect("the SQLite state beside the config");
     let cursor = |state: &rusqlite::Connection| -> String {
@@ -1099,11 +1104,8 @@ fn anchor_not_released(engine: SqlEngine) {
     let (table, _guard) = id_v_table(engine, "oc_anchor", ROWS);
     let rig = KEYSET_INCREMENTAL
         .iter()
-        .fold(engine.rig(&table).mode("chunked"), |r, l| r.export_line(l))
-        .a_failed_run_may_leave(
-            &[Leftover::DeliveredRun],
-            "the resume point is cleared after the rows and the manifest are durable: the exit is a verdict on a delivered run",
-        );
+        .fold(engine.rig(&table).mode("chunked"), |r, l| r.export_line(l));
+    let rig = fails_after_its_manifest(rig);
     first_run_on_sqlite(&rig);
     let state = StateDb::for_run(&rig.config_path(), SQLITE_STATE);
     state.keep_resume_points();
