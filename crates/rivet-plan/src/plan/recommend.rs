@@ -6,26 +6,19 @@ use crate::plan::{
     RiskClass, SourceFreshnessHint,
 };
 
-/// Produce an advisory recommendation for one export.
-pub fn recommend_export(
+/// Score how the export reads its source.
+fn score_strategy(
     inputs: &PrioritizationInputs,
-    diagnostics: &PlanDiagnostics,
-) -> ExportRecommendation {
-    let mut reasons: Vec<RecommendationReason> = Vec::new();
-    let mut score: i32 = 50;
-
-    let verdict = diagnostics.verdict.to_ascii_lowercase();
-
-    let cost_class = classify_cost(inputs, &mut reasons, &mut score);
-    let risk_class = classify_risk(inputs, diagnostics, verdict.as_str(), &mut score);
-
+    score: &mut i32,
+    reasons: &mut Vec<RecommendationReason>,
+) {
     match inputs.strategy {
         PrioritizationStrategyKind::Snapshot => {
-            score += 5;
+            *score += 5;
         }
         PrioritizationStrategyKind::Incremental => match inputs.cursor_quality {
             CursorQuality::StrongMonotonic => {
-                score += 18;
+                *score += 18;
                 reasons.push(RecommendationReason {
                     kind: RecommendationReasonKind::StrongCursor,
                     message: "Incremental export with indexed cursor — reliable continuation."
@@ -33,21 +26,21 @@ pub fn recommend_export(
                 });
             }
             CursorQuality::WeakTime | CursorQuality::WeakMultiCandidate => {
-                score -= 8;
+                *score -= 8;
                 reasons.push(RecommendationReason {
                     kind: RecommendationReasonKind::WeakCursor,
                     message: "Weaker cursor signal — treat ordering as advisory.".into(),
                 });
             }
             CursorQuality::FallbackOnly => {
-                score -= 14;
+                *score -= 14;
                 reasons.push(RecommendationReason {
                     kind: RecommendationReasonKind::WeakCursor,
                     message: "Fallback cursor quality — higher reconcile and ordering risk.".into(),
                 });
             }
             CursorQuality::None => {
-                score -= 12;
+                *score -= 12;
                 reasons.push(RecommendationReason {
                     kind: RecommendationReasonKind::WeakCursor,
                     message:
@@ -59,7 +52,7 @@ pub fn recommend_export(
         PrioritizationStrategyKind::Chunked => {
             let chunks = inputs.chunk_count.unwrap_or(0);
             if chunks > 1 || inputs.estimated_rows.unwrap_or(0) > 1_000_000 {
-                score -= 10;
+                *score -= 10;
                 reasons.push(RecommendationReason {
                     kind: RecommendationReasonKind::ChunkingHeavy,
                     message: format!(
@@ -82,6 +75,22 @@ pub fn recommend_export(
             });
         }
     }
+}
+
+/// Produce an advisory recommendation for one export.
+pub fn recommend_export(
+    inputs: &PrioritizationInputs,
+    diagnostics: &PlanDiagnostics,
+) -> ExportRecommendation {
+    let mut reasons: Vec<RecommendationReason> = Vec::new();
+    let mut score: i32 = 50;
+
+    let verdict = diagnostics.verdict.to_ascii_lowercase();
+
+    let cost_class = classify_cost(inputs, &mut reasons, &mut score);
+    let risk_class = classify_risk(inputs, diagnostics, verdict.as_str(), &mut score);
+
+    score_strategy(inputs, &mut score, &mut reasons);
 
     if inputs.sparse_range_risk {
         score -= 18;
