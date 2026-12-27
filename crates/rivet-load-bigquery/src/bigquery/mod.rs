@@ -20,9 +20,20 @@ mod shape;
 #[cfg(test)]
 mod tests;
 
-use ddl::*;
-use row_policies::*;
-use shape::*;
+use ddl::{
+    build_adoption_sql, build_alter_add_columns_sql, build_clone_sql, build_column_overlap_sql,
+    build_create_changes_sql, build_drop_sql, build_empty_table_sql, build_file_schema,
+    build_kept_file_schema, build_leftovers_sql, build_load_data_sql, build_rebuild_copy_sql,
+    build_rebuild_swap_sql, build_rename_columns_sql, build_schema, empty_run_note, leftover_names,
+    sql_string,
+};
+use row_policies::{any_policy, build_hold_sql};
+use shape::{
+    TableProps, TableShape, changelog_options_sql, changelog_partition, check_cluster_columns,
+    classify_drift, clustering_patch, creation_options, keeps_own_clustering, options_drift,
+    parse_columns, parse_table_props, parse_table_shape, rebuild_policy_refusal, shape_conflict,
+    staging_options, table_clustering, table_props_options, unwanted_expiry,
+};
 
 /// Maximum clustering columns BigQuery allows.
 pub(crate) const MAX_CLUSTER_COLUMNS: usize = 4;

@@ -168,7 +168,7 @@ impl BigQueryApi {
                     )),
                 }
             }
-            _ => self.read_json(resp, "datasets.get").map(Dataset::Found),
+            _ => Self::read_json(resp, "datasets.get").map(Dataset::Found),
         }
     }
 
@@ -257,7 +257,7 @@ impl BigQueryApi {
                 )
             })
             .context("BigQuery tables.patch request failed")?;
-        self.read_json(resp, "tables.patch")
+        Self::read_json(resp, "tables.patch")
     }
 
     /// `numRows` of `dataset.table` from `tables.get`.
@@ -382,7 +382,7 @@ impl BigQueryApi {
             let sent = self.authorized(self.http.post(&url))?.json(body).send();
             match sent {
                 Ok(resp) => match insert_outcome(resp.status().as_u16()) {
-                    InsertOutcome::Answered => return self.read_json(resp, "jobs.insert"),
+                    InsertOutcome::Answered => return Self::read_json(resp, "jobs.insert"),
                     InsertOutcome::AlreadyExists => return self.fetch_inserted(job_id),
                     InsertOutcome::Transient => {
                         last = transient_reply(resp.status().as_u16());
@@ -471,7 +471,7 @@ impl BigQueryApi {
     /// An idempotent GET with transient-failure retries.
     fn get_json(&self, url: &str, what: &str) -> Result<Value> {
         let resp = self.get_response(url, what)?;
-        self.read_json(resp, what)
+        Self::read_json(resp, what)
     }
 
     /// [`BigQueryApi::get_json`] that reads a 404 as `None` — a resource that may not exist.
@@ -480,7 +480,7 @@ impl BigQueryApi {
         if resp.status().as_u16() == 404 {
             return Ok(None);
         }
-        self.read_json(resp, what).map(Some)
+        Self::read_json(resp, what).map(Some)
     }
 
     /// The non-transient response of an idempotent GET, retrying transient failures.
@@ -518,7 +518,7 @@ impl BigQueryApi {
     }
 
     /// Turn a response into JSON, mapping a non-2xx into the API's own message.
-    fn read_json(&self, resp: reqwest::blocking::Response, what: &str) -> Result<Value> {
+    fn read_json(resp: reqwest::blocking::Response, what: &str) -> Result<Value> {
         let status = resp.status().as_u16();
         let body = resp.text().unwrap_or_default();
         if !(200..300).contains(&status) {
@@ -586,7 +586,7 @@ impl RowPolicyReader<'_> {
             if resp.status().as_u16() == 403 {
                 return denied(resp, "rowAccessPolicies.list");
             }
-            let page = self.api.read_json(resp, "rowAccessPolicies.list")?;
+            let page = BigQueryApi::read_json(resp, "rowAccessPolicies.list")?;
             for listed in page
                 .get("rowAccessPolicies")
                 .and_then(Value::as_array)
@@ -601,8 +601,10 @@ impl RowPolicyReader<'_> {
                 if resp.status().as_u16() == 403 {
                     return denied(resp, "rowAccessPolicies.getIamPolicy");
                 }
-                let members =
-                    policy_members(&self.api.read_json(resp, "rowAccessPolicies.getIamPolicy")?);
+                let members = policy_members(&BigQueryApi::read_json(
+                    resp,
+                    "rowAccessPolicies.getIamPolicy",
+                )?);
                 policies.push(RowPolicy {
                     id,
                     filter,

@@ -1192,11 +1192,11 @@ mod tests {
 
     #[test]
     fn a_target_type_equals_its_own_name_and_no_other() {
-        assert!(TargetType::DuckDb(DuckType::Date) == "DATE");
+        assert_eq!(TargetType::DuckDb(DuckType::Date), "DATE");
         assert!(TargetType::DuckDb(DuckType::Date) != "TIME");
     }
 
-    fn input<'a>(rt: &'a RivetType) -> TargetInput<'a> {
+    fn input(rt: &RivetType) -> TargetInput<'_> {
         TargetInput {
             column_name: "c",
             rivet_type: rt,

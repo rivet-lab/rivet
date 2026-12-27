@@ -230,15 +230,15 @@ pub(crate) fn begin(argv: &[String], envs: &[(&str, &str)], cwd: Option<&Path>) 
                     return Ok(ManifestSnapshot::default());
                 }
                 let out = root.clone()?;
-                if case.needs_image(e) {
+                if Case::needs_image(e) {
                     // A run that later fails still delivered what its Success manifests declare.
                     case.stream_dirs(e, &out);
                 }
-                Ok(case.manifests_of(e, &out))
+                Ok(Case::manifests_of(e, &out))
             })
             .collect();
         // Every row changed before a CDC run opens its stream must be in it: image the source first.
-        for e in case.exports.iter().filter(|e| case.needs_image(e)) {
+        for e in case.exports.iter().filter(|e| Case::needs_image(e)) {
             case.take_image(e, envs, &case.image(e, "begin"));
         }
     }
@@ -358,7 +358,7 @@ pub(crate) fn anchor_streams_here(cfg: &Path) {
     let argv = ["run", "--config", &cfg.display().to_string()].map(String::from);
     let case = parse(&argv, &[], None).expect("the rig's own config parses");
     let mut anchored = 0;
-    for e in case.exports.iter().filter(|e| case.needs_image(e)) {
+    for e in case.exports.iter().filter(|e| Case::needs_image(e)) {
         for f in case.stream_records(e) {
             let _ = std::fs::remove_file(f);
         }
@@ -383,7 +383,7 @@ pub(crate) fn move_checkpoint(cfg: &Path, cwd: &Path, from: &Path, to: &Path) {
     let streams: Vec<&Value> = case
         .exports
         .iter()
-        .filter(|e| case.needs_image(e))
+        .filter(|e| Case::needs_image(e))
         .collect();
     let before: Vec<Vec<PathBuf>> = streams.iter().map(|e| case.stream_records(e)).collect();
     std::fs::rename(from, to).expect("move the checkpoint");
@@ -600,7 +600,7 @@ fn finish(case: Case, envs: &[(&str, &str)], opts: &Opts) -> bool {
     }
     if case.verb == "run" && deferred.is_none() {
         // This run's pre-run image becomes the stream's `prev` (and, on its first successful run, its `anchor`).
-        for e in case.exports.iter().filter(|e| case.needs_image(e)) {
+        for e in case.exports.iter().filter(|e| Case::needs_image(e)) {
             let [begin, prev, anchor] = ["begin", "prev", "anchor"].map(|k| case.image(e, k));
             let first = !image_exists(&anchor);
             for ext in ["parquet", "parquet.missing"] {
@@ -832,7 +832,7 @@ impl Case {
                 .filter_map(|(e, before)| {
                     let out = self.local_out(e).ok()?;
                     let [seen, _] = before.as_ref().ok()?;
-                    let [now, _] = self.manifests_of(e, &out);
+                    let [now, _] = Self::manifests_of(e, &out);
                     Some(
                         usize::try_from(
                             now.difference(seen)
@@ -870,7 +870,7 @@ impl Case {
         }
         let out = &self.local_out(e)?;
         let snap = &out.join("snapshot");
-        let [now, now_snap] = self.manifests_of(e, out);
+        let [now, now_snap] = Self::manifests_of(e, out);
         // No new manifest: a snapshot run must have had an empty source (the oracle asks it); CDC and delta are still graded cumulatively.
         let nothing_new = now.is_subset(&seen) && now_snap.is_subset(&seen_snap);
         // CDC and delta modes grade the cumulative output; a snapshot run grades only what it declared.
@@ -896,14 +896,14 @@ impl Case {
             serde_json::json!({
                 "cumulative": cumulative,
                 "nothing_new": nothing_new,
-                "stream_dirs": if self.needs_image(e) { self.stream_dirs(e, out) } else { Vec::new() },
+                "stream_dirs": if Self::needs_image(e) { self.stream_dirs(e, out) } else { Vec::new() },
                 "out_dir": out,
                 "manifests": graded(&now, &seen),
                 "new_manifests": fresh(&now, &seen),
                 "snapshot_dir": snap,
                 "snapshot_manifests": graded(&now_snap, &seen_snap),
                 "new_snapshot_manifests": fresh(&now_snap, &seen_snap),
-                "snapshot": self.declares_snapshot(e),
+                "snapshot": Self::declares_snapshot(e),
                 "standing": if self.resume && nothing_new && !cumulative { now.iter().cloned().collect() } else { Vec::new() },
                 "replay": self.replay.as_array().is_some_and(|r| !r.is_empty()),
                 "ranges": self.replay,
@@ -971,7 +971,7 @@ impl Case {
                 "export": s(e, "name"),
                 "verb": self.verb,
                 "delta": self.is_delta(e),
-                "snapshot": self.declares_snapshot(e) || yaml_text(e.get("cdc")).contains("backfill"),
+                "snapshot": Self::declares_snapshot(e) || yaml_text(e.get("cdc")).contains("backfill"),
                 "base": with_ext(&self.image(e, "anchor"), "parquet"),
                 "upper": with_ext(&self.image(e, "prev"), "parquet"),
                 "anchor_keys": with_ext(&self.image(e, "anchor-keys"), "parquet"),
@@ -1181,12 +1181,12 @@ impl Case {
     }
 
     /// Whether a CDC export declares `initial: snapshot` (its stream carries a baseline leg).
-    fn declares_snapshot(&self, e: &Value) -> bool {
+    fn declares_snapshot(e: &Value) -> bool {
         e.get("cdc").and_then(|c| s(c, "initial")) == Some("snapshot")
     }
 
     /// Whether a CDC export is graded from source images: one captured table.
-    fn needs_image(&self, e: &Value) -> bool {
+    fn needs_image(e: &Value) -> bool {
         s(e, "mode") == Some("cdc") && s(e, "table").is_some()
     }
 
@@ -1414,7 +1414,7 @@ impl Case {
     }
 
     /// Success manifest names (relative to `out`) of the export's destination and its `snapshot/` leg; a `{partition}` template lists every `<col>=…` directory.
-    fn manifests_of(&self, e: &Value, out: &Path) -> ManifestSnapshot {
+    fn manifests_of(e: &Value, out: &Path) -> ManifestSnapshot {
         let dest = e.get("destination");
         let field = if dest.and_then(|d| s(d, "type")) == Some("local") {
             "path"
@@ -1802,7 +1802,7 @@ fn oracle_failure_class(timed_out: bool, code: Option<i32>) -> &'static str {
 }
 
 /// Whether an oracle that ended with `status` died in native code: a reader's crash, which graded nothing.
-fn reader_crashed(status: &std::process::ExitStatus) -> bool {
+fn reader_crashed(status: std::process::ExitStatus) -> bool {
     use rustix::process::Signal;
     use std::os::unix::process::ExitStatusExt as _;
     matches!(status.signal(), Some(s) if s == Signal::SEGV.as_raw() || s == Signal::BUS.as_raw())
@@ -1881,7 +1881,7 @@ fn run_rig_oracle_once(
     };
     let out = stdout.join().unwrap_or_default();
     let err = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
-    if again && !timed_out && reader_crashed(&status) {
+    if again && !timed_out && reader_crashed(status) {
         let frame = err.lines().find(|l| l.trim_start().starts_with("File "));
         return Err(format!(
             "oracle reader crashed ({verb}): {status} after {:.1}s in {}; read once more",
@@ -2036,8 +2036,8 @@ fn only_a_native_crash_of_the_reader_is_read_again() {
             .status()
             .expect("spawn sh")
     };
-    assert!(reader_crashed(&ended("kill -SEGV $$")));
-    assert!(reader_crashed(&ended("kill -BUS $$")));
+    assert!(reader_crashed(ended("kill -SEGV $$")));
+    assert!(reader_crashed(ended("kill -BUS $$")));
     for other in [
         "exit 1",
         "exit 0",
@@ -2046,7 +2046,7 @@ fn only_a_native_crash_of_the_reader_is_read_again() {
         "kill -TERM $$",
     ] {
         assert!(
-            !reader_crashed(&ended(other)),
+            !reader_crashed(ended(other)),
             "`{other}` is not a reader's crash"
         );
     }

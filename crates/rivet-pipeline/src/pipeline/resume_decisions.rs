@@ -1,6 +1,6 @@
 //! **Layer: Planning** (decision-only, no I/O)
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::destination::ObjectMeta;
 use crate::manifest::RunManifest;
@@ -17,13 +17,6 @@ pub enum ResumeDecision {
     Quarantine { reason: QuarantineReason },
 }
 
-/// What to do with an object that exists at the destination but has no manifest entry pointing at it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UntrackedDecision {
-    /// Move to `<prefix>/_quarantine/<run_id>/<original-name>` (best-effort).
-    Quarantine,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuarantineReason {
     /// `size_bytes` on the destination differs from the manifest entry.
@@ -37,8 +30,8 @@ pub enum QuarantineReason {
 pub struct ResumePlan {
     /// Per-part decisions, keyed by `manifest.parts[].path`.
     pub per_part: BTreeMap<String, PartDecision>,
-    /// Surplus objects under the prefix that are not referenced by any committed manifest entry (M9 untracked).
-    pub untracked: BTreeMap<String, UntrackedDecision>,
+    /// Surplus objects under the prefix that no committed manifest entry names (M9 untracked): each is quarantined.
+    pub untracked: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,8 +91,7 @@ pub fn build_resume_plan(manifest: &RunManifest, listing: &[ObjectMeta]) -> Resu
         );
     }
     for obj in rec.untracked {
-        plan.untracked
-            .insert(obj.key, UntrackedDecision::Quarantine);
+        plan.untracked.insert(obj.key);
     }
     plan
 }
@@ -236,10 +228,9 @@ mod tests {
         let listing = vec![obj("part-000001.parquet", 4096), obj("rogue.parquet", 99)];
         let plan = build_resume_plan(&m, &listing);
         assert_eq!(plan.skipped(), 1);
-        assert_eq!(plan.untracked.len(), 1);
         assert_eq!(
-            plan.untracked["rogue.parquet"],
-            UntrackedDecision::Quarantine
+            plan.untracked,
+            BTreeSet::from(["rogue.parquet".to_string()])
         );
     }
 

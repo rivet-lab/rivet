@@ -421,7 +421,7 @@ pub(crate) fn apply_m8_resume_decisions(
         .collect();
     let mut untracked_surplus = 0usize;
     let own_part_prefix = plan.is_split_unit.then(|| format!("{}_", plan.export_name));
-    for key in resume_plan.untracked.keys() {
+    for key in &resume_plan.untracked {
         if committed_parts.contains(key.as_str()) {
             continue;
         }

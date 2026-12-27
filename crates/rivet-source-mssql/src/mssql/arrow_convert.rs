@@ -999,7 +999,7 @@ fn build_array(
                 None => Arc::new(arr),
             });
         }
-        DataType::Time64(unit) => build_time64(unit, target, idx, rows, column, declared)?,
+        DataType::Time64(unit) => build_time64(*unit, target, idx, rows, column, declared)?,
         other => crate::rivet_bail!(
             crate::error::codes::INTERNAL_TYPE_BUILDER,
             "mssql: no array builder for Arrow type {other:?} (column {idx})"
@@ -1010,7 +1010,7 @@ fn build_array(
 
 /// A `time` column as `Time64` at `unit` (nanoseconds keep the 100 ns tick, microseconds drop below it).
 fn build_time64(
-    unit: &TimeUnit,
+    unit: TimeUnit,
     target: &DataType,
     idx: usize,
     rows: &[Row],

@@ -18,7 +18,7 @@ fn variants(text: &str, header: &str) -> Vec<String> {
         .unwrap();
     body.lines()
         .map(str::trim)
-        .filter(|l| l.ends_with(',') && !l.starts_with("#") && !l.starts_with("//"))
+        .filter(|l| l.ends_with(',') && !l.starts_with('#') && !l.starts_with("//"))
         .map(|l| l.trim_end_matches(',').to_string())
         .collect()
 }
