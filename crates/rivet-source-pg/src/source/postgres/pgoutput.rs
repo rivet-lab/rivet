@@ -101,30 +101,30 @@ impl<'a> Reader<'a> {
         self.i = end;
         Ok(s)
     }
-    fn u8(&mut self) -> Result<u8> {
-        let [byte] = self.take(1)? else {
-            crate::rivet_bail!(
+    /// The next `N` bytes.
+    fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
+        self.take(N)?.try_into().map_err(|_other_length| {
+            crate::error::coded(
                 crate::error::codes::INTERNAL_SOURCE_INVARIANT,
-                "pgoutput: a read of one byte returned another length"
-            );
-        };
-        Ok(*byte)
+                format!("pgoutput: a read of {N} bytes returned another length"),
+            )
+        })
+    }
+    fn u8(&mut self) -> Result<u8> {
+        let [byte] = self.array()?;
+        Ok(byte)
     }
     fn u16(&mut self) -> Result<u16> {
-        #[expect(clippy::expect_used)]
-        Ok(u16::from_be_bytes(self.take(2)?.try_into().expect("2")))
+        Ok(u16::from_be_bytes(self.array()?))
     }
     fn u32(&mut self) -> Result<u32> {
-        #[expect(clippy::expect_used)]
-        Ok(u32::from_be_bytes(self.take(4)?.try_into().expect("4")))
+        Ok(u32::from_be_bytes(self.array()?))
     }
     fn i32(&mut self) -> Result<i32> {
-        #[expect(clippy::expect_used)]
-        Ok(i32::from_be_bytes(self.take(4)?.try_into().expect("4")))
+        Ok(i32::from_be_bytes(self.array()?))
     }
     fn u64(&mut self) -> Result<u64> {
-        #[expect(clippy::expect_used)]
-        Ok(u64::from_be_bytes(self.take(8)?.try_into().expect("8")))
+        Ok(u64::from_be_bytes(self.array()?))
     }
     /// A NUL-terminated string.
     fn cstr(&mut self) -> Result<String> {
@@ -367,22 +367,17 @@ pub(crate) fn value_from_binary(
     Ok(match oid {
         16 => V::Bool(de::<bool>(&ty, raw, "bool")?),
         20 => V::Int(de::<i64>(&ty, raw, "int8")?),
-        #[expect(clippy::as_conversions)]
-        21 => V::Int(de::<i16>(&ty, raw, "int2")? as i64),
-        #[expect(clippy::as_conversions)]
-        23 => V::Int(de::<i32>(&ty, raw, "int4")? as i64),
+        21 => V::Int(i64::from(de::<i16>(&ty, raw, "int2")?)),
+        23 => V::Int(i64::from(de::<i32>(&ty, raw, "int4")?)),
         700 => V::Float(float4_shortest(de::<f32>(&ty, raw, "float4")?)),
         701 => V::Float(de::<f64>(&ty, raw, "float8")?),
         1184 => {
             V::DateTime(de::<chrono::DateTime<chrono::Utc>>(&ty, raw, "timestamptz")?.naive_utc())
         }
         1114 => V::DateTime(de::<chrono::NaiveDateTime>(&ty, raw, "timestamp")?),
-        #[expect(clippy::expect_used)]
-        1082 => V::DateTime(
-            de::<chrono::NaiveDate>(&ty, raw, "date")?
-                .and_hms_opt(0, 0, 0)
-                .expect("midnight is a valid time"),
-        ),
+        1082 => {
+            V::DateTime(de::<chrono::NaiveDate>(&ty, raw, "date")?.and_time(chrono::NaiveTime::MIN))
+        }
         2950 => V::Bytes(de::<uuid::Uuid>(&ty, raw, "uuid")?.as_bytes().to_vec()),
         17 => V::Bytes(de::<Vec<u8>>(&ty, raw, "bytea")?),
         114 | 3802 => V::Bytes(
@@ -392,8 +387,7 @@ pub(crate) fn value_from_binary(
                 .to_vec(),
         ),
         19 | 25 | 1042 | 1043 => V::Bytes(de::<String>(&ty, raw, "text")?.into_bytes()),
-        #[expect(clippy::as_conversions)]
-        26 => V::Int(de::<u32>(&ty, raw, "oid")? as i64),
+        26 => V::Int(i64::from(de::<u32>(&ty, raw, "oid")?)),
         1700 => V::Bytes(numeric_text(raw)?.into_bytes()),
         1083 => V::TimeMicros(time_micros(de::<i64>(&Type::INT8, raw, "time")?)?),
         1186 => {

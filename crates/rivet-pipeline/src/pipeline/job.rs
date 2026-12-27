@@ -431,8 +431,7 @@ pub(super) fn build_metric_row(
         bytes_written: summary.bytes_written as i64,
         #[expect(clippy::as_conversions)]
         bytes_read: summary.bytes_read as i64,
-        #[expect(clippy::as_conversions)]
-        retries: summary.retries as i64,
+        retries: i64::from(summary.retries),
         validated: summary.validated,
         schema_changed: summary.schema_changed,
         #[expect(clippy::as_conversions)]

@@ -756,6 +756,8 @@ struct RawRange {
 impl RawPartition {
     /// Check the block names exactly one well-formed partition form.
     fn into_spec(self) -> Result<PartitionSpec, String> {
+        let one_form =
+            || "`partition` takes exactly one of `column`, `range` or `ingestion`".to_string();
         let forms = [
             self.column.is_some(),
             self.range.is_some(),
@@ -765,9 +767,7 @@ impl RawPartition {
         .filter(|f| **f)
         .count();
         if forms != 1 {
-            return Err(
-                "`partition` takes exactly one of `column`, `range` or `ingestion`".to_string(),
-            );
+            return Err(one_form());
         }
         if self.granularity.is_some() && self.column.is_none() {
             return Err(
@@ -825,8 +825,7 @@ impl RawPartition {
                 interval: r.interval,
             }
         } else {
-            #[expect(clippy::expect_used)]
-            PartitionForm::Ingestion(self.ingestion.expect("one form is present"))
+            PartitionForm::Ingestion(self.ingestion.ok_or_else(one_form)?)
         };
         Ok(PartitionSpec {
             form,

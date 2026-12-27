@@ -797,8 +797,7 @@ fn build_array(
             for row in rows {
                 match cell(row, idx) {
                     Some(ColumnData::I16(Some(v))) => b.append_value(*v),
-                    #[expect(clippy::as_conversions)]
-                    Some(ColumnData::U8(Some(v))) => b.append_value(*v as i16),
+                    Some(ColumnData::U8(Some(v))) => b.append_value(i16::from(*v)),
                     Some(ColumnData::U8(None))
                     | Some(ColumnData::I16(None))
                     | Some(ColumnData::I32(None))
@@ -903,12 +902,7 @@ fn build_array(
             let mut b = Date32Builder::with_capacity(rows.len());
             for row in rows {
                 match row.try_get::<NaiveDate, _>(idx) {
-                    #[expect(clippy::as_conversions)]
-                    #[expect(clippy::unwrap_used)]
-                    Ok(Some(d)) => b.append_value(
-                        (d - NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()).num_days() as i32
-                            + UNIX_EPOCH_DAY,
-                    ),
+                    Ok(Some(d)) => b.append_value(d.to_epoch_days() + UNIX_EPOCH_DAY),
                     Ok(None) => b.append_null(),
                     Err(e) => {
                         return Err(cell_mismatch(
@@ -1001,9 +995,9 @@ fn build_time64(
     let mut values = Vec::with_capacity(rows.len());
     for row in rows {
         values.push(match row.try_get::<chrono::NaiveTime, _>(idx) {
-            #[expect(clippy::as_conversions)]
             Ok(t) => t.map(|t| {
-                t.num_seconds_from_midnight() as i64 * per_second + t.nanosecond() as i64 / divisor
+                i64::from(t.num_seconds_from_midnight()) * per_second
+                    + i64::from(t.nanosecond()) / divisor
             }),
             Err(e) => {
                 return Err(cell_mismatch(
@@ -1129,8 +1123,7 @@ fn rescale_i128(value: i128, from_scale: u8, to_scale: u8) -> Result<i128> {
     match to_scale.cmp(&from_scale) {
         Ordering::Equal => Ok(value),
         Ordering::Greater => {
-            #[expect(clippy::as_conversions)]
-            let factor = 10i128.pow((to_scale - from_scale) as u32);
+            let factor = 10i128.pow(u32::from(to_scale - from_scale));
             value.checked_mul(factor).ok_or_else(|| {
                 crate::error::coded(
                     crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
@@ -1142,8 +1135,7 @@ fn rescale_i128(value: i128, from_scale: u8, to_scale: u8) -> Result<i128> {
             })
         }
         Ordering::Less => {
-            #[expect(clippy::as_conversions)]
-            let factor = 10i128.pow((from_scale - to_scale) as u32);
+            let factor = 10i128.pow(u32::from(from_scale - to_scale));
             if value % factor != 0 {
                 crate::rivet_bail!(
                     crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
@@ -1213,8 +1205,7 @@ impl crate::source::value_checksum::CellSource for MssqlCellSource<'_> {
     fn int16(&self, col: usize, row: usize) -> Option<i16> {
         match cell(self.rows.get(row)?, col) {
             Some(ColumnData::I16(Some(v))) => Some(*v),
-            #[expect(clippy::as_conversions)]
-            Some(ColumnData::U8(Some(v))) => Some(*v as i16),
+            Some(ColumnData::U8(Some(v))) => Some(i16::from(*v)),
             _ => None,
         }
     }
@@ -1248,15 +1239,12 @@ impl crate::source::value_checksum::CellSource for MssqlCellSource<'_> {
     }
     fn decimal128(&self, col: usize, row: usize, scale: i8) -> Option<i128> {
         use bigdecimal::{BigDecimal, RoundingMode, num_bigint::BigInt, num_traits::ToPrimitive};
-        #[expect(clippy::as_conversions)]
-        let target_scale = scale.max(0) as i64;
+        let target_scale = i64::from(scale.max(0));
         #[expect(clippy::as_conversions)]
         let int = |v: i128| v.checked_mul(10i128.pow(target_scale as u32));
         match cell(self.rows.get(row)?, col) {
-            Some(ColumnData::Numeric(Some(n))) =>
-            {
-                #[expect(clippy::as_conversions)]
-                BigDecimal::new(BigInt::from(n.value()), n.scale() as i64)
+            Some(ColumnData::Numeric(Some(n))) => {
+                BigDecimal::new(BigInt::from(n.value()), i64::from(n.scale()))
                     .with_scale_round(target_scale, RoundingMode::Down)
                     .into_bigint_and_exponent()
                     .0
@@ -1272,10 +1260,7 @@ impl crate::source::value_checksum::CellSource for MssqlCellSource<'_> {
     fn date32(&self, col: usize, row: usize) -> Option<i32> {
         let r = self.rows.get(row)?;
         let d = r.try_get::<NaiveDate, _>(col).ok().flatten()?;
-        #[expect(clippy::unwrap_used)]
-        let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
-        #[expect(clippy::as_conversions)]
-        Some((d - epoch).num_days() as i32 + UNIX_EPOCH_DAY)
+        Some(d.to_epoch_days() + UNIX_EPOCH_DAY)
     }
     fn ts_micros(&self, col: usize, row: usize) -> Option<i64> {
         let legacy = matches!(
@@ -1313,14 +1298,14 @@ impl crate::source::value_checksum::CellSource for MssqlCellSource<'_> {
         }
     }
     fn time64_micros(&self, col: usize, row: usize) -> Option<i64> {
-        #[expect(clippy::as_conversions)]
         self.rows
             .get(row)?
             .try_get::<chrono::NaiveTime, _>(col)
             .ok()
             .flatten()
             .map(|t| {
-                t.num_seconds_from_midnight() as i64 * 1_000_000 + t.nanosecond() as i64 / 1000
+                i64::from(t.num_seconds_from_midnight()) * 1_000_000
+                    + i64::from(t.nanosecond()) / 1000
             })
     }
     fn fixed_binary(&self, col: usize, row: usize) -> Option<Cow<'_, [u8]>> {

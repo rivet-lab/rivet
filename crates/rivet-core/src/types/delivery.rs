@@ -90,11 +90,10 @@ pub fn decimal_plain(unscaled: i128, scale: i8) -> String {
 pub fn iso8601_duration(months: i32, days: i32, micros: i64) -> String {
     let mut out = String::from("P");
     let (years, months) = (months / 12, months % 12);
-    #[expect(clippy::as_conversions)]
     for (v, unit) in [
-        (years as i64, 'Y'),
-        (months as i64, 'M'),
-        (days as i64, 'D'),
+        (i64::from(years), 'Y'),
+        (i64::from(months), 'M'),
+        (i64::from(days), 'D'),
     ] {
         if v != 0 {
             out.push_str(&format!("{v}{unit}"));

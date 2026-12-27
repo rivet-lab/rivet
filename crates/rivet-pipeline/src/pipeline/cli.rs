@@ -360,8 +360,12 @@ fn reset_family(
     let claim = |n: &String, done: Option<&str>| {
         chunked::claim_export_progress_saying(state, n, source, "reset its state", done)
     };
-    #[expect(clippy::expect_used)]
-    let (export, children) = family.split_first().expect("the family names the export");
+    let Some((export, children)) = family.split_first() else {
+        crate::rivet_bail!(
+            crate::error::codes::INTERNAL_RUN_INVARIANT,
+            "a state reset names no export"
+        );
+    };
     let _export_lease = if seeded!("reset-under-a-live-run", false, true) {
         Some(claim(export, None)?)
     } else {
@@ -1830,6 +1834,14 @@ exports:
         drop(live);
         reset_family(state, &source, &family, config_path, || {}).unwrap();
         assert_eq!(held(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_reset_that_names_no_export_is_refused_by_code() {
+        let (dir, config_path) = setup_dir();
+        let state = open_state(&dir);
+        let err = reset_family(&state, "src", &[], &config_path, || {}).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_RUN_INVARIANT", 6);
     }
 
     #[test]

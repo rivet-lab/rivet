@@ -562,16 +562,19 @@ fn blob_mappings(overrides: &ColumnOverrides) -> Result<Vec<TypeMapping>> {
 }
 
 /// Arrow schema for the JSON-blob model (`_id: Utf8`, `document: Utf8 + json`) of `mappings`.
-fn blob_schema(mappings: &[TypeMapping]) -> SchemaRef {
+fn blob_schema(mappings: &[TypeMapping]) -> Result<SchemaRef> {
     let fields = mappings
         .iter()
         .map(|m| {
-            #[expect(clippy::expect_used)]
-            crate::types::build_arrow_field(m)
-                .expect("blob columns (String/Json) always have an Arrow mapping")
+            crate::types::build_arrow_field(m).ok_or_else(|| {
+                crate::error::coded(
+                    codes::INTERNAL_TYPE_BUILDER,
+                    format!("mongo: column `{}` has no Arrow type", m.column_name),
+                )
+            })
         })
-        .collect::<Vec<_>>();
-    Arc::new(Schema::new(fields))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Arc::new(Schema::new(fields)))
 }
 
 /// Stringify a document `_id` for the `_id` column.
@@ -662,13 +665,13 @@ pub(super) fn hetero_id_guidance() -> &'static str {
      `mode: full` — a whole-table pass runs no MERGE at all"
 }
 
-fn encode_id_cursor(id: &Bson) -> String {
+/// The document `_id` as the stored cursor token.
+fn encode_id_cursor(id: &Bson) -> Result<String> {
     let mut buf = Vec::new();
-    #[expect(clippy::expect_used)]
     doc! { "_id": id.clone() }
         .to_writer(&mut buf)
-        .expect("a one-field BSON document always serializes");
-    bytes_to_hex(&buf)
+        .or_code(&codes::INTERNAL_SOURCE_INVARIANT)?;
+    Ok(bytes_to_hex(&buf))
 }
 
 /// Lower-case hex of raw bytes — the string half of the BSON-token round-trip (paired with [`hex_to_bytes`]), used to carry a lossless BSON value across a string-typed seam (the keyset cursor and the CDC resume token).
@@ -927,7 +930,7 @@ impl Source for MongoSource {
         let db = self.session.client().database(self.session.db());
         self.confirm_before_read(coll_name)?;
         let mappings = self.flat_mappings(Some(coll_name), request.column_overrides)?;
-        let schema = blob_schema(&mappings);
+        let schema = blob_schema(&mappings)?;
         sink.on_schema(schema.clone())?;
 
         let coll = if self.snapshot {
@@ -1022,7 +1025,7 @@ impl Source for MongoSource {
                 flush(&schema, &mut ids, &mut docs, sink)?;
             }
             if let Some(id) = &max_id {
-                sink.set_source_cursor(encode_id_cursor(id));
+                sink.set_source_cursor(encode_id_cursor(id)?);
             }
             Ok::<usize, anyhow::Error>(total)
         })?;
@@ -1109,8 +1112,7 @@ fn nested_i64(doc: &Document, path: &[&str]) -> Option<i64> {
     }
     match cur.get(leaf) {
         Some(Bson::Int64(v)) => Some(*v),
-        #[expect(clippy::as_conversions)]
-        Some(Bson::Int32(v)) => Some(*v as i64),
+        Some(Bson::Int32(v)) => Some(i64::from(*v)),
         #[expect(clippy::as_conversions)]
         Some(Bson::Double(v)) => Some(*v as i64),
         _ => None,
@@ -1153,11 +1155,10 @@ pub fn max_connections(url: &str, tls: Option<&TlsConfig>) -> Option<u32> {
             .await
             .ok()?;
         let conns = status.get_document("connections").ok()?;
-        #[expect(clippy::as_conversions)]
         let avail = conns
             .get_i32("available")
             .ok()
-            .map(|v| v as i64)
+            .map(i64::from)
             .or_else(|| conns.get_i64("available").ok())?;
         u32::try_from(avail).ok()
     })
@@ -1559,7 +1560,7 @@ mod tests {
             Bson::String("1001".to_string()),
             Bson::String("sku-00042".to_string()),
         ] {
-            let token = encode_id_cursor(&id);
+            let token = encode_id_cursor(&id).unwrap();
             assert_eq!(
                 decode_id_cursor(&token).unwrap(),
                 id,
@@ -1567,8 +1568,8 @@ mod tests {
             );
         }
         assert_ne!(
-            encode_id_cursor(&Bson::Int32(1001)),
-            encode_id_cursor(&Bson::String("1001".to_string()))
+            encode_id_cursor(&Bson::Int32(1001)).unwrap(),
+            encode_id_cursor(&Bson::String("1001".to_string())).unwrap()
         );
         assert_eq!(decode_id_cursor("64b8f0000000000000000000").unwrap(), oid);
     }
@@ -1601,7 +1602,7 @@ mod tests {
 
     #[test]
     fn blob_schema_is_two_columns_id_and_document_json() {
-        let schema = blob_schema(&blob_mappings(&ColumnOverrides::default()).unwrap());
+        let schema = blob_schema(&blob_mappings(&ColumnOverrides::default()).unwrap()).unwrap();
         let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
         assert_eq!(names, vec!["_id", "document"]);
         let doc_field = schema.field_with_name("document").unwrap();
@@ -1623,7 +1624,8 @@ mod tests {
                 "{c}"
             );
         }
-        let doc = blob_schema(&blob_mappings(&one("document", RivetType::String)).unwrap());
+        let doc =
+            blob_schema(&blob_mappings(&one("document", RivetType::String)).unwrap()).unwrap();
         assert!(
             doc.field_with_name("document")
                 .unwrap()

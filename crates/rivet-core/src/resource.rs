@@ -17,7 +17,6 @@ impl RssPeakSampler {
         let stop = Arc::new(AtomicBool::new(false));
         let peak_c = Arc::clone(&peak);
         let stop_c = Arc::clone(&stop);
-        #[expect(clippy::expect_used)]
         let handle = std::thread::Builder::new()
             .name("rivet-rss-peak".into())
             .spawn(move || {
@@ -29,12 +28,11 @@ impl RssPeakSampler {
                 let r = get_rss_mb();
                 peak_c.fetch_max(r, Ordering::Relaxed);
             })
-            .expect("spawn rss peak sampler");
-        Self {
-            peak,
-            stop,
-            handle: Some(handle),
-        }
+            .map_err(|e| {
+                log::warn!("the memory sampler did not start ({e}): the reported peak misses the highs inside the run");
+            })
+            .ok();
+        Self { peak, stop, handle }
     }
 
     /// Stops sampling and returns the highest RSS (MB) seen, including a final read.

@@ -754,8 +754,7 @@ fn balance_by_density(
             worse += 1;
         }
         if worse == seeded!("keyset-recut-quits-early", 2, 3) || rounds == RECUT_ROUNDS {
-            #[expect(clippy::unwrap_used)]
-            let (ratio, cuts, rounds) = best.take().unwrap();
+            let (ratio, cuts, rounds) = best.unwrap_or((ratio, cuts, rounds));
             return Ok((render(&cuts), Recut::Unbalanced { rounds, ratio }));
         }
         let (next, _) = snap_cuts(

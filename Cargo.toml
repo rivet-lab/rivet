@@ -96,7 +96,7 @@ pedantic = { level = "deny", priority = -1 }
 assert_is_empty = "allow"
 assigning_clones = "allow"
 case_sensitive_file_extension_comparisons = "allow"
-cast_lossless = "allow"
+cast_lossless = "deny"
 cast_possible_truncation = "allow"
 cast_possible_wrap = "allow"
 cast_precision_loss = "allow"
