@@ -376,21 +376,6 @@ fn pg_column_rivet_type(
     pg_type_to_rivet(t)
 }
 
-/// Apply per-column overrides + numeric catalog hints on top of the wire-type derived RivetType.
-pub(super) fn rivet_type_for_pg_column(
-    col: &postgres::Column,
-    column_overrides: &ColumnOverrides,
-    numeric_hints: Option<&HashMap<String, (u8, i8)>>,
-) -> crate::error::Result<RivetType> {
-    crate::types::resolve_column(
-        &crate::source::postgres::PostgresEngine,
-        column_overrides,
-        col.name(),
-        col.type_().name(),
-        || pg_column_rivet_type(col.type_(), col.name(), numeric_hints),
-    )
-}
-
 /// Whether `r` has no Arrow mapping, alone or as the element of a list.
 fn unmapped(r: &RivetType) -> bool {
     match r {
@@ -527,9 +512,25 @@ pub(super) fn pg_column_mapping(
     column_overrides: &ColumnOverrides,
     numeric_hints: Option<&HashMap<String, (u8, i8)>>,
 ) -> crate::error::Result<TypeMapping> {
-    let rivet = rivet_type_for_pg_column(col, column_overrides, numeric_hints)?;
-    let source = SourceColumn::simple(col.name(), col.type_().name(), true);
-    let overridden = column_overrides.contains_key(col.name());
+    pg_type_mapping(col.name(), col.type_(), column_overrides, numeric_hints)
+}
+
+/// [`pg_column_mapping`] of a column named `name` of wire type `t`.
+pub(super) fn pg_type_mapping(
+    name: &str,
+    t: &Type,
+    column_overrides: &ColumnOverrides,
+    numeric_hints: Option<&HashMap<String, (u8, i8)>>,
+) -> crate::error::Result<TypeMapping> {
+    let rivet = crate::types::resolve_column(
+        &crate::source::postgres::PostgresEngine,
+        column_overrides,
+        name,
+        t.name(),
+        || pg_column_rivet_type(t, name, numeric_hints),
+    )?;
+    let source = SourceColumn::simple(name, t.name(), true);
+    let overridden = column_overrides.contains_key(name);
     Ok(pg_delivery(
         TypeMapping::from_source(&source, rivet),
         overridden,

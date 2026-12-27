@@ -891,6 +891,7 @@ fn run_cdc_inner(
     let schema_gate = |table: &str,
                        relation: &str,
                        cols: &[crate::types::TypeMapping],
+                       marks: Option<Vec<crate::source::catalog::ColumnMark>>,
                        catalog: &mut dyn crate::source::catalog::Catalog| {
         let at = crate::pipeline::cdc_added::Records::of(export, table);
         let mut held = pending.lock().unwrap_or_else(|p| p.into_inner());
@@ -900,6 +901,7 @@ fn run_cdc_inner(
             overrides: &crate::types::overrides_for_unit(&all_overrides, Some(table)),
             alters: &|| crate::pipeline::cdc_added::logged_alters(stream, relation),
             types: (engines.of)(config.source.source_type).types(),
+            marks,
         };
         asked
             .judge((state, &mut held), (export, table, &at), cols, catalog)

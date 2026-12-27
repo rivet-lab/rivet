@@ -19,12 +19,14 @@ pub(crate) mod tx_buffer;
 pub(crate) mod value;
 
 use crate::config::capability::EngineCapabilities as _;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value as Json;
 
 use crate::config::SourceType;
 use crate::error::Result;
+use crate::source::catalog::{CapturedFacts, CapturedTable, ColumnMark};
 use drain::{Drain, Read};
 use value::RivetValue;
 
@@ -995,6 +997,8 @@ pub struct CdcSchemaResolver<'s> {
     engine: &'static dyn crate::source::engine_interface::EngineInterface,
     denials: &'static [&'static dyn crate::source::engine_interface::EngineInterface],
     src: ResolverSource<'s>,
+    /// What one question told of each table; every answer is given once, so a later question is put to the server.
+    told: HashMap<String, CapturedFacts>,
 }
 
 /// The resolver's connection: its own, or the run's metadata connection lent for the run.
@@ -1016,6 +1020,7 @@ impl CdcSchemaResolver<'static> {
             engine,
             denials,
             src: ResolverSource::Own(src),
+            told: HashMap::new(),
         })
     }
 }
@@ -1058,6 +1063,42 @@ impl<'s> CdcSchemaResolver<'s> {
             engine,
             denials,
             src: ResolverSource::Lent(src),
+            told: HashMap::new(),
+        }
+    }
+
+    /// Ask about all of `tables` in one question; when the server refuses it, each is asked about alone and the refusal names the culprit.
+    pub fn ask_together(&mut self, tables: &[CapturedTable]) {
+        self.told.clear();
+        match self.source().catalog().captured_facts(tables) {
+            Ok(facts) => {
+                let named = tables.iter().map(|t| t.relation.clone());
+                self.told = named
+                    .zip(facts)
+                    .filter_map(|(table, facts)| Some((table, facts?)))
+                    .collect();
+            }
+            Err(e) => log::debug!(target: "rivet::source::cdc",
+                "the captured tables are asked about one by one: {e:#}"
+            ),
+        }
+    }
+
+    /// The marks and the primary key told of `table`, once; the inner `None` is a table without a key.
+    pub fn take_told(&mut self, table: &str) -> Option<(Vec<ColumnMark>, Option<Vec<String>>)> {
+        let facts = self.told.remove(table)?;
+        Some((facts.marks, facts.key))
+    }
+
+    /// The mappings of `select` over `table`: those told of it, else the server's answer now.
+    fn detected(&mut self, table: &str, select: &str) -> Result<Vec<crate::types::TypeMapping>> {
+        let told = self.told.get_mut(table).and_then(|f| f.mappings.take());
+        match told {
+            Some(mappings) => Ok(mappings),
+            None => self
+                .source()
+                .catalog()
+                .type_mappings(select, &crate::types::ColumnOverrides::new()),
         }
     }
 
@@ -1080,11 +1121,7 @@ impl<'s> CdcSchemaResolver<'s> {
             || crate::sql::TableName::written(table).select_all(),
             |r| r.select.clone(),
         );
-        let mut mappings = match self
-            .source()
-            .catalog()
-            .type_mappings(&select, &crate::types::ColumnOverrides::new())
-        {
+        let mut mappings = match self.detected(table, &select) {
             Ok(m) => m,
             Err(e) if names_an_absent_table(&e) => {
                 return Err(table_absent(

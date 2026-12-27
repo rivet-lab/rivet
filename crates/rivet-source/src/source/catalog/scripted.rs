@@ -8,7 +8,7 @@ use std::collections::HashMap;
 type KeyFn = Box<dyn FnMut(&str) -> Result<Option<Vec<String>>> + Send>;
 type Mappings = Box<dyn FnMut(&str, &ColumnOverrides) -> Result<Vec<TypeMapping>> + Send>;
 
-/// A catalog that answers from its fields. Unset: `type_mappings` gives no columns; `primary_key`, `readable_columns` and `column_nullable` do not say (`None`); `finer_than_microsecond_columns`, `finer_than_microsecond_in_query`, `native_column_types`, `filled_without_a_change`, `column_marks` and `captured_relations` give an empty list.
+/// A catalog that answers from its fields. Unset: `type_mappings` gives no columns; `primary_key`, `readable_columns` and `column_nullable` do not say (`None`); `finer_than_microsecond_columns`, `finer_than_microsecond_in_query`, `native_column_types`, `filled_without_a_change`, `column_marks`, `captured_relations` and `captured_facts` give an empty list.
 pub struct ScriptedCatalog {
     mappings: Mappings,
     key_with: Option<KeyFn>,
@@ -28,6 +28,10 @@ pub struct ScriptedCatalog {
     /// How many times `finer_than_microsecond_in_query` was asked.
     pub finer_in_query_reads: usize,
     captures: bool,
+    facts: Vec<Option<CapturedFacts>>,
+    facts_error: Option<String>,
+    /// How many tables each `captured_facts` named.
+    pub facts_asked: Vec<usize>,
     /// Every query `type_mappings` was asked, in order.
     pub seen_queries: Vec<String>,
 }
@@ -51,6 +55,9 @@ impl Default for ScriptedCatalog {
             schemas_error: None,
             finer_in_query_reads: 0,
             captures: false,
+            facts: Vec::new(),
+            facts_error: None,
+            facts_asked: Vec::new(),
             seen_queries: Vec::new(),
         }
     }
@@ -72,6 +79,18 @@ impl ScriptedCatalog {
             rows: rows.into(),
         };
         self.marks = marks.iter().map(mark).collect();
+        self
+    }
+
+    /// Answer every `captured_facts` with `facts`.
+    pub fn facts(mut self, facts: Vec<Option<CapturedFacts>>) -> Self {
+        self.facts = facts;
+        self
+    }
+
+    /// Fail every `captured_facts` with `text`.
+    pub fn facts_fail(mut self, text: &str) -> Self {
+        self.facts_error = Some(text.into());
         self
     }
 
@@ -281,6 +300,12 @@ impl Catalog for ScriptedCatalog {
     ) -> Result<Vec<Option<crate::sql::FoundRelation>>> {
         failure(&self.schemas_error)?;
         Ok(self.schemas.clone())
+    }
+
+    fn captured_facts(&mut self, tables: &[CapturedTable]) -> Result<Vec<Option<CapturedFacts>>> {
+        self.facts_asked.push(tables.len());
+        failure(&self.facts_error)?;
+        Ok(self.facts.clone())
     }
 }
 type ExportFn = Box<dyn FnMut(&ExportRequest<'_>, &mut dyn BatchSink) -> Result<()> + Send>;

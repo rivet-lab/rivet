@@ -844,6 +844,13 @@ impl Catalog for MongoSource {
     ) -> Result<Vec<Option<crate::sql::FoundRelation>>> {
         Ok(Vec::new())
     }
+
+    fn captured_facts(
+        &mut self,
+        _tables: &[crate::source::catalog::CapturedTable],
+    ) -> Result<Vec<Option<crate::source::catalog::CapturedFacts>>> {
+        Ok(Vec::new())
+    }
 }
 
 /// How a read pages by `_id`: its row limit, the operator its cursor is compared by and the sort order; an edge read takes one document.

@@ -1,6 +1,7 @@
 //! The retained-WAL warnings of PostgreSQL replication slots, for the run and for `rivet doctor`.
 
 use crate::source::preflight::mib;
+use postgres::types::Type;
 
 /// A slot pinning more retained WAL than this fails the check.
 pub(crate) const PG_RETAINED_WAL_FAIL_BYTES: i64 = 1 << 30;
@@ -100,10 +101,10 @@ pub(crate) fn pg_retention_warnings_on(client: &mut postgres::Client, slot: &str
     let slot = slot.to_string();
     let mut out = Vec::new();
     let own = client
-        .query_opt(
+        .query_typed_opt(
             "SELECT active, COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn), 0)::pg_catalog.int8 \
              FROM pg_replication_slots WHERE slot_name = $1",
-            &[&slot],
+            &[(&slot, Type::NAME)],
         )
         .ok()
         .flatten()
@@ -112,11 +113,11 @@ pub(crate) fn pg_retention_warnings_on(client: &mut postgres::Client, slot: &str
         });
     out.extend(own);
     let ours = vec![slot];
-    if let Ok(rows) = client.query(
+    if let Ok(rows) = client.query_typed(
         "SELECT slot_name, COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn), 0)::pg_catalog.int8, \
                 slot_type \
          FROM pg_replication_slots WHERE NOT active AND slot_name <> ALL($1)",
-        &[&ours],
+        &[(&ours, Type::NAME_ARRAY)],
     ) {
         let foreign: Vec<(String, i64, String)> = rows
             .iter()
