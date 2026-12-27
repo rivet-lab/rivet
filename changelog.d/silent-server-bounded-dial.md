@@ -1,5 +1,3 @@
-### Changed
-
 - **A server that accepts the connection and stays silent no longer holds rivet without end
   (behaviour change).** PostgreSQL (source and state store), MySQL and Oracle waited for as long
   as the socket stayed open, for example behind a dead proxy or a stuck listener. One connect now
