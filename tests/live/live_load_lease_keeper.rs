@@ -5,9 +5,9 @@
 //! server's `state_lease`, `load_run` and `pg_stat_activity`, each read by this file.
 //!
 //! Needs postgres, `RIVET_TEST_STATE_URL` (an admin URL on a PostgreSQL server: every test
-//! creates its own database and role there) and BigQuery credentials.
+//! creates its own database and role there) and BigQuery credentials, or ClickHouse for the walk of a busy table.
 
-use crate::common::need::{Postgres, PostgresState, needs};
+use crate::common::need::{ClickHouse, FakeGcs, Postgres, PostgresState, needs};
 use crate::common::*;
 use rivet::state::{StateRef, StateStore};
 
@@ -211,6 +211,36 @@ enum At {
     Writing,
 }
 
+/// The thread of a load under way.
+type Running<'s> = std::thread::ScopedJoinHandle<'s, std::process::Output>;
+
+/// Wait until the load `running` is `at` that point of `table`'s load and stop its process; the load, the lease's holder id and the stop.
+fn stopped_at<'s>(
+    state: &ScratchState,
+    table: &str,
+    at: At,
+    running: Running<'s>,
+) -> (Running<'s>, String, Held) {
+    let mut inside = state.inside();
+    let holder = loop {
+        let writing = at == At::LeaseTaken || ScratchState::is_writing(&mut inside, table);
+        if let Some(holder) = ScratchState::lease_holder(&mut inside, table).filter(|_| writing) {
+            break holder;
+        }
+        if running.is_finished() {
+            let out = running.join().expect("the load thread");
+            panic!(
+                "fixture: the load ended before it was seen at its stop:\n{}",
+                stderr(&out)
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    let pid = holder_pid(&holder);
+    let held = Held::stop(u32::try_from(pid).unwrap());
+    (running, holder, held)
+}
+
 /// Run `load` beside this thread, stop its process `at` that point of `table`'s load, do `act` with the lease's holder id, let it continue and return what it printed with `act`'s answer.
 fn stalled_under_its_lease<T>(
     state: &ScratchState,
@@ -219,31 +249,9 @@ fn stalled_under_its_lease<T>(
     load: impl FnOnce() -> std::process::Output + Send,
     act: impl FnOnce(&str) -> T,
 ) -> (std::process::Output, T) {
-    let ended = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|scope| {
-        let running = scope.spawn(|| {
-            let out = load();
-            ended.store(true, std::sync::atomic::Ordering::SeqCst);
-            out
-        });
-        let mut inside = state.inside();
-        let holder = loop {
-            let writing = at == At::LeaseTaken || ScratchState::is_writing(&mut inside, table);
-            if let Some(holder) = ScratchState::lease_holder(&mut inside, table).filter(|_| writing)
-            {
-                break holder;
-            }
-            if ended.load(std::sync::atomic::Ordering::SeqCst) {
-                let out = running.join().expect("the load thread");
-                panic!(
-                    "fixture: the load ended before it was seen at its stop:\n{}",
-                    stderr(&out)
-                );
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        };
-        let pid = holder_pid(&holder);
-        let held = Held::stop(u32::try_from(pid).unwrap());
+        let running = scope.spawn(load);
+        let (running, holder, held) = stopped_at(state, table, at, running);
         let acted = act(&holder);
         drop(held);
         (running.join().expect("the load thread"), acted)
@@ -444,6 +452,63 @@ fn a_second_load_beside_a_live_one_is_busy_and_retryable_then_loads() {
         source_rows(&t),
         "the retried load ends with the source in the table"
     );
+}
+
+/// A load into ClickHouse beside one stopped under the table's lease is busy twice, also after `state reset`, and creates nothing; once the first has ended the same command delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_load_beside_a_live_one_is_busy_and_walked_out() {
+    let _stand = needs::<((ClickHouse, FakeGcs), (Postgres, PostgresState))>();
+    const BUSY: Refused<'_> = Refused::by_code("RIVET_LOAD_TABLE_BUSY", 2);
+    let Some(state) = ScratchState::create("lk_walk") else {
+        return;
+    };
+    let w = Warehouse::of(WarehouseKind::ClickHouse, "lk_walk").expect("a ClickHouse");
+    let (table, _guard) = SqlEngine::Pg.range_table("lk_walk");
+    SqlEngine::Pg.insert(&table, 1..=20, 10, Some(1));
+    let mut rig = w.shape(SqlEngine::Pg.rig(&table).mode("full"), "id");
+    let url = state.url();
+    let env = [
+        &w.load_envs()[..],
+        &[("RIVET_STATE_URL", &url), LONG_TTL[0]],
+    ]
+    .concat();
+    let out = rig.run_args_env(&[], &env);
+    assert!(out.status.success(), "the export:\n{}", stderr(&out));
+    let first = rig.twin();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let first = first;
+            first.load_args_env(&[], &env)
+        });
+        let (running, _, held) = stopped_at(&state, &table, At::LeaseTaken, running);
+        let made = || {
+            clickhouse_run_sql_json(&format!(
+                "SELECT name FROM system.tables WHERE database = '{}'",
+                w.database()
+            ))
+        };
+        rig.refuses_twice_and_walks_out(
+            &["load"],
+            &env,
+            BUSY,
+            vec![
+                Remedy::wrong("resets the export's state", Then::Refuses(BUSY), |r| {
+                    let out = r.cli_env(&["state", "reset", "--export", r.export_name()], &env);
+                    assert!(out.status.success(), "state reset:\n{}", stderr(&out));
+                }),
+                Remedy::new("Wait for it, then retry", Then::DeliversTheSource, |_| {
+                    assert_eq!(made(), [""; 0], "a busy load creates nothing");
+                    drop(held);
+                    let out = running.join().expect("the load thread");
+                    assert!(out.status.success(), "the first load:\n{}", stderr(&out));
+                })
+                .in_place(),
+            ],
+        );
+    });
+    let source: Vec<(i64, i64)> = (1..=20).map(|i| (i, i * 10)).collect();
+    assert_eq!(w.pairs(&rig, &table, "id", "ext_id", false, false), source);
 }
 
 /// A load whose lease another holder took while it was writing the warehouse fails and is recorded `failed`; the table is rivet's own from an earlier success, so the next load finishes the job.

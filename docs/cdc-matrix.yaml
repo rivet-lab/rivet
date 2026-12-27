@@ -245,6 +245,11 @@ scenarios:
     varies: none
     cell: { test: roast_oracle_cdc_large_transaction_is_atomic_across_a_mid_flush_crash }
 
+  - id: cdc_large_transaction_atomic_across_crash_mongo
+    what: "MongoDB: a transaction of 12 documents, larger than `rollover: 5`, is crashed at `cdc_after_checkpoint_before_ack` with its first part delivered; after the next run every document of it is delivered."
+    varies: none
+    cell: { test: roast_mongo_cdc_large_transaction_is_atomic_across_a_mid_flush_crash }
+
   - id: cdc_type_fidelity
     what: "values delivered through CDC are the values the batch export delivers: PostgreSQL, MySQL, SQL Server and Oracle compare every ledger row of both; MongoDB asserts that the change stream's `document` renders a large Int64, a Decimal128 and nested non-ASCII JSON verbatim, the literals the batch export pins (mongo_batch_type_fidelity_document_is_verbatim_extjson)."
     needs: [mode_cdc]
@@ -406,10 +411,10 @@ scenarios:
     varies: none
     cell: { test: an_update_of_hidden_columns_only_is_not_delivered_under_a_full_row_image_in_cdc_postgres }
 
-  - id: cdc_grants_hidden_only_update_delivers_no_row_oracle
-    what: "Oracle: under `columns_from: grants` an update that changes only a column the account may not read."
+  - id: cdc_grants_hidden_only_update_delivers_no_hidden_value_oracle
+    what: "Oracle: under `columns_from: grants` an update that changes only an invisible column delivers the readable columns as they are and no hidden value (LogMiner is not asked for it, so it cannot be told from an update of a readable column)."
     varies: none
-    cell: { gap: "no cell yet, Oracle reads `columns_from: grants` (a_cdc_run_under_column_grants_delivers_no_hidden_value_oracle), but an update that changes only invisible columns is not exercised" }
+    cell: { test: an_update_of_an_invisible_column_only_delivers_the_readable_row }
 
   - id: cdc_grants_hidden_only_update_delivers_no_row_mysql
     what: "MySQL: under `columns_from: grants` an update of hidden columns only delivers no row and the checkpoint follows its commit (needs an exclusive stand)."

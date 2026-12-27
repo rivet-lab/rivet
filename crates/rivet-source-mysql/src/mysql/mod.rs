@@ -1,6 +1,6 @@
 //! MySQL `Source` implementation.
 
-mod added_columns;
+pub(crate) mod added_columns;
 mod arrow_convert;
 pub(crate) mod cdc;
 mod cdc_names;
