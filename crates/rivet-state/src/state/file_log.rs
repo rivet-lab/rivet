@@ -4,7 +4,6 @@ use crate::state::StateStore;
 
 /// One row from `file_log` (formerly `file_manifest`; renamed in schema v8).
 #[derive(Debug, serde::Serialize)]
-#[allow(dead_code)]
 pub struct FileRecord {
     pub run_id: String,
     pub export_name: String,

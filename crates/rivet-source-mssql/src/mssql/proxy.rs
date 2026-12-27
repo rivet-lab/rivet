@@ -17,19 +17,8 @@ pub enum MssqlProxyKind {
 
 impl MssqlProxyKind {
     /// True for any non-direct connection (`is_proxy() == false` only for [`MssqlProxyKind::Direct`]).
-    #[allow(dead_code)]
     pub fn is_proxy(self) -> bool {
         !matches!(self, MssqlProxyKind::Direct)
-    }
-
-    /// Stable label for diagnostic logs.
-    #[allow(dead_code)]
-    pub(crate) fn log_label(self) -> &'static str {
-        match self {
-            MssqlProxyKind::Direct => "direct",
-            MssqlProxyKind::Multiplexed => "mssql-multiplexed",
-            MssqlProxyKind::AzureGateway => "azure-gateway",
-        }
     }
 
     /// One-time warning emitted at connect time.
@@ -212,15 +201,5 @@ mod tests {
                 "{k:?} must emit a warning at connect time"
             );
         }
-    }
-
-    #[test]
-    fn log_labels_are_stable_and_distinct() {
-        let labels = [
-            MssqlProxyKind::Direct.log_label(),
-            MssqlProxyKind::Multiplexed.log_label(),
-            MssqlProxyKind::AzureGateway.log_label(),
-        ];
-        assert_eq!(labels, ["direct", "mssql-multiplexed", "azure-gateway"]);
     }
 }

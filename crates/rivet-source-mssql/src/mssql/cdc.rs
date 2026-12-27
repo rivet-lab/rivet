@@ -1,5 +1,4 @@
 //! SQL Server CDC adapter — `cdc.*` change-table poll → canonical [`cdc::ChangeEvent`].
-#![allow(dead_code)]
 
 use crate::error::codes;
 use crate::mssql::errors::{MSSQL, Ms as _};

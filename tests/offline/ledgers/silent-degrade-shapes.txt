@@ -1,20 +1,20 @@
-crates/rivet-source/src/source/cdc/spill.rs::get_value_at: => RivetValue::Null	2026-11-08 counted at the 35 -> 24 cut; refuse with SOURCE_VALUE_UNREPRESENTABLE when the arm is not a genuine NULL
-crates/rivet-source-mysql/src/mysql/cell_fix.rs::cell_of: => RivetValue::Null	2026-11-08 counted at the 35 -> 24 cut; refuse with SOURCE_VALUE_UNREPRESENTABLE when the arm is not a genuine NULL
-crates/rivet-source-mongo/src/source/mongo/cdc.rs::to_change_event: => RivetValue::Null	2026-11-08 counted at the 35 -> 24 cut; refuse with SOURCE_VALUE_UNREPRESENTABLE when the arm is not a genuine NULL
-crates/rivet-source-mssql/src/mssql/arrow_convert.rs::date32: .ok().flatten()	2026-11-08 counted at the 35 -> 24 cut; refuse with SOURCE_VALUE_UNREPRESENTABLE when the arm is not a genuine NULL
-crates/rivet-source-mssql/src/mssql/cdc.rs::cell_to_rivet: map_or(RivetValue::Null	2026-11-08 counted at the 35 -> 24 cut; refuse with SOURCE_VALUE_UNREPRESENTABLE when the arm is not a genuine NULL
-crates/rivet-source-mssql/src/mssql/cdc.rs::cell_to_rivet: map_or(RivetValue::Null #2	2026-11-08 counted at the 35 -> 24 cut; refuse with SOURCE_VALUE_UNREPRESENTABLE when the arm is not a genuine NULL
-crates/rivet-source-mssql/src/mssql/cdc.rs::cell_to_rivet: map_or(RivetValue::Null #3	2026-11-08 counted at the 35 -> 24 cut; refuse with SOURCE_VALUE_UNREPRESENTABLE when the arm is not a genuine NULL
-crates/rivet-source-mssql/src/mssql/cdc.rs::cell_to_rivet: map_or(RivetValue::Null #4	2026-11-08 counted at the 35 -> 24 cut; refuse with SOURCE_VALUE_UNREPRESENTABLE when the arm is not a genuine NULL
-crates/rivet-source-mssql/src/mssql/cdc.rs::cell_to_rivet: map_or(RivetValue::Null #5	2026-11-08 counted at the 35 -> 24 cut; refuse with SOURCE_VALUE_UNREPRESENTABLE when the arm is not a genuine NULL
-crates/rivet-source-mssql/src/mssql/mod.rs::fetch_mssql_decimal_catalog_hints: .ok().flatten()	2026-11-08 counted at the 35 -> 24 cut; refuse with SOURCE_VALUE_UNREPRESENTABLE when the arm is not a genuine NULL
-crates/rivet-source-mssql/src/mssql/mod.rs::fetch_mssql_decimal_catalog_hints: .ok().flatten() #2	2026-11-08 counted at the 35 -> 24 cut; refuse with SOURCE_VALUE_UNREPRESENTABLE when the arm is not a genuine NULL
-crates/rivet-source-mssql/src/mssql/mod.rs::fetch_mssql_decimal_catalog_hints: .ok().flatten() #3	2026-11-08 counted at the 35 -> 24 cut; refuse with SOURCE_VALUE_UNREPRESENTABLE when the arm is not a genuine NULL
-crates/rivet-source-mysql/src/mysql/arrow_convert.rs::int64: .ok().flatten()	2026-11-08 counted at the 35 -> 24 cut; refuse with SOURCE_VALUE_UNREPRESENTABLE when the arm is not a genuine NULL
-crates/rivet-source-mysql/src/mysql/arrow_convert.rs::time64_micros: .ok().flatten()	2026-11-08 counted at the 35 -> 24 cut; refuse with SOURCE_VALUE_UNREPRESENTABLE when the arm is not a genuine NULL
-crates/rivet-source-pg/src/source/postgres/arrow_convert.rs::side_a: .ok().flatten()	2026-11-08 counted at the 35 -> 24 cut; refuse with SOURCE_VALUE_UNREPRESENTABLE when the arm is not a genuine NULL
-crates/rivet-source-pg/src/source/postgres/cdc.rs::map_columns: unwrap_or(RivetValue::Null)	2026-11-08 counted at the 35 -> 24 cut; refuse with SOURCE_VALUE_UNREPRESENTABLE when the arm is not a genuine NULL
+crates/rivet-source/src/source/cdc/spill.rs::get_value_at: => RivetValue::Null	2026-12-27 read against the code: stays; the NULL tag of the spill format
+crates/rivet-source-mysql/src/mysql/cell_fix.rs::cell_of: => RivetValue::Null	2026-12-27 read against the code: stays; a genuine NULL of the driver's value
+crates/rivet-source-mongo/src/source/mongo/cdc.rs::to_change_event: => RivetValue::Null	2026-12-27 read against the code: stays; a change event without a document image
+crates/rivet-source-mssql/src/mssql/arrow_convert.rs::date32: .ok().flatten()	2026-12-27 read against the code: stays; side A of the value checksum: a lost value differs from side B and fails the run
+crates/rivet-source-mssql/src/mssql/cdc.rs::cell_to_rivet: map_or(RivetValue::Null	2026-12-27 read against the code: stays; a genuine NULL: a failed read already returned its error
+crates/rivet-source-mssql/src/mssql/cdc.rs::cell_to_rivet: map_or(RivetValue::Null #2	2026-12-27 read against the code: stays; a genuine NULL: a failed read already returned its error
+crates/rivet-source-mssql/src/mssql/cdc.rs::cell_to_rivet: map_or(RivetValue::Null #3	2026-12-27 read against the code: stays; a genuine NULL: a failed read already returned its error
+crates/rivet-source-mssql/src/mssql/cdc.rs::cell_to_rivet: map_or(RivetValue::Null #4	2026-12-27 read against the code: stays; a genuine NULL: a failed read already returned its error
+crates/rivet-source-mssql/src/mssql/cdc.rs::cell_to_rivet: map_or(RivetValue::Null #5	2026-12-27 read against the code: stays; a genuine NULL: a failed read already returned its error
+crates/rivet-source-mssql/src/mssql/mod.rs::fetch_mssql_decimal_catalog_hints: .ok().flatten()	2026-12-27 read against the code: stays; a catalog hint, not a value; without it the scale comes from the rows
+crates/rivet-source-mssql/src/mssql/mod.rs::fetch_mssql_decimal_catalog_hints: .ok().flatten() #2	2026-12-27 read against the code: stays; a catalog hint, not a value; without it the scale comes from the rows
+crates/rivet-source-mssql/src/mssql/mod.rs::fetch_mssql_decimal_catalog_hints: .ok().flatten() #3	2026-12-27 read against the code: stays; a catalog hint, not a value; without it the scale comes from the rows
+crates/rivet-source-mysql/src/mysql/arrow_convert.rs::int64: .ok().flatten()	2026-12-27 read against the code: stays; side A of the value checksum: a lost value differs from side B and fails the run
+crates/rivet-source-mysql/src/mysql/arrow_convert.rs::time64_micros: .ok().flatten()	2026-12-27 read against the code: stays; side A of the value checksum: a lost value differs from side B and fails the run
+crates/rivet-source-pg/src/source/postgres/arrow_convert.rs::side_a: .ok().flatten()	2026-12-27 read against the code: stays; side A of the value checksum: a lost value differs from side B and fails the run
+crates/rivet-source-pg/src/source/postgres/cdc.rs::map_columns: unwrap_or(RivetValue::Null)	2026-12-27 read against the code: stays; placeholder under an unresolved label; the sink refuses the event with SOURCE_CDC_CELL_UNSUPPORTED when it routes the row
 crates/rivet-source-pg/src/source/postgres/cdc.rs::map_columns: unwrap_or(RivetValue::Null) #2	2026-12-06 placeholder under an unresolved label; the event carries `unresolved` and the sink refuses it with SOURCE_CDC_CELL_UNSUPPORTED when it routes the row, so the Null is never written
-crates/rivet-source-pg/src/source/postgres/mod.rs::server_context: .ok().flatten()	2026-11-08 counted at the 35 -> 24 cut; refuse with SOURCE_VALUE_UNREPRESENTABLE when the arm is not a genuine NULL
-crates/rivet-source-pg/src/source/postgres/pgoutput.rs::array_of: map_or(V::Null	2026-11-08 counted at the 35 -> 24 cut; refuse with SOURCE_VALUE_UNREPRESENTABLE when the arm is not a genuine NULL
+crates/rivet-source-pg/src/source/postgres/mod.rs::server_context: .ok().flatten()	2026-12-27 read against the code: stays; text for an error message, not a value
+crates/rivet-source-pg/src/source/postgres/pgoutput.rs::array_of: map_or(V::Null	2026-12-27 read against the code: stays; a genuine NULL element of the array
 crates/rivet-source-pg/src/source/postgres/cdc.rs::decode_line: => RivetValue::Null	2026-11-14 the NULL arm of the absent-old-cell-read-as-moved-key seeded defect, compiled only with the seeded feature; goes when the seeded build stops carrying product-shaped defects

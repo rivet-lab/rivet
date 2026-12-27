@@ -131,7 +131,6 @@ pub struct TargetInput<'a> {
     pub column_name: &'a str,
     pub rivet_type: &'a RivetType,
     /// The Arrow type, retained for callers; the resolver reads precision from `RivetType::Decimal`.
-    #[allow(dead_code)]
     pub arrow_type: Option<&'a DataType>,
     pub fidelity: TypeFidelity,
 }
