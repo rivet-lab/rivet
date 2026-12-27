@@ -392,7 +392,7 @@ scenarios:
     cell: { test: a_hex_enum_label_in_a_stream_is_delivered_from_the_table_map_mysql }
 
   - id: plan_unreadable_source
-    what: "RESULTS 10: `plan` over a table that does not exist fails as RIVET_PLAN_SOURCE_UNREADABLE (exit 1) and seals no artifact"
+    what: "RESULTS 10: `plan` over a table that does not exist fails as RIVET_SOURCE_TABLE_NOT_FOUND, over a MongoDB collection as RIVET_SOURCE_COLLECTION_NOT_FOUND (exit 1) and seals no artifact"
     postgres: { test: plan_refuses_a_table_that_does_not_exist_postgres }
     mysql: { test: plan_refuses_a_table_that_does_not_exist_mysql }
     mssql: { test: plan_refuses_a_table_that_does_not_exist_mssql }
