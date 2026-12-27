@@ -375,7 +375,7 @@ pub(crate) fn value_from_binary(
         2950 => V::Bytes(de::<uuid::Uuid>(&ty, raw, "uuid")?.as_bytes().to_vec()),
         17 => V::Bytes(de::<Vec<u8>>(&ty, raw, "bytea")?),
         114 | 3802 => V::Bytes(
-            de::<arrow_convert::PgJsonRawText>(&ty, raw, "json")?
+            de::<arrow_convert::PgJsonRawText<'_>>(&ty, raw, "json")?
                 .0
                 .as_bytes()
                 .to_vec(),

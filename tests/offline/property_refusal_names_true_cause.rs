@@ -2000,7 +2000,7 @@ fn cells() -> Vec<(String, Verdict)> {
         };
         out.push((format!("source/{}", f.id), v));
     }
-    let mut jobs: Vec<Job> = vec![];
+    let mut jobs: Vec<Job<'_>> = vec![];
     for (id, phase) in PHASES {
         let Some(doc) = docs.get(*id) else { continue };
         match probe_of(id) {

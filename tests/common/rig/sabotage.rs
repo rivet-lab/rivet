@@ -35,7 +35,7 @@ pub enum Survived {
 }
 
 /// The bytes `how` leaves of a file holding `before`, `None` for a removal; `Err` when it would change nothing.
-pub(crate) fn damaged(before: &[u8], how: &Damage) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn damaged(before: &[u8], how: &Damage<'_>) -> Result<Option<Vec<u8>>, String> {
     let after = match how {
         Damage::Removed => return Ok(None),
         Damage::Truncated => before[..before.len() / 2].to_vec(),
@@ -268,7 +268,7 @@ impl Rig {
     }
 
     /// Damage `file`; panics unless it was there and is different afterwards.
-    pub fn damage(file: &Path, how: Damage) {
+    pub fn damage(file: &Path, how: Damage<'_>) {
         let before = std::fs::read(file)
             .unwrap_or_else(|e| panic!("sabotage: {} is not there to damage: {e}", file.display()));
         match damaged(&before, &how) {

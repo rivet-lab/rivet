@@ -6,7 +6,7 @@
 
 use crate::common::*;
 
-const UNSUPPORTED: Refused = Refused::by_code("RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED", 5);
+const UNSUPPORTED: Refused<'_> = Refused::by_code("RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED", 5);
 
 const TEMPORAL: &[(&str, &str, &str)] = &[
     ("date", "DATE", "DATE '2026-01-0"),

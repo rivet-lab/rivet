@@ -159,7 +159,7 @@ fn family(scheme: &str) -> &str {
 }
 
 /// Whether `entry` serves `url`: same scheme, same login (user included), same database when the url is on the entry's own port.
-fn serves(entry: &stand::Entry, url: &Url, own_port: bool) -> bool {
+fn serves(entry: &stand::Entry, url: &Url<'_>, own_port: bool) -> bool {
     let Some(dsn) = entry.compose_url() else {
         return url.login.is_none();
     };
@@ -177,7 +177,7 @@ fn serves(entry: &stand::Entry, url: &Url, own_port: bool) -> bool {
 }
 
 /// Why no compose service and entry serves `url`, or `Ok` when one does.
-fn graded(url: &Url, services: &[stand::ComposeService]) -> Result<(), String> {
+fn graded(url: &Url<'_>, services: &[stand::ComposeService]) -> Result<(), String> {
     let stand = compose_defaults();
     if !matches!(url.host, "127.0.0.1" | "localhost") {
         return Err(format!("host `{}` is not the stand's", url.host));
@@ -364,7 +364,7 @@ fn a_moved_compose_port_moves_every_url_derived_from_it() {
         text,
         dotenv,
     };
-    let url = |dotenv, process: stand::Lookup| {
+    let url = |dotenv, process: stand::Lookup<'_>| {
         let parsed = stand::Stand::parse_with(&[source(dotenv)], process).expect("stand parses");
         parsed
             .entry("mysql-cdc")

@@ -27,7 +27,7 @@ fn an_oracle_batch_time_override_is_graded_by_the_result_column_it_lands_on() {
     let _oracle = needs::<Oracle>();
     let t = table();
     let n = t.name();
-    let cases: &[BatchCase] = &[
+    let cases: &[BatchCase<'_>] = &[
         (
             "table",
             None,

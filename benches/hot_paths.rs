@@ -242,7 +242,8 @@ fn hash_before(batch: &RecordBatch) -> Vec<i64> {
 /// New: ArrayFormatter created once per column, single buffer reused across rows.
 fn hash_after(batch: &RecordBatch) -> Vec<i64> {
     let options = arrow::util::display::FormatOptions::default();
-    let formatters: Vec<Option<arrow::util::display::ArrayFormatter>> = (0..batch.num_columns())
+    let formatters: Vec<Option<arrow::util::display::ArrayFormatter<'_>>> = (0..batch
+        .num_columns())
         .map(|i| {
             arrow::util::display::ArrayFormatter::try_new(batch.column(i).as_ref(), &options).ok()
         })

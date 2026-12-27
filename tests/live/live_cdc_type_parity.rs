@@ -394,7 +394,7 @@ fn warehouse_of(rig: Rig, view: &str, pk: &str) -> Warehouse {
 }
 
 /// Run the CDC export (and the warehouse export beside it).
-fn capture(st: &Stand) {
+fn capture(st: &Stand<'_>) {
     st.cdc.run_ok();
     if let Some(w) = &st.warehouse {
         w.rig.run_ok();
@@ -402,7 +402,7 @@ fn capture(st: &Stand) {
 }
 
 /// `rivet load` of the warehouse export into ClickHouse.
-fn load(st: &Stand) {
+fn load(st: &Stand<'_>) {
     if let Some(w) = &st.warehouse {
         w.rig
             .load_ok(&[], &[(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
@@ -874,7 +874,7 @@ fn values(rows: &[Row], i: usize) -> Vec<String> {
 }
 
 /// Rows 1..=n hold the samples, rows n+1..=2n start NULL; returns n.
-fn seed(lg: &Ledger, st: &Stand) -> i64 {
+fn seed(lg: &Ledger, st: &Stand<'_>) -> i64 {
     assert!(
         lg.rows.iter().all(|r| !r.refuses),
         "{}: split the batch-refused rows off first",
@@ -898,7 +898,7 @@ fn seed(lg: &Ledger, st: &Stand) -> i64 {
 }
 
 /// After the snapshot: one UPDATE per row rewrites every column (rows n+1..=2n take the samples, row 1 goes NULL), and rows 2n+1..=3n insert them again.
-fn rewrite(lg: &Ledger, st: &Stand, n: i64) {
+fn rewrite(lg: &Ledger, st: &Stand<'_>, n: i64) {
     let (cols, t) = (columns(&lg.rows), &st.table);
     let set = |vals: &[String]| -> String {
         cols.iter()
@@ -1326,7 +1326,7 @@ fn grade_column_excuses_only_the_declared_defect_class_and_flags_stale_markers()
 }
 
 /// Every stage of one engine, read by one DuckDB session (the source by its client when DuckDB cannot attach it), against the ledger and each other; returns every violation.
-fn duckdb_ledger_verdict(lg: &Ledger, st: &Stand, n: i64) -> Vec<String> {
+fn duckdb_ledger_verdict(lg: &Ledger, st: &Stand<'_>, n: i64) -> Vec<String> {
     let cols = columns(&lg.rows);
     let canons: Vec<Option<String>> = lg.rows.iter().map(|r| r.render.canon.clone()).collect();
     let (bdir, cdir) = (st.batch.out_dir(), st.cdc.out_dir());
@@ -1753,7 +1753,7 @@ fn duckdb_ledger_verdict(lg: &Ledger, st: &Stand, n: i64) -> Vec<String> {
 }
 
 /// The rows and runs rivet recorded in both state DBs against what DuckDB reads in the parts.
-fn state_violations(out: &serde_json::Value, st: &Stand, n: i64) -> Vec<String> {
+fn state_violations(out: &serde_json::Value, st: &Stand<'_>, n: i64) -> Vec<String> {
     let table = |q: &str| -> BTreeMap<String, i64> {
         cells(&out[q])
             .into_iter()
@@ -1833,7 +1833,7 @@ fn state_violations(out: &serde_json::Value, st: &Stand, n: i64) -> Vec<String> 
 }
 
 /// Rows 1..=n of the batch-refused table hold the samples; returns n.
-fn seed_refused(rows: &[Row], st: &Stand) -> usize {
+fn seed_refused(rows: &[Row], st: &Stand<'_>) -> usize {
     let cols = columns(rows);
     let n = rows.iter().map(|r| r.sample.len()).max().unwrap();
     for i in 0..n {
@@ -1853,7 +1853,7 @@ fn seed_refused(rows: &[Row], st: &Stand) -> usize {
 /// Rows batch refuses today (known defects): batch must still refuse each by name, CDC deliver the target or its server text, and CDC values equal the source's own text; returns every violation.
 fn duckdb_refused_verdict(
     rows: &[Row],
-    st: &Stand,
+    st: &Stand<'_>,
     n: usize,
     batch_of: &dyn Fn(&str) -> Rig,
 ) -> Vec<String> {
@@ -2146,7 +2146,7 @@ fn postgres_cdc_delivers_values_as_batch_does() {
 }
 
 /// Fails on any ledger violation in `bad` and on any the batch census of the `n` seeded rows adds.
-fn assert_ledger_delivered(st: &Stand, n: i64, mut bad: Vec<String>) {
+fn assert_ledger_delivered(st: &Stand<'_>, n: i64, mut bad: Vec<String>) {
     bad.extend(census_violations(&st.batch, 3 * n));
     assert!(
         bad.is_empty(),

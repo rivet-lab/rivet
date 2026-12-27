@@ -1416,7 +1416,7 @@ fn unit_of<'a>(rel: &'a str, text: &str, lexer: fn(&str) -> Toks) -> Unit<'a> {
 
 /// Adds to `test_items` and `kit_paths` the paths a `use` re-exports under another module: a glob exposes each item its module declares, a named `use` the one item it names.
 fn fold_reexports(
-    lib: &[&Unit],
+    lib: &[&Unit<'_>],
     modules: &BTreeSet<Vec<String>>,
     extern_self: &[String],
     test_items: &mut BTreeSet<Vec<String>>,
@@ -1501,18 +1501,18 @@ fn scan_tree(
     files: &[(String, String)],
     lexer: fn(&str) -> Toks,
 ) -> (Vec<Reference>, Vec<PathEdge>, Vec<String>) {
-    let units: Vec<Unit> = files
+    let units: Vec<Unit<'_>> = files
         .iter()
         .map(|(rel, text)| unit_of(rel, text, lexer))
         .collect();
-    let library = |u: &&Unit| u.root == "crate";
+    let library = |u: &&Unit<'_>| u.root == "crate";
     let test_mods: BTreeSet<&[String]> = units
         .iter()
         .filter(library)
         .flat_map(|u| u.found.test_mods.iter().map(Vec::as_slice))
         .collect();
     let under_test =
-        |u: &Unit| library(&u) && (0..=u.base.len()).any(|k| test_mods.contains(&u.base[..k]));
+        |u: &Unit<'_>| library(&u) && (0..=u.base.len()).any(|k| test_mods.contains(&u.base[..k]));
     let mut test_items: BTreeSet<Vec<String>> = units
         .iter()
         .filter(library)
@@ -1524,7 +1524,7 @@ fn scan_tree(
         .filter(library)
         .flat_map(|u| u.found.kit_paths.iter().cloned())
         .collect();
-    let lib: Vec<&Unit> = units.iter().filter(library).collect();
+    let lib: Vec<&Unit<'_>> = units.iter().filter(library).collect();
     let mut modules: BTreeSet<Vec<String>> = lib.iter().map(|u| u.base.clone()).collect();
     modules.extend(lib.iter().flat_map(|u| u.found.inline_mods.iter().cloned()));
     modules.remove(&Vec::new());

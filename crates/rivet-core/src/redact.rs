@@ -737,11 +737,11 @@ pub fn routed_logger_for_test(inner: env_logger::Logger, route: LogRoute) -> imp
 }
 
 impl log::Log for UiRoutedLogger {
-    fn enabled(&self, metadata: &log::Metadata) -> bool {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
         self.0.enabled(metadata)
     }
 
-    fn log(&self, record: &log::Record) {
+    fn log(&self, record: &log::Record<'_>) {
         if !self.0.matches(record) {
             return;
         }
