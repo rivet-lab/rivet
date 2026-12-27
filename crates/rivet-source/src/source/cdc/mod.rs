@@ -1687,6 +1687,77 @@ mod mod_decisions {
         assert_eq!(crate::error::error_code(&other), None);
     }
 
+    /// A column named `name`, as a catalog maps it.
+    fn mapped(name: &str) -> crate::types::TypeMapping {
+        crate::types::TypeMapping::from_source(
+            &crate::types::SourceColumn::simple(name, "source", true),
+            crate::types::RivetType::Int64,
+        )
+    }
+
+    /// What is resolved of `d.a`, `d.a` again and `d.b` after one question about both over `catalog`, beside the facts told of `d.a` twice.
+    fn resolved_together(src: &mut ScriptedSource) -> (Vec<String>, Vec<bool>) {
+        let engine = crate::source::engine_interface::ReadsNothing(crate::types::UnreadTypes(
+            SourceType::Postgres,
+        ));
+        let mut resolver = CdcSchemaResolver::lent(Box::leak(Box::new(engine)), &[], src);
+        let table = |relation: &str| CapturedTable {
+            relation: relation.into(),
+            readable: None,
+        };
+        resolver.ask_together(&[table("d.a"), table("d.b")]);
+        let mut column = |table: &str| {
+            let none = crate::types::ColumnOverrides::new();
+            let resolved = resolver.resolve(table, &none, None).unwrap();
+            let names: Vec<String> = resolved.into_iter().map(|m| m.column_name).collect();
+            names.join(",")
+        };
+        let columns = vec![column("d.a"), column("d.a"), column("d.b")];
+        let told = [(); 2].map(|()| resolver.take_told("d.a").is_some());
+        (columns, told.to_vec())
+    }
+
+    /// One question tells every captured table once: a table it says nothing of, a second read of a table, and every table when the question fails are asked of the server.
+    #[test]
+    fn what_one_question_tells_is_used_once_and_the_rest_is_asked_of_the_server() {
+        let told = Some(CapturedFacts {
+            mappings: Some(vec![mapped("told")]),
+            marks: Vec::new(),
+            key: None,
+        });
+        let asked = || ScriptedCatalog::default().mapping(vec![mapped("asked")]);
+        let (a, b) = ("SELECT * FROM d.a", "SELECT * FROM d.b");
+        for (catalog, columns, once, queries) in [
+            (
+                asked().facts(vec![told.clone(), told.clone()]),
+                ["told", "asked", "told"],
+                [true, false],
+                vec![a],
+            ),
+            (
+                asked().facts(vec![told, None]),
+                ["told", "asked", "asked"],
+                [true, false],
+                vec![a, b],
+            ),
+            (
+                asked().facts_fail("refused"),
+                ["asked"; 3],
+                [false; 2],
+                vec![a, a, b],
+            ),
+        ] {
+            let mut src = ScriptedSource::over(catalog);
+            let resolved = resolved_together(&mut src);
+            assert_eq!(
+                resolved,
+                (columns.map(String::from).to_vec(), once.to_vec())
+            );
+            assert_eq!(src.catalog.facts_asked, [2]);
+            assert_eq!(src.catalog.seen_queries, queries);
+        }
+    }
+
     fn rereads(now: anyhow::Result<Option<Vec<&'static str>>>) -> ScriptedSource {
         let catalog = match now {
             Ok(Some(columns)) => ScriptedCatalog::default().readable("d.t", readable(&columns)),
