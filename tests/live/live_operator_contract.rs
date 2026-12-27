@@ -4536,9 +4536,25 @@ fn a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable(kind: So
     }
 }
 
+/// A run killed after it was recorded a success and before it cleared its resume point is not continued: the next run has an id of its own, which `rivet load` has not taken, and delivers the rows `grow` added.
+fn a_finished_run_is_not_continued(rig: &Rig, grow: impl FnOnce()) {
+    rig.run_ok();
+    let state = StateDb::next_to_config(&rig.config_path());
+    let finished = state.put_back_the_resume_point(rig.export_name());
+    grow();
+    rig.run_ok();
+    assert_ne!(state.latest_run_id(rig.export_name()), finished);
+}
+
 /// The operator-contract row `cursor_write_fails` on the source `kind`.
 fn a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0(kind: SourceType) {
-    cursor_write_fails(sql(kind));
+    let engine = sql(kind);
+    cursor_write_fails(engine);
+    let (table, _guard) = id_v_table(engine, "oc_finished", ROWS);
+    let rig = KEYSET_INCREMENTAL
+        .iter()
+        .fold(engine.rig(&table).mode("chunked"), |r, l| r.export_line(l));
+    a_finished_run_is_not_continued(&rig, || insert_ids(engine, &table, ROWS + 1..=ROWS + 3));
 }
 
 /// The operator-contract row `cursor_column_case_code` on the source `kind`.
@@ -7533,6 +7549,7 @@ fn resume_mongo_cursor_delivers_the_delta() {
         };
         assert!(out.status.success(), "{entry} --resume: {}", text(&out));
     }
+    a_finished_run_is_not_continued(&rig, || m.append_objectid("t", 5));
 }
 
 /// A later run killed before it writes lifts nothing: a gone part of the delivered manifest stays refused under `run --resume` and `apply --resume`, twice.
