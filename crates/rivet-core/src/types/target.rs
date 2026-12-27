@@ -800,6 +800,36 @@ mod snowflake {
         native(input.rivet_type).into_spec(input)
     }
 
+    /// The NUMBER a decimal lands in, or why none holds it.
+    fn decimal(precision: u8, scale: i8) -> Resolved<SfType> {
+        if scale < 0 {
+            Resolved::warn(
+                SfType::Number,
+                format!(
+                    "Snowflake NUMBER has no negative scale; decimal({precision},{scale}) loads via cast"
+                ),
+            )
+        } else if precision > NUMBER_MAX_P {
+            Resolved::fail(format!(
+                "decimal({precision},{scale}) exceeds Snowflake NUMBER (max precision {NUMBER_MAX_P}); \
+                 narrow the source precision, or load as FLOAT via a declared schema (lossy)"
+            ))
+        } else if scale
+            > seeded!(
+                "snowflake-decimal-scale-past-37-built",
+                i8::MAX,
+                NUMBER_MAX_S
+            )
+        {
+            Resolved::fail(format!(
+                "decimal({precision},{scale}) exceeds Snowflake NUMBER (max scale {NUMBER_MAX_S}); \
+                 narrow the source scale, or declare the column `text` under the export's `columns:` (lossless)"
+            ))
+        } else {
+            Resolved::ok(SfType::NumberPs(precision, scale))
+        }
+    }
+
     /// Snowflake native and autoload types with their recovery casts; needs `BINARY_AS_TEXT=FALSE` in the file format.
     fn native(t: &RivetType) -> Resolved<SfType> {
         match t {
@@ -814,34 +844,7 @@ mod snowflake {
                 None,
             ),
             RivetType::Float32 | RivetType::Float64 => Resolved::ok(SfType::Float),
-            RivetType::Decimal { precision, scale } => {
-                if *scale < 0 {
-                    Resolved::warn(
-                        SfType::Number,
-                        format!(
-                            "Snowflake NUMBER has no negative scale; decimal({precision},{scale}) loads via cast"
-                        ),
-                    )
-                } else if *precision > NUMBER_MAX_P {
-                    Resolved::fail(format!(
-                        "decimal({precision},{scale}) exceeds Snowflake NUMBER (max precision {NUMBER_MAX_P}); \
-                         narrow the source precision, or load as FLOAT via a declared schema (lossy)"
-                    ))
-                } else if *scale
-                    > seeded!(
-                        "snowflake-decimal-scale-past-37-built",
-                        i8::MAX,
-                        NUMBER_MAX_S
-                    )
-                {
-                    Resolved::fail(format!(
-                        "decimal({precision},{scale}) exceeds Snowflake NUMBER (max scale {NUMBER_MAX_S}); \
-                         narrow the source scale, or declare the column `text` under the export's `columns:` (lossless)"
-                    ))
-                } else {
-                    Resolved::ok(SfType::NumberPs(*precision, *scale))
-                }
-            }
+            RivetType::Decimal { precision, scale } => decimal(*precision, *scale),
             RivetType::Date => Resolved::ok(SfType::Date),
             RivetType::Time {
                 unit: TimeUnit::Nanosecond,
@@ -1044,6 +1047,44 @@ mod clickhouse {
         native(input.rivet_type).into_spec(input)
     }
 
+    /// The Decimal that holds a decimal, or why none does.
+    fn decimal(precision: u8, scale: i8) -> Resolved<ChType> {
+        if scale < 0 {
+            let width = u16::from(precision) + u16::from(scale.unsigned_abs());
+            if width > 76 {
+                Resolved::fail(format!(
+                    "decimal({precision},{scale}) needs Decimal({width}, 0) to hold its \
+                     whole numbers, past ClickHouse's precision 76"
+                ))
+            } else {
+                Resolved::warn(
+                    ChType::Decimal(width, 0),
+                    format!(
+                        "ClickHouse Decimal has no negative scale; decimal({precision},{scale}) \
+                         is declared Decimal({width}, 0), which holds its whole numbers exactly"
+                    ),
+                )
+            }
+        } else if precision > 76 {
+            Resolved::fail(format!(
+                "decimal({precision},{scale}) exceeds ClickHouse Decimal (max precision 76); \
+                 narrow the source precision"
+            ))
+        } else {
+            Resolved::ok(ChType::Decimal(u16::from(precision), scale))
+        }
+    }
+
+    /// The digits of a second `unit` keeps.
+    fn fraction_digits(unit: TimeUnit) -> u8 {
+        match unit {
+            TimeUnit::Second => 0,
+            TimeUnit::Millisecond => 3,
+            TimeUnit::Microsecond => 6,
+            TimeUnit::Nanosecond => 9,
+        }
+    }
+
     /// ClickHouse native and Parquet autoload types, pinned by the live `clickhouse_load` matrix.
     fn native(t: &RivetType) -> Resolved<ChType> {
         match t {
@@ -1054,32 +1095,7 @@ mod clickhouse {
             RivetType::UInt64 => Resolved::ok(ChType::UInt64),
             RivetType::Float32 => Resolved::ok(ChType::Float32),
             RivetType::Float64 => Resolved::ok(ChType::Float64),
-            RivetType::Decimal { precision, scale } => {
-                if *scale < 0 {
-                    let width = u16::from(*precision) + u16::from(scale.unsigned_abs());
-                    if width > 76 {
-                        Resolved::fail(format!(
-                            "decimal({precision},{scale}) needs Decimal({width}, 0) to hold its \
-                             whole numbers, past ClickHouse's precision 76"
-                        ))
-                    } else {
-                        Resolved::warn(
-                            ChType::Decimal(width, 0),
-                            format!(
-                                "ClickHouse Decimal has no negative scale; decimal({precision},{scale}) \
-                                 is declared Decimal({width}, 0), which holds its whole numbers exactly"
-                            ),
-                        )
-                    }
-                } else if *precision > 76 {
-                    Resolved::fail(format!(
-                        "decimal({precision},{scale}) exceeds ClickHouse Decimal (max precision 76); \
-                         narrow the source precision"
-                    ))
-                } else {
-                    Resolved::ok(ChType::Decimal(u16::from(*precision), *scale))
-                }
-            }
+            RivetType::Decimal { precision, scale } => decimal(*precision, *scale),
             RivetType::Date => {
                 let range = clickhouse_range(TemporalKind::Date);
                 Resolved::warn(
@@ -1094,12 +1110,7 @@ mod clickhouse {
                 )
             }
             RivetType::Time { unit } => {
-                let p = match unit {
-                    TimeUnit::Second => 0,
-                    TimeUnit::Millisecond => 3,
-                    TimeUnit::Microsecond => 6,
-                    TimeUnit::Nanosecond => 9,
-                };
+                let p = fraction_digits(*unit);
                 Resolved::diverge(
                     ChType::Decimal64(p),
                     ChType::DateTime64(
@@ -1113,12 +1124,7 @@ mod clickhouse {
                 )
             }
             RivetType::Timestamp { unit, .. } => {
-                let p = match unit {
-                    TimeUnit::Second => 0,
-                    TimeUnit::Millisecond => 3,
-                    TimeUnit::Microsecond => 6,
-                    TimeUnit::Nanosecond => 9,
-                };
+                let p = fraction_digits(*unit);
                 let range = clickhouse_range(TemporalKind::Timestamp);
                 Resolved::warn(
                     ChType::DateTime64(

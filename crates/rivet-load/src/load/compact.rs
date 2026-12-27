@@ -198,6 +198,100 @@ pub fn compact_gate_of(
     }
 }
 
+/// What every table of one `rivet compact` is merged with.
+struct TableCompactions<'a> {
+    report: &'a load::result::Report,
+    run_id: &'a str,
+    cfg: &'a crate::config::Config,
+    engine: Option<crate::config::SourceType>,
+}
+
+impl TableCompactions<'_> {
+    /// Merge one table's buffer into its base, saying and recording what came of it.
+    fn compact(
+        &self,
+        plan: &load::plan::LoadPlan,
+        state: Option<&crate::state::StateStore>,
+        journal: &load::result::JobJournal,
+    ) -> Result<TableDone> {
+        let pinned = pin_plan_to_its_run(plan, state, self.cfg, "compact")?;
+        let loader = pinned.targets.build_loader(&pinned, self.run_id, journal);
+        let target_fqtn = loader.fqtn(&pinned.table);
+        let lease = take_table_lease(state, &target_fqtn)?;
+        let pk = require_pk(&pinned, pinned.mode.ledger_str())?;
+        let report = match compact_preflight(loader.as_ref(), &pinned.table, state)
+            .and_then(|()| load::before_write(compact_order_of(&pinned, self.engine)))
+            .and_then(|order| lease_still_held(holds(&lease), &target_fqtn, false).map(|()| order))
+        {
+            Err(e) => Err(e),
+            Ok(order) => {
+                let mut specs = pinned.specs.clone();
+                if load::plan::base_carries_delete_flag(true, pinned.deleted_flag) {
+                    specs.push(load::cdc::flag_spec(loader.warehouse()));
+                }
+                loader
+                    .compact(&pinned.table, &specs, pk, order)
+                    .and_then(|merged| {
+                        lease_still_held(holds(&lease), &target_fqtn, true).map(|()| merged)
+                    })
+            }
+        };
+        if let Some(s) = state {
+            let load_id = ledger_load_id(self.run_id, "compact", &plan.table);
+            record_compaction(s, load_id, &pinned, &target_fqtn, &report);
+        }
+        let report = report?;
+        if report.had_buffer {
+            self.report.say(&format!(
+                "COMPACT OK [{}]: {} change row(s) merged into `{}` in {} MERGE statement(s); buffer dropped",
+                plan.table, report.changes_rows, report.base, report.merge_jobs
+            ));
+            Ok(TableDone::Work(Work::compacted(
+                report.changes_rows,
+                journal.dml(),
+                pinned.deleted_flag,
+                base_rows_after(loader.as_ref(), &pinned.table),
+            )))
+        } else {
+            self.report.say(&format!(
+                "COMPACT SKIP [{}]: no `{}__changes` buffer — nothing to merge",
+                plan.table, plan.table
+            ));
+            Ok(TableDone::Skipped(NO_BUFFER))
+        }
+    }
+}
+
+/// Write one compaction's row to the load ledger.
+fn record_compaction(
+    s: &crate::state::StateStore,
+    load_id: String,
+    pinned: &load::plan::LoadPlan,
+    target_fqtn: &str,
+    report: &Result<load::CompactReport>,
+) {
+    let rec = LoadRecord {
+        load_id,
+        export_name: pinned.table.clone(),
+        target_table: target_fqtn.to_string(),
+        warehouse: pinned.load.target.name().to_string(),
+        mode: "compact".to_string(),
+        source_run_ids: Vec::new(),
+        source_ident: String::new(),
+        rows_loaded: report
+            .as_ref()
+            .map_or(0, |r| to_i64(r.changes_rows)),
+        status: match report {
+            Ok(_) => crate::state::LoadStatus::Success.as_str().to_string(),
+            Err(e) => ledger_status(e).to_string(),
+        },
+        finished_at: chrono::Utc::now().to_rfc3339(),
+    };
+    if let Err(e) = s.store_load(&rec) {
+        eprintln!("  warning: compact ledger write failed for `{target_fqtn}`: {e:#}");
+    }
+}
+
 /// `rivet compact`: merge every base-and-buffer table's buffer into its base and drop the buffer.
 pub fn run_compacts(args: CompactArgs) -> Result<()> {
     let plans = load::plan::plan_loads(&args.config, &args.selection, &args.targets)?;
@@ -208,6 +302,12 @@ pub fn run_compacts(args: CompactArgs) -> Result<()> {
         Some(load::plan::source_engine(&args.config)?)
     } else {
         None
+    };
+    let one = TableCompactions {
+        report: &args.report,
+        run_id: &run_id,
+        cfg: &cfg,
+        engine,
     };
     let attempted = std::sync::atomic::AtomicUsize::new(0);
     let (state_ref, parent_had_state) = hand_off_state(state, args.pool, plans.len());
@@ -234,73 +334,7 @@ pub fn run_compacts(args: CompactArgs) -> Result<()> {
                     plan.table
                 );
             }
-            let load_id = ledger_load_id(&run_id, "compact", &plan.table);
-            let outcome = (|| -> Result<TableDone> {
-                let pinned = pin_plan_to_its_run(plan, state.as_ref(), &cfg, "compact")?;
-                let loader = pinned.targets.build_loader(&pinned, &run_id, journal);
-                let target_fqtn = loader.fqtn(&pinned.table);
-                let lease = take_table_lease(state.as_ref(), &target_fqtn)?;
-                let pk = require_pk(&pinned, pinned.mode.ledger_str())?;
-                let report = match compact_preflight(loader.as_ref(), &pinned.table, state.as_ref())
-                    .and_then(|()| load::before_write(compact_order_of(&pinned, engine)))
-                    .and_then(|order| {
-                        lease_still_held(holds(&lease), &target_fqtn, false).map(|()| order)
-                    }) {
-                    Err(e) => Err(e),
-                    Ok(order) => {
-                        let mut specs = pinned.specs.clone();
-                        if load::plan::base_carries_delete_flag(true, pinned.deleted_flag) {
-                            specs.push(load::cdc::flag_spec(loader.warehouse()));
-                        }
-                        loader
-                            .compact(&pinned.table, &specs, pk, order)
-                            .and_then(|merged| {
-                                lease_still_held(holds(&lease), &target_fqtn, true).map(|()| merged)
-                            })
-                    }
-                };
-                if let Some(s) = state.as_ref() {
-                    let rec = LoadRecord {
-                        load_id: load_id.clone(),
-                        export_name: pinned.table.clone(),
-                        target_table: target_fqtn.clone(),
-                        warehouse: pinned.load.target.name().to_string(),
-                        mode: "compact".to_string(),
-                        source_run_ids: Vec::new(),
-                        source_ident: String::new(),
-                        rows_loaded: report.as_ref().map_or(0, |r| to_i64(r.changes_rows)),
-                        status: match &report {
-                            Ok(_) => crate::state::LoadStatus::Success.as_str().to_string(),
-                            Err(e) => ledger_status(e).to_string(),
-                        },
-                        finished_at: chrono::Utc::now().to_rfc3339(),
-                    };
-                    if let Err(e) = s.store_load(&rec) {
-                        eprintln!(
-                            "  warning: compact ledger write failed for `{target_fqtn}`: {e:#}"
-                        );
-                    }
-                }
-                let report = report?;
-                if report.had_buffer {
-                    args.report.say(&format!(
-                        "COMPACT OK [{}]: {} change row(s) merged into `{}` in {} MERGE statement(s); buffer dropped",
-                        plan.table, report.changes_rows, report.base, report.merge_jobs
-                    ));
-                    Ok(TableDone::Work(Work::compacted(
-                        report.changes_rows,
-                        journal.dml(),
-                        pinned.deleted_flag,
-                        base_rows_after(loader.as_ref(), &pinned.table),
-                    )))
-                } else {
-                    args.report.say(&format!(
-                        "COMPACT SKIP [{}]: no `{}__changes` buffer — nothing to merge",
-                        plan.table, plan.table
-                    ));
-                    Ok(TableDone::Skipped(NO_BUFFER))
-                }
-            })();
+            let outcome = one.compact(plan, state.as_ref(), journal);
             if let Err(e) = &outcome {
                 eprintln!("  COMPACT FAILED [{}]: {e:#}", plan.table);
             }

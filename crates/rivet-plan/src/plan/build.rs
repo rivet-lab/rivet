@@ -175,6 +175,67 @@ fn batch_tuning(config: &Config, merged: Option<&crate::tuning::TuningConfig>) -
     }
 }
 
+/// The refusal of a `mode` that needs a setting the export does not have.
+fn mode_needs(export: &ExportConfig, mode: &str, setting: &str) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+        format!("export '{}': {mode} mode requires '{setting}'", export.name),
+    )
+}
+
+/// The cursor an incremental export reads by.
+fn incremental_cursor(export: &ExportConfig) -> Result<IncrementalCursorPlan> {
+    let primary_column = export
+        .cursor_column
+        .clone()
+        .ok_or_else(|| mode_needs(export, "incremental", "cursor_column"))?;
+    let fallback_column = export.cursor_fallback_column.clone();
+    let mode = export.incremental_cursor_mode;
+    let settle = match &export.settle {
+        Some(s) => Some(crate::plan::SettlePlan {
+            column: s.column.clone(),
+            after_secs: s.after_secs()?,
+        }),
+        None => None,
+    };
+    Ok(IncrementalCursorPlan {
+        primary_column,
+        fallback_column,
+        mode,
+        settle,
+    })
+}
+
+/// The days a `time_window` export reads, and the column it reads them by.
+fn time_window_strategy(export: &ExportConfig) -> Result<ExtractionStrategy> {
+    let column = export
+        .time_column
+        .clone()
+        .ok_or_else(|| mode_needs(export, "time_window", "time_column"))?;
+    let days_window = export
+        .days_window
+        .ok_or_else(|| mode_needs(export, "time_window", "days_window"))?;
+    Ok(ExtractionStrategy::TimeWindow {
+        column,
+        column_type: export.time_column_type,
+        days_window,
+    })
+}
+
+/// Refuse a batch plan of a change stream.
+fn refuse_cdc_plan(export: &ExportConfig) -> Result<()> {
+    if export.mode == ExportMode::Cdc {
+        crate::rivet_bail!(
+            crate::error::codes::PLAN_NOTHING_TO_PLAN,
+            "export '{}': cdc mode has no batch plan — CDC exports stream changes continuously and \
+             are run with `rivet run` (or the `rivet cdc` subcommand), not `rivet plan` / `rivet \
+             apply`. Plan the batch exports separately, or run this one with `rivet run`.",
+            export.name
+        );
+    }
+    Ok(())
+}
+
 /// [`build_plan`], with the chunk planner's catalog probe asked on `probe` when the caller holds one.
 #[allow(clippy::too_many_arguments)]
 pub fn build_plan_on(
@@ -188,15 +249,7 @@ pub fn build_plan_on(
     resume: bool,
     params: Option<&BTreeMap<String, String>>,
 ) -> Result<ResolvedRunPlan> {
-    if export.mode == ExportMode::Cdc {
-        crate::rivet_bail!(
-            crate::error::codes::PLAN_NOTHING_TO_PLAN,
-            "export '{}': cdc mode has no batch plan — CDC exports stream changes continuously and \
-             are run with `rivet run` (or the `rivet cdc` subcommand), not `rivet plan` / `rivet \
-             apply`. Plan the batch exports separately, or run this one with `rivet run`.",
-            export.name
-        );
-    }
+    refuse_cdc_plan(export)?;
     let projected = project_table_read(probe.as_deref_mut(), engines, &config.source, export)?;
     let export = projected.as_ref().unwrap_or(export);
     let (resolved, written) = export.resolve_query_and_template(config_dir, params)?;
@@ -218,31 +271,10 @@ pub fn build_plan_on(
     let strategy = match export.mode {
         ExportMode::Full => full_strategy(config, export),
         ExportMode::Incremental => {
-            let primary_column = export.cursor_column.clone().ok_or_else(|| {
-                crate::error::coded(
-                    crate::error::codes::CONFIG_MODE_SETTING_INVALID,
-                    format!(
-                        "export '{}': incremental mode requires 'cursor_column'",
-                        export.name
-                    ),
-                )
-            })?;
-            let fallback_column = export.cursor_fallback_column.clone();
-            let mode = export.incremental_cursor_mode;
-            let settle = match &export.settle {
-                Some(s) => Some(crate::plan::SettlePlan {
-                    column: s.column.clone(),
-                    after_secs: s.after_secs()?,
-                }),
-                None => None,
-            };
-            admit_incremental_cursor(probe, engines, config, export, &base_query, &primary_column)?;
-            ExtractionStrategy::Incremental(IncrementalCursorPlan {
-                primary_column,
-                fallback_column,
-                mode,
-                settle,
-            })
+            let cursor = incremental_cursor(export)?;
+            let column = &cursor.primary_column;
+            admit_incremental_cursor(probe, engines, config, export, &base_query, column)?;
+            ExtractionStrategy::Incremental(cursor)
         }
         ExportMode::Chunked => {
             let (strategy, stands_for) =
@@ -250,31 +282,7 @@ pub fn build_plan_on(
             single_pass_of = stands_for;
             strategy
         }
-        ExportMode::TimeWindow => {
-            let column = export.time_column.clone().ok_or_else(|| {
-                crate::error::coded(
-                    crate::error::codes::CONFIG_MODE_SETTING_INVALID,
-                    format!(
-                        "export '{}': time_window mode requires 'time_column'",
-                        export.name
-                    ),
-                )
-            })?;
-            let days_window = export.days_window.ok_or_else(|| {
-                crate::error::coded(
-                    crate::error::codes::CONFIG_MODE_SETTING_INVALID,
-                    format!(
-                        "export '{}': time_window mode requires 'days_window'",
-                        export.name
-                    ),
-                )
-            })?;
-            ExtractionStrategy::TimeWindow {
-                column,
-                column_type: export.time_column_type,
-                days_window,
-            }
-        }
+        ExportMode::TimeWindow => time_window_strategy(export)?,
         ExportMode::Cdc => return Err(cdc_has_no_batch_plan(&export.name)),
     };
 
@@ -603,13 +611,8 @@ fn key_base_query(export: &ExportConfig, table: TableName<'_>) -> String {
         .unwrap_or_else(|| table.select_all())
 }
 
-fn resolve_chunked_strategy(
-    probe: Option<&mut dyn crate::source::Source>,
-    engines: fn(SourceType) -> &'static dyn EngineInterface,
-    config: &Config,
-    export: &ExportConfig,
-    tuning: &SourceTuning,
-) -> Result<(ExtractionStrategy, Option<PagedMode>)> {
+/// Refuse chunk settings that exclude each other.
+fn check_chunk_knobs(export: &ExportConfig) -> Result<()> {
     if let Some(count) = export.chunk_count {
         crate::config::quantity::Knob::CHUNK_COUNT.validate_export(&export.name, count)?;
         if export.chunk_by_days.is_some() {
@@ -642,7 +645,39 @@ fn resolve_chunked_strategy(
             }
         }
     }
+    Ok(())
+}
 
+/// The URL chunked mode asks the catalog on; an engine without the mode is refused first.
+fn chunk_source_url(config: &Config, export: &ExportConfig) -> Result<crate::secret::Secret> {
+    if let Some(r) = config
+        .source
+        .source_type
+        .refusal(Capability::Mode(ExportMode::Chunked))
+    {
+        return Err(r.raise_in_export(&export.name));
+    }
+    config.source.resolve_url().map_err(|e| {
+        crate::error::recoded(
+            &e,
+            crate::error::codes::CONFIG_SOURCE_CONNECTION_INVALID,
+            format!(
+                "export '{}': chunked mode needs the source URL for the introspection probe: {e}",
+                export.name
+            ),
+        )
+    })
+}
+
+/// The strategy of a chunked export, and the mode a single pass stands for.
+fn resolve_chunked_strategy(
+    probe: Option<&mut dyn crate::source::Source>,
+    engines: fn(SourceType) -> &'static dyn EngineInterface,
+    config: &Config,
+    export: &ExportConfig,
+    tuning: &SourceTuning,
+) -> Result<(ExtractionStrategy, Option<PagedMode>)> {
+    check_chunk_knobs(export)?;
     let max_attempts = attempts_of(export, tuning.max_retries)?;
 
     let range_sliced = export.chunk_by_days.is_none();
@@ -679,23 +714,7 @@ fn resolve_chunked_strategy(
     };
     let tbl = table.as_written();
 
-    if let Some(r) = config
-        .source
-        .source_type
-        .refusal(Capability::Mode(ExportMode::Chunked))
-    {
-        return Err(r.raise_in_export(&export.name));
-    }
-    let url = config.source.resolve_url().map_err(|e| {
-        crate::error::recoded(
-            &e,
-            crate::error::codes::CONFIG_SOURCE_CONNECTION_INVALID,
-            format!(
-                "export '{}': chunked mode needs the source URL for the introspection probe: {e}",
-                export.name
-            ),
-        )
-    })?;
+    let url = chunk_source_url(config, export)?;
     let introspection_result = match probe {
         Some(src) => introspect_table(src, config.source.source_type, table, export),
         None => engines(config.source.source_type)
@@ -917,6 +936,102 @@ const MEMORY_CHUNK_MIN_ROWS: usize = 10_000;
 /// The rows per chunk `chunk_size_memory_mb` is clamped to, at the most.
 const MEMORY_CHUNK_MAX_ROWS: usize = 5_000_000;
 
+/// The rows one chunk holds: `chunk_size`, or what `chunk_size_memory_mb` comes to at the table's average row.
+fn rows_per_chunk(
+    export: &ExportConfig,
+    tbl: &str,
+    introspection: &crate::source::TableIntrospection,
+) -> usize {
+    let Some(mb) = export.chunk_size_memory_mb else {
+        return export.chunk_size;
+    };
+    let row_bytes = introspection.avg_row_bytes.filter(|b| *b > 0).unwrap_or_else(|| {
+        log::warn!(target: "rivet::plan::build",
+            "export '{}': chunk_size_memory_mb set but {} has no pg_class stats yet (run ANALYZE?) — \
+             defaulting to 512 B/row for sizing",
+            export.name,
+            tbl
+        );
+        512
+    });
+    let computed = to_i64(i128::from(mb) * 1024 * 1024 / i128::from(row_bytes)).max(1);
+    let clamped = count_usize(computed).clamp(MEMORY_CHUNK_MIN_ROWS, MEMORY_CHUNK_MAX_ROWS);
+    log::info!(target: "rivet::plan::build",
+        "export '{}': chunk_size_memory_mb={} MB ÷ {} B/row ≈ {} rows (clamped to {})",
+        export.name,
+        mb,
+        row_bytes,
+        computed,
+        clamped
+    );
+    clamped
+}
+
+/// Refuse a `chunk_by_key` the table has no such key for.
+fn check_chunk_by_key(
+    source_type: crate::config::SourceType,
+    export: &ExportConfig,
+    tbl: &str,
+    chunk_key: &crate::config::ChunkKey,
+    introspection: &crate::source::TableIntrospection,
+) -> Result<()> {
+    let key = chunk_key.lead();
+    if chunk_key.is_composite() {
+        if !introspection.is_usable_composite_key(chunk_key.columns()) {
+            crate::rivet_bail!(
+                crate::error::codes::PLAN_CHUNK_KEY_UNUSABLE,
+                "export '{}': chunk_by_key {} is not a usable composite keyset key on {} — a \
+                 list must be the table's PRIMARY KEY columns in key order (the primary key is \
+                 [{}]), each of an integer / string / date / timestamp without time zone / uuid \
+                 type. Name the primary key's columns in order, key on a single unique column, \
+                 or use `mode: full`.",
+                export.name,
+                chunk_key,
+                tbl,
+                introspection.primary_key.join(", ")
+            );
+        }
+    } else if !introspection.is_usable_keyset_key(key) {
+        let cause = introspection
+            .refused_keyset_key(key)
+            .map(|c| format!(" Column '{key}' {c}."))
+            .unwrap_or_default();
+        crate::rivet_bail!(
+            crate::error::codes::PLAN_CHUNK_KEY_UNUSABLE,
+            "export '{}': chunk_by_key '{}' is not a usable keyset key on {} — it must be a \
+             single-column, NOT NULL, UNIQUE or PRIMARY key WHOSE TYPE the keyset cursor can \
+             read ({}).{cause} Without a usable key, `ORDER BY {} LIMIT n` would also \
+             full-scan + filesort. {}",
+            export.name,
+            key,
+            tbl,
+            source_type.keyset_rules().types,
+            key,
+            source_type.keyset_rules().remedy
+        );
+    }
+    Ok(())
+}
+
+/// Keyset pages of `chunk_size` rows on `key`, then on `key_rest`.
+fn keyset_plan(
+    export: &ExportConfig,
+    key: &str,
+    key_rest: Vec<String>,
+    chunk_size: usize,
+) -> ExtractionStrategy {
+    let (checkpoint, incremental) = keyset_recovery(export);
+    ExtractionStrategy::Keyset(KeysetPlan {
+        key_column: key.to_string(),
+        chunk_size,
+        checkpoint,
+        incremental,
+        parallel: export.parallel,
+        key_rest,
+    })
+}
+
+/// The strategy of a chunked export, from what the catalog says of its table.
 fn chunked_strategy_from_introspection(
     source_type: crate::config::SourceType,
     export: &ExportConfig,
@@ -924,30 +1039,7 @@ fn chunked_strategy_from_introspection(
     max_attempts: u32,
     introspection: &crate::source::TableIntrospection,
 ) -> Result<(ExtractionStrategy, Option<PagedMode>)> {
-    let chunk_size = if let Some(mb) = export.chunk_size_memory_mb {
-        let row_bytes = introspection.avg_row_bytes.filter(|b| *b > 0).unwrap_or_else(|| {
-            log::warn!(target: "rivet::plan::build", 
-                "export '{}': chunk_size_memory_mb set but {} has no pg_class stats yet (run ANALYZE?) — \
-                 defaulting to 512 B/row for sizing",
-                export.name,
-                tbl
-            );
-            512
-        });
-        let computed = to_i64(i128::from(mb) * 1024 * 1024 / i128::from(row_bytes)).max(1);
-        let clamped = count_usize(computed).clamp(MEMORY_CHUNK_MIN_ROWS, MEMORY_CHUNK_MAX_ROWS);
-        log::info!(target: "rivet::plan::build",
-            "export '{}': chunk_size_memory_mb={} MB ÷ {} B/row ≈ {} rows (clamped to {})",
-            export.name,
-            mb,
-            row_bytes,
-            computed,
-            clamped
-        );
-        clamped
-    } else {
-        export.chunk_size
-    };
+    let chunk_size = rows_per_chunk(export, tbl, introspection);
 
     if let Some(w) = heavy_chunk_warning(
         &export.name,
@@ -959,41 +1051,7 @@ fn chunked_strategy_from_introspection(
     }
 
     if let Some(chunk_key) = export.chunk_by_key.as_ref() {
-        let key = chunk_key.lead();
-        if chunk_key.is_composite() {
-            if !introspection.is_usable_composite_key(chunk_key.columns()) {
-                crate::rivet_bail!(
-                    crate::error::codes::PLAN_CHUNK_KEY_UNUSABLE,
-                    "export '{}': chunk_by_key {} is not a usable composite keyset key on {} — a \
-                     list must be the table's PRIMARY KEY columns in key order (the primary key is \
-                     [{}]), each of an integer / string / date / timestamp without time zone / uuid \
-                     type. Name the primary key's columns in order, key on a single unique column, \
-                     or use `mode: full`.",
-                    export.name,
-                    chunk_key,
-                    tbl,
-                    introspection.primary_key.join(", ")
-                );
-            }
-        } else if !introspection.is_usable_keyset_key(key) {
-            let cause = introspection
-                .refused_keyset_key(key)
-                .map(|c| format!(" Column '{key}' {c}."))
-                .unwrap_or_default();
-            crate::rivet_bail!(
-                crate::error::codes::PLAN_CHUNK_KEY_UNUSABLE,
-                "export '{}': chunk_by_key '{}' is not a usable keyset key on {} — it must be a \
-                 single-column, NOT NULL, UNIQUE or PRIMARY key WHOSE TYPE the keyset cursor can \
-                 read ({}).{cause} Without a usable key, `ORDER BY {} LIMIT n` would also \
-                 full-scan + filesort. {}",
-                export.name,
-                key,
-                tbl,
-                source_type.keyset_rules().types,
-                key,
-                source_type.keyset_rules().remedy
-            );
-        }
+        check_chunk_by_key(source_type, export, tbl, chunk_key, introspection)?;
         log::info!(target: "rivet::plan::build",
             "export '{}': keyset (seek) pagination on '{}' (chunk_size={})",
             export.name,
@@ -1003,16 +1061,9 @@ fn chunked_strategy_from_introspection(
         for column in chunk_key.columns() {
             refuse_mysql_uuid_keyset_key(source_type, export, column)?;
         }
-        let (checkpoint, incremental) = keyset_recovery(export);
+        let rest = chunk_key.rest().to_vec();
         return Ok((
-            ExtractionStrategy::Keyset(KeysetPlan {
-                key_column: key.to_string(),
-                chunk_size,
-                checkpoint,
-                incremental,
-                parallel: export.parallel,
-                key_rest: chunk_key.rest().to_vec(),
-            }),
+            keyset_plan(export, chunk_key.lead(), rest, chunk_size),
             None,
         ));
     }
@@ -1059,18 +1110,7 @@ fn chunked_strategy_from_introspection(
                 tbl,
                 key
             );
-            let (checkpoint, incremental) = keyset_recovery(export);
-            return Ok((
-                ExtractionStrategy::Keyset(KeysetPlan {
-                    key_column: key.to_string(),
-                    chunk_size,
-                    checkpoint,
-                    incremental,
-                    parallel: export.parallel,
-                    key_rest: Vec::new(),
-                }),
-                None,
-            ));
+            return Ok((keyset_plan(export, key, Vec::new(), chunk_size), None));
         }
     };
 

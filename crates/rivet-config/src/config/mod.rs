@@ -98,6 +98,155 @@ pub(crate) fn case_colliding_table_pair(ts: &[String]) -> Option<(String, String
     None
 }
 
+/// Refuse a destination prefix or path that leaves its place.
+fn validate_destination_paths(export: &ExportConfig) -> crate::error::Result<()> {
+    for field in [
+        ("prefix", export.destination.prefix.as_deref()),
+        ("path", export.destination.path.as_deref()),
+    ] {
+        let (name, Some(v)) = field else { continue };
+        if v.contains('\0') || (name == "path" && v.trim().is_empty()) {
+            crate::config_bail!(
+                crate::error::codes::CONFIG_PATH_UNSAFE,
+                "export '{}': destination {name} '{}' is empty or holds a NUL byte — name a \
+                 directory, for example `path: ./out`.",
+                export.name,
+                v.escape_default()
+            );
+        }
+        if v.split(['/', '\\']).any(|seg| seg == "..") {
+            crate::config_bail!(
+                crate::error::codes::CONFIG_PATH_UNSAFE,
+                "export '{}': destination {name} '{}' contains a `..` segment — the \
+                 objects would land OUTSIDE the configured location and every later \
+                 load/list would read an empty prefix as 'up to date'.",
+                export.name,
+                v.escape_default()
+            );
+        }
+        if name == "prefix" && v.contains("://") {
+            crate::config_bail!(
+                crate::error::codes::CONFIG_PATH_UNSAFE,
+                "export '{}': destination prefix '{}' embeds a URI scheme — `prefix:` \
+                 is bucket-relative (the bucket comes from `bucket:`); a pasted \
+                 `gs://...` doubles into a key the load layer never finds.",
+                export.name,
+                v.escape_default()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The cursor and `settle` rules of `mode: incremental`.
+fn validate_incremental(export: &ExportConfig) -> crate::error::Result<()> {
+    if export.cursor_column.is_none() {
+        crate::config_bail!(
+            crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+            "export '{}': incremental mode requires cursor_column",
+            export.name
+        );
+    }
+    if let Some(settle) = &export.settle {
+        settle.after_secs().map_err(|e| {
+            ConfigRule::SettleAfterMalformed.refuse(format!("export '{}': {e:#}", export.name))
+        })?;
+        if settle
+            .column
+            .as_deref()
+            .is_some_and(|c| c.trim().is_empty())
+        {
+            crate::config_bail!(
+                crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+                "export '{}': settle.column is empty — name a date/timestamp \
+                 column, or omit it to settle on the cursor",
+                export.name
+            );
+        }
+    }
+    match export.incremental_cursor_mode {
+        IncrementalCursorMode::Coalesce => {
+            if export.cursor_fallback_column.is_none() {
+                crate::config_bail!(
+                    crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+                    "export '{}': incremental_cursor_mode: coalesce requires cursor_fallback_column",
+                    export.name
+                );
+            }
+        }
+        IncrementalCursorMode::SingleColumn => {
+            if export.cursor_fallback_column.is_some() {
+                crate::config_bail!(
+                    crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+                    "export '{}': cursor_fallback_column is only valid with incremental_cursor_mode: coalesce",
+                    export.name
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The chunking rules of `mode: chunked`.
+fn validate_chunked(export: &ExportConfig) -> crate::error::Result<()> {
+    let has_strategy = export.chunk_column.is_some()
+        || export.chunk_by_key.is_some()
+        || export.chunk_count.is_some()
+        || export.chunk_by_days.is_some();
+    if !has_strategy && export.table.is_none() {
+        rule::rule_bail!(
+            ConfigRule::ChunkedNeedsAStrategy,
+            "export '{}': chunked mode needs a chunking strategy. Pick one:\n  \
+             chunk_column: <int col>    range chunks on an integer column (most common)\n  \
+             chunk_by_key: <unique col>  keyset pagination when there's no integer PK\n  \
+             chunk_count: <N>            split the range into N equal chunks\n  \
+             chunk_by_days: <D>          time-bucketed chunks (needs a date/timestamp column)\n  \
+             Or use the `table:` shortcut on a single table — rivet auto-resolves the column from the primary key.",
+            export.name
+        );
+    }
+    Knob::CHUNK_SIZE.validate_export(&export.name, export.chunk_size)?;
+    if export.parallel == 0 {
+        crate::config_bail!(
+            crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+            "export '{}': chunked mode requires parallel >= 1 (got 0)",
+            export.name
+        );
+    }
+    if let Some(count) = export.chunk_count {
+        Knob::CHUNK_COUNT.validate_export(&export.name, count)?;
+    }
+    if export.chunk_count.is_some() && export.chunk_by_days.is_some() {
+        crate::config_bail!(
+            crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+            "export '{}': chunk_count and chunk_by_days are mutually exclusive. \
+             Use chunk_count: N to split an integer range into N chunks; \
+             use chunk_by_days: D to bucket a date/timestamp column by D-day windows.",
+            export.name
+        );
+    }
+    Ok(())
+}
+
+/// The rules of `mode: time_window`.
+fn validate_time_window(export: &ExportConfig) -> crate::error::Result<()> {
+    if export.time_column.is_none() {
+        crate::config_bail!(
+            crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+            "export '{}': time_window mode requires time_column",
+            export.name
+        );
+    }
+    if export.days_window.is_none() {
+        crate::config_bail!(
+            crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+            "export '{}': time_window mode requires days_window",
+            export.name
+        );
+    }
+    Ok(())
+}
+
 impl Config {
     pub fn load(path: &str) -> crate::error::Result<Self> {
         Self::load_with_params(path, None)
@@ -640,41 +789,7 @@ impl Config {
 
     /// `partition_by` static rules and prefix shapes.
     fn validate_export_partition(&self, export: &ExportConfig) -> crate::error::Result<()> {
-        for field in [
-            ("prefix", export.destination.prefix.as_deref()),
-            ("path", export.destination.path.as_deref()),
-        ] {
-            let (name, Some(v)) = field else { continue };
-            if v.contains('\0') || (name == "path" && v.trim().is_empty()) {
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_PATH_UNSAFE,
-                    "export '{}': destination {name} '{}' is empty or holds a NUL byte — name a \
-                     directory, for example `path: ./out`.",
-                    export.name,
-                    v.escape_default()
-                );
-            }
-            if v.split(['/', '\\']).any(|seg| seg == "..") {
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_PATH_UNSAFE,
-                    "export '{}': destination {name} '{}' contains a `..` segment — the \
-                     objects would land OUTSIDE the configured location and every later \
-                     load/list would read an empty prefix as 'up to date'.",
-                    export.name,
-                    v.escape_default()
-                );
-            }
-            if name == "prefix" && v.contains("://") {
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_PATH_UNSAFE,
-                    "export '{}': destination prefix '{}' embeds a URI scheme — `prefix:` \
-                     is bucket-relative (the bucket comes from `bucket:`); a pasted \
-                     `gs://...` doubles into a key the load layer never finds.",
-                    export.name,
-                    v.escape_default()
-                );
-            }
-        }
+        validate_destination_paths(export)?;
         if let Some(col) = export.partition_by.as_deref() {
             if col.trim().is_empty() {
                 crate::config_bail!(
@@ -946,107 +1061,9 @@ impl Config {
         }
 
         match export.mode {
-            ExportMode::Incremental => {
-                if export.cursor_column.is_none() {
-                    crate::config_bail!(
-                        crate::error::codes::CONFIG_MODE_SETTING_INVALID,
-                        "export '{}': incremental mode requires cursor_column",
-                        export.name
-                    );
-                }
-                if let Some(settle) = &export.settle {
-                    settle.after_secs().map_err(|e| {
-                        ConfigRule::SettleAfterMalformed
-                            .refuse(format!("export '{}': {e:#}", export.name))
-                    })?;
-                    if settle
-                        .column
-                        .as_deref()
-                        .is_some_and(|c| c.trim().is_empty())
-                    {
-                        crate::config_bail!(
-                            crate::error::codes::CONFIG_MODE_SETTING_INVALID,
-                            "export '{}': settle.column is empty — name a date/timestamp \
-                             column, or omit it to settle on the cursor",
-                            export.name
-                        );
-                    }
-                }
-                match export.incremental_cursor_mode {
-                    IncrementalCursorMode::Coalesce => {
-                        if export.cursor_fallback_column.is_none() {
-                            crate::config_bail!(
-                                crate::error::codes::CONFIG_MODE_SETTING_INVALID,
-                                "export '{}': incremental_cursor_mode: coalesce requires cursor_fallback_column",
-                                export.name
-                            );
-                        }
-                    }
-                    IncrementalCursorMode::SingleColumn => {
-                        if export.cursor_fallback_column.is_some() {
-                            crate::config_bail!(
-                                crate::error::codes::CONFIG_MODE_SETTING_INVALID,
-                                "export '{}': cursor_fallback_column is only valid with incremental_cursor_mode: coalesce",
-                                export.name
-                            );
-                        }
-                    }
-                }
-            }
-            ExportMode::Chunked => {
-                let has_strategy = export.chunk_column.is_some()
-                    || export.chunk_by_key.is_some()
-                    || export.chunk_count.is_some()
-                    || export.chunk_by_days.is_some();
-                if !has_strategy && export.table.is_none() {
-                    rule::rule_bail!(
-                        ConfigRule::ChunkedNeedsAStrategy,
-                        "export '{}': chunked mode needs a chunking strategy. Pick one:\n  \
-                         chunk_column: <int col>    range chunks on an integer column (most common)\n  \
-                         chunk_by_key: <unique col>  keyset pagination when there's no integer PK\n  \
-                         chunk_count: <N>            split the range into N equal chunks\n  \
-                         chunk_by_days: <D>          time-bucketed chunks (needs a date/timestamp column)\n  \
-                         Or use the `table:` shortcut on a single table — rivet auto-resolves the column from the primary key.",
-                        export.name
-                    );
-                }
-                Knob::CHUNK_SIZE.validate_export(&export.name, export.chunk_size)?;
-                if export.parallel == 0 {
-                    crate::config_bail!(
-                        crate::error::codes::CONFIG_MODE_SETTING_INVALID,
-                        "export '{}': chunked mode requires parallel >= 1 (got 0)",
-                        export.name
-                    );
-                }
-                if let Some(count) = export.chunk_count {
-                    Knob::CHUNK_COUNT.validate_export(&export.name, count)?;
-                }
-                if export.chunk_count.is_some() && export.chunk_by_days.is_some() {
-                    crate::config_bail!(
-                        crate::error::codes::CONFIG_MODE_SETTING_INVALID,
-                        "export '{}': chunk_count and chunk_by_days are mutually exclusive. \
-                         Use chunk_count: N to split an integer range into N chunks; \
-                         use chunk_by_days: D to bucket a date/timestamp column by D-day windows.",
-                        export.name
-                    );
-                }
-            }
-            ExportMode::TimeWindow => {
-                if export.time_column.is_none() {
-                    crate::config_bail!(
-                        crate::error::codes::CONFIG_MODE_SETTING_INVALID,
-                        "export '{}': time_window mode requires time_column",
-                        export.name
-                    );
-                }
-                if export.days_window.is_none() {
-                    crate::config_bail!(
-                        crate::error::codes::CONFIG_MODE_SETTING_INVALID,
-                        "export '{}': time_window mode requires days_window",
-                        export.name
-                    );
-                }
-            }
+            ExportMode::Incremental => validate_incremental(export)?,
+            ExportMode::Chunked => validate_chunked(export)?,
+            ExportMode::TimeWindow => validate_time_window(export)?,
             ExportMode::Full => {}
             ExportMode::Cdc => self.validate_export_cdc_mode(export)?,
         }
