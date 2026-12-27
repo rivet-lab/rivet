@@ -1423,6 +1423,23 @@ mod tests {
         assert!(sent.is_empty(), "{sent:?}");
     }
 
+    /// The recorded `statement_timeout` is the server's own: the context is read under the lock limit of the export and never under its statement limit.
+    #[test]
+    fn the_server_context_is_read_without_the_statement_limit_of_the_export() {
+        use crate::source::Source as _;
+        let (url, queries) = answering_server(Answer::Error("42501"));
+        let mut source = postgres::PostgresSource::connect(&url).unwrap();
+        source.limits = crate::tuning::StatementLimits {
+            statement_timeout_s: 5,
+            lock_timeout_s: 2,
+        };
+        source.server_context();
+        drop(source);
+        let begin = format!("{BEGIN_PINNED}; SET LOCAL lock_timeout = '2s'");
+        let sent = sent(queries);
+        assert!(sent.contains(&begin), "{sent:?}");
+    }
+
     /// The primary key is asked of the server under the name as written, and only a lone integer column is taken.
     #[test]
     fn the_integer_primary_key_is_read_under_the_name_as_written() {
