@@ -129,6 +129,36 @@ mod tests {
 
     const URL: &str = "mysql://u:p@127.0.0.1:1/d";
 
+    /// The driver, which parses the URL itself, reads a portless bracketed host and a percent-encoded database.
+    #[test]
+    fn the_driver_reads_a_portless_bracketed_host_and_an_encoded_database() {
+        let read = Opts::from_url("mysql://u:p@[::1]/Sales%20DB").unwrap();
+        assert_eq!(read.get_db_name(), Some("Sales DB"));
+        assert_eq!(
+            (read.get_ip_or_hostname().as_ref(), read.get_tcp_port()),
+            ("[::1]", 3306)
+        );
+    }
+
+    /// The MySQL driver refuses any URL parameter it does not know, so `sslmode` must be gone before it parses.
+    #[test]
+    fn mysql_url_with_sslmode_parses_after_url_tls() {
+        let raw = "mysql://u:p@db.prod:3306/d?sslmode=verify-full&stmt_cache_size=5";
+        assert!(
+            Opts::from_url(raw).is_err(),
+            "the driver must reject the raw URL"
+        );
+        let (clean, tls) = crate::source::url_tls(raw);
+        assert!(
+            Opts::from_url(&clean).is_ok(),
+            "cleaned URL must parse: {clean}"
+        );
+        assert_eq!(
+            tls.map(|t| t.mode),
+            Some(crate::config::TlsMode::VerifyFull)
+        );
+    }
+
     /// The number of a refused connect fixes its cause; a number rivet does not know leaves the cause open.
     #[test]
     fn a_number_at_connect_names_its_cause() {

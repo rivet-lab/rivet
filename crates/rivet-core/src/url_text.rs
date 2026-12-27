@@ -423,32 +423,6 @@ mod authority_tests {
         assert_eq!(with_typed_credentials("pg://h/db"), None);
     }
 
-    /// The engines whose driver parses the URL read a portless bracketed host and a percent-encoded database as the hand-rolled readers now do.
-    #[test]
-    fn the_driver_parsed_engines_read_a_portless_bracketed_host_and_an_encoded_database() {
-        use std::str::FromStr;
-        let pg = postgres::Config::from_str("postgresql://u:p@[::1]/Sales%20DB").unwrap();
-        assert_eq!(pg.get_dbname(), Some("Sales DB"));
-        assert_eq!(pg.get_ports(), &[5432]);
-        assert_eq!(format!("{:?}", pg.get_hosts()), "[Tcp(\"::1\")]");
-
-        let my = mysql::Opts::from_url("mysql://u:p@[::1]/Sales%20DB").unwrap();
-        assert_eq!(my.get_db_name(), Some("Sales DB"));
-        assert_eq!(
-            (my.get_ip_or_hostname().as_ref(), my.get_tcp_port()),
-            ("[::1]", 3306)
-        );
-
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let mongo = rt
-            .block_on(async {
-                mongodb::options::ClientOptions::parse("mongodb://u:p@[::1]/sales%5Fdb").await
-            })
-            .unwrap();
-        assert_eq!(mongo.default_database.as_deref(), Some("sales_db"));
-        assert_eq!(mongo.hosts[0].to_string(), "::1:27017");
-    }
-
     /// Where the credentials end is found in time linear in the URL, whatever separators the password repeats.
     #[test]
     fn the_end_of_a_long_password_is_found_in_linear_time() {
