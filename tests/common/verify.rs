@@ -291,7 +291,7 @@ pub(crate) fn settle(
     stdout: &[u8],
     stderr: &[u8],
     envs: &[(&str, &str)],
-    opts: &Opts,
+    opts: &Opts<'_>,
 ) -> bool {
     keeping_rivets_verdict(status, stderr, || {
         grade_exit(case, status, stdout, stderr, envs, opts)
@@ -330,7 +330,7 @@ fn grade_exit(
     stdout: &[u8],
     stderr: &[u8],
     envs: &[(&str, &str)],
-    opts: &Opts,
+    opts: &Opts<'_>,
 ) -> bool {
     let delivered_unrecorded = !status.success()
         && case.exports.len() == 1
@@ -566,7 +566,7 @@ pub(crate) fn begin_raw(
 }
 
 /// Grade a finished invocation that exited 0; panics with every disagreement, returns whether a known defect disagreed as marked.
-fn finish(case: Case, envs: &[(&str, &str)], opts: &Opts) -> bool {
+fn finish(case: Case, envs: &[(&str, &str)], opts: &Opts<'_>) -> bool {
     let mut xfailed = false;
     assert!(
         !case.cli.is_some_and(|c| c.ndjson) || case.events.len() == case.exports.len(),
@@ -685,7 +685,12 @@ impl Case {
     }
 
     /// Grade an invocation that did not exit 0 against its pre-run snapshot; panics on anything left behind undeclared, returns whether a known defect showed as marked.
-    fn refused(self, status: std::process::ExitStatus, envs: &[(&str, &str)], opts: &Opts) -> bool {
+    fn refused(
+        self,
+        status: std::process::ExitStatus,
+        envs: &[(&str, &str)],
+        opts: &Opts<'_>,
+    ) -> bool {
         let exit = status
             .code()
             .map_or_else(|| "no exit code".to_string(), |c| format!("exit {c}"));
@@ -855,7 +860,7 @@ impl Case {
         e: &Value,
         before: &Result<ManifestSnapshot, String>,
         envs: &[(&str, &str)],
-        opts: &Opts,
+        opts: &Opts<'_>,
     ) -> Result<(serde_json::Value, &'static str), String> {
         let [seen, seen_snap] = before.clone()?;
         if writes_stdout(e) {
@@ -942,7 +947,7 @@ impl Case {
         &self,
         e: &Value,
         envs: &[(&str, &str)],
-        opts: &Opts,
+        opts: &Opts<'_>,
     ) -> Result<(serde_json::Value, &'static str), String> {
         if self.is_backfill_recipe(e) {
             return Err(
@@ -1004,7 +1009,7 @@ impl Case {
         &self,
         e: &Value,
         envs: &[(&str, &str)],
-        opts: &Opts,
+        opts: &Opts<'_>,
     ) -> Result<serde_json::Value, String> {
         let src = self.cfg.get("source").ok_or("no `source:` block")?;
         let raw = match (s(src, "url"), s(src, "url_env"), s(src, "url_file")) {
@@ -1649,7 +1654,7 @@ fn env_of(envs: &[(&str, &str)], k: &str) -> Option<String> {
 }
 
 /// Run one oracle verb over `spec`; log PASS / SKIP / XFAIL, or panic with every disagreement. Returns whether it XFAILed.
-fn verdict_of(name: &str, spec: &serde_json::Value, verb: &str, opts: &Opts) -> bool {
+fn verdict_of(name: &str, spec: &serde_json::Value, verb: &str, opts: &Opts<'_>) -> bool {
     let t0 = std::time::Instant::now();
     // A marker names one export and one failure class; the oracle says whether every failure is of it.
     let marker = opts.xfail.filter(|k| {
@@ -1696,7 +1701,7 @@ enum Outcome {
 /// The oracle's JSON read against its contract (`{skip: str}` | `{failures: [str], partial?: str, known_defect?: bool}`): any other shape panics as an oracle error, never a PASS.
 fn decide(
     verdict: &serde_json::Value,
-    marker: Option<KnownDefect>,
+    marker: Option<KnownDefect<'_>>,
     state_missing: Option<&str>,
 ) -> Outcome {
     let obj = verdict

@@ -787,7 +787,7 @@ fn mssql_cdc_rebaseline_remedy_recovers_the_lost_rows() {
 fn mssql_cdc_refuses_a_switch_that_moves_rows_without_change_rows() {
     let _mssql_cdc = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     const COLS: &str = "id INT NOT NULL PRIMARY KEY, v INT";
-    const TRUNCATED: Refused = Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5);
+    const TRUNCATED: Refused<'_> = Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5);
     for (into_captured, switch) in [
         (
             false,
@@ -2459,7 +2459,7 @@ impl Drop for ForkDb {
 }
 
 /// `check`, `doctor` and `run` refuse the export of `rig` as `want`.
-fn assert_refused_alike(rig: &Rig, want: Refused) {
+fn assert_refused_alike(rig: &Rig, want: Refused<'_>) {
     let said = rig.run_after(&["check"], &[], Pairing::SameRefusal);
     assert_refused(&said.preflight, want);
     assert_refused(&said.run, want);

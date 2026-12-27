@@ -8,9 +8,9 @@ use crate::live_mode_transition::delivered_ids;
 use arrow::datatypes::DataType;
 use rivet::config::SourceType;
 
-const KEY_UNUSABLE: Refused = Refused::by_code("RIVET_PLAN_CHUNK_KEY_UNUSABLE", 1);
-const CURSOR_NULLABLE: Refused = Refused::by_code("RIVET_PLAN_CURSOR_NULLABLE", 5);
-const NO_DATABASE: Refused = Refused::by_code("RIVET_CONFIG_SOURCE_URL_INVALID", 1);
+const KEY_UNUSABLE: Refused<'_> = Refused::by_code("RIVET_PLAN_CHUNK_KEY_UNUSABLE", 1);
+const CURSOR_NULLABLE: Refused<'_> = Refused::by_code("RIVET_PLAN_CURSOR_NULLABLE", 5);
+const NO_DATABASE: Refused<'_> = Refused::by_code("RIVET_CONFIG_SOURCE_URL_INVALID", 1);
 
 const KEYSET: (&str, &[&str]) = ("chunked", &["chunk_by_key: id", "chunk_size: 4"]);
 const AUTO_KEY: (&str, &[&str]) = ("chunked", &["chunk_size: 4"]);
@@ -22,7 +22,7 @@ fn read_as(e: SqlEngine, table: &str, url: &str, shape: (&str, &[&str])) -> Rig 
 }
 
 /// `check` and `run` both refuse by `want`, and nothing is written.
-fn refused(rig: &Rig, want: Refused) {
+fn refused(rig: &Rig, want: Refused<'_>) {
     assert_refused(&rig.cli(&["check"]), want);
     assert_refused(&rig.run(), want);
     assert!(files_with_extension(&rig.out_dir(), "parquet").is_empty());

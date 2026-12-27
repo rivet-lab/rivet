@@ -598,7 +598,7 @@ fn pre_args(pre: &str, export: Option<&str>, plan: &Path) -> Vec<String> {
 }
 
 /// Whether the cell's harness can drive `pre`: an init cell drives init alone, a CDC cell adds `rivet cdc` and drops the batch-only plan.
-fn drives(h: &Harness, pre: &str) -> bool {
+fn drives(h: &Harness<'_>, pre: &str) -> bool {
     match pre {
         "init" => h.init.is_some(),
         "cdc" => h.cdc.is_some() && h.init.is_none(),
@@ -609,7 +609,7 @@ fn drives(h: &Harness, pre: &str) -> bool {
 
 /// Run every pair of one cell and return `(pair, outcome, evidence)` rows.
 fn grade_cell(
-    h: &Harness,
+    h: &Harness<'_>,
     expect: Expect,
     codes: &BTreeSet<String>,
 ) -> Vec<(String, Outcome, String)> {

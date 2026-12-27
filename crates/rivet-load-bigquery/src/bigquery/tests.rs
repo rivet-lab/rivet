@@ -1903,7 +1903,7 @@ fn a_full_load_replaces_the_target_only_after_its_staged_rows_are_counted() {
         Option<u64>,
         Option<&'a str>,
     );
-    let cases: [Case; 5] = [
+    let cases: [Case<'_>; 5] = [
         (&direct, Some(3), None),
         (&renamed, Some(3), None),
         (&direct, Some(2), Some(cloned)),
