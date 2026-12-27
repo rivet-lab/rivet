@@ -14,7 +14,6 @@ source:
   type: postgres
   url: "postgresql://rivet:rivet@localhost:5432/rivet"
   tuning:
-    profile: fast
     batch_size: 1000
 
 exports:
@@ -86,8 +85,6 @@ exports:
     chunk_checkpoint: true
     parallel: 10
     format: parquet
-    tuning:
-      profile: balanced
     meta_columns:
       exported_at: true
       row_hash: true
@@ -116,7 +113,8 @@ exports:
     parallel: 4
     format: parquet
     tuning:
-      profile: safe
+      batch_size: 2000
+      throttle_ms: 500
     destination:
       type: local
       path: ./output/bench

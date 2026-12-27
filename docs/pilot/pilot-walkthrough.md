@@ -91,8 +91,6 @@ For any non-trivial table, use chunked mode with `chunk_checkpoint: true`. Check
 source:
   type: postgres
   url_env: DATABASE_URL
-  tuning:
-    profile: balanced
 
 exports:
   - name: orders

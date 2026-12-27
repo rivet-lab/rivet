@@ -1056,7 +1056,7 @@ seeds:
           - "lib:the_rebaseline_remedy_names_the_steps_the_product_runs"
 
   - name: interrupted-run-continued-by-another-mode
-    class: an unfinished checkpoint run's stored progress (page cursor, anchor) is continued by a run of another mode as if it were a committed high-water
+    class: "an unfinished checkpoint run's stored progress (page cursor, anchor) is continued by a run of another mode as if it were a committed high-water"
     history: "2026-10-06 - a keyset run crashed after page 0, the export was switched to mode: incremental without a reset: exit 0 with _SUCCESS and a manifest of 1900 of 2000 rows (v0.31.0)"
     scope: source
     switch: interrupted-run-continued-by-another-mode
@@ -1198,29 +1198,6 @@ seeds:
       lib:
         cells:
           - "lib:a_stale_low_estimate_does_not_downgrade_chunked_to_one_pass"
-  - name: memory-wait-without-end
-    class: "a wait for a condition that only the run's own work can bring, taken while none of that work runs: a plain parallel chunked run over `memory_threshold_mb` waited for ever before its first chunk"
-    history: "2026-12-25 - found by the search for one decision written twice: the other three chunked runners pause and go on, this one waited (PostgreSQL, MySQL, SQL Server and Oracle on main; PostgreSQL on 0.34.0)"
-    scope: source
-    switch: memory-wait-without-end
-    engines:
-      postgres:
-        cells:
-          - a_parallel_chunked_run_over_its_memory_threshold_ends_postgres
-      mysql:
-        cells:
-          - a_parallel_chunked_run_over_its_memory_threshold_ends_mysql
-      mssql:
-        cells:
-          - a_parallel_chunked_run_over_its_memory_threshold_ends_mssql
-      oracle:
-        cells:
-          - a_parallel_chunked_run_over_its_memory_threshold_ends_oracle
-      mongo:
-        na: "a Mongo export has no `mode: chunked`"
-      lib:
-        cells:
-          - "lib:parallel_waits_for_memory_only_while_another_chunk_may_free_some"
   - name: marker-without-manifest-read-as-legacy
     class: "a verifier that reads the absence of its evidence as an older format: `rivet validate` took a prefix with no manifest for a pre-manifest export and exited 0, although `_SUCCESS`, which is written only after the manifest, was there"
     history: "2026-10-09 - sabotage matrix, part 1 (#486) - manifest.json removed from a complete export: `validate` printed `status: legacy_run`, exit 0, on PostgreSQL, MySQL, SQL Server and MongoDB"
@@ -2545,6 +2522,25 @@ seeds:
         na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes), so it stores no incremental cursor"
       oracle:
         cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_oracle]
+
+  - name: finished-run-continued
+    class: a keyset run killed after it was recorded a success and before it cleared its resume point is continued under its own id, which `rivet load` already took, so the new rows never reach the warehouse
+    history: "2026-12-27 kill before the anchor clears - `keyset_incremental` and MongoDB `resume: true`, `rivet load` between the kill and the next run: 150 of 200 rows in ClickHouse and every command exits 0, on main and on v0.34.0"
+    scope: source
+    switch: finished-run-continued
+    engines:
+      postgres:
+        cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_postgres]
+      mysql:
+        cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mysql]
+      mssql:
+        cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mssql]
+      mongo:
+        cells: [resume_over_a_finished_cursor_export_delivers_the_delta_mongo]
+      oracle:
+        cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_oracle]
+      lib:
+        cells: ["lib:a_claim_releases_the_anchor_of_a_finished_run_and_of_no_other"]
 
   - name: state-url-typo-falls-back-to-sqlite
     class: a `RIVET_STATE_URL` that is not a PostgreSQL URL is ignored and the state is kept in a SQLite file beside the config
@@ -5430,6 +5426,22 @@ seeds:
         na: "the MongoDB driver takes rivet's runtime through driver_runtime; the unwrapped build is the PostgreSQL crate's connect call only"
       oracle:
         na: "the Oracle driver is synchronous and builds no runtime; the unwrapped build is the PostgreSQL crate's connect call only"
+  - name: silent-server-waited-for-minutes
+    class: "a server that accepts the TCP connection and never speaks holds the dial for as long as it likes, because the driver bounds only the TCP connect"
+    history: "2026-12-27 - PostgreSQL, MySQL and Oracle `run`, `check`, `doctor` and the PostgreSQL state store still waited after 15 minutes on a listener that never answers, through 0.34.0, where SQL Server gave up in 15 s and MongoDB in 10 s; fixed by one bounded dial, `answered` in rivet-config"
+    scope: source
+    switch: silent-server-waited-for-minutes
+    engines:
+      postgres:
+        cells: ["lib:a_dial_answers_or_its_server_gave_no_answer"]
+      mysql:
+        cells: ["lib:a_dial_answers_or_its_server_gave_no_answer"]
+      oracle:
+        cells: ["lib:a_dial_answers_or_its_server_gave_no_answer"]
+      mssql:
+        na: "the SQL Server driver bounds its own login handshake at 15 s; the shared bound is not on its dial"
+      mongo:
+        na: "the MongoDB driver bounds its own server selection, 10 s by rivet's default; the shared bound is not on its dial"
   - name: missing-container-retried-as-timeout
     class: "a store's final answer is classified by the words in its text, so a header such as `keep-alive: timeout=5` on a 404 reads as a timeout and the chunk is retried for minutes"
     history: "2026-10-08 - the gate's Azure removed-container cell (live_sabotage) ran past its 180 s ceiling: each chunk's upload into the removed container was retried 16 times, 9 min 21 s to exit 1 by hand (Azurite answers its 404 with `keep-alive: timeout=5`, and the classifier's text scan matched `timeout`), through 0.31.0; fixed by classifying an opendal error by its own verdict before any text scan"
@@ -5556,6 +5568,18 @@ seeds:
           - "lib:a_dead_holder_on_this_host_is_recognised_and_nothing_else_is"
       sqlite-state:
         na: the SQLite lease is an flock on a sidecar file that the kernel drops with its holder; there is no holder row naming a host to misjudge
+  - name: lease-of-another-container-taken
+    class: "a run lease whose holder is alive in another container under the same host name is judged by a local pid probe, so the second container takes it and both runs deliver"
+    history: "2026-12-26 on main 10ee00d95: two containers with one host name and one PostgreSQL state; the second run took the lease of the live one, exit 0, and the folder held 90 rows of a 45-row table (fixed by recording the boot and the pid namespace in the holder id)"
+    scope: state
+    switch: lease-of-another-container-taken
+    engines:
+      postgres-state:
+        cells:
+          - a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_postgres
+          - "lib:a_holder_in_another_container_of_the_same_host_name_is_not_dead_here"
+      sqlite-state:
+        na: the SQLite lease is an flock on a sidecar file that the kernel drops with its holder; no pid is probed
   - name: repair-under-a-changed-chunk-plan
     class: "`reconcile` and `repair` read the stored chunk run without comparing the chunk plan it was planned under with the config, so after a `chunk_column` edit they re-read the stored windows on the new column and a repair supersedes parts: the manifest lists fewer rows than the source has"
     history: "2026-10-16 - P-21 (live_reconcile_repair): a repair --execute after chunk_column was edited from id to other_id left the manifest listing 39 rows over 39 distinct ids for 40 source ids, exit 0, on main through 0.31.0; fixed by routing reconcile and repair through the check `run --resume` already runs (`chunked::refuse_changed_chunk_plan`, via `reconcile_cmd::latest_chunk_run_under_this_plan`)"
@@ -11774,10 +11798,10 @@ seeds:
     cells:
     - scenario: resilience_batch_crash
       boundary: after_file_write
-      engines: [postgres, mysql, mssql, oracle]
+      engines: all
     - scenario: resilience_batch_crash
       boundary: after_manifest_update
-      engines: [postgres, mysql, mssql, oracle]
+      engines: all
     engines:
       postgres: {}
       mysql: {}
@@ -11847,7 +11871,7 @@ seeds:
     cells:
     - scenario: resilience_batch_crash
       boundary: after_cursor_commit
-      engines: [postgres, mysql, mssql, oracle]
+      engines: all
     engines:
       postgres: {}
       mysql: {}

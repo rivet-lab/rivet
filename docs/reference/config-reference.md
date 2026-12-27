@@ -31,7 +31,6 @@ Rendered from the JSON Schema `rivet schema config` emits (schemars ← the Rust
 | `password_env` | `string` |  |  |
 | `password_secret` | `string` |  | Google Secret Manager secret holding the password: `projects/<p>/secrets/<s>[/versions/<n>]`. |
 | `database` | `string` |  |  |
-| `environment` | `local` \| `replica` \| `production` |  | Operational profile of the source database.  Selects the **default** tuning profile when none is explicitly set in `source.tuning.profile` or `export.tuning.profile`:  | `environment`           | default profile | |-------------------------|------------------| | `production` (default)  | `balanced` (50 ms throttle, 10 k batch, retries) | | `replica`               | `balanced` | | `local`                 | `fast` (no throttle, 50 k batch — saves ~30% wall on localhost) |  Explicit `tuning.profile:` always wins over this hint. |
 | `tuning` | [TuningConfig](#tuningconfig) |  |  |
 | `tls` | [TlsConfig](#tlsconfig) |  | Transport security settings (ADR: SecOps). When absent, Rivet connects without TLS — a warning is emitted so operators are aware. See [`TlsConfig`]. |
 | `mongo` | [MongoConfig](#mongoconfig) |  | MongoDB-specific read options (`source.mongo:`). Honoured only when `type: mongo`; ignored by the SQL engines. See [`MongoConfig`]. |
@@ -78,7 +77,7 @@ Rendered from the JSON Schema `rivet schema config` emits (schemars ← the Rust
 | `chunk_count` | `integer` |  | Divide the column range into exactly this many equal chunks. Mutually exclusive with `chunk_by_days`. When set, `chunk_size` is computed dynamically from min/max. |
 | `chunk_by_days` | `integer` |  |  |
 | `chunk_by_key` | [ChunkKey](#chunkkey) |  | Keyset (seek) pagination on an index-backed unique key: one column, or the primary key's columns in order. |
-| `parallel` | `integer` |  | Concurrent chunk/page workers (default 1). On a RANGE chunk (`chunk_column`) or KEYSET (`chunk_by_key`) export, `parallel: N` fans the table into N key ranges that seek concurrently over separate connections — the half-open intervals partition the key, so the union reads every row exactly once (structural parity, all engines). Extraction is I/O-bound, so the win plateaus early (~3x at N=4, little beyond). `rivet init` scaffolds a row-scaled value (<=500K -> 1, <5M -> 2, >=5M -> 4); a preflight warns past ~5M rows (peak RSS ~= N x chunk_size). The KEYSET range sampler costs N+1 index seeks at any table size: it splits the key's MIN..MAX evenly by VALUE, so a skewed key (dense in one corner, or a few far outliers) gets uneven ranges, down to one worker with a warning. |
+| `parallel` | `integer` |  | Concurrent chunk/page workers (default 1). On a RANGE chunk (`chunk_column`) or KEYSET (`chunk_by_key`) export, `parallel: N` fans the table into N key ranges that seek concurrently over separate connections — the half-open intervals partition the key, so the union reads every row exactly once (structural parity, all engines). Extraction is I/O-bound, so the win plateaus early (~3x at N=4, little beyond). `rivet init` writes 2 for a table of 500K rows or more and 1 below; a preflight warns past ~5M rows (peak RSS ~= N x chunk_size). The KEYSET range sampler costs N+1 index seeks at any table size: it splits the key's MIN..MAX evenly by VALUE, so a skewed key (dense in one corner, or a few far outliers) gets uneven ranges, down to one worker with a warning. |
 | `wave` | `integer` |  | Advisory execution wave (1 = highest priority, run first). Written by `rivet plan` from the source-aware prioritization score (see ADR-0006) and consumed by `rivet apply`, which runs exports wave-by-wave in ascending order. `None` = unscheduled (apply treats it as the last wave). Operators may hand-edit it; a later `rivet plan` refreshes it in place. |
 | `parallel_safe` | `boolean` |  | Whether this export is cheap enough to run concurrently with its wave-mates under `rivet apply --parallel-export-processes`. Written by `rivet plan` (true when the source-aware cost class is `Low`, i.e. < ~100K rows); a heavier table already chunk-parallelizes internally, so two of them at once would overload the source. `None`/`false` → the export runs alone within its wave. Operators may hand-edit it; a later `rivet plan` refreshes it in place. |
 | `time_column` | `string` |  |  |
@@ -129,19 +128,13 @@ Rendered from the JSON Schema `rivet schema config` emits (schemars ← the Rust
 
 | Field | Type | Required | Description |
 |-------|------|:--------:|-------------|
-| `profile` | `fast` \| `balanced` \| `safe` |  |  |
 | `batch_size` | `integer` |  |  |
 | `batch_size_memory_mb` | `integer` |  | Target memory per batch in MB. Mutually exclusive with batch_size. |
 | `throttle_ms` | `integer` |  |  |
 | `statement_timeout_s` | `integer` |  |  |
 | `max_retries` | `integer` |  |  |
-| `retry_backoff_ms` | `integer` |  |  |
 | `lock_timeout_s` | `integer` |  |  |
-| `memory_threshold_mb` | `integer` |  |  |
-| `max_batch_memory_mb` | `integer` |  | Hard cap on Arrow batch memory in MB. When a batch exceeds this limit, `on_batch_memory_exceeded` determines the response. |
-| `on_batch_memory_exceeded` | `warn` \| `fail` \| `auto_shrink` |  | Policy applied when a batch exceeds `max_batch_memory_mb`. Default: `warn`. |
 | `adaptive` | `boolean` |  | Enable real-time batch size adaptation based on DB pressure metrics. The batch loop samples the export's OWN extraction pressure: Postgres `pg_stat_bgwriter` checkpoint pressure; MySQL the read-spill pair `Created_tmp_disk_tables` and `Innodb_buffer_pool_wait_free`. SQL Server takes no batch sample — its batch size comes from the memory cap alone.  It also arms the OPT-2 concurrency governor when `parallel > 1`. The governor samples a DIFFERENT, write-driven signal on its own monitoring connection — one a read-only export cannot inflate, so it can never shed its own workers over its own reads: Postgres `checkpoints_req`, MySQL `Innodb_log_waits`, SQL Server `Log Flush Waits/sec` (`_Total`). |
-| `min_parallel` | `integer` |  | Floor for the concurrency governor (lowest parallelism under pressure). Default 1. Ceiling is the export's `parallel`. |
 | `max_value_mb` | `integer` |  | Hard per-value size ceiling in MB. A single text/JSON/blob cell larger than this aborts the run with `RIVET_SOURCE_VALUE_TOO_LARGE`. `0` disables the guard. Default: 256. |
 
 ### `exports[].destination`

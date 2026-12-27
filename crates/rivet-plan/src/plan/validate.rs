@@ -203,7 +203,6 @@ mod tests {
                 path: Some("./out".into()),
                 ..Default::default()
             },
-            tuning_profile_label: "balanced (default)".into(),
             source: SourceConfig {
                 url: Some("postgresql://localhost/test".into()),
                 ..test_plan().source

@@ -1,7 +1,6 @@
 //! UTF-8 text of a column kept in another character set: the binlog carries the column's own bytes, the batch export the server's conversion of them.
 
-use crate::error::codes;
-use anyhow::OrCode as _;
+use crate::mysql::errors::My as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -87,7 +86,7 @@ pub(super) fn held_now(
          WHERE c.TABLE_SCHEMA = ? AND c.TABLE_NAME = ?",
             (schema, table),
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .my()?;
     let held = |(name, kind, collation): (String, String, _)| {
         HeldNow::of(&kind, collation).map(|now| (name, now))
     };
@@ -151,7 +150,7 @@ impl Charset {
              JOIN information_schema.CHARACTER_SETS s ON s.CHARACTER_SET_NAME = c.CHARACTER_SET_NAME \
              WHERE c.ID = ?",
             (id,),
-        ).or_code(&codes::SOURCE_QUERY_FAILED)?;
+        ).my()?;
         let Some((name, longest)) = named else {
             crate::rivet_bail!(
                 crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
@@ -163,9 +162,7 @@ impl Charset {
         }
         let mut characters = HashMap::new();
         for pattern in code_patterns(&name, longest) {
-            let rows: Vec<(Vec<u8>, String)> = conn
-                .query(characters_query(&name, pattern))
-                .or_code(&codes::SOURCE_QUERY_FAILED)?;
+            let rows: Vec<(Vec<u8>, String)> = conn.query(characters_query(&name, pattern)).my()?;
             characters.extend(rows);
         }
         Ok(Self::Table(characters))

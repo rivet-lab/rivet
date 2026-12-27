@@ -112,11 +112,11 @@ Practical guides explaining *why* settings matter and *when* to use them.
 
 | Guide | What it covers |
 |-------|---------------|
-| [Resource-aware extraction](best-practices/resource-aware-extraction.md) | Memory budgets, `warn`/`fail`/`auto_shrink` policies, RSS formula |
+| [Resource-aware extraction](best-practices/resource-aware-extraction.md) | What holds memory during an export, and which setting bounds it |
 | [Parquet tuning](best-practices/parquet-tuning.md) | Row group strategies, target sizes, downstream read implications |
 | [Compression profiles](best-practices/compression-profiles.md) | Profile-to-codec mapping, CPU/size trade-offs |
 | [Quality checks](best-practices/quality-checks.md) | Row count gates, null ratio, uniqueness cap (`unique_max_entries`) |
-| [Low-memory runners](best-practices/low-memory-runners.md) | Settings for 512 MB–4 GB hosts; `auto_shrink` guarantees and caveats |
+| [Low-memory runners](best-practices/low-memory-runners.md) | Settings for 512 MB–4 GB hosts, with measured memory |
 | [Recovery and resume](best-practices/recovery-and-resume.md) | `--resume` semantics, crash recovery, state inspection |
 | [Benchmark methodology](best-practices/benchmark-methodology.md) | How to run and interpret E2E and Criterion benchmarks; version comparison |
 | [Benchmark report v0.5.0 (historical)](archive/benchmark_report_v0.5.0.md) | Measured results — **v0.5.0, pre-streaming; pending a 0.18 re-measure**: compression profiles, row group targets, batch memory policies |

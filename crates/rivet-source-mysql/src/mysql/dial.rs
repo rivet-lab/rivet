@@ -2,7 +2,9 @@
 
 use crate::config::{SourceType, TlsConfig};
 use crate::error::{ConnectCause, Result, Said, codes};
+use crate::mysql::errors::MYSQL;
 use crate::mysql::{lean_pool_opts, session_opts, with_tls};
+use crate::source::{LOGIN_WAIT, TCP_WAIT, source_answered};
 use crate::unreachable::{cause_by_wire, url_host_port};
 use anyhow::OrCode as _;
 use mysql::error::DriverError;
@@ -18,7 +20,7 @@ pub fn connect_pool(url: &str, tls: Option<&TlsConfig>) -> Result<Pool> {
         .pool_opts(lean_pool_opts()),
         tls,
     );
-    let pool = Pool::new(opts).map_err(|e| failed(url, &e))?;
+    let pool = bounded(url, opts, Pool::new)?;
     pooled(&pool, url)?;
     Ok(pool)
 }
@@ -32,7 +34,7 @@ pub(crate) fn dial_conn(url: &str, tls: Option<&TlsConfig>) -> Result<Conn> {
         )),
         tls,
     );
-    Conn::new(opts).map_err(|e| failed(url, &e))
+    bounded(url, opts, Conn::new)
 }
 
 /// One session on a pool of its own, under the TLS gate and the errors of [`connect_pool`].
@@ -42,7 +44,22 @@ pub fn connect_session(url: &str, tls: Option<&TlsConfig>) -> Result<PooledConn>
 
 /// A connection of `pool`, whose server is at `url`.
 pub(super) fn pooled(pool: &Pool, url: &str) -> Result<PooledConn> {
-    pool.get_conn().map_err(|e| failed(url, &e))
+    let pool = pool.clone();
+    let dialled = source_answered(SourceType::Mysql, url, LOGIN_WAIT, move || pool.get_conn())?;
+    dialled.map_err(|e| failed(url, &e))
+}
+
+/// What `dial` makes of `opts` within [`LOGIN_WAIT`], or within the longer connect timeout the URL asks for; an address that takes no connection is given up for the next.
+fn bounded<T: Send + 'static>(
+    url: &str,
+    opts: Opts,
+    dial: impl FnOnce(OptsBuilder) -> mysql::Result<T> + Send + 'static,
+) -> Result<T> {
+    let asked = opts.get_tcp_connect_timeout();
+    let opts = OptsBuilder::from_opts(opts).tcp_connect_timeout(Some(asked.unwrap_or(TCP_WAIT)));
+    let longest = asked.unwrap_or_default().max(LOGIN_WAIT);
+    let dialled = source_answered(SourceType::Mysql, url, longest, move || dial(opts))?;
+    dialled.map_err(|e| failed(url, &e))
 }
 
 /// The server's address in `url`, without the login.
@@ -56,7 +73,12 @@ pub(super) fn address(url: &str) -> String {
 
 /// The error of a dial of `url` that the driver ended with `e`.
 fn failed(url: &str, e: &mysql::Error) -> anyhow::Error {
-    crate::source::source_dial_failed(SourceType::Mysql, url, cause_of(url, e), Said::by(e))
+    crate::source::source_dial_failed(
+        SourceType::Mysql,
+        url,
+        cause_of(url, e),
+        Said::by(&MYSQL, e),
+    )
 }
 
 /// Why the driver's dial of `url` failed: the server's error number, else what the driver met on the way.
@@ -82,9 +104,9 @@ fn cause_of(url: &str, e: &mysql::Error) -> ConnectCause {
         return ConnectCause::LoginRefused;
     }
     if let mysql::Error::CodecError(codec) = e {
-        return cause_by_wire(url, codec);
+        return cause_by_wire(&MYSQL, url, codec);
     }
-    cause_by_wire(url, e)
+    cause_by_wire(&MYSQL, url, e)
 }
 
 /// The cause a server error number names at connect: a denied user, host, login method, expired password or locked account; a database it lacks or denies (1049, 1044); the connection cap and a shutdown (1040, 1053).
@@ -127,6 +149,23 @@ mod tests {
                 });
                 assert_eq!(cause_of(URL, &refused), cause, "{code}");
             }
+        }
+    }
+
+    /// An address has 15 s to take the connection unless the URL says otherwise.
+    #[test]
+    fn a_dial_bounds_the_connect_the_url_leaves_open() {
+        for (query, wait) in [
+            ("", TCP_WAIT.as_secs()),
+            ("?tcp_connect_timeout_ms=3000", 3),
+        ] {
+            let url = format!("{URL}{query}");
+            let opts = Opts::from_url(&url).expect("a URL");
+            let set = bounded(&url, opts, |opts| Ok(Opts::from(opts))).expect("no dial");
+            assert_eq!(
+                set.get_tcp_connect_timeout().map(|w| w.as_secs()),
+                Some(wait)
+            );
         }
     }
 

@@ -1,7 +1,7 @@
 //! Moving a `test_decoding` slot to `pgoutput` at the position it holds, with no re-baseline.
 
+use crate::config::dial::postgres::{POSTGRES, Pg as _};
 use crate::error::codes;
-use anyhow::OrCode as _;
 use postgres::Client;
 use postgres::error::SqlState;
 
@@ -12,6 +12,7 @@ use crate::source::postgres::cdc::{
 };
 use crate::source::postgres::pgoutput_stream::{SlotRef, sends_binary};
 use crate::source::postgres::publication::{self, server_version_num};
+use crate::source::postgres::table_names::TableNames;
 
 /// The slot that holds the position of `slot` while it is dropped and made again; the name survives a killed move.
 pub(crate) fn holding_slot(slot: &str) -> String {
@@ -84,7 +85,7 @@ pub(super) fn step_failed(e: postgres::Error, slot: &str, left: &str) -> anyhow:
             "slot '{slot}' is being read by another process. Stop that reader, then repeat this command."
         ),
         _ => {
-            return anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
+            return anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &POSTGRES, e)
                 .context(left.trim_end_matches('.').to_string());
         }
     };
@@ -122,6 +123,7 @@ pub(crate) fn check_for_an_interrupted_move(
 pub(crate) fn move_slot(client: &mut Client, at: SlotRef<'_>) -> Result<SlotMove> {
     let slot = at.slot;
     let held = holding_slot(slot);
+    let mut names = TableNames::default();
     refuse_a_slot_of_another_database(client, slot, &held)?;
     match next(
         slot_plugin_on(client, slot)?,
@@ -131,8 +133,8 @@ pub(crate) fn move_slot(client: &mut Client, at: SlotRef<'_>) -> Result<SlotMove
             if leftover {
                 drop_one(client, &held, UNTOUCHED)?;
             }
-            refuse_an_unmovable_slot(client, at)?;
-            publication::publish_for_a_new_slot(client, at)?;
+            refuse_an_unmovable_slot(client, at, &mut names)?;
+            publication::publish_for_a_new_slot(client, at, &mut names)?;
             publication::wait_for_older_writers(client, at.publication, publication::WRITER_WAIT)?;
             refuse_changes_older_than_the_publication(client, at)?;
             copy(client, slot, &held, UNTOUCHED)?;
@@ -165,7 +167,7 @@ fn refuse_a_slot_of_another_database(client: &mut Client, slot: &str, held: &str
            FROM pg_replication_slots \
           WHERE slot_name IN ($1, $2) AND database <> current_database() LIMIT 1",
         &[&slot, &held],
-    ).or_code(&codes::SOURCE_QUERY_FAILED)?;
+    ).pg()?;
     let Some(row) = seeded!("move-slot-takes-another-databases-slot", None, other) else {
         return Ok(());
     };
@@ -178,7 +180,11 @@ fn refuse_a_slot_of_another_database(client: &mut Client, slot: &str, held: &str
 }
 
 /// Refuse a slot that `pgoutput` cannot serve, or whose copy would lose a setting.
-fn refuse_an_unmovable_slot(client: &mut Client, at: SlotRef<'_>) -> Result<()> {
+fn refuse_an_unmovable_slot(
+    client: &mut Client,
+    at: SlotRef<'_>,
+    names: &mut TableNames,
+) -> Result<()> {
     let slot = at.slot;
     let version = server_version_num(client)?;
     if !sends_binary(version) {
@@ -186,7 +192,7 @@ fn refuse_an_unmovable_slot(client: &mut Client, at: SlotRef<'_>) -> Result<()> 
             "a 'pgoutput' slot is read on PostgreSQL 14 and newer, and this server is {version}."
         )));
     }
-    if let Some(why) = publication::unpublishable(client, at.tables)? {
+    if let Some(why) = publication::unpublishable(client, at.tables, names)? {
         return Err(refused(why));
     }
     let failover = version >= 170_000
@@ -195,7 +201,7 @@ fn refuse_an_unmovable_slot(client: &mut Client, at: SlotRef<'_>) -> Result<()> 
                 "SELECT failover FROM pg_replication_slots WHERE slot_name = $1",
                 &[&slot],
             )
-            .or_code(&codes::SOURCE_QUERY_FAILED)?
+            .pg()?
             .get(0);
     if failover {
         return Err(refused(&format!(
@@ -214,7 +220,7 @@ fn refuse_changes_older_than_the_publication(client: &mut Client, at: SlotRef<'_
     );
     let settled: bool = client
         .query_one(&sql, &[&at.publication, &at.slot])
-        .or_code(&codes::SOURCE_QUERY_FAILED)?
+        .pg()?
         .get(0);
     if settled {
         return Ok(());

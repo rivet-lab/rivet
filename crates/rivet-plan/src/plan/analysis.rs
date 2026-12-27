@@ -149,7 +149,6 @@ pub fn overlay_measured_rows(
 
     if est != before && est.is_some() {
         diag.verdict = export_verdict(export, est, diag.uses_index, diag.avg_row_bytes);
-        diag.recommended_profile = recommend_profile(est, diag.uses_index, export);
         diag.recommended_parallel = recommend_parallelism(export, est, diag.uses_index);
         if diag.suggestion.is_some() {
             diag.suggestion = build_suggestion(&diag.verdict, est, diag.uses_index, export);
@@ -198,29 +197,6 @@ pub(crate) fn diagnose_mode_str(export: &ExportConfig) -> String {
             export.days_window.unwrap_or(0)
         ),
         ExportMode::Cdc => "cdc (change data capture)".to_string(),
-    }
-}
-
-/// B2: Recommend tuning profile based on row estimate and index usage.
-pub fn recommend_profile(
-    row_estimate: Option<i64>,
-    uses_index: bool,
-    export: &ExportConfig,
-) -> &'static str {
-    let rows = row_estimate.unwrap_or(0);
-    match (uses_index, rows) {
-        (true, r) if r <= 1_000_000 => "fast",
-        (true, r) if r <= 10_000_000 => "balanced",
-        (true, _) => "safe",
-        (false, r) if r <= 100_000 => {
-            if export.parallel > 1 {
-                "safe"
-            } else {
-                "balanced"
-            }
-        }
-        (false, r) if r <= 1_000_000 => "balanced",
-        (false, _) => "safe",
     }
 }
 
@@ -406,8 +382,8 @@ pub fn check_parallel_memory_risk(
     if rows > 5_000_000 {
         Some(format!(
             "Parallel={} on ~{}M rows: each worker buffers batch_size rows in memory. \
-             With wide rows this can cause high RSS. Monitor with memory_threshold_mb \
-             or reduce parallel/batch_size.",
+             With wide rows this can cause high RSS. Lower parallel or batch_size_memory_mb \
+             if the machine is short of memory.",
             export.parallel,
             rows / 1_000_000,
         ))
@@ -461,7 +437,7 @@ pub fn recommend_parallelism(
         r if r < 5_000_000 => (4, "large dataset with index support"),
         _ => (
             4,
-            "very large dataset — cap at 4 to control memory; increase with memory_threshold_mb monitoring",
+            "very large dataset — cap at 4 to control memory; raise it only with memory to spare",
         ),
     }
 }
@@ -585,9 +561,7 @@ pub fn build_suggestion(
                     ExportMode::Chunked if export.parallel <= 1 => {
                         msg.push_str(" Add parallel > 1 to speed up chunked extraction.");
                     }
-                    _ => {
-                        msg.push_str(" Use 'safe' tuning profile to limit database impact.");
-                    }
+                    _ => {}
                 }
                 Some(msg)
             } else {
@@ -633,7 +607,6 @@ pub fn build_suggestion(
                     }
                 }
             }
-            parts.push("Use 'safe' tuning profile to limit database impact.".to_string());
             Some(parts.join(" "))
         }
         HealthVerdict::Unsafe => {
@@ -671,7 +644,7 @@ pub fn build_suggestion(
                 }
                 ExportMode::Cdc => {}
             }
-            parts.push("Use 'safe' tuning profile. Extract during off-peak hours.".to_string());
+            parts.push("Extract during off-peak hours.".to_string());
             Some(parts.join(" "))
         }
     }
@@ -714,7 +687,6 @@ pub(crate) fn assemble_diagnostic(
     } else {
         export_verdict(export, row_estimate, uses_index, avg_row_bytes)
     };
-    let recommended_profile = recommend_profile(row_estimate, uses_index, export);
     let recommended_parallel = recommend_parallelism(export, row_estimate, uses_index);
     let warnings = collect_warnings(
         export,
@@ -747,7 +719,6 @@ pub(crate) fn assemble_diagnostic(
         scan_type,
         uses_index,
         verdict,
-        recommended_profile,
         recommended_parallel,
         warnings,
         suggestion,
@@ -866,7 +837,6 @@ mod tests {
             uses_index: false,
             verdict: diagnostic::HealthVerdict::Degraded,
             warnings: Vec::new(),
-            recommended_profile: "balanced",
             recommended_parallel: (1, "test"),
             suggestion: None,
             chunk_min: None,
@@ -979,7 +949,6 @@ mod tests {
             uses_index: true,
             verdict: diagnostic::HealthVerdict::Efficient,
             warnings: Vec::new(),
-            recommended_profile: "balanced",
             recommended_parallel: (1, "test"),
             suggestion: None,
             chunk_min: None,
@@ -987,7 +956,6 @@ mod tests {
             db_max_connections: None,
         };
         let export = cfg("table: t\nmode: chunked\nchunk_column: id\nchunk_size: 100000\n");
-        diag.recommended_profile = "fast";
         overlay_measured_rows(
             &mut diag,
             &export,
@@ -996,9 +964,9 @@ mod tests {
             &state,
         );
         assert_eq!(diag.row_estimate, Some(835_700_000), "measured must win");
-        assert_ne!(
-            diag.recommended_profile, "fast",
-            "verdict/profile must be recomputed from the measured estimate, not the catalog one"
+        assert!(
+            !matches!(diag.verdict, HealthVerdict::Efficient),
+            "the verdict must be recomputed from the measured estimate, not the catalog one"
         );
         assert!(
             diag.row_source
@@ -1040,7 +1008,6 @@ mod tests {
             uses_index: true,
             verdict: diagnostic::HealthVerdict::Efficient,
             warnings: Vec::new(),
-            recommended_profile: "fast",
             recommended_parallel: (4, "test"),
             suggestion: None,
             chunk_min: None,
@@ -1092,7 +1059,6 @@ mod tests {
             uses_index: false,
             verdict: diagnostic::HealthVerdict::Degraded,
             warnings: Vec::new(),
-            recommended_profile: "safe",
             recommended_parallel: (1, "test"),
             suggestion: None,
             chunk_min: None,
@@ -1151,7 +1117,6 @@ mod tests {
             uses_index: true,
             verdict: diagnostic::HealthVerdict::Efficient,
             warnings: Vec::new(),
-            recommended_profile: "balanced",
             recommended_parallel: (1, "test"),
             suggestion: None,
             chunk_min: None,
@@ -1336,36 +1301,6 @@ mod tests {
             )),
             "chunked (column: id, size: 100000)"
         );
-    }
-
-    #[test]
-    fn recommend_profile_indexed_small_is_fast() {
-        let e = cfg("");
-        assert_eq!(recommend_profile(Some(500_000), true, &e), "fast");
-    }
-
-    #[test]
-    fn recommend_profile_indexed_medium_is_balanced() {
-        let e = cfg("");
-        assert_eq!(recommend_profile(Some(5_000_000), true, &e), "balanced");
-    }
-
-    #[test]
-    fn recommend_profile_indexed_large_is_safe() {
-        let e = cfg("");
-        assert_eq!(recommend_profile(Some(15_000_000), true, &e), "safe");
-    }
-
-    #[test]
-    fn recommend_profile_no_index_small_is_balanced() {
-        let e = cfg("");
-        assert_eq!(recommend_profile(Some(50_000), false, &e), "balanced");
-    }
-
-    #[test]
-    fn recommend_profile_no_index_large_is_safe() {
-        let e = cfg("");
-        assert_eq!(recommend_profile(Some(5_000_000), false, &e), "safe");
     }
 
     #[test]

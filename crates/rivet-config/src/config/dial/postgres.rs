@@ -1,14 +1,13 @@
 //! The PostgreSQL client dial, shared by the source engines and the state store.
 
 use crate::config::dial;
-use crate::error::codes;
-use anyhow::OrCode as _;
+use crate::config::dial::pg_errors::{POSTGRES, Pg as _};
 use postgres::{Client, NoTls};
 
 use crate::config::capability::EngineCapabilities as _;
 use crate::config::dial::tls::native_tls_builder;
 use crate::config::{SourceType, TlsConfig};
-use crate::error::{ConnectCause, Result, Said, Surface};
+use crate::error::{ConnectCause, NO_DRIVER, Result, Said, Surface};
 use crate::unreachable::{cause_by_wire, connect_failed};
 
 /// `url` as a `postgres::Config` with `ssl_mode(Require)` forced over the URL's own `sslmode`, so an enforced `tls:` block always reaches its connector.
@@ -68,11 +67,11 @@ fn cause_of(url: &str, e: &postgres::Error) -> ConnectCause {
     if e.is_closed() {
         return ConnectCause::NoAnswer;
     }
-    let proven = cause_by_wire(url, e);
+    let proven = cause_by_wire(&POSTGRES, url, e);
     if proven != ConnectCause::Other {
         return proven;
     }
-    let words = Said::by(e).words;
+    let words = Said::by(&POSTGRES, e).words;
     if words.starts_with(TLS_WORDS) {
         return ConnectCause::TlsFailed;
     }
@@ -94,6 +93,19 @@ fn cause_by_sqlstate(code: &str) -> ConnectCause {
     }
 }
 
+/// The longest wait for a dial by `config`, [`dial::LOGIN_WAIT`] for each host it names; a longer `connect_timeout` in the URL is kept, and an address that takes no connection is given up for the next.
+fn bounded(config: &mut postgres::Config) -> std::time::Duration {
+    let asked = config.get_connect_timeout().copied();
+    config.connect_timeout(asked.unwrap_or(dial::TCP_WAIT));
+    let hosts = config.get_hosts().len().max(config.get_hostaddrs().len());
+    let hosts = u32::try_from(hosts.max(1)).unwrap_or(u32::MAX);
+    asked
+        .unwrap_or_default()
+        .max(dial::LOGIN_WAIT)
+        .checked_mul(hosts)
+        .unwrap_or(std::time::Duration::MAX)
+}
+
 /// Dial `url` under the TLS policy as `from`, with `set` applied to the driver's configuration.
 fn connect_with(
     url: &str,
@@ -101,7 +113,8 @@ fn connect_with(
     from: Surface,
     set: impl FnOnce(&mut postgres::Config),
 ) -> Result<Client> {
-    let failed = |e: postgres::Error| connect_failed(from, url, cause_of(url, &e), Said::by(&e));
+    let failed =
+        |e: postgres::Error| connect_failed(from, url, cause_of(url, &e), Said::by(&POSTGRES, &e));
     dial::require_tls_or_loopback(url, tls)?;
     if seeded!("postgres-dial-runtime-unwrapped", false, true) {
         require_a_runtime(
@@ -112,21 +125,21 @@ fn connect_with(
     }
     let client = match tls {
         Some(cfg) if cfg.mode.is_enforced() => {
-            let connector = native_tls_builder(cfg)?
-                .build()
-                .map_err(|e| connect_failed(from, url, ConnectCause::TlsFailed, Said::by(&e)))?;
+            let connector = native_tls_builder(cfg)?.build().map_err(|e| {
+                connect_failed(from, url, ConnectCause::TlsFailed, Said::by(&NO_DRIVER, &e))
+            })?;
             let make_tls = postgres_native_tls::MakeTlsConnector::new(connector);
             let mut config = pg_config_ssl_forced(url)?;
             set(&mut config);
-            config.connect(make_tls).map_err(failed)
+            let longest = bounded(&mut config);
+            dial::answered(from, url, longest, move || config.connect(make_tls))?.map_err(failed)
         }
-        _ => url
-            .parse::<postgres::Config>()
-            .and_then(|mut config| {
-                set(&mut config);
-                config.connect(NoTls)
-            })
-            .map_err(failed),
+        _ => {
+            let mut config = url.parse::<postgres::Config>().map_err(failed)?;
+            set(&mut config);
+            let longest = bounded(&mut config);
+            dial::answered(from, url, longest, move || config.connect(NoTls))?.map_err(failed)
+        }
     }?;
     if seeded!("session-set-on-a-pooled-connection", true, false) {
         let mut client = client;
@@ -135,7 +148,7 @@ fn connect_with(
                 "SET TimeZone = 'UTC'; SET DateStyle = 'ISO, MDY'; \
              SET IntervalStyle = 'postgres'; SET bytea_output = 'hex'",
             )
-            .or_code(&codes::SOURCE_QUERY_FAILED)?;
+            .pg()?;
         return Ok(client);
     }
     Ok(client)
@@ -177,6 +190,24 @@ mod runtime_tests {
 #[cfg(test)]
 mod tests {
     use crate::config::dial::postgres::pg_config_ssl_forced;
+
+    /// Each host of a URL has a minute to log in; a longer `connect_timeout` is kept, a shorter one still bounds the TCP connect alone.
+    #[test]
+    fn a_dial_waits_a_minute_per_host_or_what_the_url_asks() {
+        for (url, tcp, whole) in [
+            ("postgresql://u@h/db", 15, 60),
+            ("postgresql://u@h/db?connect_timeout=5", 5, 60),
+            ("postgresql://u@h/db?connect_timeout=300", 300, 300),
+            ("postgresql://u@a,b/db", 15, 120),
+            ("user=u hostaddr=127.0.0.1,127.0.0.2", 15, 120),
+        ] {
+            let mut config: postgres::Config = url.parse().expect(url);
+            let longest = crate::config::dial::postgres::bounded(&mut config);
+            assert_eq!(longest.as_secs(), whole, "{url}");
+            let each = config.get_connect_timeout().expect("a bound").as_secs();
+            assert_eq!(each, tcp, "{url}");
+        }
+    }
 
     /// The SQLSTATE of a refused connect fixes its cause; a state rivet does not know leaves the cause open.
     #[test]

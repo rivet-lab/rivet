@@ -92,19 +92,13 @@ mod transient_tests {
     #[test]
     fn a_probe_failure_is_kept_by_its_typed_verdict_not_by_its_words() {
         use crate::error::{coded_over, codes, retry};
-        let server = |code: u16| {
-            anyhow::Error::uncoded(mysql::Error::MySqlError(mysql::error::MySqlError {
-                state: "HY000".to_string(),
-                message: "x".to_string(),
-                code,
-            }))
-        };
-        let shutdown = server(1053);
+        let server = |retry| crate::error::server_said(None, retry, "x");
+        let shutdown = server(retry::TRANSIENT_RECONNECT);
         let transient = coded_over(codes::SOURCE_QUERY_FAILED, "permission denied", &shutdown);
         let mut slot = None;
         doctor::keep_first_transient(&mut slot, &transient);
         assert!(slot.as_ref().is_some_and(|(_, c)| c.is_transient()));
-        let denied = server(1045);
+        let denied = server(retry::PERMANENT);
         let permanent = coded_over(
             codes::SOURCE_QUERY_FAILED,
             "login timeout, connection reset, dns",

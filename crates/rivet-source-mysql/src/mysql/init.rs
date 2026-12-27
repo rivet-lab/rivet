@@ -1,4 +1,5 @@
 use crate::error::codes;
+use crate::mysql::errors::My as _;
 use anyhow::OrCode as _;
 use mysql::prelude::Queryable;
 
@@ -48,16 +49,13 @@ fn connect(url: &str, tls: Option<&crate::config::TlsConfig>) -> Result<mysql::P
 /// Switch the session's default database so the introspection queries (scoped to `DATABASE()`) read `--schema` instead of the URL's database.
 fn use_database(conn: &mut mysql::PooledConn, database: &str) -> Result<()> {
     let escaped = database.replace('`', "``");
-    conn.query_drop(format!("USE `{escaped}`"))
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+    conn.query_drop(format!("USE `{escaped}`")).my()?;
     Ok(())
 }
 
 /// Tables and views in a MySQL database (`information_schema`; `TABLE_SCHEMA` is the database name).
 fn list_tables(conn: &mut mysql::PooledConn, database: &str) -> Result<Vec<String>> {
-    let rows: Vec<String> = conn
-        .exec(LIST_TABLES_SQL, (database,))
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+    let rows: Vec<String> = conn.exec(LIST_TABLES_SQL, (database,)).my()?;
     Ok(rows)
 }
 
@@ -72,15 +70,13 @@ fn table_stats((rows, data, index): (Option<u64>, Option<u64>, Option<u64>)) -> 
 }
 
 fn introspect(conn: &mut mysql::PooledConn, table: &str) -> Result<init::Introspected> {
-    let row_and_size: Option<(Option<u64>, Option<u64>, Option<u64>)> = conn
-        .exec_first(TABLE_STATS_SQL, (table,))
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+    let row_and_size: Option<(Option<u64>, Option<u64>, Option<u64>)> =
+        conn.exec_first(TABLE_STATS_SQL, (table,)).my()?;
     let (row_estimate, total_bytes) = row_and_size.map_or((0, None), table_stats);
 
     #[allow(clippy::type_complexity)]
-    let rows: Vec<(String, String, String, String, Option<u32>, Option<i32>)> = conn
-        .exec(COLUMNS_SQL, (table,))
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+    let rows: Vec<(String, String, String, String, Option<u32>, Option<i32>)> =
+        conn.exec(COLUMNS_SQL, (table,)).my()?;
 
     if rows.is_empty() {
         return Err(init::table_not_found(table));

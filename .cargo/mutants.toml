@@ -4,7 +4,7 @@
 # semantically identical to the original code, so no test can (or should)
 # distinguish them. Every entry carries its reason; adding one without a
 # reason comment is a review defect. Accepted-but-real behaviours (operator
-# UX, log lines) belong in docs/mutants-baseline.txt, not here.
+# UX, log lines) do not belong here.
 
 # `src/fuzz.rs` holds the fuzz-only entry points (behind the `fuzzing` feature).
 # They are exercised by cargo-fuzz (.github/workflows/fuzz.yml), NOT by the
@@ -182,8 +182,7 @@ exclude_re = [
     # battery grew (cli tests spawn the real binary) and nobody re-measured.
     # Its INNER decisions do still survive and are now graded per-diff by
     # cargo-mutants directly, which is the stronger contract than the purity
-    # ceiling that stood in for them; the newly-visible survivors are recorded
-    # in docs/mutants-baseline.txt with this date.
+    # ceiling that stood in for them.
     # execute_resolved_plan (pipeline/job.rs) is THE post-plan execution script
     # both orchestrator entry points route through (arch-roast 2026-08-21): it
     # opens a real source, drives a runner, brackets source-harm, finalizes the
@@ -282,8 +281,7 @@ exclude_re = [
     # battery grew (cli tests spawn the real binary) and nobody re-measured.
     # Its INNER decisions do still survive and are now graded per-diff by
     # cargo-mutants directly, which is the stronger contract than the purity
-    # ceiling that stood in for them; the newly-visible survivors are recorded
-    # in docs/mutants-baseline.txt with this date.
+    # ceiling that stood in for them.
     "replace run_mongo_parallel ->",
     # run_export_job_with_chunk_source: EXCLUSION LIFTED 2026-10-18. The plan-artifact
     # apply orchestration was live-only until #623 gave apply_cmd.rs unit tests that drive
@@ -435,8 +433,7 @@ exclude_re = [
     # battery grew (cli tests spawn the real binary) and nobody re-measured.
     # Its INNER decisions do still survive and are now graded per-diff by
     # cargo-mutants directly, which is the stronger contract than the purity
-    # ceiling that stood in for them; the newly-visible survivors are recorded
-    # in docs/mutants-baseline.txt with this date.
+    # ceiling that stood in for them.
     # `PgChangeStream::fill` / `MysqlChangeStream::fill` are the LIVE-ONLY poll
     # bodies: each opens a replication slot or a binlog dump against a real server,
     # so `--lib --bins` never executes a line of them and the whole-function stub is
@@ -494,7 +491,6 @@ exclude_re = [
     "replace PgChangeStream::learn_current_columns -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     "replace read_column_types -> Result<HashMap<String, ColumnNow>> with ",
     # 2026-12-05 live catalog and slot reads of the PG CDC reader; each stub CAUGHT by a cargo-mutants live run on PG16 over live_suite cells roast_pg_cdc_a_bare_table_name_beside_a_same_named_relation_gets_no_foreign_row, roast_pg_cdc_refuses_a_partitioned_parent_before_acking_the_slot, roast_pg_cdc_empty_transaction_churn_must_not_pin_the_slot, a_slot_another_config_advanced_is_refused_instead_of_losing_its_changes, live_cdc_column_grants_postgres::*.
-    "replace search_path_schema -> Result<Option<String>> with ",
     "replace PgChangeStream::check_configured_tables_are_routable -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     "replace PgChangeStream::advance_slot -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     "replace refuse_a_slot_another_reader_advanced -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",

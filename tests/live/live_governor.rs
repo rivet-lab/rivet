@@ -10,7 +10,7 @@
 //!    background writer hammers the exported table (concurrent INSERTs +
 //!    periodic CHECKPOINT, which is what bumps `pg_stat_bgwriter.checkpoints_req`,
 //!    the governor's PG pressure proxy). A wide payload + small batches make the
-//!    run last long enough — and the governor backing off to `min_parallel`
+//!    run last long enough — and the governor backing off to one worker
 //!    lengthens it further — so the sampler fires repeatedly under rising
 //!    pressure and we observe a real back-off in the run journal / log.
 //! 3. `governor_does_not_deadlock_when_chunks_fail` — regression: a failing chunk
@@ -154,7 +154,6 @@ fn governor_activates_and_run_completes() {
         .mode("chunked")
         .source_line("tuning:")
         .source_line("  adaptive: true")
-        .source_line("  min_parallel: 2")
         .export_line("chunk_column: id")
         .export_line("chunk_size: 100")
         .export_line("parallel: 8");
@@ -186,7 +185,7 @@ fn governor_activates_and_run_completes() {
 /// CHECKPOINT — the CHECKPOINT is what moves `pg_stat_bgwriter.checkpoints_req`
 /// (the PG pressure proxy). The governor samples slower than the checkpoint
 /// cadence, so pressure reads as monotonically rising sample-over-sample and
-/// the governor steps parallelism down toward `min_parallel`. We pre-warm the
+/// the governor steps parallelism down. We pre-warm the
 /// writer before launching the run so even the first sample-pair is rising. We
 /// UPDATE rather than INSERT so the exported id range
 /// `[1, ROWS]` (and thus the round-trip row count) stays deterministic.
@@ -216,7 +215,6 @@ fn governor_backs_off_under_concurrent_write_pressure() {
         .mode("chunked")
         .source_line("tuning:")
         .source_line("  adaptive: true")
-        .source_line("  min_parallel: 2")
         .source_line("  batch_size: 250")
         .source_line("  throttle_ms: 100")
         .export_line("chunk_column: id")
@@ -327,7 +325,6 @@ fn governor_does_not_deadlock_when_chunks_fail() {
         .mode("chunked")
         .source_line("tuning:")
         .source_line("  adaptive: true")
-        .source_line("  min_parallel: 2")
         .export_line("chunk_column: id")
         .export_line("chunk_size: 100")
         .export_line("parallel: 8")
@@ -376,7 +373,6 @@ fn keyset_governor_backs_off_under_concurrent_write_pressure() {
         .mode("chunked")
         .source_line("tuning:")
         .source_line("  adaptive: true")
-        .source_line("  min_parallel: 2")
         .source_line("  batch_size: 250")
         .source_line("  throttle_ms: 100")
         .export_line("chunk_by_key: id")
@@ -600,7 +596,6 @@ fn mysql_governor_ignores_the_exports_own_spill_exhaust() {
         .mode("chunked")
         .source_line("tuning:")
         .source_line("  adaptive: true")
-        .source_line("  min_parallel: 1")
         .source_line("  batch_size: 250")
         .export_line("chunk_column: id")
         .export_line("chunk_size: 1000")
@@ -692,7 +687,6 @@ fn mysql_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
             .mode("chunked")
             .source_line("tuning:")
             .source_line(&format!("  adaptive: {adaptive}"))
-            .source_line("  min_parallel: 1")
             .source_line("  batch_size: 500")
             .export_line("chunk_by_key: id")
             .export_line("chunk_size: 10000")
@@ -755,7 +749,6 @@ fn pg_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
             .mode("chunked")
             .source_line("tuning:")
             .source_line(&format!("  adaptive: {adaptive}"))
-            .source_line("  min_parallel: 1")
             .source_line("  batch_size: 500")
             .export_line("chunk_column: id")
             .export_line("chunk_size: 5000")
@@ -823,14 +816,13 @@ fn mssql_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
     wait_for_quiet_mssql_governor_log();
     // Declared once and rendered INTO the config, so the assertion below cannot
     // drift from the run it grades — the hand-typed-dimension trap, in miniature.
-    const MIN_PARALLEL: usize = 1;
+    const FLOOR: usize = 1;
     const CEILING: usize = 4;
     let run = |adaptive: bool| -> (f64, String) {
         let rig = Rig::mssql_governor_batch(table.name())
             .mode("chunked")
             .source_line("tuning:")
             .source_line(&format!("  adaptive: {adaptive}"))
-            .source_line(&format!("  min_parallel: {MIN_PARALLEL}"))
             .source_line("  batch_size: 500")
             .export_line("chunk_column: id")
             .export_line("chunk_size: 5000")
@@ -903,10 +895,10 @@ fn mssql_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
          real pressure and was RIGHT. Something is still writing to :1435.\n{by_db}\n{stderr_on}"
     );
     assert!(
-        !shed_never_recovered(&levels, MIN_PARALLEL, CEILING),
+        !shed_never_recovered(&levels, FLOOR, CEILING),
         "idle source (+{flush_waits} log flush waits, genuinely quiet): the MSSQL governor \
          shed {sheds} time(s) against {recoveries} recovery/ies, reaching parallelism {lowest} \
-         (ceiling {CEILING}, floor {MIN_PARALLEL}) — a shed that does not come back is #229, \
+         (ceiling {CEILING}, floor {FLOOR}) — a shed that does not come back is #229, \
          the regression this governor was rewritten for. One transient dip is the documented \
          steady state and is allowed; this is not one.\nstderr:\n{stderr_on}"
     );
@@ -1247,7 +1239,6 @@ fn mysql_governor_backs_off_under_real_redo_pressure() {
         .mode("chunked")
         .source_line("tuning:")
         .source_line("  adaptive: true")
-        .source_line("  min_parallel: 2")
         .source_line("  batch_size: 250")
         .source_line("  throttle_ms: 100")
         .export_line("chunk_column: id")
@@ -1566,7 +1557,6 @@ fn mssql_governor_backs_off_under_real_log_flush_pressure() {
         .mode("chunked")
         .source_line("tuning:")
         .source_line("  adaptive: true")
-        .source_line("  min_parallel: 2")
         .source_line("  batch_size: 250")
         .source_line("  throttle_ms: 100")
         .export_line("chunk_column: id")
@@ -1670,7 +1660,6 @@ fn checkpoint_governor_backs_off_under_concurrent_write_pressure() {
         .mode("chunked")
         .source_line("tuning:")
         .source_line("  adaptive: true")
-        .source_line("  min_parallel: 2")
         .source_line("  batch_size: 250")
         .source_line("  throttle_ms: 100")
         .export_line("chunk_column: id")
@@ -1765,7 +1754,7 @@ fn pool_of_governed_exports_on_an_idle_source_delivers_all_and_never_walks_down(
     let _quiet = quiet_window_guard();
 
     const ROWS: i64 = 20_000;
-    const MIN_PARALLEL: usize = 1;
+    const FLOOR: usize = 1;
     const CEILING: usize = 4;
     let table = seed_pg_wide_table(ROWS, 512);
     let sibling_q = format!("SELECT id FROM {} WHERE id <= 500", table.name());
@@ -1774,7 +1763,6 @@ fn pool_of_governed_exports_on_an_idle_source_delivers_all_and_never_walks_down(
         .mode("chunked")
         .source_line("tuning:")
         .source_line("  adaptive: true")
-        .source_line(&format!("  min_parallel: {MIN_PARALLEL}"))
         .export_line("chunk_column: id")
         .export_line("chunk_size: 1000")
         .export_line(&format!("parallel: {CEILING}"))
@@ -1806,7 +1794,7 @@ fn pool_of_governed_exports_on_an_idle_source_delivers_all_and_never_walks_down(
     // recoveries — a descent that never recovers, or a floor touch, fails.
     let levels = governor_transitions(&stderr);
     assert!(
-        !shed_never_recovered(&levels, MIN_PARALLEL, CEILING),
+        !shed_never_recovered(&levels, FLOOR, CEILING),
         "idle source under --pool: a shed that does not come back is #229 — the exact \
          field-incident combination (pool + adaptive). transitions: {levels:?}\nstderr:\n{stderr}"
     );

@@ -3,6 +3,7 @@
 use crate::config::{ExportConfig, ExportMode};
 use crate::error::Result;
 use crate::error::codes;
+use crate::mysql::errors::MYSQL;
 use crate::source::preflight::{
     ExportProbe, PreflightSchemaError, ProbeFacts, ProbedSource, Reading, auto_pk_probe_target,
     incremental_key_expr, index_probe_target, preflight_base_table, preflight_range_col_resolved,
@@ -41,7 +42,7 @@ fn fetch_max_connections_mysql(conn: &mut mysql::PooledConn) -> Option<u32> {
 
 /// A missing table (ER_NO_SUCH_TABLE, 1146) as the shared `RIVET_SOURCE_TABLE_NOT_FOUND`.
 fn mysql_schema_error(e: mysql::Error, export: &ExportConfig) -> Option<anyhow::Error> {
-    let cause = anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e);
+    let cause = anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e);
     if crate::source::names_a_missing_relation(&cause) {
         return Some(crate::source::code_a_missing_relation(
             cause,

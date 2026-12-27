@@ -38,7 +38,7 @@ against the gate's limit of 1.25).
 
 Fixed 100,000-row groups level `full` off the same way (PostgreSQL 42 / 42,
 MySQL 76 / 75 / 79 from 1 million rows on). On this narrow table the batch caps
-(`batch_size_memory_mb`, `max_batch_memory_mb`, `memory_threshold_mb`) changed
+(`batch_size_memory_mb`) changed
 nothing: one batch is 3 MB. MongoDB `mode: full` still grew from 1 million to
 5 million rows under every setting tried; the cause is not known.
 

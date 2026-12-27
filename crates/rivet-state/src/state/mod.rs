@@ -1,3 +1,4 @@
+use crate::config::dial::postgres::POSTGRES;
 use crate::error::codes;
 use anyhow::OrCode as _;
 use rusqlite::Connection;
@@ -165,7 +166,12 @@ pub(super) fn pg_detail(e: &dyn std::error::Error) -> String {
 /// `RIVET_STATE_BACKEND_FAILED` for the PostgreSQL state statement `what`, over the server's own verdict.
 pub(super) fn pg_failed(what: &str, e: &postgres::Error) -> anyhow::Error {
     let message = format!("{what}: {}", pg_detail(e));
-    crate::error::coded_from(crate::error::codes::STATE_BACKEND_FAILED, message, e)
+    crate::error::coded_from(
+        crate::error::codes::STATE_BACKEND_FAILED,
+        &POSTGRES,
+        message,
+        e,
+    )
 }
 
 pub(crate) const SQLITE_BUSY_TIMEOUT_MS: i64 = 10_000;
@@ -174,6 +180,7 @@ pub(crate) fn open_connection(db_path: &std::path::Path) -> Result<Connection> {
     let conn = Connection::open(db_path).map_err(|e| {
         crate::error::coded_driver(
             crate::error::codes::STATE_NOT_WRITABLE,
+            &crate::error::NO_DRIVER,
             &if state_dir_exists(db_path) {
                 format!("state: cannot open {}", db_path.display())
             } else {
@@ -811,8 +818,16 @@ mod tests {
             std::io::ErrorKind::ConnectionRefused,
         ] {
             let failed = std::io::Error::new(kind, lookup);
-            let cause = rivet_core::facade::unreachable::cause_by_wire(url, &failed);
-            let source = source_failed(url, cause, crate::error::Said::by(&failed));
+            let cause = rivet_core::facade::unreachable::cause_by_wire(
+                &crate::error::NO_DRIVER,
+                url,
+                &failed,
+            );
+            let source = source_failed(
+                url,
+                cause,
+                crate::error::Said::by(&crate::error::NO_DRIVER, &failed),
+            );
             let state = state_connect_failed(url, &source);
             assert_eq!(crate::error::classify_exit(&source), 2, "{kind:?}");
             assert_eq!(crate::error::classify_exit(&state), 2, "{kind:?}");

@@ -11,6 +11,7 @@ use crate::mysql::cdc::{
     is_schema_change_copy, look_id, significant, table_name_at, word_is,
 };
 use crate::mysql::cell_fix::parse_enum_labels;
+use crate::mysql::errors::My as _;
 use crate::mysql::folded_name::{Spelling, lossless_text};
 use crate::mysql::harmless_ddl::specs;
 use crate::mysql::statement::{SqlMode, Tok};
@@ -44,7 +45,7 @@ fn marks_now(conn: &mut mysql::Conn, table: TableName<'_>) -> Result<Vec<(Column
               ORDER BY c.ORDINAL_POSITION",
             (schema, name),
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .my()?;
     let mark = |(column, definition, altered, over): (_, _, Option<String>, Option<bool>)| {
         let mark = ColumnMark {
             column,
