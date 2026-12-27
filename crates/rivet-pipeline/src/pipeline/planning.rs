@@ -132,10 +132,7 @@ pub(crate) fn admit_columns(
                 export.table.as_deref(),
                 export.query.as_deref(),
             );
-            return match crate::error::named_code(&e) {
-                Some(_) => Err(e),
-                None => Ok(()),
-            };
+            return refuse_unless_the_source_was_away(e);
         }
     };
     settle_columns_are_temporal(plan, Some(&mappings))?;
@@ -149,6 +146,15 @@ pub(crate) fn admit_columns(
         schema_drift::refuse_open_drift(state, plan, open, &mut RunSummary::default())?;
     }
     refuse_unreadable_statement(src, plan, &names)
+}
+
+/// `err` of a column probe as the refusal the read itself ends with; one the run would retry is left to the run.
+fn refuse_unless_the_source_was_away(err: anyhow::Error) -> Result<()> {
+    let away = crate::error::named_code(&err).is_none() && crate::error::retry::is_transient(&err);
+    if seeded!("check-skips-the-refused-query", true, away) {
+        return Ok(());
+    }
+    Err(crate::source::code_read_failure(err))
 }
 
 /// The refusal the source gives the statement a `time_window` or incremental run of `plan` over `columns` sends, asked without reading a row.
@@ -780,6 +786,21 @@ mod tests {
             admit(&["id", "_rivet_row_hash"], id(), "id"),
             Some("RIVET_CONFIG_META_COLUMN_COLLISION")
         );
+    }
+
+    /// A statement the source refuses is refused ahead of the run by the run's code; a read it would retry is left to the run.
+    #[test]
+    fn a_refused_statement_is_refused_and_an_absent_source_is_left_to_the_run() {
+        let refused = refuse_unless_the_source_was_away(anyhow::Error::msg("syntax error"));
+        assert_eq!(code_of(refused), Some("RIVET_SOURCE_QUERY_FAILED"));
+        let named =
+            crate::error::coded(crate::error::codes::SOURCE_TABLE_NOT_FOUND, "no such table");
+        assert_eq!(
+            code_of(refuse_unless_the_source_was_away(named)),
+            Some("RIVET_SOURCE_TABLE_NOT_FOUND")
+        );
+        let away = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        refuse_unless_the_source_was_away(anyhow::Error::uncoded(away)).unwrap();
     }
 
     /// The statement of a `time_window` export is described at the source, and a full one is not.

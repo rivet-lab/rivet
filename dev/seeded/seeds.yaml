@@ -9553,6 +9553,27 @@ seeds:
       mongo:
         na: "a document store has no chunk column and no time window"
 
+  - name: check-skips-the-refused-query
+    class: "`doctor` says good and `plan` names another code over a `query:` the source refuses, which `check` and `run` stop with"
+    history: "2026-12-27 - the live suite compared with the commands before each refused run: PostgreSQL and MySQL, a misspelled statement and an unknown column"
+    scope: source
+    switch: check-skips-the-refused-query
+    engines:
+      postgres:
+        cells:
+          - a_missing_column_exits_by_its_code_whatever_its_name_holds_postgres
+      mysql:
+        cells:
+          - a_missing_column_exits_by_its_code_whatever_its_name_holds_mysql
+      mssql:
+        cells:
+          - a_missing_column_exits_by_its_code_whatever_its_name_holds_mssql
+      oracle:
+        cells:
+          - a_missing_column_exits_by_its_code_whatever_its_name_holds_oracle
+      mongo:
+        na: "a document store takes no `query:`; its own refusal names the setting"
+
   - name: check-skips-the-stream-columns
     class: "`check` and `doctor` say good over a change stream whose files cannot hold the columns rivet adds"
     history: "2026-12-25 - the search for one decision written twice, run with the binary of main 00fad88: a missing `row_hash` column and a source column `__op`"
