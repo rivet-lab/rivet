@@ -114,30 +114,31 @@ pub(super) fn at_once(exports: &[&ExportConfig]) -> usize {
 #[derive(Default)]
 struct Failed {
     /// The reason of each export whose child failed.
-    reasons: BTreeMap<String, String>,
+    wait_failures: BTreeMap<String, String>,
     exit_codes: Vec<i32>,
 }
 
 impl Failed {
     /// Take the end of one child and close its card.
     fn settle(&mut self, cards: &mpsc::Sender<UiMessage>, (name, status): Ended) {
-        let why = match status {
+        let msg = match status {
             Ok(status) if status.success() => None,
             Ok(status) => {
                 self.exit_codes.extend(status.code());
                 let code = status
                     .code()
-                    .map_or_else(|| "signal".to_string(), |c| c.to_string());
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "signal".to_string());
                 Some(format!("exited with status {code}"))
             }
             Err(e) => Some(format!("wait failed: {e:#}")),
         };
-        let Some(why) = why else {
+        let Some(msg) = msg else {
             closed(cards, name, ChildWaitStatus::Success);
             return;
         };
-        self.reasons.insert(name.clone(), why.clone());
-        closed(cards, name, ChildWaitStatus::Failed(why));
+        self.wait_failures.insert(name.clone(), msg.clone());
+        closed(cards, name, ChildWaitStatus::Failed(msg));
     }
 }
 
@@ -384,16 +385,16 @@ pub(super) fn run_exports_as_child_processes(
 
     let failures: Vec<String> = exports
         .iter()
-        .filter_map(|e| Some((&e.name, failed.reasons.get(&e.name)?)))
-        .map(|(name, why)| format!("export '{name}' {why}"))
+        .filter_map(|e| Some((&e.name, failed.wait_failures.get(&e.name)?)))
+        .map(|(name, msg)| format!("export '{name}' {msg}"))
         .chain(
             spawn_failures
                 .iter()
-                .map(|(name, why)| format!("export '{name}': {why}")),
+                .map(|(name, msg)| format!("export '{name}': {msg}")),
         )
         .collect();
     let mut all_failures = spawn_failures;
-    all_failures.extend(failed.reasons);
+    all_failures.extend(failed.wait_failures);
 
     let any_success = exports.iter().any(|e| !all_failures.contains_key(&e.name));
     let failed_msgs: Vec<(String, String)> = all_failures
@@ -766,7 +767,7 @@ mod children_tests {
         failed.settle(&tx, ("d".into(), Err(std::io::Error::other("gone"))));
         drop(tx);
         let reasons: Vec<_> = failed
-            .reasons
+            .wait_failures
             .iter()
             .map(|(n, w)| format!("{n} {w}"))
             .collect();

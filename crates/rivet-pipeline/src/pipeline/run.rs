@@ -692,13 +692,7 @@ pub(crate) fn run_waves(
                 log::warn!("{line}");
                 degenerate_parallel_warned = true;
             }
-            peak_concurrency = peak_concurrency.max(
-                batches
-                    .iter()
-                    .map(|b| parallel_children::at_once(b))
-                    .max()
-                    .unwrap_or(0),
-            );
+            peak_concurrency = peak_concurrency.max(peak_of(&batches));
             export_modes.extend(wave_batch_modes(&batches));
             let wave_name_floor = pending
                 .iter()
@@ -921,6 +915,12 @@ fn cost_gate_batches<'a>(pending: &[&'a ExportConfig]) -> Vec<Vec<&'a ExportConf
         batches.push(safe);
     }
     batches
+}
+
+/// The most exports of one of `batches` that run at once.
+fn peak_of(batches: &[Vec<&ExportConfig>]) -> usize {
+    let held = batches.iter().map(|b| parallel_children::at_once(b));
+    held.max().unwrap_or(0)
 }
 
 /// Each export's OWN concurrency label, derived from the batch it ran in.
@@ -2103,7 +2103,8 @@ mod pool_harm_tests {
             "the cost gate emits one single-child batch per heavy export plus \
              one concurrent batch for the parallel_safe ones"
         );
-        let peak = batches.iter().map(Vec::len).max().unwrap();
+        let peak = peak_of(&batches);
+        assert_eq!((peak, peak_of(&[])), (3, 0));
         assert_eq!(wave_mode_label(peak), "wave-parallel-processes");
 
         let modes: std::collections::HashMap<String, &'static str> =
