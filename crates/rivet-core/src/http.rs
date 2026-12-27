@@ -58,12 +58,14 @@ pub fn test_client() -> reqwest::blocking::Client {
 mod tests {
     use super::*;
 
-    /// The process has a crypto provider afterwards, also when it is asked twice.
+    /// Ring is the crypto of the process afterwards, also when it is asked twice.
     #[test]
     fn the_process_gets_its_crypto_provider() {
         install_crypto_provider();
         install_crypto_provider();
-        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+        let keys = rustls::crypto::CryptoProvider::get_default()
+            .map(|installed| format!("{:?}", installed.key_provider));
+        assert_eq!(keys.as_deref(), Some("Ring"));
     }
 
     /// Every compiled-in root loads and a caller's certificates come on top of them.

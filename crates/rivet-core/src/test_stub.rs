@@ -271,6 +271,39 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
+    /// A log that prints every record to stderr.
+    struct Printed;
+
+    impl log::Log for Printed {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, r: &log::Record) {
+            crate::eprintln!("{} {}", r.level(), r.args());
+        }
+        fn flush(&self) {}
+    }
+
+    /// A failure is told in the debug log with its cause, and a success says nothing.
+    #[test]
+    fn a_step_gone_without_is_told_in_the_debug_log() {
+        let told = stderr_of(
+            "test_stub::tests::a_step_gone_without_is_told_in_the_debug_log",
+            || {
+                log::set_logger(&Printed).expect("this process has no log yet");
+                log::set_max_level(log::LevelFilter::Debug);
+                crate::lenient::best_effort("removing a file", Ok::<_, String>(1));
+                crate::lenient::best_effort("closing a session", Err::<(), _>("no answer"));
+            },
+        );
+        if let Some(told) = told {
+            assert_eq!(
+                told,
+                "DEBUG closing a session failed, going on without it: no answer\n"
+            );
+        }
+    }
+
     /// A stub bound by a thread that has ended serves no more: its accept loop returns and its port refuses.
     #[test]
     fn a_stub_ends_with_the_thread_that_bound_it() {
