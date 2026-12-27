@@ -959,7 +959,7 @@ fn listed_collections(session: &MongoSession) -> Result<Option<Vec<String>>> {
             Ok(Some(names))
         }
         Err(e) if is_unauthorized(&e) => Ok(None),
-        Err(e) => Err(anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)),
+        failed => failed.map(Some).mongo(),
     }
 }
 
