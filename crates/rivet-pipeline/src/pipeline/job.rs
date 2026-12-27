@@ -5245,7 +5245,7 @@ mod harm_bracket_tests {
     use crate::source::cdc::ReadableColumns;
     use crate::source::cdc::{CdcConfig, ChangeStream, DrainMode, PeekBound};
     use crate::source::engine_interface::{
-        CdcAnchor, ColumnGrants, EngineInterface, Engines, ReadsNothing,
+        CdcAnchor, ColumnGrants, EngineInterface, Engines, ReadsNothing, UnresolvedCapture,
     };
     use crate::source::preflight::{ExportProbe, ProbedSource};
     use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
@@ -5439,7 +5439,7 @@ mod harm_bracket_tests {
             url: &str,
             tls: Option<&TlsConfig>,
             capture_instance: &str,
-        ) -> Option<crate::error::Result<Option<String>>> {
+        ) -> Option<std::result::Result<String, UnresolvedCapture>> {
             NOTHING.capture_instance_relation(url, tls, capture_instance)
         }
     }

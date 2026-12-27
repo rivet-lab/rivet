@@ -4,7 +4,7 @@ pub mod destination {
     pub use crate::destination::{
         Destination, DestinationCapabilities, ObjectMeta, WriteCommitProtocol, WriteOutcome,
         add_transient_retries, create_destination, create_destination_for_probe, dest_for_table,
-        log_capabilities, transient_retries_summary, transient_retries_total,
+        log_capabilities, transient_retries_summary, transient_retries_total, trim_probe_error,
     };
     pub mod gcs {
         pub use crate::destination::gcs::GcsStore;

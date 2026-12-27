@@ -4,7 +4,7 @@ use crate::config::{Config, ExportConfig, ExportMode, SourceType};
 use crate::error::Result;
 use crate::source;
 use crate::source::catalog::primary_key_of;
-use crate::source::engine_interface::EngineInterface;
+use crate::source::engine_interface::{EngineInterface, UnresolvedCapture};
 use crate::types::ColumnOverrides;
 use crate::types::narrowing::downgrade_narrowing_overrides;
 
@@ -210,16 +210,6 @@ pub enum OnUnresolvedCapture {
     Fail,
 }
 
-/// Why a capture instance did not resolve — the input to WHICH repair to name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Unresolved {
-    Resolved,
-    /// The catalog was readable and holds no row for this instance.
-    NoRow,
-    /// The catalog itself could not be read.
-    Unreadable,
-}
-
 /// Can the configured `table:` name its relation WITHOUT the catalog?
 fn degrade_is_unambiguous(configured: Option<&str>) -> bool {
     configured.is_some_and(|t| t.contains('.'))
@@ -240,7 +230,7 @@ pub struct ReportUnit {
     pub relation: Option<String>,
 }
 
-/// The export's resolver units, a SQL Server capture instance resolved to the relation it captures.
+/// The export's resolver units, a capture instance resolved to the relation it captures.
 pub fn resolved_units(
     reach: SourceReach<'_>,
     config: &Config,
@@ -264,39 +254,23 @@ pub fn resolved_units(
         && let Some(resolved) =
             engines(config.source.source_type).capture_instance_relation(url, tls, ci)
     {
-        let resolved_kind = match &resolved {
-            Ok(Some(_)) => Unresolved::Resolved,
-            Ok(None) => Unresolved::NoRow,
-            Err(_) => Unresolved::Unreadable,
-        };
-        let why = match resolved {
-            Ok(Some(relation)) => {
+        let engine = config.source.source_type.key_name();
+        let unresolved = match resolved {
+            Ok(relation) => {
                 for unit in units.iter_mut().filter(|u| u.table.is_none()) {
                     unit.query = crate::sql::TableName::written(&relation).select_all();
                     unit.relation = Some(relation.clone());
                 }
                 None
             }
-            Ok(None) => Some(format!(
-                "capture instance '{ci}' is not in cdc.change_tables (CDC not enabled \
-                 yet, disabled since, or a typo)"
-            )),
-            Err(e) => Some(format!(
-                "could not read cdc.change_tables for '{ci}': {e:#}"
-            )),
+            Err(unresolved) => Some(unresolved),
         };
-        if let Some(why) = why {
+        if let Some(UnresolvedCapture { why, remedy }) = unresolved {
             let configured = export.table.as_deref();
             if unresolved_capture_is_fatal(on_unresolved, configured) {
-                let remedy = if matches!(resolved_kind, Unresolved::NoRow) {
-                    "Enable capture on the table (`sys.sp_cdc_enable_table`) or \
-                         correct `capture_instance:`"
-                } else {
-                    "Restore this login's SELECT on the cdc schema"
-                };
                 crate::rivet_bail!(
                     crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED,
-                    "mssql: {why}, and `table: {}` is a BARE name — which relation it \
+                    "{engine}: {why}, and `table: {}` is a BARE name — which relation it \
                          means depends on the connection's default schema, so rivet cannot \
                          say what these artifacts hold. The warehouse schema is planned \
                          from this report, so guessing would create the load table with \
@@ -311,7 +285,7 @@ pub fn resolved_units(
             }
             log::warn!(
                 target: "rivet::preflight::type_report",
-                "mssql: {why} — typing `{}` as the connection resolves it. {}",
+                "{engine}: {why} — typing `{}` as the connection resolves it. {}",
                 configured.unwrap_or("the export"),
                 if degrade_is_unambiguous(configured) {
                     "The name is schema-qualified, so it means one relation on any \

@@ -6,6 +6,7 @@ use std::path::Path;
 use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::mssql::cdc;
+use crate::mssql::cdc::MSSQL_CDC_HINT;
 use crate::mssql::column_grants;
 use crate::mssql::init;
 use crate::mssql::preflight;
@@ -13,12 +14,12 @@ use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
-    CdcConfig, ChangeStream, DrainMode, MSSQL_CDC_HINT, PeekBound, Position,
-    ensure_checkpoint_anchor, resumes_from, spill_dir_for, with_setup_hint,
+    CdcConfig, ChangeStream, DrainMode, PeekBound, Position, ensure_checkpoint_anchor,
+    resumes_from, spill_dir_for, with_setup_hint,
 };
 use crate::source::engine_interface::{
     CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes,
-    no_key_ranges,
+    UnresolvedCapture, no_key_ranges,
 };
 use crate::source::preflight::{ExportProbe, ProbedSource};
 
@@ -233,11 +234,11 @@ impl EngineInterface for MssqlEngine {
         url: &str,
         tls: Option<&TlsConfig>,
         capture_instance: &str,
-    ) -> Option<Result<Option<String>>> {
-        Some(
-            cdc::source_object_of_capture_instance(url, capture_instance, tls)
-                .map(|object| object.map(|(schema, table)| format!("{schema}.{table}"))),
-        )
+    ) -> Option<std::result::Result<String, UnresolvedCapture>> {
+        Some(cdc::emitted_relation(
+            capture_instance,
+            cdc::source_object_of_capture_instance(url, capture_instance, tls),
+        ))
     }
 }
 

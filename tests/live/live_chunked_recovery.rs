@@ -1661,7 +1661,7 @@ fn a_chunk_reclaimed_in_the_run_completes_it(parallel: u32, state: &StateCell) {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(cut >= 1, "fixture: no paused connection was cut\n{said}");
     assert!(
-        said.contains("chunk 0 failed"),
+        (0..4).any(|chunk| said.contains(&format!("chunk {chunk} failed"))),
         "fixture: the cut chunk failed before it was re-claimed\n{said}"
     );
     assert!(

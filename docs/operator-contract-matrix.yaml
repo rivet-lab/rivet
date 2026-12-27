@@ -781,8 +781,8 @@ scenarios:
     mongo: { test: an_override_key_in_another_case_is_refused_by_every_command_mongo }
 
   - id: stream_place_is_one_verdict
-    what: "2026-12-25 finding: a change stream over a state database it cannot write, or over a prefix that holds a batch manifest: `check` and `doctor` said good and `run` refused; all three now give one refusal"
-    code: [RIVET_STATE_NOT_WRITABLE, RIVET_DEST_PREFIX_MODE_MISMATCH]
+    what: "2026-12-25 finding: a change stream over a state database it cannot write or over a prefix that holds a batch manifest, and a stream or an export into a bucket that does not exist: `check` said good and `run` refused; every command now gives one refusal, and a store that refuses the credentials is a warning of `check`"
+    code: [RIVET_STATE_NOT_WRITABLE, RIVET_DEST_PREFIX_MODE_MISMATCH, RIVET_DEST_CONTAINER_NOT_FOUND]
     needs: [mode_cdc]
     postgres: { test: a_stream_with_no_place_to_store_is_refused_by_every_command_postgres }
     mysql: { test: a_stream_with_no_place_to_store_is_refused_by_every_command_mysql }

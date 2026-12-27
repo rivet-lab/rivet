@@ -183,8 +183,6 @@ pub mod skip_log {
     pub use crate::skip_log::skip_live;
 }
 pub mod sql {
-    #[cfg(feature = "oracle")]
-    pub use crate::sql::oracle_range_int_pred;
     pub use crate::sql::{
         FoundRelation, NamePart, TableName, aggregate_sql, alias, answers_of, bare_column_source,
         bind_marker, bounded_count_sql, count_expr, derived, first_relation, first_rows,
@@ -225,7 +223,7 @@ pub mod test_fail {
 }
 #[cfg(any(test, feature = "testkit"))]
 pub mod test_stub {
-    pub use crate::test_stub::{Listener, bind, socket_failed};
+    pub use crate::test_stub::{CLOSED_PORT, Listener, bind, socket_failed};
     pub mod http {
         pub use crate::test_stub::http::{
             SECRET_ECHO, Seen, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
