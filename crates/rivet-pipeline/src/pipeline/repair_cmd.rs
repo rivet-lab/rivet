@@ -7,6 +7,7 @@ use crate::pipeline::finalize;
 use crate::pipeline::incarnation;
 use crate::pipeline::manifest_writer;
 use crate::pipeline::planning;
+use crate::scalar::to_u32;
 use anyhow::OrCode as _;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -432,8 +433,7 @@ fn record_repair_parts_in_manifest(
     }
 
     manifest.row_count = manifest.committed_rows().map_err(unusable)?;
-    #[expect(clippy::as_conversions)]
-    let part_count = manifest.committed_part_count() as u32;
+    let part_count = to_u32(manifest.committed_part_count());
     manifest.part_count = part_count;
     manifest.finished_at = chrono::Utc::now().to_rfc3339();
     fold_repair_checksums(

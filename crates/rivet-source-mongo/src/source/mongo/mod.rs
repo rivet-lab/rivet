@@ -1,6 +1,7 @@
 //! **Layer: Execution** — MongoDB source engine (document store).
 
 use crate::error::codes;
+use crate::scalar::to_i64;
 use crate::source::mongo::errors::{MONGO, Mongo as _};
 use anyhow::OrCode as _;
 use std::sync::Arc;
@@ -519,10 +520,9 @@ impl MongoSource {
             .database(self.session.db())
             .collection::<Document>(collection);
         let ids: Vec<Bson> = self.session.block_on(async move {
-            #[expect(clippy::as_conversions)]
             let mut cursor = coll
                 .aggregate(vec![
-                    doc! { "$sample": { "size": sample_size as i64 } },
+                    doc! { "$sample": { "size": to_i64(sample_size) } },
                     doc! { "$sort": { "_id": 1 } },
                     doc! { "$project": { "_id": 1 } },
                 ])
@@ -1010,9 +1010,8 @@ impl Source for MongoSource {
                 }
             };
             let mut find = coll.find(filter);
-            #[expect(clippy::as_conversions)]
             if let Some(page) = page_limit {
-                find = find.sort(doc! { "_id": order }).limit(page as i64);
+                find = find.sort(doc! { "_id": order }).limit(to_i64(page));
             }
             if no_cursor_timeout {
                 find = find.no_cursor_timeout(true);

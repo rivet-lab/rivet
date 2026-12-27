@@ -1,6 +1,7 @@
 //! Build a [`ResolvedRunPlan`](super::contract::ResolvedRunPlan) from config and CLI flags.
 
 use crate::config::capability::EngineCapabilities as _;
+use crate::scalar::{count_usize, to_i64};
 use crate::sql::TableName;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -50,14 +51,13 @@ fn rollover_of(
 ) -> Option<crate::plan::rollover::PartitionRollover> {
     #[expect(clippy::wildcard_enum_match_arm)]
     match spec.form {
-        #[expect(clippy::as_conversions)]
         crate::config::load::PartitionForm::Column {
             column,
             granularity,
         } => Some(crate::plan::rollover::PartitionRollover {
             column,
             granularity,
-            cap: crate::plan::rollover::MAX_PARTITIONS_PER_JOB as usize,
+            cap: count_usize(crate::plan::rollover::MAX_PARTITIONS_PER_JOB),
         }),
         _ => None,
     }
@@ -578,11 +578,10 @@ fn confirm_one_chunk_estimate(
 ) -> Result<()> {
     let ceiling = chunk_rows_ceiling(export);
     let estimate = introspection.row_estimate;
-    #[expect(clippy::as_conversions)]
     if export.chunk_by_key.is_some()
         || explicit_chunk_shape(export)
         || estimate <= 0
-        || estimate as usize > ceiling
+        || count_usize(estimate) > ceiling
         || seeded!("chunked-stale-estimate-trusted", true, false)
     {
         return Ok(());
@@ -935,11 +934,8 @@ fn chunked_strategy_from_introspection(
             );
             512
         });
-        #[expect(clippy::as_conversions)]
-        let computed = (mb as i64 * 1024 * 1024 / row_bytes).max(1);
-        #[expect(clippy::as_conversions)]
-        let clamped =
-            computed.clamp(MEMORY_CHUNK_MIN_ROWS as i64, MEMORY_CHUNK_MAX_ROWS as i64) as usize;
+        let computed = to_i64(i128::from(mb) * 1024 * 1024 / i128::from(row_bytes)).max(1);
+        let clamped = count_usize(computed).clamp(MEMORY_CHUNK_MIN_ROWS, MEMORY_CHUNK_MAX_ROWS);
         log::info!(target: "rivet::plan::build",
             "export '{}': chunk_size_memory_mb={} MB ÷ {} B/row ≈ {} rows (clamped to {})",
             export.name,
@@ -1021,10 +1017,9 @@ fn chunked_strategy_from_introspection(
         ));
     }
 
-    #[expect(clippy::as_conversions)]
     let fits_one_chunk = !explicit_chunk_shape(export)
         && introspection.row_estimate > 0
-        && (introspection.row_estimate as usize) <= chunk_size;
+        && count_usize(introspection.row_estimate) <= chunk_size;
     if seeded!("chunked-shape-validated-only-past-one-chunk", true, false) && fits_one_chunk {
         let stands_for = implicit_key(source_type, export, introspection).map(|k| k.mode());
         return Ok((ExtractionStrategy::Snapshot, stands_for));

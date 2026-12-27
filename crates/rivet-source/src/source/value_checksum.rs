@@ -1,5 +1,6 @@
 //! Always-on value checksum — a cheap, order-independent per-column `xxh3`, cross-checked at two stages.
 
+use crate::scalar::to_u32;
 use std::borrow::Cow;
 
 use arrow::array::types::{
@@ -93,8 +94,7 @@ pub(crate) fn encode_list_cell(elems: &[ListElem]) -> Vec<u8> {
     let mut out = Vec::with_capacity(elems.len() * 8);
     let mut put = |tag: u8, bytes: &[u8]| {
         out.push(tag);
-        #[expect(clippy::as_conversions)]
-        out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&to_u32(bytes.len()).to_le_bytes());
         out.extend_from_slice(bytes);
     };
     for e in elems {

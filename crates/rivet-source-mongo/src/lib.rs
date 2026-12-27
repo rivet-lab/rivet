@@ -41,6 +41,7 @@ mod source {
 pub(crate) use rivet_config::facade::config;
 pub(crate) use rivet_config::facade::tuning;
 pub(crate) use rivet_core::facade::error;
+pub(crate) use rivet_core::facade::scalar;
 #[cfg(feature = "seeded")]
 pub(crate) use rivet_core::facade::seeded;
 pub(crate) use rivet_core::facade::sql;

@@ -291,9 +291,14 @@ impl CellRefusal {
     }
 }
 
+/// The one flag rule: 0 is false, 1 is true, any other number is no flag.
+pub fn flag_bool(v: i128) -> Option<bool> {
+    (0..=1).contains(&v).then_some(v == 1)
+}
+
 /// The flag a 0 or 1 holds as a boolean, or the refusal by code for any other integer.
 fn flag_value(v: i128) -> Result<bool, FixRefusal> {
-    match crate::source::mysql_wire::flag_bool(v) {
+    match flag_bool(v) {
         _ if seeded!("cdc-bool-cell-any-nonzero-true", v != 0, false) => Ok(true),
         Some(f) => Ok(f),
         None => Err(FixRefusal {

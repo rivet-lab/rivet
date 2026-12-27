@@ -1,6 +1,7 @@
 use crate::error::Result;
 use crate::error::codes;
 use crate::journal::RunJournal;
+use crate::scalar::to_i64;
 use anyhow::OrCode as _;
 
 use crate::state::StateStore;
@@ -42,13 +43,12 @@ impl StateStore {
 
     /// Return the most recent `limit` journal entries for an export, newest first.
     pub fn recent_journals(&self, export_name: &str, limit: usize) -> Result<Vec<RunJournal>> {
-        #[expect(clippy::as_conversions)]
         let jsons = self.query(
             "SELECT journal_json FROM run_journal
              WHERE export_name = ?1
              ORDER BY finished_at DESC
              LIMIT ?2",
-            &[export_name.into(), (limit as i64).into()],
+            &[export_name.into(), to_i64(limit).into()],
             |r| r.text(0),
         )?;
         jsons

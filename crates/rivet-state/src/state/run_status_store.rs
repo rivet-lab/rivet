@@ -1,4 +1,5 @@
 use crate::error::Result;
+use crate::scalar::to_i64;
 
 use std::collections::HashSet;
 
@@ -375,8 +376,7 @@ impl StateStore {
         } else {
             format!("SELECT {COLS} FROM run_status ORDER BY started_at DESC LIMIT ?1")
         };
-        #[expect(clippy::as_conversions)]
-        self.query(&sql, &[(last as i64).into()], |r| RunStatusRow {
+        self.query(&sql, &[to_i64(last).into()], |r| RunStatusRow {
             run_id: r.text(0),
             export_name: r.text(1),
             prefix: r.text(2),

@@ -31,6 +31,7 @@ use crate::error::codes;
 use crate::load::renamed::{HeldColumn, RenameControl};
 use crate::load::target::Warehouse;
 use crate::load::{GcsStore, ObjectKind, TargetLoader, cdc};
+use crate::scalar::to_i64;
 use crate::types::target::TargetColumnSpec;
 use anyhow::{Context as _, OrCode as _, Result};
 use std::sync::OnceLock;
@@ -165,8 +166,7 @@ impl ClickhouseLoader {
             .enumerate()
             .map(|(i, (uri, part))| {
                 let rows = self.insert_one(target, uri, part, repeat, read)?;
-                #[expect(clippy::as_conversions)]
-                crate::test_hook::maybe_panic_at_chunk("clickhouse_after_part", i as i64);
+                crate::test_hook::maybe_panic_at_chunk("clickhouse_after_part", to_i64(i));
                 Ok(rows)
             })
             .sum()

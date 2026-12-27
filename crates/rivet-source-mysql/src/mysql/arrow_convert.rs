@@ -23,7 +23,7 @@ use crate::types::kind::CommonKind;
 use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeFidelity, TypeMapping};
 
 use crate::mysql::wire::{time_outside_day, wkb_hex_of_internal};
-use crate::source::mysql_wire::flag_bool;
+use crate::source::cdc::value::flag_bool;
 use crate::source::{unheld_decimal, value_within_ceiling};
 
 /// The native type name every MySQL spatial column carries: one wire type stands for all six SQL types.
@@ -528,31 +528,28 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
     }
     fn int16(&self, col: usize, row: usize) -> Option<i16> {
         match self.rows.get(row)?.as_ref(col) {
-            #[expect(clippy::as_conversions)]
-            Some(Value::Int(v)) => Some(*v as i16),
-            #[expect(clippy::as_conversions)]
-            Some(Value::UInt(v)) => Some(*v as i16),
-            #[expect(clippy::as_conversions)]
-            Some(Value::Bytes(bv)) => crate::types::decimal::whole_int_text(bv).map(|v| v as i16),
+            Some(Value::Int(v)) => i16::try_from(*v).ok(),
+            Some(Value::UInt(v)) => i16::try_from(*v).ok(),
+            Some(Value::Bytes(bv)) => {
+                crate::types::decimal::whole_int_text(bv).and_then(|v| i16::try_from(v).ok())
+            }
             _ => None,
         }
     }
     fn int32(&self, col: usize, row: usize) -> Option<i32> {
         match self.rows.get(row)?.as_ref(col) {
-            #[expect(clippy::as_conversions)]
-            Some(Value::Int(v)) => Some(*v as i32),
-            #[expect(clippy::as_conversions)]
-            Some(Value::UInt(v)) => Some(*v as i32),
-            #[expect(clippy::as_conversions)]
-            Some(Value::Bytes(bv)) => crate::types::decimal::whole_int_text(bv).map(|v| v as i32),
+            Some(Value::Int(v)) => i32::try_from(*v).ok(),
+            Some(Value::UInt(v)) => i32::try_from(*v).ok(),
+            Some(Value::Bytes(bv)) => {
+                crate::types::decimal::whole_int_text(bv).and_then(|v| i32::try_from(v).ok())
+            }
             _ => None,
         }
     }
     fn int64(&self, col: usize, row: usize) -> Option<i64> {
         match self.rows.get(row)?.as_ref(col) {
             Some(Value::Int(v)) => Some(*v),
-            #[expect(clippy::as_conversions)]
-            Some(Value::UInt(v)) => Some(*v as i64),
+            Some(Value::UInt(v)) => i64::try_from(*v).ok(),
             Some(Value::Bytes(bv)) => int64_from_bytes(bv, self.is_bit(col)).ok().flatten(),
             _ => None,
         }
@@ -560,8 +557,7 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
     fn uint64(&self, col: usize, row: usize) -> Option<u64> {
         match self.rows.get(row)?.as_ref(col) {
             Some(Value::UInt(v)) => Some(*v),
-            #[expect(clippy::as_conversions)]
-            Some(Value::Int(v)) if *v >= 0 => Some(*v as u64),
+            Some(Value::Int(v)) => u64::try_from(*v).ok(),
             Some(Value::Bytes(bv)) if self.is_bit(col) => Some(bit_bytes_to_u64(bv)),
             Some(Value::Bytes(bv)) => {
                 crate::types::decimal::whole_int_text(bv).and_then(|v| u64::try_from(v).ok())
@@ -1722,7 +1718,6 @@ mod roast_mysql_bit_decode_tests {
     use crate::mysql::fake_server::{
         column_definition, handshake_greeting, lenc_bytes, read_packet, write_packet,
     };
-    use crate::source::mysql_wire::zero_date_warning;
     use crate::types::ColumnOverrides;
 
     fn bit16_column_definition() -> Vec<u8> {
@@ -2223,13 +2218,17 @@ mod roast_mysql_bit_decode_tests {
             ("uint", v_uint((1u64 << 63) | 5)),
             ("whole", v_bytes(b"42")),
             ("fraction", v_bytes(b"1.5")),
+            ("small", v_uint(5)),
         ];
         let defs: Vec<Vec<u8>> = cases.iter().map(|(_, (d, _))| d.clone()).collect();
         let row: Vec<Option<Vec<u8>>> = cases.iter().map(|(_, (_, b))| Some(b.clone())).collect();
         let rows = fetch_binary_rows(defs, vec![row]);
         let s = MysqlCellSource::plain(&rows);
-        assert_eq!(s.int16(0, 0), Some(5));
-        assert_eq!(s.int32(0, 0), Some(5));
+        let wide = (s.int16(0, 0), s.int32(0, 0), s.int64(0, 0));
+        assert_eq!(wide, (None, None, None), "a cell that does not fit");
+        let small = (s.int16(3, 0), s.int32(3, 0), s.int64(3, 0));
+        assert_eq!(small, (Some(5), Some(5), Some(5)));
+        assert_eq!(s.uint64(3, 0), Some(5));
         assert_eq!(s.int16(1, 0), Some(42));
         assert_eq!(s.int32(1, 0), Some(42));
         assert_eq!(s.int16(2, 0), None);
@@ -2766,10 +2765,6 @@ mod roast_mysql_bit_decode_tests {
         assert_eq!(
             nulled_dates(&schema, &types, &rows),
             vec![("d".to_string(), 2), ("dt".to_string(), 2)]
-        );
-        assert_eq!(
-            zero_date_warning("d", 2),
-            "column `d`: 2 MySQL zero or partial date value(s) written as NULL"
         );
     }
 
