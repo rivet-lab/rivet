@@ -18,6 +18,7 @@ pub(crate) mod pgoutput_stream;
 pub(crate) mod publication;
 pub(crate) mod retyped;
 pub(crate) mod retyped_text;
+pub(crate) mod server_stats;
 pub(crate) mod slot_move;
 pub(crate) mod slot_retention;
 pub(crate) mod slots;
@@ -379,6 +380,15 @@ pub fn type_mappings_on(
         .iter()
         .map(|col| pg_column_mapping(col, column_overrides, hints.as_ref()))
         .collect()
+}
+
+/// The refusal the server gives a read of `query` when it starts, a missing `SELECT` right above all, which describing the statement does not ask; no row is read.
+fn explain_read(client: &mut Client, query: &str) -> Result<()> {
+    let sql = format!("EXPLAIN SELECT * FROM ({query}) AS _rivet_read_probe");
+    prepare_fresh(client, &sql)
+        .and_then(|probe| client.query(&probe, &[]))
+        .map(|_| ())
+        .or_code(&codes::SOURCE_QUERY_FAILED)
 }
 
 /// Whether `column` of `query` may hold NULL.
@@ -889,10 +899,10 @@ impl Catalog for PostgresSource {
 
     fn refuse_read(
         &mut self,
-        _query: &str,
+        query: &str,
         _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
     ) -> Result<()> {
-        Ok(())
+        self.within_limits(|client| explain_read(client, query))
     }
 
     fn native_column_types(&mut self, _table: TableName<'_>) -> Result<Vec<(String, String)>> {
@@ -1271,6 +1281,32 @@ mod tests {
     };
     use crate::source::Source as _;
     use crate::source::postgres;
+
+    /// A read is refused ahead by the server's own answer to `EXPLAIN` over the wrapped query, and passes when it plans.
+    #[test]
+    fn a_read_the_server_refuses_to_start_is_refused_by_explain() {
+        let ask = |answer| {
+            let (url, queries) = answering_server(answer);
+            let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+            let out = postgres::explain_read(&mut client, "SELECT id FROM orders");
+            drop(client);
+            (out, sent(queries))
+        };
+        let (denied, saw) = ask(Answer::Error("42501"));
+        assert_eq!(
+            crate::error::error_code(&denied.unwrap_err()),
+            Some("RIVET_SOURCE_QUERY_FAILED")
+        );
+        assert_eq!(saw.len(), 1, "{saw:?}");
+        assert!(
+            saw[0]
+                .starts_with("EXPLAIN SELECT * FROM (SELECT id FROM orders) AS _rivet_read_probe"),
+            "{saw:?}"
+        );
+        ask(Answer::Rows(1, vec![vec![Some("Seq Scan")]]))
+            .0
+            .unwrap();
+    }
 
     /// A server that does not answer is not a standby.
     #[test]

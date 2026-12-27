@@ -2,9 +2,9 @@
 
 pub mod connect {
     pub mod postgres {
+        pub use crate::connect::postgres::connect_client;
         #[cfg(any(test, feature = "testkit"))]
         pub use crate::connect::postgres::wire_recorder;
-        pub use crate::connect::postgres::{connect_client, read_pinned};
     }
 }
 
@@ -16,6 +16,12 @@ pub mod source {
         pub mod cdc {
             pub use crate::source::postgres::cdc::{
                 Domains, drop_slot, parse_test_decoding, slot_exists,
+            };
+        }
+        pub mod server_stats {
+            pub use crate::source::postgres::server_stats::{
+                active_sessions, checkpoint_pressure, pgbouncer_pools, pgbouncer_stats,
+                relation_locks, table_stats, top_queries_by_io,
             };
         }
         pub mod pgoutput {
