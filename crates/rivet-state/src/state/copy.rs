@@ -1,5 +1,6 @@
 //! `rivet state copy`: a config's SQLite state into an empty PostgreSQL state, every table, in one transaction, each table's row count checked before the commit.
 
+use crate::config::dial::postgres::POSTGRES;
 use crate::error::codes;
 use crate::state::migrations;
 use anyhow::OrCode as _;
@@ -469,6 +470,7 @@ fn resume_sequences(
 fn pg_failed(what: &str, e: &postgres::Error) -> anyhow::Error {
     crate::error::coded_from(
         crate::error::codes::STATE_BACKEND_FAILED,
+        &POSTGRES,
         format!(
             "state copy: {what}: {}; nothing was committed",
             crate::state::pg_detail(e)

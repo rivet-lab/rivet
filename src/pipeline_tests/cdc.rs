@@ -16,7 +16,10 @@ fn postgres_denied() -> anyhow::Error {
     let (url, _queries) = answering_server(Answer::Error("42501"));
     let mut client =
         rivet_source_pg::facade::connect::postgres::connect_client(&url, None).unwrap();
-    anyhow::Error::uncoded(client.query("SELECT 1", &[]).expect_err("refused"))
+    anyhow::Error::uncoded_of(
+        &crate::config::dial::postgres::POSTGRES,
+        client.query("SELECT 1", &[]).expect_err("refused"),
+    )
 }
 
 /// The MySQL server's ER_TABLEACCESS_DENIED_ERROR (1142).

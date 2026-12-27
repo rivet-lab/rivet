@@ -1609,16 +1609,15 @@ mod mod_decisions {
     /// A schema read of a table that is gone, or of a dropped MySQL database, is refused by code; any other failure stays as it came.
     #[test]
     fn a_schema_read_of_an_absent_table_is_a_coded_refusal() {
-        let read = |code: u16, said: &'static str| {
+        use crate::error::AbsentObject::{Database, Relation};
+        let read = |absent, said: &'static str| {
             let mut src =
                 ScriptedSource::over(ScriptedCatalog::default().mapping_with(move |_, _| {
-                    Err(anyhow::Error::uncoded(::mysql::Error::MySqlError(
-                        ::mysql::MySqlError {
-                            state: "42S02".to_string(),
-                            message: said.to_string(),
-                            code,
-                        },
-                    )))
+                    Err(crate::error::server_said(
+                        absent,
+                        crate::error::retry::PERMANENT,
+                        said,
+                    ))
                 }));
             CdcSchemaResolver::lent(
                 &crate::source::engine_interface::ReadsNothing(crate::types::UnreadTypes(
@@ -1630,11 +1629,11 @@ mod mod_decisions {
             .resolve("d.t", &crate::types::ColumnOverrides::new(), None)
             .unwrap_err()
         };
-        for (code, gone) in [
-            (1146, "Table 'd.t' doesn't exist"),
-            (1049, "Unknown database 'd'"),
+        for (absent, gone) in [
+            (Relation, "Table 'd.t' doesn't exist"),
+            (Database, "Unknown database 'd'"),
         ] {
-            let e = read(code, gone);
+            let e = read(Some(absent), gone);
             assert_eq!(
                 crate::error::error_code(&e),
                 Some("RIVET_SOURCE_TABLE_NOT_FOUND")
@@ -1648,7 +1647,7 @@ mod mod_decisions {
                  until you delete them there."
             );
         }
-        let other = read(1054, "Unknown column 'x' in 'ERROR 1049 ('");
+        let other = read(None, "Unknown column 'x' in 'ERROR 1049 ('");
         assert_eq!(crate::error::error_code(&other), None);
     }
 

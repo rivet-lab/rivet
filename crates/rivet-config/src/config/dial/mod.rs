@@ -1,12 +1,13 @@
 //! The dial every connection shares, the source's and the state store's: the TLS gate, the connector, the PostgreSQL client and the driver runtime.
 
+pub(crate) mod pg_errors;
 pub(crate) mod postgres;
 pub(crate) mod tls;
 
 use crate::config::capability::EngineCapabilities as _;
 use crate::config::url::host_is_loopback;
 use crate::config::{SourceType, TlsConfig};
-use crate::error::{ConnectCause, Result, Said, Surface};
+use crate::error::{ConnectCause, NO_DRIVER, Result, Said, Surface};
 use crate::unreachable::connect_failed;
 use crate::url_text::host_port_span;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -57,7 +58,7 @@ pub(crate) fn answered<T: Send + 'static>(
         from,
         url,
         ConnectCause::NoAnswer,
-        Said::by(&met),
+        Said::by(&NO_DRIVER, &met),
     ))
 }
 

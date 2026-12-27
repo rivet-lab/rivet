@@ -4,11 +4,15 @@
 #[track_caller]
 pub fn test_failed(args: std::fmt::Arguments<'_>) -> ! {
     let at = std::panic::Location::caller();
-    let _ = std::io::Write::write_fmt(
+    let told = std::io::Write::write_fmt(
         &mut std::io::stderr(),
         format_args!("test support failed at {at}: {args}\n"),
     );
-    std::panic::resume_unwind(Box::new(std::fmt::format(args)))
+    let mut why = std::fmt::format(args);
+    if let Err(e) = told {
+        why.push_str(&format!(" (stderr did not take it: {e})"));
+    }
+    std::panic::resume_unwind(Box::new(why))
 }
 
 /// Fail the running test from test support, as `panic!` does.

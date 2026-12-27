@@ -3,6 +3,7 @@
 use crate::error::codes;
 use crate::source::mongo;
 use crate::source::mongo::column_grants;
+use crate::source::mongo::errors::{MONGO, Mongo as _};
 use crate::source::mongo::id_types;
 use anyhow::OrCode as _;
 use mongodb::action::Action;
@@ -322,7 +323,7 @@ pub(crate) fn refuse_a_removed_capture(
     let db = session.db().to_string();
     let now = session
         .block_on(server_identity(session.client(), &db))
-        .or_code(&codes::SOURCE_QUERY_FAILED)?
+        .mongo()?
         .get_timestamp("operationTime")
         .ok();
     let removals = doc! { "$match": { "operationType": {
@@ -560,7 +561,7 @@ fn serves_change_streams(hello: &Document) -> bool {
 fn refuse_a_standalone(session: &MongoSession) -> Result<()> {
     let hello = session
         .block_on(server_identity(session.client(), session.db()))
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .mongo()?;
     if serves_change_streams(&hello) {
         return Ok(());
     }
@@ -1183,7 +1184,7 @@ fn diagnose_stream_error(e: mongodb::error::Error) -> anyhow::Error {
     if names_standalone(&text) {
         return seeded!(
             "mongo-standalone-uncoded",
-            anyhow::Error::uncoded(e),
+            anyhow::Error::uncoded_of(&MONGO, e),
             anyhow::Error::new(crate::error::CodedError::new(
                 crate::error::codes::SOURCE_CDC_PREREQUISITE,
                 STANDALONE_MESSAGE,
@@ -1206,7 +1207,7 @@ fn diagnose_stream_error(e: mongodb::error::Error) -> anyhow::Error {
             crate::source::cdc::checkpoint_identity::RECOVER
         ));
     }
-    anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
+    anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MONGO, e)
 }
 
 /// Record the first `_id` bracket of the stream and report true when a later event differs and no warning was given yet.

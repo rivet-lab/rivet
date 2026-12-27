@@ -9,8 +9,8 @@ mod engine_types;
 mod init;
 mod interface;
 mod preflight;
+use crate::config::dial::postgres::{POSTGRES, Pg as _};
 use crate::error::codes;
-use anyhow::OrCode as _;
 pub use interface::PostgresEngine;
 mod from_parse;
 pub(crate) mod pgoutput;
@@ -60,7 +60,7 @@ use from_parse::try_parse_pg_simple_from_regclass_literal;
 pub fn pg_in_recovery(source_url: &str, tls: Option<&TlsConfig>) -> bool {
     let probe = connect_client(source_url, tls).and_then(|mut c| {
         Ok(c.query_one("SELECT pg_is_in_recovery()", &[])
-            .or_code(&codes::SOURCE_QUERY_FAILED)?
+            .pg()?
             .get::<_, bool>(0))
     });
     seeded!(
@@ -235,10 +235,9 @@ impl PostgresSource {
         if limits == StatementLimits::default() {
             return read(&mut self.client);
         }
-        let mut guard = PgTxnGuard::begin_with(&mut self.client, &set_local_limits(limits))
-            .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        let mut guard = PgTxnGuard::begin_with(&mut self.client, &set_local_limits(limits)).pg()?;
         let out = read(guard.client_mut()).map_err(|e| timed_out(e, limits.statement_timeout_s))?;
-        guard.commit().or_code(&codes::SOURCE_QUERY_FAILED)?;
+        guard.commit().pg()?;
         Ok(out)
     }
 
@@ -254,7 +253,7 @@ impl PostgresSource {
         })
         .map_err(|e| {
             timed_out(
-                anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
+                anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &POSTGRES, e),
                 statement_timeout_s,
             )
         })?;
@@ -353,7 +352,10 @@ fn checkpoints_req_sql(has_checkpointer: bool) -> &'static str {
 
 /// Read the requested-checkpoint counter off a LIVE server connection.
 fn pg_sample_checkpoints_req(client: &mut impl GenericClient) -> Option<i64> {
-    let _ = client.execute("SELECT pg_stat_clear_snapshot()", &[]);
+    crate::error::best_effort(
+        "postgres: clearing the statistics snapshot",
+        client.execute("SELECT pg_stat_clear_snapshot()", &[]),
+    );
     let has_checkpointer = client
         .query_one(
             "SELECT to_regclass('pg_catalog.pg_stat_checkpointer') IS NOT NULL",
@@ -380,7 +382,7 @@ pub fn type_mappings_on(
     column_overrides: &ColumnOverrides,
 ) -> Result<Vec<TypeMapping>> {
     let wrapped = format!("SELECT * FROM ({}) AS _rivet_type_probe LIMIT 0", query);
-    let stmt = prepare_fresh(client, &wrapped).or_code(&codes::SOURCE_QUERY_FAILED)?;
+    let stmt = prepare_fresh(client, &wrapped).pg()?;
     let hints = pg_numeric_catalog_hints_opt(client, query);
     stmt.columns()
         .iter()
@@ -394,7 +396,7 @@ fn explain_read(client: &mut Client, query: &str) -> Result<()> {
     prepare_fresh(client, &sql)
         .and_then(|probe| client.query(&probe, &[]))
         .map(|_| ())
-        .or_code(&codes::SOURCE_QUERY_FAILED)
+        .pg()
 }
 
 /// Whether `column` of `query` may hold NULL.
@@ -417,7 +419,7 @@ fn nullable_through_views(
     depth: usize,
 ) -> Result<Option<bool>> {
     let wrapped = format!("SELECT * FROM ({}) AS _rivet_type_probe LIMIT 0", query);
-    let stmt = prepare_fresh(client, &wrapped).or_code(&codes::SOURCE_QUERY_FAILED)?;
+    let stmt = prepare_fresh(client, &wrapped).pg()?;
     let Some(col) = stmt.columns().iter().find(|c| c.name() == column) else {
         return Ok(None);
     };
@@ -432,7 +434,7 @@ fn nullable_through_views(
          WHERE a.attrelid = $1 AND a.attnum = $2",
             &[&table, &attnum],
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?
+        .pg()?
     else {
         return Ok(None);
     };
@@ -504,9 +506,7 @@ pub(crate) fn single_int_pk_on(
         pk_sql.replace("::pg_catalog.", "::"),
         pk_sql
     );
-    let pk_rows = client
-        .query(&pk_sql, &[&table.as_written()])
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+    let pk_rows = client.query(&pk_sql, &[&table.as_written()]).pg()?;
     let pk_pairs: Vec<(String, String)> = pk_rows.iter().map(|r| (r.get(0), r.get(1))).collect();
     Ok(single_int_pk_of(&pk_pairs, table.as_written()))
 }
@@ -531,7 +531,7 @@ fn introspect_pg_on(
             ),
             &[&table],
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?
+        .pg()?
     {
         Some(row) => {
             let rt: i64 = row.try_get(0).unwrap_or(0);
@@ -556,7 +556,7 @@ fn introspect_pg_on(
             ),
             &[&table],
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .pg()?;
     let keyset_columns: Vec<(String, bool)> = keyset_rows
         .iter()
         .map(|row| (row.get(0), row.get(1)))
@@ -574,7 +574,7 @@ fn introspect_pg_on(
             ),
             &[&table],
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?
+        .pg()?
         .iter()
         .map(|r| r.get(0))
         .collect();
@@ -687,8 +687,7 @@ fn prepare_read(
     numeric_hints: Option<&HashMap<String, (u8, i8)>>,
 ) -> Result<(postgres::Statement, postgres::Statement)> {
     let one = one_statement(built_sql);
-    let described =
-        prepare_fresh(txn, &read_in_portions(one)).or_code(&codes::SOURCE_QUERY_FAILED)?;
+    let described = prepare_fresh(txn, &read_in_portions(one)).pg()?;
     let columns = pg_text_columns(
         described.columns().iter().map(|c| (c.name(), c.type_())),
         column_overrides,
@@ -697,10 +696,8 @@ fn prepare_read(
     let Some(text_sql) = pg_server_text_query(one, &columns) else {
         return Ok((described.clone(), described));
     };
-    txn.batch_execute(SERVER_TEXT_SESSION)
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
-    let read =
-        prepare_fresh(txn, &read_in_portions(&text_sql)).or_code(&codes::SOURCE_QUERY_FAILED)?;
+    txn.batch_execute(SERVER_TEXT_SESSION).pg()?;
+    let read = prepare_fresh(txn, &read_in_portions(&text_sql)).pg()?;
     Ok((read, described))
 }
 
@@ -776,12 +773,12 @@ fn pg_run_export(
     sink: &mut dyn crate::source::BatchSink,
     numeric_hints: Option<&HashMap<String, (u8, i8)>>,
 ) -> Result<(usize, bool)> {
-    let mut txn = client.transaction().or_code(&codes::SOURCE_QUERY_FAILED)?;
+    let mut txn = client.transaction().pg()?;
     txn.batch_execute(&format!(
         "{TXN_FORMATS}{NO_PARALLEL_PLAN}{}",
         set_local_limits(tuning.limits())
     ))
-    .or_code(&codes::SOURCE_QUERY_FAILED)?;
+    .pg()?;
 
     let mut ctl = AdaptiveBatchController::new(tuning, tuning.batch_size);
     ctl.seed_pressure(if tuning.adaptive {
@@ -810,16 +807,14 @@ fn pg_run_export(
         portion: FirstBatch::default(),
         sink,
     };
-    let portal = txn.bind(&read, &[]).or_code(&codes::SOURCE_QUERY_FAILED)?;
+    let portal = txn.bind(&read, &[]).pg()?;
     let mut first_portion_done = false;
     loop {
         let requested = ctl.target();
         let mut held = Held::new(max_batch_bytes);
         let mut portion_rows = 0;
-        let mut rows = txn
-            .query_portal_raw(&portal, portion(requested))
-            .or_code(&codes::SOURCE_QUERY_FAILED)?;
-        while let Some(row) = rows.next().or_code(&codes::SOURCE_QUERY_FAILED)? {
+        let mut rows = txn.query_portal_raw(&portal, portion(requested)).pg()?;
+        while let Some(row) = rows.next().pg()? {
             portion_rows += 1;
             if held.takes(row) {
                 out.emit(held.empty())?;
@@ -859,7 +854,7 @@ fn pg_run_export(
 
     let had_schema = out.schema.is_some();
     drop(portal);
-    txn.commit().or_code(&codes::SOURCE_QUERY_FAILED)?;
+    txn.commit().pg()?;
     Ok((total_rows, had_schema))
 }
 
@@ -927,7 +922,7 @@ impl Catalog for PostgresSource {
             let asked = prepare_fresh(client, &sql)?;
             client.query_one(&asked, &[])?.try_get(0)
         })
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .pg()?;
         let Some(json) = json else {
             return Ok(Vec::new());
         };
@@ -945,14 +940,14 @@ impl Catalog for PostgresSource {
             let asked = prepare_fresh(client, &column_marks_sql(table))?;
             client.query(&asked, &[])
         })
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .pg()?;
         rows.iter()
             .map(|row| {
                 Ok(crate::source::catalog::ColumnMark {
-                    column: row.try_get(0).or_code(&codes::SOURCE_QUERY_FAILED)?,
-                    number: Some(row.try_get(1).or_code(&codes::SOURCE_QUERY_FAILED)?),
-                    definition: row.try_get(2).or_code(&codes::SOURCE_QUERY_FAILED)?,
-                    rows: row.try_get(3).or_code(&codes::SOURCE_QUERY_FAILED)?,
+                    column: row.try_get(0).pg()?,
+                    number: Some(row.try_get(1).pg()?),
+                    definition: row.try_get(2).pg()?,
+                    rows: row.try_get(3).pg()?,
                 })
             })
             .collect()
@@ -1202,7 +1197,7 @@ fn pg_fetch_numeric_catalog_hints(
              WHERE table_schema = $1 AND table_name = $2 \
              ORDER BY ordinal_position",
         &[&schema, &table],
-    ).or_code(&codes::SOURCE_QUERY_FAILED)?;
+    ).pg()?;
 
     let columns: Vec<(String, String, Option<i32>, Option<i32>)> = rows
         .iter()

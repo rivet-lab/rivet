@@ -1,7 +1,7 @@
 //! Moving a `test_decoding` slot to `pgoutput` at the position it holds, with no re-baseline.
 
+use crate::config::dial::postgres::{POSTGRES, Pg as _};
 use crate::error::codes;
-use anyhow::OrCode as _;
 use postgres::Client;
 use postgres::error::SqlState;
 
@@ -85,7 +85,7 @@ pub(super) fn step_failed(e: postgres::Error, slot: &str, left: &str) -> anyhow:
             "slot '{slot}' is being read by another process. Stop that reader, then repeat this command."
         ),
         _ => {
-            return anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
+            return anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &POSTGRES, e)
                 .context(left.trim_end_matches('.').to_string());
         }
     };
@@ -167,7 +167,7 @@ fn refuse_a_slot_of_another_database(client: &mut Client, slot: &str, held: &str
            FROM pg_replication_slots \
           WHERE slot_name IN ($1, $2) AND database <> current_database() LIMIT 1",
         &[&slot, &held],
-    ).or_code(&codes::SOURCE_QUERY_FAILED)?;
+    ).pg()?;
     let Some(row) = seeded!("move-slot-takes-another-databases-slot", None, other) else {
         return Ok(());
     };
@@ -201,7 +201,7 @@ fn refuse_an_unmovable_slot(
                 "SELECT failover FROM pg_replication_slots WHERE slot_name = $1",
                 &[&slot],
             )
-            .or_code(&codes::SOURCE_QUERY_FAILED)?
+            .pg()?
             .get(0);
     if failover {
         return Err(refused(&format!(
@@ -220,7 +220,7 @@ fn refuse_changes_older_than_the_publication(client: &mut Client, at: SlotRef<'_
     );
     let settled: bool = client
         .query_one(&sql, &[&at.publication, &at.slot])
-        .or_code(&codes::SOURCE_QUERY_FAILED)?
+        .pg()?
         .get(0);
     if settled {
         return Ok(());

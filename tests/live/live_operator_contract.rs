@@ -1046,13 +1046,18 @@ fn delivered_ids(out: &std::path::Path) -> Vec<i64> {
     ids
 }
 
+/// `rig` over a state that refuses a write after the manifest: the failed run keeps what it delivered.
+fn fails_after_its_manifest(rig: Rig) -> Rig {
+    rig.a_failed_run_may_leave(
+        &[Leftover::DeliveredRun],
+        "the state write fails after the rows and the manifest are durable: the exit is a verdict on a delivered run",
+    )
+}
+
 /// RESULTS 3 (the write after the manifest): a run whose cursor write fails delivers its rows and does not exit 0.
 fn cursor_write_fails(engine: SqlEngine) {
     let (rig, _guard) = incremental_with_a_pending_delta(engine, "oc_nocursor");
-    let rig = rig.a_failed_run_may_leave(
-        &[Leftover::DeliveredRun],
-        "the cursor write fails after the rows and the manifest are durable: the exit is a verdict on a delivered run",
-    );
+    let rig = fails_after_its_manifest(rig);
     let state = rusqlite::Connection::open(rig.config_path().with_file_name(".rivet_state.db"))
         .expect("the SQLite state beside the config");
     let cursor = |state: &rusqlite::Connection| -> String {
@@ -1092,6 +1097,40 @@ fn cursor_write_fails(engine: SqlEngine) {
         (1..=13).collect::<Vec<i64>>(),
         "the run that could not store its cursor delivered its rows once"
     );
+}
+
+/// A keyset run whose resume point the state does not clear delivers its rows and exits 1; once the state takes writes again, the next run is a run of its own over the new rows.
+fn anchor_not_released(engine: SqlEngine) {
+    let (table, _guard) = id_v_table(engine, "oc_anchor", ROWS);
+    let rig = KEYSET_INCREMENTAL
+        .iter()
+        .fold(engine.rig(&table).mode("chunked"), |r, l| r.export_line(l));
+    let rig = fails_after_its_manifest(rig);
+    first_run_on_sqlite(&rig);
+    let state = StateDb::for_run(&rig.config_path(), SQLITE_STATE);
+    state.keep_resume_points();
+    insert_ids(engine, &table, ROWS + 1..=ROWS + 3);
+    let out = rig.run_with_envs(SQLITE_STATE);
+    assert_refused(&out, Refused::by_code("RIVET_STATE_BACKEND_FAILED", 1));
+    let said = text(&out);
+    for part in [
+        "injected export_state update failure",
+        "clear its resume point",
+        "repair the state database and run again",
+    ] {
+        assert!(said.contains(part), "the refusal names {part}\n{said}");
+    }
+    let run_id = || {
+        let manifest = std::fs::read(rig.out_dir().join("manifest.json")).expect("a manifest");
+        let manifest: serde_json::Value = serde_json::from_slice(&manifest).expect("JSON");
+        manifest["run_id"].as_str().expect("a run id").to_owned()
+    };
+    let kept = run_id();
+    state.release_resume_points();
+    insert_ids(engine, &table, ROWS + 4..=ROWS + 5);
+    first_run_on_sqlite(&rig);
+    assert_ne!(run_id(), kept, "the next run is a run of its own");
+    assert_eq!(manifest_rows(&rig.out_dir()), 2);
 }
 
 /// 2026-10-14 sweep P6: a `cursor_column` spelled in another case than the column is refused by code, and the spelling the refusal names delivers.
@@ -4513,9 +4552,26 @@ fn a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable(kind: So
     }
 }
 
+/// A run killed after it was recorded a success and before it cleared its resume point is not continued: the next run has an id of its own, which `rivet load` has not taken, and delivers the rows `grow` added.
+fn a_finished_run_is_not_continued(rig: &Rig, grow: impl FnOnce()) {
+    rig.run_ok();
+    let state = StateDb::next_to_config(&rig.config_path());
+    let finished = state.put_back_the_resume_point(rig.export_name());
+    grow();
+    rig.run_ok();
+    assert_ne!(state.latest_run_id(rig.export_name()), finished);
+}
+
 /// The operator-contract row `cursor_write_fails` on the source `kind`.
 fn a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0(kind: SourceType) {
-    cursor_write_fails(sql(kind));
+    let engine = sql(kind);
+    cursor_write_fails(engine);
+    anchor_not_released(engine);
+    let (table, _guard) = id_v_table(engine, "oc_finished", ROWS);
+    let rig = KEYSET_INCREMENTAL
+        .iter()
+        .fold(engine.rig(&table).mode("chunked"), |r, l| r.export_line(l));
+    a_finished_run_is_not_continued(&rig, || insert_ids(engine, &table, ROWS + 1..=ROWS + 3));
 }
 
 /// The operator-contract row `cursor_column_case_code` on the source `kind`.
@@ -7510,6 +7566,7 @@ fn resume_mongo_cursor_delivers_the_delta() {
         };
         assert!(out.status.success(), "{entry} --resume: {}", text(&out));
     }
+    a_finished_run_is_not_continued(&rig, || m.append_objectid("t", 5));
 }
 
 /// A later run killed before it writes lifts nothing: a gone part of the delivered manifest stays refused under `run --resume` and `apply --resume`, twice.

@@ -81,7 +81,7 @@ pub(crate) fn hang_guard<T: Send + 'static>(
 ) -> T {
     let (done, result) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = done.send(work());
+        crate::error::best_effort("handing over a late result", done.send(work()));
     });
     result
         .recv_timeout(HANG_GUARD)

@@ -1505,15 +1505,7 @@ fn enum_label(labels: &[String], idx: i64) -> Result<RivetValue, FixRefusal> {
 fn bytes_to_recoverable_string(b: &[u8]) -> String {
     match std::str::from_utf8(b) {
         Ok(s) => s.to_string(),
-        Err(_) => {
-            use std::fmt::Write as _;
-            let mut hex = String::with_capacity(2 + b.len() * 2);
-            hex.push_str("\\x");
-            for byte in b {
-                let _ = write!(hex, "{byte:02x}");
-            }
-            hex
-        }
+        Err(_) => format!("\\x{}", crate::types::hex_bytes(b)),
     }
 }
 

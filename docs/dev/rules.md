@@ -40,6 +40,7 @@ Ids are stable: D = design rule and R = Rust rule (full text in docs/dev/design-
 | D17 | Use the seam the map names | `seam_map_guard.rs`, `seam_bypass_guard.rs`, pr-ready row `seam map declared` |
 | R1 | No `unwrap`, `expect`, `todo!`, `unimplemented!` | clippy deny |
 | R1 | No `panic!`, `unreachable!`, slice index, byte-offset string cut or `saturating_*` call | clippy deny, `panic` in every package, `unreachable`, `indexing_slicing` and `string_slice` at every crate root outside `cfg(test)`; `disallowed_methods` for the `saturating_*` family |
+| R1 | No dropped error in product code: handle it, return it, or give it to `error::best_effort` | clippy `let_underscore_must_use`, `unused_result_ok` |
 | R2 | No numeric `as` | clippy `as_conversions` |
 | R3 | No wildcard arm over an enum | clippy `wildcard_enum_match_arm` |
 | R5 | `pub(crate)` by default | rustc `unreachable_pub` in every library, the root package's included |

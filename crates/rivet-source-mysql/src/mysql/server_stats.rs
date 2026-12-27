@@ -1,6 +1,6 @@
 //! The MySQL server statistics the MCP tools show.
 
-use anyhow::OrCode as _;
+use crate::mysql::errors::My as _;
 use mysql::PooledConn;
 use mysql::prelude::*;
 
@@ -44,9 +44,7 @@ fn server_rows<P: Protocol>(mut result: mysql::QueryResult<'_, '_, '_, P>) -> Re
 /// The rows of `SHOW PROCESSLIST`.
 pub fn processlist(url: &str) -> Result<ServerRows> {
     let mut conn = connect(url)?;
-    let result = conn
-        .exec_iter("SHOW PROCESSLIST", ())
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+    let result = conn.exec_iter("SHOW PROCESSLIST", ()).my()?;
     server_rows(result)
 }
 
@@ -70,7 +68,7 @@ pub fn key_metrics(url: &str) -> Result<ServerRows> {
         .collect::<Vec<_>>()
         .join(",");
     let sql = format!("SHOW GLOBAL STATUS WHERE Variable_name IN ({in_clause})");
-    let rows: Vec<(String, String)> = conn.query(sql).or_code(&codes::SOURCE_QUERY_FAILED)?;
+    let rows: Vec<(String, String)> = conn.query(sql).my()?;
     Ok(ServerRows {
         headers: vec!["metric".to_string(), "value".to_string()],
         rows: rows.into_iter().map(|(k, v)| vec![k, v]).collect(),
@@ -108,7 +106,7 @@ pub fn table_stats(url: &str, schema: Option<&str>) -> Result<ServerRows> {
         Some(s) => conn.exec_iter(sql, (s,)),
         None => conn.exec_iter(sql, ()),
     }
-    .or_code(&codes::SOURCE_QUERY_FAILED)?;
+    .my()?;
     server_rows(result)
 }
 

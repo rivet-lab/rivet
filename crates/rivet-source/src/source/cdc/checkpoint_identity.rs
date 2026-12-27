@@ -203,7 +203,7 @@ pub fn refuse_a_shared_checkpoint(ckpt: &std::path::Path, me: &CheckpointOwner) 
 pub fn claim_checkpoint(ckpt: &std::path::Path, me: &CheckpointOwner) -> Result<()> {
     let record = owner_path(ckpt);
     if seeded!("cdc-checkpoint-read-by-two-configs", true, false) {
-        let _ = std::fs::remove_file(&record);
+        crate::error::best_effort("removing the owner record", std::fs::remove_file(&record));
     }
     if refuse_a_shared_checkpoint(ckpt, me)? {
         return Ok(());

@@ -584,7 +584,10 @@ fn ask_within(
     let (tx, rx) = std::sync::mpsc::channel();
     let (ask, target, credential) = (Arc::clone(ask), target.clone(), credential.clone());
     std::thread::spawn(move || {
-        let _ = tx.send(ask(&target, &credential));
+        crate::error::best_effort(
+            "handing over a late warehouse answer",
+            tx.send(ask(&target, &credential)),
+        );
     });
     rx.recv_timeout(left).map_err(|e| match e {
         RecvTimeoutError::Timeout => crate::error::coded(

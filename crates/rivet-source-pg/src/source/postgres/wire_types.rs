@@ -1,8 +1,7 @@
 //! How a binary `pgoutput` cell is read: natively, or as the text the server itself prints for it.
 
-use crate::error::codes;
+use crate::config::dial::postgres::Pg as _;
 use crate::source::postgres::arrow_convert;
-use anyhow::OrCode as _;
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -167,8 +166,10 @@ fn list_elements(raw: &[u8]) -> Option<Vec<Option<&[u8]>>> {
 
 /// The number of types with a binary decoder that read `raw` as a value, after it was read as a message and as a list; for the fuzz target.
 pub fn read_any_bytes(raw: &[u8]) -> usize {
-    let _ = crate::source::postgres::pgoutput::decode(raw);
-    let _ = list_elements(raw);
+    std::hint::black_box((
+        crate::source::postgres::pgoutput::decode(raw).is_ok(),
+        list_elements(raw).is_some(),
+    ));
     (16..=3802)
         .filter(|oid| value_from_binary(*oid, raw).is_ok())
         .count()
@@ -374,7 +375,7 @@ impl WireTypes {
         }
         let rows: HashMap<u32, CatalogType> = client
             .query(USER_TYPES_SQL, &[&unmet])
-            .or_code(&codes::SOURCE_QUERY_FAILED)?
+            .pg()?
             .iter()
             .map(|r| {
                 let row = CatalogType {
@@ -411,8 +412,7 @@ impl WireTypes {
                 })
                 .collect();
             let sql = render_statement(chunk.len());
-            let row = read_pinned_text(client, |c| c.query_typed_one(&sql, &params))
-                .or_code(&codes::SOURCE_QUERY_FAILED)?;
+            let row = read_pinned_text(client, |c| c.query_typed_one(&sql, &params)).pg()?;
             let texts: Vec<String> = row.get(0);
             self.rendered.extend(chunk.iter().cloned().zip(texts));
         }

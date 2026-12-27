@@ -33,20 +33,20 @@ pub fn resolve_vars(
 /// The `${name}` placeholders of `input` that the environment does not resolve, each once.
 pub fn unset_vars(input: &str) -> Vec<String> {
     let mut unset = std::collections::BTreeSet::new();
-    let _ = substitute(input, |name| {
+    replaced(input, |name| {
         if resolve_env_vars(&format!("${{{name}}}")).is_err() {
             unset.insert(name.to_string());
         }
-        Ok(String::new())
+        String::new()
     });
     unset.into_iter().collect()
 }
 
 /// `input` with every `${name}` replaced by `value_of(name)`, the one scan of the placeholder grammar.
-fn substitute(
+fn substitute<E>(
     input: &str,
-    mut value_of: impl FnMut(&str) -> crate::error::Result<String>,
-) -> crate::error::Result<String> {
+    mut value_of: impl FnMut(&str) -> std::result::Result<String, E>,
+) -> std::result::Result<String, E> {
     let mut result = String::with_capacity(input.len());
     let mut rest = input;
     while let Some((before, opened)) = rest.split_once("${") {
@@ -63,12 +63,20 @@ fn substitute(
     Ok(result)
 }
 
+/// [`substitute`] with a `value_of` that has an answer for every name.
+fn replaced(input: &str, mut value_of: impl FnMut(&str) -> String) -> String {
+    let Ok(text) = substitute(input, |name| {
+        Ok::<_, std::convert::Infallible>(value_of(name))
+    });
+    text
+}
+
 /// The marks that stand for the `${` and the `}` of a placeholder in [`masked`] text.
 const MASK: (char, char) = ('\u{E000}', '\u{E001}');
 
 /// `input` with every `${name}` held between two private-use marks.
 pub(super) fn masked(input: &str) -> String {
-    substitute(input, |name| Ok(format!("{}{name}{}", MASK.0, MASK.1))).unwrap_or_default()
+    replaced(input, |name| format!("{}{name}{}", MASK.0, MASK.1))
 }
 
 /// A value read from a [`masked`] document, its placeholders spelled `${name}` again.
@@ -78,7 +86,7 @@ pub(super) fn unmasked(value: &str) -> String {
 
 /// The text of `template` around its `${name}` placeholders, in order; `None` when it holds none.
 pub fn literal_parts(template: &str) -> Option<Vec<String>> {
-    let cut = substitute(template, |_| Ok(MASK.0.to_string())).ok()?;
+    let cut = replaced(template, |_| MASK.0.to_string());
     let parts = cut.split(MASK.0).map(str::to_string);
     cut.contains(MASK.0).then(|| parts.collect())
 }

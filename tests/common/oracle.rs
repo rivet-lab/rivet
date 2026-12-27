@@ -26,11 +26,7 @@ pub fn ora_conn_to(url: &str) -> oracledb::Connection {
             .set_connect_string(target),
         "config",
     );
-    #[expect(
-        deprecated,
-        reason = "one crypto provider for every engine; ring stays"
-    )]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    rivet_core::facade::http::install_crypto_provider();
     let conn = ora(oracledb::connect(cfg), "connect");
     ora(
         conn.execute("ALTER SESSION SET TIME_ZONE = '+00:00'", &[]),
@@ -49,11 +45,7 @@ pub fn ora_system_conn() -> oracledb::Connection {
             .set_connect_string(target),
         "config",
     );
-    #[expect(
-        deprecated,
-        reason = "one crypto provider for every engine; ring stays"
-    )]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    rivet_core::facade::http::install_crypto_provider();
     ora(oracledb::connect(cfg), "connect as system")
 }
 

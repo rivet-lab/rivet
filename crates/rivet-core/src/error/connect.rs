@@ -1,7 +1,7 @@
 //! Why a connect failed and all that follows from it: a dial names one cause, and this file alone turns it into the code, the retry and the advice.
 
 use crate::error::retry::{PERMANENT, RetryClass, TRANSIENT_RECONNECT, transient};
-use crate::error::{Code, Coded, codes};
+use crate::error::{Code, Coded, Driver, codes};
 
 crate::enum_with_all! {
 /// Why a connect failed: the closed list every dial answers from.
@@ -139,13 +139,13 @@ pub struct Said {
 }
 
 impl Said {
-    /// What a driver's own error says.
-    pub fn by(err: &(dyn std::error::Error + 'static)) -> Self {
+    /// What an error of `driver` says.
+    pub fn by(driver: &Driver, err: &(dyn std::error::Error + 'static)) -> Self {
         let links = std::iter::successors(Some(err), |e| e.source());
         let words: Vec<String> = links.map(ToString::to_string).collect();
         Said {
             words: words.join(": "),
-            retry: crate::error::retry::classify_driver(err),
+            retry: crate::error::retry::classify_driver(driver, err),
         }
     }
 

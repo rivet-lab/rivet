@@ -253,7 +253,7 @@ scenarios:
     mongo: { test: a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_mongo }
 
   - id: cursor_write_fails
-    what: "RESULTS 3 (the write after the manifest): a run whose cursor write fails delivers its rows once, keeps the stored cursor and exits 1 (RIVET_STATE_CURSOR_NOT_STORED)"
+    what: "RESULTS 3 (the write after the manifest): a run whose cursor write fails delivers its rows once, keeps the stored cursor and exits 1 (RIVET_STATE_CURSOR_NOT_STORED); a `keyset_incremental` run whose resume point the state does not clear exits 1 too (RIVET_STATE_BACKEND_FAILED), and neither it nor one killed before it clears its resume point is continued once it is recorded a success"
     needs: [mode_incremental]
     postgres: { test: a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_postgres }
     mysql: { test: a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mysql }

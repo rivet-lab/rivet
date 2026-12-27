@@ -8,6 +8,7 @@ pub(crate) mod column_grants;
 mod ddl;
 mod doctor;
 mod engine_types;
+mod errors;
 mod init;
 mod interface;
 mod preflight;
@@ -52,7 +53,7 @@ impl<T> Ora<T> for std::result::Result<T, oracledb::Error> {
 /// The coded failure of the driver's error, classed by the server's number, else by the driver's type.
 fn coded_failure(e: &oracledb::Error) -> anyhow::Error {
     let number = server_number(e);
-    let class = number.map_or_else(|| driver_class(e), crate::error::retry::oracle_number_class);
+    let class = number.map_or_else(|| driver_class(e), errors::oracle_number_class);
     failure_of_class(with_causes(e), number, class)
 }
 
@@ -72,7 +73,7 @@ fn driver_class(e: &oracledb::Error) -> crate::error::retry::RetryClass {
         false => seeded!(
             "interrupted-source-read-not-retried",
             crate::error::retry::PERMANENT,
-            classify_driver(e)
+            classify_driver(&crate::error::NO_DRIVER, e)
         ),
     }
 }
@@ -114,8 +115,8 @@ fn failure_of_class(
     };
     let stop = crate::error::CodedError::new(code, text)
         .over(class)
-        .naming(number.and_then(crate::error::oracle_absent))
-        .refusing_value(number.is_some_and(crate::error::retry::oracle_refuses_a_value));
+        .naming(number.and_then(errors::oracle_absent))
+        .refusing_value(number.is_some_and(errors::oracle_refuses_a_value));
     anyhow::Error::new(match number {
         Some(number) => stop.ruled(OraNumber(number)),
         None => stop,
@@ -126,7 +127,7 @@ fn failure_of_class(
 #[cfg(test)]
 fn driver_failure(msg: String, number: Option<usize>) -> anyhow::Error {
     let permanent = crate::error::retry::PERMANENT;
-    let class = number.map_or(permanent, crate::error::retry::oracle_number_class);
+    let class = number.map_or(permanent, errors::oracle_number_class);
     failure_of_class(msg, number, class)
 }
 
@@ -266,11 +267,7 @@ fn connect_string(parts: &OracleUrl, tls: Option<&TlsConfig>) -> Result<String> 
 pub(crate) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> {
     let parts = parse_oracle_url(url)?;
     crate::source::require_tls_or_loopback(url, tls)?;
-    #[expect(
-        deprecated,
-        reason = "one crypto provider for every engine; ring stays"
-    )]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::http::install_crypto_provider();
     let config = oracledb::Config::default()
         .set_credentials(&parts.user, parts.password.expose())
         .set_connect_string(&connect_string(&parts, tls)?)
@@ -306,7 +303,7 @@ fn dial_cause(url: &str, e: &oracledb::Error) -> ConnectCause {
     if let Some(number) = server_number(e) {
         return cause_by_number(number);
     }
-    let proven = crate::unreachable::cause_by_wire(url, e);
+    let proven = crate::unreachable::cause_by_wire(&crate::error::NO_DRIVER, url, e);
     let cut = matches!(
         e.kind(),
         CallTimeoutExceeded | DeadConnection | NotConnected

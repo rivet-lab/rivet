@@ -1,5 +1,17 @@
 //! Rivet's error type: an `anyhow` chain with a registered code, which no `?` builds from a library error without naming one.
 
+#![deny(unreachable_pub, clippy::disallowed_methods, clippy::panic)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unreachable,
+        clippy::indexing_slicing,
+        clippy::string_slice,
+        clippy::let_underscore_must_use,
+        clippy::unused_result_ok
+    )
+)]
+
 use std::error::Error as StdError;
 use std::fmt::{self, Debug, Display};
 
@@ -66,10 +78,79 @@ pub trait Coded: StdError + Send + Sync + 'static {
     fn code(&self) -> Code;
 }
 
-/// A failure: its chain of causes, and the code of the surface that met a library error nobody above named better.
+/// How an error may be retried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryClass {
+    /// Fatal error: retrying will not help (auth failure, bad SQL, etc.).
+    Permanent,
+    /// Worth another attempt. Carries advice for the caller.
+    Transient {
+        /// If true, the existing source connection is suspect and the caller must open a fresh one before retrying.
+        needs_reconnect: bool,
+        /// Extra delay (ms) on top of the exponential backoff, for capacity and rate-limit errors.
+        extra_delay_ms: u64,
+    },
+}
+
+impl RetryClass {
+    /// Whether another attempt can succeed.
+    pub fn is_transient(self) -> bool {
+        matches!(self, RetryClass::Transient { .. })
+    }
+
+    /// Whether the next attempt needs a connection of its own.
+    pub fn needs_reconnect(self) -> bool {
+        matches!(
+            self,
+            RetryClass::Transient {
+                needs_reconnect: true,
+                ..
+            }
+        )
+    }
+
+    /// The wait on top of the backoff.
+    pub fn extra_delay_ms(self) -> u64 {
+        match self {
+            RetryClass::Transient { extra_delay_ms, .. } => extra_delay_ms,
+            RetryClass::Permanent => 0,
+        }
+    }
+}
+
+/// The kind of object the server said does not exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbsentObject {
+    Relation,
+    Database,
+}
+
+/// How to read one link of an error chain that is a database driver's error: the crate that owns the driver answers, and answers nothing for any other link.
+#[derive(Debug)]
+pub struct Driver {
+    /// The retry class the link proves.
+    pub retry: fn(&(dyn StdError + 'static)) -> Option<RetryClass>,
+    /// The kind of the socket error the driver keeps in the link.
+    pub socket: fn(&(dyn StdError + 'static)) -> Option<std::io::ErrorKind>,
+    /// The object the server said it does not hold.
+    pub absent: fn(&(dyn StdError + 'static)) -> Option<AbsentObject>,
+    /// Whether the server refused to convert a value.
+    pub refuses_value: fn(&(dyn StdError + 'static)) -> bool,
+}
+
+/// The reader of an error no database driver raised.
+pub static NO_DRIVER: Driver = Driver {
+    retry: |_| None,
+    socket: |_| None,
+    absent: |_| None,
+    refuses_value: |_| false,
+};
+
+/// A failure: its chain of causes, the code of the surface that met a library error nobody above named better, and the reader of the driver that raised it.
 pub struct Error {
     chain: anyhow::Error,
     origin: Origin,
+    driver: &'static Driver,
 }
 
 /// Where the code of an [`Error`] comes from.
@@ -113,6 +194,7 @@ impl Error {
         Self {
             chain: anyhow::Error::new(error),
             origin: Origin::Value(code_of_value::<E>),
+            driver: &NO_DRIVER,
         }
     }
 
@@ -121,9 +203,18 @@ impl Error {
     where
         E: StdError + Send + Sync + 'static,
     {
+        Self::met(code, &NO_DRIVER, error)
+    }
+
+    /// The error `error` of the database driver `driver` reads, met at the surface `code` names.
+    pub fn met<E>(code: &'static Code, driver: &'static Driver, error: E) -> Self
+    where
+        E: StdError + Send + Sync + 'static,
+    {
         Self {
             chain: anyhow::Error::new(error),
             origin: Origin::Surface(code),
+            driver,
         }
     }
 
@@ -133,9 +224,19 @@ impl Error {
     where
         E: StdError + Send + Sync + 'static,
     {
+        Self::uncoded_of(&NO_DRIVER, error)
+    }
+
+    /// [`Error::uncoded`] for an error of the driver `driver` reads.
+    #[cfg(feature = "uncoded")]
+    pub fn uncoded_of<E>(driver: &'static Driver, error: E) -> Self
+    where
+        E: StdError + Send + Sync + 'static,
+    {
         Self {
             chain: anyhow::Error::new(error),
             origin: Origin::Nowhere,
+            driver,
         }
     }
 
@@ -143,6 +244,11 @@ impl Error {
     #[cfg(feature = "uncoded")]
     pub fn msg(words: impl Into<String>) -> Self {
         Self::uncoded(Words(words.into()))
+    }
+
+    /// The reader of the driver whose error started this chain.
+    pub fn driver(&self) -> &'static Driver {
+        self.driver
     }
 
     /// The code of the surface the library error was met at, when no coded error in the chain names a better one.
@@ -171,6 +277,7 @@ impl Error {
         Self {
             chain: self.chain.context(context),
             origin: self.origin,
+            driver: self.driver,
         }
     }
 
@@ -203,10 +310,12 @@ impl Error {
 
     /// The context or wrapped error of type `E` by value, else this error back.
     pub fn downcast<E: Display + Debug + Send + Sync + 'static>(self) -> Result<E, Self> {
-        let origin = self.origin;
-        self.chain
-            .downcast::<E>()
-            .map_err(|chain| Self { chain, origin })
+        let (origin, driver) = (self.origin, self.driver);
+        self.chain.downcast::<E>().map_err(|chain| Self {
+            chain,
+            origin,
+            driver,
+        })
     }
 }
 

@@ -13,20 +13,13 @@
 //! 3. a `self` claim carries a `negative_proof` or a `note` saying what it
 //!    cannot see — "rivet verifies it" otherwise means only that a code path
 //!    runs;
-//! 4. the unverified count is shrink-only. Adding a claim nobody checks is a
-//!    deliberate act, not something that lands in a refactor.
+//! 4. every claim has a verifier: a claim nobody checks is refused.
 
 use std::fs;
 
 use serde_yaml_ng::Value;
 
 const MATRIX: &str = "docs/attestation-matrix.yaml";
-
-/// Claims with `verified_by: none`. LOWER when one gets a verifier; never raise
-/// without saying why in the row itself.
-/// History: 2 -> 1 (`part_rows`, footer vs manifest) -> 0 (`schema_fingerprint`,
-/// sensitivity to real DDL). At zero, a NEW unverified claim is a deliberate act.
-const UNVERIFIED_RATCHET: usize = 0; // ratchet-pin: unverified-claims (review 2027-02-01)
 
 fn claims() -> Vec<Value> {
     let s = crate::nonvacuity::subject_text(MATRIX);
@@ -135,7 +128,7 @@ fn a_self_claim_says_what_it_cannot_see() {
 }
 
 #[test]
-fn unverified_claims_do_not_grow() {
+fn every_claim_has_a_verifier() {
     let n = claims()
         .iter()
         .filter(|c| {
@@ -145,16 +138,10 @@ fn unverified_claims_do_not_grow() {
             )
         })
         .count();
-    // Expressed as "over the ceiling", not `n <= RATCHET`: at a ratchet of zero
-    // the latter is trivially true for a `usize` and clippy rightly says so — the
-    // guard would have gone quiet at exactly the moment it started mattering.
-    if n > UNVERIFIED_RATCHET {
-        panic!(
-            "{n} claims have no verifier, ratchet is {UNVERIFIED_RATCHET}. Publishing a number \
-             nobody checks is a deliberate act: give it a checker and LOWER the ratchet, or \
-             raise it in the same commit that explains why the claim must exist unchecked."
-        );
-    }
+    assert_eq!(
+        n, 0,
+        "{n} claims have no verifier. Publishing a number nobody checks is refused: give it a checker."
+    );
 }
 
 /// Guard #5 — a value-consuming claim must say WHICH TYPES it saw.

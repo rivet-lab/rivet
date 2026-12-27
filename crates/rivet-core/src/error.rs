@@ -47,11 +47,14 @@ macro_rules! test_ensure {
 mod absent;
 mod connect;
 pub(crate) mod retry;
+#[cfg(any(test, feature = "testkit"))]
+mod server_said;
 
-#[cfg(feature = "oracle")]
-pub use absent::oracle_absent;
 pub use absent::{AbsentObject, absent_object};
+pub use anyhow::{Driver, NO_DRIVER};
 pub use connect::{ConnectCause, ConnectFailed, ConnectHints, Said, Surface, connect_failure};
+#[cfg(any(test, feature = "testkit"))]
+pub use server_said::server_said;
 
 /// Machine-actionable exit-code taxonomy.
 ///
@@ -387,6 +390,7 @@ impl Refused {
     }
 }
 
+pub use crate::lenient::best_effort;
 pub use anyhow::{Code, Coded, ErrorKind, Retry};
 
 /// Typed marker carrying a **stable error code** (`RIVET_CONFIG_*` /
@@ -516,23 +520,25 @@ pub fn coded_over(code: Code, message: impl Into<String>, cause: &anyhow::Error)
     )
 }
 
-/// [`coded`] over the borrowed driver error `cause`, whose typed verdict the stop keeps.
+/// [`coded`] over the borrowed error `cause` of `driver`, whose typed verdict the stop keeps.
 pub fn coded_from(
     code: Code,
+    driver: &Driver,
     message: impl Into<String>,
     cause: &(dyn std::error::Error + 'static),
 ) -> anyhow::Error {
-    anyhow::Error::new(CodedError::new(code, message).over(retry::classify_driver(cause)))
+    anyhow::Error::new(CodedError::new(code, message).over(retry::classify_driver(driver, cause)))
 }
 
-/// [`coded_over`] a driver error `cause`, the message `what: cause`.
+/// [`coded_over`] an error `cause` of `driver`, the message `what: cause`.
 pub fn coded_driver<E: std::error::Error + Send + Sync + 'static>(
     code: Code,
+    driver: &'static Driver,
     what: &str,
     cause: E,
 ) -> anyhow::Error {
     let message = format!("{what}: {cause}");
-    coded_over(code, message, &anyhow::Error::surfaced(CARRIED, cause))
+    coded_over(code, message, &anyhow::Error::met(CARRIED, driver, cause))
 }
 
 /// `err` under `code` with its words unchanged and its retry verdict kept; an error that already carries a code passes through.
@@ -621,6 +627,11 @@ pub fn classify_exit(err: &anyhow::Error) -> i32 {
 /// The error under a load's stop-before-write marker, which carries the code and the class.
 fn stop_cause(err: &anyhow::Error) -> &anyhow::Error {
     err.downcast_ref::<Refused>().map_or(err, Refused::cause)
+}
+
+/// The reader of the driver whose error started the chain of `err`, or of the stop a load was refused by.
+pub(crate) fn driver_of(err: &anyhow::Error) -> &'static Driver {
+    stop_cause(err).driver()
 }
 
 /// The verdict a wrapper code kept of its cause, `None` for any other stop.
@@ -2666,24 +2677,23 @@ mod tests {
         }
     }
 
-    /// `recoded` keeps the typed verdict of the error it wraps: a driver error that is transient by its number stays exit 2, a permanent one exit 1.
+    /// `recoded` keeps the typed verdict of the error it wraps: a cut connection stays exit 2, a refused file exit 1.
     #[test]
     fn recoded_keeps_the_typed_verdict_of_the_error_it_wraps() {
-        let server = |code: u16| {
-            anyhow::Error::uncoded(mysql::Error::MySqlError(mysql::error::MySqlError {
-                state: "HY000".to_string(),
-                message: "x".to_string(),
-                code,
-            }))
-        };
-        for (number, exit) in [(1053, 2), (1040, 2), (1045, 1), (1146, 1)] {
-            let inner = server(number);
+        use std::io::ErrorKind as K;
+        for (kind, exit) in [
+            (K::ConnectionReset, 2),
+            (K::TimedOut, 2),
+            (K::PermissionDenied, 1),
+            (K::NotFound, 1),
+        ] {
+            let inner = anyhow::Error::uncoded(std::io::Error::new(kind, "x"));
             let out = recoded(
                 &inner,
                 codes::SOURCE_QUERY_FAILED,
                 "export 'o': the read stopped",
             );
-            assert_eq!(classify_exit(&out), exit, "mysql {number}: {out:#}");
+            assert_eq!(classify_exit(&out), exit, "{kind:?}: {out:#}");
             assert_eq!(error_code(&out), Some("RIVET_SOURCE_QUERY_FAILED"));
         }
     }
@@ -2691,11 +2701,8 @@ mod tests {
     /// The verdict a wrapper kept decides before any word of its own message, through a context layer and a second wrapper.
     #[test]
     fn a_kept_verdict_decides_through_context_layers_and_rewrapping() {
-        let inner = anyhow::Error::uncoded(mysql::Error::MySqlError(mysql::error::MySqlError {
-            state: "HY000".to_string(),
-            message: "Server shutdown in progress".to_string(),
-            code: 1053,
-        }));
+        let cut = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        let inner = anyhow::Error::uncoded(cut);
         let once = recoded(&inner, codes::SOURCE_QUERY_FAILED, "permission denied");
         assert_eq!(classify_exit(&once), 2, "{once:#}");
         let twice = recoded(&once, codes::PLAN_SOURCE_UNREADABLE, "permission denied");

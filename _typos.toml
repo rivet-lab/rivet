@@ -4,7 +4,6 @@ extend-exclude = [
   "*.json",
   "Cargo.lock",
   "uv.lock",
-  "docs/mutants-baseline.txt",
   "proptest-regressions/",
   "target*/",
 ]

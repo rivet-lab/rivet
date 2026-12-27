@@ -4,7 +4,7 @@
 //! bespoke config builders and raw binary invocations one file at a time,
 //! because no gate ever asked. This is that gate: a shrink-only ratchet over
 //! every live file's count of bespoke sites (raw `Command::new(RIVET_BIN)` +
-//! `write_config(`), the same ledger shape as `docs/mutants-baseline.txt`.
+//! `write_config(`).
 //!
 //! The ratchet does NOT demand migration — some files are legitimately bespoke
 //! (`rivet init` produces configs, so a config-owning rig is the wrong tool;

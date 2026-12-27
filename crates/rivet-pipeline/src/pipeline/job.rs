@@ -788,11 +788,11 @@ pub(super) fn run_diagnosis(
 }
 
 /// Count the export query's rows on the source and compare with exported rows.
-fn resolve_final_result(
+fn resolve_final_result<const N: usize>(
     failed: bool,
     run_result: crate::error::Result<()>,
     delivery: &Delivery,
-    gates: [crate::error::Result<()>; 3],
+    gates: [crate::error::Result<()>; N],
 ) -> crate::error::Result<()> {
     if failed {
         return run_result;
@@ -1186,23 +1186,55 @@ fn commit_baselines_of_a_clean_run(
     }
 }
 
-/// Release or keep the keyset resume anchor of the run that just ended; returns the warning to log.
+/// Release or keep the keyset resume anchor of the run that just ended; returns the warning to log, refused when the anchor to release stays.
 fn finalize_keyset_anchor(
     state: &StateStore,
     progress: &ProgressClaim<'_>,
     plan: &ResolvedRunPlan,
     run_id: &str,
     o: &RunOutcome<'_>,
-) -> Option<String> {
+) -> crate::error::Result<Option<String>> {
     if !matches!(plan.strategy, ExtractionStrategy::Keyset(_)) {
-        return None;
+        return Ok(None);
     }
     let ran_ahead = refused_by_a_gate(o) && cursor_ran_ahead(progress, plan, run_id);
     if !keyset_anchor_survives(o, ran_ahead) || !anchor_holds_a_part(state, progress) {
-        let _ = state.clear_resume_run_id(&plan.export_name, &plan.source.state_key());
-        let _ = state.clear_keyset_ranges(&plan.export_name, &plan.source.state_key());
+        let (export, source) = (&plan.export_name, plan.source.state_key());
+        state
+            .clear_resume_run_id(export, &source)
+            .and_then(|()| state.clear_keyset_ranges(export, &source))
+            .map_err(|e| e.context(anchor_left_behind(export, run_id)))
+            .or_else(|e| seeded!("unreleased-anchor-goes-unsaid", Ok(()), Err(e)))?;
     }
-    ran_ahead.then(|| ran_ahead_warning(&plan.export_name, run_id))
+    Ok(ran_ahead.then(|| ran_ahead_warning(&plan.export_name, run_id)))
+}
+
+/// Run [`finalize_keyset_anchor`] and log its answer; a refusal goes on as a gate of the run.
+fn settle_anchor(
+    state: &StateStore,
+    progress: &ProgressClaim<'_>,
+    plan: &ResolvedRunPlan,
+    run_id: &str,
+    o: &RunOutcome<'_>,
+) -> crate::error::Result<()> {
+    match finalize_keyset_anchor(state, progress, plan, run_id, o) {
+        Ok(warning) => {
+            warning.iter().for_each(|w| log::warn!("{w}"));
+            Ok(())
+        }
+        Err(e) => {
+            log::error!("{e:#}");
+            Err(e)
+        }
+    }
+}
+
+/// What a run says when the state did not let it clear its resume anchor.
+fn anchor_left_behind(export_name: &str, run_id: &str) -> String {
+    format!(
+        "export '{export_name}': run {run_id} ended, but the state database did not let rivet \
+         clear its resume point; repair the state database and run again"
+    )
 }
 
 /// Whether the stored keyset anchor names a run that recorded a part.
@@ -1894,10 +1926,7 @@ fn execute_resolved_plan(
         data_complete,
         delivery: &delivery,
     };
-    if let Some(warning) = finalize_keyset_anchor(state, &progress, plan, &summary.run_id, &outcome)
-    {
-        log::warn!("{warning}");
-    }
+    let anchor_gate = settle_anchor(state, &progress, plan, &summary.run_id, &outcome);
     if let Err(e) = record_metrics(state, &summary, plan) {
         log::warn!(
             "{} '{}': metrics write failed (run outcome not stored): {:#}",
@@ -1914,13 +1943,14 @@ fn execute_resolved_plan(
         seeded!(
             "failed-validation-exits-zero",
             {
-                let _ = validate_run_gate(&summary);
+                crate::error::best_effort("the seeded validation", validate_run_gate(&summary));
                 Ok(())
             },
             validate_run_gate(&summary)
         ),
         reconcile_gate,
         cursor_gate,
+        anchor_gate,
     ];
     let final_result = resolve_final_result(failed, result, &delivery, gates);
     commit_baselines_of_a_clean_run(state, &mut summary, &final_result);
@@ -1994,7 +2024,7 @@ fn cdc_outcome_with_legs(
     let (result, mut summary) = match failed_leg {
         Some((e, run_id)) => {
             if seeded!("failed-baseline-stream-runs-anyway", true, false) {
-                let _ = stream();
+                crate::error::best_effort("the seeded stream", stream().0);
             }
             let mut failed = synthetic_failed_summary(export_name, &e);
             failed.mode = crate::pipeline::cdc_job::MODE_LABEL.into();
@@ -2937,7 +2967,11 @@ mod tests {
 
     /// A state store holding run `r1`'s anchor, one range and one committed page ending at key 3.
     fn anchored_state(plan: &ResolvedRunPlan) -> StateStore {
-        let st = StateStore::open_in_memory().unwrap();
+        anchor_in(StateStore::open_in_memory().unwrap(), plan)
+    }
+
+    /// `st` holding the anchor, the ranges and one part of run `r1`.
+    fn anchor_in(st: StateStore, plan: &ResolvedRunPlan) -> StateStore {
         let key = plan.progress_key();
         st.set_resume_run_id(&key, "r1").unwrap();
         st.persist_keyset_ranges("orders", &key.source, "r1", "id", &[(None, None)])
@@ -3017,6 +3051,48 @@ mod tests {
         assert!(st.claim(checkpointed.progress_key()).is_ok());
     }
 
+    /// [`finalize_keyset_anchor`] over a state that takes every write.
+    fn settled_anchor(
+        state: &StateStore,
+        progress: &ProgressClaim<'_>,
+        plan: &ResolvedRunPlan,
+        run_id: &str,
+        o: &RunOutcome<'_>,
+    ) -> Option<String> {
+        finalize_keyset_anchor(state, progress, plan, run_id, o).unwrap()
+    }
+
+    #[test]
+    fn a_run_whose_anchor_the_state_does_not_release_is_refused_with_the_remedy() {
+        let plan = keyset_plan(true);
+        for (table, event) in [("export_state", "UPDATE"), ("keyset_range", "DELETE")] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("state.db");
+            let st = anchor_in(StateStore::open_at_path(&db).unwrap(), &plan);
+            rusqlite::Connection::open(&db)
+                .unwrap()
+                .execute_batch(&format!(
+                    "CREATE TRIGGER kept BEFORE {event} ON {table} \
+                     BEGIN SELECT RAISE(ABORT, 'injected on {table}'); END;"
+                ))
+                .unwrap();
+            for ended in [
+                refused(&Delivery::nothing_owed()),
+                outcome(false, &Delivery::nothing_owed()),
+            ] {
+                let progress = claimed(&st, &plan);
+                let said = settle_anchor(&st, &progress, &plan, "r1", &ended)
+                    .expect_err("the anchor is still there");
+                let said = format!("{said:#}");
+                assert!(said.contains(&format!("injected on {table}")), "{said}");
+                assert!(
+                    said.contains("repair the state database and run again"),
+                    "{said}"
+                );
+            }
+        }
+    }
+
     /// `(anchor, has ranges)` left for `orders`.
     fn anchor_left(st: &StateStore, plan: &ResolvedRunPlan) -> (Option<String>, bool) {
         (
@@ -3033,7 +3109,7 @@ mod tests {
 
         let st = anchored_state(&plan);
         assert_eq!(
-            finalize_keyset_anchor(
+            settled_anchor(
                 &st,
                 &claimed(&st, &plan),
                 &plan,
@@ -3045,7 +3121,7 @@ mod tests {
         assert_eq!(anchor_left(&st, &plan), kept, "broke off: resumed next run");
 
         assert_eq!(
-            finalize_keyset_anchor(
+            settled_anchor(
                 &st,
                 &claimed(&st, &plan),
                 &plan,
@@ -3058,7 +3134,7 @@ mod tests {
 
         let st = anchored_state(&plan);
         assert_eq!(
-            finalize_keyset_anchor(
+            settled_anchor(
                 &st,
                 &claimed(&st, &plan),
                 &plan,
@@ -3072,7 +3148,7 @@ mod tests {
         let st = anchored_state(&plan);
         let chunked = chunked_plan_with_quality(None);
         assert_eq!(
-            finalize_keyset_anchor(
+            settled_anchor(
                 &st,
                 &claimed(&st, &plan),
                 &chunked,
@@ -3097,7 +3173,7 @@ mod tests {
         st.persist_keyset_ranges("orders", &key.source, "r1", "id", &[(None, None)])
             .unwrap();
         assert_eq!(
-            finalize_keyset_anchor(
+            settled_anchor(
                 &st,
                 &claimed(&st, &plan),
                 &plan,
@@ -3114,7 +3190,7 @@ mod tests {
 
         st.set_resume_run_id(&key, "r1").unwrap();
         assert_eq!(
-            finalize_keyset_anchor(
+            settled_anchor(
                 &st,
                 &claimed(&st, &plan),
                 &plan,
@@ -3135,7 +3211,7 @@ mod tests {
         let plan = keyset_plan(true);
         let st = anchored_state(&plan);
         assert_eq!(
-            finalize_keyset_anchor(
+            settled_anchor(
                 &st,
                 &claimed(&st, &plan),
                 &plan,
@@ -3159,7 +3235,7 @@ mod tests {
         st.update_with_column(&plan.progress_key(), "3").unwrap();
 
         assert_eq!(
-            finalize_keyset_anchor(
+            settled_anchor(
                 &st,
                 &claimed(&st, &plan),
                 &plan,
@@ -3178,7 +3254,7 @@ mod tests {
         assert_eq!(anchor_left(&st, &plan), kept);
 
         assert_eq!(
-            finalize_keyset_anchor(
+            settled_anchor(
                 &st,
                 &claimed(&st, &plan),
                 &plan,
@@ -3191,7 +3267,7 @@ mod tests {
         assert_eq!(anchor_left(&st, &plan), kept);
 
         assert_eq!(
-            finalize_keyset_anchor(
+            settled_anchor(
                 &st,
                 &claimed(&st, &plan),
                 &plan,
@@ -3608,8 +3684,8 @@ mod tests {
     }
 
     /// Three green gates.
-    fn green() -> [crate::error::Result<()>; 3] {
-        [Ok(()), Ok(()), Ok(())]
+    fn green() -> [crate::error::Result<()>; 4] {
+        [Ok(()), Ok(()), Ok(()), Ok(())]
     }
 
     #[test]
@@ -3620,7 +3696,7 @@ mod tests {
             false,
             Ok(()),
             &Delivery::nothing_owed(),
-            [Ok(()), gate, Ok(())],
+            [Ok(()), gate, Ok(()), Ok(())],
         );
         assert!(
             out.is_err(),
@@ -3634,7 +3710,7 @@ mod tests {
             true,
             qfail,
             &Delivery::nothing_owed(),
-            [gate, Ok(()), Ok(())],
+            [gate, Ok(()), Ok(()), Ok(())],
         )
         .unwrap_err();
         assert_eq!(out.to_string(), "quality");
@@ -3650,12 +3726,12 @@ mod tests {
 
     #[test]
     fn every_gate_fails_the_run_and_the_first_one_names_it() {
-        let gate = |n: usize| -> [crate::error::Result<()>; 3] {
+        let gate = |n: usize| -> [crate::error::Result<()>; 4] {
             let mut gates = green();
             gates[n] = Err(test_anyhow!("gate {n}"));
             gates
         };
-        for n in 0..3 {
+        for n in 0..4 {
             let err = resolve_final_result(false, Ok(()), &Delivery::nothing_owed(), gate(n))
                 .unwrap_err();
             assert_eq!(err.to_string(), format!("gate {n}"));
@@ -4381,15 +4457,15 @@ mod tests {
             delivery: &landed,
         };
 
-        job::finalize_keyset_anchor(&state, &claim, &plan, "run_1", &ended(true));
+        job::finalize_keyset_anchor(&state, &claim, &plan, "run_1", &ended(true)).unwrap();
         assert_eq!(
             anchored().as_deref(),
             Some("run_1"),
             "a run that broke off keeps it"
         );
-        job::finalize_keyset_anchor(&state, &claim, &chunked, "run_1", &ended(false));
+        job::finalize_keyset_anchor(&state, &claim, &chunked, "run_1", &ended(false)).unwrap();
         assert_eq!(anchored().as_deref(), Some("run_1"), "not a keyset finish");
-        job::finalize_keyset_anchor(&state, &claim, &plan, "run_1", &ended(false));
+        job::finalize_keyset_anchor(&state, &claim, &plan, "run_1", &ended(false)).unwrap();
         assert_eq!(anchored(), None);
         assert!(!state.has_keyset_ranges(name, "run_1", None).unwrap());
         assert!(

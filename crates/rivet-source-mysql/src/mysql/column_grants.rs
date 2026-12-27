@@ -1,7 +1,7 @@
 //! `source.columns_from: grants`: the columns a MySQL account may `SELECT`, asked of the server.
 
 use crate::error::codes;
-use anyhow::OrCode as _;
+use crate::mysql::errors::{MYSQL, My as _};
 use std::collections::HashMap;
 
 use mysql::prelude::Queryable as _;
@@ -53,7 +53,7 @@ pub(crate) fn readable_columns(
             ),
             (db, table),
         )
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .my()?;
     let mut readable = Vec::with_capacity(names.len());
     for name in names {
         let sql = projection_sql(
@@ -64,11 +64,11 @@ pub(crate) fn readable_columns(
         );
         match conn.prep(&sql) {
             Ok(stmt) => {
-                conn.close(stmt).or_code(&codes::SOURCE_QUERY_FAILED)?;
+                conn.close(stmt).my()?;
                 readable.push(name);
             }
             Err(mysql::Error::MySqlError(e)) if DENIED.contains(&e.code) => {}
-            Err(e) => return Err(anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)),
+            Err(e) => return Err(anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e)),
         }
     }
     if readable.is_empty() {
@@ -136,7 +136,7 @@ fn primary_key_of(conn: &mut mysql::Conn, db: &str, table: &str) -> Result<Vec<S
         "SELECT COLUMN_NAME FROM information_schema.STATISTICS \
          WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' ORDER BY SEQ_IN_INDEX",
         (db, table),
-    ).or_code(&codes::SOURCE_QUERY_FAILED)
+    ).my()
 }
 
 /// The MySQL catalog reads behind the key-readability check.
@@ -175,11 +175,11 @@ impl KeyCatalog for MysqlKeys<'_> {
             self.conn.prep(&sql)
         ) {
             Ok(stmt) => {
-                self.conn.close(stmt).or_code(&codes::SOURCE_QUERY_FAILED)?;
+                self.conn.close(stmt).my()?;
                 Ok(false)
             }
             Err(mysql::Error::MySqlError(e)) => Ok(DENIED.contains(&e.code)),
-            Err(e) => Err(anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)),
+            Err(e) => Err(anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e)),
         }
     }
 }
@@ -211,11 +211,14 @@ pub(crate) fn resolve_grants(
 
 #[cfg(test)]
 pub(crate) fn server_said(code: u16) -> anyhow::Error {
-    anyhow::Error::uncoded(mysql::Error::MySqlError(mysql::MySqlError {
-        state: "42000".into(),
-        message: "SELECT command denied to user 'u'@'h' for column 'pass' in table 't'".into(),
-        code,
-    }))
+    anyhow::Error::uncoded_of(
+        &MYSQL,
+        mysql::Error::MySqlError(mysql::MySqlError {
+            state: "42000".into(),
+            message: "SELECT command denied to user 'u'@'h' for column 'pass' in table 't'".into(),
+            code,
+        }),
+    )
 }
 
 #[cfg(test)]
