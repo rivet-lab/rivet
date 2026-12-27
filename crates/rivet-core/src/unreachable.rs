@@ -187,12 +187,6 @@ mod tests {
         failed_get_within(url, std::time::Duration::from_secs(60))
     }
 
-    /// A loopback port nothing listens on.
-    fn closed_port() -> u16 {
-        let held = crate::test_stub::bind();
-        held.local_addr().expect("its address").port()
-    }
-
     /// A loopback port whose every connection is answered with plain HTTP bytes, so a TLS client fails its handshake.
     fn plain_http_port() -> u16 {
         let listener = crate::test_stub::bind();
@@ -229,7 +223,7 @@ mod tests {
     /// A refused port and a failed TLS handshake keep the retry the raw client error has.
     #[test]
     fn an_http_connect_that_is_not_a_resolver_failure_keeps_its_verdict() {
-        let refused = format!("http://127.0.0.1:{}", closed_port());
+        let refused = format!("http://127.0.0.1:{}", crate::test_stub::CLOSED_PORT);
         let handshake = format!("https://127.0.0.1:{}", plain_http_port());
         for (url, class) in [(refused, TRANSIENT_RECONNECT), (handshake, PERMANENT)] {
             let raw = classify_error(&anyhow::Error::uncoded(failed_get(&url)));
@@ -249,7 +243,7 @@ mod tests {
             "RIVET_LOAD_WAREHOUSE_REJECTED",
         );
         let secret = "RIVET_CONFIG_GCP_SECRET_UNREADABLE";
-        let refused = format!("http://127.0.0.1:{}", closed_port());
+        let refused = format!("http://127.0.0.1:{}", crate::test_stub::CLOSED_PORT);
         for (surface, url, code) in [
             (ClickhouseLoad, UNREACHED, unavailable),
             (ClickhouseLoad, &refused, unavailable),
