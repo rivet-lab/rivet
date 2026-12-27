@@ -602,6 +602,15 @@ mod tests {
     use super::*;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
 
+    /// A connected source is handed to the plan, a failed connection is not.
+    #[test]
+    fn a_plan_is_given_the_connection_it_has() {
+        let mut up: Result<Box<dyn Source>> = Ok(Box::new(ScriptedSource::default()));
+        assert!(connected(&mut up).is_some());
+        let mut down: Result<Box<dyn Source>> = Err(test_anyhow!("refused"));
+        assert!(connected(&mut down).is_none());
+    }
+
     /// A source that answers the column probe with one Lossy column.
     fn lossy_source() -> ScriptedSource {
         use crate::types::{RivetType, SourceColumn, TypeFidelity, TypeMapping};
