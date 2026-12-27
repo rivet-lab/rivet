@@ -276,11 +276,7 @@ impl SqlEngine {
 
     /// Whether the engine's catalog holds unquoted names in upper case (Oracle).
     pub fn folds_upper(self) -> bool {
-        match self {
-            SqlEngine::Mysql | SqlEngine::Pg | SqlEngine::Mssql => false,
-            #[cfg(feature = "oracle")]
-            SqlEngine::Oracle => true,
-        }
+        self.source_type() == "oracle"
     }
 
     /// The batch stand's source URL.
