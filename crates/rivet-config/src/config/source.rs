@@ -4,7 +4,8 @@ use percent_encoding::utf8_percent_encode;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::config::capability::{EngineCapabilities as _, url_form};
+use crate::config::ExportConfig;
+use crate::config::capability::{EngineCapabilities as _, older_limit_sized_batches, url_form};
 use crate::config::gcp_secret;
 use crate::config::resolve::resolve_env_vars;
 use crate::secret::Secret;
@@ -261,6 +262,23 @@ fn bracket_ipv6(host: &str) -> std::borrow::Cow<'_, str> {
 }
 
 impl SourceConfig {
+    /// The tuning `export` runs under: its own over the source's, an older key read as today's settings.
+    pub fn tuning_of(&self, export: &ExportConfig) -> Option<TuningConfig> {
+        let named = export.tuning.is_some() || self.tuning.is_some();
+        (named || self.environment.is_some()).then(|| self.read_tuning(export).0)
+    }
+
+    /// The tuning of `export` in today's settings, and what to write in place of each older key.
+    pub(super) fn read_tuning(&self, export: &ExportConfig) -> (TuningConfig, Vec<String>) {
+        let named =
+            crate::tuning::merge_tuning_config(self.tuning.as_ref(), export.tuning.as_ref());
+        crate::tuning::in_todays_settings(
+            named.unwrap_or_default(),
+            self.environment,
+            older_limit_sized_batches(self.source_type),
+        )
+    }
+
     /// `columns_from: grants` — only the columns the account may read are read and delivered.
     pub fn columns_from_grants(&self) -> bool {
         self.columns_from == Some(ColumnsFrom::Grants)

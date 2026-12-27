@@ -209,7 +209,7 @@ pub fn build_plan_on(
         (export.split.is_some() || export.partition_window.is_some()).then(|| resolved.clone());
     let base_query = bounded(resolved)?;
 
-    let tuning = batch_tuning(config, config.tuning_of(export).as_ref());
+    let tuning = batch_tuning(config, config.source.tuning_of(export).as_ref());
     if let Some(src) = probe.as_deref_mut() {
         src.limit_statements(tuning.probe_limits())?;
     }

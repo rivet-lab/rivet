@@ -222,49 +222,8 @@ impl Config {
             }
         })?;
         config.validate()?;
-        config.name_older_settings();
+        name_older_settings(&config);
         Ok(config)
-    }
-
-    /// The tuning `export` runs under: its own over the source's, an older key read as today's settings.
-    pub fn tuning_of(&self, export: &ExportConfig) -> Option<crate::tuning::TuningConfig> {
-        let named = export.tuning.is_some() || self.source.tuning.is_some();
-        (named || self.source.environment.is_some()).then(|| self.read_tuning(export).0)
-    }
-
-    /// The tuning of `export` in today's settings, and what to write in place of each older key.
-    fn read_tuning(&self, export: &ExportConfig) -> (crate::tuning::TuningConfig, Vec<String>) {
-        let named =
-            crate::tuning::merge_tuning_config(self.source.tuning.as_ref(), export.tuning.as_ref());
-        crate::tuning::in_todays_settings(
-            named.unwrap_or_default(),
-            self.source.environment,
-            capability::older_limit_sized_batches(self.source.source_type),
-        )
-    }
-
-    /// Every distinct line about an older setting of this config, in the order of its exports.
-    fn older_settings(&self) -> Vec<String> {
-        let mut lines = Vec::new();
-        for line in self.exports.iter().flat_map(|e| self.read_tuning(e).1) {
-            if !lines.contains(&line) {
-                lines.push(line);
-            }
-        }
-        lines
-    }
-
-    /// Warn once a process about the settings of an older rivet this config still names.
-    fn name_older_settings(&self) {
-        static WARNED: std::sync::Once = std::sync::Once::new();
-        let lines = self.older_settings();
-        if !lines.is_empty() {
-            WARNED.call_once(|| {
-                for line in &lines {
-                    log::warn!(target: "rivet::config", "{line}");
-                }
-            });
-        }
     }
 
     /// Reject a config before any plan/connect step.
@@ -822,7 +781,7 @@ impl Config {
             Knob::ratios(&format!("export '{}'", export.name), &q.null_ratio_max)?;
         }
 
-        if let Some(t) = self.tuning_of(export)
+        if let Some(t) = self.source.tuning_of(export)
             && t.batch_size.is_some()
             && t.batch_size_memory_mb.is_some()
         {
@@ -1223,6 +1182,34 @@ impl Config {
             }
         }
         Ok(())
+    }
+}
+
+/// Every distinct line about an older setting of `config`, in the order of its exports.
+fn older_settings(config: &Config) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in config
+        .exports
+        .iter()
+        .flat_map(|e| config.source.read_tuning(e).1)
+    {
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+    lines
+}
+
+/// Warn once a process about the settings of an older rivet `config` still names.
+fn name_older_settings(config: &Config) {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    let lines = older_settings(config);
+    if !lines.is_empty() {
+        WARNED.call_once(|| {
+            for line in &lines {
+                log::warn!(target: "rivet::config", "{line}");
+            }
+        });
     }
 }
 
