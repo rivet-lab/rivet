@@ -187,6 +187,32 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// The columns a relation message declares for the rows that follow it.
+fn decode_relation(r: &mut Reader<'_>) -> Result<Message> {
+    let relation_id = r.u32()?;
+    let namespace = r.cstr()?;
+    let name = r.cstr()?;
+    let _replica_identity = r.u8()?;
+    let n = r.u16()?;
+    let n = r.claimed(n.into(), 10, "column(s)")?;
+    let mut columns = Vec::with_capacity(n);
+    for _ in 0..n {
+        let flags = r.u8()?;
+        columns.push(Column {
+            name: r.cstr()?,
+            type_oid: r.u32()?,
+            type_modifier: r.i32()?,
+            is_key: flags & 1 == 1,
+        });
+    }
+    Ok(Message::Relation {
+        relation_id,
+        namespace,
+        name,
+        columns,
+    })
+}
+
 /// Decode ONE `pgoutput` message.
 pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
     let mut r = Reader::new(bytes);
@@ -208,30 +234,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
                 end_lsn,
             }
         }
-        b'R' => {
-            let relation_id = r.u32()?;
-            let namespace = r.cstr()?;
-            let name = r.cstr()?;
-            let _replica_identity = r.u8()?;
-            let n = r.u16()?;
-            let n = r.claimed(n.into(), 10, "column(s)")?;
-            let mut columns = Vec::with_capacity(n);
-            for _ in 0..n {
-                let flags = r.u8()?;
-                columns.push(Column {
-                    name: r.cstr()?,
-                    type_oid: r.u32()?,
-                    type_modifier: r.i32()?,
-                    is_key: flags & 1 == 1,
-                });
-            }
-            Message::Relation {
-                relation_id,
-                namespace,
-                name,
-                columns,
-            }
-        }
+        b'R' => decode_relation(&mut r)?,
         b'I' => {
             let relation_id = r.u32()?;
             expect_tag(&mut r, b'N')?;
@@ -666,6 +669,50 @@ impl Assembler {
         out
     }
 
+    /// Keep what a relation message says of its columns, for the rows that follow it.
+    fn learn_relation(
+        &mut self,
+        relation_id: u32,
+        namespace: String,
+        name: String,
+        columns: Vec<Column>,
+    ) {
+        let keep = self.keep.as_ref().and_then(|of| of(&namespace, &name));
+        let hidden: Vec<bool> = columns
+            .iter()
+            .map(|c| keep.as_ref().is_some_and(|k| !k.contains(&c.name)))
+            .collect();
+        let names: std::sync::Arc<[String]> = columns
+            .iter()
+            .zip(&hidden)
+            .filter(|(_, hidden)| !**hidden)
+            .map(|(c, _)| c.name.clone())
+            .collect();
+        let types = self.says_types.then(|| {
+            columns
+                .iter()
+                .zip(&hidden)
+                .filter(|(_, hidden)| !**hidden)
+                .map(|(c, _)| written_type(c))
+                .collect()
+        });
+        let as_text = self.types.declared_text_of(&name, &columns);
+        let foreign = self.foreign.as_ref().is_some_and(|f| f(&namespace, &name));
+        self.relations.insert(
+            relation_id,
+            RelationInfo {
+                schema: namespace,
+                table: name,
+                columns,
+                names,
+                types,
+                hidden,
+                as_text,
+                foreign,
+            },
+        );
+    }
+
     fn push_inner(&mut self, msg: Message) -> Result<Option<Closed>> {
         use crate::source::cdc::ChangeOp;
         match msg {
@@ -688,40 +735,7 @@ impl Assembler {
                 name,
                 columns,
             } => {
-                let keep = self.keep.as_ref().and_then(|of| of(&namespace, &name));
-                let hidden: Vec<bool> = columns
-                    .iter()
-                    .map(|c| keep.as_ref().is_some_and(|k| !k.contains(&c.name)))
-                    .collect();
-                let names: std::sync::Arc<[String]> = columns
-                    .iter()
-                    .zip(&hidden)
-                    .filter(|(_, hidden)| !**hidden)
-                    .map(|(c, _)| c.name.clone())
-                    .collect();
-                let types = self.says_types.then(|| {
-                    columns
-                        .iter()
-                        .zip(&hidden)
-                        .filter(|(_, hidden)| !**hidden)
-                        .map(|(c, _)| written_type(c))
-                        .collect()
-                });
-                let as_text = self.types.declared_text_of(&name, &columns);
-                let foreign = self.foreign.as_ref().is_some_and(|f| f(&namespace, &name));
-                self.relations.insert(
-                    relation_id,
-                    RelationInfo {
-                        schema: namespace,
-                        table: name,
-                        columns,
-                        names,
-                        types,
-                        hidden,
-                        as_text,
-                        foreign,
-                    },
-                );
+                self.learn_relation(relation_id, namespace, name, columns);
                 Ok(None)
             }
             Message::Insert { relation_id, after } => {
