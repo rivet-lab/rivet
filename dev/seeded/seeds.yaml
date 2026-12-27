@@ -739,6 +739,17 @@ seeds:
           - "lib:a_sqlite_url_that_leaves_the_state_beside_the_config_behind_is_refused"
       postgres-state:
         na: "a `sqlite:` state URL names a SQLite file; a PostgreSQL state is the server's"
+  - name: check-skips-a-state-left-behind
+    class: "`check` says good and `doctor` ends with the general preflight code over a `sqlite:` state URL that leaves the state beside the config behind, and `run` refuses"
+    history: "2026-12-27 - row 35 of the comparison of `check` with `run`, main 53a066e"
+    scope: state
+    engines:
+      sqlite-state:
+        switch: check-skips-a-state-left-behind
+        cells:
+          - a_sqlite_state_url_that_leaves_the_state_behind_is_refused_and_walked_out
+      postgres-state:
+        na: "a `sqlite:` state URL names a SQLite file; a PostgreSQL state is the server's"
   - name: sqlite-writer-starved-by-a-sibling
     class: "a state write on the SQLite file is refused `database is locked` after the busy timeout because a sibling writer in the same process takes the write lock in every gap (SQLite's busy wait has no queue)"
     history: "0.32.1 D6, 2026-10-18: CI flake of a_replan_beside_another_writer_of_the_state_waits_for_it on #634 (`1 of 1000 replans failed beside 94629 writes`); measured on devbox: BEGIN IMMEDIATE refused after 15.4 s beside 530 000 writes; the forced cell is red 3/3 on main 51a1b69c"

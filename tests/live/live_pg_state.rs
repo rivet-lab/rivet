@@ -888,6 +888,7 @@ fn a_sqlite_state_url_that_leaves_the_state_behind_is_refused_and_walked_out() {
     let new = format!("sqlite:{}", elsewhere.path().join("new.db").display());
     let other = format!("sqlite:{}", elsewhere.path().join("other.db").display());
     let want = crate::common::Refused::by_code("RIVET_STATE_URL_LEAVES_STATE_BEHIND", 5);
+    rig.refused_before_the_run(true, &[("RIVET_STATE_URL", new.as_str())], want);
     let text = rig.refuses_twice_and_walks_out(
         &["run"],
         &[("RIVET_STATE_URL", new.as_str())],
