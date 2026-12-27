@@ -1866,4 +1866,36 @@ exports:
             None
         );
     }
+
+    /// The printed diagnostic of an export carries its verdict and its advice, and no profile (printed in a child of this test).
+    #[test]
+    fn the_printed_diagnostic_carries_the_verdict_and_no_profile() {
+        const MARK: &str = "rivet_diagnostic_child_marker";
+        if std::env::args().any(|a| a == MARK) {
+            print_diagnostic(&sample_diagnostic("orders"));
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--nocapture",
+                "--exact",
+                "preflight::tests::the_printed_diagnostic_carries_the_verdict_and_no_profile",
+                "--skip",
+                MARK,
+            ])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        for line in [
+            "Export: orders",
+            "  Row estimate: ~1M",
+            "  Recommended:  parallel: 4 (large indexed dataset)",
+            "  Suggestion:   create an index",
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line:?} in {text}");
+        }
+        assert!(text.contains("  Verdict:      "), "{text}");
+        assert!(!text.contains("tuning.profile"), "{text}");
+    }
 }
