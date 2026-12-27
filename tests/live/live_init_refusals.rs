@@ -95,15 +95,16 @@ fn only_ungated_table(engine: SqlEngine) {
         vec![
             Remedy::wrong("another `-o` name", Then::Refuses(NOTHING), |_| {})
                 .rerun_as(&init("b.yaml", "cdc")),
-            scaffolded(
+            Remedy::new(
                 "export it with `query:` in a batch mode",
-                "a.yaml",
+                Then::DeliversTheSource,
                 move |r| {
                     let place = r.config_path().with_file_name("a.yaml");
                     assert!(!place.exists(), "a refused init wrote a config");
                     init_ok(r, &init("a.yaml", "full"));
                 },
-            ),
+            )
+            .rerun_as(&["run", "--config", "a.yaml"]),
         ],
     );
 }
@@ -137,14 +138,15 @@ fn only_ungated_collection() {
         NOTHING,
         vec![
             Remedy::wrong("a batch mode", Then::Refuses(NOTHING), |_| {}).rerun_as(&full),
-            scaffolded("rename the collection", "a.yaml", |r| {
+            Remedy::new("rename the collection", Then::DeliversTheSource, |r| {
                 let to = mongodb::bson::doc! {
                     "renameCollection": format!("{db}.my-coll"), "to": format!("{db}.my_coll"),
                 };
                 m.run_command_on("admin", to)
                     .expect("rename the collection");
                 init_ok(r, &init);
-            }),
+            })
+            .rerun_as(&["run", "--config", "a.yaml"]),
         ],
     );
 }
