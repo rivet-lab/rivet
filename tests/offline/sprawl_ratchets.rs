@@ -117,10 +117,6 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
         "crates/rivet-source-mysql/src/mysql/arrow_convert.rs::build_array#1",
         281,
     ),
-    (
-        "crates/rivet-source-oracle/src/source/oracle/arrow_convert.rs::build_column#1",
-        155,
-    ),
 ]; // ratchet-pin: end
 
 /// Every text file under `dir` that may hold a reference, as (repo-relative path, text).

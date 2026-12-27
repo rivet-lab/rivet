@@ -5,7 +5,6 @@ use crate::error::Result;
 
 /// Validate cross-flag invariants on the parsed [`Commands`].
 pub fn validate_cli(cmd: &Commands) -> Result<()> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match cmd {
         Commands::Run(a) => {
             if a.parallel_exports && a.parallel_export_processes {
@@ -48,7 +47,22 @@ pub fn validate_cli(cmd: &Commands) -> Result<()> {
                 "--output requires --format json (output is ignored in pretty mode)"
             );
         }
-        _ => {}
+        Commands::Check { .. }
+        | Commands::Doctor { .. }
+        | Commands::Cdc { .. }
+        | Commands::Load { .. }
+        | Commands::Compact { .. }
+        | Commands::State { .. }
+        | Commands::Completions { .. }
+        | Commands::Init { .. }
+        | Commands::Plan(_)
+        | Commands::Apply { .. }
+        | Commands::Repair(_)
+        | Commands::Validate(_)
+        | Commands::Reconcile { .. }
+        | Commands::Metrics { .. }
+        | Commands::Schema { .. }
+        | Commands::Journal { .. } => {}
     }
     Ok(())
 }

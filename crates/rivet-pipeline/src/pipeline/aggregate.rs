@@ -527,7 +527,6 @@ impl ChildReport {
         legs: &std::collections::HashSet<String>,
         ev: &ipc::ChildEvent,
     ) {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match ev {
             ipc::ChildEvent::Finished {
                 export_name,
@@ -535,7 +534,10 @@ impl ChildReport {
                 mode,
                 ..
             } if export_name == export => self.run = Some((run_id.clone(), mode.clone())),
-            _ => self.legs.extend(snapshot_leg_entry(ev, legs)),
+            ipc::ChildEvent::Started { .. }
+            | ipc::ChildEvent::ProgressInit { .. }
+            | ipc::ChildEvent::Progress { .. }
+            | ipc::ChildEvent::Finished { .. } => self.legs.extend(snapshot_leg_entry(ev, legs)),
         }
     }
 }

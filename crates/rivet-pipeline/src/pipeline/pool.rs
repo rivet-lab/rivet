@@ -103,10 +103,11 @@ pub(crate) fn split_unit_from(giant: &PredictedFrom, share_secs: f64) -> Predict
 
 /// Reconcile a split unit's inherited SEED with the unit's OWN history.
 pub(crate) fn reconcile_split_seed(seed: &PredictedFrom, own: &PredictedFrom) -> PredictedFrom {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match own {
         PredictedFrom::Placeholder(_) => seed.clone(),
-        _ => own.clone(),
+        PredictedFrom::Measured(_)
+        | PredictedFrom::FailedAttemptFloor(_)
+        | PredictedFrom::SeededSplit(_) => own.clone(),
     }
 }
 

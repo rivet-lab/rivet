@@ -490,10 +490,9 @@ pub(crate) fn record_part(
         }),
     }
 
-    #[expect(clippy::wildcard_enum_match_arm)]
     let cursor_high: Option<&str> = match &kind {
         PartKind::Page { cursor_high, .. } => cursor_high.as_deref(),
-        _ => None,
+        PartKind::File { .. } | PartKind::Chunk { .. } => None,
     };
 
     if let Some(st) = state.filter(|_| seeded!("file-log-row-never-written", false, true))

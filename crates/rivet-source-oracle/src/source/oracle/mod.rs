@@ -418,13 +418,27 @@ fn native_type(meta: &Metadata) -> String {
 
 /// A column's declared type label from its kind, driver label, precision and scale.
 fn declared_type(kind: OraKind, base: String, precision: u8, scale: i8) -> String {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match kind {
         OraKind::Number if precision > 0 && scale != -127 => format!("number({precision},{scale})"),
         OraKind::Timestamp | OraKind::TimestampTz | OraKind::TimestampLtz => {
             format!("{base}({scale})")
         }
-        _ => base,
+        OraKind::Number
+        | OraKind::BinaryFloat
+        | OraKind::BinaryDouble
+        | OraKind::Boolean
+        | OraKind::Date
+        | OraKind::IntervalDs
+        | OraKind::IntervalYm
+        | OraKind::Text
+        | OraKind::Clob
+        | OraKind::Blob
+        | OraKind::Raw
+        | OraKind::Rowid
+        | OraKind::Json
+        | OraKind::Object
+        | OraKind::Vector
+        | OraKind::Other => base,
     }
 }
 
@@ -687,11 +701,10 @@ fn before_year_one(value: &str, key: SeekKey) -> Option<OracleTimestamp> {
                 .ok()
                 .and_then(|d| d.and_hms_opt(0, 0, 0))
         })?;
-    #[expect(clippy::wildcard_enum_match_arm)]
     let year = match key {
         SeekKey::Dated if t.year() <= 0 => t.year() - 1,
         SeekKey::DatedAsText if t.year() < 0 => t.year(),
-        _ => return None,
+        SeekKey::Other | SeekKey::Dated | SeekKey::DatedAsText => return None,
     };
     OracleTimestamp::new_timestamp(
         i16::try_from(year).ok()?,
@@ -710,7 +723,6 @@ fn cell_text(row: &Row, idx: usize) -> Result<Option<String>> {
     let Some(meta) = row.columns().get(idx) else {
         return Ok(None);
     };
-    #[expect(clippy::wildcard_enum_match_arm)]
     Ok(match OraKind::of(meta) {
         OraKind::Number => row
             .get::<Option<OracleNumber>>(idx)
@@ -726,7 +738,19 @@ fn cell_text(row: &Row, idx: usize) -> Result<Option<String>> {
             .transpose()?
             .and_then(chrono::DateTime::from_timestamp_micros)
             .map(|dt| dt.format("%Y-%m-%dT%H:%M:%S%.6f").to_string()),
-        _ => row.get::<Option<String>>(idx).ora()?,
+        OraKind::TimestampTz
+        | OraKind::TimestampLtz
+        | OraKind::IntervalDs
+        | OraKind::IntervalYm
+        | OraKind::Text
+        | OraKind::Clob
+        | OraKind::Blob
+        | OraKind::Raw
+        | OraKind::Rowid
+        | OraKind::Json
+        | OraKind::Object
+        | OraKind::Vector
+        | OraKind::Other => row.get::<Option<String>>(idx).ora()?,
     })
 }
 

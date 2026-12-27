@@ -26,7 +26,6 @@ impl Tok<'_> {
 
     /// The name a quoted identifier holds (backtick, or double quote under `ANSI_QUOTES`), with its doubled quotes undone.
     pub(super) fn identifier(&self) -> Option<String> {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             Tok::Quoted {
                 quote: quote @ ('`' | '"'),
@@ -41,7 +40,7 @@ impl Tok<'_> {
                 let inner = raw.strip_prefix(*quote)?.strip_suffix(*quote)?;
                 Some(inner.replace(&format!("{quote}{quote}"), &quote.to_string()))
             }
-            _ => None,
+            Tok::Blank(_) | Tok::Word(_) | Tok::Quoted { .. } | Tok::Punct(_) => None,
         }
     }
 }
