@@ -137,7 +137,7 @@ const NOT_A_VALUE: &[(&str, &str, &str)] = &[
     ),
     (
         "time_beyond_day",
-        "mysql_wire.rs::fmt_micros_as_time",
+        "mysql/wire.rs::fmt_micros_as_time",
         "refusal message text",
     ),
     (

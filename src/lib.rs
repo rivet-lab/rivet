@@ -31,7 +31,14 @@
 )]
 #![cfg_attr(
     not(test),
-    deny(clippy::let_underscore_must_use, clippy::unused_result_ok)
+    deny(
+        clippy::case_sensitive_file_extension_comparisons,
+        clippy::float_cmp,
+        clippy::let_underscore_must_use,
+        clippy::unchecked_time_subtraction,
+        clippy::unused_result_ok,
+        let_underscore_drop
+    )
 )]
 
 // Re-exported so a downstream crate implementing `source::BatchSink` uses the

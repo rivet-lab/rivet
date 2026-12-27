@@ -18,8 +18,14 @@ testkit = []
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
 unreachable_pub = "deny"
 unsafe_code = "deny"
+single_use_lifetimes = "deny"
 
 [lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+doc_markdown = "allow"
+missing_errors_doc = "allow"
+must_use_candidate = "allow"
+option_option = "allow"
 unwrap_used = "deny"
 expect_used = "deny"
 as_conversions = "deny"

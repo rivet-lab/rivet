@@ -238,7 +238,7 @@ impl StateStore {
                     .unwrap_or_else(|e| test_panic!("query export_harm: {e:?}"));
                 rows.filter_map(|r| r.ok()).collect()
             }
-            _ => Vec::new(),
+            StateConn::Postgres(_) => Vec::new(),
         }
     }
 
@@ -254,7 +254,7 @@ impl StateStore {
                 )
                 .ok()
                 .flatten(),
-            _ => None,
+            StateConn::Postgres(_) => None,
         }
     }
 

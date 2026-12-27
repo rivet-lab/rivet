@@ -1,5 +1,5 @@
 crates/rivet-source/src/source/cdc/spill.rs::get_value_at: => RivetValue::Null	2026-12-27 read against the code: stays; the NULL tag of the spill format
-crates/rivet-source/src/source/cdc/value.rs::from_mysql: => RivetValue::Null	2026-12-27 read against the code: stays; a genuine NULL of the driver's value
+crates/rivet-source-mysql/src/mysql/cell_fix.rs::cell_of: => RivetValue::Null	2026-12-27 read against the code: stays; a genuine NULL of the driver's value
 crates/rivet-source-mongo/src/source/mongo/cdc.rs::to_change_event: => RivetValue::Null	2026-12-27 read against the code: stays; a change event without a document image
 crates/rivet-source-mssql/src/mssql/arrow_convert.rs::date32: .ok().flatten()	2026-12-27 read against the code: stays; side A of the value checksum: a lost value differs from side B and fails the run
 crates/rivet-source-mssql/src/mssql/cdc.rs::cell_to_rivet: map_or(RivetValue::Null	2026-12-27 read against the code: stays; a genuine NULL: a failed read already returned its error

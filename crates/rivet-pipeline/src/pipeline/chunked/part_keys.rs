@@ -185,7 +185,7 @@ fn parquet_keys(bytes: Vec<u8>, column: &str, by_days: bool) -> Result<Keys> {
             .clone();
         match keys_of(&col, by_days)? {
             Keys::Read(k) => keys.extend(k),
-            unreadable => return Ok(unreadable),
+            unreadable @ Keys::Unreadable(_) => return Ok(unreadable),
         }
     }
     Ok(Keys::Read(keys))

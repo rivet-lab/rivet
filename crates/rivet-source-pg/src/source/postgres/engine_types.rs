@@ -114,7 +114,10 @@ fn is_untyped_numeric(native: &str, src: Kind) -> bool {
 
 /// The kinds a PostgreSQL column of kind `src` is read as.
 fn postgres_reads(src: Kind, tgt: Kind) -> bool {
-    use Kind::*;
+    use Kind::{
+        Binary, Bool, Date, Dec, Enum, F32, F64, I16, I32, I64, Interval, Json, List, Naive,
+        NaiveNs, Text, Time, U64, Unsupported, Utc, UtcNs, Uuid,
+    };
     let allowed: &[Kind] = match src {
         I16 | I32 | I64 => &[I16, I32, I64, Dec, Text],
         Bool => &[Text],

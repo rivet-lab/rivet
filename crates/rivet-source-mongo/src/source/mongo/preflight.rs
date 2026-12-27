@@ -13,7 +13,7 @@ pub(super) fn open(source: ProbedSource<'_>) -> Box<dyn ExportProbe + '_> {
     Box::new(MongoProbe(source))
 }
 
-/// The collection a batch export reads; `None` for a CDC stream, which may capture a collection before its first write.
+/// The collection a batch export reads; `None` for a CDC stream, whose collections its admission asks for.
 fn batch_collection(export: &ExportConfig) -> Option<&str> {
     export.table.as_deref().filter(|_| {
         export.mode != crate::config::ExportMode::Cdc
@@ -54,7 +54,7 @@ mod tests {
     use crate::config::ExportMode;
     use crate::source::mongo::preflight::batch_collection;
 
-    /// A batch export's collection must exist before it is diagnosed; a CDC stream's may not exist yet.
+    /// The probe asks for a batch export's collection only; a CDC stream's is asked for by its admission.
     #[test]
     fn only_a_batch_export_requires_its_collection() {
         let mut e = crate::config::sample_export("e");

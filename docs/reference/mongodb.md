@@ -583,6 +583,13 @@ Deliberately **N/A** (not gaps):
 
 ## Caveats
 
+- **A captured collection must exist before the stream starts.** `rivet run`, `rivet cdc`,
+  `rivet check` and `rivet doctor` refuse a `table:` or `tables:` name the database does not hold with
+  `RIVET_SOURCE_COLLECTION_NOT_FOUND` (exit 1), as the SQL engines refuse a missing table. MongoDB
+  creates a collection at its first write: when the application has not written yet, create it
+  with `db.createCollection("orders")` before the first run. A login that may not run
+  `listCollections` is not asked. A collection dropped after the last run is still refused as
+  `RIVET_SOURCE_CDC_TRUNCATED`.
 - **`UpdateLookup` is current-state, not point-in-time.** An update's captured
   document is the document as it exists *when the stream reads the event*, not at
   the moment of the update. If a document is updated then deleted before the next

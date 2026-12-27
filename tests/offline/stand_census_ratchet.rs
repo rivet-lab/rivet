@@ -404,7 +404,7 @@ fn the_census_counts_what_the_compose_files_declare() {
         ["rivet-blob-1", "rivet-duck", "rivet-pg-1"]
     );
     assert_eq!(
-        compose.ports.iter().cloned().collect::<Vec<_>>(),
+        compose.ports.iter().copied().collect::<Vec<_>>(),
         [3000, 3307, 5440, 8123, 10000]
     );
     let file = |p: &str, t: &str| (p.to_string(), t.to_string());

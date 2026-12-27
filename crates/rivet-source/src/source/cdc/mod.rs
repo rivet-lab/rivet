@@ -7,7 +7,6 @@ use crate::error::codes;
 use anyhow::OrCode as _;
 pub use declared_text::DeclaredText;
 pub(crate) mod identity;
-pub(crate) mod mysql_retype;
 pub(crate) mod partition_guard;
 /// The routing rule under the name the engines call it by; the file sink is `pipeline::cdc::sink`.
 pub(crate) mod sink {
@@ -3167,7 +3166,7 @@ mod tests {
         let shared = names.before_names.clone();
         assert_eq!(
             names.estimated_bytes(),
-            base + (std::mem::size_of::<String>() + "identifier".len()) / 2,
+            base + usize::midpoint(std::mem::size_of::<String>(), "identifier".len()),
             "an Arc held twice charges each holder half"
         );
         drop(shared);
