@@ -5175,12 +5175,12 @@ mod tests {
             ("@@server_uuid", Ok(&["u-1"])),
             ("@@gtid_executed", Ok(&["u-1:1-5"])),
         ]));
-        let identity = MysqlChangeStream::server_identity(&mut c).unwrap();
+        let identity = crate::mysql::cdc_server::server_identity(&mut c).unwrap();
         assert_eq!(identity, ("u-1".to_string(), "u-1:1-5".to_string()));
 
         for (said, contained) in [("1", true), ("0", false)] {
             let mut c = conn(preparing(2, said));
-            let mut ask = |set| MysqlChangeStream::gtid_is_contained(&mut c, set, "u-1:1-5");
+            let mut ask = |set| crate::mysql::cdc_server::gtid_is_contained(&mut c, set, "u-1:1-5");
             assert_eq!(ask("u-1:1-3").unwrap(), Some(contained));
             assert_eq!(ask("").unwrap(), None);
         }
@@ -5190,7 +5190,7 @@ mod tests {
             Ok(&["b.1", "120", "Xid", "1", "151", "COMMIT /* xid=9 */"]),
         )]));
         let commit = serde_json::json!({ "at": 120 });
-        let mut at = |commit| MysqlChangeStream::event_at(&mut c, "b.1", commit).unwrap();
+        let mut at = |commit| crate::mysql::cdc_server::event_at(&mut c, "b.1", commit).unwrap();
         assert_eq!(
             at(Some(&commit)),
             Ok(Some(BinlogEventAt {
