@@ -67,7 +67,7 @@ impl Drop for PgTxnGuard<'_> {
 }
 
 /// Run `read` in a transaction of its own under [`TXN_FORMATS`], so its text is the same on every server and nothing is left on the session.
-pub fn read_pinned<T>(
+pub(crate) fn read_pinned<T>(
     client: &mut Client,
     read: impl FnOnce(&mut Client) -> std::result::Result<T, postgres::Error>,
 ) -> std::result::Result<T, postgres::Error> {

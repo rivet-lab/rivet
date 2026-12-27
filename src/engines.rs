@@ -591,9 +591,10 @@ mod denial_breadth_tests {
 
     /// A real `postgres::Error` with SQLSTATE 42501, from a server that refuses every statement.
     fn pg_denied() -> anyhow::Error {
-        use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+        use rivet_source_pg::facade::connect::postgres::wire_recorder::{Answer, answering_server};
         let (url, queries) = answering_server(Answer::Error("42501"));
-        let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+        let mut client =
+            rivet_source_pg::facade::connect::postgres::connect_client(&url, None).unwrap();
         let err = client.query("SELECT 1", &[]).expect_err("refused");
         drop(client);
         drop(queries);
