@@ -1357,6 +1357,36 @@ mod tests {
         }
     }
 
+    /// A statement the server cancels right after it confirmed the start leaves an aborted transaction: that is the typed timeout under a statement limit, and the server's own error without one.
+    #[test]
+    fn a_read_cancelled_between_its_start_and_its_first_rows_is_a_timeout() {
+        for (seconds, timeout) in [(5, true), (0, false)] {
+            let (url, _queries) = answering_server(Answer::CancelledAfterBind(Script {
+                statement: "SELECT id FROM t",
+                params: vec![],
+                columns: vec![20],
+                rows: vec![],
+            }));
+            let mut client = crate::source::postgres::connect_client(&url, None).unwrap();
+            let cfg = crate::tuning::TuningConfig {
+                statement_timeout_s: Some(seconds),
+                ..Default::default()
+            };
+            let e = postgres::pg_run_export(
+                &mut client,
+                "SELECT id FROM t",
+                &crate::tuning::SourceTuning::from_config(Some(&cfg)),
+                &crate::types::ColumnOverrides::new(),
+                &mut Seen::default(),
+                None,
+            )
+            .map_err(|e| postgres::timed_out(e, seconds))
+            .unwrap_err();
+            let typed = e.is::<crate::source::StatementDurationTimeout>();
+            assert_eq!(typed, timeout, "{seconds} s: {e:#}");
+        }
+    }
+
     /// The introspection reads under the limits of the export, and with none as it is.
     #[test]
     fn an_introspection_reads_in_a_transaction_only_under_limits() {

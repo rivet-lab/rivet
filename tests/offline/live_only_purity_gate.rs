@@ -219,20 +219,6 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // 2026-08-29 after its stub proved CAUGHT by the offline battery. Its
     // inline decisions are graded per-diff by cargo-mutants now — a stronger
     // contract than this ceiling, which existed because they could not be.
-    (
-        "crates/rivet-source-mysql/src/mysql/init.rs::density_probe",
-        0,
-        0,
-        1,
-        1,
-    ),
-    (
-        "crates/rivet-source-pg/src/source/postgres/init.rs::density_probe",
-        0,
-        0,
-        1,
-        0,
-    ),
     // 2026-11-11: mysql_run_export entered the in-diff scope with the zero-date count; its Ok(0) stub is live-guarded, its inline decisions are pre-existing; closes when they move to named predicates.
     (
         "crates/rivet-source-mysql/src/mysql/mod.rs::mysql_run_export",

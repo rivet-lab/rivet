@@ -12318,13 +12318,14 @@ seeds:
         na: "a cursor's getMore bounds every answer by the server's own batch, whatever rivet asks"
   - name: pg-cancel-met-as-an-aborted-transaction
     class: "a PostgreSQL statement cancelled by its time limit between its last awaited answer and the next statement is reported as `current transaction is aborted`, so the stop names a refused read and not the limit"
-    history: "2026-12-27 - `time_limits_hold_for_every_statement_postgres` red once on a loaded hosted runner; reproduced by holding the Sync after the Bind of the export's portal for longer than the limit"
+    history: "2026-12-27 - `time_limits_hold_for_every_statement_postgres` red once in Recall 52066541939 and once in a hosted gate trial; a bind of 1.1 s under a limit of 1 s shows it every time"
     scope: source
     switch: pg-cancel-met-as-an-aborted-transaction
     engines:
       postgres:
         cells:
           - "lib:a_cancelled_read_is_a_timeout_only_under_a_limit_of_its_own"
+          - "lib:a_read_cancelled_between_its_start_and_its_first_rows_is_a_timeout"
       mysql:
         na: "the driver hands every error of a statement to that statement, and a failed statement aborts no transaction"
       mssql:
