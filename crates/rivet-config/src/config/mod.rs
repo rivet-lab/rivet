@@ -156,7 +156,6 @@ impl Config {
                 tls.ca_file = Some(anchor.file("source: tls.ca_file", &written)?);
             }
             if let Some(load) = &mut self.load {
-                #[expect(clippy::wildcard_enum_match_arm)]
                 match &mut load.target {
                     load::LoadTarget::Snowflake {
                         private_key_path, ..
@@ -170,7 +169,7 @@ impl Config {
                     } => {
                         *ca_file = anchor.file("load: ca_file", ca_file)?;
                     }
-                    _ => {}
+                    load::LoadTarget::Bigquery { .. } | load::LoadTarget::Clickhouse { .. } => {}
                 }
             }
         }
@@ -900,7 +899,6 @@ impl Config {
         }
 
         if let Some(level) = export.compression_level {
-            #[expect(clippy::wildcard_enum_match_arm)]
             match export.compression {
                 CompressionType::Zstd => {
                     if !(1..=22).contains(&level) {
@@ -922,7 +920,7 @@ impl Config {
                         );
                     }
                 }
-                _ => {
+                CompressionType::Snappy | CompressionType::Lz4 | CompressionType::None => {
                     crate::config_bail!(
                         crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
                         "export '{}': compression_level is only supported for zstd and gzip",

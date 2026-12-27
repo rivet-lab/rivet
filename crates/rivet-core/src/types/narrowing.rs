@@ -62,11 +62,26 @@ pub fn downgrade_narrowing_overrides(
 /// The fraction digits of a second a time type keeps; `None` for any other type.
 fn kept_fraction_digits(t: &RivetType) -> Option<u8> {
     use crate::types::{RivetType, TimeUnit};
-    #[expect(clippy::wildcard_enum_match_arm)]
     let unit = match t {
         RivetType::Timestamp { unit, .. } | RivetType::Time { unit } => unit,
         RivetType::Date => return Some(0),
-        _ => return None,
+        RivetType::Bool
+        | RivetType::Int16
+        | RivetType::Int32
+        | RivetType::Int64
+        | RivetType::UInt64
+        | RivetType::Float32
+        | RivetType::Float64
+        | RivetType::Decimal { .. }
+        | RivetType::String
+        | RivetType::Text
+        | RivetType::Binary
+        | RivetType::Json
+        | RivetType::Uuid
+        | RivetType::Enum
+        | RivetType::Interval
+        | RivetType::List { .. }
+        | RivetType::Unsupported { .. } => return None,
     };
     Some(match unit {
         TimeUnit::Second => 0,

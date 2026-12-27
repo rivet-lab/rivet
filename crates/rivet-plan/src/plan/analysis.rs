@@ -552,7 +552,6 @@ pub fn build_suggestion(
         HealthVerdict::Acceptable => {
             if rows > 10_000_000 {
                 let mut msg = format!("Large dataset (~{}M rows).", rows / 1_000_000);
-                #[expect(clippy::wildcard_enum_match_arm)]
                 match export.mode {
                     ExportMode::Full => {
                         msg.push_str(" Switch to incremental mode with an indexed cursor column to avoid re-reading unchanged rows.");
@@ -560,7 +559,10 @@ pub fn build_suggestion(
                     ExportMode::Chunked if export.parallel <= 1 => {
                         msg.push_str(" Add parallel > 1 to speed up chunked extraction.");
                     }
-                    _ => {}
+                    ExportMode::Incremental
+                    | ExportMode::Chunked
+                    | ExportMode::TimeWindow
+                    | ExportMode::Cdc => {}
                 }
                 Some(msg)
             } else {
@@ -572,7 +574,6 @@ pub fn build_suggestion(
             if !uses_index {
                 parts.push("No index detected -- full table scan.".to_string());
             }
-            #[expect(clippy::wildcard_enum_match_arm)]
             match export.mode {
                 ExportMode::Full if export.cursor_column.is_none() => {
                     parts.push(
@@ -597,7 +598,11 @@ pub fn build_suggestion(
                         col
                     ));
                 }
-                _ => {
+                ExportMode::Full
+                | ExportMode::Incremental
+                | ExportMode::Chunked
+                | ExportMode::TimeWindow
+                | ExportMode::Cdc => {
                     if export.cursor_column.is_none() && !matches!(export.mode, ExportMode::Chunked)
                     {
                         parts.push(

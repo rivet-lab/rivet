@@ -75,11 +75,26 @@ fn read_key_span(
 /// Refuse to range/date-chunk on a column that has NULL values.
 fn holds_fractions(t: &crate::types::RivetType) -> bool {
     use crate::types::RivetType as T;
-    #[expect(clippy::wildcard_enum_match_arm)]
     match t {
         T::Float32 | T::Float64 => true,
         T::Decimal { scale, .. } => *scale > 0,
-        _ => false,
+        T::Bool
+        | T::Int16
+        | T::Int32
+        | T::Int64
+        | T::UInt64
+        | T::Date
+        | T::Time { .. }
+        | T::Timestamp { .. }
+        | T::String
+        | T::Text
+        | T::Binary
+        | T::Json
+        | T::Uuid
+        | T::Enum
+        | T::Interval
+        | T::List { .. }
+        | T::Unsupported { .. } => false,
     }
 }
 

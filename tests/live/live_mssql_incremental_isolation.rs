@@ -32,6 +32,14 @@ pub(crate) fn server_wait(cond: &str, secs: u32, what: &str) -> String {
     )
 }
 
+/// T-SQL condition: a read naming `table` waits for a lock this session holds; a neighbour's wait on it does not count.
+pub(crate) fn read_blocked_here(table: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM sys.dm_exec_requests r CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) t \
+         WHERE r.blocking_session_id = @@SPID AND r.wait_type LIKE 'LCK%' AND CHARINDEX(N'{table}', t.text) > 0)"
+    )
+}
+
 /// Poll (NOLOCK) until `sql` counts a row, panicking with the elapsed time after 60 s.
 pub(crate) fn wait_visible(sql: &str, what: &str) {
     let t0 = std::time::Instant::now();
@@ -165,12 +173,12 @@ fn mssql_lock_timeout_cuts_a_blocked_read_fast_and_the_retry_delivers_once_the_l
         .query(&format!("SELECT id, v FROM {table}"))
         .source_line("tuning:")
         .source_line("  lock_timeout_s: 1");
-    let blocked = "EXISTS (SELECT 1 FROM sys.dm_exec_requests WHERE blocking_session_id = @@SPID)";
+    let blocked = read_blocked_here(&table);
     let tx = format!(
         "SET XACT_ABORT ON; DECLARE @deadline DATETIME2;\n\
          BEGIN TRAN; UPDATE {table} SET v = 2 WHERE id = 1;\n{}{}COMMIT;",
         server_wait(
-            blocked,
+            &blocked,
             60,
             "fixture: rivet's read never blocked on the held row lock"
         ),

@@ -138,7 +138,6 @@ pub fn compact_order_of(
     plan: &load::plan::LoadPlan,
     engine: Option<crate::config::SourceType>,
 ) -> Result<load::cdc::CompactOrder> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match plan.mode {
         load::plan::LoadMode::Cdc => Ok(load::cdc::CompactOrder::Cdc(engine.ok_or_else(|| {
             crate::error::coded(
@@ -146,7 +145,7 @@ pub fn compact_order_of(
                 "a cdc plan needs its source engine to rank the buffer",
             )
         })?)),
-        _ => plan
+        load::plan::LoadMode::Full | load::plan::LoadMode::Incremental => plan
             .cursor_column
             .as_deref()
             .map(|c| load::cdc::CompactOrder::Cursor(load::cdc::CursorKey::of(c, &plan.specs)))

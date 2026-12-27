@@ -45,11 +45,11 @@ import tempfile
 import time
 from pathlib import Path
 
-from .core import DEVBOX, cleared_rivet_env, GATE_FAILURES, HALVES, HOSTED, Ledger, SkipCause, Status, binary_stamp, keep_failure_log, release_bin_env, engine_container, verify_no_invariant_violations, docker, have, record_stage_runs, remove_engine_containers, rivet, read_yaml, rivet_bin, run, run_lanes, sqlcmd, target_dir, verify_nextest_grading, HERE, ROOT
+from .core import DEVBOX, cleared_rivet_env, GATE_FAILURES, HALVES, HOSTED, REPLICAS, Ledger, SkipCause, Status, binary_stamp, keep_failure_log, release_bin_env, engine_container, verify_no_invariant_violations, docker, have, record_stage_runs, remove_engine_containers, rivet, read_yaml, rivet_bin, run, run_lanes, sqlcmd, target_dir, verify_nextest_grading, HERE, ROOT
 from ..pytools.release import CANONICAL_CONFIG, ISLAND_GATE, binary_is_tree
 from ..pytools.shell import find_keg_tools, loopback_publish, mysql_client
 from . import seed_charset, typed_seed
-from .halves import LIVE_DEVBOX_STAGE, LIVE_HOSTED_STAGE, half_seeds, parse_live_shard, stage_half
+from .halves import FULL_TIER, LIVE_DEVBOX_STAGE, LIVE_HOSTED_STAGE, LIVE_REPLICAS_STAGE, OWN_RUNNERS, half_seeds, live_slices, parse_live_shard, slice_stack, stage_half, stage_slices
 from . import (
     bigquery,
     blessed_flow,
@@ -92,6 +92,7 @@ from . import (
     upgrade,
     upgrade_matrix,
     warehouse_layout,
+    operator_walk,
 )
 
 
@@ -249,7 +250,7 @@ def ask_stand(ns: argparse.Namespace) -> stand_needs.Answer:
     env, again = live_modules.live_modules_env(ns.state_url or os.environ.get("RIVET_CDC_STATE_URL") or state_url)
     picked, opened = stand_needs.needs_of(
         selected_stages(ns, gate_stages(ns)), build=build_stages(ns, {}),
-        live_parts={LIVE_DEVBOX_STAGE: (DEVBOX, None), LIVE_HOSTED_STAGE: (HOSTED, live_shard(ns))},
+        live_parts={LIVE_DEVBOX_STAGE: (DEVBOX, None), LIVE_REPLICAS_STAGE: (REPLICAS, None), LIVE_HOSTED_STAGE: (HOSTED, live_cut(ns))},
         engines=live_modules.engines_arg(ns.engines), seed_cells=seeded.live_cells(rows), state_url=state_url,
         replicas=not ns.without_replica_topologies)
     return stand_needs.ask(stand_needs.gate_nextest, env, picked, opened, again=again[1] if again else None)
@@ -287,6 +288,23 @@ def gate_kind(ns: argparse.Namespace, config: dict | None = None) -> str:
 def live_shard(ns: argparse.Namespace) -> tuple[int, int] | None:
     """The (i, n) `--live-shard` names, or None."""
     return parse_live_shard(ns.live_shard) if ns.live_shard else None
+
+
+def run_stack(ns: argparse.Namespace) -> str | None:
+    """The stand stack the runner of this run's slice holds, or None for a run that is not one slice."""
+    shard = live_shard(ns)
+    return slice_stack(*shard) if shard else None
+
+
+def runs_live_modules(ns: argparse.Namespace) -> bool:
+    """Whether a stage of this run runs live modules, so the rig oracle must log verdicts."""
+    return bool({LIVE_HOSTED_STAGE, LIVE_REPLICAS_STAGE, LIVE_DEVBOX_STAGE} & {st.name for st in selected_stages(ns, gate_stages(ns))})
+
+
+def live_cut(ns: argparse.Namespace) -> tuple[int, int] | None:
+    """The live-module slice this run takes, counted among the live slices only, or None when it is not cut."""
+    shard = live_shard(ns)
+    return (shard[0], live_slices(shard[1])) if shard else None
 
 
 def _live_stage_takes_the_selector_self_test() -> None:
@@ -457,12 +475,12 @@ def _gate_kind_self_test() -> None:
         hosted = argv_of("release-oracle-hosted-half")
         assert gate_kind(parse_args(hosted)) == half_gate(HOSTED), "`make release-oracle-hosted-half` is not the hosted half"
         for i in range(4):
-            assert gate_kind(parse_args([*hosted, "--live-shard", f"{i}/3"])) == HOSTED_SHARD_GATE, f"slice {i}/3 does not write the slice record kind"
-        assert gate_kind(parse_args([*hosted, "--live-shard", "1/3", "--engines", "postgres"])) == REDUCED_GATE, "a narrowed slice reads as a slice"
+            assert gate_kind(parse_args([*hosted, "--live-shard", f"{i}/7"])) == HOSTED_SHARD_GATE, f"slice {i}/7 does not write the slice record kind"
+        assert gate_kind(parse_args([*hosted, "--live-shard", "1/7", "--engines", "postgres"])) == REDUCED_GATE, "a narrowed slice reads as a slice"
         workflow = (ROOT / ".github" / "workflows" / "gate-hosted.yml").read_text()
-        taken = ["--prebuilt", "f", "--prebuilt-sha256", "0" * 64]
-        assert 'make release-oracle-hosted-half ARGS="--live-shard $SLICE/$LIVE_SLICES --prebuilt $PREBUILT --prebuilt-sha256 $PREBUILT_SHA256"' in workflow, "the hosted workflow does not run the graded target"
-        assert gate_kind(parse_args([*hosted, "--live-shard", "1/3", *taken])) == HOSTED_SHARD_GATE, "a slice on the build job's binary does not write the slice record kind"
+        taken = ["--prebuilt", "f", "--prebuilt-sha256", "0" * 64, "--engine-parallel", "2", "--version-parallel", "2"]
+        assert 'make release-oracle-hosted-half ARGS="--live-shard $SLICE/$LIVE_SLICES --prebuilt $PREBUILT --prebuilt-sha256 $PREBUILT_SHA256 --engine-parallel 2 --version-parallel 2"' in workflow, "the hosted workflow does not run the graded target"
+        assert gate_kind(parse_args([*hosted, "--live-shard", "1/7", *taken])) == HOSTED_SHARD_GATE, "a slice on the build job's binary does not write the slice record kind"
         for argv in (full, argv_of("release-oracle-island"), hosted):
             assert gate_kind(parse_args([*argv, "--hosted", *taken])) == REDUCED_GATE, f"a binary built elsewhere still makes a tag record: {argv}"
         _switch_is_recorded_knob_check(GRADING_KNOBS)
@@ -1029,22 +1047,29 @@ def _halves_self_test() -> None:
         assert sorted(cuts[HOSTED] + cuts[DEVBOX]) == sorted(per_run), \
             f"the halves drop a stage: {sorted(set(per_run) - set(cuts[HOSTED]) - set(cuts[DEVBOX]))}"
         assert all(cuts[h] == [n for n in per_run if n in cuts[h]] for h in HALVES), "a half does not keep the table's order"
-        slices = [[st.name for st in selected_stages(parse_args([*argv, "--half", HOSTED, "--live-shard", f"{i}/3"]), table)] for i in range(4)]
-        assert sorted(slices[0] + slices[1]) == sorted(cuts[HOSTED]), "slice 0 and a live slice do not re-form the hosted half"
-        assert slices[0] == [n for n in cuts[HOSTED] if n != LIVE_HOSTED_STAGE] and all(sl == [LIVE_HOSTED_STAGE] for sl in slices[1:]), \
-            "slice 0 is every hosted stage but the live modules and each other slice is the live modules alone"
+        slices = [[st.name for st in selected_stages(parse_args([*argv, "--half", HOSTED, "--live-shard", f"{i}/7"]), table)] for i in range(8)]
+        live = live_slices(7)
+        assert all((LIVE_HOSTED_STAGE in sl) is (1 <= i <= live) for i, sl in enumerate(slices)), "a live slice runs no live modules, or another slice runs them"
+        assert [sorted(sl) for sl in slices[live + 1:]] == [sorted(own) for _, own in OWN_RUNNERS.values()], "an own runner does not run its stages and only them"
+        assert sorted([LIVE_HOSTED_STAGE, *(n for sl in slices for n in sl if n != LIVE_HOSTED_STAGE)]) == sorted(cuts[HOSTED]), \
+            "the slices do not re-form the hosted half, each stage but the live modules in exactly one"
+        full = [n for n in cuts[HOSTED] if n.startswith(FULL_TIER)]
+        assert full == [FULL_TIER + e for e in property_no_silent_null.STAND], f"the full no-silent-null tier lost an engine: {full}"
+        owned = {n for _, own in OWN_RUNNERS.values() for n in own}
+        assert slices[0] == [n for n in cuts[HOSTED] if n != LIVE_HOSTED_STAGE and n not in full and n not in owned], \
+            "slice 0 is not every hosted stage but the live modules, the full no-silent-null tier and the own runners' stages"
         if not argv:
             assert stage_names() == per_run and stage_names(["--half", HOSTED]) == cuts[HOSTED] and stage_names(["--half", DEVBOX]) == cuts[DEVBOX], \
                 "stage_names, which the two-halves tag reads, is not the cut a run makes"
-            assert [stage_names(["--half", HOSTED, "--live-shard", f"{i}/3"]) for i in range(4)] == slices, "stage_names does not cut a slice as a run does"
+            assert [stage_names(["--half", HOSTED, "--live-shard", f"{i}/7"]) for i in range(8)] == slices, "stage_names does not cut a slice as a run does"
         island = [st.name for st in selected_stages(parse_args([*argv, "--island"]), table)]
         assert sorted(cuts[HOSTED] + cuts[DEVBOX] + island) == sorted(st.name for st in table), "the halves and the island are not the whole table"
     names = [st.name for st in selected_stages(parse_args([]), gate_stages(parse_args([])))]
     assert not problems(names, seeds), problems(names, seeds)
-    assert REPLICA_STAGE in names and STAGE_HALF[REPLICA_STAGE] == DEVBOX, "the stage that reads replica topologies runs where the replicas are"
+    assert REPLICA_STAGE in names and REPLICA_STAGE in OWN_RUNNERS[REPLICAS][1], "the stage that reads replica topologies runs where the replicas are"
     dropped = {k: v for k, v in STAGE_HALF.items() if k != names[0]}
     assert LIVE_DEVBOX_STAGE in names and STAGE_HALF[LIVE_DEVBOX_STAGE] == DEVBOX and STAGE_HALF[LIVE_HOSTED_STAGE] == HOSTED, "the live modules have a part in each half"
-    for bad in ("4/3", "-1/3", "0/0", "x", "1/"):
+    for bad in ("8/7", "-1/7", "0/0", "1/3", "x", "1/"):
         try:
             parse_live_shard(bad)
         except ValueError:
@@ -1493,17 +1518,20 @@ def _self_test() -> int:
     import inspect
     assert "stand_disk.start_refusal(stand_disk.free_gib(), island=ns.island, hosted=ns.hosted)" in inspect.getsource(main), \
         "the start floor follows the run's mode"
-    assert "verify_oracle_verdict_census(led, kept, may_be_empty=(live_shard(ns) or (1, 1))[0] == 0)" in inspect.getsource(main), \
-        "only slice 0 of the hosted half may log no rig oracle verdict"
+    assert "verify_oracle_verdict_census(led, kept, may_be_empty=not runs_live_modules(ns))" in inspect.getsource(main), \
+        "only a run with no live modules may log no rig oracle verdict"
     assert "led.close_known_red(known_red.ISLAND if ns.island else known_red.GATE, island_keys(table))" in inspect.getsource(main), \
         "a full run closes the known reds its own lane owes, the island its own tier included"
-    steps = [inspect.getsource(main).find(step) for step in ("readiness.preflight(halves=run_halves(ns))", "stand = ask_stand(ns)", "led = Ledger()")]
+    steps = [inspect.getsource(main).find(step) for step in ("readiness.preflight(halves=run_halves(ns), stack=run_stack(ns))", "stand = ask_stand(ns)", "led = Ledger()")]
     assert -1 < steps[0] < steps[1] < steps[2], \
         "the gate must bring up the profiles of the run's halves, then ask the servers the run needs, before any cell"
     started = {mode: set(readiness.profiles_for(run_halves(parse_args(argv)))) for mode, argv in
                {"hosted": ["--half", HOSTED], "devbox": ["--half", DEVBOX], "whole": [], "island": ["--island"]}.items()}
     assert "pg18-batch" not in started["hosted"] and "pg18-batch" not in started["island"] and all("pg18-batch" in started[m] for m in ("devbox", "whole")), \
         f"a profile the registry places in the devbox half is started only where that half runs: {started}"
+    sliced = {i: set(readiness.profiles_for({HOSTED}, run_stack(parse_args(["--half", HOSTED, "--live-shard", f"{i}/12"])))) for i in (0, 1, 8)}
+    assert sliced[0] == sliced[1] == started["hosted"] and {"minio", "mongo-rs"} <= sliced[8] and "governor" not in sliced[8], \
+        f"a slice's runner starts the profiles of its own stack and no other: {sliced}"
     assert inspect.getsource(main).count("stand_images.record_to_target()") == 2 and "stand_images.record_to_target()" in inspect.getsource(bring_up), \
         "the gate must record the stand's images at the start, after every bring-up and at the end"
     sunk = Ledger(colour=False)
@@ -2008,18 +2036,19 @@ def _self_test() -> int:
     cloud_red = cloud_legs.ledger_message("check_equals_run_cloud", "cloud", "CHECK_RUN_SPLIT", [])
     island = island_keys(gate_stages(parse_args([])))
     assert [kr.lane_of(m, island) for m in (smoke_red, full_red, offline_red, cloud_red, "no_silent_null_cdc[mysql]: X")] == \
-        [kr.GATE, kr.ISLAND, kr.OFFLINE, kr.GATE, kr.GATE], "a tier tag names the run that grades it"
+        [kr.GATE, kr.GATE, kr.OFFLINE, kr.GATE, kr.GATE], "a tier tag names the run that grades it"
     kr.KNOWN_RED = (kr.KnownRed(kr.RedKey.parse(full_red), kr.Cause.PRODUCT, "self-test", "2099-01-01", kr._dt.date(2026, 1, 1)), kr.KnownRed(kr.RedKey.parse(smoke_red), kr.Cause.PRODUCT, "self-test", "2099-01-01", kr._dt.date(2026, 1, 1)),
                     kr.KnownRed(kr.RedKey.parse(offline_red), kr.Cause.PRODUCT, "self-test", "2099-01-01", kr._dt.date(2026, 1, 1), alt=(kr.RedKey.parse(cloud_red),)))
     gate_run, island_run = Ledger(colour=False), Ledger(colour=False)
     gate_run.failed("-", "-", "s", "-", cloud_red)
     gate_run.failed("-", "-", "s", "-", smoke_red)
+    gate_run.passed("mysql", "-", "no_silent_null", "-", property_no_silent_null.label("mysql", "full", "no_silent_null") + ": 9 cells graded")
     gate_run.close_known_red(kr.GATE, island)
-    assert not gate_run.red and gate_run.cells[0].status is Status.KNOWN, "the gate owes smoke and cloud, never full or offline"
-    island_run.passed("mysql", "-", "no_silent_null", "-", property_no_silent_null.label("mysql", "full", "no_silent_null") + ": 9 cells graded")
+    assert gate_run.cells[0].status is Status.KNOWN, "the gate owes smoke and cloud"
     island_run.close_known_red(kr.ISLAND, island)
-    assert [c.detail for c in island_run.cells if c.scenario == "known_red"] == [
-        f"known-red entry `{full_red}` matched no failure: its cell PASSED this run — it is fixed; remove it from dev/release_oracle/known_red.py"], "the island owes exactly the full tier"
+    assert not [c for c in island_run.cells if c.scenario == "known_red"], "the island owes no tier of the property"
+    assert [c.detail for c in gate_run.cells if c.scenario == "known_red" and c.status is Status.FAIL] == [
+        f"known-red entry `{full_red}` matched no failure: its cell PASSED this run — it is fixed; remove it from dev/release_oracle/known_red.py"], "the gate owes the full tier, never offline"
     kr.KNOWN_RED = real_reds
     from . import core as _c
     saved_env, saved_bless = dict(os.environ), dict(_c._BLESSING)
@@ -2230,7 +2259,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
              "there) and record a `release-oracle-full-<half>` verdict line; no --half is the whole gate and its `release-oracle-full` line.")
     ap.add_argument(
         "--live-shard", default="", metavar="i/n",
-        help="with `--half hosted`: i=0 runs every hosted stage but the live modules, 1<=i<=n runs the i-th of n slices of the live modules alone; "
+        help="with `--half hosted`: the last slices are the runners of halves.OWN_RUNNERS, 1<=i before them a slice of the live modules and of the full no-silent-null tier, i=0 every other hosted stage; "
              "each slice writes a `release-oracle-full-hosted-shard` line, never the half's own")
     ap.add_argument("--list-stages", action="store_true", help="print the stages and seeded-recall seeds this run would execute, then exit")
     ap.add_argument("--images-file", default="",
@@ -2447,12 +2476,13 @@ def island_plan(argv: Sequence[str] = ()) -> list[str]:
 
 
 def selected_stages(ns: argparse.Namespace, table: Sequence[Stage]) -> list[Stage]:
-    """What this run executes of the table: only the island's measured stages under `--island`, else everything, of one half under `--half`; under `--live-shard i/n` slice 0 is every stage but the live modules and slice i>=1 is the live modules alone."""
+    """What this run executes of the table: only the island's measured stages under `--island`, else everything, of one half under `--half`; under `--live-shard i/n` the live slices share the live modules and the full no-silent-null tier, the last slices are `halves.OWN_RUNNERS`, and slice 0 is every other stage."""
     shard = live_shard(ns)
+    dealt = stage_slices([st.name for st in table], shard[1]) if shard else {}
     if ns.island and not island_runs(ns, MEASURED_SHARE):
         return []
     return [st for st in table if (ALONE in st.needs) is ns.island and (not ns.half or stage_half(st.name) == ns.half)
-            and (shard is None or (st.name == LIVE_HOSTED_STAGE) is (shard[0] > 0))]
+            and (shard is None or (1 <= shard[0] <= live_slices(shard[1]) if st.name == LIVE_HOSTED_STAGE else dealt.get(st.name, 0) == shard[0]))]
 
 
 def stage_names(argv: Sequence[str] = ()) -> list[str]:
@@ -2551,14 +2581,19 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
                *at(*property_no_silent_null_cdc.CDC_STAND.values())),
         serial("no silent null load", lambda led: property_no_silent_null_load.verify_no_silent_null_load(led),
                *nsn, *at(property_no_silent_null_load.CH_URL, property_no_silent_null_load.GCS)),
+        *(serial(FULL_TIER + e, lambda led, e=e: property_no_silent_null.verify_no_silent_null_full(led, e),
+                 *at(url, *(property_no_silent_null.SPATIAL_STANDS if e == "mysql" else ()))) for e, url in property_no_silent_null.STAND.items()),
         serial("cdc e2e", lambda led: cdc.verify_cdc_e2e(led)),
         serial("cdc differential", lambda led: cdc.verify_cdc_differential(led),
                *at(*(property_no_silent_null_cdc.CDC_STAND[e] for e in cdc.DIFFERENTIAL_ENGINES))),
         measured("release regression", regression.verify_release_regression, r"^release regression"),
         # The offline battery under llvm-cov compiles and reads no server; the upgrade cells wait on servers and BigQuery.
         Stage("live-only coverage", lambda led: scenarios.verify_live_only_coverage(led), frozenset({CARGO})),
-        Stage("upgrade continuity", lambda led: upgrade.verify_upgrade_continuity(led), frozenset({STAND}), servers=at(upgrade_matrix.CH_URL)),
+        Stage("upgrade continuity", lambda led: upgrade.verify_upgrade_continuity(led), frozenset({STAND})),
+        Stage("upgrade continuity cloud", lambda led: upgrade.verify_upgrade_continuity_cloud(led), frozenset({STAND}), servers=at(upgrade_matrix.CH_URL)),
         Stage("upgrade from a field state", lambda led: field_state.verify_upgrade_from_field_state(led), frozenset({STAND}),
+              servers=at(upgrade_matrix.CH_URL, field_state.GCS)),
+        Stage("upgrade from a field state cloud", lambda led: field_state.verify_upgrade_from_field_state(led, cloud=True), frozenset({STAND}),
               servers=at(upgrade_matrix.CH_URL, field_state.GCS)),
         measured("perf regression", perf.verify_perf_regression, r"^perf(?:\[| A/A)", *at(perf.CH_URL)),
         measured("source harm regression", regression.verify_harm_regression, r"^harm\["),
@@ -2566,9 +2601,9 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         measured("field symptom replay", regression.verify_field_symptom_replay, r"^field replay", "mysql"),
         measured("scale memory", regression.verify_scale_memory, r"^scale\["),
         measured("flat rss", guarantees.verify_flat_rss, r"^flat-rss\["),
-        measured("no silent null full", property_no_silent_null.verify_no_silent_null_full, r"\] full: ", *nsn),
         measured("memory within budget", memory_within_budget.verify_memory_within_budget, memory_within_budget.KEYS),
-        serial("byte-identical parts", lambda led: guarantees.verify_byte_identical_parts(led)),
+        serial("operator walk", lambda led: operator_walk.verify_operator_walk(led), *operator_walk.SERVERS),
+        serial("same-content parts", lambda led: guarantees.verify_same_content_parts(led)),
         serial("state backend parity", lambda led: state_parity.verify_state_backend_parity(led, **state), *state_and_source),
         warehouse("shared state", lambda led: shared_state.verify_shared_state_same_name(led)),
         warehouse("warehouse layout", lambda led: warehouse_layout.verify_warehouse_layout(led)),
@@ -2580,20 +2615,23 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         serial("concurrent writers", lambda led: concurrency.verify_concurrent_writers_share_a_prefix(
             led, **state, bucket=os.environ.get("BQ_ORACLE_BUCKET", "")), *state_and_source),
         # Its own containers and ports; its CDC cells read the stand's CDC servers (blessed_flow).
-        Stage("engine matrix", lambda led: engine_loop(led, ns), frozenset({"the gate's engine containers"}), SERIAL),
+        Stage("engine matrix", lambda led: engine_loop(led, ns), frozenset({"the gate's engine containers"}), SERIAL,
+              servers=("postgres-cdc", "mysql-cdc", "mssql-cdc", "mongo-rs")),
     ]
     cloud = warehouse("cloud legs", lambda led: cloud_legs.verify_cloud_legs(led))
     table.append(replace(cloud, servers=("postgres",)))
     table.append(replace(warehouse("no silent null load cloud", lambda led: property_no_silent_null_load.verify_no_silent_null_load_cloud(led)), servers=nsn))
     if not ns.no_cloud:
+        table.append(Stage("engine matrix cloud", lambda led: engine_loop(led, ns, cloud=True), frozenset({"the gate's engine containers"}), SERIAL))
         # Its own `bq`-tagged containers; handed this module's bring_up/seed_engine so readiness has one definition.
         table.append(Stage("bigquery golden", lambda led: bigquery.run_bigquery_golden(
             led, keep=ns.keep, parallel=ns.engine_parallel, bring_up=bring_up, seed_engine=seed_engine),
             frozenset({"the BigQuery golden's containers"})))
     # The cells a fix added or edited since the baseline, through the baseline: each must fail there.
     table.append(serial("fix cells", lambda led: fix_cells.verify_fix_cells(led)))
-    shard = live_shard(ns)
+    shard = live_cut(ns)
     table.append(serial(LIVE_DEVBOX_STAGE, lambda led: live_modules.verify_live_modules(led, live_modules.engines_arg(ns.engines), DEVBOX)))
+    table.append(serial(LIVE_REPLICAS_STAGE, lambda led: live_modules.verify_live_modules(led, live_modules.engines_arg(ns.engines), REPLICAS)))
     table.append(serial(LIVE_HOSTED_STAGE, lambda led: live_modules.verify_live_modules(led, live_modules.engines_arg(ns.engines), HOSTED, shard)))
     return table
 
@@ -2664,8 +2702,8 @@ def bring_up(led: Ledger, engine: str, tag: str, image: str, port: int) -> str:
     # against the long-lived stand containers (two independent samples each):
     #
     #   postgres  145-176 MiB (gate) / 146 MiB (stand)  -> 512m, ~3x headroom
-    #   mongo     174-189 MiB (gate) / 225 MiB (stand)  -> 1g,   ~4x, and above
-    #                                                      the 0.5 GiB cache pin
+    #   mongo     901 MiB (7) / 977 MiB (8) on a hosted runner, 2026-12-27
+    #             -> 2g, ~2x; under 1g MongoDB 6 was OOM-killed there
     #   mssql     1.67 GiB   (gate) / 2.91 GiB uncapped -> 3g/2048, still over
     #                                                      the documented floor
     #   mysql     509 MiB (8.0) / 644 MiB (8.4), measured in the 2026-09-21
@@ -2691,7 +2729,7 @@ def bring_up(led: Ledger, engine: str, tag: str, image: str, port: int) -> str:
         args += ["--memory", stand_memory.MSSQL_MEM_LIMIT, "-e", f"MSSQL_MEMORY_LIMIT_MB={stand_memory.MSSQL_LIMIT_MB}",
                  "-e", "ACCEPT_EULA=Y", "-e", "MSSQL_SA_PASSWORD=Rivet_Passw0rd!", *loopback_publish(port, 1433)]
     elif engine == "mongo":
-        args += ["--memory", "1g", *loopback_publish(port, 27017)]
+        args += ["--memory", "2g", *loopback_publish(port, 27017)]
         cmd = ["--wiredTigerCacheSizeGB", "0.5"]
     elif engine == "oracle":
         # The compose `oracle` service's settings, grants script included (harm counters).
@@ -2778,7 +2816,9 @@ def bring_up(led: Ledger, engine: str, tag: str, image: str, port: int) -> str:
     tries = ORACLE_READY_TRIES if engine == "oracle" else 45
     why = readiness.ready(f"{engine}:{tag}", answers, tries * 2.0, every=2.0)
     if why:
-        raise stand_health.BringUpError(f"never became ready: {why}")
+        state = docker("inspect", "-f", "{{.State.Status}}, exit {{.State.ExitCode}}, OOM-killed {{.State.OOMKilled}}", name).stdout.strip()
+        last = " / ".join(docker("logs", "--tail", "5", name).out.splitlines())
+        raise stand_health.BringUpError(f"never became ready: {why}; the container is {state}; its last lines: {last[-1500:]}")
 
     if engine == "mssql":
         docker("cp", str(ROOT / "dev/mssql/stand-init.sql"), f"{name}:/tmp/stand-init.sql")
@@ -2798,6 +2838,8 @@ def seed_engine(engine: str, tag: str, url: str) -> str:
     if engine in typed_seed.ENGINES:
         body += "".join("\n" + p.read_text() for p in typed_seed.probe_files(engine))
         body += "\n" + typed_seed.out_path(engine).read_text() + typed_seed.batch_end(engine)
+    wide = ROOT / "seeds" / "wide_rows" / f"{engine}{seed.suffix}"
+    body += "\n" + wide.read_text(encoding="utf-8") if wide.is_file() else ""
     lits = seed_charset.literals(body) if engine != "mongo" else []
     body += seed_charset.statements(engine, lits) if lits else ""
 
@@ -2834,7 +2876,7 @@ def _wanted_versions(spec: str, engine: str) -> set[str] | None:
     return None
 
 
-def _run_one_engine(led: Ledger, ns: argparse.Namespace, engine: str) -> None:
+def _run_one_engine(led: Ledger, ns: argparse.Namespace, engine: str, cloud: bool = False) -> None:
     """One engine's whole leg: every gridded version brought up, seeded, and run
     through the scenarios, then torn down. Takes `led` so a parallel caller can
     hand it a BUFFERED sub-ledger (its output is flushed as one block afterwards)."""
@@ -2872,7 +2914,7 @@ def _run_one_engine(led: Ledger, ns: argparse.Namespace, engine: str) -> None:
     cap = max(1, getattr(ns, "version_parallel", 1))
     if cap == 1 or len(version_lines) <= 1:
         for line in version_lines:
-            _run_one_version(led, ns, engine, line)
+            _run_one_version(led, ns, engine, line, cloud)
         return
     # Versions of one family in parallel: each owns its own container name
     # (engine×tag) and its own port from matrix.yaml, so nothing is shared but the
@@ -2890,11 +2932,11 @@ def _run_one_engine(led: Ledger, ns: argparse.Namespace, engine: str) -> None:
         f"(--version-parallel {cap})"
     )
     run_lanes(led, [(line, _timed(f"{engine} {line.split()[0]}: version-total",
-                                  lambda sub, line=line: _run_one_version(sub, ns, engine, line)))
+                                  lambda sub, line=line: _run_one_version(sub, ns, engine, line, cloud)))
                     for line in version_lines], workers=workers)
 
 
-def _run_one_version(led: Ledger, ns: argparse.Namespace, engine: str, line: str) -> None:
+def _run_one_version(led: Ledger, ns: argparse.Namespace, engine: str, line: str, cloud: bool = False) -> None:
     """One engine×version: brought up, seeded, run through the scenarios, torn down."""
     parts = line.split()
     tag, image, port = parts[0], parts[1], int(parts[2])
@@ -2927,7 +2969,7 @@ def _run_one_version(led: Ledger, ns: argparse.Namespace, engine: str, line: str
         led.failed(engine, tag, "seed", "-", f"{engine}:{tag} seed had errors", err)
         return
     led.ok("seeded")
-    scenarios.run_scenarios(led, engine, tag, url)
+    (scenarios.run_cloud_scenarios if cloud else scenarios.run_scenarios)(led, engine, tag, url)
     if not ns.keep:
         docker("rm", "-fv", engine_container(engine, tag))
 
@@ -2946,7 +2988,8 @@ def run_concurrently(led: Ledger, title: str, stages: list[tuple[str, Callable[[
     run_lanes(led, [(name, _timed(f"{name}: stage-total", fn)) for name, fn in stages])
 
 
-def engine_loop(led: Ledger, ns: argparse.Namespace) -> None:
+def engine_loop(led: Ledger, ns: argparse.Namespace, cloud: bool = False) -> None:
+    """Every engine×version of the grid through its scenarios, or through the ones that read BigQuery when `cloud`."""
     wanted = live_modules.engines_arg(ns.engines)
     engines = [e for e in scenarios.cfg("engines").split() if not wanted or e in wanted]
     cap = max(1, ns.engine_parallel)
@@ -2954,7 +2997,7 @@ def engine_loop(led: Ledger, ns: argparse.Namespace) -> None:
     # Serial (unchanged behaviour) when asked or with nothing to overlap.
     if cap == 1 or len(engines) <= 1:
         for engine in engines:
-            _run_one_engine(led, ns, engine)
+            _run_one_engine(led, ns, engine, cloud)
         return
 
     # Parallel: each engine owns its own containers/ports; the scenarios race on
@@ -2964,10 +3007,10 @@ def engine_loop(led: Ledger, ns: argparse.Namespace) -> None:
     # BUFFERED sub-ledger and its block is flushed IN ENGINE ORDER after the join.
     workers = min(cap, len(engines))
     led.phase(
-        f"Engine matrix — {len(engines)} engines, up to {workers} concurrent "
+        f"Engine matrix{' cloud' if cloud else ''} — {len(engines)} engines, up to {workers} concurrent "
         f"(wall ≈ slowest engine; scenarios race on the shared state backend)"
     )
-    run_lanes(led, [(e, _timed(f"{e}: engine-total", lambda sub, e=e: _run_one_engine(sub, ns, e)))
+    run_lanes(led, [(e, _timed(f"{e}: engine-total", lambda sub, e=e: _run_one_engine(sub, ns, e, cloud)))
                     for e in engines], workers=workers)
 
 
@@ -3046,7 +3089,7 @@ def main(argv: list[str] | None = None) -> int:
     from . import stand_sweep
     for line in stand_sweep.sweep():
         print(f"  {line}")
-    refused = readiness.preflight(halves=run_halves(ns))
+    refused = readiness.preflight(halves=run_halves(ns), stack=run_stack(ns))
     if refused:
         print(refused, file=sys.stderr)
         return 3
@@ -3178,7 +3221,7 @@ def main(argv: list[str] | None = None) -> int:
         if (work / "rivet-oracle.log").is_file():
             keep_failure_log(work / "rivet-oracle.log", kept.name)
         if not ns.island:
-            skip_census.verify_oracle_verdict_census(led, kept, may_be_empty=(live_shard(ns) or (1, 1))[0] == 0)
+            skip_census.verify_oracle_verdict_census(led, kept, may_be_empty=not runs_live_modules(ns))
             live_modules.verify_registry_covered(led)
             verify_seeded_recall(led, ns.with_seeded_recall, ns.half)
         elif island_runs(ns, SEEDED_SHARE):
