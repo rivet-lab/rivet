@@ -876,7 +876,7 @@ mod tests {
         for bit in [0, 1] {
             let got = flags("bit(1)", RivetValue::Bytes(vec![bit])).unwrap();
             let want = arrow::array::BooleanArray::from(vec![bit == 1]);
-            assert_eq!(got.as_ref(), &want as &dyn arrow::array::Array);
+            assert_eq!(got.to_data(), arrow::array::Array::to_data(&want));
         }
     }
 
