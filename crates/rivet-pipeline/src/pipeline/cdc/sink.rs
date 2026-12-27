@@ -1350,7 +1350,7 @@ fn column_cells(
     m: &TypeMapping,
     (cells, dt, declared): (&value::CellRules, &DataType, bool),
     fixes: &[(usize, Option<Box<dyn value::CellFix>>)],
-    memo: NameMemo,
+    memo: NameMemo<'_>,
 ) -> std::result::Result<Option<Vec<Option<RivetValue>>>, value::CellRefusal> {
     let iso = value::iso_nanos_zone(m);
     let grades = cells.grades_text(dt, declared);

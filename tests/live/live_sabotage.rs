@@ -30,7 +30,7 @@ const BY_KEY_PAGES: Logged = (
     ],
     false,
 );
-const WIDENED: Refused = Refused::by_code("RIVET_LOAD_TARGET_OBJECT_CONFLICT", 5);
+const WIDENED: Refused<'_> = Refused::by_code("RIVET_LOAD_TARGET_OBJECT_CONFLICT", 5);
 
 const RANGE_CHECKPOINT: &[&str] = &[
     "chunk_column: id",

@@ -491,7 +491,7 @@ pub struct KeyOf<'a> {
 }
 
 /// In-SQL literal for a key value, per dialect: the injection-safe inline form, never a bind param.
-pub fn inline_literal(engine: SqlEngine, value: &str, of: KeyOf) -> String {
+pub fn inline_literal(engine: SqlEngine, value: &str, of: KeyOf<'_>) -> String {
     engine.key_literal(value, of.base, of.expr)
 }
 
@@ -501,7 +501,7 @@ pub(crate) fn first_row_probe_sql(engine: SqlEngine, base: &str) -> String {
 }
 
 /// Produce the `>` right-hand side for the cursor predicate plus any bind value.
-fn cursor_rhs(engine: SqlEngine, value: &str, of: KeyOf) -> (String, Option<String>) {
+fn cursor_rhs(engine: SqlEngine, value: &str, of: KeyOf<'_>) -> (String, Option<String>) {
     match bind_marker(engine) {
         Some(marker) => (marker.to_string(), Some(value.to_string())),
         None => (inline_literal(engine, value, of), None),

@@ -242,7 +242,7 @@ fn is_container(dt: &DataType) -> bool {
 fn write_leaf(
     buf: &mut Vec<u8>,
     array: &dyn arrow::array::Array,
-    fmt: &arrow::util::display::ArrayFormatter,
+    fmt: &arrow::util::display::ArrayFormatter<'_>,
     row: usize,
     who: Who<'_>,
 ) -> Result<()> {
@@ -364,7 +364,7 @@ fn write_canon(
     array: &dyn arrow::array::Array,
     row: usize,
     who: Who<'_>,
-    options: &arrow::util::display::FormatOptions,
+    options: &arrow::util::display::FormatOptions<'_>,
 ) -> Result<()> {
     use arrow::array::{FixedSizeListArray, LargeListArray, ListArray, MapArray, StructArray};
 
@@ -419,7 +419,7 @@ fn write_elements(
     buf: &mut Vec<u8>,
     elements: &dyn arrow::array::Array,
     who: Who<'_>,
-    options: &arrow::util::display::FormatOptions,
+    options: &arrow::util::display::FormatOptions<'_>,
 ) -> Result<()> {
     buf.extend_from_slice(&to_u32(elements.len()).to_le_bytes());
     if is_container(elements.data_type()) {
@@ -438,7 +438,7 @@ fn write_elements(
 fn leaf_formatter<'a>(
     array: &'a dyn arrow::array::Array,
     who: Who<'_>,
-    options: &'a arrow::util::display::FormatOptions,
+    options: &'a arrow::util::display::FormatOptions<'_>,
 ) -> Result<arrow::util::display::ArrayFormatter<'a>> {
     arrow::util::display::ArrayFormatter::try_new(array, options)
         .map_err(|e| who.unrendered(array.data_type(), &e))
@@ -467,7 +467,7 @@ fn hash_column(batch: &RecordBatch, n: usize, cols: &[usize]) -> Result<Int64Arr
         .iter()
         .map(|&i| batch.schema().field(i).name().clone())
         .collect();
-    let canons: Vec<CanonColumn> = cols
+    let canons: Vec<CanonColumn<'_>> = cols
         .iter()
         .zip(&names)
         .map(|(&i, name)| CanonColumn::new(batch.column(i).as_ref(), name, CanonUse::RowHash))

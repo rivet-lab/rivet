@@ -116,8 +116,8 @@ mod tests {
 
     #[test]
     fn the_wire_reader_takes_numeric_and_no_other_type() {
-        assert!(<PgNumericWire as FromSql>::accepts(&Type::NUMERIC));
-        assert!(!<PgNumericWire as FromSql>::accepts(&Type::INT8));
+        assert!(<PgNumericWire<'_> as FromSql>::accepts(&Type::NUMERIC));
+        assert!(!<PgNumericWire<'_> as FromSql>::accepts(&Type::INT8));
         let raw = [0u8, 0, 0, 0, 0, 0, 0, 0];
         assert_eq!(
             PgNumericWire::from_sql(&Type::NUMERIC, &raw).unwrap().0,

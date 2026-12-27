@@ -1219,7 +1219,7 @@ fn a_refused_backlog_is_got_past_by_the_remedy(
 fn a_stopped_backlog_is_got_past_by_the_remedy(
     rig: Rig,
     steps: Vec<String>,
-    refused: Refused,
+    refused: Refused<'_>,
     said_parts: &[String],
     mend: impl FnOnce(),
     reads: impl FnOnce(&Rig),

@@ -94,7 +94,7 @@ fn shell_commands(line: &str) -> Vec<String> {
 /// `text` with every `<a|b>` choice as its first branch and every placeholder as a numbered token.
 fn placeholders_numbered(text: &str) -> String {
     let mut n = 0;
-    let mut number = |_: &regex::Captures| {
+    let mut number = |_: &regex::Captures<'_>| {
         n += 1;
         format!("placeholder{n}x")
     };

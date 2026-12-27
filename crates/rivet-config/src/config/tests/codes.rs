@@ -373,7 +373,7 @@ fn a_setting_past_what_rivet_can_compute_with_is_refused_at_load() {
         yaml("", QUERY).replace("path: ./out", &path)
     };
     type Form<'a> = &'a dyn Fn(&str, u64) -> String;
-    let forms: [(Form, &str, u64); 15] = [
+    let forms: [(Form<'_>, &str, u64); 15] = [
         (&parquet, "target_row_group_mb", mb),
         (&parquet, "max_row_group_mb", mb),
         (&tuning, "batch_size_memory_mb", mb),

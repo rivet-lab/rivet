@@ -1554,7 +1554,7 @@ fn a_value_written_before_a_type_change_lands_as_written(kind: SourceType) {
 }
 
 /// What a run says over a column whose earlier values the log never carried.
-const NOT_LOGGED: Refused = Refused::by_code("RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED", 5);
+const NOT_LOGGED: Refused<'_> = Refused::by_code("RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED", 5);
 
 /// What `state accept` says of the rows not changed since a column was added.
 const NULL_STAYS: &str = "NULL in every row not changed since they were";
