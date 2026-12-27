@@ -63,11 +63,11 @@ impl ScriptedCatalog {
         self
     }
 
-    /// Answer `column_marks` with `marks`, whatever table is asked: column, number, definition and rows.
+    /// Answer `column_marks` with `marks`, whatever table is asked: column, number (0 for none), definition and rows.
     pub fn marks(mut self, marks: &[(&str, i64, &str, &str)]) -> Self {
         let mark = |&(column, number, definition, rows): &(&str, i64, &str, &str)| ColumnMark {
             column: column.into(),
-            number,
+            number: (number != 0).then_some(number),
             definition: definition.into(),
             rows: rows.into(),
         };

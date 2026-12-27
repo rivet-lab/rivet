@@ -9,15 +9,19 @@ use oracledb::{Connection, Cursor, Row};
 
 use crate::config::{SourceType, TlsConfig};
 use crate::error::Result;
+use crate::source::catalog::ColumnAlter;
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
 use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, Position, ReadableColumns, TxnFramer,
 };
+use crate::source::engine_interface::CdcAnchor;
 use crate::source::oracle;
 use crate::source::oracle::arrow_convert;
+use crate::source::oracle::column_alters::alter_of;
 use crate::source::oracle::ddl::{DdlReader, RowMove};
 use crate::source::oracle::{KEYS_SQL, Ora, TextRows, connect, rows_about, text_rows};
+use crate::sql::TableName;
 use crate::types::kind::CommonKind;
 
 /// What an Oracle change stream asks of the server and the login, put before a start-up error rivet did not raise itself.
@@ -1843,9 +1847,7 @@ impl OracleChangeStream {
             commit_scn: self.window.mined_through,
         };
         loop {
-            let _ = self
-                .conn
-                .execute("BEGIN SYS.DBMS_LOGMNR.END_LOGMNR; END;", &[]);
+            let _ = self.conn.execute(END_LOGMNR, &[]);
             match start_mining(
                 &self.conn,
                 &self.anchor.identity,
@@ -1906,13 +1908,13 @@ impl OracleChangeStream {
                 .ora()?
                 .and_then(|s| s.parse().ok()))
         };
-        let after = self.window.from.commit_scn;
-        if let Some(known) = ddl_is_after(number(0)?, number(10)?, after) {
-            return Ok(known);
-        }
-        let xid = row.get::<Option<String>>(2).ora()?.unwrap_or_default();
-        let commit = scalar(&self.conn, &commit_of_sql(&xid))?;
-        Ok(commit_is_after(commit.as_deref(), after))
+        let xid = row.get::<Option<String>>(2).ora()?;
+        committed_after(
+            &self.conn,
+            self.window.from.commit_scn,
+            (number(0)?, number(10)?),
+            xid.as_deref(),
+        )
     }
 
     fn mined(&self, row: &Row) -> Result<Mined> {
@@ -1920,12 +1922,7 @@ impl OracleChangeStream {
         let op = text(3)?.unwrap_or_default();
         let (owner, table) = (text(4)?.unwrap_or_default(), text(5)?.unwrap_or_default());
         if op == "MISSING_SCN" {
-            return Err(crate::source::cdc::checkpoint_identity::log_gap(format!(
-                "oracle cdc: LogMiner reports missing redo ({}) — the changes it held are LOST to \
-                 this stream. Restore the archived log, or: {}",
-                text(7)?.unwrap_or_default(),
-                crate::source::cdc::checkpoint_identity::RECOVER
-            )));
+            return Err(missing_redo(&text(7)?.unwrap_or_default()));
         }
         let status = text(6)?.unwrap_or_default();
         if not_decoded(&op, &status) {
@@ -2125,23 +2122,7 @@ impl OracleChangeStream {
             .position(|f| read_past(f, commit))
         {
             let f = self.miner.unverified.remove(i);
-            let held = scalar(
-                &self.conn,
-                &format!(
-                    "SELECT TO_CHAR(COUNT(*)) FROM v$log l JOIN v$logfile m ON m.group# = l.group# \
-                      WHERE m.member = {} AND l.thread# = {} AND l.sequence# = {}",
-                    lit(&f.name),
-                    f.thread,
-                    f.sequence
-                ),
-            )?;
-            if !still_holds(held.as_deref()) {
-                return Err(LogSetFault::Reused {
-                    name: f.name,
-                    sequence: f.sequence,
-                }
-                .into());
-            }
+            prove_not_reused(&self.conn, f)?;
         }
         Ok(())
     }
@@ -2163,7 +2144,133 @@ impl OracleChangeStream {
     }
 }
 
-/// Add the files covering `[from.low_water, frontier]`, start LogMiner, and open the contents query.
+/// Fail with [`LogSetFault::Reused`] when the online file `f` no longer holds the sequence it was read for.
+fn prove_not_reused(conn: &Connection, f: LogFile) -> Result<()> {
+    let held = scalar(
+        conn,
+        &format!(
+            "SELECT TO_CHAR(COUNT(*)) FROM v$log l JOIN v$logfile m ON m.group# = l.group# \
+              WHERE m.member = {} AND l.thread# = {} AND l.sequence# = {}",
+            lit(&f.name),
+            f.thread,
+            f.sequence
+        ),
+    )?;
+    if still_holds(held.as_deref()) {
+        return Ok(());
+    }
+    Err(LogSetFault::Reused {
+        name: f.name,
+        sequence: f.sequence,
+    }
+    .into())
+}
+
+/// What the redo log made of the columns of `table` after the checkpoint of `at`, up to its end now.
+pub(super) fn logged_alters(at: &CdcAnchor<'_>, table: TableName<'_>) -> Result<Vec<ColumnAlter>> {
+    let Some(path) = at.checkpoint else {
+        return Ok(Vec::new());
+    };
+    let Some(saved) = Position::load(path)? else {
+        return Ok(Vec::new());
+    };
+    let conn = connect(at.url, at.tls)?;
+    let (owner, name) = crate::sql::oracle_catalog_preds(table);
+    let owner = scalar(&conn, &format!("SELECT {owner} FROM dual"))?.unwrap_or_default();
+    let (_, con_name, con_dbid) = container(&conn)?;
+    let identity = root_identity(&conn, con_name, con_dbid)?;
+    let from = resumed_from(&saved, path, &identity)?;
+    let now = pin_frontier(&conn, from.low_water)?;
+    if from.commit_scn >= now.commit_scn {
+        return Ok(Vec::new());
+    }
+    let of = format!("SEG_OWNER = {} AND TABLE_NAME = {name}", lit(&owner));
+    let mut remines = 0;
+    let statements = loop {
+        match mined_statements(&conn, &identity, &of, from, now) {
+            Ok(found) => break found,
+            Err(e) => {
+                let wait = spend_remine(&mut remines, e)?;
+                let _ = conn.execute(END_LOGMNR, &[]);
+                std::thread::sleep(wait);
+            }
+        }
+    };
+    Ok(statements.iter().map(|sql| alter_of(sql)).collect())
+}
+
+/// The DDL statements about the table `of` that committed after `from`, in order.
+fn mined_statements(
+    conn: &Connection,
+    identity: &OraIdentity,
+    of: &str,
+    from: Scns,
+    now: Scns,
+) -> Result<Vec<String>> {
+    let online = register_logs(conn, identity, from, now)?;
+    let container = match identity.con_name.as_str() {
+        "" => String::new(),
+        con_name => format!("SRC_CON_NAME = {} AND ", lit(con_name)),
+    };
+    let mined = rows(
+        conn,
+        &format!(
+            "SELECT OPERATION, INFO, TO_CHAR(COMMIT_SCN), TO_CHAR(SCN), RAWTOHEX(XID), \
+                    TO_CHAR(CSF), SQL_REDO FROM V$LOGMNR_CONTENTS \
+              WHERE OPERATION = 'MISSING_SCN' OR ({container}OPERATION = 'DDL' AND {of})"
+        ),
+    )?;
+    let mut statements = Vec::new();
+    let mut cut = String::new();
+    for row in mined {
+        let cell = |i: usize| row.get(i).and_then(Option::as_deref);
+        if cell(0) == Some("MISSING_SCN") {
+            return Err(missing_redo(cell(1).unwrap_or_default()));
+        }
+        cut.push_str(cell(6).unwrap_or_default());
+        if cell(5) == Some("1") {
+            continue;
+        }
+        let statement = std::mem::take(&mut cut);
+        let scn = |i: usize| cell(i).and_then(|s| s.parse().ok());
+        if committed_after(conn, from.commit_scn, (scn(2), scn(3)), cell(4))? {
+            statements.push(statement);
+        }
+    }
+    for file in online {
+        prove_not_reused(conn, file)?;
+    }
+    let _ = conn.execute(END_LOGMNR, &[]);
+    Ok(statements)
+}
+
+/// Whether a mined DDL with this commit and own SCN committed after the position `after`; Oracle 21c leaves its COMMIT_SCN empty.
+fn committed_after(
+    conn: &Connection,
+    after: u64,
+    (commit, scn): (Option<u64>, Option<u64>),
+    xid: Option<&str>,
+) -> Result<bool> {
+    if let Some(known) = ddl_is_after(commit, scn, after) {
+        return Ok(known);
+    }
+    let commit = scalar(conn, &commit_of_sql(xid.unwrap_or_default()))?;
+    Ok(commit_is_after(commit.as_deref(), after))
+}
+
+/// The refusal of a log LogMiner found redo missing from.
+fn missing_redo(info: &str) -> anyhow::Error {
+    crate::source::cdc::checkpoint_identity::log_gap(format!(
+        "oracle cdc: LogMiner reports missing redo ({info}) — the changes it held are LOST to \
+         this stream. Restore the archived log, or: {}",
+        crate::source::cdc::checkpoint_identity::RECOVER
+    ))
+}
+
+/// Ends the LogMiner session of the connection.
+const END_LOGMNR: &str = "BEGIN SYS.DBMS_LOGMNR.END_LOGMNR; END;";
+
+/// Start LogMiner over `[from.low_water, frontier]` and open the contents query.
 fn start_mining(
     conn: &Connection,
     identity: &OraIdentity,
@@ -2171,6 +2278,23 @@ fn start_mining(
     from: Scns,
     frontier: Scns,
 ) -> Result<(Cursor, Vec<LogFile>)> {
+    let reusable = register_logs(conn, identity, from, frontier)?;
+    let cursor = conn
+        .query(
+            &contents_sql(tables, &identity.con_name, from.commit_scn),
+            &[],
+        )
+        .ora()?;
+    Ok((cursor, reusable))
+}
+
+/// Add the files covering `[from.low_water, frontier]` and start LogMiner; the online ones may be reused while they are read.
+fn register_logs(
+    conn: &Connection,
+    identity: &OraIdentity,
+    from: Scns,
+    frontier: Scns,
+) -> Result<Vec<LogFile>> {
     let (archived, online) = list_logs(conn, &identity.resetlogs)?;
     let files = plan_logs(&archived, &online, from.low_water, frontier.commit_scn)?;
     let reusable: Vec<LogFile> = files
@@ -2206,13 +2330,7 @@ fn start_mining(
     if missing.as_deref() != Some("0") {
         return Err(LogSetFault::Hole(from.low_water, frontier.commit_scn).into());
     }
-    let cursor = conn
-        .query(
-            &contents_sql(tables, &identity.con_name, from.commit_scn),
-            &[],
-        )
-        .ora()?;
-    Ok((cursor, reusable))
+    Ok(reusable)
 }
 
 /// The captured table a row-moving DDL reaches: the one LogMiner files it under, one it names, or a child of one it names.
@@ -2292,9 +2410,7 @@ pub(crate) fn commit_group_order(rows: &[(&str, u64)]) -> Vec<usize> {
 
 impl Drop for OracleChangeStream {
     fn drop(&mut self) {
-        let _ = self
-            .conn
-            .execute("BEGIN SYS.DBMS_LOGMNR.END_LOGMNR; END;", &[]);
+        let _ = self.conn.execute(END_LOGMNR, &[]);
     }
 }
 

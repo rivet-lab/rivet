@@ -85,6 +85,10 @@ impl EngineTypes for MssqlEngine {
         None
     }
 
+    fn keeps_values(&self, from: &str, to: &str) -> bool {
+        from == to
+    }
+
     fn stopped_delete(&self, columns: &[TypeMapping]) -> Option<String> {
         let cols: Vec<&str> = columns
             .iter()

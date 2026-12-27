@@ -3,6 +3,7 @@
 mod added_columns;
 mod arrow_convert;
 pub(crate) mod cdc;
+mod column_alters;
 pub(crate) mod column_grants;
 mod ddl;
 mod doctor;
@@ -274,8 +275,15 @@ pub(crate) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> 
         .set_credentials(&parts.user, parts.password.expose())
         .set_connect_string(&connect_string(&parts, tls)?)
         .ora()?
-        .set_stmtcachesize(0);
-    let conn = oracledb::connect(config).map_err(|e| dial_failed(url, &e))?;
+        .set_stmtcachesize(0)
+        .set_transport_connect_timeout(Some(crate::source::TCP_WAIT));
+    let conn = crate::source::source_answered(
+        SourceType::Oracle,
+        url,
+        crate::source::LOGIN_WAIT,
+        move || oracledb::connect(config),
+    )?
+    .map_err(|e| dial_failed(url, &e))?;
     for sql in SESSION_PIN {
         conn.execute(sql, &[]).ora()?;
     }
@@ -1099,9 +1107,9 @@ impl Catalog for OracleSource {
 
     fn column_marks(
         &mut self,
-        _table: TableName<'_>,
+        table: TableName<'_>,
     ) -> Result<Vec<crate::source::catalog::ColumnMark>> {
-        Ok(Vec::new())
+        column_alters::marks(self, table)
     }
 
     fn captured_relations(
