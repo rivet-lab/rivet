@@ -52,11 +52,6 @@ const ACCEPTED_RED: &[(&str, &str, &str)] = &[
         R_CODES,
     ),
     (
-        "full/unknown-table",
-        "doctor-run pre[exit=0 code=-] run[exit=1 code=RIVET_SOURCE_COLLECTION_NOT_FOUND]",
-        R_DOCTOR,
-    ),
-    (
         "full/grant-gap",
         "doctor-run pre[exit=0 code=-] run[exit=1 code=RIVET_SOURCE_COLUMNS_UNREADABLE]",
         R_DOCTOR,
@@ -79,11 +74,6 @@ const ACCEPTED_RED: &[(&str, &str, &str)] = &[
     (
         "full/secret-malformed",
         "plan-apply pre[exit=1 code=RIVET_PLAN_SOURCE_UNREADABLE] run[exit=1 code=RIVET_CONFIG_SOURCE_CONNECTION_INVALID]",
-        R_WRAP,
-    ),
-    (
-        "full/unknown-table",
-        "plan-apply pre[exit=1 code=RIVET_PLAN_SOURCE_UNREADABLE] run[exit=1 code=RIVET_SOURCE_COLLECTION_NOT_FOUND]",
         R_WRAP,
     ),
     (
@@ -2559,19 +2549,21 @@ enum Between {
 struct CatalogCase {
     mode: &'static str,
     key: &'static str,
+    query: Option<&'static str>,
     lines: String,
     between: Between,
     code: &'static str,
 }
 
 /// The [`CatalogCase`]s of the source `e`.
-fn catalog_cases(e: SourceType) -> [CatalogCase; 4] {
+fn catalog_cases(e: SourceType) -> [CatalogCase; 5] {
     let id = spell(e, "id");
     let other_case = if id == "id" { "ID" } else { "id" };
     [
         CatalogCase {
             mode: "full",
             key: recipe_key(Recipe::ColumnAdded),
+            query: None,
             lines: "on_schema_drift: fail".to_string(),
             between: Between::ColumnAdded,
             code: "RIVET_RUN_SCHEMA_DRIFT",
@@ -2579,6 +2571,7 @@ fn catalog_cases(e: SourceType) -> [CatalogCase; 4] {
         CatalogCase {
             mode: "full",
             key: "prior-column-list-broken",
+            query: None,
             lines: "on_schema_drift: fail".to_string(),
             between: Between::ColumnListBroken,
             code: "RIVET_STATE_RECORD_UNREADABLE",
@@ -2586,6 +2579,7 @@ fn catalog_cases(e: SourceType) -> [CatalogCase; 4] {
         CatalogCase {
             mode: "incremental",
             key: "prior-table-dropped",
+            query: None,
             lines: format!("cursor_column: {id}"),
             between: Between::TableDropped,
             code: "RIVET_SOURCE_TABLE_NOT_FOUND",
@@ -2593,9 +2587,18 @@ fn catalog_cases(e: SourceType) -> [CatalogCase; 4] {
         CatalogCase {
             mode: "full",
             key: "override-key-other-case",
+            query: None,
             lines: format!("columns: {{ {other_case}: int64 }}"),
             between: Between::NoFirstRun,
             code: "RIVET_CONFIG_COLUMN_OVERRIDE_CASE",
+        },
+        CatalogCase {
+            mode: "full",
+            key: "query-refused",
+            query: Some("SELCT 1"),
+            lines: "compression: snappy".to_string(),
+            between: Between::NoFirstRun,
+            code: "RIVET_SOURCE_QUERY_FAILED",
         },
     ]
 }
@@ -2622,10 +2625,14 @@ fn run_catalog_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: Source
         let made = caught(|| {
             let fx = fixture(e, ExportMode::Full).expect("a table");
             let url = fx.mongo_url.clone().unwrap_or_else(|| live_url(e));
+            let from = case.query.map_or_else(
+                || format!("table: {}", fx.table),
+                |q| format!("query: \"{q}\""),
+            );
             let yaml = format!(
-                "source:\n  type: {}\n  url_env: {URL_ENV}\nexports:\n  - name: pm_check_equals_run\n    table: {}\n    mode: {}\n    {}\n    format: parquet\n    destination: {{ type: local, path: \"{}\" }}\n",
+                "source:\n  type: {}\n  url_env: {URL_ENV}\nexports:\n  - name: pm_check_equals_run\n    {}\n    mode: {}\n    {}\n    format: parquet\n    destination: {{ type: local, path: \"{}\" }}\n",
                 engine_label(e),
-                fx.table,
+                from,
                 case.mode,
                 case.lines,
                 dir.join("out").display()

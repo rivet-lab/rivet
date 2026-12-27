@@ -2352,7 +2352,7 @@ fn the_uniform_grader_goes_red_on_a_code_or_exit_split() {
 fn a_refused_run_is_compared_where_its_code_is_decided_before_it() {
     let anywhere = "some_live_test_postgres";
     let matrix = "the_live_matrix_agrees";
-    let early = "RIVET_SOURCE_QUERY_FAILED";
+    let early = "RIVET_SOURCE_TABLE_NOT_FOUND";
     assert!(compared_in(early, anywhere));
     assert!(!compared_in(early, matrix), "the matrix compares its own");
     let sometimes = "RIVET_SOURCE_CDC_PREREQUISITE";
