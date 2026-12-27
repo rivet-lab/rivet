@@ -16,12 +16,23 @@ pub struct Filled {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColumnMark {
     pub column: String,
-    /// The number the catalog gives the column for as long as it lives and never again.
-    pub number: i64,
-    /// Changes whenever the definition of the column is altered.
+    /// The number the catalog gives the column for as long as it lives and never again; `None` where it keeps none and the log tells the columns apart.
+    pub number: Option<i64>,
+    /// Changes whenever the definition of the column is altered; the column's type where it has no number.
     pub definition: String,
-    /// Changes whenever the rows of the table are written anew.
+    /// Changes whenever the rows of the table are written anew; whenever the table is altered where its columns have no number.
     pub rows: String,
+}
+
+/// What one logged statement made of the columns of a table; every name but those of `added` and `retyped` is the one before the statement.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ColumnAlter {
+    /// The columns renamed, as (before, after).
+    pub renamed: Vec<(String, String)>,
+    pub dropped: Vec<String>,
+    pub added: Vec<String>,
+    /// The columns declared anew, by their name after the statement, each with its type as the statement spells it.
+    pub retyped: Vec<(String, String)>,
 }
 
 /// The questions check, plan and run put to a source's catalog; every engine answers each one and none has a default.
@@ -69,7 +80,7 @@ pub trait Catalog {
         under_grants: bool,
     ) -> Result<Vec<Filled>>;
 
-    /// The mark of every column of `table`; an engine whose catalog keeps no number of a column for its whole life, or whose capture or log tells a replaced one, answers with an empty list.
+    /// The mark of every column of `table`; an engine whose catalog keeps no number of a column for its whole life, or whose capture tells a replaced one, answers with an empty list, and one whose log tells the alters gives marks without a number.
     fn column_marks(&mut self, table: TableName<'_>) -> Result<Vec<ColumnMark>>;
 
     /// The relation each name of a CDC stream stands for now, in their order and named for [`Catalog::schemas_of`], `None` for a name that finds none; an engine whose log or capture tells that another table took the name answers with an empty list.

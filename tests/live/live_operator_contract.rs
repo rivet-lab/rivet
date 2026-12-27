@@ -2236,10 +2236,13 @@ const DRIFTED: Refused = Refused::by_code("RIVET_RUN_SCHEMA_DRIFT", 4);
 
 /// The export of `rig`, whose last run left an unreadable column list: check, doctor, plan (a batch export) and run give one refusal under `fail`; under `warn` a batch `run` passes, and a stream, which could not tell a column added since, is refused again.
 fn an_unreadable_column_list_is_refused(rig: &mut Rig, batch: bool) {
-    rig.edit_state(
-        "UPDATE export_schema SET columns_json = '{broken' WHERE export_name = '{export}'",
-        1,
-    );
+    let list = if batch {
+        "{export}"
+    } else {
+        "{export}#streamed %"
+    };
+    let broken = "UPDATE export_schema SET columns_json = '{broken' WHERE export_name LIKE";
+    rig.edit_state(&format!("{broken} '{list}'"), 1);
     let unreadable = || Refused::by_code("RIVET_STATE_RECORD_UNREADABLE", 1);
     every_command_refuses(rig, batch, unreadable());
     rig.replace_export_line("on_schema_drift", "on_schema_drift: warn");
@@ -3511,32 +3514,6 @@ fn a_stale_low_estimate_does_not_run_chunked_as_one_pass(kind: SourceType) {
     assert_eq!(
         chunk_parts, 8,
         "the run writes one part per chunk of five, whatever the catalog estimated\n{check}"
-    );
-}
-
-/// The chunking row `range_parallel_over_memory_threshold_ends` on the source `kind`: a threshold no process fits in slows a plain parallel chunked run, never stops it.
-fn a_parallel_chunked_run_over_its_memory_threshold_ends(kind: SourceType) {
-    let engine = sql(kind);
-    let (table, _guard) = keyed_table_with_stale_estimate(engine, "oc_memwait", ROWS, ROWS);
-    let rig = engine
-        .rig(&table)
-        .mode("chunked")
-        .source_line("tuning: { memory_threshold_mb: 1 }")
-        .export_line("chunk_size: 20")
-        .export_line("parallel: 2");
-    let run = rig
-        .run_with_envs_bounded(&[], std::time::Duration::from_secs(90))
-        .expect("the run waits without end for memory that nothing frees");
-    let said = text(&run);
-    assert!(run.status.success(), "the run delivers the table\n{said}");
-    assert!(
-        said.contains("memory threshold exceeded, waiting before chunk"),
-        "fixture: the run is over its threshold on the plain parallel runner\n{said}"
-    );
-    assert_eq!(
-        parquet_rows(&rig.out_dir()),
-        usize::try_from(ROWS).unwrap(),
-        "every row is delivered\n{said}"
     );
 }
 
@@ -4948,7 +4925,7 @@ fn a_cdc_column_replaced_after_the_write_never_takes_its_value(kind: SourceType)
         LiveSource::Sql(SqlEngine::Mysql) => a_replaced_column_is_refused_until_put_back(
             CdcScenario::mysql_with("oc_repl", COLS, |r, _| r),
             |q| mysql::prelude::Queryable::query_drop(&mut cdc_conn(), q).expect(q),
-            &|_| {},
+            &accepts_what_no_log_tells,
         ),
         LiveSource::Sql(SqlEngine::Mssql) => {
             let mut s = CdcScenario::mssql("oc_repl", COLS);
@@ -8434,35 +8411,6 @@ fn a_stale_low_estimate_does_not_run_chunked_as_one_pass_mssql() {
 fn a_stale_low_estimate_does_not_run_chunked_as_one_pass_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_stale_low_estimate_does_not_run_chunked_as_one_pass(SourceType::Oracle)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_parallel_chunked_run_over_its_memory_threshold_ends_postgres() {
-    let _driven = Driven::stack(SourceType::Postgres);
-    a_parallel_chunked_run_over_its_memory_threshold_ends(SourceType::Postgres)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_parallel_chunked_run_over_its_memory_threshold_ends_mysql() {
-    let _driven = Driven::stack(SourceType::Mysql);
-    a_parallel_chunked_run_over_its_memory_threshold_ends(SourceType::Mysql)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_parallel_chunked_run_over_its_memory_threshold_ends_mssql() {
-    let _driven = Driven::stack(SourceType::Mssql);
-    a_parallel_chunked_run_over_its_memory_threshold_ends(SourceType::Mssql)
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_parallel_chunked_run_over_its_memory_threshold_ends_oracle() {
-    let _driven = Driven::stack(SourceType::Oracle);
-    a_parallel_chunked_run_over_its_memory_threshold_ends(SourceType::Oracle)
 }
 
 #[test]

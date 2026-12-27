@@ -191,7 +191,6 @@ rivet plan -c rivet.yaml -e orders --format json -o orders_plan.json
   Chunks   : 42
   Row est. : ~2,100,000
   Verdict  : Acceptable
-  Profile  : balanced
   Warnings :
     • sparse id range: ~12% fill
   Resources:
@@ -259,8 +258,7 @@ The JSON artifact (`--format json`) contains:
   },
   "diagnostics": {
     "verdict": "Acceptable",
-    "warnings": ["sparse id range: ~12% fill"],
-    "recommended_profile": "balanced"
+    "warnings": ["sparse id range: ~12% fill"]
   }
 }
 ```

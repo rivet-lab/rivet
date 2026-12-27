@@ -121,7 +121,7 @@ then MERGE the CDC parts. MySQL / SQL Server require `cdc.checkpoint:` with
 `initial: snapshot` synthesizes one single-connection `mode: full` scan per
 captured table. That is right for a small table and wrong for a large
 one — a 313M-row table read end to end on one statement runs into
-`tuning.statement_timeout_s` (300s under the `balanced` profile) long before it
+`tuning.statement_timeout_s` (300 s by default) long before it
 finishes, while the same table as a batch export, keyset-paged with `parallel: 4`,
 takes ~22 minutes. And a multiplex stream's tables do not agree on how they are
 read: one has a unique `id` and keysets, another has only a non-unique index and
@@ -1392,22 +1392,27 @@ Limits:
 
 - A column added this way before an upgrade to the version that reads the value, and delivered since, is not
   noticed: re-baseline the stream to fill it.
-- A column dropped and added again under one name between two runs is not noticed; neither is one filled by
-  `ALTER COLUMN x TYPE ... USING <value>` on PostgreSQL, nor one that took another's place by `RENAME`.
+- A column dropped and added again under one name, or one that took another's place by `RENAME`, is the subject of
+  [the next section](#a-column-renamed-replaced-or-rewritten).
 - `_rivet_row_hash` of a row delivered before the column was added does not cover it.
 
 ### A column renamed, replaced or rewritten
 
 A rename, a column dropped and added again under its name, and a type change that writes every value anew leave no
-change of a row in the log. On PostgreSQL rivet keeps the catalog's number of each column (`pg_attribute.attnum`, which a
-rename keeps and a new column never takes) and the version of its rows, and compares them when a run starts and when
-an open run meets new columns.
+change of a row in the log. rivet compares the columns with the ones it recorded when a run starts and when an open run
+meets new columns, and tells a renamed column from a new one by:
 
-| What happened on PostgreSQL | What the run does |
+| Source | How |
+|---|---|
+| PostgreSQL | the catalog's number of the column (`pg_attribute.attnum`, which a rename keeps and a new column never takes) and the version of its rows |
+| MySQL, Oracle | the `ALTER TABLE` statements in the log. When the catalog says the table was altered since the last run (`information_schema.TABLES.CREATE_TIME`; `ALL_OBJECTS.TIMESTAMP`), the run first reads the binlog or the redo log from the checkpoint to its end for them. No other right is needed than the stream's own. |
+
+| What happened | What the run does |
 |---|---|
 | `RENAME COLUMN w TO x` | Goes on. The manifest names it in `renamed_columns` (`[{"from": "w", "to": "x"}]`) and `rivet load` renames the column of the loaded ClickHouse or BigQuery table, then reads the parts written before under their old name. |
 | `DROP COLUMN w`, then `ADD COLUMN w`, or two names exchanged | Stops: the delivered rows hold the values of another column. |
-| `ALTER COLUMN w TYPE ...` that rewrote the table, with or without `USING` | Stops where nothing after the run would notice: the warehouse keeps the type of the column, or has a type that takes both. Where `rivet load` refuses the new type, the run goes on and the load stops with its remedy. A change that writes no row, such as `varchar(10)` to `varchar(20)`, passes. A plain `int` to `bigint` rewrites the table and is one type in BigQuery, so an export that loads there stops once: `state accept` is right. |
+| PostgreSQL: `ALTER COLUMN w TYPE ...` that rewrote the table, with or without `USING` | Stops where nothing after the run would notice: the warehouse keeps the type of the column, or has a type that takes both. Where `rivet load` refuses the new type, the run goes on and the load stops with its remedy. A change that writes no row, such as `varchar(10)` to `varchar(20)`, passes. A plain `int` to `bigint` rewrites the table and is one type in BigQuery, so an export that loads there stops once: `state accept` is right. |
+| MySQL, Oracle: `MODIFY` or `CHANGE` to a type that may not hold every value as it was (fewer fraction digits, `VARCHAR` to `CHAR`, an `ENUM` without a label it had) | Stops under the same condition. A type that only got wider passes, and so do an index, a comment, a default and a table rebuild. |
 
 Each stop is `RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED` (exit 5), by `run`, `check` and `doctor`, with nothing past the last
 delivered change acknowledged. The way on is to [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the
@@ -1420,16 +1425,23 @@ goes on, and each row not changed since keeps what it held.
   table's sorting key, partitioning or clustering, or the new name is taken by an older column of the table.
 - The export of a load into Snowflake stops at a rename: that load does not rename a column yet.
 - A change made before the rename and read after it is refused as `RIVET_SOURCE_CDC_UNDECODABLE`, as told above.
-- Any other edit of a column (its statistics target, for example) followed by a `VACUUM FULL` or `CLUSTER` between
+- MySQL: a copy that gh-ost or pt-online-schema-change puts in the table's place counts by the `ALTER`s of the copy. A
+  column dropped and added again there keeps its values, since the tool copies them by name.
+- MySQL: a copy made with a `CREATE TABLE` of its own columns says nothing of a rename. When it takes the table's place
+  with one column gone and another new, the run stops.
+- Oracle: a column made `INVISIBLE` counts as dropped, and one made `VISIBLE` again as added. When a run reads the
+  table between the two, the changes made while the column was hidden are not delivered and nothing stops:
+  re-baseline the stream.
+- PostgreSQL: any other edit of a column (its statistics target, for example) followed by a `VACUUM FULL` or `CLUSTER` between
   two runs looks like a rewrite and stops the stream once; `state accept` is right there.
-- State written by an earlier rivet has no column numbers. The first run after the upgrade records them; when that
-  run also finds one column gone and another new, it stops, since nothing tells whether they are one.
+- State written by an earlier rivet has no column numbers. The first run after the upgrade records them. On MySQL and
+  Oracle that run still reads the log, so it carries a rename made since the last run. On PostgreSQL, when it finds one
+  column gone and another new, it stops, since nothing tells whether they are one.
 
 SQL Server refuses to rename a captured column. A column dropped and added again under its name is not captured by the
 instance that was there, so the run stops with `RIVET_SOURCE_CDC_PREREQUISITE` (exit 1): enable a new capture instance,
-point `cdc.capture_instance` at it and re-baseline the stream. **MySQL and Oracle do not notice any of this yet**: after
-a rename, a replaced column or a type change that alters values, re-baseline the stream. MongoDB delivers whole
-documents and logs each one an update touches.
+point `cdc.capture_instance` at it and re-baseline the stream. MongoDB delivers whole documents and logs each one an
+update touches.
 
 ### Another table under a captured name
 

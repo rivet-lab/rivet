@@ -735,14 +735,17 @@ fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
     }
 }
 
-/// The marks of a column follow it through a rename, are another's after a drop and an add, and change together only when a type change writes the rows anew.
+/// The marks of a column follow it through a rename, are another's after a drop and an add, and change together only when a type change writes the rows anew; MySQL and Oracle number no column, and stamp all of them with the last alter of the table.
 fn marks_columns(s: &mut Noted, engine: SqlEngine, table: &str) {
     let mut marks = || s.catalog().column_marks(TableName::written(table)).unwrap();
-    let SqlEngine::Pg = engine else {
+    if matches!(engine, SqlEngine::Mssql) {
         return assert_eq!(marks(), Vec::<ColumnMark>::new());
+    }
+    engine.exec(&format!("ALTER TABLE {table} ADD w INT"));
+    let mut marked = |name: &str| {
+        let is_it = |m: &ColumnMark| m.column.eq_ignore_ascii_case(name);
+        marks().into_iter().find(is_it).unwrap()
     };
-    engine.exec(&format!("ALTER TABLE {table} ADD COLUMN w INT"));
-    let mut marked = |name: &str| marks().into_iter().find(|m| m.column == name).unwrap();
     let was = marked("w");
     let mut altered = |ddl: &str, name: &str| {
         let before = marked(name);
@@ -750,6 +753,13 @@ fn marks_columns(s: &mut Noted, engine: SqlEngine, table: &str) {
         let now = marked(name);
         (now.definition != before.definition, now.rows != before.rows)
     };
+    if !matches!(engine, SqlEngine::Pg) {
+        assert_eq!(was.number, None);
+        assert_eq!(altered("ADD other INT", "w"), (false, true));
+        assert_eq!(altered("MODIFY other VARCHAR(9)", "w"), (false, true));
+        assert_eq!(altered("MODIFY other CHAR(9)", "other"), (true, true));
+        return;
+    }
     assert_eq!(altered("ADD COLUMN other INT", "w"), (false, false));
     assert_eq!(
         altered("ALTER COLUMN w SET STATISTICS 9", "w"),

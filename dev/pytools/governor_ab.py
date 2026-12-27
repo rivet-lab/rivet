@@ -7,7 +7,7 @@ behind the 2026-08-13 field regression: ON AN IDLE SOURCE, adaptivity has
 nothing legitimate to react to, so `adaptive: true` must shed no workers and
 cost ~nothing versus `adaptive: false`. A binary whose governor listens to a
 counter the export itself inflates (the 0.24.4 bug) sheds toward
-`min_parallel` and fails both gates.
+one worker and fails both gates.
 
 Fixture: `SELECT DISTINCT` over a wide payload — every chunk materializes the
 whole derived table; with `tmp_table_size` forced to 16 KB (root-flipped
@@ -162,7 +162,6 @@ source:
   url: "{MYSQL_URL}"
   tuning:
     adaptive: {str(adaptive).lower()}
-    min_parallel: 1
     batch_size: {p['batch']}
 exports:
   - name: {TABLE}

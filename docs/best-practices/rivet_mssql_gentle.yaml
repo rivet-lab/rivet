@@ -7,8 +7,6 @@
 source:
   type: mssql
   url_env: MSSQL_URL          # sqlserver://user:***@host:1433/db — credentials via env, not in the file
-  environment: production     # → Balanced profile: the OPT-2 back-pressure governor throttles
-                              #   concurrency when the source's `Log Flush Waits` rises (source-safety)
   tls:
     mode: verify-full         # encrypt + verify the server cert
     # ca_file: /etc/ssl/certs/your-ca.pem
@@ -25,7 +23,7 @@ exports:
                               # shared locks as it scans, so no chunk holds the table.
     # chunk_by_key: uid       # …or a UUID / string / composite PK → keyset (seek) paging.
     parallel: 1               # sequential chunks = the fewest concurrent SELECTs on the source.
-                              # Raise only if the governor (above) has headroom.
+                              # Raise it one step at a time and watch the application's latency.
 
     # ── gentle to the WORKER (rivet's RAM) ──────────────────────────────────
     # The MSSQL engine STREAMS: it emits one Arrow batch per `batch_size` rows and

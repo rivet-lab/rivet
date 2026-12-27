@@ -4,8 +4,6 @@
 source:
   type: mysql
   url_env: DATABASE_URL
-  tuning:
-    profile: balanced
 
 exports:
   # --- source_group: replica_primary (3+ → warning) ---

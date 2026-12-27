@@ -210,7 +210,6 @@ pub const PHASES: &[(&str, Phase)] = &[
     ("RIVET_CONFIG_SPLIT_PREFIX_UNSTABLE", Phase::Later(By::Command)),
     ("RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE", Phase::Later(By::Flag)),
     ("RIVET_CONFIG_EXPORT_NAME_RESERVED", Phase::Later(By::Command)),
-    ("RIVET_CONFIG_BATCH_MEMORY_EXCEEDED", Phase::Later(By::Value)),
     ("RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH", Phase::Before(Cell::Row(Scenario::ContractCdcTableReplacedCode))),
     ("RIVET_SOURCE_VALUE_TOO_LARGE", Phase::Later(By::Value)),
     ("RIVET_SOURCE_KEYSET_KEY_COARSE", Phase::Later(By::Value)),

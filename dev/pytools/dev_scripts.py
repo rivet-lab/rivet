@@ -1154,7 +1154,7 @@ _BENCH_USAGE = """usage: bench [run|save <tag>|compare <tag>|group <name>]
 
 Criterion suites (in-process microbenchmarks):
   hot_paths       — CSV write, hash column, Parquet flush, MySQL parse
-  resource_aware  — auto_shrink splits, compression codecs, row group sizing,
+  resource_aware  — compression codecs, row group sizing,
                     quality uniqueness cap  (Phase 2 stabilization)
 
 End-to-end resource benchmarks (wall time + peak RSS against live Postgres) are

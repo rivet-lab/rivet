@@ -13,6 +13,7 @@ pub(crate) mod chunked;
 pub use chunked::run_lease_key;
 mod cli;
 mod column_moves;
+mod column_replay;
 pub(crate) mod commit;
 mod dead_parts;
 mod finalize;
@@ -52,6 +53,8 @@ pub(crate) mod retry {
     pub(crate) use crate::error::retry::{Attempt, should_retry};
     pub use crate::error::retry::{RetryClass, classify_error};
     pub(crate) use crate::tuning::retry_backoff_ms;
+    /// How long the first retry waits; each further one waits twice as long. A unit test waits for none.
+    pub(crate) const RETRY_BACKOFF_MS: u64 = if cfg!(test) { 0 } else { 2_000 };
 }
 pub(crate) mod run;
 pub(crate) mod run_set;
@@ -327,7 +330,6 @@ mod tests {
                 path: Some("./out".into()),
                 ..Default::default()
             },
-            tuning_profile_label: "balanced (default)".into(),
             source: SourceConfig {
                 url: Some("postgresql://localhost/test".into()),
                 ..test_plan().source
@@ -345,7 +347,7 @@ mod tests {
         assert_eq!(summary.status, "running");
         assert_eq!(summary.total_rows, 0);
         assert_eq!(summary.files_produced, 0);
-        assert_eq!(summary.tuning_profile, "balanced (default)");
+        assert_eq!(summary.tuning_profile, "");
         assert_eq!(summary.batch_size, 10_000);
         assert_eq!(summary.format, "parquet");
         assert_eq!(summary.mode, "full");

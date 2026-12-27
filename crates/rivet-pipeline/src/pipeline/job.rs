@@ -385,20 +385,14 @@ fn unsettled_timestamp_warning(
 }
 
 /// Store the `export_metrics` row of the finished run.
-fn record_metrics(
-    state: &StateStore,
-    summary: &RunSummary,
-    plan: &ResolvedRunPlan,
-    tuning_class: &str,
-) -> Result<()> {
-    state.record_metric_full(&build_metric_row(summary, plan, tuning_class)?)
+fn record_metrics(state: &StateStore, summary: &RunSummary, plan: &ResolvedRunPlan) -> Result<()> {
+    state.record_metric_full(&build_metric_row(summary, plan)?)
 }
 
 /// Assemble the full `export_metrics` row (v9) from the finished run summary + plan.
 pub(super) fn build_metric_row(
     summary: &RunSummary,
     plan: &ResolvedRunPlan,
-    tuning_class: &str,
 ) -> Result<crate::state::MetricRow> {
     let rows = |chunk_size: usize| {
         i64::try_from(chunk_size).map_err(|_too_big| {
@@ -428,7 +422,7 @@ pub(super) fn build_metric_row(
         peak_rss_mb: Some(summary.peak_rss_mb),
         status: summary.status.clone(),
         error_message: summary.error_message.clone(),
-        tuning_profile: Some(tuning_class.to_string()),
+        tuning_profile: None,
         format: Some(summary.format.clone()),
         mode: Some(summary.mode.clone()),
         #[expect(clippy::as_conversions)]
@@ -1836,7 +1830,6 @@ fn execute_resolved_plan(
     summary.peak_rss_mb = peak_rss_mb(rss_peak, rss_after, rss_before);
 
     let harm_delta_vec = harm.close_on_meta(&mut meta, state, &mut summary);
-    let tuning_class = plan.tuning.profile_name().to_string();
     let failed = result.is_err();
     settle_summary_status(plan, &mut summary, tail.kind, &result);
 
@@ -1905,7 +1898,7 @@ fn execute_resolved_plan(
     {
         log::warn!("{warning}");
     }
-    if let Err(e) = record_metrics(state, &summary, plan, &tuning_class) {
+    if let Err(e) = record_metrics(state, &summary, plan) {
         log::warn!(
             "{} '{}': metrics write failed (run outcome not stored): {:#}",
             tail.kind,
@@ -2019,27 +2012,28 @@ fn cdc_outcome_with_legs(
 /// Record one finished baseline snapshot in the state DB, right after it lands, in place of the columns the stream last read; best-effort.
 fn record_snapshot_done(
     state: &StateStore,
-    export_name: &str,
+    export: &ExportConfig,
     synth: &ExportConfig,
     summary: &RunSummary,
 ) {
     summary.pending_baselines.clone().commit(state);
     if let Some(table) = synth.snapshot_label.as_deref().or(synth.table.as_deref())
-        && let Err(e) =
-            crate::pipeline::cdc_added::forget_streamed_columns(state, export_name, table).and_then(
-                |()| {
-                    state.mark_snapshot_done(
-                        export_name,
-                        table,
-                        &synth.destination.state_key(),
-                        &summary.journal.run_id,
-                    )
-                },
+        && let Err(e) = crate::pipeline::cdc_added::forget_streamed_columns(
+            state,
+            &crate::pipeline::cdc_added::Records::of(export, table),
+        )
+        .and_then(|()| {
+            state.mark_snapshot_done(
+                &export.name,
+                table,
+                &synth.destination.state_key(),
+                &summary.journal.run_id,
             )
+        })
     {
         log::warn!(
             "cdc: snapshot-completion persist failed for '{}' table '{}': {:#}",
-            export_name,
+            export.name,
             table,
             e
         );
@@ -2059,7 +2053,7 @@ fn baseline_landed(result: &Result<()>) -> bool {
 fn run_snapshot_legs(
     config_path: &str,
     config: &Config,
-    export_name: &str,
+    export: &ExportConfig,
     pending: &[ExportConfig],
     state: &StateStore,
     config_dir: &Path,
@@ -2073,7 +2067,7 @@ fn run_snapshot_legs(
         let (outcomes, workers) = run::run_export_pool(config_path, &legs, |synth, own| {
             let outcome = run_export_job(config_path, config, synth, own, config_dir, opts);
             if baseline_landed(&outcome.0) {
-                record_snapshot_done(own, export_name, synth, &outcome.1);
+                record_snapshot_done(own, export, synth, &outcome.1);
             }
             outcome
         });
@@ -2084,7 +2078,7 @@ fn run_snapshot_legs(
         for synth in pending {
             let outcome = run_export_job(config_path, config, synth, state, config_dir, opts);
             if baseline_landed(&outcome.0) {
-                record_snapshot_done(state, export_name, synth, &outcome.1);
+                record_snapshot_done(state, export, synth, &outcome.1);
             }
             let stop = outcome.0.is_err();
             done.push(outcome);
@@ -2169,7 +2163,7 @@ pub fn run_export_job_inner(
         let outcomes = run_snapshot_legs(
             config_path,
             config,
-            &export.name,
+            export,
             &pending,
             state,
             config_dir,
@@ -2617,7 +2611,7 @@ mod snapshot_leg_tests {
         );
         let mut summary = RunSummary::default();
         summary.journal.run_id = "leg-run".into();
-        record_snapshot_done(&state, "cdc", &leg, &summary);
+        record_snapshot_done(&state, &export, &leg, &summary);
         assert!(
             state.snapshot_done("cdc", "orders", &key).unwrap(),
             "the leg must be marked done where snapshot_plan looks"
@@ -4405,6 +4399,16 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_run_is_stored_in_the_metrics() {
+        let state = StateStore::open_in_memory().unwrap();
+        let summary = RunSummary::stub_for_testing("run-rm", "orders");
+        record_metrics(&state, &summary, &chunked_plan_with_quality(None)).unwrap();
+        let stored = state.get_metrics(None, 10).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].export_name, "orders");
+    }
+
+    #[test]
     fn build_metric_row_maps_every_summary_and_plan_field() {
         let mut summary = RunSummary::stub_for_testing("run-bmr", "orders");
         summary.duration_ms = 1234;
@@ -4488,7 +4492,7 @@ mod tests {
             key_descriptor_json,
             offending_value,
             server_context_json,
-        } = build_metric_row(&summary, &plan, "safe").unwrap();
+        } = build_metric_row(&summary, &plan).unwrap();
 
         assert_eq!(export_name, "orders");
         assert_eq!(run_id, "run-bmr");
@@ -4500,7 +4504,7 @@ mod tests {
             error_message.as_deref(),
             Some("export 'x': keyset could not read the 'id' value")
         );
-        assert_eq!(tuning_profile.as_deref(), Some("safe"));
+        assert_eq!(tuning_profile, None);
         assert_eq!(format.as_deref(), Some("parquet"));
         assert_eq!(mode.as_deref(), Some("chunked"));
         assert_eq!(files_produced, 7);
@@ -4553,7 +4557,7 @@ mod tests {
         plan.strategy = ExtractionStrategy::Snapshot;
         let summary = RunSummary::stub_for_testing("run-snap", "orders");
 
-        let row = build_metric_row(&summary, &plan, "balanced").unwrap();
+        let row = build_metric_row(&summary, &plan).unwrap();
 
         assert!(row.chunk_size.is_none(), "snapshot has no chunk_size");
         assert!(row.parallel.is_none(), "snapshot has no parallel");
@@ -4901,12 +4905,7 @@ mod tests {
                 parallel,
                 key_rest: Vec::new(),
             });
-            build_metric_row(
-                &RunSummary::stub_for_testing("run-keyset", "orders"),
-                &plan,
-                "balanced",
-            )
-            .unwrap()
+            build_metric_row(&RunSummary::stub_for_testing("run-keyset", "orders"), &plan).unwrap()
         };
         let row = keyset(4);
         assert_eq!((row.chunk_size, row.parallel), (Some(250), Some(4)));
@@ -5351,6 +5350,14 @@ mod harm_bracket_tests {
 
         fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> crate::error::Result<()> {
             NOTHING.refuse_a_lost_cdc_position(at)
+        }
+
+        fn logged_alters(
+            &self,
+            at: &CdcAnchor<'_>,
+            table: crate::sql::TableName<'_>,
+        ) -> crate::error::Result<Vec<crate::source::catalog::ColumnAlter>> {
+            NOTHING.logged_alters(at, table)
         }
 
         fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> crate::error::Result<()> {

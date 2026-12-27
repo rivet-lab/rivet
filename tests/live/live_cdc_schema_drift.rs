@@ -180,7 +180,7 @@ fn keyed_by(column: &str) -> String {
 /// Whether the stored baseline of the rig's export records `v` with the given Arrow type.
 fn stored_v_is(rig: &Rig, arrow: &str) -> bool {
     rig.state_count(&format!(
-        "SELECT COUNT(*) FROM export_schema WHERE export_name = '{{export}}' \
+        "SELECT COUNT(*) FROM export_schema WHERE export_name LIKE '{{export}}#streamed %' \
          AND columns_json LIKE '%{{\"name\":\"v\",\"type\":\"{arrow}\"%'"
     )) > 0
 }
@@ -489,26 +489,23 @@ fn pg_cdc_upgrade_baseline_takes_server_text_silently_and_still_refuses_a_new_co
     rig.run_ok(); // creates the slot
     let db = rig.config_path().parent().unwrap().join(".rivet_state.db");
     let state = rusqlite::Connection::open(&db).unwrap();
+    let streamed = format!("{}#streamed %", rig.export_name());
     let baseline = || -> String {
         state
             .query_row(
-                "SELECT columns_json FROM export_schema WHERE export_name = ?1",
-                [rig.export_name()],
+                "SELECT columns_json FROM export_schema WHERE export_name LIKE ?1",
+                [&streamed],
                 |r| r.get(0),
             )
             .unwrap()
     };
-    state
+    let put = state
         .execute(
-            "UPDATE export_schema SET columns_json = ?1 WHERE export_name = ?2",
-            [BASELINE_0_30_0, rig.export_name()],
+            "UPDATE export_schema SET columns_json = ?1, export_name = ?2 WHERE export_name LIKE ?3",
+            [BASELINE_0_30_0, rig.export_name(), &streamed],
         )
         .unwrap();
-    assert_eq!(
-        baseline(),
-        BASELINE_0_30_0,
-        "the 0.30.0 baseline is in place"
-    );
+    assert_eq!(put, 1, "the 0.30.0 baseline is in place");
 
     c.batch_execute(&format!(
         "INSERT INTO {tbl} VALUES (1, 1.50, ARRAY['2024-01-01'::date], ARRAY[1.5::numeric])"
@@ -1493,13 +1490,13 @@ fn a_value_written_before_a_type_change_lands_as_written(kind: SourceType) {
                         "{\"a\": 2, \"b\": 1}",
                     ),
                 ],
-                &|_| {},
+                &accepts_what_no_log_tells,
             );
             refused_until_altered_back(
                 CdcScenario::mysql("back_type_my", "id BIGINT PRIMARY KEY, v VARCHAR(16)"),
                 &exec,
                 ALTER,
-                &|_| {},
+                &accepts_what_no_log_tells,
             );
         }
         LiveSource::Sql(SqlEngine::Mssql) => {
@@ -1544,6 +1541,7 @@ fn a_value_written_before_a_type_change_lands_as_written(kind: SourceType) {
             scn.sql(&format!("ALTER TABLE {t} ADD (w VARCHAR2(16))"));
             scn.sql(&format!("ALTER TABLE {t} DROP COLUMN v"));
             scn.sql(&format!("ALTER TABLE {t} RENAME COLUMN w TO v"));
+            accepts_what_no_log_tells(&mut scn.rig);
             assert_refused(
                 &scn.rig.run(),
                 Refused::by_code("RIVET_SOURCE_CDC_UNDECODABLE", 5),
@@ -1788,77 +1786,99 @@ fn a_column_added_under_a_dropped_name_stops_the_capture_instance(mut scn: CdcSc
     follow_rebaseline_remedy(&mut scn.rig, true);
 }
 
-/// The rows of a table of `source` and of its ClickHouse table, whose columns are `cols` by now, are the same.
-fn loaded_table_equals_the_source(
-    scn: &CdcScenario,
-    db: &Db,
-    cols: &[&str],
-    source: &dyn Fn(&str) -> Vec<String>,
-) {
+/// How the columns of one engine move and are read back.
+#[derive(Clone, Copy)]
+struct Moving<'a> {
+    db: &'a Db,
+    /// Runs statements parted by `;`.
+    exec: &'a dyn Fn(&str),
+    /// The first column of every row a query answers with, `||` joining two texts in it.
+    rows: &'a dyn Fn(&str) -> Vec<String>,
+    /// The type a value is cast to for its text.
+    text: &'a str,
+    /// The columns of a table whose `w` moves.
+    cols: &'a str,
+    /// The type change that writes the values of `w` anew.
+    rewrite: &'a str,
+    /// A scenario of this label over these columns, shaped before its first run.
+    scn: &'a dyn Fn(&str, &str, Shape<'_>) -> CdcScenario,
+    /// Whether a run can stay open while a column moves.
+    stays_open: bool,
+}
+
+/// What a scenario's rig is made into before its first run.
+type Shape<'a> = &'a dyn Fn(Rig, &str) -> Rig;
+
+/// The rows of a table and of its ClickHouse table, whose columns are `cols` by now, are the same.
+fn loaded_table_equals_the_source(scn: &CdcScenario, cols: &[&str], on: Moving<'_>) {
     load(&scn.rig);
-    let shown = |null: &dyn Fn(&str) -> String| {
-        let cells: Vec<String> = cols.iter().map(|c| null(c)).collect();
-        cells.join(", ")
-    };
     let t = &scn.table;
+    let (view, is_upper) = match *t == t.to_uppercase() {
+        true => (format!("RIVET_{t}"), true),
+        false => (t.clone(), false),
+    };
+    let stored = |c: &str| match is_upper {
+        true => c.to_uppercase(),
+        false => c.to_string(),
+    };
+    let held: Vec<String> = cols
+        .iter()
+        .map(|c| format!("ifNull(toString({}), 'NULL')", stored(c)))
+        .collect();
     let held = ch(&format!(
-        "SELECT concat_ws(' ', {}) FROM {}.{t} ORDER BY id FORMAT TSVRaw",
-        shown(&|c| format!("ifNull(toString({c}), 'NULL')")),
-        db.0
+        "SELECT concat_ws(' ', {}) FROM {}.{view} ORDER BY {} FORMAT TSVRaw",
+        held.join(", "),
+        on.db.0,
+        stored("id")
     ));
-    let want = source(&format!(
-        "SELECT concat_ws(' ', {}) FROM {t} ORDER BY id",
-        shown(&|c| format!("coalesce({c}::text, 'NULL')")),
+    let want: Vec<String> = cols
+        .iter()
+        .map(|c| format!("COALESCE(CAST({c} AS {}), 'NULL')", on.text))
+        .collect();
+    let want = (on.rows)(&format!(
+        "SELECT {} FROM {t} ORDER BY id",
+        want.join(" || ' ' || ")
     ));
     assert_eq!(held.lines().collect::<Vec<_>>(), want, "{cols:?}");
 }
 
 /// A renamed column holds its values in the rows not changed since: read by a run between the renames or not, loaded or not, its old name taken by a new column, no row changed after it, and its own fill kept.
-fn a_rename_reaches_the_earlier_rows(
-    mut scn: CdcScenario,
-    db: &Db,
-    exec: &dyn Fn(&str),
-    source: &dyn Fn(&str) -> Vec<String>,
-) {
+fn a_rename_reaches_the_earlier_rows(mut scn: CdcScenario, on: Moving<'_>) {
     let t = scn.table.clone();
+    let exec = on.exec;
     let alter = |what: &str| exec(&format!("ALTER TABLE {t} {what}"));
     for id in 1..=3 {
         scn.insert(id);
     }
     exec(&format!("UPDATE {t} SET w = 'one'"));
     scn.rig.run_ok();
-    loaded_table_equals_the_source(&scn, db, &["id", "v", "w"], source);
+    loaded_table_equals_the_source(&scn, &["id", "v", "w"], on);
     exec(&format!("UPDATE {t} SET w = 'late' WHERE id = 2"));
     scn.rig.run_ok();
     alter("RENAME COLUMN w TO x");
     exec(&format!("UPDATE {t} SET x = 'new' WHERE id = 3"));
     scn.rig.run_ok();
     alter("RENAME COLUMN x TO y");
-    alter("ADD COLUMN w INT DEFAULT 7");
+    alter("ADD w NUMERIC(9) DEFAULT 7");
     scn.insert(4);
     scn.rig.run_ok();
-    loaded_table_equals_the_source(&scn, db, &["id", "v", "y", "w"], source);
+    loaded_table_equals_the_source(&scn, &["id", "v", "y", "w"], on);
     alter("RENAME COLUMN w TO q");
     scn.rig.run_ok();
-    loaded_table_equals_the_source(&scn, db, &["id", "v", "y", "q"], source);
+    loaded_table_equals_the_source(&scn, &["id", "v", "y", "q"], on);
     scn.insert(5);
     exec(&format!("UPDATE {t} SET y = 'last' WHERE id = 1"));
     scn.rig.run_ok();
-    loaded_table_equals_the_source(&scn, db, &["id", "v", "y", "q"], source);
+    loaded_table_equals_the_source(&scn, &["id", "v", "y", "q"], on);
 }
 
 /// A column renamed while a run is open: the rows that run read before the rename and those after it stand under the new name.
-fn an_open_run_takes_the_new_name(
-    mut scn: CdcScenario,
-    db: &Db,
-    exec: &dyn Fn(&str),
-    source: &dyn Fn(&str) -> Vec<String>,
-) {
+fn an_open_run_takes_the_new_name(mut scn: CdcScenario, on: Moving<'_>) {
     let t = scn.table.clone();
     let (child, _) = park_an_open_run(&mut scn);
-    exec(&format!("ALTER TABLE {t} RENAME COLUMN v TO x"));
+    (on.exec)(&format!("ALTER TABLE {t} RENAME COLUMN v TO x"));
     for id in 4..=5 {
-        exec(&insert_into(&t, "id, x", &format!("{id}, {id}")));
+        (on.exec)(&insert_into(&t, "id, x", &format!("{id}, {id}")));
     }
     let out = child.wait_with_output().expect("reap the open run");
     assert!(
@@ -1869,45 +1889,14 @@ fn an_open_run_takes_the_new_name(
     scn.rig
         .replace_cdc_line("until_current", "until_current: true");
     scn.rig.run_ok();
-    loaded_table_equals_the_source(&scn, db, &["id", "x"], source);
+    loaded_table_equals_the_source(&scn, &["id", "x"], on);
 }
 
-/// Run `q` on the CDC PostgreSQL server.
-fn pg_exec(q: &str) {
-    postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
-        .and_then(|mut c| c.batch_execute(q))
-        .expect(q);
-}
-
-/// PostgreSQL over the slot `slot` gives a scenario: a renamed column is carried, between runs and under an open one, and a replaced or rewritten column stops the stream.
-fn a_moved_column_is_carried_or_stops(
-    db: &Db,
-    exec: &dyn Fn(&str),
-    slot: fn(CdcScenario) -> CdcScenario,
-) {
-    const TEXT: &str = "id BIGINT PRIMARY KEY, v BIGINT, w VARCHAR(16)";
-    let source = |q: &str| -> Vec<String> {
-        let rows = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
-            .and_then(|mut c| c.query(q, &[]))
-            .expect(q);
-        rows.iter().map(|r| r.get(0)).collect()
-    };
-    let loaded = |r: Rig, _: &str| into_clickhouse(r, db);
-    let open = |r: Rig, _: &str| into_clickhouse(equal_arity_shape(r), db);
-    let baselined = |r: Rig, _: &str| r.cdc("initial: snapshot").export_line(DRIFT_WARN);
-    let scn = slot(CdcScenario::pg_with("mv_name_pg", TEXT, loaded));
-    a_rename_reaches_the_earlier_rows(scn, db, exec, &source);
-    let scn = slot(CdcScenario::pg_with(
-        "mv_open_pg",
-        "id BIGINT PRIMARY KEY, v BIGINT",
-        open,
-    ));
-    an_open_run_takes_the_new_name(scn, db, exec, &source);
-    let replaced = |t: &str| {
-        format!("ALTER TABLE {t} DROP COLUMN w; ALTER TABLE {t} ADD COLUMN w VARCHAR(16)")
-    };
-    let rewritten =
-        |t: &str| format!("ALTER TABLE {t} ALTER COLUMN w TYPE VARCHAR(16) USING upper(w) || '!'");
+/// A column dropped and added again under its name stops the stream, and so does a type change that writes the values of every row anew.
+fn a_replaced_or_rewritten_column_stops(scn: CdcScenario, on: Moving<'_>) {
+    let replaced =
+        |t: &str| format!("ALTER TABLE {t} DROP COLUMN w; ALTER TABLE {t} ADD w VARCHAR(16)");
+    let rewritten = |t: &str| format!("ALTER TABLE {t} {}", on.rewrite);
     let unlogged = Unlogged {
         changes: [
             (
@@ -1921,8 +1910,89 @@ fn a_moved_column_is_carried_or_stops(
         ],
         accepted: "every row not changed since keeps what it held",
     };
-    let scn = slot(CdcScenario::pg_with("mv_stop_pg", TEXT, baselined));
-    stops_until_accepted_or_re_baselined(scn, exec, unlogged);
+    stops_until_accepted_or_re_baselined(scn, on.exec, unlogged);
+}
+
+/// Run `q` on the CDC PostgreSQL server.
+fn pg_exec(q: &str) {
+    postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+        .and_then(|mut c| c.batch_execute(q))
+        .expect(q);
+}
+
+/// A renamed column is carried, between runs and under an open one, and a replaced or rewritten column stops the stream.
+fn a_moved_column_is_carried_or_stops(on: Moving<'_>) {
+    let loaded = |r: Rig, table: &str| {
+        let mut rig = into_clickhouse(r, on.db);
+        if table == table.to_uppercase() {
+            let line = load_line(CLICKHOUSE_HTTP_URL.get(), on.db, "");
+            rig.set_top_line(&line.replace("pk: [id]", "pk: auto"));
+        }
+        rig
+    };
+    a_rename_reaches_the_earlier_rows((on.scn)("mv_name", on.cols, &loaded), on);
+    if on.stays_open {
+        let open = |r: Rig, _: &str| into_clickhouse(equal_arity_shape(r), on.db);
+        let plain = "id BIGINT PRIMARY KEY, v BIGINT";
+        an_open_run_takes_the_new_name((on.scn)("mv_open", plain, &open), on);
+    }
+    let baselined = |r: Rig, _: &str| r.cdc("initial: snapshot").export_line(DRIFT_WARN);
+    a_replaced_or_rewritten_column_stops((on.scn)("mv_stop", on.cols, &baselined), on);
+}
+
+/// [`a_moved_column_is_carried_or_stops`] on the source `kind`, a PostgreSQL scenario over the slot `slot` gives it.
+fn columns_move_on(kind: SourceType, db: &Db, slot: fn(CdcScenario) -> CdcScenario) {
+    const COLS: &str = "id BIGINT PRIMARY KEY, v BIGINT, w VARCHAR(16)";
+    match LiveSource::of(kind) {
+        LiveSource::Sql(SqlEngine::Pg) => a_moved_column_is_carried_or_stops(Moving {
+            db,
+            exec: &pg_exec,
+            rows: &|q| {
+                let rows = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+                    .and_then(|mut c| c.query(q, &[]))
+                    .expect(q);
+                rows.iter().map(|r| r.get(0)).collect()
+            },
+            text: "VARCHAR",
+            cols: COLS,
+            rewrite: "ALTER COLUMN w TYPE VARCHAR(16) USING upper(w) || '!'",
+            scn: &|label, cols, shape| slot(CdcScenario::pg_with(label, cols, shape)),
+            stays_open: true,
+        }),
+        LiveSource::Sql(SqlEngine::Mysql) => a_moved_column_is_carried_or_stops(Moving {
+            db,
+            exec: &|q| {
+                for q in q.split("; ") {
+                    cdc_conn().query_drop(q).expect(q);
+                }
+            },
+            rows: &|q| {
+                let mut conn = cdc_conn();
+                conn.query_drop("SET sql_mode = 'PIPES_AS_CONCAT'")
+                    .and_then(|()| conn.query(q))
+                    .expect(q)
+            },
+            text: "CHAR",
+            cols: COLS,
+            rewrite: "MODIFY COLUMN w CHAR(16)",
+            scn: &|label, cols, shape| CdcScenario::mysql_with(label, cols, shape),
+            stays_open: true,
+        }),
+        #[cfg(feature = "oracle")]
+        LiveSource::Sql(SqlEngine::Oracle) => a_moved_column_is_carried_or_stops(Moving {
+            db,
+            exec: &|q| q.split("; ").for_each(ora_exec),
+            rows: &|q| ora_text_rows(q).into_iter().flatten().flatten().collect(),
+            text: "VARCHAR2(64)",
+            cols: "id NUMBER(18) PRIMARY KEY, v NUMBER(18), w VARCHAR2(16)",
+            rewrite: "MODIFY w CHAR(16)",
+            scn: &|label, cols, shape| CdcScenario::oracle_cols_with(label, cols, shape),
+            stays_open: false,
+        }),
+        LiveSource::Sql(SqlEngine::Mssql) | LiveSource::Mongo => {
+            panic!("{kind:?} renames no captured column")
+        }
+    }
 }
 
 /// The CDC row `cdc_added_column_the_server_fills` on the source `kind`.
@@ -1972,7 +2042,7 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
                 for slot in over {
                     let (on, db) = (&on, &db);
                     threads.spawn(move || on(slot));
-                    threads.spawn(move || a_moved_column_is_carried_or_stops(db, &pg_exec, slot));
+                    threads.spawn(move || columns_move_on(kind, db, slot));
                 }
             });
         }
@@ -1984,35 +2054,38 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
                 );
                 cdc_conn().query(&q).expect(&q)
             };
-            let scn = CdcScenario::mysql_with("add_dflt_my", COLS, loaded);
-            a_default_reaches_the_earlier_rows(scn, &db, &exec, &add, &source);
-            let scn = CdcScenario::mysql_with("add_rows_my", COLS, baselined);
-            let per_row = |t: &str, name: &str| {
-                format!("ALTER TABLE {t} ADD COLUMN {name} BIGINT AS (id * 2) STORED")
-            };
-            stops_at_two_added_columns(scn, &exec, &per_row);
-            let mut without_process = None;
-            let mut scn = CdcScenario::mysql_with("drop_dflt_my", COLS, |r, t| {
-                let user = without_process.insert(GrantUser::whole_table(t));
-                r.source_url(&user.url()).export_line(DRIFT_WARN)
+            std::thread::scope(|threads| {
+                threads.spawn(|| columns_move_on(kind, &db, |s| s));
+                let scn = CdcScenario::mysql_with("add_dflt_my", COLS, loaded);
+                a_default_reaches_the_earlier_rows(scn, &db, &exec, &add, &source);
+                let scn = CdcScenario::mysql_with("add_rows_my", COLS, baselined);
+                let per_row = |t: &str, name: &str| {
+                    format!("ALTER TABLE {t} ADD COLUMN {name} BIGINT AS (id * 2) STORED")
+                };
+                stops_at_two_added_columns(scn, &exec, &per_row);
+                let mut without_process = None;
+                let mut scn = CdcScenario::mysql_with("drop_dflt_my", COLS, |r, t| {
+                    let user = without_process.insert(GrantUser::whole_table(t));
+                    r.source_url(&user.url()).export_line(DRIFT_WARN)
+                });
+                scn.rig.run_ok();
+                scn.insert(1);
+                scn.rig.run_ok();
+                let t = scn.table.clone();
+                exec(&format!(
+                    "ALTER TABLE {t} ADD COLUMN c BIGINT, ALGORITHM=COPY"
+                ));
+                let check = scn.rig.cli(&["check"]);
+                assert!(check.status.success(), "a rebuilt table holds NULL in c");
+                exec(&format!(
+                    "ALTER TABLE {t} ADD COLUMN d BIGINT DEFAULT 7, ALGORITHM=COPY"
+                ));
+                exec(&format!("ALTER TABLE {t} ALTER COLUMN d DROP DEFAULT"));
+                scn.rig
+                    .refuses_twice_then(&["check"], &[], NOT_LOGGED, vec![]);
+                let scn = CdcScenario::mysql_with("hot_dflt_my", COLS, open);
+                an_open_run_takes_the_added_default(scn, &db, &exec);
             });
-            scn.rig.run_ok();
-            scn.insert(1);
-            scn.rig.run_ok();
-            let t = scn.table.clone();
-            exec(&format!(
-                "ALTER TABLE {t} ADD COLUMN c BIGINT, ALGORITHM=COPY"
-            ));
-            let check = scn.rig.cli(&["check"]);
-            assert!(check.status.success(), "a rebuilt table holds NULL in c");
-            exec(&format!(
-                "ALTER TABLE {t} ADD COLUMN d BIGINT DEFAULT 7, ALGORITHM=COPY"
-            ));
-            exec(&format!("ALTER TABLE {t} ALTER COLUMN d DROP DEFAULT"));
-            scn.rig
-                .refuses_twice_then(&["check"], &[], NOT_LOGGED, vec![]);
-            let scn = CdcScenario::mysql_with("hot_dflt_my", COLS, open);
-            an_open_run_takes_the_added_default(scn, &db, &exec);
         }
         LiveSource::Sql(SqlEngine::Mssql) => {
             let mut scn = CdcScenario::mssql_with("add_dflt_ms", COLS, baselined);
@@ -2049,11 +2122,14 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
                 rig.set_top_line(&line.replace("pk: [id]", "pk: auto"));
                 rig
             };
-            let scn = CdcScenario::oracle_with("add_dflt_or", loaded);
-            a_default_reaches_the_earlier_rows(scn, &db, &ora_exec, &add, &source);
-            let scn = CdcScenario::oracle_with("add_rows_or", baselined);
-            stops_at_two_added_columns(scn, &ora_exec, &|t, name| {
-                format!("ALTER TABLE {t} ADD ({name} RAW(16) DEFAULT SYS_GUID())")
+            std::thread::scope(|threads| {
+                threads.spawn(|| columns_move_on(kind, &db, |s| s));
+                let scn = CdcScenario::oracle_with("add_dflt_or", loaded);
+                a_default_reaches_the_earlier_rows(scn, &db, &ora_exec, &add, &source);
+                let scn = CdcScenario::oracle_with("add_rows_or", baselined);
+                stops_at_two_added_columns(scn, &ora_exec, &|t, name| {
+                    format!("ALTER TABLE {t} ADD ({name} RAW(16) DEFAULT SYS_GUID())")
+                });
             });
         }
         LiveSource::Mongo => {

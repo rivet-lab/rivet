@@ -216,7 +216,7 @@ exports:
 source:
   type: postgres
   url: "{pg}"
-  tuning: {{ adaptive: true, batch_size: 500, min_parallel: 1 }}
+  tuning: {{ adaptive: true, batch_size: 500 }}
 exports:
   - name: ab
     table: {table}

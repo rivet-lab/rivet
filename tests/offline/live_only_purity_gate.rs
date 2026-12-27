@@ -227,14 +227,6 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         1,
         1,
     ),
-    // 2026-12-13: the bare `replace run_chunked_*_checkpoint` exclusions became visible when the gate and live_only_cov.py moved to one reader; entered at their existing counts, closes when the decisions move to named predicates.
-    (
-        "crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint",
-        0,
-        0,
-        1,
-        0,
-    ),
 ]; // ratchet-pin: end
 
 // ── reading the live-only set out of the mutation config ─────────────────

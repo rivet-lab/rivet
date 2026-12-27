@@ -367,13 +367,6 @@ guarantees:
       mysql: { gap: "the reconcile cells on this engine cover the all-match exit only" }
       mssql: { gap: "the reconcile cells on this engine cover the all-match exit only" }
 
-  - id: auto_shrink_keeps_every_row
-    stated:
-      - file: docs/reference/tuning.md
-        sentence: "Transparent to the rest of the pipeline — total row count and output are identical."
-    held_by:
-      all: { test: auto_shrink_parquet_output_is_complete_and_readable, asserts: "auto_shrink must deliver every source row" }
-
   - id: quality_gate_fails_the_run
     stated:
       - file: docs/semantics.md

@@ -34,7 +34,7 @@ fn blind_signal_warning(
             "export '{export_name}': governor lost its pressure signal (the monitoring \
              connection can no longer sample) — parallelism was pinned at {frozen_at} of \
              {ceiling}; stepping back toward {ceiling}. Set `adaptive: false` to disarm the \
-             governor, or `min_parallel` to floor it"
+             governor"
         )),
         BlindSignal::NeverReadable => None,
     }
@@ -115,7 +115,6 @@ fn should_arm(adaptive: bool, parallel: usize) -> bool {
 
 /// The armed governor for one parallel runner invocation.
 pub(crate) struct GovernorHarness {
-    floor: usize,
     ceiling: usize,
     monitor: Mutex<Option<Box<dyn Source>>>,
     log: Mutex<Vec<(usize, usize, String)>>,
@@ -128,16 +127,11 @@ impl GovernorHarness {
         plan: &ResolvedRunPlan,
         parallel: usize,
     ) -> Self {
-        let floor = plan
-            .tuning
-            .min_parallel
-            .unwrap_or(1)
-            .clamp(1, parallel.max(1));
         let monitor: Option<Box<dyn Source>> = if should_arm(plan.tuning.adaptive, parallel) {
             match engines.create_source(&plan.source) {
                 Ok(s) => {
                     log::info!(
-                        "export '{}': adaptive concurrency governor active (parallel {floor}..{parallel})",
+                        "export '{}': adaptive concurrency governor active (parallel 1..{parallel})",
                         plan.export_name
                     );
                     Some(s)
@@ -155,7 +149,6 @@ impl GovernorHarness {
             None
         };
         Self {
-            floor,
             ceiling: parallel,
             monitor: Mutex::new(monitor),
             log: Mutex::new(Vec::new()),
@@ -174,10 +167,10 @@ impl GovernorHarness {
         let Some(monitor) = recover(&self.monitor).take() else {
             return;
         };
-        let (floor, ceiling) = (self.floor, self.ceiling);
+        let ceiling = self.ceiling;
         let log = &self.log;
         scope.spawn(move || {
-            let mut gov = Governor::new(ceiling, floor, ceiling);
+            let mut gov = Governor::new(ceiling, 1, ceiling);
             let mut monitor = MonitorPressure(monitor);
             let probe = monitor.0.sample_governor_pressure();
             if let Some(msg) = arm_probe(&mut gov, probe, export_name, ceiling) {
@@ -191,7 +184,7 @@ impl GovernorHarness {
                     let reason = decision_reason(cause);
                     if matches!(cause, DecisionCause::PressureRising) {
                         log::warn!(
-                            "export '{export_name}': governor parallelism {from} → {to} ({reason}) — raise `min_parallel` to floor it, or set `adaptive: false` to disarm"
+                            "export '{export_name}': governor parallelism {from} → {to} ({reason}) — set `adaptive: false` to keep every worker"
                         );
                     } else {
                         log::info!(
@@ -541,7 +534,6 @@ mod tests {
         let samples = Arc::new(AtomicUsize::new(0));
         let exited = Arc::new(AtomicBool::new(false));
         let harness = GovernorHarness {
-            floor: 1,
             ceiling: 4,
             monitor: Mutex::new(Some(Box::new(thread_probe(
                 Arc::clone(&samples),

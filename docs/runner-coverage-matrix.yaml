@@ -17,7 +17,7 @@ scenarios:
     cdc: { test: a_failed_part_upload_still_records_the_siblings_durable_part }
 
   - id: adaptive_concurrency_governor
-    what: "the adaptive governor sheds parallel workers while the source is under pressure, down to `min_parallel`, and takes them back as the pressure eases; the run journal records each ParallelismAdjusted. It needs a runner whose workers share one permit ceiling. Which counter each engine and server version is sampled by is the engines' own tests, not this row"
+    what: "the adaptive governor sheds parallel workers while the source is under pressure, down to one, and takes them back as the pressure eases; the run journal records each ParallelismAdjusted. It needs a runner whose workers share one permit ceiling. Which counter each engine and server version is sampled by is the engines' own tests, not this row"
     reach: shared_permits
     chunked_parallel: { test: governor_backs_off_under_concurrent_write_pressure }
     chunked_parallel_checkpoint: { test: checkpoint_governor_backs_off_under_concurrent_write_pressure }
@@ -235,14 +235,6 @@ scenarios:
     reach: every
     seam: job_wrapper
     single: { test: apply_warns_when_the_same_export_degrades_run_over_run }
-
-  - id: memory_threshold_throttle
-    what: "the `memory_threshold_mb` throttle pauses between chunks while the process is above the limit. Only the chunked runners have it, as docs/reference/tuning.md says; the pin is red both when a chunked runner loses the call and when another runner gains it"
-    reach: windows
-    chunked_sequential: { test: the_memory_throttle_is_wired_into_every_chunked_variant }
-    chunked_parallel: { test: the_memory_throttle_is_wired_into_every_chunked_variant }
-    chunked_sequential_checkpoint: { test: the_memory_throttle_is_wired_into_every_chunked_variant }
-    chunked_parallel_checkpoint: { test: the_memory_throttle_is_wired_into_every_chunked_variant }
 
   - id: load_spec_record
     what: "ADR-0034 D1: a successful run of an export in a config with a `load:` block records its resolved column types and source primary key in export_load_spec (state v27), so `rivet load` plans without the source. Recorded once in the run_export_job wrapper after the runner (or the CDC runner) returns Ok, so no runner can bypass it; the separate apply entry point (run_export_job_with_chunk_source) re-calls it."

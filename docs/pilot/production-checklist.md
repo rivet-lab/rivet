@@ -21,7 +21,7 @@ Complete this checklist before running Rivet against a production database.
 ## Configuration
 
 - [ ] **`rivet check`** passes for all exports
-- [ ] **Tuning profile**: use `safe` for production OLTP; `balanced` for moderate load; `fast` only on read replicas
+- [ ] **`parallel`**: 1 or 2 on a production database, more on a read replica ([measured](../reference/tuning.md#what-relieves-a-busy-source))
 - [ ] **`batch_size`**: start conservative (1,000-5,000) for wide tables; increase after monitoring memory
 - [ ] **`statement_timeout_s`**: set to prevent runaway queries (recommended: 60-300s)
 - [ ] **`lock_timeout_s`**: set to prevent lock contention (recommended: 10-30s)
@@ -135,4 +135,4 @@ The full coverage table is in [docs/reliability-matrix.md § Pool and load press
 | 10,000 | 200-500 MB | 500 MB - 3 GB |
 | 50,000 | 500 MB - 2 GB | 2-10 GB |
 
-For memory-constrained environments, use `profile: safe`. (jemalloc is already the default allocator in standard builds — no build flag needed; it is only absent if you built with `--no-default-features`.)
+For memory-constrained environments, lower `tuning.batch_size_memory_mb` (see [Low-memory runners](../best-practices/low-memory-runners.md)). (jemalloc is already the default allocator in standard builds — no build flag needed; it is only absent if you built with `--no-default-features`.)
