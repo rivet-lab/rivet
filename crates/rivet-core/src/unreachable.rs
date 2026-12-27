@@ -182,9 +182,9 @@ mod tests {
             .expect_err("the GET must fail")
     }
 
-    /// The client's own error for a GET of `url` whose connect fails.
+    /// The client's own error for a GET of `url` whose connect fails, allowed to outlast a name lookup whose DNS replies are lost.
     fn failed_get(url: &str) -> reqwest::Error {
-        failed_get_within(url, std::time::Duration::from_secs(5))
+        failed_get_within(url, std::time::Duration::from_secs(60))
     }
 
     /// A loopback port nothing listens on.
