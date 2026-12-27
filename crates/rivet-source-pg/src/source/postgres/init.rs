@@ -181,96 +181,66 @@ fn introspect(client: &mut Client, schema: &str, table: &str) -> Result<init::In
     Ok((info, unreadable))
 }
 
+/// `name` as a quoted identifier.
+fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// The counts of one relation, read in PostgreSQL's SQL.
+struct RelationCounts<'a> {
+    client: &'a mut Client,
+    relation: String,
+}
+
+impl RelationCounts<'_> {
+    /// The one number `SELECT COUNT(*)` over the relation and `filter` gives.
+    fn count(&mut self, filter: &str) -> Option<i64> {
+        let sql = format!(
+            "SELECT COUNT(*)::pg_catalog.int8 FROM {}{filter}",
+            self.relation
+        );
+        self.client.query_one(&sql, &[]).ok()?.try_get(0).ok()
+    }
+}
+
+impl init::density::Counts for RelationCounts<'_> {
+    fn all(&mut self) -> Option<i64> {
+        self.count("")
+    }
+
+    fn key_range(&mut self, key: &str) -> Option<(i64, i64)> {
+        let key = quoted(key);
+        let sql = format!(
+            "SELECT MIN({key})::pg_catalog.int8, MAX({key})::pg_catalog.int8 FROM {}",
+            self.relation
+        );
+        let row = self.client.query_one(&sql, &[]).ok()?;
+        Some((row.try_get(0).ok()?, row.try_get(1).ok()?))
+    }
+
+    fn between(&mut self, key: &str, from: i64, to: i64) -> Option<i64> {
+        self.count(&format!(" WHERE {} BETWEEN {from} AND {to}", quoted(key)))
+    }
+}
+
 /// First-run density probe (#148), PostgreSQL leg.
 fn density_probe(client: &mut Client, info: &mut init::TableInfo) {
-    use init::density::*;
+    use init::density::{SmallClaim, estimate};
 
     const PG_PROBE_LINE: i64 = 5_000_000;
     let catalog = info.row_estimate;
     if (1..PG_PROBE_LINE).contains(&catalog) {
         return;
     }
-    let q_ident = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
-    let rel = format!("{}.{}", q_ident(&info.schema), q_ident(&info.table));
-    let Some(key) = info.best_chunk_column().map(str::to_string) else {
-        let counted = (catalog < 1_000_000)
-            .then(|| {
-                client
-                    .query_one(&format!("SELECT COUNT(*)::pg_catalog.int8 FROM {rel}"), &[])
-                    .ok()
-                    .and_then(|r| r.try_get::<_, i64>(0).ok())
-            })
-            .flatten();
-        info.density = Some(match counted {
-            Some(n) => {
-                info.row_estimate = n;
-                DensityProbe {
-                    rows: n,
-                    density: 0.0,
-                    method: EstimateMethod::Counted,
-                    catalog_rows: catalog,
-                    k: 0,
-                    w: 0,
-                }
-            }
-            None => DensityProbe {
-                rows: catalog,
-                density: 0.0,
-                method: EstimateMethod::Unverified,
-                catalog_rows: catalog,
-                k: 0,
-                w: 0,
-            },
-        });
-        return;
-    };
-    let kq = q_ident(&key);
-    let Ok(row) = client.query_one(
-        &format!("SELECT MIN({kq})::pg_catalog.int8, MAX({kq})::pg_catalog.int8 FROM {rel}"),
-        &[],
-    ) else {
-        return;
-    };
-    let (Some(min), Some(max)): (Option<i64>, Option<i64>) = (row.get(0), row.get(1)) else {
-        return;
-    };
-    let offsets = stratified_offsets(min, max, PROBE_K, PROBE_W);
-    if offsets.is_empty() {
-        return;
-    }
-    let mut counts = Vec::with_capacity(offsets.len());
-    for off in &offsets {
-        let hi = window_end(*off, PROBE_W);
-        match client.query_one(
-            &format!("SELECT COUNT(*) FROM {rel} WHERE {kq} BETWEEN {off} AND {hi}"),
-            &[],
-        ) {
-            Ok(r) => counts.push(r.get::<_, i64>(0)),
-            Err(_) => return,
-        }
-    }
-    let sampled: i64 = counts.iter().sum();
-    if !init::density::probe_trustworthy(sampled, offsets.len()) {
-        info.density = Some(DensityProbe {
-            rows: catalog,
-            density: 0.0,
-            method: EstimateMethod::Unverified,
-            catalog_rows: catalog,
-            k: offsets.len(),
-            w: PROBE_W,
-        });
-        return;
-    }
-    let (rows, density) = estimate_from_windows(min, max, &counts, PROBE_W);
-    info.row_estimate = rows;
-    info.density = Some(DensityProbe {
-        rows,
-        density,
-        method: EstimateMethod::Probed,
-        catalog_rows: catalog,
-        k: offsets.len(),
-        w: PROBE_W,
-    });
+    let relation = format!("{}.{}", quoted(&info.schema), quoted(&info.table));
+    let counts = &mut RelationCounts { client, relation };
+    let probe = estimate(
+        catalog,
+        info.best_chunk_column(),
+        SmallClaim::Probed,
+        counts,
+    );
+    info.take_probe(probe.unwrap_or(None));
 }
 
 /// Read one `--table` and probe its density.

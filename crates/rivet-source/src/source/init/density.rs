@@ -41,6 +41,106 @@ pub struct DensityProbe {
     pub w: i64,
 }
 
+impl DensityProbe {
+    /// The catalog's figure `rows`, obtained by `method` with no window sampled.
+    fn catalog(rows: i64, method: EstimateMethod) -> Self {
+        Self {
+            rows,
+            density: 0.0,
+            method,
+            catalog_rows: rows,
+            k: 0,
+            w: 0,
+        }
+    }
+
+    /// The catalog's figure `rows` when the server did not say more.
+    pub fn unverified(rows: i64) -> Self {
+        Self::catalog(rows, EstimateMethod::Unverified)
+    }
+}
+
+/// The counts a probe reads of one table, each `None` when the server gave no number.
+pub trait Counts {
+    /// The rows of the whole table.
+    fn all(&mut self) -> Option<i64>;
+    /// The smallest and the largest value of the integer key `key`.
+    fn key_range(&mut self, key: &str) -> Option<(i64, i64)>;
+    /// The rows whose `key` lies from `from` to `to`, both included.
+    fn between(&mut self, key: &str, from: i64, to: i64) -> Option<i64>;
+}
+
+/// What an engine does with a small row claim of its catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmallClaim {
+    /// Accepted when the span of the key agrees with it.
+    TrustedWhenTheSpanAgrees,
+    /// Sampled like any other.
+    Probed,
+}
+
+/// The server gave no number for a count the probe asked.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NoAnswer;
+
+/// Tables without a usable key are counted below this claim, and left unverified from it on.
+const COUNTED_BELOW: i64 = 1_000_000;
+
+/// The row estimate of a table its catalog says has `catalog` rows, sampled over the integer `key` where it has one; `None` when the key spans nothing.
+pub fn estimate(
+    catalog: i64,
+    key: Option<&str>,
+    small: SmallClaim,
+    counts: &mut dyn Counts,
+) -> Result<Option<DensityProbe>, NoAnswer> {
+    let Some(key) = key else {
+        return Ok(Some(count_or_claim(catalog, counts)));
+    };
+    let (min, max) = counts.key_range(key).ok_or(NoAnswer)?;
+    if small == SmallClaim::TrustedWhenTheSpanAgrees
+        && catalog_claim_trusted(catalog, key_span(min, max))
+    {
+        let triaged = DensityProbe::catalog(catalog, EstimateMethod::CatalogTriaged);
+        return Ok(Some(triaged));
+    }
+    let offsets = stratified_offsets(min, max, PROBE_K, PROBE_W);
+    if offsets.is_empty() {
+        return Ok(None);
+    }
+    let windows: Option<Vec<i64>> = offsets
+        .iter()
+        .map(|off| counts.between(key, *off, window_end(*off, PROBE_W)))
+        .collect();
+    let windows = windows.ok_or(NoAnswer)?;
+    let sampled = DensityProbe {
+        k: offsets.len(),
+        w: PROBE_W,
+        ..DensityProbe::unverified(catalog)
+    };
+    if !probe_trustworthy(windows.iter().sum(), offsets.len()) {
+        return Ok(Some(sampled));
+    }
+    let (rows, density) = estimate_from_windows(min, max, &windows, PROBE_W);
+    Ok(Some(DensityProbe {
+        rows,
+        density,
+        method: EstimateMethod::Probed,
+        ..sampled
+    }))
+}
+
+/// The estimate of a table without a usable key: its own count when the claim is small, else the claim.
+fn count_or_claim(catalog: i64, counts: &mut dyn Counts) -> DensityProbe {
+    let counted = (catalog < COUNTED_BELOW).then(|| counts.all()).flatten();
+    match counted {
+        Some(rows) => DensityProbe {
+            catalog_rows: catalog,
+            ..DensityProbe::catalog(rows, EstimateMethod::Counted)
+        },
+        None => DensityProbe::unverified(catalog),
+    }
+}
+
 /// Tables claimed below this are candidates for tier-0 trust.
 const TRIAGE_ROWS: i64 = 50_000;
 
@@ -50,26 +150,26 @@ fn span_agrees_with_claim(catalog_rows: i64, span: i128) -> bool {
 }
 
 /// The number of keys `min..=max` spans.
-pub fn key_span(min: i64, max: i64) -> i128 {
+fn key_span(min: i64, max: i64) -> i128 {
     i128::from(max) - i128::from(min) + 1
 }
 
 /// The last key of the window of `w` keys that starts at `off`, no further than a key can go.
-pub fn window_end(off: i64, w: i64) -> i64 {
+fn window_end(off: i64, w: i64) -> i64 {
     i64::try_from(i128::from(off) + i128::from(w) - 1).unwrap_or(i64::MAX)
 }
 
 /// Tier 0: is the catalog's small row claim trusted without probing?
-pub fn catalog_claim_trusted(catalog_rows: i64, span: i128) -> bool {
+fn catalog_claim_trusted(catalog_rows: i64, span: i128) -> bool {
     catalog_rows < TRIAGE_ROWS && span_agrees_with_claim(catalog_rows, span)
 }
 
 /// Default probe shape: ~1–2 s per table on a real index at any size.
-pub const PROBE_K: usize = 50;
-pub const PROBE_W: i64 = 10_000;
+const PROBE_K: usize = 50;
+const PROBE_W: i64 = 10_000;
 
 /// The K stratified window starts over `[min, max]`, each window `w` wide.
-pub fn stratified_offsets(min: i64, max: i64, k: usize, w: i64) -> Vec<i64> {
+fn stratified_offsets(min: i64, max: i64, k: usize, w: i64) -> Vec<i64> {
     let span = key_span(min, max);
     if span <= 0 || k == 0 || w <= 0 {
         return Vec::new();
@@ -94,13 +194,13 @@ pub fn stratified_offsets(min: i64, max: i64, k: usize, w: i64) -> Vec<i64> {
 
 /// #148 sparse-key guard (roast 2026-08-09): the stratified grid can only estimate a key it actually SAMPLES.
 #[expect(clippy::as_conversions)]
-pub fn probe_trustworthy(sampled_rows: i64, k: usize) -> bool {
+fn probe_trustworthy(sampled_rows: i64, k: usize) -> bool {
     k > 0 && sampled_rows >= k as i64
 }
 
 /// `rows ≈ span × Σcount/(sampled key-units)`; density = mean rows per key-unit.
 #[expect(clippy::as_conversions)]
-pub fn estimate_from_windows(min: i64, max: i64, counts: &[i64], w: i64) -> (i64, f64) {
+fn estimate_from_windows(min: i64, max: i64, counts: &[i64], w: i64) -> (i64, f64) {
     let span = key_span(min, max);
     if counts.is_empty() || w <= 0 || span <= 0 {
         return (0, 0.0);
@@ -225,5 +325,119 @@ mod tests {
         assert_eq!(estimate_from_windows(1, 100, &[], 10), (0, 0.0));
         assert_eq!(estimate_from_windows(1, 100, &[5], 0), (0, 0.0));
         assert_eq!(estimate_from_windows(100, 1, &[5], 10), (0, 0.0));
+    }
+
+    /// A table of `rows` with the keys `min..=max`, one row a key; it counts the questions and gives no number from question `silent_from` on.
+    struct Table {
+        rows: i64,
+        keys: (i64, i64),
+        asked: usize,
+        silent_from: usize,
+    }
+
+    impl Table {
+        /// `answer`, while the server still answers.
+        fn say(&mut self, answer: i64) -> Option<i64> {
+            self.asked += 1;
+            (self.asked <= self.silent_from).then_some(answer)
+        }
+    }
+
+    impl Counts for Table {
+        fn all(&mut self) -> Option<i64> {
+            self.say(self.rows)
+        }
+
+        fn key_range(&mut self, key: &str) -> Option<(i64, i64)> {
+            assert_eq!(key, "id");
+            self.say(0).map(|_| self.keys)
+        }
+
+        fn between(&mut self, key: &str, from: i64, to: i64) -> Option<i64> {
+            assert_eq!((key, to - from), ("id", PROBE_W - 1));
+            let held = to.min(self.keys.1) - from + 1;
+            self.say(if self.rows > 0 { held } else { 0 })
+        }
+    }
+
+    /// The table of the tests: `rows` rows over the keys 1 to `max`.
+    fn table(rows: i64, max: i64) -> Table {
+        Table {
+            rows,
+            keys: (1, max),
+            asked: 0,
+            silent_from: usize::MAX,
+        }
+    }
+
+    /// What `estimate` says as (rows, method, catalog rows, windows, window width).
+    fn shape(p: DensityProbe) -> (i64, EstimateMethod, i64, usize, i64) {
+        (p.rows, p.method, p.catalog_rows, p.k, p.w)
+    }
+
+    /// Without a key a small claim is replaced by the count, and a large or an unanswered one is kept as unverified.
+    #[test]
+    fn a_table_without_a_key_is_counted_only_when_small() {
+        use EstimateMethod::{Counted, Unverified};
+        let ask = |catalog: i64, t: &mut Table| {
+            let probe = estimate(catalog, None, SmallClaim::Probed, t);
+            shape(probe.unwrap().unwrap())
+        };
+        let got = ask(COUNTED_BELOW - 1, &mut table(7, 1));
+        assert_eq!(got, (7, Counted, COUNTED_BELOW - 1, 0, 0));
+        let mut large = table(7, 1);
+        let got = ask(COUNTED_BELOW, &mut large);
+        assert_eq!(got, (COUNTED_BELOW, Unverified, COUNTED_BELOW, 0, 0));
+        assert_eq!(large.asked, 0, "a large table is not counted");
+        let mut silent = Table {
+            silent_from: 0,
+            ..table(7, 1)
+        };
+        assert_eq!(ask(5, &mut silent), (5, Unverified, 5, 0, 0));
+    }
+
+    /// A small claim the key's span agrees with ends the probe on an engine that trusts it, and is sampled on the other.
+    #[test]
+    fn a_small_claim_is_trusted_by_the_engine_that_says_so() {
+        use EstimateMethod::{CatalogTriaged, Probed};
+        let ask = |small| {
+            let mut t = table(1_000, 1_001);
+            let probe = estimate(1_000, Some("id"), small, &mut t).unwrap().unwrap();
+            (shape(probe), t.asked)
+        };
+        let trusted = (1_000, CatalogTriaged, 1_000, 0, 0);
+        assert_eq!(ask(SmallClaim::TrustedWhenTheSpanAgrees), (trusted, 1));
+        let probed = (1_001, Probed, 1_000, 1, PROBE_W);
+        assert_eq!(ask(SmallClaim::Probed), (probed, 2));
+    }
+
+    /// Windows that hold rows replace the claim, empty ones leave it unverified, and an inverted range says nothing.
+    #[test]
+    fn a_sampled_key_replaces_the_claim_when_its_windows_hold_rows() {
+        use EstimateMethod::{Probed, Unverified};
+        let ask = |mut t: Table| {
+            let probe = estimate(9, Some("id"), SmallClaim::Probed, &mut t);
+            probe.unwrap().map(shape)
+        };
+        let dense = ask(table(1, 2_000_000)).unwrap();
+        assert_eq!(dense, (2_000_000, Probed, 9, PROBE_K, PROBE_W));
+        let empty = ask(table(0, 2_000_000)).unwrap();
+        assert_eq!(empty, (9, Unverified, 9, PROBE_K, PROBE_W));
+        assert_eq!(ask(table(1, 0)), None);
+        let full = estimate(9, Some("id"), SmallClaim::Probed, &mut table(1, 20_000));
+        assert_eq!(full.unwrap().unwrap().density.to_bits(), 1.0f64.to_bits());
+    }
+
+    /// A server that gives no key range, or stops answering among the windows, gives no estimate.
+    #[test]
+    fn a_silent_server_gives_no_estimate() {
+        for silent_from in [0, 1, 20] {
+            let mut t = Table {
+                silent_from,
+                ..table(1, 2_000_000)
+            };
+            let probe = estimate(9, Some("id"), SmallClaim::Probed, &mut t);
+            assert_eq!(probe.err(), Some(NoAnswer), "{silent_from}");
+        }
     }
 }

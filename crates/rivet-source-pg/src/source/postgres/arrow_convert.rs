@@ -13,7 +13,7 @@ use arrow::array::{
     Int64Builder, ListBuilder, StringBuilder, Time64MicrosecondBuilder,
     TimestampMicrosecondBuilder,
 };
-use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
+use arrow::datatypes::{DataType, Schema, SchemaRef};
 use arrow::record_batch::RecordBatch;
 use chrono::Timelike as _;
 use postgres::Row;
@@ -23,8 +23,9 @@ use crate::error::Result;
 use crate::source::pg_numeric_wire::{
     PgNumericWire, numeric_wire_plain_at_display_scale, numeric_wire_special_text,
 };
+use crate::source::schema_build::SchemaBuild;
 use crate::types::kind::CommonKind;
-use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping, build_arrow_field};
+use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 
 use crate::source::interval_iso::pg_interval_to_iso8601;
 use crate::source::{unheld_decimal, value_within_ceiling};
@@ -545,12 +546,8 @@ pub(super) fn pg_delivery(mapping: TypeMapping, overridden: bool) -> TypeMapping
 }
 
 /// The refusal line of a column with no Arrow field: the mapping's own reason, else the generic unmapped one.
-fn unmapped_column_line(name: &str, pg_type: &str, rivet: &RivetType) -> String {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    let reason = match rivet {
-        RivetType::Unsupported { reason, .. } => reason.as_str(),
-        _ => crate::types::override_table::PG_UNMAPPED_REASON,
-    };
+fn unmapped_column_line(name: &str, pg_type: &str, why: Option<&str>) -> String {
+    let reason = why.unwrap_or(crate::types::override_table::PG_UNMAPPED_REASON);
     format!("  • {name} (PG type '{pg_type}'): {reason}")
 }
 
@@ -560,30 +557,19 @@ pub(super) fn pg_columns_to_schema(
     column_overrides: &ColumnOverrides,
     numeric_catalog_hints: Option<&HashMap<String, (u8, i8)>>,
 ) -> crate::error::Result<Schema> {
-    let mut fields: Vec<Field> = Vec::with_capacity(columns.len());
-    let mut errors: Vec<String> = Vec::new();
+    let mut schema = SchemaBuild::default();
     for col in columns {
         let mapping = pg_column_mapping(col, column_overrides, numeric_catalog_hints)?;
-        match build_arrow_field(&mapping) {
-            Some(field) => fields.push(field),
-            None => {
-                errors.push(unmapped_column_line(
-                    col.name(),
-                    col.type_().name(),
-                    &mapping.rivet_type,
-                ));
-            }
-        }
+        schema.take(&mapping, |why| {
+            unmapped_column_line(col.name(), col.type_().name(), why)
+        });
     }
-    if !errors.is_empty() {
-        return Err(crate::source::unsafe_mapping_refusal(format!(
-            "{} column(s) have no safe Rivet mapping — add column overrides in rivet.yaml:\n\
-             columns:\n{}",
-            errors.len(),
-            errors.join("\n")
-        )));
-    }
-    Ok(Schema::new(fields))
+    schema.finish(|n| {
+        format!(
+            "{n} column(s) have no safe Rivet mapping — add column overrides in rivet.yaml:\n\
+             columns"
+        )
+    })
 }
 
 /// Reads a PostgreSQL `INTERVAL` value from its 16-byte binary wire format.
@@ -2105,11 +2091,8 @@ mod type_map_tests {
     #[test]
     fn refusal_line_carries_the_mappings_own_reason() {
         let generic = crate::types::override_table::PG_UNMAPPED_REASON;
-        let own = RivetType::Unsupported {
-            native_type: "numeric".into(),
-            reason: "precision/scale unavailable from query metadata".into(),
-        };
-        let line = unmapped_column_line("amount", "numeric", &own);
+        let own = "precision/scale unavailable from query metadata";
+        let line = unmapped_column_line("amount", "numeric", Some(own));
         assert_eq!(
             line,
             "  • amount (PG type 'numeric'): precision/scale unavailable from query metadata"
@@ -2119,7 +2102,7 @@ mod type_map_tests {
             "generic reason replaced the own one: {line}"
         );
         assert_eq!(
-            unmapped_column_line("flag", "bool", &RivetType::Bool),
+            unmapped_column_line("flag", "bool", None),
             format!("  • flag (PG type 'bool'): {generic}")
         );
     }
