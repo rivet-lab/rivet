@@ -1427,6 +1427,8 @@ goes on, and each row not changed since keeps what it held.
 - A change made before the rename and read after it is refused as `RIVET_SOURCE_CDC_UNDECODABLE`, as told above.
 - MySQL: a copy that gh-ost or pt-online-schema-change puts in the table's place counts by the `ALTER`s of the copy. A
   column dropped and added again there keeps its values, since the tool copies them by name.
+- MySQL: a copy made with a `CREATE TABLE` of its own columns says nothing of a rename. When it takes the table's place
+  with one column gone and another new, the run stops.
 - Oracle: a column made `INVISIBLE` counts as dropped, and one made `VISIBLE` again as added. When a run reads the
   table between the two, the changes made while the column was hidden are not delivered and nothing stops:
   re-baseline the stream.

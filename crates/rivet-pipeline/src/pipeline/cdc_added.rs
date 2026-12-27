@@ -77,12 +77,12 @@ impl Stale {
                 "stands under a name another column had (dropped and added again, or two names exchanged)"
             }
             Self::Unproven => {
-                "is new while another column is gone, and an earlier rivet recorded the columns \
-                 without what tells a rename from a new column"
+                "is new while another column is gone, and neither the recorded columns nor the \
+                 log tells a rename from a new column"
             }
             Self::Rewritten => {
-                "was altered and the values of every row were written anew since (`ALTER COLUMN ... \
-                 TYPE`, with or without `USING`; another edit of the column before a `VACUUM FULL` \
+                "was altered and the values of every row were written anew since (a type change that \
+                 may alter values; on PostgreSQL another edit of the column before a `VACUUM FULL` \
                  looks the same)"
             }
             Self::Renamed => {

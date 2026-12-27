@@ -1544,6 +1544,7 @@ fn a_value_written_before_a_type_change_lands_as_written(kind: SourceType) {
             scn.sql(&format!("ALTER TABLE {t} ADD (w VARCHAR2(16))"));
             scn.sql(&format!("ALTER TABLE {t} DROP COLUMN v"));
             scn.sql(&format!("ALTER TABLE {t} RENAME COLUMN w TO v"));
+            accepts_what_no_log_tells(&mut scn.rig);
             assert_refused(
                 &scn.rig.run(),
                 Refused::by_code("RIVET_SOURCE_CDC_UNDECODABLE", 5),
