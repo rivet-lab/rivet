@@ -17,7 +17,7 @@ pub(crate) async fn dial(config: Config, url: &str) -> Result<MssqlClient> {
         };
         crate::source::source_dial_failed(SourceType::Mssql, url, cause, said)
     };
-    let tcp = TcpStream::connect(config.get_addr()).await.map_err(|e| {
+    let tcp = reached(config.get_addr()).await.map_err(|e| {
         let words = format!("TCP connect failed: {e}");
         failed(cause_by_wire(url, &e), words, retry::classify_driver(&e))
     })?;
@@ -29,6 +29,19 @@ pub(crate) async fn dial(config: Config, url: &str) -> Result<MssqlClient> {
             let cause = cause_of(url, &e, lost.seen());
             failed(cause, e.to_string(), retry::classify_driver(&e))
         })
+}
+
+/// A TCP connection to the first address of `at` that takes one within [`crate::source::TCP_WAIT`].
+async fn reached(at: String) -> std::io::Result<TcpStream> {
+    let mut last = std::io::Error::other("the host name has no address");
+    for address in tokio::net::lookup_host(at).await? {
+        match tokio::time::timeout(crate::source::TCP_WAIT, TcpStream::connect(address)).await {
+            Ok(Ok(tcp)) => return Ok(tcp),
+            Ok(Err(e)) => last = e,
+            Err(late) => last = late.into(),
+        }
+    }
+    Err(last)
 }
 
 /// Why the login over an open socket to `url` failed; a socket `lost` on the way gave no answer, whatever the driver made of it.
