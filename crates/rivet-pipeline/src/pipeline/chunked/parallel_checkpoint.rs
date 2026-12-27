@@ -1,5 +1,6 @@
 //! Multi-worker chunk-checkpoint runner — twin of `sequential_checkpoint.rs`.
 
+use crate::scalar::to_i64;
 use std::sync::atomic::Ordering;
 
 use crate::error::Result;
@@ -284,11 +285,10 @@ fn record_durable_parts(
     parts: &[commit::PartRecord],
 ) {
     for rec in parts {
-        #[expect(clippy::as_conversions)]
         if let Err(e) = store.record_durable_part(crate::state::DurablePart {
             file_name: &rec.file_name,
             rows: rec.rows,
-            bytes: rec.bytes as i64,
+            bytes: to_i64(rec.bytes),
             content_fingerprint: &rec.fingerprint,
             content_md5: &rec.md5,
             ..template
@@ -345,6 +345,7 @@ mod tests {
                 (
                     f.file_name,
                     f.row_count,
+                    f.bytes,
                     f.content_fingerprint,
                     f.content_md5,
                 )
@@ -355,6 +356,7 @@ mod tests {
             (
                 name.to_string(),
                 rows,
+                10,
                 format!("xxh3:{name}"),
                 format!("md5:{name}"),
             )

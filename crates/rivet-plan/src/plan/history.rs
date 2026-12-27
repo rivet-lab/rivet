@@ -1,5 +1,6 @@
 //! Historical refinement for prioritization scoring (Epic I).
 
+use crate::scalar::to_i64;
 use serde::{Deserialize, Serialize};
 
 use crate::state::ExportMetric;
@@ -34,8 +35,7 @@ impl HistorySnapshot {
             .filter(|m| matches!(m.status.as_str(), "completed" | "skipped"))
             .count();
         let total_retries: i64 = metrics.iter().map(|m| m.retries).sum();
-        #[expect(clippy::as_conversions)]
-        let avg_duration_ms = metrics.iter().map(|m| m.duration_ms).sum::<i64>() / n as i64;
+        let avg_duration_ms = metrics.iter().map(|m| m.duration_ms).sum::<i64>() / to_i64(n);
         let last_status = match newest.status.as_str() {
             "completed" => Some(LastStatus::Succeeded),
             "skipped" => Some(LastStatus::Skipped),
@@ -127,6 +127,7 @@ mod tests {
         ];
         let h = HistorySnapshot::summarize(&ms);
         assert_eq!(h.sample_size, 3);
+        assert_eq!(h.avg_duration_ms, 2033);
         assert!((h.success_rate - 2.0 / 3.0).abs() < 1e-9);
         assert_eq!(h.last_status, Some(LastStatus::Succeeded));
     }

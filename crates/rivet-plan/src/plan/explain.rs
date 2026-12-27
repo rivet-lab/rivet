@@ -3,6 +3,7 @@
 use crate::config::{ExportConfig, ExportMode};
 use crate::plan::ExtractionStrategy;
 use crate::plan::diagnostic::ExportDiagnostic;
+use crate::scalar::{count_usize, to_i64};
 use crate::tuning::memory::{DEFAULT_MEM_BUDGET_MB, estimate_peak_rss_mb};
 
 /// Tables at or below this row count are a one-shot full copy, not a workload worth a "DEGRADED" warning.
@@ -99,19 +100,16 @@ fn explain_geometry(diag: &ExportDiagnostic, strategy: &ExtractionStrategy) -> O
     let size = cp.chunk_size;
     match diag.row_estimate {
         Some(r) if size > 0 => {
-            #[expect(clippy::as_conversions)]
-            let parts = (r as usize).div_ceil(size).max(1);
-            #[expect(clippy::as_conversions)]
+            let parts = count_usize(r).div_ceil(size).max(1);
             Some(format!(
                 "Geometry: chunk_size {chunk} over {rows} rows yields ~{parts} part file(s).",
-                chunk = fmt_rows(Some(size as i64)),
+                chunk = fmt_rows(Some(to_i64(size))),
                 rows = fmt_rows(Some(r)),
             ))
         }
-        #[expect(clippy::as_conversions)]
         _ => Some(format!(
             "Geometry: chunk_size {chunk}; part count unknown (row estimate unavailable).",
-            chunk = fmt_rows(Some(size as i64)),
+            chunk = fmt_rows(Some(to_i64(size))),
         )),
     }
 }
@@ -262,6 +260,14 @@ mod tests {
         assert!(s.contains("~10 part"), "370K / 37K = 10 parts: {s}");
         assert!(!s.contains("`?`") && !s.contains("`key`"), "{s}");
         assert!(!s.contains("~250K"), "never the YAML chunk_size: {s}");
+    }
+
+    #[test]
+    fn a_zero_chunk_size_leaves_the_part_count_unknown() {
+        let mut diag = base_diag("chunked");
+        diag.row_estimate = Some(500);
+        let s = explain_geometry(&diag, &chunked("id", 0, 1)).unwrap();
+        assert!(s.contains("part count unknown"), "{s}");
     }
 
     #[test]

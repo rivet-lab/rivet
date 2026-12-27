@@ -1,3 +1,4 @@
+use crate::scalar::to_u32;
 use anyhow::OrCode as _;
 use std::sync::Arc;
 
@@ -259,8 +260,7 @@ fn write_leaf(
     let len_at = buf.len();
     buf.extend_from_slice(&0u32.to_le_bytes());
     write!(buf, "{}", fmt.value(row)).map_err(|e| who.unrendered(array.data_type(), &e))?;
-    #[expect(clippy::as_conversions)]
-    let len = (buf.len() - len_at - 4) as u32;
+    let len = to_u32(buf.len() - len_at - 4);
     let slot = buf.get_mut(len_at..).and_then(<[u8]>::first_chunk_mut);
     *slot.ok_or_else(|| {
         crate::error::coded(
@@ -426,8 +426,7 @@ fn write_elements(
     who: Who<'_>,
     options: &arrow::util::display::FormatOptions,
 ) -> Result<()> {
-    #[expect(clippy::as_conversions)]
-    buf.extend_from_slice(&(elements.len() as u32).to_le_bytes());
+    buf.extend_from_slice(&to_u32(elements.len()).to_le_bytes());
     if is_container(elements.data_type()) {
         for i in 0..elements.len() {
             write_canon(buf, elements, i, who, options)?;

@@ -4,6 +4,7 @@ use crate::config::SourceType;
 use crate::config::capability::EngineCapabilities as _;
 use crate::config::load::LoadTargetKind;
 use crate::error::Result;
+use crate::scalar::{to_i64, to_u32};
 use crate::tuning::memory::{DEFAULT_MEM_BUDGET_MB, estimate_peak_rss_mb, per_worker_rss_mb};
 
 use crate::init::{InitYamlDestination, TableInfo, TableStrategy as _};
@@ -1554,7 +1555,6 @@ fn slot_name(stem: Option<&str>, ident: &str) -> String {
 }
 
 /// The MySQL `server_id` of the `ordinal`-th CDC export.
-#[expect(clippy::as_conversions)]
 fn server_id(stem: Option<&str>, ordinal: usize) -> u32 {
     let first = match stem {
         #[expect(clippy::as_conversions)]
@@ -1564,7 +1564,7 @@ fn server_id(stem: Option<&str>, ordinal: usize) -> u32 {
         }
         None => SERVER_ID_DEFAULT,
     };
-    first + ordinal as u32
+    first + to_u32(ordinal)
 }
 
 /// `, <ONE_PER_CLUSTER>` for a scaffold without an `-o` stem, else nothing.
@@ -4781,8 +4781,7 @@ pub(crate) fn decided_strategy(
     };
     match mode.as_str() {
         "chunked" => {
-            #[expect(clippy::as_conversions)]
-            let size = info.suggest_chunk_size() as i64;
+            let size = to_i64(info.suggest_chunk_size());
             if let Some(pk) = info.keysettable_pk_column().filter(|_| keyset_form) {
                 DecidedStrategy {
                     mode,

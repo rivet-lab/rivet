@@ -1,5 +1,6 @@
 //! Aggregate summary for a `rivet run` invocation.
 
+use crate::scalar::{count_u64, to_i64};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -70,7 +71,6 @@ pub(super) fn metrics_to_json(metrics: &[ExportMetric]) -> Result<String> {
 
 /// Convert a per-export summary into an aggregate row, the snapshot legs it ran included.
 pub(super) fn entry_from_summary(s: &RunSummary) -> RunAggregateEntry {
-    #[expect(clippy::as_conversions)]
     with_snapshot_legs(
         RunAggregateEntry {
             snapshot_rows: 0,
@@ -79,7 +79,7 @@ pub(super) fn entry_from_summary(s: &RunSummary) -> RunAggregateEntry {
             run_id: s.run_id.clone(),
             answered_by_run: None,
             rows: s.total_rows,
-            files: s.files_produced as i64,
+            files: to_i64(s.files_produced),
             bytes: s.bytes_written,
             bytes_read: s.bytes_read,
             duration_ms: s.duration_ms,
@@ -147,7 +147,6 @@ pub(super) fn snapshot_leg_entry(
     else {
         return None;
     };
-    #[expect(clippy::as_conversions)]
     legs.contains(export_name).then(|| RunAggregateEntry {
         snapshot_rows: 0,
         export_name: export_name.clone(),
@@ -155,7 +154,7 @@ pub(super) fn snapshot_leg_entry(
         run_id: run_id.clone(),
         answered_by_run: None,
         rows: *total_rows,
-        files: *files_produced as i64,
+        files: to_i64(*files_produced),
         bytes: *bytes_written,
         bytes_read: *bytes_read,
         duration_ms: *duration_ms,
@@ -577,10 +576,8 @@ pub(super) fn collect_child_entries(
                         answered_by_run: None,
                         rows: m.total_rows,
                         files: m.files_produced,
-                        #[expect(clippy::as_conversions)]
-                        bytes: m.bytes_written.max(0) as u64,
-                        #[expect(clippy::as_conversions)]
-                        bytes_read: m.bytes_read.max(0) as u64,
+                        bytes: count_u64(m.bytes_written),
+                        bytes_read: count_u64(m.bytes_read),
                         duration_ms: m.duration_ms,
                         mode: m.mode.unwrap_or_default(),
                         error_message: m.error_message,
