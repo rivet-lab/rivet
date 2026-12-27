@@ -6,8 +6,8 @@ advances, what the manifest says, whether `validate` believes it, and whether a
 retry may run over parts already durable. These two cells drive that code.
 
 * `verify_failed_run_tail` — PostgreSQL single / chunked / checkpoint / parallel
-  keyset / schema-drift, plus parallel Mongo, each failed by an error that
-  RETURNS; then a clean re-run.
+  keyset, plus parallel Mongo, each failed by an error that RETURNS, and a run
+  refused for schema drift before its first row; then a clean re-run.
 * `verify_transient_retry_exact` — a one-shot transient (two hook points) and a
   toxiproxy `reset_peer` before and after the first durable part.
 
@@ -199,6 +199,31 @@ def _grade_failed(p, cfg: Path, out: Path, export: str, before: set[str], cause:
     return g
 
 
+def _files(out: Path) -> dict[str, bytes]:
+    """The content of every file under `out`, by its path."""
+    return {str(f.relative_to(out)): f.read_bytes() for f in out.rglob("*") if f.is_file()}
+
+
+def _grade_refused(p, cfg: Path, out: Path, export: str, before: dict[str, bytes], cause: str,
+                   env: dict | None = None) -> Failed:
+    """Grade one run refused before its first row: exit, code, the state's verdict and cursor, an untouched delivery."""
+    g = Failed()
+    g.need(p.returncode != 0, f"exit {p.returncode}, a refused run must exit non-zero")
+    g.need(cause in p.out, f"the refusal does not name `{cause}`: {_tail(p.out)}")
+    st = _state(cfg, export)
+    g.need(st["status"] == "failed", f"export_metrics status={st['status']!r}, expected 'failed'")
+    g.need(st["files_committed"] == 0, f"files_committed={st['files_committed']} for a run that read nothing")
+    after = _files(out)
+    changed = sorted(f for f in before.keys() | after.keys() if before.get(f) != after.get(f))
+    g.need(not changed, f"a run refused before its first row changed the delivery: {changed}")
+    v = rivet("validate", "-c", str(cfg), env=env or {}, timeout=RUN_TIMEOUT)
+    g.need(v.returncode == 0, f"`rivet validate` refuses the earlier delivery (exit {v.returncode}): {_tail(v.out)}")
+    allowed = _success_cursor(out)
+    got = None if st["cursor"] is None else str(st["cursor"])
+    g.need(got == allowed, f"state cursor={got!r} but the newest success manifest declares {allowed!r}")
+    return g
+
+
 # ── C1 cases ──────────────────────────────────────────────────────────────────
 @dataclass
 class PgCase:
@@ -294,7 +319,7 @@ def _pg_case(led: Ledger, case: PgCase, tok: str) -> None:
 
 
 def _pg_drift_case(led: Ledger, tok: str) -> None:
-    """(e) an incremental run failed by `on_schema_drift: fail` after a column is dropped."""
+    """(e) an incremental run refused by `on_schema_drift: fail` before its first row, after a column is dropped."""
     key = "e_drift_incr"
     t0 = time.perf_counter()
     table = f"frt_{key}_{tok}"
@@ -315,9 +340,9 @@ def _pg_drift_case(led: Ledger, tok: str) -> None:
                     [f"the baseline run failed: {_tail(first.out)}"], "", t0)
             return
         ok = _seed_pg(table, 1001, 1500) and _psql(f"ALTER TABLE {table} DROP COLUMN extra")
-        before = _parquet(out)
+        before = _files(out)
         p = _rivet_run(cfg, env)
-        g = _grade_failed(p, cfg, out, table, before, "drift", env)
+        g = _grade_refused(p, cfg, out, table, before, "RIVET_RUN_SCHEMA_DRIFT", env)
         g.need(ok, "the drift DDL itself failed, so nothing was tested")
         g.need(_success_cursor(out) == "1000", f"the baseline success manifest declares cursor "
                f"{_success_cursor(out)!r}, expected '1000' — the fixture is not what it claims")
@@ -325,7 +350,7 @@ def _pg_drift_case(led: Ledger, tok: str) -> None:
         g.need(restored, "could not restore the dropped column for the clean re-run")
         g.problems += _clean_rerun(cfg, out, _pg_source_counts(table), "id", env)
         _finish(led, "postgres", "failed_run_tail", key, g.problems,
-                "on_schema_drift: fail — exit≠0, manifest failed, validate names RUN_NOT_SUCCESSFUL, "
+                "on_schema_drift: fail — exit≠0, RIVET_RUN_SCHEMA_DRIFT, the earlier delivery byte for byte, "
                 "cursor held at the success manifest's 1000; clean re-run == source", t0)
     finally:
         _psql(f"DROP TABLE IF EXISTS {table}")
