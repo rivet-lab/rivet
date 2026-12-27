@@ -900,6 +900,35 @@ mod tests {
         );
     }
 
+    /// A verdict without a manifest names each failure and stops there; one with a manifest does not say it is missing; the errors come last, and only when there are any.
+    #[test]
+    fn the_report_names_a_missing_manifest_and_the_errors() {
+        let text = |found: bool, errors: &[String]| {
+            let verdict = ExportVerdict {
+                name: "orders".into(),
+                resolved_prefix: "./out/".into(),
+                verification: ManifestVerification {
+                    manifest_found: found,
+                    ..read_error_verdict()
+                },
+                recorded_as: None,
+            };
+            let mut out: Vec<u8> = Vec::new();
+            render_pretty(&mut out, &[verdict], errors).unwrap();
+            String::from_utf8(out).expect("render is utf8")
+        };
+        let missing = text(false, &[]);
+        assert!(missing.contains("status:    NO MANIFEST\n"), "{missing}");
+        assert!(missing.contains("permission denied"), "{missing}");
+        assert!(!missing.contains("── errors ──"), "{missing}");
+        let found = text(true, &["orders: no such bucket".into()]);
+        assert!(!found.contains("NO MANIFEST"), "{found}");
+        assert!(
+            found.ends_with("\n── errors ──\n  orders: no such bucket\n"),
+            "{found}"
+        );
+    }
+
     #[test]
     fn exit_gate_keeps_advisory_untracked_at_zero() {
         let v = ManifestVerification {

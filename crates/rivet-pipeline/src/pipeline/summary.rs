@@ -948,6 +948,20 @@ mod tests {
     use super::*;
     use crate::plan::test_support::test_plan;
 
+    /// The summary of a run reaches stderr as one block that ends its line.
+    #[test]
+    fn the_summary_block_is_written_to_stderr() {
+        let said = crate::test_stub::stderr_of(
+            "pipeline::summary::tests::the_summary_block_is_written_to_stderr",
+            || RunSummary::stub_for_testing("run-1", "orders").print_stderr_block(),
+        );
+        if let Some(said) = said {
+            let block = RunSummary::stub_for_testing("run-1", "orders").render();
+            assert!(block.contains("orders"), "{block}");
+            assert_eq!(said, format!("{}\n", block.trim_end_matches('\n')));
+        }
+    }
+
     #[test]
     fn run_scoped_tag_strips_a_redundant_export_prefix_but_keeps_a_bare_run_id() {
         assert_eq!(

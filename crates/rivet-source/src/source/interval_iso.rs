@@ -42,7 +42,11 @@ impl std::fmt::Display for IsoDuration {
         if self.microseconds == 0 {
             return Ok(());
         }
-        let sign = if self.microseconds < 0 { "-" } else { "" };
+        let sign = if self.microseconds.is_negative() {
+            "-"
+        } else {
+            ""
+        };
         let abs = self.microseconds.unsigned_abs();
         let (h, mi) = (abs / 3_600_000_000, abs % 3_600_000_000 / 60_000_000);
         let (sec, us) = (abs % 60_000_000 / 1_000_000, abs % 1_000_000);

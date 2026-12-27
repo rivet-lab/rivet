@@ -58,6 +58,14 @@ pub fn test_client() -> reqwest::blocking::Client {
 mod tests {
     use super::*;
 
+    /// The process has a crypto provider afterwards, also when it is asked twice.
+    #[test]
+    fn the_process_gets_its_crypto_provider() {
+        install_crypto_provider();
+        install_crypto_provider();
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+    }
+
     /// Every compiled-in root loads and a caller's certificates come on top of them.
     #[test]
     fn the_public_roots_load_and_extra_certificates_are_added_to_them() {

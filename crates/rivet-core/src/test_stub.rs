@@ -8,6 +8,24 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+/// Runs `work` in a process of its own, which is the test `name` started again, and returns what it wrote to stderr; `None` in that process.
+pub fn stderr_of(name: &str, work: impl FnOnce()) -> Option<String> {
+    const MARK: &str = "rivet_stderr_child_marker";
+    if std::env::args().any(|a| a == MARK) {
+        work();
+        return None;
+    }
+    let child = std::env::current_exe().and_then(|exe| {
+        std::process::Command::new(exe)
+            .args(["--exact", name, "--skip", MARK])
+            .output()
+    });
+    let child = child.unwrap_or_else(|e| test_panic!("the test binary did not start: {e}"));
+    let printed = String::from_utf8_lossy(&child.stdout);
+    assert!(printed.contains("1 passed"), "{printed}");
+    Some(String::from_utf8_lossy(&child.stderr).into_owned())
+}
+
 /// A socket's own error of `kind` that says `text`, as a driver hands it on.
 pub fn socket_failed(kind: io::ErrorKind, text: &str) -> anyhow::Error {
     anyhow::Error::uncoded(io::Error::new(kind, text))

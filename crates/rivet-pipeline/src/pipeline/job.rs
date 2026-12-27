@@ -3091,7 +3091,7 @@ mod tests {
                 outcome(false, &Delivery::nothing_owed()),
             ] {
                 let progress = claimed(&st, &plan);
-                let said = finalize_keyset_anchor(&st, &progress, &plan, "r1", &ended)
+                let said = settle_anchor(&st, &progress, &plan, "r1", &ended)
                     .expect_err("the anchor is still there");
                 let said = format!("{said:#}");
                 assert!(said.contains(&format!("injected on {table}")), "{said}");

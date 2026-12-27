@@ -614,6 +614,40 @@ mod tests {
         );
     }
 
+    /// Where stderr is no terminal, each card is written once: when its export ends, or as failed when the channel closes first.
+    #[test]
+    fn the_linear_renderer_writes_each_card_once() {
+        let said = crate::test_stub::stderr_of(
+            "pipeline::parent_ui::tests::the_linear_renderer_writes_each_card_once",
+            || {
+                let (tx, rx) = std::sync::mpsc::channel();
+                for name in ["orders", "users"] {
+                    tx.send(UiMessage::Event(ChildEvent::Started {
+                        export_name: name.into(),
+                        run_id: format!("{name}_run"),
+                        mode: "full".into(),
+                        tuning_profile: "balanced".into(),
+                        batch_size: 10,
+                    }))
+                    .unwrap();
+                }
+                tx.send(UiMessage::ChildClosed {
+                    export_name: "orders".into(),
+                    wait_status: ChildWaitStatus::Failed("exit 1".into()),
+                })
+                .unwrap();
+                drop(tx);
+                run_ui_linear(rx, 80, 8);
+            },
+        );
+        if let Some(said) = said {
+            for name in ["orders", "users"] {
+                let cards = said.lines().filter(|l| l.contains(name)).count();
+                assert_eq!(cards, 1, "{name}\n{said}");
+            }
+        }
+    }
+
     /// A child's `Started` opens its card and its `Finished` closes it with the child's counts.
     #[test]
     fn a_childs_started_and_finished_events_open_and_close_its_card() {
