@@ -12,9 +12,10 @@ type Denial = fn() -> anyhow::Error;
 
 /// A real `postgres::Error` with SQLSTATE 42501, from a server that refuses every statement.
 fn postgres_denied() -> anyhow::Error {
-    use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+    use rivet_source_pg::facade::connect::postgres::wire_recorder::{Answer, answering_server};
     let (url, _queries) = answering_server(Answer::Error("42501"));
-    let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+    let mut client =
+        rivet_source_pg::facade::connect::postgres::connect_client(&url, None).unwrap();
     anyhow::Error::uncoded(client.query("SELECT 1", &[]).expect_err("refused"))
 }
 

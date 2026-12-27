@@ -20,6 +20,7 @@ pub(crate) mod fake_server;
 mod folded_name;
 mod harmless_ddl;
 mod proxy;
+pub(crate) mod server_stats;
 mod statement;
 #[cfg(test)]
 mod statement_truth;

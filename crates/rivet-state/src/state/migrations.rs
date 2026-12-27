@@ -1315,7 +1315,7 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
         )?;
     }
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
-        .map_err(|e| write_lock_not_taken(conn.path(), &e))?;
+        .map_err(|e| write_lock_not_taken(conn.path(), e))?;
     let mut copied = None;
     let out = migrate_locked(&tx, &mut copied).and_then(|()| {
         seeded!(
@@ -1367,10 +1367,15 @@ fn ensure_schema_version_table(conn: &Connection) -> Result<()> {
         .map_err(|e| step_failed("create the schema version table", e))
 }
 
-/// Why `BEGIN IMMEDIATE` did not take the write lock.
-fn write_lock_not_taken(db: Option<&str>, e: &rusqlite::Error) -> anyhow::Error {
-    let msg = e.to_string();
-    if msg.contains("file is not a database") || msg.contains("database disk image") {
+/// Why `BEGIN IMMEDIATE` did not take the write lock; only SQLite's own "busy" and "locked" name another process.
+fn write_lock_not_taken(db: Option<&str>, e: rusqlite::Error) -> anyhow::Error {
+    use rusqlite::ErrorCode;
+    let code = e.sqlite_error_code();
+    if matches!(
+        code,
+        Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt)
+    ) {
+        let msg = e.to_string();
         return crate::error::coded(
             crate::error::codes::STATE_FILE_CORRUPT,
             format!(
@@ -1381,9 +1386,19 @@ fn write_lock_not_taken(db: Option<&str>, e: &rusqlite::Error) -> anyhow::Error 
             ),
         );
     }
-    if seeded!("readonly-state-read-as-migration-lock", false, true)
-        && e.sqlite_error_code() == Some(rusqlite::ErrorCode::ReadOnly)
-    {
+    let locked = matches!(
+        code,
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+    ) || seeded!(
+        "disk-error-read-as-migration-lock",
+        code != Some(ErrorCode::ReadOnly),
+        seeded!(
+            "readonly-state-read-as-migration-lock",
+            code == Some(ErrorCode::ReadOnly),
+            false
+        )
+    );
+    if !locked && code == Some(ErrorCode::ReadOnly) {
         let at = db.map_or(String::new(), |path| format!(" `{path}`"));
         return anyhow::Error::new(crate::error::CodedError::new(
             crate::error::codes::STATE_NOT_WRITABLE,
@@ -1394,6 +1409,16 @@ fn write_lock_not_taken(db: Option<&str>, e: &rusqlite::Error) -> anyhow::Error 
                  state database writable and run again."
             ),
         ));
+    }
+    if !locked {
+        let at = db.map_or(String::new(), |path| format!(" `{path}`"));
+        return step_failed(
+            &format!(
+                "the migration of the state database{at} to v{SCHEMA_VERSION} could not start; \
+                 nothing was migrated and the state is as it was"
+            ),
+            e,
+        );
     }
     crate::error::coded(
         crate::error::codes::STATE_MIGRATION_LOCKED,
@@ -1423,7 +1448,7 @@ mod write_lock_tests {
             rusqlite::ffi::SQLITE_READONLY_CANTINIT,
         ] {
             let e = sqlite(code, "attempt to write a readonly database");
-            let err = write_lock_not_taken(Some("/data/.rivet_state.db"), &e);
+            let err = write_lock_not_taken(Some("/data/.rivet_state.db"), e);
             assert_eq!(
                 crate::error::error_code(&err),
                 Some("RIVET_STATE_NOT_WRITABLE"),
@@ -1441,7 +1466,7 @@ mod write_lock_tests {
         }
         let unnamed = write_lock_not_taken(
             None,
-            &sqlite(
+            sqlite(
                 rusqlite::ffi::SQLITE_READONLY,
                 "attempt to write a readonly database",
             ),
@@ -1458,7 +1483,7 @@ mod write_lock_tests {
     fn a_held_lock_and_a_corrupt_file_keep_their_own_causes() {
         let busy = write_lock_not_taken(
             Some("s.db"),
-            &sqlite(rusqlite::ffi::SQLITE_BUSY, "database is locked"),
+            sqlite(rusqlite::ffi::SQLITE_BUSY, "database is locked"),
         );
         crate::error::assert_coded(&busy, "RIVET_STATE_MIGRATION_LOCKED", 2);
         assert!(
@@ -1468,7 +1493,7 @@ mod write_lock_tests {
         );
         let corrupt = write_lock_not_taken(
             Some("s.db"),
-            &sqlite(rusqlite::ffi::SQLITE_NOTADB, "file is not a database"),
+            sqlite(rusqlite::ffi::SQLITE_NOTADB, "file is not a database"),
         );
         crate::error::assert_coded(&corrupt, "RIVET_STATE_FILE_CORRUPT", 1);
         assert!(corrupt.to_string().contains("CORRUPT"), "{corrupt}");
@@ -1476,6 +1501,26 @@ mod write_lock_tests {
             !corrupt.to_string().contains("Another rivet process"),
             "{corrupt}"
         );
+    }
+
+    /// A failed or full disk is reported as the failed step it is, with the file and SQLite's words.
+    #[test]
+    fn a_disk_that_does_not_take_the_write_is_a_failed_step_never_another_process() {
+        for (code, text) in [
+            (rusqlite::ffi::SQLITE_IOERR, "disk I/O error"),
+            (rusqlite::ffi::SQLITE_IOERR_WRITE, "disk I/O error"),
+            (rusqlite::ffi::SQLITE_FULL, "database or disk is full"),
+            (
+                rusqlite::ffi::SQLITE_CANTOPEN,
+                "unable to open database file",
+            ),
+        ] {
+            let err = write_lock_not_taken(Some("s.db"), sqlite(code, text));
+            crate::error::assert_coded(&err, "RIVET_STATE_BACKEND_FAILED", 1);
+            let shown = format!("{err:#}");
+            assert!(shown.contains(text) && shown.contains("`s.db`"), "{shown}");
+            assert!(!shown.contains("Another rivet process"), "{shown}");
+        }
     }
 }
 

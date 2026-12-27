@@ -6,6 +6,7 @@ pub mod source {
     };
     pub use crate::config::url::url_tls;
     pub use crate::error::StatementDurationTimeout;
+    pub use crate::source::server_rows::ServerRows;
     pub use crate::source::{
         BatchSink, CursorEdge, ExportRequest, PG_TEMP_BYTES_KEY, Source, TableIntrospection,
         code_a_missing_relation, code_read_failure, keyset_keys_primary_first,
