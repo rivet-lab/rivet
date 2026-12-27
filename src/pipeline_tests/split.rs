@@ -6,7 +6,7 @@ use crate::pipeline::split::probe_and_synthesize;
 /// A split over a relation the source does not hold is refused as SOURCE_TABLE_NOT_FOUND rather than realizing no split.
 #[test]
 fn a_split_over_a_missing_relation_is_not_found() {
-    use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+    use rivet_source_pg::facade::connect::postgres::wire_recorder::{Answer, answering_server};
     let (url, _queries) = answering_server(Answer::Error("42P01"));
     let dir = tempfile::tempdir().unwrap();
     let cfg = Config::from_yaml(&format!(

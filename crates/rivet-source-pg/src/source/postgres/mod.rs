@@ -18,6 +18,7 @@ pub(crate) mod pgoutput_stream;
 pub(crate) mod publication;
 pub(crate) mod retyped;
 pub(crate) mod retyped_text;
+pub(crate) mod server_stats;
 pub(crate) mod slot_move;
 pub(crate) mod slot_retention;
 pub(crate) mod slots;

@@ -71,7 +71,6 @@ mysql = { version = "28.0.4", default-features = false, features = ["minimal", "
 # stays one cast away. See `src/types/mapping.rs` for the emission site.
 parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "arrow_canonical_extension_types"] }
 clap_complete = "4"
-postgres = { version = "0.19", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
@@ -184,6 +183,7 @@ csv = "1"
 serde_json = "1"
 serde_yaml_ng = "0.10"
 openssl = "0.10"
+postgres = { version = "0.19", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
 criterion = { version = "0.8", features = ["html_reports"] }
 # OPT-3: property-based type round-trip (tests/type_roundtrip/property.rs).
 proptest = "1"
