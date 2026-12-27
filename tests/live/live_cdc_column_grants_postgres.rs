@@ -600,6 +600,10 @@ fn a_sealed_plan_applied_after_a_revoke_is_refused_by_code_with_the_replan_remed
             .all(|f| f.extension().is_some_and(|e| e == "json")),
         "a run refused at its read delivers no part"
     );
+    let named = rig.query(&format!("SELECT * FROM {table}"));
+    let want = Refused::by_code("RIVET_SOURCE_COLUMNS_UNREADABLE", 1);
+    named.refused_before_the_run(true, &env_refs, want);
+    assert_refused(&named.cli_env(&["run"], &env_refs), want);
 }
 
 #[test]

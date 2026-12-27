@@ -9574,6 +9574,43 @@ seeds:
       mongo:
         na: "a document store takes no `query:`; its own refusal names the setting"
 
+  - name: check-skips-the-revoked-column
+    class: "`check`, `doctor` and `plan` name another code than `run` over a `query:` that reads a column the account may not SELECT under `columns_from: grants`"
+    history: "2026-12-27 - the check_equals_run matrix, MySQL grant gap"
+    scope: source
+    switch: check-skips-the-revoked-column
+    engines:
+      postgres:
+        cells:
+          - a_sealed_plan_applied_after_a_revoke_is_refused_by_code_with_the_replan_remedy_in_batch_postgres
+      mysql:
+        cells:
+          - a_sealed_plan_applied_after_a_revoke_is_refused_by_code_with_the_replan_remedy_mysql
+      mssql:
+        na: "SQL Server answers a denied column as RIVET_SOURCE_QUERY_FAILED in every command, `run` included"
+      oracle:
+        na: "Oracle grants no SELECT on a single column, so no query meets one it may not read"
+      mongo:
+        na: "a document store takes no `query:`; its own refusal names the setting"
+
+  - name: check-asks-the-grants-of-a-query
+    class: "`check --strict` refuses a readable `query:` under `columns_from: grants`, which `run --strict` delivers"
+    history: "2026-12-27 - found beside the grant gap of the check_equals_run matrix, MySQL"
+    scope: source
+    switch: check-asks-the-grants-of-a-query
+    engines:
+      mysql:
+        cells:
+          - a_plan_and_its_apply_under_the_policy_read_the_readable_columns_mysql
+      postgres:
+        na: "PostgreSQL answers an empty table list with no columns, so the report is built"
+      mssql:
+        na: "SQL Server answers an empty table list with no columns, so the report is built"
+      oracle:
+        na: "Oracle answers an empty table list with no columns, so the report is built"
+      mongo:
+        na: "a document store takes no `query:`; its own refusal names the setting"
+
   - name: check-skips-the-keyset-ceiling
     class: "`check`, `doctor` and `plan` say good over a parallel `keyset_incremental` export whose newest key `run` cannot read"
     history: "2026-12-27 - the live suite compared with the commands before each refused run: PostgreSQL, a `real` key"

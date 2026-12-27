@@ -294,6 +294,9 @@ pub fn plan_and_admit(
         if seeded!("dropped-table-under-a-cursor-miscoded", true, false) {
             return e;
         }
+        let grants = engines.grants_of(&config.source);
+        let grants = grants.filter(|_| seeded!("check-skips-the-revoked-column", false, true));
+        let e = crate::source::column_grants::code_a_revoked_column(e, &export.name, grants, false);
         missing_relation_of(export)(e)
     })
 }
