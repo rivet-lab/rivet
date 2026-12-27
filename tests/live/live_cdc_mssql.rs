@@ -3171,9 +3171,12 @@ fn legacy_lob_delete_refusal_remedy_delivers_the_deleted_values() {
         "id INT PRIMARY KEY, t TEXT NULL, nt NTEXT NULL, im IMAGE NULL",
     );
     let table = s.table.clone();
-    s.sql(&format!(
-        "INSERT INTO dbo.{table} VALUES (1, 'gone-t', N'gone-nt', 0xAB01), (2, 'kept-t', N'kept-nt', 0xAB02)"
-    ));
+    for row in [
+        "1, 'gone-t', N'gone-nt', 0xAB01",
+        "2, 'kept-t', N'kept-nt', 0xAB02",
+    ] {
+        s.sql(&format!("INSERT INTO dbo.{table} VALUES ({row})"));
+    }
     let warned = |rig: &Rig| {
         let out = rig.cli(&["check"]);
         assert!(out.status.success(), "a stream that can start passes check");
