@@ -94,7 +94,7 @@ that copy is put back ("Rolling back an upgrade").
 A migration changes the schema under every process that has the state open, and the older release
 refuses a newer state (`RIVET_STATE_SCHEMA_NEWER`). So before it migrates, rivet asks whether another
 live process holds a lease on the state: on SQLite, a locked `<state>.lease-*` file beside it; on
-PostgreSQL, an unexpired `state_lease` row whose holder is not a dead pid on this host. While one
+PostgreSQL, an unexpired `state_lease` row whose holder is not a dead pid in this container (or on this host, outside containers). While one
 does, rivet waits up to `--lock-wait` seconds, then stops with `RIVET_STATE_UPGRADE_BESIDE_LIVE_RUN`
 (exit 2, retryable), naming the lease (the export or table whose run or load holds it) and its
 holder (pid and host on PostgreSQL; on SQLite an `flock` records no pid, and neither records the

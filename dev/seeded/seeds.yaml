@@ -2523,6 +2523,25 @@ seeds:
       oracle:
         cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_oracle]
 
+  - name: finished-run-continued
+    class: a keyset run killed after it was recorded a success and before it cleared its resume point is continued under its own id, which `rivet load` already took, so the new rows never reach the warehouse
+    history: "2026-12-27 kill before the anchor clears - `keyset_incremental` and MongoDB `resume: true`, `rivet load` between the kill and the next run: 150 of 200 rows in ClickHouse and every command exits 0, on main and on v0.34.0"
+    scope: source
+    switch: finished-run-continued
+    engines:
+      postgres:
+        cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_postgres]
+      mysql:
+        cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mysql]
+      mssql:
+        cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mssql]
+      mongo:
+        cells: [resume_over_a_finished_cursor_export_delivers_the_delta_mongo]
+      oracle:
+        cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_oracle]
+      lib:
+        cells: ["lib:a_claim_releases_the_anchor_of_a_finished_run_and_of_no_other"]
+
   - name: state-url-typo-falls-back-to-sqlite
     class: a `RIVET_STATE_URL` that is not a PostgreSQL URL is ignored and the state is kept in a SQLite file beside the config
     history: "2026-10-07 CLI sweep, RESULTS 9 - `RIVET_STATE_URL=postgre://...`: exit 0 on a SQLite state beside the config, with no message, on main and on v0.31.0"
@@ -5549,6 +5568,18 @@ seeds:
           - "lib:a_dead_holder_on_this_host_is_recognised_and_nothing_else_is"
       sqlite-state:
         na: the SQLite lease is an flock on a sidecar file that the kernel drops with its holder; there is no holder row naming a host to misjudge
+  - name: lease-of-another-container-taken
+    class: "a run lease whose holder is alive in another container under the same host name is judged by a local pid probe, so the second container takes it and both runs deliver"
+    history: "2026-12-26 on main 10ee00d95: two containers with one host name and one PostgreSQL state; the second run took the lease of the live one, exit 0, and the folder held 90 rows of a 45-row table (fixed by recording the boot and the pid namespace in the holder id)"
+    scope: state
+    switch: lease-of-another-container-taken
+    engines:
+      postgres-state:
+        cells:
+          - a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_postgres
+          - "lib:a_holder_in_another_container_of_the_same_host_name_is_not_dead_here"
+      sqlite-state:
+        na: the SQLite lease is an flock on a sidecar file that the kernel drops with its holder; no pid is probed
   - name: repair-under-a-changed-chunk-plan
     class: "`reconcile` and `repair` read the stored chunk run without comparing the chunk plan it was planned under with the config, so after a `chunk_column` edit they re-read the stored windows on the new column and a repair supersedes parts: the manifest lists fewer rows than the source has"
     history: "2026-10-16 - P-21 (live_reconcile_repair): a repair --execute after chunk_column was edited from id to other_id left the manifest listing 39 rows over 39 distinct ids for 40 source ids, exit 0, on main through 0.31.0; fixed by routing reconcile and repair through the check `run --resume` already runs (`chunked::refuse_changed_chunk_plan`, via `reconcile_cmd::latest_chunk_run_under_this_plan`)"

@@ -3557,14 +3557,14 @@ mod tests {
         let mut dead = std::process::Command::new("true").spawn().unwrap();
         let dead_pid = dead.id();
         dead.wait().unwrap();
-        let here = load_lease::host_name();
+        let here = load_lease::Place::here();
         client
             .execute(
                 "INSERT INTO state_lease (lease_key, holder, expires_at) VALUES \
                  ('a.expired', 'elsewhere:7:1', now() - interval '1 second'), \
                  ('b.dead_here', $1, now() + interval '60 seconds'), \
                  ('c.live', 'elsewhere:4242:1', now() + interval '60 seconds')",
-                &[&format!("{here}:{dead_pid}:1")],
+                &[&here.holder(dead_pid, 1)],
             )
             .unwrap();
         let version = |c: &mut postgres::Client| -> i64 {
