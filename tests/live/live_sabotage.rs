@@ -2472,6 +2472,36 @@ fn an_incremental_export_reached_under_another_host_spelling_is_refused_and_walk
     walks_out_of_a_respelled_source(&mut rig);
 }
 
+/// RIVET_STATE_CURSOR_SOURCE_RESPELLED: a checkpointed run of the source `kind` (range chunks and keyset; MongoDB: `resume: true`) killed against `127.0.0.1`, then the same server reached through a forwarder on another loopback port.
+fn an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out(
+    kind: SourceType,
+) {
+    const AFTER_A_PAGE: &str = "after_keyset_page:1";
+    let killed: Vec<(Rig, String, Box<dyn std::any::Any>)> = match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => [
+            (Shape::RangeCheckpoint, "after_chunk_complete:1"),
+            (Shape::KeysetCheckpoint, AFTER_A_PAGE),
+        ]
+        .into_iter()
+        .map(|(shape, at)| {
+            let (_, rig, guard) = shaped(engine, "sab_respell_run", shape);
+            rig.run_with_env("RIVET_TEST_PANIC_AT", at);
+            (rig, engine.url().to_string(), guard)
+        })
+        .collect(),
+        LiveSource::Mongo => {
+            let source = continuing(kind, "sab_respell_run");
+            source.rig.run_with_env("RIVET_TEST_PANIC_AT", AFTER_A_PAGE);
+            vec![(source.rig, source.url, source._guard)]
+        }
+    };
+    for (rig, url, _guard) in killed {
+        assert!(rig.has_a_part(), "fixture: the killed run left a part");
+        let (_forward, url) = respelled_source(&url);
+        walks_out_of_a_respelled_source(&mut rig.source_url(&url));
+    }
+}
+
 /// Refuse `rig`'s run twice with RIVET_STATE_EXPORT_RENAMED, then walk out: `state accept` continues from the moved progress, the old name `old` put back continues, `state accept` then `state reset` over an emptied destination and a destination of its own deliver the source whole, and neither `state reset` nor `state reset-chunks` lifts the refusal.
 fn walks_out_of_a_rename(rig: &mut Rig, old: &str) {
     let export = rig.export_name().to_string();
@@ -5570,6 +5600,52 @@ fn an_incremental_export_reached_under_another_host_spelling_is_refused_and_walk
 fn an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out(
+        SourceType::Mongo,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out(
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out(
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out(
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out(
+        SourceType::Oracle,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out(
         SourceType::Mongo,
     )
 }
