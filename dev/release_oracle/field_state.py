@@ -393,8 +393,8 @@ def edited(text: str, edits: tuple[tuple[str, str], ...]) -> str | None:
 
 
 def with_endpoint(text: str) -> str | None:
-    """init's GCS destinations pointed at the stand's emulator; None when it wrote none."""
-    return edited(text, ((r"(?m)^(\s*)bucket: \S+.*$", rf"\g<0>\n\g<1>endpoint: {GCS}"),))
+    """init's GCS destinations pointed at the stand's emulator, which takes no login; None when it wrote none."""
+    return edited(text, ((r"(?m)^(\s*)bucket: \S+.*$", rf"\g<0>\n\g<1>endpoint: {GCS}\n\g<1>allow_anonymous: true"),))
 
 
 def as_snapshot_streams(text: str) -> str:
@@ -1601,7 +1601,7 @@ def _self_test() -> None:
         assert got is not None and (got != init or not shape.edits), shape
     assert "chunk_column: id" in edited(init, SHAPES[3].edits) and "    keyset_incremental: true" in edited(init, SHAPES[0].edits)
     assert edited("mode: full\n", SHAPES[0].edits) is None and with_endpoint("mode: full\n") is None
-    assert f"      bucket: b\n      endpoint: {GCS}\n" in with_endpoint(init)
+    assert f"      bucket: b\n      endpoint: {GCS}\n      allow_anonymous: true\n" in with_endpoint(init)
     import yaml
 
     cut = yaml.safe_load(without_table(init, "b"))

@@ -60,7 +60,7 @@ class Src:
         self.rivet_url, self.slot, self.attach, self.env = url, None, {}, {}
 
     def name(self, k: int) -> str:
-        return f"upg_cdcw_{k}_{self.tag}"
+        return f"upg_{k}_{self.tag}"
 
     def bq_table(self, t: str) -> str:
         """The warehouse table the load names for source table `t`."""
