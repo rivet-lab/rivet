@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::config::{Config, ExportConfig};
+use crate::config::{Config, ExportConfig, SourceType};
 use crate::error::Result;
 use crate::pipeline::aggregate;
 use crate::pipeline::cdc_admission::{AdmittedStream, Asker, Stream};
@@ -12,6 +12,7 @@ use crate::pipeline::frame;
 use crate::pipeline::incarnation;
 use crate::pipeline::load_spec;
 use crate::pipeline::manifest_writer;
+use crate::pipeline::nulled_dates::zero_date_warning;
 use crate::pipeline::planning;
 use crate::pipeline::refilled;
 use crate::pipeline::run;
@@ -19,7 +20,6 @@ use crate::pipeline::schema_drift;
 use crate::pipeline::stored_progress::AdmittedProgress;
 use crate::pipeline::summary;
 use crate::plan::{DiagnosticLevel, ExtractionStrategy, ResolvedRunPlan, validate_plan};
-use crate::source::mysql_wire::zero_date_warning;
 use crate::state::{ProgressClaim, StateStore};
 
 use crate::journal::RunEvent;
@@ -1636,10 +1636,10 @@ fn dispatches_to_cdc_runner(mode: crate::config::ExportMode) -> bool {
 }
 
 /// One counted WARN per column whose zero or partial dates were written as NULL.
-fn warn_nulled_cells(cells: &[(String, u64)]) {
+fn warn_nulled_cells(engine: SourceType, cells: &[(String, u64)]) {
     for (column, n) in cells {
         if seeded!("mysql-zero-date-null-without-warn", false, true) {
-            log::warn!("{}", zero_date_warning(column, *n));
+            log::warn!("{}", zero_date_warning(engine, column, *n));
         }
     }
 }
@@ -1893,7 +1893,7 @@ fn execute_resolved_plan(
     let rss_after = crate::resource::get_rss_mb();
     summary.bytes_read = plan.bytes_read.load(std::sync::atomic::Ordering::Relaxed);
     summary.nulled_cells = plan.nulled_cells.snapshot();
-    warn_nulled_cells(&summary.nulled_cells);
+    warn_nulled_cells(plan.source.source_type, &summary.nulled_cells);
     summary.duration_ms = i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
     summary.peak_rss_mb = peak_rss_mb(rss_peak, rss_after, rss_before);
 
@@ -5303,20 +5303,17 @@ mod tests {
     fn a_run_that_nulled_cells_warns_once_per_column_with_its_count() {
         use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
         install_warn_capture();
-        warn_nulled_cells(&[("nulled_cells_a".into(), 3), ("nulled_cells_b".into(), 1)]);
+        warn_nulled_cells(
+            SourceType::Mysql,
+            &[("nulled_cells_a".into(), 3), ("nulled_cells_b".into(), 1)],
+        );
         assert_eq!(
             captured_warnings_mentioning("nulled_cells_a"),
-            [crate::source::mysql_wire::zero_date_warning(
-                "nulled_cells_a",
-                3
-            )]
+            ["column `nulled_cells_a`: 3 MySQL zero or partial date value(s) written as NULL"]
         );
         assert_eq!(
             captured_warnings_mentioning("nulled_cells_b"),
-            [crate::source::mysql_wire::zero_date_warning(
-                "nulled_cells_b",
-                1
-            )]
+            ["column `nulled_cells_b`: 1 MySQL zero or partial date value(s) written as NULL"]
         );
     }
 }
