@@ -181,7 +181,6 @@ pub fn run_capture(
         Err(e) => return (Vec::new(), Err(e)),
     };
     crate::test_hook::maybe_panic_at("cdc_after_open");
-    crate::test_hook::maybe_pause_at("cdc_after_open");
     let cap_tables: Vec<String> = cap.outputs.iter().map(|o| o.table.clone()).collect();
     let mut outputs = Vec::with_capacity(cap.outputs.len());
     let mut probes: std::collections::HashMap<String, Probe> = std::collections::HashMap::new();

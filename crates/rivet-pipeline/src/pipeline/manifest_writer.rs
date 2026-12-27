@@ -538,6 +538,7 @@ fn write_manifest_staged(
         (false, _) => Ok(Marker::NotOwed),
         (true, Commit::HoldMarker) => Ok(Marker::Held(body.clone())),
         (true, Commit::Plain | Commit::RunCopyOnly | Commit::SplitUnit) => {
+            crate::test_hook::maybe_panic_at("manifest_before_success_marker");
             publish_marker(dest, &body, staging)
                 .map(|()| Marker::Written)
                 .map_err(|e| ("_SUCCESS could not be written".to_string(), e))
