@@ -98,6 +98,14 @@ impl EngineInterface for MongoEngine {
         })
     }
 
+    fn logged_alters(
+        &self,
+        _at: &CdcAnchor<'_>,
+        _table: crate::sql::TableName<'_>,
+    ) -> Result<Vec<crate::source::catalog::ColumnAlter>> {
+        Ok(Vec::new())
+    }
+
     fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()> {
         let position = at.checkpoint.map(Position::load).transpose()?.flatten();
         position.map_or(Ok(()), |position| {

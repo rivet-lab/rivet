@@ -98,6 +98,14 @@ impl EngineInterface for OracleEngine {
         })
     }
 
+    fn logged_alters(
+        &self,
+        at: &CdcAnchor<'_>,
+        table: crate::sql::TableName<'_>,
+    ) -> Result<Vec<crate::source::catalog::ColumnAlter>> {
+        crate::source::oracle::cdc::logged_alters(at, table)
+    }
+
     fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<()> {
         Ok(())
     }

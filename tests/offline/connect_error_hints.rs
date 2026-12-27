@@ -56,15 +56,28 @@ fn a_closed_port_names_the_endpoint() {
     );
 }
 
-/// A SQL Server that accepts the connect and stays silent gave no answer; its login waits 15 s, so one dial is enough.
+/// A server that accepts the connect and stays silent gave no answer on any engine, and the longest login wait is a minute.
 #[test]
-fn a_silent_sql_server_gave_no_answer() {
-    let port = listening(Peer::Silent);
-    let said = init_error(&format!("sqlserver://u:p@127.0.0.1:{port}/db"));
-    assert!(
-        said.contains(&format!("no answer from 127.0.0.1:{port} \u{2014} ")),
-        "{said}"
-    );
+fn a_silent_server_gave_no_answer_on_any_engine() {
+    let built = |engine: &SourceType| cfg!(feature = "oracle") || *engine != SourceType::Oracle;
+    std::thread::scope(|each| {
+        for engine in SourceType::ALL.into_iter().filter(built) {
+            each.spawn(move || {
+                let port = listening(Peer::Silent);
+                let url = unresolvable_url(engine);
+                let (scheme, rest) = url.split_once("://").expect("a URL");
+                let login = rest.split_once('@').map_or("", |_| "u:p@");
+                let started = std::time::Instant::now();
+                let said = init_error(&format!("{scheme}://{login}127.0.0.1:{port}/db"));
+                let waited = started.elapsed().as_secs();
+                assert!(
+                    said.contains(&format!("no answer from 127.0.0.1:{port} \u{2014} ")),
+                    "{engine:?}: {said}"
+                );
+                assert!(waited < 90, "{engine:?} waited {waited} s");
+            });
+        }
+    });
 }
 
 /// The TLS-required refusal of a remote host logs its error line under the `rivet::connect` target.

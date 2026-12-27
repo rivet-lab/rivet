@@ -13,6 +13,7 @@ pub(crate) mod chunked;
 pub use chunked::run_lease_key;
 mod cli;
 mod column_moves;
+mod column_replay;
 pub(crate) mod commit;
 mod dead_parts;
 mod finalize;

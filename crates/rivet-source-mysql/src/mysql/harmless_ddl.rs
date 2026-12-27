@@ -134,7 +134,7 @@ fn past_group(toks: &[Tok<'_>], at: usize) -> Option<usize> {
 }
 
 /// The specifications of an `ALTER TABLE`, cut at the commas outside parentheses; `None` when the parentheses do not match.
-fn specs<'t, 's>(toks: &'t [Tok<'s>]) -> Option<Vec<&'t [Tok<'s>]>> {
+pub(super) fn specs<'t, 's>(toks: &'t [Tok<'s>]) -> Option<Vec<&'t [Tok<'s>]>> {
     let (mut out, mut from, mut at) = (Vec::new(), 0usize, 0usize);
     while let Some(tok) = toks.get(at) {
         if *tok == Tok::Punct(')') {
