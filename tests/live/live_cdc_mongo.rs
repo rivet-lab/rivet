@@ -24,6 +24,12 @@ fn mongo_cdc_a_finished_run_leaves_no_cursor_at_the_server() {
         rig.run_ok();
     }
     assert_eq!(m.idle_cursors(), 0, "cursors left open by three runs");
+    let delivered = mongo_deduped_field(read_mongo_cdc_changes(&rig.out_dir()), "v");
+    assert_eq!(
+        delivered.len(),
+        2,
+        "the writes after the first run's anchor"
+    );
 }
 
 #[test]

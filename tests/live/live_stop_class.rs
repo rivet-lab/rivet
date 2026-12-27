@@ -532,6 +532,7 @@ fn silent_server(held: std::time::Duration) -> u16 {
 
 /// `doctor` gives up a source that accepts the connection and never speaks within its login limit, and says that nothing answered. Fix cell of #1959 (postgres, mysql, oracle).
 fn a_silent_server_is_given_up(kind: SourceType) {
+    needs_source::<()>(kind);
     let (rig, scheme, login) = match LiveSource::of(kind) {
         LiveSource::Sql(e) => {
             let scheme = e.url().split_once("://").expect("a URL").0;
@@ -541,7 +542,9 @@ fn a_silent_server_is_given_up(kind: SourceType) {
     };
     let port = silent_server(std::time::Duration::from_secs(90));
     let server = format!("{login}127.0.0.1:{port}");
-    let rig = rig.source_url(&format!("{scheme}://{server}/db"));
+    let rig = rig
+        .source_url(&format!("{scheme}://{server}/db"))
+        .export_line("tuning: {max_retries: 0}");
     let asked = std::time::Instant::now();
     let out = rig.cli(&["doctor"]);
     let waited = asked.elapsed().as_secs();
@@ -556,6 +559,9 @@ fn a_silent_server_is_given_up(kind: SourceType) {
         said.contains(&format!("no answer from 127.0.0.1:{port}")),
         "{said}"
     );
+    let run = rig.run();
+    let ran = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{ran}");
 }
 
 /// A small read that splits a SQL Server table by key and meets a lock is stopped by the setting's code; the run after the lock delivers every row once. Fix cell of #1848.
@@ -615,26 +621,35 @@ fn a_refused_file_size_says_what_is_wrong_with_it() {
     }
 }
 
-/// `doctor` over a store nobody listens at blames the connection, whatever words the operator's prefix holds. Fix cell of #1786.
+/// `doctor` over a store nobody listens at blames the connection, whatever words the operator's prefix holds, and the same prefix at a live store delivers. Fix cell of #1786.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_prefix_named_for_a_failure_is_not_the_stores_answer() {
-    let _pg = needs::<Postgres>();
+    let _stand = needs::<((Postgres, DuckDb), (Minio, FakeGcs, Azurite))>();
     let (table, _guard) = SqlEngine::Pg.table("sc_prefix");
     let (host, _) = MINIO_ENDPOINT.rsplit_once(':').expect("a port");
     let nobody = format!("{host}:{}", rivet_core::facade::test_stub::CLOSED_PORT);
-    type Store = (&'static str, fn(Rig, &str, &str) -> Rig);
+    ensure_minio_bucket("sc-prefix");
+    ensure_gcs_bucket("sc-prefix");
+    ensure_azure_container("sc-prefix");
+    type Store = (&'static str, &'static str, fn(Rig, &str, &str) -> Rig);
     let stores: [Store; 3] = [
-        ("S3", |r, p, at| r.dest_s3("sc-prefix", p, at)),
-        ("GCS", |r, p, at| r.dest_gcs("sc-prefix", p, at)),
-        ("Azure", |r, p, at| r.dest_azure_at("sc-prefix", p, at)),
+        ("S3", MINIO_ENDPOINT, |r, p, at| {
+            r.dest_s3("sc-prefix", p, at)
+        }),
+        ("GCS", FAKE_GCS_ENDPOINT, |r, p, at| {
+            r.dest_gcs("sc-prefix", p, at)
+        }),
+        ("Azure", AZURITE_ENDPOINT, |r, p, at| {
+            r.dest_azure_at("sc-prefix", p, at)
+        }),
     ];
     let keys = [
         ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
         ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY),
         ("RIVET_TEST_AZURITE_KEY", AZURITE_KEY),
     ];
-    for (store, at) in stores {
+    for (store, live, at) in stores {
         for prefix in ["token_events", "day403", "n404"] {
             let rig = at(SqlEngine::Pg.rig(&table), prefix, &nobody);
             let out = rig.cli_env(&["doctor"], &keys);
@@ -644,6 +659,9 @@ fn a_prefix_named_for_a_failure_is_not_the_stores_answer() {
                 said.contains("connectivity error"),
                 "{store} under {prefix}/ is unreachable\n{said}"
             );
+            let reached = at(SqlEngine::Pg.rig(&table), prefix, live);
+            let both = reached.run_after_env(&["doctor"], &[], &keys, Pairing::SameRefusal);
+            assert!(both.green, "{store} under {prefix}/ is reachable");
         }
     }
 }

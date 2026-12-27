@@ -302,6 +302,7 @@ fn oracle_cdc_reads_the_key_of_a_table_without_its_name_in_the_statement() {
     scn.insert(1);
     scn.settle();
     scn.rig.run_ok();
+    assert_eq!(cdc_id_ops(&scn.rig.out_dir()), ops(&[(1, "insert")]));
     let asked = forward.sent_count("all_constraints");
     assert!(asked > 0, "a run reads the key");
     let named = format!(
@@ -2263,4 +2264,7 @@ fn oracle_cdc_a_garbled_number_stops_the_run_with_a_code() {
         String::from_utf8_lossy(&out.stderr).contains("1E9223372036854775807"),
         "fixture: the refused value is the garbled one"
     );
+    forward.stop_rewording();
+    rig.run_ok();
+    assert_eq!(cdc_id_ops(&rig.out_dir()), ops(&[(1, "insert")]));
 }

@@ -185,6 +185,7 @@ fn cdc_reads_changes_from_a_replica() {
 const NOLOG_ROOT: &str = "mysql://root:rivet@127.0.0.1:3310/rivet";
 const NOLOG_RIVET: &str = "mysql://rivet:rivet@127.0.0.1:3310/rivet";
 
+/// A replica that does not re-log is refused by its setting, and by the question's own error when the answer about that setting never comes. Fix cell of #1909.
 #[test]
 #[ignore = "live: requires docker compose --profile replica (mysql-primary :3308 → mysql-replica-nolog :3310)"]
 fn cdc_from_a_replica_that_does_not_relog_refuses_instead_of_capturing_nothing() {
@@ -209,6 +210,23 @@ fn cdc_from_a_replica_that_does_not_relog_refuses_instead_of_capturing_nothing()
         panic!("fixture: the replica did not reach {n} row(s)");
     };
     wait(&mut r, 0);
+
+    let (forward, via) = respelled_source(NOLOG_RIVET);
+    for asked in ["log_replica_updates", "log_slave_updates"] {
+        forward.reword(
+            &format!("SELECT @@global.{asked}"),
+            "SELECT EXTRACTVALUE(1,'~')",
+        );
+    }
+    let unanswered = Rig::mysql_cdc(&table).source_url(&via).run();
+    assert_refused(
+        &unanswered,
+        Refused::by_code("RIVET_SOURCE_QUERY_FAILED", 1),
+    );
+    assert!(
+        String::from_utf8_lossy(&unanswered.stderr).contains("XPATH"),
+        "fixture: the server ended the reworded question"
+    );
 
     let rig = Rig::mysql_cdc(&table).source_url(NOLOG_RIVET);
     let refused = |out: &std::process::Output| {
@@ -242,28 +260,6 @@ fn cdc_from_a_replica_that_does_not_relog_refuses_instead_of_capturing_nothing()
         delivered,
         [1].into_iter().collect(),
         "the row reached the replica, and the run exited 0 — so it must be in the output"
-    );
-}
-
-/// A replica that does not re-log, whose answer about that never comes, stops the run instead of reading as "no changes". Fix cell of #1909.
-#[test]
-#[ignore = "live: requires docker compose stand --profile replica"]
-fn a_question_of_the_open_with_no_answer_stops_the_run() {
-    let (_mysql_primary, _mysql_replica_nolog) =
-        needs::<(Alone<MysqlPrimary>, MysqlReplicaNolog)>();
-    ensure_replication_on(NOLOG_ROOT);
-    let (forward, via) = respelled_source(NOLOG_RIVET);
-    for asked in ["log_replica_updates", "log_slave_updates"] {
-        forward.reword(
-            &format!("SELECT @@global.{asked}"),
-            "SELECT EXTRACTVALUE(1,'~')",
-        );
-    }
-    let out = Rig::mysql_cdc("orders").source_url(&via).run();
-    assert_refused(&out, Refused::by_code("RIVET_SOURCE_QUERY_FAILED", 1));
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("XPATH"),
-        "fixture: the server ended the reworded question"
     );
 }
 

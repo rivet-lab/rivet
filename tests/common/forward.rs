@@ -146,6 +146,14 @@ impl TcpForward {
             .push((statement.into(), other.into()));
     }
 
+    /// Give the server each later statement as its client sends it.
+    pub fn stop_rewording(&self) {
+        self.reworded
+            .lock()
+            .expect("the reworded statements")
+            .clear();
+    }
+
     /// Whether an answer has been kept back.
     pub fn holds_an_answer(&self) -> bool {
         self.answers.held.load(SeqCst)
