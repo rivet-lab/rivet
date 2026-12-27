@@ -145,14 +145,6 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         2,
         1,
     ),
-    // Excluded 2026-10-01; its transaction-group close moved out to `tx_buffer::close_runs`.
-    (
-        "crates/rivet-source-mssql/src/mssql/cdc.rs::fill",
-        0,
-        0,
-        1,
-        0,
-    ),
     // ── the export RUNNERS ───────────────────────────────────────────────
     // The three big-table runners each own their execution loop, and each loop
     // is dense with pagination/plan arithmetic. These are the ceilings most
