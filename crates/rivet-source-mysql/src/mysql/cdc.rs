@@ -644,7 +644,7 @@ impl OpenTx {
 const UNREAD_LOOK: u64 = 256 * 1024 * 1024;
 
 /// The replica id a check reads the binary log under, apart from the one a running stream holds.
-fn look_id() -> u32 {
+pub(super) fn look_id() -> u32 {
     4_000_000_000 | (std::process::id() & 0x00FF_FFFF)
 }
 
@@ -1208,7 +1208,7 @@ impl MysqlChangeStream {
     }
 
     /// `SELECT DATABASE()`, empty for a db-less URL.
-    fn own_db_on(conn: &mut mysql::Conn) -> Result<String> {
+    pub(super) fn own_db_on(conn: &mut mysql::Conn) -> Result<String> {
         use mysql::prelude::Queryable as _;
         Ok(conn
             .query_first::<Option<String>, _>("SELECT DATABASE()")
@@ -1299,7 +1299,7 @@ impl MysqlChangeStream {
     }
 
     /// Whether the server folds identifier case: `lower_case_table_names` other than 0.
-    fn folds_names_on(conn: &mut mysql::Conn) -> Result<bool> {
+    pub(super) fn folds_names_on(conn: &mut mysql::Conn) -> Result<bool> {
         let said: Option<i64> = conn
             .query_first("SELECT @@global.lower_case_table_names")
             .map_err(|e| {
@@ -2279,7 +2279,7 @@ fn binlog_disabled(detail: &str) -> anyhow::Error {
 }
 
 /// Dial through the batch path's [`super::dial_conn`], then refuse a proxy that cannot carry the binlog.
-fn connect_conn(url: &str, tls: Option<&TlsConfig>) -> Result<Conn> {
+pub(super) fn connect_conn(url: &str, tls: Option<&TlsConfig>) -> Result<Conn> {
     let mut conn = crate::mysql::dial_conn(url, tls)?;
     let kind = proxy::detect_proxy_on_conn(&mut conn);
     if kind.is_proxy() {
@@ -2337,7 +2337,7 @@ fn project_names(names: &[String], keep: &[usize]) -> Result<std::sync::Arc<[Str
 }
 
 /// The `sql_mode` a QUERY event was logged under; the default lexing when the event carries none.
-fn event_mode(qe: &QueryEvent<'_>) -> SqlMode {
+pub(super) fn event_mode(qe: &QueryEvent<'_>) -> SqlMode {
     mode_of(seeded!("cdc-sql-mode-not-read", &[], qe.status_vars_raw()))
 }
 
@@ -2616,7 +2616,7 @@ fn refused_table_rename(
 const LONGEST_NAME: usize = 64;
 
 /// Whether `copy` is the name gh-ost (`_<table>_gho`) or pt-online-schema-change (`_<table>_new`, with more leading underscores when the name is taken) gives the copy it swaps in for `table`.
-fn is_schema_change_copy(copy: &str, table: &str) -> bool {
+pub(super) fn is_schema_change_copy(copy: &str, table: &str) -> bool {
     let cut = copy.chars().count() == LONGEST_NAME;
     let copies = |stem: &str| stem == table || (cut && !stem.is_empty() && table.starts_with(stem));
     let gh_ost = copy
@@ -3050,7 +3050,7 @@ fn names_a_taken_server_id(code: u16, message: &str) -> bool {
 }
 
 /// A binlog dump error as it is shown: the server gives one number, ERROR 1236, to a purged log, a log cut short and a `server_id` in use, so its words tell them apart; anything else is the driver's own error.
-fn binlog_read_error(e: mysql::Error, file: &str) -> anyhow::Error {
+pub(super) fn binlog_read_error(e: mysql::Error, file: &str) -> anyhow::Error {
     use crate::source::cdc::checkpoint_identity::{RECOVER, log_gap};
     #[expect(clippy::wildcard_enum_match_arm)]
     match &e {

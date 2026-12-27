@@ -20,7 +20,7 @@ pub mod source {
     }
     pub mod catalog {
         pub use crate::source::catalog::{
-            Catalog, ColumnMark, Filled, primary_key_of, primary_key_or_empty,
+            Catalog, ColumnAlter, ColumnMark, Filled, primary_key_of, primary_key_or_empty,
         };
         #[cfg(any(test, feature = "testkit"))]
         pub mod scripted {

@@ -69,6 +69,10 @@ impl EngineTypes for MongoEngine {
         None
     }
 
+    fn keeps_values(&self, from: &str, to: &str) -> bool {
+        from == to
+    }
+
     fn stopped_delete(&self, _columns: &[TypeMapping]) -> Option<String> {
         None
     }
