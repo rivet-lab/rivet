@@ -1290,18 +1290,21 @@ def base_key(s: Spec) -> tuple:
     return (s.command.name, s.engine, s.slot, s.path, s.mode)
 
 
+def dest_login(s: Spec) -> str:
+    """The store and credential field of a `dest` cell ("" on any other slot): each has a login of its own, and a GCS key file goes to Google's fixed address, so no command ever takes it to the stub."""
+    return ":".join(s.spelling.split("@")[0].split(":")[:2]) if s.slot == "dest" else ""
+
+
 def grade(led: Ledger, outs: list[Outcome]) -> tuple[dict[str, int], set[int]]:
     """Record every outcome on the ledger; returns the counts by verdict and the known-leak entries that matched."""
-    by_base: dict[tuple, bool] = {}
-    for o in outs:
-        s = o.spec
-        if o.reached:
-            by_base[base_key(s)] = True
+    by_base = {base_key(o.spec) for o in outs if o.reached}
+    logins = {dest_login(o.spec) for o in outs if o.reached} | {""}
     counts = {"PASS": 0, "FAIL": 0, "KNOWN": 0, "SKIP": 0, "N/A": 0}
     used_known: set[int] = set()
     na_seen: set[tuple] = set()
     for o in outs:
         s = o.spec
+        turned_away = o.refused and any(rc != 0 for rc in o.rcs)
         label = f"{s.engine}/{s.command.name}/{s.slot}:{s.spelling}/{s.path}/{s.mode}"
         det = f"rc={o.rcs}"
         if o.errors:
@@ -1329,15 +1332,16 @@ def grade(led: Ledger, outs: list[Outcome]) -> tuple[dict[str, int], set[int]]:
             led.skipped(s.engine, "-", s.scenario, s.store,
                         f"{label}: NOT GRADED, the staged load never reached the {s.slot} warehouse stub {det}", cause=SkipCause.ENV)
             counts["SKIP"] += 1
-        elif not by_base.get(base_key(s)):
+        elif base_key(s) not in by_base or (dest_login(s) not in logins and not turned_away):
             counts["N/A"] += 1
-            if base_key(s) in na_seen:
+            row = (*base_key(s), dest_login(s) if base_key(s) in by_base else "")
+            if row in na_seen:
                 continue
-            na_seen.add(base_key(s))
+            na_seen.add(row)
             led.not_applicable(s.engine, "-", s.scenario, s.store,
                                f"`rivet {s.command.name}` never opened the {s.slot} connection in its baseline spelling "
                                f"(clean output graded, credential slot not exercised) {det}; one row per command, slot and path")
-        elif o.refused and any(rc != 0 for rc in o.rcs):
+        elif turned_away:
             led.add(s.engine, "-", s.scenario, s.store, Status.PASS, f"clean; spelling refused before connecting {det}")
             counts["PASS"] += 1
         else:
@@ -1595,6 +1599,12 @@ def _self_test() -> None:
     assert counts["SKIP"] == 1 and counts["PASS"] == 0 and counts["N/A"] == 0, "a staged cell the stub never saw must read as a skip"
     reached = Outcome(staged, [], True, None, [1], True, False, False, [])
     assert grade(Ledger(), [reached])[0]["PASS"] == 1
+    check, plan = (Cmd((name,), (), frozenset({"--config"})) for name in ("check", "plan"))
+    dest = lambda cmd, store, hit: Outcome(Spec(cmd, "postgres", "dest", f"{store}:x", "live-source"), [], hit, None, [0], False, False, False, [])
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert grade(Ledger(), [dest(check, "s3", True), dest(check, "gcs", False)])[0]["N/A"] == 1, "a login no command takes to its store is not judged by another store's"
+        lost = grade(Ledger(), [dest(plan, "s3", True), dest(check, "azure", True), dest(check, "s3", False)])[0]
+        assert lost["SKIP"] == 1 and lost["N/A"] == 0, "a login another command takes to its store stays ungraded where it is missed"
     for spelling in LOAD_SPELLINGS:
         root = Path(tempfile.mkdtemp(prefix="ss-"))
         sc = build_scene(Spec(load, "postgres", "load", spelling, "staged-hostile"), root, CONNECT_VARIANTS[0], Path("rivet"), {"port": 1})

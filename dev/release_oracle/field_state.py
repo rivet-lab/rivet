@@ -62,7 +62,7 @@ from ..pytools import registry
 from . import readiness, stand_health
 from .core import ROOT, Ledger, SkipCause, Proc, checked_exports, isolate_state_db, rivet_bin, run, run_lanes, server_of, strategy_lines
 from .red_axes import SourceEngine
-from .upgrade_matrix import UNIT_ENGINES, UNIT_REMEDY, settle_unit
+from .upgrade_matrix import UNIT_REMEDY, settle_unit, unit_recorded
 
 __all__ = ["verify_upgrade_from_field_state", "COMPATIBILITY_FLOOR", "ACCEPTED_DIFFERENCES"]
 
@@ -868,6 +868,19 @@ def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: s
             cfg.write_text(text)
             state = state_url or str(e.dir / ".rivet_state.db")
             live, cycle, pulls = list(tables), 0, 0
+            unit = UNIT_REMEDY["stream"] if unit_recorded(engine, _key(olds[0][0])) else None
+            remedied: dict[str, str] = {}
+
+            def settled(binary: Path, ver: str | None, verb: str) -> Proc:
+                """`verb` by the release `ver` or by this build (None), declaring the unit a build that delivers nanoseconds asks for."""
+                asks = ver is None or not unit_recorded(engine, _key(ver))
+                p, got = settle_unit(lambda: e.rivet(binary, verb, "-c", "c.yaml"), cfg, unit if asks else None)
+                remedied.update(got)
+                return p
+
+            def this(verb: str) -> Proc:
+                return settled(rivet_bin(), None, verb)
+
 
             def change() -> bool:
                 nonlocal cycle
@@ -903,7 +916,7 @@ def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: s
                 for ver, b in olds:
                     if not change():
                         return fail("setup", "the source change failed")
-                    p = e.rivet(b, "run", "-c", "c.yaml")
+                    p = settled(b, ver, "run")
                     if not p.ok:
                         return fail("setup", f"v{ver} failed its own change run: {p.why}")
                 live.remove(tables[1])
@@ -924,14 +937,6 @@ def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: s
                 owed = _touched(cycle)
             ver0, wrote = state_facts(state)
             ckpt = sorted(str(f.relative_to(e.dir)) for f in e.dir.rglob("*.ckpt"))
-            unit = UNIT_REMEDY["stream"] if engine in UNIT_ENGINES else None
-            remedied: dict[str, str] = {}
-
-            def this(verb: str) -> Proc:
-                p, got = settle_unit(lambda: e.rivet(rivet_bin(), verb, "-c", "c.yaml"), cfg, unit)
-                remedied.update(got)
-                return p
-
             loads = re.search(r"(?m)^load:", cfg.read_text()) is not None
             if cloud or not loads:
                 config_row(led, row, name, e, *olds[-1], unasked=down if loads else "", this=this)
