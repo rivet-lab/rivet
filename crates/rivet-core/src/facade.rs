@@ -23,19 +23,17 @@ pub mod engine {
     pub use crate::{enum_with_all, enum_with_variant_names};
 }
 pub mod error {
-    #[cfg(feature = "oracle")]
-    pub use crate::error::oracle_absent;
     pub use crate::error::{
         AbsentObject, CARRIED, Code, Coded, CodedError, ConnectCause, ConnectFailed, ConnectHints,
-        ErrorKind, ExitClass, Finding, JobWaitTimeout, ManifestInconsistency, PreclassifiedExit,
-        Refused, Result, Retry, Said, StatementDurationTimeout, Surface, absent_object,
-        best_effort, classify_exit, code_of, coded, coded_driver, coded_flat, coded_from, coded_io,
-        coded_over, codes_markdown, connect_failure, error_code, findings, named_code, recoded,
-        registered_code, representative_failure_idx, rule_of, states_code, values_unread_note,
-        worst_typed_failure_idx,
+        Driver, ErrorKind, ExitClass, Finding, JobWaitTimeout, ManifestInconsistency, NO_DRIVER,
+        PreclassifiedExit, Refused, Result, Retry, Said, StatementDurationTimeout, Surface,
+        absent_object, best_effort, classify_exit, code_of, coded, coded_driver, coded_flat,
+        coded_from, coded_io, coded_over, codes_markdown, connect_failure, error_code, findings,
+        named_code, recoded, registered_code, representative_failure_idx, rule_of, states_code,
+        values_unread_note, worst_typed_failure_idx,
     };
     #[cfg(any(test, feature = "testkit"))]
-    pub use crate::error::{assert_coded, test_error};
+    pub use crate::error::{assert_coded, server_said, test_error};
     pub use anyhow::{Context, OrCode};
     pub mod codes {
         pub use crate::error::codes::{
@@ -132,12 +130,11 @@ pub mod error {
     pub mod retry {
         pub use crate::error::retry::{
             Attempt, MAX_TRANSIENT_RETRIES, PERMANENT, RetryClass, StoreVerdict,
-            TRANSIENT_RECONNECT, classify_driver, classify_error, is_transient,
-            is_transient_status, is_value_conversion, opendal_error, should_back_off, should_retry,
-            spent, store_verdict, wait_before,
+            TRANSIENT_RECONNECT, TRANSIENT_SAME_CONN, classify_driver, classify_error,
+            classify_io_kind, classify_wire_io, final_number, is_transient, is_transient_status,
+            is_value_conversion, opendal_error, should_back_off, should_retry, spent,
+            store_verdict, transient, wait_before,
         };
-        #[cfg(feature = "oracle")]
-        pub use crate::error::retry::{oracle_number_class, oracle_refuses_a_value};
     }
 }
 pub mod gcp_auth {

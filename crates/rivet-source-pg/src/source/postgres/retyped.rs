@@ -1,15 +1,15 @@
 //! A cell written before its column's type was altered, cast by the server to the type the column has now.
 
+use crate::config::dial::postgres::Pg as _;
 use std::collections::{HashMap, HashSet};
 
 use postgres::Client;
 use postgres::types::{FromSql, ToSql, Type};
 
 use crate::connect::postgres::read_pinned_text;
-use crate::error::{Result, codes};
+use crate::error::Result;
 use crate::source::postgres::pgoutput::{Cell, Column, Message};
 use crate::source::postgres::wire_types::{RawCell, bound_type};
-use anyhow::OrCode as _;
 
 /// The type a column has in the catalog now.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -231,7 +231,7 @@ fn cast_or_refuse(
             done.extend(chunk.iter().cloned().zip(cells));
             Ok(())
         }
-        Err(e) if !is_value_refusal(&e) => Err(e).or_code(&codes::SOURCE_QUERY_FAILED),
+        Err(e) if !is_value_refusal(&e) => Err(e).pg(),
         Err(e) => {
             if let [one] = chunk {
                 let why = casts
@@ -362,8 +362,7 @@ impl Retyped {
             return Ok(());
         }
         let unread: Vec<u32> = unread.into_iter().collect();
-        let rows = read_pinned_text(client, |c| c.query(COLUMNS_NOW_SQL, &[&unread]))
-            .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        let rows = read_pinned_text(client, |c| c.query(COLUMNS_NOW_SQL, &[&unread])).pg()?;
         for relation in unread {
             self.now.insert(relation, HashMap::new());
         }
@@ -405,7 +404,7 @@ impl Retyped {
         }
         let names: HashMap<u32, String> =
             read_pinned_text(client, |c| c.query(TYPE_NAMES_SQL, &[&from]))
-                .or_code(&codes::SOURCE_QUERY_FAILED)?
+                .pg()?
                 .iter()
                 .map(|r| (r.get(0), r.get(1)))
                 .collect();

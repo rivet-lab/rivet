@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 use crate::error::codes;
+use crate::mssql::errors::{MSSQL, Ms as _};
 use anyhow::OrCode as _;
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use serde_json::json;
@@ -213,7 +214,7 @@ fn unless_denied<T>(
         Ok(answer) => Ok(Some(answer)),
         Err(e) if is_denied(code(&e)) => Ok(None),
         Err(e) => Err(with_setup_hint(
-            anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
+            anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MSSQL, e),
             MSSQL_CDC_HINT,
         )),
     }
@@ -302,7 +303,7 @@ fn refuse_an_unreadable_log(Session { rt, client }: &mut Session, ci: &str) -> R
         }
         Ok(_) => Ok(()),
         Err(e) if is_denied(e.code()) => Err(refused(&e.to_string())),
-        Err(e) => Err(anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)),
+        Err(e) => Err(anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MSSQL, e)),
     }
 }
 
@@ -377,7 +378,7 @@ fn poll_failure(e: tiberius::error::Error) -> anyhow::Error {
         crate::error::CodedError::new(crate::error::codes::SOURCE_CDC_LOG_GAP, e.to_string()).into()
     } else {
         with_setup_hint(
-            anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
+            anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MSSQL, e),
             MSSQL_CDC_HINT,
         )
     }
@@ -517,10 +518,10 @@ async fn db_identity(client: &mut MssqlClient) -> Result<Option<DbIdentity>> {
             &[],
         )
         .await
-        .or_code(&codes::SOURCE_QUERY_FAILED)?
+        .ms()?
         .into_row()
         .await
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        .ms()?;
     Ok(row.and_then(|r| {
         Some(DbIdentity {
             family: r.get::<&str, _>(0)?.to_string(),
@@ -739,6 +740,7 @@ pub fn source_object_of_capture_instance(
         .map_err(|e| {
             crate::error::coded_driver(
                 crate::error::codes::SOURCE_QUERY_FAILED,
+                &MSSQL,
                 &format!(
                     "sqlserver cdc: reading cdc.change_tables for capture instance \
                  '{capture_instance}' (the login needs SELECT on the cdc schema)"
@@ -749,6 +751,7 @@ pub fn source_object_of_capture_instance(
     let row = rt.block_on(async { rows.into_row().await }).map_err(|e| {
         crate::error::coded_driver(
             crate::error::codes::SOURCE_QUERY_FAILED,
+            &MSSQL,
             &format!(
                 "sqlserver cdc: reading the cdc.change_tables row for capture \
                  instance '{capture_instance}'"
@@ -1068,7 +1071,7 @@ pub(crate) fn refuse_a_lost_position(
 /// The error of a read the server failed for a reason of its own, with what change data capture needs set up.
 fn read_failed(e: tiberius::error::Error) -> anyhow::Error {
     with_setup_hint(
-        anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
+        anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MSSQL, e),
         MSSQL_CDC_HINT,
     )
 }
@@ -1159,10 +1162,10 @@ fn log_end(Session { rt, client }: &mut Session) -> Result<Option<String>> {
                     &[],
                 )
                 .await
-                .or_code(&codes::SOURCE_QUERY_FAILED)?
+                .ms()?
                 .into_row()
                 .await
-                .or_code(&codes::SOURCE_QUERY_FAILED)?
+                .ms()?
                 .and_then(|r| r.get::<&str, _>(0).map(|s| s.to_string())),
         )
     })?;
@@ -1308,7 +1311,7 @@ impl MssqlChangeStream {
             }
             Err(e) => {
                 return Err(with_setup_hint(
-                    anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
+                    anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MSSQL, e),
                     MSSQL_CDC_HINT,
                 ));
             }
@@ -1799,10 +1802,10 @@ pub(crate) fn pin_checkpoint_at_max_lsn(
                 &[&capture_instance],
             )
             .await
-            .or_code(&codes::SOURCE_QUERY_FAILED)?
+            .ms()?
             .into_row()
             .await
-            .or_code(&codes::SOURCE_QUERY_FAILED)?
+            .ms()?
             .and_then(|r| r.get::<&str, _>(0).map(bare_lsn));
         Ok::<_, anyhow::Error>((identity, anchor))
     })?;

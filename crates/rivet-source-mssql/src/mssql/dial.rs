@@ -1,7 +1,8 @@
 //! The SQL Server dial: it opens a connection or names why it could not.
 
 use crate::config::SourceType;
-use crate::error::{ConnectCause, Result, Said, retry};
+use crate::error::{ConnectCause, NO_DRIVER, Result, Said, retry};
+use crate::mssql::errors::MSSQL;
 use crate::mssql::{MssqlClient, wire};
 use crate::unreachable::{cause_by_wire, cause_of_socket};
 use tiberius::{Client, Config};
@@ -19,7 +20,11 @@ pub(crate) async fn dial(config: Config, url: &str) -> Result<MssqlClient> {
     };
     let tcp = reached(config.get_addr()).await.map_err(|e| {
         let words = format!("TCP connect failed: {e}");
-        failed(cause_by_wire(url, &e), words, retry::classify_driver(&e))
+        failed(
+            cause_by_wire(&NO_DRIVER, url, &e),
+            words,
+            retry::classify_driver(&NO_DRIVER, &e),
+        )
     })?;
     crate::error::best_effort("mssql: setting TCP_NODELAY", tcp.set_nodelay(true));
     let (wire, lost) = wire::Wire::watch(tcp);
@@ -27,7 +32,7 @@ pub(crate) async fn dial(config: Config, url: &str) -> Result<MssqlClient> {
         .await
         .map_err(|e| {
             let cause = cause_of(url, &e, lost.seen());
-            failed(cause, e.to_string(), retry::classify_driver(&e))
+            failed(cause, e.to_string(), retry::classify_driver(&MSSQL, &e))
         })
 }
 
@@ -59,7 +64,7 @@ fn cause_of(url: &str, e: &tiberius::error::Error, lost: bool) -> ConnectCause {
     if matches!(e, Error::Tls(_)) {
         return ConnectCause::TlsFailed;
     }
-    cause_by_wire(url, e)
+    cause_by_wire(&MSSQL, url, e)
 }
 
 /// The cause a server error number names at login: 18xxx refuse the login, 911, 4060 and 4064 the database.

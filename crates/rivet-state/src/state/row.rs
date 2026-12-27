@@ -1,5 +1,6 @@
 //! The SQLite-vs-Postgres dispatch seam for the state layer.
 
+use crate::config::dial::postgres::Pg as _;
 use crate::error::Result;
 use crate::error::codes;
 use crate::state::write_turn;
@@ -150,7 +151,7 @@ impl<'a> StateRow<'a> {
             i,
             match self.row {
                 BackendRow::Sqlite(r) => r.get(i).or_code(&codes::STATE_BACKEND_FAILED),
-                BackendRow::Postgres(r) => r.try_get(i).or_code(&codes::STATE_BACKEND_FAILED),
+                BackendRow::Postgres(r) => r.try_get(i).pg_as(&codes::STATE_BACKEND_FAILED),
             },
         )
     }
@@ -204,13 +205,13 @@ fn pg_int(row: &postgres::Row, i: usize) -> Result<Option<i64>> {
     Ok(match *col.type_() {
         Type::INT2 => row
             .try_get::<_, Option<i16>>(i)
-            .or_code(&codes::STATE_BACKEND_FAILED)?
+            .pg_as(&codes::STATE_BACKEND_FAILED)?
             .map(i64::from),
         Type::INT4 => row
             .try_get::<_, Option<i32>>(i)
-            .or_code(&codes::STATE_BACKEND_FAILED)?
+            .pg_as(&codes::STATE_BACKEND_FAILED)?
             .map(i64::from),
-        Type::INT8 => row.try_get(i).or_code(&codes::STATE_BACKEND_FAILED)?,
+        Type::INT8 => row.try_get(i).pg_as(&codes::STATE_BACKEND_FAILED)?,
         ref other => {
             return Err(pg_mismatch(&format!(
                 "it is {other}, not an integer (INT2/INT4/INT8)"
@@ -243,7 +244,7 @@ impl StateStore {
                 let mut c = client.borrow_mut();
                 let rows = c
                     .query(&pg_sql(sql), &pg_params(params))
-                    .or_code(&codes::STATE_BACKEND_FAILED)?;
+                    .pg_as(&codes::STATE_BACKEND_FAILED)?;
                 rows.iter()
                     .map(|row| StateRow::mapped(BackendRow::Postgres(row), &map))
                     .collect()
@@ -273,7 +274,7 @@ impl StateStore {
                 let mut c = client.borrow_mut();
                 #[expect(clippy::as_conversions)]
                 Ok(c.execute(&pg_sql(sql), &pg_params(params))
-                    .or_code(&codes::STATE_BACKEND_FAILED)? as usize)
+                    .pg_as(&codes::STATE_BACKEND_FAILED)? as usize)
             }
         }
     }
@@ -330,7 +331,7 @@ impl StateStore {
             StateConn::Postgres(client) => client
                 .borrow_mut()
                 .batch_execute(sql)
-                .or_code(&codes::STATE_BACKEND_FAILED),
+                .pg_as(&codes::STATE_BACKEND_FAILED),
         }
     }
 }

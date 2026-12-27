@@ -1,5 +1,6 @@
 //! PostgreSQL preflight probe for `rivet check` / `rivet plan`.
 
+use crate::config::dial::postgres::POSTGRES;
 use crate::config::{ExportConfig, ExportMode};
 use crate::connect::postgres::read_pinned;
 use crate::error::Result;
@@ -179,7 +180,7 @@ fn estimate_rows_pg(
 
 /// A missing relation as the shared `RIVET_SOURCE_TABLE_NOT_FOUND`.
 fn schema_fail_pg(e: postgres::Error, export: &ExportConfig) -> Option<anyhow::Error> {
-    let cause = anyhow::Error::surfaced(&crate::error::codes::SOURCE_QUERY_FAILED, e);
+    let cause = anyhow::Error::met(&crate::error::codes::SOURCE_QUERY_FAILED, &POSTGRES, e);
     if crate::source::names_a_missing_relation(&cause) {
         return Some(crate::source::code_a_missing_relation(
             cause,

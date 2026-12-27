@@ -1,8 +1,7 @@
 //! How a binary `pgoutput` cell is read: natively, or as the text the server itself prints for it.
 
-use crate::error::codes;
+use crate::config::dial::postgres::Pg as _;
 use crate::source::postgres::arrow_convert;
-use anyhow::OrCode as _;
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -376,7 +375,7 @@ impl WireTypes {
         }
         let rows: HashMap<u32, CatalogType> = client
             .query(USER_TYPES_SQL, &[&unmet])
-            .or_code(&codes::SOURCE_QUERY_FAILED)?
+            .pg()?
             .iter()
             .map(|r| {
                 let row = CatalogType {
@@ -413,8 +412,7 @@ impl WireTypes {
                 })
                 .collect();
             let sql = render_statement(chunk.len());
-            let row = read_pinned_text(client, |c| c.query_typed_one(&sql, &params))
-                .or_code(&codes::SOURCE_QUERY_FAILED)?;
+            let row = read_pinned_text(client, |c| c.query_typed_one(&sql, &params)).pg()?;
             let texts: Vec<String> = row.get(0);
             self.rendered.extend(chunk.iter().cloned().zip(texts));
         }
