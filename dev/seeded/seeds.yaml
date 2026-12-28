@@ -12484,6 +12484,23 @@ seeds:
       mongo:
         cells:
           - "lib:a_batch_is_one_megabyte_of_rows_or_the_rows_asked_for"
+  - name: mssql-cdc-converted-rows-held
+    class: "a SQL Server poll keeps every driver row until the last one is a change, so a large transaction is in memory twice"
+    history: "2026-12-27 allocation profile: 200,000 changes in one transaction peaked at 900 MB, and at 434 MB once each row is freed as its change is made"
+    scope: source
+    switch: mssql-cdc-converted-rows-held
+    engines:
+      postgres:
+        na: "the reader decodes each message of the slot as it arrives and holds no driver rows"
+      mysql:
+        na: "the reader decodes each binlog event as it arrives and holds no driver rows"
+      mssql:
+        cells:
+          - mssql_cdc_a_poll_holds_no_row_it_converted
+      oracle:
+        na: "the reader takes an array of LogMiner rows at a time and decodes it before the next one"
+      mongo:
+        na: "the reader takes one change event at a time from the stream's cursor"
   - name: pg-cancel-met-as-an-aborted-transaction
     class: "a PostgreSQL statement cancelled by its time limit between its last awaited answer and the next statement is reported as `current transaction is aborted`, so the stop names a refused read and not the limit"
     history: "2026-12-27 - `time_limits_hold_for_every_statement_postgres` red once in Recall 52066541939 and once in a hosted gate trial; a bind of 1.1 s under a limit of 1 s shows it every time"
