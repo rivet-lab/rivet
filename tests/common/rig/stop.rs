@@ -270,9 +270,15 @@ impl Rig {
 
     /// `rivet <args>` held at the named `point` and killed there by SIGKILL; panics unless it was held.
     pub fn killed_at(&self, args: &[&str], point: &str) {
+        self.killed_at_env(args, point, &[]);
+    }
+
+    /// [`Rig::killed_at`] with `envs` set.
+    pub fn killed_at_env(&self, args: &[&str], point: &str, envs: &[(&str, &str)]) {
         use std::os::unix::process::ExitStatusExt as _;
         let (held, is_held) = self.held_at(point, 60_000);
-        let envs = held.each_ref().map(|(name, value)| (*name, value.as_str()));
+        let held = held.each_ref().map(|(name, value)| (*name, value.as_str()));
+        let envs = [envs, &held].concat();
         let mut child = self
             .signalable_command(&self.cli_argv(args), &envs)
             .stdout(std::process::Stdio::null())
