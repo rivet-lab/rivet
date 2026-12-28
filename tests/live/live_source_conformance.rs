@@ -328,6 +328,7 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
             crate::live_keyset_parallel::assert_scalar_within_obeys_on(engine, s);
         }
         SourceMethod::LimitStatements => stops_at_the_lock_limit(s, engine),
+        SourceMethod::Renew => renews_without_the_last_limits(s, engine),
         SourceMethod::ReplicationSlotExists => tells_a_slot(s, engine),
         SourceMethod::IntrospectForChunking => introspects(s, engine, table),
         SourceMethod::RefuseUnstreamable => refuses_what_no_stream_captures(s, engine, table),
@@ -402,6 +403,36 @@ fn stops_at_the_lock_limit(s: &mut Noted, engine: SqlEngine) {
         } else {
             assert!(waited >= 500, "waited {waited} ms");
         }
+    }
+}
+
+/// A renewed source waits for a lock past the limit of the export before, and on PostgreSQL another session is told at once what it had read.
+fn renews_without_the_last_limits(s: &mut Noted, engine: SqlEngine) {
+    let columns = format!(
+        "id {} PRIMARY KEY, payload INT NOT NULL",
+        engine.range_int()
+    );
+    let (table, _guard) = engine.create("conf_renew", &columns);
+    engine.insert_rows(&table, "id, payload", 1..=3, |i| format!("({i}, {i})"));
+    s.limit_statements(LOCK_LIMIT).unwrap();
+    assert_eq!(read(s, &format!("SELECT * FROM {table}"), None).rows, 3);
+    assert!(s.renew(false), "the connection can be used again");
+    assert!(s.renew(true), "the server still answers");
+    if matches!(engine, SqlEngine::Pg) {
+        let told = "SELECT coalesce(sum(seq_tup_read), 0)::bigint FROM pg_stat_user_tables \
+                    WHERE relid = $1::text::regclass";
+        let rows: i64 = pg_connect().query_one(told, &[&table]).unwrap().get(0);
+        assert!(rows >= 3, "the server was told of {rows} rows");
+    }
+    if let Some(held) = crate::live_stop_class::locked_against_readers(engine, &table) {
+        let query = format!("SELECT * FROM {table}");
+        let described = std::thread::scope(|scope| {
+            let asked = scope.spawn(|| s.catalog().type_mappings(&query, &Default::default()));
+            std::thread::sleep(std::time::Duration::from_millis(2_500));
+            drop(held);
+            asked.join().unwrap()
+        });
+        assert_eq!(described.expect("no limit is left").len(), 2);
     }
 }
 
@@ -917,6 +948,13 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
             s.limit_statements(LOCK_LIMIT).unwrap();
             assert_eq!(s.query_scalar(count).unwrap().as_deref(), Some("40"));
         }
+        SourceMethod::Renew => {
+            m.create_empty_collection("none");
+            refuses_another_incarnation(s);
+            assert!(s.renew(false), "the connection can be used again");
+            assert!(s.renew(true), "the server still answers");
+            exports_every_document_once(s);
+        }
         SourceMethod::ReplicationSlotExists => refuses_slots(s),
         SourceMethod::IntrospectForChunking => {
             let refused = s
@@ -1259,6 +1297,42 @@ fn source_limit_statements_oracle() {
 fn source_limit_statements_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_source_answers(SourceType::Mongo, SourceMethod::LimitStatements)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_renew_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::Renew)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_renew_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::Renew)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_renew_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::Renew)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_renew_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::Renew)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_renew_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::Renew)
 }
 
 #[test]

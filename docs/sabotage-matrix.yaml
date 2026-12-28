@@ -1323,12 +1323,12 @@ scenarios:
   - id: kill_state_reset
     what: "the process killed inside `rivet state reset`"
     varies: none
-    cell: { gap: "not written: `state reset` ends in milliseconds and has no named point (crates/rivet-core/src/test_hook.rs), so a kill between two of its statements cannot be placed from outside rivet; a cell needs a hook point there or a state backend that stalls one statement (a row lock on a scratch Postgres state)" }
+    cell: { test: a_state_reset_killed_inside_changes_nothing_or_is_finished_by_the_same_command }
 
   - id: kill_repair
     what: "the process killed inside `rivet repair --execute`"
     varies: none
-    cell: { gap: "not written: needs a mismatched chunk for `repair` to re-export and a kill between its part and its ledger update; `repair` has no named point of its own (the chunk runner's `after_chunk_file` does not fire under it)" }
+    cell: { test: a_repair_killed_inside_is_finished_by_the_same_command }
 
   - id: kill_load
     what: "the process killed at each named point of `rivet load` (ClickHouse full load; cited from tests/live/live_clickhouse_load.rs)"
@@ -1680,11 +1680,11 @@ scenarios:
 
   - id: exhaust_memory_cap
     what: "a run under a memory cap below what its batches need"
-    postgres: { gap: "not written: the stand cannot cap a run's memory from outside rivet. macOS refuses a lower RLIMIT_AS, RLIMIT_DATA and RLIMIT_RSS (measured: `setrlimit` answers `current limit exceeds maximum limit` for each), so a cell needs a Linux cgroup (a container of its own per run)" }
-    mysql: { gap: "not written: the stand cannot cap a run's memory from outside rivet. macOS refuses a lower RLIMIT_AS, RLIMIT_DATA and RLIMIT_RSS (measured: `setrlimit` answers `current limit exceeds maximum limit` for each), so a cell needs a Linux cgroup (a container of its own per run)" }
-    mssql: { gap: "not written: the stand cannot cap a run's memory from outside rivet. macOS refuses a lower RLIMIT_AS, RLIMIT_DATA and RLIMIT_RSS (measured: `setrlimit` answers `current limit exceeds maximum limit` for each), so a cell needs a Linux cgroup (a container of its own per run)" }
-    oracle: { gap: "not written: the stand cannot cap a run's memory from outside rivet. macOS refuses a lower RLIMIT_AS, RLIMIT_DATA and RLIMIT_RSS (measured: `setrlimit` answers `current limit exceeds maximum limit` for each), so a cell needs a Linux cgroup (a container of its own per run)" }
-    mongo: { gap: "not written: the stand cannot cap a run's memory from outside rivet. macOS refuses a lower RLIMIT_AS, RLIMIT_DATA and RLIMIT_RSS (measured: `setrlimit` answers `current limit exceeds maximum limit` for each), so a cell needs a Linux cgroup (a container of its own per run)" }
+    postgres: { test: a_run_out_of_memory_leaves_no_success_and_the_next_delivers_postgres }
+    mysql: { test: a_run_out_of_memory_leaves_no_success_and_the_next_delivers_mysql }
+    mssql: { test: a_run_out_of_memory_leaves_no_success_and_the_next_delivers_mssql }
+    oracle: { test: a_run_out_of_memory_leaves_no_success_and_the_next_delivers_oracle }
+    mongo: { test: a_run_out_of_memory_leaves_no_success_and_the_next_delivers_mongo }
 
   - id: ddl_column_dropped
     what: "a column dropped from the table (MongoDB: a field unset in every document) of a live range-checkpoint run once it has committed a part, the statement back before the run ends: the run delivers or fails loudly, and a run then delivers the source as it is now and `validate` passes"
@@ -1813,11 +1813,11 @@ scenarios:
 
   - id: clock_process_under_a_stepped_clock
     what: "two runs of one export, the second under a clock set before the first's"
-    postgres: { gap: "not written: the run itself would have to read another clock (its run id, part names and manifest names carry the wall clock, which the state edit of clock_state_ahead_* does not move). The host clock is shared by every process on the stand, libfaketime is not installed on it, and the product has no clock seam (none is added for a test)" }
-    mysql: { gap: "not written: the run itself would have to read another clock (its run id, part names and manifest names carry the wall clock, which the state edit of clock_state_ahead_* does not move). The host clock is shared by every process on the stand, libfaketime is not installed on it, and the product has no clock seam (none is added for a test)" }
-    mssql: { gap: "not written: the run itself would have to read another clock (its run id, part names and manifest names carry the wall clock, which the state edit of clock_state_ahead_* does not move). The host clock is shared by every process on the stand, libfaketime is not installed on it, and the product has no clock seam (none is added for a test)" }
-    oracle: { gap: "not written: the run itself would have to read another clock (its run id, part names and manifest names carry the wall clock, which the state edit of clock_state_ahead_* does not move). The host clock is shared by every process on the stand, libfaketime is not installed on it, and the product has no clock seam (none is added for a test)" }
-    mongo: { gap: "not written: the run itself would have to read another clock (its run id, part names and manifest names carry the wall clock, which the state edit of clock_state_ahead_* does not move). The host clock is shared by every process on the stand, libfaketime is not installed on it, and the product has no clock seam (none is added for a test)" }
+    postgres: { test: a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses_postgres }
+    mysql: { test: a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses_mysql }
+    mssql: { test: a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses_mssql }
+    oracle: { test: a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses_oracle }
+    mongo: { test: a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses_mongo }
 
   - id: load_warehouse_away
     what: "the warehouse taken away under a live `rivet load` (connection cut at three points of what a load sends or is answered, what the cut load left kept or dropped): the load fails loudly, and with the warehouse back the next one delivers the source, after a table whose rename was not answered is refused and dropped"
@@ -1982,12 +1982,20 @@ scenarios:
     mongo: { test: a_stop_of_a_parallel_run_is_taken_over_and_no_worse_than_a_kill_mongo }
 
   - id: stop_after_the_commit
-    what: "a stop between a committed part and the manifest, between the manifest and the cursor, and after the last chunk's completion (the after_file_write, after_manifest_update, after_cursor_commit, after_chunk_complete and keyset_after_data_complete points)"
-    postgres: { gap: "cannot be written from outside: those are panic points (RIVET_TEST_PANIC_AT), and a signal needs the run parked there; the product parks only at `before_commit_rename` and `after_source_read` (crates/rivet-core/src/test_hook.rs), and no hook is added to the product for a test" }
-    mysql: { gap: "cannot be written from outside: those are panic points (RIVET_TEST_PANIC_AT), and a signal needs the run parked there; the product parks only at `before_commit_rename` and `after_source_read` (crates/rivet-core/src/test_hook.rs), and no hook is added to the product for a test" }
-    mssql: { gap: "cannot be written from outside: those are panic points (RIVET_TEST_PANIC_AT), and a signal needs the run parked there; the product parks only at `before_commit_rename` and `after_source_read` (crates/rivet-core/src/test_hook.rs), and no hook is added to the product for a test" }
-    oracle: { gap: "cannot be written from outside: those are panic points (RIVET_TEST_PANIC_AT), and a signal needs the run parked there; the product parks only at `before_commit_rename` and `after_source_read` (crates/rivet-core/src/test_hook.rs), and no hook is added to the product for a test" }
-    mongo: { gap: "cannot be written from outside: those are panic points (RIVET_TEST_PANIC_AT), and a signal needs the run parked there; the product parks only at `before_commit_rename` and `after_source_read` (crates/rivet-core/src/test_hook.rs), and no hook is added to the product for a test" }
+    what: "a stop between a committed part and the manifest, between the manifest and `_SUCCESS`, and between `_SUCCESS` and the end of the run, by SIGKILL and gracefully (the after_file_write, after_manifest_update, manifest_before_success_marker and after_cursor_commit points)"
+    postgres: { test: a_stop_after_the_commit_is_taken_over_and_no_worse_than_a_kill_postgres }
+    mysql: { test: a_stop_after_the_commit_is_taken_over_and_no_worse_than_a_kill_mysql }
+    mssql: { test: a_stop_after_the_commit_is_taken_over_and_no_worse_than_a_kill_mssql }
+    oracle: { test: a_stop_after_the_commit_is_taken_over_and_no_worse_than_a_kill_oracle }
+    mongo: { test: a_stop_after_the_commit_is_taken_over_and_no_worse_than_a_kill_mongo }
+
+  - id: stop_after_the_last_chunk
+    what: "a stop once the last chunk or keyset page is committed and the run is not finished, by SIGKILL and gracefully (the after_chunk_complete and keyset_after_data_complete points)"
+    postgres: { test: a_stop_after_the_last_chunk_is_taken_over_and_no_worse_than_a_kill_postgres }
+    mysql: { test: a_stop_after_the_last_chunk_is_taken_over_and_no_worse_than_a_kill_mysql }
+    mssql: { test: a_stop_after_the_last_chunk_is_taken_over_and_no_worse_than_a_kill_mssql }
+    oracle: { test: a_stop_after_the_last_chunk_is_taken_over_and_no_worse_than_a_kill_oracle }
+    mongo: { test: a_stop_after_the_last_chunk_is_taken_over_and_no_worse_than_a_kill_mongo }
 
   - id: dead_owner_state_copied_elsewhere
     what: "the SQLite state and destination of a killed run copied to another working directory, then run there"

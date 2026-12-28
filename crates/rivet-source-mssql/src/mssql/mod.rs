@@ -127,24 +127,45 @@ fn locking_incremental_read_warning(db: &str) -> String {
 impl Drop for MssqlSource {
     /// Pooler-safe session teardown (Epic 18 B2).
     fn drop(&mut self) {
-        let reset = match (self.lock_timeout_applied, self.snapshot_applied) {
-            (false, false) => return,
-            (true, false) => "SET LOCK_TIMEOUT -1",
-            (false, true) => "SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
-            (true, true) => "SET LOCK_TIMEOUT -1; SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
-        };
+        if let Some(reset) = self.undo() {
+            self.told(reset);
+        }
+    }
+}
+
+impl MssqlSource {
+    /// The statement that takes back what this source set on its session, `None` when it set nothing.
+    fn undo(&self) -> Option<&'static str> {
+        match (self.lock_timeout_applied, self.snapshot_applied) {
+            (false, false) => None,
+            (true, false) => Some("SET LOCK_TIMEOUT -1"),
+            (false, true) => Some("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"),
+            (true, true) => {
+                Some("SET LOCK_TIMEOUT -1; SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            }
+        }
+    }
+
+    /// Whether the open session took `reset` within two seconds and is as it was opened; a failure is logged.
+    fn told(&mut self, reset: &str) -> bool {
         let Self { rt, client, .. } = self;
-        let Some(client) = client else { return };
+        let Some(client) = client else { return false };
         let done = rt.block_on(async {
             tokio::time::timeout(std::time::Duration::from_secs(2), async {
                 client.simple_query(reset).await?.into_results().await
             })
             .await
         });
+        let taken = matches!(done, Ok(Ok(_)));
         match done {
             Ok(answer) => crate::error::best_effort("mssql: resetting the session", answer),
             Err(late) => crate::error::best_effort::<()>("mssql: resetting the session", Err(late)),
         }
+        if taken {
+            self.lock_timeout_applied = false;
+            self.snapshot_applied = false;
+        }
+        taken
     }
 }
 
@@ -922,6 +943,16 @@ impl MssqlSource {
 
 impl Source for MssqlSource {
     fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
+
+    fn renew(&mut self, ask: bool) -> bool {
+        self.statement_timeout_s = 0;
+        self.catalog_hints.clear();
+        self.locking_read_warned = false;
+        match self.undo().or(ask.then_some("SELECT 1")) {
+            Some(question) => self.told(question),
+            None => self.client.is_some(),
+        }
+    }
 
     fn replication_slot_exists(&mut self, _slot: &str) -> Result<bool> {
         crate::rivet_bail!(

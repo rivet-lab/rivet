@@ -18,6 +18,7 @@ use crate::pipeline::planning;
 use crate::pipeline::refilled;
 use crate::pipeline::run;
 use crate::pipeline::schema_drift;
+use crate::pipeline::sessions::RunSessions;
 use crate::pipeline::stored_progress::AdmittedProgress;
 use crate::pipeline::summary;
 use crate::plan::{DiagnosticLevel, ExtractionStrategy, ResolvedRunPlan, validate_plan};
@@ -128,6 +129,7 @@ fn capture_open_forensics(
     want_key: bool,
     meta: &mut MetaConn<'_>,
 ) -> Option<anyhow::Error> {
+    let sessions = meta.sessions;
     let Some(src) = meta.get() else {
         log::debug!(
             "open-forensics: no source connection for '{}'",
@@ -135,7 +137,7 @@ fn capture_open_forensics(
         );
         return meta.open_failure();
     };
-    summary.server_context_json = src.server_context();
+    summary.server_context_json = sessions.server_context(src);
     match crate::plan::type_probe::probe_mappings(
         src,
         crate::plan::type_probe::ReadAs::by(plan),
@@ -473,7 +475,7 @@ fn recorded_harm(deltas: Vec<(String, i64)>) -> Vec<(String, i64)> {
 
 /// A batch run's one metadata connection: opened at the start, reopened once if it died idle.
 pub(super) struct MetaConn<'a> {
-    engines: crate::source::engine_interface::Engines,
+    sessions: &'a RunSessions,
     cfg: &'a crate::config::SourceConfig,
     src: Option<Box<dyn crate::source::Source>>,
     failed: Option<anyhow::Error>,
@@ -481,16 +483,13 @@ pub(super) struct MetaConn<'a> {
 
 impl<'a> MetaConn<'a> {
     /// Connect once for the run; a failed connect leaves it empty rather than failing the run.
-    pub(super) fn open(
-        engines: crate::source::engine_interface::Engines,
-        cfg: &'a crate::config::SourceConfig,
-    ) -> Self {
-        let (src, failed) = match engines.create_source(cfg) {
+    pub(super) fn open(sessions: &'a RunSessions, cfg: &'a crate::config::SourceConfig) -> Self {
+        let (src, failed) = match sessions.open(cfg) {
             Ok(src) => (Some(src), None),
             Err(e) => (None, Some(e)),
         };
         Self {
-            engines,
+            sessions,
             cfg,
             src,
             failed,
@@ -506,7 +505,7 @@ impl<'a> MetaConn<'a> {
     #[cfg(test)]
     pub(super) fn empty(cfg: &'a crate::config::SourceConfig) -> Self {
         Self {
-            engines: crate::pipeline::TEST_ENGINES,
+            sessions: test_sessions(),
             cfg,
             src: None,
             failed: None,
@@ -531,14 +530,22 @@ impl<'a> MetaConn<'a> {
     ) -> crate::error::Result<&mut (dyn crate::source::Source + 'static)> {
         let src = match self.src.take() {
             Some(src) => src,
-            None => self.engines.create_source(self.cfg)?,
+            None => self.sessions.open(self.cfg)?,
         };
         Ok(self.src.insert(src).as_mut())
     }
 
     /// The engine assembly this connection reopens through.
     pub(super) fn engines(&self) -> crate::source::engine_interface::Engines {
-        self.engines
+        self.sessions.engines()
+    }
+
+    /// The `result` of an export; one that delivered leaves the connection to the next export of the run.
+    fn handed_back(self, result: Result<()>) -> Result<()> {
+        if let (Ok(()), Some(src)) = (&result, self.src) {
+            self.sessions.keep(src);
+        }
+        result
     }
 
     /// The held connection, if the run has one.
@@ -551,9 +558,18 @@ impl<'a> MetaConn<'a> {
         &mut self,
     ) -> crate::error::Result<&mut (dyn crate::source::Source + 'static)> {
         self.src = None;
-        let fresh = self.engines.create_source(self.cfg)?;
+        let fresh = self.engines().create_source(self.cfg)?;
         Ok(self.src.insert(fresh).as_mut())
     }
+}
+
+/// The sessions of a test that shares none with another.
+#[cfg(test)]
+fn test_sessions() -> &'static RunSessions {
+    Box::leak(Box::new(RunSessions::of_run(
+        crate::pipeline::TEST_ENGINES,
+        2,
+    )))
 }
 
 /// Whether to reopen the run's connection to close the harm bracket.
@@ -1703,19 +1719,30 @@ fn run_batch_runner(
     (config_path, chunk_source): (&str, chunked::ChunkSource),
     meta: &mut MetaConn<'_>,
 ) -> Result<()> {
-    let engines = meta.engines();
+    let sessions = meta.sessions;
     match runner_of(plan) {
-        BatchRunner::ChunkedParallelCheckpoint => run_chunked_parallel_checkpoint(
-            config_path,
-            state,
-            plan,
-            summary,
-            chunk_source,
-            meta,
-            progress,
-        ),
+        BatchRunner::ChunkedParallelCheckpoint => {
+            sessions.close_unwanted();
+            run_chunked_parallel_checkpoint(
+                config_path,
+                state,
+                plan,
+                summary,
+                chunk_source,
+                meta,
+                progress,
+            )
+        }
         BatchRunner::ChunkedParallel => {
-            chunked::run_chunked_parallel(engines, state, plan, summary, chunk_source, meta)
+            sessions.close_unwanted();
+            chunked::run_chunked_parallel(
+                sessions.engines(),
+                state,
+                plan,
+                summary,
+                chunk_source,
+                meta,
+            )
         }
         BatchRunner::Single
         | BatchRunner::ChunkedSequential
@@ -1723,7 +1750,7 @@ fn run_batch_runner(
         | BatchRunner::KeysetSequential
         | BatchRunner::KeysetParallel
         | BatchRunner::MongoParallel => run_with_reconnect(
-            engines,
+            sessions,
             state,
             progress,
             plan,
@@ -2126,7 +2153,7 @@ fn execute_resolved_plan(
     };
     let gates = (reconcile_gate, published.result);
     let final_result = ended.settle(&mut summary, &outcome, gates);
-    (final_result, summary)
+    (meta.handed_back(final_result), summary)
 }
 
 /// Run one export and, when it delivers, record the load spec `rivet load` plans from.
@@ -2138,6 +2165,9 @@ pub(super) fn run_export_job(
     config_dir: &Path,
     opts: &RunOptions<'_>,
 ) -> (Result<()>, RunSummary) {
+    if let Some(sessions) = opts.sessions {
+        sessions.wait_no_more(1);
+    }
     if let Err(e) = load_spec::declared_overrides(config, export).and_then(|overrides| {
         load_spec::refuse_recorded_microseconds(
             opts.engines,
@@ -2316,6 +2346,7 @@ fn run_cdc_job(
     state: &StateStore,
     config_dir: &Path,
     opts: &RunOptions<'_>,
+    sessions: &RunSessions,
 ) -> (Result<()>, RunSummary) {
     if let Some(msg) =
         cdc_job::cdc_ignored_run_flags_warning(&export.name, opts.validate, opts.reconcile)
@@ -2362,6 +2393,7 @@ fn run_cdc_job(
         Err(e) => return stop_around_baseline(stream, state, first_run, e),
     };
     let meta = if pending.is_empty() { meta } else { None };
+    sessions.expect(pending.len());
     let outcomes = run_snapshot_legs(
         config_path,
         config,
@@ -2371,6 +2403,8 @@ fn run_cdc_job(
         config_dir,
         opts,
     );
+    sessions.wait_no_more(pending.len().abs_diff(outcomes.len()));
+    sessions.close_kept();
     let first_run = first_run.and_then(|first| first.unless_a_leg_wrote_parts(&outcomes));
     let outcome = cdc_outcome_with_legs(&export.name, outcomes, || {
         let outcome =
@@ -2394,8 +2428,18 @@ pub fn run_export_job_inner(
     config_dir: &Path,
     opts: &RunOptions<'_>,
 ) -> (Result<()>, RunSummary) {
+    let own = RunSessions::of_run(opts.engines, 0);
+    let sessions = opts.sessions.unwrap_or(&own);
     if dispatches_to_cdc_runner(export.mode) {
-        return run_cdc_job(config_path, config, export, state, config_dir, opts);
+        return run_cdc_job(
+            config_path,
+            config,
+            export,
+            state,
+            config_dir,
+            opts,
+            sessions,
+        );
     }
     let owned_export;
     let export = if crate::load::plan::resolved_layout(config, export, None).log_is_disposable()
@@ -2408,7 +2452,7 @@ pub fn run_export_job_inner(
     } else {
         export
     };
-    let mut meta = MetaConn::open(opts.engines, &config.source);
+    let mut meta = MetaConn::open(sessions, &config.source);
     let probe = if config.source.columns_from_grants() {
         match meta.require() {
             Ok(src) => Some(src),
@@ -2513,7 +2557,7 @@ pub(crate) fn run_export_job_with_chunk_source(
             record_load_spec: config.is_some_and(|c| c.load.is_some()),
             run: RunTail::default(),
         },
-        MetaConn::open(engines, &plan.source),
+        MetaConn::open(&RunSessions::of_run(engines, 0), &plan.source),
     )
 }
 
@@ -2582,7 +2626,7 @@ mod snapshot_leg_tests {
                     record_load_spec: false,
                     run: RunTail::default(),
                 },
-                MetaConn::open(crate::pipeline::TEST_ENGINES, &plan.source),
+                MetaConn::open(test_sessions(), &plan.source),
             );
             assert_eq!(
                 result.unwrap_err().to_string(),
@@ -2624,11 +2668,53 @@ mod snapshot_leg_tests {
                 record_load_spec: false,
                 run: RunTail::default(),
             },
-            MetaConn::open(crate::pipeline::TEST_ENGINES, &plan.source),
+            MetaConn::open(test_sessions(), &plan.source),
         );
         assert!(result.is_err(), "nothing listens on 127.0.0.1:9999");
         assert_eq!(summary.status, "failed");
         assert_eq!(summary.export_name, "orders");
+    }
+
+    /// A run that delivers leaves both its connections to the next export; one that fails leaves none.
+    #[test]
+    fn only_a_run_that_delivers_leaves_its_connections_to_the_next() {
+        use crate::source::catalog::scripted::ScriptedSource;
+        for (delivers, left) in [(true, 2), (false, 0)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut plan = crate::plan::test_support::test_plan();
+            plan.destination.path = Some(dir.path().to_string_lossy().into_owned());
+            plan.tuning.max_retries = 0;
+            plan.export_name = format!("leaves_{left}");
+            let state = StateStore::open_in_memory().unwrap();
+            let config = dir.path().join("rivet.yaml").to_string_lossy().into_owned();
+            let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 2);
+            for _ in 0..2 {
+                let src = ScriptedSource::default();
+                sessions.keep(Box::new(match delivers {
+                    true => src.export_with(|_, _| Ok(())),
+                    false => src,
+                }));
+            }
+            let (result, _) = execute_resolved_plan(
+                &plan,
+                &state,
+                TailPolicy {
+                    kind: "export",
+                    family: "orders",
+                    config_path: &config,
+                    config: None,
+                    runner_config_path: &config,
+                    chunk_source: chunked::ChunkSource::Detect,
+                    apply_context: None,
+                    record_load_spec: false,
+                    run: RunTail::default(),
+                },
+                MetaConn::open(&sessions, &plan.source),
+            );
+            assert_eq!(result.is_ok(), delivers, "{result:?}");
+            let reopened = (0..3).filter(|_| sessions.open(&plan.source).is_ok());
+            assert_eq!(reopened.count(), left);
+        }
     }
 
     /// A source that did not say which tables it reads refuses the run before a row is read.
@@ -2882,6 +2968,7 @@ mod tests {
             strict: false,
             engines: crate::pipeline::TEST_ENGINES,
             split_quality: None,
+            sessions: None,
         };
         let export = &config.exports[0];
         let (result, summary) =
@@ -2921,6 +3008,7 @@ mod tests {
             strict: false,
             engines: crate::pipeline::TEST_ENGINES,
             split_quality: None,
+            sessions: None,
         };
         let export = &config.exports[0];
         let (result, summary) =
@@ -4932,9 +5020,24 @@ mod tests {
     #[test]
     fn an_open_that_could_not_connect_says_why_once() {
         let source = crate::plan::test_support::test_plan().source;
-        let mut meta = MetaConn::open(crate::pipeline::TEST_ENGINES, &source);
+        let mut meta = MetaConn::open(test_sessions(), &source);
         let said = [meta.open_failure(), meta.open_failure()].map(|cause| cause.is_some());
         assert_eq!(said, [true, false], "the test engine opens no connection");
+    }
+
+    /// The open probe of a run that could not connect returns the cause of it.
+    #[test]
+    fn the_open_probe_without_a_connection_returns_the_cause() {
+        let plan = crate::plan::test_support::test_plan();
+        let state = StateStore::open_in_memory().unwrap();
+        let mut summary = RunSummary::stub_for_testing("run-open", "orders");
+        let mut meta = MetaConn::open(test_sessions(), &plan.source);
+        let refused = test_sessions().open(&plan.source).map(drop).unwrap_err();
+        let cause = capture_open_forensics(&plan, &state, &mut summary, false, &mut meta);
+        assert_eq!(
+            cause.map(|e| format!("{e:#}")),
+            Some(format!("{refused:#}"))
+        );
     }
 
     /// Strict with no resolved column types stops with the cause the probe met, not a type verdict.
@@ -5033,7 +5136,7 @@ mod tests {
         src: crate::source::catalog::scripted::ScriptedSource,
     ) -> MetaConn<'_> {
         MetaConn {
-            engines: crate::pipeline::TEST_ENGINES,
+            sessions: test_sessions(),
             cfg,
             src: Some(Box::new(src)),
             failed: None,
@@ -5281,7 +5384,7 @@ mod tests {
             let state = StateStore::open_in_memory().unwrap();
             let mut summary = RunSummary::stub_for_testing("run-open", "orders");
             let mut meta = MetaConn {
-                engines: crate::pipeline::TEST_ENGINES,
+                sessions: test_sessions(),
                 cfg: &plan.source,
                 src: Some(Box::new(finer_source())),
                 failed: None,

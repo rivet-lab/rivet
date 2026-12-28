@@ -5811,7 +5811,7 @@ seeds:
       mysql:
         cells:
         - a_mysql_batch_run_opens_at_most_two_source_connections
-        - a_mysql_cdc_run_opens_at_most_two_source_connections
+        - a_mysql_cdc_run_opens_a_fixed_number_of_source_connections
       postgres:
         na: "the proxy probe is MySQL's (crates/rivet-source-mysql/src/mysql/mod.rs connect_own); PostgreSQL detects no proxy on connect"
       mssql:
@@ -7107,9 +7107,9 @@ seeds:
     switch: clickhouse-paren-sorting-key
     engines:
       bigquery:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; BigQuery loads through its own client (crates/rivet-load-bigquery/src/bq_rest.rs)"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/changelog.rs, which only a ClickHouse load runs; BigQuery loads through its own client (crates/rivet-load-bigquery/src/bq_rest.rs)"
       snowflake:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/changelog.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
       clickhouse:
         cells:
           - "lib:an_existing_change_log_that_this_load_would_corrupt_is_refused"
@@ -7121,9 +7121,9 @@ seeds:
     switch: clickhouse-rows-on-one-replica
     engines:
       bigquery:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; a BigQuery table has no replicas to choose"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/ddl.rs, which only a ClickHouse load runs; a BigQuery table has no replicas to choose"
       snowflake:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; a Snowflake table has no replicas to choose"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/ddl.rs, which only a ClickHouse load runs; a Snowflake table has no replicas to choose"
       clickhouse:
         cells:
           - "lib:a_replicated_database_takes_replicated_tables"
@@ -7135,9 +7135,9 @@ seeds:
     switch: clickhouse-unsorted-log-unchecked
     engines:
       bigquery:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; the BigQuery loader has its own check of an existing table"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/server.rs, which only a ClickHouse load runs; the BigQuery loader has its own check of an existing table"
       snowflake:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; the Snowflake loader has its own check of an existing table"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/server.rs, which only a ClickHouse load runs; the Snowflake loader has its own check of an existing table"
       clickhouse:
         cells:
           - "lib:a_log_that_sorts_by_nothing_is_checked_before_an_append"
@@ -7182,9 +7182,9 @@ seeds:
     switch: clickhouse-drops-an-equal-part
     engines:
       bigquery:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; a BigQuery load job reads every file it names"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/server.rs, which only a ClickHouse load runs; a BigQuery load job reads every file it names"
       snowflake:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/server.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
       clickhouse:
         cells:
           - a_load_serves_every_row_of_equal_parts_postgres
@@ -7196,9 +7196,9 @@ seeds:
     switch: clickhouse-null-array-loads-as-empty
     engines:
       bigquery:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; BigQuery loads through its own client (crates/rivet-load-bigquery/src/bq_rest.rs)"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/parts.rs, which only a ClickHouse load runs; BigQuery loads through its own client (crates/rivet-load-bigquery/src/bq_rest.rs)"
       snowflake:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/parts.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
       clickhouse:
         cells:
           - a_null_array_is_refused_not_loaded_as_an_empty_array
@@ -7212,9 +7212,9 @@ seeds:
     switch: clickhouse-cdc-null-array-names-a-query
     engines:
       bigquery:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; BigQuery loads through its own client (crates/rivet-load-bigquery/src/bq_rest.rs)"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/parts.rs, which only a ClickHouse load runs; BigQuery loads through its own client (crates/rivet-load-bigquery/src/bq_rest.rs)"
       snowflake:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/parts.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
       clickhouse:
         cells:
           - a_cdc_null_array_refusal_names_the_rebaseline_not_a_query_and_the_rebaseline_loads
@@ -11346,6 +11346,24 @@ seeds:
         na: "a BSON string is UTF-8 by the format, on the change stream as in a read"
       oracle:
         na: "the server converts every value it mines to the client character set, UTF-8"
+  - name: mysql-cdc-question-connection-per-table
+    class: "the change stream opens one more source connection for every captured table with a BLOB, BINARY or non-UTF-8 text column, so a run over 8 such tables opens 10 connections instead of 3"
+    history: "2026-12-27 performance comparison with 0.34.0: #1793 asks what such a column is now on a connection of its own per table map; the connection cell read one plain table and missed it"
+    scope: source
+    switch: mysql-cdc-question-connection-per-table
+    engines:
+      postgres:
+        na: "the server converts every value it decodes to the client encoding, UTF-8; the stream asks nothing about a column's character set"
+      mysql:
+        cells:
+          - a_mysql_cdc_run_opens_a_fixed_number_of_source_connections
+          - "lib:the_questions_about_table_maps_share_one_connection_reopened_when_the_server_closed_it"
+      mssql:
+        na: "the capture of a column in another code page than the database's is refused at the start; the stream asks nothing about a column's character set"
+      mongo:
+        na: "a BSON string is UTF-8 by the format"
+      oracle:
+        na: "the server converts every value it mines to the client character set, UTF-8"
   - name: mysql-cdc-foreign-label-from-the-catalog
     class: "a MySQL ENUM or SET label outside ASCII, in a column whose character set is not UTF-8, is read from the catalog: a change written before the labels were reordered lands under another label, exit 0"
     history: "found 2026-12-24 on the merge of the written-type fix with the character set fix: latin1 ENUM('a','\u00e9') written '\u00e9', reordered, delivered 'a'"
@@ -12675,3 +12693,22 @@ seeds:
         na: 'a cursor belongs to its connection: the server frees it when the connection ends'
       mongo:
         cells: ["lib:a_dropped_session_closes_every_cursor_it_opened", "lib:a_dropped_change_stream_closes_its_cursor"]
+
+  - name: connections-of-its-own-for-every-export
+    class: "every export of a run opens connections of its own: a run of many tables logs in to the source twice a table and asks the same questions again on each connection"
+    history: "2026-12-27 - 150 small tables in turn opened 300 connections (900 on MongoDB) and sent 4,145 to 10,331 requests"
+    scope: source
+    switch: connections-of-its-own-for-every-export
+    engines:
+      postgres:
+        cells: [exports_in_turn_open_no_connection_of_their_own_postgres]
+      mysql:
+        cells: [exports_in_turn_open_no_connection_of_their_own_mysql]
+      mssql:
+        cells: [exports_in_turn_open_no_connection_of_their_own_mssql]
+      oracle:
+        cells: [exports_in_turn_open_no_connection_of_their_own_oracle]
+      mongo:
+        cells: [exports_in_turn_open_no_connection_of_their_own_mongo]
+      lib:
+        cells: ["lib:a_connection_handed_back_opens_the_next_export_once"]

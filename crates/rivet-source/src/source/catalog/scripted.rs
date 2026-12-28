@@ -300,6 +300,8 @@ pub struct ScriptedSource {
     scalar: ScalarFn,
     introspect: Option<IntrospectFn>,
     slot: Option<SlotFn>,
+    /// Answers every renewal; told whether the server is to be asked.
+    pub renew: Box<dyn FnMut(bool) -> bool + Send>,
     pressure: Option<PressureFn>,
     harm: Option<HarmFn>,
     unstreamable: Option<RefuseFn>,
@@ -333,6 +335,7 @@ impl Default for ScriptedSource {
             seen_timeouts: Vec::new(),
             seen_limits: None,
             expire_at: None,
+            renew: Box::new(|_| true),
         }
     }
 }
@@ -468,6 +471,10 @@ impl Source for ScriptedSource {
                 "chunked mode is not supported for this source"
             ),
         }
+    }
+
+    fn renew(&mut self, ask: bool) -> bool {
+        (self.renew)(ask)
     }
 
     fn replication_slot_exists(&mut self, slot: &str) -> Result<bool> {

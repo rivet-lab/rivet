@@ -42,9 +42,7 @@ fn a_capped_command_keeps_its_args_dir_and_env_and_runs_under_the_cap() {
     .current_dir("/")
     .env("KEPT", "yes")
     .env_remove("DROPPED");
-    let out = child_process::with_open_file_cap(&cmd, 64)
-        .output()
-        .unwrap();
+    let out = child_process::with_cap(&cmd, "-n", 64).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "64|/|yes|unset");
 }
 
