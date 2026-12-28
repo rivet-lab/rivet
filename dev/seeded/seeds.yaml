@@ -12446,23 +12446,23 @@ seeds:
       postgres:
         cells:
           - "lib:a_wide_row_after_narrow_ones_ends_the_batch_and_the_next_one_starts_empty"
-          - "live:wide_rows_after_narrow_ones_postgres"
+          - wide_rows_after_narrow_ones_postgres
       mysql:
         cells:
           - "lib:a_wide_row_after_narrow_ones_ends_the_batch_and_the_next_one_starts_empty"
-          - "live:wide_rows_after_narrow_ones_mysql"
+          - wide_rows_after_narrow_ones_mysql
       mssql:
         cells:
           - "lib:a_wide_row_after_narrow_ones_ends_the_batch_and_the_next_one_starts_empty"
-          - "live:wide_rows_after_narrow_ones_mssql"
+          - wide_rows_after_narrow_ones_mssql
       oracle:
         cells:
           - "lib:a_wide_row_after_narrow_ones_ends_the_batch_and_the_next_one_starts_empty"
-          - "live:wide_rows_after_narrow_ones_oracle"
+          - wide_rows_after_narrow_ones_oracle
       mongo:
         cells:
           - "lib:a_wide_row_after_narrow_ones_ends_the_batch_and_the_next_one_starts_empty"
-          - "live:wide_rows_after_narrow_ones_mongo"
+          - wide_rows_after_narrow_ones_mongo
   - name: batch-held-up-to-the-whole-budget
     class: "a batch holds rows up to the whole 32 MB budget before they are decoded, so rivet's peak memory and page faults grow and the export is slower"
     history: "2026-12-27 performance comparison with 0.34.0: since #1901 a PostgreSQL export of 1M rows peaked at 180 MB and took 4.5 s; from 1 MB of rows a batch it takes 112 MB and 2.3 s with the same requests"
