@@ -85,6 +85,84 @@ fn plannable_exports(config: &Config, export_name: Option<&str>) -> Result<Vec<E
     Ok(plannable)
 }
 
+/// The plans with the wave each export got among the others.
+fn prioritized(
+    built: Vec<(PlanArtifact, PrioritizationInputs, ExportRecommendation)>,
+) -> Vec<PlanArtifact> {
+    let campaign_opt = if built.len() > 1 {
+        let pairs: Vec<_> = built
+            .iter()
+            .map(|(_, i, r)| (i.clone(), r.clone()))
+            .collect();
+        Some(recommend_campaign(pairs))
+    } else {
+        None
+    };
+
+    let mut artifacts: Vec<PlanArtifact> = Vec::with_capacity(built.len());
+    for (mut artifact, _inputs, standalone_rec) in built {
+        let snap = if let Some(ref camp) = campaign_opt {
+            let rec = camp
+                .ordered_exports
+                .iter()
+                .find(|e| e.export_name == artifact.export_name)
+                .cloned()
+                .unwrap_or_else(|| standalone_rec.clone());
+            PlanPrioritizationSnapshot {
+                export_recommendation: rec,
+                campaign: Some(camp.clone()),
+            }
+        } else {
+            PlanPrioritizationSnapshot {
+                export_recommendation: standalone_rec,
+                campaign: None,
+            }
+        };
+        artifact.prioritization = Some(snap);
+        artifacts.push(artifact);
+    }
+    artifacts
+}
+
+/// Write the schedule into the config when asked to, and say what was written; the fields and the exports that took them.
+fn annotate(
+    config_path: &str,
+    recs: &[(String, u32, bool)],
+    annotate_waves: bool,
+) -> Result<(ExportFields, std::collections::HashSet<String>)> {
+    let fields = fields_to_write(recs, annotate_waves);
+    let written = if fields.is_empty() {
+        std::collections::HashSet::new()
+    } else {
+        write_plan_fields_to_config(config_path, &fields)?
+    };
+    match plan_write_report(written.len(), annotate_waves, recs.len()) {
+        PlanWriteReport::Wrote(n) => log::warn!(
+            "plan --annotate-waves: (over)wrote wave/parallel_safe on {} export(s) in {}",
+            n,
+            config_path,
+        ),
+        PlanWriteReport::ReadOnly(n) => log::info!(
+            "plan: read-only — scheduled {} export(s) but left {} unchanged; \
+             rerun with --annotate-waves to write wave/parallel_safe into it",
+            n,
+            config_path,
+        ),
+        PlanWriteReport::Silent => {}
+    }
+    let unmatched: Vec<&String> = fields.keys().filter(|n| !written.contains(*n)).collect();
+    if !unmatched.is_empty() {
+        log::warn!(
+            "plan: {} export(s) had recommendations but NO matching `- name:` line in {} — \
+             nothing was written for them: {:?}",
+            unmatched.len(),
+            config_path,
+            unmatched
+        );
+    }
+    Ok((fields, written))
+}
+
 pub fn run_plan_command(
     engines: crate::source::engine_interface::Engines,
     config_path: &str,
@@ -128,40 +206,8 @@ pub fn run_plan_command(
         )?);
     }
 
-    let campaign_opt = if built.len() > 1 {
-        let pairs: Vec<_> = built
-            .iter()
-            .map(|(_, i, r)| (i.clone(), r.clone()))
-            .collect();
-        Some(recommend_campaign(pairs))
-    } else {
-        None
-    };
-
     let multi_export = built.len() > 1;
-
-    let mut artifacts: Vec<PlanArtifact> = Vec::with_capacity(built.len());
-    for (mut artifact, _inputs, standalone_rec) in built {
-        let snap = if let Some(ref camp) = campaign_opt {
-            let rec = camp
-                .ordered_exports
-                .iter()
-                .find(|e| e.export_name == artifact.export_name)
-                .cloned()
-                .unwrap_or_else(|| standalone_rec.clone());
-            PlanPrioritizationSnapshot {
-                export_recommendation: rec,
-                campaign: Some(camp.clone()),
-            }
-        } else {
-            PlanPrioritizationSnapshot {
-                export_recommendation: standalone_rec,
-                campaign: None,
-            }
-        };
-        artifact.prioritization = Some(snap);
-        artifacts.push(artifact);
-    }
+    let artifacts = prioritized(built);
 
     let recs: Vec<(String, u32, bool)> = artifacts
         .iter()
@@ -198,36 +244,7 @@ pub fn run_plan_command(
     } else {
         recs
     };
-    let fields = fields_to_write(&recs, annotate_waves);
-    let written = if fields.is_empty() {
-        std::collections::HashSet::new()
-    } else {
-        write_plan_fields_to_config(config_path, &fields)?
-    };
-    match plan_write_report(written.len(), annotate_waves, recs.len()) {
-        PlanWriteReport::Wrote(n) => log::warn!(
-            "plan --annotate-waves: (over)wrote wave/parallel_safe on {} export(s) in {}",
-            n,
-            config_path,
-        ),
-        PlanWriteReport::ReadOnly(n) => log::info!(
-            "plan: read-only — scheduled {} export(s) but left {} unchanged; \
-             rerun with --annotate-waves to write wave/parallel_safe into it",
-            n,
-            config_path,
-        ),
-        PlanWriteReport::Silent => {}
-    }
-    let unmatched: Vec<&String> = fields.keys().filter(|n| !written.contains(*n)).collect();
-    if !unmatched.is_empty() {
-        log::warn!(
-            "plan: {} export(s) had recommendations but NO matching `- name:` line in {} — \
-             nothing was written for them: {:?}",
-            unmatched.len(),
-            config_path,
-            unmatched
-        );
-    }
+    let (fields, written) = annotate(config_path, &recs, annotate_waves)?;
 
     let safe_of = effective_parallel_safe(&recs, &config, &fields, &written);
     let wave_of = effective_wave(&recs, &config, &fields, &written);
@@ -334,6 +351,73 @@ fn plan_fingerprint(base_query: &str, strategy: &ExtractionStrategy) -> String {
     }
 }
 
+/// What the plan rules warn of; a rule that rejects the plan is the error.
+fn admitted_warnings(plan: &crate::plan::ResolvedRunPlan) -> Result<Vec<String>> {
+    let validate_diags = validate_plan(plan);
+    let mut warnings: Vec<String> = Vec::new();
+    for d in &validate_diags {
+        match d.level {
+            DiagnosticLevel::Rejected => {
+                crate::rivet_bail!(
+                    crate::error::codes::PLAN_REJECTED,
+                    "[{}] {}",
+                    d.rule,
+                    d.message
+                );
+            }
+            DiagnosticLevel::Warning | DiagnosticLevel::Degraded => {
+                warnings.push(format!("[{}] {}", d.rule, d.message));
+            }
+        }
+    }
+    Ok(warnings)
+}
+
+/// The plan's data and diagnostics when the preflight could not read the source.
+fn blind_plan_data(
+    engines: crate::source::engine_interface::Engines,
+    plan: &crate::plan::ResolvedRunPlan,
+    state: &StateStore,
+    e: &anyhow::Error,
+    validate_warnings: Vec<String>,
+) -> Result<(ComputedPlanData, PlanDiagnostics, PrioritizationHints)> {
+    log::warn!(
+        "plan '{}': preflight diagnostics failed (continuing without them): {:#}",
+        plan.export_name,
+        e
+    );
+    let computed = compute_plan_data(engines, plan, None, false, state)?;
+    let mut warnings = vec!["preflight diagnostics unavailable".into()];
+    warnings.extend(validate_warnings);
+    let plan_diagnostics = PlanDiagnostics {
+        verdict: "unknown (preflight failed)".into(),
+        warnings,
+        strategy_rationale: "Strategy rationale unavailable — preflight diagnostics could \
+             not be collected for this export."
+            .into(),
+    };
+    Ok((computed, plan_diagnostics, PrioritizationHints::default()))
+}
+
+/// What the last runs of the export say; `None` when the state cannot tell.
+fn run_history(
+    state: &StateStore,
+    export: &crate::config::ExportConfig,
+    source: &str,
+) -> Option<crate::plan::HistorySnapshot> {
+    match state.get_metrics(Some(crate::state::RunScope::new(&export.name, source)), 20) {
+        Ok(metrics) => Some(crate::plan::HistorySnapshot::summarize(&metrics)),
+        Err(e) => {
+            log::warn!(
+                "plan '{}': history lookup failed; proceeding without historical refinement: {:#}",
+                export.name,
+                e
+            );
+            None
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_plan_artifact(
     engines: crate::source::engine_interface::Engines,
@@ -354,23 +438,7 @@ fn build_plan_artifact(
         log::warn!("{note}");
     }
 
-    let validate_diags = validate_plan(&plan);
-    let mut validate_warnings: Vec<String> = Vec::new();
-    for d in &validate_diags {
-        match d.level {
-            DiagnosticLevel::Rejected => {
-                crate::rivet_bail!(
-                    crate::error::codes::PLAN_REJECTED,
-                    "[{}] {}",
-                    d.rule,
-                    d.message
-                );
-            }
-            DiagnosticLevel::Warning | DiagnosticLevel::Degraded => {
-                validate_warnings.push(format!("[{}] {}", d.rule, d.message));
-            }
-        }
-    }
+    let validate_warnings = admitted_warnings(&plan)?;
 
     let planned = crate::plan::build::export_as_planned(export, &plan.strategy);
     let (computed, plan_diagnostics, hints) = match get_export_diagnostic(engines, config, &planned)
@@ -413,45 +481,12 @@ fn build_plan_artifact(
         Err(e) if seeded!("plan-sealed-over-unreadable-source", false, true) => {
             return Err(source_unreadable(&export.name, e));
         }
-        Err(e) => {
-            log::warn!(
-                "plan '{}': preflight diagnostics failed (continuing without them): {:#}",
-                export.name,
-                e
-            );
-            let computed = compute_plan_data(engines, &plan, None, false, state)?;
-            let mut warnings = vec!["preflight diagnostics unavailable".into()];
-            warnings.extend(validate_warnings);
-            let plan_diagnostics = PlanDiagnostics {
-                verdict: "unknown (preflight failed)".into(),
-                warnings,
-                strategy_rationale: "Strategy rationale unavailable — preflight diagnostics could \
-                     not be collected for this export."
-                    .into(),
-            };
-            (computed, plan_diagnostics, PrioritizationHints::default())
-        }
+        Err(e) => blind_plan_data(engines, &plan, state, &e, validate_warnings)?,
     };
 
     let fingerprint = plan_fingerprint(&plan.base_query, &plan.strategy);
 
-    let history = match state.get_metrics(
-        Some(crate::state::RunScope::new(
-            &export.name,
-            &config.source.state_key(),
-        )),
-        20,
-    ) {
-        Ok(metrics) => Some(crate::plan::HistorySnapshot::summarize(&metrics)),
-        Err(e) => {
-            log::warn!(
-                "plan '{}': history lookup failed; proceeding without historical refinement: {:#}",
-                export.name,
-                e
-            );
-            None
-        }
-    };
+    let history = run_history(state, export, &config.source.state_key());
 
     let inputs =
         build_prioritization_inputs(export, &plan, &computed, &plan_diagnostics, hints, history);

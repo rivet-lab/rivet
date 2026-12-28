@@ -289,43 +289,8 @@ impl PlanArtifact {
         format!("  {wave:<5} {rec:<4} {export:<name_width$}  {strategy:<11}  {rows:<12}  {verdict}")
     }
 
-    /// Pretty-print a human-readable plan summary to stdout.
-    pub fn print_summary(&self) {
-        println!();
-        println!("  Plan ID  : {}", self.plan_id);
-        println!(
-            "  Created  : {}",
-            self.created_at.format("%Y-%m-%d %H:%M:%S UTC")
-        );
-        println!("  Expires  : {}", self.expiry_text());
-        println!("  Export   : {}", self.export_name);
-        println!("  Strategy : {}", self.strategy);
-        if !self.plan_fingerprint.is_empty() {
-            println!("  Fingerprint : {}", self.plan_fingerprint);
-        }
-
-        if self.computed.chunk_count > 0 {
-            println!("  Chunks   : {}", self.computed.chunk_count);
-        }
-        if let Some(est) = self.computed.row_estimate {
-            println!("  Row est. : ~{}", format_rows(est));
-        }
-        if let Some(ref cur) = self.computed.cursor_snapshot {
-            println!("  Cursor   : {}", cur);
-        }
-
-        println!("  Verdict  : {}", self.diagnostics.verdict);
-        if !self.diagnostics.strategy_rationale.is_empty() {
-            println!("  Strategy :");
-            println!("    Why: {}", self.diagnostics.strategy_rationale);
-        }
-        if !self.diagnostics.warnings.is_empty() {
-            println!("  Warnings :");
-            for w in &self.diagnostics.warnings {
-                println!("    • {}", w);
-            }
-        }
-
+    /// Print the campaign advice for this export.
+    fn print_priority(&self) {
         if let Some(ref p) = self.prioritization {
             println!(
                 "  Priority   : score {} — {:?} (wave {})",
@@ -356,7 +321,10 @@ impl PlanArtifact {
                 }
             }
         }
+    }
 
+    /// Print the memory and pacing the run will use.
+    fn print_resources(&self) {
         let res = self.resolved_plan.tuning.resource_summary();
         println!("  Resources:");
         if let Some(mem_mb) = res.batch_size_memory_mb {
@@ -380,7 +348,10 @@ impl PlanArtifact {
                 res.batch_wide_mb
             );
         }
+    }
 
+    /// Print where the run writes and in which format.
+    fn print_output(&self) {
         let dest = &self.resolved_plan.destination;
         let dest_label = dest.destination_type.label();
         let dest_location = dest
@@ -423,6 +394,48 @@ impl PlanArtifact {
                 }
             }
         }
+    }
+
+    /// Pretty-print a human-readable plan summary to stdout.
+    pub fn print_summary(&self) {
+        println!();
+        println!("  Plan ID  : {}", self.plan_id);
+        println!(
+            "  Created  : {}",
+            self.created_at.format("%Y-%m-%d %H:%M:%S UTC")
+        );
+        println!("  Expires  : {}", self.expiry_text());
+        println!("  Export   : {}", self.export_name);
+        println!("  Strategy : {}", self.strategy);
+        if !self.plan_fingerprint.is_empty() {
+            println!("  Fingerprint : {}", self.plan_fingerprint);
+        }
+
+        if self.computed.chunk_count > 0 {
+            println!("  Chunks   : {}", self.computed.chunk_count);
+        }
+        if let Some(est) = self.computed.row_estimate {
+            println!("  Row est. : ~{}", format_rows(est));
+        }
+        if let Some(ref cur) = self.computed.cursor_snapshot {
+            println!("  Cursor   : {}", cur);
+        }
+
+        println!("  Verdict  : {}", self.diagnostics.verdict);
+        if !self.diagnostics.strategy_rationale.is_empty() {
+            println!("  Strategy :");
+            println!("    Why: {}", self.diagnostics.strategy_rationale);
+        }
+        if !self.diagnostics.warnings.is_empty() {
+            println!("  Warnings :");
+            for w in &self.diagnostics.warnings {
+                println!("    • {}", w);
+            }
+        }
+
+        self.print_priority();
+        self.print_resources();
+        self.print_output();
         println!();
     }
 }

@@ -959,9 +959,6 @@ impl Source for MssqlSource {
     fn export(&mut self, request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()> {
         let built: BuiltQuery = build_export_query(request, crate::sql::dialect::SqlEngine::Mssql)?;
         let sql = built.sql.clone();
-        let overrides = request.column_overrides.clone();
-        let mut ctl =
-            AdaptiveBatchController::new(request.tuning, request.tuning.batch_size.max(1));
         let statement_timeout_s = request.tuning.statement_timeout_s;
         self.apply_lock_timeout(request.tuning.lock_timeout_s)?;
 
@@ -1001,10 +998,7 @@ impl Source for MssqlSource {
                 )
             })?;
 
-            let mut columns: Vec<tiberius::Column> = Vec::new();
-            let mut buf: Vec<tiberius::Row> = Vec::with_capacity(ctl.target());
-            let mut schema: Option<SchemaRef> = None;
-            let max_value_bytes = request.tuning.max_value_bytes();
+            let mut read = BatchRead::of(request, catalog_hints, sink);
 
             while let Some(item) = stream.try_next().await.map_err(|e| {
                 crate::error::coded_driver(
@@ -1021,59 +1015,11 @@ impl Source for MssqlSource {
                     .into());
                 }
                 match item {
-                    QueryItem::Metadata(meta) if columns.is_empty() => {
-                        columns = meta.columns().to_vec();
-                        if let Ok((provisional, _)) = arrow_convert::mssql_columns_to_schema(
-                            &columns,
-                            &overrides,
-                            &[],
-                            catalog_hints.as_deref(),
-                        ) {
-                            let eff = request
-                                .tuning
-                                .effective_batch_size(Some(&Arc::new(provisional)));
-                            ctl.raise_configured_ceiling(eff);
-                        }
-                    }
-                    QueryItem::Metadata(_) => {}
-                    QueryItem::Row(row) => {
-                        buf.push(row);
-                        if buf.len() >= ctl.target() {
-                            let first = emit_mssql_batch(
-                                &columns,
-                                &overrides,
-                                catalog_hints.as_deref(),
-                                &mut schema,
-                                &buf,
-                                sink,
-                                max_value_bytes,
-                            )?;
-                            let n = buf.len();
-                            buf.clear();
-                            if let Some(new) = cap_first_batch(
-                                &mut ctl,
-                                first,
-                                request.tuning.batch_size_memory_mb,
-                            ) {
-                                buf.reserve(new);
-                            }
-                            ctl.after_batch(|| None);
-                            ctl.throttle(n);
-                        }
-                    }
+                    QueryItem::Metadata(meta) => read.describe(meta.columns()),
+                    QueryItem::Row(row) => read.push(row)?,
                 }
             }
-            if !buf.is_empty() || schema.is_none() {
-                emit_mssql_batch(
-                    &columns,
-                    &overrides,
-                    catalog_hints.as_deref(),
-                    &mut schema,
-                    &buf,
-                    sink,
-                    max_value_bytes,
-                )?;
-            }
+            read.finish()?;
             drop(stream);
             if snapshot_read {
                 session_set(client, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
@@ -1405,6 +1351,94 @@ fn cap_first_batch(
     budget_mb: Option<usize>,
 ) -> Option<usize> {
     ctl.cap_from_first_batch(first?, &CapRule::for_engine(SqlEngine::Mssql, budget_mb))
+}
+
+/// The rows of one export on their way to its sink.
+struct BatchRead<'r, 's> {
+    request: &'r ExportRequest<'r>,
+    hints: Option<Arc<arrow_convert::CatalogHints>>,
+    sink: &'s mut dyn BatchSink,
+    ctl: AdaptiveBatchController,
+    columns: Vec<tiberius::Column>,
+    buf: Vec<tiberius::Row>,
+    schema: Option<SchemaRef>,
+}
+
+impl<'r, 's> BatchRead<'r, 's> {
+    /// Nothing read yet.
+    fn of(
+        request: &'r ExportRequest<'r>,
+        hints: Option<Arc<arrow_convert::CatalogHints>>,
+        sink: &'s mut dyn BatchSink,
+    ) -> Self {
+        let ctl = AdaptiveBatchController::new(request.tuning, request.tuning.batch_size.max(1));
+        Self {
+            request,
+            hints,
+            sink,
+            columns: Vec::new(),
+            buf: Vec::with_capacity(ctl.target()),
+            ctl,
+            schema: None,
+        }
+    }
+
+    /// Take the columns of the first result, and the batch size their width allows.
+    fn describe(&mut self, columns: &[tiberius::Column]) {
+        if !self.columns.is_empty() {
+            return;
+        }
+        self.columns = columns.to_vec();
+        if let Ok((provisional, _)) = arrow_convert::mssql_columns_to_schema(
+            &self.columns,
+            self.request.column_overrides,
+            &[],
+            self.hints.as_deref(),
+        ) {
+            let schema = Arc::new(provisional);
+            let rows = self.request.tuning.effective_batch_size(Some(&schema));
+            self.ctl.raise_configured_ceiling(rows);
+        }
+    }
+
+    /// Hold one row, and hand a full batch to the sink.
+    fn push(&mut self, row: tiberius::Row) -> Result<()> {
+        self.buf.push(row);
+        if self.buf.len() < self.ctl.target() {
+            return Ok(());
+        }
+        let first = self.emit()?;
+        let n = self.buf.len();
+        self.buf.clear();
+        let budget_mb = self.request.tuning.batch_size_memory_mb;
+        if let Some(rows) = cap_first_batch(&mut self.ctl, first, budget_mb) {
+            self.buf.reserve(rows);
+        }
+        self.ctl.after_batch(|| None);
+        self.ctl.throttle(n);
+        Ok(())
+    }
+
+    /// Hand over what is left, or the bare schema when no row came.
+    fn finish(mut self) -> Result<()> {
+        if !self.buf.is_empty() || self.schema.is_none() {
+            self.emit()?;
+        }
+        Ok(())
+    }
+
+    /// The held rows as one batch in the sink.
+    fn emit(&mut self) -> Result<Option<FirstBatch>> {
+        emit_mssql_batch(
+            &self.columns,
+            self.request.column_overrides,
+            self.hints.as_deref(),
+            &mut self.schema,
+            &self.buf,
+            self.sink,
+            self.request.tuning.max_value_bytes(),
+        )
+    }
 }
 
 /// Emit one Arrow batch from `rows`, building (and emitting) the schema on the first call and reusing it thereafter.

@@ -2205,16 +2205,10 @@ fn keyset_resume_refuses_when_a_committed_page_was_deleted_between_attempts() {
     // orphans (measured: 499 rows) are the gc_orphans case, not delivered
     // data. A glob read 2499 here and graded the fixture, not the remedy.
     assert_eq!(
-        duckdb_declared_dir_scalar(&out, "count(*)"),
-        2000,
-        "the remedied run must deliver the whole table — graded by DuckDB over \
-         the declared parts"
-    );
-    assert_eq!(
-        duckdb_declared_dir_scalar(&out, "count(DISTINCT uid)"),
-        2000,
-        "every key exactly once — loss and duplication are different failures \
-         and a bare count cannot tell them apart"
+        duckdb_uid_counts(&out),
+        (2000, 2000),
+        "(rows, distinct keys): the remedied run must deliver the whole table, every key exactly \
+         once, graded by DuckDB over the declared parts"
     );
 }
 

@@ -8,7 +8,7 @@ use crate::manifest::{MANIFEST_FILENAME, QUARANTINE_PREFIX, RunManifest};
 use crate::pipeline::RunSummary;
 use crate::pipeline::chunked::part_keys;
 use crate::pipeline::commit;
-use crate::pipeline::resume_decisions::{ResumeDecision, build_resume_plan};
+use crate::pipeline::resume_decisions::{ResumeDecision, ResumePlan, build_resume_plan};
 use crate::pipeline::validate_manifest::{MANIFEST_MAX_BYTES, read_capped};
 use crate::plan::ResolvedRunPlan;
 use crate::state::StateStore;
@@ -230,6 +230,198 @@ pub(crate) fn rehydrate_manifest_parts_probed(
     Ok((rehydrated, missing))
 }
 
+/// What the destination says of the run to resume.
+enum ManifestAt {
+    Found(Box<RunManifest>),
+    /// The prefix holds none.
+    Absent,
+    /// It holds one that cannot be read, or cannot be asked.
+    Unusable,
+}
+
+/// The manifest at `dest`; one that cannot be used is said out loud.
+fn manifest_at(dest: &dyn Destination, plan: &ResolvedRunPlan) -> ManifestAt {
+    match dest.head(MANIFEST_FILENAME) {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            log::info!(
+                "M8 resume preamble: no manifest at destination for export '{}'; \
+                 falling back to state-only resume (legacy / fresh prefix)",
+                plan.export_name
+            );
+            return ManifestAt::Absent;
+        }
+        Err(e) => {
+            log::warn!(
+                "M8 resume preamble: manifest.json head failed for export '{}' (not fatal): {:#}",
+                plan.export_name,
+                e
+            );
+            return ManifestAt::Unusable;
+        }
+    }
+    let bytes = match read_capped(dest, MANIFEST_FILENAME, MANIFEST_MAX_BYTES) {
+        Ok(b) => b,
+        Err(e) => {
+            log::warn!(
+                "M8 resume preamble: manifest.json present but unreadable on destination \
+                 for export '{}' (not fatal): {:#}",
+                plan.export_name,
+                e
+            );
+            return ManifestAt::Unusable;
+        }
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(m) => ManifestAt::Found(Box::new(m)),
+        Err(e) => {
+            log::warn!(
+                "M8 resume preamble: manifest.json at destination did not parse for export '{}' \
+                 (not fatal — manifest may be from a future schema version): {:#}",
+                plan.export_name,
+                e
+            );
+            ManifestAt::Unusable
+        }
+    }
+}
+
+/// Resume from the state database alone: its parts that are there are adopted, the chunks of the rest read again.
+fn from_state_alone(
+    state: &StateStore,
+    run_id: &str,
+    dest: &dyn Destination,
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+) -> Result<M8Stats> {
+    let mut stats = M8Stats::default();
+    let present = present_basenames(dest);
+    let content = part_keys::ContentCheck::of(plan, dest);
+    rehydrate_and_reset(
+        state,
+        run_id,
+        dest,
+        summary,
+        present.as_ref(),
+        content.as_ref(),
+        &mut stats,
+    )?;
+    Ok(stats)
+}
+
+/// One resume of `run_id` against what its destination holds.
+struct Pass<'a> {
+    state: &'a StateStore,
+    run_id: &'a str,
+    dest: &'a dyn Destination,
+    plan: &'a ResolvedRunPlan,
+}
+
+impl Pass<'_> {
+    /// Move `key` out of the prefix.
+    fn quarantine(&self, key: &str, stats: &mut M8Stats) {
+        quarantine_move(self.dest, key, self.run_id, &self.plan.export_name, stats);
+    }
+
+    /// Do what the resume plan decided for each part of the manifest.
+    fn apply(
+        &self,
+        manifest: &RunManifest,
+        resume_plan: &ResumePlan,
+        summary: &mut RunSummary,
+        stats: &mut M8Stats,
+    ) -> Result<()> {
+        let tasks = self.state.list_chunk_tasks_for_run(self.run_id)?;
+        let surviving = surviving_attempts(&tasks);
+
+        let by_file: HashMap<&str, &crate::state::ChunkTaskInfo> = tasks
+            .iter()
+            .filter_map(|t| t.file_name.as_deref().map(|n| (n, t)))
+            .collect();
+
+        let manifest_part_by_path: HashMap<&str, &crate::manifest::ManifestPart> = manifest
+            .parts
+            .iter()
+            .filter(|p| p.status == crate::manifest::PartStatus::Committed)
+            .map(|p| (p.path.as_str(), p))
+            .collect();
+
+        for (path, decision) in &resume_plan.per_part {
+            match decision.decision {
+                ResumeDecision::Skip if !is_surviving_attempt(path, &surviving) => {
+                    self.quarantine(path, stats);
+                }
+                ResumeDecision::Skip => {
+                    stats.skipped += 1;
+                    if let Some(p) = manifest_part_by_path.get(path.as_str()) {
+                        commit::adopt_part(summary, (*p).clone())?;
+                    }
+                }
+                ResumeDecision::Rewrite => {
+                    let Some(task) = by_file.get(path.as_str()) else {
+                        stats.orphan_parts += 1;
+                        continue;
+                    };
+                    let n = self.state.reset_chunk_task_for_re_export(
+                        self.run_id,
+                        task.chunk_index,
+                        "M8 reset: manifest part missing at destination",
+                    )?;
+                    if n > 0 {
+                        stats.reset_for_rewrite += 1;
+                    }
+                }
+                ResumeDecision::Quarantine { reason } => {
+                    let Some(task) = by_file.get(path.as_str()) else {
+                        stats.orphan_parts += 1;
+                        continue;
+                    };
+                    let n = self.state.reset_chunk_task_for_re_export(
+                        self.run_id,
+                        task.chunk_index,
+                        &format!("M8 reset: destination part diverged ({:?})", reason),
+                    )?;
+                    if n > 0 {
+                        stats.reset_for_quarantine += 1;
+                    }
+                    self.quarantine(path, stats);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Quarantine the objects neither the manifest nor the state knows; how many there were.
+    fn quarantine_surplus(&self, resume_plan: &ResumePlan, stats: &mut M8Stats) -> Result<usize> {
+        let committed_parts: std::collections::HashSet<String> = self
+            .state
+            .list_files_for_run(self.run_id)?
+            .into_iter()
+            .map(|f| f.file_name)
+            .collect();
+        let mut untracked_surplus = 0usize;
+        let own_part_prefix = self
+            .plan
+            .is_split_unit
+            .then(|| format!("{}_", self.plan.export_name));
+        for key in &resume_plan.untracked {
+            if committed_parts.contains(key.as_str()) {
+                continue;
+            }
+            if let Some(prefix) = &own_part_prefix {
+                let base = key.rsplit('/').next().unwrap_or(key);
+                if !base.starts_with(prefix) {
+                    continue;
+                }
+            }
+            untracked_surplus += 1;
+            self.quarantine(key, stats);
+        }
+        Ok(untracked_surplus)
+    }
+}
+
+/// Reconcile a resumed run's chunk tasks with the parts its destination holds.
 pub(crate) fn apply_m8_resume_decisions(
     state: &StateStore,
     run_id: &str,
@@ -256,60 +448,10 @@ pub(crate) fn apply_m8_resume_decisions(
         return Ok(M8Stats::default());
     }
 
-    let manifest_bytes = match dest.head(MANIFEST_FILENAME) {
-        Ok(Some(_)) => match read_capped(&*dest, MANIFEST_FILENAME, MANIFEST_MAX_BYTES) {
-            Ok(b) => b,
-            Err(e) => {
-                log::warn!(
-                    "M8 resume preamble: manifest.json present but unreadable on destination \
-                     for export '{}' (not fatal): {:#}",
-                    plan.export_name,
-                    e
-                );
-                return Ok(M8Stats::default());
-            }
-        },
-        Ok(None) => {
-            log::info!(
-                "M8 resume preamble: no manifest at destination for export '{}'; \
-                 falling back to state-only resume (legacy / fresh prefix)",
-                plan.export_name
-            );
-            let mut stats = M8Stats::default();
-            let present = present_basenames(&*dest);
-            let content = part_keys::ContentCheck::of(plan, &*dest);
-            rehydrate_and_reset(
-                state,
-                run_id,
-                &*dest,
-                summary,
-                present.as_ref(),
-                content.as_ref(),
-                &mut stats,
-            )?;
-            return Ok(stats);
-        }
-        Err(e) => {
-            log::warn!(
-                "M8 resume preamble: manifest.json head failed for export '{}' (not fatal): {:#}",
-                plan.export_name,
-                e
-            );
-            return Ok(M8Stats::default());
-        }
-    };
-
-    let manifest: RunManifest = match serde_json::from_slice(&manifest_bytes) {
-        Ok(m) => m,
-        Err(e) => {
-            log::warn!(
-                "M8 resume preamble: manifest.json at destination did not parse for export '{}' \
-                 (not fatal — manifest may be from a future schema version): {:#}",
-                plan.export_name,
-                e
-            );
-            return Ok(M8Stats::default());
-        }
+    let manifest = match manifest_at(&*dest, plan) {
+        ManifestAt::Found(m) => m,
+        ManifestAt::Absent => return from_state_alone(state, run_id, &*dest, plan, summary),
+        ManifestAt::Unusable => return Ok(M8Stats::default()),
     };
 
     if manifest.run_id != run_id {
@@ -320,19 +462,7 @@ pub(crate) fn apply_m8_resume_decisions(
             run_id,
             plan.export_name
         );
-        let mut stats = M8Stats::default();
-        let present = present_basenames(&*dest);
-        let content = part_keys::ContentCheck::of(plan, &*dest);
-        rehydrate_and_reset(
-            state,
-            run_id,
-            &*dest,
-            summary,
-            present.as_ref(),
-            content.as_ref(),
-            &mut stats,
-        )?;
-        return Ok(stats);
+        return from_state_alone(state, run_id, &*dest, plan, summary);
     }
 
     let listing = match dest.list_prefix("") {
@@ -348,92 +478,20 @@ pub(crate) fn apply_m8_resume_decisions(
     };
 
     let resume_plan = build_resume_plan(&manifest, &listing);
-    let tasks = state.list_chunk_tasks_for_run(run_id)?;
-    let surviving = surviving_attempts(&tasks);
-
-    let by_file: HashMap<&str, &crate::state::ChunkTaskInfo> = tasks
-        .iter()
-        .filter_map(|t| t.file_name.as_deref().map(|n| (n, t)))
-        .collect();
-
     let mut stats = M8Stats::default();
-
-    let manifest_part_by_path: HashMap<&str, &crate::manifest::ManifestPart> = manifest
-        .parts
-        .iter()
-        .filter(|p| p.status == crate::manifest::PartStatus::Committed)
-        .map(|p| (p.path.as_str(), p))
-        .collect();
-
     if summary.schema_fingerprint.is_none()
         && manifest.schema_fingerprint != crate::manifest::SCHEMA_FINGERPRINT_UNAVAILABLE
     {
         summary.schema_fingerprint = Some(manifest.schema_fingerprint.clone());
     }
-
-    for (path, decision) in &resume_plan.per_part {
-        match decision.decision {
-            ResumeDecision::Skip if !is_surviving_attempt(path, &surviving) => {
-                quarantine_move(&*dest, path, run_id, &plan.export_name, &mut stats);
-            }
-            ResumeDecision::Skip => {
-                stats.skipped += 1;
-                if let Some(p) = manifest_part_by_path.get(path.as_str()) {
-                    commit::adopt_part(summary, (*p).clone())?;
-                }
-            }
-            ResumeDecision::Rewrite => {
-                let Some(task) = by_file.get(path.as_str()) else {
-                    stats.orphan_parts += 1;
-                    continue;
-                };
-                let n = state.reset_chunk_task_for_re_export(
-                    run_id,
-                    task.chunk_index,
-                    "M8 reset: manifest part missing at destination",
-                )?;
-                if n > 0 {
-                    stats.reset_for_rewrite += 1;
-                }
-            }
-            ResumeDecision::Quarantine { reason } => {
-                let Some(task) = by_file.get(path.as_str()) else {
-                    stats.orphan_parts += 1;
-                    continue;
-                };
-                let n = state.reset_chunk_task_for_re_export(
-                    run_id,
-                    task.chunk_index,
-                    &format!("M8 reset: destination part diverged ({:?})", reason),
-                )?;
-                if n > 0 {
-                    stats.reset_for_quarantine += 1;
-                }
-                quarantine_move(&*dest, path, run_id, &plan.export_name, &mut stats);
-            }
-        }
-    }
-
-    let committed_parts: std::collections::HashSet<String> = state
-        .list_files_for_run(run_id)?
-        .into_iter()
-        .map(|f| f.file_name)
-        .collect();
-    let mut untracked_surplus = 0usize;
-    let own_part_prefix = plan.is_split_unit.then(|| format!("{}_", plan.export_name));
-    for key in &resume_plan.untracked {
-        if committed_parts.contains(key.as_str()) {
-            continue;
-        }
-        if let Some(prefix) = &own_part_prefix {
-            let base = key.rsplit('/').next().unwrap_or(key);
-            if !base.starts_with(prefix) {
-                continue;
-            }
-        }
-        untracked_surplus += 1;
-        quarantine_move(&*dest, key, run_id, &plan.export_name, &mut stats);
-    }
+    let pass = Pass {
+        state,
+        run_id,
+        dest: &*dest,
+        plan,
+    };
+    pass.apply(&manifest, &resume_plan, summary, &mut stats)?;
+    let untracked_surplus = pass.quarantine_surplus(&resume_plan, &mut stats)?;
 
     let rehydrated = rehydrate_and_reset(
         state,

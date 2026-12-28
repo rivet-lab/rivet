@@ -351,6 +351,35 @@ fn days_in_month(year: i32, month: u32) -> u32 {
     }
 }
 
+/// One cell LogMiner printed, or why it has no faithful value.
+fn mined_cell(
+    raw: Option<String>,
+    kind: ColKind,
+    (owner, table, name): (&str, &str, &str),
+) -> Result<RivetValue> {
+    match raw {
+        None => Ok(RivetValue::Null),
+        Some(s) if is_number_infinity(kind, &s) => Err(crate::error::coded(
+            crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
+            format!(
+                "oracle cdc: `{owner}.{table}`.{name} holds Oracle's NUMBER infinity \
+                 (LogMiner prints it as `{s}`; FLOAT arithmetic that overflows 9.99E125 \
+                 stores it). rivet refuses rather than writing a finite number for an \
+                 infinite value, as the batch export does. Set the column to a finite \
+                 value at the source; the redo that holds the infinity is read again on \
+                 resume, so re-baseline the stream past it. {}",
+                crate::source::cdc::checkpoint_identity::RECOVER
+            ),
+        )),
+        Some(s) => decode(kind, &s).map_err(|e| {
+            crate::error::coded(
+                crate::error::codes::SOURCE_CDC_CELL_UNSUPPORTED,
+                format!("oracle cdc: `{owner}.{table}`.{name}: {e}"),
+            )
+        }),
+    }
+}
+
 /// Whether `text` is how LogMiner prints Oracle's NUMBER infinity (`~`, `-~`) for a NUMBER or FLOAT column.
 fn is_number_infinity(kind: ColKind, text: &str) -> bool {
     kind == ColKind::Number
@@ -1955,28 +1984,7 @@ impl OracleChangeStream {
                 ))
             })?;
             let value = |side: Side| -> Result<RivetValue> {
-                let raw = text(value_slot(j, side))?;
-                match raw {
-                    None => Ok(RivetValue::Null),
-                    Some(s) if is_number_infinity(*kind, &s) => Err(crate::error::coded(
-                        crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
-                        format!(
-                            "oracle cdc: `{owner}.{table}`.{name} holds Oracle's NUMBER infinity \
-                             (LogMiner prints it as `{s}`; FLOAT arithmetic that overflows 9.99E125 \
-                             stores it). rivet refuses rather than writing a finite number for an \
-                             infinite value, as the batch export does. Set the column to a finite \
-                             value at the source; the redo that holds the infinity is read again on \
-                             resume, so re-baseline the stream past it. {}",
-                            crate::source::cdc::checkpoint_identity::RECOVER
-                        ),
-                    )),
-                    Some(s) => decode(*kind, &s).map_err(|e| {
-                        crate::error::coded(
-                            crate::error::codes::SOURCE_CDC_CELL_UNSUPPORTED,
-                            format!("oracle cdc: `{owner}.{table}`.{name}: {e}"),
-                        )
-                    }),
-                }
+                mined_cell(text(value_slot(j, side))?, *kind, (&owner, &table, name))
             };
             if let (Some(old), Some(new)) = (b, a) {
                 same.push(text(value_slot(j, old))? == text(value_slot(j, new))?);

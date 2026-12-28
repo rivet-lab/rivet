@@ -811,21 +811,7 @@ impl OracleSource {
             Some(v) => stmt.query(&[v.as_db()]).ora().map_err(timed_out)?,
             None => stmt.query(&[]).ora().map_err(timed_out)?,
         };
-        let Some((row_index, metas)) = result_columns(
-            cursor.columns(),
-            projection.native.len(),
-            &projection.empty_flags,
-        ) else {
-            crate::rivet_bail!(
-                crate::error::codes::SOURCE_COLUMNS_CHANGED_UNDER_READ,
-                "oracle: the query returned {} column(s) where its type probe, a moment earlier, \
-                 described {}: a column left the table between the two. This read wrote nothing.",
-                cursor.columns().len(),
-                projection.native.len()
-            );
-        };
-        let mut native = projection.native.clone();
-        native.extend(metas.iter().skip(projection.native.len()).map(native_type));
+        let (row_index, metas, native) = described(cursor.columns(), &projection)?;
         refuse_sub_micro_cursor(request.incremental, &metas, &native)?;
         let empty_flags = projection.empty_flags.clone();
         let schema: SchemaRef = Arc::new(arrow_convert::oracle_schema(
@@ -958,6 +944,27 @@ fn result_columns<M: Clone>(
         .map(|&i| all.get(i).cloned())
         .collect::<Option<Vec<M>>>()?;
     (all.len() >= tail).then_some((row_index, metas))
+}
+
+/// The exported columns of a result: their places, their metadata and their declared types.
+fn described(
+    all: &[Metadata],
+    projection: &Projection,
+) -> Result<(Vec<usize>, Vec<Metadata>, Vec<String>)> {
+    let Some((row_index, metas)) =
+        result_columns(all, projection.native.len(), &projection.empty_flags)
+    else {
+        crate::rivet_bail!(
+            crate::error::codes::SOURCE_COLUMNS_CHANGED_UNDER_READ,
+            "oracle: the query returned {} column(s) where its type probe, a moment earlier, \
+             described {}: a column left the table between the two. This read wrote nothing.",
+            all.len(),
+            projection.native.len()
+        );
+    };
+    let mut native = projection.native.clone();
+    native.extend(metas.iter().skip(projection.native.len()).map(native_type));
+    Ok((row_index, metas, native))
 }
 
 /// The name a CDC stream gives a table as `cfg`, each part as the catalog spells it.

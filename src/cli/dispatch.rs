@@ -4,7 +4,8 @@ use anyhow::OrCode as _;
 use clap::CommandFactory;
 
 use crate::cli::args::{
-    Cli, Commands, PlanFormat, ReconcileFormat, SchemaKind, StateAction, ValidateFormat,
+    CdcArgs, Cli, Commands, InitArgs, PlanFormat, ReconcileFormat, SchemaKind, StateAction,
+    ValidateFormat,
 };
 use crate::cli::params::{parse_params, resolve_init_source};
 use crate::cli::roles;
@@ -111,33 +112,7 @@ pub fn dispatch(cli: Cli) -> Result<()> {
             target,
         } => dispatch_check(config, export, params, type_report, strict, json, target),
         Commands::Doctor { config, json } => preflight::doctor(&config, json, &doctor_run_plan),
-        Commands::Cdc {
-            source,
-            source_env,
-            source_file,
-            server_id,
-            checkpoint,
-            table,
-            max_events,
-            output,
-            format,
-            rollover,
-            slot,
-            capture_instance,
-            stream,
-        } => dispatch_cdc(CdcArgs {
-            source: SourceFlags::new(source, source_env, source_file),
-            stream: StreamFlags {
-                server_id,
-                slot,
-                capture_instance,
-                until_current: cdc_until_current(stream),
-            },
-            checkpoint,
-            table,
-            max_events,
-            files: FileFlags::new(output, format, rollover),
-        }),
+        Commands::Cdc(args) => dispatch_cdc(args),
         Commands::Load {
             config,
             run_id,
@@ -171,73 +146,7 @@ pub fn dispatch(cli: Cli) -> Result<()> {
             report: load_report(json, summary_output),
             targets: crate::targets::targets(),
         }),
-        Commands::Init {
-            source,
-            source_env,
-            source_file,
-            table,
-            schema,
-            include,
-            exclude,
-            output,
-            discover,
-            mode,
-            gcs_bucket,
-            gcs_credentials_file,
-            s3_bucket,
-            s3_region,
-            azure_container,
-            azure_account,
-            azure_endpoint,
-            bigquery_project,
-            bigquery_dataset,
-            clickhouse_url,
-            clickhouse_database,
-            clickhouse_user,
-            snowflake_account,
-            snowflake_user,
-            snowflake_private_key_path,
-            snowflake_role,
-            snowflake_warehouse,
-            snowflake_database,
-            snowflake_schema,
-            snowflake_storage_integration,
-            tls,
-            tls_ca,
-        } => dispatch_init(
-            source,
-            source_env,
-            source_file,
-            table,
-            schema,
-            include,
-            exclude,
-            output,
-            discover,
-            mode,
-            gcs_bucket,
-            gcs_credentials_file,
-            s3_bucket,
-            s3_region,
-            azure_target(azure_container, azure_account, azure_endpoint),
-            bigquery_project,
-            bigquery_dataset,
-            clickhouse_url,
-            clickhouse_database,
-            clickhouse_user,
-            InitSnowflakeFlags {
-                account: snowflake_account,
-                user: snowflake_user,
-                private_key_path: snowflake_private_key_path,
-                role: snowflake_role,
-                warehouse: snowflake_warehouse,
-                database: snowflake_database,
-                schema: snowflake_schema,
-                storage_integration: snowflake_storage_integration,
-            },
-            tls,
-            tls_ca,
-        ),
+        Commands::Init(args) => dispatch_init(args),
         Commands::Plan(args) => dispatch_plan(args),
         Commands::Apply {
             plan_file,
@@ -334,64 +243,14 @@ fn dispatch_schema(what: SchemaKind) -> Result<()> {
     }
 }
 
-/// Parsed `rivet cdc` arguments (clap field types).
-struct CdcArgs {
-    source: SourceFlags,
-    stream: StreamFlags,
-    checkpoint: Option<String>,
-    table: Vec<String>,
-    max_events: Option<usize>,
-    files: FileFlags,
-}
-
-/// The three ways to name the source.
-struct SourceFlags {
-    url: Option<crate::secret::Secret>,
-    env: Option<String>,
-    file: Option<String>,
-}
-
-impl SourceFlags {
-    /// The flags as given.
-    fn new(url: Option<crate::secret::Secret>, env: Option<String>, file: Option<String>) -> Self {
-        Self { url, env, file }
-    }
-}
-
-/// What the change stream is opened with.
-struct StreamFlags {
-    server_id: u32,
-    slot: String,
-    capture_instance: Option<String>,
-    until_current: bool,
-}
-
-/// How `--output` writes its files.
-struct FileFlags {
-    output: Option<String>,
-    format: String,
-    rollover: usize,
-}
-
-impl FileFlags {
-    /// The flags as given.
-    fn new(output: Option<String>, format: String, rollover: usize) -> Self {
-        Self {
-            output,
-            format,
-            rollover,
-        }
-    }
-}
-
 /// `rivet cdc`: build the engine's change stream via `create_change_stream` (dispatch by URL scheme), then either emit NDJSON (default) or, with `--output`, write typed Parquet/CSV files through the commit seam.
 fn dispatch_cdc(a: CdcArgs) -> Result<()> {
     let rollover = seeded!(
         "cdc-rollover-flag-unrouted",
-        a.files.rollover,
-        crate::config::quantity::Knob::ROLLOVER.cli_count("--rollover", a.files.rollover)?
+        a.rollover,
+        crate::config::quantity::Knob::ROLLOVER.cli_count("--rollover", a.rollover)?
     );
-    let (url, _prov) = resolve_init_source(a.source.url, a.source.env, a.source.file)?;
+    let (url, _prov) = resolve_init_source(a.source, a.source_env, a.source_file)?;
     let ckpt = a.checkpoint.map(std::path::PathBuf::from);
     if let Some(c) = ckpt
         .as_ref()
@@ -406,13 +265,13 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
         url: url.clone(),
         checkpoint: ckpt.clone(),
         config_dir: std::path::PathBuf::from("."),
-        drain: DrainMode::from_until_current(a.stream.until_current),
+        drain: DrainMode::from_until_current(cdc_until_current(a.stream)),
         tls: None,
         opts: CdcOpts {
-            server_id: a.stream.server_id,
-            slot: a.stream.slot,
+            server_id: a.server_id,
+            slot: a.slot,
             publication: None,
-            capture_instance: a.stream.capture_instance,
+            capture_instance: a.capture_instance,
             engine: source_type,
             canonical_json: false,
             configured_tables: a.table.clone(),
@@ -422,7 +281,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
             export_args: None,
         },
     };
-    let Some(dir) = a.files.output else {
+    let Some(dir) = a.output else {
         let mut stream = crate::source::cdc::create_change_stream(
             crate::engines::of(cdc_cfg.opts.engine),
             &cdc_cfg,
@@ -438,7 +297,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
             "rivet cdc --output requires exactly one --table (its schema is resolved from the source)"
         ),
     };
-    let fmt = match a.files.format.as_str() {
+    let fmt = match a.format.as_str() {
         "parquet" => crate::config::FormatType::Parquet,
         "csv" => crate::config::FormatType::Csv,
         other => crate::rivet_bail!(
@@ -485,7 +344,6 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
     .1
 }
 
-#[allow(clippy::too_many_arguments)]
 fn dispatch_run(args: crate::cli::args::RunArgs) -> Result<()> {
     let crate::cli::args::RunArgs {
         config,
@@ -507,20 +365,17 @@ fn dispatch_run(args: crate::cli::args::RunArgs) -> Result<()> {
         check_export_selection(&Config::load_with_params(&config, p.as_ref())?, Some(name))?;
     }
     let summary_output_path = summary_output.as_ref().map(std::path::PathBuf::from);
+    let mut asked = pipeline::RunOptions::apply(ENGINES, force, resume);
+    asked.validate = validate;
+    asked.reconcile = reconcile;
+    asked.params = p.as_ref();
+    asked.strict = strict;
     pipeline::run(
-        ENGINES,
         &config,
         export.as_deref(),
-        validate,
-        reconcile,
-        resume,
-        force,
-        p.as_ref(),
-        parallel_exports,
-        parallel_export_processes,
-        summary_output_path.as_deref(),
-        json,
-        strict,
+        asked,
+        (parallel_exports, parallel_export_processes),
+        (summary_output_path.as_deref(), json),
     )
 }
 
@@ -825,33 +680,9 @@ impl InitSnowflakeFlags {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn dispatch_init(
-    source: Option<crate::secret::Secret>,
-    source_env: Option<String>,
-    source_file: Option<String>,
-    table: Option<String>,
-    schema: Option<String>,
-    include: Vec<String>,
-    exclude: Vec<String>,
-    output: Option<String>,
-    discover: bool,
-    mode: Option<String>,
-    gcs_bucket: Option<String>,
-    gcs_credentials_file: Option<String>,
-    s3_bucket: Option<String>,
-    s3_region: Option<String>,
-    azure: Option<init::InitAzureTarget>,
-    bigquery_project: Option<String>,
-    bigquery_dataset: Option<String>,
-    clickhouse_url: Option<crate::secret::Secret>,
-    clickhouse_database: Option<String>,
-    clickhouse_user: String,
-    snowflake: InitSnowflakeFlags,
-    tls: Option<crate::config::TlsMode>,
-    tls_ca: Option<String>,
-) -> Result<()> {
-    if let Some(m) = mode.as_deref()
+/// `rivet init`: read the source and write the scaffold.
+fn dispatch_init(a: InitArgs) -> Result<()> {
+    if let Some(m) = a.mode.as_deref()
         && !matches!(
             m,
             "full" | "incremental" | "chunked" | "time_window" | "cdc"
@@ -862,38 +693,51 @@ fn dispatch_init(
             "--mode must be one of: full, incremental, chunked, time_window, cdc (got {m:?})"
         );
     }
-    let fmt = if discover {
+    let fmt = if a.discover {
         init::InitFormat::DiscoveryJson
     } else {
         init::InitFormat::Yaml
     };
-    let (source_url, provenance) = resolve_init_source(source, source_env, source_file)?;
+    let (source_url, provenance) = resolve_init_source(a.source, a.source_env, a.source_file)?;
+    let snowflake = InitSnowflakeFlags {
+        account: a.snowflake_account,
+        user: a.snowflake_user,
+        private_key_path: a.snowflake_private_key_path,
+        role: a.snowflake_role,
+        warehouse: a.snowflake_warehouse,
+        database: a.snowflake_database,
+        schema: a.snowflake_schema,
+        storage_integration: a.snowflake_storage_integration,
+    };
     let yaml_dest = init::InitYamlDestination {
-        gcs_bucket,
-        gcs_credentials_file,
-        s3_bucket,
-        s3_region,
-        bigquery_project,
-        bigquery_dataset,
-        clickhouse_url,
-        clickhouse_database,
-        clickhouse_user: Some(clickhouse_user),
+        gcs_bucket: a.gcs_bucket,
+        gcs_credentials_file: a.gcs_credentials_file,
+        s3_bucket: a.s3_bucket,
+        s3_region: a.s3_region,
+        bigquery_project: a.bigquery_project,
+        bigquery_dataset: a.bigquery_dataset,
+        clickhouse_url: a.clickhouse_url,
+        clickhouse_database: a.clickhouse_database,
+        clickhouse_user: Some(a.clickhouse_user),
         snowflake: snowflake.target()?,
         cdc_name_stem: None,
-        azure,
+        azure: azure_target(a.azure_container, a.azure_account, a.azure_endpoint),
     };
-    let filter = init::TableFilter { include, exclude };
-    let tls_config = resolve_init_tls(tls, tls_ca)?;
+    let filter = init::TableFilter {
+        include: a.include,
+        exclude: a.exclude,
+    };
+    let tls_config = resolve_init_tls(a.tls, a.tls_ca)?;
     init::init(
         source_url.expose(),
         &provenance,
-        table.as_deref(),
-        schema.as_deref(),
-        output.as_deref(),
+        a.table.as_deref(),
+        a.schema.as_deref(),
+        a.output.as_deref(),
         fmt,
         yaml_dest,
         &filter,
-        mode.as_deref(),
+        a.mode.as_deref(),
         tls_config.as_ref(),
     )
     .map_err(|e| {
@@ -979,7 +823,6 @@ fn parse_iso_date(flag: &str, s: &str) -> Result<chrono::NaiveDate> {
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn dispatch_validate(args: crate::cli::args::ValidateArgs) -> Result<()> {
     let crate::cli::args::ValidateArgs {
         config,
@@ -1446,9 +1289,11 @@ mod check_plan_compatibility_tests {
 
 #[cfg(test)]
 mod init_tls_tests {
+    use crate::cli::args::{Cli, Commands};
     use crate::cli::dispatch;
     use crate::cli::dispatch::resolve_init_tls;
     use crate::config::TlsMode;
+    use clap::Parser as _;
 
     /// Both directions of the pure resolver — an over-strict and an under-strict `--tls-ca` handling are the same bug from opposite sides.
     #[test]
@@ -1475,41 +1320,12 @@ mod init_tls_tests {
     /// The TLS gate's remedy, as `rivet init` sees it.
     #[test]
     fn init_against_a_remote_host_names_the_flag_not_the_config_block() {
-        let err = dispatch::dispatch_init(
-            Some("mysql://u:p@203.0.113.9:3306/db".into()),
-            None,
-            None,
-            None,
-            None,
-            vec![],
-            vec![],
-            None,
-            false,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            "default".into(),
-            dispatch::InitSnowflakeFlags {
-                account: None,
-                user: None,
-                private_key_path: None,
-                role: None,
-                warehouse: None,
-                database: None,
-                schema: None,
-                storage_integration: None,
-            },
-            None,
-            None,
-        )
-        .expect_err("remote + no --tls must refuse");
+        let url = "mysql://u:p@203.0.113.9:3306/db";
+        let cli = Cli::try_parse_from(["rivet", "init", "--source", url]).unwrap();
+        let Commands::Init(args) = cli.command else {
+            panic!("expected Init command");
+        };
+        let err = dispatch::dispatch_init(args).expect_err("remote + no --tls must refuse");
         let text = format!("{err:#}");
         assert!(text.contains("--tls verify-full"), "{text}");
         assert!(

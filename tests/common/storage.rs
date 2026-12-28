@@ -601,12 +601,17 @@ pub fn azure_parquet_total_rows(container: &str, prefix: &str) -> usize {
         .sum()
 }
 
+/// An object name as one segment of a fake-gcs URL.
+fn fake_gcs_segment(name: &str) -> String {
+    name.replace('/', "%2F").replace('#', "%23")
+}
+
 /// Write `bytes` to `key` in a fake-gcs bucket through the JSON API's media upload.
 pub fn fake_gcs_put(bucket: &str, key: &str, bytes: &[u8]) {
     let resp = reqwest::blocking::Client::new()
         .post(format!(
             "http://127.0.0.1:4443/upload/storage/v1/b/{bucket}/o?uploadType=media&name={}",
-            key.replace('/', "%2F")
+            fake_gcs_segment(key)
         ))
         .body(bytes.to_vec())
         .send()
@@ -623,7 +628,7 @@ pub fn fake_gcs_bytes(bucket: &str, key: &str) -> Vec<u8> {
     let resp = reqwest::blocking::get(format!(
         "{}/storage/v1/b/{bucket}/o/{}?alt=media",
         crate::common::FAKE_GCS_ENDPOINT,
-        key.replace('/', "%2F")
+        fake_gcs_segment(key)
     ))
     .expect("fake-gcs download");
     assert!(resp.status().is_success(), "{key}: {}", resp.status());
@@ -638,7 +643,7 @@ pub fn fake_gcs_delete_prefix(bucket: &str, prefix: &str) -> usize {
         let resp = http
             .delete(format!(
                 "http://127.0.0.1:4443/storage/v1/b/{bucket}/o/{}",
-                name.replace('/', "%2F")
+                fake_gcs_segment(name)
             ))
             .send()
             .expect("fake-gcs delete");

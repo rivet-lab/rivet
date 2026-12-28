@@ -305,37 +305,16 @@ fn source_identity(plan: &ResolvedRunPlan, export_name: &str) -> (Option<String>
     }
 }
 
-fn write_run_manifest(
+/// What the run declares it left at its prefix.
+fn run_manifest(
     plan: &ResolvedRunPlan,
     export_family: &str,
     state: &StateStore,
     summary: &RunSummary,
-    kind: &str,
-    end: &mut Finalized,
-) -> Delivery {
+    snapshot: &crate::journal::PlanSnapshot,
+) -> crate::manifest::RunManifest {
     use crate::manifest::ManifestStatus;
     use crate::pipeline::manifest_writer::ManifestBuilder;
-
-    check_run_integrity(plan, summary, kind);
-
-    let snapshot = match summary.journal.plan_snapshot() {
-        Some(s) => s,
-        None => {
-            log::debug!(
-                "{} '{}': no plan snapshot, manifest skipped",
-                kind,
-                summary.export_name
-            );
-            return Delivery::nothing_owed();
-        }
-    };
-
-    let landed = plan.parts_landed.load(std::sync::atomic::Ordering::Relaxed);
-    let nothing = run_put_nothing_at_the_destination(summary, landed);
-    if nothing && summary.status == "skipped" {
-        end.left_alone = true;
-        return mark_unmarked_runs(state, plan, export_family);
-    }
 
     let status = match summary.status.as_str() {
         "success" => ManifestStatus::Success,
@@ -399,7 +378,39 @@ fn write_run_manifest(
     }
     builder.set_source_row_count(summary.source_count);
     builder.set_from_first_key(summary.from_first_key);
-    let manifest = builder.finalize(status);
+    builder.finalize(status)
+}
+
+fn write_run_manifest(
+    plan: &ResolvedRunPlan,
+    export_family: &str,
+    state: &StateStore,
+    summary: &RunSummary,
+    kind: &str,
+    end: &mut Finalized,
+) -> Delivery {
+    check_run_integrity(plan, summary, kind);
+
+    let snapshot = match summary.journal.plan_snapshot() {
+        Some(s) => s,
+        None => {
+            log::debug!(
+                "{} '{}': no plan snapshot, manifest skipped",
+                kind,
+                summary.export_name
+            );
+            return Delivery::nothing_owed();
+        }
+    };
+
+    let landed = plan.parts_landed.load(std::sync::atomic::Ordering::Relaxed);
+    let nothing = run_put_nothing_at_the_destination(summary, landed);
+    if nothing && summary.status == "skipped" {
+        end.left_alone = true;
+        return mark_unmarked_runs(state, plan, export_family);
+    }
+
+    let manifest = run_manifest(plan, export_family, state, summary, snapshot);
 
     let dest = match crate::destination::create_destination(&plan.destination) {
         Ok(d) => d,
