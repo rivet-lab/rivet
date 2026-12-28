@@ -286,8 +286,41 @@ pub fn check(
         std::collections::HashMap::new()
     };
 
+    probe_destinations(&exports)?;
+
+    let config_dir = std::path::Path::new(config_path)
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."));
+    refuse_source_decided_exports(&config, &exports, config_dir, params, strategies)?;
+
+    let clean = !show_type_report
+        || type_report_is_clean(
+            &config,
+            config_dir,
+            &exports,
+            &diag_by_export,
+            TypeReportAsk {
+                params,
+                strict,
+                json_output,
+                target,
+            },
+        )?;
+
+    if !json_output {
+        println!();
+        println!(
+            "Verdicts: EFFICIENT > ACCEPTABLE > DEGRADED > UNSAFE — advisory only; the run is never blocked."
+        );
+    }
+
+    Ok(clean)
+}
+
+/// Open each destination of `exports` once, as the run does.
+fn probe_destinations(exports: &[&ExportConfig]) -> Result<()> {
     let mut seen_destinations: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for export in &exports {
+    for export in exports {
         let dest_key = destination_identity(&export.destination);
         if !seen_destinations.insert(dest_key) {
             continue;
@@ -307,99 +340,105 @@ pub fn check(
             )
         })?;
     }
+    Ok(())
+}
 
-    let config_dir = std::path::Path::new(config_path)
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."));
-    refuse_source_decided_exports(&config, &exports, config_dir, params, strategies)?;
+/// What the type report of a check is asked with.
+struct TypeReportAsk<'a> {
+    params: Option<&'a std::collections::BTreeMap<String, String>>,
+    strict: bool,
+    json_output: bool,
+    target: Option<ExportTarget>,
+}
 
+/// Print the type report of `exports`; false when a report could not be built or a target takes a column badly.
+fn type_report_is_clean(
+    config: &Config,
+    config_dir: &std::path::Path,
+    exports: &[&ExportConfig],
+    diag_by_export: &std::collections::HashMap<&str, &ExportDiagnostic>,
+    ask: TypeReportAsk<'_>,
+) -> Result<bool> {
+    let TypeReportAsk {
+        params,
+        strict,
+        json_output,
+        target,
+    } = ask;
     let mut clean = true;
 
-    if show_type_report {
-        let policy = TypePolicy::from_strict(strict);
-        let mut fatal = Vec::new();
+    let policy = TypePolicy::from_strict(strict);
+    let mut fatal = Vec::new();
 
-        let mut tally = TargetFailTally::default();
-        let mut reports_failed = 0usize;
-        for export in &exports {
-            let column_overrides =
-                crate::plan::parse_column_overrides_pub(&export.columns, &export.name)?;
-            refuse_unknown_target(&export.name, export.target.as_deref())?;
-            let eff_target = target.or_else(|| {
-                export
-                    .target
-                    .as_deref()
-                    .and_then(crate::types::target::ExportTarget::parse)
-            });
-            let config_dir = std::path::Path::new(config_path)
-                .parent()
-                .unwrap_or_else(|| std::path::Path::new("."));
-            match type_report::collect_reports(
-                &config,
-                export,
-                &column_overrides,
-                &policy,
-                type_report::ReportContext {
-                    target: eff_target,
-                    config_dir,
-                    params,
-                    on_unresolved: type_report::OnUnresolvedCapture::Degrade,
-                },
-            ) {
-                Ok(reports) => {
-                    tally.add_export(eff_target, &reports);
-                    fatal.extend(fatal_violations(&reports));
-                    for report in &reports {
-                        if json_output {
-                            print_report_json_with_diagnostic(
-                                report,
-                                diag_by_export.get(export.name.as_str()).copied(),
-                            )?;
-                        } else {
-                            type_report::print_table(report, eff_target);
-                        }
+    let mut tally = TargetFailTally::default();
+    let mut reports_failed = 0usize;
+    for export in exports {
+        let column_overrides =
+            crate::plan::parse_column_overrides_pub(&export.columns, &export.name)?;
+        refuse_unknown_target(&export.name, export.target.as_deref())?;
+        let eff_target = target.or_else(|| {
+            export
+                .target
+                .as_deref()
+                .and_then(crate::types::target::ExportTarget::parse)
+        });
+        match type_report::collect_reports(
+            config,
+            export,
+            &column_overrides,
+            &policy,
+            type_report::ReportContext {
+                target: eff_target,
+                config_dir,
+                params,
+                on_unresolved: type_report::OnUnresolvedCapture::Degrade,
+            },
+        ) {
+            Ok(reports) => {
+                tally.add_export(eff_target, &reports);
+                fatal.extend(fatal_violations(&reports));
+                for report in &reports {
+                    if json_output {
+                        print_report_json_with_diagnostic(
+                            report,
+                            diag_by_export.get(export.name.as_str()).copied(),
+                        )?;
+                    } else {
+                        type_report::print_table(report, eff_target);
                     }
                 }
-                Err(e) => {
-                    warn_unbuilt_report(e, &export.name, &diag_by_export, &mut reports_failed)?;
-                    clean = false;
-                }
             }
-        }
-
-        if strict_fails_on_unbuilt_reports(strict, reports_failed) {
-            crate::rivet_bail!(
-                crate::error::codes::CLI_PREFLIGHT_FAILED,
-                "strict mode: the type report failed for {reports_failed} export(s) (see the warnings above)"
-            );
-        }
-        match tally.outcome(strict, json_output) {
-            TypeReportOutcome::Fail => {
-                crate::types::policy::refuse_fatal(&fatal, "rivet check")?;
-                crate::rivet_bail!(
-                    crate::error::codes::TYPE_UNSAFE_MAPPING,
-                    "strict mode: unsafe type mappings found (see report above)"
-                )
-            }
-            TypeReportOutcome::Note => {
+            Err(e) => {
+                warn_unbuilt_report(e, &export.name, diag_by_export, &mut reports_failed)?;
                 clean = false;
-                println!();
-                println!(
-                    "{}",
-                    target_fail_note(tally.columns, tally.label.unwrap_or("target"))
-                );
             }
-            TypeReportOutcome::Clean => {}
         }
     }
 
-    if !json_output {
-        println!();
-        println!(
-            "Verdicts: EFFICIENT > ACCEPTABLE > DEGRADED > UNSAFE — advisory only; the run is never blocked."
+    if strict_fails_on_unbuilt_reports(strict, reports_failed) {
+        crate::rivet_bail!(
+            crate::error::codes::CLI_PREFLIGHT_FAILED,
+            "strict mode: the type report failed for {reports_failed} export(s) (see the warnings above)"
         );
     }
-
+    match tally.outcome(strict, json_output) {
+        TypeReportOutcome::Fail => {
+            crate::types::policy::refuse_fatal(&fatal, "rivet check")?;
+            crate::rivet_bail!(
+                crate::error::codes::TYPE_UNSAFE_MAPPING,
+                "strict mode: unsafe type mappings found (see report above)"
+            )
+        }
+        TypeReportOutcome::Note => {
+            clean = false;
+            println!();
+            println!(
+                "{}",
+                target_fail_note(tally.columns, tally.label.unwrap_or("target"))
+            );
+        }
+        TypeReportOutcome::Clean => {}
+    }
     Ok(clean)
 }
 

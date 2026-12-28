@@ -43,69 +43,8 @@ const COMMON_BLANKET_ALLOW_CEILING: usize = 17; // ratchet-pin: tests-common-bla
 // 0 -> 1 (2026-10-31): first measurement on main ff0a4f2c; pipeline/mod.rs::clamp_line and pipeline/summary.rs::clamp_chars, closes when one calls the other.
 const DUPLICATE_BODY_CEILING: usize = 1; // ratchet-pin: duplicate-fn-bodies (review 2027-02-01)
 
-/// Lines a product function may span before it is ledgered in `LONG_FUNCTIONS`.
-const LONG_FUNCTION_LINES: usize = 150;
-
-/// Product functions over `LONG_FUNCTION_LINES`, as (`file::fn#occurrence`, ceiling). Every row: 2026-11-13, first measurement; closes when the function is split and the row is deleted.
-const LONG_FUNCTIONS: &[(&str, usize)] = &[
-    // ratchet-pin: long-function-line-sum (review 2027-02-01) sum
-    // ratchet-pin: long-function-count (review 2027-02-01) strings
-    // 2026-12-14: sum 6527 and count 32 first measured on main 2e48728, ADR-0042 amendment item 5.
-    ("src/cli/dispatch.rs::dispatch#1", 190),
-    ("src/init/yaml_scaffold.rs::export_block_lines#1", 242),
-    (
-        "crates/rivet-pipeline/src/pipeline/apply_cmd.rs::run_apply_command#1",
-        238,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint#1",
-        248,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/chunked/resume_m8.rs::apply_m8_resume_decisions#1",
-        228,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/chunked/sequential_checkpoint.rs::run_chunked_sequential_checkpoint#1",
-        153,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/cli.rs::show_journal#1",
-        156,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/job.rs::execute_resolved_plan#1",
-        170,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/keyset.rs::run_keyset#1",
-        165,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/keyset.rs::run_keyset_parallel#1",
-        286,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/parallel_children.rs::run_exports_as_child_processes#1",
-        292,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/report.rs::render_markdown#1",
-        169,
-    ),
-    ("crates/rivet-pipeline/src/pipeline/run.rs::run#1", 216),
-    (
-        "crates/rivet-pipeline/src/pipeline/run.rs::run_waves#1",
-        164,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/validate_manifest.rs::verify_unredacted#1",
-        186,
-    ),
-    // 2026-11-17: 257 -> 238, the run-plan and named-check emitters left doctor (see #1041).
-    ("src/preflight/doctor.rs::doctor#1", 223),
-    ("src/preflight/mod.rs::check#1", 180),
-]; // ratchet-pin: end
+/// Lines a product function may span.
+const LONG_FUNCTION_LINES: usize = 100;
 
 /// Every text file under `dir` that may hold a reference, as (repo-relative path, text).
 fn corpus(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
@@ -386,42 +325,13 @@ fn duplicate_function_bodies_in_src_never_grow() {
 }
 
 #[test]
-fn long_functions_in_src_never_grow_and_new_ones_stay_short() {
+fn no_product_function_is_longer_than_the_limit() {
     let files = src_products();
     crate::nonvacuity::require_enumerated(files.len(), 100, "src product files", "src/ moved");
-    let found = long_functions(&files, LONG_FUNCTION_LINES);
-    if std::env::var_os("RIVET_PRINT_LONG_FUNCTIONS").is_some() {
-        for (k, n) in &found {
-            println!("    (\"{k}\", {n}),");
-        }
-    }
-    let ledger: BTreeMap<&str, usize> = LONG_FUNCTIONS.iter().copied().collect();
-    let mut problems = Vec::new();
-    for (key, lines) in &found {
-        match ledger.get(key.as_str()) {
-            None => problems.push(format!(
-                "{key}: {lines} lines, over {LONG_FUNCTION_LINES} and not ledgered: split it"
-            )),
-            Some(cap) if lines > cap => problems.push(format!(
-                "{key}: {lines} lines, ledger ceiling {cap}: split it, do not grow it"
-            )),
-            Some(cap) if lines < cap => problems.push(format!(
-                "{key}: {lines} lines, ledger ceiling {cap}: lower the row to {lines}"
-            )),
-            Some(_) => {}
-        }
-    }
-    for key in ledger.keys() {
-        if !found.iter().any(|(k, _)| k == key) {
-            problems.push(format!(
-                "{key}: no longer over {LONG_FUNCTION_LINES} lines or gone: delete the row"
-            ));
-        }
-    }
     assert_eq!(
-        problems,
-        Vec::<String>::new(),
-        "long-function ledger: split, lower or delete the rows"
+        long_functions(&files, LONG_FUNCTION_LINES),
+        vec![],
+        "product functions over {LONG_FUNCTION_LINES} lines: split them"
     );
 }
 

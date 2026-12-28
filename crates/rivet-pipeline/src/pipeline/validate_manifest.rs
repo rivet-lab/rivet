@@ -270,6 +270,82 @@ impl Failure {
     }
 }
 
+/// A prefix whose last run did not end in success.
+fn run_not_successful(status: &str) -> String {
+    format!(
+        "the manifest records its last run as {status}, not success: this prefix \
+         does not hold a completed export. Re-run the export."
+    )
+}
+
+/// Parts whose format carries no value checksum.
+fn values_not_read(format: &str) -> String {
+    format!(
+        "cell values were not re-read: {format} parts carry no value checksum \
+         (only parquet does); each part's row count was re-counted instead"
+    )
+}
+
+/// The delivered values are not the source's.
+fn source_disagrees(detail: &str) -> String {
+    format!(
+        "the delivered values disagree with the source: {detail}. The source may have \
+         changed since the run; re-run the export, or grade the files alone with \
+         `rivet validate --depth full`"
+    )
+}
+
+/// Parts the store lists no checksum for.
+fn content_unmet(size_only: usize, total: usize) -> String {
+    format!(
+        "verify: content not met — {size_only} of {total} part(s) only \
+         size-verified (no store checksum). GCS and Azure list an MD5 only for a part \
+         uploaded in one request: raise `destination.oneshot_budget_mb` (default 64) \
+         above the size of the parts uploading at once, or lower `max_file_size`, and \
+         run the export again; or set `verify: size`"
+    )
+}
+
+/// A named prefix with no manifest.
+fn manifest_required(prefix: &str) -> String {
+    format!(
+        "no manifest at {prefix}: a manifest was required here (operator \
+         pinned --prefix) but none was found — this prefix was never \
+         written, or the data was relocated. Run the export first, or \
+         drop --prefix to validate the config-resolved destination."
+    )
+}
+
+/// A partition of the source that was never delivered.
+fn partition_absent(prefix: &str, export: &str) -> String {
+    format!(
+        "no manifest at {prefix}: the source holds this partition of `{export}` but the \
+         destination holds none of it — it was never delivered or its directory was \
+         removed. Re-deliver it with `rivet run --export {export}`"
+    )
+}
+
+/// A delivery the state records and the destination lacks.
+fn delivery_absent(prefix: &str, export: &str) -> String {
+    format!(
+        "no manifest at {prefix}: the state records a successful run of `{export}` here and \
+         the destination holds none of it — the delivery was removed or the destination \
+         moved. Restore the prefix from a backup, or deliver it again with `rivet run \
+         --export {export}` (for an incremental or chunked export run `rivet state reset \
+         --export {export}` first, so the run starts over instead of continuing from its \
+         stored progress)"
+    )
+}
+
+/// A marker whose manifest is gone.
+fn manifest_removed(prefix: &str) -> String {
+    format!(
+        "`_SUCCESS` is present at {prefix} and manifest.json is not: the marker is written \
+         only after the manifest, so the manifest was removed and the parts here cannot be \
+         verified. Restore manifest.json, or run the export again to write the prefix anew."
+    )
+}
+
 impl std::fmt::Display for Failure {
     /// One operator-facing line per failure variant.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -300,12 +376,7 @@ impl std::fmt::Display for Failure {
             Failure::CdcPositionViolation { detail } => {
                 write!(f, "cdc __pos continuity violation: {}", detail)
             }
-            Failure::SourceReadbackMismatch { detail } => write!(
-                f,
-                "the delivered values disagree with the source: {detail}. The source may have \
-                 changed since the run; re-run the export, or grade the files alone with \
-                 `rivet validate --depth full`"
-            ),
+            Failure::SourceReadbackMismatch { detail } => f.write_str(&source_disagrees(detail)),
             Failure::SourceReadbackNotAvailable { reason } => write!(
                 f,
                 "the delivery was not read back against the source: {reason}"
@@ -346,56 +417,27 @@ impl std::fmt::Display for Failure {
             Failure::UntrackedObject { key, size_bytes } => {
                 write!(f, "untracked object: {} ({} bytes)", key, size_bytes)
             }
-            Failure::ContentVerificationUnmet { size_only, total } => write!(
-                f,
-                "verify: content not met — {size_only} of {total} part(s) only \
-                 size-verified (no store checksum). GCS and Azure list an MD5 only for a part \
-                 uploaded in one request: raise `destination.oneshot_budget_mb` (default 64) \
-                 above the size of the parts uploading at once, or lower `max_file_size`, and \
-                 run the export again; or set `verify: size`"
-            ),
-            Failure::ManifestRequiredButAbsent { prefix } => write!(
-                f,
-                "no manifest at {prefix}: a manifest was required here (operator \
-                 pinned --prefix) but none was found — this prefix was never \
-                 written, or the data was relocated. Run the export first, or \
-                 drop --prefix to validate the config-resolved destination."
-            ),
-            Failure::PartitionNotDelivered { prefix, export } => write!(
-                f,
-                "no manifest at {prefix}: the source holds this partition of `{export}` but the \
-                 destination holds none of it — it was never delivered or its directory was \
-                 removed. Re-deliver it with `rivet run --export {export}`"
-            ),
-            Failure::RecordedDeliveryAbsent { prefix, export } => write!(
-                f,
-                "no manifest at {prefix}: the state records a successful run of `{export}` here and \
-                 the destination holds none of it — the delivery was removed or the destination \
-                 moved. Restore the prefix from a backup, or deliver it again with `rivet run \
-                 --export {export}` (for an incremental or chunked export run `rivet state reset \
-                 --export {export}` first, so the run starts over instead of continuing from its \
-                 stored progress)"
-            ),
-            Failure::ManifestMissingUnderMarker { prefix } => write!(
-                f,
-                "`_SUCCESS` is present at {prefix} and manifest.json is not: the marker is written \
-                 only after the manifest, so the manifest was removed and the parts here cannot be \
-                 verified. Restore manifest.json, or run the export again to write the prefix anew."
-            ),
-            Failure::RunNotSuccessful { status } => write!(
-                f,
-                "the manifest records its last run as {status}, not success: this prefix \
-                 does not hold a completed export. Re-run the export."
-            ),
+            Failure::ContentVerificationUnmet { size_only, total } => {
+                f.write_str(&content_unmet(*size_only, *total))
+            }
+            Failure::ManifestRequiredButAbsent { prefix } => {
+                f.write_str(&manifest_required(prefix))
+            }
+            Failure::PartitionNotDelivered { prefix, export } => {
+                f.write_str(&partition_absent(prefix, export))
+            }
+            Failure::RecordedDeliveryAbsent { prefix, export } => {
+                f.write_str(&delivery_absent(prefix, export))
+            }
+            Failure::ManifestMissingUnderMarker { prefix } => {
+                f.write_str(&manifest_removed(prefix))
+            }
+            Failure::RunNotSuccessful { status } => f.write_str(&run_not_successful(status)),
             Failure::CellsWrittenAsNull { detail } => write!(
                 f,
                 "zero or partial date cells were written as NULL: {detail}; the columns are labelled \"compatible\", never \"exact\""
             ),
-            Failure::ValueCheckNotAvailable { format } => write!(
-                f,
-                "cell values were not re-read: {format} parts carry no value checksum \
-                 (only parquet does); each part's row count was re-counted instead"
-            ),
+            Failure::ValueCheckNotAvailable { format } => f.write_str(&values_not_read(format)),
             Failure::ChecksumNotRecorded { parts, total } => write!(
                 f,
                 "{parts} of {total} part(s) have no recorded checksum and were not compared with \
@@ -684,63 +726,160 @@ fn status_name(status: crate::manifest::ManifestStatus) -> Result<String> {
     Ok(value.as_str().unwrap_or_default().to_string())
 }
 
+/// The manifest under `manifest_dir` as bytes and as a record, or the verdict on a prefix that holds none to read.
+fn read_manifest(
+    dest: &dyn Destination,
+    manifest_dir: &str,
+    success_key: &str,
+) -> std::result::Result<(Vec<u8>, RunManifest), Box<ManifestVerification>> {
+    let manifest_key = join_key(manifest_dir, MANIFEST_FILENAME);
+    let unread = |detail: String| Box::new(ManifestVerification::unread(detail));
+    let bytes = match dest.head(&manifest_key) {
+        Ok(None) if seeded!("marker-without-manifest-read-as-legacy", true, false) => {
+            return Err(Box::new(ManifestVerification::legacy()));
+        }
+        Ok(None) => return Err(Box::new(without_manifest(dest, manifest_dir, success_key))),
+        Ok(Some(_)) => read_capped(dest, &manifest_key, MANIFEST_MAX_BYTES)
+            .map_err(|e| unread(format!("{e:#}")))?,
+        Err(e) => return Err(unread(format!("manifest head failed: {e:#}"))),
+    };
+    let manifest = serde_json::from_slice(&bytes).map_err(|e| {
+        Box::new(ManifestVerification {
+            manifest_found: true,
+            failures: vec![Failure::ManifestSelfInconsistent {
+                detail: format!("manifest.json parse failed: {e}"),
+            }],
+            ..ManifestVerification::empty()
+        })
+    })?;
+    Ok((bytes, manifest))
+}
+
+/// The verdict on a prefix with no manifest: a legacy run, unless a `_SUCCESS` stands there alone.
+fn without_manifest(
+    dest: &dyn Destination,
+    manifest_dir: &str,
+    success_key: &str,
+) -> ManifestVerification {
+    let mut v = ManifestVerification::legacy();
+    let orphan_marker = match dest.head(success_key) {
+        Ok(None) => None,
+        Ok(Some(_)) => Some(Failure::ManifestMissingUnderMarker {
+            prefix: manifest_dir.to_string(),
+        }),
+        Err(e) => Some(Failure::SuccessMarkerReadError {
+            detail: format!("_SUCCESS head failed: {e:#}"),
+        }),
+    };
+    if let Some(failure) = orphan_marker {
+        v.legacy_run = false;
+        v.failures.push(failure);
+        v.recompute_passed();
+    }
+    v
+}
+
+/// Count one reconciled part as verified, or as failed with its reason.
+fn count_part(
+    check: &crate::pipeline::manifest_reconcile::PartCheck,
+    out: &mut ManifestVerification,
+) {
+    let (part_id, path) = (check.part_id, check.path.clone());
+    let failure = match &check.presence {
+        PartPresence::Present { md5_verified } => {
+            out.parts_verified += 1;
+            if *md5_verified {
+                out.parts_md5_verified += 1;
+            }
+            return;
+        }
+        PartPresence::SizeMismatch { expected, actual } => Failure::PartSizeMismatch {
+            part_id,
+            path,
+            expected: *expected,
+            actual: *actual,
+        },
+        PartPresence::Missing => Failure::PartMissing { part_id, path },
+        PartPresence::ChecksumMismatch { expected, actual } => Failure::PartChecksumMismatch {
+            part_id,
+            path,
+            expected: expected.clone(),
+            actual: actual.clone(),
+        },
+    };
+    out.parts_failed += 1;
+    out.failures.push(failure);
+}
+
+/// What the `_SUCCESS` marker says about the manifest beside it.
+enum Marker {
+    Absent,
+    Consistent,
+    Refused(Failure),
+    /// Nothing more is judged at this prefix.
+    Unreadable(Failure),
+}
+
+/// Judge the `_SUCCESS` marker at `success_key` against the manifest's own bytes.
+fn judge_marker(dest: &dyn Destination, success_key: &str, manifest_bytes: &[u8]) -> Marker {
+    match dest.head(success_key) {
+        Err(e) => {
+            return Marker::Unreadable(Failure::SuccessMarkerReadError {
+                detail: format!("_SUCCESS head failed: {e:#}"),
+            });
+        }
+        Ok(None) => return Marker::Absent,
+        Ok(Some(head)) if head.size_bytes > SUCCESS_MARKER_MAX_BYTES => {
+            return Marker::Unreadable(Failure::SuccessMarkerMalformed {
+                body_preview: format!(
+                    "(oversized: {} bytes exceeds the {SUCCESS_MARKER_MAX_BYTES}-byte _SUCCESS cap; not read)",
+                    head.size_bytes
+                ),
+            });
+        }
+        Ok(Some(_)) => {}
+    }
+    let body = match dest.read(success_key) {
+        Ok(body) => body,
+        Err(e) => {
+            return Marker::Refused(Failure::SuccessMarkerReadError {
+                detail: format!("{e:#}"),
+            });
+        }
+    };
+    let Ok(body_str) = std::str::from_utf8(&body) else {
+        return Marker::Unreadable(Failure::SuccessMarkerMalformed {
+            body_preview: format!("(non-utf8, {} bytes)", body.len()),
+        });
+    };
+    let Some(marker_fp) = parse_success_marker(body_str) else {
+        return Marker::Refused(Failure::SuccessMarkerMalformed {
+            body_preview: preview(body_str),
+        });
+    };
+    let manifest_fp = success_marker_body(manifest_bytes);
+    let manifest_fp = manifest_fp.trim_end_matches('\n');
+    if marker_fp == manifest_fp {
+        return Marker::Consistent;
+    }
+    Marker::Refused(Failure::SuccessMarkerStale {
+        marker_fingerprint: marker_fp.to_string(),
+        manifest_fingerprint: manifest_fp.to_string(),
+    })
+}
+
 /// Run the manifest-aware verification at `manifest_dir` (the destination- relative directory containing `manifest.json` and `_SUCCESS`).
 fn verify_unredacted(
     dest: &dyn Destination,
     manifest_dir: &str,
     depth: ValidateDepth,
 ) -> Result<ManifestVerification> {
-    let manifest_key = join_key(manifest_dir, MANIFEST_FILENAME);
     let success_key = join_key(manifest_dir, SUCCESS_FILENAME);
-
-    let with_depth = |mut v: ManifestVerification| -> ManifestVerification {
-        v.depth_level = depth.label().to_string();
-        v
-    };
-
-    let manifest_bytes = match dest.head(&manifest_key) {
-        Ok(None) if seeded!("marker-without-manifest-read-as-legacy", true, false) => {
-            return Ok(with_depth(ManifestVerification::legacy()));
-        }
-        Ok(None) => {
-            let mut v = ManifestVerification::legacy();
-            let orphan_marker = match dest.head(&success_key) {
-                Ok(None) => None,
-                Ok(Some(_)) => Some(Failure::ManifestMissingUnderMarker {
-                    prefix: manifest_dir.to_string(),
-                }),
-                Err(e) => Some(Failure::SuccessMarkerReadError {
-                    detail: format!("_SUCCESS head failed: {e:#}"),
-                }),
-            };
-            if let Some(failure) = orphan_marker {
-                v.legacy_run = false;
-                v.failures.push(failure);
-                v.recompute_passed();
-            }
-            return Ok(with_depth(v));
-        }
-        Ok(Some(_)) => match read_capped(dest, &manifest_key, MANIFEST_MAX_BYTES) {
-            Ok(b) => b,
-            Err(e) => return Ok(with_depth(ManifestVerification::unread(format!("{e:#}")))),
-        },
-        Err(e) => {
-            return Ok(with_depth(ManifestVerification::unread(format!(
-                "manifest head failed: {e:#}"
-            ))));
-        }
-    };
-
-    let manifest: RunManifest = match serde_json::from_slice(&manifest_bytes) {
-        Ok(m) => m,
-        Err(e) => {
-            return Ok(with_depth(ManifestVerification {
-                manifest_found: true,
-                failures: vec![Failure::ManifestSelfInconsistent {
-                    detail: format!("manifest.json parse failed: {e}"),
-                }],
-                ..ManifestVerification::empty()
-            }));
+    let (manifest_bytes, manifest) = match read_manifest(dest, manifest_dir, &success_key) {
+        Ok(read) => read,
+        Err(mut verdict) => {
+            verdict.depth_level = depth.label().to_string();
+            return Ok(*verdict);
         }
     };
 
@@ -763,113 +902,26 @@ fn verify_unredacted(
     } else {
         None
     };
-    if let Some(rec) = &reconciliation {
-        for check in &rec.per_part {
-            match &check.presence {
-                PartPresence::Present { md5_verified } => {
-                    out.parts_verified += 1;
-                    if *md5_verified {
-                        out.parts_md5_verified += 1;
-                    }
-                }
-                PartPresence::SizeMismatch { expected, actual } => {
-                    out.parts_failed += 1;
-                    out.failures.push(Failure::PartSizeMismatch {
-                        part_id: check.part_id,
-                        path: check.path.clone(),
-                        expected: *expected,
-                        actual: *actual,
-                    });
-                }
-                PartPresence::Missing => {
-                    out.parts_failed += 1;
-                    out.failures.push(Failure::PartMissing {
-                        part_id: check.part_id,
-                        path: check.path.clone(),
-                    });
-                }
-                PartPresence::ChecksumMismatch { expected, actual } => {
-                    out.parts_failed += 1;
-                    out.failures.push(Failure::PartChecksumMismatch {
-                        part_id: check.part_id,
-                        path: check.path.clone(),
-                        expected: expected.clone(),
-                        actual: actual.clone(),
-                    });
-                }
-            }
-        }
+    for check in reconciliation.iter().flat_map(|rec| &rec.per_part) {
+        count_part(check, &mut out);
     }
 
-    let success_head = match dest.head(&success_key) {
-        Ok(h) => h,
-        Err(e) => {
-            out.failures.push(Failure::SuccessMarkerReadError {
-                detail: format!("_SUCCESS head failed: {e:#}"),
-            });
+    match judge_marker(dest, &success_key, &manifest_bytes) {
+        Marker::Absent => {}
+        Marker::Consistent => out.success_marker_consistent = true,
+        Marker::Refused(failure) => out.failures.push(failure),
+        Marker::Unreadable(failure) => {
+            out.failures.push(failure);
             out.recompute_passed();
             return Ok(out);
         }
-    };
-    match success_head {
-        None => {}
-        Some(head) if head.size_bytes > SUCCESS_MARKER_MAX_BYTES => {
-            out.failures.push(Failure::SuccessMarkerMalformed {
-                body_preview: format!(
-                    "(oversized: {} bytes exceeds the {SUCCESS_MARKER_MAX_BYTES}-byte _SUCCESS cap; not read)",
-                    head.size_bytes
-                ),
-            });
-            out.recompute_passed();
-            return Ok(out);
-        }
-        Some(_) => match dest.read(&success_key) {
-            Err(e) => {
-                out.failures.push(Failure::SuccessMarkerReadError {
-                    detail: format!("{e:#}"),
-                });
-            }
-            Ok(body) => {
-                let body_str = match std::str::from_utf8(&body) {
-                    Ok(s) => s,
-                    Err(_) => {
-                        out.failures.push(Failure::SuccessMarkerMalformed {
-                            body_preview: format!("(non-utf8, {} bytes)", body.len()),
-                        });
-                        out.recompute_passed();
-                        return Ok(out);
-                    }
-                };
-                match parse_success_marker(body_str) {
-                    None => {
-                        out.failures.push(Failure::SuccessMarkerMalformed {
-                            body_preview: preview(body_str),
-                        });
-                    }
-                    Some(marker_fp) => {
-                        let manifest_fp = success_marker_body(&manifest_bytes);
-                        let manifest_fp_trimmed = manifest_fp.trim_end_matches('\n');
-                        if marker_fp == manifest_fp_trimmed {
-                            out.success_marker_consistent = true;
-                        } else {
-                            out.failures.push(Failure::SuccessMarkerStale {
-                                marker_fingerprint: marker_fp.to_string(),
-                                manifest_fingerprint: manifest_fp_trimmed.to_string(),
-                            });
-                        }
-                    }
-                }
-            }
-        },
     }
 
-    if let Some(rec) = reconciliation {
-        for obj in rec.untracked {
-            out.failures.push(Failure::UntrackedObject {
-                key: obj.key,
-                size_bytes: obj.size_bytes,
-            });
-        }
+    for obj in reconciliation.into_iter().flat_map(|rec| rec.untracked) {
+        out.failures.push(Failure::UntrackedObject {
+            key: obj.key,
+            size_bytes: obj.size_bytes,
+        });
     }
 
     out.recompute_passed();
