@@ -154,7 +154,7 @@ def verify_perf_reference(led: Ledger) -> None:
     recorded = json.loads(RECORD.read_text())["engines"]
     scenario = perf_matrix.SCENARIO
     for stage, engine, url, path in ((s, e, u, p) for s, paths in PATHS.items() for e, u in _cells(led, s) for p in paths):
-        cell = f"{stage}-{path}"
+        cell, label = f"{stage}-{path}", f"perf reference[{engine}/{path}]"
         if reason := _missing(engine, path):
             led.not_applicable(engine, "-", scenario, cell, reason)
             continue
@@ -165,9 +165,9 @@ def verify_perf_reference(led: Ledger) -> None:
             now, worse = {}, [str(e)]
         shown = " ".join(f"{m} {v}/{recorded.get(engine, {}).get(path, {}).get(m, '-')}" for m, v in now.items())
         if worse:
-            led.failed(engine, "-", scenario, cell, f"perf[{engine}/{cell}]: {'; '.join(worse)}", shown)
+            led.failed(engine, "-", scenario, cell, f"{label}: {'; '.join(worse)}", shown)
         else:
-            led.passed(engine, "-", scenario, cell, f"perf[{engine}/{cell}]: this/recorded {shown}", shown)
+            led.passed(engine, "-", scenario, cell, f"{label}: this/recorded {shown}", shown)
 
 
 def main(argv: list[str]) -> int:
