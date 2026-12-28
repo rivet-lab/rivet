@@ -41,6 +41,7 @@ define_fuzz_target! {
     PgTestDecoding => "pg_test_decoding": "PostgreSQL: a line of the `test_decoding` plugin off the replication slot, spilled ones included, is decoded into typed cells or refused, never a panic";
     PgPgoutput => "pg_pgoutput": "PostgreSQL: a message of the `pgoutput` plugin off the replication slot and a binary cell of every type are decoded or refused, never a panic or an allocation of the size the bytes claim (a Truncate that claimed 4294967295 relations aborted the process)";
     OracleMineValue => "oracle_mine_value": "Oracle: the text of a LogMiner MINE_VALUE is decoded into a value of every kind or refused, never a panic (a NUMBER of `1E9223372036854775807` and an offset of `+99999999999999:00` ended the run)";
+    MysqlBinlogTime => "mysql_binlog_time": "MySQL: a TIME value of a binlog row event is decoded or refused by the patched mysql_common fork (blackbeam/rust_mysql_common#200), never a panic";
     MongoResumeToken => "mongo_resume_token": "MongoDB: a resume token read back from the checkpoint is decoded or refused, never a panic (`{\"rt\":{}}` ended the run in the bson deserializer before its shape was checked)";
     SpillFrameDecode => "spill_frame_decode": "MySQL and SQL Server: a frame of the change-stream spill file is decoded or refused, never a panic, a stack overflow on nested arrays or an allocation of the length the frame claims";
     SqlQueryText => "sql_query_text": "every engine: the operator's `query:` text is recognised or declined by the readers of crates/rivet-core/src/sql.rs and wrapped in the SQL of each engine, never a panic (a multi-byte character across byte 6 ended the run with exit 101 through 0.31.0)";
@@ -56,8 +57,4 @@ pub struct Unfuzzed {
 }
 
 /// The parsers known to have no target yet, each a gap of the matrix.
-pub const UNFUZZED: &[Unfuzzed] = &[Unfuzzed {
-    id: "fuzz_mysql_binlog_time",
-    what: "MySQL: a TIME value of a binlog row event is decoded or refused by the patched mysql_common fork (blackbeam/rust_mysql_common#200), never a panic",
-    why: "2026-11-04: no target feeds arbitrary binlog TIME bytes to the fork; closes when the fuzz crate drives its decoder",
-}];
+pub const UNFUZZED: &[Unfuzzed] = &[];

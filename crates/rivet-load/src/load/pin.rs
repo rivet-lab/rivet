@@ -5,6 +5,45 @@ use crate::load;
 use crate::state::StateStore;
 use anyhow::Context as _;
 
+/// Order `(finished_at, run_id)` pairs newest first, equal times by run id.
+fn newest_first_order(a: &(String, String), b: &(String, String)) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    if crate::manifest::census::finished_after(&a.0, &b.0) {
+        Ordering::Less
+    } else if crate::manifest::census::finished_after(&b.0, &a.0) {
+        Ordering::Greater
+    } else {
+        b.1.cmp(&a.1)
+    }
+}
+
+/// Refuse a pin that spells a column otherwise than an older run loaded with it.
+fn refuse_respelled_columns(
+    plan: &load::plan::LoadPlan,
+    s: &StateStore,
+    op: &str,
+    (run_id, spec): (&str, &crate::state::LoadSpec),
+    newest_first: &[(String, String)],
+    loaded: &std::collections::HashSet<String>,
+) -> Result<()> {
+    let pinned_names: Vec<&str> = spec.columns.iter().map(|c| c.name.as_str()).collect();
+    let mut respelled: Vec<(String, String, String)> = Vec::new();
+    for older in runs_loaded_with_the_pin(op, plan.mode, newest_first, run_id, loaded) {
+        if let Ok(Some(o)) = s.load_spec_of_run_with_init_key(
+            &plan.export_name,
+            plan.unit.as_deref(),
+            &plan.source_key,
+            older,
+        ) {
+            let names: Vec<&str> = o.columns.iter().map(|c| c.name.as_str()).collect();
+            for (was, now) in load::plan::lookalike_spelling_changes(&pinned_names, &names) {
+                respelled.push((older.to_string(), was, now));
+            }
+        }
+    }
+    respelled_stop(&plan.table, run_id, &respelled)
+}
+
 /// `plan` retyped from the spec of the NEWEST loadable run under its own prefix.
 pub fn pin_plan_to_its_run(
     plan: &load::plan::LoadPlan,
@@ -43,16 +82,7 @@ pub fn pin_plan_to_its_run(
     if newest_first.is_empty() {
         return unpinned("no run left to load under its prefix");
     }
-    newest_first.sort_by(|a, b| {
-        use std::cmp::Ordering;
-        if crate::manifest::census::finished_after(&a.0, &b.0) {
-            Ordering::Less
-        } else if crate::manifest::census::finished_after(&b.0, &a.0) {
-            Ordering::Greater
-        } else {
-            b.1.cmp(&a.1)
-        }
-    });
+    newest_first.sort_by(newest_first_order);
     let mut pinned: Option<(String, crate::state::LoadSpec)> = None;
     let mut skipped: Vec<&str> = Vec::new();
     for (_, run_id) in &newest_first {
@@ -87,7 +117,6 @@ pub fn pin_plan_to_its_run(
     if let Some(note) = skipped_runs_note(&plan.table, &run_id, &skipped) {
         eprintln!("{note}");
     }
-    let pinned_names: Vec<&str> = spec.columns.iter().map(|c| c.name.as_str()).collect();
     let loaded = match s.loaded_source_run_ids(
         &plan
             .targets
@@ -102,21 +131,7 @@ pub fn pin_plan_to_its_run(
             ));
         }
     };
-    let mut respelled: Vec<(String, String, String)> = Vec::new();
-    for older in runs_loaded_with_the_pin(op, plan.mode, &newest_first, &run_id, &loaded) {
-        if let Ok(Some(o)) = s.load_spec_of_run_with_init_key(
-            &plan.export_name,
-            plan.unit.as_deref(),
-            &plan.source_key,
-            older,
-        ) {
-            let names: Vec<&str> = o.columns.iter().map(|c| c.name.as_str()).collect();
-            for (was, now) in load::plan::lookalike_spelling_changes(&pinned_names, &names) {
-                respelled.push((older.to_string(), was, now));
-            }
-        }
-    }
-    respelled_stop(&plan.table, &run_id, &respelled)?;
+    refuse_respelled_columns(plan, s, op, (&run_id, &spec), &newest_first, &loaded)?;
     let Some(target) = crate::types::target::ExportTarget::parse(plan.load.target.name()) else {
         return unpinned("unknown load target");
     };

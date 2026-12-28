@@ -65,6 +65,63 @@ impl From<crate::mssql::MssqlCdcProbe> for MssqlHealth {
     }
 }
 
+/// Whether the stored LSN is still inside what the capture instance retains.
+fn checkpoint_check(export: &str, min: &str, ckpt_lsn: Option<Option<String>>) -> DoctorCheck {
+    let named = |ok, detail: String, hint: Option<String>| {
+        let name = format!("CDC checkpoint (export '{export}')");
+        DoctorCheck::new(name, ok, Some(detail), hint)
+    };
+    match ckpt_lsn {
+        None => named(
+            false,
+            "no `cdc.checkpoint` configured — every run re-reads the full retained change window \
+             (duplicates on every cycle, no resume)"
+                .into(),
+            Some("set cdc.checkpoint to a persistent path".into()),
+        ),
+        Some(None) => named(
+            true,
+            "no checkpoint yet — the first run starts at the retained minimum".into(),
+            None,
+        ),
+        Some(Some(ckpt)) if norm_lsn(&ckpt) < norm_lsn(min) => named(
+            false,
+            format!(
+                "checkpoint LSN {ckpt} is below the retained minimum {min} — the cleanup job \
+                 removed changes past it; the next run fails loudly"
+            ),
+            Some(crate::source::cdc::checkpoint_identity::RECOVER.into()),
+        ),
+        Some(Some(ckpt)) => named(true, format!("LSN {ckpt} within retention"), None),
+    }
+}
+
+/// Whether the SQL Server Agent, which runs the capture job, is up.
+fn agent_check(running: Option<bool>) -> DoctorCheck {
+    match running {
+        Some(true) => DoctorCheck::new("CDC Agent (SQL Server Agent)".into(), true, None, None),
+        Some(false) => DoctorCheck::new(
+            "CDC Agent (SQL Server Agent)".into(),
+            false,
+            Some(
+                "the Agent service is not running — change tables are frozen and the \
+                 transaction log cannot truncate"
+                    .into(),
+            ),
+            Some("start the SQL Server Agent service (the capture job lives there)".into()),
+        ),
+        None => DoctorCheck::new(
+            "CDC Agent (SQL Server Agent)".into(),
+            true,
+            Some(
+                "could not verify (needs VIEW SERVER STATE) — watch for a non-advancing max LSN"
+                    .into(),
+            ),
+            None,
+        ),
+    }
+}
+
 fn mssql_verdicts(
     export: &str,
     ci: Option<&str>,
@@ -138,68 +195,10 @@ fn mssql_verdicts(
                 None,
                 None,
             ));
-            match ckpt_lsn {
-                None => out.push(DoctorCheck::new(
-                    format!("CDC checkpoint (export '{export}')"),
-                    false,
-                    Some(
-                        "no `cdc.checkpoint` configured — every run re-reads the full retained \
-                         change window (duplicates on every cycle, no resume)"
-                            .into(),
-                    ),
-                    Some("set cdc.checkpoint to a persistent path".into()),
-                )),
-                Some(None) => out.push(DoctorCheck::new(
-                    format!("CDC checkpoint (export '{export}')"),
-                    true,
-                    Some("no checkpoint yet — the first run starts at the retained minimum".into()),
-                    None,
-                )),
-                Some(Some(ckpt)) => {
-                    if norm_lsn(&ckpt) < norm_lsn(min.as_str()) {
-                        out.push(DoctorCheck::new(
-                            format!("CDC checkpoint (export '{export}')"),
-                            false,
-                            Some(format!(
-                                "checkpoint LSN {ckpt} is below the retained minimum {min} — the \
-                                 cleanup job removed changes past it; the next run fails loudly"
-                            )),
-                            Some(crate::source::cdc::checkpoint_identity::RECOVER.into()),
-                        ));
-                    } else {
-                        out.push(DoctorCheck::new(
-                            format!("CDC checkpoint (export '{export}')"),
-                            true,
-                            Some(format!("LSN {ckpt} within retention")),
-                            None,
-                        ));
-                    }
-                }
-            }
+            out.push(checkpoint_check(export, min, ckpt_lsn));
         }
     }
-    out.push(match health.agent_running {
-        Some(true) => DoctorCheck::new("CDC Agent (SQL Server Agent)".into(), true, None, None),
-        Some(false) => DoctorCheck::new(
-            "CDC Agent (SQL Server Agent)".into(),
-            false,
-            Some(
-                "the Agent service is not running — change tables are frozen and the \
-                 transaction log cannot truncate"
-                    .into(),
-            ),
-            Some("start the SQL Server Agent service (the capture job lives there)".into()),
-        ),
-        None => DoctorCheck::new(
-            "CDC Agent (SQL Server Agent)".into(),
-            true,
-            Some(
-                "could not verify (needs VIEW SERVER STATE) — watch for a non-advancing max LSN"
-                    .into(),
-            ),
-            None,
-        ),
-    });
+    out.push(agent_check(health.agent_running));
     out
 }
 

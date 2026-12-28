@@ -22,6 +22,7 @@
 
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_init_refusals;
 
 /// Sorted `id`s of every part directly under `dir` — an INDEPENDENT read of the
 /// parquet, never rivet's own manifest.
@@ -1641,36 +1642,55 @@ fn two_existing_configs_on_one_checkpoint_the_first_claims_it(
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn init_over_a_taken_cdc_checkpoint_is_refused_twice_and_another_name_runs_mysql() {
+    const TAKEN: Refused<'_> = Refused::by_code("RIVET_INIT_CDC_NAME_TAKEN", 5);
     let _mysql_cdc = needs::<MysqlCdc>();
     let (src, _guard, extra) = two_configs_mysql();
     (src.apply)(&[Op::Ins(1), Op::Ins(2)]);
-    let dir = tempfile::tempdir().expect("config dir");
-    let db = [("DATABASE_URL", src.url.as_str())];
-    let init = |file: &str| {
-        let mut args: Vec<&str> = vec!["init", "--source", &src.url, "--mode", "cdc"];
+    let rig = Rig::mysql_batch(&src.init_args[1]).source_url(&src.url);
+    let mut rig = live_init_refusals::at_home(rig);
+    let config = rig.config_path().with_file_name("a.yaml");
+    let init = |file: &'static str| {
+        let mut args = vec!["init", "--source", &src.url, "--mode", "cdc", "-o", file];
         args.extend(src.init_args.iter().map(String::as_str));
         args.extend(extra);
-        args.extend(["--output", file]);
-        run_rivet_in_dir(dir.path(), &args, &[])
+        args
     };
-    assert!(init("a.yaml").status.success());
-    rivet_ok_in(dir.path(), &["run", "-c", "a.yaml"], &db);
-    std::fs::rename(dir.path().join("a.yaml"), dir.path().join("a-old.yaml")).unwrap();
-    for attempt in 1..=2 {
-        let out = init("a.yaml");
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(5), "attempt {attempt}:\n{said}");
-        assert!(
-            said.contains("[RIVET_INIT_CDC_NAME_TAKEN]") && said.contains("a-old.yaml"),
-            "attempt {attempt} names the checkpoint's config:\n{said}"
-        );
-        assert!(!dir.path().join("a.yaml").exists(), "nothing was written");
-    }
-    assert!(init("c.yaml").status.success(), "another -o name");
-    (src.apply)(&[Op::Ins(3)]);
-    rivet_ok_in(dir.path(), &["run", "-c", "c.yaml"], &db);
-    let c = std::fs::read_to_string(dir.path().join("c.yaml")).unwrap();
-    let place = scaffolded_path(dir.path(), &c);
+    let db = [("DATABASE_URL", src.url.as_str())];
+    live_init_refusals::init_ok(&rig, &init("a.yaml"));
+    let first = rig.cli_env(&["run", "--config", "a.yaml"], &db);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let old = config.with_file_name("a-old.yaml");
+    std::fs::rename(&config, &old).unwrap();
+    let said = rig.refuses_twice_and_walks_out(
+        &init("a.yaml"),
+        &db,
+        TAKEN,
+        vec![
+            Remedy::wrong("deletes the old config", Then::Refuses(TAKEN), |_| {
+                assert!(!config.exists(), "a refused init wrote a config");
+                std::fs::remove_file(&old).unwrap();
+            }),
+            live_init_refusals::scaffolded(
+                "Write the config under another `-o` name",
+                "c.yaml",
+                |r| {
+                    live_init_refusals::init_ok(r, &init("c.yaml"));
+                    (src.apply)(&[Op::Ins(3)]);
+                },
+            ),
+        ],
+    );
+    assert!(
+        said.contains("a-old.yaml"),
+        "names the checkpoint's config: {}",
+        &*said
+    );
+    let c = std::fs::read_to_string(config.with_file_name("c.yaml")).unwrap();
+    let place = scaffolded_path(config.parent().unwrap(), &c);
     let dirs: std::collections::BTreeSet<std::path::PathBuf> = files_under(&place)
         .into_iter()
         .filter(|f| f.extension().is_some_and(|x| x == "parquet"))

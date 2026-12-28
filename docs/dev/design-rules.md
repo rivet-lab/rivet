@@ -14,7 +14,7 @@ The full text of the rules docs/dev/rules.md lists by id (design rule N is DN, R
 8. Make invalid states unrepresentable: an enum instead of bool + Option; a newtype for domain values (identifiers, cursor values, secrets as `Secret`).
 9. Parse at the boundary: config and source text become typed values where they are read; raw strings do not travel.
 10. No hand-synced list: derive it from one source (enum iteration, registry). A drift guard only where that is impossible, which is the owner's call (22); never for a test matrix (18) or a guard's own inputs (24).
-11. A function does one thing; the function-length ledger only shrinks.
+11. A function does one thing and stays under the length limit of `tests/offline/sprawl_ratchets.rs`; no exceptions.
 12. An ADR-0042 refactor step is done only when it deletes a hand list and a test-matrix axis is read from a type with a compiler-checked `ALL` (engine, runner, crash point, capability). Proof in the PR: an offline test counts the generated cells against the product of the axes minus the cells the capability seam refuses, and a new variant without a test body fails to compile or goes RED.
 13. A review finding of duplication or a per-engine copy names the matrix axis it breaks and how the fix makes that axis derived. No axis, not accepted.
 14. Persisted formats are versioned; a migration keeps a way back. A new seam, or a change against an ADR, amends the ADR in the same PR.

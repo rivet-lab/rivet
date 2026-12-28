@@ -21,6 +21,45 @@ use crate::plan::ResolvedRunPlan;
 use crate::source::{self, Source};
 use crate::state::StateStore;
 
+/// Say why the export is read again, then wait as long as its last error asks.
+fn wait_before_retry(
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+    attempt: u32,
+    last_err: Option<&anyhow::Error>,
+) {
+    let class = last_err
+        .map(classify_error)
+        .unwrap_or(RetryClass::Permanent);
+    if class.needs_reconnect() {
+        summary.reconnects += 1;
+    }
+    let backoff = retry::retry_backoff_ms(retry::RETRY_BACKOFF_MS, attempt, class.extra_delay_ms());
+    log::warn!(
+        "export '{}': retry {}/{} in {}ms{}({})",
+        plan.export_name,
+        attempt,
+        plan.tuning.max_retries,
+        backoff,
+        if class.needs_reconnect() {
+            " [reconnecting] "
+        } else {
+            " "
+        },
+        last_err
+            .map(crate::redact::redact_error)
+            .unwrap_or_default(),
+    );
+    summary.journal.record(RunEvent::RetryAttempted {
+        attempt,
+        reason: last_err
+            .map(crate::redact::redact_error)
+            .unwrap_or_default(),
+        backoff_ms: backoff,
+    });
+    std::thread::sleep(Duration::from_millis(backoff));
+}
+
 pub(crate) fn run_with_reconnect(
     sessions: &RunSessions,
     state: &StateStore,
@@ -39,40 +78,7 @@ pub(crate) fn run_with_reconnect(
         if attempt > 0 {
             reset_for_retry(summary, &before_first_attempt);
             summary.retries = attempt;
-            let class = last_err
-                .as_ref()
-                .map(classify_error)
-                .unwrap_or(RetryClass::Permanent);
-            if class.needs_reconnect() {
-                summary.reconnects += 1;
-            }
-            let backoff =
-                retry::retry_backoff_ms(retry::RETRY_BACKOFF_MS, attempt, class.extra_delay_ms());
-            log::warn!(
-                "export '{}': retry {}/{} in {}ms{}({})",
-                plan.export_name,
-                attempt,
-                plan.tuning.max_retries,
-                backoff,
-                if class.needs_reconnect() {
-                    " [reconnecting] "
-                } else {
-                    " "
-                },
-                last_err
-                    .as_ref()
-                    .map(crate::redact::redact_error)
-                    .unwrap_or_default(),
-            );
-            summary.journal.record(RunEvent::RetryAttempted {
-                attempt,
-                reason: last_err
-                    .as_ref()
-                    .map(crate::redact::redact_error)
-                    .unwrap_or_default(),
-                backoff_ms: backoff,
-            });
-            std::thread::sleep(Duration::from_millis(backoff));
+            wait_before_retry(plan, summary, attempt, last_err.as_ref());
         }
 
         let opened = match attempt {

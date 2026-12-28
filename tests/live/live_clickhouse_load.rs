@@ -5600,6 +5600,57 @@ fn mixed_id_snapshot_is_refused_before_any_write(pk_clause: &str) {
     assert_eq!(clickhouse_rows_held(&db), "0", "nothing reached the view");
 }
 
+/// A keyed stream over a collection of two `_id` types is refused, also from a fresh checkpoint; `mode: full` delivers it, and with one type and a fresh snapshot the view serves the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_of_two_id_types_is_refused_and_walked_out() {
+    use mongodb::bson::Bson;
+    require_mongo_cdc_into_clickhouse();
+    for full in [false, true] {
+        let mdb = unique_name("chmcdc_idwalk");
+        let m = MongoTest::connect(mongo_rs_port(), &mdb);
+        m.drop_collection("t");
+        m.append_one("t", 1i32, "int-1");
+        m.append_one("t", 2i32, "int-2");
+        m.append_one("t", "1", "str-1");
+        let db = Db::new("rivet_chtest");
+        let mut rig =
+            mongo_cdc_into_clickhouse_keyed(&mdb, &db, PK_DEFAULT).cdc("initial: snapshot");
+        rig.refuses_twice_and_walks_out(
+            &["run"],
+            &[],
+            MIXED_IDS,
+            vec![
+                Remedy::wrong("deletes the checkpoint alone", Then::Refuses(MIXED_IDS), |r| {
+                    let _ = std::fs::remove_file(r.checkpoint());
+                }),
+                Remedy::new(
+                    match full {
+                        true => "Load the collection with `mode: full`",
+                        false => "make its `_id` values one BSON type, drop the change-log table, delete the CDC checkpoint and re-run for a fresh snapshot",
+                    },
+                    Then::DeliversTheSource,
+                    |r| {
+                        assert_eq!(clickhouse_rows_held(&db), "0", "nothing reached the view");
+                        if full {
+                            return r.rebuilt(Rig::into_full_batch);
+                        }
+                        m.delete_bson_id("t", Bson::String("1".to_string()));
+                        m.append_one("t", 3i32, "str-1");
+                        clickhouse_drop(&format!("{}.t__changes", db.0));
+                        let _ = std::fs::remove_file(r.checkpoint());
+                    },
+                )
+                .in_place(),
+            ],
+        );
+        if !full {
+            load(&rig);
+            assert_eq!(clickhouse_live_values(&db), m.string_values("t", "v"));
+        }
+    }
+}
+
 /// A keyed stream refuses the event that would add a second `_id` type, keeps what it delivered before, and refuses again on the next run.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -5633,7 +5684,7 @@ fn mixed_id_stream_refuses_a_second_type(pk_clause: &str) {
     load(&rig);
     assert_eq!(clickhouse_live_values(&db), m.string_values("t", "v"));
 
-    m.insert_many("t", vec![doc! { "_id": "9", "v": "str-9" }]);
+    m.append_one("t", "9", "str-9");
     m.delete_bson_id("t", Bson::String("9".to_string()));
     assert_refused(&rig.run(), MIXED_IDS);
     assert_refused(&rig.run(), MIXED_IDS);
@@ -5657,23 +5708,22 @@ fn a_default_pk_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resum
 
 /// The body of the cell above for a `load:` block spelling its `pk` as `pk_clause`.
 fn mixed_id_checkpoint_records_types(pk_clause: &str) {
-    use mongodb::bson::doc;
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_idckpt");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
     m.create_empty_collection("t");
-    m.insert_many("t", vec![doc! { "_id": 1i32, "v": "int-1" }]);
+    m.append_one("t", 1i32, "int-1");
     let db = Db::new("rivet_chtest");
     let rig = mongo_cdc_into_clickhouse_keyed(&mdb, &db, pk_clause).cdc("initial: snapshot");
     rig.run_ok();
-    m.insert_many("t", vec![doc! { "_id": 2i32, "v": "int-2" }]);
+    m.append_one("t", 2i32, "int-2");
     rig.run_ok();
     edit_checkpoint(&rig, |v| {
         assert_eq!(v["idt"], serde_json::json!({ "t": [0] }), "{v}");
         v.as_object_mut().expect("object").remove("idt");
     });
 
-    m.insert_many("t", vec![doc! { "_id": 3i32, "v": "int-3" }]);
+    m.append_one("t", 3i32, "int-3");
     rig.run_ok();
     load(&rig);
     assert_eq!(clickhouse_live_values(&db), m.string_values("t", "v"));

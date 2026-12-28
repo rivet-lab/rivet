@@ -1835,6 +1835,221 @@ fn refused_before_reading(
         .and(answered)
 }
 
+/// The outcome of a run refused before it began.
+fn refused_to_start(plan: &ResolvedRunPlan, e: anyhow::Error) -> (Result<()>, RunSummary) {
+    let summary = synthetic_failed_summary(&plan.export_name, &e);
+    (Err(e), summary)
+}
+
+/// The clock and the memory sampler around one run.
+struct RunMeter {
+    start: std::time::Instant,
+    rss_before: usize,
+    sampler: crate::resource::RssPeakSampler,
+}
+
+impl RunMeter {
+    /// Start measuring.
+    fn running() -> Self {
+        let start = std::time::Instant::now();
+        let rss_before = crate::resource::get_rss_mb();
+        Self {
+            start,
+            rss_before,
+            sampler: crate::resource::RssPeakSampler::start(rss_before, 100),
+        }
+    }
+
+    /// Write what the run read, how long it took and its peak memory onto `summary`.
+    fn record_on(self, plan: &ResolvedRunPlan, summary: &mut RunSummary) {
+        let rss_peak = self.sampler.stop();
+        let rss_after = crate::resource::get_rss_mb();
+        summary.bytes_read = plan.bytes_read.load(std::sync::atomic::Ordering::Relaxed);
+        summary.nulled_cells = plan.nulled_cells.snapshot();
+        warn_nulled_cells(plan.source.source_type, &summary.nulled_cells);
+        summary.duration_ms = i64::try_from(self.start.elapsed().as_millis()).unwrap_or(i64::MAX);
+        summary.peak_rss_mb = peak_rss_mb(rss_peak, rss_after, self.rss_before);
+    }
+}
+
+/// What the manifest write left behind, and the run's result after it.
+struct Published {
+    finalized: finalize::Finalized,
+    result: Result<()>,
+    data_complete: bool,
+}
+
+impl Published {
+    /// A run that wrote no manifest.
+    fn nothing(result: Result<()>, data_complete: bool) -> Self {
+        Self {
+            finalized: finalize::Finalized::nothing_written(),
+            result,
+            data_complete,
+        }
+    }
+}
+
+/// Write the run's manifest while it still holds its lease; without one nothing is written, and a lease lost here fails the run.
+fn publish_manifest(
+    lease: Option<&crate::state::LoadLease<'_>>,
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+    (family, kind): (&str, &str),
+    (result, data_complete): (Result<()>, bool),
+) -> Published {
+    let Some(lease) = lease else {
+        return Published::nothing(result, data_complete);
+    };
+    match publish_under_lease(lease, state, plan, &summary.run_id, || {
+        finalize_manifest(plan, family, state, summary, kind)
+    }) {
+        Ok(finalized) => Published {
+            finalized,
+            result,
+            data_complete,
+        },
+        Err(lost) => {
+            if result.is_ok() {
+                mark_failed(summary, kind, &lost);
+            }
+            Published::nothing(result.and(Err(lost)), false)
+        }
+    }
+}
+
+/// Warn that the run's metrics row was not stored.
+fn warn_unrecorded_metrics(recorded: Result<()>, summary: &RunSummary, kind: &str) {
+    if let Err(e) = recorded {
+        log::warn!(
+            "{} '{}': metrics write failed (run outcome not stored): {:#}",
+            kind,
+            summary.export_name,
+            e
+        );
+    }
+}
+
+/// [`validate_run_gate`] as the run's exit reads it.
+fn validation_gate(summary: &RunSummary) -> Result<()> {
+    seeded!(
+        "failed-validation-exits-zero",
+        {
+            crate::error::best_effort("the seeded validation", validate_run_gate(summary));
+            Ok(())
+        },
+        validate_run_gate(summary)
+    )
+}
+
+/// `plan` bound to what its source finds now; the error is a plan that still names a partition token, or a listing that failed.
+fn admitted_and_bound(
+    plan: &ResolvedRunPlan,
+    meta: &mut MetaConn<'_>,
+    config_path: &str,
+) -> Result<incarnation::Bound> {
+    match unexpanded_partition_error(plan)
+        .filter(|_| seeded!("apply-skips-partition-expansion", false, true))
+    {
+        Some(e) => Err(e),
+        None => incarnation::bound_for_the_run(plan, meta, config_path),
+    }
+}
+
+/// Warn that the run's event journal was not stored.
+fn warn_unstored_journal(stored: Result<()>, summary: &RunSummary, kind: &str) {
+    if let Err(e) = stored {
+        log::warn!(
+            "{} '{}': journal persist failed (run history not stored): {:#}",
+            kind,
+            summary.export_name,
+            e
+        );
+    }
+}
+
+/// A run whose manifest is written and whose journal is closed.
+struct EndedRun<'r> {
+    state: &'r StateStore,
+    plan: &'r ResolvedRunPlan,
+    progress: &'r ProgressClaim<'r>,
+    config_path: &'r str,
+    kind: &'static str,
+    notifications: Option<&'r crate::config::NotificationsConfig>,
+}
+
+impl EndedRun<'_> {
+    /// Record what the run left and grade it: the run's own error first, then the gates.
+    fn settle(
+        &self,
+        summary: &mut RunSummary,
+        outcome: &RunOutcome<'_>,
+        (reconcile_gate, result): (Result<()>, Result<()>),
+    ) -> Result<()> {
+        let (cursor_gate, anchor_gate) = self.record_outcome(summary, outcome);
+        let gates = [
+            validation_gate(summary),
+            reconcile_gate,
+            cursor_gate,
+            anchor_gate,
+        ];
+        let settled = resolve_final_result(outcome.failed, result, outcome.delivery, gates);
+        commit_baselines_of_a_clean_run(self.state, summary, &settled);
+        settled
+    }
+
+    /// Advance the stored progress, store the metrics, write the report and notify; the errors are a cursor that could not be stored and a resume point that could not be cleared.
+    fn record_outcome(
+        &self,
+        summary: &mut RunSummary,
+        outcome: &RunOutcome<'_>,
+    ) -> (Result<()>, Result<()>) {
+        let (delivery, kind) = (outcome.delivery, self.kind);
+        let late_gap: Option<&str> =
+            seeded!("journal-manifest-gap", delivery.not_delivered(), None);
+        if let Some(why) = late_gap {
+            fail_for_manifest_gap(summary, why);
+        }
+        let cursor_gate = settle_incremental_cursor(self.state, self.plan, summary, delivery, kind);
+        let anchor_gate = settle_anchor(
+            self.state,
+            self.progress,
+            self.plan,
+            &summary.run_id,
+            outcome,
+        );
+        warn_unrecorded_metrics(
+            record_metrics(self.state, summary, self.plan),
+            summary,
+            kind,
+        );
+        report_an_unmarked_delivery_failed(summary, delivery.marker_missing().is_some());
+        finalize_run_report(self.config_path, summary, kind);
+        crate::notify::maybe_send(self.notifications, summary);
+        (cursor_gate, anchor_gate)
+    }
+}
+
+/// Run the plan's runner once `gate` lets it, under the run's lease; the result, and whether the lease was lost.
+fn read_the_source(
+    gate: Result<()>,
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    (progress, lease): (&AdmittedProgress<'_>, &crate::state::LoadLease<'_>),
+    summary: &mut RunSummary,
+    source: (&str, chunked::ChunkSource),
+    meta: &mut MetaConn<'_>,
+) -> (Result<()>, bool) {
+    let result = gate.and_then(|()| run_batch_runner(state, progress, plan, summary, source, meta));
+    let settled = settle_run_lease(result, lease, state, plan, &summary.run_id);
+    let lease_lost = settled.lost();
+    let result = settled.into_result().and_then(|()| {
+        refuse_an_empty_read_of_a_refilled_source(state, plan, progress, summary, meta)
+    });
+    (result, lease_lost)
+}
+
 /// THE post-plan execution script, written once.
 fn execute_resolved_plan(
     plan: &ResolvedRunPlan,
@@ -1842,37 +2057,22 @@ fn execute_resolved_plan(
     tail: TailPolicy<'_>,
     mut meta: MetaConn<'_>,
 ) -> (Result<()>, RunSummary) {
-    if let Some(e) = unexpanded_partition_error(plan)
-        .filter(|_| seeded!("apply-skips-partition-expansion", false, true))
-    {
-        let summary = synthetic_failed_summary(&plan.export_name, &e);
-        return (Err(e), summary);
-    }
-    let bound = match incarnation::bound_for_the_run(plan, &mut meta, tail.config_path) {
+    let bound = match admitted_and_bound(plan, &mut meta, tail.config_path) {
         Ok(bound) => bound,
-        Err(e) => {
-            let summary = synthetic_failed_summary(&plan.export_name, &e);
-            return (Err(e), summary);
-        }
+        Err(e) => return refused_to_start(plan, e),
     };
     let plan = bound.plan.as_ref().unwrap_or(plan);
     let (progress, run_lease, recovered) = match claim_export_run(state, plan, &tail) {
         Ok(claim) => claim,
-        Err(e) => {
-            let summary = synthetic_failed_summary(&plan.export_name, &e);
-            return (Err(e), summary);
-        }
+        Err(e) => return refused_to_start(plan, e),
     };
     let plan = recovered.as_ref().unwrap_or(plan);
-    let start = std::time::Instant::now();
-    let rss_before = crate::resource::get_rss_mb();
-    let rss_sampler = crate::resource::RssPeakSampler::start(rss_before, 100);
+    let meter = RunMeter::running();
     let mut summary = RunSummary::new(plan);
     summary.apply_context = tail.apply_context;
     if let Err(e) = begin_claimed_run(state, plan, tail.family, &summary.run_id, &progress) {
-        rss_sampler.stop();
-        let summary = synthetic_failed_summary(&plan.export_name, &e);
-        return (Err(e), summary);
+        meter.sampler.stop();
+        return refused_to_start(plan, e);
     }
     let ledger_run_id = summary.run_id.clone();
     let cause = capture_open_forensics(plan, state, &mut summary, tail.record_load_spec, &mut meta);
@@ -1883,22 +2083,10 @@ fn execute_resolved_plan(
     journal_plan_warnings(&mut summary, &run.plan_warnings);
 
     let gate = refused_before_reading(plan, state, &mut summary, run.strict, cause, bound.asked);
-    let result = match gate {
-        Err(e) => Err(e),
-        Ok(()) => run_batch_runner(
-            state,
-            &progress,
-            plan,
-            &mut summary,
-            (tail.runner_config_path, tail.chunk_source),
-            &mut meta,
-        ),
-    };
-    let settled = settle_run_lease(result, &run_lease, state, plan, &summary.run_id);
-    let lease_lost = settled.lost();
-    let result = settled.into_result().and_then(|()| {
-        refuse_an_empty_read_of_a_refilled_source(state, plan, &progress, &mut summary, &mut meta)
-    });
+    let source = (tail.runner_config_path, tail.chunk_source);
+    let claimed = (&progress, &run_lease);
+    let (result, lease_lost) =
+        read_the_source(gate, state, plan, claimed, &mut summary, source, &mut meta);
     let data_complete = result.is_ok();
     let result = match result {
         Ok(()) => finalize::finalize_export(plan, Some(state), run.split_quality, &mut summary),
@@ -1908,13 +2096,7 @@ fn execute_resolved_plan(
         }
     };
 
-    let rss_peak = rss_sampler.stop();
-    let rss_after = crate::resource::get_rss_mb();
-    summary.bytes_read = plan.bytes_read.load(std::sync::atomic::Ordering::Relaxed);
-    summary.nulled_cells = plan.nulled_cells.snapshot();
-    warn_nulled_cells(plan.source.source_type, &summary.nulled_cells);
-    summary.duration_ms = i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
-    summary.peak_rss_mb = peak_rss_mb(rss_peak, rss_after, rss_before);
+    meter.record_on(plan, &mut summary);
 
     let harm_delta_vec = harm.close_on_meta(&mut meta, state, &mut summary);
     let failed = result.is_err();
@@ -1924,29 +2106,20 @@ fn execute_resolved_plan(
         log::warn!("{line}");
     }
 
-    let reconcile_gate = if should_reconcile(run.allow_reconcile, plan.reconcile, failed) {
-        judge_reconcile(plan, &mut summary, &mut meta, tail.kind)
-    } else {
-        Ok(())
+    let reconcile_gate = match should_reconcile(run.allow_reconcile, plan.reconcile, failed) {
+        true => judge_reconcile(plan, &mut summary, &mut meta, tail.kind),
+        false => Ok(()),
     };
 
-    let published = if lease_lost {
-        Ok(finalize::Finalized::nothing_written())
-    } else {
-        publish_under_lease(&run_lease, state, plan, &summary.run_id, || {
-            finalize_manifest(plan, tail.family, state, &summary, tail.kind)
-        })
-    };
-    let (finalized, result, failed, data_complete) = match published {
-        Ok(finalized) => (finalized, result, failed, data_complete),
-        Err(lost) => {
-            let result = result.and(Err(lost));
-            if let (false, Err(e)) = (failed, &result) {
-                mark_failed(&mut summary, tail.kind, e);
-            }
-            (finalize::Finalized::nothing_written(), result, true, false)
-        }
-    };
+    let published = publish_manifest(
+        (!lease_lost).then_some(&run_lease),
+        state,
+        plan,
+        &mut summary,
+        (tail.family, tail.kind),
+        (result, data_complete),
+    );
+    let finalized = published.finalized;
     if marker_outlived_its_run(finalized.left_alone, &ledger_run_id, &summary.run_id) {
         finalize::retire_running_marker(plan, &ledger_run_id);
     }
@@ -1960,55 +2133,26 @@ fn execute_resolved_plan(
         duration_ms: summary.duration_ms,
     });
 
-    if let Err(e) = state.store_journal(&summary.journal) {
-        log::warn!(
-            "{} '{}': journal persist failed (run history not stored): {:#}",
-            tail.kind,
-            summary.export_name,
-            e
-        );
-    }
+    let journaled = state.store_journal(&summary.journal);
+    warn_unstored_journal(journaled, &summary, tail.kind);
 
     summary.print();
     ledger_finish_owned_runs(state, &plan.export_name, &ledger_run_id, &summary);
-    let late_gap: Option<&str> = seeded!("journal-manifest-gap", delivery.not_delivered(), None);
-    if let Some(why) = late_gap {
-        fail_for_manifest_gap(&mut summary, why);
-    }
-    let cursor_gate = settle_incremental_cursor(state, plan, &summary, &delivery, tail.kind);
     let outcome = RunOutcome {
-        failed,
-        data_complete,
+        failed: published.result.is_err(),
+        data_complete: published.data_complete,
         delivery: &delivery,
     };
-    let anchor_gate = settle_anchor(state, &progress, plan, &summary.run_id, &outcome);
-    if let Err(e) = record_metrics(state, &summary, plan) {
-        log::warn!(
-            "{} '{}': metrics write failed (run outcome not stored): {:#}",
-            tail.kind,
-            summary.export_name,
-            e
-        );
-    }
-    report_an_unmarked_delivery_failed(&mut summary, delivery.marker_missing().is_some());
-    finalize_run_report(tail.config_path, &summary, tail.kind);
-    crate::notify::maybe_send(run.notifications, &summary);
-
-    let gates = [
-        seeded!(
-            "failed-validation-exits-zero",
-            {
-                crate::error::best_effort("the seeded validation", validate_run_gate(&summary));
-                Ok(())
-            },
-            validate_run_gate(&summary)
-        ),
-        reconcile_gate,
-        cursor_gate,
-        anchor_gate,
-    ];
-    let final_result = resolve_final_result(failed, result, &delivery, gates);
-    commit_baselines_of_a_clean_run(state, &mut summary, &final_result);
+    let ended = EndedRun {
+        state,
+        plan,
+        progress: &progress,
+        config_path: tail.config_path,
+        kind: tail.kind,
+        notifications: run.notifications,
+    };
+    let gates = (reconcile_gate, published.result);
+    let final_result = ended.settle(&mut summary, &outcome, gates);
     (meta.handed_back(final_result), summary)
 }
 
@@ -2194,6 +2338,88 @@ fn stop_around_baseline(
     (stopped, summary)
 }
 
+/// Read a change stream: its lease, its baseline legs, then the stream itself.
+fn run_cdc_job(
+    config_path: &str,
+    config: &Config,
+    export: &ExportConfig,
+    state: &StateStore,
+    config_dir: &Path,
+    opts: &RunOptions<'_>,
+    sessions: &RunSessions,
+) -> (Result<()>, RunSummary) {
+    if let Some(msg) =
+        cdc_job::cdc_ignored_run_flags_warning(&export.name, opts.validate, opts.reconcile)
+    {
+        log::warn!("{msg}");
+    }
+    let _run_lease = if seeded!("cdc-run-without-lease", true, false) {
+        None
+    } else {
+        Some(
+            match cdc_run_lease(state, &export.name, &config.source.state_key()) {
+                Ok(lease) => lease,
+                Err(e) => {
+                    let summary = synthetic_failed_summary(&export.name, &e);
+                    return (Err(e), summary);
+                }
+            },
+        )
+    };
+    if let Err(e) = cdc_job::claim_checkpoint(config_path, export) {
+        let summary = synthetic_failed_summary(&export.name, &e);
+        return (Err(e), summary);
+    }
+    let mut meta = opts.engines.create_source(&config.source).ok();
+    let first_run = cdc_release::FirstRun::of(
+        opts.engines,
+        config,
+        export,
+        state,
+        config_path,
+        meta.as_deref_mut(),
+    );
+    let stream = Stream {
+        engines: opts.engines,
+        config,
+        export,
+        config_path,
+    };
+    let asker = Asker::of_run(opts);
+    let admitted = AdmittedStream::of(stream, Some(state), meta.as_deref_mut(), asker)
+        .and_then(|admitted| admitted.begin(state).map(|pending| (admitted, pending)));
+    let (admitted, pending) = match admitted {
+        Ok(admitted) => admitted,
+        Err(e) => return stop_around_baseline(stream, state, first_run, e),
+    };
+    let meta = if pending.is_empty() { meta } else { None };
+    sessions.expect(pending.len());
+    let outcomes = run_snapshot_legs(
+        config_path,
+        config,
+        export,
+        &pending,
+        state,
+        config_dir,
+        opts,
+    );
+    sessions.wait_no_more(pending.len().abs_diff(outcomes.len()));
+    sessions.close_kept();
+    let first_run = first_run.and_then(|first| first.unless_a_leg_wrote_parts(&outcomes));
+    let outcome = cdc_outcome_with_legs(&export.name, outcomes, || {
+        let outcome =
+            cdc_job::run_cdc_export(config_path, config, export, state, opts, &admitted, meta);
+        cdc_job::record_file_anchor(config, export, state, config_path, &outcome.0);
+        admitted.keep(state, &outcome.0);
+        outcome
+    });
+    if let Some(first) = first_run {
+        first.release_after(config, state, &outcome.0);
+    }
+    outcome.1.emit_finished();
+    outcome
+}
+
 pub fn run_export_job_inner(
     config_path: &str,
     config: &Config,
@@ -2205,77 +2431,15 @@ pub fn run_export_job_inner(
     let own = RunSessions::of_run(opts.engines, 0);
     let sessions = opts.sessions.unwrap_or(&own);
     if dispatches_to_cdc_runner(export.mode) {
-        if let Some(msg) =
-            cdc_job::cdc_ignored_run_flags_warning(&export.name, opts.validate, opts.reconcile)
-        {
-            log::warn!("{msg}");
-        }
-        let _run_lease = if seeded!("cdc-run-without-lease", true, false) {
-            None
-        } else {
-            Some(
-                match cdc_run_lease(state, &export.name, &config.source.state_key()) {
-                    Ok(lease) => lease,
-                    Err(e) => {
-                        let summary = synthetic_failed_summary(&export.name, &e);
-                        return (Err(e), summary);
-                    }
-                },
-            )
-        };
-        if let Err(e) = cdc_job::claim_checkpoint(config_path, export) {
-            let summary = synthetic_failed_summary(&export.name, &e);
-            return (Err(e), summary);
-        }
-        let mut meta = opts.engines.create_source(&config.source).ok();
-        let first_run = cdc_release::FirstRun::of(
-            opts.engines,
-            config,
-            export,
-            state,
-            config_path,
-            meta.as_deref_mut(),
-        );
-        let stream = Stream {
-            engines: opts.engines,
-            config,
-            export,
-            config_path,
-        };
-        let asker = Asker::of_run(opts);
-        let admitted = AdmittedStream::of(stream, Some(state), meta.as_deref_mut(), asker)
-            .and_then(|admitted| admitted.begin(state).map(|pending| (admitted, pending)));
-        let (admitted, pending) = match admitted {
-            Ok(admitted) => admitted,
-            Err(e) => return stop_around_baseline(stream, state, first_run, e),
-        };
-        let meta = if pending.is_empty() { meta } else { None };
-        sessions.expect(pending.len());
-        let outcomes = run_snapshot_legs(
+        return run_cdc_job(
             config_path,
             config,
             export,
-            &pending,
             state,
             config_dir,
             opts,
+            sessions,
         );
-        let legs_run = outcomes.len();
-        let first_run = first_run.and_then(|first| first.unless_a_leg_wrote_parts(&outcomes));
-        sessions.wait_no_more(pending.len().abs_diff(legs_run));
-        sessions.close_kept();
-        let outcome = cdc_outcome_with_legs(&export.name, outcomes, || {
-            let outcome =
-                cdc_job::run_cdc_export(config_path, config, export, state, opts, &admitted, meta);
-            cdc_job::record_file_anchor(config, export, state, config_path, &outcome.0);
-            admitted.keep(state, &outcome.0);
-            outcome
-        });
-        if let Some(first) = first_run {
-            first.release_after(config, state, &outcome.0);
-        }
-        outcome.1.emit_finished();
-        return outcome;
     }
     let owned_export;
     let export = if crate::load::plan::resolved_layout(config, export, None).log_is_disposable()

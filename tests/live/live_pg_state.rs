@@ -242,9 +242,9 @@ fn pg_metrics_record_and_query() {
 fn pg_chunk_checkpoint_claim_complete() {
     let Some(s) = pg_store() else { return };
 
+    let export = crate::common::unique_name("pg_orders");
     let run_id = format!("pg_test_run_{}", chrono::Utc::now().timestamp_micros());
-    s.create_chunk_run(&run_id, "pg_orders", "hash_abc", 3)
-        .unwrap();
+    s.create_chunk_run(&run_id, &export, "hash_abc", 3).unwrap();
     s.insert_chunk_tasks(&run_id, &[(0, 100), (101, 200), (201, 300)])
         .unwrap();
 
@@ -275,10 +275,15 @@ fn pg_chunk_checkpoint_claim_complete() {
         .unwrap();
 
     assert_eq!(s.count_chunk_tasks_not_completed(&run_id).unwrap(), 0);
+    assert_eq!(
+        worker.claim_next_chunk_task(&run_id).unwrap(),
+        None,
+        "a completed chunk must not be claimed again"
+    );
     s.finalize_chunk_run_completed(&run_id).unwrap();
 
     // Cleanup
-    s.reset_chunk_checkpoint("pg_orders", "src").unwrap();
+    s.reset_chunk_checkpoint(&export, "src").unwrap();
 }
 
 // ── v13/v14 load layer: the ledger + snapshot-completion on the Postgres arm ──
