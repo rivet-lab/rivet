@@ -8,7 +8,8 @@ use postgres::error::SqlState;
 use postgres::types::Type;
 
 use crate::error::Result;
-use crate::source::postgres::cdc::{OldImage, PgChangeStream, no_old_key_cause};
+use crate::source::postgres::cdc::PgChangeStream;
+use crate::source::postgres::cdc::old_image::{OldImage, no_old_key_cause};
 use crate::source::postgres::pgoutput_stream::SlotRef;
 use crate::source::postgres::table_names::TableNames;
 

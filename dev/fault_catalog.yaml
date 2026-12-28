@@ -59,7 +59,7 @@
 
 - id: pg-cdc-until-current-unbounded
   class: "PG bounded drain ignores its open-time bound -> until_current chases the log under sustained writes"
-  file: crates/rivet-source-pg/src/source/postgres/cdc.rs
+  file: crates/rivet-source-pg/src/source/postgres/cdc/window.rs
   old: |2-
         if bound.is_some_and(|b| commit_lsn > b) {
   new: |2-
