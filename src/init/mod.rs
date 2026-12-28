@@ -3,9 +3,11 @@ mod candidates;
 /// Offline strategy-decision replay harness — test-only (no runtime caller).
 #[cfg(test)]
 mod catalog_replay;
+mod partition;
 mod yaml_scaffold;
 
 use crate::config::capability::EngineCapabilities as _;
+use crate::config::load::{Granularity, LoadTargetKind};
 use crate::scalar::{to_f64, to_i64};
 pub(crate) use artifact::{
     ChunkCandidate, CursorCandidate, CursorCandidateReason, DiscoveryArtifact, TableDiscovery,
@@ -32,8 +34,8 @@ pub(crate) trait TableStrategy {
     /// [`chosen_cursor_column`] RESTRICTED to a timestamp column.
     fn chosen_time_column(&self) -> Option<String>;
 
-    /// Best candidate for the warehouse PARTITION column.
-    fn best_partition_column(&self) -> Option<&str>;
+    /// Best candidate for the warehouse PARTITION column among those `admits` takes.
+    fn best_partition_column(&self, admits: &dyn Fn(&ColumnInfo) -> bool) -> Option<&ColumnInfo>;
 
     /// The cursor column named by the first rule that finds one: updated_at, created_at, any timestamp.
     fn best_cursor_column(&self) -> Option<&str>;
@@ -100,17 +102,18 @@ impl TableStrategy for TableInfo {
             .map(|c| c.column)
     }
 
-    fn best_partition_column(&self) -> Option<&str> {
+    fn best_partition_column(&self, admits: &dyn Fn(&ColumnInfo) -> bool) -> Option<&ColumnInfo> {
         let ts: Vec<&ColumnInfo> = self
             .columns
             .iter()
             .filter(|c| is_timestamp_type(&c.data_type) && !is_tombstone_stamp(&c.name))
+            .filter(|c| admits(c))
             .collect();
         ts.iter()
             .find(|c| is_creation_stamp(&c.name))
             .or_else(|| ts.iter().find(|c| !is_mutation_stamp(&c.name)))
             .or_else(|| ts.first())
-            .map(|c| c.name.as_str())
+            .copied()
     }
 
     fn best_cursor_column(&self) -> Option<&str> {
@@ -421,26 +424,34 @@ pub(crate) struct InitSnowflakeTarget {
 
 impl InitYamlDestination {
     /// The partition granularity init guesses for the named warehouse and its reason; `None` without one.
-    pub(crate) fn partition_guess(&self) -> Option<(&'static str, &'static str)> {
-        if self.clickhouse_url.is_some() {
-            Some((
-                "month",
+    pub(crate) fn partition_guess(&self) -> Option<partition::PartitionGuess> {
+        let (target, granularity, why) = if self.clickhouse_url.is_some() {
+            (
+                LoadTargetKind::Clickhouse,
+                Granularity::Month,
                 "ClickHouse advises month or coarser; one INSERT block may touch at most 100 partitions",
-            ))
+            )
         } else if self.snowflake.is_some() {
-            Some((
-                "day",
+            (
+                LoadTargetKind::Snowflake,
+                Granularity::Day,
                 "Snowflake has no partitions: this is a leading DATE_TRUNC clustering key, which \
                  turns on billed Automatic Clustering; drop it to cluster by the key alone",
-            ))
+            )
         } else if self.bigquery_project.is_some() {
-            Some((
-                "day",
+            (
+                LoadTargetKind::Bigquery,
+                Granularity::Day,
                 "day holds ~4,000 partitions (11 years); use month for a longer history",
-            ))
+            )
         } else {
-            None
-        }
+            return None;
+        };
+        Some(partition::PartitionGuess {
+            target,
+            granularity,
+            why,
+        })
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
@@ -2221,6 +2232,12 @@ mod tests {
         assert_eq!(info.best_cursor_column(), Some("updated_at"));
     }
 
+    /// The name of the column init partitions by when the warehouse takes every type.
+    fn partition_column(info: &TableInfo) -> Option<&str> {
+        info.best_partition_column(&|_| true)
+            .map(|c| c.name.as_str())
+    }
+
     /// The partition key is the date the rows are ABOUT, so it must skip EVERY mutation stamp, not just the two spelled `updated_at`/`modified_at`.
     #[test]
     fn partition_column_skips_a_mutation_stamp_spelled_otherwise() {
@@ -2231,7 +2248,7 @@ mod tests {
                 col("event_date", "date", false),
             ],
         );
-        assert_eq!(info.best_partition_column(), Some("event_date"));
+        assert_eq!(partition_column(&info), Some("event_date"));
     }
 
     /// SQL Server's house convention is PascalCase: `CreatedDate` / `ModifiedDate`.
@@ -2246,7 +2263,7 @@ mod tests {
             ],
         );
         assert_eq!(info.best_cursor_column(), Some("ModifiedDate"));
-        assert_eq!(info.best_partition_column(), Some("CreatedDate"));
+        assert_eq!(partition_column(&info), Some("CreatedDate"));
         assert!(
             crate::init::is_mutation_stamp("LAST_UPDATED")
                 && crate::init::is_creation_stamp("DateCreated")
@@ -2263,7 +2280,7 @@ mod tests {
                 col("created_at", "timestamp", false),
             ],
         );
-        assert_eq!(info.best_partition_column(), Some("created_at"));
+        assert_eq!(partition_column(&info), Some("created_at"));
     }
 
     #[test]
@@ -2781,13 +2798,13 @@ mod tests {
         let only_tombstone = make_table(100, vec![col("email", "text", false), deleted_at.clone()]);
         assert_eq!(only_tombstone.chosen_cursor_column(), None);
         assert_eq!(only_tombstone.best_cursor_column(), None);
-        assert_eq!(only_tombstone.best_partition_column(), None);
+        assert_eq!(partition_column(&only_tombstone), None);
         let with_created = make_table(100, vec![deleted_at, col("created_at", "timestamp", false)]);
         assert_eq!(
             with_created.chosen_cursor_column().as_deref(),
             Some("created_at")
         );
-        assert_eq!(with_created.best_partition_column(), Some("created_at"));
+        assert_eq!(partition_column(&with_created), Some("created_at"));
     }
 
     #[test]

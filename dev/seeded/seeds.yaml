@@ -9015,6 +9015,27 @@ seeds:
       oracle:
         cells: ["lib:a_decimal_override_key_is_exactly_the_column_it_names"]
 
+  - name: init-partition-by-type-name
+    class: "`rivet init` proposes a warehouse partition by the name of the column's catalog type, not by the type the column is delivered as: a SQL Server `DATETIME2` (nanoseconds, INT64 in BigQuery) and an Oracle `TIMESTAMP(9)` (text) get a partition that `rivet load` of the same config refuses with RIVET_CONFIG_LOAD_PARTITION_UNSUPPORTED"
+    history: "found 2026-12-28 by the rehearsal of the release gate (`upgrade[mssql/../bigquery]`); RED on v0.34.0 2026-12-28 (`init_partitions_only_by_what_the_load_takes_{mssql,oracle}`: cannot partition on `made_at` (INT64) and (STRING))"
+    scope: source
+    switch: init-partition-by-type-name
+    engines:
+      postgres:
+        na: "a PostgreSQL timestamp holds microseconds at most, so every stamp init may pick is delivered as a type each warehouse partitions by"
+      mysql:
+        na: "a MySQL DATETIME or TIMESTAMP holds microseconds at most, so every stamp init may pick is delivered as a type each warehouse partitions by"
+      mssql:
+        cells:
+          - init_partitions_only_by_what_the_load_takes_mssql
+          - "lib:a_column_is_proposed_only_where_the_warehouse_partitions_by_it"
+      mongo:
+        na: "a MongoDB collection declares no column types, so init proposes no partition column for it"
+      oracle:
+        cells:
+          - init_partitions_only_by_what_the_load_takes_oracle
+          - "lib:a_column_is_proposed_only_where_the_warehouse_partitions_by_it"
+
   - name: validate-reads-a-lost-delivery-as-never-delivered
     class: "a verifier that reads the absence of its evidence as never delivered: `rivet validate` took a prefix with no manifest and no `_SUCCESS` for a legacy run and exited 0 although the state recorded a successful run of the export at exactly that destination"
     history: "owner decision Q1 2026-11-01; RED on main 2026-11-11 (`a_prefix_of_a_recorded_delivery_that_holds_nothing_exits_3_by_code`: exit 0 over a recorded delivery whose prefix holds nothing)"

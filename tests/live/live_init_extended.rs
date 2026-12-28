@@ -7,8 +7,9 @@
 //! | IE3 | `--schema public` | `init_schema_flag_filters_to_schema` |
 //! | IE4 | `--discover` | `init_discover_flag_emits_json_artifact` |
 
-use crate::common::need::{Azurite, DuckDb, Postgres, needs};
+use crate::common::need::{Azurite, ClickHouse, DuckDb, FakeGcs, Postgres, needs};
 use crate::common::*;
+use crate::live_clickhouse_load::{Db, on_fake_gcs};
 
 // ─── IE1: --source-env reads the DB URL from an environment variable ───────────
 
@@ -605,4 +606,174 @@ fn an_azure_scaffold_runs_as_written_into_azurite() {
         source_names,
         "and its names"
     );
+}
+
+const PARTITION_BUCKET: &str = "rivet-qa-init-partition";
+
+/// A column type init may partition by: its SQL, whether BigQuery and ClickHouse partition by it as rivet delivers it, and the declaration that makes them.
+struct Stamp {
+    sql: &'static str,
+    bigquery: bool,
+    clickhouse: bool,
+    declared: &'static str,
+}
+
+/// The stamp types of `engine` on both sides of a microsecond; PostgreSQL and MySQL hold none finer.
+fn stamps(engine: SqlEngine) -> Vec<Stamp> {
+    let stamp = |sql, bigquery, clickhouse, declared| Stamp {
+        sql,
+        bigquery,
+        clickhouse,
+        declared,
+    };
+    if engine.folds_upper() {
+        return vec![
+            stamp("TIMESTAMP(6)", true, true, ""),
+            stamp("TIMESTAMP(9)", false, false, "timestamp"),
+            stamp("TIMESTAMP(9) WITH TIME ZONE", false, false, "timestamp_tz"),
+            stamp(
+                "TIMESTAMP(9) WITH LOCAL TIME ZONE",
+                false,
+                false,
+                "timestamp_tz",
+            ),
+        ];
+    }
+    vec![
+        stamp("DATETIME2(6)", true, true, ""),
+        stamp("DATETIME2", false, true, "timestamp"),
+        stamp("DATETIMEOFFSET", false, true, "timestamp_tz"),
+    ]
+}
+
+/// `rivet run` then `rivet load` of `yaml` in a directory of its own, with no Google credential to reach a cloud with; the exit and the words of the load.
+fn run_and_load(engine: SqlEngine, yaml: &str) -> (bool, String) {
+    let dir = tempfile::tempdir().expect("a config dir");
+    std::fs::write(dir.path().join("rivet.yaml"), yaml).expect("write the config");
+    let no_key = dir.path().join("no-key.json").display().to_string();
+    let envs = [
+        ("DATABASE_URL", engine.url()),
+        ("CLICKHOUSE_PASSWORD", CLICKHOUSE_PASSWORD.get()),
+        ("GOOGLE_APPLICATION_CREDENTIALS", no_key.as_str()),
+        ("RIVET_BQ_ACCESS_TOKEN", ""),
+    ];
+    let rivet = |verb: &str| run_rivet_in_dir(dir.path(), &[verb, "-c", "rivet.yaml"], &envs);
+    let ran = rivet("run");
+    assert!(
+        ran.status.success(),
+        "the generated config runs:\n{yaml}\n{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    let load = rivet("load");
+    let said = String::from_utf8_lossy(&load.stderr).to_string();
+    (load.status.success(), said)
+}
+
+/// `yaml` with its export staged under a prefix of its own and `columns` declared.
+fn declaring(yaml: &str, columns: &str) -> String {
+    let stage = unique_name("again");
+    yaml.replacen("prefix: exports/", &format!("prefix: {stage}/"), 1)
+        .replacen(
+            "    format: parquet",
+            &format!("    columns: {columns}\n    format: parquet"),
+            1,
+        )
+}
+
+/// The config `rivet init` writes over a stamp column loads: partitioned where the warehouse can, else without a partition and with a note whose declaration, once made, partitions it. BigQuery is graded up to its login, ClickHouse by its own catalog.
+fn init_partitions_only_by_what_the_load_takes(engine: SqlEngine) {
+    let _held = engine.alive_with::<(ClickHouse, FakeGcs)>();
+    ensure_gcs_bucket(PARTITION_BUCKET);
+    let written_db = Db::new("init_part");
+    let declared_db = Db::new("init_part_declared");
+    for s in stamps(engine) {
+        let (table, _table) = engine.create(
+            "init_part",
+            &format!("id INT PRIMARY KEY, made_at {} NOT NULL", s.sql),
+        );
+        engine.exec(&format!(
+            "INSERT INTO {table} (id, made_at) VALUES (1, {})",
+            engine.ago(0)
+        ));
+        let bigquery = ["--bigquery-project", "none", "--bigquery-dataset", "none"];
+        let clickhouse = [
+            "--clickhouse-url",
+            CLICKHOUSE_HTTP_URL.get(),
+            "--clickhouse-database",
+            &written_db.0,
+            "--clickhouse-user",
+            CLICKHOUSE_USER.get(),
+        ];
+        for (target, flags, partitions) in [
+            ("bigquery", &bigquery[..], s.bigquery),
+            ("clickhouse", &clickhouse[..], s.clickhouse),
+        ] {
+            let at = format!("{} into {target}", s.sql);
+            let mut args = vec!["--table", &table, "--mode", "full"];
+            args.extend(["--gcs-bucket", PARTITION_BUCKET]);
+            args.extend(flags);
+            let written = InitConfig::generate(engine.url(), &args).yaml();
+            let yaml = on_fake_gcs(&written);
+            let column = if engine.folds_upper() {
+                "MADE_AT"
+            } else {
+                "made_at"
+            };
+            let grade = |yaml: &str, db: &str, partitioned: bool, at: &str| {
+                let (loaded, said) = run_and_load(engine, yaml);
+                if target == "bigquery" {
+                    assert!(
+                        said.contains("[RIVET_CONFIG_SECRET_UNSET]"),
+                        "{at}: the load stops at the login, past its plan:\n{yaml}\n{said}"
+                    );
+                    assert_eq!(
+                        said.contains(&format!("partition=`{column}`")),
+                        partitioned,
+                        "{at}: {said}"
+                    );
+                    return;
+                }
+                assert!(loaded, "{at}: the generated config loads:\n{yaml}\n{said}");
+                let held = clickhouse_run_sql_json(&format!(
+                    "SELECT partition_key, toString(total_rows) AS n FROM system.tables \
+                     WHERE database = '{db}' AND lower(name) = lower('{table}')"
+                ));
+                assert_eq!(held.len(), 1, "{at}: {held:?}");
+                assert_eq!(held[0]["n"], "1", "{at}: {held:?}");
+                let key = held[0]["partition_key"].as_str().expect("a partition key");
+                assert_eq!(key.contains(column), partitioned, "{at}: {held:?}");
+            };
+            grade(&yaml, &written_db.0, partitions, &at);
+            if partitions {
+                continue;
+            }
+            let note = written.replace('#', " ");
+            let note = note.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(
+                note.contains(&format!("no partition by {column}:"))
+                    && note.contains(&format!("declare {column}: {} under", s.declared)),
+                "{at}: the scaffold says why and what to declare:\n{written}"
+            );
+            let load = "    load:\n      partition: { column: COLUMN, granularity: day }\n";
+            let load = load.replace("COLUMN", column);
+            let declared = declaring(&yaml, &format!("{{ {column}: {} }}", s.declared));
+            let declared = declared.replacen("\nload:\n", &format!("\n{load}\nload:\n"), 1);
+            let declared = declared.replace(&written_db.0, &declared_db.0);
+            let at = format!("{at}, declared");
+            grade(&declared, &declared_db.0, true, &at);
+        }
+    }
+}
+
+#[test]
+#[ignore = "live: mssql"]
+fn init_partitions_only_by_what_the_load_takes_mssql() {
+    init_partitions_only_by_what_the_load_takes(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: oracle"]
+fn init_partitions_only_by_what_the_load_takes_oracle() {
+    init_partitions_only_by_what_the_load_takes(SqlEngine::Oracle);
 }

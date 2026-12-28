@@ -6221,8 +6221,7 @@ fn an_oracle_stream_row_loads_as_the_snapshot_row_does() {
 }
 
 /// The scaffold `yaml` with its GCS destinations served by the stand's fake-gcs.
-#[cfg(feature = "oracle")]
-fn on_fake_gcs(yaml: &str) -> String {
+pub(crate) fn on_fake_gcs(yaml: &str) -> String {
     yaml.lines()
         .flat_map(|l| {
             let indent = &l[..l.len() - l.trim_start().len()];

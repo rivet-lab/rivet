@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 
-use crate::config::load::LoadTarget;
+use crate::config::load::{LoadTarget, LoadTargetKind};
 
 use crate::load::target::{Targets, Warehouse};
 
@@ -19,7 +19,7 @@ pub(crate) fn targets() -> Arc<dyn Targets> {
 
 impl Targets for Assembly {
     fn warehouse_of(&self, target: &LoadTarget) -> &'static dyn Warehouse {
-        warehouse_of(target)
+        warehouse_named(target.kind())
     }
 
     fn build_loader(
@@ -40,12 +40,12 @@ impl Targets for Assembly {
     }
 }
 
-/// The warehouse `target` names.
-fn warehouse_of(target: &LoadTarget) -> &'static dyn Warehouse {
-    match target {
-        LoadTarget::Bigquery { .. } => &crate::bigquery::BigQuery,
-        LoadTarget::Snowflake { .. } => &crate::snowflake::Snowflake,
-        LoadTarget::Clickhouse { .. } => &crate::clickhouse::ClickHouse,
+/// The warehouse of `kind`.
+pub(crate) fn warehouse_named(kind: LoadTargetKind) -> &'static dyn Warehouse {
+    match kind {
+        LoadTargetKind::Bigquery => &crate::bigquery::BigQuery,
+        LoadTargetKind::Snowflake => &crate::snowflake::Snowflake,
+        LoadTargetKind::Clickhouse => &crate::clickhouse::ClickHouse,
     }
 }
 
