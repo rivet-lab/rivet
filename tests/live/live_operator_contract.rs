@@ -4364,7 +4364,7 @@ fn a_split_export_is_graded_as_one(kind: SourceType) {
 /// The export line that makes a run log its first batch at debug level.
 const LOGS_ITS_FIRST_BATCH: &str = "parquet: {row_group_strategy: auto}";
 
-/// Run `--reconcile`, doing `act` once the first rows are read (or `hold` holds a command) and before the source can be counted.
+/// Run `--reconcile`, doing `act` while the run stands still: stopped once its first rows are read, or at the command `hold` holds, and before the source can be counted.
 fn reconcile_run_beside(
     rig: &Rig,
     hold: Option<&WireHold>,
@@ -4386,7 +4386,9 @@ fn reconcile_run_beside(
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+    let still = hold.is_none().then(|| crate::common::Held::stop(run.id()));
     act();
+    drop(still);
     if let Some(h) = hold {
         h.release();
     }
@@ -4418,7 +4420,10 @@ fn a_cdc_baseline_under_reconcile_is_not_counted(kind: SourceType) {
         }
     };
     let rig = std::mem::replace(&mut s.rig, spare);
-    let first = reconcile_run_beside(&rig, hold.as_ref(), || s.delete(1));
+    let first = reconcile_run_beside(&rig, hold.as_ref(), || {
+        s.delete(1);
+        s.settle();
+    });
     s.rig = rig;
     assert_eq!(
         (

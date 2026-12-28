@@ -80,7 +80,7 @@ const CEILING: &[(&str, &[&str])] = &[
         "decimal_plain",
         &[
             "mssql/arrow_convert.rs::numeric_to_decimal_string",
-            "oracle/cdc.rs::canonical_number",
+            "oracle/cdc/cell.rs::canonical_number",
             "pg_numeric_wire.rs::numeric_wire_plain_at_display_scale",
         ],
     ),
@@ -127,7 +127,7 @@ const NOT_A_VALUE: &[(&str, &str, &str)] = &[
     ),
     (
         "iso_timestamp_nanos",
-        "oracle/cdc.rs::parse_datetime",
+        "oracle/cdc/cell.rs::parse_datetime",
         "parses mined text, renders nothing",
     ),
     (
