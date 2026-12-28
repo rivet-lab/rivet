@@ -323,30 +323,20 @@ impl PlanArtifact {
         }
     }
 
-    /// Print the memory and pacing the run will use.
+    /// Print the batch size and pacing the run will use.
     fn print_resources(&self) {
-        let res = self.resolved_plan.tuning.resource_summary();
+        let tuning = &self.resolved_plan.tuning;
         println!("  Resources:");
-        if let Some(mem_mb) = res.batch_size_memory_mb {
-            println!("    Batch size   : adaptive (target {} MB/batch)", mem_mb);
+        if let Some(mem_mb) = tuning.batch_size_memory_mb {
+            println!("    Batch size   : sized from the first rows ({mem_mb} MB)");
         } else {
             println!(
                 "    Batch size   : {:>7} rows",
-                format_number(res.batch_size)
+                format_number(tuning.batch_size)
             );
         }
-        println!(
-            "    Batch memory : ~{:.0} MB (narrow) – ~{:.0} MB (wide)",
-            res.batch_narrow_mb, res.batch_wide_mb
-        );
-        if res.throttle_ms > 0 {
-            println!("    Throttle     : {} ms between batches", res.throttle_ms);
-        }
-        if res.wide_table_risk {
-            println!(
-                "    ⚠ Wide tables may use up to {:.0} MB/batch — consider batch_size_memory_mb or a lower batch_size",
-                res.batch_wide_mb
-            );
+        if tuning.throttle_ms > 0 {
+            println!("    Throttle     : {} ms between batches", tuning.throttle_ms);
         }
     }
 

@@ -9,23 +9,15 @@ setting bounds which part.
 
 | What | Bounded by | Default |
 |---|---|---|
-| One batch of rows | `tuning.batch_size_memory_mb`, or a fixed `tuning.batch_size` | 32 MB; on PostgreSQL never more than 8 MB |
+| One batch of rows | nothing to set: a batch ends at 1 MB of rows, or at one row when it is larger | 1 MB |
 | One Parquet row group per open file | `parquet.target_row_group_mb` | 128 MB |
 | One value (text, JSON, blob) | `tuning.max_value_mb` | 256 MB |
 | Upload buffers | `destination.oneshot_budget_mb` (cloud only) | 64 MB |
 | Everything above except the last, once per worker | `parallel` | 1 |
 
-`batch_size` is a row count and `batch_size_memory_mb` a byte budget:
-
-```
-batch bytes ≈ batch_size × average row bytes
-```
-
-For a narrow numeric table (100 B a row) `batch_size: 50000` is about 5 MB. For
-a wide text table (10 KB a row) the same number is about 500 MB, a common cause
-of a runner killed for memory. The budget sizes the batch from the row width, so
-prefer it; use a fixed `batch_size` where rows are very wide or very uneven
-([why](../reference/tuning.md#wide-rows-and-the-memory-budget)).
+`batch_size` and `batch_size_memory_mb` do not raise or lower this by much: they set how many rows a batch may have
+at most, and 1 MB of rows is usually fewer ([why](../reference/tuning.md#wide-rows-and-the-memory-budget)). What is left
+to lower on a small host is `parallel` and the row group.
 
 ## Load on the source
 

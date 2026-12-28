@@ -175,8 +175,8 @@ The release gate (cell `memory_within_budget`) reads 200 rows of 1 MiB on every 
 
 ## Choosing `chunk_size` (and bounding statement duration)
 
-`chunk_size` is a different lever from `batch_size`. `batch_size` is internal —
-how many rows Rivet buffers in Arrow memory at a time (RSS only). `chunk_size`
+`chunk_size` is a different lever from `batch_size`, which only sets the most rows
+of one batch inside rivet. `chunk_size`
 is the unit of **work and output**: in chunked mode it is the size of one
 `WHERE key BETWEEN …` (or keyset `… LIMIT n`) window, which is **one SQL
 statement** and **one output part file**.
@@ -440,23 +440,14 @@ exports:
 ### Peak RSS formula
 
 ```
-peak_rss ≈ batch_size × avg_row_bytes × parallel_workers
+peak_rss ≈ (1 MB of rows + target_row_group_mb) × parallel_workers
          + Σ distinct destination.oneshot_budget_mb   (64 MB when unset; cloud only)
 ```
 
 The one-shot term is per rivet process: under `parallel_export_processes` each
 child adds its own. Add ~50–150 MB overhead for the Tokio runtime, the source connection pool, jemalloc bookkeeping, and the OS page cache on the temp file.
 
-### Rule of thumb by table width
-
-| Table type | Avg row bytes | Recommended batch_size | Expected peak RSS |
-|---|---|---|---|
-| Narrow (IDs, timestamps, small text) | ~100 B | 50 000–100 000 | ~50–200 MB |
-| Medium (mixed text, JSON) | ~1 KB | 10 000–25 000 | ~50–250 MB |
-| Wide (TEXT/JSONB payloads ≥ 10 KB avg) | ~10 KB | 500–2 000 | ~50–200 MB |
-
-For an explicit memory ceiling set `batch_size_memory_mb` (memory-driven sizing) or a
-smaller `batch_size` directly.
+The row width does not enter the formula: a batch ends at 1 MB of rows ([why](#wide-rows-and-the-memory-budget)).
 
 ### Parallelism and source capacity
 
