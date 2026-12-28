@@ -5032,8 +5032,12 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         let mut summary = RunSummary::stub_for_testing("run-open", "orders");
         let mut meta = MetaConn::open(test_sessions(), &plan.source);
+        let refused = test_sessions().open(&plan.source).map(drop).unwrap_err();
         let cause = capture_open_forensics(&plan, &state, &mut summary, false, &mut meta);
-        assert!(cause.is_some(), "the test engine opens no connection");
+        assert_eq!(
+            cause.map(|e| format!("{e:#}")),
+            Some(format!("{refused:#}"))
+        );
     }
 
     /// Strict with no resolved column types stops with the cause the probe met, not a type verdict.
