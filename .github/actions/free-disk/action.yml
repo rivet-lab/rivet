@@ -1,6 +1,9 @@
 name: Free disk space and add swap
-description: Removes the runner's preinstalled toolchains only when the root disk has under 50 GiB free, prints the root disk, and adds 8 GiB of swap for the stand's idle servers (on GitHub's AWS runners compressed memory, not a file), or turns all swap off for a job that starts no stand.
+description: Removes the runner's preinstalled toolchains only when the root disk has under `want-gib` GiB free, prints the root disk, and adds 8 GiB of swap for the stand's idle servers (on GitHub's AWS runners compressed memory, not a file), or turns all swap off for a job that starts no stand.
 inputs:
+  want-gib:
+    description: the free GiB of the root disk under which the toolchains are removed.
+    default: "50"
   swap:
     description: "false turns every swap area off: GitHub's AWS runners are lost when they start to swap (9 of 17 on 2026-12-25), and a job without a stand never needs it."
     default: "true"
@@ -10,12 +13,14 @@ runs:
     - name: Disk before
       id: disk
       shell: bash
+      env:
+        WANT_GIB: ${{ inputs.want-gib }}
       run: |
         df -h /
         avail_gib=$(( $(df --output=avail -k / | tail -1) / 1048576 ))
         echo "avail_gib=$avail_gib" >> "$GITHUB_OUTPUT"
-        if [ "$avail_gib" -ge 50 ]; then echo "free-disk: ${avail_gib} GiB free, cleanup skipped"; fi
-    - if: ${{ fromJSON(steps.disk.outputs.avail_gib) < 50 }}
+        if [ "$avail_gib" -ge "$WANT_GIB" ]; then echo "free-disk: ${avail_gib} GiB free, cleanup skipped"; fi
+    - if: ${{ fromJSON(steps.disk.outputs.avail_gib) < fromJSON(inputs.want-gib) }}
       uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
       with:
         large-packages: false
@@ -25,7 +30,7 @@ runs:
         haskell: true
         swap-storage: false
     - name: Disk after
-      if: ${{ fromJSON(steps.disk.outputs.avail_gib) < 50 }}
+      if: ${{ fromJSON(steps.disk.outputs.avail_gib) < fromJSON(inputs.want-gib) }}
       shell: bash
       run: df -h /
     - name: No swap

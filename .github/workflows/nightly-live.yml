@@ -858,7 +858,6 @@ jobs:
             RIVET_PREV_RELEASE_BIN
             RIVET_MIGRATION_CARRIER_BIN
             RIVET_LEASE_CARRIER_BIN
-            macOS `hdiutil`
             RIVET_GATE_STATE_URL
           LEGS: ${{ needs.e2e.result }}
         run: |
