@@ -24,7 +24,7 @@ impl EngineTypes for OracleEngine {
     }
 
     fn cdc_common_kinds(&self) -> Vec<CommonKind> {
-        cdc::common_kinds()
+        cdc::cell::common_kinds()
     }
 
     fn reads(&self, native: &str, src: Kind, tgt: Kind) -> bool {

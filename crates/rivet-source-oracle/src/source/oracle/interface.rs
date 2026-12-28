@@ -18,7 +18,7 @@ use crate::source::engine_interface::{
 };
 use crate::source::oracle;
 use crate::source::oracle::cdc;
-use crate::source::oracle::cdc::ORACLE_CDC_HINT;
+use crate::source::oracle::cdc::root::ORACLE_CDC_HINT;
 use crate::source::oracle::column_grants;
 use crate::source::oracle::init;
 use crate::source::oracle::preflight;
@@ -77,7 +77,7 @@ impl EngineInterface for OracleEngine {
         _capture_instance: Option<&str>,
         _columns_from_grants: bool,
     ) -> Result<()> {
-        cdc::refuse_unmet_prerequisites(url, tls, tables)
+        cdc::open_check::refuse_unmet_prerequisites(url, tls, tables)
     }
 
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
@@ -85,14 +85,14 @@ impl EngineInterface for OracleEngine {
             SourceType::Oracle,
             anchor.checkpoint,
             anchor.prior,
-            |ckpt| cdc::pin_checkpoint_at_current(anchor.url, anchor.tls, ckpt),
+            |ckpt| cdc::open_check::pin_checkpoint_at_current(anchor.url, anchor.tls, ckpt),
         )
     }
 
     fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
         at.checkpoint.map_or(Ok(()), |ckpt| {
             match resumes_from(SourceType::Oracle, ckpt, at.prior)? {
-                Some(pos) => cdc::refuse_a_lost_position(at.url, at.tls, &pos, ckpt),
+                Some(pos) => cdc::open_check::refuse_a_lost_position(at.url, at.tls, &pos, ckpt),
                 None => Ok(()),
             }
         })
@@ -103,7 +103,7 @@ impl EngineInterface for OracleEngine {
         at: &CdcAnchor<'_>,
         table: crate::sql::TableName<'_>,
     ) -> Result<Vec<crate::source::catalog::ColumnAlter>> {
-        crate::source::oracle::cdc::logged_alters(at, table)
+        crate::source::oracle::cdc::ddl_log::logged_alters(at, table)
     }
 
     fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<()> {
@@ -111,7 +111,7 @@ impl EngineInterface for OracleEngine {
     }
 
     fn cdc_cell_rules(&self) -> &'static CellRules {
-        &cdc::CELL_RULES
+        &cdc::cell::CELL_RULES
     }
 
     fn open_change_stream(
@@ -204,7 +204,7 @@ impl EngineInterface for OracleEngine {
         if tables.is_empty() {
             return Ok(());
         }
-        cdc::refuse_uncapturable_tables(url, tls, tables)
+        cdc::tables::refuse_uncapturable_tables(url, tls, tables)
     }
 
     fn readable_columns(
