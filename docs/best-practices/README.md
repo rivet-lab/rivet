@@ -52,8 +52,6 @@ exports:
 ### Low-memory runner (≤ 512 MB RAM)
 
 ```yaml
-tuning:
-  batch_size_memory_mb: 8
 parquet:
   row_group_strategy: auto
   target_row_group_mb: 32

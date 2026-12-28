@@ -10,25 +10,19 @@ the `rivet` process, the middle of three runs.
 
 ## What holds memory
 
-Two buffers, and each has one setting:
-
-| Buffer | Setting | Default |
-|---|---|---|
-| The batch of rows just read | `tuning.batch_size_memory_mb`, or `tuning.batch_size` for a fixed row count | 32 MB |
-| The Parquet row group being written | `parquet.target_row_group_mb` | 128 MB |
-
-Every `parallel` worker has both of its own.
+The Parquet row group being written. Its size is `parquet.target_row_group_mb`, 128 MB by default, and every
+`parallel` worker has its own. The rows just read take 1 MB whatever `batch_size` and `batch_size_memory_mb` say
+([why](../reference/tuning.md#wide-rows-and-the-memory-budget)).
 
 | Config | PostgreSQL | MySQL | Output |
 |--------|-----------:|------:|-------:|
-| `batch_size: 25000` | 387 MB | 408 MB | 146 MB |
-| defaults | 318 MB | 320 MB | 146 MB |
-| `batch_size_memory_mb: 16`, `target_row_group_mb: 32` | 217 MB | 221 MB | 146 MB |
-| `batch_size_memory_mb: 8`, `target_row_group_mb: 16`, `compression_profile: fast` | 143 MB | 160 MB | 278 MB |
-| `batch_size: 500`, `target_row_group_mb: 16` | 98 MB | 99 MB | 146 MB |
+| defaults | 206 MB | 209 MB | 160 MB |
+| `target_row_group_mb: 32` | 204 MB | 209 MB | 160 MB |
+| `target_row_group_mb: 16` | 150 MB | 155 MB | 160 MB |
+| `target_row_group_mb: 16`, `batch_size: 500` | 149 MB | 155 MB | 160 MB |
+| `target_row_group_mb: 16`, `compression_profile: fast` | 256 MB | 261 MB | 304 MB |
 
-No row of the table is slower than the defaults by more than the runs differ
-among themselves.
+The fast profile was a third quicker and doubled the output; the other rows took the same time.
 
 ---
 
@@ -38,8 +32,6 @@ among themselves.
 source:
   type: postgres
   url_env: DATABASE_URL
-  tuning:
-    batch_size_memory_mb: 16
 
 exports:
   - name: my_table
@@ -53,14 +45,12 @@ exports:
 
 ## 512 MB container
 
-A fixed `batch_size` takes the estimate of the row width out of the picture:
+A smaller row group is the setting that helps:
 
 ```yaml
 source:
   type: postgres
   url_env: DATABASE_URL
-  tuning:
-    batch_size: 500
 
 exports:
   - name: my_table
@@ -72,17 +62,16 @@ exports:
       target_row_group_mb: 16
 ```
 
-`compression_profile: fast` (snappy) does not save memory by itself, and on this
-table it nearly doubled the file. Keep the default zstd unless CPU is what you
+`compression_profile: fast` (snappy) does not save memory: on this table it took
+more, and nearly doubled the file. Keep the default zstd unless CPU is what you
 are short of.
 
 ---
 
 ## Rows of 64 KB and more
 
-`batch_size_memory_mb` cannot hold very wide rows on MySQL and SQL Server, because the first read is 500 rows whatever the budget. Set `batch_size`
-to a small number there (`16` for rows of 1 MB). Numbers for five engines:
-[Wide rows and the memory budget](../reference/tuning.md#wide-rows-and-the-memory-budget).
+Nothing to set: a batch ends at 1 MB of rows, or at one row when it is larger.
+Numbers: [Wide rows and the memory budget](../reference/tuning.md#wide-rows-and-the-memory-budget).
 
 One value larger than `tuning.max_value_mb` (256 MB) stops the run with
 `RIVET_SOURCE_VALUE_TOO_LARGE`. On a small host lower it below the memory you

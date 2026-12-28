@@ -242,7 +242,7 @@ fn gone(run: &mut Spawned<'_>) -> bool {
     run.try_wait().expect("try_wait").is_some()
 }
 
-/// Start the run armed to park at `hook`, wait until it waits there, send `how`, reap it.
+/// Start the run armed to park at `hook`, wait until it waits there, send `how`, reap it; a run with no part open has not reached `after_source_read`, however quiet it is.
 fn parked_and_signalled(
     rig: &Rig,
     hook: &axes::Hook,
@@ -254,7 +254,10 @@ fn parked_and_signalled(
     let marker = marker_dir.path().join("window");
     let marker_text = marker.display().to_string();
     let armed = hook.armed(PARK_MS);
+    let parts_dir = tempfile::tempdir().expect("a directory for the run's open parts");
+    let parts_text = parts_dir.path().display().to_string();
     let mut envs: Vec<(&str, &str)> = base_envs.to_vec();
+    envs.push(("TMPDIR", &parts_text));
     envs.push((hook.kind.env(), &armed));
     match hook.kind {
         axes::Kind::PauseAt => envs.push(("RIVET_TEST_PAUSE_MARKER", &marker_text)),
@@ -297,6 +300,8 @@ fn parked_and_signalled(
                 quiet.0.ends_with("/1")
                     && quiet.1.elapsed() >= QUIET
                     && (hook.name != "before_commit_rename" || staged)
+                    && (hook.name != "after_source_read"
+                        || !files_under(parts_dir.path()).is_empty())
             }
         };
         if ready {

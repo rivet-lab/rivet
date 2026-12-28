@@ -32,7 +32,9 @@ at most CONN_CEILING[engine], and never more than the previous release.
 further table opens no more connections than it did in the previous release.
 
 `cdc-snapshot`: a first CDC run with `initial: snapshot` over a pre-populated table, each
-repetition on a fresh stream; complete when it holds the source's own row count.
+repetition on a fresh stream; complete when it holds the source's own row count. On MySQL and
+Oracle the table is over a second old first (FRESH_TABLE_WAIT): since #1966 a run waits out the
+second of a table's last ALTER or CREATE, which an operator's table is long past.
 
 `load` / `load-delta` / `compact`: BigQuery, the previous init's incremental config, both
 binaries; the compacted base must hold every source id.
@@ -55,6 +57,7 @@ import re
 import shutil
 import statistics
 import tempfile
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -66,6 +69,7 @@ from ..pytools import registry
 from .core import Ledger, SkipCause, port_of, rivet_bin, run
 from .live_owners import SOURCE_ENGINES
 from .regression import (
+    C_LOCALE,
     HARM_GRADED,
     _TIME_BIN,
     _is_bsd_time,
@@ -111,14 +115,14 @@ class Sample:
     why: str = ""
 
 
-def _cpu(text: str) -> float:
-    """user + sys seconds from either `/usr/bin/time` dialect."""
+def _cpu(text: str) -> float | None:
+    """user + sys seconds from either `/usr/bin/time` dialect; None for a report without them."""
     m = re.search(r"([\d.]+) real\s+([\d.]+) user\s+([\d.]+) sys", text)
     if m:
         return float(m.group(2)) + float(m.group(3))
-    u = re.search(r"User time \(seconds\): ([\d.]+)", text)
-    s = re.search(r"System time \(seconds\): ([\d.]+)", text)
-    return float(u.group(1)) + float(s.group(1)) if u and s else 0.0
+    u = re.search(r"User time \(seconds\): (\d+\.\d+)$", text, re.M)
+    s = re.search(r"System time \(seconds\): (\d+\.\d+)$", text, re.M)
+    return float(u.group(1)) + float(s.group(1)) if u and s else None
 
 
 def _pg_counters(url: str) -> dict[str, int] | None:
@@ -314,11 +318,19 @@ def _timed(binary: Path, cwd: Path, env: dict[str, str], *args: str, probe: Prob
     """
     flag = "-l" if _is_bsd_time() else "-v"
     before = source_counters(probe, own)
-    p = run([str(_TIME_BIN), flag, str(binary), *args], timeout=None, env=env, cwd=cwd)
+    p = run([str(_TIME_BIN), flag, str(binary), *args], timeout=None, env={**env, **C_LOCALE}, cwd=cwd)
     harm = measured_harm(probe, before, source_counters(probe, own), _last_run_harm(cwd))
     why = (f"exit {p.returncode}" if p.returncode else
            "" if harm is not None else f"harm not measured: no counters from {probe.url.rsplit('@', 1)[-1] or probe.engine}")
-    return Sample(not why, _parse_wall(p.stderr)[1], _cpu(p.stderr), _parse_rss(p.stderr), harm or {}, why=why)
+    return sample_of(p.stderr, why, harm)
+
+
+def sample_of(report: str, why: str, harm: dict[str, int] | None) -> Sample:
+    """The sample one `/usr/bin/time` report gives; a report without a wall, a CPU time or a peak RSS is a failed sample."""
+    wall, cpu, rss = _parse_wall(report), _cpu(report), _parse_rss(report)
+    lost = [n for n, v in (("wall", wall), ("CPU", cpu), ("RSS", rss or None)) if v is None]
+    why = why or (f"no {', '.join(lost)} in the report of {_TIME_BIN}" if lost else "")
+    return Sample(not why, wall[1] if wall else 0.0, cpu or 0.0, rss, harm or {}, why=why)
 
 
 def measured_reps(warm_up_wall: float) -> int:
@@ -822,6 +834,9 @@ def conns_verdict(engine: str, prev: int, cur: int) -> list[str]:
     return worse
 
 
+FRESH_TABLE_WAIT = ("mysql", "oracle")
+
+
 def _snapshot_side(binary: Path, engine: str, url: str) -> Sample | None:
     """A first run with `initial: snapshot` over CDC_CHANGES pre-existing changes: the
     minimum of REPS timed runs, each on a fresh stream, after a warm-up. None when a run
@@ -838,6 +853,8 @@ def _snapshot_side(binary: Path, engine: str, url: str) -> Sample | None:
             eng, work, _ = probe
             changes(engine, url, 1)
             want = rows(engine, url, getattr(eng, "table", _own(engine)))
+            if engine in FRESH_TABLE_WAIT:
+                time.sleep(1.1)
             s = _timed(binary, work, {"RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}, "run", "-c", "c.yaml",
                        probe=harness_read(engine, url), own=_own(engine))
             got = _declared(work / "output", f"SELECT count(DISTINCT {eng.id_col}) FROM {{parts}}")

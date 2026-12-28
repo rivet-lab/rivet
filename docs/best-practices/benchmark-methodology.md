@@ -106,16 +106,6 @@ E2E runs on shared CI (or a busy laptop) can show ±10–20% variance in wall ti
 | `Files > 1` unexpectedly | File splitting triggered; check `max_file_size` (export-level size string, e.g. "512MB") in the config |
 | `Size(MB)` unexpectedly large | Wrong compression profile in the config template |
 
-### Relating E2E numbers to `rivet plan` output
-
-`rivet plan` shows a narrow–wide memory range for each export:
-
-```
-Batch memory : ~2 MB (narrow) – ~95 MB (wide)
-```
-
-The narrow bound assumes ~200 B/row; the wide bound assumes ~10 KB/row. The E2E benchmarks let you validate which bound your real table shape falls closer to by running with the same config and comparing the measured `RSS(MB)` against the plan estimate.
-
 ---
 
 ## See also
