@@ -64,6 +64,8 @@ pub enum Parked {
     PartUnacknowledged,
     /// A PostgreSQL run has its snapshot open and has read nothing.
     SnapshotOpen,
+    /// At this named point of `crates/rivet-core/src/test_hook.rs`.
+    Point(&'static str),
 }
 
 impl Parked {
@@ -72,8 +74,16 @@ impl Parked {
         match self {
             Parked::PartUnacknowledged => Some("cdc_after_parts_before_ack"),
             Parked::SnapshotOpen => Some("pg_after_snapshot_open"),
+            Parked::Point(point) => Some(point),
             Parked::FirstPartStaged | Parked::APartCommitted | Parked::BothWorkersStaged => None,
         }
+    }
+}
+
+impl Parked {
+    /// Whether the run held here has already delivered its export: the cursor is stored after the manifest and `_SUCCESS`.
+    fn delivered(self) -> bool {
+        self == Parked::Point("after_cursor_commit")
     }
 }
 
@@ -156,6 +166,7 @@ pub(crate) fn not_parked(at: Parked, parts: usize, staged: usize) -> Option<&'st
         }
         Parked::APartCommitted if parts == 0 => Some("no part is committed"),
         Parked::PartUnacknowledged => (parts == 0).then_some("no part is durable"),
+        Parked::Point(_) => None,
         Parked::SnapshotOpen => (parts + staged > 0).then_some("a part is written already"),
         _ if staged == 0 => Some("no part is staged"),
         Parked::BothWorkersStaged => (staged < 2).then_some("one worker alone has a part staged"),
@@ -185,7 +196,7 @@ impl Rig {
     }
 
     /// The environment that holds a run for `ms` at the pause point `point`, and whether a run is held there now.
-    fn held_at(
+    pub fn held_at(
         &self,
         point: &str,
         ms: u64,
@@ -205,9 +216,10 @@ impl Rig {
         const WINDOW_MS: u64 = 4000;
         let block_ms = match at {
             Parked::FirstPartStaged | Parked::BothWorkersStaged => "600000".to_string(),
-            Parked::APartCommitted | Parked::PartUnacknowledged | Parked::SnapshotOpen => {
-                WINDOW_MS.to_string()
-            }
+            Parked::APartCommitted
+            | Parked::PartUnacknowledged
+            | Parked::SnapshotOpen
+            | Parked::Point(_) => WINDOW_MS.to_string(),
         };
         let marked = || {
             let marker = std::fs::metadata(self.out_dir().join("_SUCCESS")).ok()?;
@@ -256,10 +268,48 @@ impl Rig {
         }
     }
 
+    /// `rivet <args>` held at the named `point` and killed there by SIGKILL; panics unless it was held.
+    pub fn killed_at(&self, args: &[&str], point: &str) {
+        use std::os::unix::process::ExitStatusExt as _;
+        let (held, is_held) = self.held_at(point, 60_000);
+        let envs = held.each_ref().map(|(name, value)| (*name, value.as_str()));
+        let mut child = self
+            .signalable_command(&self.cli_argv(args), &envs)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn rivet");
+        let since = std::time::Instant::now();
+        while !is_held(self) {
+            let ended = child.try_wait().expect("try_wait");
+            let late = since.elapsed().as_secs() > 60;
+            if late {
+                let _ = child.kill();
+            }
+            assert!(
+                ended.is_none() && !late,
+                "fixture: `rivet {}` never reached {point}: {ended:?}",
+                args.join(" ")
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        signal_pid(child.id(), Signal::KILL).expect("SIGKILL");
+        let status = child.wait().expect("reap the killed process");
+        assert_eq!(status.signal(), Some(Signal::KILL.as_raw()), "{status:?}");
+    }
+
     /// [`Rig::stopped`], held to [`not_a_stop`], then the next plain run: it delivers the source or gives one coded refusal twice.
     pub fn stopped_then_run(&self, at: Parked, how: Stop, envs: &[(&str, &str)]) -> StoppedRun {
         let left = self.stopped(at, how, &[], envs);
-        if let Some(why) = not_a_stop(&left, how) {
+        assert!(
+            left.success || !at.delivered(),
+            "a run held at {at:?} has no `_SUCCESS` yet: {left:?}"
+        );
+        let judged = Left {
+            success: left.success && !at.delivered(),
+            ..left.clone()
+        };
+        if let Some(why) = not_a_stop(&judged, how) {
             panic!("a run stopped by {how:?} at {at:?} {why}: {left:?}");
         }
         let next = self.delivers_or_refuses(&["run"], envs);

@@ -34,6 +34,13 @@
 //! | `compact_after_merge` | `load/bigquery/mod.rs` (MERGEs + DROP already committed) | `RIVET_TEST_PANIC_AT=compact_after_merge` |
 //! | `cdc_after_parts_before_ack` | `pipeline/cdc/sink.rs` (pause: a roll that made at least one part durable, the ack not yet sent; a row-less commit's roll does not reach it) | `RIVET_TEST_PAUSE_AT=cdc_after_parts_before_ack:60000` |
 //! | `cdc_after_ack_of_parts` | `pipeline/cdc/sink.rs` (the ack that followed a roll with parts; a row-less commit's ack does not reach it) | `RIVET_TEST_PANIC_AT=cdc_after_ack_of_parts` |
+//! | `manifest_before_success_marker` | `pipeline/manifest_writer.rs` (manifest.json written, `_SUCCESS` not) | `RIVET_TEST_PANIC_AT=manifest_before_success_marker` |
+//! | `repair_after_parts` | `pipeline/repair_cmd.rs` (the repaired parts durable, the manifest not rewritten) | `RIVET_TEST_PANIC_AT=repair_after_parts` |
+//! | `repair_after_manifest` | `pipeline/repair_cmd.rs` (the manifest names the repaired parts, the chunk state does not) | `RIVET_TEST_PANIC_AT=repair_after_manifest` |
+//! | `state_reset_between_statements` | `state/cursor.rs` (the cursor deleted, the boundary not, one transaction open) | `RIVET_TEST_PANIC_AT=state_reset_between_statements` |
+//! | `state_reset_after_partitions` | `pipeline/cli.rs` (every partition child reset, the export itself not) | `RIVET_TEST_PANIC_AT=state_reset_after_partitions` |
+//!
+//! Every point that panics can hold a run instead: `RIVET_TEST_PAUSE_AT=<point>:<ms>`.
 //!
 //! # Test usage
 //!
@@ -69,12 +76,13 @@ fn configured_point() -> Option<&'static str> {
 }
 
 /// Panic with a clear message if the current fault point matches the one
-/// configured via `RIVET_TEST_PANIC_AT`.  No-op otherwise.
+/// configured via `RIVET_TEST_PANIC_AT`; a run told to pause here waits first, for a test to send it a signal.  No-op otherwise.
 ///
 /// This is the only test-hook primitive the pipeline uses; keeping it tiny
 /// makes the call-sites easy to audit.
 #[inline]
 pub fn maybe_panic_at(point: &str) {
+    maybe_pause_at(point);
     assert!(
         configured_point() != Some(point),
         "rivet test-hook: injected crash at '{point}' (RIVET_TEST_PANIC_AT)"
@@ -198,9 +206,11 @@ pub(crate) fn fault_at_index(
 ///
 /// Configure via `RIVET_TEST_PANIC_AT=after_chunk_complete:0` to crash after
 /// chunk 0 is marked complete, or `after_chunk_file:0` to crash after the file
-/// is written to the destination but before the chunk task is committed.
+/// is written to the destination but before the chunk task is committed. A pause
+/// names the point the same way: `RIVET_TEST_PAUSE_AT=after_chunk_complete:0:4000`.
 #[inline]
 pub fn maybe_panic_at_chunk(point: &str, chunk_index: i64) {
+    maybe_pause_at(&format!("{point}:{chunk_index}"));
     assert!(
         configured_point().is_none_or(|configured| *configured != format!("{point}:{chunk_index}")),
         "rivet test-hook: injected crash at '{point}' chunk {chunk_index} (RIVET_TEST_PANIC_AT)"

@@ -42,8 +42,15 @@ impl Rig {
             Some(bin) => crate::common::runner::rivet_command_as(bin, argv, envs),
             None => crate::common::runner::rivet_command(argv, envs),
         };
-        match self.open_files {
-            Some(most) => crate::common::child_process::with_open_file_cap(&cmd, most),
+        let mut cmd = match self.open_files {
+            Some(most) => crate::common::child_process::with_cap(&cmd, "-n", most),
+            None => cmd,
+        };
+        if let Some(back) = self.clock_back_s {
+            crate::common::rig::clock::set_clock_back(&mut cmd, back);
+        }
+        match self.memory_kib {
+            Some(most) => crate::common::child_process::with_cap(&cmd, "-v", most),
             None => cmd,
         }
     }
@@ -58,7 +65,11 @@ impl Rig {
     }
 
     /// The command for a run the test signals, kills or reads the pid of; refuses a rig that measures.
-    fn signalable_command(&self, argv: &[String], envs: &[(&str, &str)]) -> std::process::Command {
+    pub(super) fn signalable_command(
+        &self,
+        argv: &[String],
+        envs: &[(&str, &str)],
+    ) -> std::process::Command {
         crate::common::child_process::with_rivet_pid(
             self.rivet_command(argv, envs),
             self.peak_memory.as_deref(),
