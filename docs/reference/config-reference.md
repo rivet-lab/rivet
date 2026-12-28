@@ -129,7 +129,7 @@ Rendered from the JSON Schema `rivet schema config` emits (schemars ← the Rust
 | Field | Type | Required | Description |
 |-------|------|:--------:|-------------|
 | `batch_size` | `integer` |  |  |
-| `batch_size_memory_mb` | `integer` |  | Target memory per batch in MB. Mutually exclusive with batch_size. |
+| `batch_size_memory_mb` | `integer` |  | Size batch_size from the width of the first rows: that many rows take about this many MB. Peak memory does not grow with it. Mutually exclusive with batch_size. |
 | `throttle_ms` | `integer` |  |  |
 | `statement_timeout_s` | `integer` |  |  |
 | `max_retries` | `integer` |  |  |

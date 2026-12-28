@@ -3388,7 +3388,7 @@ seeds:
     engines:
       postgres:
         switch: cdc-anchor-written-before-the-refusal
-        cells: [a_refused_cdc_run_leaves_no_checkpoint_postgres]
+        cells: [a_first_cdc_run_refused_after_its_anchor_releases_it_postgres]
       mysql:
         switch: cdc-anchor-written-before-the-refusal
         cells:
@@ -3464,7 +3464,7 @@ seeds:
     switch: doctor-green-where-the-run-refuses
     engines:
       postgres:
-        cells: [doctor_is_not_green_where_the_cdc_run_refuses_postgres]
+        cells: [a_refused_cdc_run_leaves_no_checkpoint_postgres]
       mysql:
         cells: [doctor_is_not_green_where_the_cdc_run_refuses_mysql, a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_mysql]
       mssql:
@@ -5811,7 +5811,7 @@ seeds:
       mysql:
         cells:
         - a_mysql_batch_run_opens_at_most_two_source_connections
-        - a_mysql_cdc_run_opens_at_most_two_source_connections
+        - a_mysql_cdc_run_opens_a_fixed_number_of_source_connections
       postgres:
         na: "the proxy probe is MySQL's (crates/rivet-source-mysql/src/mysql/mod.rs connect_own); PostgreSQL detects no proxy on connect"
       mssql:
@@ -7107,9 +7107,9 @@ seeds:
     switch: clickhouse-paren-sorting-key
     engines:
       bigquery:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; BigQuery loads through its own client (crates/rivet-load-bigquery/src/bq_rest.rs)"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/changelog.rs, which only a ClickHouse load runs; BigQuery loads through its own client (crates/rivet-load-bigquery/src/bq_rest.rs)"
       snowflake:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/changelog.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
       clickhouse:
         cells:
           - "lib:an_existing_change_log_that_this_load_would_corrupt_is_refused"
@@ -7121,9 +7121,9 @@ seeds:
     switch: clickhouse-rows-on-one-replica
     engines:
       bigquery:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; a BigQuery table has no replicas to choose"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/ddl.rs, which only a ClickHouse load runs; a BigQuery table has no replicas to choose"
       snowflake:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; a Snowflake table has no replicas to choose"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/ddl.rs, which only a ClickHouse load runs; a Snowflake table has no replicas to choose"
       clickhouse:
         cells:
           - "lib:a_replicated_database_takes_replicated_tables"
@@ -7135,9 +7135,9 @@ seeds:
     switch: clickhouse-unsorted-log-unchecked
     engines:
       bigquery:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; the BigQuery loader has its own check of an existing table"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/server.rs, which only a ClickHouse load runs; the BigQuery loader has its own check of an existing table"
       snowflake:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; the Snowflake loader has its own check of an existing table"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/server.rs, which only a ClickHouse load runs; the Snowflake loader has its own check of an existing table"
       clickhouse:
         cells:
           - "lib:a_log_that_sorts_by_nothing_is_checked_before_an_append"
@@ -7182,9 +7182,9 @@ seeds:
     switch: clickhouse-drops-an-equal-part
     engines:
       bigquery:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; a BigQuery load job reads every file it names"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/server.rs, which only a ClickHouse load runs; a BigQuery load job reads every file it names"
       snowflake:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/server.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
       clickhouse:
         cells:
           - a_load_serves_every_row_of_equal_parts_postgres
@@ -7196,9 +7196,9 @@ seeds:
     switch: clickhouse-null-array-loads-as-empty
     engines:
       bigquery:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; BigQuery loads through its own client (crates/rivet-load-bigquery/src/bq_rest.rs)"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/parts.rs, which only a ClickHouse load runs; BigQuery loads through its own client (crates/rivet-load-bigquery/src/bq_rest.rs)"
       snowflake:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/parts.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
       clickhouse:
         cells:
           - a_null_array_is_refused_not_loaded_as_an_empty_array
@@ -7212,9 +7212,9 @@ seeds:
     switch: clickhouse-cdc-null-array-names-a-query
     engines:
       bigquery:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; BigQuery loads through its own client (crates/rivet-load-bigquery/src/bq_rest.rs)"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/parts.rs, which only a ClickHouse load runs; BigQuery loads through its own client (crates/rivet-load-bigquery/src/bq_rest.rs)"
       snowflake:
-        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse/parts.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
       clickhouse:
         cells:
           - a_cdc_null_array_refusal_names_the_rebaseline_not_a_query_and_the_rebaseline_loads
@@ -11346,6 +11346,24 @@ seeds:
         na: "a BSON string is UTF-8 by the format, on the change stream as in a read"
       oracle:
         na: "the server converts every value it mines to the client character set, UTF-8"
+  - name: mysql-cdc-question-connection-per-table
+    class: "the change stream opens one more source connection for every captured table with a BLOB, BINARY or non-UTF-8 text column, so a run over 8 such tables opens 10 connections instead of 3"
+    history: "2026-12-27 performance comparison with 0.34.0: #1793 asks what such a column is now on a connection of its own per table map; the connection cell read one plain table and missed it"
+    scope: source
+    switch: mysql-cdc-question-connection-per-table
+    engines:
+      postgres:
+        na: "the server converts every value it decodes to the client encoding, UTF-8; the stream asks nothing about a column's character set"
+      mysql:
+        cells:
+          - a_mysql_cdc_run_opens_a_fixed_number_of_source_connections
+          - "lib:the_questions_about_table_maps_share_one_connection_reopened_when_the_server_closed_it"
+      mssql:
+        na: "the capture of a column in another code page than the database's is refused at the start; the stream asks nothing about a column's character set"
+      mongo:
+        na: "a BSON string is UTF-8 by the format"
+      oracle:
+        na: "the server converts every value it mines to the client character set, UTF-8"
   - name: mysql-cdc-foreign-label-from-the-catalog
     class: "a MySQL ENUM or SET label outside ASCII, in a column whose character set is not UTF-8, is read from the catalog: a change written before the labels were reordered lands under another label, exit 0"
     history: "found 2026-12-24 on the merge of the written-type fix with the character set fix: latin1 ENUM('a','\u00e9') written '\u00e9', reordered, delivered 'a'"
@@ -12437,23 +12455,53 @@ seeds:
         na: "the reader fetches an array at a time from an open query, whose size the driver holds"
       mongo:
         na: "a cursor's getMore bounds every answer by the server's own batch, whatever rivet asks"
-  - name: pg-wide-rows-after-narrow-ones-held-whole
-    class: "a portion sized by narrow rows is held whole when wide rows follow, so rivet's peak memory grows with the widest rows and not with its budget"
-    history: "2026-12-25 - measured on the prototype of the portal read: 20,000 rows of 32 bytes and then 40,000 of 1.8 KB peaked at 209 MB where `FETCH` of 10,000 rows took 91"
+  - name: wide-rows-after-narrow-ones-held-whole
+    class: "rows that turn wide after a table's narrow ones are held by their count, so rivet's peak memory grows with the widest rows"
+    history: "2026-12-25 - measured on the prototype of the PostgreSQL portal read; 2026-12-27 - 200,000 short rows and then rows of 48 KB peaked at 805 MB on MySQL, 815 on SQL Server and 485 on Oracle"
     scope: source
-    switch: pg-wide-rows-after-narrow-ones-held-whole
+    switch: wide-rows-after-narrow-ones-held-whole
     engines:
       postgres:
         cells:
-          - "lib:wide_rows_after_narrow_ones_are_handed_on_as_they_fill_the_budget"
+          - "lib:a_wide_row_after_narrow_ones_ends_the_batch_and_the_next_one_starts_empty"
+          - wide_rows_after_narrow_ones_postgres
       mysql:
-        na: "the reader streams one SELECT and binds no portal, so no portion is held whole"
+        cells:
+          - "lib:a_wide_row_after_narrow_ones_ends_the_batch_and_the_next_one_starts_empty"
+          - wide_rows_after_narrow_ones_mysql
       mssql:
-        na: "the reader streams one SELECT and binds no portal, so no portion is held whole"
+        cells:
+          - "lib:a_wide_row_after_narrow_ones_ends_the_batch_and_the_next_one_starts_empty"
+          - wide_rows_after_narrow_ones_mssql
       oracle:
-        na: "the reader fetches an array at a time from an open query, whose size the driver holds"
+        cells:
+          - "lib:a_wide_row_after_narrow_ones_ends_the_batch_and_the_next_one_starts_empty"
+          - wide_rows_after_narrow_ones_oracle
       mongo:
-        na: "a cursor's getMore bounds every answer by the server's own batch, whatever rivet asks"
+        cells:
+          - "lib:a_wide_row_after_narrow_ones_ends_the_batch_and_the_next_one_starts_empty"
+          - wide_rows_after_narrow_ones_mongo
+  - name: batch-held-up-to-the-whole-budget
+    class: "a batch holds rows up to the whole 32 MB budget before they are decoded, so rivet's peak memory and page faults grow and the export is slower"
+    history: "2026-12-27 performance comparison with 0.34.0: since #1901 a PostgreSQL export of 1M rows peaked at 180 MB and took 4.5 s; from 1 MB of rows a batch it takes 112 MB and 2.3 s with the same requests"
+    scope: source
+    switch: batch-held-up-to-the-whole-budget
+    engines:
+      postgres:
+        cells:
+          - "lib:a_batch_is_one_megabyte_of_rows_or_the_rows_asked_for"
+      mysql:
+        cells:
+          - "lib:a_batch_is_one_megabyte_of_rows_or_the_rows_asked_for"
+      mssql:
+        cells:
+          - "lib:a_batch_is_one_megabyte_of_rows_or_the_rows_asked_for"
+      oracle:
+        cells:
+          - "lib:a_batch_is_one_megabyte_of_rows_or_the_rows_asked_for"
+      mongo:
+        cells:
+          - "lib:a_batch_is_one_megabyte_of_rows_or_the_rows_asked_for"
   - name: pg-cancel-met-as-an-aborted-transaction
     class: "a PostgreSQL statement cancelled by its time limit between its last awaited answer and the next statement is reported as `current transaction is aborted`, so the stop names a refused read and not the limit"
     history: "2026-12-27 - `time_limits_hold_for_every_statement_postgres` red once in Recall 52066541939 and once in a hosted gate trial; a bind of 1.1 s under a limit of 1 s shows it every time"
@@ -12664,3 +12712,22 @@ seeds:
         na: "one shared function bounds the child processes of every engine (crates/rivet-pipeline/src/pipeline/parallel_children.rs), graded offline"
       lib:
         cells: ["lib:a_run_holds_at_most_sixteen_children_at_once"]
+
+  - name: connections-of-its-own-for-every-export
+    class: "every export of a run opens connections of its own: a run of many tables logs in to the source twice a table and asks the same questions again on each connection"
+    history: "2026-12-27 - 150 small tables in turn opened 300 connections (900 on MongoDB) and sent 4,145 to 10,331 requests"
+    scope: source
+    switch: connections-of-its-own-for-every-export
+    engines:
+      postgres:
+        cells: [exports_in_turn_open_no_connection_of_their_own_postgres]
+      mysql:
+        cells: [exports_in_turn_open_no_connection_of_their_own_mysql]
+      mssql:
+        cells: [exports_in_turn_open_no_connection_of_their_own_mssql]
+      oracle:
+        cells: [exports_in_turn_open_no_connection_of_their_own_oracle]
+      mongo:
+        cells: [exports_in_turn_open_no_connection_of_their_own_mongo]
+      lib:
+        cells: ["lib:a_connection_handed_back_opens_the_next_export_once"]

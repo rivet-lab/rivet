@@ -1,0 +1,1 @@
+- **A MySQL CDC run opened one more source connection for every table with a BLOB, BINARY or non-UTF-8 text column.** A run over 8 such tables opened 10 connections. **Now** the questions about those columns share one connection for the whole run, opened again only when the server has closed it, so the same run opens 3. The delivered values do not change. **What to do:** nothing.

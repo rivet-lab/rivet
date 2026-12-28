@@ -17,7 +17,7 @@ Source (PostgreSQL / MySQL / SQL Server / MongoDB)
   │
   ├─ begin_query / bind a portal
   │
-  ├─ read batch_size rows ─► Arrow RecordBatch ─► FormatWriter ─► temp file
+  ├─ read 1 MB of rows  ─► Arrow RecordBatch ─► FormatWriter ─► temp file
   │       │                        │                    │
   │       │ sleep(throttle_ms)     │ (dropped after     │ flush per batch
   │       │                        │  hand-off)         │
@@ -140,16 +140,17 @@ SQL Server from-LSN, MongoDB resume token — and each is at-least-once.
 
 ## Memory model
 
-Peak in-flight Arrow memory per export:
+Every engine turns the rows it reads into an Arrow batch and writes it out once they are 1 MB
+(`fill_a_batch` in `rivet-source`), so what an export holds per worker is that batch and the open
+Parquet row group:
 
 ```
-peak ≈ batch_size * avg_row_size * parallel_threads
+peak ≈ (1 MB of rows + target_row_group_mb) * parallel_threads
 ```
 
 Real process RSS is higher because of database connection pools, the
 Tokio runtime used by destinations, jemalloc overhead, and the OS page
-cache on the temp file. For wide tables (TEXT / JSONB payloads), keep
-`batch_size` low, or let `batch_size_memory_mb` size the batch.
+cache on the temp file.
 
 - Full guidance: [reference/tuning.md](reference/tuning.md).
 

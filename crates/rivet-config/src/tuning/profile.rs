@@ -1,6 +1,5 @@
 //! The `tuning:` block of a config and the resolved `SourceTuning`.
 
-use crate::scalar::to_f64;
 use arrow::datatypes::SchemaRef;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -48,7 +47,7 @@ pub(super) type Unread = Option<serde::de::IgnoredAny>;
 #[serde(deny_unknown_fields)]
 pub struct TuningConfig {
     pub batch_size: Option<usize>,
-    /// Target memory per batch in MB. Mutually exclusive with batch_size.
+    /// Size batch_size from the width of the first rows: that many rows take about this many MB. Peak memory does not grow with it. Mutually exclusive with batch_size.
     pub batch_size_memory_mb: Option<usize>,
     pub throttle_ms: Option<u64>,
     pub statement_timeout_s: Option<u64>,
@@ -230,23 +229,6 @@ impl SourceTuning {
             .map(|col| col.get_array_memory_size())
             .sum()
     }
-
-    /// Produce a `ResourceSummary` from the resolved tuning settings, without a database connection.
-    pub fn resource_summary(&self) -> ResourceSummary {
-        const NARROW_BYTES: f64 = 200.0;
-        const WIDE_BYTES: f64 = 10_240.0;
-        let batch = to_f64(self.batch_size);
-        let batch_narrow_mb = batch * NARROW_BYTES / (1024.0 * 1024.0);
-        let batch_wide_mb = batch * WIDE_BYTES / (1024.0 * 1024.0);
-        ResourceSummary {
-            batch_size: self.batch_size,
-            batch_size_memory_mb: self.batch_size_memory_mb,
-            throttle_ms: self.throttle_ms,
-            batch_narrow_mb,
-            batch_wide_mb,
-            wide_table_risk: batch_wide_mb > 128.0,
-        }
-    }
 }
 
 impl std::fmt::Display for SourceTuning {
@@ -261,17 +243,6 @@ impl std::fmt::Display for SourceTuning {
             self.lock_timeout_s,
         )
     }
-}
-
-/// Batch memory bounds computed from tuning settings alone: narrow is ~200 B/row, wide is ~10 KB/row.
-#[derive(Debug, Clone)]
-pub struct ResourceSummary {
-    pub batch_size: usize,
-    pub batch_size_memory_mb: Option<usize>,
-    pub throttle_ms: u64,
-    pub batch_narrow_mb: f64,
-    pub batch_wide_mb: f64,
-    pub wide_table_risk: bool,
 }
 
 /// Ceiling on a single retry's exponential backoff.
@@ -454,32 +425,6 @@ mod tests {
             budget(only(|c| c.batch_size_memory_mb = Some(16))),
             Some(16)
         );
-    }
-
-    #[test]
-    fn a_wide_table_is_a_risk_from_many_rows_a_batch() {
-        let r = SourceTuning::from_config(None).resource_summary();
-        assert_eq!((r.batch_size, r.batch_size_memory_mb), (10_000, Some(32)));
-        assert_eq!(r.throttle_ms, 0);
-        assert!(r.batch_narrow_mb < 5.0, "{}", r.batch_narrow_mb);
-        assert!(!r.wide_table_risk);
-        let many = only(|c| c.batch_size = Some(50_000));
-        assert!(
-            SourceTuning::from_config(Some(&many))
-                .resource_summary()
-                .wide_table_risk
-        );
-    }
-
-    #[test]
-    fn resource_summary_with_adaptive_batch() {
-        let cfg = TuningConfig {
-            batch_size_memory_mb: Some(64),
-            ..Default::default()
-        };
-        let t = SourceTuning::from_config(Some(&cfg));
-        let r = t.resource_summary();
-        assert_eq!(r.batch_size_memory_mb, Some(64));
     }
 
     /// `max_value_mb` converts to bytes; 0 and unset both disable the ceiling.

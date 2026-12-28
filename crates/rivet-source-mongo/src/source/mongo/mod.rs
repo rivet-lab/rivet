@@ -6,7 +6,7 @@ use crate::source::mongo::errors::{MONGO, Mongo as _};
 use anyhow::OrCode as _;
 use std::sync::Arc;
 
-use arrow::array::{ArrayRef, StringBuilder};
+use arrow::array::{ArrayRef, StringArray};
 use arrow::datatypes::{Schema, SchemaRef};
 use arrow::record_batch::RecordBatch;
 use futures_util::TryStreamExt;
@@ -18,6 +18,7 @@ use tokio::runtime::Runtime;
 
 use crate::config::{MongoConfig, MongoJsonMode, MongoReadConcern, SourceType, TlsConfig};
 use crate::error::{ConnectCause, Result, Said};
+use crate::source::batch_controller::Held;
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::{BatchSink, CursorEdge, ExportRequest, Source};
@@ -35,16 +36,6 @@ mod interface;
 mod preflight;
 pub use interface::MongoEngine;
 pub(crate) mod id_types;
-
-/// The byte budget at which a document batch flushes.
-fn mongo_batch_byte_cap(batch_size_memory_mb: Option<usize>) -> usize {
-    const DEFAULT: usize = 256 * 1024 * 1024;
-    const MAX: usize = 1024 * 1024 * 1024;
-    batch_size_memory_mb
-        .map(|mb| mb.min(MAX / (1024 * 1024)) * 1024 * 1024)
-        .filter(|&b| b > 0)
-        .unwrap_or(DEFAULT)
-}
 
 /// Map rivet's [`TlsConfig`] onto the mongodb driver's `Tls`, mirroring the SQL engines' posture.
 fn tls_to_mongo(cfg: &TlsConfig) -> mongodb::options::Tls {
@@ -746,18 +737,43 @@ fn document_to_json(doc: &Document, canonical: bool) -> Result<String> {
     serde_json::to_string(&value).or_code(&codes::INTERNAL_SOURCE_INVARIANT)
 }
 
-/// Finish the accumulated builders into a `RecordBatch` and hand it to the sink.
-fn flush(
-    schema: &SchemaRef,
-    ids: &mut StringBuilder,
-    docs: &mut StringBuilder,
-    sink: &mut dyn BatchSink,
-) -> Result<()> {
-    let columns: Vec<ArrayRef> = vec![Arc::new(ids.finish()), Arc::new(docs.finish())];
-    let batch =
-        RecordBatch::try_new(schema.clone(), columns).or_code(&codes::INTERNAL_TYPE_BUILDER)?;
-    sink.on_batch(&batch)?;
-    Ok(())
+/// Where the documents of a read go: a batch as soon as those held are one.
+struct Documents<'a> {
+    schema: SchemaRef,
+    most: usize,
+    held: Held<(String, String)>,
+    total: usize,
+    sink: &'a mut dyn BatchSink,
+}
+
+impl Documents<'_> {
+    /// Takes in one document by its id and text, and hands a batch on when it is full.
+    fn take(&mut self, id: String, json: String) -> Result<()> {
+        self.total += 1;
+        let bytes = id.len() + json.len();
+        if self.held.takes((id, json), bytes, self.most) {
+            self.emit()?;
+        }
+        Ok(())
+    }
+
+    /// Hands the documents held to the sink as one batch; none held are no batch.
+    fn emit(&mut self) -> Result<()> {
+        if self.held.rows().is_empty() {
+            return Ok(());
+        }
+        let (ids, docs): (Vec<_>, Vec<_>) = (self.held.rows().iter())
+            .map(|(id, json)| (id.as_str(), json.as_str()))
+            .unzip();
+        let columns: Vec<ArrayRef> = vec![
+            Arc::new(StringArray::from(ids)),
+            Arc::new(StringArray::from(docs)),
+        ];
+        let batch = RecordBatch::try_new(self.schema.clone(), columns)
+            .or_code(&codes::INTERNAL_TYPE_BUILDER)?;
+        self.held.clear();
+        self.sink.on_batch(&batch)
+    }
 }
 
 /// The collection a read names, or the refusal of a `query` that is not a whole collection.
@@ -903,6 +919,13 @@ impl Source for MongoSource {
         self.query_scalar(sql)
     }
 
+    fn renew(&mut self, _ask: bool) -> bool {
+        self.started_as.clear();
+        self.confirmed.clear();
+        self.id_guard_checked.clear();
+        true
+    }
+
     fn replication_slot_exists(&mut self, _slot: &str) -> Result<bool> {
         crate::rivet_bail!(
             crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
@@ -976,7 +999,6 @@ impl Source for MongoSource {
             sets_no_cursor_timeout(self.no_cursor_timeout, self.started_as.get(coll_name));
         let id_range = self.id_range.clone();
         let batch_rows = request.tuning.effective_batch_size(Some(&schema)).max(1);
-        let batch_byte_cap = mongo_batch_byte_cap(request.tuning.batch_size_memory_mb);
 
         let (page_limit, past, order) = paged_as(request.page_limit, request.edge);
         let after_id: Option<Bson> =
@@ -1005,36 +1027,27 @@ impl Source for MongoSource {
                 find = find.no_cursor_timeout(true);
             }
             let mut cursor = find.await.mongo()?;
-            let mut ids = StringBuilder::new();
-            let mut docs = StringBuilder::new();
-            let mut in_batch = 0usize;
-            let mut batch_bytes = 0usize;
-            let mut total = 0usize;
+            let mut out = Documents {
+                schema,
+                most: batch_rows,
+                held: Held::default(),
+                total: 0,
+                sink,
+            };
             let mut max_id: Option<Bson> = None;
             while let Some(d) = cursor.try_next().await.mongo()? {
                 let id = id_to_string(d.get("_id"));
                 let json = document_to_json(&d, canonical)?;
-                batch_bytes += id.len() + json.len();
-                ids.append_value(&id);
-                docs.append_value(&json);
                 if page_limit.is_some() {
                     max_id = d.get("_id").cloned();
                 }
-                in_batch += 1;
-                total += 1;
-                if in_batch >= batch_rows || batch_bytes >= batch_byte_cap {
-                    flush(&schema, &mut ids, &mut docs, sink)?;
-                    in_batch = 0;
-                    batch_bytes = 0;
-                }
+                out.take(id, json)?;
             }
-            if in_batch > 0 {
-                flush(&schema, &mut ids, &mut docs, sink)?;
-            }
+            out.emit()?;
             if let Some(id) = &max_id {
-                sink.set_source_cursor(encode_id_cursor(id)?);
+                out.sink.set_source_cursor(encode_id_cursor(id)?);
             }
-            Ok::<usize, anyhow::Error>(total)
+            Ok::<usize, anyhow::Error>(out.total)
         })?;
 
         seeded!(
@@ -1400,28 +1413,7 @@ mod tests {
             "a view has no UUID and is the same view"
         );
     }
-    use crate::source::mongo;
     use mongodb::bson::oid::ObjectId;
-
-    #[test]
-    fn batch_byte_cap_is_exact_mib() {
-        assert_eq!(mongo::mongo_batch_byte_cap(Some(10)), 10 * 1024 * 1024);
-        assert_eq!(mongo::mongo_batch_byte_cap(None), 256 * 1024 * 1024);
-        assert_eq!(mongo::mongo_batch_byte_cap(Some(0)), 256 * 1024 * 1024);
-    }
-
-    #[test]
-    fn batch_byte_cap_is_clamped_below_the_i32_offset_ceiling() {
-        let ceiling = usize::try_from(i32::MAX).unwrap();
-        for mb in [2048usize, 4096, 65_536, usize::MAX / (1024 * 1024)] {
-            let cap = mongo::mongo_batch_byte_cap(Some(mb));
-            assert!(
-                cap < ceiling,
-                "batch_size_memory_mb={mb} yields cap {cap} >= i32::MAX ({ceiling}) — would overflow the Utf8 offset builder"
-            );
-        }
-        assert_eq!(mongo::mongo_batch_byte_cap(Some(256)), 256 * 1024 * 1024);
-    }
 
     #[test]
     fn nan_id_detected_for_double_and_decimal128() {
@@ -1547,17 +1539,6 @@ mod tests {
             tls_to_mongo(&cfg(TlsMode::Disable, None)),
             Tls::Disabled
         ));
-    }
-
-    #[test]
-    fn roast_default_batch_byte_cap_is_bounded_not_unlimited() {
-        let cap = mongo_batch_byte_cap(None);
-        assert!(
-            cap > 0 && cap < usize::try_from(i32::MAX).unwrap(),
-            "cap must be finite + sub-2GiB"
-        );
-        assert_eq!(mongo_batch_byte_cap(Some(64)), 64 * 1024 * 1024);
-        assert_eq!(mongo_batch_byte_cap(Some(0)), mongo_batch_byte_cap(None));
     }
 
     #[test]
@@ -1733,6 +1714,7 @@ mod collection_identity_tests {
     use super::*;
     use crate::source::mongo::fake_server::FakeMongo;
     use crate::tuning::SourceTuning;
+    use arrow::datatypes::{DataType, Field};
 
     const FIRST: [u8; 16] = [1; 16];
     const SECOND: [u8; 16] = [2; 16];
@@ -1740,6 +1722,7 @@ mod collection_identity_tests {
     #[derive(Default)]
     struct Rows {
         rows: usize,
+        batches: Vec<usize>,
     }
 
     impl BatchSink for Rows {
@@ -1752,8 +1735,38 @@ mod collection_identity_tests {
         }
         fn on_batch(&mut self, batch: &RecordBatch) -> Result<()> {
             self.rows += batch.num_rows();
+            self.batches.push(batch.num_rows());
             Ok(())
         }
+    }
+
+    /// The batches made of documents whose texts are `lens` bytes, at most `most` in one, and the documents counted.
+    fn batches_of(most: usize, lens: &[usize]) -> (Vec<usize>, usize) {
+        let field = |name| Field::new(name, DataType::Utf8, false);
+        let mut rows = Rows::default();
+        let mut out = Documents {
+            schema: Arc::new(Schema::new(vec![field("_id"), field("document")])),
+            most,
+            held: Held::default(),
+            total: 0,
+            sink: &mut rows,
+        };
+        for len in lens {
+            out.take("i".into(), "x".repeat(*len)).unwrap();
+        }
+        out.emit().unwrap();
+        let total = out.total;
+        (rows.batches, total)
+    }
+
+    #[test]
+    fn documents_are_a_batch_at_the_row_count_or_at_one_megabyte() {
+        const MB: usize = 1024 * 1024;
+        assert_eq!(batches_of(2, &[1, 1, 1, 1, 1]), (vec![2, 2, 1], 5));
+        assert_eq!(batches_of(2, &[1, 1]), (vec![2], 2), "no empty last batch");
+        assert_eq!(batches_of(9, &[MB - 2, 0, 1]), (vec![2, 1], 3), "ids count");
+        assert_eq!(batches_of(9, &[MB, MB, 1]), (vec![1, 1, 1], 3));
+        assert_eq!(batches_of(9, &[]), (vec![], 0));
     }
 
     fn documents(n: i32) -> Vec<Document> {

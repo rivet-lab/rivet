@@ -135,6 +135,57 @@ fn audit_repair_then_reconcile_converges() {
     );
 }
 
+/// `repair --execute` killed with its parts written, and killed with the manifest rewritten and the chunk state not: the same command finishes the repair, `reconcile` and `validate` are clean, and the manifest's parts hold the source once.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_killed_inside_is_finished_by_the_same_command() {
+    let _pg = needs::<Postgres>();
+    for point in ["repair_after_parts", "repair_after_manifest"] {
+        let (table, rig) = seed_and_run_chunked(100, 50);
+        let name = table.name();
+        pg_connect()
+            .batch_execute(&format!("DELETE FROM {name} WHERE id <= 20"))
+            .expect("drift source");
+        let repair = ["repair", "--export", name, "--execute"];
+        rig.killed_at(&repair, point);
+        let (converged, report) = reconcile_json(&rig, name);
+        assert!(
+            !converged,
+            "{point}: the killed repair is still owed: {report:#}"
+        );
+        for argv in [&repair[..], &["validate", "--export", name]] {
+            let out = rig.cli(argv);
+            assert!(
+                out.status.success(),
+                "{point}: `rivet {}`: {}{}",
+                argv.join(" "),
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        let (converged, report) = reconcile_json(&rig, name);
+        assert!(
+            converged,
+            "{point}: the finished repair does not converge: {report:#}"
+        );
+        let manifest: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(rig.out_dir().join("manifest.json")).expect("manifest.json"),
+        )
+        .expect("a JSON manifest");
+        let committed = manifest["parts"].as_array().expect("parts").iter();
+        let mut ids: Vec<i64> = committed
+            .filter(|p| p["status"] == "committed")
+            .flat_map(|p| parquet_ids(&rig.out_dir().join(p["path"].as_str().expect("a path"))))
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(
+            ids,
+            (21..=99).collect::<Vec<_>>(),
+            "{point}: the parts the manifest names"
+        );
+    }
+}
+
 // ─── Finding #8: `repair --execute` must keep `rivet validate` clean ──────────
 
 // AUDIT-RED repair-trust: the repair re-export lands a new file but never

@@ -172,6 +172,10 @@ pub(crate) fn answering(asked: &'static str, answer: Option<&'static str>) -> St
 #[cfg(test)]
 pub(crate) type Reply = Result<&'static [&'static str], u16>;
 
+/// The error a server closes an idle connection with; a scripted server hangs up after it.
+#[cfg(test)]
+pub(crate) const HANGS_UP: u16 = 4031;
+
 /// The URL of a server that answers a query by the first entry of `script` it holds, an error as a missing privilege reads, and any other command OK.
 #[cfg(test)]
 pub(crate) fn scripted(script: &'static [(&'static str, Reply)]) -> String {
@@ -194,6 +198,9 @@ pub(crate) fn scripted(script: &'static [(&'static str, Reply)]) -> String {
                         let said = format!("#42000{asked} needs the REPLICATION CLIENT privilege");
                         let refusal = [&[0xff], &code.to_le_bytes()[..], said.as_bytes()].concat();
                         write_packet(&mut s, 1, &refusal);
+                        if *code == HANGS_UP {
+                            break;
+                        }
                     }
                     None => write_packet(&mut s, 1, &OK),
                 }

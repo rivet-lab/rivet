@@ -24,6 +24,8 @@ import time
 
 import duckdb
 
+from .core import OracleUnavailable
+
 #: The env vars the release gate already uses (dev/release-oracle/matrix.yaml).
 BQ_PROJECT_ENV = "BQ_ORACLE_PROJECT"
 BQ_DATASET_ENV = "BQ_ORACLE_DATASET"
@@ -68,10 +70,6 @@ def snowflake_secret(login: dict, database: str, warehouse: str) -> str:
     q = lambda v: "'" + str(v).replace("'", "''") + "'"  # noqa: E731
     return (f"CREATE OR REPLACE SECRET {SF_SECRET} (TYPE snowflake, ACCOUNT {q(login['account'])}, USER {q(login['user'])}, "
             f"AUTH_TYPE 'key_pair', PRIVATE_KEY {q(key)}, DATABASE {q(database)}, WAREHOUSE {q(warehouse)})")
-
-
-class OracleUnavailable(Exception):
-    """The oracle's own transport failed on every try: the cell graded nothing, which is not a product verdict."""
 
 
 def transient(e: BaseException) -> bool:

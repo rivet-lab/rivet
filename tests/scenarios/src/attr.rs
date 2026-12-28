@@ -9483,14 +9483,14 @@ define_scenarios! {
         id: "kill_state_reset",
         what: "the process killed inside `rivet state reset`",
         codes: &[],
-        body: Body::Open("not written: `state reset` ends in milliseconds and has no named point (crates/rivet-core/src/test_hook.rs), so a kill between two of its statements cannot be placed from outside rivet; a cell needs a hook point there or a state backend that stalls one statement (a row lock on a scratch Postgres state)"),
+        body: Body::External(External { file: "tests/live/live_sabotage_ops.rs", test: "a_state_reset_killed_inside_changes_nothing_or_is_finished_by_the_same_command" }),
     };
     SabotageKillRepair => {
         matrix: Sabotage,
         id: "kill_repair",
         what: "the process killed inside `rivet repair --execute`",
         codes: &[],
-        body: Body::Open("not written: needs a mismatched chunk for `repair` to re-export and a kill between its part and its ledger update; `repair` has no named point of its own (the chunk runner's `after_chunk_file` does not fire under it)"),
+        body: Body::External(External { file: "tests/live/audit_repair.rs", test: "a_repair_killed_inside_is_finished_by_the_same_command" }),
     };
     SabotageKillLoad => {
         matrix: Sabotage,
@@ -9844,7 +9844,7 @@ define_scenarios! {
         id: "exhaust_memory_cap",
         what: "a run under a memory cap below what its batches need",
         codes: &[],
-        body: Body::OpenSource("not written: the stand cannot cap a run's memory from outside rivet. macOS refuses a lower RLIMIT_AS, RLIMIT_DATA and RLIMIT_RSS (measured: `setrlimit` answers `current limit exceeds maximum limit` for each), so a cell needs a Linux cgroup (a container of its own per run)"),
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_run_out_of_memory_leaves_no_success_and_the_next_delivers", stem: "a_run_out_of_memory_leaves_no_success_and_the_next_delivers" }),
     };
     SabotageDdlColumnDropped => {
         matrix: Sabotage,
@@ -9986,7 +9986,7 @@ define_scenarios! {
         id: "clock_process_under_a_stepped_clock",
         what: "two runs of one export, the second under a clock set before the first's",
         codes: &[],
-        body: Body::OpenSource("not written: the run itself would have to read another clock (its run id, part names and manifest names carry the wall clock, which the state edit of clock_state_ahead_* does not move). The host clock is shared by every process on the stand, libfaketime is not installed on it, and the product has no clock seam (none is added for a test)"),
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses", stem: "a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses" }),
     };
     SabotageLoadWarehouseAway => {
         matrix: Sabotage,
@@ -10151,9 +10151,16 @@ define_scenarios! {
     SabotageStopAfterTheCommit => {
         matrix: Sabotage,
         id: "stop_after_the_commit",
-        what: "a stop between a committed part and the manifest, between the manifest and the cursor, and after the last chunk's completion (the after_file_write, after_manifest_update, after_cursor_commit, after_chunk_complete and keyset_after_data_complete points)",
+        what: "a stop between a committed part and the manifest, between the manifest and `_SUCCESS`, and between `_SUCCESS` and the end of the run, by SIGKILL and gracefully (the after_file_write, after_manifest_update, manifest_before_success_marker and after_cursor_commit points)",
         codes: &[],
-        body: Body::OpenSource("cannot be written from outside: those are panic points (RIVET_TEST_PANIC_AT), and a signal needs the run parked there; the product parks only at `before_commit_rename` and `after_source_read` (crates/rivet-core/src/test_hook.rs), and no hook is added to the product for a test"),
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_stop_after_the_commit_is_taken_over_and_no_worse_than_a_kill", stem: "a_stop_after_the_commit_is_taken_over_and_no_worse_than_a_kill" }),
+    };
+    SabotageStopAfterTheLastChunk => {
+        matrix: Sabotage,
+        id: "stop_after_the_last_chunk",
+        what: "a stop once the last chunk or keyset page is committed and the run is not finished, by SIGKILL and gracefully (the after_chunk_complete and keyset_after_data_complete points)",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_stop_after_the_last_chunk_is_taken_over_and_no_worse_than_a_kill", stem: "a_stop_after_the_last_chunk_is_taken_over_and_no_worse_than_a_kill" }),
     };
     SabotageDeadOwnerStateCopiedElsewhere => {
         matrix: Sabotage,
@@ -10309,6 +10316,17 @@ define_scenarios! {
             stem: "stand_older_tuning",
         }),
     };
+    CrossConfigWideRowsAfterNarrowOnes => {
+        matrix: CrossConfig,
+        id: "wide_rows_after_narrow_ones",
+        what: "a table of 600 short rows and then 32,000 rows of 4,000 bytes, no tuning set: every row arrives and the run's peak memory stays under 140 MB",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/batch_memory_policy.rs",
+            body: "wide_rows_after_narrow_ones_do_not_pile_up",
+            stem: "wide_rows_after_narrow_ones",
+        }),
+    };
     CrossConfigCrossDbParity => {
         matrix: CrossConfig,
         id: "cross_db_parity",
@@ -10417,6 +10435,17 @@ define_scenarios! {
         body: Body::External(External {
             file: "crates/rivet-config/src/config/export.rs",
             test: "resolve_query_file_with_params_substitutes",
+        }),
+    };
+    CrossConfigExportsInTurnShareConnections => {
+        matrix: CrossConfig,
+        id: "exports_in_turn_share_connections",
+        what: "three exports of one config that run in turn open no more source connections than one export does, and deliver every source row",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cdc_source_connections.rs",
+            body: "exports_in_turn_open_no_connection_of_their_own",
+            stem: "exports_in_turn_open_no_connection_of_their_own",
         }),
     };
     TypeLedgerNativeTypes => {
@@ -11518,7 +11547,7 @@ define_scenarios! {
         what: "ClickHouse: a change log partitioned otherwise than declared is refused",
         codes: &[],
         body: Body::External(External {
-            file: "crates/rivet-load-clickhouse/src/clickhouse.rs",
+            file: "crates/rivet-load-clickhouse/src/clickhouse/changelog.rs",
             test: "a_change_log_partitioned_otherwise_than_declared_is_refused",
         }),
     };

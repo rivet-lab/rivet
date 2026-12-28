@@ -92,29 +92,7 @@ Nullability and type are read from the server's description of the export query.
 
 ## Batch size and tuning
 
-Even in incremental mode, Rivet fetches rows in batches (not all at once). The `batch_size` from `tuning:` controls how many rows are fetched per `FETCH` call:
-
-```yaml
-source:
-  type: postgres
-  url_env: DATABASE_URL
-  tuning:
-    batch_size: 5000            # rows per fetch (default: 10,000 for balanced)
-
-exports:
-  - name: orders_incremental
-    query: "SELECT id, user_id, product, price, updated_at FROM orders"
-    mode: incremental
-    cursor_column: updated_at
-    format: parquet
-    destination:
-      type: local
-      path: ./output
-    tuning:
-      batch_size: 2000          # per-export override (takes precedence)
-```
-
-On the first incremental run (no cursor yet), **all rows** are exported. If the table has millions of rows, this first run behaves like a full export — so `batch_size` directly impacts memory and source load. Use a smaller `batch_size` (1,000-5,000) for wide tables or production databases.
+On the first incremental run (no cursor yet), **all rows** are exported, so it behaves like a full export. In every mode Rivet writes rows out as it reads them, 1 MB at a time, so a first run over millions of rows needs no more memory than a small one and no `batch_size`.
 
 See [reference/tuning.md](../reference/tuning.md) for all tuning parameters.
 

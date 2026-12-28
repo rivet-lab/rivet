@@ -51,13 +51,13 @@ rivet metrics --config users.yaml --last 5
 
 1. Rivet connects to the source database
 2. Executes `SELECT id, name, email, created_at FROM users`
-3. Fetches rows in batches controlled by `tuning.batch_size` (sized from a 32 MB budget by default)
+3. Reads rows and writes them out 1 MB at a time
 4. Writes a timestamped output file
 5. Records metrics in the state database
 
 No cursor is stored. Each run produces a new file with all rows.
 
-`batch_size` directly controls memory usage and source load. For wide tables (many columns, TEXT/JSONB fields), reduce it to 1,000-5,000. See [reference/tuning.md](../reference/tuning.md).
+Memory does not grow with the table or with the width of its rows, and `batch_size` does not have to be lowered for wide tables. See [reference/tuning.md](../reference/tuning.md#choosing-batch_size).
 
 ## Common options
 
@@ -76,7 +76,7 @@ exports:
       type: local
       path: ./output
     tuning:
-      batch_size_memory_mb: 16  # memory of one batch
+      statement_timeout_s: 0      # no limit on the statement's time
 ```
 
 ## Troubleshooting

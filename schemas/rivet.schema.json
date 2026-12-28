@@ -217,7 +217,7 @@
           "minimum": 0
         },
         "batch_size_memory_mb": {
-          "description": "Target memory per batch in MB. Mutually exclusive with batch_size.",
+          "description": "Size batch_size from the width of the first rows: that many rows take about this many MB. Peak memory does not grow with it. Mutually exclusive with batch_size.",
           "type": [
             "integer",
             "null"
