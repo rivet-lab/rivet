@@ -85,7 +85,7 @@ impl McpProc {
     fn start_with(extra_args: &[&str], envs: &[(&str, &str)]) -> Self {
         let mut args = vec!["--stdio"];
         args.extend_from_slice(extra_args);
-        let mut child = Command::new(RIVET_MCP_BIN)
+        let mut child = Command::new(rivet_mcp_bin())
             .args(&args)
             .envs(envs.iter().copied())
             .stdin(Stdio::piped())

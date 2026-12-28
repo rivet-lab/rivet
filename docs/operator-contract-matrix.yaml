@@ -269,12 +269,20 @@ scenarios:
     mongo: { test: a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_mongo }
 
   - id: cursor_write_fails
-    what: "RESULTS 3 (the write after the manifest): a run whose cursor write fails delivers its rows once, keeps the stored cursor and exits 1 (RIVET_STATE_CURSOR_NOT_STORED); a `keyset_incremental` run whose resume point the state does not clear exits 1 too (RIVET_STATE_BACKEND_FAILED), and neither it nor one killed before it clears its resume point is continued once it is recorded a success"
+    what: "RESULTS 3 (the write after the manifest): a run whose cursor write fails delivers its rows once, keeps the stored cursor and exits 1 (RIVET_STATE_CURSOR_NOT_STORED); a `keyset_incremental` run whose resume point the state does not clear exits 1 too (RIVET_STATE_BACKEND_FAILED) and is not continued once it is recorded a success"
     needs: [mode_incremental]
     postgres: { test: a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_postgres }
     mysql: { test: a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mysql }
     mssql: { test: a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mssql }
     oracle: { test: a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_oracle }
+
+  - id: finished_run_is_not_continued
+    what: "a resumable run killed after it is recorded a success and before it clears its resume point is not continued: the next run has an id of its own, which `rivet load` has not taken, and delivers the new rows"
+    postgres: { test: a_run_recorded_as_a_success_is_not_continued_postgres }
+    mysql: { test: a_run_recorded_as_a_success_is_not_continued_mysql }
+    mssql: { test: a_run_recorded_as_a_success_is_not_continued_mssql }
+    oracle: { test: a_run_recorded_as_a_success_is_not_continued_oracle }
+    mongo: { test: a_run_recorded_as_a_success_is_not_continued_mongo }
 
   - id: cursor_column_case_code
     what: "2026-10-14 sweep P6: an incremental `cursor_column` spelled in another case than the column is refused RIVET_CONFIG_CURSOR_COLUMN_CASE (exit 1) twice, on engines whose quoted identifier fails the query as on those where it runs, and `cursor_column: v` delivers"
@@ -1056,6 +1064,14 @@ scenarios:
     mssql: { test: an_unresolvable_source_host_exits_retryable_mssql }
     oracle: { test: an_unresolvable_source_host_exits_retryable_oracle }
     mongo: { test: an_unresolvable_source_host_exits_retryable_mongo }
+
+  - id: silent_server_is_given_up
+    what: "a source server that accepts the connection and never speaks is given up within a minute and named as one that gave no answer; 0.34.0 waited for it without end on PostgreSQL, MySQL and Oracle"
+    postgres: { test: a_silent_server_is_given_up_postgres }
+    mysql: { test: a_silent_server_is_given_up_mysql }
+    mssql: { test: a_silent_server_is_given_up_mssql }
+    oracle: { test: a_silent_server_is_given_up_oracle }
+    mongo: { test: a_silent_server_is_given_up_mongo }
 
   - id: a_destination_host_that_cannot_resolve_is_retryable
     what: "2026-12-08 (seam stop-class): a ClickHouse load whose `url:` host does not resolve exits 2 and names the host, as it did on main by the word `dns` in the client's text; the HTTP client's connect failure is read at the connect seam (describe_http_error), as is a Secret Manager read and a BigQuery tables.patch (unit cells); the failure carries the code of the surface that dialled (RIVET_LOAD_WAREHOUSE_UNAVAILABLE for ClickHouse and BigQuery, RIVET_CONFIG_GCP_SECRET_UNREADABLE for Secret Manager), never the source's RIVET_SOURCE_CONNECT_FAILED, and a refused port, a failed TLS handshake and a good load keep their exits"

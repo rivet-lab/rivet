@@ -358,6 +358,7 @@ impl Rig {
             census_key: self.census_key.clone(),
             bin: self.bin.clone(),
             open_files: self.open_files,
+            under: self.under.clone(),
             memory_kib: self.memory_kib,
             clock_back_s: self.clock_back_s,
             peak_memory: self.peak_memory.clone(),

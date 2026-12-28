@@ -971,7 +971,7 @@ fn incremental_table_dropped_and_created_again(e: SqlEngine) {
     rig.run_ok();
 }
 
-/// An interrupted range-chunk run over a table dropped and created again: refused twice and abandoned by `state reset-chunks`. On MySQL the resume finishes the run.
+/// An interrupted range-chunk run over a table dropped and created again: refused twice and abandoned by `state reset-chunks`. On MySQL the resume finishes the run. Fix cell of #1831 (postgres, mssql, oracle).
 fn an_interrupted_run_table_created_again(e: SqlEngine) {
     e.alive();
     let (table, _guard) = e.range_table("mode_transition");

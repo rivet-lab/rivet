@@ -10,7 +10,7 @@ pub fn unread() -> Stdio {
 }
 
 /// `cmd` re-run as `program lead... <cmd>`; its directory and environment edits carry over.
-fn wrapped(cmd: &Command, program: &str, lead: &[&str]) -> Command {
+pub fn wrapped(cmd: &Command, program: &str, lead: &[&str]) -> Command {
     let mut outer = Command::new(program);
     outer.args(lead).arg(cmd.get_program()).args(cmd.get_args());
     if let Some(dir) = cmd.get_current_dir() {

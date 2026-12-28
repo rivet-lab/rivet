@@ -35,6 +35,25 @@ pub struct ColumnAlter {
     pub retyped: Vec<(String, String)>,
 }
 
+/// A captured table a stream has opened on, named as its catalog is asked.
+#[derive(Debug, Clone)]
+pub struct CapturedTable {
+    pub relation: String,
+    /// The columns the account may read under `columns_from: grants`; `None` reads the table whole.
+    pub readable: Option<ReadableColumns>,
+}
+
+/// What a stream asks of a captured table before it reads a change, each part as the question of its own answers it.
+#[derive(Debug, Clone)]
+pub struct CapturedFacts {
+    /// The answer of [`Catalog::type_mappings`] without overrides; `None` leaves it to the question.
+    pub mappings: Option<Vec<TypeMapping>>,
+    /// The answer of [`Catalog::column_marks`].
+    pub marks: Vec<ColumnMark>,
+    /// The answer of [`Catalog::primary_key`].
+    pub key: Option<Vec<String>>,
+}
+
 /// The questions check, plan and run put to a source's catalog; every engine answers each one and none has a default.
 pub trait Catalog {
     /// The `TypeMapping` of every column of `query`, without fetching rows.
@@ -88,6 +107,9 @@ pub trait Catalog {
 
     /// The schema the server finds each name of `relations` (one part or two) in for this login and the number its catalog gives a table, in their order, `None` for a name that finds no relation; an engine whose URL already names what a bare name means answers with an empty list.
     fn schemas_of(&mut self, relations: &[Vec<NamePart>]) -> Result<Vec<Option<FoundRelation>>>;
+
+    /// The facts of all of `tables` in one question, in their order, `None` for a table that must be asked about alone; an engine that has no such question answers with an empty list.
+    fn captured_facts(&mut self, tables: &[CapturedTable]) -> Result<Vec<Option<CapturedFacts>>>;
 }
 
 /// The primary key of `relation` for a record of the run, or `None` when the table has none, the engine does not say, or the read failed (the failure is logged).
