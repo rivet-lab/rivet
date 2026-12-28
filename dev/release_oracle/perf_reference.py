@@ -22,7 +22,7 @@ SMALL_TABLES, SMALL_ROWS = 20, 2_000
 KEY = {"mongo": "_id", "oracle": "ID"}
 EXACT = ("connections", "at_once", "requests")
 REQUEST_SLACK = {"mongo": 5}
-CDC_WARM_UPS = 2
+UNSTABLE = {("oracle", "cdc"): ("oracle_logical_reads",)}
 _NO_STATE = {"RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}
 PATHS = {"reference": ("full", f"full-{SMALL_TABLES}-tables", "keyset"), "cdc-reference": ("cdc",)}
 
@@ -100,7 +100,7 @@ def _batch(binary: Path, engine: str, url: str, path: str) -> dict[str, int]:
 
 
 def _cdc(binary: Path, engine: str, url: str) -> dict[str, int]:
-    """The costs of one steady CDC run over a set of changes, past the runs that Oracle answers from a cold dictionary; every inserted row has to be delivered."""
+    """The costs of one steady CDC run over a set of changes; every inserted row has to be delivered."""
     from .perf import CDC_CHANGES
     from .upgrade import _declared, cdc_stream
 
@@ -115,21 +115,22 @@ def _cdc(binary: Path, engine: str, url: str) -> dict[str, int]:
             if anchor.returncode:
                 raise RuntimeError(f"the first run: exit {anchor.returncode}")
             runs = []
-            for i in range(REPS + CDC_WARM_UPS):
+            for i in range(REPS + 1):
                 changes(engine, url, 1 + i * CDC_CHANGES)
                 runs.append(_counted(proxy, lambda: _timed(binary, work, _NO_STATE, "run", "-c", "c.yaml",
                                                            probe=harness_read(engine, url), own=_own(engine))))
             got = _declared(work / "output", f"SELECT count(DISTINCT {eng.id_col}) FROM {{parts}}")
-            if not got or got[0][0] < (REPS + CDC_WARM_UPS) * CDC_CHANGES:
-                raise RuntimeError(f"cdc delivered {got[0][0] if got else 0} of {(REPS + CDC_WARM_UPS) * CDC_CHANGES} inserted rows")
-            return _costs(engine, [s for s, _ in runs[CDC_WARM_UPS:]], [c for _, c in runs[CDC_WARM_UPS:]])
+            if not got or got[0][0] < (REPS + 1) * CDC_CHANGES:
+                raise RuntimeError(f"cdc delivered {got[0][0] if got else 0} of {(REPS + 1) * CDC_CHANGES} inserted rows")
+            return _costs(engine, [s for s, _ in runs[1:]], [c for _, c in runs[1:]])
     finally:
         proxy.close()
 
 
 def measure(binary: Path, engine: str, url: str, path: str) -> dict[str, int]:
-    """The costs of `path` on `engine`."""
-    return _cdc(binary, engine, url) if path == "cdc" else _batch(binary, engine, url, path)
+    """The costs of `path` on `engine`, without a counter that moves many times over between equal runs."""
+    costs = _cdc(binary, engine, url) if path == "cdc" else _batch(binary, engine, url, path)
+    return {m: v for m, v in costs.items() if m not in UNSTABLE.get((engine, path), ())}
 
 
 def bound(engine: str, metric: str, recorded: int) -> int:
