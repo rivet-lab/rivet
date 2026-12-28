@@ -109,7 +109,7 @@ pub(super) fn drive_unit(
     if seeded!("cursor-stored-before-the-part-is-written", true, false)
         && let (Some(v), Some(st)) = (&sink.cursor.last, state)
     {
-        st.update_with_column(&plan.progress_key(), v)?;
+        st.cursors().update_with_column(&plan.progress_key(), v)?;
     }
     let (parts, wrote) = commit::write_sink_parts(
         dest.as_ref(),
@@ -981,6 +981,7 @@ mod tests {
         plan.destination.path = Some(out.path().to_string_lossy().into_owned());
         let state = StateStore::open_in_memory().map_err(|e| e.to_string())?;
         let progress = state
+            .progress()
             .claim(plan.progress_key())
             .map_err(|e| e.to_string())?;
         let mut summary = RunSummary::new(plan);

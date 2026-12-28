@@ -62,9 +62,10 @@ fn existing_db_missing_required_tables_is_healed_by_migration() {
 
     let store = StateStore::open_at_path(tmp.path())
         .expect("migrations must heal a DB that lacks the required tables");
-    store.update_legacy("heal_test", "v1").unwrap();
+    store.cursors().update_legacy("heal_test", "v1").unwrap();
     assert_eq!(
         store
+            .cursors()
             .get("heal_test", "")
             .unwrap()
             .last_cursor_value
@@ -76,13 +77,16 @@ fn existing_db_missing_required_tables_is_healed_by_migration() {
 #[test]
 fn corrupted_cursor_row_is_handled_without_panic() {
     // Seed the DB through the public API, then poke a NULL into a column that
-    // StateStore::get expects non-null in some rusqlite versions.  Acceptable
+    // Cursors::get expects non-null in some rusqlite versions.  Acceptable
     // outcomes: Ok(None-cursor) or Err; a panic would be a regression (the
     // test harness converts panics to failures).
     let tmp = tempfile::NamedTempFile::new().unwrap();
     {
         let store = StateStore::open_at_path(tmp.path()).unwrap();
-        store.update_legacy("orders", "2024-06-01").unwrap();
+        store
+            .cursors()
+            .update_legacy("orders", "2024-06-01")
+            .unwrap();
     }
     {
         let conn = rusqlite::Connection::open(tmp.path()).unwrap();
@@ -94,7 +98,7 @@ fn corrupted_cursor_row_is_handled_without_panic() {
     }
 
     let store = StateStore::open_at_path(tmp.path()).unwrap();
-    if let Ok(state) = store.get("orders", "") {
+    if let Ok(state) = store.cursors().get("orders", "") {
         assert!(
             state.last_cursor_value.is_none(),
             "NULL cursor in DB must surface as None, not a bogus value"
@@ -120,9 +124,11 @@ fn fresh_db_opens_and_is_functional_end_to_end() {
     let store = StateStore::open_at_path(tmp.path()).unwrap();
 
     store
+        .cursors()
         .update_legacy("orders", "2024-01-01T00:00:00Z")
         .unwrap();
     store
+        .parts()
         .record_file(FilePart {
             run_id: "run-1",
             export_name: "orders",
@@ -138,13 +144,17 @@ fn fresh_db_opens_and_is_functional_end_to_end() {
         .unwrap();
     assert_eq!(
         store
+            .cursors()
             .get("orders", "")
             .unwrap()
             .last_cursor_value
             .as_deref(),
         Some("2024-01-01T00:00:00Z")
     );
-    assert_eq!(store.get_files(Some("orders"), 10).unwrap().len(), 1);
+    assert_eq!(
+        store.parts().get_files(Some("orders"), 10).unwrap().len(),
+        1
+    );
 }
 
 #[test]
@@ -154,21 +164,29 @@ fn reopening_an_existing_db_is_idempotent() {
     let tmp = tempfile::NamedTempFile::new().unwrap();
     {
         let s = StateStore::open_at_path(tmp.path()).unwrap();
-        s.update_legacy("orders", "v1").unwrap();
+        s.cursors().update_legacy("orders", "v1").unwrap();
     }
     {
         let s = StateStore::open_at_path(tmp.path()).unwrap();
         assert_eq!(
-            s.get("orders", "").unwrap().last_cursor_value.as_deref(),
+            s.cursors()
+                .get("orders", "")
+                .unwrap()
+                .last_cursor_value
+                .as_deref(),
             Some("v1"),
             "reopening must preserve data"
         );
-        s.update_legacy("orders", "v2").unwrap();
+        s.cursors().update_legacy("orders", "v2").unwrap();
     }
     {
         let s = StateStore::open_at_path(tmp.path()).unwrap();
         assert_eq!(
-            s.get("orders", "").unwrap().last_cursor_value.as_deref(),
+            s.cursors()
+                .get("orders", "")
+                .unwrap()
+                .last_cursor_value
+                .as_deref(),
             Some("v2")
         );
     }
@@ -206,6 +224,7 @@ fn legacy_preversioned_db_is_migrated_and_preserves_existing_rows() {
     let store = StateStore::open_at_path(tmp.path()).unwrap();
     assert_eq!(
         store
+            .cursors()
             .get("legacy", "")
             .unwrap()
             .last_cursor_value
@@ -216,11 +235,19 @@ fn legacy_preversioned_db_is_migrated_and_preserves_existing_rows() {
 
     // Newer-version features (chunk checkpoint) are usable after migration.
     store
+        .chunk_runs()
         .create_chunk_run("run-new", "legacy", "hash", 3)
         .unwrap();
-    store.insert_chunk_tasks("run-new", &[(0, 10)]).unwrap();
+    store
+        .chunk_tasks()
+        .insert_chunk_tasks("run-new", &[(0, 10)])
+        .unwrap();
     assert!(
-        store.claim_next_chunk_task("run-new").unwrap().is_some(),
+        store
+            .chunk_tasks()
+            .claim_next_chunk_task("run-new")
+            .unwrap()
+            .is_some(),
         "v2 chunk_task features must be usable after migration"
     );
 }
@@ -237,9 +264,14 @@ fn db_with_only_schema_version_table_upgrades_cleanly() {
             .unwrap();
     }
     let store = StateStore::open_at_path(tmp.path()).unwrap();
-    store.update_legacy("x", "y").unwrap();
+    store.cursors().update_legacy("x", "y").unwrap();
     assert_eq!(
-        store.get("x", "").unwrap().last_cursor_value.as_deref(),
+        store
+            .cursors()
+            .get("x", "")
+            .unwrap()
+            .last_cursor_value
+            .as_deref(),
         Some("y")
     );
 }

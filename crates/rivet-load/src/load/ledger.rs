@@ -7,8 +7,9 @@ use crate::state::{LoadStatus, StateStore};
 pub fn ownership_of(state: Option<&StateStore>, fqtn: &str, op: &str) -> load::Ownership {
     match state {
         Some(s) => match s
+            .loads()
             .has_landed_load(fqtn)
-            .and_then(|landed| Ok((landed, s.has_unfinished_load(fqtn)?)))
+            .and_then(|landed| Ok((landed, s.loads().has_unfinished_load(fqtn)?)))
         {
             Ok((true, _)) => load::Ownership::Own,
             Ok((false, true)) => seeded!(

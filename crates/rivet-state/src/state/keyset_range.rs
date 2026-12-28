@@ -28,7 +28,12 @@ pub struct KeysetRangePart {
     pub content_md5: String,
 }
 
-impl StateStore {
+/// The key ranges of a parallel keyset run.
+pub struct KeysetRanges<'a> {
+    pub(super) store: &'a StateStore,
+}
+
+impl KeysetRanges<'_> {
     /// Persist the sampled ranges of a FRESH parallel keyset run (all `done=0`), replacing any prior set for this export.
     pub fn persist_keyset_ranges(
         &self,
@@ -39,10 +44,10 @@ impl StateStore {
         ranges: &[(Option<String>, Option<String>)],
     ) -> Result<()> {
         let now = chrono::Utc::now().to_rfc3339();
-        self.transaction(|| {
+        self.store.db.transaction(|| {
             self.clear_keyset_ranges(export_name, source)?;
             for (idx, (lo, hi)) in ranges.iter().enumerate() {
-                self.execute(
+                self.store.db.execute(
                     "INSERT INTO keyset_range \
                      (export_name, source, run_id, range_index, lo, hi, done, updated_at, key_column) \
                      VALUES (?1, ?8, ?2, ?3, ?4, ?5, 0, ?6, ?7)",
@@ -72,7 +77,7 @@ impl StateStore {
         range_index: i64,
         lo: &str,
     ) -> Result<()> {
-        self.execute(
+        self.store.db.execute(
             "INSERT INTO keyset_range \
              (export_name, source, run_id, range_index, lo, hi, done, updated_at, key_column) \
              VALUES (?1, ?2, ?3, ?4, ?5, NULL, 0, ?6, ?7)",
@@ -96,7 +101,7 @@ impl StateStore {
         run_id: &str,
         range_index: i64,
     ) -> Result<()> {
-        self.execute(
+        self.store.db.execute(
             "UPDATE keyset_range SET done = 0, max_key = NULL \
              WHERE export_name = ?1 AND run_id = ?2 AND range_index = ?3",
             &[export_name.into(), run_id.into(), range_index.into()],
@@ -115,7 +120,7 @@ impl StateStore {
                    WHERE export_name = ?1 AND run_id = ?2 \
                      AND (key_column IS NULL OR key_column = ?3) \
                    ORDER BY range_index";
-        self.query(
+        self.store.db.query(
             sql,
             &[export_name.into(), run_id.into(), key_column.into()],
             |r| KeysetRangeRow {
@@ -138,6 +143,8 @@ impl StateStore {
         let rows = match key_column {
             Some(key) => self.load_keyset_ranges(export_name, run_id, key)?.len(),
             None => self
+                .store
+                .db
                 .query(
                     "SELECT 1 FROM keyset_range WHERE export_name = ?1 AND run_id = ?2 LIMIT 1",
                     &[export_name.into(), run_id.into()],
@@ -150,7 +157,7 @@ impl StateStore {
 
     /// Clear the persisted ranges of an export's stream under `source`.
     pub fn clear_keyset_ranges(&self, export_name: &str, source: &str) -> Result<()> {
-        self.execute(
+        self.store.db.execute(
             "DELETE FROM keyset_range WHERE export_name = ?1 AND source = ?2",
             &[export_name.into(), source.into()],
         )?;
@@ -173,9 +180,9 @@ impl StateStore {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)";
         let done_sql = "UPDATE keyset_range SET done = 1, updated_at = ?1, max_key = ?5 \
              WHERE export_name = ?2 AND range_index = ?3 AND run_id = ?4";
-        self.transaction(|| {
+        self.store.db.transaction(|| {
             for p in parts {
-                self.execute(
+                self.store.db.execute(
                     file_sql,
                     &[
                         run_id.into(),
@@ -191,7 +198,7 @@ impl StateStore {
                     ],
                 )?;
             }
-            self.execute(
+            self.store.db.execute(
                 done_sql,
                 &[
                     now.as_str().into(),
@@ -217,27 +224,36 @@ mod tests {
     #[test]
     fn a_failed_range_set_rewrite_keeps_the_prior_set() {
         let s = store();
-        s.persist_keyset_ranges(
-            "exp",
-            "src",
-            "run-1",
-            "id",
-            &[(None, Some("5".into())), (Some("5".into()), None)],
-        )
-        .unwrap();
+        s.keyset_ranges()
+            .persist_keyset_ranges(
+                "exp",
+                "src",
+                "run-1",
+                "id",
+                &[(None, Some("5".into())), (Some("5".into()), None)],
+            )
+            .unwrap();
         s.exec_for_test(
             "CREATE TRIGGER fail_range BEFORE INSERT ON keyset_range \
              BEGIN SELECT RAISE(ABORT, 'injected'); END;",
         );
-        s.persist_keyset_ranges("exp", "src", "run-2", "id", &[(None, None)])
+        s.keyset_ranges()
+            .persist_keyset_ranges("exp", "src", "run-2", "id", &[(None, None)])
             .unwrap_err();
-        assert_eq!(s.load_keyset_ranges("exp", "run-1", "id").unwrap().len(), 2);
+        assert_eq!(
+            s.keyset_ranges()
+                .load_keyset_ranges("exp", "run-1", "id")
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[test]
     fn a_range_whose_done_flip_fails_records_no_parts() {
         let s = store();
-        s.persist_keyset_ranges("exp", "src", "run-1", "id", &[(None, None)])
+        s.keyset_ranges()
+            .persist_keyset_ranges("exp", "src", "run-1", "id", &[(None, None)])
             .unwrap();
         s.exec_for_test(
             "CREATE TRIGGER fail_done BEFORE UPDATE ON keyset_range \
@@ -250,9 +266,10 @@ mod tests {
             content_fingerprint: String::new(),
             content_md5: String::new(),
         };
-        s.commit_keyset_range("run-1", "exp", (0, None), &[part], "parquet", None)
+        s.keyset_ranges()
+            .commit_keyset_range("run-1", "exp", (0, None), &[part], "parquet", None)
             .unwrap_err();
-        assert!(s.get_files(Some("exp"), 10).unwrap().is_empty());
+        assert!(s.parts().get_files(Some("exp"), 10).unwrap().is_empty());
     }
 
     #[test]
@@ -263,9 +280,13 @@ mod tests {
             (Some("k0500".to_string()), Some("k1000".to_string())),
             (Some("k1000".to_string()), None),
         ];
-        s.persist_keyset_ranges("exp", "src", "run-1", "id", &ranges)
+        s.keyset_ranges()
+            .persist_keyset_ranges("exp", "src", "run-1", "id", &ranges)
             .unwrap();
-        let loaded = s.load_keyset_ranges("exp", "run-1", "id").unwrap();
+        let loaded = s
+            .keyset_ranges()
+            .load_keyset_ranges("exp", "run-1", "id")
+            .unwrap();
         assert_eq!(loaded.len(), 3);
         assert_eq!(loaded[0].lo, None);
         assert_eq!(loaded[0].hi.as_deref(), Some("k0500"));
@@ -280,21 +301,37 @@ mod tests {
             (None, Some("500".to_string())),
             (Some("500".to_string()), None),
         ];
-        s.persist_keyset_ranges("exp", "src", "run-1", "id", &two)
+        s.keyset_ranges()
+            .persist_keyset_ranges("exp", "src", "run-1", "id", &two)
             .unwrap();
-        s.persist_keyset_ranges("other", "src", "run-1", "id", &two)
+        s.keyset_ranges()
+            .persist_keyset_ranges("other", "src", "run-1", "id", &two)
             .unwrap();
         for export in ["exp", "other"] {
             for range in 0..2 {
-                s.commit_keyset_range("run-1", export, (range, Some("900")), &[], "parquet", None)
+                s.keyset_ranges()
+                    .commit_keyset_range(
+                        "run-1",
+                        export,
+                        (range, Some("900")),
+                        &[],
+                        "parquet",
+                        None,
+                    )
                     .unwrap();
             }
         }
-        s.append_keyset_range("exp", "src", "run-1", "id", 2, "900")
+        s.keyset_ranges()
+            .append_keyset_range("exp", "src", "run-1", "id", 2, "900")
             .unwrap();
-        s.reopen_keyset_range("exp", "run-1", 1).unwrap();
+        s.keyset_ranges()
+            .reopen_keyset_range("exp", "run-1", 1)
+            .unwrap();
         let ranges = |export: &str| -> Vec<String> {
-            let rows = s.load_keyset_ranges(export, "run-1", "id").unwrap();
+            let rows = s
+                .keyset_ranges()
+                .load_keyset_ranges(export, "run-1", "id")
+                .unwrap();
             let worded = |r: &KeysetRangeRow| {
                 let key = |k: &Option<String>| k.clone().unwrap_or_else(|| "-".into());
                 let (lo, hi, top) = (key(&r.lo), key(&r.hi), key(&r.max_key));
@@ -319,7 +356,7 @@ mod tests {
             "another export's ranges"
         );
         assert_eq!(
-            s.query(
+            s.db.query(
                 "SELECT source FROM keyset_range WHERE range_index = 2",
                 &[],
                 |r| r.text(0)
@@ -333,24 +370,33 @@ mod tests {
     #[test]
     fn persisted_ranges_are_not_reloaded_for_a_different_key_column() {
         let s = store();
-        s.persist_keyset_ranges(
-            "exp",
-            "src",
-            "run-1",
-            "id",
-            &[(None, Some("500".into())), (Some("500".into()), None)],
-        )
-        .unwrap();
+        s.keyset_ranges()
+            .persist_keyset_ranges(
+                "exp",
+                "src",
+                "run-1",
+                "id",
+                &[(None, Some("500".into())), (Some("500".into()), None)],
+            )
+            .unwrap();
         assert!(
-            s.load_keyset_ranges("exp", "run-1", "order_no")
+            s.keyset_ranges()
+                .load_keyset_ranges("exp", "run-1", "order_no")
                 .unwrap()
                 .is_empty()
         );
-        assert_eq!(s.load_keyset_ranges("exp", "run-1", "id").unwrap().len(), 2);
-        s.execute("UPDATE keyset_range SET key_column = NULL", &[])
+        assert_eq!(
+            s.keyset_ranges()
+                .load_keyset_ranges("exp", "run-1", "id")
+                .unwrap()
+                .len(),
+            2
+        );
+        s.db.execute("UPDATE keyset_range SET key_column = NULL", &[])
             .unwrap();
         assert_eq!(
-            s.load_keyset_ranges("exp", "run-1", "order_no")
+            s.keyset_ranges()
+                .load_keyset_ranges("exp", "run-1", "order_no")
                 .unwrap()
                 .len(),
             2
@@ -360,10 +406,12 @@ mod tests {
     #[test]
     fn load_with_a_different_run_id_returns_nothing() {
         let s = store();
-        s.persist_keyset_ranges("exp", "src", "run-1", "id", &[(None, None)])
+        s.keyset_ranges()
+            .persist_keyset_ranges("exp", "src", "run-1", "id", &[(None, None)])
             .unwrap();
         assert!(
-            s.load_keyset_ranges("exp", "run-2", "id")
+            s.keyset_ranges()
+                .load_keyset_ranges("exp", "run-2", "id")
                 .unwrap()
                 .is_empty()
         );
@@ -379,11 +427,13 @@ mod tests {
             (None, Some("k5".to_string())),
             (Some("k5".to_string()), None),
         ];
-        s.persist_keyset_ranges("exp", "src", "run-1", "id", &ranges)
+        s.keyset_ranges()
+            .persist_keyset_ranges("exp", "src", "run-1", "id", &ranges)
             .unwrap();
 
         let worker = StateStore::open_at_ref(s.state_ref()).unwrap();
         worker
+            .keyset_ranges()
             .commit_keyset_range(
                 "run-1",
                 "exp",
@@ -400,7 +450,10 @@ mod tests {
             )
             .unwrap();
 
-        let loaded = s.load_keyset_ranges("exp", "run-1", "id").unwrap();
+        let loaded = s
+            .keyset_ranges()
+            .load_keyset_ranges("exp", "run-1", "id")
+            .unwrap();
         assert!(!loaded[0].done, "range 0 untouched");
         assert!(loaded[1].done, "range 1 committed → done");
         assert_eq!(
@@ -412,7 +465,7 @@ mod tests {
             Some("k9"),
             "the committed range keeps the highest key it delivered"
         );
-        let files = s.list_files_for_run("run-1").unwrap();
+        let files = s.parts().list_files_for_run("run-1").unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].file_name, "exp_run-1_pk_w1_0.parquet");
         assert_eq!(files[0].row_count, 42);
@@ -421,11 +474,13 @@ mod tests {
     #[test]
     fn clear_removes_all_ranges_for_the_export() {
         let s = store();
-        s.persist_keyset_ranges("exp", "src", "run-1", "id", &[(None, None)])
+        s.keyset_ranges()
+            .persist_keyset_ranges("exp", "src", "run-1", "id", &[(None, None)])
             .unwrap();
-        s.clear_keyset_ranges("exp", "src").unwrap();
+        s.keyset_ranges().clear_keyset_ranges("exp", "src").unwrap();
         assert!(
-            s.load_keyset_ranges("exp", "run-1", "id")
+            s.keyset_ranges()
+                .load_keyset_ranges("exp", "run-1", "id")
                 .unwrap()
                 .is_empty()
         );
@@ -435,13 +490,35 @@ mod tests {
     fn two_sources_of_one_export_name_keep_their_own_ranges() {
         let s = StateStore::open_in_memory().unwrap();
         let one = [(None, None)];
-        s.persist_keyset_ranges("exp", "pg/a", "run-a", "id", &one)
+        s.keyset_ranges()
+            .persist_keyset_ranges("exp", "pg/a", "run-a", "id", &one)
             .unwrap();
-        s.persist_keyset_ranges("exp", "pg/b", "run-b", "id", &one)
+        s.keyset_ranges()
+            .persist_keyset_ranges("exp", "pg/b", "run-b", "id", &one)
             .expect("the same range index under another source");
-        assert_eq!(s.load_keyset_ranges("exp", "run-a", "id").unwrap().len(), 1);
-        s.clear_keyset_ranges("exp", "pg/b").unwrap();
-        assert_eq!(s.load_keyset_ranges("exp", "run-a", "id").unwrap().len(), 1);
-        assert_eq!(s.load_keyset_ranges("exp", "run-b", "id").unwrap().len(), 0);
+        assert_eq!(
+            s.keyset_ranges()
+                .load_keyset_ranges("exp", "run-a", "id")
+                .unwrap()
+                .len(),
+            1
+        );
+        s.keyset_ranges()
+            .clear_keyset_ranges("exp", "pg/b")
+            .unwrap();
+        assert_eq!(
+            s.keyset_ranges()
+                .load_keyset_ranges("exp", "run-a", "id")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            s.keyset_ranges()
+                .load_keyset_ranges("exp", "run-b", "id")
+                .unwrap()
+                .len(),
+            0
+        );
     }
 }

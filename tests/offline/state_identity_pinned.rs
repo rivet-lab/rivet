@@ -150,6 +150,7 @@ fn a_run_reads_the_cursor_a_real_cycle_stored_under_the_key_the_config_derives()
         let stored = cells(&config, "export_state", "last_cursor_value", Some(export));
         assert_eq!(stored.len(), 1, "the cycle stored one cursor for {export}");
         let read = store
+            .cursors()
             .get(export, &cfg.source.state_key())
             .unwrap()
             .last_cursor_value;

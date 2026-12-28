@@ -57,9 +57,9 @@ impl<'a> ContentCheck<'a> {
         run_id: &str,
         present: &Listed,
     ) -> Result<Listed> {
-        let tasks = state.list_chunk_tasks_for_run(run_id)?;
+        let tasks = state.chunk_tasks().list_chunk_tasks_for_run(run_id)?;
         let mut kept = present.clone();
-        for f in state.list_files_for_run(run_id)? {
+        for f in state.parts().list_files_for_run(run_id)? {
             let base = f.file_name.rsplit('/').next().unwrap_or(&f.file_name);
             if present.get(base).copied() != u64::try_from(f.bytes).ok() {
                 continue;

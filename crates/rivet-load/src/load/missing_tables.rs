@@ -157,7 +157,7 @@ pub fn refuse_missing_table(
     if delivers_the_whole_table(plan.mode, runs) {
         return Ok(None);
     }
-    let delivered = before_write(state.delivered_runs(&plan.table, &plan.gcs_prefix))?;
+    let delivered = before_write(state.loads().delivered_runs(&plan.table, &plan.gcs_prefix))?;
     let earlier = not_read_again(delivered, runs);
     if !earlier.iter().any(|r| r.carried_rows) {
         return Ok(None);

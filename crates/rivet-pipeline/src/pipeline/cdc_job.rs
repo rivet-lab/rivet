@@ -260,7 +260,7 @@ fn publish_run(
     summary: &mut RunSummary,
     unmarked: bool,
 ) {
-    if let Err(e) = state.finish_run(
+    if let Err(e) = state.runs().finish_run(
         &summary.run_id,
         &summary.status,
         &chrono::Utc::now().to_rfc3339(),
@@ -274,7 +274,7 @@ fn publish_run(
             error_message: summary.error_message.clone(),
             duration_ms: summary.duration_ms,
         });
-    if let Err(e) = state.store_journal(&summary.journal) {
+    if let Err(e) = state.journals().store_journal(&summary.journal) {
         log::warn!(
             "cdc: journal persist failed for export '{}': {:#}",
             export.name,
@@ -420,7 +420,7 @@ pub(super) fn refuse_lost_file_anchor(
     match crate::source::cdc::Position::load(&ckpt) {
         Ok(None)
             if seeded!("cdc-lost-file-anchor-reanchors", false, true)
-                && state.captured_tables(&key, &dest)?.is_some() =>
+                && state.baselines().captured_tables(&key, &dest)?.is_some() =>
         {
             Err(crate::source::cdc::checkpoint_identity::lost_file_anchor(
                 config.source.source_type.label(),
@@ -447,7 +447,7 @@ pub(super) fn record_file_anchor(
         return;
     };
     if matches!(crate::source::cdc::Position::load(&ckpt), Ok(Some(_)))
-        && let Err(e) = state.record_captured_tables(&key, &dest)
+        && let Err(e) = state.baselines().record_captured_tables(&key, &dest)
     {
         log::warn!(
             "cdc: could not record the anchor of export '{}' in the state DB: {e:#}",
@@ -1077,7 +1077,7 @@ fn record_metric(state: &StateStore, config: &Config, export: &ExportConfig, sum
     let source_type = Some(config.source.source_type.ledger_label());
     let dest_type = Some(export.destination.destination_type.label().to_string());
     let row = cdc_metric_row(summary, source_type, dest_type);
-    if let Err(e) = state.record_metric_full(&row) {
+    if let Err(e) = state.metrics().record_metric_full(&row) {
         log::warn!(
             "cdc: failed to record metric for export '{}': {:#}",
             export.name,
@@ -1118,7 +1118,7 @@ mod tests {
             let mut resolved = export.destination.clone();
             resolved.path = Some(prefix.display().to_string());
             let uri = crate::pipeline::finalize::destination_uri_for_manifest(&resolved);
-            state.begin_run("r1", "leg", &uri, started).unwrap();
+            state.runs().begin_run("r1", "leg", &uri, started).unwrap();
             let row = crate::state::MetricRow {
                 export_name: "leg".into(),
                 run_id: "r1".into(),
@@ -1126,8 +1126,9 @@ mod tests {
                 error_message: Some(crate::pipeline::manifest_writer::unmarked_record("denied")),
                 ..Default::default()
             };
-            state.record_metric_full(&row).unwrap();
+            state.metrics().record_metric_full(&row).unwrap();
             state
+                .baselines()
                 .mark_snapshot_done(&export.name, "orders", &key, "r1")
                 .unwrap();
             std::fs::create_dir_all(&prefix).unwrap();
@@ -1138,6 +1139,7 @@ mod tests {
             std::fs::remove_file(prefix.join("_SUCCESS")).expect(started);
             assert_eq!(
                 state
+                    .metrics()
                     .get_metric_by_run_id("r1")
                     .unwrap()
                     .unwrap()
@@ -1158,6 +1160,7 @@ mod tests {
         assert!(!taken(&state, &export, &dcfg));
         let uri = crate::pipeline::finalize::destination_uri_for_manifest(&dcfg);
         state
+            .runs()
             .begin_run("r1", "leg", &uri, "2026-03-05T09:00:00+00:00")
             .unwrap();
         let row = crate::state::MetricRow {
@@ -1167,8 +1170,9 @@ mod tests {
             error_message: Some(crate::pipeline::manifest_writer::unmarked_record("denied")),
             ..Default::default()
         };
-        state.record_metric_full(&row).unwrap();
+        state.metrics().record_metric_full(&row).unwrap();
         state
+            .baselines()
             .mark_snapshot_done(&export.name, "orders", &dcfg.state_key(), "r1")
             .unwrap();
         let snap = dir.path().join("snap");
@@ -1253,7 +1257,10 @@ mod tests {
                 "{text}"
             );
         }
-        state.reset("o", &config.source.state_key()).unwrap();
+        state
+            .cursors()
+            .reset("o", &config.source.state_key())
+            .unwrap();
         cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
     }
 
@@ -1354,7 +1361,10 @@ mod tests {
         };
         let summary = cdc_job::refused_run(stream, &state, &stopped);
         assert_eq!((summary.status.as_str(), summary.total_rows), ("failed", 0));
-        let recorded = state.get_metric_by_run_id(&summary.run_id).unwrap();
+        let recorded = state
+            .metrics()
+            .get_metric_by_run_id(&summary.run_id)
+            .unwrap();
         let recorded = recorded.expect("the run has its metric row");
         assert_eq!(
             (recorded.status.as_str(), recorded.total_rows),
@@ -1537,6 +1547,7 @@ mod tests {
         let summary = cdc_job::cdc_summary("r_m1", &export, "success", 7, 1, 100, 10, 50, None);
         cdc_job::record_metric(&store, &config, &export, &summary);
         let got = store
+            .metrics()
             .get_metrics(Some(crate::state::RunScope::new("cdc_t", "pg://a/db")), 10)
             .unwrap();
         assert_eq!(got.len(), 1);

@@ -731,14 +731,17 @@ fn dispatch_init(a: InitArgs) -> Result<()> {
     init::init(
         source_url.expose(),
         &provenance,
-        a.table.as_deref(),
-        a.schema.as_deref(),
+        init::InitScope {
+            table: a.table.as_deref(),
+            schema: a.schema.as_deref(),
+            filter: &filter,
+        },
         a.output.as_deref(),
         fmt,
         yaml_dest,
-        &filter,
         a.mode.as_deref(),
         tls_config.as_ref(),
+        crate::targets::partitions,
     )
     .map_err(|e| {
         if e.chain().any(|c| {
@@ -971,7 +974,7 @@ fn require_config_file(config: &str) -> Result<()> {
 fn show_runs(config: &str, running_only: bool, last: usize, json: bool) -> Result<()> {
     require_config_file(config)?;
     let store = StateStore::open(config)?;
-    let rows = store.recent_run_status(last, running_only)?;
+    let rows = store.runs().recent_run_status(last, running_only)?;
     if json {
         let arr: Vec<serde_json::Value> = rows
             .iter()
@@ -1083,7 +1086,10 @@ fn finish_run_cmd(config: &str, run_id: &str) -> Result<()> {
     use crate::state::FinishOutcome;
     require_config_file(config)?;
     let store = StateStore::open(config)?;
-    match store.finish_run_checked(run_id, &chrono::Utc::now().to_rfc3339())? {
+    match store
+        .runs()
+        .finish_run_checked(run_id, &chrono::Utc::now().to_rfc3339())?
+    {
         FinishOutcome::Stamped => {
             println!(
                 "run '{run_id}' stamped `interrupted` — the ledger no longer counts it as \
@@ -1123,7 +1129,7 @@ fn empty_loads_message(target: Option<&str>, last: usize) -> Option<String> {
 
 fn show_loads(config: &str, target: Option<&str>, last: usize) -> Result<()> {
     let store = StateStore::open(config)?;
-    let loads = store.recent_loads(target, last)?;
+    let loads = store.loads().recent_loads(target, last)?;
     if loads.is_empty() {
         if let Some(msg) = empty_loads_message(target, last) {
             println!("{msg}");

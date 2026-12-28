@@ -377,7 +377,9 @@ fn settle_recorded_deliveries(
             continue;
         };
         if verification.is_bare_legacy()
-            && state.has_recorded_success(crate::state::RunScope::new(export, &source), uri)?
+            && state
+                .runs()
+                .has_recorded_success(crate::state::RunScope::new(export, &source), uri)?
         {
             verification.require_recorded_delivery(resolved_prefix, export);
         }
@@ -1799,9 +1801,11 @@ mod tests {
 
     fn record_run(cfg: &Path, export: &str, run_id: &str, uri: &str, status: &str) {
         let s = crate::state::StateStore::open(cfg.to_str().unwrap()).unwrap();
-        s.begin_run(run_id, export, uri, "2026-01-01T00:00:00Z")
+        s.runs()
+            .begin_run(run_id, export, uri, "2026-01-01T00:00:00Z")
             .unwrap();
-        s.finish_run(run_id, status, "2026-01-01T00:01:00Z")
+        s.runs()
+            .finish_run(run_id, status, "2026-01-01T00:01:00Z")
             .unwrap();
     }
 

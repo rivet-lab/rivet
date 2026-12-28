@@ -2925,9 +2925,14 @@ mod tests {
         let opened_by =
             crate::state::ProgressKey::chunked(&plan.export_name, &plan.source.state_key());
         state
+            .chunk_runs()
             .open_chunk_run(&opened_by, "run_c", "h", 3, &[(1, 10)])
             .unwrap();
-        let refused = state.claim(plan.progress_key()).err().expect("refused");
+        let refused = state
+            .progress()
+            .claim(plan.progress_key())
+            .err()
+            .expect("refused");
         assert_eq!(
             crate::error::error_code(&refused),
             Some("RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH")

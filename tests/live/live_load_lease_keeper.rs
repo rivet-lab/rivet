@@ -998,6 +998,7 @@ fn one_keeper_renews_every_lease_and_reports_the_one_that_is_gone() {
         .iter()
         .map(|k| {
             store
+                .leases()
                 .try_load_lease(&format!("p.d.{k}"))
                 .expect("take")
                 .expect("free")

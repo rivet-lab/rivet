@@ -29,6 +29,7 @@ fn a_capture_instance_is_resolved_before_the_snapshot_baseline() {
     let table_dest = dest_for_table(&export.destination, "orders");
     let snap_prefix = dest_for_table(&table_dest, "snapshot").state_key();
     state
+        .baselines()
         .mark_snapshot_done("o", "orders", &snap_prefix, "run-1")
         .unwrap();
     let err = begun(stream(&config, &export, &config_in(&dir)), &state, false)
@@ -85,6 +86,7 @@ fn a_baseline_the_state_records_done_is_not_pending_while_its_marker_is_gone() {
     let dir = tempfile::tempdir().unwrap();
     let (config, export, state, key) = mongo_baseline_scenario(&dir);
     state
+        .baselines()
         .mark_snapshot_done("o", "orders", &key, "run-1")
         .unwrap();
     let pending = pending_legs(stream(&config, &export, &config_in(&dir)), Some(&state)).unwrap();
@@ -109,13 +111,16 @@ fn a_begun_stream_records_its_tables_and_leaves_the_server_to_the_open() {
     let dir = tempfile::tempdir().unwrap();
     let (config, export, state, key) = mongo_baseline_scenario(&dir);
     state
+        .baselines()
         .mark_snapshot_done("o", "orders", &key, "run-1")
         .unwrap();
     let legs = begun(stream(&config, &export, &config_in(&dir)), &state, false).unwrap();
     assert!(legs.is_empty());
     let tables = vec!["orders".to_string()];
     let capture = crate::state::ProgressKey::cdc("o", &config.source.state_key(), &tables);
-    let recorded = state.captured_tables(&capture, &export.destination.state_key());
+    let recorded = state
+        .baselines()
+        .captured_tables(&capture, &export.destination.state_key());
     assert_eq!(recorded.unwrap(), Some(tables));
 }
 
