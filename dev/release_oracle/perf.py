@@ -63,6 +63,7 @@ from ..pytools import registry
 from .core import Ledger, SkipCause, port_of, rivet_bin, run
 from .live_owners import SOURCE_ENGINES
 from .regression import (
+    C_LOCALE,
     HARM_GRADED,
     _TIME_BIN,
     _is_bsd_time,
@@ -108,14 +109,14 @@ class Sample:
     why: str = ""
 
 
-def _cpu(text: str) -> float:
-    """user + sys seconds from either `/usr/bin/time` dialect."""
+def _cpu(text: str) -> float | None:
+    """user + sys seconds from either `/usr/bin/time` dialect; None for a report without them."""
     m = re.search(r"([\d.]+) real\s+([\d.]+) user\s+([\d.]+) sys", text)
     if m:
         return float(m.group(2)) + float(m.group(3))
-    u = re.search(r"User time \(seconds\): ([\d.]+)", text)
-    s = re.search(r"System time \(seconds\): ([\d.]+)", text)
-    return float(u.group(1)) + float(s.group(1)) if u and s else 0.0
+    u = re.search(r"User time \(seconds\): (\d+\.\d+)$", text, re.M)
+    s = re.search(r"System time \(seconds\): (\d+\.\d+)$", text, re.M)
+    return float(u.group(1)) + float(s.group(1)) if u and s else None
 
 
 def _pg_counters(url: str) -> dict[str, int] | None:
@@ -311,11 +312,19 @@ def _timed(binary: Path, cwd: Path, env: dict[str, str], *args: str, probe: Prob
     """
     flag = "-l" if _is_bsd_time() else "-v"
     before = source_counters(probe, own)
-    p = run([str(_TIME_BIN), flag, str(binary), *args], timeout=None, env=env, cwd=cwd)
+    p = run([str(_TIME_BIN), flag, str(binary), *args], timeout=None, env={**env, **C_LOCALE}, cwd=cwd)
     harm = measured_harm(probe, before, source_counters(probe, own), _last_run_harm(cwd))
     why = (f"exit {p.returncode}" if p.returncode else
            "" if harm is not None else f"harm not measured: no counters from {probe.url.rsplit('@', 1)[-1] or probe.engine}")
-    return Sample(not why, _parse_wall(p.stderr)[1], _cpu(p.stderr), _parse_rss(p.stderr), harm or {}, why=why)
+    return sample_of(p.stderr, why, harm)
+
+
+def sample_of(report: str, why: str, harm: dict[str, int] | None) -> Sample:
+    """The sample one `/usr/bin/time` report gives; a report without a wall, a CPU time or a peak RSS is a failed sample."""
+    wall, cpu, rss = _parse_wall(report), _cpu(report), _parse_rss(report)
+    lost = [n for n, v in (("wall", wall), ("CPU", cpu), ("RSS", rss or None)) if v is None]
+    why = why or (f"no {', '.join(lost)} in the report of {_TIME_BIN}" if lost else "")
+    return Sample(not why, wall[1] if wall else 0.0, cpu or 0.0, rss, harm or {}, why=why)
 
 
 def measured_reps(warm_up_wall: float) -> int:
