@@ -5,6 +5,7 @@ use crate::error::codes;
 use crate::source::postgres::column_grants;
 use crate::source::postgres::retyped;
 use crate::source::postgres::table_names::TableNames;
+use postgres::types::Type;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -322,7 +323,7 @@ impl PgChangeStream {
     /// Peek one bounded batch of a `pgoutput` slot into `held` without consuming it.
     pub(crate) fn fill_pgoutput(&mut self, reader: &mut PgoutputReader) -> Result<()> {
         let horizon: Option<String> = if self.window.bound.is_none() {
-            self.client.query_one(HORIZON_SQL, &[]).pg()?.get(0)
+            self.client.query_typed_one(HORIZON_SQL, &[]).pg()?.get(0)
         } else {
             None
         };
@@ -373,9 +374,13 @@ impl PgChangeStream {
     fn peek_pgoutput(&mut self, reader: &PgoutputReader) -> Result<Vec<(String, Message)>> {
         reader.skipped.take();
         let rows = read_pinned_text(&mut self.client, |c| {
-            c.query(
+            c.query_typed(
                 PEEK_SQL,
-                &[&self.slot.name, &self.slot.batch_limit, &reader.option],
+                &[
+                    (&self.slot.name, Type::NAME),
+                    (&self.slot.batch_limit, Type::INT4),
+                    (&reader.option, Type::TEXT),
+                ],
             )
         })
         .map_err(|e| {

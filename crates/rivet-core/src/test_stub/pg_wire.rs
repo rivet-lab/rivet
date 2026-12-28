@@ -10,8 +10,6 @@ pub enum Answer {
     Error(&'static str),
     /// One row of these `bigint` cells.
     Int8(Vec<i64>),
-    /// One row of a `boolean` and a `bigint` cell, to a statement of one `text` parameter.
-    Slot(bool, i64),
     /// One `int4` cell per execution: these pids in turn, the last one again once they run out.
     Pids(Vec<i32>),
     /// Each statement by the first script whose text it holds.
@@ -274,7 +272,6 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
                             Answer::CancelledAfterBind(_)
                             | Answer::Rows(..)
                             | Answer::Int8(..)
-                            | Answer::Slot(..)
                             | Answer::Pids(..),
                         ) => message(b'1', b""),
                     }
@@ -297,22 +294,6 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
                 (b'D', Some(Answer::Pids(_))) => {
                     let mut reply = message(b't', &[0, 0]);
                     reply.extend(binary_columns(1, 23, 4));
-                    reply
-                }
-                (b'D', Some(Answer::Slot(..))) => {
-                    let mut params = 1u16.to_be_bytes().to_vec();
-                    params.extend(25u32.to_be_bytes());
-                    let mut reply = message(b't', &params);
-                    let mut body = 2u16.to_be_bytes().to_vec();
-                    for (name, oid, len) in [("c0", 16u32, 1i16), ("c1", 20, 8)] {
-                        body.extend(format!("{name}\0").as_bytes());
-                        body.extend([0u8; 6]);
-                        body.extend(oid.to_be_bytes());
-                        body.extend(len.to_be_bytes());
-                        body.extend((-1i32).to_be_bytes());
-                        body.extend(1u16.to_be_bytes());
-                    }
-                    reply.extend(message(b'T', &body));
                     reply
                 }
                 (b'D', Some(Answer::CancelledAfterBind(script))) => script.described(),
@@ -354,16 +335,6 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
                     let mut body = 1u16.to_be_bytes().to_vec();
                     body.extend(4i32.to_be_bytes());
                     body.extend(pid.to_be_bytes());
-                    let mut reply = message(b'D', &body);
-                    reply.extend(message(b'C', b"SELECT 1\0"));
-                    reply
-                }
-                (b'E', Some(Answer::Slot(active, retained))) => {
-                    let mut body = 2u16.to_be_bytes().to_vec();
-                    body.extend(1i32.to_be_bytes());
-                    body.push(u8::from(*active));
-                    body.extend(8i32.to_be_bytes());
-                    body.extend(retained.to_be_bytes());
                     let mut reply = message(b'D', &body);
                     reply.extend(message(b'C', b"SELECT 1\0"));
                     reply

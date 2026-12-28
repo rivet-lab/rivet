@@ -1,6 +1,7 @@
 //! CDC export runner — the `mode: cdc` arm of `rivet run`.
 
 use crate::config::capability::EngineCapabilities as _;
+use crate::config::quantity::DEFAULT_COUNT;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::pipeline::cdc;
@@ -938,6 +939,7 @@ fn run_cdc_inner(
     let schema_gate = |table: &str,
                        relation: &str,
                        cols: &[crate::types::TypeMapping],
+                       marks: Option<Vec<crate::source::catalog::ColumnMark>>,
                        catalog: &mut dyn crate::source::catalog::Catalog| {
         let at = crate::pipeline::cdc_added::Records::of(export, table);
         let mut held = pending.lock().unwrap_or_else(|p| p.into_inner());
@@ -947,6 +949,7 @@ fn run_cdc_inner(
             overrides: &crate::types::overrides_for_unit(&all_overrides, Some(table)),
             alters: &|| crate::pipeline::cdc_added::logged_alters(stream, relation),
             types: (engines.of)(config.source.source_type).types(),
+            marks,
         };
         asked
             .judge((state, &mut held), (export, table, &at), cols, catalog)
@@ -979,9 +982,7 @@ fn run_cdc_inner(
             outputs,
             format: export.format,
             max_events: cdc.max_events,
-            rollover: cdc
-                .rollover
-                .unwrap_or(crate::config::quantity::DEFAULT_COUNT),
+            rollover: cdc.rollover.unwrap_or(DEFAULT_COUNT),
             rollover_memory_bytes: cdc_rollover_memory_bytes(cdc.rollover_memory_mb),
             run_id: run_id.to_string(),
             started_at: now,

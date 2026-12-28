@@ -4,9 +4,10 @@ use crate::config::dial::postgres::{POSTGRES, Pg as _};
 use crate::error::codes;
 use crate::scalar::to_u32;
 use anyhow::OrCode as _;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use postgres::Client;
+use postgres::types::Type;
 use serde_json::json;
 
 use crate::config::TlsConfig;
@@ -268,9 +269,9 @@ pub fn slot_exists(url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<boo
 /// Whether the replication slot `slot` exists on the server `client` is connected to.
 pub(crate) fn slot_exists_on(client: &mut Client, slot: &str) -> Result<bool> {
     Ok(client
-        .query_one(
+        .query_typed_one(
             "SELECT EXISTS(SELECT 1 FROM pg_replication_slots WHERE slot_name = $1)",
-            &[&slot],
+            &[(&slot, Type::NAME)],
         )
         .pg()?
         .get(0))
@@ -306,13 +307,13 @@ impl SlotPlugin {
 
 /// Text rows of a catalog query: one `Vec<Option<String>>` per row, cells in select order.
 pub(crate) trait CatalogRows {
-    /// The rows of `sql` run with the one text parameter `arg`.
+    /// The rows of `sql` run with the one parameter `arg`, a `name`.
     fn text_rows(&mut self, sql: &str, arg: &str) -> Result<Vec<Vec<Option<String>>>>;
 }
 
 impl CatalogRows for Client {
     fn text_rows(&mut self, sql: &str, arg: &str) -> Result<Vec<Vec<Option<String>>>> {
-        let rows = self.query(sql, &[&arg]).pg()?;
+        let rows = self.query_typed(sql, &[(&arg, Type::NAME)]).pg()?;
         Ok(rows
             .iter()
             .map(|r| {
@@ -562,6 +563,11 @@ impl<'a> Probe<'a> {
         }
     }
 
+    /// Whether a `SELECT` finding the names of `found` is all the probe of `table` would tell.
+    fn is_answered_by(&self, found: &HashSet<String>, table: &str) -> bool {
+        matches!(self, Self::Whole) && found.contains(table)
+    }
+
     /// The statement that describes `table`: every column, or only the ones the account may read.
     fn select_of(&self, client: &mut Client, table: &str) -> Result<String> {
         match self {
@@ -574,6 +580,70 @@ impl<'a> Probe<'a> {
             },
         }
     }
+}
+
+/// A configured name beside the `(schema, table)` it was resolved to.
+type Resolved<'a> = (&'a str, Option<(String, String)>);
+
+/// What the catalog holds of each table of `resolved` it finds, in their order, and whether a `SELECT` of this session finds it by the configured name.
+fn relations_of<'a>(
+    client: &mut Client,
+    resolved: &[Resolved<'a>],
+) -> Result<Vec<(RelationRouting<'a>, bool)>> {
+    use anyhow::Context as _;
+    let names: Vec<&str> = resolved.iter().map(|(cfg, _)| *cfg).collect();
+    let of = |part: fn(&(String, String)) -> &str| -> Vec<Option<&str>> {
+        resolved.iter().map(|(_, r)| r.as_ref().map(part)).collect()
+    };
+    let (schemas, tables) = (of(|r| &r.0), of(|r| &r.1));
+    let rows = client
+        .query_typed(
+            "SELECT t.at, c.relkind::pg_catalog.text, c.relpersistence::pg_catalog.text, \
+                    n.nspname::pg_catalog.text, c.relname::pg_catalog.text, \
+                    ARRAY(SELECT n2.nspname || '.' || c2.relname FROM pg_inherits i \
+                            JOIN pg_class c2 ON c2.oid = i.inhrelid \
+                            JOIN pg_namespace n2 ON n2.oid = c2.relnamespace \
+                           WHERE i.inhparent = c.oid), \
+                    CASE WHEN c.relkind = 'p' THEN \
+                        ARRAY(SELECT pt.relid::pg_catalog.regclass::pg_catalog.text \
+                                FROM pg_partition_tree(c.oid) pt WHERE pt.isleaf) \
+                    ELSE '{}' END, \
+                    coalesce(c.oid = to_regclass(t.cfg), false) \
+               FROM unnest($1::pg_catalog.text[], $2::pg_catalog.text[], $3::pg_catalog.text[]) \
+                    WITH ORDINALITY AS t(cfg, sch, tab, at) \
+               CROSS JOIN LATERAL (SELECT oid, relkind, relpersistence, relname, relnamespace FROM pg_class \
+                                    WHERE relname = t.tab OR (t.sch IS NULL AND oid = to_regclass(t.cfg)) OFFSET 0) c \
+               JOIN pg_namespace n ON n.oid = c.relnamespace AND (t.sch IS NULL OR n.nspname = t.sch) \
+              ORDER BY t.at",
+            &[
+                (&names, Type::TEXT_ARRAY),
+                (&schemas, Type::TEXT_ARRAY),
+                (&tables, Type::TEXT_ARRAY),
+            ],
+        )
+        .pg()
+        .with_context(|| {
+            format!("pg cdc: reading pg_class to check that `{}` is routable", names.join("`, `"))
+        })?;
+    let mut found = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let at: i64 = row.try_get(0).pg()?;
+        let first = |code: String, unsaid: char| code.chars().next().unwrap_or(unsaid);
+        let named = (1..).zip(&names).find(|(place, _)| *place == at);
+        let Some((_, configured)) = named else {
+            continue;
+        };
+        let rel = RelationRouting {
+            configured,
+            relkind: first(row.try_get(1).pg()?, '?'),
+            relpersistence: first(row.try_get(2).pg()?, 'p'),
+            resolved: (row.try_get(3).pg()?, row.try_get(4).pg()?),
+            children: row.try_get(5).pg()?,
+            leaves: row.try_get(6).pg()?,
+        };
+        found.push((rel, row.try_get(7).pg()?));
+    }
+    Ok(found)
 }
 
 /// Refuse a run whose captured tables' readable columns are no longer the ones it resolved before its anchor.
@@ -602,7 +672,7 @@ impl PgChangeStream {
         client: &mut Client,
         tables: &[String],
     ) -> Result<Vec<(String, OldImage)>> {
-        let read = client.query(
+        let read = client.query_typed(
             "SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname), c.relreplident::pg_catalog.text, \
                     i.immediate, coalesce(i.identity, false) \
                FROM unnest($1::pg_catalog.text[]) AS t(name) \
@@ -613,7 +683,7 @@ impl PgChangeStream {
                                      FROM pg_index WHERE indrelid = c.oid) i \
                JOIN pg_namespace n ON n.oid = c.relnamespace \
               WHERE c.relkind IN ('r', 'p')",
-            &[&tables],
+            &[(&tables, Type::TEXT_ARRAY)],
         );
         let rows = seeded!(
             "cdc-open-check-error-read-as-no",
@@ -639,60 +709,29 @@ impl PgChangeStream {
             .collect())
     }
 
-    /// Live half of the routing guard: ask the CATALOG what each configured table actually is, and refuse a capture that could only ever drop everything.
+    /// Live half of the routing guard: ask the CATALOG what each configured table actually is, all in one statement, and refuse a capture that could only ever drop everything; the names a `SELECT` of this session finds a table by.
     pub(crate) fn check_configured_tables_are_routable(
         client: &mut Client,
         configured: &[String],
         names: &mut TableNames,
-    ) -> Result<()> {
-        use anyhow::Context as _;
-        let say_note = names.say_notes;
+    ) -> Result<HashSet<String>> {
+        let mut resolved = Vec::with_capacity(configured.len());
+        let mut unresolved = None;
         for cfg in configured {
-            let resolved = names.of(client, cfg)?.elected.as_ref();
-            let (rs, rt): (Option<&str>, Option<&str>) = match resolved {
-                Some((sch, tbl)) => (Some(sch.as_str()), Some(tbl.as_str())),
-                None => (None, None),
-            };
-            let Some(row) = client
-                .query_opt(
-                    "SELECT c.relkind::pg_catalog.text, c.relpersistence::pg_catalog.text, \
-                            n.nspname::pg_catalog.text, c.relname::pg_catalog.text, \
-                            coalesce(array_agg(n2.nspname || '.' || c2.relname) \
-                                     FILTER (WHERE c2.oid IS NOT NULL), '{}'), \
-                            CASE WHEN c.relkind = 'p' THEN ( \
-                                SELECT coalesce(array_agg(pt.relid::pg_catalog.regclass::pg_catalog.text), '{}') \
-                                FROM pg_partition_tree(c.oid) pt WHERE pt.isleaf) \
-                            ELSE '{}' END \
-                     FROM pg_class c \
-                     JOIN pg_namespace n ON n.oid = c.relnamespace \
-                     LEFT JOIN pg_inherits i ON i.inhparent = c.oid \
-                     LEFT JOIN pg_class c2 ON c2.oid = i.inhrelid \
-                     LEFT JOIN pg_namespace n2 ON n2.oid = c2.relnamespace \
-                     WHERE (($2::pg_catalog.text IS NULL AND c.oid = to_regclass($1)) \
-                        OR (n.nspname = $2 AND c.relname = $3)) \
-                     GROUP BY c.relkind, c.relpersistence, n.nspname, c.relname, c.oid",
-                    &[&cfg.as_str(), &rs, &rt],
-                )
-                .pg().with_context(|| {
-                    format!("pg cdc: reading pg_class to check that `{cfg}` is routable")
-                })?
-            else {
-                continue;
-            };
-            let relkind: String = row.get(0);
-            let relpersistence: String = row.get(1);
-            let resolved_schema: String = row.get(2);
-            let resolved_table: String = row.get(3);
-            let children: Vec<String> = row.get(4);
-            let leaves: Vec<String> = row.get(5);
-            let rel = RelationRouting {
-                configured: cfg,
-                relkind: relkind.chars().next().unwrap_or('?'),
-                relpersistence: relpersistence.chars().next().unwrap_or('p'),
-                resolved: (resolved_schema, resolved_table),
-                leaves,
-                children,
-            };
+            match names.of(client, cfg) {
+                Ok(named) => resolved.push((cfg.as_str(), named.elected.clone())),
+                Err(e) => {
+                    unresolved = Some(e);
+                    break;
+                }
+            }
+        }
+        let mut found = HashSet::new();
+        let say_note = names.say_notes;
+        for (rel, on_search_path) in relations_of(client, &resolved)? {
+            if on_search_path {
+                found.insert(rel.configured.to_string());
+            }
             match classify_routing(&rel) {
                 RoutingVerdict::Routable => {}
                 RoutingVerdict::Partial(why) => {
@@ -705,7 +744,7 @@ impl PgChangeStream {
                 }
             }
         }
-        Ok(())
+        unresolved.map_or(Ok(found), Err)
     }
 
     /// The open's refusals, asked on a connection of their own before any slot or snapshot part is written.
@@ -734,17 +773,20 @@ impl PgChangeStream {
         names: &mut TableNames,
         probe: Probe<'_>,
     ) -> Result<()> {
-        let wal_level: String = client.query_one("SHOW wal_level", &[]).pg()?.get(0);
+        let wal_level: String = client.query_typed_one("SHOW wal_level", &[]).pg()?.get(0);
         let in_recovery: bool = client
-            .query_one("SELECT pg_is_in_recovery()", &[])
+            .query_typed_one("SELECT pg_is_in_recovery()", &[])
             .pg()?
             .get(0);
         if let Some(why) = server_refusal(&wal_level, mode.is_bounded(), in_recovery) {
             crate::rivet_bail!(crate::error::codes::SOURCE_CDC_PREREQUISITE, "{why}");
         }
-        Self::check_configured_tables_are_routable(client, configured_tables, names)?;
+        let found = Self::check_configured_tables_are_routable(client, configured_tables, names)?;
         for table in configured_tables {
             crate::source::cdc::validate_table_ident(table)?;
+            if probe.is_answered_by(&found, table) {
+                continue;
+            }
             let select = probe.select_of(client, table)?;
             crate::source::postgres::prepare_fresh(client, &select).map_err(|e| {
                 table_probe_refusal(table, e.code().map(|c| c.code()), &e.to_string())
@@ -1285,9 +1327,9 @@ impl PgChangeStream {
             );
         }
         self.client
-            .execute(
+            .query_typed(
                 &format!("SELECT pg_replication_slot_advance($1, '{lsn}'::pg_catalog.pg_lsn)"),
-                &[&self.slot.name],
+                &[(&self.slot.name, Type::NAME)],
             )
             .pg()?;
         self.window.exhausted = false;
@@ -1387,9 +1429,9 @@ fn open_verdict_of(
         return Ok(None);
     };
     let confirmed: Option<String> = client
-        .query_one(
+        .query_typed_one(
             "SELECT confirmed_flush_lsn::pg_catalog.text FROM pg_replication_slots WHERE slot_name = $1",
-            &[&slot],
+            &[(&slot, Type::NAME)],
         ).pg()?
         .get(0);
     match open_verdict(slot, &saved, own, confirmed.as_deref()) {
@@ -1839,7 +1881,7 @@ fn search_path_schemas(
 fn log_end(client: &mut Client) -> Result<Option<u64>> {
     use anyhow::Context as _;
     let lsn: String = client
-        .query_one("SELECT pg_current_wal_lsn()::pg_catalog.text", &[])
+        .query_typed_one("SELECT pg_current_wal_lsn()::pg_catalog.text", &[])
         .pg()
         .context(
             "bounded (until_current) CDC pins its ceiling with pg_current_wal_lsn(), \
@@ -1869,9 +1911,9 @@ fn opening_window(client: &mut Client, slot: &str, mode: DrainMode) -> Result<Wi
 /// Write the marker a bounded run drains to; `None` when the server refuses it and the log's end has to do.
 fn emit_barrier(client: &mut Client, slot: &str) -> Option<String> {
     let nonce = format!("{}-{}", slot, run_nonce());
-    match client.execute(
+    match client.query_typed(
         "SELECT pg_logical_emit_message(false, $1, $2), txid_current()",
-        &[&BARRIER_PREFIX, &nonce],
+        &[(&BARRIER_PREFIX, Type::TEXT), (&nonce, Type::TEXT)],
     ) {
         Ok(_) => Some(nonce),
         Err(e) => {
@@ -2681,7 +2723,16 @@ fn run_types_query(
         std::borrow::Cow::Borrowed(REACHED_TYPES_SQL)
     );
     let rows = client
-        .query(&*sql, &[&schemas, &relations, &all, &decided, &labels])
+        .query_typed(
+            &sql,
+            &[
+                (&schemas, Type::TEXT_ARRAY),
+                (&relations, Type::NAME_ARRAY),
+                (&all, Type::BOOL),
+                (&decided, Type::OID_ARRAY),
+                (&labels, Type::TEXT_ARRAY),
+            ],
+        )
         .pg()?;
     Ok(rows
         .iter()
@@ -5619,6 +5670,40 @@ mod tests {
         assert_eq!(sent(queries), ["SHOW wal_level"]);
     }
 
+    /// A bounded run stops at the log's end and at its marker, at the log's end alone when the marker is refused, and an endless one asks nothing.
+    #[test]
+    fn a_bounded_run_opens_with_the_end_of_the_log_and_its_marker() {
+        use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server, sent};
+        let end = || Script {
+            statement: "pg_current_wal_lsn()",
+            params: vec![],
+            columns: vec![25],
+            rows: vec![vec![Some(b"1/2A".to_vec())]],
+        };
+        let marker = || Script {
+            statement: "pg_logical_emit_message",
+            params: vec![25, 25],
+            columns: vec![25, 20],
+            rows: vec![vec![Some(b"1/30".to_vec()), Some(vec![0; 8])]],
+        };
+        let end_at = Some(0x1_0000_002A);
+        for (scripts, until_current, bound, marked, asked) in [
+            (vec![end(), marker()], true, end_at, true, 2),
+            (vec![end()], true, end_at, false, 2),
+            (vec![], false, None, false, 0),
+        ] {
+            let (url, queries) = answering_server(Answer::Scripted(scripts));
+            let mut client = crate::source::postgres::connect_client(&url, None).unwrap();
+            let mode = DrainMode::from_until_current(until_current);
+            let window = opening_window(&mut client, "orders_slot", mode).unwrap();
+            drop(client);
+            assert_eq!(window.bound, bound);
+            let marker = window.barrier.unwrap_or_default();
+            assert_eq!(marker.starts_with("orders_slot-"), marked, "{marker}");
+            assert_eq!(sent(queries).len(), asked);
+        }
+    }
+
     /// The scripted answer of the untouched-types statement: `base` per found name.
     fn untouched_script(rows: &[(&str, bool)]) -> crate::connect::postgres::wire_recorder::Script {
         use postgres::types::Type;
@@ -6106,15 +6191,118 @@ mod tests {
     /// A stream whose own slot pins WAL at the bar returns that slot's warning and nothing else.
     #[test]
     fn retention_warnings_name_the_streams_own_slot_pinning_wal() {
-        use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+        use crate::connect::postgres::wire_recorder::Script;
         use crate::source::cdc::ChangeStream;
         use crate::source::postgres::slot_retention::{
             PG_RETAINED_WAL_FAIL_BYTES, pg_retained_wal_warning,
         };
-        let (url, _queries) = answering_server(Answer::Slot(true, PG_RETAINED_WAL_FAIL_BYTES));
-        let mut stream = stream_on(crate::connect::postgres::connect_client(&url, None).unwrap());
+        use postgres::types::Type;
+        let retained = PG_RETAINED_WAL_FAIL_BYTES.to_be_bytes().to_vec();
+        let (mut stream, _queries) = scripted_stream(vec![
+            Script {
+                statement: "WHERE slot_name = $1",
+                params: vec![Type::NAME.oid()],
+                columns: vec![Type::BOOL.oid(), Type::INT8.oid()],
+                rows: vec![vec![Some(vec![1]), Some(retained)]],
+            },
+            Script {
+                statement: "WHERE NOT active",
+                params: vec![Type::NAME_ARRAY.oid()],
+                columns: vec![Type::NAME.oid(), Type::INT8.oid(), Type::TEXT.oid()],
+                rows: vec![],
+            },
+        ]);
         let own = pg_retained_wal_warning("s", PG_RETAINED_WAL_FAIL_BYTES, true).unwrap();
         assert_eq!(stream.retention_warnings(), [own]);
+    }
+
+    /// A table read whole needs no probe of its own once its name is found; one read by columns always does.
+    #[test]
+    fn only_a_found_table_read_whole_needs_no_probe() {
+        let found = HashSet::from(["t".to_string()]);
+        assert!(Probe::Whole.is_answered_by(&found, "t"));
+        assert!(!Probe::Whole.is_answered_by(&found, "gone"));
+        assert!(!Probe::Readable(None).is_answered_by(&found, "t"));
+    }
+
+    /// All configured tables are judged from one statement: a table no change of its own can come from is refused by name, and only a name a `SELECT` finds by is handed back as found.
+    #[test]
+    fn the_configured_tables_are_routed_in_one_statement() {
+        use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server, sent};
+        use postgres::types::{ToSql, Type};
+        let array = |names: &[&str]| {
+            let mut out = postgres_types::private::BytesMut::new();
+            names.to_sql(&Type::TEXT_ARRAY, &mut out).unwrap();
+            Some(out.to_vec())
+        };
+        let text = |s: &str| Some(s.as_bytes().to_vec());
+        let flag = |on: bool| Some(vec![u8::from(on)]);
+        let tables = ["t", "far", "gone"].map(String::from);
+        let routed = |kind: &str, persistence: &str, leaves: &[&str]| {
+            let listed = |name: &str, on: bool| {
+                let mut row: Vec<_> = [name, "public", name, "r", "p"].map(text).to_vec();
+                row.push(flag(on));
+                row
+            };
+            let of = |at: i64, name: &str, kind: &str, persistence: &str, on: bool| {
+                let at = Some(at.to_be_bytes().to_vec());
+                let mut row = vec![
+                    at,
+                    text(kind),
+                    text(persistence),
+                    text("public"),
+                    text(name),
+                ];
+                row.extend([array(leaves), array(leaves), flag(on)]);
+                row
+            };
+            let mut listing = vec![Type::TEXT.oid(); 5];
+            listing.push(Type::BOOL.oid());
+            let columns = [
+                Type::INT8,
+                Type::TEXT,
+                Type::TEXT,
+                Type::TEXT,
+                Type::TEXT,
+                Type::TEXT_ARRAY,
+                Type::TEXT_ARRAY,
+                Type::BOOL,
+            ];
+            let (url, queries) = answering_server(Answer::Scripted(vec![
+                Script {
+                    statement: "AS on_search_path",
+                    params: vec![Type::TEXT_ARRAY.oid(); 2],
+                    columns: listing,
+                    rows: vec![listed("t", true), listed("far", false)],
+                },
+                Script {
+                    statement: "AS t(cfg, sch, tab, at)",
+                    params: vec![Type::TEXT_ARRAY.oid(); 3],
+                    columns: columns.map(|t| t.oid()).to_vec(),
+                    rows: vec![
+                        of(1, "t", "r", "p", true),
+                        of(2, "far", kind, persistence, false),
+                    ],
+                },
+            ]));
+            let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+            let mut names = TableNames::quiet_of(&mut client, &tables);
+            let found = PgChangeStream::check_configured_tables_are_routable(
+                &mut client,
+                &tables,
+                &mut names,
+            );
+            drop(client);
+            (found, sent(queries).len())
+        };
+        let (found, asked) = routed("r", "p", &[]);
+        assert_eq!(found.unwrap(), HashSet::from(["t".to_string()]));
+        assert_eq!(asked, 2, "one listing of the names and one of the tables");
+        for (kind, persistence, leaves) in [("r", "u", &[][..]), ("p", "p", &["public.far_1"])] {
+            let refused = routed(kind, persistence, leaves).0.unwrap_err();
+            crate::error::assert_coded(&refused, "RIVET_SOURCE_CDC_TABLE_UNRESOLVED", 1);
+            assert!(refused.to_string().contains("far"), "{refused:#}");
+        }
     }
 
     /// Whether a slot is there is the server's answer; a refused question is an error, also for a slot with a checkpoint.

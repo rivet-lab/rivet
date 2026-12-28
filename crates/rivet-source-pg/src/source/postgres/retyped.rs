@@ -362,7 +362,10 @@ impl Retyped {
             return Ok(());
         }
         let unread: Vec<u32> = unread.into_iter().collect();
-        let rows = read_pinned_text(client, |c| c.query(COLUMNS_NOW_SQL, &[&unread])).pg()?;
+        let rows = read_pinned_text(client, |c| {
+            c.query_typed(COLUMNS_NOW_SQL, &[(&unread, Type::OID_ARRAY)])
+        })
+        .pg()?;
         for relation in unread {
             self.now.insert(relation, HashMap::new());
         }
