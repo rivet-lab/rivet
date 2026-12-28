@@ -4,7 +4,7 @@ use crate::error::Result;
 use crate::source::catalog::Filled;
 use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::value::decode_hex;
-use crate::source::oracle::cdc::{ColKind, decode};
+use crate::source::oracle::cdc::cell::{ColKind, decode};
 use crate::source::oracle::{OracleSource, column_grants};
 use crate::sql::TableName;
 

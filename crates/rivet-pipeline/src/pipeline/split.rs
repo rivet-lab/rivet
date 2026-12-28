@@ -179,7 +179,10 @@ pub(crate) fn stamp_ceased_units(
     if seeded!("ceased-split-units-left-running", true, false) {
         return 0;
     }
-    match state.interrupt_ceased_split_units(giant_name, &prefix, kept, &now) {
+    match state
+        .runs()
+        .interrupt_ceased_split_units(giant_name, &prefix, kept, &now)
+    {
         Ok(names) => {
             if !names.is_empty() {
                 log::info!(
@@ -400,8 +403,12 @@ fn forget_stale_unit_checkpoints(
         .iter()
         .filter(|u| fresh_windows || !u.chunk_checkpoint)
     {
-        state.clear_resume_run_id_every_scope(&unit.name)?;
-        state.reset_chunk_checkpoint(&unit.name, source)?;
+        state
+            .cursors()
+            .clear_resume_run_id_every_scope(&unit.name)?;
+        state
+            .chunk_runs()
+            .reset_chunk_checkpoint(&unit.name, source)?;
     }
     Ok(())
 }
@@ -584,6 +591,7 @@ pub(crate) fn unit_resume(
         Some(_) => {
             resume
                 && state
+                    .chunk_runs()
                     .has_resumable_checkpoint(crate::state::RunScope::new(&export.name, source))
                     .unwrap_or(false)
         }
@@ -623,7 +631,9 @@ fn fail_units_of_a_refused_export(
     let ctx = crate::destination::placeholder::PlaceholderContext::for_today(&realized.family);
     let expanded = crate::destination::placeholder::expand_destination(realized.dest.clone(), &ctx);
     for run in runs {
-        state.finish_run(&run, "failed", &chrono::Utc::now().to_rfc3339())?;
+        state
+            .runs()
+            .finish_run(&run, "failed", &chrono::Utc::now().to_rfc3339())?;
         mark_manifest_failed(&expanded, &run).map_err(|e| {
             crate::error::recoded(
                 &e,
@@ -756,7 +766,10 @@ mod tests {
             !unit_resume(&unit, "pg://a/db", true, &state),
             "a never-started unit runs fresh"
         );
-        state.create_chunk_run("r0", &unit.name, "h", 3).unwrap();
+        state
+            .chunk_runs()
+            .create_chunk_run("r0", &unit.name, "h", 3)
+            .unwrap();
         assert!(
             unit_resume(&unit, "pg://a/db", true, &state),
             "a crashed unit resumes"
@@ -774,21 +787,25 @@ mod tests {
         let mut units = synthesize(&giant, "id", &["10".into()]);
         units[1].chunk_checkpoint = false;
         state
+            .chunk_runs()
             .create_chunk_run("r0", &units[0].name, "h", 3)
             .unwrap();
         state
+            .chunk_runs()
             .create_chunk_run("r1", &units[1].name, "h", 3)
             .unwrap();
 
         forget_stale_unit_checkpoints(&state, "pg/a", &units, false).unwrap();
         assert!(
             state
+                .chunk_runs()
                 .find_in_progress_chunk_run(&units[0].name)
                 .unwrap()
                 .is_some()
         );
         assert!(
             state
+                .chunk_runs()
                 .find_in_progress_chunk_run(&units[1].name)
                 .unwrap()
                 .is_none()
@@ -797,6 +814,7 @@ mod tests {
         forget_stale_unit_checkpoints(&state, "pg/a", &units, true).unwrap();
         assert!(
             state
+                .chunk_runs()
                 .find_in_progress_chunk_run(&units[0].name)
                 .unwrap()
                 .is_none()
@@ -813,11 +831,15 @@ mod tests {
         let units = synthesize(&giant, "id", &["10".into(), "20".into()]);
         let open = |run: &str, unit: &ExportConfig, source: &str| {
             let key = crate::state::ProgressKey::chunked(&unit.name, source);
-            state.open_chunk_run(&key, run, "h", 3, &[(1, 10)]).unwrap();
+            state
+                .chunk_runs()
+                .open_chunk_run(&key, run, "h", 3, &[(1, 10)])
+                .unwrap();
         };
         open("r_own", &units[0], "pg/a");
         open("r_other", &units[1], "pg/b");
         state
+            .chunk_runs()
             .create_chunk_run("r_legacy", &units[2].name, "h", 3)
             .unwrap();
 
@@ -825,6 +847,7 @@ mod tests {
 
         let in_progress = |unit: &ExportConfig| {
             state
+                .chunk_runs()
                 .find_in_progress_chunk_run(&unit.name)
                 .unwrap()
                 .is_some()
@@ -1258,13 +1281,14 @@ mod tests {
         let prefix = crate::pipeline::finalize::destination_uri_for_manifest(&dest);
         for (run, name) in [("r1", "orders#1"), ("r5", "orders#5"), ("r6", "orders#6")] {
             state
+                .runs()
                 .begin_run(run, name, &prefix, "2026-08-21T00:00:00Z")
                 .unwrap();
         }
 
         let stamped = stamp_ceased_units(&dest, "orders", "orders", 5, &state);
         assert_eq!(stamped, 2, "two ceased ledger rows (#5, #6)");
-        let active = state.active_run_ids_on_prefix(&prefix).unwrap();
+        let active = state.runs().active_run_ids_on_prefix(&prefix).unwrap();
         assert!(active.contains("r1"), "the live ordinal must stay live");
         assert!(!active.contains("r5") && !active.contains("r6"));
 
@@ -1280,6 +1304,7 @@ mod tests {
         }
 
         state
+            .runs()
             .finish_run("r1", "success", "2026-08-21T02:00:00Z")
             .unwrap();
         let done = unit_manifest("r1", "orders#1", crate::manifest::ManifestStatus::Success);
@@ -1307,7 +1332,9 @@ mod tests {
             .collect();
         let dead: std::collections::HashSet<String> = ["r5", "r6"]
             .iter()
-            .filter(|r| matches!(state.run_status_of(r).unwrap(), Some(st) if st != "running"))
+            .filter(
+                |r| matches!(state.runs().run_status_of(r).unwrap(), Some(st) if st != "running"),
+            )
             .map(|r| r.to_string())
             .collect();
         assert_eq!(dead.len(), 2, "the stamp fed the sweep both ceased ids");
@@ -1320,7 +1347,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(removed, 2, "exactly the ceased ordinals' markers are swept");
-        assert!(!state.has_active_run_on_prefix(&prefix).unwrap());
+        assert!(!state.runs().has_active_run_on_prefix(&prefix).unwrap());
         let keyed: Vec<(String, crate::manifest::RunManifest)> = ["r1"]
             .iter()
             .map(|run| {

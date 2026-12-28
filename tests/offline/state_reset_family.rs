@@ -122,7 +122,11 @@ fn state_reset_family_a_live_run_of_a_child_refuses_the_reset_and_touches_nothin
     let cfg = config(dir.path());
     let db = seeded(&cfg, &source_of(&cfg), 12);
     let (state, key) = child_lease(&cfg);
-    let _held = state.try_load_lease(&key).unwrap().expect("a live run");
+    let _held = state
+        .leases()
+        .try_load_lease(&key)
+        .unwrap()
+        .expect("a live run");
     let out = rivet(
         &cfg,
         &["--lock-wait", "0", "state", "reset", "--export", "ev"],
@@ -142,7 +146,11 @@ fn state_reset_family_a_wait_that_runs_out_on_a_child_is_refused_by_code_and_tou
     let cfg = config(dir.path());
     let db = seeded(&cfg, &source_of(&cfg), 12);
     let (state, key) = child_lease(&cfg);
-    let _held = state.try_load_lease(&key).unwrap().expect("a live run");
+    let _held = state
+        .leases()
+        .try_load_lease(&key)
+        .unwrap()
+        .expect("a live run");
     let out = rivet(
         &cfg,
         &["--lock-wait", "2", "state", "reset", "--export", "ev"],
@@ -169,7 +177,11 @@ fn state_reset_family_a_wait_on_a_child_ends_with_the_run_and_the_reset_clears_t
     let at = cfg.clone();
     let ends = std::thread::spawn(move || {
         let (state, key) = child_lease(&at);
-        let run = state.try_load_lease(&key).unwrap().expect("a live run");
+        let run = state
+            .leases()
+            .try_load_lease(&key)
+            .unwrap()
+            .expect("a live run");
         taken.send(()).unwrap();
         std::thread::sleep(std::time::Duration::from_secs(2));
         drop(run);

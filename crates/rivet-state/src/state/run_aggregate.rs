@@ -2,7 +2,7 @@
 use crate::error::Result;
 use crate::scalar::{count_u64, count_usize, to_i64};
 
-use crate::state::StateStore;
+use crate::state::metrics::Metrics;
 
 /// One aggregated `rivet run`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -55,7 +55,7 @@ pub struct RunAggregateEntry {
     pub snapshot_rows: i64,
 }
 
-impl StateStore {
+impl Metrics<'_> {
     /// Persist an aggregate.
     pub fn record_run_aggregate(&self, agg: &RunAggregate) -> Result<()> {
         let details = serde_json::to_string(&agg.per_export).map_err(|e| {
@@ -77,7 +77,7 @@ impl StateStore {
             to_i64(agg.skipped_count),
             to_i64(agg.total_bytes),
         );
-        self.execute(
+        self.store.db.execute(
             sql,
             &[
                 agg.run_aggregate_id.as_str().into(),
@@ -109,7 +109,7 @@ impl StateStore {
              ORDER BY finished_at DESC
              LIMIT ?1";
         let limit = to_i64(limit);
-        self.query(sql, &[limit.into()], |r| {
+        self.store.db.query(sql, &[limit.into()], |r| {
             let per_export: Vec<RunAggregateEntry> =
                 serde_json::from_str(&r.text(13)).unwrap_or_default();
             let total_bytes_read = per_export.iter().map(|e| e.bytes_read).sum();
@@ -137,6 +137,7 @@ impl StateStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::StateStore;
 
     fn sample(id: &str) -> RunAggregate {
         RunAggregate {
@@ -192,10 +193,14 @@ mod tests {
     #[test]
     fn record_and_query_round_trip() {
         let s = StateStore::open_in_memory().unwrap();
-        s.record_run_aggregate(&sample("agg_001")).unwrap();
-        s.record_run_aggregate(&sample("agg_002")).unwrap();
+        s.metrics()
+            .record_run_aggregate(&sample("agg_001"))
+            .unwrap();
+        s.metrics()
+            .record_run_aggregate(&sample("agg_002"))
+            .unwrap();
 
-        let rows = s.get_recent_run_aggregates(10).unwrap();
+        let rows = s.metrics().get_recent_run_aggregates(10).unwrap();
         assert_eq!(rows.len(), 2);
         let ids: Vec<_> = rows.iter().map(|r| r.run_aggregate_id.as_str()).collect();
         assert!(ids.contains(&"agg_001"));
@@ -223,9 +228,9 @@ mod tests {
         for i in 0..5 {
             let mut a = sample(&format!("agg_{i:03}"));
             a.finished_at = format!("2026-04-27T10:{:02}:00Z", i);
-            s.record_run_aggregate(&a).unwrap();
+            s.metrics().record_run_aggregate(&a).unwrap();
         }
-        let rows = s.get_recent_run_aggregates(3).unwrap();
+        let rows = s.metrics().get_recent_run_aggregates(3).unwrap();
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].run_aggregate_id, "agg_004");
         assert_eq!(rows[1].run_aggregate_id, "agg_003");
@@ -240,9 +245,9 @@ mod tests {
         a.total_exports = 0;
         a.success_count = 0;
         a.failed_count = 0;
-        s.record_run_aggregate(&a).unwrap();
+        s.metrics().record_run_aggregate(&a).unwrap();
 
-        let rows = s.get_recent_run_aggregates(10).unwrap();
+        let rows = s.metrics().get_recent_run_aggregates(10).unwrap();
         assert_eq!(rows.len(), 1);
         assert!(rows[0].per_export.is_empty());
     }

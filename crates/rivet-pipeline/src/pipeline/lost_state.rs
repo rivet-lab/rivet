@@ -38,7 +38,7 @@ fn unrecorded_delivery(
         return Ok(None);
     }
     if let Some(state) = state
-        && state.recorded_a_delivery(&plan.export_name)?
+        && state.cursors().recorded_a_delivery(&plan.export_name)?
     {
         return Ok(None);
     }
@@ -126,7 +126,7 @@ pub(super) fn accept_from_the_manifest(
             was.cursor,
         );
     }
-    state.update_with_column(key, &was.cursor)?;
+    state.cursors().update_with_column(key, &was.cursor)?;
     Ok(Some(format!(
         "cursor `{}` is taken from the manifest of run {} by `rivet state accept`",
         was.cursor, was.run_id
@@ -244,22 +244,24 @@ mod tests {
         assert_eq!(said(Some(&state()), &full, false), None);
         let plan = plan(dir.path());
         let part = state();
-        part.record_file(crate::state::FilePart {
-            run_id: "r1",
-            export_name: "orders",
-            file_name: "p0",
-            rows: 3,
-            bytes: 1,
-            format: "parquet",
-            compression: None,
-            cursor_high: None,
-            content_fingerprint: "",
-            content_md5: "",
-        })
-        .unwrap();
+        part.parts()
+            .record_file(crate::state::FilePart {
+                run_id: "r1",
+                export_name: "orders",
+                file_name: "p0",
+                rows: 3,
+                bytes: 1,
+                format: "parquet",
+                compression: None,
+                cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
+            })
+            .unwrap();
         assert_eq!(said(Some(&part), &plan, false), None, "after a state reset");
         let cursor = state();
         cursor
+            .cursors()
             .update_with_column(&plan.progress_key(), "40")
             .unwrap();
         assert_eq!(said(Some(&cursor), &plan, false), None, "its own cursor");
@@ -282,7 +284,7 @@ mod tests {
             "{kept}"
         );
         assert_eq!(said(Some(&state), &plan, false), None);
-        let claim = state.claim(plan.progress_key()).unwrap();
+        let claim = state.progress().claim(plan.progress_key()).unwrap();
         let stored = claim.cursor().unwrap().last_cursor_value;
         assert_eq!(stored.as_deref(), Some("40"));
         assert_eq!(accept().unwrap(), None, "the state has a record now");

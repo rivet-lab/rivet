@@ -251,12 +251,15 @@ fn admit_cursor(
 ) -> Result<()> {
     if artifact.computed.cursor_snapshot.is_some() {
         let source = artifact.resolved_plan.source.state_key();
-        let current = state.get(&artifact.export_name, &source)?.last_cursor_value;
+        let current = state
+            .cursors()
+            .get(&artifact.export_name, &source)?
+            .last_cursor_value;
         if !artifact.cursor_matches(current.as_deref())
             && seeded!(
                 "own-apply-cursor-read-as-drift",
                 true,
-                !state.cursor_last_moved_by_plan(
+                !state.runs().cursor_last_moved_by_plan(
                     &artifact.export_name,
                     &source,
                     &artifact.plan_id
@@ -358,7 +361,9 @@ fn applied_by(artifact: &PlanArtifact, state: &StateStore) -> Result<Option<Stri
     Ok(seeded!(
         "applied-plan-replayed",
         None::<String>,
-        state.run_that_applied_plan(&artifact.export_name, &artifact.plan_id)?
+        state
+            .runs()
+            .run_that_applied_plan(&artifact.export_name, &artifact.plan_id)?
     ))
 }
 
@@ -377,7 +382,7 @@ fn say_already_applied(
     state: &StateStore,
     run_id: &str,
 ) -> RunAggregateEntry {
-    let metric = state.get_metric_by_run_id(run_id).ok().flatten();
+    let metric = state.metrics().get_metric_by_run_id(run_id).ok().flatten();
     eprintln!(
         "{}",
         already_applied_report(artifact, run_id, metric.as_ref())
@@ -440,7 +445,7 @@ fn record_applied_plan(
     artifact: &PlanArtifact,
     run_id: &str,
 ) -> Option<String> {
-    let why = match state.record_applied_plan(run_id, &artifact.plan_id) {
+    let why = match state.runs().record_applied_plan(run_id, &artifact.plan_id) {
         Ok(true) => return None,
         Ok(false) => "no run-status row".to_string(),
         Err(e) => format!("{e:#}"),
@@ -565,6 +570,7 @@ mod tests {
         }];
         let key = plan.source.state_key();
         state
+            .load_specs()
             .record_load_spec(&artifact.export_name, None, &key, &columns, None, "run-1")
             .unwrap();
         admitted_config(
@@ -788,12 +794,15 @@ mod tests {
     fn applied_state(dir: &tempfile::TempDir, artifact: &PlanArtifact, status: &str, exit0: bool) {
         let state = StateStore::open(dir.path().join(".rivet_state.db").to_str().unwrap()).unwrap();
         state
+            .runs()
             .begin_run("r1", "orders", "file:///out", "2026-01-01T00:00:00Z")
             .unwrap();
         state
+            .runs()
             .finish_run("r1", status, "2026-01-01T00:01:00Z")
             .unwrap();
         state
+            .metrics()
             .record_metric_full(&crate::state::MetricRow {
                 export_name: "orders".into(),
                 run_id: "r1".into(),
@@ -805,17 +814,22 @@ mod tests {
             })
             .unwrap();
         if exit0 {
-            assert!(state.record_applied_plan("r1", &artifact.plan_id).unwrap());
+            assert!(
+                state
+                    .runs()
+                    .record_applied_plan("r1", &artifact.plan_id)
+                    .unwrap()
+            );
         }
-        state.update_legacy("orders", "1010").unwrap();
+        state.cursors().update_legacy("orders", "1010").unwrap();
     }
 
     /// `(run_status rows, export_metrics rows)` in the state next to the plan.
     fn state_rows(dir: &tempfile::TempDir) -> (usize, usize) {
         let state = StateStore::open(dir.path().join(".rivet_state.db").to_str().unwrap()).unwrap();
         (
-            state.recent_run_status(100, false).unwrap().len(),
-            state.get_metrics(None, 100).unwrap().len(),
+            state.runs().recent_run_status(100, false).unwrap().len(),
+            state.metrics().get_metrics(None, 100).unwrap().len(),
         )
     }
 
@@ -1023,12 +1037,14 @@ mod tests {
                 let state =
                     StateStore::open(dir.path().join(".rivet_state.db").to_str().unwrap()).unwrap();
                 state
+                    .runs()
                     .begin_run("r2", "orders", "file:///out", "2026-01-02T00:00:00Z")
                     .unwrap();
                 state
+                    .runs()
                     .finish_run("r2", "success", "2026-01-02T00:01:00Z")
                     .unwrap();
-                state.update_legacy("orders", "1020").unwrap();
+                state.cursors().update_legacy("orders", "1020").unwrap();
             }
             let err = run_apply_command(
                 &path,
@@ -1127,7 +1143,7 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         applied_state(&dir, &artifact, "success", true);
         let state = StateStore::open(dir.path().join(".rivet_state.db").to_str().unwrap()).unwrap();
-        let metric = state.get_metric_by_run_id("r1").unwrap();
+        let metric = state.metrics().get_metric_by_run_id("r1").unwrap();
         let line = already_applied_report(&artifact, "r1", metric.as_ref());
         let (head, tail) = line.split_once(", finished ").expect(&line);
         assert_eq!(
@@ -1159,6 +1175,7 @@ mod tests {
         let state = StateStore::open(dir.path().join(".rivet_state.db").to_str().unwrap()).unwrap();
         assert_eq!(
             state
+                .runs()
                 .run_that_applied_plan("orders", &artifact.plan_id)
                 .unwrap(),
             None
@@ -1166,6 +1183,7 @@ mod tests {
         assert_eq!(record_applied_plan(&state, &artifact, "r1"), None);
         assert_eq!(
             state
+                .runs()
                 .run_that_applied_plan("orders", &artifact.plan_id)
                 .unwrap()
                 .as_deref(),

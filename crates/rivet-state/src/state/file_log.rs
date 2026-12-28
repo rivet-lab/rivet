@@ -58,7 +58,12 @@ pub struct DurablePart<'a> {
     pub content_md5: &'a str,
 }
 
-impl StateStore {
+/// The files the runs wrote.
+pub struct PartLog<'a> {
+    pub(super) store: &'a StateStore,
+}
+
+impl PartLog<'_> {
     /// ONE part became durable: record the part AND the run's aggregate.
     pub fn record_durable_part(&self, p: DurablePart<'_>) -> Result<()> {
         let DurablePart {
@@ -87,12 +92,14 @@ impl StateStore {
             content_fingerprint,
             content_md5,
         })?;
-        self.project_running_aggregate(run_id, export_name, mode, format)
+        self.store
+            .metrics()
+            .project_running_aggregate(run_id, export_name, mode, format)
     }
 
     /// Drop any prior row for this run's part, so re-recording replaces rather than accumulates.
     fn forget_part(&self, run_id: &str, file_name: &str) -> Result<()> {
-        self.execute(
+        self.store.db.execute(
             "DELETE FROM file_log WHERE run_id = ?1 AND file_name = ?2",
             &[run_id.into(), file_name.into()],
         )?;
@@ -112,7 +119,7 @@ impl StateStore {
             content_fingerprint,
             content_md5,
         } = p;
-        self.execute(
+        self.store.db.execute(
             "INSERT INTO file_log (run_id, export_name, file_name, row_count, bytes, format, compression, created_at, cursor_high, content_fingerprint, content_md5) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             &[
@@ -134,14 +141,14 @@ impl StateStore {
 
     pub fn get_files(&self, export_name: Option<&str>, limit: usize) -> Result<Vec<FileRecord>> {
         match export_name {
-            Some(name) => self.query(
+            Some(name) => self.store.db.query(
                 &format!(
                     "SELECT {FILE_RECORD_COLUMNS} FROM file_log WHERE export_name = ?1 ORDER BY id DESC LIMIT ?2"
                 ),
                 &[name.into(), to_i64(limit).into()],
                 file_record,
             ),
-            None => self.query(
+            None => self.store.db.query(
                 &format!("SELECT {FILE_RECORD_COLUMNS} FROM file_log ORDER BY id DESC LIMIT ?1"),
                 &[to_i64(limit).into()],
                 file_record,
@@ -151,7 +158,7 @@ impl StateStore {
 
     /// Every `file_log` row for one `run_id`, in write order.
     pub fn list_files_for_run(&self, run_id: &str) -> Result<Vec<FileRecord>> {
-        self.query(
+        self.store.db.query(
             &format!(
                 "SELECT {FILE_RECORD_COLUMNS} FROM file_log WHERE run_id = ?1 ORDER BY id ASC"
             ),
@@ -162,7 +169,7 @@ impl StateStore {
 
     /// Each part `run_id` logged, in write order, with the high-water key its keyset page recorded.
     pub fn page_cursor_highs(&self, run_id: &str) -> Result<Vec<(String, Option<String>)>> {
-        self.query(
+        self.store.db.query(
             "SELECT file_name, cursor_high FROM file_log WHERE run_id = ?1 ORDER BY id ASC",
             &[run_id.into()],
             |r| (r.text(0), r.opt_text(1)),
@@ -171,7 +178,7 @@ impl StateStore {
 
     /// v25: the high-water key of the LAST committed keyset page for `run_id`.
     pub fn last_committed_cursor_high(&self, run_id: &str) -> Result<Option<String>> {
-        let rows = self.query(
+        let rows = self.store.db.query(
             "SELECT cursor_high FROM file_log \
              WHERE run_id = ?1 AND cursor_high IS NOT NULL ORDER BY id DESC LIMIT 1",
             &[run_id.into()],
@@ -182,7 +189,7 @@ impl StateStore {
 
     /// Whether `value` is the high-water key of a keyset page `run_id` committed.
     pub(super) fn is_committed_cursor_high(&self, run_id: &str, value: &str) -> Result<bool> {
-        let rows = self.query(
+        let rows = self.store.db.query(
             "SELECT 1 FROM file_log WHERE run_id = ?1 AND cursor_high = ?2 LIMIT 1",
             &[run_id.into(), value.into()],
             |r| r.i64(0),
@@ -203,7 +210,7 @@ impl StateStore {
         ) {
             return Ok(None);
         }
-        self.query_opt(
+        self.store.db.query_opt(
             "SELECT format FROM file_log WHERE run_id = ?1 AND format <> ?2 ORDER BY id LIMIT 1",
             &[run_id.into(), format.into()],
             |r| r.text(0),
@@ -212,7 +219,7 @@ impl StateStore {
 
     /// Forget the named parts of `run_id`, so a resume that reads their rows again does not declare them too.
     pub fn forget_parts(&self, run_id: &str, file_names: &[String]) -> Result<()> {
-        self.transaction(|| {
+        self.store.db.transaction(|| {
             file_names
                 .iter()
                 .try_for_each(|name| self.forget_part(run_id, name))
@@ -221,7 +228,7 @@ impl StateStore {
 
     /// Forget the parts a keyset page logged before it finished.
     pub fn forget_unfinished_page_parts(&self, run_id: &str) -> Result<usize> {
-        self.execute(
+        self.store.db.execute(
             "DELETE FROM file_log WHERE run_id = ?1 AND id > COALESCE( \
              (SELECT MAX(id) FROM file_log WHERE run_id = ?1 AND cursor_high IS NOT NULL), 0)",
             &[run_id.into()],
@@ -261,23 +268,25 @@ mod tests {
     fn recording_a_durable_part_projects_the_run_aggregate_from_the_parts() {
         let s = StateStore::open_in_memory().expect("in-memory state");
         for (i, rows) in [(0, 10i64), (1, 25), (2, 7)] {
-            s.record_durable_part(DurablePart {
-                run_id: "r1",
-                export_name: "orders",
-                file_name: &format!("orders_{i}.parquet"),
-                rows,
-                bytes: 100 * i64::from(i + 1),
-                format: "parquet",
-                compression: Some("zstd"),
-                mode: "chunked",
-                cursor_high: None,
-                content_fingerprint: "",
-                content_md5: "",
-            })
-            .expect("record");
+            s.parts()
+                .record_durable_part(DurablePart {
+                    run_id: "r1",
+                    export_name: "orders",
+                    file_name: &format!("orders_{i}.parquet"),
+                    rows,
+                    bytes: 100 * i64::from(i + 1),
+                    format: "parquet",
+                    compression: Some("zstd"),
+                    mode: "chunked",
+                    cursor_high: None,
+                    content_fingerprint: "",
+                    content_md5: "",
+                })
+                .expect("record");
         }
 
         let rows = s
+            .metrics()
             .get_metrics(Some(crate::state::RunScope::new("orders", "")), 10)
             .expect("metrics");
         assert_eq!(
@@ -292,23 +301,25 @@ mod tests {
             "the aggregate must equal the SUM of the parts (10+25+7), because it is \
              computed from them"
         );
-        assert_eq!(s.list_files_for_run("r1").expect("files").len(), 3);
+        assert_eq!(s.parts().list_files_for_run("r1").expect("files").len(), 3);
 
-        s.record_durable_part(DurablePart {
-            run_id: "r1",
-            export_name: "orders",
-            file_name: "orders_0.parquet",
-            rows: 10,
-            bytes: 100,
-            format: "parquet",
-            compression: Some("zstd"),
-            mode: "chunked",
-            cursor_high: None,
-            content_fingerprint: "",
-            content_md5: "",
-        })
-        .expect("re-record");
+        s.parts()
+            .record_durable_part(DurablePart {
+                run_id: "r1",
+                export_name: "orders",
+                file_name: "orders_0.parquet",
+                rows: 10,
+                bytes: 100,
+                format: "parquet",
+                compression: Some("zstd"),
+                mode: "chunked",
+                cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
+            })
+            .expect("re-record");
         let again = s
+            .metrics()
             .get_metrics(Some(crate::state::RunScope::new("orders", "")), 10)
             .expect("metrics");
         assert_eq!(
@@ -325,46 +336,58 @@ mod tests {
     fn a_resume_forgets_only_the_parts_of_an_unfinished_page() {
         let s = StateStore::open_in_memory().expect("in-memory state");
         let part = |run: &'static str, name: &'static str, high: Option<&'static str>| {
-            s.record_durable_part(DurablePart {
-                run_id: run,
-                export_name: "orders",
-                file_name: name,
-                rows: 1,
-                bytes: 1,
-                format: "parquet",
-                compression: None,
-                mode: "chunked",
-                cursor_high: high,
-                content_fingerprint: "",
-                content_md5: "",
-            })
-            .expect("record");
+            s.parts()
+                .record_durable_part(DurablePart {
+                    run_id: run,
+                    export_name: "orders",
+                    file_name: name,
+                    rows: 1,
+                    bytes: 1,
+                    format: "parquet",
+                    compression: None,
+                    mode: "chunked",
+                    cursor_high: high,
+                    content_fingerprint: "",
+                    content_md5: "",
+                })
+                .expect("record");
         };
         part("r1", "p0a", None);
         part("r1", "p0b", Some("k300"));
         part("r1", "p1a", None);
         part("r1", "p1b", None);
         part("r2", "other", None);
-        assert!(s.is_committed_cursor_high("r1", "k300").unwrap());
+        assert!(s.parts().is_committed_cursor_high("r1", "k300").unwrap());
         assert!(
-            !s.is_committed_cursor_high("r2", "k300").unwrap(),
+            !s.parts().is_committed_cursor_high("r2", "k300").unwrap(),
             "another run's page"
         );
         assert!(
-            !s.is_committed_cursor_high("r1", "k200").unwrap(),
+            !s.parts().is_committed_cursor_high("r1", "k200").unwrap(),
             "no page of r1 ends there"
         );
-        assert_eq!(s.forget_unfinished_page_parts("r1").expect("forget"), 2);
+        assert_eq!(
+            s.parts()
+                .forget_unfinished_page_parts("r1")
+                .expect("forget"),
+            2
+        );
         let kept: Vec<String> = s
+            .parts()
             .list_files_for_run("r1")
             .unwrap()
             .into_iter()
             .map(|f| f.file_name)
             .collect();
         assert_eq!(kept, vec!["p0a", "p0b"]);
-        assert_eq!(s.list_files_for_run("r2").unwrap().len(), 1);
+        assert_eq!(s.parts().list_files_for_run("r2").unwrap().len(), 1);
         part("r3", "q0a", None);
-        assert_eq!(s.forget_unfinished_page_parts("r3").expect("forget"), 1);
+        assert_eq!(
+            s.parts()
+                .forget_unfinished_page_parts("r3")
+                .expect("forget"),
+            1
+        );
     }
 
     fn store() -> StateStore {
@@ -375,35 +398,37 @@ mod tests {
     fn a_run_names_another_format_among_its_parts_and_forgets_the_parts_it_is_told_to() {
         let s = store();
         let part = |run_id: &str, file_name: &str, format: &str| {
-            s.record_file(FilePart {
-                run_id,
-                export_name: "orders",
-                file_name,
-                rows: 1,
-                bytes: 1,
-                format,
-                compression: None,
-                cursor_high: None,
-                content_fingerprint: "",
-                content_md5: "",
-            })
-            .unwrap();
+            s.parts()
+                .record_file(FilePart {
+                    run_id,
+                    export_name: "orders",
+                    file_name,
+                    rows: 1,
+                    bytes: 1,
+                    format,
+                    compression: None,
+                    cursor_high: None,
+                    content_fingerprint: "",
+                    content_md5: "",
+                })
+                .unwrap();
         };
         part("r1", "a.parquet", "parquet");
         part("r1", "b.parquet", "parquet");
         part("r2", "a.parquet", "parquet");
         part("r2", "c.csv", "csv");
-        let other = |run: &str, format: &str| s.another_format_of_run(run, format).unwrap();
+        let other = |run: &str, format: &str| s.parts().another_format_of_run(run, format).unwrap();
         assert_eq!(other("r1", "parquet"), None);
         assert_eq!(other("r1", "csv").as_deref(), Some("parquet"));
         assert_eq!(other("r1", ""), None, "a caller that names no format");
         assert_eq!(other("r2", "parquet").as_deref(), Some("csv"));
         assert_eq!(other("r3", "csv"), None, "a run that logged no part");
 
-        s.forget_parts("r1", &["a.parquet".to_string(), "c.csv".to_string()])
+        s.parts()
+            .forget_parts("r1", &["a.parquet".to_string(), "c.csv".to_string()])
             .unwrap();
         let names = |run: &str| -> Vec<String> {
-            let files = s.list_files_for_run(run).unwrap();
+            let files = s.parts().list_files_for_run(run).unwrap();
             files.into_iter().map(|f| f.file_name).collect()
         };
         assert_eq!(names("r1"), ["b.parquet"]);
@@ -413,52 +438,55 @@ mod tests {
     #[test]
     fn record_and_query_files() {
         let s = store();
-        s.record_file(FilePart {
-            run_id: "run_001",
-            export_name: "orders",
-            file_name: "orders_20260329.parquet",
-            rows: 50000,
-            bytes: 4096,
-            format: "parquet",
-            compression: Some("zstd"),
-            cursor_high: None,
-            content_fingerprint: "",
-            content_md5: "",
-        })
-        .unwrap();
-        s.record_file(FilePart {
-            run_id: "run_001",
-            export_name: "orders",
-            file_name: "orders_20260329_chunk1.parquet",
-            rows: 25000,
-            bytes: 2048,
-            format: "parquet",
-            compression: Some("zstd"),
-            cursor_high: None,
-            content_fingerprint: "",
-            content_md5: "",
-        })
-        .unwrap();
-        s.record_file(FilePart {
-            run_id: "run_002",
-            export_name: "users",
-            file_name: "users_20260329.csv",
-            rows: 1000,
-            bytes: 500,
-            format: "csv",
-            compression: None,
-            cursor_high: None,
-            content_fingerprint: "",
-            content_md5: "",
-        })
-        .unwrap();
+        s.parts()
+            .record_file(FilePart {
+                run_id: "run_001",
+                export_name: "orders",
+                file_name: "orders_20260329.parquet",
+                rows: 50000,
+                bytes: 4096,
+                format: "parquet",
+                compression: Some("zstd"),
+                cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
+            })
+            .unwrap();
+        s.parts()
+            .record_file(FilePart {
+                run_id: "run_001",
+                export_name: "orders",
+                file_name: "orders_20260329_chunk1.parquet",
+                rows: 25000,
+                bytes: 2048,
+                format: "parquet",
+                compression: Some("zstd"),
+                cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
+            })
+            .unwrap();
+        s.parts()
+            .record_file(FilePart {
+                run_id: "run_002",
+                export_name: "users",
+                file_name: "users_20260329.csv",
+                rows: 1000,
+                bytes: 500,
+                format: "csv",
+                compression: None,
+                cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
+            })
+            .unwrap();
 
-        let files = s.get_files(Some("orders"), 10).unwrap();
+        let files = s.parts().get_files(Some("orders"), 10).unwrap();
         assert_eq!(files.len(), 2);
         assert_eq!(files[0].run_id, "run_001");
         assert_eq!(files[0].row_count, 25000);
 
-        let all = s.get_files(None, 10).unwrap();
+        let all = s.parts().get_files(None, 10).unwrap();
         assert_eq!(all.len(), 3);
     }
 
@@ -466,21 +494,22 @@ mod tests {
     fn files_limit_works() {
         let s = store();
         for i in 0..10 {
-            s.record_file(FilePart {
-                run_id: &format!("r{}", i),
-                export_name: "t",
-                file_name: &format!("f{}.parquet", i),
-                rows: i,
-                bytes: i * 100,
-                format: "parquet",
-                compression: None,
-                cursor_high: None,
-                content_fingerprint: "",
-                content_md5: "",
-            })
-            .unwrap();
+            s.parts()
+                .record_file(FilePart {
+                    run_id: &format!("r{}", i),
+                    export_name: "t",
+                    file_name: &format!("f{}.parquet", i),
+                    rows: i,
+                    bytes: i * 100,
+                    format: "parquet",
+                    compression: None,
+                    cursor_high: None,
+                    content_fingerprint: "",
+                    content_md5: "",
+                })
+                .unwrap();
         }
-        let files = s.get_files(Some("t"), 3).unwrap();
+        let files = s.parts().get_files(Some("t"), 3).unwrap();
         assert_eq!(files.len(), 3);
     }
 }

@@ -48,7 +48,7 @@ pub(super) fn finalize_export(
         && !ledger.observed.column_max_bytes.is_empty()
         && let Some(st) = state
     {
-        match st.detect_shape_drift(
+        match st.schemas().detect_shape_drift(
             &plan.export_name,
             &ledger.observed.column_max_bytes,
             plan.shape_drift_warn_factor,
@@ -635,7 +635,11 @@ pub(crate) fn note_an_unmarked_prefix(
     let note = unmarked_record(&format!("{stop:#}"));
     let noted = crate::destination::create_destination(dest)
         .and_then(|d| manifest_at(&*d, crate::manifest::MANIFEST_FILENAME))
-        .and_then(|held| held.map_or(Ok(()), |(m, _)| state.set_run_error(&m.run_id, Some(&note))));
+        .and_then(|held| {
+            held.map_or(Ok(()), |(m, _)| {
+                state.metrics().set_run_error(&m.run_id, Some(&note))
+            })
+        });
     if let Err(e) = noted {
         log::warn!("could not record that the prefix lacks its _SUCCESS: {e:#}");
     }
@@ -708,7 +712,7 @@ fn prefix_of_run(
     family: &str,
 ) -> Result<Option<crate::config::DestinationConfig>> {
     use crate::destination::placeholder::{PlaceholderContext, expand_destination};
-    let Some((prefix, started)) = state.where_run_wrote(run)? else {
+    let Some((prefix, started)) = state.runs().where_run_wrote(run)? else {
         return Ok(None);
     };
     let started = chrono::DateTime::parse_from_rfc3339(&started)
@@ -731,14 +735,14 @@ pub(crate) fn mark_unmarked_runs_of(
 ) -> Delivery {
     let seal = || -> Result<Delivery> {
         let lead = crate::pipeline::manifest_writer::unmarked_record("");
-        for run in state.deliveries_with_error(export_name, &lead)? {
+        for run in state.metrics().deliveries_with_error(export_name, &lead)? {
             let Some(dest) = prefix_of_run(state, &run, written, family)? else {
                 continue;
             };
             if let Err(left) = seal_an_unmarked_run(&dest, &run) {
                 return Ok(left);
             }
-            state.set_run_error(&run, None)?;
+            state.metrics().set_run_error(&run, None)?;
             log::info!("run {run} left its prefix without _SUCCESS — settled it");
         }
         Ok(Delivery::nothing_owed())
@@ -1416,6 +1420,7 @@ pub(crate) mod tests {
         };
 
         state
+            .schemas()
             .detect_shape_drift("public.orders", &shape_of(10), 2.0)
             .unwrap();
 
@@ -2252,6 +2257,7 @@ pub(crate) mod tests {
         let mut summary = RunSummary::stub_for_testing(run_id, String::from("orders"));
         summary.status = status.into();
         state
+            .metrics()
             .record_metric_full(&crate::pipeline::job::build_metric_row(&summary, &plan).unwrap())
             .unwrap();
     }
@@ -2406,7 +2412,10 @@ pub(crate) mod tests {
             let prefix = dir.path().join("orders/2026-03-05");
             std::fs::create_dir_all(&prefix).unwrap();
             let uri = format!("file://{}", prefix.display());
-            state.begin_run("r1", "orders", &uri, started).unwrap();
+            state
+                .runs()
+                .begin_run("r1", "orders", &uri, started)
+                .unwrap();
             for (id, status, why) in [
                 ("r1", "success", recorded),
                 ("r2", "failed", Some("no such table".to_string())),
@@ -2419,7 +2428,7 @@ pub(crate) mod tests {
                     error_message: why,
                     ..Default::default()
                 };
-                state.record_metric_full(&row).unwrap();
+                state.metrics().record_metric_full(&row).unwrap();
             }
             let m = split_unit_success(held, "orders");
             let bytes = serde_json::to_vec(&m).unwrap();
@@ -2428,7 +2437,7 @@ pub(crate) mod tests {
                 std::fs::create_dir(prefix.join(name)).unwrap();
             }
             let end = mark_unmarked_runs_of(&state, "orders", &written, "orders");
-            let after = state.get_metric_by_run_id("r1").unwrap().unwrap();
+            let after = state.metrics().get_metric_by_run_id("r1").unwrap().unwrap();
             (
                 end.stop().err().and_then(|e| crate::error::error_code(&e)),
                 [copy.as_str(), "_SUCCESS"].map(|name| prefix.join(name).is_file()),
@@ -2481,6 +2490,7 @@ pub(crate) mod tests {
         let cfg = cfg_local(Some(&dir.path().to_string_lossy()), None);
         let uri = destination_uri_for_manifest(&cfg);
         state
+            .runs()
             .begin_run("r1", "orders", &uri, "2026-03-05T09:00:00+00:00")
             .unwrap();
         let row = crate::state::MetricRow {
@@ -2489,13 +2499,14 @@ pub(crate) mod tests {
             status: "success".into(),
             ..Default::default()
         };
-        state.record_metric_full(&row).unwrap();
+        state.metrics().record_metric_full(&row).unwrap();
         let bytes = serde_json::to_vec(&split_unit_success("r1", "orders")).unwrap();
         std::fs::write(dir.path().join("manifest.json"), &bytes).unwrap();
 
         note_an_unmarked_prefix(&state, &cfg, &test_anyhow!("another stop"));
         let recorded = || {
             state
+                .metrics()
                 .get_metric_by_run_id("r1")
                 .unwrap()
                 .unwrap()

@@ -483,7 +483,7 @@ pub fn plan_loads(
     let mut plans = build_plans_keyed(&cfg, &load, reports, &keys, SpecFit::Deferred, targets)?;
     refuse_writing_over_an_unselected_target(&cfg, &plans)?;
     for plan in &mut plans {
-        plan.source_key = state.spec_source(
+        plan.source_key = state.load_specs().spec_source(
             cfg.source.try_state_key().ok(),
             &plan.export_name,
             plan.unit.as_deref(),

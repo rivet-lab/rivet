@@ -3,9 +3,11 @@ mod candidates;
 /// Offline strategy-decision replay harness — test-only (no runtime caller).
 #[cfg(test)]
 mod catalog_replay;
+mod partition;
 mod yaml_scaffold;
 
 use crate::config::capability::EngineCapabilities as _;
+use crate::config::load::{Granularity, LoadTargetKind};
 use crate::scalar::{to_f64, to_i64};
 pub(crate) use artifact::{
     ChunkCandidate, CursorCandidate, CursorCandidateReason, DiscoveryArtifact, TableDiscovery,
@@ -32,8 +34,8 @@ pub(crate) trait TableStrategy {
     /// [`chosen_cursor_column`] RESTRICTED to a timestamp column.
     fn chosen_time_column(&self) -> Option<String>;
 
-    /// Best candidate for the warehouse PARTITION column.
-    fn best_partition_column(&self) -> Option<&str>;
+    /// Best candidate for the warehouse PARTITION column among those `admits` takes.
+    fn best_partition_column(&self, admits: &dyn Fn(&ColumnInfo) -> bool) -> Option<&ColumnInfo>;
 
     /// The cursor column named by the first rule that finds one: updated_at, created_at, any timestamp.
     fn best_cursor_column(&self) -> Option<&str>;
@@ -100,17 +102,18 @@ impl TableStrategy for TableInfo {
             .map(|c| c.column)
     }
 
-    fn best_partition_column(&self) -> Option<&str> {
+    fn best_partition_column(&self, admits: &dyn Fn(&ColumnInfo) -> bool) -> Option<&ColumnInfo> {
         let ts: Vec<&ColumnInfo> = self
             .columns
             .iter()
             .filter(|c| is_timestamp_type(&c.data_type) && !is_tombstone_stamp(&c.name))
+            .filter(|c| admits(c))
             .collect();
         ts.iter()
             .find(|c| is_creation_stamp(&c.name))
             .or_else(|| ts.iter().find(|c| !is_mutation_stamp(&c.name)))
             .or_else(|| ts.first())
-            .map(|c| c.name.as_str())
+            .copied()
     }
 
     fn best_cursor_column(&self) -> Option<&str> {
@@ -421,26 +424,34 @@ pub(crate) struct InitSnowflakeTarget {
 
 impl InitYamlDestination {
     /// The partition granularity init guesses for the named warehouse and its reason; `None` without one.
-    pub(crate) fn partition_guess(&self) -> Option<(&'static str, &'static str)> {
-        if self.clickhouse_url.is_some() {
-            Some((
-                "month",
+    pub(crate) fn partition_guess(&self) -> Option<partition::PartitionGuess> {
+        let (target, granularity, why) = if self.clickhouse_url.is_some() {
+            (
+                LoadTargetKind::Clickhouse,
+                Granularity::Month,
                 "ClickHouse advises month or coarser; one INSERT block may touch at most 100 partitions",
-            ))
+            )
         } else if self.snowflake.is_some() {
-            Some((
-                "day",
+            (
+                LoadTargetKind::Snowflake,
+                Granularity::Day,
                 "Snowflake has no partitions: this is a leading DATE_TRUNC clustering key, which \
                  turns on billed Automatic Clustering; drop it to cluster by the key alone",
-            ))
+            )
         } else if self.bigquery_project.is_some() {
-            Some((
-                "day",
+            (
+                LoadTargetKind::Bigquery,
+                Granularity::Day,
                 "day holds ~4,000 partitions (11 years); use month for a longer history",
-            ))
+            )
         } else {
-            None
-        }
+            return None;
+        };
+        Some(partition::PartitionGuess {
+            target,
+            granularity,
+            why,
+        })
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
@@ -475,18 +486,25 @@ pub(crate) enum SourceProvenance {
     File(String),
 }
 
+/// The part of the source a scaffold covers: one table, or the tables of a schema a filter keeps.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InitScope<'a> {
+    pub table: Option<&'a str>,
+    pub schema: Option<&'a str>,
+    pub filter: &'a TableFilter,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn init(
     source_url: &str,
     provenance: &SourceProvenance,
-    table: Option<&str>,
-    schema: Option<&str>,
+    scope: InitScope<'_>,
     output: Option<&str>,
     format: InitFormat,
     yaml_destination: InitYamlDestination,
-    filter: &TableFilter,
     mode_override: Option<&str>,
     tls: Option<&crate::config::TlsConfig>,
+    partitions: partition::Partitions,
 ) -> Result<()> {
     yaml_destination.validate()?;
     let engine = crate::config::SourceType::from_url_scheme(source_url);
@@ -505,11 +523,10 @@ pub(crate) fn init(
             tls,
             source_url,
             provenance,
-            table,
-            schema,
+            scope,
             &yaml_destination,
-            filter,
             mode_override,
+            partitions,
         )?,
         InitFormat::DiscoveryJson => {
             if yaml_destination != InitYamlDestination::default() {
@@ -524,7 +541,7 @@ pub(crate) fn init(
             }
             (
                 yaml_scaffold::Scaffold {
-                    text: init_discovery_json(engine, tls, source_url, table, schema, filter)?,
+                    text: init_discovery_json(engine, tls, source_url, scope)?,
                     decisions: Default::default(),
                 },
                 Vec::new(),
@@ -539,7 +556,7 @@ pub(crate) fn init(
     if matches!(format, InitFormat::Yaml) {
         refuse_nothing_exportable(&decisions, snapshots.len())?;
     }
-    if let Some(notice) = cursor_notice(&decisions, mode_override, table.is_none()) {
+    if let Some(notice) = cursor_notice(&decisions, mode_override, scope.table.is_none()) {
         eprintln!("{notice}");
     }
     let runnable = decisions.needs_cursor.is_empty();
@@ -859,12 +876,17 @@ fn init_yaml(
     tls: Option<&crate::config::TlsConfig>,
     source_url: &str,
     provenance: &SourceProvenance,
-    table: Option<&str>,
-    schema: Option<&str>,
+    scope: InitScope<'_>,
     dest: &InitYamlDestination,
-    filter: &TableFilter,
     mode_override: Option<&str>,
+    partitions: partition::Partitions,
 ) -> Result<(yaml_scaffold::Scaffold, Vec<crate::state::StrategySnapshot>)> {
+    let InitScope {
+        table,
+        schema,
+        filter,
+    } = scope;
+    let guess = dest.partition_guess();
     if let Some(t) = table {
         let (st, mut info) = introspect_single_table(
             engine,
@@ -881,6 +903,9 @@ fn init_yaml(
             mode_override,
             |kind| crate::engines::connect(kind, source_url, tls, None),
         );
+        if let Some(guess) = guess {
+            guess.mark(std::slice::from_mut(&mut info), partitions);
+        }
         let snaps = vec![snapshot_of(&info, mode_override, st)];
         let scaffold =
             yaml_scaffold::scaffold_table(&info, st, provenance, dest, mode_override, tls)?;
@@ -901,6 +926,9 @@ fn init_yaml(
     read_source_keys(&mut infos, st, dest, mode_override, |kind| {
         crate::engines::connect(kind, source_url, tls, None)
     });
+    if let Some(guess) = guess {
+        guess.mark(&mut infos, partitions);
+    }
     let label = schema_scope_label(st, source_url, schema, infos.len())?;
     let scaffold =
         yaml_scaffold::scaffold_schema(&infos, st, provenance, &label, dest, mode_override, tls)?;
@@ -1033,10 +1061,13 @@ fn init_discovery_json(
     engine: Option<crate::config::SourceType>,
     tls: Option<&crate::config::TlsConfig>,
     source_url: &str,
-    table: Option<&str>,
-    schema: Option<&str>,
-    filter: &TableFilter,
+    scope: InitScope<'_>,
 ) -> Result<String> {
+    let InitScope {
+        table,
+        schema,
+        filter,
+    } = scope;
     let (st, infos, scope) = if let Some(t) = table {
         let (st, info) = introspect_single_table(engine, tls, source_url, t, schema, false)?;
         let scope = (crate::engines::of(st).init().table_scope)(&info);
@@ -1160,7 +1191,7 @@ fn record_strategy_snapshots(config_path: &str, snapshots: &[crate::state::Strat
         }
     };
     for s in snapshots {
-        if let Err(e) = store.record_strategy_snapshot(s) {
+        if let Err(e) = store.chunk_runs().record_strategy_snapshot(s) {
             log::debug!(
                 "init: strategy snapshot for '{}' not written (informational): {e:#}",
                 s.export_name
@@ -1210,7 +1241,11 @@ fn record_primary_keys(
             .primary_key(crate::sql::TableName::written(&relation))
         {
             Ok(Some(pk)) => {
-                if let Err(e) = store.record_primary_key(&s.export_name, None, &source_key, &pk) {
+                if let Err(e) =
+                    store
+                        .load_specs()
+                        .record_primary_key(&s.export_name, None, &source_key, &pk)
+                {
                     log::debug!(
                         "init: primary key for '{}' not written: {e:#}",
                         s.export_name
@@ -1475,9 +1510,15 @@ mod tests {
     fn a_discovery_of_an_unreachable_source_is_an_error_not_an_empty_artifact() {
         let url = "postgresql://rivet:rivet@127.0.0.1:1/rivet";
         let engine = crate::config::SourceType::from_url_scheme(url);
-        let one = init_discovery_json(engine, None, url, Some("t"), None, &TableFilter::default());
+        let filter = TableFilter::default();
+        let scope = |table| InitScope {
+            table,
+            schema: None,
+            filter: &filter,
+        };
+        let one = init_discovery_json(engine, None, url, scope(Some("t")));
         assert!(one.is_err(), "{one:?}");
-        let all = init_discovery_json(engine, None, url, None, None, &TableFilter::default());
+        let all = init_discovery_json(engine, None, url, scope(None));
         assert!(all.is_err(), "{all:?}");
     }
     use crate::init::yaml_scaffold::ScaffoldDecisions;
@@ -2221,6 +2262,12 @@ mod tests {
         assert_eq!(info.best_cursor_column(), Some("updated_at"));
     }
 
+    /// The name of the column init partitions by when the warehouse takes every type.
+    fn partition_column(info: &TableInfo) -> Option<&str> {
+        info.best_partition_column(&|_| true)
+            .map(|c| c.name.as_str())
+    }
+
     /// The partition key is the date the rows are ABOUT, so it must skip EVERY mutation stamp, not just the two spelled `updated_at`/`modified_at`.
     #[test]
     fn partition_column_skips_a_mutation_stamp_spelled_otherwise() {
@@ -2231,7 +2278,7 @@ mod tests {
                 col("event_date", "date", false),
             ],
         );
-        assert_eq!(info.best_partition_column(), Some("event_date"));
+        assert_eq!(partition_column(&info), Some("event_date"));
     }
 
     /// SQL Server's house convention is PascalCase: `CreatedDate` / `ModifiedDate`.
@@ -2246,7 +2293,7 @@ mod tests {
             ],
         );
         assert_eq!(info.best_cursor_column(), Some("ModifiedDate"));
-        assert_eq!(info.best_partition_column(), Some("CreatedDate"));
+        assert_eq!(partition_column(&info), Some("CreatedDate"));
         assert!(
             crate::init::is_mutation_stamp("LAST_UPDATED")
                 && crate::init::is_creation_stamp("DateCreated")
@@ -2263,7 +2310,7 @@ mod tests {
                 col("created_at", "timestamp", false),
             ],
         );
-        assert_eq!(info.best_partition_column(), Some("created_at"));
+        assert_eq!(partition_column(&info), Some("created_at"));
     }
 
     #[test]
@@ -2781,13 +2828,13 @@ mod tests {
         let only_tombstone = make_table(100, vec![col("email", "text", false), deleted_at.clone()]);
         assert_eq!(only_tombstone.chosen_cursor_column(), None);
         assert_eq!(only_tombstone.best_cursor_column(), None);
-        assert_eq!(only_tombstone.best_partition_column(), None);
+        assert_eq!(partition_column(&only_tombstone), None);
         let with_created = make_table(100, vec![deleted_at, col("created_at", "timestamp", false)]);
         assert_eq!(
             with_created.chosen_cursor_column().as_deref(),
             Some("created_at")
         );
-        assert_eq!(with_created.best_partition_column(), Some("created_at"));
+        assert_eq!(partition_column(&with_created), Some("created_at"));
     }
 
     #[test]

@@ -210,6 +210,10 @@ GREEN_ON_PREV: dict[str, tuple[str, str]] = {  # ratchet-pin: fix-cells-green-on
         "55cb9f59",
         "2026-12-27: control: a derived table types the literal, so nothing is refused before or after #1905; the refusal cell is red there; closes when the baseline moves past 0.34.0",
     ),
+    "a_mysql_cdc_run_opens_a_fixed_number_of_source_connections": (
+        "0792a52f",
+        "2026-12-28: #1994 the connection per table came with #1793, after 0.34.0; the cell is green on 0.34.0; closes when the baseline moves past 0.34.0",
+    ),
     "a_postgres_stored_generated_column_loads_as_the_source_has_it": (
         "de953b43",
         "2026-12-27: #1920 the NULL values came with #1798, after 0.34.0, so no cell of it can be red there; closes when the baseline moves past 0.34.0",
@@ -631,9 +635,21 @@ def grade(cells: dict[str, str], verdicts: dict[str, str], skipped: dict[str, st
     return rows
 
 
+def alone_again(first: tuple[dict, dict, dict], leg: Callable[[str], tuple[dict, dict, dict]]) -> tuple[dict, dict, dict]:
+    """(verdicts, self-skips, panics) of `first`, with each cell that asked to run alone taken from a second `leg`."""
+    verdicts, skipped, panics = first
+    owed = sorted(n for n, why in skipped.items() if "RIVET_TEST_EXCLUSIVE" in why)
+    if not owed:
+        return first
+    v2, s2, p2 = leg(" | ".join(f"test(={n})" for n in owed))
+    return ({n: v for n, v in verdicts.items() if n not in owed} | v2,
+            {n: w for n, w in skipped.items() if n not in owed} | s2, panics | p2)
+
+
 def verify_fix_cells(led: Ledger, only: list[str] | None = None) -> None:
     """Run every fix cell since the baseline's tag through the baseline binary; one ledger row per cell."""
     from .regression import _require_prev_binary
+    from .live_modules import EXCLUSIVE_ENV
     from .scenarios import nextest_live, work_dir
     led.phase("fix cells · each must fail on the previous release")
     prev = _require_prev_binary(led, "all", "-", SCEN, "-", "fix cells")
@@ -655,10 +671,18 @@ def verify_fix_cells(led: Ledger, only: list[str] | None = None) -> None:
         verdicts, skipped, panics = {}, {}, {}
     else:
         since = stand_health.BOOK.mark()
-        verdicts, _, skipped, panics = nextest_live(
-            work_dir() / "fix_cells_prev.log", "test(/::(" + "|".join(sorted(cells)) + ")$/)",
-            env={"RIVET_BIN": str(prev), "RIVET_BIN_OVERRIDE": str(prev),
-                 "RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": "", "RIVET_TEST_STATE_URL": ""})
+        env = {"RIVET_BIN": str(prev), "RIVET_BIN_OVERRIDE": str(prev),
+               "RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": "", "RIVET_TEST_STATE_URL": ""}
+
+        def leg(log: str, expr: str, extra: dict[str, str], threads: int | None) -> tuple[dict, dict, dict]:
+            """One nextest leg over the baseline binary: (verdicts, self-skips, panics)."""
+            got, _, skips, first = nextest_live(work_dir() / log, expr, env=env | extra, threads=threads)
+            return got, skips, first
+
+        verdicts, skipped, panics = alone_again(
+            leg("fix_cells_prev.log", "test(/::(" + "|".join(sorted(cells)) + ")$/)", {}, None),
+            lambda expr: leg("fix_cells_prev_alone.log", expr, EXCLUSIVE_ENV, 1))
+
     def bare(d: dict[str, str]) -> dict[str, str]:
         """`d` keyed by the bare cell name."""
         return {bare_name(name): v for name, v in d.items()}
@@ -742,6 +766,9 @@ def _self_test() -> None:
             raise AssertionError(f"a marker that {why} was taken")
     assert [c[2] for c in proving(credits, credits[:1], {"stem_blue", "plain"})] == ["stem_blue", "stem_red", "one::sqlite"], "a marked cell that skips proves nothing"
     assert [bare_name(n) for n in ("m::x", "m::x::sqlite", "a::m::x")] == ["x", "x::sqlite", "x"]
+    asked = {"m::a": "run with RIVET_TEST_EXCLUSIVE=1", "m::b": "no server"}
+    ran = alone_again(({"m::a": "PASS", "m::b": "PASS", "m::c": "FAIL"}, asked, {"m::c": "p"}), lambda expr: ({"m::a": "FAIL"} if expr == "test(=m::a)" else {}, {}, {"m::a": "q"}))
+    assert ran == ({"m::a": "FAIL", "m::b": "PASS", "m::c": "FAIL"}, {"m::b": "no server"}, {"m::a": "q", "m::c": "p"}), ran
     for text in live_texts():
         read = sum(len(MARK.findall(doc)) for doc, _ in DOCUMENTED.findall(text))
         assert text.count("Fix cell of #") == read, f"{text.count('Fix cell of #')} markers are written and {read} are read"

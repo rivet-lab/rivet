@@ -1229,6 +1229,7 @@ load:
             };
             crate::state::StateStore::open(&path)
                 .unwrap()
+                .load_specs()
                 .record_load_spec(
                     "orders",
                     None,
@@ -1290,6 +1291,7 @@ load:
             let state = crate::state::StateStore::open(&path).unwrap();
             for export in ["a", "b"] {
                 state
+                    .load_specs()
                     .record_load_spec(
                         export,
                         None,
@@ -1332,6 +1334,7 @@ load:
         };
         crate::state::StateStore::open(&path)
             .unwrap()
+            .load_specs()
             .record_load_spec(
                 "orders",
                 None,
@@ -1393,6 +1396,7 @@ load:
         let state = crate::state::StateStore::open(&path).unwrap();
         let record = |source: &str| {
             state
+                .load_specs()
                 .record_load_spec(
                     "orders",
                     None,
