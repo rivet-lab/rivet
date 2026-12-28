@@ -731,14 +731,17 @@ fn dispatch_init(a: InitArgs) -> Result<()> {
     init::init(
         source_url.expose(),
         &provenance,
-        a.table.as_deref(),
-        a.schema.as_deref(),
+        init::InitScope {
+            table: a.table.as_deref(),
+            schema: a.schema.as_deref(),
+            filter: &filter,
+        },
         a.output.as_deref(),
         fmt,
         yaml_dest,
-        &filter,
         a.mode.as_deref(),
         tls_config.as_ref(),
+        crate::targets::partitions,
     )
     .map_err(|e| {
         if e.chain().any(|c| {
