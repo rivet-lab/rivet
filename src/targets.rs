@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use anyhow::Result;
 
-use crate::config::load::{LoadTarget, LoadTargetKind};
+use crate::config::load::{LoadTarget, LoadTargetKind, PartitionSpec};
+use crate::types::target::TargetType;
 
 use crate::load::target::{Targets, Warehouse};
 
@@ -19,7 +20,7 @@ pub(crate) fn targets() -> Arc<dyn Targets> {
 
 impl Targets for Assembly {
     fn warehouse_of(&self, target: &LoadTarget) -> &'static dyn Warehouse {
-        warehouse_named(target.kind())
+        warehouse_of(target.kind())
     }
 
     fn build_loader(
@@ -41,12 +42,19 @@ impl Targets for Assembly {
 }
 
 /// The warehouse of `kind`.
-pub(crate) fn warehouse_named(kind: LoadTargetKind) -> &'static dyn Warehouse {
+fn warehouse_of(kind: LoadTargetKind) -> &'static dyn Warehouse {
     match kind {
         LoadTargetKind::Bigquery => &crate::bigquery::BigQuery,
         LoadTargetKind::Snowflake => &crate::snowflake::Snowflake,
         LoadTargetKind::Clickhouse => &crate::clickhouse::ClickHouse,
     }
+}
+
+/// Whether the warehouse of `kind` partitions by `spec` a column that lands there as `landed`.
+pub(crate) fn partitions(kind: LoadTargetKind, spec: &PartitionSpec, landed: &TargetType) -> bool {
+    warehouse_of(kind)
+        .partition_expr("init", spec, &|_| Ok(landed.clone()))
+        .is_ok()
 }
 
 /// The one place a resolved plan's [`LoadTarget`] maps to a concrete [`TargetLoader`](crate::load::TargetLoader) adapter.

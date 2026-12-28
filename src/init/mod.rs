@@ -498,6 +498,7 @@ pub(crate) fn init(
     filter: &TableFilter,
     mode_override: Option<&str>,
     tls: Option<&crate::config::TlsConfig>,
+    partitions: partition::Partitions,
 ) -> Result<()> {
     yaml_destination.validate()?;
     let engine = crate::config::SourceType::from_url_scheme(source_url);
@@ -521,6 +522,7 @@ pub(crate) fn init(
             &yaml_destination,
             filter,
             mode_override,
+            partitions,
         )?,
         InitFormat::DiscoveryJson => {
             if yaml_destination != InitYamlDestination::default() {
@@ -875,7 +877,9 @@ fn init_yaml(
     dest: &InitYamlDestination,
     filter: &TableFilter,
     mode_override: Option<&str>,
+    partitions: partition::Partitions,
 ) -> Result<(yaml_scaffold::Scaffold, Vec<crate::state::StrategySnapshot>)> {
+    let guess = dest.partition_guess();
     if let Some(t) = table {
         let (st, mut info) = introspect_single_table(
             engine,
@@ -892,6 +896,9 @@ fn init_yaml(
             mode_override,
             |kind| crate::engines::connect(kind, source_url, tls, None),
         );
+        if let Some(guess) = guess {
+            guess.mark(std::slice::from_mut(&mut info), partitions);
+        }
         let snaps = vec![snapshot_of(&info, mode_override, st)];
         let scaffold =
             yaml_scaffold::scaffold_table(&info, st, provenance, dest, mode_override, tls)?;
@@ -912,6 +919,9 @@ fn init_yaml(
     read_source_keys(&mut infos, st, dest, mode_override, |kind| {
         crate::engines::connect(kind, source_url, tls, None)
     });
+    if let Some(guess) = guess {
+        guess.mark(&mut infos, partitions);
+    }
     let label = schema_scope_label(st, source_url, schema, infos.len())?;
     let scaffold =
         yaml_scaffold::scaffold_schema(&infos, st, provenance, &label, dest, mode_override, tls)?;

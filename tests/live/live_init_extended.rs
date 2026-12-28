@@ -9,7 +9,6 @@
 
 use crate::common::need::{Azurite, ClickHouse, DuckDb, FakeGcs, Postgres, needs};
 use crate::common::*;
-use crate::live_clickhouse_load::{Db, on_fake_gcs};
 
 // ─── IE1: --source-env reads the DB URL from an environment variable ───────────
 
@@ -684,17 +683,16 @@ fn declaring(yaml: &str, columns: &str) -> String {
 fn init_partitions_only_by_what_the_load_takes(engine: SqlEngine) {
     let _held = engine.alive_with::<(ClickHouse, FakeGcs)>();
     ensure_gcs_bucket(PARTITION_BUCKET);
-    let written_db = Db::new("init_part");
-    let declared_db = Db::new("init_part_declared");
+    let written_db = crate::live_clickhouse_load::Db::new("init_part");
+    let declared_db = crate::live_clickhouse_load::Db::new("init_part_declared");
     for s in stamps(engine) {
         let (table, _table) = engine.create(
             "init_part",
             &format!("id INT PRIMARY KEY, made_at {} NOT NULL", s.sql),
         );
-        engine.exec(&format!(
-            "INSERT INTO {table} (id, made_at) VALUES (1, {})",
-            engine.ago(0)
-        ));
+        engine.insert_rows(&table, "id, made_at", 1..=1, |id| {
+            format!("({id}, {})", engine.ago(0))
+        });
         let bigquery = ["--bigquery-project", "none", "--bigquery-dataset", "none"];
         let clickhouse = [
             "--clickhouse-url",
@@ -713,7 +711,7 @@ fn init_partitions_only_by_what_the_load_takes(engine: SqlEngine) {
             args.extend(["--gcs-bucket", PARTITION_BUCKET]);
             args.extend(flags);
             let written = InitConfig::generate(engine.url(), &args).yaml();
-            let yaml = on_fake_gcs(&written);
+            let yaml = crate::live_clickhouse_load::on_fake_gcs(&written);
             let column = if engine.folds_upper() {
                 "MADE_AT"
             } else {
@@ -766,14 +764,14 @@ fn init_partitions_only_by_what_the_load_takes(engine: SqlEngine) {
 }
 
 #[test]
-#[ignore = "live: mssql"]
-fn init_partitions_only_by_what_the_load_takes_mssql() {
+#[ignore = "live: requires docker compose stand"]
+fn init_partitions_a_datetime2_only_where_the_load_does() {
     init_partitions_only_by_what_the_load_takes(SqlEngine::Mssql);
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: oracle"]
-fn init_partitions_only_by_what_the_load_takes_oracle() {
+#[ignore = "live: requires docker compose stand"]
+fn init_partitions_an_oracle_timestamp_only_where_the_load_does() {
     init_partitions_only_by_what_the_load_takes(SqlEngine::Oracle);
 }

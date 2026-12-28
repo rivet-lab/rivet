@@ -9017,7 +9017,7 @@ seeds:
 
   - name: init-partition-by-type-name
     class: "`rivet init` proposes a warehouse partition by the name of the column's catalog type, not by the type the column is delivered as: a SQL Server `DATETIME2` (nanoseconds, INT64 in BigQuery) and an Oracle `TIMESTAMP(9)` (text) get a partition that `rivet load` of the same config refuses with RIVET_CONFIG_LOAD_PARTITION_UNSUPPORTED"
-    history: "found 2026-12-28 by the rehearsal of the release gate (`upgrade[mssql/../bigquery]`); RED on v0.34.0 2026-12-28 (`init_partitions_only_by_what_the_load_takes_{mssql,oracle}`: cannot partition on `made_at` (INT64) and (STRING))"
+    history: "found 2026-12-28 by the rehearsal of the release gate (`upgrade[mssql/../bigquery]`); RED on v0.34.0 2026-12-28 (`init_partitions_a_datetime2_only_where_the_load_does` and `init_partitions_an_oracle_timestamp_only_where_the_load_does`: cannot partition on `made_at` (INT64) and (STRING))"
     scope: source
     switch: init-partition-by-type-name
     engines:
@@ -9027,13 +9027,13 @@ seeds:
         na: "a MySQL DATETIME or TIMESTAMP holds microseconds at most, so every stamp init may pick is delivered as a type each warehouse partitions by"
       mssql:
         cells:
-          - init_partitions_only_by_what_the_load_takes_mssql
+          - init_partitions_a_datetime2_only_where_the_load_does
           - "lib:a_column_is_proposed_only_where_the_warehouse_partitions_by_it"
       mongo:
         na: "a MongoDB collection declares no column types, so init proposes no partition column for it"
       oracle:
         cells:
-          - init_partitions_only_by_what_the_load_takes_oracle
+          - init_partitions_an_oracle_timestamp_only_where_the_load_does
           - "lib:a_column_is_proposed_only_where_the_warehouse_partitions_by_it"
 
   - name: validate-reads-a-lost-delivery-as-never-delivered

@@ -20,6 +20,9 @@ pub struct ColumnInfo {
     /// Set when the keyset seam refuses the type the engine delivers this column as.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_keyset: bool,
+    /// Set when a load of the warehouse init scaffolds for does not partition by the type this column is delivered as.
+    #[serde(skip)]
+    pub not_partition: bool,
     /// Set by an engine whose run refuses this column as an incremental cursor although its type name reads as one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_cursor: bool,

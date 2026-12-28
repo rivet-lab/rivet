@@ -3,7 +3,10 @@
 use crate::config::load::{Granularity, LoadTargetKind, PartitionForm, PartitionSpec};
 use crate::init::{ColumnInfo, TableInfo, TableStrategy as _};
 use crate::types::RivetType;
-use crate::types::target::ExportTarget;
+use crate::types::target::{ExportTarget, TargetType};
+
+/// Whether the load of a warehouse partitions by `spec` a column that lands there as the given type; the target assembly answers it.
+pub(crate) type Partitions = fn(LoadTargetKind, &PartitionSpec, &TargetType) -> bool;
 
 /// The warehouse a scaffold names, the granularity init guesses for it and the reason.
 #[derive(Debug, Clone, Copy)]
@@ -21,18 +24,15 @@ pub(crate) struct PartitionPick<'a> {
 }
 
 impl PartitionGuess {
-    /// The partition init proposes for `info`.
-    pub(crate) fn pick(self, info: &TableInfo) -> PartitionPick<'_> {
-        let column = info.best_partition_column(&|c| self.admits(c));
-        let preferred = info.best_partition_column(&|_| true);
-        PartitionPick {
-            column: column.map(|c| c.name.as_str()),
-            refused: preferred.filter(|c| !self.admits(c)),
+    /// Mark each column of `infos` the load does not partition by as it is delivered.
+    pub(crate) fn mark(self, infos: &mut [TableInfo], partitions: Partitions) {
+        for c in infos.iter_mut().flat_map(|i| &mut i.columns) {
+            c.not_partition = !self.admits(c, partitions);
         }
     }
 
     /// Whether the load partitions by `c` as it is delivered; a column the type probe did not read is taken at its catalog type.
-    fn admits(self, c: &ColumnInfo) -> bool {
+    fn admits(self, c: &ColumnInfo, partitions: Partitions) -> bool {
         let landed = c
             .delivered
             .as_ref()
@@ -49,16 +49,22 @@ impl PartitionGuess {
         seeded!(
             "init-partition-by-type-name",
             true,
-            landed.is_none_or(|t| {
-                crate::targets::warehouse_named(self.target)
-                    .partition_expr("init", &spec, &|_| Ok(t.clone()))
-                    .is_ok()
-            })
+            landed.is_none_or(|t| partitions(self.target, &spec, &t))
         )
     }
 }
 
-impl PartitionPick<'_> {
+impl<'a> PartitionPick<'a> {
+    /// The partition init proposes for `info`, by the marks of its columns.
+    pub(crate) fn of(info: &'a TableInfo) -> Self {
+        let column = info.best_partition_column(&|c| !c.not_partition);
+        let preferred = info.best_partition_column(&|_| true);
+        PartitionPick {
+            column: column.map(|c| c.name.as_str()),
+            refused: preferred.filter(|c| c.not_partition),
+        }
+    }
+
     /// Why the scaffold does not partition by the column init would rather take, and the declaration that allows it.
     pub(crate) fn note(&self, guess: PartitionGuess) -> Option<String> {
         let c = self.refused?;
@@ -78,7 +84,7 @@ impl PartitionPick<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PartitionGuess, RivetType};
+    use super::{PartitionGuess, PartitionPick, RivetType};
     use crate::config::load::{Granularity, LoadTargetKind};
     use crate::init::{ColumnInfo, TableInfo};
     use crate::types::{SourceColumn, TextForm, TimeUnit, TypeMapping};
@@ -113,9 +119,9 @@ mod tests {
         }
     }
 
-    /// A table of `columns`.
-    fn table(columns: Vec<ColumnInfo>) -> TableInfo {
-        TableInfo {
+    /// A table of `columns`, marked by the rule of `guess`'s warehouse.
+    fn marked(guess: PartitionGuess, columns: Vec<ColumnInfo>) -> TableInfo {
+        let mut info = TableInfo {
             schema: "s".into(),
             table: "t".into(),
             row_estimate: 1,
@@ -125,7 +131,9 @@ mod tests {
             cdc_capture_instance: None,
             cdc_unmineable: None,
             hidden: false,
-        }
+        };
+        guess.mark(std::slice::from_mut(&mut info), crate::targets::partitions);
+        info
     }
 
     /// Every delivery of a stamp under every warehouse: the column, or none and the declaration the note names.
@@ -168,10 +176,10 @@ mod tests {
                 "timestamp_tz",
             ),
         ] {
-            let t = table(vec![stamp("#made", native, unit, zoned, text)]);
             for target in LoadTargetKind::ALL {
                 let guess = guess(target, Granularity::Day);
-                let pick = guess.pick(&t);
+                let t = marked(guess, vec![stamp("#made", native, unit, zoned, text)]);
+                let pick = PartitionPick::of(&t);
                 let taken = taken_by.contains(&target);
                 assert_eq!(pick.column, taken.then_some("#made"), "{native} {target:?}");
                 let note = pick.note(guess);
@@ -203,15 +211,15 @@ mod tests {
             ..created.clone()
         };
         let bigquery = guess(LoadTargetKind::Bigquery, Granularity::Day);
-        let t = table(vec![created, day]);
-        let pick = bigquery.pick(&t);
+        let t = marked(bigquery, vec![created, day]);
+        let pick = PartitionPick::of(&t);
         assert_eq!(pick.column, Some("booked_at"));
         assert!(
             pick.note(bigquery)
                 .is_some_and(|n| n.contains("no partition by created_at"))
         );
-        let t = table(vec![unread]);
-        let pick = bigquery.pick(&t);
+        let t = marked(bigquery, vec![unread]);
+        let pick = PartitionPick::of(&t);
         assert_eq!(pick.column, Some("created_at"));
         assert_eq!(pick.note(bigquery), None);
     }

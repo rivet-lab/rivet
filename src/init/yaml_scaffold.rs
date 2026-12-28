@@ -7,6 +7,7 @@ use crate::error::Result;
 use crate::scalar::{to_i64, to_u32};
 use crate::tuning::memory::{DEFAULT_MEM_BUDGET_MB, estimate_peak_rss_mb, per_worker_rss_mb};
 
+use crate::init::partition::PartitionPick;
 use crate::init::{InitYamlDestination, TableInfo, TableStrategy as _};
 use crate::source::init::{CdcBaseline, CdcStream, Unquoted};
 
@@ -1316,7 +1317,7 @@ fn load_lines(
         .map(yaml_quote_if_needed)
         .collect();
     let guess = dest.partition_guess().filter(|_| !recipe);
-    let pick = guess.map(|g| (g, g.pick(info)));
+    let pick = guess.map(|g| (g, PartitionPick::of(info)));
     lines.extend(
         pick.iter()
             .filter_map(|(g, p)| p.note(*g))
@@ -1532,7 +1533,7 @@ fn cdc_multiplex_load_lines(infos: &[TableInfo], dest: &InitYamlDestination) -> 
     let guesses: Vec<String> = infos
         .iter()
         .filter_map(|i| {
-            guess.pick(i).column.map(|col| {
+            PartitionPick::of(i).column.map(|col| {
                 format!(
                     "        {}: {{ partition: {{ column: {}, granularity: {} }} }}",
                     yaml_quote_if_needed(&i.table),
@@ -3822,6 +3823,12 @@ mod tests {
     #[test]
     fn a_refused_partition_column_leaves_a_note_and_no_partition() {
         use crate::types::{RivetType, SourceColumn, TimeUnit, TypeMapping};
+        let dest = InitYamlDestination {
+            bigquery_project: Some("proj".into()),
+            bigquery_dataset: Some("ds".into()),
+            gcs_bucket: Some("b".into()),
+            ..Default::default()
+        };
         let mk = |table: &str, unit: TimeUnit| {
             let timezone = None;
             let read = RivetType::Timestamp { unit, timezone };
@@ -3834,7 +3841,7 @@ mod tests {
                 delivered: Some(TypeMapping::from_source(&source, read)),
                 ..col("created_at", "datetime2")
             };
-            TableInfo {
+            let mut info = TableInfo {
                 cdc_capture_instance: None,
                 hidden: false,
                 cdc_unmineable: None,
@@ -3844,13 +3851,10 @@ mod tests {
                 row_estimate: 100,
                 total_bytes: None,
                 columns: vec![id, made],
-            }
-        };
-        let dest = InitYamlDestination {
-            bigquery_project: Some("proj".into()),
-            bigquery_dataset: Some("ds".into()),
-            gcs_bucket: Some("b".into()),
-            ..Default::default()
+            };
+            let guess = dest.partition_guess().expect("a warehouse is named");
+            guess.mark(std::slice::from_mut(&mut info), crate::targets::partitions);
+            info
         };
         let fine = mk("fine", TimeUnit::Nanosecond);
         let coarse = mk("coarse", TimeUnit::Microsecond);
@@ -3863,7 +3867,7 @@ mod tests {
         assert!(cdc_multiplex_load_lines(std::slice::from_ref(&fine), &dest).is_empty());
         for mode in ["full", "incremental"] {
             let yaml = generate_schema_config(
-                &[fine.clone()],
+                std::slice::from_ref(&fine),
                 "sqlserver://rivet:rivet@localhost/app",
                 &crate::init::SourceProvenance::Inline,
                 "SQL Server database \"app\"",

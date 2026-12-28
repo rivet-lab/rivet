@@ -739,6 +739,7 @@ fn dispatch_init(a: InitArgs) -> Result<()> {
         &filter,
         a.mode.as_deref(),
         tls_config.as_ref(),
+        crate::targets::partitions,
     )
     .map_err(|e| {
         if e.chain().any(|c| {
