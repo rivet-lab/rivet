@@ -668,6 +668,13 @@ fn run_and_load(engine: SqlEngine, yaml: &str) -> (bool, String) {
     (load.status.success(), said)
 }
 
+/// `yaml` with the generated `query:` over all columns of `table` as `table:`, whose catalog types the rig's oracle reads.
+fn reading_the_table(yaml: &str, table: &str) -> String {
+    let (head, rest) = yaml.split_once("    query: >\n").expect("a query");
+    let rest: Vec<&str> = rest.lines().skip(2).collect();
+    format!("{head}    table: {table}\n{}\n", rest.join("\n"))
+}
+
 /// `yaml` with its export staged under a prefix of its own and `columns` declared.
 fn declaring(yaml: &str, columns: &str) -> String {
     let stage = unique_name("again");
@@ -691,7 +698,10 @@ fn init_partitions_only_by_what_the_load_takes(engine: SqlEngine) {
             &format!("id INT PRIMARY KEY, made_at {} NOT NULL", s.sql),
         );
         engine.insert_rows(&table, "id, made_at", 1..=1, |id| {
-            format!("({id}, {})", engine.ago(0))
+            format!(
+                "({id}, {})",
+                engine.timestamp_literal("2026-01-02 03:04:05")
+            )
         });
         let bigquery = ["--bigquery-project", "none", "--bigquery-dataset", "none"];
         let clickhouse = [
@@ -711,7 +721,8 @@ fn init_partitions_only_by_what_the_load_takes(engine: SqlEngine) {
             args.extend(["--gcs-bucket", PARTITION_BUCKET]);
             args.extend(flags);
             let written = InitConfig::generate(engine.url(), &args).yaml();
-            let yaml = crate::live_clickhouse_load::on_fake_gcs(&written);
+            let yaml =
+                reading_the_table(&crate::live_clickhouse_load::on_fake_gcs(&written), &table);
             let column = if engine.folds_upper() {
                 "MADE_AT"
             } else {
