@@ -128,7 +128,7 @@ fn exec_at(port: u16, sql: &str) {
 /// One connect + batch execution, fallible (so [`exec_at`] can retry a
 /// transient transport failure under load).
 async fn run_batch(port: u16, sql: &str) -> Result<(), String> {
-    let mut client = try_connect_at(port).await.map_err(|e| e.to_string())?;
+    let mut client = try_connect_at(port).await.map_err(|e| e.clone())?;
     for batch in split_go(sql) {
         if batch.trim().is_empty() {
             continue;

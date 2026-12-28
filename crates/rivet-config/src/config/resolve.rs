@@ -226,7 +226,7 @@ mod tests {
         let mut p = BTreeMap::new();
         p.insert("x".into(), "1\0injected".into());
         let err = resolve_vars("${x}", Some(&p)).expect_err("a NUL value must be rejected");
-        assert!(err.to_string().contains("x"), "must name the param: {err}");
+        assert!(err.to_string().contains('x'), "must name the param: {err}");
         assert!(
             !err.to_string().contains("injected"),
             "must not echo the value: {err}"

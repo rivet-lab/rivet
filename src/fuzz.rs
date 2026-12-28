@@ -37,6 +37,11 @@ pub fn pg_pgoutput(data: &[u8]) {
     let _ = crate::source::postgres::pgoutput::read_any_bytes(data);
 }
 
+/// A MySQL TIME cell of a binlog row event, read by the patched mysql_common in both storage forms; any bytes are decoded or refused, never a panic.
+pub fn mysql_binlog_time(data: &[u8]) {
+    let _ = crate::source::mysql::read_any_time(data);
+}
+
 /// Oracle LogMiner value text (`MINE_VALUE`) read as every kind a stream captures; any UTF-8 text is read or refused, never a panic.
 #[cfg(feature = "oracle")]
 pub fn oracle_mine_value(data: &[u8]) {

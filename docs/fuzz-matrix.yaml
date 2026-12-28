@@ -30,6 +30,11 @@ scenarios:
     varies: none
     cell: { test: oracle_mine_value }
 
+  - id: fuzz_mysql_binlog_time
+    what: "MySQL: a TIME value of a binlog row event is decoded or refused by the patched mysql_common fork (blackbeam/rust_mysql_common#200), never a panic"
+    varies: none
+    cell: { test: mysql_binlog_time }
+
   - id: fuzz_mongo_resume_token
     what: "MongoDB: a resume token read back from the checkpoint is decoded or refused, never a panic (`{\"rt\":{}}` ended the run in the bson deserializer before its shape was checked)"
     varies: none
@@ -49,8 +54,3 @@ scenarios:
     what: "every engine: a log line or an error text is rewritten or returned by the secret redactors and the recovery-hint stripper, never a panic"
     varies: none
     cell: { test: redact_text }
-
-  - id: fuzz_mysql_binlog_time
-    what: "MySQL: a TIME value of a binlog row event is decoded or refused by the patched mysql_common fork (blackbeam/rust_mysql_common#200), never a panic"
-    varies: none
-    cell: { gap: "2026-11-04: no target feeds arbitrary binlog TIME bytes to the fork; closes when the fuzz crate drives its decoder" }

@@ -468,7 +468,9 @@ fn cell_matches(ovr: &str, src: &str, got: &Option<String>) -> bool {
     match ovr {
         "bool" => *got == (n != 0.0).to_string(),
         "text" => got == src,
-        _ => got.parse::<f64>().is_ok_and(|g| g == n),
+        _ => got
+            .parse::<f64>()
+            .is_ok_and(|g| g.partial_cmp(&n) == Some(std::cmp::Ordering::Equal)),
     }
 }
 

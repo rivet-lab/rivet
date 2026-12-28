@@ -107,79 +107,7 @@ pub enum Commands {
     /// (ROW binlog + REPLICATION grant, `wal_level=logical`, enabled CDC, a
     /// replica set) are in docs/reference/cdc.md. The fuller, config-driven path
     /// is `rivet run` with `mode: cdc`.
-    #[command(group = clap::ArgGroup::new("cdc_source").required(true).multiple(false))]
-    Cdc {
-        /// Database URL — `postgresql://`, `mysql://`, `sqlserver://`, or
-        /// `mongodb://` (engine chosen from the scheme). Visible in `ps`; prefer
-        /// `--source-env`/`--source-file` outside local dev.
-        #[arg(long, group = "cdc_source")]
-        source: Option<crate::secret::Secret>,
-        /// Name of an environment variable holding the database URL.
-        #[arg(long, value_name = "ENV_VAR", group = "cdc_source")]
-        source_env: Option<String>,
-        /// Path to a file containing just the database URL (one line).
-        #[arg(long, value_name = "PATH", group = "cdc_source")]
-        source_file: Option<String>,
-        /// Replica server-id for the binlog connection (must be distinct from the
-        /// source's and any other replica).
-        #[arg(long, default_value_t = 4271)]
-        server_id: u32,
-        /// Persist/resume the engine's log position to this file (MySQL binlog
-        /// coordinates / PostgreSQL slot-resume marker / SQL Server from-LSN /
-        /// MongoDB resume token). If omitted, each engine falls back to its own
-        /// anchor: MySQL and MongoDB start at the source's CURRENT position (nothing
-        /// written before now is captured), PostgreSQL resumes from the slot itself
-        /// (server-side — a slot created here pins at the current WAL position), and
-        /// SQL Server starts at the capture instance's `fn_cdc_get_min_lsn` (it
-        /// over-reads the retained backlog rather than skipping).
-        #[arg(long, value_name = "PATH")]
-        checkpoint: Option<String>,
-        /// Only emit changes for this table (repeatable; default: all tables).
-        #[arg(long, value_name = "TABLE")]
-        table: Vec<String>,
-        /// Stop at the first COMMIT BOUNDARY once N change events have been
-        /// emitted — a soft cap, so the run may overshoot N by the remainder of
-        /// the transaction the cap lands in. A hard per-event stop cannot
-        /// checkpoint inside a transaction, so a transaction longer than N left
-        /// the run re-reading the same position on every restart. Without it the
-        /// default bounded run drains to the log end as of open and exits;
-        /// streaming until interrupted needs `--stream`. MongoDB numbers every
-        /// change of a transaction, so there the run stops at exactly N, inside a
-        /// transaction too, and the next run delivers the rest.
-        #[arg(long, value_name = "N")]
-        max_events: Option<usize>,
-        /// Write typed Parquet/CSV files to this directory (the upsert/after-image
-        /// shape) instead of NDJSON to stdout. Requires exactly one `--table` —
-        /// its schema is resolved from the source.
-        #[arg(long, value_name = "DIR")]
-        output: Option<String>,
-        /// Output file format when `--output` is set: `parquet` (default) or `csv`.
-        #[arg(long, value_name = "FORMAT", default_value = "parquet")]
-        format: String,
-        /// Rows per output file (rollover) when `--output` is set. Larger ⇒ fewer,
-        /// bigger files but more drain memory (the PostgreSQL peek reads a part's
-        /// worth per batch: memory is O(rollover)). Turn it up/down per workload.
-        #[arg(long, value_name = "N", default_value_t = crate::config::quantity::DEFAULT_COUNT)]
-        rollover: usize,
-        /// PostgreSQL logical slot name (CDC; created if absent).
-        #[arg(long, value_name = "NAME", default_value = "rivet_slot")]
-        slot: String,
-        /// SQL Server CDC capture instance, e.g. `dbo_orders` — required for
-        /// `sqlserver://` sources.
-        #[arg(long, value_name = "INSTANCE")]
-        capture_instance: Option<String>,
-        /// Stream continuously instead of the DEFAULT bounded "read to the log end
-        /// and exit" drain. What "continuously" means is per engine: MySQL and
-        /// MongoDB stay up while changes arrive and end once the captured tables fell
-        /// silent (docs/reference/cdc.md says after how long); PostgreSQL and SQL Server are poll
-        /// adapters that STILL EXIT ON CATCH-UP — there this is one unbounded pass.
-        /// Run it under a supervisor that restarts it. Omit it for
-        /// the scheduler-friendly bounded run (the default). For MySQL the
-        /// bounded run is a non-blocking binlog dump; PostgreSQL / SQL Server drain
-        /// their backlog and exit.
-        #[arg(long)]
-        stream: bool,
-    },
+    Cdc(CdcArgs),
     /// Load an export's Parquet into a warehouse (BigQuery / Snowflake / ClickHouse)
     ///
     /// The native column schema, target table, partition, and source URIs are
@@ -281,244 +209,7 @@ pub enum Commands {
         shell: Shell,
     },
     /// Generate a config scaffold from a live database (connect + introspect)
-    #[command(group = clap::ArgGroup::new("source_spec").required(true).multiple(false))]
-    #[command(group = clap::ArgGroup::new("staging_bucket").multiple(false))]
-    Init {
-        /// Database URL (postgresql://, mysql://, sqlserver://, mongodb://, or oracle://). Visible in shell history / `ps`;
-        /// prefer `--source-env` or `--source-file` for anything other than local dev.
-        #[arg(long, group = "source_spec")]
-        source: Option<crate::secret::Secret>,
-        /// Name of an environment variable holding the database URL (e.g. DATABASE_URL).
-        /// The URL never touches the command line.
-        #[arg(long, value_name = "ENV_VAR", group = "source_spec")]
-        source_env: Option<String>,
-        /// Path to a file containing just the database URL (one line).
-        /// Credentials stay on disk instead of entering the process command line.
-        #[arg(long, value_name = "PATH", group = "source_spec")]
-        source_file: Option<String>,
-        /// Single table, optionally schema-qualified (e.g. public.orders, dbo.orders). Omit to emit all tables/views in a Postgres/SQL Server schema or MySQL database.
-        #[arg(long)]
-        table: Option<String>,
-        /// PostgreSQL: schema to export (default public). SQL Server: schema (default dbo). MySQL: database name when the URL omits it (a --schema naming a DIFFERENT database than the URL is refused — put the database in the URL).
-        #[arg(long)]
-        schema: Option<String>,
-        /// Whole-schema only: keep only tables/views matching these globs (`*`/`?`) — several after one flag (`--include orders users`) or the flag repeated; a table is kept if it matches any. No `--include` = keep all.
-        #[arg(long, value_name = "GLOB", num_args = 1..)]
-        include: Vec<String>,
-        /// Whole-schema only: drop tables/views matching these globs (`*`/`?`) — several after one flag or the flag repeated; `--exclude` wins over `--include`.
-        #[arg(long, value_name = "GLOB", num_args = 1..)]
-        exclude: Vec<String>,
-        /// Write output to this file instead of stdout
-        #[arg(short, long)]
-        output: Option<String>,
-        /// Emit a machine-readable JSON discovery artifact instead of a YAML scaffold.
-        /// Includes row estimates, size bytes, ranked cursor candidates, chunk candidates, and advisory notes.
-        /// Mutually exclusive with the YAML-only `--gcs-bucket` / `--s3-bucket` / `--azure-container` flags.
-        #[arg(
-            long,
-            conflicts_with_all = [
-                "gcs_bucket",
-                "gcs_credentials_file",
-                "s3_bucket",
-                "s3_region",
-                "azure_container",
-                "azure_account",
-                "azure_endpoint"
-            ]
-        )]
-        discover: bool,
-        /// Override the suggested extraction mode for every scaffolded export.
-        /// `cdc` scaffolds a change-data-capture export (mode: cdc + a cdc: block
-        /// with engine-specific stream params) instead of a batch query; on MySQL,
-        /// and on PostgreSQL when every table is in `public`, over two or more
-        /// tables it writes one batch recipe per table plus one `tables:` stream
-        /// with `backfill: auto`. A single pageable table gets the paged baseline
-        /// (`backfill: auto`, no `initial: snapshot`); a single table that cannot
-        /// be paged gets one export with `cdc.initial: snapshot`. Other values
-        /// (full / incremental / chunked / time_window) just override the
-        /// auto-suggested mode.
-        #[arg(long, value_name = "MODE")]
-        mode: Option<String>,
-        /// Scaffold `destination: type: gcs` with this bucket (each export gets `prefix: exports/<table>/`).
-        /// Incompatible with `--s3-bucket` and `--discover`.
-        #[arg(
-            long = "gcs-bucket",
-            value_name = "NAME",
-            conflicts_with = "s3_bucket",
-            group = "staging_bucket"
-        )]
-        gcs_bucket: Option<String>,
-        /// Optional path for `credentials_file:` on GCS scaffolds. Omit entirely to use ADC
-        /// (`gcloud auth application-default login`) or `GOOGLE_APPLICATION_CREDENTIALS` — no key in YAML.
-        #[arg(
-            long = "gcs-credentials-file",
-            value_name = "PATH",
-            requires = "gcs_bucket"
-        )]
-        gcs_credentials_file: Option<String>,
-        /// Scaffold `destination: type: s3` with this bucket (each export gets `prefix: exports/<table>/`).
-        /// Incompatible with `--gcs-bucket` and `--discover`.
-        #[arg(long = "s3-bucket", value_name = "NAME", group = "staging_bucket")]
-        s3_bucket: Option<String>,
-        /// Optional AWS region for S3 scaffolds (when using `--s3-bucket`).
-        #[arg(long = "s3-region", value_name = "REGION", requires = "s3_bucket")]
-        s3_region: Option<String>,
-        /// Scaffold `destination: type: azure` with this Blob container (each export gets
-        /// `prefix: exports/<table>/`). Needs `--azure-account`; the config names the env var
-        /// `AZURE_STORAGE_KEY` for the account key (or put `sas_token_env:` in its place), never
-        /// the key itself. Incompatible with `--gcs-bucket`, `--s3-bucket` and `--discover`.
-        #[arg(
-            long = "azure-container",
-            value_name = "NAME",
-            requires = "azure_account",
-            group = "staging_bucket"
-        )]
-        azure_container: Option<String>,
-        /// The storage account of `--azure-container` (`<account>.blob.core.windows.net`).
-        #[arg(
-            long = "azure-account",
-            value_name = "NAME",
-            requires = "azure_container"
-        )]
-        azure_account: Option<String>,
-        /// An explicit Blob endpoint for `--azure-container`, e.g. Azurite's
-        /// `http://127.0.0.1:10000/devstoreaccount1`; omitted, it is derived from the account.
-        #[arg(
-            long = "azure-endpoint",
-            value_name = "URL",
-            requires = "azure_container"
-        )]
-        azure_endpoint: Option<String>,
-        /// Scaffold a `load:` block for this BigQuery project. With
-        /// `--bigquery-dataset` the generated config carries the warehouse target,
-        /// a per-table partition guess and the base+buffer layout, so `rivet load`
-        /// and `rivet compact` work from it after a review. Needs `--gcs-bucket`:
-        /// the load reads GCS only, so a local or S3 scaffold with a `load:` block
-        /// is a config `rivet load` refuses.
-        #[arg(
-            long = "bigquery-project",
-            value_name = "PROJECT",
-            requires = "bigquery_dataset",
-            requires = "gcs_bucket",
-            conflicts_with = "s3_bucket"
-        )]
-        bigquery_project: Option<String>,
-        /// The dataset the load creates its tables in (with `--bigquery-project`).
-        #[arg(
-            long = "bigquery-dataset",
-            value_name = "DATASET",
-            requires = "bigquery_project"
-        )]
-        bigquery_dataset: Option<String>,
-        /// Scaffold a `load:` block for this ClickHouse HTTP endpoint, e.g.
-        /// `http://localhost:8123`. Needs `--clickhouse-database` and a bucket the
-        /// export stages in (`--gcs-bucket`, `--s3-bucket` or `--azure-container`).
-        #[arg(
-            long = "clickhouse-url",
-            value_name = "URL",
-            requires = "clickhouse_database",
-            requires = "staging_bucket",
-            conflicts_with = "bigquery_project"
-        )]
-        clickhouse_url: Option<crate::secret::Secret>,
-        /// The ClickHouse database the load creates its tables in (with `--clickhouse-url`).
-        #[arg(
-            long = "clickhouse-database",
-            value_name = "DATABASE",
-            requires = "clickhouse_url"
-        )]
-        clickhouse_database: Option<String>,
-        /// The ClickHouse user the load authenticates as (with `--clickhouse-url`).
-        #[arg(
-            long = "clickhouse-user",
-            value_name = "USER",
-            default_value = "default",
-            requires = "clickhouse_url"
-        )]
-        clickhouse_user: String,
-        /// Scaffold a `load:` block for Snowflake at this account (`myorg-myaccount`, or a
-        /// locator such as `xy12345.us-east-1`). rivet signs in with a key pair, so it also
-        /// needs `--snowflake-user` and `--snowflake-private-key-path`, the other three
-        /// `--snowflake-*` flags (the loader requires every one) and `--gcs-bucket`:
-        /// Snowflake reads the export through a GCS external stage, so S3 or a local
-        /// scaffold is refused.
-        #[arg(
-            long = "snowflake-account",
-            value_name = "ACCOUNT",
-            requires = "snowflake_user",
-            requires = "snowflake_private_key_path",
-            requires = "snowflake_warehouse",
-            requires = "snowflake_database",
-            requires = "snowflake_schema",
-            requires = "snowflake_storage_integration",
-            requires = "gcs_bucket",
-            conflicts_with_all = ["s3_bucket", "bigquery_project", "clickhouse_url"]
-        )]
-        snowflake_account: Option<String>,
-        /// The Snowflake user the load signs in as (with `--snowflake-account`).
-        #[arg(
-            long = "snowflake-user",
-            value_name = "USER",
-            requires = "snowflake_account"
-        )]
-        snowflake_user: Option<String>,
-        /// The unencrypted PKCS#8 private key file whose public key is registered on the user
-        /// (with `--snowflake-account`).
-        #[arg(
-            long = "snowflake-private-key-path",
-            value_name = "PATH",
-            requires = "snowflake_account"
-        )]
-        snowflake_private_key_path: Option<String>,
-        /// The role the load runs under; omitted, the user's default role (with `--snowflake-account`).
-        #[arg(
-            long = "snowflake-role",
-            value_name = "ROLE",
-            requires = "snowflake_account"
-        )]
-        snowflake_role: Option<String>,
-        /// The virtual warehouse the load runs on (with `--snowflake-account`).
-        #[arg(
-            long = "snowflake-warehouse",
-            value_name = "WAREHOUSE",
-            requires = "snowflake_account"
-        )]
-        snowflake_warehouse: Option<String>,
-        /// The database the load creates its tables in (with `--snowflake-account`).
-        #[arg(
-            long = "snowflake-database",
-            value_name = "DATABASE",
-            requires = "snowflake_account"
-        )]
-        snowflake_database: Option<String>,
-        /// The schema the load creates its tables in (with `--snowflake-account`).
-        #[arg(
-            long = "snowflake-schema",
-            value_name = "SCHEMA",
-            requires = "snowflake_account"
-        )]
-        snowflake_schema: Option<String>,
-        /// A pre-created GCS `STORAGE INTEGRATION` granting Snowflake read on the
-        /// `--gcs-bucket` (with `--snowflake-account`).
-        #[arg(
-            long = "snowflake-storage-integration",
-            value_name = "INTEGRATION",
-            requires = "snowflake_account"
-        )]
-        snowflake_storage_integration: Option<String>,
-        /// TLS posture for BOTH the introspection connection init opens AND the
-        /// `source.tls:` block written into the scaffold. Required (or `disable`,
-        /// explicitly) for any non-loopback host — without it the TLS gate
-        /// refuses before connecting, and at init time there is no config file
-        /// to add a `tls:` block to yet.
-        #[arg(long, value_enum, value_name = "MODE")]
-        tls: Option<crate::config::TlsMode>,
-        /// PEM CA certificate for `--tls verify-ca` / `verify-full` against a
-        /// private CA; written into the scaffold as `ca_file:`. Refused with
-        /// `disable`/`require`, where it would be silently meaningless.
-        #[arg(long = "tls-ca", value_name = "PATH", requires = "tls")]
-        tls_ca: Option<String>,
-    },
+    Init(InitArgs),
     /// Generate an execution plan artifact (no data exported)
     Plan(PlanArgs),
     /// Execute a sealed plan artifact, or run a config's exports wave-by-wave
@@ -1302,9 +993,9 @@ mod tests {
             "bench_*",
         ])
         .expect("repeatable --include/--exclude must parse");
-        let Commands::Init {
+        let Commands::Init(InitArgs {
             include, exclude, ..
-        } = cli.command
+        }) = cli.command
         else {
             panic!("expected Init command");
         };
@@ -1330,12 +1021,12 @@ mod tests {
             "rivet.yaml",
         ])
         .expect("space-separated globs after one flag must parse");
-        let Commands::Init {
+        let Commands::Init(InitArgs {
             include,
             exclude,
             output,
             ..
-        } = cli.command
+        }) = cli.command
         else {
             panic!("expected Init command");
         };
@@ -1352,9 +1043,9 @@ mod tests {
     fn init_clap_include_exclude_default_empty() {
         let cli = Cli::try_parse_from(["rivet", "init", "--source", "postgresql://localhost/db"])
             .expect("init without globs must parse");
-        let Commands::Init {
+        let Commands::Init(InitArgs {
             include, exclude, ..
-        } = cli.command
+        }) = cli.command
         else {
             panic!("expected Init command");
         };
@@ -1499,6 +1190,323 @@ pub struct ValidateArgs {
     /// `path`/`prefix` string is overridden.
     #[arg(long, value_name = "PREFIX")]
     pub prefix: Option<String>,
+}
+
+/// Arguments of `rivet init`.
+#[derive(clap::Args)]
+#[command(group = clap::ArgGroup::new("source_spec").required(true).multiple(false))]
+#[command(group = clap::ArgGroup::new("staging_bucket").multiple(false))]
+pub struct InitArgs {
+    /// Database URL (postgresql://, mysql://, sqlserver://, mongodb://, or oracle://). Visible in shell history / `ps`;
+    /// prefer `--source-env` or `--source-file` for anything other than local dev.
+    #[arg(long, group = "source_spec")]
+    pub source: Option<crate::secret::Secret>,
+    /// Name of an environment variable holding the database URL (e.g. DATABASE_URL).
+    /// The URL never touches the command line.
+    #[arg(long, value_name = "ENV_VAR", group = "source_spec")]
+    pub source_env: Option<String>,
+    /// Path to a file containing just the database URL (one line).
+    /// Credentials stay on disk instead of entering the process command line.
+    #[arg(long, value_name = "PATH", group = "source_spec")]
+    pub source_file: Option<String>,
+    /// Single table, optionally schema-qualified (e.g. public.orders, dbo.orders). Omit to emit all tables/views in a Postgres/SQL Server schema or MySQL database.
+    #[arg(long)]
+    pub table: Option<String>,
+    /// PostgreSQL: schema to export (default public). SQL Server: schema (default dbo). MySQL: database name when the URL omits it (a --schema naming a DIFFERENT database than the URL is refused — put the database in the URL).
+    #[arg(long)]
+    pub schema: Option<String>,
+    /// Whole-schema only: keep only tables/views matching these globs (`*`/`?`) — several after one flag (`--include orders users`) or the flag repeated; a table is kept if it matches any. No `--include` = keep all.
+    #[arg(long, value_name = "GLOB", num_args = 1..)]
+    pub include: Vec<String>,
+    /// Whole-schema only: drop tables/views matching these globs (`*`/`?`) — several after one flag or the flag repeated; `--exclude` wins over `--include`.
+    #[arg(long, value_name = "GLOB", num_args = 1..)]
+    pub exclude: Vec<String>,
+    /// Write output to this file instead of stdout
+    #[arg(short, long)]
+    pub output: Option<String>,
+    /// Emit a machine-readable JSON discovery artifact instead of a YAML scaffold.
+    /// Includes row estimates, size bytes, ranked cursor candidates, chunk candidates, and advisory notes.
+    /// Mutually exclusive with the YAML-only `--gcs-bucket` / `--s3-bucket` / `--azure-container` flags.
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "gcs_bucket",
+            "gcs_credentials_file",
+            "s3_bucket",
+            "s3_region",
+            "azure_container",
+            "azure_account",
+            "azure_endpoint"
+        ]
+    )]
+    pub discover: bool,
+    /// Override the suggested extraction mode for every scaffolded export.
+    /// `cdc` scaffolds a change-data-capture export (mode: cdc + a cdc: block
+    /// with engine-specific stream params) instead of a batch query; on MySQL,
+    /// and on PostgreSQL when every table is in `public`, over two or more
+    /// tables it writes one batch recipe per table plus one `tables:` stream
+    /// with `backfill: auto`. A single pageable table gets the paged baseline
+    /// (`backfill: auto`, no `initial: snapshot`); a single table that cannot
+    /// be paged gets one export with `cdc.initial: snapshot`. Other values
+    /// (full / incremental / chunked / time_window) just override the
+    /// auto-suggested mode.
+    #[arg(long, value_name = "MODE")]
+    pub mode: Option<String>,
+    /// Scaffold `destination: type: gcs` with this bucket (each export gets `prefix: exports/<table>/`).
+    /// Incompatible with `--s3-bucket` and `--discover`.
+    #[arg(
+        long = "gcs-bucket",
+        value_name = "NAME",
+        conflicts_with = "s3_bucket",
+        group = "staging_bucket"
+    )]
+    pub gcs_bucket: Option<String>,
+    /// Optional path for `credentials_file:` on GCS scaffolds. Omit entirely to use ADC
+    /// (`gcloud auth application-default login`) or `GOOGLE_APPLICATION_CREDENTIALS` — no key in YAML.
+    #[arg(
+        long = "gcs-credentials-file",
+        value_name = "PATH",
+        requires = "gcs_bucket"
+    )]
+    pub gcs_credentials_file: Option<String>,
+    /// Scaffold `destination: type: s3` with this bucket (each export gets `prefix: exports/<table>/`).
+    /// Incompatible with `--gcs-bucket` and `--discover`.
+    #[arg(long = "s3-bucket", value_name = "NAME", group = "staging_bucket")]
+    pub s3_bucket: Option<String>,
+    /// Optional AWS region for S3 scaffolds (when using `--s3-bucket`).
+    #[arg(long = "s3-region", value_name = "REGION", requires = "s3_bucket")]
+    pub s3_region: Option<String>,
+    /// Scaffold `destination: type: azure` with this Blob container (each export gets
+    /// `prefix: exports/<table>/`). Needs `--azure-account`; the config names the env var
+    /// `AZURE_STORAGE_KEY` for the account key (or put `sas_token_env:` in its place), never
+    /// the key itself. Incompatible with `--gcs-bucket`, `--s3-bucket` and `--discover`.
+    #[arg(
+        long = "azure-container",
+        value_name = "NAME",
+        requires = "azure_account",
+        group = "staging_bucket"
+    )]
+    pub azure_container: Option<String>,
+    /// The storage account of `--azure-container` (`<account>.blob.core.windows.net`).
+    #[arg(
+        long = "azure-account",
+        value_name = "NAME",
+        requires = "azure_container"
+    )]
+    pub azure_account: Option<String>,
+    /// An explicit Blob endpoint for `--azure-container`, e.g. Azurite's
+    /// `http://127.0.0.1:10000/devstoreaccount1`; omitted, it is derived from the account.
+    #[arg(
+        long = "azure-endpoint",
+        value_name = "URL",
+        requires = "azure_container"
+    )]
+    pub azure_endpoint: Option<String>,
+    /// Scaffold a `load:` block for this BigQuery project. With
+    /// `--bigquery-dataset` the generated config carries the warehouse target,
+    /// a per-table partition guess and the base+buffer layout, so `rivet load`
+    /// and `rivet compact` work from it after a review. Needs `--gcs-bucket`:
+    /// the load reads GCS only, so a local or S3 scaffold with a `load:` block
+    /// is a config `rivet load` refuses.
+    #[arg(
+        long = "bigquery-project",
+        value_name = "PROJECT",
+        requires = "bigquery_dataset",
+        requires = "gcs_bucket",
+        conflicts_with = "s3_bucket"
+    )]
+    pub bigquery_project: Option<String>,
+    /// The dataset the load creates its tables in (with `--bigquery-project`).
+    #[arg(
+        long = "bigquery-dataset",
+        value_name = "DATASET",
+        requires = "bigquery_project"
+    )]
+    pub bigquery_dataset: Option<String>,
+    /// Scaffold a `load:` block for this ClickHouse HTTP endpoint, e.g.
+    /// `http://localhost:8123`. Needs `--clickhouse-database` and a bucket the
+    /// export stages in (`--gcs-bucket`, `--s3-bucket` or `--azure-container`).
+    #[arg(
+        long = "clickhouse-url",
+        value_name = "URL",
+        requires = "clickhouse_database",
+        requires = "staging_bucket",
+        conflicts_with = "bigquery_project"
+    )]
+    pub clickhouse_url: Option<crate::secret::Secret>,
+    /// The ClickHouse database the load creates its tables in (with `--clickhouse-url`).
+    #[arg(
+        long = "clickhouse-database",
+        value_name = "DATABASE",
+        requires = "clickhouse_url"
+    )]
+    pub clickhouse_database: Option<String>,
+    /// The ClickHouse user the load authenticates as (with `--clickhouse-url`).
+    #[arg(
+        long = "clickhouse-user",
+        value_name = "USER",
+        default_value = "default",
+        requires = "clickhouse_url"
+    )]
+    pub clickhouse_user: String,
+    /// Scaffold a `load:` block for Snowflake at this account (`myorg-myaccount`, or a
+    /// locator such as `xy12345.us-east-1`). rivet signs in with a key pair, so it also
+    /// needs `--snowflake-user` and `--snowflake-private-key-path`, the other three
+    /// `--snowflake-*` flags (the loader requires every one) and `--gcs-bucket`:
+    /// Snowflake reads the export through a GCS external stage, so S3 or a local
+    /// scaffold is refused.
+    #[arg(
+        long = "snowflake-account",
+        value_name = "ACCOUNT",
+        requires = "snowflake_user",
+        requires = "snowflake_private_key_path",
+        requires = "snowflake_warehouse",
+        requires = "snowflake_database",
+        requires = "snowflake_schema",
+        requires = "snowflake_storage_integration",
+        requires = "gcs_bucket",
+        conflicts_with_all = ["s3_bucket", "bigquery_project", "clickhouse_url"]
+    )]
+    pub snowflake_account: Option<String>,
+    /// The Snowflake user the load signs in as (with `--snowflake-account`).
+    #[arg(
+        long = "snowflake-user",
+        value_name = "USER",
+        requires = "snowflake_account"
+    )]
+    pub snowflake_user: Option<String>,
+    /// The unencrypted PKCS#8 private key file whose public key is registered on the user
+    /// (with `--snowflake-account`).
+    #[arg(
+        long = "snowflake-private-key-path",
+        value_name = "PATH",
+        requires = "snowflake_account"
+    )]
+    pub snowflake_private_key_path: Option<String>,
+    /// The role the load runs under; omitted, the user's default role (with `--snowflake-account`).
+    #[arg(
+        long = "snowflake-role",
+        value_name = "ROLE",
+        requires = "snowflake_account"
+    )]
+    pub snowflake_role: Option<String>,
+    /// The virtual warehouse the load runs on (with `--snowflake-account`).
+    #[arg(
+        long = "snowflake-warehouse",
+        value_name = "WAREHOUSE",
+        requires = "snowflake_account"
+    )]
+    pub snowflake_warehouse: Option<String>,
+    /// The database the load creates its tables in (with `--snowflake-account`).
+    #[arg(
+        long = "snowflake-database",
+        value_name = "DATABASE",
+        requires = "snowflake_account"
+    )]
+    pub snowflake_database: Option<String>,
+    /// The schema the load creates its tables in (with `--snowflake-account`).
+    #[arg(
+        long = "snowflake-schema",
+        value_name = "SCHEMA",
+        requires = "snowflake_account"
+    )]
+    pub snowflake_schema: Option<String>,
+    /// A pre-created GCS `STORAGE INTEGRATION` granting Snowflake read on the
+    /// `--gcs-bucket` (with `--snowflake-account`).
+    #[arg(
+        long = "snowflake-storage-integration",
+        value_name = "INTEGRATION",
+        requires = "snowflake_account"
+    )]
+    pub snowflake_storage_integration: Option<String>,
+    /// TLS posture for BOTH the introspection connection init opens AND the
+    /// `source.tls:` block written into the scaffold. Required (or `disable`,
+    /// explicitly) for any non-loopback host — without it the TLS gate
+    /// refuses before connecting, and at init time there is no config file
+    /// to add a `tls:` block to yet.
+    #[arg(long, value_enum, value_name = "MODE")]
+    pub tls: Option<crate::config::TlsMode>,
+    /// PEM CA certificate for `--tls verify-ca` / `verify-full` against a
+    /// private CA; written into the scaffold as `ca_file:`. Refused with
+    /// `disable`/`require`, where it would be silently meaningless.
+    #[arg(long = "tls-ca", value_name = "PATH", requires = "tls")]
+    pub tls_ca: Option<String>,
+}
+
+/// Arguments of `rivet cdc`.
+#[derive(clap::Args)]
+#[command(group = clap::ArgGroup::new("cdc_source").required(true).multiple(false))]
+pub struct CdcArgs {
+    /// Database URL — `postgresql://`, `mysql://`, `sqlserver://`, or
+    /// `mongodb://` (engine chosen from the scheme). Visible in `ps`; prefer
+    /// `--source-env`/`--source-file` outside local dev.
+    #[arg(long, group = "cdc_source")]
+    pub source: Option<crate::secret::Secret>,
+    /// Name of an environment variable holding the database URL.
+    #[arg(long, value_name = "ENV_VAR", group = "cdc_source")]
+    pub source_env: Option<String>,
+    /// Path to a file containing just the database URL (one line).
+    #[arg(long, value_name = "PATH", group = "cdc_source")]
+    pub source_file: Option<String>,
+    /// Replica server-id for the binlog connection (must be distinct from the
+    /// source's and any other replica).
+    #[arg(long, default_value_t = 4271)]
+    pub server_id: u32,
+    /// Persist/resume the engine's log position to this file (MySQL binlog
+    /// coordinates / PostgreSQL slot-resume marker / SQL Server from-LSN /
+    /// MongoDB resume token). If omitted, each engine falls back to its own
+    /// anchor: MySQL and MongoDB start at the source's CURRENT position (nothing
+    /// written before now is captured), PostgreSQL resumes from the slot itself
+    /// (server-side — a slot created here pins at the current WAL position), and
+    /// SQL Server starts at the capture instance's `fn_cdc_get_min_lsn` (it
+    /// over-reads the retained backlog rather than skipping).
+    #[arg(long, value_name = "PATH")]
+    pub checkpoint: Option<String>,
+    /// Only emit changes for this table (repeatable; default: all tables).
+    #[arg(long, value_name = "TABLE")]
+    pub table: Vec<String>,
+    /// Stop at the first COMMIT BOUNDARY once N change events have been
+    /// emitted — a soft cap, so the run may overshoot N by the remainder of
+    /// the transaction the cap lands in. A hard per-event stop cannot
+    /// checkpoint inside a transaction, so a transaction longer than N left
+    /// the run re-reading the same position on every restart. Without it the
+    /// default bounded run drains to the log end as of open and exits;
+    /// streaming until interrupted needs `--stream`. MongoDB numbers every
+    /// change of a transaction, so there the run stops at exactly N, inside a
+    /// transaction too, and the next run delivers the rest.
+    #[arg(long, value_name = "N")]
+    pub max_events: Option<usize>,
+    /// Write typed Parquet/CSV files to this directory (the upsert/after-image
+    /// shape) instead of NDJSON to stdout. Requires exactly one `--table` —
+    /// its schema is resolved from the source.
+    #[arg(long, value_name = "DIR")]
+    pub output: Option<String>,
+    /// Output file format when `--output` is set: `parquet` (default) or `csv`.
+    #[arg(long, value_name = "FORMAT", default_value = "parquet")]
+    pub format: String,
+    /// Rows per output file (rollover) when `--output` is set. Larger ⇒ fewer,
+    /// bigger files but more drain memory (the PostgreSQL peek reads a part's
+    /// worth per batch: memory is O(rollover)). Turn it up/down per workload.
+    #[arg(long, value_name = "N", default_value_t = crate::config::quantity::DEFAULT_COUNT)]
+    pub rollover: usize,
+    /// PostgreSQL logical slot name (CDC; created if absent).
+    #[arg(long, value_name = "NAME", default_value = "rivet_slot")]
+    pub slot: String,
+    /// SQL Server CDC capture instance, e.g. `dbo_orders` — required for
+    /// `sqlserver://` sources.
+    #[arg(long, value_name = "INSTANCE")]
+    pub capture_instance: Option<String>,
+    /// Stream continuously instead of the DEFAULT bounded "read to the log end
+    /// and exit" drain. What "continuously" means is per engine: MySQL and
+    /// MongoDB stay up while changes arrive and end once the captured tables fell
+    /// silent (docs/reference/cdc.md says after how long); PostgreSQL and SQL Server are poll
+    /// adapters that STILL EXIT ON CATCH-UP — there this is one unbounded pass.
+    /// Run it under a supervisor that restarts it. Omit it for
+    /// the scheduler-friendly bounded run (the default). For MySQL the
+    /// bounded run is a non-blocking binlog dump; PostgreSQL / SQL Server drain
+    /// their backlog and exit.
+    #[arg(long)]
+    pub stream: bool,
 }
 
 /// Arguments of `rivet repair`.

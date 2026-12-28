@@ -6,20 +6,21 @@ use anyhow::OrCode as _;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use arrow::array::{
-    ArrayRef, BinaryBuilder, BooleanBuilder, Date32Builder, Decimal128Builder,
-    FixedSizeBinaryBuilder, Float32Builder, Float64Builder, Int16Builder, Int32Builder,
-    Int64Builder, StringBuilder, TimestampMicrosecondBuilder, TimestampNanosecondBuilder,
+use arrow::array::{ArrayRef, FixedSizeBinaryBuilder, StringBuilder};
+use arrow::datatypes::{
+    DataType, Date32Type, Float32Type, Int16Type, Int32Type, Int64Type, Schema, TimeUnit,
+    TimestampMicrosecondType, TimestampNanosecondType,
 };
-use arrow::datatypes::{DataType, Schema, TimeUnit as ArrowTimeUnit};
 use arrow::record_batch::RecordBatch;
+mod column;
+use column::ColumnCells;
 use oracledb::{Metadata, OracleIntervalDS, OracleIntervalYM, OracleNumber, OracleTimestamp, Row};
 
 use crate::error::Result;
 use crate::source::oracle::Ora;
 use crate::source::oracle::kind::{DRIVER_TYPES, OraKind, label_of, native_label};
+use crate::source::primitive_column;
 use crate::source::schema_build::{SchemaBuild, refuse_an_override_without_builder};
-use crate::types::decimal::decimal_str_to_scaled_i128;
 use crate::types::kind::CommonKind;
 use crate::types::{ColumnOverrides, RivetType, SourceColumn, TextForm, TypeMapping};
 
@@ -591,24 +592,6 @@ fn timestamp_cell(r: &Row, idx: usize, name: &str, ltz: bool) -> Result<Option<S
     )
 }
 
-/// One microsecond timestamp column.
-fn timestamp_micros_column(
-    rows: &[Row],
-    idx: usize,
-    name: &str,
-    tz: Option<Arc<str>>,
-    ltz: bool,
-) -> Result<ArrayRef> {
-    let mut b = TimestampMicrosecondBuilder::with_capacity(rows.len());
-    for r in rows {
-        match timestamp_cell(r, idx, name, ltz)? {
-            Some(t) => b.append_value(timestamp_micros(&t)?),
-            None => b.append_null(),
-        }
-    }
-    Ok(Arc::new(b.finish().with_timezone_opt(tz)))
-}
-
 /// The `iso_timestamp_nanos` text of an Oracle timestamp: nine fraction digits whatever the year, `Z` for a zoned value read as UTC.
 fn timestamp_iso_nanos(t: &Stamp, zoned: bool) -> Result<String> {
     Ok(crate::types::iso_timestamp_nanos(
@@ -643,209 +626,68 @@ fn is_iso_nanos_field(field: &arrow::datatypes::Field) -> bool {
         == Some(TextForm::IsoTimestampNanos.label())
 }
 
-/// One Date32 column.
-fn date_column(rows: &[Row], idx: usize, name: &str, ltz: bool) -> Result<ArrayRef> {
-    let mut b = Date32Builder::with_capacity(rows.len());
-    for r in rows {
-        match timestamp_cell(r, idx, name, ltz)? {
-            Some(t) => b.append_value(date_days(&t, name)?),
-            None => b.append_null(),
-        }
-    }
-    Ok(Arc::new(b.finish()))
-}
-
 /// What Arrow's builder made, or its refusal as a bug of rivet.
 fn built<T>(made: std::result::Result<T, arrow::error::ArrowError>) -> Result<T> {
     made.or_code(&codes::INTERNAL_TYPE_BUILDER)
 }
 
-/// A cell a Float64 column stores: a binary float widened, a NUMBER that a double holds exactly, or a double.
-fn float64_cell(row: &Row, idx: usize, name: &str, kind: OraKind) -> Result<Option<f64>> {
-    Ok(match kind {
-        OraKind::BinaryFloat => row.get::<Option<f32>>(idx).ora()?.map(f64::from),
-        OraKind::Number => match number_cell(row, idx, name)? {
-            Some(text) => Some(number_f64(name, &text)?),
-            None => None,
-        },
-        OraKind::BinaryDouble
-        | OraKind::Boolean
-        | OraKind::Date
-        | OraKind::Timestamp
-        | OraKind::TimestampTz
-        | OraKind::TimestampLtz
-        | OraKind::IntervalDs
-        | OraKind::IntervalYm
-        | OraKind::Text
-        | OraKind::Clob
-        | OraKind::Blob
-        | OraKind::Raw
-        | OraKind::Rowid
-        | OraKind::Json
-        | OraKind::Object
-        | OraKind::Vector
-        | OraKind::Other => row.get::<Option<f64>>(idx).ora()?,
-    })
-}
-
-/// One Arrow column from the fetched rows, typed by `dt`.
+/// Column `idx` of the fetched rows as an array of `target`.
 fn build_column(
     rows: &[Row],
     idx: usize,
     name: &str,
-    dt: &DataType,
+    target: &DataType,
     max_value_bytes: Option<usize>,
     empty_flag: Option<usize>,
     ltz: bool,
 ) -> Result<ArrayRef> {
-    let number = |r: &Row| number_cell(r, idx, name);
-    let kind = rows
-        .first()
-        .and_then(|r| r.columns().get(idx))
-        .map_or(OraKind::Other, OraKind::of);
+    let column = ColumnCells {
+        rows,
+        idx,
+        name,
+        max_value_bytes,
+        empty_flag,
+        ltz,
+    };
     #[expect(clippy::wildcard_enum_match_arm)]
-    Ok(match dt {
-        DataType::Int16 => {
-            let mut b = Int16Builder::with_capacity(rows.len());
-            for r in rows {
-                b.append_option(number(r)?.map(|s| integer::<i16>(name, &s)).transpose()?);
-            }
-            Arc::new(b.finish())
-        }
-        DataType::Int32 => {
-            let mut b = Int32Builder::with_capacity(rows.len());
-            for r in rows {
-                b.append_option(number(r)?.map(|s| integer::<i32>(name, &s)).transpose()?);
-            }
-            Arc::new(b.finish())
-        }
-        DataType::Int64 => {
-            let mut b = Int64Builder::with_capacity(rows.len());
-            for r in rows {
-                b.append_option(number(r)?.map(|s| integer::<i64>(name, &s)).transpose()?);
-            }
-            Arc::new(b.finish())
-        }
-        DataType::Decimal128(p, s) => {
-            let b = Decimal128Builder::with_capacity(rows.len());
-            let mut b = built(b.with_precision_and_scale(*p, *s))?;
-            for r in rows {
-                match number(r)? {
-                    Some(text) => {
-                        b.append_value(decimal_str_to_scaled_i128(&text, *s).ok_or_else(|| {
-                            crate::error::coded(
-                                crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
-                                format!("oracle: {name} = {text} does not fit decimal({p},{s})"),
-                            )
-                        })?)
-                    }
-                    None => b.append_null(),
-                }
-            }
-            Arc::new(b.finish())
-        }
+    match target {
+        DataType::Int16 => column.integers::<Int16Type>(),
+        DataType::Int32 => column.integers::<Int32Type>(),
+        DataType::Int64 => column.integers::<Int64Type>(),
+        DataType::Decimal128(p, s) => column.decimals(*p, *s),
         DataType::Float32 => {
-            let mut b = Float32Builder::with_capacity(rows.len());
-            for r in rows {
-                b.append_option(r.get::<Option<f32>>(idx).ora()?);
-            }
-            Arc::new(b.finish())
+            let floats = primitive_column::<Float32Type, _>(rows, |r| r.get(idx).ora())?;
+            Ok(Arc::new(floats))
         }
-        DataType::Float64 => {
-            let mut b = Float64Builder::with_capacity(rows.len());
-            for r in rows {
-                b.append_option(float64_cell(r, idx, name, kind)?);
-            }
-            Arc::new(b.finish())
+        DataType::Float64 => column.doubles(),
+        DataType::Boolean => column.flags(),
+        DataType::Timestamp(TimeUnit::Microsecond, tz) => {
+            let at = primitive_column::<TimestampMicrosecondType, _>(rows, |r| {
+                let t = timestamp_cell(r, idx, name, ltz)?;
+                t.map(|t| timestamp_micros(&t)).transpose()
+            })?;
+            Ok(Arc::new(at.with_timezone_opt(tz.clone())))
         }
-        DataType::Boolean => {
-            let mut b = BooleanBuilder::with_capacity(rows.len());
-            for r in rows {
-                b.append_option(r.get::<Option<bool>>(idx).ora()?);
-            }
-            Arc::new(b.finish())
+        DataType::Timestamp(TimeUnit::Nanosecond, tz) => {
+            let at = primitive_column::<TimestampNanosecondType, _>(rows, |r| column.nanos(r))?;
+            Ok(Arc::new(at.with_timezone_opt(tz.clone())))
         }
-        DataType::Timestamp(ArrowTimeUnit::Microsecond, tz) => {
-            timestamp_micros_column(rows, idx, name, tz.clone(), ltz)?
+        DataType::Date32 => {
+            let days = primitive_column::<Date32Type, _>(rows, |r| {
+                let t = timestamp_cell(r, idx, name, ltz)?;
+                t.map(|t| date_days(&t, name)).transpose()
+            })?;
+            Ok(Arc::new(days))
         }
-        DataType::Timestamp(ArrowTimeUnit::Nanosecond, tz) => {
-            let mut b = TimestampNanosecondBuilder::with_capacity(rows.len());
-            for r in rows {
-                match timestamp_cell(r, idx, name, ltz)? {
-                    Some(t) => match seeded!(
-                        "mssql-ns-override-out-of-range-null",
-                        timestamp_nanos(&t, name).ok(),
-                        Some(timestamp_nanos(&t, name)?)
-                    ) {
-                        Some(n) => b.append_value(n),
-                        None => b.append_null(),
-                    },
-                    None => b.append_null(),
-                }
-            }
-            Arc::new(b.finish().with_timezone_opt(tz.clone()))
-        }
-        DataType::Date32 => date_column(rows, idx, name, ltz)?,
-        DataType::FixedSizeBinary(width) => {
-            let mut b = FixedSizeBinaryBuilder::with_capacity(rows.len(), *width);
-            for r in rows {
-                match r.get::<Option<Vec<u8>>>(idx).ora()? {
-                    Some(v) => append_raw_of_width(&mut b, &v, *width, name)?,
-                    None => b.append_null(),
-                }
-            }
-            Arc::new(b.finish())
-        }
-        DataType::Binary => {
-            let mut b = BinaryBuilder::with_capacity(rows.len(), 0);
-            for r in rows {
-                match r.get::<Option<Vec<u8>>>(idx).ora()? {
-                    Some(v) => {
-                        crate::source::value_within_ceiling(name, v.len(), max_value_bytes)?;
-                        b.append_value(v);
-                    }
-                    None if flagged_empty(r, empty_flag)? => b.append_value(b""),
-                    None => b.append_null(),
-                }
-            }
-            Arc::new(b.finish())
-        }
-        DataType::Utf8 => {
-            let mut b = StringBuilder::with_capacity(rows.len(), 0);
-            for r in rows {
-                #[expect(clippy::wildcard_enum_match_arm)]
-                let v = match kind {
-                    OraKind::Number => number(r)?,
-                    OraKind::IntervalDs | OraKind::IntervalYm => interval_iso(r, idx, kind, name)?,
-                    OraKind::Date | OraKind::Timestamp => {
-                        timestamp_cell(r, idx, name, ltz)?.map(|t| timestamp_text(&t))
-                    }
-                    OraKind::BinaryFloat => r.get::<Option<f32>>(idx).ora()?.map(|v| v.to_string()),
-                    OraKind::BinaryDouble => {
-                        r.get::<Option<f64>>(idx).ora()?.map(|v| v.to_string())
-                    }
-                    OraKind::Boolean => r.get::<Option<bool>>(idx).ora()?.map(|v| v.to_string()),
-                    OraKind::Raw | OraKind::Blob => {
-                        r.get::<Option<Vec<u8>>>(idx).ora()?.map(|v| upper_hex(&v))
-                    }
-                    _ => r.get::<Option<String>>(idx).ora()?,
-                };
-                match v {
-                    Some(v) => {
-                        crate::source::value_within_ceiling(name, v.len(), max_value_bytes)?;
-                        b.append_value(v);
-                    }
-                    None if flagged_empty(r, empty_flag)? => b.append_value(""),
-                    None => b.append_null(),
-                }
-            }
-            Arc::new(b.finish())
-        }
+        DataType::FixedSizeBinary(width) => column.raws(*width),
+        DataType::Binary => column.bytes(),
+        DataType::Utf8 => column.texts(),
         other => crate::rivet_bail!(
-            crate::error::codes::INTERNAL_TYPE_BUILDER,
-            "oracle: column {name}: no row decoder for Arrow {other:?}"
+            codes::INTERNAL_TYPE_BUILDER,
+            "oracle: column {}: no row decoder for Arrow {other:?}",
+            name
         ),
-    })
+    }
 }
 
 /// A record batch for `rows` against the already-built `schema`.
@@ -1642,6 +1484,7 @@ mod renderer_twins {
 #[cfg(test)]
 mod override_builder_tests {
     use super::*;
+    use crate::types::decimal::decimal_str_to_scaled_i128;
 
     /// Every override type either builds on zero rows or is refused by code at the schema stage, never an internal stop.
     #[test]

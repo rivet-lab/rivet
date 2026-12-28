@@ -8,12 +8,12 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use arrow::array::{
-    Array, BinaryBuilder, BooleanBuilder, Date32Builder, Decimal128Builder, Decimal256Builder,
-    FixedSizeBinaryBuilder, Float32Builder, Float64Builder, Int16Builder, Int32Builder,
-    Int64Builder, StringBuilder, Time64MicrosecondBuilder, TimestampMicrosecondBuilder,
-    UInt64Builder,
+    Array, BooleanBuilder, Decimal128Builder, Decimal256Builder, Float32Builder, StringBuilder,
 };
-use arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
+use arrow::datatypes::{
+    DataType, Date32Type, Field, Float64Type, Int16Type, Int32Type, Int64Type, Schema, SchemaRef,
+    Time64MicrosecondType, TimeUnit, TimestampMicrosecondType, UInt64Type,
+};
 use arrow::record_batch::RecordBatch;
 use mysql::Value;
 use mysql::consts::{ColumnFlags, ColumnType};
@@ -25,6 +25,9 @@ use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeFidelity, TypeM
 
 use crate::mysql::wire::{time_outside_day, wkb_hex_of_internal};
 use crate::source::cdc::value::flag_bool;
+mod column;
+use column::Column;
+
 use crate::source::{unheld_decimal, value_within_ceiling};
 
 /// The native type name every MySQL spatial column carries: one wire type stands for all six SQL types.
@@ -1007,292 +1010,85 @@ fn date_text(y: u16, [m, d, h, mi, s]: [u8; 5], us: u32) -> String {
     )
 }
 
+/// Column `idx` of `rows` as an array of `target`.
 fn build_array(
-    arrow_type: &DataType,
-    col_idx: usize,
+    target: &DataType,
+    idx: usize,
     rows: &[mysql::Row],
     is_bit: bool,
-    column: &str,
+    name: &str,
     max_value_bytes: Option<usize>,
 ) -> Result<Arc<dyn Array>> {
+    let column = Column {
+        rows,
+        idx,
+        name,
+        target,
+        is_bit,
+        max_value_bytes,
+    };
     #[expect(clippy::wildcard_enum_match_arm)]
-    match arrow_type {
-        DataType::Boolean => build_flags(col_idx, rows, is_bit, column),
+    match target {
+        DataType::Boolean => build_flags(idx, rows, is_bit, name),
         DataType::Int16 => {
-            let mut b = Int16Builder::with_capacity(rows.len());
-            for row in rows {
-                match row.as_ref(col_idx) {
-                    Some(Value::Int(v)) => b.append_value(narrow::<i16>(*v, "smallint")?),
-                    Some(Value::UInt(v)) => b.append_value(narrow::<i16>(*v, "smallint")?),
-                    Some(Value::Bytes(bv)) => match crate::types::decimal::whole_int_text(bv) {
-                        Some(v) => b.append_value(narrow::<i16>(v, "smallint")?),
-                        None => b.append_value(unparsed(column, "smallint", bv)?),
-                    },
-                    other => {
-                        null_or_refuse(column, arrow_type, other)?;
-                        b.append_null();
-                    }
-                }
-            }
-            Ok(Arc::new(b.finish()))
+            column.primitive::<Int16Type>(|v| column.whole(v, "smallint").transpose())
         }
-        DataType::Int32 => {
-            let mut b = Int32Builder::with_capacity(rows.len());
-            for row in rows {
-                match row.as_ref(col_idx) {
-                    Some(Value::Int(v)) => b.append_value(narrow::<i32>(*v, "int")?),
-                    Some(Value::UInt(v)) => b.append_value(narrow::<i32>(*v, "int")?),
-                    Some(Value::Bytes(bv)) => match crate::types::decimal::whole_int_text(bv) {
-                        Some(v) => b.append_value(narrow::<i32>(v, "int")?),
-                        None => b.append_value(unparsed(column, "int", bv)?),
-                    },
-                    other => {
-                        null_or_refuse(column, arrow_type, other)?;
-                        b.append_null();
-                    }
-                }
-            }
-            Ok(Arc::new(b.finish()))
-        }
-        DataType::UInt64 => {
-            let mut b = UInt64Builder::with_capacity(rows.len());
-            for row in rows {
-                match row.as_ref(col_idx) {
-                    Some(Value::UInt(v)) => b.append_value(*v),
-                    Some(Value::Int(v)) if *v >= 0 => b.append_value(v.unsigned_abs()),
-                    Some(Value::Bytes(bv)) => {
-                        b.append_value(uint64_from_bytes(column, bv, is_bit)?)
-                    }
-                    other => {
-                        null_or_refuse(column, arrow_type, other)?;
-                        b.append_null();
-                    }
-                }
-            }
-            Ok(Arc::new(b.finish()))
-        }
-        DataType::Int64 => {
-            let mut b = Int64Builder::with_capacity(rows.len());
-            for row in rows {
-                match row.as_ref(col_idx) {
-                    Some(Value::Int(v)) => b.append_value(*v),
-                    Some(Value::UInt(v)) => b.append_value(narrow::<i64>(*v, "bigint")?),
-                    Some(Value::Bytes(bv)) => match int64_from_bytes(bv, is_bit)? {
-                        Some(v) => b.append_value(v),
-                        None => b.append_value(unparsed(column, "bigint", bv)?),
-                    },
-                    other => {
-                        null_or_refuse(column, arrow_type, other)?;
-                        b.append_null();
-                    }
-                }
-            }
-            Ok(Arc::new(b.finish()))
-        }
+        DataType::Int32 => column.primitive::<Int32Type>(|v| column.whole(v, "int").transpose()),
+        DataType::Int64 => column.primitive::<Int64Type>(|v| column.int64(v).transpose()),
+        DataType::UInt64 => column.primitive::<UInt64Type>(|v| column.uint64(v).transpose()),
         DataType::Float32 => {
             let mut b = Float32Builder::with_capacity(rows.len());
             for row in rows {
-                match row.as_ref(col_idx) {
+                match row.as_ref(idx) {
                     Some(Value::Float(v)) => b.append_value(*v),
                     Some(Value::Double(v)) => b.append_value(to_f32(*v)),
                     Some(Value::Int(v))
                         if seeded!("mysql-override-unread-value-nulled", false, true) =>
                     {
-                        b.append_value(exact_f32(i128::from(*v), column)?)
+                        b.append_value(exact_f32(i128::from(*v), name)?)
                     }
                     Some(Value::UInt(v))
                         if seeded!("mysql-override-unread-value-nulled", false, true) =>
                     {
-                        b.append_value(exact_f32(i128::from(*v), column)?)
+                        b.append_value(exact_f32(i128::from(*v), name)?)
                     }
                     Some(Value::Bytes(bv)) => match bytes_to_str(bv)
                         .and_then(crate::types::decimal::decimal_text_to_float)
                     {
                         Some(v) => b.append_value(v),
-                        None => b.append_value(unparsed(column, "float", bv)?),
+                        None => b.append_value(unparsed(name, "float", bv)?),
                     },
                     other => {
-                        null_or_refuse(column, arrow_type, other)?;
+                        null_or_refuse(name, target, other)?;
                         b.append_null();
                     }
                 }
             }
             Ok(Arc::new(b.finish()))
         }
-        DataType::Float64 => {
-            let mut b = Float64Builder::with_capacity(rows.len());
-            for row in rows {
-                match row.as_ref(col_idx) {
-                    Some(Value::Float(v)) => b.append_value(f64::from(*v)),
-                    Some(Value::Double(v)) => b.append_value(*v),
-                    Some(Value::Int(v))
-                        if seeded!("mysql-override-unread-value-nulled", false, true) =>
-                    {
-                        b.append_value(exact_f64(i128::from(*v), column)?)
-                    }
-                    Some(Value::UInt(v))
-                        if seeded!("mysql-override-unread-value-nulled", false, true) =>
-                    {
-                        b.append_value(exact_f64(i128::from(*v), column)?)
-                    }
-                    Some(Value::Bytes(bv)) => b.append_value(float_of_bytes(column, bv)?),
-                    other => {
-                        null_or_refuse(column, arrow_type, other)?;
-                        b.append_null();
-                    }
-                }
-            }
-            Ok(Arc::new(b.finish()))
-        }
-        DataType::Utf8 => {
-            let mut b = StringBuilder::with_capacity(rows.len(), rows.len() * 32);
-            for row in rows {
-                match row.as_ref(col_idx) {
-                    Some(Value::Bytes(bv)) => {
-                        value_within_ceiling(column, bv.len(), max_value_bytes)?;
-                        b.append_value(text_of(column, bv)?.as_ref());
-                    }
-                    Some(Value::Int(v)) => b.append_value(v.to_string()),
-                    Some(Value::UInt(v)) => b.append_value(v.to_string()),
-                    Some(Value::Float(v)) => b.append_value(v.to_string()),
-                    Some(Value::Double(v)) => b.append_value(v.to_string()),
-                    Some(Value::Date(y, m, d, h, mi, s, us)) => {
-                        b.append_value(date_text(*y, [*m, *d, *h, *mi, *s], *us));
-                    }
-                    other => {
-                        null_or_refuse(column, arrow_type, other)?;
-                        b.append_null();
-                    }
-                }
-            }
-            Ok(Arc::new(b.finish()))
-        }
-        DataType::Binary => {
-            let mut b = BinaryBuilder::with_capacity(rows.len(), rows.len() * 64);
-            for row in rows {
-                match row.as_ref(col_idx) {
-                    Some(Value::Bytes(bv)) => {
-                        value_within_ceiling(column, bv.len(), max_value_bytes)?;
-                        b.append_value(bv);
-                    }
-                    other => {
-                        null_or_refuse(column, arrow_type, other)?;
-                        b.append_null();
-                    }
-                }
-            }
-            Ok(Arc::new(b.finish()))
-        }
-        DataType::FixedSizeBinary(16) => {
-            let mut b = FixedSizeBinaryBuilder::with_capacity(rows.len(), 16);
-            for row in rows {
-                let bytes = match row.as_ref(col_idx) {
-                    Some(Value::Bytes(bv)) if bv.len() == 16 => {
-                        let mut a = [0u8; 16];
-                        a.copy_from_slice(bv);
-                        Some(a)
-                    }
-                    Some(Value::Bytes(bv)) => {
-                        match bytes_to_str(bv).and_then(|s| uuid::Uuid::parse_str(s.trim()).ok()) {
-                            Some(u) => Some(*u.as_bytes()),
-                            None => crate::rivet_bail!(
-                                crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
-                                "column `{column}` is declared uuid by a `columns:` override but \
-                                 holds {:?}, which is not a uuid — rivet refuses rather than \
-                                 writing NULL. Fix the value, or remove the override.",
-                                String::from_utf8_lossy(bv)
-                            ),
-                        }
-                    }
-                    None | Some(Value::NULL) => None,
-                    Some(other) => crate::rivet_bail!(
-                        crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
-                        "column `{column}` is declared uuid by a `columns:` override but MySQL \
-                         sends {other:?} — rivet does not convert it, and writing it as NULL \
-                         would lose every value. Remove the override."
-                    ),
-                };
-                match bytes {
-                    Some(a) => b.append_value(a).or_code(&codes::INTERNAL_TYPE_BUILDER)?,
-                    None => b.append_null(),
-                }
-            }
-            Ok(Arc::new(b.finish()))
-        }
-        DataType::Time64(TimeUnit::Microsecond) => {
-            let mut b = Time64MicrosecondBuilder::with_capacity(rows.len());
-            for row in rows {
-                b.append_option(mysql_time_of_day(row.as_ref(col_idx))?);
-            }
-            Ok(Arc::new(b.finish()))
-        }
-        DataType::Date32 => {
-            let mut b = Date32Builder::with_capacity(rows.len());
-            for row in rows {
-                let d = match row.as_ref(col_idx) {
-                    Some(Value::Date(y, m, d, _, _, _, _)) => date_of(*y, *m, *d),
-                    Some(Value::Bytes(bv)) => {
-                        let parsed = bytes_to_str(bv).and_then(|s| {
-                            chrono::NaiveDate::parse_from_str(
-                                s.split(' ').next().unwrap_or(s),
-                                "%Y-%m-%d",
-                            )
-                            .ok()
-                        });
-                        if parsed.is_none() && !is_zero_date(bv) {
-                            return unparsed(column, "date", bv);
-                        }
-                        parsed
-                    }
-                    other => {
-                        null_or_refuse(column, arrow_type, other)?;
-                        None
-                    }
-                };
-                b.append_option(d.map(|date| date.to_epoch_days()));
-            }
-            Ok(Arc::new(b.finish()))
-        }
+        DataType::Float64 => column.primitive::<Float64Type>(|v| column.float64(v).transpose()),
+        DataType::Utf8 => column.texts(),
+        DataType::Binary => column.bytes(),
+        DataType::FixedSizeBinary(16) => column.uuids(),
+        DataType::Time64(TimeUnit::Microsecond) => Ok(Arc::new(
+            column.options::<Time64MicrosecondType>(mysql_time_of_day)?,
+        )),
+        DataType::Date32 => Ok(Arc::new(column.options::<Date32Type>(|cell| {
+            Ok(column.date(cell)?.map(Date32Type::from_naive_date))
+        })?)),
         DataType::Timestamp(TimeUnit::Microsecond, tz) => {
-            let tz_tag = tz.clone();
-            let mut b = TimestampMicrosecondBuilder::with_capacity(rows.len());
-            for row in rows {
-                let dt = match row.as_ref(col_idx) {
-                    Some(Value::Date(y, mo, d, h, mi, s, us)) => {
-                        datetime_of(*y, *mo, *d, *h, *mi, *s, *us)
-                    }
-                    Some(Value::Bytes(bv)) => {
-                        let parsed = bytes_to_str(bv).and_then(|s| {
-                            chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").ok()
-                        });
-                        if parsed.is_none() && !is_zero_date(bv) {
-                            return unparsed(column, "timestamp", bv);
-                        }
-                        parsed
-                    }
-                    other => {
-                        null_or_refuse(column, arrow_type, other)?;
-                        None
-                    }
-                };
-                match dt {
-                    Some(dt) => b.append_value(dt.and_utc().timestamp_micros()),
-                    None => b.append_null(),
-                }
-            }
-            let arr = b.finish();
-            match tz_tag {
-                Some(tz_str) => Ok(Arc::new(arr.with_timezone(tz_str.as_ref()))),
-                None => Ok(Arc::new(arr)),
-            }
+            let micros = column.options::<TimestampMicrosecondType>(|cell| {
+                let at = column.datetime(cell)?;
+                Ok(at.map(|dt| dt.and_utc().timestamp_micros()))
+            })?;
+            Ok(Arc::new(micros.with_timezone_opt(tz.clone())))
         }
-        DataType::Decimal128(p, s) => mysql_decimal_to_decimal128(*p, *s, col_idx, rows, column),
-        DataType::Decimal256(p, s) => mysql_decimal_to_decimal256(*p, *s, col_idx, rows, column),
-        _ => crate::rivet_bail!(
-            crate::error::codes::INTERNAL_TYPE_BUILDER,
-            "no value converter for MySQL column → Arrow {:?} (column index {col_idx}); \
-             this Arrow type has no builder — report it as a type-support gap",
-            arrow_type,
+        DataType::Decimal128(p, s) => mysql_decimal_to_decimal128(*p, *s, idx, rows, name),
+        DataType::Decimal256(p, s) => mysql_decimal_to_decimal256(*p, *s, idx, rows, name),
+        other => crate::rivet_bail!(
+            codes::INTERNAL_TYPE_BUILDER,
+            "no value converter for MySQL column → Arrow {other:?} (column index {idx}); \
+             this Arrow type has no builder — report it as a type-support gap"
         ),
     }
 }
@@ -1592,9 +1388,10 @@ mod roast_mysql_bit_decode_tests {
     use crate::mysql::arrow_convert;
     use crate::mysql::arrow_convert::RivetType;
     use crate::mysql::arrow_convert::{
-        MysqlCellSource, TimeUnit, build_array, mysql_native_type_name, mysql_type_to_rivet,
+        MysqlCellSource, build_array, mysql_native_type_name, mysql_type_to_rivet,
     };
     use crate::types::TimeUnit as RivetTimeUnit;
+    use arrow::datatypes::TimeUnit;
     use std::io::Read;
 
     /// A MySQL date or time stamp column is `compatible` and every other mapping keeps the fidelity `from_source` derives.

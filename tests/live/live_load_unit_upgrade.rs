@@ -3,7 +3,7 @@
 use crate::common::need::{ClickHouse, FakeGcs, Mssql, needs};
 use crate::common::*;
 
-const UNIT_CHANGED: Refused = Refused::by_code("RIVET_LOAD_COLUMN_UNIT_CHANGED", 5);
+const UNIT_CHANGED: Refused<'_> = Refused::by_code("RIVET_LOAD_COLUMN_UNIT_CHANGED", 5);
 
 const KEPT: &str = "columns: { updated_at: timestamp, created_at: timestamp_tz, opened: time }";
 

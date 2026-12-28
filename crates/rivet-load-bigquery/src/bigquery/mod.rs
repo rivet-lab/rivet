@@ -20,9 +20,20 @@ mod shape;
 #[cfg(test)]
 mod tests;
 
-use ddl::*;
-use row_policies::*;
-use shape::*;
+use ddl::{
+    build_adoption_sql, build_alter_add_columns_sql, build_clone_sql, build_column_overlap_sql,
+    build_create_changes_sql, build_drop_sql, build_empty_table_sql, build_file_schema,
+    build_kept_file_schema, build_leftovers_sql, build_load_data_sql, build_rebuild_copy_sql,
+    build_rebuild_swap_sql, build_rename_columns_sql, build_schema, empty_run_note, leftover_names,
+    sql_string,
+};
+use row_policies::{any_policy, build_hold_sql};
+use shape::{
+    TableProps, TableShape, changelog_options_sql, changelog_partition, check_cluster_columns,
+    classify_drift, clustering_patch, creation_options, keeps_own_clustering, options_drift,
+    parse_columns, parse_table_props, parse_table_shape, rebuild_policy_refusal, shape_conflict,
+    staging_options, table_clustering, table_props_options, unwanted_expiry,
+};
 
 /// Maximum clustering columns BigQuery allows.
 pub(crate) const MAX_CLUSTER_COLUMNS: usize = 4;
@@ -245,6 +256,33 @@ impl BigQueryLoader {
             .table_metadata(&self.dataset, table)?
             .as_ref()
             .map(parse_table_shape))
+    }
+}
+
+/// The report of a compaction that merged `rows` change rows in `jobs` statements.
+fn compacted(
+    base: String,
+    (rows, jobs): (u64, usize),
+    had_buffer: bool,
+) -> crate::load::CompactReport {
+    crate::load::CompactReport {
+        base,
+        changes_rows: rows,
+        merge_jobs: jobs,
+        had_buffer,
+    }
+}
+
+/// The compaction probe's one row, a missing cell read as empty.
+fn probe_answer(row: &[Option<String>]) -> compaction::CompactProbe {
+    let cell = |i: usize| row.get(i).cloned().flatten().unwrap_or_default();
+    compaction::CompactProbe {
+        rows: cell(0).parse().unwrap_or(0),
+        lo: cell(1),
+        hi: cell(2),
+        nulls: cell(3).parse().unwrap_or(0),
+        in_lo: cell(4),
+        in_hi: cell(5),
     }
 }
 
@@ -565,8 +603,7 @@ impl TargetLoader for BigQueryLoader {
         order: crate::load::cdc::CompactOrder,
     ) -> Result<crate::load::CompactReport> {
         use compaction::{
-            CompactArm, CompactProbe, compact_arm, compact_probe_sql, compact_script_sql,
-            plan_compact_merges,
+            CompactArm, compact_arm, compact_probe_sql, compact_script_sql, plan_compact_merges,
         };
         let base = self.fqtn(table);
         let changes = format!("{table}__changes");
@@ -582,18 +619,12 @@ impl TargetLoader for BigQueryLoader {
             crate::load::before_write(api.table_metadata(&self.dataset, &merging))?.is_some();
         let buffer = crate::load::before_write(api.table_metadata(&self.dataset, &changes))?;
         if nothing_to_compact(buffer.is_some(), leftover) {
-            return Ok(crate::load::CompactReport {
-                base,
-                changes_rows: 0,
-                merge_jobs: 0,
-                had_buffer: false,
-            });
+            return Ok(compacted(base, (0, 0), false));
         }
         if let Some(alter) = build_alter_add_columns_sql(&base, specs) {
             self.run_sql(&alter, "merge", table)?;
         }
-        let mut recovered_rows = 0u64;
-        let mut recovered_jobs = 0usize;
+        let mut recovered = (0u64, 0usize);
         if leftover {
             eprintln!(
                 "  note: `{merging_fqtn}` is left over from a compaction that did not complete \
@@ -610,29 +641,15 @@ impl TargetLoader for BigQueryLoader {
                 arm.recovery_day_column(),
             );
             let row = api.run_query_first_row(&script, &self.labels("merge", table))?;
-            let (rows, jobs) = compact_summary(&row)?;
-            recovered_rows = rows;
-            recovered_jobs = jobs;
+            recovered = compact_summary(&row)?;
         }
 
         let Some(buffer) = buffer else {
-            return Ok(crate::load::CompactReport {
-                base,
-                changes_rows: 0,
-                merge_jobs: 0,
-                had_buffer: false,
-            }
-            .with_recovered(recovered_rows, recovered_jobs));
+            return Ok(compacted(base, (0, 0), false).with_recovered(recovered.0, recovered.1));
         };
         if buffer.get("numRows").and_then(serde_json::Value::as_str) == Some("0") {
             self.run_sql(&format!("DROP TABLE `{changes_fqtn}`;"), "merge", table)?;
-            return Ok(crate::load::CompactReport {
-                base,
-                changes_rows: 0,
-                merge_jobs: 0,
-                had_buffer: true,
-            }
-            .with_recovered(recovered_rows, recovered_jobs));
+            return Ok(compacted(base, (0, 0), true).with_recovered(recovered.0, recovered.1));
         }
         crate::test_hook::maybe_panic_at("compact_before_merge");
         if let CompactArm::Scripted { day_column } = arm {
@@ -649,15 +666,9 @@ impl TargetLoader for BigQueryLoader {
                 day_column,
             );
             let row = api.run_query_first_row(&script, &self.labels("merge", table))?;
-            let (changes_rows, merge_jobs) = compact_summary(&row)?;
+            let merged = compact_summary(&row)?;
             crate::test_hook::maybe_panic_at("compact_after_merge");
-            return Ok(crate::load::CompactReport {
-                base,
-                changes_rows,
-                merge_jobs,
-                had_buffer: true,
-            }
-            .with_recovered(recovered_rows, recovered_jobs));
+            return Ok(compacted(base, merged, true).with_recovered(recovered.0, recovered.1));
         }
         let part_col = key.and_then(PartitionKey::column);
         let time_type = matches!(key, Some(PartitionKey::Time { .. })).then(|| {
@@ -676,29 +687,15 @@ impl TargetLoader for BigQueryLoader {
         let row = self
             .api()?
             .run_query_first_row(&probe, &self.labels("merge", table))?;
-        let cell = |i: usize| row.get(i).cloned().flatten().unwrap_or_default();
-        let probe = CompactProbe {
-            rows: cell(0).parse().unwrap_or(0),
-            lo: cell(1),
-            hi: cell(2),
-            nulls: cell(3).parse().unwrap_or(0),
-            in_lo: cell(4),
-            in_hi: cell(5),
-        };
-        let changes_rows = probe.rows;
+        let probe = probe_answer(&row);
         let merges = plan_compact_merges(&base, &changes_fqtn, specs, pk, order, key, &probe)?;
         for sql in &merges {
             self.run_sql(sql, "merge", table)?;
         }
         crate::test_hook::maybe_panic_at("compact_after_merge");
         self.run_sql(&format!("DROP TABLE `{changes_fqtn}`;"), "merge", table)?;
-        Ok(crate::load::CompactReport {
-            base,
-            changes_rows,
-            merge_jobs: merges.len(),
-            had_buffer: true,
-        }
-        .with_recovered(recovered_rows, recovered_jobs))
+        Ok(compacted(base, (probe.rows, merges.len()), true)
+            .with_recovered(recovered.0, recovered.1))
     }
 
     fn create_view(&self, table: &str, view_sql: &str) -> Result<()> {
@@ -798,7 +795,7 @@ impl crate::load::ShapeControl for BigQueryLoader {
                 )
             })?;
         let props = parse_table_props(&meta);
-        let row_policies = match api.row_access_policy_count(&self.dataset, &changes) {
+        let row_policies = match api.row_policies().count(&self.dataset, &changes) {
             Ok(n) => n,
             Err(e) => {
                 eprintln!(

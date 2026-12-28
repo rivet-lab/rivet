@@ -131,7 +131,7 @@ fn the_records_match_the_disk(rig: &Rig, crashed: Option<(&str, &str)>) -> BTree
 }
 
 /// The ids the manifests under `dir` declare, each as often as it was delivered.
-fn delivered(kind: SourceType, dir: &Path) -> Vec<i64> {
+pub(crate) fn delivered(kind: SourceType, dir: &Path) -> Vec<i64> {
     let (key, value) = match kind {
         SourceType::Oracle => ("ID", "V"),
         SourceType::Mongo => ("_id", "document.v"),
@@ -144,7 +144,12 @@ fn delivered(kind: SourceType, dir: &Path) -> Vec<i64> {
 }
 
 /// An empty stream of `kind` whose `cdc:` block holds `lines` too; PostgreSQL keeps a checkpoint file as every other engine does.
-fn stream(kind: SourceType, label: &str, rows: i64, shape: &dyn Fn(Rig) -> Rig) -> CdcScenario {
+pub(crate) fn stream(
+    kind: SourceType,
+    label: &str,
+    rows: i64,
+    shape: &dyn Fn(Rig) -> Rig,
+) -> CdcScenario {
     CdcScenario::seeded(kind, label, rows, &|rig, _| {
         shape(if kind == SourceType::Postgres {
             rig.relative_checkpoint("cdc.ckpt")

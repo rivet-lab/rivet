@@ -12,9 +12,9 @@ use arrow::array::{Array, AsArray};
 use arrow::datatypes::{DataType, Decimal128Type, Int64Type};
 
 const ROWS: i64 = 5;
-const OUT_OF_RANGE: Refused = Refused::by_code("RIVET_CONFIG_VALUE_OUT_OF_RANGE", 1);
-const MODE_SETTING: Refused = Refused::by_code("RIVET_CONFIG_MODE_SETTING_INVALID", 1);
-const ROLLOVER_INVALID: Refused = Refused::by_code("RIVET_CONFIG_CDC_ROLLOVER_INVALID", 1);
+const OUT_OF_RANGE: Refused<'_> = Refused::by_code("RIVET_CONFIG_VALUE_OUT_OF_RANGE", 1);
+const MODE_SETTING: Refused<'_> = Refused::by_code("RIVET_CONFIG_MODE_SETTING_INVALID", 1);
+const ROLLOVER_INVALID: Refused<'_> = Refused::by_code("RIVET_CONFIG_CDC_ROLLOVER_INVALID", 1);
 const PAST_I64: [&str; 2] = ["9223372036854775808", "18446744073709551615"];
 const WITHIN_I64: [&str; 3] = ["1", "3", "4611686018427387904"];
 const COMMANDS: [&str; 3] = ["validate", "plan", "run"];

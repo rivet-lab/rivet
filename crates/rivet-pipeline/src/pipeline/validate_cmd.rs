@@ -47,6 +47,119 @@ impl ValidateTarget {
     }
 }
 
+/// The exports as declared, or as `run` expands them when their prefixes come from the config.
+fn exports_to_validate(
+    engines: crate::source::engine_interface::Engines,
+    config: &Config,
+    config_dir: &Path,
+    run_set: &RunSet,
+    target: &ValidateTarget,
+) -> Result<Vec<ExportConfig>> {
+    if target.prefix_override.is_some()
+        || seeded!("validate-reads-literal-partition-prefix", true, false)
+    {
+        return Ok(run_set.declared().to_vec());
+    }
+    run_set
+        .in_process(engines, &config.source, config_dir, None)
+        .map_err(|e| {
+            crate::error::recoded(
+                &e,
+                crate::error::codes::SOURCE_PROBE_UNREADABLE,
+                format!(
+                    "validate could not list the partitions of a `partition_by` export: the \
+                         source holds the partition list and was not readable.\n  {e:#}\n  \
+                         Validate one partition without the source with \
+                         `rivet validate --export <name> --prefix <partition directory>`."
+                ),
+            )
+        })
+}
+
+/// Verify every prefix one export delivers to.
+fn verify_export(
+    export: &ExportConfig,
+    target: &ValidateTarget,
+    all_results: &mut Vec<ExportVerdict>,
+    hard_failures: &mut Vec<String>,
+) {
+    let expanded_dest = expanded_destination(export, target);
+    let multiplex = export.multiplex_tables();
+    let has_snapshot = export.mode == crate::config::ExportMode::Cdc
+        && export.cdc.as_ref().is_some_and(|c| c.has_baseline());
+    match multiplex {
+        Some(tables) => {
+            for table in tables {
+                verify_cdc_table(
+                    crate::pipeline::cdc_job::dest_for_table(&expanded_dest, table),
+                    format!("{}/{}", export.name, table),
+                    export,
+                    target,
+                    has_snapshot,
+                    all_results,
+                    hard_failures,
+                );
+            }
+        }
+        None if export.mode == crate::config::ExportMode::Cdc => {
+            verify_cdc_table(
+                expanded_dest,
+                export.name.clone(),
+                export,
+                target,
+                has_snapshot,
+                all_results,
+                hard_failures,
+            );
+        }
+        None => {
+            verify_one_prefix(
+                expanded_dest,
+                export.name.clone(),
+                export,
+                target,
+                false,
+                false,
+                all_results,
+                hard_failures,
+            );
+        }
+    }
+}
+
+/// The command's own result: a failed verification outranks one that could not be made.
+fn validation_outcome(all_results: &[ExportVerdict], hard_failures: usize) -> Result<()> {
+    let verified_wrong = all_results
+        .iter()
+        .filter(|r| {
+            verdict_fails_exit(&r.verification) && r.verification.has_verified_wrong_failure()
+        })
+        .count();
+    let could_not_verify_verdicts = all_results
+        .iter()
+        .filter(|r| {
+            verdict_fails_exit(&r.verification) && !r.verification.has_verified_wrong_failure()
+        })
+        .count();
+    if verified_wrong > 0 {
+        return Err(crate::error::coded(
+            crate::error::codes::VALIDATE_FAILED,
+            format!(
+                "rivet validate: {} export(s) failed verification",
+                hard_failures + verified_wrong + could_not_verify_verdicts
+            ),
+        ));
+    }
+    let could_not_verify = hard_failures + could_not_verify_verdicts;
+    if could_not_verify > 0 {
+        crate::rivet_bail!(
+            crate::error::codes::VALIDATE_UNVERIFIED,
+            "rivet validate: {could_not_verify} export(s) could not be verified"
+        );
+    }
+    Ok(())
+}
+
 /// Driver for `rivet validate <export>` (or every export when `export_name` is `None`).
 pub fn run_validate_command(
     engines: crate::source::engine_interface::Engines,
@@ -60,26 +173,7 @@ pub fn run_validate_command(
     let config_dir = Path::new(config_path).parent().unwrap_or(Path::new("."));
     let run_set = RunSet::select(&config, export_name)?;
     refuse_unmeetable_exports(run_set.declared(), target.depth)?;
-    let exports: Vec<ExportConfig> = if target.prefix_override.is_some()
-        || seeded!("validate-reads-literal-partition-prefix", true, false)
-    {
-        run_set.declared().to_vec()
-    } else {
-        run_set
-            .in_process(engines, &config.source, config_dir, None)
-            .map_err(|e| {
-                crate::error::recoded(
-                    &e,
-                    crate::error::codes::SOURCE_PROBE_UNREADABLE,
-                    format!(
-                        "validate could not list the partitions of a `partition_by` export: the \
-                         source holds the partition list and was not readable.\n  {e:#}\n  \
-                         Validate one partition without the source with \
-                         `rivet validate --export <name> --prefix <partition directory>`."
-                    ),
-                )
-            })?
-    };
+    let exports = exports_to_validate(engines, &config, config_dir, &run_set, &target)?;
 
     if run_set.declared().is_empty() {
         crate::rivet_bail!(
@@ -104,48 +198,7 @@ pub fn run_validate_command(
     let mut hard_failures: Vec<String> = Vec::new();
 
     for export in &exports {
-        let expanded_dest = expanded_destination(export, &target);
-        let multiplex = export.multiplex_tables();
-        let has_snapshot = export.mode == crate::config::ExportMode::Cdc
-            && export.cdc.as_ref().is_some_and(|c| c.has_baseline());
-        match multiplex {
-            Some(tables) => {
-                for table in tables {
-                    verify_cdc_table(
-                        crate::pipeline::cdc_job::dest_for_table(&expanded_dest, table),
-                        format!("{}/{}", export.name, table),
-                        export,
-                        &target,
-                        has_snapshot,
-                        &mut all_results,
-                        &mut hard_failures,
-                    );
-                }
-            }
-            None if export.mode == crate::config::ExportMode::Cdc => {
-                verify_cdc_table(
-                    expanded_dest,
-                    export.name.clone(),
-                    export,
-                    &target,
-                    has_snapshot,
-                    &mut all_results,
-                    &mut hard_failures,
-                );
-            }
-            None => {
-                verify_one_prefix(
-                    expanded_dest,
-                    export.name.clone(),
-                    export,
-                    &target,
-                    false,
-                    false,
-                    &mut all_results,
-                    &mut hard_failures,
-                );
-            }
-        }
+        verify_export(export, &target, &mut all_results, &mut hard_failures);
     }
 
     if target.depth.reads_source() {
@@ -172,35 +225,7 @@ pub fn run_validate_command(
         }
     }
 
-    let verified_wrong = all_results
-        .iter()
-        .filter(|r| {
-            verdict_fails_exit(&r.verification) && r.verification.has_verified_wrong_failure()
-        })
-        .count();
-    let could_not_verify_verdicts = all_results
-        .iter()
-        .filter(|r| {
-            verdict_fails_exit(&r.verification) && !r.verification.has_verified_wrong_failure()
-        })
-        .count();
-    if verified_wrong > 0 {
-        return Err(crate::error::coded(
-            crate::error::codes::VALIDATE_FAILED,
-            format!(
-                "rivet validate: {} export(s) failed verification",
-                hard_failures.len() + verified_wrong + could_not_verify_verdicts
-            ),
-        ));
-    }
-    let could_not_verify = hard_failures.len() + could_not_verify_verdicts;
-    if could_not_verify > 0 {
-        crate::rivet_bail!(
-            crate::error::codes::VALIDATE_UNVERIFIED,
-            "rivet validate: {could_not_verify} export(s) could not be verified"
-        );
-    }
-    Ok(())
+    validation_outcome(&all_results, hard_failures.len())
 }
 
 /// Refuses, before any read, a declared export whose `verify: content` the part reconcile of `depth` can never meet.
@@ -417,6 +442,98 @@ fn verify_cdc_table(
     );
 }
 
+/// Grade the `__pos` continuity of a change log's parts, on the verdict just recorded.
+fn grade_positions(
+    dest: &dyn crate::destination::Destination,
+    display_name: &str,
+    all_results: &mut [ExportVerdict],
+    hard_failures: &mut Vec<String>,
+) {
+    match crate::pipeline::validate_positions::check_positions(dest, "") {
+        Ok(pc) if pc.is_ok() => log::info!(
+            "export '{}': cdc __pos continuity OK — {} changes across {} parts, range {:?}..{:?}",
+            display_name,
+            pc.rows,
+            pc.parts,
+            pc.first,
+            pc.last
+        ),
+        Ok(pc) => {
+            if let Some(ev) = all_results.last_mut() {
+                ev.verification.passed = false;
+                ev.verification
+                    .failures
+                    .extend(pc.altered.into_iter().map(Into::into));
+                for viol in &pc.violations {
+                    ev.verification.failures.push(
+                        crate::pipeline::validate_manifest::Failure::CdcPositionViolation {
+                            detail: format!("export '{}': {}", display_name, viol),
+                        },
+                    );
+                }
+            }
+        }
+        Err(e) => hard_failures.push(format!(
+            "export '{}': cdc __pos check could not complete: {:#}",
+            display_name, e
+        )),
+    }
+}
+
+/// Grade the values of each part against its manifest, on the verdict just recorded.
+fn grade_part_values(
+    dest: &dyn crate::destination::Destination,
+    export: &ExportConfig,
+    display_name: &str,
+    all_results: &mut [ExportVerdict],
+    hard_failures: &mut Vec<String>,
+) {
+    if export.format == crate::config::FormatType::Csv
+        && let Some(ev) = all_results.last_mut()
+    {
+        ev.verification.failures.push(
+            crate::pipeline::validate_manifest::Failure::ValueCheckNotAvailable {
+                format: export.format.label().into(),
+            },
+        );
+    }
+    match crate::pipeline::value_readback::validate_manifest_checksums(dest, "") {
+        Ok(found) => {
+            use crate::pipeline::validate_manifest::Failure;
+            use crate::pipeline::value_readback::ReadbackFault;
+            if let Some(ev) = all_results.last_mut()
+                && seeded!("uncompared-parts-unsaid", false, found.uncompared > 0)
+            {
+                ev.verification.failures.push(Failure::ChecksumNotRecorded {
+                    parts: found.uncompared,
+                    total: found.parts,
+                });
+            }
+            if let Some(fault) = found.fault
+                && let Some(ev) = all_results.last_mut()
+            {
+                ev.verification.passed = false;
+                let failure = match fault {
+                    ReadbackFault::AlteredPart(p) => p.into(),
+                    ReadbackFault::ValueChecksum(d) => Failure::ValueChecksumMismatch {
+                        detail: format!("export '{}': {}", display_name, d),
+                    },
+                    ReadbackFault::PartRowCount(d) => Failure::PartRowCountMismatch {
+                        detail: format!("export '{}': {}", display_name, d),
+                    },
+                };
+                if !ev.verification.failures.contains(&failure) {
+                    ev.verification.failures.push(failure);
+                }
+            }
+        }
+        Err(e) => hard_failures.push(format!(
+            "export '{}': value-checksum re-read could not complete: {:#}",
+            display_name, e
+        )),
+    }
+}
+
 /// Verify ONE resolved prefix (an export's whole destination, or one table's sub-prefix of a `tables:` CDC stream) and append its verdict / failures.
 #[allow(clippy::too_many_arguments)]
 fn verify_one_prefix(
@@ -478,81 +595,10 @@ fn verify_one_prefix(
                 && run_cdc_pos_check
                 && export.format == crate::config::FormatType::Parquet
             {
-                match crate::pipeline::validate_positions::check_positions(&*dest, "") {
-                    Ok(pc) if pc.is_ok() => log::info!(
-                        "export '{}': cdc __pos continuity OK — {} changes across {} parts, range {:?}..{:?}",
-                        display_name,
-                        pc.rows,
-                        pc.parts,
-                        pc.first,
-                        pc.last
-                    ),
-                    Ok(pc) => {
-                        if let Some(ev) = all_results.last_mut() {
-                            ev.verification.passed = false;
-                            ev.verification
-                                .failures
-                                .extend(pc.altered.into_iter().map(Into::into));
-                            for viol in &pc.violations {
-                                ev.verification.failures.push(
-                                    crate::pipeline::validate_manifest::Failure::CdcPositionViolation {
-                                        detail: format!("export '{}': {}", display_name, viol),
-                                    },
-                                );
-                            }
-                        }
-                    }
-                    Err(e) => hard_failures.push(format!(
-                        "export '{}': cdc __pos check could not complete: {:#}",
-                        display_name, e
-                    )),
-                }
+                grade_positions(&*dest, &display_name, all_results, hard_failures);
             }
             if target.depth.runs_part_download() && manifest_verified {
-                if export.format == crate::config::FormatType::Csv
-                    && let Some(ev) = all_results.last_mut()
-                {
-                    ev.verification.failures.push(
-                        crate::pipeline::validate_manifest::Failure::ValueCheckNotAvailable {
-                            format: export.format.label().into(),
-                        },
-                    );
-                }
-                match crate::pipeline::value_readback::validate_manifest_checksums(&*dest, "") {
-                    Ok(found) => {
-                        use crate::pipeline::validate_manifest::Failure;
-                        use crate::pipeline::value_readback::ReadbackFault;
-                        if let Some(ev) = all_results.last_mut()
-                            && seeded!("uncompared-parts-unsaid", false, found.uncompared > 0)
-                        {
-                            ev.verification.failures.push(Failure::ChecksumNotRecorded {
-                                parts: found.uncompared,
-                                total: found.parts,
-                            });
-                        }
-                        if let Some(fault) = found.fault
-                            && let Some(ev) = all_results.last_mut()
-                        {
-                            ev.verification.passed = false;
-                            let failure = match fault {
-                                ReadbackFault::AlteredPart(p) => p.into(),
-                                ReadbackFault::ValueChecksum(d) => Failure::ValueChecksumMismatch {
-                                    detail: format!("export '{}': {}", display_name, d),
-                                },
-                                ReadbackFault::PartRowCount(d) => Failure::PartRowCountMismatch {
-                                    detail: format!("export '{}': {}", display_name, d),
-                                },
-                            };
-                            if !ev.verification.failures.contains(&failure) {
-                                ev.verification.failures.push(failure);
-                            }
-                        }
-                    }
-                    Err(e) => hard_failures.push(format!(
-                        "export '{}': value-checksum re-read could not complete: {:#}",
-                        display_name, e
-                    )),
-                }
+                grade_part_values(&*dest, export, &display_name, all_results, hard_failures);
             }
         }
         Err(e) => {
