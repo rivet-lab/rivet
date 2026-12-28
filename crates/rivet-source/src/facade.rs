@@ -18,7 +18,7 @@ pub mod source {
     };
     pub mod batch_controller {
         pub use crate::source::batch_controller::{
-            AdaptiveBatchController, CapRule, FirstBatch, Held, fill_a_batch,
+            AdaptiveBatchController, CapRule, FirstBatch, Held,
         };
     }
     pub mod catalog {

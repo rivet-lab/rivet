@@ -98,7 +98,7 @@ fn rows_in(bytes: usize, row_bytes: usize, floor: usize) -> Option<usize> {
 const MAX_HELD_BYTES: usize = BYTES_PER_MB;
 
 /// Whether `bytes` of source rows are enough for one batch.
-pub fn fill_a_batch(bytes: usize) -> bool {
+fn fill_a_batch(bytes: usize) -> bool {
     !seeded!("wide-rows-after-narrow-ones-held-whole", true, false)
         && bytes
             >= seeded!(
