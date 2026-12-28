@@ -5025,6 +5025,17 @@ mod tests {
         assert_eq!(said, [true, false], "the test engine opens no connection");
     }
 
+    /// The open probe of a run that could not connect returns the cause of it.
+    #[test]
+    fn the_open_probe_without_a_connection_returns_the_cause() {
+        let plan = crate::plan::test_support::test_plan();
+        let state = StateStore::open_in_memory().unwrap();
+        let mut summary = RunSummary::stub_for_testing("run-open", "orders");
+        let mut meta = MetaConn::open(test_sessions(), &plan.source);
+        let cause = capture_open_forensics(&plan, &state, &mut summary, false, &mut meta);
+        assert!(cause.is_some(), "the test engine opens no connection");
+    }
+
     /// Strict with no resolved column types stops with the cause the probe met, not a type verdict.
     #[test]
     fn strict_with_unresolved_types_stops_with_the_cause_the_probe_met() {
