@@ -14,13 +14,15 @@ from pathlib import Path
 from . import perf_matrix, perf_table
 from .core import ROOT, Ledger, rivet_bin, run
 from .live_owners import SOURCE_ENGINES
-from .perf import CACHED_HARM, MIB, REPS, ROWS, Sample, _best, _cells, _CountingProxy, _own, _PgRequests, _timed, _tolerance, _Turns, harness_read
+from .perf import MIB, REPS, ROWS, Sample, _best, _cells, _CountingProxy, _own, _PgRequests, _timed, _tolerance, _Turns, harness_read
 from .regression import HARM_GRADED
 
 RECORD = ROOT / "docs" / "bench" / "perf-reference.json"
 SMALL_TABLES, SMALL_ROWS = 20, 2_000
 KEY = {"mongo": "_id", "oracle": "ID"}
 EXACT = ("connections", "at_once", "requests")
+REQUEST_SLACK = {"mongo": 5}
+CDC_WARM_UPS = 2
 _NO_STATE = {"RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}
 PATHS = {"reference": ("full", f"full-{SMALL_TABLES}-tables", "keyset"), "cdc-reference": ("cdc",)}
 
@@ -45,13 +47,14 @@ def config(engine: str, tables: list[str], keyset: bool) -> dict[str, object]:
 
 
 def _costs(engine: str, samples: list[Sample], counted: list[dict[str, int]]) -> dict[str, int]:
-    """The smallest value of each metric over the measured runs, the largest of one read from a cache that evicts; a failed run raises."""
+    """The smallest value of each metric over the measured runs, leaving out a run whose cursors Oracle dropped before they were read; a failed run raises."""
     best = _best(samples)
     if best is None or not best.ok:
         raise RuntimeError(f"a run failed: {best.why if best else 'none measured'}")
+    most = max(s.harm.get("oracle_rows_processed", 0) for s in samples)
+    whole = [s for s in samples if s.harm.get("oracle_rows_processed", 0) >= 0.9 * most]
     return {m: min(c[m] for c in counted) for m in EXACT} | {
-        m: max(s.harm[m] for s in samples) if m in CACHED_HARM else v
-        for m, v in best.harm.items() if m in HARM_GRADED.get(engine, ())} | {"peak_rss_mb": best.rss // MIB}
+        m: min(s.harm[m] for s in whole) for m in best.harm if m in HARM_GRADED.get(engine, ())} | {"peak_rss_mb": best.rss // MIB}
 
 
 def _counted(proxy: _CountingProxy, work: Callable[[], Sample]) -> tuple[Sample, dict[str, int]]:
@@ -97,7 +100,7 @@ def _batch(binary: Path, engine: str, url: str, path: str) -> dict[str, int]:
 
 
 def _cdc(binary: Path, engine: str, url: str) -> dict[str, int]:
-    """The costs of one steady CDC run over a set of changes; every inserted row has to be delivered."""
+    """The costs of one steady CDC run over a set of changes, past the runs in which Oracle loads its own LogMiner dictionary; every inserted row has to be delivered."""
     from .perf import CDC_CHANGES
     from .upgrade import _declared, cdc_stream
 
@@ -112,14 +115,14 @@ def _cdc(binary: Path, engine: str, url: str) -> dict[str, int]:
             if anchor.returncode:
                 raise RuntimeError(f"the first run: exit {anchor.returncode}")
             runs = []
-            for i in range(REPS + 1):
+            for i in range(REPS + CDC_WARM_UPS):
                 changes(engine, url, 1 + i * CDC_CHANGES)
                 runs.append(_counted(proxy, lambda: _timed(binary, work, _NO_STATE, "run", "-c", "c.yaml",
                                                            probe=harness_read(engine, url), own=_own(engine))))
             got = _declared(work / "output", f"SELECT count(DISTINCT {eng.id_col}) FROM {{parts}}")
-            if not got or got[0][0] < (REPS + 1) * CDC_CHANGES:
-                raise RuntimeError(f"cdc delivered {got[0][0] if got else 0} of {(REPS + 1) * CDC_CHANGES} inserted rows")
-            return _costs(engine, [s for s, _ in runs[1:]], [c for _, c in runs[1:]])
+            if not got or got[0][0] < (REPS + CDC_WARM_UPS) * CDC_CHANGES:
+                raise RuntimeError(f"cdc delivered {got[0][0] if got else 0} of {(REPS + CDC_WARM_UPS) * CDC_CHANGES} inserted rows")
+            return _costs(engine, [s for s, _ in runs[CDC_WARM_UPS:]], [c for _, c in runs[CDC_WARM_UPS:]])
     finally:
         proxy.close()
 
@@ -129,18 +132,18 @@ def measure(binary: Path, engine: str, url: str, path: str) -> dict[str, int]:
     return _cdc(binary, engine, url) if path == "cdc" else _batch(binary, engine, url, path)
 
 
-def bound(metric: str, recorded: int) -> int:
-    """The most a run may show against `recorded`: nothing more for a count, the perf stage's tolerance for the rest."""
+def bound(engine: str, metric: str, recorded: int) -> int:
+    """The most a run may show against `recorded`: nothing more for a count (5 requests more on MongoDB, whose driver checks its servers on a timer), the perf stage's tolerance for the rest."""
     if metric in EXACT:
-        return recorded
+        return recorded + (REQUEST_SLACK.get(engine, 0) if metric == "requests" else 0)
     if metric == "peak_rss_mb":
         return int(recorded * _tolerance(os.environ.get("RIVET_PERF_RSS_TOL") or "1.3")) + 16
     return int(recorded * _tolerance(os.environ.get("RIVET_HARM_TOL") or "1.25")) + int(os.environ.get("RIVET_HARM_SLACK") or "200")
 
 
-def verdict(recorded: dict[str, int], now: dict[str, int]) -> list[str]:
+def verdict(engine: str, recorded: dict[str, int], now: dict[str, int]) -> list[str]:
     """Every metric above its bound, and every one that only one side has."""
-    return [f"{m} {now[m]} > {bound(m, v)} (recorded {v})" for m, v in recorded.items() if m in now and now[m] > bound(m, v)] + [
+    return [f"{m} {now[m]} > {bound(engine, m, v)} (recorded {v})" for m, v in recorded.items() if m in now and now[m] > bound(engine, m, v)] + [
         f"{m} {now[m]} has no recorded value" for m in now if m not in recorded] + [
         f"{m} was not measured (recorded {v})" for m, v in recorded.items() if m not in now]
 
@@ -162,7 +165,7 @@ def verify_perf_reference(led: Ledger) -> None:
             continue
         try:
             now = measure(rivet_bin(), engine, url, path)
-            worse = verdict(recorded.get(engine, {}).get(path, {}), now)
+            worse = verdict(engine, recorded.get(engine, {}).get(path, {}), now)
         except RuntimeError as e:
             now, worse = {}, [str(e)]
         shown = " ".join(f"{m} {v}/{recorded.get(engine, {}).get(path, {}).get(m, '-')}" for m, v in now.items())

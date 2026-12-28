@@ -20,7 +20,6 @@ from .perf import _cells, _CountingProxy
 STAGE = "cdc-conns-tables"
 TABLES = 4
 ROWS = 3
-# Oracle CDC captures RAW and refuses BLOB.
 BINARY = {"postgres": ("BYTEA", "'\\x00ff'"), "mysql": ("BLOB", "x'00ff'"), "mssql": ("VARBINARY(MAX)", "0x00ff"), "oracle": ("RAW(200)", "HEXTORAW('00ff')")}
 
 

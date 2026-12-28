@@ -1,31 +1,31 @@
 {
- "measured": "2026-12-28 on a GitHub ubuntu-latest runner, main 50c014865, hosted gate run 52264271581",
+ "measured": "2026-12-28 on GitHub's ubuntu-latest runner, main 4ad2c63cb: the larger value of the hosted gate runs 52274833142 and 52279463318",
  "engines": {
   "postgres": {
    "full": {
     "connections": 2,
     "at_once": 2,
     "requests": 42,
-    "pg_tup_returned": 203890,
-    "pg_tup_fetched": 3655,
+    "pg_tup_returned": 203905,
+    "pg_tup_fetched": 3670,
     "pg_temp_files": 0,
-    "peak_rss_mb": 90
+    "peak_rss_mb": 94
    },
    "full-20-tables": {
     "connections": 2,
     "at_once": 2,
     "requests": 553,
-    "pg_tup_returned": 52492,
-    "pg_tup_fetched": 6754,
+    "pg_tup_returned": 52460,
+    "pg_tup_fetched": 6722,
     "pg_temp_files": 0,
-    "peak_rss_mb": 40
+    "peak_rss_mb": 39
    },
    "keyset": {
     "connections": 2,
     "at_once": 2,
     "requests": 80,
-    "pg_tup_returned": 203404,
-    "pg_tup_fetched": 203337,
+    "pg_tup_returned": 208735,
+    "pg_tup_fetched": 203415,
     "pg_temp_files": 0,
     "peak_rss_mb": 72
    },
@@ -36,7 +36,7 @@
     "pg_tup_returned": 4259,
     "pg_tup_fetched": 3591,
     "pg_temp_files": 0,
-    "peak_rss_mb": 49
+    "peak_rss_mb": 50
    }
   },
   "mysql": {
@@ -56,7 +56,7 @@
     "mysql_innodb_rows_read": 40000,
     "mysql_handler_read_rnd_next": 40641,
     "mysql_created_tmp_disk_tables": 0,
-    "peak_rss_mb": 43
+    "peak_rss_mb": 42
    },
    "keyset": {
     "connections": 2,
@@ -65,7 +65,7 @@
     "mysql_innodb_rows_read": 200000,
     "mysql_handler_read_rnd_next": 51,
     "mysql_created_tmp_disk_tables": 0,
-    "peak_rss_mb": 76
+    "peak_rss_mb": 75
    },
    "cdc": {
     "connections": 2,
@@ -85,7 +85,7 @@
     "mssql_logical_reads": 15519,
     "mssql_worktables_created": 0,
     "mssql_workfiles_created": 0,
-    "peak_rss_mb": 88
+    "peak_rss_mb": 93
    },
    "full-20-tables": {
     "connections": 2,
@@ -101,18 +101,18 @@
     "at_once": 2,
     "requests": 53,
     "mssql_logical_reads": 15669,
-    "mssql_worktables_created": 0,
-    "mssql_workfiles_created": 0,
-    "peak_rss_mb": 72
+    "mssql_worktables_created": 2,
+    "mssql_workfiles_created": 8,
+    "peak_rss_mb": 71
    },
    "cdc": {
     "connections": 2,
     "at_once": 2,
     "requests": 40,
-    "mssql_logical_reads": 1466,
-    "mssql_worktables_created": 0,
+    "mssql_logical_reads": 1197,
+    "mssql_worktables_created": 1,
     "mssql_workfiles_created": 0,
-    "peak_rss_mb": 72
+    "peak_rss_mb": 59
    }
   },
   "oracle": {
@@ -120,51 +120,51 @@
     "connections": 2,
     "at_once": 2,
     "requests": 12544,
-    "oracle_logical_reads": 29999,
-    "oracle_rows_processed": 200023,
-    "peak_rss_mb": 82
+    "oracle_logical_reads": 29633,
+    "oracle_rows_processed": 200021,
+    "peak_rss_mb": 88
    },
    "full-20-tables": {
     "connections": 2,
     "at_once": 2,
     "requests": 2848,
-    "oracle_logical_reads": 8876,
-    "oracle_rows_processed": 22348,
-    "peak_rss_mb": 39
+    "oracle_logical_reads": 14572,
+    "oracle_rows_processed": 40439,
+    "peak_rss_mb": 38
    },
    "keyset": {
     "connections": 2,
     "at_once": 2,
     "requests": 12568,
-    "oracle_logical_reads": 42740,
+    "oracle_logical_reads": 43060,
     "oracle_rows_processed": 200038,
-    "peak_rss_mb": 71
+    "peak_rss_mb": 69
    },
    "cdc": {
     "connections": 2,
     "at_once": 2,
     "requests": 303,
-    "oracle_logical_reads": 2966,
-    "oracle_rows_processed": 23433,
-    "peak_rss_mb": 56
+    "oracle_logical_reads": 736,
+    "oracle_rows_processed": 23426,
+    "peak_rss_mb": 58
    }
   },
   "mongo": {
    "full": {
     "connections": 6,
     "at_once": 6,
-    "requests": 34,
+    "requests": 35,
     "mongo_docs_scanned": 200006,
     "mongo_keys_scanned": 6,
-    "peak_rss_mb": 91
+    "peak_rss_mb": 95
    },
    "full-20-tables": {
     "connections": 6,
     "at_once": 6,
-    "requests": 254,
-    "mongo_docs_scanned": 40120,
+    "requests": 255,
+    "mongo_docs_scanned": 40121,
     "mongo_keys_scanned": 120,
-    "peak_rss_mb": 44
+    "peak_rss_mb": 43
    },
    "cdc": {
     "connections": 6,
@@ -172,7 +172,7 @@
     "requests": 29,
     "mongo_docs_scanned": 22121,
     "mongo_keys_scanned": 2,
-    "peak_rss_mb": 58
+    "peak_rss_mb": 61
    }
   }
  }

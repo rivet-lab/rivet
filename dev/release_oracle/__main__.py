@@ -1942,13 +1942,16 @@ def _self_test() -> int:
     assert growth_verdict((2, 2), (3, 6)) and growth_verdict((9, 9), (3, 6))
     # reference: one more connection, one held longer or one more request is red; reads and memory have their tolerance; a metric only one side has is red.
     held = {"connections": 1, "at_once": 1, "requests": 55, "pg_tup_returned": 200_000, "peak_rss_mb": 90}
-    assert perf_reference.verdict(held, held) == [] and perf_reference.verdict(held, held | {"pg_tup_returned": 240_000, "peak_rss_mb": 120}) == []
+    assert perf_reference.verdict("postgres", held, held) == [] and perf_reference.verdict("postgres", held, held | {"pg_tup_returned": 240_000, "peak_rss_mb": 120}) == []
     for worse in ({"connections": 2}, {"at_once": 2}, {"requests": 56}, {"pg_tup_returned": 400_000}, {"peak_rss_mb": 180}):
-        assert len(perf_reference.verdict(held, held | worse)) == 1, worse
-    lost, whole = (perf.Sample(True, 1.0, 1.0, perf.MIB, {"oracle_logical_reads": n, "oracle_rows_processed": n}) for n in (22_348, 40_360))
+        assert len(perf_reference.verdict("postgres", held, held | worse)) == 1, worse
+    assert perf_reference.verdict("mongo", held, held | {"requests": 60}) == [] and perf_reference.verdict("mongo", held, held | {"requests": 61}), "MongoDB's own server checks are allowed for, one request a table is not"
+    lost, cold, whole = (perf.Sample(True, 1.0, 1.0, perf.MIB, {"oracle_logical_reads": lr, "oracle_rows_processed": rp})
+                         for lr, rp in ((400, 22_348), (9_446, 40_361), (761, 40_360)))
     turn = {"connections": 1, "at_once": 1, "requests": 9}
-    assert perf_reference._costs("oracle", [lost, whole], [turn, turn])["oracle_rows_processed"] == 40_360, "a cursor evicted in one run is read from the other"
-    assert len(perf_reference.verdict({}, held)) == len(held) and len(perf_reference.verdict(held, {})) == len(held)
+    got = perf_reference._costs("oracle", [lost, cold, whole], [turn] * 3)
+    assert (got["oracle_logical_reads"], got["oracle_rows_processed"]) == (761, 40_360), "neither a run that lost a cursor nor a cold one is the cost"
+    assert len(perf_reference.verdict("postgres", {}, held)) == len(held) and len(perf_reference.verdict("postgres", held, {})) == len(held)
     from unittest import mock
 
     from . import perf_matrix, skip_allow
