@@ -11529,7 +11529,7 @@ define_scenarios! {
         what: "ClickHouse: a change log partitioned otherwise than declared is refused",
         codes: &[],
         body: Body::External(External {
-            file: "crates/rivet-load-clickhouse/src/clickhouse.rs",
+            file: "crates/rivet-load-clickhouse/src/clickhouse/changelog.rs",
             test: "a_change_log_partitioned_otherwise_than_declared_is_refused",
         }),
     };
