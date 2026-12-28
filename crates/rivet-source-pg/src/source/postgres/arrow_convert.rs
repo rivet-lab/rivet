@@ -2487,8 +2487,8 @@ mod numeric_cell_tests {
 
 #[cfg(test)]
 mod borrowed_cell_tests {
-    use super::{AnyAsStr, PgCellSource};
     use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server};
+    use crate::source::postgres::arrow_convert::{AnyAsStr, PgCellSource};
     use crate::source::value_checksum::CellSource as _;
     use postgres::types::{FromSql as _, Kind, Type};
 
