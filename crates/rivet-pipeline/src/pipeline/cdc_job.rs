@@ -1303,6 +1303,42 @@ mod tests {
         assert!(refused(&export, run).contains(of_the_server));
     }
 
+    /// A stream whose source does not open returns the error beside a failed summary that names it.
+    #[test]
+    fn a_stream_that_does_not_open_returns_its_error_and_a_failed_summary() {
+        use crate::pipeline::cdc_admission::{AdmittedStream, Asker, Stream};
+        let dir = tempfile::tempdir().unwrap();
+        let (path, config, export) = anchored(dir.path(), "mysql", "./out");
+        let state = StateStore::open_in_memory().unwrap();
+        write_checkpoint(dir.path());
+        let opts = crate::pipeline::RunOptions {
+            validate: false,
+            reconcile: false,
+            resume: false,
+            force: false,
+            params: None,
+            parallel_snapshots: false,
+            strict: false,
+            engines: crate::pipeline::TEST_ENGINES,
+            split_quality: None,
+            sessions: None,
+        };
+        let stream = Stream {
+            engines: crate::pipeline::TEST_ENGINES,
+            config: &config,
+            export: &export,
+            config_path: &path,
+        };
+        let run = Asker::Run { validated: false };
+        let admitted = AdmittedStream::of(stream, Some(&state), None, run).unwrap();
+        let (outcome, summary) =
+            cdc_job::run_cdc_export(&path, &config, &export, &state, &opts, &admitted, None);
+        let reason = format!("{:#}", outcome.unwrap_err());
+        assert!(reason.contains("the test engine reads nothing"), "{reason}");
+        assert_eq!((summary.status.as_str(), summary.total_rows), ("failed", 0));
+        assert!(summary.error_message.unwrap().contains(&reason));
+    }
+
     /// A stream refused before it began leaves one failed run with its reason and no row.
     #[test]
     fn a_refused_stream_is_recorded_as_a_failed_run() {
