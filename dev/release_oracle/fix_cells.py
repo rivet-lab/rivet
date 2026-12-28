@@ -54,7 +54,7 @@ from typing import TypeVar
 from dev.pytools.workspace import is_product, product_src
 
 from . import stand_health
-from .core import ROOT, Ledger, SkipCause, run
+from .core import HOSTED, ROOT, Ledger, SkipCause, run
 
 __all__ = ["verify_fix_cells", "GREEN_ON_PREV", "FIX_SCOPE", "NO_LIVE_CELL"]
 
@@ -598,6 +598,12 @@ def select(cells: dict[str, str], allowed: dict[str, str], only: list[str] | Non
             sorted(n for n in set(only) if n not in cells and n not in allowed))
 
 
+def placed(cells: dict[str, str], part: str | None, table: list[tuple[str, str, str]]) -> dict[str, str]:
+    """The `cells` that the live-test `table` places in `part`; all of them when None, and one the table lacks is hosted."""
+    places = {name: place for _, name, place in table}
+    return {c: w for c, w in cells.items() if part is None or places.get(c, HOSTED) == part}
+
+
 def stale_scope(seen: list[tuple[str, str, str]], scope: dict[str, tuple[str, str]]) -> list[str]:
     """FIX_SCOPE entries whose commit is not in `seen`, or whose pattern keeps none of its cells or drops none."""
     rows = []
@@ -666,10 +672,10 @@ def failing_rivet(at: Path) -> Path:
     return stub
 
 
-def verify_fix_cells(led: Ledger, only: list[str] | None = None) -> None:
-    """Run every fix cell since the baseline's tag through the baseline binary; one ledger row per cell."""
+def verify_fix_cells(led: Ledger, only: list[str] | None = None, part: str | None = None) -> None:
+    """Run the fix cells since the baseline's tag that `part` holds (all when None) through the baseline binary, one ledger row per cell; the rows with no cell are the hosted part's."""
     from .regression import _require_prev_binary
-    from .live_modules import EXCLUSIVE_ENV
+    from .live_modules import EXCLUSIVE_ENV, live_test_table
     from .scenarios import nextest_live, work_dir
     led.phase("fix cells · each must fail on the previous release")
     prev = _require_prev_binary(led, "all", "-", SCEN, "-", "fix cells")
@@ -682,11 +688,16 @@ def verify_fix_cells(led: Ledger, only: list[str] | None = None) -> None:
         led.failed("all", "-", SCEN, "-", f"fix cells: the set could not be derived: {e}", getattr(e, "stderr", "") or "")
         return
     cells, allowed, unmatched = select(cells, green, only)
+    every, cells = cells, placed(cells, part, live_test_table())
+    rest = part in (None, HOSTED) and not only
+    allowed = {c: w for c, w in allowed.items() if c in cells or (part in (None, HOSTED) and c not in every)}
     if unmatched:
         led.failed("all", "-", SCEN, "-", f"fix cells: the selection names no fix cell since {tag}: {', '.join(unmatched)}")
     if not cells:
         n = len(git("log", "--no-merges", "--format=%h", f"{tag}..HEAD").split())
-        if not unmatched:
+        if every:
+            led.passed("all", "-", SCEN, "-", f"fix cells: none of the {len(every)} since {tag} needs the {part} part")
+        elif not unmatched:
             led.passed("all", "-", SCEN, "-", f"fix cells: no fix commit among the {n} since {tag} adds or edits a live cell")
         verdicts, skipped, panics, inside = {}, {}, {}, set()
     else:
@@ -722,11 +733,11 @@ def verify_fix_cells(led: Ledger, only: list[str] | None = None) -> None:
             led.skipped("all", "-", SCEN, cell, f"fix cell · {cell} — {line}", cause=SkipCause.ENV)
         else:
             record[status]("all", "-", SCEN, "-", f"fix cell · {cell} — {line}")
-    for known in [] if only else stale_scope(seen, scope):
+    for known in [] if not rest else stale_scope(seen, scope):
         led.failed("all", "-", SCEN, "-", f"fix scope · {known} — STALE: its commit is not among the fixes since {tag}, "
                    "or its pattern no longer separates the cells it credits; remove it from FIX_SCOPE")
     kept = [c for c in proving(live_cells(seen, scope), credited(fixed), set(bare(skipped))) if c[2] not in no_binary]
-    for status, sha, line in [] if only else grade_uncelled(uncelled(fixed, kept), nolive, test_fns(), tag):
+    for status, sha, line in [] if not rest else grade_uncelled(uncelled(fixed, kept), nolive, test_fns(), tag):
         if status == "SKIP":
             led.skipped("all", "-", SCEN, sha, f"fix commit · {sha} — {line}", cause=SkipCause.DESIGN)
         else:
@@ -826,6 +837,9 @@ def _self_test() -> None:
     kept, free, unmatched = select({"x": "w", "y": "w"}, {"z": "r"}, ["x", "typo", "z"])
     assert (kept, free, unmatched) == ({"x": "w"}, {"z": "r"}, ["typo"]), "a name that is no fix cell is reported"
     assert select({"x": "w"}, {"z": "r"}, None) == ({"x": "w"}, {"z": "r"}, []) and select({"x": "w"}, {}, ["a", "b"])[2] == ["a", "b"]
+    table = [("m", "a", HOSTED), ("m", "b", "devbox")]
+    split = [placed({"a": "w", "b": "w", "new": "w"}, p, table) for p in (HOSTED, "devbox", "replicas")]
+    assert split == [{"a": "w", "new": "w"}, {"b": "w"}, {}] and placed({"b": "w"}, None, table) == {"b": "w"}, "each cell runs in one part, one the table lacks in the hosted one"
     fns = test_fns()
     assert len(fns) > 1000, f"the fn pattern reads {len(fns)} functions: it stopped matching"
     assert all(len(k) == 8 and fn in fns for k, (fn, _) in NO_LIVE_CELL.items()), "a NO_LIVE_CELL entry names no test or a short sha"

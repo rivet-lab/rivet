@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 from ..pytools import registry
 from . import fix_cells, live_modules, live_owners, readiness, regression, scenarios, stand_health
-from .halves import OWN_RUNNERS
+from .halves import FIX_STAGES, OWN_RUNNERS
 from .core import ROOT, is_harness_env, nextest_outcomes, nextest_panics, release_bin_env, run
 
 __all__ = ["Answer", "ask", "entries_at", "gate_nextest", "needs_of"]
@@ -239,12 +239,12 @@ def live_picks(engines: list[str], part: str, shard: tuple[int, int] | None) -> 
     return {(t.split("::", 1)[0], t.split("::", 1)[1]) for t in live_owners.kept(full, chosen.left, set(chosen.sel.engines))}
 
 
-def fix_picks() -> set[Pick]:
-    """The cells the fix-cells stage runs; none without a baseline binary (the stage says so itself)."""
+def fix_picks(part: str) -> set[Pick]:
+    """The cells the fix-cells stage of `part` runs; none without a baseline binary (the stage says so itself)."""
     prev = regression.prev_binary()
     if prev is None:
         return set()
-    return {("", cell) for cell in fix_cells.derive(fix_cells.prev_tag(prev))[-1]}
+    return {("", cell) for cell in fix_cells.placed(fix_cells.derive(fix_cells.prev_tag(prev))[-1], part, live_modules.live_test_table())}
 
 
 def needs_of(stages: Sequence, *, build: Sequence = (), live_parts: Mapping[str, tuple[str, tuple[int, int] | None]],
@@ -271,7 +271,7 @@ def needs_of(stages: Sequence, *, build: Sequence = (), live_parts: Mapping[str,
             picked |= live_picks(engines, *live_parts[stage.name])
             continue
         if ("fix_cells.py", "verify_fix_cells") in functions:
-            picked |= fix_picks()
+            picked |= fix_picks(FIX_STAGES[stage.name])
         for file, function in functions:
             picked |= live_modules.stage_rows(file, function)
     own = {name for stack, names in OWN_RUNNERS.values() if stack != "lean" for name in names}
