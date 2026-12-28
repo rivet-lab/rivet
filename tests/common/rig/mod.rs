@@ -26,6 +26,7 @@ use crate::common::unique_name;
 /// every backend (two renderers per backend is the drift the rig exists to
 /// prevent).
 mod beside;
+mod clock;
 pub use beside::{Local, Met, ReadOnly, TinyVolume};
 mod consequence;
 pub use consequence::{Consequence, Pairing};
@@ -129,6 +130,10 @@ pub struct Rig {
     open_files: Option<u64>,
     /// The program and its arguments every invocation of this rig runs under (see `Rig::under`).
     under: Vec<String>,
+    /// The most KiB of address space an invocation of this rig may map (`RLIMIT_AS`).
+    memory_kib: Option<u64>,
+    /// How many seconds behind the host's the clock of this rig's invocations runs.
+    clock_back_s: Option<u64>,
     /// The reports of this rig's invocations run under `time` (see `Rig::measure_peak_memory`).
     peak_memory: Option<std::sync::Arc<crate::common::child_process::PeakMemory>>,
     /// The state this rig's invocations use instead of the backend under test (see `Rig::on_state`).
@@ -215,6 +220,8 @@ impl Rig {
             bin: None,
             open_files: None,
             under: Vec::new(),
+            memory_kib: None,
+            clock_back_s: None,
             peak_memory: None,
             state: None,
             oracle_off: None,
@@ -576,6 +583,18 @@ impl Rig {
     /// Run each invocation of this rig as the arguments of `program`, which ends as rivet ends.
     pub fn under(mut self, program: &[&str]) -> Self {
         self.under = program.iter().map(|word| word.to_string()).collect();
+        self
+    }
+
+    /// Cap the address space of each invocation of this rig at `kib` KiB; Linux only, macOS refuses the limit.
+    pub fn memory_cap_kib(mut self, kib: u64) -> Self {
+        self.memory_kib = Some(kib);
+        self
+    }
+
+    /// Run each invocation of this rig under a wall clock `seconds` behind the host's; Linux only.
+    pub fn clock_back(mut self, seconds: u64) -> Self {
+        self.clock_back_s = Some(seconds);
         self
     }
 

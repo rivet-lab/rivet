@@ -1237,6 +1237,10 @@ impl Source for OracleSource {
 
     fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
 
+    fn renew(&mut self, ask: bool) -> bool {
+        !ask || self.conn.ping().is_ok()
+    }
+
     fn replication_slot_exists(&mut self, _slot: &str) -> Result<bool> {
         crate::rivet_bail!(
             crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,

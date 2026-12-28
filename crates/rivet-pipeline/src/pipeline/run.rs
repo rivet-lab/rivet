@@ -12,6 +12,7 @@ use crate::pipeline::split;
 use crate::state::StateStore;
 
 use crate::pipeline::run_set::RunSet;
+use crate::pipeline::sessions::RunSessions;
 use crate::pipeline::summary::RunSummary;
 use crate::pipeline::{aggregate, finalize, ipc, job, parallel_children, parent_ui};
 
@@ -32,6 +33,21 @@ pub struct RunOptions<'a> {
     pub engines: crate::source::engine_interface::Engines,
     /// The quality measurements the units of a split export share.
     pub(crate) split_quality: Option<&'a crate::pipeline::quality_readback::SplitQuality>,
+    /// The source connections the exports of the run share; `None` gives each export its own.
+    pub(crate) sessions: Option<&'a crate::pipeline::sessions::RunSessions>,
+}
+
+impl<'a> RunOptions<'a> {
+    /// These options with the connections of `sessions` shared by the exports of the run.
+    fn sharing<'s>(self, sessions: &'s RunSessions) -> RunOptions<'s>
+    where
+        'a: 's,
+    {
+        RunOptions {
+            sessions: Some(sessions),
+            ..self
+        }
+    }
 }
 
 impl RunOptions<'_> {
@@ -51,6 +67,7 @@ impl RunOptions<'_> {
             strict: false,
             engines,
             split_quality: None,
+            sessions: None,
         }
     }
 }
@@ -522,10 +539,12 @@ pub fn run(
         exports.len(),
         multi_export_concurrent(),
     );
+    let sessions = RunSessions::of_run(engines, exports.len());
     let opts = RunOptions {
         parallel_snapshots,
         ..asked
-    };
+    }
+    .sharing(&sessions);
 
     let children_ok = run_set
         .run_child_processes(parallel_export_processes_cli)
@@ -601,6 +620,26 @@ struct WaveTally<'a> {
 }
 
 impl<'a> WaveTally<'a> {
+    /// The aggregate entry of every export of the run, read back from the state when child processes ran them.
+    fn entries(
+        &self,
+        state: &StateStore,
+        in_children: bool,
+    ) -> Vec<crate::state::RunAggregateEntry> {
+        if in_children {
+            return aggregate::collect_child_entries(
+                state,
+                &self.children,
+                &self.why,
+                &self.reports,
+            );
+        }
+        self.summaries
+            .iter()
+            .map(aggregate::entry_from_summary)
+            .collect()
+    }
+
     /// Run one wave in this process, one export after another.
     fn wave_in_turn(
         &mut self,
@@ -717,6 +756,8 @@ pub(crate) fn run_waves(
         log::warn!("apply: config '{config_path}' defines no exports");
         return Ok(());
     }
+    let sessions = RunSessions::of_run(engines, runnable.len());
+    let opts = opts.sharing(&sessions);
 
     let _render_flags = RenderFlags::set(compact_cards(false, total, parallel), None);
 
@@ -735,6 +776,7 @@ pub(crate) fn run_waves(
             .copied()
             .filter(|e| finalize::needs_run(&config, e, resume, "apply", &state))
             .collect();
+        sessions.wait_no_more(exports.len().abs_diff(pending.len()));
         if pending.is_empty() {
             continue;
         }
@@ -762,15 +804,7 @@ pub(crate) fn run_waves(
         bracket.close_and_warn(window);
     }
 
-    let entries = if parallel {
-        aggregate::collect_child_entries(&state, &tally.children, &tally.why, &tally.reports)
-    } else {
-        tally
-            .summaries
-            .iter()
-            .map(aggregate::entry_from_summary)
-            .collect()
-    };
+    let entries = tally.entries(&state, parallel);
     let mode_label = wave_mode_label(tally.peak);
     finish_run_tail(
         Ok(&state),
@@ -1523,11 +1557,12 @@ pub(crate) fn run_pool(
     let (run_harm, started_at) = RunHarmBracket::open(engines, &config.source);
     let collected: std::sync::Mutex<Vec<PoolOutcome>> =
         std::sync::Mutex::new(Vec::with_capacity(pending.len()));
+    let sessions = RunSessions::of_run(engines, effective.len());
     let worker = PoolWorker {
         config_path,
         config: &config,
         config_dir: &config_dir,
-        opts,
+        opts: opts.sharing(&sessions),
         split_quality: split_quality.as_ref(),
         resume,
         started_at,
@@ -1659,6 +1694,58 @@ mod concurrent_siblings_tests {
         crate::host_env::set(name, "1");
         assert!(run::multi_export_concurrent());
         crate::host_env::remove(name);
+    }
+}
+
+#[cfg(test)]
+mod wave_tally_tests {
+    use crate::pipeline::run::WaveTally;
+    use crate::pipeline::summary::RunSummary;
+    use crate::state::StateStore;
+
+    /// Exports run in turn are told by their summaries, those of child processes by what the state and the children said.
+    #[test]
+    fn the_entries_come_from_where_the_exports_ran() {
+        let state = StateStore::open_in_memory().unwrap();
+        let export = crate::config::sample_export("in_a_child");
+        let tally = WaveTally {
+            summaries: vec![RunSummary::stub_for_testing("run-1", "in_turn")],
+            children: vec![&export],
+            why: [("in_a_child".to_string(), "it fell".to_string())].into(),
+            ..WaveTally::default()
+        };
+        let told = |in_children| {
+            let entries = tally.entries(&state, in_children).into_iter();
+            entries
+                .map(|e| (e.export_name, e.error_message))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(told(false), [("in_turn".to_string(), None)]);
+        assert_eq!(
+            told(true),
+            [("in_a_child".to_string(), Some("it fell".to_string()))]
+        );
+    }
+}
+
+#[cfg(test)]
+mod sharing_tests {
+    use crate::pipeline::run::RunOptions;
+    use crate::pipeline::sessions::RunSessions;
+
+    /// The options of a wave or of a pool carry the connections of their run and stay as they were otherwise.
+    #[test]
+    fn shared_options_carry_the_connections_of_the_run() {
+        let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 2);
+        let alone = RunOptions::apply(crate::pipeline::TEST_ENGINES, true, true);
+        assert!(alone.sessions.is_none());
+        let shared = alone.sharing(&sessions);
+        assert!(
+            shared
+                .sessions
+                .is_some_and(|s| std::ptr::eq(s, &raw const sessions))
+        );
+        assert!(shared.force && shared.resume && !shared.strict);
     }
 }
 

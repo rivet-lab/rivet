@@ -257,8 +257,11 @@ impl Dial {
         connect_conn(&self.0, self.1.as_ref())
     }
 
-    /// The connection the questions about one table map share, opened at the first.
+    /// The connection the questions about the table maps share, opened at the first and again once the server has closed it.
     fn question<'c>(&self, conn: &'c mut Option<mysql::Conn>) -> Result<&'c mut mysql::Conn> {
+        if conn.as_mut().is_some_and(|open| open.ping().is_err()) {
+            *conn = None;
+        }
         match conn {
             Some(open) => Ok(open),
             None => Ok(conn.insert(self.connect()?)),
@@ -420,6 +423,8 @@ struct TableMaps {
     held_now: HashMap<u64, HashMap<String, HeldNow>>,
     /// The server's time zone is UTC.
     utc: bool,
+    /// The connection the questions about the table maps are asked on, kept for the run.
+    asked_on: Option<mysql::Conn>,
 }
 
 impl TableMaps {
@@ -431,6 +436,7 @@ impl TableMaps {
             foreign_text: HashMap::new(),
             held_now: HashMap::new(),
             utc,
+            asked_on: None,
         }
     }
 
@@ -464,10 +470,12 @@ impl TableMaps {
             return Ok(());
         }
         let names = table_map_labels::column_names(tme).unwrap_or_default();
-        let mut conn = None;
+        if seeded!("mysql-cdc-question-connection-per-table", true, false) {
+            self.asked_on = None;
+        }
         if !seeded!("mysql-cdc-foreign-label-from-the-catalog", true, false) {
             for collation in table_map_labels::foreign_label_collations(tme, &names) {
-                self.charset(dial, &mut conn, collation)?;
+                self.charset(dial, collation)?;
             }
         }
         let foreign = foreign_collations(tme);
@@ -478,14 +486,18 @@ impl TableMaps {
             return Ok(());
         }
         if let Entry::Vacant(unread) = self.held_now.entry(id) {
-            unread.insert(held_now(dial.question(&mut conn)?, &schema, &table)?);
+            unread.insert(held_now(
+                dial.question(&mut self.asked_on)?,
+                &schema,
+                &table,
+            )?);
         }
         let mut columns = vec![None; last + 1];
         for (at, written) in foreign {
             let held = self.held_now.get(&id);
             let now = names.get(at).and_then(|n| held?.get(n)).copied();
             if let Some(collation) = read_by(written, now) {
-                let charset = self.charset(dial, &mut conn, collation)?;
+                let charset = self.charset(dial, collation)?;
                 *columns.get_mut(at).ok_or_else(|| {
                     crate::error::coded(
                         crate::error::codes::INTERNAL_SOURCE_INVARIANT,
@@ -503,16 +515,14 @@ impl TableMaps {
     }
 
     /// The character set of `collation`, read from the server when it is met for the first time.
-    fn charset(
-        &mut self,
-        dial: &Dial,
-        conn: &mut Option<mysql::Conn>,
-        collation: u16,
-    ) -> Result<std::sync::Arc<Charset>> {
+    fn charset(&mut self, dial: &Dial, collation: u16) -> Result<std::sync::Arc<Charset>> {
         if let Some(known) = self.charsets.get(&collation) {
             return Ok(known.clone());
         }
-        let read = std::sync::Arc::new(Charset::read(dial.question(conn)?, collation)?);
+        let read = std::sync::Arc::new(Charset::read(
+            dial.question(&mut self.asked_on)?,
+            collation,
+        )?);
         self.charsets.insert(collation, read.clone());
         Ok(read)
     }
@@ -7088,6 +7098,39 @@ mod quiet_end_tests {
         );
         assert!(maps.keep(text(8), &ours, &dial).is_err(), "nor kept");
         assert!(maps.keep(text(45), &ours, &dial).is_ok() && maps.by_id.len() == 1);
+    }
+
+    /// The questions about every table map are asked on one connection, opened again only once the server has closed it.
+    #[test]
+    fn the_questions_about_table_maps_share_one_connection_reopened_when_the_server_closed_it() {
+        use crate::mysql::fake_server::{HANGS_UP, scripted};
+        use crate::mysql::table_map_labels::tests::{table_map, tlv};
+        use mysql::prelude::Queryable as _;
+        let url = scripted(&[
+            ("PROXYSQL", Err(1064)),
+            ("c.COLUMN_NAME", Err(1142)),
+            ("hang up", Err(HANGS_UP)),
+        ]);
+        let (server, nowhere) = (
+            cdc::Dial::of(&url, None),
+            cdc::Dial::of("mysql://root@127.0.0.1:1/db", None),
+        );
+        let mut maps = cdc::TableMaps::new(true);
+        let mut answer = |dial: &cdc::Dial| {
+            let blob = table_map("v", [tlv(2, vec![63]), tlv(4, vec![1, b'c'])].concat());
+            let refused = maps.note_foreign_text(&blob, &["db.t".to_string()], dial);
+            format!("{:#}", refused.unwrap_err())
+        };
+        for dial in [&server, &nowhere] {
+            let said = answer(dial);
+            assert!(said.contains("needs the REPLICATION CLIENT"), "{said}");
+        }
+        drop(maps);
+        let mut kept = None;
+        let asked = server.question(&mut kept).unwrap().query_drop("hang up");
+        assert!(asked.is_err(), "the server closed the connection");
+        let reopened = server.question(&mut kept).unwrap();
+        assert!(reopened.ping().is_ok(), "a new connection");
     }
 
     /// Only a commit that hands something out moves the held file.

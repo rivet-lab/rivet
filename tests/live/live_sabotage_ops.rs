@@ -358,6 +358,149 @@ fn a_killed_run_whose_state_is_copied_elsewhere_delivers_there_or_refuses(kind: 
     }
 }
 
+/// A stop at each named point between a durable part and the end of the run's own bookkeeping (a MongoDB export stores no cursor of its own): no worse than the SIGKILL of the same point, and the next plain run delivers the source.
+fn a_stop_after_the_commit_is_taken_over_and_no_worse_than_a_kill(kind: SourceType) {
+    for point in [
+        "after_file_write",
+        "after_manifest_update",
+        "manifest_before_success_marker",
+    ] {
+        match LiveSource::of(kind) {
+            LiveSource::Sql(engine) => graceful(engine, INCREMENTAL, Parked::Point(point)),
+            LiveSource::Mongo => graceful_over(&mongo_rig_boxed, Parked::Point(point)),
+        }
+    }
+    if let LiveSource::Sql(engine) = LiveSource::of(kind) {
+        graceful(engine, INCREMENTAL, Parked::Point("after_cursor_commit"));
+    }
+}
+
+/// A stop once the last chunk or page is committed and the run is not finished: no worse than the SIGKILL of the same point, and the next plain run delivers the source.
+fn a_stop_after_the_last_chunk_is_taken_over_and_no_worse_than_a_kill(kind: SourceType) {
+    let pages_done = Parked::Point("keyset_after_data_complete");
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            graceful(engine, RANGE, Parked::Point("after_chunk_complete:7"));
+            graceful(engine, KEYSET, pages_done);
+        }
+        LiveSource::Mongo => graceful_over(
+            &|tag| {
+                let (rig, guard) = mongo_rig_boxed(tag);
+                (rig.mongo("page_size: 5, resume: true"), guard)
+            },
+            pages_done,
+        ),
+    }
+}
+
+/// The rows of `table` in this rig's state whose export name is like `name`.
+fn state_rows(rig: &Rig, table: &str, name: &str) -> i64 {
+    rig.state_count(&format!(
+        "SELECT COUNT(*) FROM {table} WHERE export_name LIKE '{name}'"
+    ))
+}
+
+/// Panic unless `out` exited 0.
+fn exited_0(what: &str, out: &std::process::Output) {
+    assert!(
+        out.status.success(),
+        "{what}: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// `rivet state reset` killed between its two deletes changes nothing, so the next run goes on from the stored cursor; killed after the partitions of a `partition_by` export, it leaves a reset the same command finishes, and the run after it delivers every partition.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_state_reset_killed_inside_changes_nothing_or_is_finished_by_the_same_command() {
+    let _stand = needs::<Postgres>();
+    let (rig, _guard) = rig_of(SqlEngine::Pg, "stop_reset", INCREMENTAL);
+    rig.run_ok();
+    let name = rig.export_name().to_string();
+    let reset = ["state", "reset", "--export", name.as_str()];
+    let held = || ["export_state", "export_progression"].map(|t| state_rows(&rig, t, &name));
+    let before = held();
+    assert_eq!(before[0], 1, "fixture: the export holds a cursor");
+    rig.killed_at(&reset, "state_reset_between_statements");
+    assert_eq!(held(), before, "a killed reset left half of the progress");
+    rig.run_ok();
+    exited_0("the reset run again", &rig.cli(&reset));
+    assert_eq!(held(), [0, 0]);
+
+    let (table, _guard) = SqlEngine::Pg.table("stop_reset_days");
+    for day in 0..3 {
+        SqlEngine::Pg.insert(&table, 10 * day + 1..=10 * day + 10, 1440 * day, None);
+    }
+    let root = tempfile::tempdir().expect("a destination");
+    let rig = Rig::pg_batch(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id")
+        .export_line("partition_by: server_time")
+        .export_line("partition_granularity: day")
+        .dest_path(root.path().join("{partition}"));
+    rig.run_ok();
+    let name = rig.export_name().to_string();
+    let reset = ["state", "reset", "--export", name.as_str()];
+    let children = format!("{name}__%");
+    assert_eq!(state_rows(&rig, "export_state", &children), 3);
+    rig.killed_at(&reset, "state_reset_after_partitions");
+    assert_eq!(state_rows(&rig, "export_state", &children), 0);
+    exited_0("the reset run again", &rig.cli(&reset));
+    assert_eq!(state_rows(&rig, "export_state", &format!("{name}%")), 0);
+    assert_eq!(
+        state_rows(&rig, "export_progression", &format!("{name}%")),
+        0
+    );
+    rig.run_ok();
+    assert_eq!(
+        state_rows(&rig, "export_state", &children),
+        3,
+        "the run after the reset stores a cursor per partition again"
+    );
+    let mut ids: Vec<i64> = files_under(root.path())
+        .iter()
+        .filter(|f| f.extension().is_some_and(|e| e == "parquet"))
+        .flat_map(|part| parquet_ids(part))
+        .collect();
+    ids.sort_unstable();
+    let twice: Vec<i64> = (1..=30).flat_map(|id| [id, id]).collect();
+    assert_eq!(ids, twice, "each run delivered every partition whole");
+}
+
+/// A reader of the destination while the run is held between `manifest.json` and `_SUCCESS` sees a whole manifest whose every part is there and no marker; the marker comes only after it.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_sensor_sees_the_whole_manifest_before_the_success_marker() {
+    let _stand = needs::<Postgres>();
+    let (rig, _guard) = rig_of(SqlEngine::Pg, "stop_sensor", RANGE);
+    let (envs, is_held) = rig.held_at("manifest_before_success_marker", 4000);
+    let envs = envs.each_ref().map(|(name, value)| (*name, value.as_str()));
+    let marker = rig.out_dir().join("_SUCCESS");
+    let met = rig.beside_a_live_run(&envs, is_held, |rig| {
+        assert!(
+            !marker.exists(),
+            "`_SUCCESS` is there before the run wrote it"
+        );
+        let text = std::fs::read(rig.out_dir().join("manifest.json")).expect("manifest.json");
+        let manifest: serde_json::Value = serde_json::from_slice(&text).expect("a whole manifest");
+        let missing: Vec<_> = rig
+            .manifest_parts()
+            .into_iter()
+            .filter(|p| !p.is_file())
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "the manifest names absent parts: {missing:?}"
+        );
+        assert!(!marker.exists(), "`_SUCCESS` came while the run was held");
+        manifest["row_count"].as_i64()
+    });
+    exited_0("the run the sensor watched", &met.run);
+    assert_eq!(met.acted, Some(40), "every row is in the manifest already");
+    assert!(marker.is_file(), "the run ended without `_SUCCESS`");
+}
+
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
@@ -850,6 +993,78 @@ fn a_stop_of_a_parallel_run_is_taken_over_and_no_worse_than_a_kill_oracle() {
 fn a_stop_of_a_parallel_run_is_taken_over_and_no_worse_than_a_kill_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_stop_of_a_parallel_run_is_taken_over_and_no_worse_than_a_kill(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stop_after_the_commit_is_taken_over_and_no_worse_than_a_kill_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stop_after_the_commit_is_taken_over_and_no_worse_than_a_kill(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stop_after_the_commit_is_taken_over_and_no_worse_than_a_kill_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stop_after_the_commit_is_taken_over_and_no_worse_than_a_kill(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stop_after_the_commit_is_taken_over_and_no_worse_than_a_kill_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stop_after_the_commit_is_taken_over_and_no_worse_than_a_kill(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stop_after_the_commit_is_taken_over_and_no_worse_than_a_kill_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stop_after_the_commit_is_taken_over_and_no_worse_than_a_kill(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stop_after_the_commit_is_taken_over_and_no_worse_than_a_kill_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stop_after_the_commit_is_taken_over_and_no_worse_than_a_kill(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stop_after_the_last_chunk_is_taken_over_and_no_worse_than_a_kill_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stop_after_the_last_chunk_is_taken_over_and_no_worse_than_a_kill(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stop_after_the_last_chunk_is_taken_over_and_no_worse_than_a_kill_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stop_after_the_last_chunk_is_taken_over_and_no_worse_than_a_kill(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stop_after_the_last_chunk_is_taken_over_and_no_worse_than_a_kill_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stop_after_the_last_chunk_is_taken_over_and_no_worse_than_a_kill(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stop_after_the_last_chunk_is_taken_over_and_no_worse_than_a_kill_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stop_after_the_last_chunk_is_taken_over_and_no_worse_than_a_kill(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stop_after_the_last_chunk_is_taken_over_and_no_worse_than_a_kill_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stop_after_the_last_chunk_is_taken_over_and_no_worse_than_a_kill(SourceType::Mongo)
 }
 
 #[test]
