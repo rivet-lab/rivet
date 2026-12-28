@@ -1320,6 +1320,7 @@ mod tests {
             strict: false,
             engines: crate::pipeline::TEST_ENGINES,
             split_quality: None,
+            sessions: None,
         };
         let stream = Stream {
             engines: crate::pipeline::TEST_ENGINES,
