@@ -76,7 +76,7 @@ jobs:
 
       - id: plan
         run: |
-          matrix=$(python3 -m dev.release_oracle.live_modules plan "$LIVE_SLICES" | jq -c '.include |= map(select(.slice == 13))')
+          matrix=$(python3 -m dev.release_oracle.live_modules plan "$LIVE_SLICES")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   build:
