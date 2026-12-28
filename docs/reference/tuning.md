@@ -173,7 +173,7 @@ of 48 KB (4 KB on Oracle).
 | SQL Server | 820 MB | 54 MB |
 | Oracle | 490 MB | 71 MB |
 
-An ordinary table of 1,000,000 rows and 40 columns peaks at about 110 MB on the SQL engines and 150 MB on MongoDB.
+An ordinary table of 1,000,000 rows and 13 columns peaks at about 110 MB on the SQL engines and 150 MB on MongoDB.
 
 The release gate (cell `memory_within_budget`) reads 200 rows of 1 MiB on every engine, once with no tuning and once with
 `batch_size_memory_mb: 64`, and holds both runs under the engine's flat-memory ceiling plus three rows.
