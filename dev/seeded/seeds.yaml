@@ -3388,7 +3388,7 @@ seeds:
     engines:
       postgres:
         switch: cdc-anchor-written-before-the-refusal
-        cells: [a_refused_cdc_run_leaves_no_checkpoint_postgres]
+        cells: [a_first_cdc_run_refused_after_its_anchor_releases_it_postgres]
       mysql:
         switch: cdc-anchor-written-before-the-refusal
         cells:
@@ -3464,7 +3464,7 @@ seeds:
     switch: doctor-green-where-the-run-refuses
     engines:
       postgres:
-        cells: [doctor_is_not_green_where_the_cdc_run_refuses_postgres]
+        cells: [a_refused_cdc_run_leaves_no_checkpoint_postgres]
       mysql:
         cells: [doctor_is_not_green_where_the_cdc_run_refuses_mysql, a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_mysql]
       mssql:

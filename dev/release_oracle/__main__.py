@@ -1761,6 +1761,17 @@ def _self_test() -> int:
     assert perf_verdict("postgres", base, Sample(True, 1.05, 0.05, 50 * 1024 * 1024, {})) == []
     assert perf_verdict("postgres", base, Sample(True, 2.0, 0.02, 50 * 1024 * 1024, {}))
     assert perf_verdict("postgres", base, Sample(True, 1.0, 0.02, 200 * 1024 * 1024, {}))
+    # A `/usr/bin/time` report that cannot be read is a failed sample, never 0 seconds.
+    from .perf import sample_of
+    bsd = "        0.20 real         0.05 user         0.02 sys\n             1048576  maximum resident set size\n"
+    gnu = ("\tUser time (seconds): 0.05\n\tSystem time (seconds): 0.02\n"
+           "\tElapsed (wall clock) time (h:mm:ss or m:ss): 0:00.20\n\tMaximum resident set size (kbytes): 1024\n")
+    for report in (bsd, gnu):
+        got = sample_of(report, "", {})
+        assert got.ok and (got.wall, round(got.cpu, 2), got.rss) == (0.2, 0.07, 1024 * 1024), got
+        assert sample_of(report.replace("0.", "0,"), "", {}).why.startswith("no wall, CPU in the report"), report
+        assert sample_of(report.replace("aximum", ""), "", {}).why.startswith("no RSS in the report"), report
+        assert sample_of(report, "exit 3", {}).why == "exit 3"
     # A path under a second is measured more often: three runs of a two-mode wall can all be the slow mode.
     from .perf import REPS, SHORT_REPS, SHORT_WALL, measured_reps
     assert (measured_reps(SHORT_WALL - 0.01), measured_reps(SHORT_WALL)) == (SHORT_REPS, REPS) and SHORT_REPS >= 3 * REPS
@@ -2620,7 +2631,7 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
     ]
     cloud = warehouse("cloud legs", lambda led: cloud_legs.verify_cloud_legs(led))
     table.append(replace(cloud, servers=("postgres",)))
-    table.append(replace(warehouse("no silent null load cloud", lambda led: property_no_silent_null_load.verify_no_silent_null_load_cloud(led)), servers=nsn))
+    table.append(replace(warehouse("no silent null load cloud", lambda led: property_no_silent_null_load.verify_no_silent_null_load_cloud(led, ns.engine_parallel)), servers=nsn))
     if not ns.no_cloud:
         table.append(Stage("engine matrix cloud", lambda led: engine_loop(led, ns, cloud=True), frozenset({"the gate's engine containers"}), SERIAL))
         # Its own `bq`-tagged containers; handed this module's bring_up/seed_engine so readiness has one definition.
