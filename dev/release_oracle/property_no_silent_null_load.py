@@ -176,14 +176,10 @@ class SnowflakeReader:
 
     def query(self, sql: str) -> list[tuple]:
         """Every row of one Snowflake statement."""
-        import duckdb
-
-        from .duck import OracleUnavailable
-
         try:
             with self.lock:
                 return self.ora.rows(f"SELECT * FROM {self.ora.snowflake(sql)}")
-        except (duckdb.Error, OracleUnavailable) as e:
+        except Exception as e:
             raise read_refusal(e) from e
 
     def close(self) -> None:
@@ -248,11 +244,9 @@ QUOTA = re.compile(r"resource monitor .* has exceeded its quota", re.S)
 
 def read_refusal(e: Exception) -> Exception:
     """What a failed read of Snowflake amounts to: a spent quota or a dead transport grades nothing, any other error is the harness's own."""
-    from .duck import OracleUnavailable
-
     if QUOTA.search(str(e)):
         return Unreachable(f"the warehouse's credit quota is spent: {e}"[:300])
-    if isinstance(e, OracleUnavailable):
+    if isinstance(e, core.OracleUnavailable):
         return Unreachable(f"the snowflake read-back failed: {e}"[:300])
     return HarnessError(f"the snowflake read-back failed: {type(e).__name__}: {e}"[:300])
 
@@ -869,10 +863,6 @@ def self_test() -> None:
             raise SystemExit("a stand or harness refusal read as a verdict")
         except exc:
             pass
-    import duckdb
-
-    from .duck import OracleUnavailable
-
     class Refusing:
         """A DuckDB session whose every statement ends in `error`."""
 
@@ -887,7 +877,7 @@ def self_test() -> None:
             """Raise the error."""
             raise self.error
 
-    for error, exc in ((duckdb.IOException(quota), Unreachable), (OracleUnavailable("timed out"), Unreachable), (duckdb.IOException("SQL compilation error"), HarnessError)):
+    for error, exc in ((OSError(quota), Unreachable), (core.OracleUnavailable("timed out"), Unreachable), (OSError("SQL compilation error"), HarnessError)):
         reader = SnowflakeReader.__new__(SnowflakeReader)
         reader.spec, reader.ora, reader.lock = {"database": "d"}, Refusing(error), threading.Lock()
         try:
