@@ -1830,7 +1830,7 @@ mod tests {
     #[test]
     fn fresh_db_reaches_latest_version() {
         let s = StateStore::open_in_memory().unwrap();
-        let ver = match &s.conn {
+        let ver = match &s.db.conn {
             StateConn::Sqlite(c) => get_current_version(c),
             StateConn::Postgres(_) => unreachable!(),
         };
@@ -1841,7 +1841,7 @@ mod tests {
     #[test]
     fn a_state_db_from_a_newer_rivet_is_refused_by_name() {
         let s = StateStore::open_in_memory().unwrap();
-        match &s.conn {
+        match &s.db.conn {
             StateConn::Sqlite(c) => {
                 migrate(c).unwrap();
                 c.execute(
@@ -1967,6 +1967,7 @@ mod tests {
         }
         let store = StateStore::open_at_path(&file).unwrap();
         let claim = store
+            .progress()
             .claim(crate::state::ProgressKey::chunked("orders", "pg/a"))
             .unwrap();
         for cycle in 1..=2 {
@@ -1980,6 +1981,7 @@ mod tests {
         }
         assert_eq!(
             store
+                .db
                 .query(
                     "SELECT status || ':' || COALESCE(source, 'none') FROM chunk_run",
                     &[],
@@ -2353,7 +2355,7 @@ mod tests {
     #[test]
     fn migration_is_idempotent() {
         let s = StateStore::open_in_memory().unwrap();
-        match &s.conn {
+        match &s.db.conn {
             StateConn::Sqlite(c) => {
                 migrate(c).unwrap();
                 migrate(c).unwrap();
@@ -2652,7 +2654,7 @@ mod tests {
     #[test]
     fn v8_renames_file_manifest_to_file_log() {
         let s = StateStore::open_in_memory().unwrap();
-        let conn = match &s.conn {
+        let conn = match &s.db.conn {
             StateConn::Sqlite(c) => c,
             StateConn::Postgres(_) => unreachable!(),
         };
@@ -2701,7 +2703,7 @@ mod tests {
     #[test]
     fn run_aggregate_table_exists_after_migration() {
         let s = StateStore::open_in_memory().unwrap();
-        let conn = match &s.conn {
+        let conn = match &s.db.conn {
             StateConn::Sqlite(c) => c,
             StateConn::Postgres(_) => unreachable!(),
         };
@@ -2718,7 +2720,7 @@ mod tests {
     #[test]
     fn v13_creates_the_load_ledger_tables() {
         let s = StateStore::open_in_memory().unwrap();
-        let conn = match &s.conn {
+        let conn = match &s.db.conn {
             StateConn::Sqlite(c) => c,
             StateConn::Postgres(_) => unreachable!(),
         };
@@ -2737,7 +2739,7 @@ mod tests {
     #[test]
     fn v14_creates_the_cdc_snapshot_table() {
         let s = StateStore::open_in_memory().unwrap();
-        let conn = match &s.conn {
+        let conn = match &s.db.conn {
             StateConn::Sqlite(c) => c,
             StateConn::Postgres(_) => unreachable!(),
         };

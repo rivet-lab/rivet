@@ -741,6 +741,7 @@ mod tests {
         .unwrap();
         crate::state::StateStore::open(config_path)
             .unwrap()
+            .metrics()
             .record_metric_full(&crate::state::MetricRow {
                 source_type: Some("postgres".into()),
                 export_name: "b".into(),
@@ -1121,6 +1122,7 @@ mod tests {
         let cfg = crate::config::Config::from_yaml(yaml).expect("the valid backfill shape parses");
         let state = crate::state::StateStore::open_in_memory().expect("in-memory state");
         state
+            .load_specs()
             .record_load_spec(
                 "stream",
                 Some("orders"),

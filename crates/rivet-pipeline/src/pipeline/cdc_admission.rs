@@ -174,7 +174,9 @@ impl<'a> AdmittedStream<'a> {
                 .map_err(|e| self.first_refusal(e))?;
             let (tables, _) = cdc_tables(export)?;
             let capture = ProgressKey::cdc(&export.name, &config.source.state_key(), &tables);
-            state.record_captured_tables(&capture, &export.destination.state_key())?;
+            state
+                .baselines()
+                .record_captured_tables(&capture, &export.destination.state_key())?;
             anchored_at = checkpoint_of(config_path, export)
                 .and_then(|(ckpt, _)| crate::source::cdc::Position::load(&ckpt).ok().flatten())
                 .map(|p| p.0.to_string());
@@ -282,7 +284,11 @@ impl Baselines {
         for target in &targets {
             marked.push(baseline_is_marked(target)?);
             let row = |state: &StateStore| {
-                state.snapshot_done(&export.name, &target.label, &target.dcfg.state_key())
+                state.baselines().snapshot_done(
+                    &export.name,
+                    &target.label,
+                    &target.dcfg.state_key(),
+                )
             };
             recorded.push(seeded!(
                 "bucket-cleanup-retakes-the-baseline",
@@ -328,6 +334,7 @@ impl Baselines {
             "baseline-mark-outlives-capture",
             tables.clone(),
             state
+                .baselines()
                 .captured_tables(&capture, &export.destination.state_key())?
                 .unwrap_or_else(|| tables.clone())
         );
@@ -379,8 +386,11 @@ fn mark_an_unmarked_baseline(
     target: &SnapshotTarget,
 ) -> Result<()> {
     let key = target.dcfg.state_key();
-    let leg = match state.snapshot_run_id(&export.name, &target.label, &key)? {
-        Some(run) => state.get_metric_by_run_id(&run)?,
+    let leg = match state
+        .baselines()
+        .snapshot_run_id(&export.name, &target.label, &key)?
+    {
+        Some(run) => state.metrics().get_metric_by_run_id(&run)?,
         None => None,
     };
     leg.map_or(Ok(()), |leg| {

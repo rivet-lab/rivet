@@ -2799,6 +2799,7 @@ pub(crate) mod run_tail_tests {
         let export = "run_tail_selfcheck_probe_export";
         let state = crate::state::StateStore::open_in_memory().expect("in-memory state");
         state
+            .metrics()
             .record_metric_full(&crate::state::MetricRow {
                 export_name: export.to_string(),
                 run_id: "baseline-run".to_string(),
@@ -2870,6 +2871,7 @@ pub(crate) mod run_tail_tests {
         let mut entries = Vec::new();
         for name in [lone, batched] {
             state
+                .metrics()
                 .record_metric_full(&crate::state::MetricRow {
                     export_name: name.to_string(),
                     run_id: "baseline-run".to_string(),
@@ -2939,6 +2941,7 @@ pub(crate) mod run_tail_tests {
         let mut entries = Vec::new();
         for name in [solo, overlapped] {
             state
+                .metrics()
                 .record_metric_full(&crate::state::MetricRow {
                     export_name: name.to_string(),
                     run_id: "baseline-run".to_string(),

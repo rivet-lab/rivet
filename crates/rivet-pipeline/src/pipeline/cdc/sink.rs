@@ -838,19 +838,21 @@ impl TableSink<'_> {
         }
         let ledger_name = ledger_part_name(&self.out.table, &part.file_name);
         if let Some((state, export_name, run_id)) = ledger
-            && let Err(e) = state.record_durable_part(crate::state::DurablePart {
-                run_id,
-                export_name,
-                file_name: &ledger_name,
-                rows: part.rows,
-                bytes: to_i64(part.bytes),
-                format: format.label(),
-                compression: Some(part_compression(format).label()),
-                mode: "cdc",
-                cursor_high: None,
-                content_fingerprint: &part.fingerprint,
-                content_md5: &part.md5,
-            })
+            && let Err(e) = state
+                .parts()
+                .record_durable_part(crate::state::DurablePart {
+                    run_id,
+                    export_name,
+                    file_name: &ledger_name,
+                    rows: part.rows,
+                    bytes: to_i64(part.bytes),
+                    format: format.label(),
+                    compression: Some(part_compression(format).label()),
+                    mode: "cdc",
+                    cursor_high: None,
+                    content_fingerprint: &part.fingerprint,
+                    content_md5: &part.md5,
+                })
         {
             log::warn!(
                 "cdc: ledger write failed for '{}' (the part IS durable): {e:#}",
@@ -3785,7 +3787,10 @@ mod tests {
             manifests.len()
         );
 
-        let logged = state.list_files_for_run("r").expect("read file_log");
+        let logged = state
+            .parts()
+            .list_files_for_run("r")
+            .expect("read file_log");
         assert_eq!(
             logged.len(),
             manifest_parts,
@@ -3826,7 +3831,10 @@ mod tests {
             m
         };
 
-        let logged = state.list_files_for_run("r").expect("read file_log");
+        let logged = state
+            .parts()
+            .list_files_for_run("r")
+            .expect("read file_log");
         let parts = &manifest[0].parts;
         assert!(
             parts.len() > 1,
@@ -3887,6 +3895,7 @@ mod tests {
         );
 
         let rows = state
+            .metrics()
             .get_metrics(Some(crate::state::RunScope::new("t", "pg://a/db")), 100)
             .expect("read export_metrics");
         assert_eq!(
@@ -3907,6 +3916,7 @@ mod tests {
         );
 
         state
+            .metrics()
             .record_metric_full(&crate::state::MetricRow {
                 export_name: "t".into(),
                 run_id: "r".into(),
@@ -3916,6 +3926,7 @@ mod tests {
             })
             .unwrap();
         let after = state
+            .metrics()
             .get_metrics(Some(crate::state::RunScope::new("t", "pg://a/db")), 100)
             .expect("read export_metrics");
         assert_eq!(
@@ -4883,7 +4894,10 @@ mod tests {
             1,
             "b's durable part is missing from its manifest"
         );
-        let logged = state.list_files_for_run("r").expect("read file_log");
+        let logged = state
+            .parts()
+            .list_files_for_run("r")
+            .expect("read file_log");
         assert!(
             logged.iter().any(|f| f.file_name.starts_with("b/")),
             "b's durable part never reached the ledger: {logged:?}"
@@ -5082,7 +5096,10 @@ mod tests {
             disk[0],
             "the checksum must cover the durable slice alone, not the whole batch"
         );
-        let logged = state.list_files_for_run("r").expect("read file_log");
+        let logged = state
+            .parts()
+            .list_files_for_run("r")
+            .expect("read file_log");
         assert_eq!(
             logged.len(),
             1,

@@ -144,6 +144,7 @@ fn write_project(dir: &Path, port: u16) {
         finer_than_microsecond: false,
     };
     state
+        .load_specs()
         .record_load_spec("t", None, "", &[id], Some(&["id".to_string()]), "run-1")
         .unwrap();
 }

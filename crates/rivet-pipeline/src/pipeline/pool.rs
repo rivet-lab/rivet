@@ -59,11 +59,17 @@ fn predict_history(
     state: &crate::state::StateStore,
     scope: RunScope<'_>,
 ) -> (PredictedFrom, Option<i64>, Option<String>) {
-    if let Some(m) = state.get_last_success_metric(scope).ok().flatten() {
+    if let Some(m) = state
+        .metrics()
+        .get_last_success_metric(scope)
+        .ok()
+        .flatten()
+    {
         let secs = (to_f64(m.duration_ms) / 1000.0).max(0.001);
         return (PredictedFrom::Measured(secs), m.peak_rss_mb, Some(m.run_at));
     }
     let attempts: Vec<crate::state::ExportMetric> = state
+        .metrics()
         .get_metrics(Some(scope), 25)
         .ok()
         .into_iter()
@@ -645,14 +651,15 @@ mod prediction_tests {
     fn store_with(rows: &[(&str, &str, i64, &str)]) -> StateStore {
         let s = StateStore::open_in_memory().expect("in-memory store");
         for (export, run_id, duration_ms, status) in rows {
-            s.record_metric_full(&MetricRow {
-                export_name: (*export).into(),
-                run_id: (*run_id).into(),
-                duration_ms: *duration_ms,
-                status: (*status).into(),
-                ..Default::default()
-            })
-            .expect("record metric");
+            s.metrics()
+                .record_metric_full(&MetricRow {
+                    export_name: (*export).into(),
+                    run_id: (*run_id).into(),
+                    duration_ms: *duration_ms,
+                    status: (*status).into(),
+                    ..Default::default()
+                })
+                .expect("record metric");
         }
         s
     }
@@ -904,14 +911,15 @@ mod prediction_tests {
         );
 
         for i in 0..3 {
-            s.record_metric_full(&MetricRow {
-                export_name: format!("giant#{i}"),
-                run_id: format!("r2_{i}"),
-                duration_ms: 1_200_000,
-                status: "success".into(),
-                ..Default::default()
-            })
-            .expect("record run-2 metric");
+            s.metrics()
+                .record_metric_full(&MetricRow {
+                    export_name: format!("giant#{i}"),
+                    run_id: format!("r2_{i}"),
+                    duration_ms: 1_200_000,
+                    status: "success".into(),
+                    ..Default::default()
+                })
+                .expect("record run-2 metric");
         }
         let run3 = predict_items(&s, "pg://a/db", exports_of(&names), &seeds);
         for (item, _) in &run3 {

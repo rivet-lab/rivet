@@ -55,14 +55,19 @@ impl LoadStatus {
     }
 }
 
-impl StateStore {
+/// The loads into a warehouse.
+pub struct Loads<'a> {
+    pub(super) store: &'a StateStore,
+}
+
+impl Loads<'_> {
     /// Log one load into `load_run` and — only for a **successful** load.
     pub fn store_load(&self, rec: &LoadRecord) -> Result<()> {
         let run_ids_json = serde_json::to_string(&rec.source_run_ids)
             .or_code(&crate::error::codes::INTERNAL_STATE_INVARIANT)?;
         let mark_loaded = rec.status == LoadStatus::Success.as_str();
-        self.transaction(|| {
-            self.execute(
+        self.store.db.transaction(|| {
+            self.store.db.execute(
                 "INSERT INTO load_run
                    (load_id, export_name, target_table, warehouse, mode,
                     source_run_ids, rows_loaded, status, finished_at)
@@ -90,7 +95,7 @@ impl StateStore {
             )?;
             if mark_loaded {
                 for rid in &rec.source_run_ids {
-                    self.execute(
+                    self.store.db.execute(
                         "INSERT INTO loaded_source_run
                            (target_table, source_run_id, load_id, loaded_at, source_ident)
                          VALUES (?1, ?2, ?3, ?4, ?5)
@@ -114,7 +119,7 @@ impl StateStore {
 
     /// The extraction run_ids already loaded into `target_table`.
     pub fn loaded_source_idents(&self, target_table: &str) -> Result<Vec<String>> {
-        let mut out = self.query(
+        let mut out = self.store.db.query(
             "SELECT DISTINCT source_ident FROM loaded_source_run \
              WHERE target_table = ?1 AND source_ident IS NOT NULL AND source_ident <> ''",
             &[target_table.into()],
@@ -143,6 +148,8 @@ impl StateStore {
             )
         );
         Ok(self
+            .store
+            .db
             .query_opt(&sql, &[target_table.into()], |r| r.i64(0))?
             .unwrap_or(0)
             > 0)
@@ -157,6 +164,8 @@ impl StateStore {
             LoadStatus::Failed.as_str(),
         );
         Ok(self
+            .store
+            .db
             .query_opt(&sql, &[target_table.into()], |r| r.i64(0))?
             .unwrap_or(0)
             > 0)
@@ -165,6 +174,8 @@ impl StateStore {
     /// The baseline legs loaded into `target_table`, by this state's own run records.
     pub fn loaded_baseline_legs(&self, target_table: &str) -> Result<(i64, i64)> {
         Ok(self
+            .store
+            .db
             .query_opt(
                 "SELECT COUNT(DISTINCT m.run_id), COALESCE(MAX(m.total_rows), 0) \
                  FROM loaded_source_run l JOIN export_metrics m ON m.run_id = l.source_run_id \
@@ -183,6 +194,8 @@ impl StateStore {
             LoadStatus::Success.as_str(),
         );
         Ok(self
+            .store
+            .db
             .query_opt(&sql, &[target_table.into()], |r| r.i64(0))?
             .unwrap_or(0)
             > 0)
@@ -204,15 +217,19 @@ impl StateStore {
              GROUP BY l.source_run_id ORDER BY l.source_run_id",
             prefix_overlaps("s", "?2")
         );
-        self.query(&sql, &[table.into(), prefix.into()], |r| DeliveredRun {
-            run_id: r.text(0),
-            export_leg: r.i64(1) > 0,
-            carried_rows: r.i64(2) > 0,
-        })
+        self.store
+            .db
+            .query(&sql, &[table.into(), prefix.into()], |r| DeliveredRun {
+                run_id: r.text(0),
+                export_leg: r.i64(1) > 0,
+                carried_rows: r.i64(2) > 0,
+            })
     }
 
     pub fn loaded_source_run_ids(&self, target_table: &str) -> Result<HashSet<String>> {
         Ok(self
+            .store
+            .db
             .query(
                 "SELECT source_run_id FROM loaded_source_run WHERE target_table = ?1",
                 &[target_table.into()],
@@ -243,7 +260,7 @@ impl StateStore {
             finished_at: r.text(8),
         };
         match target_table {
-            Some(t) => self.query(
+            Some(t) => self.store.db.query(
                 &format!(
                     "SELECT {COLS} FROM load_run WHERE target_table = ?1 \
                      ORDER BY finished_at DESC LIMIT ?2"
@@ -251,7 +268,7 @@ impl StateStore {
                 &[t.into(), to_i64(limit).into()],
                 build,
             ),
-            None => self.query(
+            None => self.store.db.query(
                 &format!("SELECT {COLS} FROM load_run ORDER BY finished_at DESC LIMIT ?1"),
                 &[to_i64(limit).into()],
                 build,
@@ -268,47 +285,51 @@ mod tests {
     #[test]
     fn a_table_is_rivets_own_only_after_its_first_successful_load() {
         let s = StateStore::open_in_memory().unwrap();
-        assert!(!s.has_landed_load("p.d.t").unwrap());
+        assert!(!s.loads().has_landed_load("p.d.t").unwrap());
         let mut compact = rec("compact", "p.d.t", &[], 0, "failed");
         compact.mode = "compact".into();
-        s.store_load(&compact).unwrap();
+        s.loads().store_load(&compact).unwrap();
         assert!(
-            !s.has_unfinished_load("p.d.t").unwrap(),
+            !s.loads().has_unfinished_load("p.d.t").unwrap(),
             "a failed compact is no load"
         );
-        s.store_load(&rec("skip", "p.d.t", &[], 0, "success"))
+        s.loads()
+            .store_load(&rec("skip", "p.d.t", &[], 0, "success"))
             .unwrap();
         assert!(
-            !s.has_landed_load("p.d.t").unwrap(),
+            !s.loads().has_landed_load("p.d.t").unwrap(),
             "an up-to-date skip wrote nothing"
         );
         for status in ["refused", "failed", "writing"] {
-            s.store_load(&rec(status, "p.d.t", &["r1"], 0, status))
+            s.loads()
+                .store_load(&rec(status, "p.d.t", &["r1"], 0, status))
                 .unwrap();
             assert_eq!(
-                s.has_unfinished_load("p.d.t").unwrap(),
+                s.loads().has_unfinished_load("p.d.t").unwrap(),
                 status != "refused",
                 "a refused load wrote nothing"
             );
             assert!(
-                !s.has_landed_load("p.d.t").unwrap(),
+                !s.loads().has_landed_load("p.d.t").unwrap(),
                 "a {status} load before any success does not make the table rivet's own"
             );
         }
         assert!(
-            s.loaded_source_run_ids("p.d.t").unwrap().is_empty(),
+            s.loads().loaded_source_run_ids("p.d.t").unwrap().is_empty(),
             "nor does it consume the run"
         );
-        s.store_load(&rec("ok", "p.d.t", &["r1"], 5, "success"))
+        s.loads()
+            .store_load(&rec("ok", "p.d.t", &["r1"], 5, "success"))
             .unwrap();
-        assert!(s.has_landed_load("p.d.t").unwrap());
-        s.store_load(&rec("later", "p.d.t", &["r2"], 0, "failed"))
+        assert!(s.loads().has_landed_load("p.d.t").unwrap());
+        s.loads()
+            .store_load(&rec("later", "p.d.t", &["r2"], 0, "failed"))
             .unwrap();
         assert!(
-            s.has_landed_load("p.d.t").unwrap(),
+            s.loads().has_landed_load("p.d.t").unwrap(),
             "a later failure does not disown it"
         );
-        assert!(!s.has_landed_load("p.d.none").unwrap());
+        assert!(!s.loads().has_landed_load("p.d.none").unwrap());
     }
 
     /// Only a successful compaction that merged rows counts; a load, a skip, a failure or another table does not.
@@ -320,17 +341,23 @@ mod tests {
             r.mode = "compact".into();
             r
         };
-        s.store_load(&rec("load", "p.d.t", &["r1"], 9, "success"))
+        s.loads()
+            .store_load(&rec("load", "p.d.t", &["r1"], 9, "success"))
             .unwrap();
-        s.store_load(&compact("skip", "p.d.t", 0, "success"))
+        s.loads()
+            .store_load(&compact("skip", "p.d.t", 0, "success"))
             .unwrap();
-        s.store_load(&compact("fail", "p.d.t", 4, "failed"))
+        s.loads()
+            .store_load(&compact("fail", "p.d.t", 4, "failed"))
             .unwrap();
-        s.store_load(&compact("other", "p.d.other", 4, "success"))
+        s.loads()
+            .store_load(&compact("other", "p.d.other", 4, "success"))
             .unwrap();
-        assert!(!s.has_merged_rows("p.d.t").unwrap());
-        s.store_load(&compact("ok", "p.d.t", 1, "success")).unwrap();
-        assert!(s.has_merged_rows("p.d.t").unwrap());
+        assert!(!s.loads().has_merged_rows("p.d.t").unwrap());
+        s.loads()
+            .store_load(&compact("ok", "p.d.t", 1, "success"))
+            .unwrap();
+        assert!(s.loads().has_merged_rows("p.d.t").unwrap());
     }
 
     /// A baseline leg is a loaded run this state recorded as a successful non-stream export.
@@ -338,41 +365,45 @@ mod tests {
     fn the_loaded_baseline_legs_are_the_successful_non_stream_runs_of_that_table() {
         let s = StateStore::open_in_memory().unwrap();
         let metric = |run: &str, mode: &str, status: &str, rows| {
-            s.record_metric_full(&crate::state::MetricRow {
-                export_name: "customers".into(),
-                run_id: run.into(),
-                total_rows: rows,
-                status: status.into(),
-                mode: Some(mode.into()),
-                ..Default::default()
-            })
-            .unwrap();
+            s.metrics()
+                .record_metric_full(&crate::state::MetricRow {
+                    export_name: "customers".into(),
+                    run_id: run.into(),
+                    total_rows: rows,
+                    status: status.into(),
+                    mode: Some(mode.into()),
+                    ..Default::default()
+                })
+                .unwrap();
         };
-        assert_eq!(s.loaded_baseline_legs("p.d.t").unwrap(), (0, 0));
+        assert_eq!(s.loads().loaded_baseline_legs("p.d.t").unwrap(), (0, 0));
         metric("base", "keyset", "success", 0);
         metric("stream", "cdc", "success", 9);
         metric("crashed", "keyset", "failed", 4);
         metric("elsewhere", "keyset", "success", 6);
         assert_eq!(
-            s.loaded_baseline_legs("p.d.t").unwrap(),
+            s.loads().loaded_baseline_legs("p.d.t").unwrap(),
             (0, 0),
             "a run nothing loaded into the table is not its leg"
         );
-        s.store_load(&rec(
-            "L1",
-            "p.d.t",
-            &["base", "stream", "crashed"],
-            0,
-            "success",
-        ))
-        .unwrap();
-        s.store_load(&rec("L2", "p.d.other", &["elsewhere"], 6, "success"))
+        s.loads()
+            .store_load(&rec(
+                "L1",
+                "p.d.t",
+                &["base", "stream", "crashed"],
+                0,
+                "success",
+            ))
             .unwrap();
-        assert_eq!(s.loaded_baseline_legs("p.d.t").unwrap(), (1, 0));
+        s.loads()
+            .store_load(&rec("L2", "p.d.other", &["elsewhere"], 6, "success"))
+            .unwrap();
+        assert_eq!(s.loads().loaded_baseline_legs("p.d.t").unwrap(), (1, 0));
         metric("rebase", "full", "success", 2);
-        s.store_load(&rec("L3", "p.d.t", &["rebase"], 2, "success"))
+        s.loads()
+            .store_load(&rec("L3", "p.d.t", &["rebase"], 2, "success"))
             .unwrap();
-        assert_eq!(s.loaded_baseline_legs("p.d.t").unwrap(), (2, 2));
+        assert_eq!(s.loads().loaded_baseline_legs("p.d.t").unwrap(), (2, 2));
     }
 
     fn rec(load_id: &str, target: &str, runs: &[&str], rows: i64, status: &str) -> LoadRecord {
@@ -396,18 +427,18 @@ mod tests {
         let s = StateStore::open_in_memory().unwrap();
         let mut r = rec("L1", "p.d.orders", &["r1"], 100, "success");
         r.source_ident = "postgres:public.orders".into();
-        s.store_load(&r).unwrap();
+        s.loads().store_load(&r).unwrap();
 
         assert_eq!(
-            s.loaded_source_idents("p.d.orders").unwrap(),
+            s.loads().loaded_source_idents("p.d.orders").unwrap(),
             vec!["postgres:public.orders".to_string()],
             "the guard cannot refuse a second source if the first one's identity was never stored"
         );
 
         let mut r2 = rec("L2", "p.d.orders", &["r2"], 50, "success");
         r2.source_ident = "mysql:rivet.orders".into();
-        s.store_load(&r2).unwrap();
-        let mut got = s.loaded_source_idents("p.d.orders").unwrap();
+        s.loads().store_load(&r2).unwrap();
+        let mut got = s.loads().loaded_source_idents("p.d.orders").unwrap();
         got.sort();
         assert_eq!(
             got,
@@ -420,9 +451,12 @@ mod tests {
 
         let mut r3 = rec("L3", "p.d.other", &["r3"], 10, "success");
         r3.source_ident = String::new();
-        s.store_load(&r3).unwrap();
+        s.loads().store_load(&r3).unwrap();
         assert!(
-            s.loaded_source_idents("p.d.other").unwrap().is_empty(),
+            s.loads()
+                .loaded_source_idents("p.d.other")
+                .unwrap()
+                .is_empty(),
             "an unidentified load must not manufacture a phantom owner"
         );
     }
@@ -434,22 +468,34 @@ mod tests {
             "CREATE TRIGGER fail_mark BEFORE INSERT ON loaded_source_run \
              BEGIN SELECT RAISE(ABORT, 'injected'); END;",
         );
-        s.store_load(&rec("L1", "p.d.t", &["r1"], 10, "success"))
+        s.loads()
+            .store_load(&rec("L1", "p.d.t", &["r1"], 10, "success"))
             .unwrap_err();
-        assert!(s.recent_loads(Some("p.d.t"), 10).unwrap().is_empty());
+        assert!(
+            s.loads()
+                .recent_loads(Some("p.d.t"), 10)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
     fn store_load_records_run_and_marks_source_runs() {
         let s = StateStore::open_in_memory().unwrap();
-        s.store_load(&rec("L1", "p.d.customers", &["r1", "r2"], 100, "success"))
+        s.loads()
+            .store_load(&rec("L1", "p.d.customers", &["r1", "r2"], 100, "success"))
             .unwrap();
 
-        let loaded = s.loaded_source_run_ids("p.d.customers").unwrap();
+        let loaded = s.loads().loaded_source_run_ids("p.d.customers").unwrap();
         assert_eq!(loaded, HashSet::from(["r1".to_string(), "r2".to_string()]));
-        assert!(s.loaded_source_run_ids("p.d.other").unwrap().is_empty());
+        assert!(
+            s.loads()
+                .loaded_source_run_ids("p.d.other")
+                .unwrap()
+                .is_empty()
+        );
 
-        let loads = s.recent_loads(Some("p.d.customers"), 10).unwrap();
+        let loads = s.loads().recent_loads(Some("p.d.customers"), 10).unwrap();
         assert_eq!(loads.len(), 1);
         assert_eq!(loads[0].rows_loaded, 100);
         assert_eq!(loads[0].source_run_ids, vec!["r1", "r2"]);
@@ -458,13 +504,14 @@ mod tests {
     #[test]
     fn failed_load_leaves_its_source_runs_retryable() {
         let s = StateStore::open_in_memory().unwrap();
-        s.store_load(&rec("L1", "p.d.t", &["r1", "r2"], 0, "failed"))
+        s.loads()
+            .store_load(&rec("L1", "p.d.t", &["r1", "r2"], 0, "failed"))
             .unwrap();
         assert!(
-            s.loaded_source_run_ids("p.d.t").unwrap().is_empty(),
+            s.loads().loaded_source_run_ids("p.d.t").unwrap().is_empty(),
             "a failed load must leave its runs retryable, never mark them loaded"
         );
-        let loads = s.recent_loads(Some("p.d.t"), 10).unwrap();
+        let loads = s.loads().recent_loads(Some("p.d.t"), 10).unwrap();
         assert_eq!(loads.len(), 1);
         assert_eq!(loads[0].status, "failed");
         assert_eq!(
@@ -473,10 +520,11 @@ mod tests {
             "the audit row still records what the failed load attempted"
         );
 
-        s.store_load(&rec("L2", "p.d.t", &["r1", "r2"], 100, "success"))
+        s.loads()
+            .store_load(&rec("L2", "p.d.t", &["r1", "r2"], 100, "success"))
             .unwrap();
         assert_eq!(
-            s.loaded_source_run_ids("p.d.t").unwrap(),
+            s.loads().loaded_source_run_ids("p.d.t").unwrap(),
             HashSet::from(["r1".to_string(), "r2".to_string()])
         );
     }
@@ -485,51 +533,56 @@ mod tests {
     fn store_load_is_idempotent_on_load_id_and_source_run() {
         let s = StateStore::open_in_memory().unwrap();
         let r = rec("L1", "p.d.t", &["r1"], 10, "success");
-        s.store_load(&r).unwrap();
-        s.store_load(&r).unwrap();
-        assert_eq!(s.recent_loads(None, 10).unwrap().len(), 1);
-        assert_eq!(s.loaded_source_run_ids("p.d.t").unwrap().len(), 1);
+        s.loads().store_load(&r).unwrap();
+        s.loads().store_load(&r).unwrap();
+        assert_eq!(s.loads().recent_loads(None, 10).unwrap().len(), 1);
+        assert_eq!(s.loads().loaded_source_run_ids("p.d.t").unwrap().len(), 1);
     }
 
     #[test]
     fn recent_loads_filters_by_target_and_orders_newest_first() {
         let s = StateStore::open_in_memory().unwrap();
-        s.store_load(&rec("La", "p.d.a", &["r1"], 1, "success"))
+        s.loads()
+            .store_load(&rec("La", "p.d.a", &["r1"], 1, "success"))
             .unwrap();
-        s.store_load(&rec("Lbb", "p.d.b", &["r2"], 2, "success"))
+        s.loads()
+            .store_load(&rec("Lbb", "p.d.b", &["r2"], 2, "success"))
             .unwrap();
-        s.store_load(&rec("Lccc", "p.d.b", &["r3"], 3, "failed"))
+        s.loads()
+            .store_load(&rec("Lccc", "p.d.b", &["r3"], 3, "failed"))
             .unwrap();
 
-        let all = s.recent_loads(None, 10).unwrap();
+        let all = s.loads().recent_loads(None, 10).unwrap();
         assert_eq!(all.len(), 3);
         assert_eq!(all[0].load_id, "Lccc");
 
-        let only_b = s.recent_loads(Some("p.d.b"), 10).unwrap();
+        let only_b = s.loads().recent_loads(Some("p.d.b"), 10).unwrap();
         assert_eq!(only_b.len(), 2);
         assert!(only_b.iter().all(|l| l.target_table == "p.d.b"));
     }
 
-    /// Grade [`StateStore::delivered_runs`] on `s` under names of `tag`: the runs of one prefix that loads of one table consumed, in any database.
+    /// Grade [`Loads::delivered_runs`] on `s` under names of `tag`: the runs of one prefix that loads of one table consumed, in any database.
     fn assert_delivered_runs(s: &StateStore, tag: &str) {
         let (table, prefix) = (format!("t{tag}"), format!("gs://b/{tag}/t/"));
         let load = |run: &str, table: &str, prefix: &str, db: &str, rows, mode, exported| {
             let run = format!("{tag}-{run}");
-            s.begin_run(&run, "x", prefix, "2026-01-01T00:00:00Z")
+            s.runs()
+                .begin_run(&run, "x", prefix, "2026-01-01T00:00:00Z")
                 .unwrap();
-            s.record_metric_full(&crate::state::MetricRow {
-                export_name: "x".into(),
-                run_id: run.clone(),
-                total_rows: exported,
-                status: "success".into(),
-                mode: Some(String::from(mode)),
-                ..Default::default()
-            })
-            .unwrap();
+            s.metrics()
+                .record_metric_full(&crate::state::MetricRow {
+                    export_name: "x".into(),
+                    run_id: run.clone(),
+                    total_rows: exported,
+                    status: "success".into(),
+                    mode: Some(String::from(mode)),
+                    ..Default::default()
+                })
+                .unwrap();
             let id = format!("L-{run}");
             let mut r = rec(&id, &format!("{db}.{table}"), &[&run], rows, "success");
             r.export_name = table.into();
-            s.store_load(&r).unwrap();
+            s.loads().store_load(&r).unwrap();
         };
         let snapshot = format!("{prefix}snapshot/");
         let stream = format!("gs://b/{tag}/");
@@ -541,8 +594,9 @@ mod tests {
         load("table", "another", &prefix, "home", 3, "full", 3);
         let mut refused = rec("no", "home.t", &["unloaded"], 0, "refused");
         refused.export_name = table.clone();
-        s.store_load(&refused).unwrap();
+        s.loads().store_load(&refused).unwrap();
         let got: Vec<(String, bool, bool)> = s
+            .loads()
             .delivered_runs(&table, &prefix)
             .unwrap()
             .into_iter()
