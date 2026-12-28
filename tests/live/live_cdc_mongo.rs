@@ -83,7 +83,7 @@ fn roast_mongo_cdc_large_transaction_is_atomic_across_a_mid_flush_crash() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_atomic");
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     let rig = cdc(&db, "t").cdc("rollover: 5");
     rig.run_ok();
     let ops: Vec<(i64, &str, &str)> = (1..=12).map(|id| (id, "v", "x")).collect();
