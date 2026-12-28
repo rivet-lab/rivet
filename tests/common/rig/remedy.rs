@@ -37,7 +37,7 @@ impl<'a> Refused<'a> {
 }
 
 /// Panic unless `out` is the one refusal `want`: for a refusal a cell provokes once (beside a live run).
-pub fn assert_refused(out: &std::process::Output, want: Refused) {
+pub fn assert_refused(out: &std::process::Output, want: Refused<'_>) {
     let s = said(out);
     if let Some(why) = not_the_refusal(&[&s], want) {
         panic!(
@@ -203,7 +203,7 @@ pub(crate) fn ended(s: &Said) -> String {
 }
 
 /// Why `cycles` are not one and the same refusal `want`, else `None`.
-pub(crate) fn not_the_refusal(cycles: &[&Said], want: Refused) -> Option<String> {
+pub(crate) fn not_the_refusal(cycles: &[&Said], want: Refused<'_>) -> Option<String> {
     for (n, s) in cycles.iter().enumerate() {
         if s.code.as_deref() != Some(want.code) || s.exit != Some(want.exit) {
             return Some(format!(
@@ -258,8 +258,8 @@ pub(crate) fn missing_sentence<'s>(text: &str, sentences: &[&'s str]) -> Option<
 }
 
 /// Why `remedies` do not walk out of a refusal, else `None`: one named remedy must deliver the source, and one wrong remedy must be tried.
-pub(crate) fn not_a_walk(remedies: &[Remedy]) -> Option<&'static str> {
-    let leads_out = |r: &Remedy| r.named && r.then == Then::DeliversTheSource;
+pub(crate) fn not_a_walk(remedies: &[Remedy<'_>]) -> Option<&'static str> {
+    let leads_out = |r: &Remedy<'_>| r.named && r.then == Then::DeliversTheSource;
     if !remedies.iter().any(leads_out) {
         return Some("a refusal nothing leads out of: no named remedy delivers the source");
     }
@@ -273,7 +273,7 @@ pub(crate) fn not_a_walk(remedies: &[Remedy]) -> Option<&'static str> {
 pub(crate) fn not_the_outcome(
     refusal: &Said,
     after: &Said,
-    then: Then,
+    then: Then<'_>,
     named: bool,
 ) -> Option<String> {
     let unchanged = (after.exit, &after.code) == (refusal.exit, &refusal.code)
@@ -432,7 +432,7 @@ impl Rig {
     }
 
     /// `check`, `doctor` and, for a batch export, `plan` refuse as `want` what the run would refuse.
-    pub fn refused_before_the_run(&self, batch: bool, envs: &[(&str, &str)], want: Refused) {
+    pub fn refused_before_the_run(&self, batch: bool, envs: &[(&str, &str)], want: Refused<'_>) {
         for command in ["check", "doctor", "plan"] {
             if command != "plan" || batch {
                 eprintln!("rivet {command}");
@@ -442,7 +442,7 @@ impl Rig {
     }
 
     /// The batch export refuses as `want` in `check`, `doctor`, `plan` and the run itself.
-    pub fn refused_by_every_command(&self, envs: &[(&str, &str)], want: Refused) {
+    pub fn refused_by_every_command(&self, envs: &[(&str, &str)], want: Refused<'_>) {
         self.refused_before_the_run(true, envs, want);
         assert_refused(&self.cli_env(&["run"], envs), want);
     }
@@ -462,8 +462,8 @@ impl Rig {
         &mut self,
         argv: &[&str],
         envs: &[(&str, &str)],
-        want: Refused,
-        remedies: Vec<Remedy>,
+        want: Refused<'_>,
+        remedies: Vec<Remedy<'_>>,
     ) -> Walk {
         let first = said(&self.cli_env(argv, envs));
         let second = said(&self.cli_env(argv, envs));
@@ -563,8 +563,8 @@ impl Rig {
         &mut self,
         argv: &[&str],
         envs: &[(&str, &str)],
-        want: Refused,
-        remedies: Vec<Remedy>,
+        want: Refused<'_>,
+        remedies: Vec<Remedy<'_>>,
     ) -> Walk {
         if let Some(why) = not_a_walk(&remedies) {
             panic!("refusal walk: {why} ({})", want.named());
@@ -608,7 +608,7 @@ pub fn assert_names_the_columns_left_out(out: &std::process::Output, table: &str
 mod tests {
     use super::*;
 
-    const WANT: Refused = Refused::by_code("RIVET_STATE_RUN_IN_PROGRESS", 5);
+    const WANT: Refused<'_> = Refused::by_code("RIVET_STATE_RUN_IN_PROGRESS", 5);
 
     fn refusal(exit: i32, stderr: &str) -> Said {
         use std::os::unix::process::ExitStatusExt as _;

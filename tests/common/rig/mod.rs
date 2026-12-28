@@ -45,6 +45,7 @@ pub use sabotage::{Damage, Stopped, Survived};
 mod stop;
 pub use stop::{Held, Parked, Stop, StoppedRun, graceful_is_worse};
 mod render;
+mod stream_session;
 mod verify;
 
 #[derive(Clone)]

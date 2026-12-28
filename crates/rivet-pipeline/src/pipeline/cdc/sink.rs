@@ -1,7 +1,7 @@
 //! CDC file sink — canonical change stream → typed Arrow `RecordBatch` → a temp part → the existing **commit seam** (`write_part_file` → `Destination`), then a `RunManifest` + `_SUCCESS` at clean end.
 
 use crate::error::codes;
-use crate::scalar::{to_i64, to_u32};
+use crate::scalar::{to_i64, to_u32, to_u64};
 use anyhow::OrCode as _;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1248,9 +1248,8 @@ fn refine_decimal_scales(columns: &mut [TypeMapping], events: &[ChangeEvent]) {
                 | RivetValue::Array(_) => None,
             })
             .max();
-        #[expect(clippy::as_conversions)]
         if let Some(s) = scale {
-            m.arrow_type = Some(DataType::Decimal128(p, s as i8));
+            m.arrow_type = Some(DataType::Decimal128(p, i8::try_from(s).unwrap_or(i8::MAX)));
         }
     }
 }
@@ -1351,7 +1350,7 @@ fn column_cells(
     m: &TypeMapping,
     (cells, dt, declared): (&value::CellRules, &DataType, bool),
     fixes: &[(usize, Option<Box<dyn value::CellFix>>)],
-    memo: NameMemo,
+    memo: NameMemo<'_>,
 ) -> std::result::Result<Option<Vec<Option<RivetValue>>>, value::CellRefusal> {
     let iso = value::iso_nanos_zone(m);
     let grades = cells.grades_text(dt, declared);
@@ -1395,6 +1394,28 @@ fn column_cells(
         })
         .collect::<std::result::Result<_, _>>()
         .map(Some)
+}
+
+/// How many dates of a column a fix turned into NULL.
+fn nulled_dates(
+    events: &[ChangeEvent],
+    column: &str,
+    memo: Option<(&Arc<[String]>, Option<usize>)>,
+    fixes: &[(usize, Option<Box<dyn value::CellFix>>)],
+    cells: &[Option<RivetValue>],
+) -> u64 {
+    let nulled = events
+        .iter()
+        .enumerate()
+        .zip(cells)
+        .filter(|((row, e), out)| {
+            match (out, image_cell(e, column, memo), fix_of_row(fixes, *row)) {
+                (Some(out), Some(input), Some(fix)) => fix.nulled_a_date(input, out),
+                _ => false,
+            }
+        })
+        .count();
+    to_u64(nulled)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1454,24 +1475,9 @@ fn flush(
         )
         .map_err(refuse)?;
         if let Some(o) = &owned {
-            let nulled = events
-                .iter()
-                .enumerate()
-                .zip(o)
-                .filter(|((row, e), out)| {
-                    match (
-                        out,
-                        image_cell(e, &m.column_name, memo),
-                        fix_of_row(&fixes, *row),
-                    ) {
-                        (Some(out), Some(input), Some(fix)) => fix.nulled_a_date(input, out),
-                        _ => false,
-                    }
-                })
-                .count();
+            let nulled = nulled_dates(events, &m.column_name, memo, &fixes, o);
             if nulled > 0 {
-                #[expect(clippy::as_conversions)]
-                nulled_cells.push((m.column_name.clone(), nulled as u64));
+                nulled_cells.push((m.column_name.clone(), nulled));
             }
         }
         let cells: Vec<Option<&RivetValue>> = match &owned {

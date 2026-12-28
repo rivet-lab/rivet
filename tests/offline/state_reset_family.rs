@@ -347,3 +347,31 @@ fn state_reset_family_a_partition_stored_under_another_granularity_is_shown_and_
     assert_eq!(held(&db, "export_state"), 0, "{text}");
     assert_eq!(held(&db, "export_progression"), 0, "{text}");
 }
+
+/// `rivet state vacuum` prints the size the state file had and the size it has.
+#[test]
+fn state_vacuum_prints_both_sizes() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config(dir.path());
+    let db = seeded(&cfg, "p", 0);
+    db.execute_batch(
+        "CREATE TABLE junk (b BLOB);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+         INSERT INTO junk SELECT randomblob(1000) FROM n;
+         DELETE FROM junk;",
+    )
+    .unwrap();
+    let megabytes = || {
+        let size =
+            "SELECT page_count * page_size / 1e6 FROM pragma_page_count(), pragma_page_size()";
+        db.query_row(size, [], |r| r.get::<_, f64>(0)).unwrap()
+    };
+    let before = megabytes();
+    let out = rivet(&cfg, &["state", "vacuum"], None);
+    let after = megabytes();
+    assert!(before > 2.0 && after < 1.0, "{before} -> {after}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        format!("state DB vacuumed: {before:.1} MB -> {after:.1} MB")
+    );
+}

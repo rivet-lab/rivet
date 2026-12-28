@@ -287,6 +287,87 @@ fn sparse_chunk_action(
     }
 }
 
+/// The windows of `days_per_chunk` days a date key spans.
+fn date_chunks(
+    src: &mut dyn Source,
+    base_query: &str,
+    chunk_column: &str,
+    export_name: &str,
+    days_per_chunk: u32,
+    engine: crate::sql::dialect::SqlEngine,
+) -> Result<Vec<(i64, i64)>> {
+    bail_if_null_keyed(src, base_query, chunk_column, export_name, engine)?;
+    let Some((min_str, max_str)) =
+        read_key_span(src, base_query, chunk_column, export_name, engine)?
+    else {
+        if seeded!("empty-table-under-chunk-by-days", true, false) {
+            crate::rivet_bail!(
+                crate::error::codes::SOURCE_PROBE_UNREADABLE,
+                "export '{export_name}': min({chunk_column}) returned NULL — table may be empty"
+            );
+        }
+        return Ok(vec![EMPTY_WINDOW]);
+    };
+
+    let min_date = parse_date_flexible(&min_str).ok_or_else(|| {
+        crate::error::coded(crate::error::codes::SOURCE_PROBE_UNREADABLE, format!(
+            "export '{}': could not parse min({}) = {:?} as a date (expected YYYY-MM-DD or YYYY-MM-DD HH:MM:SS)",
+            export_name, chunk_column, min_str
+        ))
+    })?;
+    let max_date = parse_date_flexible(&max_str).ok_or_else(|| {
+        crate::error::coded(crate::error::codes::SOURCE_PROBE_UNREADABLE, format!(
+            "export '{}': could not parse max({}) = {:?} as a date (expected YYYY-MM-DD or YYYY-MM-DD HH:MM:SS)",
+            export_name, chunk_column, max_str
+        ))
+    })?;
+
+    let min_days = i64::from(min_date.to_epoch_days());
+    let max_days = i64::from(max_date.to_epoch_days());
+    let total_days = (max_days - min_days).max(0);
+    let chunks = generate_chunks(min_days, max_days, i64::from(days_per_chunk));
+    log::info!(
+        "export '{}': date chunk_column `{}` range {} .. {} ({} days, {} days/chunk → {} chunk(s))",
+        export_name,
+        chunk_column,
+        min_date,
+        max_date,
+        total_days,
+        days_per_chunk,
+        chunks.len()
+    );
+    Ok(chunks)
+}
+
+/// The integer `text` holds, a fraction of zeros allowed.
+fn whole_i64(text: &str) -> Option<i64> {
+    let t = text.trim();
+    if let Ok(v) = t.parse::<i64>() {
+        return Some(v);
+    }
+    match t.split_once('.') {
+        Some((head, frac)) if frac.bytes().all(|b| b == b'0') => head.parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+/// The catalog's row estimate of the one table `base_query` reads.
+fn estimated_rows(
+    src: &mut dyn Source,
+    base_query: &str,
+    engine: crate::sql::dialect::SqlEngine,
+) -> Option<i64> {
+    strip_simple_projection_from(base_query)
+        .and_then(|table_ident| crate::sql::row_estimate_sql(engine, table_ident))
+        .and_then(|sql| {
+            src.query_scalar(&sql)
+                .ok()
+                .flatten()
+                .and_then(|s| s.trim().parse::<i64>().ok())
+                .filter(|&n| n > 0)
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn detect_and_generate_chunks(
     src: &mut dyn Source,
@@ -304,47 +385,14 @@ pub(crate) fn detect_and_generate_chunks(
         Knob::CHUNK_SIZE.validate_export(export_name, chunk_size)?;
     }
     if let Some(days_per_chunk) = chunk_by_days {
-        bail_if_null_keyed(src, base_query, chunk_column, export_name, engine)?;
-        let Some((min_str, max_str)) =
-            read_key_span(src, base_query, chunk_column, export_name, engine)?
-        else {
-            if seeded!("empty-table-under-chunk-by-days", true, false) {
-                crate::rivet_bail!(
-                    crate::error::codes::SOURCE_PROBE_UNREADABLE,
-                    "export '{export_name}': min({chunk_column}) returned NULL — table may be empty"
-                );
-            }
-            return Ok(vec![EMPTY_WINDOW]);
-        };
-
-        let min_date = parse_date_flexible(&min_str).ok_or_else(|| {
-            crate::error::coded(crate::error::codes::SOURCE_PROBE_UNREADABLE, format!(
-                "export '{}': could not parse min({}) = {:?} as a date (expected YYYY-MM-DD or YYYY-MM-DD HH:MM:SS)",
-                export_name, chunk_column, min_str
-            ))
-        })?;
-        let max_date = parse_date_flexible(&max_str).ok_or_else(|| {
-            crate::error::coded(crate::error::codes::SOURCE_PROBE_UNREADABLE, format!(
-                "export '{}': could not parse max({}) = {:?} as a date (expected YYYY-MM-DD or YYYY-MM-DD HH:MM:SS)",
-                export_name, chunk_column, max_str
-            ))
-        })?;
-
-        let min_days = i64::from(min_date.to_epoch_days());
-        let max_days = i64::from(max_date.to_epoch_days());
-        let total_days = (max_days - min_days).max(0);
-        let chunks = generate_chunks(min_days, max_days, i64::from(days_per_chunk));
-        log::info!(
-            "export '{}': date chunk_column `{}` range {} .. {} ({} days, {} days/chunk → {} chunk(s))",
-            export_name,
+        return date_chunks(
+            src,
+            base_query,
             chunk_column,
-            min_date,
-            max_date,
-            total_days,
+            export_name,
             days_per_chunk,
-            chunks.len()
+            engine,
         );
-        return Ok(chunks);
     }
 
     bail_if_null_keyed(src, base_query, chunk_column, export_name, engine)?;
@@ -352,18 +400,8 @@ pub(crate) fn detect_and_generate_chunks(
         bail_if_fractional(src, base_query, chunk_column, export_name)?;
     }
 
-    let strict_i64 = |text: &str| -> Option<i64> {
-        let t = text.trim();
-        if let Ok(v) = t.parse::<i64>() {
-            return Some(v);
-        }
-        match t.split_once('.') {
-            Some((head, frac)) if frac.bytes().all(|b| b == b'0') => head.parse::<i64>().ok(),
-            _ => None,
-        }
-    };
     let read_bound = |text: &str, which: &str| -> Result<i64> {
-        strict_i64(text).ok_or_else(|| {
+        whole_i64(text).ok_or_else(|| {
             crate::error::coded(
                 crate::error::codes::CONFIG_CHUNK_COLUMN_NOT_INTEGER,
                 format!(
@@ -409,15 +447,7 @@ pub(crate) fn detect_and_generate_chunks(
         )
     })?;
 
-    let row_estimate = strip_simple_projection_from(base_query)
-        .and_then(|table_ident| crate::sql::row_estimate_sql(engine, table_ident))
-        .and_then(|sql| {
-            src.query_scalar(&sql)
-                .ok()
-                .flatten()
-                .and_then(|s| s.trim().parse::<i64>().ok())
-                .filter(|&n| n > 0)
-        });
+    let row_estimate = estimated_rows(src, base_query, engine);
 
     if chunk_count.is_none() {
         match sparse_chunk_action(chunks.len(), row_estimate, chunk_size) {

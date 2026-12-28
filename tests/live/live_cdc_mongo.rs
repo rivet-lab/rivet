@@ -101,6 +101,32 @@ fn mongo_cdc_crash_before_the_ack_is_reread_on_resume() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn roast_mongo_cdc_large_transaction_is_atomic_across_a_mid_flush_crash() {
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
+    let db = unique_name("cdc_atomic");
+    let m = MongoTest::connect(mongo_rs_port(), &db);
+    m.create_empty_collection("t");
+    let rig = cdc(&db, "t").cdc("rollover: 5");
+    rig.run_ok();
+    let ops: Vec<(i64, &str, &str)> = (1..=12).map(|id| (id, "v", "x")).collect();
+    m.txn_updates("t", &ops);
+
+    let crashed = rig.run_with_env("RIVET_TEST_PANIC_AT", "cdc_after_checkpoint_before_ack");
+    assert!(
+        !crashed.status.success(),
+        "the injected crash must fail run 1"
+    );
+    rig.run_ok();
+    let got: std::collections::BTreeSet<String> = walkdir_parquet_ids(&rig.out_dir(), "");
+    assert_eq!(
+        got,
+        (1..=12).map(|id| id.to_string()).collect(),
+        "the 12-document transaction must survive the mid-flush crash whole"
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_orders_the_changes_of_one_transaction() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_soak");

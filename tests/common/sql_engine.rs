@@ -276,11 +276,7 @@ impl SqlEngine {
 
     /// Whether the engine's catalog holds unquoted names in upper case (Oracle).
     pub fn folds_upper(self) -> bool {
-        #[cfg(feature = "oracle")]
-        if let SqlEngine::Oracle = self {
-            return true;
-        }
-        false
+        self.source_type() == SourceType::Oracle
     }
 
     /// The batch stand's source URL.
@@ -572,6 +568,18 @@ impl SqlEngine {
         ));
     }
 
+    /// Give `table` the name `to` in the same schema, any characters allowed.
+    pub fn rename(self, table: &str, to: &str) {
+        let (from, quoted) = (self.quoted(table), self.quoted(to));
+        self.exec(&match self {
+            SqlEngine::Pg => format!("ALTER TABLE {from} RENAME TO {quoted}"),
+            SqlEngine::Mysql => format!("RENAME TABLE {from} TO {quoted}"),
+            SqlEngine::Mssql => format!("EXEC sp_rename '{from}', '{to}'"),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => format!("ALTER TABLE {from} RENAME TO {quoted}"),
+        });
+    }
+
     /// Drop `table` under the guard that made it.
     pub fn drop_table(self, table: &str) {
         self.exec(&format!("DROP TABLE {table}"));
@@ -587,6 +595,17 @@ impl SqlEngine {
         self.drop_table(table);
         self.range_table_again(table);
         copy(table, &kept);
+    }
+
+    /// Do `act` while `table`, made by [`SqlEngine::range_table`], lacks its rows past the id `last`, then put them back as they were.
+    pub fn without_the_rows_past<T>(self, table: &str, last: i64, act: impl FnOnce() -> T) -> T {
+        let (kept, _guard) = self.range_table("kept");
+        let past = format!("FROM {table} WHERE {} > {last}", self.col("id"));
+        self.exec(&add_rows_sql(&kept, &format!("SELECT * {past}")));
+        self.exec(&format!("DELETE {past}"));
+        let done = act();
+        self.exec(&add_rows_sql(table, &format!("SELECT * FROM {kept}")));
+        done
     }
 
     /// Whether the catalog numbers a table anew when it is created again, where a login may read the number (not MySQL).
@@ -881,9 +900,11 @@ impl Reader {
                 .engine
                 .exec(&format!("{verb} SELECT ON dbo.{t} {prep} {n}")),
             #[cfg(feature = "oracle")]
-            SqlEngine::Oracle => panic!(
-                "{verb} SELECT {prep} {n} on {t}: the Oracle reader is the stand's own user (takeaway_select_revoked is a gap on Oracle)"
-            ),
+            SqlEngine::Oracle => {
+                assert!(self.held.is_some(), "the stand's own user owns its tables");
+                self.engine
+                    .exec(&format!("{verb} SELECT ON {t} {prep} {n}"));
+            }
         }
     }
 

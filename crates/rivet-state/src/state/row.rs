@@ -3,6 +3,7 @@
 use crate::config::dial::postgres::Pg as _;
 use crate::error::Result;
 use crate::error::codes;
+use crate::scalar::to_usize;
 use crate::state::write_turn;
 use anyhow::OrCode as _;
 
@@ -272,9 +273,10 @@ impl StateStore {
             }
             StateConn::Postgres(client) => {
                 let mut c = client.borrow_mut();
-                #[expect(clippy::as_conversions)]
-                Ok(c.execute(&pg_sql(sql), &pg_params(params))
-                    .pg_as(&codes::STATE_BACKEND_FAILED)? as usize)
+                let rows = c
+                    .execute(&pg_sql(sql), &pg_params(params))
+                    .pg_as(&codes::STATE_BACKEND_FAILED)?;
+                Ok(to_usize(rows))
             }
         }
     }

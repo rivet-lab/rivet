@@ -867,8 +867,16 @@ mod tests {
     fn a_lease_not_renewed_within_its_ttl_is_not_held() {
         let s = shared(30);
         let now = Instant::now();
-        let fresh = s.keep("p.d.a", "h:1:1", now - Duration::from_secs(29));
-        let stale = s.keep("p.d.b", "h:1:2", now - Duration::from_secs(30));
+        let fresh = s.keep(
+            "p.d.a",
+            "h:1:1",
+            now.checked_sub(Duration::from_secs(29)).unwrap(),
+        );
+        let stale = s.keep(
+            "p.d.b",
+            "h:1:2",
+            now.checked_sub(Duration::from_secs(30)).unwrap(),
+        );
         assert!(s.holds(fresh));
         assert!(!s.holds(stale));
     }
@@ -883,7 +891,7 @@ mod tests {
             lost,
         };
         let ttl = Duration::from_secs(30);
-        assert!(kept(false).fresh(ttl - Duration::from_nanos(1), 30));
+        assert!(kept(false).fresh(ttl.checked_sub(Duration::from_nanos(1)).unwrap(), 30));
         assert!(!kept(false).fresh(ttl, 30), "exactly one TTL old");
         assert!(!kept(true).fresh(Duration::ZERO, 30), "a lost row");
     }
@@ -937,7 +945,7 @@ mod tests {
     #[test]
     fn one_renewal_settles_every_kept_row() {
         let s = shared(30);
-        let granted = Instant::now() - Duration::from_secs(20);
+        let granted = Instant::now().checked_sub(Duration::from_secs(20)).unwrap();
         let a = s.keep("p.d.a", "h:1:1", granted);
         let b = s.keep("p.d.b", "h:1:2", granted);
         let c = s.keep("p.d.c", "h:1:3", granted);
@@ -1236,7 +1244,7 @@ mod lock_wait_tests {
         let every = Duration::from_secs(60);
         assert!(note_due(None, every));
         assert!(!note_due(Some(Instant::now()), every));
-        let long_ago = Instant::now() - Duration::from_secs(61);
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(61)).unwrap();
         assert!(note_due(Some(long_ago), every));
     }
 }

@@ -4,6 +4,7 @@ use crate::destination::gcs::GcsStore;
 use crate::error::codes;
 use crate::load;
 use crate::load::plan::{Granularity, PartitionKey, TablePartition};
+use crate::scalar::to_u64;
 use crate::types::target::{TemporalKind, ValueRange};
 use anyhow::{Context, OrCode as _, Result};
 use chrono::{DateTime, Datelike};
@@ -166,8 +167,7 @@ pub fn read_footer(store: &GcsStore, key: &str) -> Result<ParquetMetaData> {
 /// [`read_footer`] with the size of its first read given.
 fn read_footer_guessing(store: &GcsStore, key: &str, guess: u64) -> Result<ParquetMetaData> {
     let size = store.stat_size(key)?;
-    #[expect(clippy::as_conversions)]
-    let tail_len = FOOTER_SIZE as u64;
+    let tail_len = to_u64(FOOTER_SIZE);
     if size < tail_len {
         crate::rivet_bail!(
             crate::error::codes::LOAD_STAGING_OBJECT_UNSAFE,
@@ -182,10 +182,11 @@ fn read_footer_guessing(store: &GcsStore, key: &str, guess: u64) -> Result<Parqu
             "the Parquet footer tail is not 8 bytes",
         )
     })?;
-    #[expect(clippy::as_conversions)]
-    let len = FooterTail::try_new(tail)
-        .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?
-        .metadata_length() as u64;
+    let len = to_u64(
+        FooterTail::try_new(tail)
+            .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?
+            .metadata_length(),
+    );
     if size < tail_len + len {
         crate::rivet_bail!(
             crate::error::codes::LOAD_STAGING_OBJECT_UNSAFE,

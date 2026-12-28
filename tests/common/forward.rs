@@ -29,6 +29,7 @@ pub struct TcpForward {
     stop: Arc<AtomicBool>,
     accepted: Arc<AtomicUsize>,
     sent: Arc<Mutex<Vec<u8>>>,
+    most: Arc<AtomicUsize>,
     answers: Arc<Answers>,
     reworded: Arc<Mutex<Vec<Reworded>>>,
 }
@@ -36,18 +37,55 @@ pub struct TcpForward {
 /// The bytes of a client's statement and those of the same length the server gets in their place.
 type Reworded = (Vec<u8>, Vec<u8>);
 
-/// The bytes of the client seen so far, and the statements changed on their way.
-type Tap = (Arc<Mutex<Vec<u8>>>, Arc<Mutex<Vec<Reworded>>>);
-
 /// How much of the upstream's answers a connection gets before the forwarder keeps the rest back.
 struct Answers {
     pass: AtomicUsize,
     held: AtomicBool,
     /// The bytes after which the connection is closed.
     budget: AtomicUsize,
+    /// The bytes still let through over all connections.
+    left: AtomicUsize,
+}
+
+/// What a relay of requests records of them, how many bytes it carries in all, and the statements it changes.
+#[derive(Clone)]
+struct Tap {
+    sent: Arc<Mutex<Vec<u8>>>,
+    most: Arc<AtomicUsize>,
+    reworded: Arc<Mutex<Vec<Reworded>>>,
+}
+
+impl Tap {
+    /// Put the changed statements into `bytes`, record them, and answer how many of them go upstream.
+    fn take(&self, bytes: &mut [u8]) -> usize {
+        for (said, instead) in self
+            .reworded
+            .lock()
+            .expect("the reworded statements")
+            .iter()
+        {
+            if let Some(at) = bytes.windows(said.len()).position(|w| w == said) {
+                bytes[at..at + said.len()].copy_from_slice(instead);
+            }
+        }
+        let mut sent = self.sent.lock().expect("sent bytes");
+        let most = self.most.load(SeqCst);
+        let pass = bytes.len().min(most - sent.len().min(most));
+        sent.extend_from_slice(&bytes[..pass]);
+        pass
+    }
 }
 
 impl Answers {
+    /// How many of `n` more bytes a connection that has `carried` bytes is given; they are taken off what is left.
+    fn grant(&self, carried: usize, n: usize) -> usize {
+        let budget = self.budget.load(SeqCst);
+        let pass = n.min(budget - carried.min(budget));
+        let spend = |left: usize| (left != usize::MAX).then(|| left - pass.min(left));
+        let left = self.left.try_update(SeqCst, SeqCst, spend);
+        pass.min(left.unwrap_or(usize::MAX))
+    }
+
     /// Return once a connection that has `carried` bytes may be given them.
     fn wait_for(&self, carried: usize) {
         while carried > self.pass.load(SeqCst) {
@@ -94,15 +132,20 @@ impl TcpForward {
         let accepted = Arc::new(AtomicUsize::new(0));
         let counted = accepted.clone();
         let sent = Arc::new(Mutex::new(Vec::new()));
-        let sink = sent.clone();
+        let most = Arc::new(AtomicUsize::new(usize::MAX));
+        let reworded = Arc::new(Mutex::new(Vec::new()));
+        let tap = Tap {
+            sent: sent.clone(),
+            most: most.clone(),
+            reworded: reworded.clone(),
+        };
         let answers = Arc::new(Answers {
             pass: AtomicUsize::new(usize::MAX),
             held: AtomicBool::new(false),
             budget: AtomicUsize::new(usize::MAX),
+            left: AtomicUsize::new(usize::MAX),
         });
         let gate = answers.clone();
-        let reworded = Arc::new(Mutex::new(Vec::new()));
-        let words = reworded.clone();
         std::thread::spawn(move || {
             for client in listener.incoming().flatten() {
                 if stopped.load(SeqCst) {
@@ -115,7 +158,7 @@ impl TcpForward {
                 relay(
                     client.try_clone().expect("clone"),
                     server.try_clone().expect("clone"),
-                    Some((sink.clone(), words.clone())),
+                    Some(tap.clone()),
                     None,
                 );
                 relay(server, client, None, Some(gate.clone()));
@@ -126,9 +169,36 @@ impl TcpForward {
             stop,
             accepted,
             sent,
+            most,
             answers,
             reworded,
         }
+    }
+
+    /// Bring `most` more bytes back from the upstream over all connections, until [`TcpForward::heal`]: the reply that carries the last of them is cut there.
+    pub fn cut_replies_after(&self, most: usize) {
+        self.answers.left.store(most, SeqCst);
+    }
+
+    /// Take `most` bytes upstream over all connections, until [`TcpForward::heal`]: the request that carries the last of them is cut there.
+    pub fn cut_requests_after(&self, most: usize) {
+        self.most.store(most, SeqCst);
+    }
+
+    /// The bytes of replies still let through under [`TcpForward::cut_replies_after`].
+    pub fn replies_left(&self) -> usize {
+        self.answers.left.load(SeqCst)
+    }
+
+    /// The bytes sent upstream so far.
+    pub fn sent_bytes(&self) -> usize {
+        self.sent.lock().expect("sent bytes").len()
+    }
+
+    /// Relay without a limit over all connections again.
+    pub fn heal(&self) {
+        self.cut_requests_after(usize::MAX);
+        self.cut_replies_after(usize::MAX);
     }
 
     /// Keep back what the upstream answers on a connection past its first `bytes`, until [`TcpForward::let_answers_through`].
@@ -189,34 +259,23 @@ impl Drop for TcpForward {
     }
 }
 
-/// Copy `from` into `to` on its own thread as `gate` lets it, recording what it carries into `tap` as the statements beside it are reworded, then close both directions; past the gate's budget the rest is dropped and the connection closed.
+/// Copy `from` into `to` on its own thread as `gate` lets it, recording what it carries into `tap`, then close both directions; past the gate's budget the rest is dropped and the connection closed.
 fn relay(mut from: TcpStream, mut to: TcpStream, tap: Option<Tap>, gate: Option<Arc<Answers>>) {
     std::thread::spawn(move || {
         let mut buf = [0u8; 16384];
         let mut carried = 0;
         while let Ok(n) = std::io::Read::read(&mut from, &mut buf) {
-            let left = gate.as_ref().map_or(usize::MAX, |g| g.budget.load(SeqCst));
-            let room = left - carried.min(left);
-            if n > room {
-                let _ = std::io::Write::write_all(&mut to, &buf[..room]);
-                break;
-            }
-            carried += n;
-            if let Some((_, words)) = &tap {
-                for (said, instead) in words.lock().expect("the reworded statements").iter() {
-                    if let Some(at) = buf[..n].windows(said.len()).position(|w| w == said) {
-                        buf[at..at + said.len()].copy_from_slice(instead);
-                    }
-                }
-            }
+            let mut pass = n;
             if let Some(gate) = &gate {
+                pass = gate.grant(carried, n);
+                carried += pass;
                 gate.wait_for(carried);
             }
-            if n == 0 || std::io::Write::write_all(&mut to, &buf[..n]).is_err() {
-                break;
+            if let Some(tap) = &tap {
+                pass = tap.take(&mut buf[..n]);
             }
-            if let Some((tap, _)) = &tap {
-                tap.lock().expect("sent bytes").extend_from_slice(&buf[..n]);
+            if n == 0 || std::io::Write::write_all(&mut to, &buf[..pass]).is_err() || pass < n {
+                break;
             }
         }
         let _ = to.shutdown(Shutdown::Both);

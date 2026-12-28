@@ -32,12 +32,32 @@ const KEYSET: Shape = (
     ],
 );
 
+const RANGE_PARALLEL: Shape = (
+    "chunked",
+    &[
+        "chunk_column: id",
+        "chunk_size: 5",
+        "chunk_checkpoint: true",
+        "parallel: 2",
+    ],
+);
+const KEYSET_PARALLEL: Shape = (
+    "chunked",
+    &[
+        "chunk_by_key: id",
+        "chunk_size: 4",
+        "chunk_checkpoint: true",
+        "parallel: 2",
+    ],
+);
+
 /// A lease no cell outlives: a takeover inside it is the dead owner's, not the clock's.
 const LONG_LEASE: [(&str, &str); 1] = [("RIVET_STATE_LEASE_TTL_S", "600")];
 
 /// A fresh seeded table exported as `shape`, and its drop guard.
 fn rig_of(engine: SqlEngine, tag: &str, shape: Shape) -> (Rig, Box<dyn std::any::Any>) {
     let (table, guard) = seeded(engine, tag);
+    engine.refresh_row_estimate(&table);
     (engine.staged(engine.rig(&table), shape.0, shape.1), guard)
 }
 
@@ -59,17 +79,25 @@ fn killed(engine: SqlEngine, shape: Shape, at: Parked) {
     stop_and_deliver(&rig, at, Stop::Kill);
 }
 
+/// A rig over a fresh table named after the tag, and its drop guard.
+type Fresh<'a> = &'a dyn Fn(&str) -> (Rig, Box<dyn std::any::Any>);
+
 /// SIGTERM and SIGINT each leave no worse a state than the SIGKILL of the same point.
-fn graceful(engine: SqlEngine, shape: Shape, at: Parked) {
-    let (reference, _guard) = rig_of(engine, "stop_ref", shape);
+fn graceful_over(rig_of: Fresh<'_>, at: Parked) {
+    let (reference, _guard) = rig_of("stop_ref");
     let by_kill = stop_and_deliver(&reference, at, Stop::Kill);
     for how in [Stop::Term, Stop::Int] {
-        let (rig, _guard) = rig_of(engine, "stop_soft", shape);
+        let (rig, _guard) = rig_of("stop_soft");
         let stopped = stop_and_deliver(&rig, at, how);
         if let Some(why) = graceful_is_worse(&stopped, &by_kill) {
             panic!("{how:?} at {at:?} {why}\n{stopped:?}\n--- SIGKILL:\n{by_kill:?}");
         }
     }
+}
+
+/// [`graceful_over`] an export of `shape`.
+fn graceful(engine: SqlEngine, shape: Shape, at: Parked) {
+    graceful_over(&|tag| rig_of(engine, tag, shape), at);
 }
 
 /// [`killed`] for a MongoDB full export.
@@ -78,17 +106,56 @@ fn killed_mongo() {
     stop_and_deliver(&rig, Parked::FirstPartStaged, Stop::Kill);
 }
 
+/// [`mongo_rig`] with its guard boxed.
+fn mongo_rig_boxed(tag: &str) -> (Rig, Box<dyn std::any::Any>) {
+    let (rig, guard) = mongo_rig(tag);
+    (rig, Box::new(guard))
+}
+
+/// SIGKILL, SIGTERM and SIGINT of a run whose PostgreSQL snapshot is open and nothing read: no stop is a success, none leaves a worse state than the SIGKILL, and the next plain run delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_stopped_with_its_snapshot_open_is_taken_over_by_the_next_run() {
+    let _stand = needs::<Postgres>();
+    graceful(SqlEngine::Pg, FULL, Parked::SnapshotOpen);
+}
+
 /// [`graceful`] for a MongoDB full export.
 fn graceful_mongo() {
-    let (reference, _guard) = mongo_rig("stop_ref");
-    let by_kill = stop_and_deliver(&reference, Parked::FirstPartStaged, Stop::Kill);
-    for how in [Stop::Term, Stop::Int] {
-        let (rig, _guard) = mongo_rig("stop_soft");
-        let stopped = stop_and_deliver(&rig, Parked::FirstPartStaged, how);
-        if let Some(why) = graceful_is_worse(&stopped, &by_kill) {
-            panic!("{how:?} {why}\n{stopped:?}\n--- SIGKILL:\n{by_kill:?}");
-        }
+    graceful_over(&mongo_rig_boxed, Parked::FirstPartStaged);
+}
+
+/// A killed checkpointed run whose config directory, with the SQLite state and the destination in it, is copied to another one: the run there delivers the source or refuses by code.
+fn copied_elsewhere(rig: Rig, at: Parked) {
+    let rig = rig.on_state(String::new());
+    let home = rig
+        .config_path()
+        .parent()
+        .expect("a config directory")
+        .to_path_buf();
+    let out = rig.out_dir();
+    let out = out
+        .strip_prefix(&home)
+        .expect("fixture: the destination is beside the config");
+    rig.stopped(at, Stop::Kill, &[], &[]);
+    let elsewhere = tempfile::tempdir().expect("another directory");
+    for file in files_under(&home) {
+        let to = elsewhere.path().join(file.strip_prefix(&home).unwrap());
+        std::fs::create_dir_all(to.parent().unwrap()).expect("a copied directory");
+        std::fs::copy(&file, &to).expect("copy");
     }
+    let moved = rig
+        .config_dir(elsewhere.path().to_path_buf())
+        .dest_path(elsewhere.path().join(out));
+    assert_eq!(
+        moved.state_count(
+            "SELECT COUNT(*) FROM run_status WHERE export_name = '{export}' AND status = 'running'"
+        ),
+        1,
+        "fixture: the copied state holds the killed run"
+    );
+    let how = moved.delivers_or_refuses(&["run"], &[]);
+    eprintln!("sabotage: the run over the copied state: {how:?}");
 }
 
 /// The run lease of a killed range run, rewritten to the holder `holder_sql` yields and kept for a few seconds: the run is refused twice, and waiting it out delivers.
@@ -126,7 +193,11 @@ fn a_lease_nobody_can_see_dead(engine: SqlEngine, holder_sql: &str) {
                     kept.elapsed().as_secs() < KEPT_S,
                     "fixture: the lease expired before the refusal was read twice"
                 );
-                std::thread::sleep(std::time::Duration::from_secs(KEPT_S + 1) - kept.elapsed());
+                std::thread::sleep(
+                    std::time::Duration::from_secs(KEPT_S + 1)
+                        .checked_sub(kept.elapsed())
+                        .unwrap(),
+                );
             },
         )],
     );
@@ -253,6 +324,38 @@ fn a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers
     let _state = needs_source::<PostgresState>(kind);
     let engine = sql(kind);
     owner_pid_reused(engine);
+}
+
+/// The sabotage row `stop_parallel_runner` on the source `kind`.
+fn a_stop_of_a_parallel_run_is_taken_over_and_no_worse_than_a_kill(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            graceful(engine, RANGE_PARALLEL, Parked::BothWorkersStaged);
+            graceful(engine, KEYSET_PARALLEL, Parked::BothWorkersStaged);
+        }
+        LiveSource::Mongo => graceful_over(
+            &|tag| {
+                let (rig, guard) = mongo_rig_boxed(tag);
+                let rig = rig.mongo("page_size: 5").export_line("parallel: 2");
+                (rig, guard)
+            },
+            Parked::BothWorkersStaged,
+        ),
+    }
+}
+
+/// The sabotage row `dead_owner_state_copied_elsewhere` on the source `kind`.
+fn a_killed_run_whose_state_is_copied_elsewhere_delivers_there_or_refuses(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (rig, _guard) = rig_of(engine, "stop_copied", RANGE);
+            copied_elsewhere(rig, Parked::APartCommitted);
+        }
+        LiveSource::Mongo => {
+            let (rig, _guard) = mongo_rig_boxed("stop_copied");
+            copied_elsewhere(rig, Parked::FirstPartStaged);
+        }
+    }
 }
 
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
@@ -711,6 +814,78 @@ fn a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers
     a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers(
         SourceType::Oracle,
     )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stop_of_a_parallel_run_is_taken_over_and_no_worse_than_a_kill_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stop_of_a_parallel_run_is_taken_over_and_no_worse_than_a_kill(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stop_of_a_parallel_run_is_taken_over_and_no_worse_than_a_kill_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stop_of_a_parallel_run_is_taken_over_and_no_worse_than_a_kill(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stop_of_a_parallel_run_is_taken_over_and_no_worse_than_a_kill_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stop_of_a_parallel_run_is_taken_over_and_no_worse_than_a_kill(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stop_of_a_parallel_run_is_taken_over_and_no_worse_than_a_kill_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stop_of_a_parallel_run_is_taken_over_and_no_worse_than_a_kill(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stop_of_a_parallel_run_is_taken_over_and_no_worse_than_a_kill_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stop_of_a_parallel_run_is_taken_over_and_no_worse_than_a_kill(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_killed_run_whose_state_is_copied_elsewhere_delivers_there_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_killed_run_whose_state_is_copied_elsewhere_delivers_there_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_killed_run_whose_state_is_copied_elsewhere_delivers_there_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_killed_run_whose_state_is_copied_elsewhere_delivers_there_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_killed_run_whose_state_is_copied_elsewhere_delivers_there_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_killed_run_whose_state_is_copied_elsewhere_delivers_there_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_killed_run_whose_state_is_copied_elsewhere_delivers_there_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_killed_run_whose_state_is_copied_elsewhere_delivers_there_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_killed_run_whose_state_is_copied_elsewhere_delivers_there_or_refuses_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_killed_run_whose_state_is_copied_elsewhere_delivers_there_or_refuses(SourceType::Mongo)
 }
 
 // @generated end

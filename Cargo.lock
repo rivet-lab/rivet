@@ -4181,6 +4181,7 @@ dependencies = [
  "libc",
  "log",
  "mach2",
+ "num-traits",
  "opendal",
  "percent-encoding",
  "proptest",

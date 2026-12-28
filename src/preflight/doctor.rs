@@ -159,6 +159,33 @@ fn run_plan_checks(
     refusal
 }
 
+/// Load the config; one that does not load ends the command.
+fn config_check(config_path: &str, json: bool, checks: &mut Vec<DoctorCheck>) -> Result<Config> {
+    match Config::load(config_path) {
+        Ok(c) => {
+            emit_named(checks, json, "Config parsed successfully", true, None);
+            Ok(c)
+        }
+        Err(e) => {
+            emit_named(
+                checks,
+                json,
+                "Config error",
+                false,
+                Some(trim_probe_error(&e)),
+            );
+            if json {
+                print_doctor_json(config_path, false, checks);
+            }
+            Err(crate::error::recoded(
+                &e,
+                crate::error::codes::CLI_PREFLIGHT_FAILED,
+                "doctor: config check failed (see output above)",
+            ))
+        }
+    }
+}
+
 pub fn doctor(config_path: &str, json: bool, run_plan: RunPlanProbe<'_>) -> Result<()> {
     if !json {
         println!("rivet doctor: verifying auth for config '{}'", config_path);
@@ -166,29 +193,7 @@ pub fn doctor(config_path: &str, json: bool, run_plan: RunPlanProbe<'_>) -> Resu
     }
     let mut checks: Vec<DoctorCheck> = Vec::new();
 
-    let config = match Config::load(config_path) {
-        Ok(c) => {
-            emit_named(&mut checks, json, "Config parsed successfully", true, None);
-            c
-        }
-        Err(e) => {
-            emit_named(
-                &mut checks,
-                json,
-                "Config error",
-                false,
-                Some(trim_probe_error(&e)),
-            );
-            if json {
-                print_doctor_json(config_path, false, &checks);
-            }
-            return Err(crate::error::recoded(
-                &e,
-                crate::error::codes::CLI_PREFLIGHT_FAILED,
-                "doctor: config check failed (see output above)",
-            ));
-        }
-    };
+    let config = config_check(config_path, json, &mut checks)?;
 
     let mut all_ok = true;
     let mut source_ok = false;
@@ -234,32 +239,10 @@ pub fn doctor(config_path: &str, json: bool, run_plan: RunPlanProbe<'_>) -> Resu
         }
     }
 
-    let mut cursor_refusal: Option<anyhow::Error> = None;
+    let mut cursor_refusal = None;
     if source_ok && seeded!("doctor-skips-cursor-admission", false, true) {
-        let declared = crate::config::declared_exports(&config, None)?;
-        for a in admit_exports(crate::engines::of, &config, &declared, config_dir) {
-            let (ok, detail) = match &a.verdict {
-                Ok(crate::plan::cursor_admission::Admission::Admitted) => (true, None),
-                Ok(crate::plan::cursor_admission::Admission::Unverified(w)) => {
-                    (true, Some(w.clone()))
-                }
-                Err(e) => (false, Some(trim_probe_error(e))),
-            };
-            if let Err(e) = a.verdict {
-                all_ok = false;
-                cursor_refusal.get_or_insert(e);
-            }
-            emit_check(
-                &mut checks,
-                json,
-                DoctorCheck {
-                    name: format!("Incremental cursor {}.{}", a.export, a.column),
-                    ok,
-                    detail,
-                    hint: None,
-                },
-            );
-        }
+        cursor_refusal = cursor_checks(&config, config_dir, json, &mut checks)?;
+        all_ok &= cursor_refusal.is_none();
     }
 
     let run_refusal = source_ok
@@ -267,86 +250,7 @@ pub fn doctor(config_path: &str, json: bool, run_plan: RunPlanProbe<'_>) -> Resu
         .flatten();
     all_ok &= run_refusal.is_none();
 
-    let mut seen_destinations: Vec<String> = Vec::new();
-    let doctored = if seeded!("check-reads-declared-list-not-run-set", true, false) {
-        config.exports.clone()
-    } else {
-        crate::config::declared_exports(&config, None)?
-    };
-    for export in &doctored {
-        let dest_key = crate::preflight::destination_identity(&export.destination);
-        if seen_destinations.contains(&dest_key) {
-            continue;
-        }
-        seen_destinations.push(dest_key);
-
-        let label = match export.destination.destination_type {
-            DestinationType::Local => format!(
-                "Local({})",
-                export.destination.path.as_deref().unwrap_or(".")
-            ),
-            DestinationType::S3 => format!(
-                "S3({})",
-                export.destination.bucket.as_deref().unwrap_or("?")
-            ),
-            DestinationType::Gcs => format!(
-                "GCS({})",
-                export.destination.bucket.as_deref().unwrap_or("?")
-            ),
-            DestinationType::Azure => format!(
-                "Azure({})",
-                export.destination.bucket.as_deref().unwrap_or("?")
-            ),
-            DestinationType::Stdout => {
-                emit_check(
-                    &mut checks,
-                    json,
-                    DoctorCheck {
-                        name: "Destination Stdout (streaming; no preflight needed)".into(),
-                        ok: true,
-                        detail: None,
-                        hint: None,
-                    },
-                );
-                continue;
-            }
-        };
-
-        let expanded_dest = crate::plan::build::expand_destination_templates(
-            export.destination.clone(),
-            &export.name,
-        );
-        match check_destination_auth(&expanded_dest) {
-            Ok(()) => {
-                emit_check(
-                    &mut checks,
-                    json,
-                    DoctorCheck {
-                        name: format!("Destination {}", label),
-                        ok: true,
-                        detail: None,
-                        hint: None,
-                    },
-                );
-            }
-            Err(e) => {
-                all_ok = false;
-                keep_first_transient(&mut transient, &e);
-                let category = categorize_dest_error(&e, &expanded_dest);
-                let hint = destination_error_hint(category, &expanded_dest).map(|h| h.to_string());
-                emit_check(
-                    &mut checks,
-                    json,
-                    DoctorCheck {
-                        name: format!("Destination {} -- {}", label, category),
-                        ok: false,
-                        detail: Some(trim_probe_error(&e)),
-                        hint,
-                    },
-                );
-            }
-        }
-    }
+    all_ok &= destination_checks(&config, json, &mut checks, &mut transient)?;
 
     let (cdc_checks, cdc_probe) = cdc_health::collect(&config, config_dir);
     if let Some((detail, class)) = cdc_probe
@@ -381,6 +285,129 @@ pub fn doctor(config_path: &str, json: bool, run_plan: RunPlanProbe<'_>) -> Resu
     } else {
         Err(doctor_failure_error(transient))
     }
+}
+
+/// Check the cursor of every incremental export; the first refusal when one is refused.
+fn cursor_checks(
+    config: &Config,
+    config_dir: &std::path::Path,
+    json: bool,
+    checks: &mut Vec<DoctorCheck>,
+) -> Result<Option<anyhow::Error>> {
+    let mut cursor_refusal: Option<anyhow::Error> = None;
+    let declared = crate::config::declared_exports(config, None)?;
+    for a in admit_exports(crate::engines::of, config, &declared, config_dir) {
+        let (ok, detail) = match &a.verdict {
+            Ok(crate::plan::cursor_admission::Admission::Admitted) => (true, None),
+            Ok(crate::plan::cursor_admission::Admission::Unverified(w)) => (true, Some(w.clone())),
+            Err(e) => (false, Some(trim_probe_error(e))),
+        };
+        if let Err(e) = a.verdict {
+            cursor_refusal.get_or_insert(e);
+        }
+        emit_check(
+            checks,
+            json,
+            DoctorCheck {
+                name: format!("Incremental cursor {}.{}", a.export, a.column),
+                ok,
+                detail,
+                hint: None,
+            },
+        );
+    }
+    Ok(cursor_refusal)
+}
+
+/// Check each destination of the exports once; false when one is refused.
+fn destination_checks(
+    config: &Config,
+    json: bool,
+    checks: &mut Vec<DoctorCheck>,
+    transient: &mut Option<Transient>,
+) -> Result<bool> {
+    let mut all_ok = true;
+    let mut seen_destinations: Vec<String> = Vec::new();
+    let doctored = if seeded!("check-reads-declared-list-not-run-set", true, false) {
+        config.exports.clone()
+    } else {
+        crate::config::declared_exports(config, None)?
+    };
+    for export in &doctored {
+        let dest_key = crate::preflight::destination_identity(&export.destination);
+        if seen_destinations.contains(&dest_key) {
+            continue;
+        }
+        seen_destinations.push(dest_key);
+
+        let label = match export.destination.destination_type {
+            DestinationType::Local => format!(
+                "Local({})",
+                export.destination.path.as_deref().unwrap_or(".")
+            ),
+            DestinationType::S3 => format!(
+                "S3({})",
+                export.destination.bucket.as_deref().unwrap_or("?")
+            ),
+            DestinationType::Gcs => format!(
+                "GCS({})",
+                export.destination.bucket.as_deref().unwrap_or("?")
+            ),
+            DestinationType::Azure => format!(
+                "Azure({})",
+                export.destination.bucket.as_deref().unwrap_or("?")
+            ),
+            DestinationType::Stdout => {
+                emit_check(
+                    checks,
+                    json,
+                    DoctorCheck {
+                        name: "Destination Stdout (streaming; no preflight needed)".into(),
+                        ok: true,
+                        detail: None,
+                        hint: None,
+                    },
+                );
+                continue;
+            }
+        };
+
+        let expanded_dest = crate::plan::build::expand_destination_templates(
+            export.destination.clone(),
+            &export.name,
+        );
+        match check_destination_auth(&expanded_dest) {
+            Ok(()) => {
+                emit_check(
+                    checks,
+                    json,
+                    DoctorCheck {
+                        name: format!("Destination {}", label),
+                        ok: true,
+                        detail: None,
+                        hint: None,
+                    },
+                );
+            }
+            Err(e) => {
+                all_ok = false;
+                keep_first_transient(transient, &e);
+                let category = categorize_dest_error(&e, &expanded_dest);
+                let hint = destination_error_hint(category, &expanded_dest).map(|h| h.to_string());
+                emit_check(
+                    checks,
+                    json,
+                    DoctorCheck {
+                        name: format!("Destination {} -- {}", label, category),
+                        ok: false,
+                        detail: Some(trim_probe_error(&e)),
+                        hint,
+                    },
+                );
+            }
+        }
+    }
+    Ok(all_ok)
 }
 
 /// The doctor's terminal error when a check failed: retryable only when a probe's typed verdict was transient.

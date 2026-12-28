@@ -91,6 +91,91 @@ pub(crate) fn run_chunked_sequential(
     Ok(())
 }
 
+/// The ranges to read: detected now, or as the plan artifact fixed them.
+fn ranges_to_read(
+    meta: &mut crate::pipeline::job::MetaConn<'_>,
+    plan: &ResolvedRunPlan,
+    state: &StateStore,
+    summary: &mut RunSummary,
+    chunk_source: chunked::ChunkSource,
+) -> Result<Vec<(i64, i64)>> {
+    match chunk_source {
+        chunked::ChunkSource::Detect => {
+            chunked::prepare_chunk_plan(meta.require()?, plan, Some(state), summary)
+        }
+        chunked::ChunkSource::Precomputed(ranges) => {
+            summary.chunks_precomputed = true;
+            if chunked::precomputed_ranges_need_the_drift_gate(&ranges) {
+                chunked::check_drift_only(meta.require()?, plan, Some(state), summary)?;
+            }
+            Ok(ranges)
+        }
+    }
+}
+
+/// The error of a run some of whose chunks failed.
+fn chunks_failed(export_name: &str, errs: &[String]) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::RUN_UNITS_FAILED,
+        format!(
+            "export '{}': {} chunks failed:\n{}",
+            export_name,
+            errs.len(),
+            errs.join("\n")
+        ),
+    )
+}
+
+/// What the workers of one parallel chunked read share.
+struct ChunkWorkers<'r> {
+    cp: &'r crate::plan::ChunkedPlan,
+    idle_sources: chunked::IdleSources,
+    fan: &'r crate::pipeline::fan_in::FanIn,
+    fingerprint: std::sync::OnceLock<String>,
+    destination: std::sync::Arc<Box<dyn crate::destination::Destination>>,
+    streamed_rows: std::sync::Arc<std::sync::atomic::AtomicI64>,
+    completed: AtomicUsize,
+    total_chunks: usize,
+    pb: crate::pipeline::progress::ChunkProgressHandle,
+}
+
+impl ChunkWorkers<'_> {
+    /// Read one chunk, put its parts at the destination and hand them to the fan-in.
+    fn read_one(&self, plan: &ResolvedRunPlan, spec: ChunkSpec, chunk_index: i64) -> Result<()> {
+        let mut thread_src = self.idle_sources.take(&plan.source)?;
+        let read = read_chunk(
+            &mut *thread_src,
+            plan,
+            self.cp,
+            spec,
+            (&self.pb, &self.streamed_rows),
+        )?;
+        self.idle_sources.give(thread_src);
+        let sealed = read.seal(
+            plan,
+            ChunkDest::Shared(&**self.destination),
+            Fingerprint::Shared(&self.fingerprint),
+        )?;
+        let rows = sealed.rows();
+        let mut debris = Vec::new();
+        let landed = sealed.settle(&mut debris);
+        for rec in debris {
+            self.fan.part(UnitId::Chunk(chunk_index), rec);
+        }
+        landed?.give_to_fan(self.fan, chunk_index);
+        let done = count_done(&self.completed);
+        self.pb.inc(self.streamed_rows.load(Ordering::Relaxed));
+        log::info!(
+            "export '{}': chunk {}/{} done ({} rows)",
+            plan.export_name,
+            done,
+            self.total_chunks,
+            rows
+        );
+        Ok(())
+    }
+}
+
 pub(in crate::pipeline) fn run_chunked_parallel(
     engines: crate::source::engine_interface::Engines,
     state: &StateStore,
@@ -102,18 +187,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
     summary.state_backed = true;
     let cp = crate::pipeline::chunked::chunked_plan(plan)?;
 
-    let chunks = match chunk_source {
-        chunked::ChunkSource::Detect => {
-            chunked::prepare_chunk_plan(meta.require()?, plan, Some(state), summary)?
-        }
-        chunked::ChunkSource::Precomputed(ranges) => {
-            summary.chunks_precomputed = true;
-            if chunked::precomputed_ranges_need_the_drift_gate(&ranges) {
-                chunked::check_drift_only(meta.require()?, plan, Some(state), summary)?;
-            }
-            ranges
-        }
-    };
+    let chunks = ranges_to_read(meta, plan, state, summary, chunk_source)?;
 
     let total_chunks = chunks.len();
     let parallel = cp.parallel.min(total_chunks);
@@ -124,18 +198,24 @@ pub(in crate::pipeline) fn run_chunked_parallel(
         parallel
     );
 
-    let completed = AtomicUsize::new(0);
-    let idle_sources = chunked::IdleSources::new(engines);
-    let streamed_rows = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
     let fan = crate::pipeline::fan_in::FanIn::default();
-    let shared_fingerprint: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let semaphore = resource::Semaphore::new(parallel);
     let pb = ChunkProgress::new(&plan.export_name, total_chunks);
-    let pb_handle = pb.handle();
 
     let governor = crate::pipeline::governor::GovernorHarness::arm(engines, plan, parallel);
 
-    let (shared_destination, _frame_ext) = crate::pipeline::frame::RunnerFrame::open_shared(plan)?;
+    let (destination, _ext) = crate::pipeline::frame::RunnerFrame::open_shared(plan)?;
+    let shared = ChunkWorkers {
+        cp,
+        idle_sources: chunked::IdleSources::new(engines),
+        fan: &fan,
+        fingerprint: std::sync::OnceLock::new(),
+        destination,
+        streamed_rows: std::sync::atomic::AtomicI64::new(0).into(),
+        completed: AtomicUsize::new(0),
+        total_chunks,
+        pb: pb.handle(),
+    };
 
     std::thread::scope(|s| {
         governor.spawn_into(
@@ -150,59 +230,20 @@ pub(in crate::pipeline) fn run_chunked_parallel(
             semaphore.acquire();
 
             let plan_for_worker = plan.clone();
-            let export_name = &plan.export_name;
-            let completed = &completed;
-            let idle_sources = &idle_sources;
-            let fan_r = &fan;
-            let shared_fingerprint = &shared_fingerprint;
+            let shared = &shared;
             let semaphore = &semaphore;
-            let pb_thread = pb_handle.clone();
-            let streamed_rows = std::sync::Arc::clone(&streamed_rows);
-            let start = *start;
-            let end = *end;
-            let shared_destination = std::sync::Arc::clone(&shared_destination);
-            let spec = ChunkSpec::new(&summary.run_id, (chunk_index, start, end), None);
+            let spec = ChunkSpec::new(&summary.run_id, (chunk_index, *start, *end), None);
 
             fan.spawn(s, format!("chunk {chunk_index}"), move || {
                 let _permit = crate::pipeline::governor::TaskPermit::adopt(semaphore);
                 crate::test_hook::maybe_error_at_index("chunk_export", chunk_index)?;
 
-                let mut thread_src = idle_sources.take(&plan_for_worker.source)?;
-                let read = read_chunk(
-                    &mut *thread_src,
-                    &plan_for_worker,
-                    cp,
-                    spec,
-                    (&pb_thread, &streamed_rows),
-                )?;
-                idle_sources.give(thread_src);
-                let sealed = read.seal(
-                    &plan_for_worker,
-                    ChunkDest::Shared(&**shared_destination),
-                    Fingerprint::Shared(shared_fingerprint),
-                )?;
-                let rows = sealed.rows();
-                let mut debris = Vec::new();
-                let landed = sealed.settle(&mut debris);
-                for rec in debris {
-                    fan_r.part(UnitId::Chunk(chunk_index), rec);
-                }
-                landed?.give_to_fan(fan_r, chunk_index);
-                let done = count_done(completed);
-                pb_thread.inc(streamed_rows.load(Ordering::Relaxed));
-                log::info!(
-                    "export '{}': chunk {}/{} done ({} rows)",
-                    export_name,
-                    done,
-                    total_chunks,
-                    rows
-                );
-                Ok(())
+                shared.read_one(&plan_for_worker, spec, chunk_index)
             });
         }
     });
 
-    if let Some(fp) = shared_fingerprint.into_inner() {
+    if let Some(fp) = shared.fingerprint.into_inner() {
         summary.schema_fingerprint = Some(fp);
     }
 
@@ -212,17 +253,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
         Some(state),
         Some(governor),
         crate::pipeline::commit::PartKind::of_unit,
-        |errs| {
-            crate::error::coded(
-                crate::error::codes::RUN_UNITS_FAILED,
-                format!(
-                    "export '{}': {} chunks failed:\n{}",
-                    plan.export_name,
-                    errs.len(),
-                    errs.join("\n")
-                ),
-            )
-        },
+        |errs| chunks_failed(&plan.export_name, errs),
     );
     pb.finish(summary.total_rows);
     drained?;

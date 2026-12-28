@@ -131,7 +131,7 @@ exports:
       throttle_ms: 6
 "#;
     let cfg = Config::from_yaml(yaml).unwrap();
-    let merged = cfg.tuning_of(&cfg.exports[0]).expect("merged");
+    let merged = cfg.source.tuning_of(&cfg.exports[0]).expect("merged");
     assert_eq!(merged.throttle_ms, Some(6));
     assert_eq!(merged.batch_size, Some(5000));
 }
@@ -600,16 +600,16 @@ exports:
     )
     .unwrap();
     let read = |i: usize| {
-        let t = cfg.tuning_of(&cfg.exports[i]).unwrap();
+        let t = cfg.source.tuning_of(&cfg.exports[i]).unwrap();
         (t.batch_size_memory_mb, t.statement_timeout_s, t.max_retries)
     };
     assert_eq!(read(0), (Some(16), Some(0), Some(1)));
     assert_eq!(read(1), (None, None, None));
     assert_eq!(
-        cfg.tuning_of(&cfg.exports[1]).unwrap().batch_size,
+        cfg.source.tuning_of(&cfg.exports[1]).unwrap().batch_size,
         Some(2000)
     );
-    let lines = cfg.older_settings();
+    let lines = older_settings(&cfg);
     let named: Vec<&str> = lines.iter().map(|l| l.split('`').nth(1).unwrap()).collect();
     assert_eq!(
         named,
@@ -669,7 +669,7 @@ fn an_older_batch_limit_sizes_the_batches_of_mongodb_alone() {
              {{name: a, table: s.t, format: csv, destination: {{type: local, path: ./a}}}}\n"
         ))
         .unwrap();
-        let read = cfg.tuning_of(&cfg.exports[0]).unwrap();
+        let read = cfg.source.tuning_of(&cfg.exports[0]).unwrap();
         assert_eq!(read.batch_size_memory_mb, budget, "{source}");
     }
 }

@@ -2,6 +2,7 @@ use crate::destination::azure;
 use crate::destination::cloud;
 use crate::destination::s3;
 use crate::error::codes;
+use crate::scalar::{to_u64, to_usize};
 use anyhow::OrCode as _;
 use opendal::Operator;
 use opendal::services::Gcs;
@@ -36,8 +37,7 @@ fn dir_boundary(path: &str) -> String {
 /// Append one streamed chunk; `Some(len)` once the body has grown past `cap` (stop reading).
 fn push_within(buf: &mut Vec<u8>, chunk: &[u8], cap: u64) -> Option<u64> {
     buf.extend_from_slice(chunk);
-    #[expect(clippy::as_conversions)]
-    (buf.len() as u64 > cap).then_some(buf.len() as u64)
+    Some(to_u64(buf.len())).filter(|len| *len > cap)
 }
 
 /// A blocking GCS handle for the delivery layer's one-off object ops.
@@ -152,8 +152,7 @@ impl GcsStore {
                         .into_bytes_stream(..)
                         .await
                         .or_code(&codes::DEST_REQUEST_FAILED)?;
-                    #[expect(clippy::as_conversions)]
-                    let mut buf = Vec::with_capacity(size as usize);
+                    let mut buf = Vec::with_capacity(to_usize(size));
                     while let Some(chunk) = chunks
                         .try_next()
                         .await

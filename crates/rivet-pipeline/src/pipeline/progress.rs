@@ -1,5 +1,6 @@
 //! **Layer: Observability**
 
+use crate::scalar::{to_f64, to_u64};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -34,11 +35,9 @@ impl ChunkProgress {
     pub(crate) fn new(export_name: &str, total_chunks: usize) -> Self {
         let capturing = ipc::capturing_events();
         let bar = if capturing {
-            #[expect(clippy::as_conversions)]
-            ProgressBar::with_draw_target(Some(total_chunks as u64), ProgressDrawTarget::hidden())
+            ProgressBar::with_draw_target(Some(to_u64(total_chunks)), ProgressDrawTarget::hidden())
         } else {
-            #[expect(clippy::as_conversions)]
-            let b = ProgressBar::new(total_chunks as u64);
+            let b = ProgressBar::new(to_u64(total_chunks));
             b.set_style(
                 ProgressStyle::with_template(
                     "  {prefix:.bold} [{bar:30.cyan/blue}] {pos}/{len} chunks | {msg} | {elapsed_precise} | ETA {eta}",
@@ -61,10 +60,9 @@ impl ChunkProgress {
         });
 
         if capturing {
-            #[expect(clippy::as_conversions)]
             ipc::emit_event(&ChildEvent::ProgressInit {
                 export_name: export_name.to_string(),
-                total_chunks: total_chunks as u64,
+                total_chunks: to_u64(total_chunks),
             });
         }
 
@@ -119,8 +117,7 @@ impl ChunkProgressHandle {
     pub(crate) fn set_rows(&self, total_rows_so_far: i64) {
         let elapsed = self.inner.started_at.elapsed().as_secs_f64();
         let msg = if elapsed >= 0.5 && total_rows_so_far > 0 {
-            #[expect(clippy::as_conversions)]
-            let rps = total_rows_so_far as f64 / elapsed;
+            let rps = to_f64(total_rows_so_far) / elapsed;
             format!("{}  {}", fmt_rows(total_rows_so_far), fmt_rate(rps))
         } else {
             fmt_rows(total_rows_so_far)
@@ -137,11 +134,10 @@ impl ChunkProgressHandle {
 }
 
 fn fmt_rows(rows: i64) -> String {
-    #[expect(clippy::as_conversions)]
     if rows >= 1_000_000 {
-        format!("{:.1}M rows", rows as f64 / 1_000_000.0)
+        format!("{:.1}M rows", to_f64(rows) / 1_000_000.0)
     } else if rows >= 1_000 {
-        format!("{:.0}K rows", rows as f64 / 1_000.0)
+        format!("{:.0}K rows", to_f64(rows) / 1_000.0)
     } else {
         format!("{rows} rows")
     }

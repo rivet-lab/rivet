@@ -146,6 +146,22 @@ scenarios:
     mssql: { test: repair_settles_a_failed_run_reconcile_mssql }
     oracle: { test: repair_settles_a_failed_run_reconcile_oracle }
 
+  - id: reconcile_mismatch_exits_3_and_repair_adds_a_part
+    what: "`rivet reconcile` of a chunk whose source rows went away exits 3 and names the mismatch; `repair --execute` then writes a new part and leaves every delivered part byte for byte; MongoDB has no range chunks to reconcile"
+    needs: [range_split]
+    postgres: { test: a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part_postgres }
+    mysql: { test: a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part_mysql }
+    mssql: { test: a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part_mssql }
+    oracle: { test: a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part_oracle }
+
+  - id: resume_with_nothing_in_progress_code
+    what: "`--resume` of a checkpointed range-chunked export with no run in progress is refused (`RIVET_CLI_OPTION_UNSUPPORTED`, exit 1) and names the plain run, which delivers every row; MongoDB has no range chunks"
+    needs: [range_split]
+    postgres: { test: resume_with_nothing_in_progress_is_refused_postgres }
+    mysql: { test: resume_with_nothing_in_progress_is_refused_mysql }
+    mssql: { test: resume_with_nothing_in_progress_is_refused_mssql }
+    oracle: { test: resume_with_nothing_in_progress_is_refused_oracle }
+
   - id: repair_owed_until_listed
     what: "a `repair --execute` that cannot update `manifest.json` leaves its chunk owed: `reconcile` still flags it and the repair run again lists what the source holds; MongoDB has no range chunks to repair"
     code: [RIVET_DEST_CONTROL_ARTIFACT_INVALID]

@@ -42,13 +42,12 @@ fn probe(gaps: &mut Vec<String>, label: &str, check: impl FnOnce()) {
 
 /// Panic with the count of failed probes on the first line and each failure under it.
 fn no_gaps(gaps: Vec<String>, probes: usize, what: &str) {
-    if !gaps.is_empty() {
-        panic!(
-            "{} of {probes} {what} exit by the words of the name\n{}",
-            gaps.len(),
-            gaps.join("\n")
-        );
-    }
+    assert!(
+        gaps.is_empty(),
+        "{} of {probes} {what} exit by the words of the name\n{}",
+        gaps.len(),
+        gaps.join("\n")
+    );
 }
 
 /// A relation name that holds no table: the word, a counter and nothing else.

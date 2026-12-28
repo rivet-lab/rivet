@@ -40,7 +40,7 @@ fn pg_store() -> Option<StateStore> {
 /// per-table guarantee quietly gone. One store per worker is a requirement, not a
 /// style choice.
 #[test]
-#[ignore]
+#[ignore = "live: requires RIVET_TEST_STATE_URL"]
 fn pg_lease_refuses_a_second_session_like_sqlite_refuses_a_second_store() {
     let Some(a) = pg_store() else { return };
     let Some(b) = pg_store() else { return };
@@ -66,7 +66,7 @@ fn pg_lease_refuses_a_second_session_like_sqlite_refuses_a_second_store() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "live: requires RIVET_TEST_STATE_URL"]
 fn pg_cursor_round_trip() {
     let Some(s) = pg_store() else { return };
 
@@ -91,7 +91,7 @@ fn pg_cursor_round_trip() {
 /// the SQLite-only unit tests could never see. This exercises persist → load → commit
 /// against real Postgres: RED on the int4 DDL, green on BIGINT.
 #[test]
-#[ignore]
+#[ignore = "live: requires RIVET_TEST_STATE_URL"]
 fn pg_keyset_range_round_trips_and_commits() {
     use rivet::state::{KeysetRangePart, StateStore};
     let Some(s) = pg_store() else { return };
@@ -136,7 +136,7 @@ fn pg_keyset_range_round_trips_and_commits() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "live: requires RIVET_TEST_STATE_URL"]
 fn pg_schema_drift_detection() {
     use rivet::state::SchemaColumn;
 
@@ -194,7 +194,7 @@ fn pg_schema_drift_detection() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "live: requires RIVET_TEST_STATE_URL"]
 fn pg_metrics_record_and_query() {
     let Some(s) = pg_store() else { return };
     // Unique export name: record_metric_full is a plain INSERT and get_metrics
@@ -238,13 +238,13 @@ fn pg_metrics_record_and_query() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "live: requires RIVET_TEST_STATE_URL"]
 fn pg_chunk_checkpoint_claim_complete() {
     let Some(s) = pg_store() else { return };
 
+    let export = crate::common::unique_name("pg_orders");
     let run_id = format!("pg_test_run_{}", chrono::Utc::now().timestamp_micros());
-    s.create_chunk_run(&run_id, "pg_orders", "hash_abc", 3)
-        .unwrap();
+    s.create_chunk_run(&run_id, &export, "hash_abc", 3).unwrap();
     s.insert_chunk_tasks(&run_id, &[(0, 100), (101, 200), (201, 300)])
         .unwrap();
 
@@ -275,10 +275,15 @@ fn pg_chunk_checkpoint_claim_complete() {
         .unwrap();
 
     assert_eq!(s.count_chunk_tasks_not_completed(&run_id).unwrap(), 0);
+    assert_eq!(
+        worker.claim_next_chunk_task(&run_id).unwrap(),
+        None,
+        "a completed chunk must not be claimed again"
+    );
     s.finalize_chunk_run_completed(&run_id).unwrap();
 
     // Cleanup
-    s.reset_chunk_checkpoint("pg_orders", "src").unwrap();
+    s.reset_chunk_checkpoint(&export, "src").unwrap();
 }
 
 // ── v13/v14 load layer: the ledger + snapshot-completion on the Postgres arm ──
@@ -286,7 +291,7 @@ fn pg_chunk_checkpoint_claim_complete() {
 // and cdc_snapshot_store (v14) — arms that the SQLite unit tests never run.
 
 #[test]
-#[ignore]
+#[ignore = "live: requires RIVET_TEST_STATE_URL"]
 fn pg_load_ledger_round_trip() {
     use rivet::state::LoadRecord;
     let Some(s) = pg_store() else { return };
@@ -322,7 +327,7 @@ fn pg_load_ledger_round_trip() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "live: requires RIVET_TEST_STATE_URL"]
 fn pg_failed_load_leaves_runs_retryable() {
     use rivet::state::LoadRecord;
     let Some(s) = pg_store() else { return };
@@ -353,7 +358,7 @@ fn pg_failed_load_leaves_runs_retryable() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "live: requires RIVET_TEST_STATE_URL"]
 fn pg_cdc_snapshot_completion_round_trip() {
     let Some(s) = pg_store() else { return };
     let export = format!("pg_snap_{}", chrono::Utc::now().timestamp_micros());
@@ -379,7 +384,7 @@ fn pg_cdc_snapshot_completion_round_trip() {
 
 /// The load spec round-trips on a Postgres state backend (RED on a CASE-bound parameter).
 #[test]
-#[ignore]
+#[ignore = "live: requires RIVET_TEST_STATE_URL"]
 fn pg_load_spec_round_trips() {
     use rivet::state::LoadSpecColumn;
     use rivet_core::facade::types::{RivetType, TypeFidelity};
@@ -498,7 +503,7 @@ impl Drop for ScratchDb {
 /// TWO rows for N+1 — a duplicate is the signature of the double-apply the lock
 /// exists to prevent, and it survives even when both clients report success.
 #[test]
-#[ignore]
+#[ignore = "live: requires RIVET_TEST_STATE_URL"]
 fn pg_several_writers_migrating_one_database_at_once_all_succeed() {
     use rivet::state::{StateRef, StateStore};
     const WRITERS: usize = 4;
@@ -570,7 +575,7 @@ fn pg_several_writers_migrating_one_database_at_once_all_succeed() {
 /// A chunk run whose task insert fails on Postgres leaves no `in_progress` run behind: the
 /// state store's unit of work rolls the run row back with the failed task rows.
 #[test]
-#[ignore]
+#[ignore = "live: requires RIVET_TEST_STATE_URL"]
 fn pg_a_chunk_run_whose_task_insert_fails_is_not_left_open() {
     let Ok(admin_url) = std::env::var("RIVET_TEST_STATE_URL") else {
         return crate::common::skip_live("RIVET_TEST_STATE_URL unset");
@@ -616,7 +621,7 @@ fn pg_a_chunk_run_whose_task_insert_fails_is_not_left_open() {
 
 /// Setup refuses a state that does not answer: check by `RIVET_STATE_BACKEND_FAILED` (PostgreSQL) or `RIVET_STATE_NOT_WRITABLE` (a `sqlite:` URL whose directory is missing), doctor at its State check, init writing no config.
 #[test]
-#[ignore]
+#[ignore = "live: requires RIVET_TEST_STATE_URL"]
 fn check_doctor_and_init_refuse_a_state_that_does_not_answer() {
     let Some(good) = crate::common::pg_state_url() else {
         return;
@@ -707,7 +712,7 @@ fn check_doctor_and_init_refuse_a_state_that_does_not_answer() {
 /// and `?sslmode=disable` is the operator's opt-out, honoured with one warning line. Before
 /// the fix both URLs were refused `RIVET_STATE_BACKEND_FAILED` (exit 1), naming `source.tls`.
 #[test]
-#[ignore]
+#[ignore = "live: requires RIVET_TEST_STATE_URL"]
 fn a_remote_pg_state_without_tls_is_refused_by_code_and_sslmode_disable_opts_out() {
     let Some(url) = crate::common::pg_state_url() else {
         return;

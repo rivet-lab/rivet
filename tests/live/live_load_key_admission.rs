@@ -4,7 +4,7 @@ use crate::common::need::*;
 use crate::common::*;
 use rivet::config::SourceType;
 
-const INEXACT: Refused = Refused::by_code("RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT", 5);
+const INEXACT: Refused<'_> = Refused::by_code("RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT", 5);
 
 /// The incremental export of `table` into `w`, keyed on `pk`, cursor `cursor`, graded by the second client.
 fn incremental(e: SqlEngine, w: &Warehouse, table: &str, cursor: &str, pk: &str) -> Rig {

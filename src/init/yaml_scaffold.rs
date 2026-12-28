@@ -174,6 +174,56 @@ pub(super) fn scaffold_table(
     })
 }
 
+/// One change stream over all readable tables, with the batch export of each as its baseline recipe.
+fn one_stream_lines(
+    readable: &[&TableInfo],
+    skipped: &[&TableInfo],
+    st: SourceType,
+    dest: &InitYamlDestination,
+    d: &mut ScaffoldDecisions,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    lines.push(
+        "# One CDC stream over ALL tables (one slot / one server_id) — review before running."
+            .to_string(),
+    );
+    lines.push(
+        "# The batch exports are the stream's baseline RECIPES (paired by table): they say \
+         HOW to read a table — keyset / range / full, as a batch export would — and the \
+         stream runs them once, after the anchor, into its own `snapshot/`. `rivet run` \
+         skips them on its own; `rivet run -e <table>` exports one alone."
+            .to_string(),
+    );
+    lines.push("exports:".to_string());
+    for info in skipped {
+        lines.push(skip_line(
+            d,
+            "",
+            &info.table,
+            "its name cannot be a `table:` shortcut (letters/digits/_ segments, its own \
+             case-fold on PostgreSQL), so it cannot be a backfill recipe and is not in the \
+             stream — export it with `query:` in its own batch export, or capture it in a \
+             second `mode: cdc` export with `initial: snapshot`.",
+        ));
+    }
+    for info in readable {
+        lines.extend(export_block_lines(
+            info,
+            st,
+            dest,
+            Some(recipe_mode(info)),
+            true,
+            false,
+            0,
+            None,
+            d,
+        ));
+    }
+    let readable: Vec<TableInfo> = readable.iter().copied().cloned().collect();
+    lines.extend(cdc_multiplex_export_lines(&readable, st, dest, d));
+    lines
+}
+
 pub(super) fn scaffold_schema(
     infos: &[TableInfo],
     st: SourceType,
@@ -205,44 +255,7 @@ pub(super) fn scaffold_schema(
         (Vec::new(), Vec::new())
     };
     if consolidate_cdc && !readable.is_empty() {
-        lines.push(
-            "# One CDC stream over ALL tables (one slot / one server_id) — review before running."
-                .to_string(),
-        );
-        lines.push(
-            "# The batch exports are the stream's baseline RECIPES (paired by table): they say \
-             HOW to read a table — keyset / range / full, as a batch export would — and the \
-             stream runs them once, after the anchor, into its own `snapshot/`. `rivet run` \
-             skips them on its own; `rivet run -e <table>` exports one alone."
-                .to_string(),
-        );
-        lines.push("exports:".to_string());
-        for info in &skipped {
-            lines.push(skip_line(
-                &mut d,
-                "",
-                &info.table,
-                "its name cannot be a `table:` shortcut (letters/digits/_ segments, its own \
-                 case-fold on PostgreSQL), so it cannot be a backfill recipe and is not in the \
-                 stream — export it with `query:` in its own batch export, or capture it in a \
-                 second `mode: cdc` export with `initial: snapshot`.",
-            ));
-        }
-        for info in &readable {
-            lines.extend(export_block_lines(
-                info,
-                st,
-                dest,
-                Some(recipe_mode(info)),
-                true,
-                false,
-                0,
-                None,
-                &mut d,
-            ));
-        }
-        let readable: Vec<TableInfo> = readable.into_iter().cloned().collect();
-        lines.extend(cdc_multiplex_export_lines(&readable, st, dest, &mut d));
+        lines.extend(one_stream_lines(&readable, &skipped, st, dest, &mut d));
         lines.extend(load_block_lines(dest, true, cdc_source, &mut d));
         return Ok(Scaffold {
             text: wrap_comments(&(lines.join("\n") + "\n")),
@@ -836,6 +849,66 @@ fn snowflake_layout_lines(compactable: bool, d: &mut ScaffoldDecisions) -> Vec<S
 /// The comment that stands in for a `load:` block the config loader would refuse.
 const NO_LOAD_BLOCK: &str = "# No `load:` block: ";
 
+/// The `load:` block of a ClickHouse target.
+fn clickhouse_load_lines(url: &str, database: &str, user: Option<&str>) -> Vec<String> {
+    vec![
+        String::new(),
+        "# The warehouse half of the cycle: `rivet load` fills ClickHouse. A CDC table is".into(),
+        "# a change log the engine collapses by key, read through the `<table>` view.".into(),
+        "# Review every value below — they are guesses, not decisions.".into(),
+        "load:".into(),
+        "  target: clickhouse".into(),
+        format!("  url: {}", yaml_quote_if_needed(url)),
+        format!("  database: {}", yaml_quote_if_needed(database)),
+        format!(
+            "  user: {}",
+            yaml_quote_if_needed(user.unwrap_or("default"))
+        ),
+        "  password_env: CLICKHOUSE_PASSWORD".into(),
+        "  pk: auto  # the source primary key `rivet run` recorded".into(),
+        "  cluster_by: auto".into(),
+        "  cleanup_source: true".into(),
+    ]
+}
+
+/// The `load:` block of a Snowflake target.
+fn snowflake_load_lines(
+    sf: &crate::init::InitSnowflakeTarget,
+    compactable: bool,
+    d: &mut ScaffoldDecisions,
+) -> Vec<String> {
+    let mut lines = vec![
+        String::new(),
+        "# The warehouse half of the cycle: `rivet load` COPYs into Snowflake from a GCS".into(),
+        "# external stage, `rivet compact` merges.".into(),
+        "# Review every value below — they are guesses, not decisions.".into(),
+        "load:".into(),
+        "  target: snowflake".into(),
+        format!("  account: {}", yaml_quote_if_needed(&sf.account)),
+        format!("  user: {}", yaml_quote_if_needed(&sf.user)),
+        format!(
+            "  private_key_path: {}  # unencrypted PKCS#8; its public key is registered on the user",
+            yaml_quote_if_needed(&sf.private_key_path)
+        ),
+        match &sf.role {
+            Some(role) => format!("  role: {}", yaml_quote_if_needed(role)),
+            None => "  # role: MY_ROLE  # omitted: the user's default role".into(),
+        },
+        format!("  warehouse: {}", yaml_quote_if_needed(&sf.warehouse)),
+        format!("  database: {}", yaml_quote_if_needed(&sf.database)),
+        format!("  schema: {}", yaml_quote_if_needed(&sf.schema)),
+        format!(
+            "  storage_integration: {}  # pre-created; must grant Snowflake read on the bucket",
+            yaml_quote_if_needed(&sf.storage_integration)
+        ),
+        "  pk: auto  # the source primary key `rivet run` recorded".into(),
+        "  cluster_by: auto".into(),
+    ];
+    lines.extend(snowflake_layout_lines(compactable, d));
+    lines.push("  cleanup_source: true".into());
+    lines
+}
+
 /// `recipe` (a stream's baseline recipe) emits the `table:` shortcut whatever the engine's default form, and no `load:` block.
 fn load_block_lines(
     dest: &InitYamlDestination,
@@ -866,25 +939,7 @@ fn load_block_lines(
             return lines;
         }
         d.has_load = true;
-        return vec![
-            String::new(),
-            "# The warehouse half of the cycle: `rivet load` fills ClickHouse. A CDC table is"
-                .into(),
-            "# a change log the engine collapses by key, read through the `<table>` view.".into(),
-            "# Review every value below — they are guesses, not decisions.".into(),
-            "load:".into(),
-            "  target: clickhouse".into(),
-            format!("  url: {}", yaml_quote_if_needed(url)),
-            format!("  database: {}", yaml_quote_if_needed(database)),
-            format!(
-                "  user: {}",
-                yaml_quote_if_needed(dest.clickhouse_user.as_deref().unwrap_or("default"))
-            ),
-            "  password_env: CLICKHOUSE_PASSWORD".into(),
-            "  pk: auto  # the source primary key `rivet run` recorded".into(),
-            "  cluster_by: auto".into(),
-            "  cleanup_source: true".into(),
-        ];
+        return clickhouse_load_lines(url, database, dest.clickhouse_user.as_deref());
     }
     if let Some(sf) = &dest.snowflake {
         if let Some(lines) = refused(LoadTargetKind::Snowflake) {
@@ -892,37 +947,7 @@ fn load_block_lines(
             return lines;
         }
         d.has_load = true;
-        let mut lines = vec![
-            String::new(),
-            "# The warehouse half of the cycle: `rivet load` COPYs into Snowflake from a GCS"
-                .into(),
-            "# external stage, `rivet compact` merges.".into(),
-            "# Review every value below — they are guesses, not decisions.".into(),
-            "load:".into(),
-            "  target: snowflake".into(),
-            format!("  account: {}", yaml_quote_if_needed(&sf.account)),
-            format!("  user: {}", yaml_quote_if_needed(&sf.user)),
-            format!(
-                "  private_key_path: {}  # unencrypted PKCS#8; its public key is registered on the user",
-                yaml_quote_if_needed(&sf.private_key_path)
-            ),
-            match &sf.role {
-                Some(role) => format!("  role: {}", yaml_quote_if_needed(role)),
-                None => "  # role: MY_ROLE  # omitted: the user's default role".into(),
-            },
-            format!("  warehouse: {}", yaml_quote_if_needed(&sf.warehouse)),
-            format!("  database: {}", yaml_quote_if_needed(&sf.database)),
-            format!("  schema: {}", yaml_quote_if_needed(&sf.schema)),
-            format!(
-                "  storage_integration: {}  # pre-created; must grant Snowflake read on the bucket",
-                yaml_quote_if_needed(&sf.storage_integration)
-            ),
-            "  pk: auto  # the source primary key `rivet run` recorded".into(),
-            "  cluster_by: auto".into(),
-        ];
-        lines.extend(snowflake_layout_lines(compactable, d));
-        lines.push("  cleanup_source: true".into());
-        return lines;
+        return snowflake_load_lines(sf, compactable, d);
     }
     let (Some(project), Some(dataset)) = (
         dest.bigquery_project.as_deref(),
@@ -983,6 +1008,53 @@ pub(crate) fn chunk_key_missing(info: &TableInfo, keyset_form: bool) -> bool {
     info.best_chunk_column().is_none() && !(keyset_form && info.keysettable_pk_column().is_some())
 }
 
+/// How a chunked export cuts its table.
+fn chunked_lines(info: &TableInfo, source_type: SourceType, is_keyset: bool) -> Vec<String> {
+    let chunk_size = info.suggest_chunk_size();
+    if let Some(pk) = info.keysettable_pk_column().filter(|_| is_keyset) {
+        return keyset_lines(pk, chunk_size);
+    }
+    let mut lines = Vec::new();
+    if let Some(chunk_col) = info.best_chunk_column() {
+        lines.push(format!(
+            "    chunk_column: {}",
+            yaml_quote_if_needed(chunk_col)
+        ));
+    }
+    lines.push(format!("    chunk_size: {chunk_size}"));
+    lines.push(
+        "    chunk_checkpoint: true  # record per-chunk progress so `rivet run --resume` can finish a crashed run"
+            .to_string(),
+    );
+    lines.extend(parallel_lines(info, source_type));
+    lines
+}
+
+/// The row groups of a large export, and the two columns rivet adds.
+fn parquet_lines(info: &TableInfo, mode: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    if mode == "chunked" || info.row_estimate > 100_000 {
+        lines.push("    parquet:".to_string());
+        lines.push("      row_group_strategy: auto".to_string());
+        lines.push(format!(
+            "      target_row_group_mb: {}",
+            suggest_row_group_mb(info)
+        ));
+    }
+
+    lines.push(
+        "    meta_columns:  # adds 2 columns to the output (drop this block to omit them)"
+            .to_string(),
+    );
+    lines.push(
+        "      exported_at: true  # _rivet_exported_at: when the row was exported".to_string(),
+    );
+    lines.push(
+        "      row_hash: true  # _rivet_row_hash: per-row hash for change detection".to_string(),
+    );
+    lines
+}
+
 #[allow(clippy::too_many_arguments)]
 fn export_block_lines(
     info: &TableInfo,
@@ -1005,40 +1077,15 @@ fn export_block_lines(
     let qualified_table = qualified_table_of(info, source_type);
 
     if mode == "cdc" {
-        if let Some(why) = info.cdc_unmineable.as_deref() {
-            return vec![skip_line(d, "", &info.table, &one_line_comment(why))];
-        }
-        if !table_shortcut_shape_ok(&qualified_table) {
-            return vec![skip_ungated_name(d, info, source_type)];
-        }
-        let ident = ident.map_or_else(|| cdc_ident(&info.table), str::to_string);
-        let backfill =
-            sole_table && sole_table_recipe_baseline(info, source_type, &qualified_table);
-        let mut lines = if backfill {
-            export_block_lines(
-                info,
-                source_type,
-                dest,
-                Some(recipe_mode(info)),
-                true,
-                false,
-                0,
-                None,
-                d,
-            )
-        } else {
-            Vec::new()
-        };
-        lines.extend(cdc_export_lines(
+        return cdc_block_lines(
             info,
             source_type,
             dest,
             &qualified_table,
-            (ordinal, &ident),
-            backfill,
+            sole_table,
+            (ordinal, ident),
             d,
-        ));
-        return lines;
+        );
     }
 
     let mut lines = vec![format!("  - name: {}", yaml_quote_if_needed(&info.table))];
@@ -1083,136 +1130,189 @@ fn export_block_lines(
 
     match mode {
         "chunked" => {
-            let chunk_size = info.suggest_chunk_size();
-            if let Some(pk) = info.keysettable_pk_column().filter(|_| is_keyset) {
-                lines.push(format!(
-                    "    chunk_by_key: {}  # keyset (seek) — pages by ROWS, immune to sparse/huge/gappy keys",
-                    yaml_quote_if_needed(pk)
-                ));
-                lines.push(format!("    chunk_size: {chunk_size}"));
-                lines.push(
-                    "    chunk_checkpoint: true  # crash-recovery: a crashed run resumes from the last committed key on the next run (a clean re-run still does a full pass — never skips rows)"
-                        .to_string(),
-                );
-                lines.push(
-                    "    # keyset_incremental: true  # append-only ONLY — a clean re-run pulls just NEW keys (skips already-exported). Silently misses updates on a mutable table; use `mode: incremental` there"
-                        .to_string(),
-                );
-                lines.push(
-                    "    # keyset is sequential; for a DENSE key where you want parallel workers, use `chunk_column: <key>` + `chunk_size` instead"
-                        .to_string(),
-                );
-            } else {
-                #[expect(clippy::expect_used)]
-                let chunk_col = info
-                    .best_chunk_column()
-                    .expect("no_chunk_key downgrades a keyless table to full");
-                let parallel =
-                    suggest_parallel(info.row_estimate, info.avg_row_bytes(), source_type);
-                lines.push(format!(
-                    "    chunk_column: {}",
-                    yaml_quote_if_needed(chunk_col)
-                ));
-                lines.push(format!("    chunk_size: {chunk_size}"));
-                lines.push(
-                    "    chunk_checkpoint: true  # record per-chunk progress so `rivet run --resume` can finish a crashed run"
-                        .to_string(),
-                );
-                if parallel.workers > 1 {
-                    if let Some(b) = info.avg_row_bytes() {
-                        lines.push(format!(
-                            "    # est. peak RSS ≈ {} MB ({} workers × ~{} MB/worker @ ~{} B/row); lower `parallel` to spend less memory",
-                            estimate_peak_rss_mb(parallel.workers, b),
-                            parallel.workers,
-                            per_worker_rss_mb(b),
-                            b,
-                        ));
-                    }
-                    lines.push(format!("    parallel: {}", parallel.workers));
-                } else if parallel.wide_mysql_single {
-                    lines.push(
-                        "    # parallel: 1 (wide rows on MySQL: single scan is faster than chunks)"
-                            .to_string(),
-                    );
-                }
-            }
+            lines.extend(chunked_lines(info, source_type, is_keyset));
         }
-        "incremental" => match info.chosen_cursor_column() {
-            Some(cursor) => {
-                lines.push(format!(
-                    "    cursor_column: {}",
-                    yaml_quote_if_needed(&cursor)
-                ));
-                if !crate::init::is_mutation_stamp(&cursor) {
-                    d.insert_only.push(info.table.clone());
-                    lines.push(format!(
-                        "    # {INIT_INSERT_ONLY_MARKER} — '{}' does not change when a row \
-                         is updated, so updates to existing rows are never captured",
-                        one_line_comment(&cursor)
-                    ));
-                }
-                if let Some(fb) = crate::init::candidates::suggest_cursor_fallback(info) {
-                    lines.push("    incremental_cursor_mode: coalesce".to_string());
-                    lines.push(format!(
-                        "    cursor_fallback_column: {}",
-                        yaml_quote_if_needed(&fb)
-                    ));
-                }
-            }
-            None => {
-                d.needs_cursor.push(info.table.clone());
-                lines.push(format!(
-                    "    # {INIT_CURSOR_REVIEW_MARKER} — set cursor_column: <col> manually"
-                ));
-            }
-        },
+        "incremental" => lines.extend(cursor_lines(info, d)),
         "time_window" => {
-            match info.chosen_time_column() {
-                Some(ts) => lines.push(format!("    time_column: {}", yaml_quote_if_needed(&ts))),
-                None => {
-                    d.needs_cursor.push(info.table.clone());
-                    lines.push(format!(
-                        "    # {INIT_CURSOR_REVIEW_MARKER} — set time_column: <col> manually"
-                    ));
-                }
-            }
-            lines.push(
-                "    days_window: 7  # export the last N days on each run (half-open window; tune to your retention)"
-                    .to_string(),
-            );
+            lines.extend(window_lines(info, d));
         }
         _ => {}
     }
 
     lines.push("    format: parquet".to_string());
 
-    if mode == "chunked" || info.row_estimate > 100_000 {
-        lines.push("    parquet:".to_string());
-        lines.push("      row_group_strategy: auto".to_string());
-        lines.push(format!(
-            "      target_row_group_mb: {}",
-            suggest_row_group_mb(info)
-        ));
-    }
-
-    lines.push(
-        "    meta_columns:  # adds 2 columns to the output (drop this block to omit them)"
-            .to_string(),
-    );
-    lines.push(
-        "      exported_at: true  # _rivet_exported_at: when the row was exported".to_string(),
-    );
-    lines.push(
-        "      row_hash: true  # _rivet_row_hash: per-row hash for change detection".to_string(),
-    );
+    lines.extend(parquet_lines(info, mode));
     lines.extend(destination_scaffold(info, source_type, dest, mode));
 
     lines.extend(decimal_override_lines(info));
 
+    lines.extend(load_lines(
+        info,
+        dest,
+        mode == "incremental" && !table_form,
+        recipe,
+    ));
+
+    lines
+}
+
+/// The lines of the `mode: cdc` export of a table, after its baseline export when it is the only table.
+fn cdc_block_lines(
+    info: &TableInfo,
+    source_type: SourceType,
+    dest: &InitYamlDestination,
+    qualified_table: &str,
+    sole_table: bool,
+    (ordinal, ident): (usize, Option<&str>),
+    d: &mut ScaffoldDecisions,
+) -> Vec<String> {
+    if let Some(why) = info.cdc_unmineable.as_deref() {
+        return vec![skip_line(d, "", &info.table, &one_line_comment(why))];
+    }
+    if !table_shortcut_shape_ok(qualified_table) {
+        return vec![skip_ungated_name(d, info, source_type)];
+    }
+    let ident = ident.map_or_else(|| cdc_ident(&info.table), str::to_string);
+    let backfill = sole_table && sole_table_recipe_baseline(info, source_type, qualified_table);
+    let mut lines = if backfill {
+        export_block_lines(
+            info,
+            source_type,
+            dest,
+            Some(recipe_mode(info)),
+            true,
+            false,
+            0,
+            None,
+            d,
+        )
+    } else {
+        Vec::new()
+    };
+    lines.extend(cdc_export_lines(
+        info,
+        source_type,
+        dest,
+        qualified_table,
+        (ordinal, &ident),
+        backfill,
+        d,
+    ));
+    lines
+}
+
+/// The lines of a keyset export over `pk`.
+fn keyset_lines(pk: &str, chunk_size: u64) -> Vec<String> {
+    let mut lines = Vec::new();
+    lines.push(format!(
+        "    chunk_by_key: {}  # keyset (seek) — pages by ROWS, immune to sparse/huge/gappy keys",
+        yaml_quote_if_needed(pk)
+    ));
+    lines.push(format!("    chunk_size: {chunk_size}"));
+    lines.push(
+        "    chunk_checkpoint: true  # crash-recovery: a crashed run resumes from the last committed key on the next run (a clean re-run still does a full pass — never skips rows)"
+            .to_string(),
+    );
+    lines.push(
+        "    # keyset_incremental: true  # append-only ONLY — a clean re-run pulls just NEW keys (skips already-exported). Silently misses updates on a mutable table; use `mode: incremental` there"
+            .to_string(),
+    );
+    lines.push(
+        "    # keyset is sequential; for a DENSE key where you want parallel workers, use `chunk_column: <key>` + `chunk_size` instead"
+            .to_string(),
+    );
+    lines
+}
+
+/// How many workers read the chunks, with what that costs in memory.
+fn parallel_lines(info: &TableInfo, source_type: SourceType) -> Vec<String> {
+    let mut lines = Vec::new();
+    let parallel = suggest_parallel(info.row_estimate, info.avg_row_bytes(), source_type);
+    if parallel.workers > 1 {
+        if let Some(b) = info.avg_row_bytes() {
+            lines.push(format!(
+                "    # est. peak RSS ≈ {} MB ({} workers × ~{} MB/worker @ ~{} B/row); lower `parallel` to spend less memory",
+                estimate_peak_rss_mb(parallel.workers, b),
+                parallel.workers,
+                per_worker_rss_mb(b),
+                b,
+            ));
+        }
+        lines.push(format!("    parallel: {}", parallel.workers));
+    } else if parallel.wide_mysql_single {
+        lines.push(
+            "    # parallel: 1 (wide rows on MySQL: single scan is faster than chunks)".to_string(),
+        );
+    }
+    lines
+}
+
+/// The cursor of an incremental export.
+fn cursor_lines(info: &TableInfo, d: &mut ScaffoldDecisions) -> Vec<String> {
+    let mut lines = Vec::new();
+    match info.chosen_cursor_column() {
+        Some(cursor) => {
+            lines.push(format!(
+                "    cursor_column: {}",
+                yaml_quote_if_needed(&cursor)
+            ));
+            if !crate::init::is_mutation_stamp(&cursor) {
+                d.insert_only.push(info.table.clone());
+                lines.push(format!(
+                    "    # {INIT_INSERT_ONLY_MARKER} — '{}' does not change when a row \
+                 is updated, so updates to existing rows are never captured",
+                    one_line_comment(&cursor)
+                ));
+            }
+            if let Some(fb) = crate::init::candidates::suggest_cursor_fallback(info) {
+                lines.push("    incremental_cursor_mode: coalesce".to_string());
+                lines.push(format!(
+                    "    cursor_fallback_column: {}",
+                    yaml_quote_if_needed(&fb)
+                ));
+            }
+        }
+        None => {
+            d.needs_cursor.push(info.table.clone());
+            lines.push(format!(
+                "    # {INIT_CURSOR_REVIEW_MARKER} — set cursor_column: <col> manually"
+            ));
+        }
+    }
+    lines
+}
+
+/// The time column and window of a time-window export.
+fn window_lines(info: &TableInfo, d: &mut ScaffoldDecisions) -> Vec<String> {
+    let mut lines = Vec::new();
+    match info.chosen_time_column() {
+        Some(ts) => lines.push(format!("    time_column: {}", yaml_quote_if_needed(&ts))),
+        None => {
+            d.needs_cursor.push(info.table.clone());
+            lines.push(format!(
+                "    # {INIT_CURSOR_REVIEW_MARKER} — set time_column: <col> manually"
+            ));
+        }
+    }
+    lines.push(
+        "    days_window: 7  # export the last N days on each run (half-open window; tune to your retention)"
+            .to_string(),
+    );
+    lines
+}
+
+/// The `load:` block of an export: its key and its partition.
+fn load_lines(
+    info: &TableInfo,
+    dest: &InitYamlDestination,
+    keyed: bool,
+    recipe: bool,
+) -> Vec<String> {
+    let mut lines = Vec::new();
     let key: Vec<String> = info
         .source_key()
         .into_iter()
-        .filter(|_| mode == "incremental" && !table_form && dest.partition_guess().is_some())
+        .filter(|_| keyed && dest.partition_guess().is_some())
         .map(yaml_quote_if_needed)
         .collect();
     let partition = dest
@@ -1234,7 +1334,6 @@ fn export_block_lines(
             yaml_quote_if_needed(col)
         ));
     }
-
     lines
 }
 
