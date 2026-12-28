@@ -146,16 +146,19 @@ fn asked_for_cdc(
     if cdc { probe() } else { Ok(None) }
 }
 
-/// Why LogMiner cannot capture `schema.table`, asked through the predicate the capture itself refuses by, over the catalog rows it reads ([`crate::source::oracle::cdc::unmineable`]).
+/// Why LogMiner cannot capture `schema.table`, asked through the predicate the capture itself refuses by, over the catalog rows it reads ([`crate::source::oracle::cdc::tables::unmineable`]).
 fn cdc_unmineable(
     schema: &str,
     table: &str,
     mut read: impl FnMut(&str) -> Result<Vec<Vec<Option<String>>>>,
 ) -> Result<Option<String>> {
     use crate::source::oracle::cdc;
-    let sql = cdc::catalog_columns_sql(&format!("'{}'", lit(schema)), &format!("'{}'", lit(table)));
+    let sql = cdc::tables::catalog_columns_sql(
+        &format!("'{}'", lit(schema)),
+        &format!("'{}'", lit(table)),
+    );
     let rows = read(&sql)?;
-    let major = read(cdc::MAJOR_VERSION_SQL)?
+    let major = read(cdc::tables::MAJOR_VERSION_SQL)?
         .first()
         .and_then(|r| r.first().cloned().flatten())
         .and_then(|v| v.parse().ok())
@@ -163,7 +166,7 @@ fn cdc_unmineable(
     Ok(unmineable_of(schema, table, &rows, major))
 }
 
-/// [`crate::source::oracle::cdc::unmineable`] over the catalog rows the capture reads.
+/// [`crate::source::oracle::cdc::tables::unmineable`] over the catalog rows the capture reads.
 fn unmineable_of(
     schema: &str,
     table: &str,
@@ -171,8 +174,11 @@ fn unmineable_of(
     major: u32,
 ) -> Option<String> {
     use crate::source::oracle::cdc;
-    let catalog: Vec<cdc::CatalogColumn> = rows.iter().map(|r| cdc::catalog_column(r)).collect();
-    cdc::unmineable(schema, table, &catalog, major)
+    let catalog: Vec<cdc::tables::CatalogColumn> = rows
+        .iter()
+        .map(|r| cdc::tables::catalog_column(r))
+        .collect();
+    cdc::tables::unmineable(schema, table, &catalog, major)
 }
 
 /// Rows a never-analyzed table's estimate counts up to: past the 100K mode threshold, cheap to read.
@@ -380,7 +386,7 @@ mod tests {
     }
     #[test]
     fn the_mineability_probe_reads_the_capture_catalog_and_names_the_refusal() {
-        let version = crate::source::oracle::cdc::MAJOR_VERSION_SQL;
+        let version = crate::source::oracle::cdc::tables::MAJOR_VERSION_SQL;
         let cells = |ty: &str| {
             ["APP", "T", "C", ty, "NO", "NO"]
                 .map(|c| Some(c.to_string()))
@@ -468,10 +474,11 @@ mod tests {
             .expect("a BLOB is refused");
         let catalog: Vec<_> = rows
             .iter()
-            .map(|r| crate::source::oracle::cdc::catalog_column(r))
+            .map(|r| crate::source::oracle::cdc::tables::catalog_column(r))
             .collect();
-        let refusal = crate::source::oracle::cdc::refuse_unmineable("APP", "DOCS", &catalog, 19)
-            .expect_err("the capture refuses it too");
+        let refusal =
+            crate::source::oracle::cdc::tables::refuse_unmineable("APP", "DOCS", &catalog, 19)
+                .expect_err("the capture refuses it too");
         assert_eq!(format!("{refusal}"), why);
         assert_eq!(
             crate::source::oracle::init::unmineable_of("APP", "DOCS", &rows[..1], 19),
