@@ -522,15 +522,19 @@ impl<'a> MetaConn<'a> {
 
     /// The connection the rows are read over, the last one the export opens: the held one, or one of the run's.
     pub(super) fn lend_to_read(&mut self) -> Result<Box<dyn crate::source::Source>> {
-        match self.src.take() {
-            Some(src) if !seeded!("a-second-connection-for-the-rows", true, false) => {
+        let held = self.src.take();
+        let (lent, kept) = seeded!(
+            "a-second-connection-for-the-rows",
+            (None, held),
+            (held, None)
+        );
+        self.src = kept;
+        match lent {
+            Some(src) => {
                 self.sessions.close_unwanted();
                 Ok(src)
             }
-            held => {
-                self.src = held;
-                self.sessions.open_to_read(self.cfg)
-            }
+            None => self.sessions.open_to_read(self.cfg),
         }
     }
 
