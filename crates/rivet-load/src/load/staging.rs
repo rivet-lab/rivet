@@ -10,7 +10,7 @@ type Keyed = [(String, crate::manifest::RunManifest)];
 
 /// The runs the run-status ledger says are writing into `prefix`.
 fn ledger_writers(state: Option<&StateStore>, prefix: &str) -> Option<Result<RunIds>> {
-    state.map(|s| s.active_run_ids_on_prefix(prefix))
+    state.map(|s| s.runs().active_run_ids_on_prefix(prefix))
 }
 
 /// The ledger's writers sampled before the manifests are read.
@@ -86,7 +86,7 @@ fn unlisted_cdc_runs(state: Option<&StateStore>, keyed: &Keyed) -> RunIds {
     cdc.iter()
         .filter(|(r, at)| {
             let followed = at.is_some_and(|at| newest.get(r.family()).is_some_and(|n| *n > at));
-            !followed && !matches!(state.run_status_of(&r.manifest.run_id), Ok(Some(_)))
+            !followed && !matches!(state.runs().run_status_of(&r.manifest.run_id), Ok(Some(_)))
         })
         .map(|(r, _)| r.manifest.run_id.clone())
         .collect()
@@ -110,7 +110,7 @@ pub fn still_writing(
 
 /// Whether the run-status ledger says any run is writing into `prefix`, folded for the delete guards by [`ledger_says_active`].
 fn ledger_says_writing(state: Option<&StateStore>, prefix: &str) -> bool {
-    ledger_says_active(state.map(|s| s.has_active_run_on_prefix(prefix)))
+    ledger_says_active(state.map(|s| s.runs().has_active_run_on_prefix(prefix)))
 }
 
 /// What the run-status LEDGER says about a prefix, folded from the three answers it can give.
@@ -354,7 +354,7 @@ fn prefix_target_leased<'a>(
     let Some(s) = state else {
         return (target, None);
     };
-    match s.try_load_lease(&plan.gcs_prefix) {
+    match s.leases().try_load_lease(&plan.gcs_prefix) {
         Ok(Some(lease)) => (target, Some(lease)),
         Ok(None) => {
             eprintln!(
@@ -420,7 +420,7 @@ pub fn maybe_gc_orphans(
             .filter(|(_, m)| m.status == crate::manifest::ManifestStatus::Running)
             .filter(|(_, m)| {
                 matches!(
-                    s.run_status_of(&m.run_id),
+                    s.runs().run_status_of(&m.run_id),
                     Ok(Some(status)) if status != "running"
                 )
             })

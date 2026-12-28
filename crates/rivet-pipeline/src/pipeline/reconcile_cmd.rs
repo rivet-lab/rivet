@@ -119,14 +119,19 @@ pub(crate) fn latest_chunk_run_under_this_plan(
     action: &str,
     config_path: &str,
 ) -> Result<Option<String>> {
-    let Some((run_id, stored_hash)) = state.claim(plan.progress_key())?.latest_chunk_run_plan()?
+    let Some((run_id, stored_hash)) = state
+        .progress()
+        .claim(plan.progress_key())?
+        .latest_chunk_run_plan()?
     else {
         return Ok(None);
     };
     if let ExtractionStrategy::Chunked(cp) = &plan.strategy {
         if seeded!("repair-under-a-changed-chunk-plan", true, false) {
             let _ = (cp, &stored_hash, action, config_path);
-            state.refuse_changed_run_shape(&plan.progress_key(), &run_id)?;
+            state
+                .progress()
+                .refuse_changed_run_shape(&plan.progress_key(), &run_id)?;
         } else {
             chunked::refuse_changed_chunk_plan(
                 state,
@@ -160,7 +165,7 @@ fn reconcile_chunked_inner(
             )
         })?;
 
-    let tasks = state.list_chunk_tasks_for_run(&run_id)?;
+    let tasks = state.chunk_tasks().list_chunk_tasks_for_run(&run_id)?;
     if tasks.is_empty() {
         crate::rivet_bail!(
             crate::error::codes::INTERNAL_RUN_INVARIANT,
@@ -194,7 +199,10 @@ fn reconcile_chunked_inner(
             .map(|t| t.chunk_index)
             .max();
         if let Some(idx) = highest
-            && let Err(e) = state.record_verified_chunked(&plan.export_name, idx, &run_id)
+            && let Err(e) =
+                state
+                    .progression()
+                    .record_verified_chunked(&plan.export_name, idx, &run_id)
         {
             log::warn!(
                 "export '{}': verified boundary update failed: {:#}",
@@ -613,6 +621,7 @@ mod tests {
         by_other_id.column = "other_id".into();
         let stored = chunked::chunk_plan_hash(&plan, &by_other_id);
         state
+            .chunk_runs()
             .create_chunk_run("run_1", "orders", &stored, 3)
             .unwrap();
         let err =
@@ -629,7 +638,10 @@ mod tests {
         }
         let same = chunked::chunk_plan_hash(&plan, cp);
         let state = StateStore::open_in_memory().unwrap();
-        state.create_chunk_run("run_2", "orders", &same, 3).unwrap();
+        state
+            .chunk_runs()
+            .create_chunk_run("run_2", "orders", &same, 3)
+            .unwrap();
         let err =
             reconcile_chunked_inner(crate::pipeline::TEST_ENGINES, &plan, &state, "rivet.yaml")
                 .unwrap_err();
@@ -653,6 +665,7 @@ mod tests {
         let hash = chunked::chunk_plan_hash(&plan, cp);
         let state = StateStore::open_in_memory().unwrap();
         state
+            .chunk_runs()
             .open_chunk_run(&was.progress_key(), "run_1", &hash, 3, &[(1, 10)])
             .unwrap();
         let err =
@@ -667,6 +680,7 @@ mod tests {
         );
         let state = StateStore::open_in_memory().unwrap();
         state
+            .chunk_runs()
             .open_chunk_run(&plan.progress_key(), "run_2", &hash, 3, &[(1, 10)])
             .unwrap();
         let err =

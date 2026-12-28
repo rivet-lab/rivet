@@ -20,12 +20,18 @@ pub struct ColumnInfo {
     /// Set when the keyset seam refuses the type the engine delivers this column as.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_keyset: bool,
+    /// Set when a load of the warehouse init scaffolds for does not partition by the type this column is delivered as.
+    #[serde(skip)]
+    pub not_partition: bool,
     /// Set by an engine whose run refuses this column as an incremental cursor although its type name reads as one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_cursor: bool,
     /// 1-based place in the source primary key, read from the source the way `rivet run` records it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_position: Option<u32>,
+    /// How the engine delivers this column, from init's type probe; `None` where the probe did not read it.
+    #[serde(skip)]
+    pub delivered: Option<crate::types::TypeMapping>,
 }
 
 /// Table metadata used to generate the config scaffold and discovery artifact.
@@ -157,7 +163,7 @@ fn unreadable_table_warning(table: &str, cause: &str) -> String {
     )
 }
 
-/// Mark the keyset refusals from the probe's types; when the probe failed mark every column and return the cause.
+/// Record the delivered types and the keyset refusals from the probe's types; when the probe failed mark every column and return the cause.
 pub fn probe_keyset_refusals(
     source: crate::config::SourceType,
     columns: &mut [ColumnInfo],
@@ -168,6 +174,9 @@ pub fn probe_keyset_refusals(
         Ok(mappings) => {
             let wider = declared_wider()?;
             mark_keyset_refusals(source, columns, &mappings, &wider);
+            for c in columns {
+                c.delivered = mappings.iter().find(|m| m.column_name == c.name).cloned();
+            }
             Ok(None)
         }
         Err(e) => {
@@ -462,6 +471,29 @@ mod tests {
         )
         .unwrap();
         assert!(cause.is_none() && asked.get());
+    }
+
+    /// Each column carries the mapping the probe read for it; one the probe did not name carries none.
+    #[test]
+    fn a_good_probe_records_how_each_column_is_delivered() {
+        use crate::types::{RivetType, SourceColumn, TypeMapping};
+        let read = |name: &str| {
+            let source = SourceColumn::simple(name, "int", false);
+            TypeMapping::from_source(&source, RivetType::Int32)
+        };
+        let mut columns = vec![col("id"), col("n"), col("unread")];
+        probe_keyset_refusals(
+            crate::config::SourceType::Postgres,
+            &mut columns,
+            Ok(vec![read("n"), read("id")]),
+            || Ok(Vec::new()),
+        )
+        .unwrap();
+        let named: Vec<_> = columns
+            .iter()
+            .map(|c| c.delivered.as_ref().map(|m| m.column_name.as_str()))
+            .collect();
+        assert_eq!(named, [Some("id"), Some("n"), None]);
     }
 
     /// Two listings of one catalog in different orders scaffold one order.

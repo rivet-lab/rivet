@@ -359,7 +359,7 @@ fn the_cdc_drain_brackets_the_source_harm_window_and_captures_open_forensics() {
 /// — `governor.drain_into` (`ParallelismAdjusted`, one per adaptive shed),
 /// `commit.rs`'s `ChunkCompleted`/`FileWritten`, `schema_drift`'s
 /// `SchemaChanged` — and the journal reaches `rivet journal` only through
-/// `state.store_journal`. `run_export_job` recorded the terminal `RunCompleted`
+/// `state.journals().store_journal`. `run_export_job` recorded the terminal `RunCompleted`
 /// and stored; `run_export_job_with_chunk_source` (the `rivet apply` path) did
 /// NEITHER for the whole 0.24.x series, so an apply run's structured history was
 /// built in memory and dropped — `rivet journal -e X` said "No journal entries
@@ -380,7 +380,7 @@ fn both_job_entry_points_persist_the_run_journal() {
             ("records the terminal event", "RunEvent::RunCompleted {"),
             (
                 "persists the journal",
-                "state.store_journal(&summary.journal)",
+                "state.journals().store_journal(&summary.journal)",
             ),
         ],
         "a job entry point fills a run journal and never stores it, so `rivet journal` \

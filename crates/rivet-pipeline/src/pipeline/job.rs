@@ -188,7 +188,10 @@ fn capture_open_forensics(
                     .find(|m| m.column_name == key)
                     .map(|m| m.source_native_type.clone());
             }
-            if let Err(e) = state.store_schema_if_absent(&summary.export_name, &cols) {
+            if let Err(e) = state
+                .schemas()
+                .store_schema_if_absent(&summary.export_name, &cols)
+            {
                 log::debug!(
                     "open-forensics: store_schema_if_absent failed for '{}': {e}",
                     summary.export_name
@@ -389,7 +392,9 @@ fn unsettled_timestamp_warning(
 
 /// Store the `export_metrics` row of the finished run.
 fn record_metrics(state: &StateStore, summary: &RunSummary, plan: &ResolvedRunPlan) -> Result<()> {
-    state.record_metric_full(&build_metric_row(summary, plan)?)
+    state
+        .metrics()
+        .record_metric_full(&build_metric_row(summary, plan)?)
 }
 
 /// Assemble the full `export_metrics` row (v9) from the finished run summary + plan.
@@ -638,7 +643,10 @@ impl HarmBracket {
             return Vec::new();
         };
         let deltas = recorded_harm(harm_deltas(&before, &after));
-        if let Err(e) = state.record_harm(&summary.run_id, &summary.export_name, &deltas) {
+        if let Err(e) = state
+            .metrics()
+            .record_harm(&summary.run_id, &summary.export_name, &deltas)
+        {
             log::debug!(
                 "'{}': harm metrics write failed (informational): {:#}",
                 summary.export_name,
@@ -1209,8 +1217,9 @@ fn finalize_keyset_anchor(
     if !keyset_anchor_survives(o, ran_ahead) || !anchor_holds_a_part(state, progress) {
         let (export, source) = (&plan.export_name, plan.source.state_key());
         state
+            .cursors()
             .clear_resume_run_id(export, &source)
-            .and_then(|()| state.clear_keyset_ranges(export, &source))
+            .and_then(|()| state.keyset_ranges().clear_keyset_ranges(export, &source))
             .map_err(|e| e.context(anchor_left_behind(export, run_id)))
             .or_else(|e| seeded!("unreleased-anchor-goes-unsaid", Ok(()), Err(e)))?;
     }
@@ -1250,8 +1259,9 @@ fn anchor_holds_a_part(state: &StateStore, progress: &ProgressClaim<'_>) -> bool
     match progress.resume_run_id() {
         Ok(Some(anchor)) => seeded!(
             "keyset-anchor-kept-without-a-part",
-            state.list_files_for_run(&anchor).is_ok(),
+            state.parts().list_files_for_run(&anchor).is_ok(),
             !state
+                .parts()
                 .list_files_for_run(&anchor)
                 .is_ok_and(|parts| parts.is_empty())
         ),
@@ -1271,7 +1281,9 @@ pub(super) fn ledger_begin_run(
     let prefix = finalize::destination_uri_for_manifest(destination);
     let started_at = chrono::Utc::now().to_rfc3339();
     if let Err(e) =
-        state.begin_run_under_lease(run_id, export_name, source_key, &prefix, &started_at)
+        state
+            .runs()
+            .begin_run_under_lease(run_id, export_name, source_key, &prefix, &started_at)
     {
         let stop = state_not_writable(export_name, &e);
         if seeded!("unwritable-state-run-exports", false, true) {
@@ -1350,7 +1362,7 @@ fn cdc_run_lease<'s>(
             "{}",
             chunked::live_run_refusal(
                 export,
-                state.newest_running_run(export, source)?.as_deref(),
+                state.runs().newest_running_run(export, source)?.as_deref(),
                 false
             )
         ),
@@ -1361,6 +1373,7 @@ fn cdc_run_lease<'s>(
 /// The refusal of a run whose state store does not take a write, asked of `state` with nothing kept.
 pub(super) fn refuse_an_unwritable_state(state: &StateStore, export_name: &str) -> Result<()> {
     state
+        .progress()
         .refuses_a_write()
         .map_err(|e| match crate::error::named_code(&e) {
             Some(_) => e,
@@ -1397,7 +1410,7 @@ fn ledger_finish_owned_runs(
 
 fn ledger_finish_run(state: &StateStore, export_name: &str, run_id: &str, status: &str) {
     let finished_at = chrono::Utc::now().to_rfc3339();
-    if let Err(e) = state.finish_run(run_id, status, &finished_at) {
+    if let Err(e) = state.runs().finish_run(run_id, status, &finished_at) {
         log::warn!("export '{export_name}': run-status finish failed: {e:#}");
     }
 }
@@ -1542,6 +1555,7 @@ fn rerun_warning_applies(resume: bool, force: bool, reads_past_a_cursor: bool) -
 fn reads_past_a_cursor(state: &StateStore, plan: &ResolvedRunPlan) -> bool {
     plan.strategy.continues_stored_cursor()
         && state
+            .cursors()
             .get(&plan.export_name, &plan.source.state_key())
             .is_ok_and(|stored| stored.last_cursor_value.is_some())
 }
@@ -1667,7 +1681,7 @@ fn claim_export_run<'s>(
             Some(_) => e,
             None => state_not_writable(&plan.export_name, &e),
         })?;
-    let claim = state.claim(plan.progress_key())?;
+    let claim = state.progress().claim(plan.progress_key())?;
     let progress = AdmittedProgress::of(state, tail.config, plan, claim)?;
     let recovered = chunked::recover_checkpoint_run(plan, &progress, tail.run.force)?;
     let marked = finalize::mark_unmarked_runs(state, plan, tail.family);
@@ -1806,7 +1820,7 @@ fn refuse_an_empty_read_of_a_refilled_source(
     let refused = refilled::refuse_when_behind(plan, behind);
     if refused.is_err() {
         summary.cursor_high = None;
-        state.forget_run_shape(&summary.run_id)?;
+        state.progress().forget_run_shape(&summary.run_id)?;
     }
     refused
 }
@@ -2133,7 +2147,7 @@ fn execute_resolved_plan(
         duration_ms: summary.duration_ms,
     });
 
-    let journaled = state.store_journal(&summary.journal);
+    let journaled = state.journals().store_journal(&summary.journal);
     warn_unstored_journal(journaled, &summary, tail.kind);
 
     summary.print();
@@ -2255,7 +2269,7 @@ fn record_snapshot_done(
             &crate::pipeline::cdc_added::Records::of(export, table),
         )
         .and_then(|()| {
-            state.mark_snapshot_done(
+            state.baselines().mark_snapshot_done(
                 &export.name,
                 table,
                 &synth.destination.state_key(),
@@ -2878,18 +2892,27 @@ mod snapshot_leg_tests {
         let state = StateStore::open_in_memory().unwrap();
         let key = leg.destination.state_key();
         assert!(
-            !state.snapshot_done("cdc", "orders", &key).unwrap(),
+            !state
+                .baselines()
+                .snapshot_done("cdc", "orders", &key)
+                .unwrap(),
             "fixture starts undone"
         );
         let mut summary = RunSummary::default();
         summary.journal.run_id = "leg-run".into();
         record_snapshot_done(&state, &export, &leg, &summary);
         assert!(
-            state.snapshot_done("cdc", "orders", &key).unwrap(),
+            state
+                .baselines()
+                .snapshot_done("cdc", "orders", &key)
+                .unwrap(),
             "the leg must be marked done where snapshot_plan looks"
         );
         assert!(
-            !state.snapshot_done("cdc", "items", &key).unwrap(),
+            !state
+                .baselines()
+                .snapshot_done("cdc", "items", &key)
+                .unwrap(),
             "only the leg that finished"
         );
     }
@@ -2980,6 +3003,7 @@ mod tests {
         );
         assert!(
             state
+                .metrics()
                 .get_metrics(Some(crate::state::RunScope::new("orders", "pg://a/db")), 1)
                 .unwrap()
                 .is_empty()
@@ -3031,11 +3055,12 @@ mod tests {
         let prefix = "file:///out";
         for rid in [adopted, opened_as] {
             state
+                .runs()
                 .begin_run(rid, export, prefix, "2026-01-01T00:00:00Z")
                 .expect("open a run-status row");
         }
         assert_eq!(
-            state.active_run_ids_on_prefix(prefix).unwrap().len(),
+            state.runs().active_run_ids_on_prefix(prefix).unwrap().len(),
             2,
             "fixture is inert — two open rows are the whole point"
         );
@@ -3048,7 +3073,7 @@ mod tests {
         };
         ledger_finish_owned_runs(&state, export, opened_as, &summary);
 
-        let still_active = state.active_run_ids_on_prefix(prefix).unwrap();
+        let still_active = state.runs().active_run_ids_on_prefix(prefix).unwrap();
         assert!(
             still_active.is_empty(),
             "these run(s) are still marked active after the run ended: {still_active:?} — a \
@@ -3217,28 +3242,30 @@ mod tests {
     /// `st` holding the anchor, the ranges and one part of run `r1`.
     fn anchor_in(st: StateStore, plan: &ResolvedRunPlan) -> StateStore {
         let key = plan.progress_key();
-        st.set_resume_run_id(&key, "r1").unwrap();
-        st.persist_keyset_ranges("orders", &key.source, "r1", "id", &[(None, None)])
+        st.cursors().set_resume_run_id(&key, "r1").unwrap();
+        st.keyset_ranges()
+            .persist_keyset_ranges("orders", &key.source, "r1", "id", &[(None, None)])
             .unwrap();
-        st.record_file(crate::state::FilePart {
-            run_id: "r1",
-            export_name: "orders",
-            file_name: "p0",
-            rows: 3,
-            bytes: 1,
-            format: "parquet",
-            compression: None,
-            cursor_high: Some("3"),
-            content_fingerprint: "",
-            content_md5: "",
-        })
-        .unwrap();
+        st.parts()
+            .record_file(crate::state::FilePart {
+                run_id: "r1",
+                export_name: "orders",
+                file_name: "p0",
+                rows: 3,
+                bytes: 1,
+                format: "parquet",
+                compression: None,
+                cursor_high: Some("3"),
+                content_fingerprint: "",
+                content_md5: "",
+            })
+            .unwrap();
         st
     }
 
     /// The claim a run of `plan` holds on `st`.
     fn claimed<'s>(st: &'s StateStore, plan: &ResolvedRunPlan) -> ProgressClaim<'s> {
-        st.claim(plan.progress_key()).unwrap()
+        st.progress().claim(plan.progress_key()).unwrap()
     }
 
     #[test]
@@ -3254,7 +3281,9 @@ mod tests {
             cp.checkpoint = true;
         }
         let st = StateStore::open_in_memory().unwrap();
-        st.create_chunk_run("c1", "orders", "h", 3).unwrap();
+        st.chunk_runs()
+            .create_chunk_run("c1", "orders", "h", 3)
+            .unwrap();
         let progress = claimed(&st, &kept);
         let on = continued_run(&kept, &progress).unwrap();
         assert_eq!(on.as_deref(), Some("c1"), "a checkpointed chunk run");
@@ -3270,6 +3299,7 @@ mod tests {
         let st = anchored_state(&plan);
         begin_claimed_run(&st, &plan, "orders", "r2", &claimed(&st, &plan)).unwrap();
         let running: Vec<String> = st
+            .runs()
             .dead_runs(&plan.export_name, &plan.source.state_key())
             .unwrap()
             .into_iter()
@@ -3286,13 +3316,17 @@ mod tests {
             k.checkpoint = false;
         }
         let st = anchored_state(&checkpointed);
-        let refused = st.claim(plain.progress_key()).err().expect("refused");
+        let refused = st
+            .progress()
+            .claim(plain.progress_key())
+            .err()
+            .expect("refused");
         assert_eq!(
             crate::error::error_code(&refused),
             Some("RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH"),
             "{refused:#}"
         );
-        assert!(st.claim(checkpointed.progress_key()).is_ok());
+        assert!(st.progress().claim(checkpointed.progress_key()).is_ok());
     }
 
     /// [`finalize_keyset_anchor`] over a state that takes every write.
@@ -3340,9 +3374,12 @@ mod tests {
     /// `(anchor, has ranges)` left for `orders`.
     fn anchor_left(st: &StateStore, plan: &ResolvedRunPlan) -> (Option<String>, bool) {
         (
-            st.get_resume_run_id("orders", &plan.source.state_key())
+            st.cursors()
+                .get_resume_run_id("orders", &plan.source.state_key())
                 .unwrap(),
-            st.has_keyset_ranges("orders", "r1", None).unwrap(),
+            st.keyset_ranges()
+                .has_keyset_ranges("orders", "r1", None)
+                .unwrap(),
         )
     }
 
@@ -3413,8 +3450,9 @@ mod tests {
         let plan = keyset_plan(true);
         let st = StateStore::open_in_memory().unwrap();
         let key = plan.progress_key();
-        st.set_resume_run_id(&key, "r1").unwrap();
-        st.persist_keyset_ranges("orders", &key.source, "r1", "id", &[(None, None)])
+        st.cursors().set_resume_run_id(&key, "r1").unwrap();
+        st.keyset_ranges()
+            .persist_keyset_ranges("orders", &key.source, "r1", "id", &[(None, None)])
             .unwrap();
         assert_eq!(
             settled_anchor(
@@ -3432,7 +3470,7 @@ mod tests {
             "no part: nothing to resume"
         );
 
-        st.set_resume_run_id(&key, "r1").unwrap();
+        st.cursors().set_resume_run_id(&key, "r1").unwrap();
         assert_eq!(
             settled_anchor(
                 &st,
@@ -3476,7 +3514,9 @@ mod tests {
         let plan = keyset_plan(true);
         let kept = (Some("r1".to_string()), true);
         let st = anchored_state(&plan);
-        st.update_with_column(&plan.progress_key(), "3").unwrap();
+        st.cursors()
+            .update_with_column(&plan.progress_key(), "3")
+            .unwrap();
 
         assert_eq!(
             settled_anchor(
@@ -3529,13 +3569,13 @@ mod tests {
         let (inc, full) = (keyset_plan(true), keyset_plan(false));
         let st = anchored_state(&inc);
         let key = inc.progress_key();
-        let claim = st.claim(key.clone()).unwrap();
+        let claim = st.progress().claim(key.clone()).unwrap();
         assert!(
             !cursor_ran_ahead(&claim, &inc, "r1"),
             "no cursor stored yet"
         );
 
-        st.update_with_column(&key, "3").unwrap();
+        st.cursors().update_with_column(&key, "3").unwrap();
         assert!(
             cursor_ran_ahead(&claim, &inc, "r1"),
             "the cursor is r1's page"
@@ -3553,7 +3593,7 @@ mod tests {
             "not a keyset export"
         );
 
-        st.update_with_column(&key, "0").unwrap();
+        st.cursors().update_with_column(&key, "0").unwrap();
         assert!(
             !cursor_ran_ahead(&claim, &inc, "r1"),
             "the cursor is still where r1 began"
@@ -3690,7 +3730,7 @@ mod tests {
                 Err(test_anyhow!("refused"))
             };
             commit_baselines_of_a_clean_run(&st, &mut summary, &result);
-            st.get_stored_schema("orders").unwrap()
+            st.schemas().get_stored_schema("orders").unwrap()
         };
         assert_eq!(outcome("success", true), Some(held.clone()));
         assert_eq!(outcome("skipped", true), Some(held.clone()));
@@ -3718,7 +3758,8 @@ mod tests {
         let st = StateStore::open_in_memory().unwrap();
         let plan = cursor_plan();
         assert!(!job::reads_past_a_cursor(&st, &plan), "the first run");
-        st.update_with_column(&plan.progress_key(), "2026-05-30T12:00:00Z")
+        st.cursors()
+            .update_with_column(&plan.progress_key(), "2026-05-30T12:00:00Z")
             .unwrap();
         assert!(job::reads_past_a_cursor(&st, &plan));
         let mut full = plan;
@@ -3744,7 +3785,8 @@ mod tests {
                 None => Delivery::nothing_owed(),
             };
             settle_incremental_cursor(&st, &plan, &summary, &delivery, "export").unwrap();
-            st.get("orders", &plan.source.state_key())
+            st.cursors()
+                .get("orders", &plan.source.state_key())
                 .unwrap()
                 .last_cursor_value
         };
@@ -4096,7 +4138,7 @@ mod tests {
         plan.destination.path = Some(out.path().to_string_lossy().into_owned());
         begin_batch_run(&state, &plan, "orders", "run_dead", None).expect("a writable state");
         begin_batch_run(&state, &plan, "orders", "run_next", None).expect("a writable state");
-        let rows = state.recent_run_status(10, false).unwrap();
+        let rows = state.runs().recent_run_status(10, false).unwrap();
         let mut seen: Vec<(String, String)> =
             rows.into_iter().map(|r| (r.run_id, r.status)).collect();
         seen.sort();
@@ -4135,6 +4177,7 @@ mod tests {
         begin_batch_run(&state, &plan, "orders", "run_ok", None).expect("a writable state");
         let open_runs = || {
             let mut ids: Vec<String> = state
+                .runs()
                 .active_run_ids_on_prefix(&prefix)
                 .unwrap()
                 .into_iter()
@@ -4670,14 +4713,17 @@ mod tests {
         let state = crate::state::StateStore::open_in_memory().unwrap();
         let (key, name) = (plan.progress_key(), plan.export_name.as_str());
         let one = [(None, None)];
-        state.set_resume_run_id(&key, "run_1").unwrap();
+        state.cursors().set_resume_run_id(&key, "run_1").unwrap();
         state
+            .keyset_ranges()
             .persist_keyset_ranges(name, &key.source, "run_1", "id", &one)
             .unwrap();
         state
+            .keyset_ranges()
             .persist_keyset_ranges(name, "another/source", "run_2", "id", &one)
             .unwrap();
         state
+            .parts()
             .record_file(crate::state::FilePart {
                 run_id: "run_1",
                 export_name: name,
@@ -4691,9 +4737,14 @@ mod tests {
                 content_md5: "",
             })
             .unwrap();
-        let anchored = || state.get_resume_run_id(name, &key.source).unwrap();
+        let anchored = || {
+            state
+                .cursors()
+                .get_resume_run_id(name, &key.source)
+                .unwrap()
+        };
 
-        let claim = state.claim(key.clone()).unwrap();
+        let claim = state.progress().claim(key.clone()).unwrap();
         let landed = Delivery::nothing_owed();
         let ended = |failed| job::RunOutcome {
             failed,
@@ -4711,9 +4762,17 @@ mod tests {
         assert_eq!(anchored().as_deref(), Some("run_1"), "not a keyset finish");
         job::finalize_keyset_anchor(&state, &claim, &plan, "run_1", &ended(false)).unwrap();
         assert_eq!(anchored(), None);
-        assert!(!state.has_keyset_ranges(name, "run_1", None).unwrap());
         assert!(
-            state.has_keyset_ranges(name, "run_2", None).unwrap(),
+            !state
+                .keyset_ranges()
+                .has_keyset_ranges(name, "run_1", None)
+                .unwrap()
+        );
+        assert!(
+            state
+                .keyset_ranges()
+                .has_keyset_ranges(name, "run_2", None)
+                .unwrap(),
             "another source keeps its ranges"
         );
     }
@@ -4723,7 +4782,7 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         let summary = RunSummary::stub_for_testing("run-rm", "orders");
         record_metrics(&state, &summary, &chunked_plan_with_quality(None)).unwrap();
-        let stored = state.get_metrics(None, 10).unwrap();
+        let stored = state.metrics().get_metrics(None, 10).unwrap();
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].export_name, "orders");
     }
@@ -5282,7 +5341,7 @@ mod tests {
         ];
         assert_eq!(deltas, grew);
         assert_eq!(summary.pg_temp_bytes_delta, Some(3000));
-        assert_eq!(state.harm_rows_for_test("run-harm"), grew);
+        assert_eq!(state.metrics().harm_rows_for_test("run-harm"), grew);
 
         for (before, after) in [
             (None, Some(snapshot(5, 150, 4000))),
@@ -5292,7 +5351,7 @@ mod tests {
             let deltas = HarmBracket { harm: before }.close_with(after, &state, &mut summary);
             assert_eq!(deltas, Vec::new());
             assert_eq!(summary.pg_temp_bytes_delta, None);
-            assert_eq!(state.harm_rows_for_test("run-half"), Vec::new());
+            assert_eq!(state.metrics().harm_rows_for_test("run-half"), Vec::new());
         }
     }
 
@@ -5341,6 +5400,7 @@ mod tests {
             let mut meta = meta_holding(&plan.source, scripted);
             capture_open_forensics(&plan, &state, &mut summary, want_key, &mut meta);
             let stored: Vec<String> = state
+                .schemas()
                 .get_stored_schema("orders")
                 .unwrap()
                 .unwrap_or_default()

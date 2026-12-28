@@ -139,7 +139,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // 2026-10-15: the three LogMiner-capability refusals extracted into `mineable` (a pure predicate).
     // 2026-10-20: the per-column refusals too, into `unmineable`, the predicate `rivet init` shares.
     (
-        "crates/rivet-source-oracle/src/source/oracle/cdc.rs::resolve_tables",
+        "crates/rivet-source-oracle/src/source/oracle/cdc/tables.rs::resolve_tables",
         0,
         0,
         0,

@@ -7,6 +7,7 @@ use crate::error::Result;
 use crate::scalar::{to_i64, to_u32};
 use crate::tuning::memory::{DEFAULT_MEM_BUDGET_MB, estimate_peak_rss_mb, per_worker_rss_mb};
 
+use crate::init::partition::PartitionPick;
 use crate::init::{InitYamlDestination, TableInfo, TableStrategy as _};
 use crate::source::init::{CdcBaseline, CdcStream, Unquoted};
 
@@ -1315,10 +1316,14 @@ fn load_lines(
         .filter(|_| keyed && dest.partition_guess().is_some())
         .map(yaml_quote_if_needed)
         .collect();
-    let partition = dest
-        .partition_guess()
-        .filter(|_| !recipe)
-        .zip(info.best_partition_column());
+    let guess = dest.partition_guess().filter(|_| !recipe);
+    let pick = guess.map(|g| (g, PartitionPick::of(info)));
+    lines.extend(
+        pick.iter()
+            .filter_map(|(g, p)| p.note(*g))
+            .map(|n| format!("    # {}", one_line_comment(&n))),
+    );
+    let partition = pick.and_then(|(g, p)| Some((g, p.column?)));
     if !key.is_empty() || partition.is_some() {
         lines.push("    load:".to_string());
     }
@@ -1328,10 +1333,12 @@ fn load_lines(
             key.join(", ")
         ));
     }
-    if let Some(((granularity, why), col)) = partition {
+    if let Some((guess, col)) = partition {
         lines.push(format!(
-            "      partition: {{ column: {}, granularity: {granularity} }}  # {why}",
-            yaml_quote_if_needed(col)
+            "      partition: {{ column: {}, granularity: {} }}  # {}",
+            yaml_quote_if_needed(col),
+            guess.granularity.as_str(),
+            guess.why
         ));
     }
     lines
@@ -1520,17 +1527,18 @@ fn cdc_multiplex_export_lines(
 
 /// The per-table partition guesses, where the LOAD reads them for a stream: its `load.tables.<name>` blocks.
 fn cdc_multiplex_load_lines(infos: &[TableInfo], dest: &InitYamlDestination) -> Vec<String> {
-    let Some((granularity, why)) = dest.partition_guess() else {
+    let Some(guess) = dest.partition_guess() else {
         return Vec::new();
     };
     let guesses: Vec<String> = infos
         .iter()
         .filter_map(|i| {
-            i.best_partition_column().map(|col| {
+            PartitionPick::of(i).column.map(|col| {
                 format!(
-                    "        {}: {{ partition: {{ column: {}, granularity: {granularity} }} }}",
+                    "        {}: {{ partition: {{ column: {}, granularity: {} }} }}",
                     yaml_quote_if_needed(&i.table),
-                    yaml_quote_if_needed(col)
+                    yaml_quote_if_needed(col),
+                    guess.granularity.as_str()
                 )
             })
         })
@@ -1540,7 +1548,10 @@ fn cdc_multiplex_load_lines(infos: &[TableInfo], dest: &InitYamlDestination) -> 
     }
     let mut lines = vec![
         "    load:".to_string(),
-        format!("      # Each table's warehouse partition, guessed from its own columns — {why}"),
+        format!(
+            "      # Each table's warehouse partition, guessed from its own columns — {}",
+            guess.why
+        ),
         "      tables:".to_string(),
     ];
     lines.extend(guesses);
@@ -3806,6 +3817,72 @@ mod tests {
         let mysql = skip_ungated_name(&mut d, &info, SourceType::Mysql);
         assert!(mysql.contains("# SKIPPED my-coll:"), "{mysql}");
         assert!(!mysql.contains("collection"), "{mysql}");
+    }
+
+    /// A stamp the warehouse does not partition by gets no partition, on a table's own export (with a comment) and in a stream's `load.tables`; a table without the refusal keeps its own.
+    #[test]
+    fn a_refused_partition_column_leaves_a_note_and_no_partition() {
+        use crate::types::{RivetType, SourceColumn, TimeUnit, TypeMapping};
+        let dest = InitYamlDestination {
+            bigquery_project: Some("proj".into()),
+            bigquery_dataset: Some("ds".into()),
+            gcs_bucket: Some("b".into()),
+            ..Default::default()
+        };
+        let mk = |table: &str, unit: TimeUnit| {
+            let timezone = None;
+            let read = RivetType::Timestamp { unit, timezone };
+            let source = SourceColumn::simple("created_at", "datetime2", false);
+            let id = ColumnInfo {
+                is_primary_key: true,
+                ..col("id", "bigint")
+            };
+            let made = ColumnInfo {
+                delivered: Some(TypeMapping::from_source(&source, read)),
+                ..col("created_at", "datetime2")
+            };
+            let mut info = TableInfo {
+                cdc_capture_instance: None,
+                hidden: false,
+                cdc_unmineable: None,
+                density: None,
+                schema: "dbo".into(),
+                table: table.into(),
+                row_estimate: 100,
+                total_bytes: None,
+                columns: vec![id, made],
+            };
+            let guess = dest.partition_guess().expect("a warehouse is named");
+            guess.mark(std::slice::from_mut(&mut info), crate::targets::partitions);
+            info
+        };
+        let fine = mk("fine", TimeUnit::Nanosecond);
+        let coarse = mk("coarse", TimeUnit::Microsecond);
+        let stream = cdc_multiplex_load_lines(&[fine.clone(), coarse], &dest).join("\n");
+        assert!(
+            stream.contains("        coarse: { partition: { column: created_at"),
+            "{stream}"
+        );
+        assert!(!stream.contains("fine: {"), "{stream}");
+        assert!(cdc_multiplex_load_lines(std::slice::from_ref(&fine), &dest).is_empty());
+        for mode in ["full", "incremental"] {
+            let yaml = generate_schema_config(
+                std::slice::from_ref(&fine),
+                "sqlserver://rivet:rivet@localhost/app",
+                &crate::init::SourceProvenance::Inline,
+                "SQL Server database \"app\"",
+                &dest,
+                Some(mode),
+                None,
+            )
+            .unwrap();
+            assert!(
+                yaml.contains("    # no partition by created_at: "),
+                "{yaml}"
+            );
+            assert!(!yaml.contains("partition: {"), "{yaml}");
+            crate::config::Config::from_yaml(&yaml).expect("a config rivet accepts");
+        }
     }
 
     /// With BigQuery (day), ClickHouse (month) or Snowflake (day), the whole-DB scaffold's partition guesses sit where the LOAD reads them for a stream.

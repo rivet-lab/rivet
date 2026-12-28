@@ -29,7 +29,7 @@ fn refuse_respelled_columns(
     let pinned_names: Vec<&str> = spec.columns.iter().map(|c| c.name.as_str()).collect();
     let mut respelled: Vec<(String, String, String)> = Vec::new();
     for older in runs_loaded_with_the_pin(op, plan.mode, newest_first, run_id, loaded) {
-        if let Ok(Some(o)) = s.load_spec_of_run_with_init_key(
+        if let Ok(Some(o)) = s.load_specs().load_spec_of_run_with_init_key(
             &plan.export_name,
             plan.unit.as_deref(),
             &plan.source_key,
@@ -86,7 +86,7 @@ pub fn pin_plan_to_its_run(
     let mut pinned: Option<(String, crate::state::LoadSpec)> = None;
     let mut skipped: Vec<&str> = Vec::new();
     for (_, run_id) in &newest_first {
-        match s.load_spec_of_run_with_init_key(
+        match s.load_specs().load_spec_of_run_with_init_key(
             &plan.export_name,
             plan.unit.as_deref(),
             &plan.source_key,
@@ -117,7 +117,7 @@ pub fn pin_plan_to_its_run(
     if let Some(note) = skipped_runs_note(&plan.table, &run_id, &skipped) {
         eprintln!("{note}");
     }
-    let loaded = match s.loaded_source_run_ids(
+    let loaded = match s.loads().loaded_source_run_ids(
         &plan
             .targets
             .build_loader(plan, op, &Default::default())

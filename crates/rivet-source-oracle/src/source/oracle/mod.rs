@@ -285,7 +285,11 @@ pub(crate) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> 
     for sql in SESSION_PIN {
         conn.execute(sql, &[]).ora()?;
     }
-    let signed_year: &[&str] = seeded!("oracle-session-signed-year-pin", cdc::SIGNED_YEAR_PIN, &[]);
+    let signed_year: &[&str] = seeded!(
+        "oracle-session-signed-year-pin",
+        cdc::cell::SIGNED_YEAR_PIN,
+        &[]
+    );
     for sql in signed_year {
         conn.execute(sql, &[]).ora()?;
     }
@@ -1332,7 +1336,7 @@ impl Source for OracleSource {
     }
 
     fn refuse_unstreamable(&mut self, table: TableName<'_>) -> Result<()> {
-        cdc::refuse_unmineable_by(table.as_written(), |sql| self.query_rows(sql))
+        cdc::tables::refuse_unmineable_by(table.as_written(), |sql| self.query_rows(sql))
     }
 }
 

@@ -123,7 +123,12 @@ impl<'a> RunScope<'a> {
     }
 }
 
-impl StateStore {
+/// The status of the runs.
+pub struct Runs<'a> {
+    pub(super) store: &'a StateStore,
+}
+
+impl Runs<'_> {
     /// Record an export run as `running` at its START.
     pub fn begin_run(
         &self,
@@ -132,7 +137,7 @@ impl StateStore {
         prefix: &str,
         started_at: &str,
     ) -> Result<()> {
-        let (stamp, status_slot, mut params) = match &self.state_ref {
+        let (stamp, status_slot, mut params) = match &self.store.db.state_ref {
             crate::state::StateRef::Postgres(_) => (
                 "to_char(clock_timestamp() AT TIME ZONE 'UTC', \
                  'YYYY-MM-DD\"T\"HH24:MI:SS.US\"+00:00\"')",
@@ -151,7 +156,7 @@ impl StateStore {
             ),
         };
         params.push(seeded!("run-recorded-success-at-its-start", "success", "running").into());
-        self.execute(
+        self.store.db.execute(
             &format!(
                 "INSERT INTO run_status
                    (run_id, export_name, prefix, status, started_at, finished_at, stops_on_lost_lease)
@@ -171,7 +176,7 @@ impl StateStore {
 
     /// Transition a run to a terminal status (`success` | `failed` | `interrupted`) at finalize.
     pub fn finish_run(&self, run_id: &str, status: &str, finished_at: &str) -> Result<()> {
-        self.execute(
+        self.store.db.execute(
             "UPDATE run_status SET status = ?2, finished_at = ?3 WHERE run_id = ?1",
             &[run_id.into(), status.into(), finished_at.into()],
         )?;
@@ -184,12 +189,16 @@ impl StateStore {
             "SELECT 1 FROM run_status r WHERE {} LIMIT 1",
             live_on_prefix("r", "?1")
         );
-        Ok(self.query_opt(&sql, &[prefix.into()], |_| ())?.is_some())
+        Ok(self
+            .store
+            .db
+            .query_opt(&sql, &[prefix.into()], |_| ())?
+            .is_some())
     }
 
     /// The prefix and start time the ledger holds for `run_id`.
     pub fn where_run_wrote(&self, run_id: &str) -> Result<Option<(String, String)>> {
-        self.query_opt(
+        self.store.db.query_opt(
             "SELECT prefix, started_at FROM run_status WHERE run_id = ?1",
             &[run_id.into()],
             |r| (r.text(0), r.text(1)),
@@ -200,6 +209,8 @@ impl StateStore {
     pub fn run_status_of(&self, run_id: &str) -> Result<Option<String>> {
         let sql = "SELECT status FROM run_status WHERE run_id = ?1";
         Ok(self
+            .store
+            .db
             .query(sql, &[run_id.into()], |r| r.text(0))?
             .into_iter()
             .next())
@@ -207,7 +218,7 @@ impl StateStore {
 
     /// The newest journaled run of `scope` and its status, or `None` when the ledger holds none.
     pub fn newest_run(&self, scope: RunScope<'_>) -> Result<Option<(String, String)>> {
-        self.query_opt(
+        self.store.db.query_opt(
             &format!(
                 "SELECT run_id, status FROM run_status WHERE {} ORDER BY started_at DESC LIMIT 1",
                 own_runs()
@@ -219,7 +230,7 @@ impl StateStore {
 
     /// Whether the newest `export_metrics` row of `scope`'s runs is `failed`; a row of no run, or of a run the ledger lost, counts.
     pub fn last_run_failed(&self, scope: RunScope<'_>) -> Result<bool> {
-        let newest = self.query_opt(
+        let newest = self.store.db.query_opt(
             &format!(
                 "SELECT status FROM export_metrics WHERE {} ORDER BY id DESC LIMIT 1",
                 scoped_metrics(own_runs())
@@ -251,7 +262,7 @@ impl StateStore {
         uri: &str,
         extra: &str,
     ) -> Result<Option<String>> {
-        let recorded = self.query(
+        let recorded = self.store.db.query(
             &format!(
                 "SELECT run_id, prefix FROM run_status WHERE {} \
                  AND status = 'success' {extra} ORDER BY started_at DESC",
@@ -274,6 +285,8 @@ impl StateStore {
     /// Whether `rivet load` recorded `run_id` as a source run it loaded.
     fn was_loaded(&self, run_id: &str) -> Result<bool> {
         Ok(self
+            .store
+            .db
             .query_opt(
                 "SELECT 1 FROM loaded_source_run WHERE source_run_id = ?1 LIMIT 1",
                 &[run_id.into()],
@@ -291,7 +304,7 @@ impl StateStore {
     ) -> Result<(String, Vec<StateParam>)> {
         let table = table.name();
         let others: Vec<String> = self
-            .query(
+            .store.db.query(
                 &format!(
                     "SELECT DISTINCT s.source FROM {table} t JOIN run_status s ON s.run_id = t.run_id \
                      WHERE t.export_name = ?1 AND s.source IS NOT NULL"
@@ -318,6 +331,8 @@ impl StateStore {
     /// The source `run_id` recorded, or `None` for a run of no source and one the ledger never saw.
     pub(super) fn source_of_run(&self, run_id: &str) -> Result<Option<String>> {
         Ok(self
+            .store
+            .db
             .query_opt(
                 "SELECT source FROM run_status WHERE run_id = ?1",
                 &[run_id.into()],
@@ -328,7 +343,7 @@ impl StateStore {
 
     /// Whether a run of `scope` finished `success` at the destination `uri`.
     pub fn has_recorded_success(&self, scope: RunScope<'_>, uri: &str) -> Result<bool> {
-        let recorded = self.query(
+        let recorded = self.store.db.query(
             "SELECT DISTINCT prefix, source FROM run_status WHERE export_name = ?1 AND status = 'success'",
             &[scope.export.into()],
             |r| (r.text(0), r.opt_text(1)),
@@ -347,6 +362,8 @@ impl StateStore {
     pub fn run_prefix_of(&self, run_id: &str) -> Result<Option<String>> {
         let sql = "SELECT prefix FROM run_status WHERE run_id = ?1";
         Ok(self
+            .store
+            .db
             .query(sql, &[run_id.into()], |r| r.text(0))?
             .into_iter()
             .next())
@@ -354,7 +371,7 @@ impl StateStore {
 
     /// The newest `running` row of `export_name`: the run a held run lease belongs to.
     pub fn newest_running_run(&self, export_name: &str, source: &str) -> Result<Option<String>> {
-        self.query_opt(
+        self.store.db.query_opt(
             &format!(
                 "SELECT run_id FROM run_status WHERE {} AND status = 'running' ORDER BY started_at DESC LIMIT 1",
                 own_runs()
@@ -376,14 +393,16 @@ impl StateStore {
         } else {
             format!("SELECT {COLS} FROM run_status ORDER BY started_at DESC LIMIT ?1")
         };
-        self.query(&sql, &[to_i64(last).into()], |r| RunStatusRow {
-            run_id: r.text(0),
-            export_name: r.text(1),
-            prefix: r.text(2),
-            status: r.text(3),
-            started_at: r.text(4),
-            finished_at: r.text(5),
-        })
+        self.store
+            .db
+            .query(&sql, &[to_i64(last).into()], |r| RunStatusRow {
+                run_id: r.text(0),
+                export_name: r.text(1),
+                prefix: r.text(2),
+                status: r.text(3),
+                started_at: r.text(4),
+                finished_at: r.text(5),
+            })
     }
 
     /// [`Self::begin_run`] by a run that holds the export's run lease on `source`.
@@ -395,7 +414,7 @@ impl StateStore {
         prefix: &str,
         started_at: &str,
     ) -> Result<()> {
-        self.transaction(|| {
+        self.store.db.transaction(|| {
             seeded!(
                 "dead-runs-stay-running",
                 0,
@@ -408,7 +427,7 @@ impl StateStore {
 
     /// Record that `run_id` applied the sealed plan `plan_id` to exit 0; returns whether a run row took it.
     pub fn record_applied_plan(&self, run_id: &str, plan_id: &str) -> Result<bool> {
-        let n = self.execute(
+        let n = self.store.db.execute(
             "UPDATE run_status SET plan_id = ?2 WHERE run_id = ?1",
             &[run_id.into(), plan_id.into()],
         )?;
@@ -421,7 +440,7 @@ impl StateStore {
         export_name: &str,
         plan_id: &str,
     ) -> Result<Option<String>> {
-        self.query_opt(
+        self.store.db.query_opt(
             "SELECT run_id FROM run_status WHERE export_name = ?1 AND plan_id = ?2 \
              AND status IN ('success', 'skipped') ORDER BY started_at DESC LIMIT 1",
             &[export_name.into(), plan_id.into()],
@@ -436,7 +455,7 @@ impl StateStore {
         source: &str,
         plan_id: &str,
     ) -> Result<bool> {
-        let newest = self.query_opt(
+        let newest = self.store.db.query_opt(
             &format!(
                 "SELECT COALESCE(plan_id, '') FROM run_status WHERE {} AND status = 'success' ORDER BY started_at DESC LIMIT 1",
                 own_runs()
@@ -449,7 +468,7 @@ impl StateStore {
 
     /// Record the source `run_id` reads, which scopes the run lease that closes its row if it dies.
     pub fn record_run_source(&self, run_id: &str, source: &str) -> Result<()> {
-        self.execute(
+        self.store.db.execute(
             "UPDATE run_status SET source = ?2 WHERE run_id = ?1",
             &[run_id.into(), source.into()],
         )?;
@@ -458,7 +477,7 @@ impl StateStore {
 
     /// The dead runs [`Self::interrupt_dead_runs`] closes, each with how it ends on a lost lease.
     pub fn dead_runs(&self, export_name: &str, source: &str) -> Result<Vec<RecordedRun>> {
-        self.query(
+        self.store.db.query(
             &format!(
                 "SELECT run_id, stops_on_lost_lease FROM run_status WHERE {}",
                 dead_run_rows()
@@ -478,7 +497,7 @@ impl StateStore {
         prefix: &str,
         keeps_parts: &[&str],
     ) -> Result<Vec<RecordedRun>> {
-        let closed = self.query(
+        let closed = self.store.db.query(
             &format!(
                 "SELECT run_id, stops_on_lost_lease, started_at FROM run_status \
                  WHERE {} AND prefix = ?3 AND status = 'interrupted'",
@@ -514,7 +533,7 @@ impl StateStore {
         let mut params = vec![scope.export.into(), scope.source.into(), prefix.into()];
         params.extend(modes.iter().map(|mode| (*mode).into()));
         let listed: String = (4..).zip(modes).map(|(n, _)| format!(", ?{n}")).collect();
-        self.query_opt(
+        self.store.db.query_opt(
             &format!(
                 "SELECT s.started_at FROM export_metrics m \
                  JOIN (SELECT run_id, started_at FROM run_status WHERE {} AND prefix = ?3) s \
@@ -534,8 +553,8 @@ impl StateStore {
         source: &str,
         finished_at: &str,
     ) -> Result<usize> {
-        self.transaction(|| {
-            self.execute(
+        self.store.db.transaction(|| {
+            self.store.db.execute(
                 &format!(
                     "UPDATE export_metrics SET status = 'interrupted' \
                      WHERE status = 'running' AND {}",
@@ -543,7 +562,7 @@ impl StateStore {
                 ),
                 &[export_name.into(), source.into()],
             )?;
-            self.execute(
+            self.store.db.execute(
                 &format!(
                     "UPDATE run_status SET status = 'interrupted', finished_at = ?3 WHERE {}",
                     dead_run_rows()
@@ -555,7 +574,7 @@ impl StateStore {
 
     /// The `rivet state finish-run` escape hatch.
     pub fn finish_run_checked(&self, run_id: &str, finished_at: &str) -> Result<FinishOutcome> {
-        let n = self.execute(
+        let n = self.store.db.execute(
             "UPDATE run_status SET status = 'interrupted', finished_at = ?2
              WHERE run_id = ?1 AND status = 'running'",
             &[run_id.into(), finished_at.into()],
@@ -564,7 +583,7 @@ impl StateStore {
             return Ok(FinishOutcome::Stamped);
         }
         let sql = "SELECT status FROM run_status WHERE run_id = ?1";
-        let status = self.query(sql, &[run_id.into()], |r| r.text(0))?;
+        let status = self.store.db.query(sql, &[run_id.into()], |r| r.text(0))?;
         match status.into_iter().next() {
             Some(status) => Ok(FinishOutcome::AlreadyTerminal(status)),
             None => Ok(FinishOutcome::NotFound),
@@ -584,9 +603,12 @@ impl StateStore {
              WHERE r.export_name LIKE ?1 || '#%' AND r.status = 'running' AND {}",
             prefix_overlaps("r", "?2")
         );
-        let rows = self.query(&sql, &[giant.into(), prefix.into()], |r| {
-            (r.text(0), r.text(1))
-        })?;
+        let rows = self
+            .store
+            .db
+            .query(&sql, &[giant.into(), prefix.into()], |r| {
+                (r.text(0), r.text(1))
+            })?;
         let mut stamped = Vec::new();
         for (run_id, name) in rows {
             let ceased = name
@@ -610,6 +632,8 @@ impl StateStore {
             live_on_prefix("r", "?1")
         );
         Ok(self
+            .store
+            .db
             .query(&sql, &[prefix.into()], |r| r.text(0))?
             .into_iter()
             .collect())
@@ -646,15 +670,6 @@ fn live_on_prefix(alias: &str, param: &str) -> String {
 
 #[cfg(any(test, feature = "testkit"))]
 impl StateStore {
-    /// Strip the lease-stop mark of `run_id`, so its row reads as one an older release wrote.
-    pub fn forget_lease_stop_mark(&self, run_id: &str) -> Result<()> {
-        self.execute(
-            "UPDATE run_status SET stops_on_lost_lease = NULL WHERE run_id = ?1",
-            &[run_id.into()],
-        )?;
-        Ok(())
-    }
-
     /// The Postgres state named by `RIVET_TEST_STATE_URL`, or `None` after recording the skip.
     pub fn postgres_for_test() -> Option<Self> {
         let Ok(url) = crate::host_env::EnvVar::TestStateUrl.var() else {
@@ -669,6 +684,17 @@ impl StateStore {
             Self::open_at_ref(&crate::state::StateRef::Postgres(url.into()))
                 .unwrap_or_else(|e| test_panic!("open the Postgres test state: {e:?}")),
         )
+    }
+}
+
+impl Runs<'_> {
+    /// Strip the lease-stop mark of `run_id`, so its row reads as one an older release wrote.
+    pub fn forget_lease_stop_mark(&self, run_id: &str) -> Result<()> {
+        self.store.db.execute(
+            "UPDATE run_status SET stops_on_lost_lease = NULL WHERE run_id = ?1",
+            &[run_id.into()],
+        )?;
+        Ok(())
     }
 }
 
@@ -707,21 +733,24 @@ mod tests {
         let s = StateStore::open_in_memory().unwrap();
         let log = |run: &str, source: Option<&str>, prefix: &str| {
             if let Some(source) = source {
-                s.begin_run(run, "orders", prefix, "2026-01-01T00:00:00Z")
+                s.runs()
+                    .begin_run(run, "orders", prefix, "2026-01-01T00:00:00Z")
                     .unwrap();
-                s.finish_run(run, "success", "2026-01-01T00:01:00Z")
+                s.runs()
+                    .finish_run(run, "success", "2026-01-01T00:01:00Z")
                     .unwrap();
                 if !source.is_empty() {
-                    s.record_run_source(run, source).unwrap();
+                    s.runs().record_run_source(run, source).unwrap();
                 }
             }
-            s.record_metric_full(&crate::state::MetricRow {
-                export_name: "orders".into(),
-                run_id: run.into(),
-                status: "success".into(),
-                ..Default::default()
-            })
-            .unwrap();
+            s.metrics()
+                .record_metric_full(&crate::state::MetricRow {
+                    export_name: "orders".into(),
+                    run_id: run.into(),
+                    status: "success".into(),
+                    ..Default::default()
+                })
+                .unwrap();
         };
         log("own", Some(A), "file:///a");
         log("own_no_port", Some("postgres://a/db"), "file:///a");
@@ -737,33 +766,37 @@ mod tests {
                 runs.sort();
                 runs
             };
-            let metrics = s.get_metrics(Some(scope), 10).unwrap();
+            let metrics = s.metrics().get_metrics(Some(scope), 10).unwrap();
             let metrics = metrics.into_iter().filter_map(|m| m.run_id).collect();
             assert_eq!(sorted(metrics), want, "metrics of {source}");
         }
         let newest = |source| {
-            s.get_last_success_metric(RunScope::new("orders", source))
+            s.metrics()
+                .get_last_success_metric(RunScope::new("orders", source))
                 .unwrap()
                 .and_then(|m| m.run_id)
         };
         assert_eq!(newest(A).as_deref(), Some("no_run"));
         assert_eq!(newest(B).as_deref(), Some("other"));
         let beside = |run| {
-            s.last_success_beside("orders", run)
+            s.metrics()
+                .last_success_beside("orders", run)
                 .unwrap()
                 .and_then(|m| m.run_id)
         };
         assert_eq!(beside("no_run").as_deref(), Some("other"));
         assert_eq!(beside("own").as_deref(), Some("no_run"));
         let recorded = |source, uri| {
-            s.has_recorded_success(RunScope::new("orders", source), uri)
+            s.runs()
+                .has_recorded_success(RunScope::new("orders", source), uri)
                 .unwrap()
         };
         assert!(recorded(A, "file:///a") && recorded(A, "file:///n"));
         assert!(!recorded(A, "file:///b") && recorded(B, "file:///b"));
-        assert_eq!(s.get_metrics(None, 10).unwrap().len(), 5);
+        assert_eq!(s.metrics().get_metrics(None, 10).unwrap().len(), 5);
         assert_eq!(
-            s.get_metrics(Some(RunScope::new("orders", "")), 10)
+            s.metrics()
+                .get_metrics(Some(RunScope::new("orders", "")), 10)
                 .unwrap()
                 .len(),
             5,
@@ -778,40 +811,48 @@ mod tests {
         const B: &str = "postgres://b:5432/db";
         let s = StateStore::open_in_memory().unwrap();
         let (a, b) = (RunScope::new("orders", A), RunScope::new("orders", B));
-        s.begin_run("rb", "orders", "file:///b", "2026-01-01T00:00:00Z")
+        s.runs()
+            .begin_run("rb", "orders", "file:///b", "2026-01-01T00:00:00Z")
             .unwrap();
-        s.record_run_source("rb", B).unwrap();
-        s.execute(
+        s.runs().record_run_source("rb", B).unwrap();
+        s.db.execute(
             "INSERT INTO cdc_snapshot (export_name, table_name, run_id, completed_at) VALUES ('orders', 't', 'rb', '')",
             &[],
         )
         .unwrap();
-        assert!(s.cdc_delivery_recorded(b).unwrap() && !s.cdc_delivery_recorded(a).unwrap());
-        s.begin_run("rc", "orders", "file:///c", "2026-01-01T00:00:00Z")
+        assert!(
+            s.baselines().cdc_delivery_recorded(b).unwrap()
+                && !s.baselines().cdc_delivery_recorded(a).unwrap()
+        );
+        s.runs()
+            .begin_run("rc", "orders", "file:///c", "2026-01-01T00:00:00Z")
             .unwrap();
-        s.record_run_source("rc", "postgres://c:5432/db").unwrap();
-        s.execute(
+        s.runs()
+            .record_run_source("rc", "postgres://c:5432/db")
+            .unwrap();
+        s.db.execute(
             "INSERT INTO file_log (run_id, export_name, file_name, row_count, bytes, format, created_at) VALUES ('rc', 'orders', 'p', 1, 1, 'parquet', '')",
             &[],
         )
         .unwrap();
         assert!(
-            !s.cdc_delivery_recorded(a).unwrap(),
+            !s.baselines().cdc_delivery_recorded(a).unwrap(),
             "a snapshot of one source and a part of another are neither this source's"
         );
         for insert in [
             "INSERT INTO chunk_run (run_id, export_name, plan_hash, status, created_at, updated_at, source) VALUES ('rb', 'orders', '', 'in_progress', '', '', 'postgres://b:5432/db')",
             "INSERT INTO export_state (export_name, prefix, resume_run_id) VALUES ('orders', 'postgres://b:5432/db', 'rb')",
         ] {
-            s.execute(insert, &[]).unwrap();
+            s.db.execute(insert, &[]).unwrap();
             assert!(
-                s.has_resumable_checkpoint(b).unwrap() && !s.has_resumable_checkpoint(a).unwrap()
+                s.chunk_runs().has_resumable_checkpoint(b).unwrap()
+                    && !s.chunk_runs().has_resumable_checkpoint(a).unwrap()
             );
-            s.execute("DELETE FROM chunk_run", &[]).unwrap();
+            s.db.execute("DELETE FROM chunk_run", &[]).unwrap();
         }
-        s.execute("UPDATE export_state SET prefix = ''", &[])
+        s.db.execute("UPDATE export_state SET prefix = ''", &[])
             .unwrap();
-        assert!(s.has_resumable_checkpoint(a).unwrap());
+        assert!(s.chunk_runs().has_resumable_checkpoint(a).unwrap());
     }
 
     /// A run begun by this release records that it stops on a lost lease, a row an older release wrote reads as no record, and a re-begun row takes the mark of the release that begins it again.
@@ -819,12 +860,13 @@ mod tests {
     fn a_run_records_that_it_stops_on_a_lost_lease_and_an_old_row_reads_as_no_record() {
         let s = StateStore::open_in_memory().unwrap();
         for run in ["new", "old"] {
-            s.begin_run(run, "orders", "file:///out", "2026-01-01T00:00:00Z")
+            s.runs()
+                .begin_run(run, "orders", "file:///out", "2026-01-01T00:00:00Z")
                 .unwrap();
-            s.record_run_source(run, "pg://a/db").unwrap();
+            s.runs().record_run_source(run, "pg://a/db").unwrap();
         }
-        s.forget_lease_stop_mark("old").unwrap();
-        let mut dead = s.dead_runs("orders", "pg://a/db").unwrap();
+        s.runs().forget_lease_stop_mark("old").unwrap();
+        let mut dead = s.runs().dead_runs("orders", "pg://a/db").unwrap();
         dead.sort_by(|a, b| a.run_id.cmp(&b.run_id));
         assert_eq!(
             dead,
@@ -839,9 +881,10 @@ mod tests {
                 },
             ]
         );
-        s.begin_run("old", "orders", "file:///out", "2026-01-02T00:00:00Z")
+        s.runs()
+            .begin_run("old", "orders", "file:///out", "2026-01-02T00:00:00Z")
             .unwrap();
-        let again = s.dead_runs("orders", "pg://a/db").unwrap();
+        let again = s.runs().dead_runs("orders", "pg://a/db").unwrap();
         assert!(
             again.iter().all(|r| r.on_lease_loss == OnLeaseLoss::Stops),
             "{again:?}"
@@ -857,13 +900,15 @@ mod tests {
             ("legacy", None),
             ("b", Some("pg://b/db")),
         ] {
-            s.begin_run(run, "orders", "file:///out", "2026-01-01T00:00:00Z")
+            s.runs()
+                .begin_run(run, "orders", "file:///out", "2026-01-01T00:00:00Z")
                 .unwrap();
             if let Some(source) = source {
-                s.record_run_source(run, source).unwrap();
+                s.runs().record_run_source(run, source).unwrap();
             }
         }
         let mut named: Vec<String> = s
+            .runs()
             .dead_runs("orders", "pg://a/db")
             .unwrap()
             .into_iter()
@@ -872,11 +917,17 @@ mod tests {
         named.sort();
         assert_eq!(named, ["a", "legacy"]);
         assert_eq!(
-            s.interrupt_dead_runs("orders", "pg://a/db", "2026-01-02T00:00:00Z")
+            s.runs()
+                .interrupt_dead_runs("orders", "pg://a/db", "2026-01-02T00:00:00Z")
                 .unwrap(),
             named.len()
         );
-        assert!(s.dead_runs("orders", "pg://a/db").unwrap().is_empty());
+        assert!(
+            s.runs()
+                .dead_runs("orders", "pg://a/db")
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// A lease holder on one source closes its export's dead `running` rows of that source and of no recorded source, in both tables, and leaves finished rows, another source's live run and other exports alone.
@@ -890,20 +941,23 @@ mod tests {
             ("o4", "orders", Some("pg://b/db")),
             ("u1", "users", Some("pg://a/db")),
         ] {
-            s.begin_run(run, export, "file:///out", "2026-01-01T00:00:00Z")
+            s.runs()
+                .begin_run(run, export, "file:///out", "2026-01-01T00:00:00Z")
                 .unwrap();
             if let Some(source) = source {
-                s.record_run_source(run, source).unwrap();
+                s.runs().record_run_source(run, source).unwrap();
             }
             if run != "o3" {
-                s.project_running_aggregate(run, export, "full", "parquet")
+                s.metrics()
+                    .project_running_aggregate(run, export, "full", "parquet")
                     .unwrap();
             }
         }
-        s.finish_run("o3", "success", "2026-01-01T00:01:00Z")
+        s.runs()
+            .finish_run("o3", "success", "2026-01-01T00:01:00Z")
             .unwrap();
         let statuses = |table: &str| {
-            s.query(
+            s.db.query(
                 &format!("SELECT run_id || '=' || status FROM {table} ORDER BY run_id"),
                 &[],
                 |r| r.text(0),
@@ -911,7 +965,8 @@ mod tests {
             .unwrap()
         };
         assert_eq!(
-            s.interrupt_dead_runs("orders", "pg://a/db", "2026-01-02T00:00:00Z")
+            s.runs()
+                .interrupt_dead_runs("orders", "pg://a/db", "2026-01-02T00:00:00Z")
                 .unwrap(),
             2
         );
@@ -935,7 +990,8 @@ mod tests {
             ]
         );
         assert_eq!(
-            s.interrupt_dead_runs("orders", "pg://a/db", "2026-01-03T00:00:00Z")
+            s.runs()
+                .interrupt_dead_runs("orders", "pg://a/db", "2026-01-03T00:00:00Z")
                 .unwrap(),
             0
         );
@@ -945,7 +1001,10 @@ mod tests {
     #[test]
     fn the_newest_running_run_of_an_export_is_its_own_latest_unfinished_row() {
         let s = StateStore::open_in_memory().unwrap();
-        assert_eq!(s.newest_running_run("orders", "pg://a/db").unwrap(), None);
+        assert_eq!(
+            s.runs().newest_running_run("orders", "pg://a/db").unwrap(),
+            None
+        );
         for (run, export, at) in [
             ("orders_1", "orders", "2026-01-01T00:00:00Z"),
             ("orders_2", "orders", "2026-01-02T00:00:00Z"),
@@ -953,20 +1012,23 @@ mod tests {
             ("orders_4", "orders", "2026-01-04T00:00:00Z"),
             ("users_9", "users", "2026-01-09T00:00:00Z"),
         ] {
-            s.begin_run(run, export, "file:///out", at).unwrap();
-            s.record_run_source(run, "pg://a/db").unwrap();
+            s.runs().begin_run(run, export, "file:///out", at).unwrap();
+            s.runs().record_run_source(run, "pg://a/db").unwrap();
         }
-        s.record_run_source("orders_4", "pg://b/db").unwrap();
-        s.finish_run("orders_3", "success", "2026-01-03T00:01:00Z")
+        s.runs().record_run_source("orders_4", "pg://b/db").unwrap();
+        s.runs()
+            .finish_run("orders_3", "success", "2026-01-03T00:01:00Z")
             .unwrap();
         assert_eq!(
-            s.newest_running_run("orders", "pg://a/db")
+            s.runs()
+                .newest_running_run("orders", "pg://a/db")
                 .unwrap()
                 .as_deref(),
             Some("orders_2")
         );
         assert_eq!(
-            s.newest_running_run("orders", "pg://b/db")
+            s.runs()
+                .newest_running_run("orders", "pg://b/db")
                 .unwrap()
                 .as_deref(),
             Some("orders_4")
@@ -974,17 +1036,19 @@ mod tests {
     }
 
     fn seed_run(s: &StateStore, run: &str, source: Option<&str>, status: &str, at: &str) {
-        s.begin_run(run, "orders", "file:///out", at).unwrap();
+        s.runs()
+            .begin_run(run, "orders", "file:///out", at)
+            .unwrap();
         if let Some(source) = source {
-            s.record_run_source(run, source).unwrap();
+            s.runs().record_run_source(run, source).unwrap();
         }
         if status != "running" {
-            s.finish_run(run, status, at).unwrap();
+            s.runs().finish_run(run, status, at).unwrap();
         }
     }
 
     fn seed_metric(s: &StateStore, run: &str, status: &str) {
-        s.execute(
+        s.db.execute(
             "INSERT INTO export_metrics (export_name, run_id, run_at, duration_ms, total_rows, \
              status, mode, format, files_produced, files_committed, bytes_written, retries) \
              VALUES ('orders', ?1, '2026-01-01T00:00:00Z', 0, 0, ?2, 'full', 'parquet', 0, 0, 0, 0)",
@@ -998,10 +1062,14 @@ mod tests {
     fn a_cursor_is_last_moved_by_the_plan_of_this_sources_newest_success() {
         let (a, b) = ("pg://a/db", "pg://b/db");
         let s = StateStore::open_in_memory().unwrap();
-        let moved = |plan: &str| s.cursor_last_moved_by_plan("orders", a, plan).unwrap();
+        let moved = |plan: &str| {
+            s.runs()
+                .cursor_last_moved_by_plan("orders", a, plan)
+                .unwrap()
+        };
         assert!(!moved("p1"), "no run yet");
         seed_run(&s, "a1", Some(a), "success", "2026-01-01T00:00:00Z");
-        assert!(s.record_applied_plan("a1", "p1").unwrap());
+        assert!(s.runs().record_applied_plan("a1", "p1").unwrap());
         seed_run(&s, "a2", Some(a), "failed", "2026-01-02T00:00:00Z");
         seed_run(&s, "b1", Some(b), "success", "2026-01-03T00:00:00Z");
         assert!(moved("p1") && !moved("p2"));
@@ -1020,29 +1088,35 @@ mod tests {
         seed_run(&s, "b1", Some(b.source), "running", "2026-01-02T00:00:00Z");
         seed_run(&s, "b2", Some(b.source), "failed", "2026-01-03T00:00:00Z");
         seed_metric(&s, "b2", "failed");
-        let a_newest = s.newest_run(a).unwrap();
+        let a_newest = s.runs().newest_run(a).unwrap();
         assert_eq!(a_newest, Some(("a1".into(), "success".into())));
         assert_eq!(
-            s.newest_run(b).unwrap(),
+            s.runs().newest_run(b).unwrap(),
             Some(("b2".into(), "failed".into()))
         );
-        assert!(!s.last_run_failed(a).unwrap(), "b's failure is not a's");
-        assert!(s.last_run_failed(b).unwrap());
+        assert!(
+            !s.runs().last_run_failed(a).unwrap(),
+            "b's failure is not a's"
+        );
+        assert!(s.runs().last_run_failed(b).unwrap());
         assert_eq!(
-            s.newest_success_run(a, "file:///out").unwrap().as_deref(),
+            s.runs()
+                .newest_success_run(a, "file:///out")
+                .unwrap()
+                .as_deref(),
             Some("a1")
         );
-        assert_eq!(s.newest_success_run(b, "file:///out").unwrap(), None);
+        assert_eq!(s.runs().newest_success_run(b, "file:///out").unwrap(), None);
 
         seed_run(&s, "a2", Some(a.source), "running", "2026-01-04T00:00:00Z");
         assert_eq!(
-            s.newest_run(a).unwrap(),
+            s.runs().newest_run(a).unwrap(),
             Some(("a2".into(), "running".into())),
             "a's own unfinished run is still its newest"
         );
         seed_metric(&s, "a2", "failed");
         assert!(
-            s.last_run_failed(a).unwrap(),
+            s.runs().last_run_failed(a).unwrap(),
             "a's own failure still counts"
         );
 
@@ -1050,11 +1124,11 @@ mod tests {
         seed_metric(&s, "old", "failed");
         for scope in [a, b] {
             assert_eq!(
-                s.newest_run(scope).unwrap(),
+                s.runs().newest_run(scope).unwrap(),
                 Some(("old".into(), "failed".into())),
                 "a pre-source row is every source's newest"
             );
-            assert!(s.last_run_failed(scope).unwrap());
+            assert!(s.runs().last_run_failed(scope).unwrap());
         }
     }
 
@@ -1064,11 +1138,13 @@ mod tests {
         let s = StateStore::open_in_memory().unwrap();
         seed_metric(&s, "ghost", "failed");
         assert!(
-            s.last_run_failed(RunScope::new("orders", "pg://a/db"))
+            s.runs()
+                .last_run_failed(RunScope::new("orders", "pg://a/db"))
                 .unwrap()
         );
         assert!(
-            !s.last_run_failed(RunScope::new("users", "pg://a/db"))
+            !s.runs()
+                .last_run_failed(RunScope::new("users", "pg://a/db"))
                 .unwrap()
         );
     }
@@ -1080,19 +1156,20 @@ mod tests {
         let b = RunScope::new("orders", "pg://b/db");
         let s = StateStore::open_in_memory().unwrap();
         let log_part = |run: &str| {
-            s.record_file(crate::state::FilePart {
-                run_id: run,
-                export_name: "orders",
-                file_name: "p.parquet",
-                rows: 1,
-                bytes: 1,
-                format: "parquet",
-                compression: None,
-                cursor_high: None,
-                content_fingerprint: "",
-                content_md5: "",
-            })
-            .unwrap();
+            s.parts()
+                .record_file(crate::state::FilePart {
+                    run_id: run,
+                    export_name: "orders",
+                    file_name: "p.parquet",
+                    rows: 1,
+                    bytes: 1,
+                    format: "parquet",
+                    compression: None,
+                    cursor_high: None,
+                    content_fingerprint: "",
+                    content_md5: "",
+                })
+                .unwrap();
         };
         seed_run(&s, "a1", Some(a.source), "success", "2026-01-01T00:00:00Z");
         log_part("a1");
@@ -1100,31 +1177,37 @@ mod tests {
         seed_run(&s, "b1", Some(b.source), "success", "2026-01-03T00:00:00Z");
         log_part("b1");
         let uri = "file:///out";
-        assert_eq!(s.newest_success_run(a, uri).unwrap().as_deref(), Some("a2"));
         assert_eq!(
-            s.newest_delivering_run(a, uri).unwrap().as_deref(),
+            s.runs().newest_success_run(a, uri).unwrap().as_deref(),
+            Some("a2")
+        );
+        assert_eq!(
+            s.runs().newest_delivering_run(a, uri).unwrap().as_deref(),
             Some("a1")
         );
         assert_eq!(
-            s.newest_delivering_run(b, uri).unwrap().as_deref(),
+            s.runs().newest_delivering_run(b, uri).unwrap().as_deref(),
             Some("b1")
         );
         assert_eq!(
-            s.newest_delivering_run(RunScope::new("users", a.source), uri)
+            s.runs()
+                .newest_delivering_run(RunScope::new("users", a.source), uri)
                 .unwrap(),
             None
         );
         assert_eq!(
-            s.newest_delivering_run(a, "file:///elsewhere").unwrap(),
+            s.runs()
+                .newest_delivering_run(a, "file:///elsewhere")
+                .unwrap(),
             None
         );
-        s.execute(
+        s.db.execute(
             "INSERT INTO loaded_source_run (target_table, source_run_id, load_id, loaded_at, source_ident) \
              VALUES ('t', 'a1', 'l1', '2026-01-04T00:00:00Z', 'x')",
             &[],
         )
         .unwrap();
-        assert_eq!(s.newest_delivering_run(a, uri).unwrap(), None);
+        assert_eq!(s.runs().newest_delivering_run(a, uri).unwrap(), None);
     }
 
     /// The three queries that decide "is this prefix live?" compose ONE containment fragment and ONE supersession fragment.
@@ -1154,40 +1237,54 @@ mod tests {
     #[test]
     fn finish_run_checked_stamps_only_a_live_row_and_says_why_otherwise() {
         let s = StateStore::open_in_memory().unwrap();
-        s.begin_run("r1", "orders", "gs://b/p", "2026-08-21T00:00:00Z")
+        s.runs()
+            .begin_run("r1", "orders", "gs://b/p", "2026-08-21T00:00:00Z")
             .unwrap();
         assert_eq!(
-            s.finish_run_checked("nope", "2026-08-21T01:00:00Z")
+            s.runs()
+                .finish_run_checked("nope", "2026-08-21T01:00:00Z")
                 .unwrap(),
             FinishOutcome::NotFound
         );
         assert_eq!(
-            s.finish_run_checked("r1", "2026-08-21T01:00:00Z").unwrap(),
+            s.runs()
+                .finish_run_checked("r1", "2026-08-21T01:00:00Z")
+                .unwrap(),
             FinishOutcome::Stamped
         );
-        assert!(!s.has_active_run_on_prefix("gs://b/p").unwrap());
+        assert!(!s.runs().has_active_run_on_prefix("gs://b/p").unwrap());
         assert_eq!(
-            s.finish_run_checked("r1", "2026-08-21T02:00:00Z").unwrap(),
+            s.runs()
+                .finish_run_checked("r1", "2026-08-21T02:00:00Z")
+                .unwrap(),
             FinishOutcome::AlreadyTerminal("interrupted".into())
         );
-        let rows = s.recent_run_status(10, false).unwrap();
+        let rows = s.runs().recent_run_status(10, false).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].run_id, "r1");
         assert_eq!(rows[0].status, "interrupted");
-        assert!(s.recent_run_status(10, true).unwrap().is_empty());
+        assert!(s.runs().recent_run_status(10, true).unwrap().is_empty());
     }
 
     /// Round-10 mutants: `run_status_of` stubbed to Some("xyzzy") survived.
     #[test]
     fn run_status_of_reports_the_row_or_none() {
         let s = StateStore::open_in_memory().unwrap();
-        assert_eq!(s.run_status_of("nope").unwrap(), None);
-        s.begin_run("r1", "orders", "gs://b/p", "2026-08-21T00:00:00Z")
+        assert_eq!(s.runs().run_status_of("nope").unwrap(), None);
+        s.runs()
+            .begin_run("r1", "orders", "gs://b/p", "2026-08-21T00:00:00Z")
             .unwrap();
-        assert_eq!(s.run_status_of("r1").unwrap().as_deref(), Some("running"));
-        s.finish_run("r1", "success", "2026-08-21T01:00:00Z")
+        assert_eq!(
+            s.runs().run_status_of("r1").unwrap().as_deref(),
+            Some("running")
+        );
+        s.runs()
+            .finish_run("r1", "success", "2026-08-21T01:00:00Z")
             .unwrap();
-        assert_eq!(s.run_status_of("r1").unwrap().as_deref(), Some("success"));
+        assert_eq!(
+            s.runs().run_status_of("r1").unwrap().as_deref(),
+            Some("success")
+        );
     }
 
     /// Round-4 split-wedge closure, ledger half.
@@ -1195,45 +1292,52 @@ mod tests {
     fn ceased_split_units_are_stamped_and_live_ordinals_survive() {
         let s = StateStore::open_in_memory().unwrap();
         for ord in 0..8 {
-            s.begin_run(
-                &format!("r{ord}"),
-                &format!("orders#{ord}"),
-                "gs://b/orders",
+            s.runs()
+                .begin_run(
+                    &format!("r{ord}"),
+                    &format!("orders#{ord}"),
+                    "gs://b/orders",
+                    "2026-08-21T00:00:00Z",
+                )
+                .unwrap();
+        }
+        s.runs()
+            .begin_run("rx", "unrelated", "gs://b/other", "2026-08-21T00:00:00Z")
+            .unwrap();
+        s.runs()
+            .begin_run(
+                "rf",
+                "orders#7",
+                "gs://other/orders",
                 "2026-08-21T00:00:00Z",
             )
             .unwrap();
-        }
-        s.begin_run("rx", "unrelated", "gs://b/other", "2026-08-21T00:00:00Z")
-            .unwrap();
-        s.begin_run(
-            "rf",
-            "orders#7",
-            "gs://other/orders",
-            "2026-08-21T00:00:00Z",
-        )
-        .unwrap();
         let stamped = s
+            .runs()
             .interrupt_ceased_split_units("orders", "gs://b/orders", 5, "2026-08-21T01:00:00Z")
             .unwrap();
         let mut names = stamped.clone();
         names.sort();
         assert_eq!(names, ["orders#5", "orders#6", "orders#7"]);
-        let active = s.active_run_ids_on_prefix("gs://b/orders").unwrap();
+        let active = s.runs().active_run_ids_on_prefix("gs://b/orders").unwrap();
         for ord in 0..5 {
             assert!(active.contains(&format!("r{ord}")), "r{ord} must stay live");
         }
         for ord in 0..5 {
-            s.finish_run(&format!("r{ord}"), "success", "2026-08-21T02:00:00Z")
+            s.runs()
+                .finish_run(&format!("r{ord}"), "success", "2026-08-21T02:00:00Z")
                 .unwrap();
         }
         assert!(
-            !s.has_active_run_on_prefix("gs://b/orders").unwrap(),
+            !s.runs().has_active_run_on_prefix("gs://b/orders").unwrap(),
             "with every kept unit finished and every ceased one stamped, the \
              prefix must read idle — this is the wedge the stamp exists to close"
         );
-        assert!(s.has_active_run_on_prefix("gs://b/other").unwrap());
+        assert!(s.runs().has_active_run_on_prefix("gs://b/other").unwrap());
         assert!(
-            s.has_active_run_on_prefix("gs://other/orders").unwrap(),
+            s.runs()
+                .has_active_run_on_prefix("gs://other/orders")
+                .unwrap(),
             "the OTHER config's same-name giant is out of scope — prefix-scoping is the guard"
         );
     }
@@ -1245,18 +1349,21 @@ mod tests {
         let st = crate::state::StateStore::open_sqlite(dir.path().join("s.db").to_str().unwrap())
             .unwrap();
         let prefix = "gs://b/exports/orders/";
-        st.begin_run("run_a", "orders", prefix, "2026-08-01T10:00:00Z")
+        st.runs()
+            .begin_run("run_a", "orders", prefix, "2026-08-01T10:00:00Z")
             .unwrap();
-        st.begin_run("run_b", "customers", prefix, "2026-08-01T10:00:01Z")
+        st.runs()
+            .begin_run("run_b", "customers", prefix, "2026-08-01T10:00:01Z")
             .unwrap();
-        let active = st.active_run_ids_on_prefix(prefix).unwrap();
+        let active = st.runs().active_run_ids_on_prefix(prefix).unwrap();
         assert!(
             active.contains("run_a") && active.contains("run_b"),
             "both in-flight runs must be named; got {active:?}"
         );
-        st.finish_run("run_a", "success", "2026-08-01T10:05:00Z")
+        st.runs()
+            .finish_run("run_a", "success", "2026-08-01T10:05:00Z")
             .unwrap();
-        let active = st.active_run_ids_on_prefix(prefix).unwrap();
+        let active = st.runs().active_run_ids_on_prefix(prefix).unwrap();
         assert!(
             !active.contains("run_a"),
             "a finished run is no longer active — it must be recordable as consumed"
@@ -1274,25 +1381,33 @@ mod tests {
     fn a_running_successor_does_not_supersede_but_a_finished_one_does() {
         let st = StateStore::open_in_memory().expect("state");
         let (pa, pb) = ("gs://b/e/runA/", "gs://b/e/runB/");
-        st.begin_run("r1", "e", pa, "2026-01-01T00:00:01Z").unwrap();
-        assert!(st.has_active_run_on_prefix(pa).unwrap(), "r1 is running");
-
-        st.begin_run("r2", "e", pb, "2026-01-01T00:00:02Z").unwrap();
+        st.runs()
+            .begin_run("r1", "e", pa, "2026-01-01T00:00:01Z")
+            .unwrap();
         assert!(
-            st.has_active_run_on_prefix(pa).unwrap(),
+            st.runs().has_active_run_on_prefix(pa).unwrap(),
+            "r1 is running"
+        );
+
+        st.runs()
+            .begin_run("r2", "e", pb, "2026-01-01T00:00:02Z")
+            .unwrap();
+        assert!(
+            st.runs().has_active_run_on_prefix(pa).unwrap(),
             "a RUNNING successor has re-done nothing, so r1's prefix must stay \
              active — releasing it here is what lets the collector delete a live \
              writer's committed parts"
         );
 
-        st.finish_run("r2", "success", "2026-01-01T00:00:09Z")
+        st.runs()
+            .finish_run("r2", "success", "2026-01-01T00:00:09Z")
             .unwrap();
         assert!(
-            !st.has_active_run_on_prefix("gs://b/e/").unwrap(),
+            !st.runs().has_active_run_on_prefix("gs://b/e/").unwrap(),
             "a FINISHED successor under the same base supersedes it — no age timer, no second clock"
         );
         assert!(
-            st.has_active_run_on_prefix(pa).unwrap(),
+            st.runs().has_active_run_on_prefix(pa).unwrap(),
             "a success that never touched r1's prefix is not r1's successor"
         );
     }
@@ -1315,63 +1430,76 @@ mod tests {
         let pa = format!("gs://b/{exp}/runA/");
         let pb = format!("gs://b/{exp}/runB/");
 
-        a.begin_run(&r1, &exp, &pa, "2026-01-01T00:00:01Z").unwrap();
+        a.runs()
+            .begin_run(&r1, &exp, &pa, "2026-01-01T00:00:01Z")
+            .unwrap();
         assert!(
-            b.has_active_run_on_prefix(&pa).unwrap(),
+            b.runs().has_active_run_on_prefix(&pa).unwrap(),
             "conn B must see conn A's active run on the shared Postgres state (multi-process gc signal)"
         );
 
-        b.begin_run(&r2, &exp, &pb, "2026-01-01T00:00:02Z").unwrap();
+        b.runs()
+            .begin_run(&r2, &exp, &pb, "2026-01-01T00:00:02Z")
+            .unwrap();
         assert!(
-            a.has_active_run_on_prefix(&pa).unwrap(),
+            a.runs().has_active_run_on_prefix(&pa).unwrap(),
             "run1 is STILL active: a newer run that is itself running has not \
              re-done anything, so it cannot release run1's prefix to the collector"
         );
 
-        b.finish_run(&r2, "success", "2026-01-01T00:00:09Z")
+        b.runs()
+            .finish_run(&r2, "success", "2026-01-01T00:00:09Z")
             .unwrap();
         assert!(
-            !a.has_active_run_on_prefix(&format!("gs://b/{exp}/"))
+            !a.runs()
+                .has_active_run_on_prefix(&format!("gs://b/{exp}/"))
                 .unwrap(),
             "a FINISHED successor under the same base supersedes the crashed run1 — that \
              is what makes a stale `running` row releasable without comparing two clocks"
         );
         assert!(
-            a.has_active_run_on_prefix(&pa).unwrap(),
+            a.runs().has_active_run_on_prefix(&pa).unwrap(),
             "a success that never wrote under run1's own prefix is not its successor"
         );
-        b.begin_run(&r2, &exp, &pb, "2026-01-01T00:00:02Z").unwrap();
+        b.runs()
+            .begin_run(&r2, &exp, &pb, "2026-01-01T00:00:02Z")
+            .unwrap();
         assert!(
-            a.has_active_run_on_prefix(&pb).unwrap(),
+            a.runs().has_active_run_on_prefix(&pb).unwrap(),
             "run2 (newest, same export) is the active run"
         );
 
-        b.finish_run(&r2, "success", "2026-01-01T00:00:03Z")
+        b.runs()
+            .finish_run(&r2, "success", "2026-01-01T00:00:03Z")
             .unwrap();
         assert!(
-            !a.has_active_run_on_prefix(&pb).unwrap(),
+            !a.runs().has_active_run_on_prefix(&pb).unwrap(),
             "a finished run must not count as active"
         );
-        a.finish_run(&r1, "success", "2026-01-01T00:00:04Z").ok();
+        a.runs()
+            .finish_run(&r1, "success", "2026-01-01T00:00:04Z")
+            .ok();
     }
 
     #[test]
     fn begin_marks_active_then_finish_clears_it() {
         let s = StateStore::open_in_memory().unwrap();
         assert!(
-            !s.has_active_run_on_prefix(P).unwrap(),
+            !s.runs().has_active_run_on_prefix(P).unwrap(),
             "empty → not active"
         );
-        s.begin_run("r1", "orders", P, "2026-01-01T00:00:00Z")
+        s.runs()
+            .begin_run("r1", "orders", P, "2026-01-01T00:00:00Z")
             .unwrap();
         assert!(
-            s.has_active_run_on_prefix(P).unwrap(),
+            s.runs().has_active_run_on_prefix(P).unwrap(),
             "a running run makes the prefix active"
         );
-        s.finish_run("r1", "success", "2026-01-01T00:01:00Z")
+        s.runs()
+            .finish_run("r1", "success", "2026-01-01T00:01:00Z")
             .unwrap();
         assert!(
-            !s.has_active_run_on_prefix(P).unwrap(),
+            !s.runs().has_active_run_on_prefix(P).unwrap(),
             "a finished run leaves the prefix inactive"
         );
     }
@@ -1379,10 +1507,13 @@ mod tests {
     #[test]
     fn active_is_scoped_to_the_prefix() {
         let s = StateStore::open_in_memory().unwrap();
-        s.begin_run("r1", "orders", P, "2026-01-01T00:00:00Z")
+        s.runs()
+            .begin_run("r1", "orders", P, "2026-01-01T00:00:00Z")
             .unwrap();
         assert!(
-            !s.has_active_run_on_prefix("gs://b/exports/users/").unwrap(),
+            !s.runs()
+                .has_active_run_on_prefix("gs://b/exports/users/")
+                .unwrap(),
             "a run on a DIFFERENT prefix does not make this one active"
         );
     }
@@ -1391,29 +1522,34 @@ mod tests {
     #[test]
     fn a_newer_failed_run_does_not_supersede_a_live_one() {
         let s = StateStore::open_in_memory().unwrap();
-        s.begin_run("old", "orders", P, "2026-08-28T10:00:00Z")
+        s.runs()
+            .begin_run("old", "orders", P, "2026-08-28T10:00:00Z")
             .unwrap();
-        s.begin_run("new", "orders", P, "2026-08-28T10:05:00Z")
+        s.runs()
+            .begin_run("new", "orders", P, "2026-08-28T10:05:00Z")
             .unwrap();
-        s.finish_run("new", "failed", "2026-08-28T10:05:01Z")
+        s.runs()
+            .finish_run("new", "failed", "2026-08-28T10:05:01Z")
             .unwrap();
         assert!(
-            s.has_active_run_on_prefix(P).unwrap(),
+            s.runs().has_active_run_on_prefix(P).unwrap(),
             "a FAILED successor proves somebody tried, not that the old run is \
              dead — treating it as supersession lets gc delete a live run's \
              just-flushed parts"
         );
         assert_eq!(
-            s.active_run_ids_on_prefix(P).unwrap(),
+            s.runs().active_run_ids_on_prefix(P).unwrap(),
             std::collections::HashSet::from(["old".to_string()]),
             "the live run must still be NAMED active for the load's exclusion"
         );
-        s.begin_run("new2", "orders", P, "2026-08-28T10:10:00Z")
+        s.runs()
+            .begin_run("new2", "orders", P, "2026-08-28T10:10:00Z")
             .unwrap();
-        s.finish_run("new2", "success", "2026-08-28T10:11:00Z")
+        s.runs()
+            .finish_run("new2", "success", "2026-08-28T10:11:00Z")
             .unwrap();
         assert!(
-            !s.has_active_run_on_prefix(P).unwrap(),
+            !s.runs().has_active_run_on_prefix(P).unwrap(),
             "a newer SUCCESS is the one honest supersession signal"
         );
     }
@@ -1421,18 +1557,21 @@ mod tests {
     #[test]
     fn a_superseded_running_row_no_longer_counts_as_active() {
         let s = StateStore::open_in_memory().unwrap();
-        s.begin_run("r1", "orders", P, "2026-01-01T00:00:00Z")
+        s.runs()
+            .begin_run("r1", "orders", P, "2026-01-01T00:00:00Z")
             .unwrap();
-        s.begin_run("r2", "orders", P, "2026-01-01T00:00:05Z")
+        s.runs()
+            .begin_run("r2", "orders", P, "2026-01-01T00:00:05Z")
             .unwrap();
         assert!(
-            s.has_active_run_on_prefix(P).unwrap(),
+            s.runs().has_active_run_on_prefix(P).unwrap(),
             "r2 is running and newest → active"
         );
-        s.finish_run("r2", "success", "2026-01-01T00:01:00Z")
+        s.runs()
+            .finish_run("r2", "success", "2026-01-01T00:01:00Z")
             .unwrap();
         assert!(
-            !s.has_active_run_on_prefix(P).unwrap(),
+            !s.runs().has_active_run_on_prefix(P).unwrap(),
             "r1 is `running` but SUPERSEDED by the finished r2 → NOT active (no clock)"
         );
     }
@@ -1441,18 +1580,21 @@ mod tests {
     #[test]
     fn a_success_of_a_same_named_export_on_another_prefix_does_not_supersede() {
         let s = StateStore::open_in_memory().unwrap();
-        s.begin_run("a", "users", "pa/", "2026-01-01T00:00:00Z")
+        s.runs()
+            .begin_run("a", "users", "pa/", "2026-01-01T00:00:00Z")
             .unwrap();
-        s.begin_run("b", "users", "pb/", "2026-01-01T00:00:05Z")
+        s.runs()
+            .begin_run("b", "users", "pb/", "2026-01-01T00:00:05Z")
             .unwrap();
-        s.finish_run("b", "success", "2026-01-01T00:01:00Z")
+        s.runs()
+            .finish_run("b", "success", "2026-01-01T00:01:00Z")
             .unwrap();
         assert!(
-            s.has_active_run_on_prefix("pa/").unwrap(),
+            s.runs().has_active_run_on_prefix("pa/").unwrap(),
             "a newer success on ANOTHER prefix is not a successor of `a`"
         );
         assert_eq!(
-            s.active_run_ids_on_prefix("pa/").unwrap(),
+            s.runs().active_run_ids_on_prefix("pa/").unwrap(),
             HashSet::from(["a".to_string()])
         );
     }
@@ -1460,10 +1602,11 @@ mod tests {
     #[test]
     fn a_lone_crashed_running_row_still_counts_as_active() {
         let s = StateStore::open_in_memory().unwrap();
-        s.begin_run("r1", "orders", P, "2026-01-01T00:00:00Z")
+        s.runs()
+            .begin_run("r1", "orders", P, "2026-01-01T00:00:00Z")
             .unwrap();
         assert!(
-            s.has_active_run_on_prefix(P).unwrap(),
+            s.runs().has_active_run_on_prefix(P).unwrap(),
             "a lone crashed running run keeps the prefix active (deferred, not deleted)"
         );
     }
@@ -1471,15 +1614,18 @@ mod tests {
     #[test]
     fn begin_rearms_running_on_a_resumed_run_id() {
         let s = StateStore::open_in_memory().unwrap();
-        s.begin_run("r1", "orders", P, "2026-01-01T00:00:00Z")
+        s.runs()
+            .begin_run("r1", "orders", P, "2026-01-01T00:00:00Z")
             .unwrap();
-        s.finish_run("r1", "failed", "2026-01-01T00:01:00Z")
+        s.runs()
+            .finish_run("r1", "failed", "2026-01-01T00:01:00Z")
             .unwrap();
-        assert!(!s.has_active_run_on_prefix(P).unwrap());
-        s.begin_run("r1", "orders", P, "2026-01-01T00:02:00Z")
+        assert!(!s.runs().has_active_run_on_prefix(P).unwrap());
+        s.runs()
+            .begin_run("r1", "orders", P, "2026-01-01T00:02:00Z")
             .unwrap();
         assert!(
-            s.has_active_run_on_prefix(P).unwrap(),
+            s.runs().has_active_run_on_prefix(P).unwrap(),
             "re-begin on the same run_id re-arms running"
         );
     }
@@ -1487,19 +1633,22 @@ mod tests {
     #[test]
     fn finish_on_an_absent_run_is_a_noop() {
         let s = StateStore::open_in_memory().unwrap();
-        s.finish_run("ghost", "success", "2026-01-01T00:00:00Z")
+        s.runs()
+            .finish_run("ghost", "success", "2026-01-01T00:00:00Z")
             .unwrap();
-        assert!(!s.has_active_run_on_prefix(P).unwrap());
+        assert!(!s.runs().has_active_run_on_prefix(P).unwrap());
     }
 
     #[test]
     fn active_matches_a_partitioned_child_prefix() {
         let s = StateStore::open_in_memory().unwrap();
         let child = "gs://b/exports/orders/created_at=2023-01-01/";
-        s.begin_run("r1", "orders", child, "2026-01-01T00:00:00Z")
+        s.runs()
+            .begin_run("r1", "orders", child, "2026-01-01T00:00:00Z")
             .unwrap();
         assert!(
-            s.has_active_run_on_prefix("gs://b/exports/orders/")
+            s.runs()
+                .has_active_run_on_prefix("gs://b/exports/orders/")
                 .unwrap(),
             "a partitioned child run makes its base prefix active"
         );
@@ -1508,15 +1657,19 @@ mod tests {
     #[test]
     fn active_matches_a_load_prefix_under_a_cdc_base() {
         let s = StateStore::open_in_memory().unwrap();
-        s.begin_run("cdc1", "cdc", "gs://b/exports/", "2026-01-01T00:00:00Z")
+        s.runs()
+            .begin_run("cdc1", "cdc", "gs://b/exports/", "2026-01-01T00:00:00Z")
             .unwrap();
         assert!(
-            s.has_active_run_on_prefix("gs://b/exports/orders/")
+            s.runs()
+                .has_active_run_on_prefix("gs://b/exports/orders/")
                 .unwrap(),
             "a per-table child of a live CDC base prefix counts as active"
         );
         assert!(
-            !s.has_active_run_on_prefix("gs://b/other/orders/").unwrap(),
+            !s.runs()
+                .has_active_run_on_prefix("gs://b/other/orders/")
+                .unwrap(),
             "an unrelated prefix outside the CDC base is NOT active"
         );
     }
@@ -1524,15 +1677,18 @@ mod tests {
     #[test]
     fn active_is_boundary_safe_against_a_string_sibling() {
         let s = StateStore::open_in_memory().unwrap();
-        s.begin_run(
-            "r1",
-            "arch",
-            "gs://b/exports/orders_archive/p.parquet",
-            "2026-01-01T00:00:00Z",
-        )
-        .unwrap();
+        s.runs()
+            .begin_run(
+                "r1",
+                "arch",
+                "gs://b/exports/orders_archive/p.parquet",
+                "2026-01-01T00:00:00Z",
+            )
+            .unwrap();
         assert!(
-            !s.has_active_run_on_prefix("gs://b/exports/orders").unwrap(),
+            !s.runs()
+                .has_active_run_on_prefix("gs://b/exports/orders")
+                .unwrap(),
             "a sibling prefix that merely string-starts-with must not count as active"
         );
     }
@@ -1588,12 +1744,18 @@ mod tests {
         for (i, (run_prefix, query)) in hostile_prefix_pairs().iter().enumerate() {
             let run = format!("{tag}_{i}");
             let export = format!("{tag}_exp_{i}");
-            s.begin_run(&run, &export, run_prefix, "2026-01-01T00:00:00Z")
+            s.runs()
+                .begin_run(&run, &export, run_prefix, "2026-01-01T00:00:00Z")
                 .unwrap();
             let want = literal_overlap(run_prefix, query);
-            let single = s.has_active_run_on_prefix(query).unwrap();
-            let named = s.active_run_ids_on_prefix(query).unwrap().contains(&run);
-            s.finish_run(&run, "success", "2026-01-01T00:00:01Z")
+            let single = s.runs().has_active_run_on_prefix(query).unwrap();
+            let named = s
+                .runs()
+                .active_run_ids_on_prefix(query)
+                .unwrap()
+                .contains(&run);
+            s.runs()
+                .finish_run(&run, "success", "2026-01-01T00:00:01Z")
                 .unwrap();
             if single != want || named != want {
                 wrong.push(format!(
@@ -1614,19 +1776,23 @@ mod tests {
         for (i, (run_prefix, query)) in hostile_prefix_pairs().iter().enumerate() {
             let giant = format!("{tag}_g{i}");
             let run = format!("{tag}_s{i}");
-            s.begin_run(
-                &run,
-                &format!("{giant}#4"),
-                run_prefix,
-                "2026-01-01T00:00:00Z",
-            )
-            .unwrap();
+            s.runs()
+                .begin_run(
+                    &run,
+                    &format!("{giant}#4"),
+                    run_prefix,
+                    "2026-01-01T00:00:00Z",
+                )
+                .unwrap();
             let want = literal_overlap(run_prefix, query);
             let stamped = !s
+                .runs()
                 .interrupt_ceased_split_units(&giant, query, 2, "2026-01-01T00:00:01Z")
                 .unwrap()
                 .is_empty();
-            s.finish_run(&run, "success", "2026-01-01T00:00:02Z").ok();
+            s.runs()
+                .finish_run(&run, "success", "2026-01-01T00:00:02Z")
+                .ok();
             if stamped != want {
                 wrong.push(format!(
                     "run {run_prefix:?} query {query:?}: want {want}, stamped {stamped}"
@@ -1646,19 +1812,23 @@ mod tests {
 
     /// Begin `run` of `export` at `prefix`, record `mode` as its metric when given, and close it as `status`.
     fn closed_run(s: &StateStore, run: &str, export: &str, prefix: &str, mode: &str, status: &str) {
-        s.begin_run(
-            run,
-            export,
-            prefix,
-            &format!("2026-01-0{}T00:00:00Z", &run[run.len() - 1..]),
-        )
-        .unwrap();
-        s.record_run_source(run, "pg://a/db").unwrap();
+        s.runs()
+            .begin_run(
+                run,
+                export,
+                prefix,
+                &format!("2026-01-0{}T00:00:00Z", &run[run.len() - 1..]),
+            )
+            .unwrap();
+        s.runs().record_run_source(run, "pg://a/db").unwrap();
         if !mode.is_empty() {
-            s.project_running_aggregate(run, export, mode, "parquet")
+            s.metrics()
+                .project_running_aggregate(run, export, mode, "parquet")
                 .unwrap();
         }
-        s.finish_run(run, status, "2026-01-09T00:00:00Z").unwrap();
+        s.runs()
+            .finish_run(run, status, "2026-01-09T00:00:00Z")
+            .unwrap();
     }
 
     /// Closed dead runs are named until a run of a mode that removes parts begins at their destination, and from the newest such run on.
@@ -1668,6 +1838,7 @@ mod tests {
         let named = |prefix: &str| -> Vec<String> {
             let scope = RunScope::new(t, "pg://a/db");
             let runs = s
+                .runs()
                 .dead_runs_nobody_cleaned_after(scope, prefix, &["timewindow", "cdc"])
                 .unwrap();
             runs.into_iter().map(|r| r.run_id).collect()

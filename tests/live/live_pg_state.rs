@@ -47,20 +47,24 @@ fn pg_lease_refuses_a_second_session_like_sqlite_refuses_a_second_store() {
     let key = format!("p.d.lease_{}", std::process::id());
 
     let held = a
+        .leases()
         .try_load_lease(&key)
         .unwrap()
         .expect("the first session takes the lease");
     assert!(
-        b.try_load_lease(&key).unwrap().is_none(),
+        b.leases().try_load_lease(&key).unwrap().is_none(),
         "a second SESSION must be refused while the first holds the lease"
     );
     assert!(
-        b.try_load_lease(&format!("{key}_other")).unwrap().is_some(),
+        b.leases()
+            .try_load_lease(&format!("{key}_other"))
+            .unwrap()
+            .is_some(),
         "another table is independent — the lease is per-table, not global"
     );
     drop(held);
     assert!(
-        b.try_load_lease(&key).unwrap().is_some(),
+        b.leases().try_load_lease(&key).unwrap().is_some(),
         "free once released — no timer, no cleanup step"
     );
 }
@@ -70,16 +74,20 @@ fn pg_lease_refuses_a_second_session_like_sqlite_refuses_a_second_store() {
 fn pg_cursor_round_trip() {
     let Some(s) = pg_store() else { return };
 
-    s.update_legacy("pg_orders", "2024-06-01").unwrap();
-    let got = s.get("pg_orders", "").unwrap();
+    s.cursors()
+        .update_legacy("pg_orders", "2024-06-01")
+        .unwrap();
+    let got = s.cursors().get("pg_orders", "").unwrap();
     assert_eq!(got.last_cursor_value.as_deref(), Some("2024-06-01"));
 
-    s.update_legacy("pg_orders", "2024-07-01").unwrap();
-    let got2 = s.get("pg_orders", "").unwrap();
+    s.cursors()
+        .update_legacy("pg_orders", "2024-07-01")
+        .unwrap();
+    let got2 = s.cursors().get("pg_orders", "").unwrap();
     assert_eq!(got2.last_cursor_value.as_deref(), Some("2024-07-01"));
 
-    s.reset("pg_orders", "").unwrap();
-    let empty = s.get("pg_orders", "").unwrap();
+    s.cursors().reset("pg_orders", "").unwrap();
+    let empty = s.cursors().get("pg_orders", "").unwrap();
     assert!(empty.last_cursor_value.is_none());
 }
 
@@ -96,23 +104,28 @@ fn pg_keyset_range_round_trips_and_commits() {
     use rivet::state::{KeysetRangePart, StateStore};
     let Some(s) = pg_store() else { return };
     let export = "pg_keyset_range_rt";
-    s.clear_keyset_ranges(export, "src").ok();
+    s.keyset_ranges().clear_keyset_ranges(export, "src").ok();
 
     let ranges = vec![
         (None, Some("k0500".to_string())),
         (Some("k0500".to_string()), None),
     ];
     // Binds range_index (i64) into the range_index column — WrongType on int4.
-    s.persist_keyset_ranges(export, "src", "run-1", "id", &ranges)
+    s.keyset_ranges()
+        .persist_keyset_ranges(export, "src", "run-1", "id", &ranges)
         .unwrap();
     // Reads range_index/done (i64) back — panics on int4.
-    let loaded = s.load_keyset_ranges(export, "run-1", "id").unwrap();
+    let loaded = s
+        .keyset_ranges()
+        .load_keyset_ranges(export, "run-1", "id")
+        .unwrap();
     assert_eq!(loaded.len(), 2);
     assert!(loaded.iter().all(|r| !r.done), "fresh ranges are not done");
 
     // Commit range 1 (a worker's atomic done-flip + file_log) on a worker-held PG store.
     let worker = StateStore::open_at_ref(s.state_ref()).unwrap();
     worker
+        .keyset_ranges()
         .commit_keyset_range(
             "run-1",
             export,
@@ -128,11 +141,14 @@ fn pg_keyset_range_round_trips_and_commits() {
             None,
         )
         .unwrap();
-    let after = s.load_keyset_ranges(export, "run-1", "id").unwrap();
+    let after = s
+        .keyset_ranges()
+        .load_keyset_ranges(export, "run-1", "id")
+        .unwrap();
     assert!(!after[0].done, "range 0 untouched");
     assert!(after[1].done, "range 1 committed → done");
 
-    s.clear_keyset_ranges(export, "src").ok();
+    s.keyset_ranges().clear_keyset_ranges(export, "src").ok();
 }
 
 #[test]
@@ -161,7 +177,7 @@ fn pg_schema_drift_detection() {
             mark: None,
         },
     ];
-    let no_change = s.detect_schema_change(export, &v1).unwrap();
+    let no_change = s.schemas().detect_schema_change(export, &v1).unwrap();
     assert!(no_change.is_none(), "first run: no drift");
 
     let v2 = vec![
@@ -184,12 +200,16 @@ fn pg_schema_drift_detection() {
             mark: None,
         },
     ];
-    let change = s.detect_schema_change(export, &v2).unwrap().unwrap();
+    let change = s
+        .schemas()
+        .detect_schema_change(export, &v2)
+        .unwrap()
+        .unwrap();
     assert_eq!(change.added.len(), 1);
     assert!(change.added[0].contains("email"));
 
-    s.store_schema(export, &v2).unwrap();
-    let no_change2 = s.detect_schema_change(export, &v2).unwrap();
+    s.schemas().store_schema(export, &v2).unwrap();
+    let no_change2 = s.schemas().detect_schema_change(export, &v2).unwrap();
     assert!(no_change2.is_none(), "after store: no drift");
 }
 
@@ -201,27 +221,29 @@ fn pg_metrics_record_and_query() {
     // returns every row for the name, so a fixed name made a 2nd run see len==2
     // (r6 bughunt — fixed run_id on a shared state db).
     let metrics_export = crate::common::unique_name("pg_metrics");
-    s.record_metric_full(&rivet::state::MetricRow {
-        export_name: metrics_export.clone(),
-        run_id: crate::common::unique_name("run_pg"),
-        duration_ms: 1500,
-        total_rows: 100_000,
-        peak_rss_mb: Some(256),
-        status: "success".to_string(),
-        error_message: None,
-        tuning_profile: Some("balanced".to_string()),
-        format: Some("parquet".to_string()),
-        mode: Some("full".to_string()),
-        files_produced: 3,
-        bytes_written: 1_048_576,
-        retries: 0,
-        validated: Some(true),
-        schema_changed: Some(false),
-        ..Default::default()
-    })
-    .unwrap();
+    s.metrics()
+        .record_metric_full(&rivet::state::MetricRow {
+            export_name: metrics_export.clone(),
+            run_id: crate::common::unique_name("run_pg"),
+            duration_ms: 1500,
+            total_rows: 100_000,
+            peak_rss_mb: Some(256),
+            status: "success".to_string(),
+            error_message: None,
+            tuning_profile: Some("balanced".to_string()),
+            format: Some("parquet".to_string()),
+            mode: Some("full".to_string()),
+            files_produced: 3,
+            bytes_written: 1_048_576,
+            retries: 0,
+            validated: Some(true),
+            schema_changed: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
 
     let metrics = s
+        .metrics()
         .get_metrics(
             Some(rivet::state::RunScope::new(
                 &metrics_export,
@@ -244,46 +266,64 @@ fn pg_chunk_checkpoint_claim_complete() {
 
     let export = crate::common::unique_name("pg_orders");
     let run_id = format!("pg_test_run_{}", chrono::Utc::now().timestamp_micros());
-    s.create_chunk_run(&run_id, &export, "hash_abc", 3).unwrap();
-    s.insert_chunk_tasks(&run_id, &[(0, 100), (101, 200), (201, 300)])
+    s.chunk_runs()
+        .create_chunk_run(&run_id, &export, "hash_abc", 3)
+        .unwrap();
+    s.chunk_tasks()
+        .insert_chunk_tasks(&run_id, &[(0, 100), (101, 200), (201, 300)])
         .unwrap();
 
     let worker = StateStore::open_at_ref(s.state_ref()).unwrap();
     let t0 = worker
+        .chunk_tasks()
         .claim_next_chunk_task(&run_id)
         .unwrap()
         .expect("claim chunk 0");
     assert_eq!(t0.0, 0);
 
-    s.complete_chunk_task(&run_id, 0, 100, Some("part0.parquet"))
+    s.chunk_tasks()
+        .complete_chunk_task(&run_id, 0, 100, Some("part0.parquet"))
         .unwrap();
 
     let t1 = worker
+        .chunk_tasks()
         .claim_next_chunk_task(&run_id)
         .unwrap()
         .expect("claim chunk 1");
     assert_eq!(t1.0, 1);
-    s.complete_chunk_task(&run_id, 1, 100, Some("part1.parquet"))
+    s.chunk_tasks()
+        .complete_chunk_task(&run_id, 1, 100, Some("part1.parquet"))
         .unwrap();
 
     let t2 = worker
+        .chunk_tasks()
         .claim_next_chunk_task(&run_id)
         .unwrap()
         .expect("claim chunk 2");
     assert_eq!(t2.0, 2);
-    s.complete_chunk_task(&run_id, 2, 99, Some("part2.parquet"))
+    s.chunk_tasks()
+        .complete_chunk_task(&run_id, 2, 99, Some("part2.parquet"))
         .unwrap();
 
-    assert_eq!(s.count_chunk_tasks_not_completed(&run_id).unwrap(), 0);
     assert_eq!(
-        worker.claim_next_chunk_task(&run_id).unwrap(),
+        s.chunk_tasks()
+            .count_chunk_tasks_not_completed(&run_id)
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        worker.chunk_tasks().claim_next_chunk_task(&run_id).unwrap(),
         None,
         "a completed chunk must not be claimed again"
     );
-    s.finalize_chunk_run_completed(&run_id).unwrap();
+    s.chunk_runs()
+        .finalize_chunk_run_completed(&run_id)
+        .unwrap();
 
     // Cleanup
-    s.reset_chunk_checkpoint(&export, "src").unwrap();
+    s.chunk_runs()
+        .reset_chunk_checkpoint(&export, "src")
+        .unwrap();
 }
 
 // ── v13/v14 load layer: the ledger + snapshot-completion on the Postgres arm ──
@@ -308,22 +348,22 @@ fn pg_load_ledger_round_trip() {
         status: "success".into(),
         finished_at: "2026-01-01T00:00:00Z".into(),
     };
-    s.store_load(&rec).unwrap();
+    s.loads().store_load(&rec).unwrap();
 
-    let loaded = s.loaded_source_run_ids(&target).unwrap();
+    let loaded = s.loads().loaded_source_run_ids(&target).unwrap();
     assert!(
         loaded.contains("r1") && loaded.contains("r2"),
         "a successful load marks its runs loaded on Postgres"
     );
-    let loads = s.recent_loads(Some(&target), 10).unwrap();
+    let loads = s.loads().recent_loads(Some(&target), 10).unwrap();
     assert_eq!(loads.len(), 1);
     assert_eq!(loads[0].rows_loaded, 100);
     assert_eq!(loads[0].source_run_ids, vec!["r1", "r2"]);
 
     // ON CONFLICT DO UPDATE — a replayed load never double-inserts.
-    s.store_load(&rec).unwrap();
-    assert_eq!(s.recent_loads(Some(&target), 10).unwrap().len(), 1);
-    assert_eq!(s.loaded_source_run_ids(&target).unwrap().len(), 2);
+    s.loads().store_load(&rec).unwrap();
+    assert_eq!(s.loads().recent_loads(Some(&target), 10).unwrap().len(), 1);
+    assert_eq!(s.loads().loaded_source_run_ids(&target).unwrap().len(), 2);
 }
 
 #[test]
@@ -346,14 +386,14 @@ fn pg_failed_load_leaves_runs_retryable() {
     };
     // A FAILED load records its audit row but marks NO runs loaded (the
     // data-loss guard) — verified here on the Postgres arm specifically.
-    s.store_load(&rec("Lfail", "failed", 0)).unwrap();
+    s.loads().store_load(&rec("Lfail", "failed", 0)).unwrap();
     assert!(
-        s.loaded_source_run_ids(&target).unwrap().is_empty(),
+        s.loads().loaded_source_run_ids(&target).unwrap().is_empty(),
         "a failed load must leave its runs retryable on Postgres"
     );
     // A later SUCCESS over the same runs marks them (the retry landed).
-    s.store_load(&rec("Lok", "success", 50)).unwrap();
-    let loaded = s.loaded_source_run_ids(&target).unwrap();
+    s.loads().store_load(&rec("Lok", "success", 50)).unwrap();
+    let loaded = s.loads().loaded_source_run_ids(&target).unwrap();
     assert!(loaded.contains("rA") && loaded.contains("rB"));
 }
 
@@ -363,23 +403,35 @@ fn pg_cdc_snapshot_completion_round_trip() {
     let Some(s) = pg_store() else { return };
     let export = format!("pg_snap_{}", chrono::Utc::now().timestamp_micros());
     assert!(
-        !s.snapshot_done(&export, "t1", "gs://b/p/").unwrap(),
+        !s.baselines()
+            .snapshot_done(&export, "t1", "gs://b/p/")
+            .unwrap(),
         "not done before mark"
     );
-    s.mark_snapshot_done(&export, "t1", "gs://b/p/", "run_pg_1")
+    s.baselines()
+        .mark_snapshot_done(&export, "t1", "gs://b/p/", "run_pg_1")
         .unwrap();
     assert!(
-        s.snapshot_done(&export, "t1", "gs://b/p/").unwrap(),
+        s.baselines()
+            .snapshot_done(&export, "t1", "gs://b/p/")
+            .unwrap(),
         "done after mark"
     );
     assert!(
-        !s.snapshot_done(&export, "t2", "gs://b/p/").unwrap(),
+        !s.baselines()
+            .snapshot_done(&export, "t2", "gs://b/p/")
+            .unwrap(),
         "a different table is still not done"
     );
     // Idempotent upsert on (export, table).
-    s.mark_snapshot_done(&export, "t1", "gs://b/p/", "run_pg_2")
+    s.baselines()
+        .mark_snapshot_done(&export, "t1", "gs://b/p/", "run_pg_2")
         .unwrap();
-    assert!(s.snapshot_done(&export, "t1", "gs://b/p/").unwrap());
+    assert!(
+        s.baselines()
+            .snapshot_done(&export, "t1", "gs://b/p/")
+            .unwrap()
+    );
 }
 
 /// The load spec round-trips on a Postgres state backend (RED on a CASE-bound parameter).
@@ -400,17 +452,19 @@ fn pg_load_spec_round_trips() {
         finer_than_microsecond: false,
     };
     let pk = vec!["id".to_string()];
-    s.record_load_spec(
-        export,
-        None,
-        "",
-        std::slice::from_ref(&col),
-        Some(&pk),
-        "run_pg_1",
-    )
-    .expect("recording a load spec must succeed on Postgres");
+    s.load_specs()
+        .record_load_spec(
+            export,
+            None,
+            "",
+            std::slice::from_ref(&col),
+            Some(&pk),
+            "run_pg_1",
+        )
+        .expect("recording a load spec must succeed on Postgres");
 
     let spec = s
+        .load_specs()
         .load_spec(export, None, "")
         .unwrap()
         .expect("the spec must read back");
@@ -421,17 +475,22 @@ fn pg_load_spec_round_trips() {
 
     // The UPDATE arms carry the same shape: a later capture with no key clears a key
     // a RUN recorded (the export stopped reading that relation).
-    s.record_load_spec(
-        export,
-        None,
-        "",
-        std::slice::from_ref(&col),
-        None,
-        "run_pg_2",
-    )
-    .expect("the keyless capture must also succeed");
+    s.load_specs()
+        .record_load_spec(
+            export,
+            None,
+            "",
+            std::slice::from_ref(&col),
+            None,
+            "run_pg_2",
+        )
+        .expect("the keyless capture must also succeed");
     assert_eq!(
-        s.load_spec(export, None, "").unwrap().unwrap().primary_key,
+        s.load_specs()
+            .load_spec(export, None, "")
+            .unwrap()
+            .unwrap()
+            .primary_key,
         None
     );
 }
@@ -602,10 +661,12 @@ fn pg_a_chunk_run_whose_task_insert_fails_is_not_left_open() {
         )
         .unwrap();
     let key = rivet::state::ProgressKey::chunked("orders", "src");
-    s.open_chunk_run(&key, "run-1", "h", 3, &[(1, 10), (11, 20)])
+    s.chunk_runs()
+        .open_chunk_run(&key, "run-1", "h", 3, &[(1, 10), (11, 20)])
         .unwrap_err();
     assert!(
-        s.list_export_names_with_in_progress_chunk_runs("src")
+        s.chunk_runs()
+            .list_export_names_with_in_progress_chunk_runs("src")
             .unwrap()
             .is_empty(),
         "the chunk_run row must roll back with its failed task insert"
@@ -614,9 +675,10 @@ fn pg_a_chunk_run_whose_task_insert_fails_is_not_left_open() {
     client
         .batch_execute("DROP TRIGGER fail_task ON chunk_task;")
         .unwrap();
-    s.open_chunk_run(&key, "run-2", "h", 3, &[(1, 10), (11, 20)])
+    s.chunk_runs()
+        .open_chunk_run(&key, "run-2", "h", 3, &[(1, 10), (11, 20)])
         .unwrap();
-    assert_eq!(s.count_chunk_tasks_total("run-2").unwrap(), 2);
+    assert_eq!(s.chunk_tasks().count_chunk_tasks_total("run-2").unwrap(), 2);
 }
 
 /// Setup refuses a state that does not answer: check by `RIVET_STATE_BACKEND_FAILED` (PostgreSQL) or `RIVET_STATE_NOT_WRITABLE` (a `sqlite:` URL whose directory is missing), doctor at its State check, init writing no config.

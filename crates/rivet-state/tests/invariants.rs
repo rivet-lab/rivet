@@ -23,25 +23,41 @@ fn file_store() -> (StateStore, tempfile::NamedTempFile) {
 fn i5_completed_chunk_task_is_not_reclaimed() {
     let (state, _f) = file_store();
     state
+        .chunk_runs()
         .create_chunk_run("run-1", "export", "hash", 3)
         .unwrap();
     state
+        .chunk_tasks()
         .insert_chunk_tasks("run-1", &[(0, 100), (100, 200)])
         .unwrap();
 
     // Claim and complete chunk 0.
-    let (idx, _, _) = state.claim_next_chunk_task("run-1").unwrap().unwrap();
+    let (idx, _, _) = state
+        .chunk_tasks()
+        .claim_next_chunk_task("run-1")
+        .unwrap()
+        .unwrap();
     assert_eq!(idx, 0);
-    state.complete_chunk_task("run-1", 0, 50, None).unwrap();
+    state
+        .chunk_tasks()
+        .complete_chunk_task("run-1", 0, 50, None)
+        .unwrap();
 
     // Next claim must be chunk 1, not chunk 0 again.
-    let (idx2, _, _) = state.claim_next_chunk_task("run-1").unwrap().unwrap();
+    let (idx2, _, _) = state
+        .chunk_tasks()
+        .claim_next_chunk_task("run-1")
+        .unwrap()
+        .unwrap();
     assert_eq!(idx2, 1, "completed chunk 0 must not be re-claimed");
 
-    state.complete_chunk_task("run-1", 1, 50, None).unwrap();
+    state
+        .chunk_tasks()
+        .complete_chunk_task("run-1", 1, 50, None)
+        .unwrap();
 
     // No more tasks.
-    let none = state.claim_next_chunk_task("run-1").unwrap();
+    let none = state.chunk_tasks().claim_next_chunk_task("run-1").unwrap();
     assert!(none.is_none(), "all tasks completed — queue must be empty");
 }
 
@@ -50,30 +66,48 @@ fn i5_completed_chunk_task_is_not_reclaimed() {
 fn i5_failed_chunk_task_retryable_within_max_attempts() {
     let (state, _f) = file_store();
     state
+        .chunk_runs()
         .create_chunk_run("run-2", "export", "hash", 3)
         .unwrap();
-    state.insert_chunk_tasks("run-2", &[(0, 100)]).unwrap();
+    state
+        .chunk_tasks()
+        .insert_chunk_tasks("run-2", &[(0, 100)])
+        .unwrap();
 
     // Attempt 1: claim → fail.
-    let (idx, _, _) = state.claim_next_chunk_task("run-2").unwrap().unwrap();
+    let (idx, _, _) = state
+        .chunk_tasks()
+        .claim_next_chunk_task("run-2")
+        .unwrap()
+        .unwrap();
     assert_eq!(idx, 0);
     state
         // `true` — this invariant is about the ATTEMPT BUDGET, so the failure must
         // be a retryable one. A permanent failure exhausts the budget on the spot
         // (state::checkpoint::tests::a_permanently_failed_chunk_is_not_reclaimed).
+        .chunk_tasks()
         .fail_chunk_task("run-2", 0, "transient network error", true)
         .unwrap();
 
     // Attempt 2: still claimable (failed but attempts=1 < max=3).
-    let claimed = state.claim_next_chunk_task("run-2").unwrap();
+    let claimed = state.chunk_tasks().claim_next_chunk_task("run-2").unwrap();
     assert!(
         claimed.is_some(),
         "failed task within max_attempts must be reclaimable"
     );
-    state.complete_chunk_task("run-2", 0, 10, None).unwrap();
+    state
+        .chunk_tasks()
+        .complete_chunk_task("run-2", 0, 10, None)
+        .unwrap();
 
     // After completion: no more tasks.
-    assert!(state.claim_next_chunk_task("run-2").unwrap().is_none());
+    assert!(
+        state
+            .chunk_tasks()
+            .claim_next_chunk_task("run-2")
+            .unwrap()
+            .is_none()
+    );
 }
 
 /// I5 — A failed task that has exhausted max_chunk_attempts is not re-claimed.
@@ -82,20 +116,29 @@ fn i5_failed_chunk_task_not_retryable_beyond_max_attempts() {
     let (state, _f) = file_store();
     // max_chunk_attempts = 1 means only 1 attempt allowed.
     state
+        .chunk_runs()
         .create_chunk_run("run-3", "export", "hash", 1)
         .unwrap();
-    state.insert_chunk_tasks("run-3", &[(0, 100)]).unwrap();
+    state
+        .chunk_tasks()
+        .insert_chunk_tasks("run-3", &[(0, 100)])
+        .unwrap();
 
     // Only attempt: claim → fail.
-    state.claim_next_chunk_task("run-3").unwrap().unwrap();
+    state
+        .chunk_tasks()
+        .claim_next_chunk_task("run-3")
+        .unwrap()
+        .unwrap();
     // `true` — the subject here is max_chunk_attempts = 1 exhausting on its own,
     // not the error class doing it.
     state
+        .chunk_tasks()
         .fail_chunk_task("run-3", 0, "fatal error", true)
         .unwrap();
 
     // Must not be reclaimable.
-    let none = state.claim_next_chunk_task("run-3").unwrap();
+    let none = state.chunk_tasks().claim_next_chunk_task("run-3").unwrap();
     assert!(
         none.is_none(),
         "task with exhausted attempts must not be re-claimed"
@@ -110,21 +153,32 @@ fn i5_failed_chunk_task_not_retryable_beyond_max_attempts() {
 fn i5_stale_running_tasks_reset_to_pending_on_resume() {
     let (state, _f) = file_store();
     state
+        .chunk_runs()
         .create_chunk_run("run-4", "export", "hash", 3)
         .unwrap();
-    state.insert_chunk_tasks("run-4", &[(0, 100)]).unwrap();
+    state
+        .chunk_tasks()
+        .insert_chunk_tasks("run-4", &[(0, 100)])
+        .unwrap();
 
     // Simulate crash: task is claimed (status=running) but never completed.
-    state.claim_next_chunk_task("run-4").unwrap().unwrap();
+    state
+        .chunk_tasks()
+        .claim_next_chunk_task("run-4")
+        .unwrap()
+        .unwrap();
 
     // Nothing is claimable right now (running, not pending/failed).
     // (The running task won't be re-issued by normal claim.)
     // On resume, stale running tasks are explicitly reset.
-    let reset = state.reset_stale_running_chunk_tasks("run-4").unwrap();
+    let reset = state
+        .chunk_tasks()
+        .reset_stale_running_chunk_tasks("run-4")
+        .unwrap();
     assert_eq!(reset, 1, "one stale running task must be reset");
 
     // Now reclaimable.
-    let reclaimed = state.claim_next_chunk_task("run-4").unwrap();
+    let reclaimed = state.chunk_tasks().claim_next_chunk_task("run-4").unwrap();
     assert!(reclaimed.is_some(), "reset task must be reclaimable");
 }
 
@@ -136,25 +190,40 @@ fn i5_stale_running_tasks_reset_to_pending_on_resume() {
 fn i6_finalize_gate_requires_all_tasks_complete() {
     let (state, _f) = file_store();
     state
+        .chunk_runs()
         .create_chunk_run("run-5", "export", "hash", 3)
         .unwrap();
     state
+        .chunk_tasks()
         .insert_chunk_tasks("run-5", &[(0, 100), (100, 200), (200, 300)])
         .unwrap();
 
     // Initially all 3 tasks are not completed.
     assert_eq!(
-        state.count_chunk_tasks_not_completed("run-5").unwrap(),
+        state
+            .chunk_tasks()
+            .count_chunk_tasks_not_completed("run-5")
+            .unwrap(),
         3,
         "all tasks start as not-completed"
     );
 
     // Complete tasks one by one; gate must not pass until all done.
     for i in 0..3i64 {
-        let (idx, _, _) = state.claim_next_chunk_task("run-5").unwrap().unwrap();
-        state.complete_chunk_task("run-5", idx, 50, None).unwrap();
+        let (idx, _, _) = state
+            .chunk_tasks()
+            .claim_next_chunk_task("run-5")
+            .unwrap()
+            .unwrap();
+        state
+            .chunk_tasks()
+            .complete_chunk_task("run-5", idx, 50, None)
+            .unwrap();
 
-        let remaining = state.count_chunk_tasks_not_completed("run-5").unwrap();
+        let remaining = state
+            .chunk_tasks()
+            .count_chunk_tasks_not_completed("run-5")
+            .unwrap();
         let expected = 2 - i;
         assert_eq!(
             remaining, expected,
@@ -163,8 +232,17 @@ fn i6_finalize_gate_requires_all_tasks_complete() {
     }
 
     // Gate passes — safe to finalize.
-    assert_eq!(state.count_chunk_tasks_not_completed("run-5").unwrap(), 0);
-    state.finalize_chunk_run_completed("run-5").unwrap();
+    assert_eq!(
+        state
+            .chunk_tasks()
+            .count_chunk_tasks_not_completed("run-5")
+            .unwrap(),
+        0
+    );
+    state
+        .chunk_runs()
+        .finalize_chunk_run_completed("run-5")
+        .unwrap();
 }
 
 // ─── I3: Write Before Cursor (state layer) ───────────────────────────────────
@@ -175,17 +253,18 @@ fn i6_finalize_gate_requires_all_tasks_complete() {
 fn i3_cursor_absent_until_explicitly_updated() {
     let state = StateStore::open_in_memory().unwrap();
 
-    let before = state.get("my_export", "").unwrap();
+    let before = state.cursors().get("my_export", "").unwrap();
     assert!(
         before.last_cursor_value.is_none(),
         "cursor must be absent before any run"
     );
 
     state
+        .cursors()
         .update_legacy("my_export", "2024-06-01T00:00:00Z")
         .unwrap();
 
-    let after = state.get("my_export", "").unwrap();
+    let after = state.cursors().get("my_export", "").unwrap();
     assert_eq!(
         after.last_cursor_value.as_deref(),
         Some("2024-06-01T00:00:00Z"),
@@ -198,10 +277,21 @@ fn i3_cursor_absent_until_explicitly_updated() {
 #[test]
 fn i3_cursor_update_is_last_write_wins() {
     let state = StateStore::open_in_memory().unwrap();
-    state.update_legacy("exp", "2024-01-01T00:00:00Z").unwrap();
-    state.update_legacy("exp", "2024-06-15T00:00:00Z").unwrap();
+    state
+        .cursors()
+        .update_legacy("exp", "2024-01-01T00:00:00Z")
+        .unwrap();
+    state
+        .cursors()
+        .update_legacy("exp", "2024-06-15T00:00:00Z")
+        .unwrap();
 
-    let val = state.get("exp", "").unwrap().last_cursor_value.unwrap();
+    let val = state
+        .cursors()
+        .get("exp", "")
+        .unwrap()
+        .last_cursor_value
+        .unwrap();
     assert_eq!(
         val, "2024-06-15T00:00:00Z",
         "cursor must hold the last committed value"
@@ -219,11 +309,22 @@ fn i3_cursor_update_is_last_write_wins() {
 #[test]
 fn i3_state_store_does_not_enforce_cursor_monotonicity() {
     let state = StateStore::open_in_memory().unwrap();
-    state.update_legacy("exp", "2024-06-15T00:00:00Z").unwrap();
+    state
+        .cursors()
+        .update_legacy("exp", "2024-06-15T00:00:00Z")
+        .unwrap();
     // Deliberately write an older value — the store accepts it without error.
-    state.update_legacy("exp", "2024-01-01T00:00:00Z").unwrap();
+    state
+        .cursors()
+        .update_legacy("exp", "2024-01-01T00:00:00Z")
+        .unwrap();
 
-    let val = state.get("exp", "").unwrap().last_cursor_value.unwrap();
+    let val = state
+        .cursors()
+        .get("exp", "")
+        .unwrap()
+        .last_cursor_value
+        .unwrap();
     assert_eq!(
         val, "2024-01-01T00:00:00Z",
         "StateStore accepts any update; monotonicity is the pipeline's responsibility (ADR-0001 I3)"
@@ -237,6 +338,7 @@ fn i3_state_store_does_not_enforce_cursor_monotonicity() {
 fn i4_metric_records_terminal_status_success() {
     let state = StateStore::open_in_memory().unwrap();
     state
+        .metrics()
         .record_metric_full(&rivet_state::facade::state::MetricRow {
             export_name: "exp".to_string(),
             run_id: "run-a".to_string(),
@@ -258,6 +360,7 @@ fn i4_metric_records_terminal_status_success() {
         .unwrap();
 
     let m = &state
+        .metrics()
         .get_metrics(Some(RunScope::new("exp", "pg://a/db")), 1)
         .unwrap()[0];
     assert_eq!(m.status, "success");
@@ -273,6 +376,7 @@ fn i4_metric_records_terminal_status_success() {
 fn i4_metric_records_terminal_status_failed() {
     let state = StateStore::open_in_memory().unwrap();
     state
+        .metrics()
         .record_metric_full(&rivet_state::facade::state::MetricRow {
             export_name: "exp".to_string(),
             run_id: "run-b".to_string(),
@@ -294,6 +398,7 @@ fn i4_metric_records_terminal_status_failed() {
         .unwrap();
 
     let m = &state
+        .metrics()
         .get_metrics(Some(RunScope::new("exp", "pg://a/db")), 1)
         .unwrap()[0];
     assert_eq!(m.status, "failed");
@@ -310,13 +415,14 @@ fn i2_manifest_absent_before_record_file_is_called() {
     let state = StateStore::open_in_memory().unwrap();
 
     // Before any record_file call, manifest is empty.
-    let files = state.get_files(Some("exp"), 10).unwrap();
+    let files = state.parts().get_files(Some("exp"), 10).unwrap();
     assert!(
         files.is_empty(),
         "manifest must be empty before any write is recorded"
     );
 
     state
+        .parts()
         .record_file(FilePart {
             run_id: "run-x",
             export_name: "exp",
@@ -331,7 +437,7 @@ fn i2_manifest_absent_before_record_file_is_called() {
         })
         .unwrap();
 
-    let files = state.get_files(Some("exp"), 10).unwrap();
+    let files = state.parts().get_files(Some("exp"), 10).unwrap();
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].file_name, "exp_20240601.parquet");
 }
@@ -343,6 +449,7 @@ fn i2_distinct_files_produce_distinct_manifest_entries() {
     let state = StateStore::open_in_memory().unwrap();
 
     state
+        .parts()
         .record_file(FilePart {
             run_id: "run-y",
             export_name: "exp",
@@ -357,6 +464,7 @@ fn i2_distinct_files_produce_distinct_manifest_entries() {
         })
         .unwrap();
     state
+        .parts()
         .record_file(FilePart {
             run_id: "run-y",
             export_name: "exp",
@@ -371,7 +479,7 @@ fn i2_distinct_files_produce_distinct_manifest_entries() {
         })
         .unwrap();
 
-    let files = state.get_files(Some("exp"), 10).unwrap();
+    let files = state.parts().get_files(Some("exp"), 10).unwrap();
     assert_eq!(
         files.len(),
         2,
@@ -400,6 +508,7 @@ fn i7_prior_manifest_entries_survive_subsequent_record_file_calls() {
 
     // First write — committed successfully.
     state
+        .parts()
         .record_file(FilePart {
             run_id: "run-z",
             export_name: "exp",
@@ -417,7 +526,7 @@ fn i7_prior_manifest_entries_survive_subsequent_record_file_calls() {
     // Simulate the pipeline's `let _ = st.record_file(...)` pattern: discard the
     // result unconditionally.  Whether this call succeeds or fails, the prior
     // committed entry must remain intact.
-    let _ = state.record_file(FilePart {
+    let _ = state.parts().record_file(FilePart {
         run_id: "run-z",
         export_name: "exp",
         file_name: "exp_20240602.parquet",
@@ -432,7 +541,7 @@ fn i7_prior_manifest_entries_survive_subsequent_record_file_calls() {
 
     // The first manifest entry must still be present — SQLite row-level durability
     // ensures each committed INSERT survives independent of any later call outcome.
-    let files = state.get_files(Some("exp"), 10).unwrap();
+    let files = state.parts().get_files(Some("exp"), 10).unwrap();
     assert!(
         files.iter().any(|f| f.file_name == "exp_20240601.parquet"),
         "I7: prior committed manifest entry must survive any subsequent record_file call (fatal or not)"

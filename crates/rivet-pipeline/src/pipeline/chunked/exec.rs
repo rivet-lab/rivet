@@ -304,7 +304,7 @@ mod tests {
         let state = crate::state::StateStore::open_in_memory().expect("in-memory state");
         let mut src = empty_source();
 
-        let progress = state.claim(plan.progress_key()).expect("claim");
+        let progress = state.progress().claim(plan.progress_key()).expect("claim");
         crate::pipeline::single::run_export(
             crate::pipeline::single::Reader {
                 engines: crate::pipeline::TEST_ENGINES,

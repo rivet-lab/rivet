@@ -454,12 +454,15 @@ pub fn load_type_reports(
             None => vec![None],
         };
         for unit in units.into_iter().filter(|u| keep(export, u.as_deref())) {
-            let source = state.spec_source(
+            let source = state.load_specs().spec_source(
                 config.source.try_state_key().ok(),
                 &export.name,
                 unit.as_deref(),
             )?;
-            match state.load_spec(&export.name, unit.as_deref(), &source) {
+            match state
+                .load_specs()
+                .load_spec(&export.name, unit.as_deref(), &source)
+            {
                 Ok(Some(spec)) if !spec.columns.is_empty() => {
                     let mappings = spec.columns.iter().map(|c| c.to_mapping()).collect();
                     let finer = spec.finer_than_microsecond_columns();
