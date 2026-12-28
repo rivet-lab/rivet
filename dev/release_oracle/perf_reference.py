@@ -14,7 +14,7 @@ from pathlib import Path
 from . import perf_matrix, perf_table
 from .core import ROOT, Ledger, rivet_bin, run
 from .live_owners import SOURCE_ENGINES
-from .perf import MIB, REPS, ROWS, Sample, _best, _cells, _CountingProxy, _own, _PgRequests, _timed, _tolerance, _Turns, harness_read
+from .perf import CACHED_HARM, MIB, REPS, ROWS, Sample, _best, _cells, _CountingProxy, _own, _PgRequests, _timed, _tolerance, _Turns, harness_read
 from .regression import HARM_GRADED
 
 RECORD = ROOT / "docs" / "bench" / "perf-reference.json"
@@ -45,12 +45,13 @@ def config(engine: str, tables: list[str], keyset: bool) -> dict[str, object]:
 
 
 def _costs(engine: str, samples: list[Sample], counted: list[dict[str, int]]) -> dict[str, int]:
-    """The smallest value of each metric over the measured runs; a failed run raises."""
+    """The smallest value of each metric over the measured runs, the largest of one read from a cache that evicts; a failed run raises."""
     best = _best(samples)
     if best is None or not best.ok:
         raise RuntimeError(f"a run failed: {best.why if best else 'none measured'}")
     return {m: min(c[m] for c in counted) for m in EXACT} | {
-        m: best.harm[m] for m in HARM_GRADED.get(engine, ()) if m in best.harm} | {"peak_rss_mb": best.rss // MIB}
+        m: max(s.harm[m] for s in samples) if m in CACHED_HARM else v
+        for m, v in best.harm.items() if m in HARM_GRADED.get(engine, ())} | {"peak_rss_mb": best.rss // MIB}
 
 
 def _counted(proxy: _CountingProxy, work: Callable[[], Sample]) -> tuple[Sample, dict[str, int]]:
