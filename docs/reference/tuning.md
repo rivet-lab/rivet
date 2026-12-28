@@ -166,9 +166,14 @@ middle of a table therefore do not pile up, and neither `batch_size` nor `batch_
 Measured in a cloud container, peak RSS of `rivet run` in full mode with no tuning: rows of about 10 bytes and then rows
 of 48 KB (4 KB on Oracle).
 
-| Engine | 0.34.0's successor before this change | Now |
-|--------|--------------------------------------:|----:|
-@@JUMP@@
+| Engine | Rows held up to 32 MB (before) | Rows held up to 1 MB (now) |
+|--------|-------------------------------:|---------------------------:|
+| PostgreSQL | 312 MB | 152 MB |
+| MySQL | 813 MB | 57 MB |
+| SQL Server | 820 MB | 54 MB |
+| Oracle | 490 MB | 71 MB |
+
+An ordinary table of 1,000,000 rows and 40 columns peaks at about 110 MB on the SQL engines and 150 MB on MongoDB.
 
 The release gate (cell `memory_within_budget`) reads 200 rows of 1 MiB on every engine, once with no tuning and once with
 `batch_size_memory_mb: 64`, and holds both runs under the engine's flat-memory ceiling plus three rows.

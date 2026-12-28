@@ -6,13 +6,15 @@ use std::sync::Arc;
 
 use crate::error::codes;
 use anyhow::{Context, OrCode as _};
-use arrow::array::{
-    ArrayRef, BinaryBuilder, BooleanBuilder, Date32Builder, Decimal128Builder,
-    FixedSizeBinaryBuilder, Float32Builder, Float64Builder, Int16Builder, Int32Builder,
-    Int64Builder, StringBuilder, TimestampMicrosecondBuilder, TimestampNanosecondBuilder,
+use arrow::array::ArrayRef;
+use arrow::datatypes::{
+    DataType, Date32Type, Float32Type, Int16Type, Int32Type, Int64Type, Schema, SchemaRef,
+    Time64MicrosecondType, Time64NanosecondType, TimeUnit, TimestampMicrosecondType,
+    TimestampNanosecondType,
 };
-use arrow::datatypes::{DataType, Schema, SchemaRef, TimeUnit};
 use chrono::{NaiveDate, NaiveDateTime, Timelike};
+mod column;
+use column::{ColumnCells, of_kind};
 use tiberius::{Column, ColumnData, ColumnType, Row};
 
 /// Whether a cell is SQL NULL, whatever its wire type.
@@ -193,14 +195,13 @@ fn cell_type_name(c: &ColumnData<'_>) -> String {
 }
 
 use crate::error::Result;
+use crate::source::primitive_column;
 use crate::source::schema_build::{SchemaBuild, refuse_an_override_without_builder};
 use crate::types::kind::CommonKind;
 use crate::types::{
     ColumnOverrides, RivetType, SourceColumn, TimeUnit as RivetTimeUnit, TypeMapping,
     resolve_column, timestamp_nanos_or_refuse,
 };
-
-use crate::source::value_within_ceiling;
 
 /// Every SQL Server wire type a common kind reads, with that kind; a type this engine alone carries is not here.
 const COMMON_WIRE_TYPES: [(ColumnType, CommonKind); 27] = [
@@ -577,6 +578,22 @@ fn resolve_catalog_type(
     }
 }
 
+/// Whether a column of `columns` has its type read from its first value, because neither `hints` nor `overrides` declares it.
+pub(super) fn types_wait_for_values(
+    columns: &[Column],
+    overrides: &ColumnOverrides,
+    hints: Option<&CatalogHints>,
+) -> bool {
+    use ColumnType::{Datetime2, DatetimeOffsetn, Decimaln, Numericn, Timen};
+    columns.iter().any(|c| {
+        let (name, wire) = (c.name(), c.column_type());
+        let scale = |h: &CatalogHints| h.decimals.contains_key(name) || h.scales.contains_key(name);
+        let undeclared = matches!(wire, Decimaln | Numericn) && !hints.is_some_and(scale)
+            || matches!(wire, Timen | Datetime2 | DatetimeOffsetn) && hints.is_none();
+        undeclared && !overrides.contains_key(name)
+    })
+}
+
 /// The scale of the first non-null `time` value of column `idx` (every value of a column shares it).
 fn first_time_scale(idx: usize, rows: &[Row]) -> Option<u8> {
     rows.iter().find_map(|row| {
@@ -733,319 +750,81 @@ fn wire_type(rows: &[Row], idx: usize) -> Option<ColumnType> {
     Some(rows.first()?.columns().get(idx)?.column_type())
 }
 
-/// A `Float64` column: an f64 cell as is, a MONEY cell as its double when the double prints back the same digits, any other cell refused.
-fn float64_array(
-    idx: usize,
-    rows: &[Row],
-    column: &str,
-    declared: Option<&RivetType>,
-) -> Result<ArrayRef> {
-    let money = wire_type(rows, idx).is_some_and(is_money);
-    let mut b = Float64Builder::with_capacity(rows.len());
-    for row in rows {
-        match cell(row, idx) {
-            Some(ColumnData::F64(Some(v))) => b.append_value(*v),
-            Some(ColumnData::Numeric(Some(n))) if money => {
-                let text = numeric_to_decimal_string(n.value(), n.scale());
-                b.append_value(
-                    crate::types::decimal::exact_f64_of_text(column, &text)?
-                        .unwrap_or_else(|| numeric_to_f64(n)),
-                )
-            }
-            Some(
-                ColumnData::U8(None)
-                | ColumnData::I16(None)
-                | ColumnData::I32(None)
-                | ColumnData::I64(None)
-                | ColumnData::F32(None)
-                | ColumnData::F64(None)
-                | ColumnData::Bit(None)
-                | ColumnData::String(None)
-                | ColumnData::Binary(None)
-                | ColumnData::Guid(None)
-                | ColumnData::Numeric(None),
-            )
-            | None => b.append_null(),
-            Some(other) => {
-                return Err(cell_mismatch(
-                    declared,
-                    column,
-                    &DataType::Float64,
-                    Some(other),
-                    "",
-                ));
-            }
-        }
-    }
-    Ok(Arc::new(b.finish()))
-}
-
 /// What Arrow's builder made, or its refusal as a bug of rivet.
 fn built<T>(made: std::result::Result<T, arrow::error::ArrowError>) -> Result<T> {
     made.or_code(&codes::INTERNAL_TYPE_BUILDER)
 }
 
-/// Build one Arrow array for column `idx`, dispatching on the Arrow target type (so the array always matches the schema field by construction).
+/// Column `idx` of `rows` as an array of `target`, so the array always matches the schema field.
 fn build_array(
     target: &DataType,
     idx: usize,
     rows: &[Row],
-    column: &str,
+    name: &str,
     max_value_bytes: Option<usize>,
     declared: Option<&RivetType>,
 ) -> Result<ArrayRef> {
-    macro_rules! simple {
-        ($builder:ty, $pat:pat => $val:expr) => {{
-            let mut b = <$builder>::with_capacity(rows.len());
-            for row in rows {
-                match cell(row, idx) {
-                    $pat => b.append_value($val),
-                    Some(ColumnData::U8(None))
-                    | Some(ColumnData::I16(None))
-                    | Some(ColumnData::I32(None))
-                    | Some(ColumnData::I64(None))
-                    | Some(ColumnData::F32(None))
-                    | Some(ColumnData::F64(None))
-                    | Some(ColumnData::Bit(None))
-                    | Some(ColumnData::String(None))
-                    | Some(ColumnData::Binary(None))
-                    | Some(ColumnData::Guid(None))
-                    | Some(ColumnData::Numeric(None))
-                    | None => b.append_null(),
-                    Some(other) => {
-                        return Err(cell_mismatch(declared, column, target, Some(other), ""));
-                    }
-                }
-            }
-            Arc::new(b.finish())
-        }};
-    }
-
+    let column = ColumnCells {
+        rows,
+        idx,
+        name,
+        target,
+        declared,
+        max_value_bytes,
+    };
     #[expect(clippy::wildcard_enum_match_arm)]
-    let arr: ArrayRef = match target {
-        DataType::Boolean => simple!(BooleanBuilder, Some(ColumnData::Bit(Some(v))) => *v),
-        DataType::Int16 => {
-            let mut b = Int16Builder::with_capacity(rows.len());
-            for row in rows {
-                match cell(row, idx) {
-                    Some(ColumnData::I16(Some(v))) => b.append_value(*v),
-                    Some(ColumnData::U8(Some(v))) => b.append_value(i16::from(*v)),
-                    Some(ColumnData::U8(None))
-                    | Some(ColumnData::I16(None))
-                    | Some(ColumnData::I32(None))
-                    | Some(ColumnData::I64(None))
-                    | Some(ColumnData::F32(None))
-                    | Some(ColumnData::F64(None))
-                    | Some(ColumnData::Bit(None))
-                    | Some(ColumnData::String(None))
-                    | Some(ColumnData::Binary(None))
-                    | Some(ColumnData::Guid(None))
-                    | Some(ColumnData::Numeric(None))
-                    | None => b.append_null(),
-                    Some(other) => {
-                        return Err(cell_mismatch(declared, column, target, Some(other), ""));
-                    }
-                }
+    match target {
+        DataType::Boolean => column.flags(),
+        DataType::Int16 => column.primitive::<Int16Type>(|c| {
+            if let ColumnData::U8(v) = c {
+                return Ok(v.map(i16::from));
             }
-            Arc::new(b.finish())
-        }
-        DataType::Int32 => simple!(Int32Builder, Some(ColumnData::I32(Some(v))) => *v),
-        DataType::Int64 => simple!(Int64Builder, Some(ColumnData::I64(Some(v))) => *v),
-        DataType::Float32 => simple!(Float32Builder, Some(ColumnData::F32(Some(v))) => *v),
-        DataType::Float64 => float64_array(idx, rows, column, declared)?,
-        DataType::Utf8 if wire_type(rows, idx).is_some_and(utf8_is_rendered) => {
-            let mut b = StringBuilder::new();
-            for row in rows {
-                let c = cell(row, idx);
-                match c.and_then(cell_text) {
-                    Some(s) => {
-                        value_within_ceiling(column, s.len(), max_value_bytes)?;
-                        b.append_value(s);
-                    }
-                    None if c.is_none_or(is_null_cell) => b.append_null(),
-                    None => crate::rivet_bail!(
-                        crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
-                        "mssql: column `{column}` holds a {c:?} value with no text rendering"
-                    ),
-                }
-            }
-            Arc::new(b.finish())
-        }
-        DataType::Utf8 => {
-            let mut b = StringBuilder::new();
-            for row in rows {
-                match cell(row, idx) {
-                    Some(ColumnData::String(Some(s))) => {
-                        value_within_ceiling(column, s.len(), max_value_bytes)?;
-                        b.append_value(s.as_ref());
-                    }
-                    Some(other) if !is_null_cell(other) => crate::rivet_bail!(
-                        crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
-                        "column `{column}` is declared text (`columns: {column}: string`) but SQL \
-                         Server sends it as {} — rivet does not convert it, and writing it as NULL \
-                         would lose every value. Remove the `string` override: rivet reads this \
-                         type natively. (A server-side CAST to nvarchar rounds float, money and \
-                         datetime.)",
-                        cell_type_name(other)
-                    ),
-                    Some(_) | None => b.append_null(),
-                }
-            }
-            Arc::new(b.finish())
-        }
-        DataType::Binary => {
-            let mut b = BinaryBuilder::new();
-            for row in rows {
-                match binary_cell(cell(row, idx), column)? {
-                    Some(bytes) => {
-                        value_within_ceiling(column, bytes.len(), max_value_bytes)?;
-                        b.append_value(bytes);
-                    }
-                    None => b.append_null(),
-                }
-            }
-            Arc::new(b.finish())
-        }
-        DataType::FixedSizeBinary(16) => {
-            let mut b = FixedSizeBinaryBuilder::with_capacity(rows.len(), 16);
-            for row in rows {
-                match uuid_cell(cell(row, idx), column)? {
-                    Some(bytes) => built(b.append_value(bytes))?,
-                    None => b.append_null(),
-                }
-            }
-            Arc::new(b.finish())
-        }
-        DataType::Decimal128(_p, s) => {
-            let scale = (*s).max(0).unsigned_abs();
-            let mut b = Decimal128Builder::with_capacity(rows.len()).with_data_type(target.clone());
-            for (r, row) in rows.iter().enumerate() {
-                match decimal_cell(cell(row, idx), scale, column)
-                    .with_context(|| format!("mssql decimal column {idx} row {r}"))?
-                {
-                    Some(v) => b.append_value(v),
-                    None => b.append_null(),
-                }
-            }
-            Arc::new(b.finish())
-        }
+            let ColumnData::I16(v) = c else {
+                return Ok(None);
+            };
+            Ok(*v)
+        }),
+        DataType::Int32 => column.primitive::<Int32Type>(of_kind!(I32)),
+        DataType::Int64 => column.primitive::<Int64Type>(of_kind!(I64)),
+        DataType::Float32 => column.primitive::<Float32Type>(of_kind!(F32)),
+        DataType::Float64 => column.floats(),
+        DataType::Utf8 if wire_type(rows, idx).is_some_and(utf8_is_rendered) => column.rendered(),
+        DataType::Utf8 => column.texts(),
+        DataType::Binary => column.bytes(),
+        DataType::FixedSizeBinary(16) => column.uuids(),
+        DataType::Decimal128(_p, s) => column.decimals(*s),
         DataType::Date32 => {
-            let mut b = Date32Builder::with_capacity(rows.len());
-            for row in rows {
-                match row.try_get::<NaiveDate, _>(idx) {
-                    Ok(Some(d)) => b.append_value(d.to_epoch_days()),
-                    Ok(None) => b.append_null(),
-                    Err(e) => {
-                        return Err(cell_mismatch(
-                            declared,
-                            column,
-                            target,
-                            cell(row, idx),
-                            &e.to_string(),
-                        ));
-                    }
-                }
-            }
-            Arc::new(b.finish())
+            let days = primitive_column::<Date32Type, _>(rows, |row| {
+                let day: Option<NaiveDate> = column.got(row)?;
+                Ok(day.map(Date32Type::from_naive_date))
+            })?;
+            Ok(Arc::new(days))
         }
         DataType::Timestamp(TimeUnit::Microsecond, tz) => {
-            let mut b = TimestampMicrosecondBuilder::with_capacity(rows.len());
-            for row in rows {
-                let legacy = matches!(cell(row, idx), Some(ColumnData::DateTime(_)));
-                let micros = match row.try_get::<NaiveDateTime, _>(idx) {
-                    Ok(v) => v.map(|dt| naive_micros(dt, legacy)),
-                    Err(_) => match row.try_get::<chrono::DateTime<chrono::FixedOffset>, _>(idx) {
-                        Ok(v) => v.map(|dt| dt.timestamp_micros()),
-                        Err(e) => {
-                            return Err(cell_mismatch(
-                                declared,
-                                column,
-                                target,
-                                cell(row, idx),
-                                &e.to_string(),
-                            ));
-                        }
-                    },
-                };
-                match micros {
-                    Some(m) => b.append_value(m),
-                    None => b.append_null(),
-                }
-            }
-            let arr = b.finish();
-            return Ok(match tz {
-                Some(tz) => Arc::new(arr.with_timezone(tz.clone())),
-                None => Arc::new(arr),
-            });
+            let at =
+                primitive_column::<TimestampMicrosecondType, _>(rows, |row| column.micros(row))?;
+            Ok(Arc::new(at.with_timezone_opt(tz.clone())))
         }
         DataType::Timestamp(TimeUnit::Nanosecond, tz) => {
-            let mut b = TimestampNanosecondBuilder::with_capacity(rows.len());
-            for row in rows {
-                match utc_instant(row, idx, declared, column, target)? {
-                    Some(dt) => match seeded!(
-                        "mssql-ns-override-out-of-range-null",
-                        dt.and_utc().timestamp_nanos_opt(),
-                        Some(cell_nanos_or_refuse(row, idx, dt, column)?)
-                    ) {
-                        Some(ns) => b.append_value(ns),
-                        None => b.append_null(),
-                    },
-                    None => b.append_null(),
-                }
-            }
-            let arr = b.finish();
-            return Ok(match tz {
-                Some(tz) => Arc::new(arr.with_timezone(tz.clone())),
-                None => Arc::new(arr),
-            });
+            let at = primitive_column::<TimestampNanosecondType, _>(rows, |row| column.nanos(row))?;
+            Ok(Arc::new(at.with_timezone_opt(tz.clone())))
         }
-        DataType::Time64(unit) => build_time64(*unit, target, idx, rows, column, declared)?,
+        DataType::Time64(TimeUnit::Nanosecond) => {
+            Ok(Arc::new(primitive_column::<Time64NanosecondType, _>(
+                rows,
+                |row| column.time(row, 1_000_000_000),
+            )?))
+        }
+        DataType::Time64(_) => Ok(Arc::new(primitive_column::<Time64MicrosecondType, _>(
+            rows,
+            |row| column.time(row, 1_000_000),
+        )?)),
         other => crate::rivet_bail!(
-            crate::error::codes::INTERNAL_TYPE_BUILDER,
-            "mssql: no array builder for Arrow type {other:?} (column {idx})"
+            codes::INTERNAL_TYPE_BUILDER,
+            "mssql: no array builder for Arrow type {other:?} (column {})",
+            idx
         ),
-    };
-    Ok(arr)
-}
-
-/// A `time` column as `Time64` at `unit` (nanoseconds keep the 100 ns tick, microseconds drop below it).
-fn build_time64(
-    unit: TimeUnit,
-    target: &DataType,
-    idx: usize,
-    rows: &[Row],
-    column: &str,
-    declared: Option<&RivetType>,
-) -> Result<ArrayRef> {
-    let per_second: i64 = if matches!(unit, TimeUnit::Nanosecond) {
-        1_000_000_000
-    } else {
-        1_000_000
-    };
-    let divisor = 1_000_000_000 / per_second;
-    let mut values = Vec::with_capacity(rows.len());
-    for row in rows {
-        values.push(match row.try_get::<chrono::NaiveTime, _>(idx) {
-            Ok(t) => t.map(|t| {
-                i64::from(t.num_seconds_from_midnight()) * per_second
-                    + i64::from(t.nanosecond()) / divisor
-            }),
-            Err(e) => {
-                return Err(cell_mismatch(
-                    declared,
-                    column,
-                    target,
-                    cell(row, idx),
-                    &e.to_string(),
-                ));
-            }
-        });
     }
-    #[expect(clippy::wildcard_enum_match_arm)]
-    Ok(match unit {
-        TimeUnit::Nanosecond => Arc::new(arrow::array::Time64NanosecondArray::from(values)),
-        _ => Arc::new(arrow::array::Time64MicrosecondArray::from(values)),
-    })
 }
 
 /// The stop for a cell the `target` builder cannot read.
@@ -1536,6 +1315,8 @@ mod type_map_tests {
 mod tests {
     use super::*;
     use arrow::datatypes::Field;
+    use arrow::datatypes::TimeUnit;
+    use std::sync::Arc;
 
     /// Two text columns: an nvarchar, and a sql_variant holding an int then NULL.
     fn text_rows() -> Vec<Row> {
@@ -2129,6 +1910,33 @@ mod tests {
 
     /// A column the catalog marks finer than a microsecond is delivered as nanoseconds; every other column and every `columns:` override keeps its type.
     #[test]
+    fn a_type_waits_for_a_value_only_where_nothing_declares_it() {
+        let waits = |t: ColumnType, hints: Option<&CatalogHints>, overrides: &ColumnOverrides| {
+            types_wait_for_values(&[Column::new("c".into(), t)], overrides, hints)
+        };
+        let none = ColumnOverrides::default();
+        let over: ColumnOverrides = [("c".to_string(), RivetType::Text)].into_iter().collect();
+        let scaled = CatalogHints::described(HashMap::new(), &[("c".into(), SQL_DECIMAL, 2)]);
+        let other = CatalogHints::described(HashMap::new(), &[("d".into(), SQL_DECIMAL, 2)]);
+        for decimal in [ColumnType::Decimaln, ColumnType::Numericn] {
+            assert!(waits(decimal, None, &none));
+            assert!(waits(decimal, Some(&other), &none));
+            assert!(!waits(decimal, Some(&scaled), &none));
+            assert!(!waits(decimal, None, &over));
+        }
+        for time in [
+            ColumnType::Timen,
+            ColumnType::Datetime2,
+            ColumnType::DatetimeOffsetn,
+        ] {
+            assert!(waits(time, None, &none));
+            assert!(!waits(time, Some(&other), &none));
+            assert!(!waits(time, None, &over));
+        }
+        assert!(!waits(ColumnType::Int4, None, &none));
+    }
+
+    #[test]
     fn a_fine_timestamp_column_is_nanoseconds_and_its_neighbours_are_untouched() {
         let ts = |unit, tz: Option<&str>| RivetType::Timestamp {
             unit,
@@ -2513,6 +2321,8 @@ mod renderer_twins {
 mod error_code_tests {
     use super::*;
     use arrow::datatypes::Field;
+    use arrow::datatypes::TimeUnit;
+    use std::sync::Arc;
 
     /// A lossy decimal rescale and an overflowing one carry their codes.
     #[test]
@@ -2780,6 +2590,7 @@ mod money_tests {
     use crate::source::value_checksum::CellSource;
     use arrow::array::{Array, Decimal128Array, Float64Array};
     use arrow::datatypes::Field;
+    use std::sync::Arc;
     use tiberius::numeric::Numeric;
 
     fn money(v: i64) -> ColumnData<'static> {

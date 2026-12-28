@@ -5,10 +5,9 @@ use std::sync::Arc;
 
 use arrow::array::{
     ArrayRef, BinaryBuilder, BooleanBuilder, Date32Builder, Decimal128Builder,
-    FixedSizeBinaryBuilder, Float32Builder, Float64Builder, Int8Builder, Int16Builder,
-    Int32Builder, Int64Builder, LargeBinaryBuilder, LargeStringBuilder, StringBuilder,
-    Time64MicrosecondBuilder, Time64NanosecondBuilder, TimestampMicrosecondBuilder,
-    TimestampNanosecondBuilder, UInt8Builder, UInt16Builder, UInt32Builder, UInt64Builder,
+    FixedSizeBinaryBuilder, Float32Builder, Float64Builder, Int16Builder, Int32Builder,
+    Int64Builder, LargeBinaryBuilder, LargeStringBuilder, StringBuilder, Time64MicrosecondBuilder,
+    TimestampMicrosecondBuilder,
 };
 use arrow::datatypes::{DataType, TimeUnit};
 use chrono::{NaiveDate, NaiveDateTime};
@@ -579,10 +578,65 @@ fn decimal_refusal(v: &RivetValue) -> FixRefusal {
     }
 }
 
+/// Build a typed Arrow array from cells, one `append` each, refusing the first cell `$value` cannot read.
+macro_rules! typed_col {
+    ($cells:expr, $builder:expr, $value:expr) => {{
+        let mut b = $builder;
+        for (row, c) in $cells.iter().enumerate() {
+            match c {
+                None => b.append_null(),
+                Some(v) => match $value(*v) {
+                    Ok(x) => b.append_value(x),
+                    Err(reason) => return Err(CellRefusal::refused(row, v, reason.into())),
+                },
+            }
+        }
+        b.finish()
+    }};
+}
+
+/// A column of the primitive type `T`, refusing the first cell `read` cannot read.
+fn primitives<T: arrow::array::ArrowPrimitiveType, E: Into<FixRefusal>>(
+    cells: &[Option<&RivetValue>],
+    read: impl Fn(&RivetValue) -> Result<T::Native, E>,
+) -> Result<arrow::array::PrimitiveArray<T>, CellRefusal> {
+    Ok(typed_col!(
+        cells,
+        arrow::array::PrimitiveBuilder::<T>::with_capacity(cells.len()),
+        &read
+    ))
+}
+
+/// Binary cells of exactly `w` bytes each.
+fn fixed_binary_column(cells: &[Option<&RivetValue>], w: i32) -> Result<ArrayRef, CellRefusal> {
+    let width = usize::try_from(w).unwrap_or(0);
+    let mut b = FixedSizeBinaryBuilder::with_capacity(cells.len(), w);
+    for (row, c) in cells.iter().enumerate() {
+        match c {
+            None => b.append_null(),
+            Some(v @ RivetValue::Bytes(by)) => fixed_binary_bytes(by, width)
+                .and_then(|bytes| b.append_value(&bytes).ok())
+                .ok_or_else(|| {
+                    CellRefusal::refused(
+                        row,
+                        v,
+                        FixRefusal::by_value(format!(
+                            "is {} bytes, which fills no {w}-byte value (and is not a uuid text)",
+                            by.len()
+                        )),
+                    )
+                })?,
+            Some(v) => return Err(CellRefusal::new(row, v, NO_READING)),
+        }
+    }
+    Ok(Arc::new(b.finish()))
+}
+
 /// Build one Arrow column of exactly `dt` from typed cells (one per row; `None` ⇒ null).
 #[allow(clippy::redundant_closure_call)]
 pub fn build_column(dt: &DataType, cells: &[Option<&RivetValue>]) -> Result<ArrayRef, CellRefusal> {
     use RivetValue as V;
+    use arrow::datatypes as of;
 
     let normalized: Vec<Option<&RivetValue>> = cells
         .iter()
@@ -593,85 +647,55 @@ pub fn build_column(dt: &DataType, cells: &[Option<&RivetValue>]) -> Result<Arra
         .collect();
     let cells: &[Option<&RivetValue>] = &normalized;
 
-    macro_rules! typed_col {
-        ($builder:expr, $value:expr) => {{
-            let mut b = $builder;
-            for (row, c) in cells.iter().enumerate() {
-                match c {
-                    None => b.append_null(),
-                    Some(v) => match $value(*v) {
-                        Ok(x) => b.append_value(x),
-                        Err(reason) => return Err(CellRefusal::refused(row, v, reason.into())),
-                    },
-                }
-            }
-            b.finish()
-        }};
-    }
-
     let n = cells.len();
     #[expect(clippy::wildcard_enum_match_arm)]
     Ok(match dt {
-        DataType::Boolean => Arc::new(typed_col!(BooleanBuilder::with_capacity(n), bool_value)),
-        DataType::Int8 => Arc::new(typed_col!(Int8Builder::with_capacity(n), int_value::<i8>)),
-        DataType::Int16 => Arc::new(typed_col!(Int16Builder::with_capacity(n), int_value::<i16>)),
-        DataType::Int32 => Arc::new(typed_col!(Int32Builder::with_capacity(n), int_value::<i32>)),
-        DataType::Int64 => Arc::new(typed_col!(Int64Builder::with_capacity(n), int_value::<i64>)),
-        DataType::UInt8 => Arc::new(typed_col!(UInt8Builder::with_capacity(n), int_value::<u8>)),
-        DataType::UInt16 => Arc::new(typed_col!(
-            UInt16Builder::with_capacity(n),
-            int_value::<u16>
+        DataType::Boolean => Arc::new(typed_col!(
+            cells,
+            BooleanBuilder::with_capacity(n),
+            bool_value
         )),
-        DataType::UInt32 => Arc::new(typed_col!(
-            UInt32Builder::with_capacity(n),
-            int_value::<u32>
-        )),
-        DataType::UInt64 => Arc::new(typed_col!(
-            UInt64Builder::with_capacity(n),
-            int_value::<u64>
-        )),
-        DataType::Float32 => Arc::new(typed_col!(Float32Builder::with_capacity(n), f32_value)),
-        DataType::Float64 => Arc::new(typed_col!(Float64Builder::with_capacity(n), f64_value)),
-        DataType::Date32 => Arc::new(typed_col!(Date32Builder::with_capacity(n), date_value)),
-        DataType::Timestamp(TimeUnit::Microsecond, tz) => {
-            let arr = typed_col!(
-                TimestampMicrosecondBuilder::with_capacity(n),
-                timestamp_micros_value
-            );
-            match tz {
-                Some(tz) => Arc::new(arr.with_timezone(tz.clone())),
-                None => Arc::new(arr),
-            }
-        }
-        DataType::Timestamp(TimeUnit::Nanosecond, tz) => {
-            let arr = typed_col!(
-                TimestampNanosecondBuilder::with_capacity(n),
-                timestamp_nanos_value
-            );
-            match tz {
-                Some(tz) => Arc::new(arr.with_timezone(tz.clone())),
-                None => Arc::new(arr),
-            }
-        }
-        DataType::Time64(TimeUnit::Microsecond) => Arc::new(typed_col!(
-            Time64MicrosecondBuilder::with_capacity(n),
-            time_value
-        )),
-        DataType::Time64(TimeUnit::Nanosecond) => Arc::new(typed_col!(
-            Time64NanosecondBuilder::with_capacity(n),
-            time_nanos_value
-        )),
+        DataType::Int8 => Arc::new(primitives::<of::Int8Type, _>(cells, int_value)?),
+        DataType::Int16 => Arc::new(primitives::<of::Int16Type, _>(cells, int_value)?),
+        DataType::Int32 => Arc::new(primitives::<of::Int32Type, _>(cells, int_value)?),
+        DataType::Int64 => Arc::new(primitives::<of::Int64Type, _>(cells, int_value)?),
+        DataType::UInt8 => Arc::new(primitives::<of::UInt8Type, _>(cells, int_value)?),
+        DataType::UInt16 => Arc::new(primitives::<of::UInt16Type, _>(cells, int_value)?),
+        DataType::UInt32 => Arc::new(primitives::<of::UInt32Type, _>(cells, int_value)?),
+        DataType::UInt64 => Arc::new(primitives::<of::UInt64Type, _>(cells, int_value)?),
+        DataType::Float32 => Arc::new(primitives::<of::Float32Type, _>(cells, f32_value)?),
+        DataType::Float64 => Arc::new(primitives::<of::Float64Type, _>(cells, f64_value)?),
+        DataType::Date32 => Arc::new(primitives::<of::Date32Type, _>(cells, date_value)?),
+        DataType::Timestamp(TimeUnit::Microsecond, tz) => Arc::new(
+            primitives::<of::TimestampMicrosecondType, _>(cells, timestamp_micros_value)?
+                .with_timezone_opt(tz.clone()),
+        ),
+        DataType::Timestamp(TimeUnit::Nanosecond, tz) => Arc::new(
+            primitives::<of::TimestampNanosecondType, _>(cells, timestamp_nanos_value)?
+                .with_timezone_opt(tz.clone()),
+        ),
+        DataType::Time64(TimeUnit::Microsecond) => Arc::new(primitives::<
+            of::Time64MicrosecondType,
+            _,
+        >(cells, time_value)?),
+        DataType::Time64(TimeUnit::Nanosecond) => Arc::new(primitives::<
+            of::Time64NanosecondType,
+            _,
+        >(cells, time_nanos_value)?),
         DataType::Decimal128(p, s) => Arc::new(typed_col!(
+            cells,
             Decimal128Builder::with_capacity(n).with_data_type(DataType::Decimal128(*p, *s)),
             |v: &RivetValue| decimal_to_i128(v, *s).ok_or_else(|| decimal_refusal(v))
         )),
         DataType::Decimal256(p, s) => Arc::new(typed_col!(
+            cells,
             arrow::array::Decimal256Builder::with_capacity(n)
                 .with_data_type(DataType::Decimal256(*p, *s)),
             |v: &RivetValue| decimal_to_i256(v, *s).ok_or_else(|| decimal_refusal(v))
         )),
         DataType::List(field) => build_list_column(field, cells)?,
         DataType::Binary => Arc::new(typed_col!(
+            cells,
             BinaryBuilder::with_capacity(n, 0),
             |v: &RivetValue| match v {
                 V::Bytes(by) => Ok(by.clone()),
@@ -688,42 +712,21 @@ pub fn build_column(dt: &DataType, cells: &[Option<&RivetValue>]) -> Result<Arra
         )),
         #[expect(clippy::wildcard_enum_match_arm)]
         DataType::LargeBinary => Arc::new(typed_col!(
+            cells,
             LargeBinaryBuilder::with_capacity(n, 0),
             |v: &RivetValue| match v {
                 V::Bytes(by) => Ok(by.clone()),
                 _ => Err(NO_READING.to_string()),
             }
         )),
-        DataType::FixedSizeBinary(w) => {
-            let mut b = FixedSizeBinaryBuilder::with_capacity(n, *w);
-            for (row, c) in cells.iter().enumerate() {
-                let bytes = match c {
-                    None => {
-                        b.append_null();
-                        continue;
-                    }
-                    Some(v @ V::Bytes(by)) => {
-                        fixed_binary_bytes(by, to_usize(*w)).ok_or_else(|| {
-                            CellRefusal::refused(
-                                row,
-                                v,
-                                FixRefusal::by_value(format!(
-                                    "is {} bytes, which fills no {w}-byte value (and is not a \
-                                     uuid text)",
-                                    by.len()
-                                )),
-                            )
-                        })?
-                    }
-                    Some(v) => return Err(CellRefusal::new(row, v, NO_READING)),
-                };
-                b.append_value(&bytes)
-                    .map_err(|_other_width| CellRefusal::unbuildable(dt))?;
-            }
-            Arc::new(b.finish())
-        }
-        DataType::Utf8 => Arc::new(typed_col!(StringBuilder::with_capacity(n, 0), text_value)),
+        DataType::FixedSizeBinary(w) => fixed_binary_column(cells, *w)?,
+        DataType::Utf8 => Arc::new(typed_col!(
+            cells,
+            StringBuilder::with_capacity(n, 0),
+            text_value
+        )),
         DataType::LargeUtf8 => Arc::new(typed_col!(
+            cells,
             LargeStringBuilder::with_capacity(n, 0),
             text_value
         )),
@@ -849,81 +852,64 @@ const NOT_ONE_DIMENSIONAL: &str = "is a multi-dimensional or non-representable a
                                    text in the source (e.g. col::text). The batch export fails \
                                    identically";
 
+/// One list per cell, each element handed to `push` with the builder of the list's items.
+fn list_rows<B: arrow::array::ArrayBuilder>(
+    field: &arrow::datatypes::FieldRef,
+    child: B,
+    cells: &[Option<&RivetValue>],
+    mut push: impl FnMut(&mut B, &RivetValue) -> Result<(), String>,
+) -> Result<ArrayRef, CellRefusal> {
+    let mut lists = arrow::array::ListBuilder::new(child).with_field(field.clone());
+    for (row, c) in cells.iter().enumerate() {
+        match c {
+            Some(v @ RivetValue::Array(elems)) => {
+                for e in elems {
+                    push(lists.values(), e).map_err(|reason| {
+                        let why = format!("has an element {:?} that {reason}", render_str(e));
+                        CellRefusal::new(row, v, why)
+                    })?;
+                }
+                lists.append(true);
+            }
+            None => lists.append(false),
+            Some(other) => return Err(CellRefusal::new(row, other, NOT_ONE_DIMENSIONAL)),
+        }
+    }
+    Ok(Arc::new(lists.finish()))
+}
+
 /// Build a `List<element>` column from [`RivetValue::Array`] cells, keeping the list field (batch parity).
 fn build_list_column(
     field: &arrow::datatypes::FieldRef,
     cells: &[Option<&RivetValue>],
 ) -> Result<ArrayRef, CellRefusal> {
     use RivetValue as V;
-    use arrow::array::ListBuilder;
 
     macro_rules! list_col {
-        ($child:expr, $pat:pat => $val:expr) => {{
-            let mut lb = ListBuilder::new($child).with_field(field.clone());
-            for (row, c) in cells.iter().enumerate() {
-                match c {
-                    Some(v @ V::Array(elems)) => {
-                        for e in elems {
-                            match list_elem(field.data_type(), e) {
-                                Ok(ListElem::Null) => lb.values().append_null(),
-                                Ok($pat) => lb.values().append_value($val),
-                                Ok(_) => {
-                                    unreachable!("list_elem returns the element type's variant")
-                                }
-                                Err(reason) => {
-                                    return Err(CellRefusal::new(
-                                        row,
-                                        v,
-                                        format!("has an element {:?} that {reason}", render_str(e)),
-                                    ));
-                                }
-                            }
-                        }
-                        lb.append(true);
-                    }
-                    None => lb.append(false),
-                    Some(other) => return Err(CellRefusal::new(row, other, NOT_ONE_DIMENSIONAL)),
+        ($child:expr, $pat:pat => $val:expr) => {
+            list_rows(field, $child, cells, |b, e| {
+                match list_elem(field.data_type(), e)? {
+                    ListElem::Null => b.append_null(),
+                    $pat => b.append_value($val),
+                    _ => return Err(NO_READING.to_string()),
                 }
-            }
-            let built: ArrayRef = Arc::new(lb.finish());
-            built
-        }};
+                Ok(())
+            })?
+        };
     }
 
     macro_rules! list_mapped {
-        ($child:expr, $conv:expr, $b:ident, $x:ident => $push:expr) => {{
-            let mut lb = ListBuilder::new($child).with_field(field.clone());
-            for (row, c) in cells.iter().enumerate() {
-                match c {
-                    Some(v @ V::Array(elems)) => {
-                        for e in elems {
-                            if matches!(e, V::Null) {
-                                lb.values().append_null();
-                                continue;
-                            }
-                            match ($conv)(e) {
-                                Ok($x) => {
-                                    let $b = lb.values();
-                                    $push
-                                }
-                                Err(reason) => {
-                                    return Err(CellRefusal::new(
-                                        row,
-                                        v,
-                                        format!("has an element {:?} that {reason}", render_str(e)),
-                                    ));
-                                }
-                            }
-                        }
-                        lb.append(true);
-                    }
-                    None => lb.append(false),
-                    Some(other) => return Err(CellRefusal::new(row, other, NOT_ONE_DIMENSIONAL)),
+        ($child:expr, $conv:expr, $b:ident, $x:ident => $push:expr) => {
+            list_rows(field, $child, cells, |$b, e| {
+                if matches!(e, V::Null) {
+                    $b.append_null();
+                } else {
+                    let $x = ($conv)(e).map_err(|reason| reason.to_string())?;
+                    $push;
                 }
-            }
-            let built: ArrayRef = Arc::new(lb.finish());
-            built
-        }};
+                Ok(())
+            })?
+        };
     }
 
     #[expect(clippy::wildcard_enum_match_arm)]
@@ -959,7 +945,7 @@ fn build_list_column(
             },
             b,
             x => b.append_value(&x)
-                .map_err(|_other_width| CellRefusal::unbuildable(field.data_type()))?
+                .map_err(|_other_width| NO_READING.to_string())?
         ),
         #[expect(clippy::wildcard_enum_match_arm)]
         DataType::Binary => list_mapped!(
@@ -980,7 +966,7 @@ fn build_list_column(
         DataType::Utf8 => list_col!(
             StringBuilder::new(),
             ListElem::Str(x) => String::from_utf8(x)
-                .map_err(|_not_text| CellRefusal::unbuildable(field.data_type()))?
+                .map_err(|_not_text| NO_READING.to_string())?
         ),
         other => return Err(CellRefusal::unbuildable(other)),
     })

@@ -336,7 +336,10 @@ impl PlanArtifact {
             );
         }
         if tuning.throttle_ms > 0 {
-            println!("    Throttle     : {} ms between batches", tuning.throttle_ms);
+            println!(
+                "    Throttle     : {} ms between batches",
+                tuning.throttle_ms
+            );
         }
     }
 

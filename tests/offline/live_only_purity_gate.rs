@@ -149,9 +149,9 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     (
         "crates/rivet-source-mssql/src/mssql/mod.rs::export",
         2,
-        1,
-        1,
-        3,
+        0,
+        0,
+        2,
     ),
     // `run_with_reconnect`'s row is GONE: its whole-function exclusion was lifted
     // 2026-08-29 after its stub proved CAUGHT by the offline battery. Its

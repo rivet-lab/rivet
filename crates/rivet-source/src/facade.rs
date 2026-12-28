@@ -12,9 +12,9 @@ pub mod source {
         BatchSink, CursorEdge, ExportRequest, PG_TEMP_BYTES_KEY, Source, TableIntrospection,
         code_a_missing_relation, code_read_failure, keyset_keys_primary_first,
         missing_relation_refusal, names_a_missing_relation, non_empty_keys, oracle_feature_missing,
-        read_export, refuse_decimal_overflow, refuse_non_json, refuse_override_wire_mismatch,
-        refuse_unbuildable_override, split_key_list, unheld_decimal, unsafe_mapping_refusal,
-        value_within_ceiling, verify_wire_columns, warn_if_tls_disabled,
+        primitive_column, read_export, refuse_decimal_overflow, refuse_non_json,
+        refuse_override_wire_mismatch, refuse_unbuildable_override, split_key_list, unheld_decimal,
+        unsafe_mapping_refusal, value_within_ceiling, verify_wire_columns, warn_if_tls_disabled,
     };
     pub mod batch_controller {
         pub use crate::source::batch_controller::{
