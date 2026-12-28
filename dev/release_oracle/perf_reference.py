@@ -121,11 +121,11 @@ def _cdc(binary: Path, engine: str, url: str) -> dict[str, int]:
             if not got or got[0][0] < (REPS + 1) * CDC_CHANGES:
                 raise RuntimeError(f"cdc delivered {got[0][0] if got else 0} of {(REPS + 1) * CDC_CHANGES} inserted rows")
             if engine == "oracle":
-                from .perf import _oracle_cursor
+                from .value_diff import _oracle_cursor
 
-                with _oracle_cursor(url) as cur:
+                with _oracle_cursor(os.environ["RIVET_ORACLE_SYSTEM_URL"]) as cur:
                     cur.execute("ALTER SESSION SET CONTAINER = CDB$ROOT")
-                    cur.execute("SELECT con_id, sql_id, loads, executions, buffer_gets, rows_processed, substr(sql_text, 1, 160) FROM v$sql WHERE parsing_schema_name = (SELECT user FROM dual) ORDER BY buffer_gets DESC FETCH FIRST 15 ROWS ONLY")
+                    cur.execute("SELECT con_id, sql_id, loads, executions, buffer_gets, rows_processed, substr(sql_text, 1, 160) FROM v$sql WHERE parsing_schema_name = 'C##RIVETCDC' ORDER BY buffer_gets DESC FETCH FIRST 40 ROWS ONLY")
                     for r in cur.fetchall():
                         print("TRIAL cursor", r, flush=True)
             return _costs(engine, [s for s, _ in runs[1:]], [c for _, c in runs[1:]])
