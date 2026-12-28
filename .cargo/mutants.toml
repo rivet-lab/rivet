@@ -514,15 +514,6 @@ exclude_re = [
     # RED against the stub (2026-10-08: "the config `rivet init` wrote does not run (exit
     # Some(1))").
     "replace pg_in_recovery -> bool with false",
-    # The base-and-buffer siblings of `load_one_cdc` / `run_loads` (2026-09-17):
-    # the same live-only script (state DB, bucket listing, a BigQuery loader), so
-    # their body stubs are born MISSED for the documented reason above. Their
-    # decisions are named predicates next door, each unit-tested: `is_baseline_leg`
-    # (RED against the name-based classifier that overwrote the base with a delta),
-    # `buffer_uris`, `base_done_line`, `latest_baseline_generation` (load/reconcile.rs); `run_compacts` (load/compact.rs) decides through the loader's
-    # `compact_*_sql` builders (unit-tested) and `lease_busy_message`. Live:
-    # tests/live/live_cdc_compact.rs (both cells) and the `warehouse_layout` gate cell.
-    "replace run_compacts ->",
     # (`redact::install_logger` is NOT excluded: the bin's own unit test
     # `the_installed_logger_sends_a_redacted_line_through_its_route` (src/main.rs, a test
     # process where nothing else installs a logger) grades its stub under `--lib --bins`.)
@@ -595,16 +586,6 @@ exclude_re = [
     # both read "alive". The guard that matters, a negative pid (a process GROUP to
     # kill(2)), is graded by `a_dead_holder_on_this_host_is_recognised_and_nothing_else_is`.
     "replace > with >= in holder_is_dead_here",
-    # `run_cdc_export` (pipeline/cdc_job.rs) is the CDC run's live-only script:
-    # a run-status row in the state DB, the anchor + backfill + drain against a
-    # real source, manifests in a real destination, the summary card. Every
-    # decision it makes is a named predicate or a pure builder next door
-    # (`cdc_metric_row`, `cdc_summary`, `AdmittedStream::of`, …), and its
-    # stub is caught by every live CDC test (the run captures nothing and the
-    # independent readback reads zero rows). Entered the in-diff scope for the
-    # peak-RSS bracket (graded live: the backfill cycle test reads
-    # `export_metrics.peak_rss_mb` back).
-    "replace run_cdc_export -> \\(Result<\\(\\)>, RunSummary\\)",
     # `same_leaf_typed_pair` (config/cdc.rs) walks `pairs.iter().skip(i + 1)`
     # inside `enumerate()`; `skip(i * 1)` = `skip(i)` adds the (i, i) pair to
     # every walk, and the body's `a != b` guard rejects exactly that pair — the

@@ -327,4 +327,33 @@ mod compact_gate_tests {
              the other one changed nothing: {msg}"
         );
     }
+
+    /// A compact of a table the config does not load is refused, not done with nothing merged.
+    #[test]
+    fn a_compact_of_an_unknown_export_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("rivet.yaml");
+        let yaml = "source:\n  type: mysql\n  url: \"mysql://u:p@127.0.0.1:1/app\"\nexports:\n  - name: o\n    \
+             table: orders\n    mode: full\n    format: parquet\n    \
+             destination: { type: gcs, bucket: b, prefix: p }\n\
+             load:\n  target: clickhouse\n  url: \"http://127.0.0.1:1\"\n  database: d\n  user: u\n  password_env: RIVET_TEST_UNSET\n";
+        std::fs::write(&config, yaml).unwrap();
+        let args = CompactArgs {
+            config: config.display().to_string(),
+            run_id: None,
+            pool: None,
+            selection: load::plan::Selection {
+                export: Some("absent".into()),
+                table: None,
+            },
+            report: load::result::Report::default(),
+            targets: crate::targets::targets(),
+        };
+        let refused = run_compacts(args).unwrap_err();
+        assert_eq!(
+            crate::error::error_code(&refused),
+            Some("RIVET_CLI_EXPORT_UNKNOWN"),
+            "{refused:#}"
+        );
+    }
 }
