@@ -7,11 +7,11 @@ pub use crate::config::dial::postgres::connect_client;
 /// Whether two implicit transactions land on different backend pids, as behind a transaction-mode pooler; a false negative only skips a warning.
 pub(crate) fn detect_pg_transaction_pooler(client: &mut Client) -> bool {
     let pid1: Option<i32> = client
-        .query_one("SELECT pg_backend_pid()", &[])
+        .query_typed_one("SELECT pg_backend_pid()", &[])
         .ok()
         .and_then(|r| r.try_get(0).ok());
     let pid2: Option<i32> = client
-        .query_one("SELECT pg_backend_pid()", &[])
+        .query_typed_one("SELECT pg_backend_pid()", &[])
         .ok()
         .and_then(|r| r.try_get(0).ok());
     matches!((pid1, pid2), (Some(a), Some(b)) if a != b)

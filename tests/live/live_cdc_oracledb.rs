@@ -291,6 +291,28 @@ fn oracle_cdc_steady_state_run_opens_no_extra_source_connection() {
     assert_eq!(listed, 0, "the rights were listed");
 }
 
+/// The key of a captured table is read by a statement that binds its name, which the server parses once for every table. Fix cell of #1884.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_reads_the_key_of_a_table_without_its_name_in_the_statement() {
+    let _oracle = needs::<InTurn<Oracle>>();
+    let (forward, via) = respelled_source(oracle_cdc_url());
+    let mut scn = CdcScenario::oracle_with("bound_or", |r, _| r.source_url(&via));
+    scn.rig.run_ok();
+    scn.insert(1);
+    scn.settle();
+    scn.rig.run_ok();
+    assert_eq!(cdc_id_ops(&scn.rig.out_dir()), ops(&[(1, "insert")]));
+    let asked = forward.sent_count("all_constraints");
+    assert!(asked > 0, "a run reads the key");
+    let named = format!(
+        "c.constraint_type = 'P' AND c.table_name = '{}'",
+        scn.table.to_uppercase()
+    );
+    let named = forward.sent_count(&named);
+    assert_eq!(named, 0, "the statement holds the table's name");
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_orders_the_changes_of_one_transaction() {
@@ -2217,4 +2239,32 @@ fn oracle_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
         "ID",
         &mut |t, op| ora_exec(&op.sql(t)),
     );
+}
+
+/// A mined number of a size no NUMBER has stops the run with a code, not the process. Fix cell of #1899.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_garbled_number_stops_the_run_with_a_code() {
+    let _oracle = needs::<InTurn<Oracle>>();
+    let t = cdc_table("ora_garble", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    let (forward, via) = respelled_source(oracle_cdc_url());
+    let rig = Rig::oracle_cdc(t.name()).source_url(&via);
+    rig.run_ok();
+    put(t.name(), 1, 10);
+    forward.reword(
+        "SYS.DBMS_LOGMNR.MINE_VALUE(REDO_VALUE, ",
+        "COALESCE('1E9223372036854775807', ",
+    );
+    let out = rig.run();
+    assert_refused(
+        &out,
+        Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5),
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("1E9223372036854775807"),
+        "fixture: the refused value is the garbled one"
+    );
+    forward.stop_rewording();
+    rig.run_ok();
+    assert_eq!(cdc_id_ops(&rig.out_dir()), ops(&[(1, "insert")]));
 }

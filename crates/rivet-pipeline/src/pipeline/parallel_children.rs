@@ -34,6 +34,132 @@ fn show(cards: &mpsc::Sender<UiMessage>, message: UiMessage) {
     crate::error::best_effort("sending an event to the cards", cards.send(message));
 }
 
+/// A child of the run that ended: its export and what `wait` said.
+type Ended = (String, std::io::Result<std::process::ExitStatus>);
+
+/// The children of one run: at most `slots` alive at once, the next one starts when one ends.
+struct Children {
+    slots: usize,
+    alive: usize,
+    ends: mpsc::Sender<Ended>,
+    ended: mpsc::Receiver<Ended>,
+}
+
+impl Children {
+    /// No child yet, for a run that holds `slots` of them at once.
+    fn of(slots: usize) -> Self {
+        let (ends, ended) = mpsc::channel();
+        Self {
+            slots,
+            alive: 0,
+            ends,
+            ended,
+        }
+    }
+
+    /// The child to settle before another may start; none while a slot is free.
+    fn before_the_next(&mut self) -> Option<Ended> {
+        if self.alive < self.slots {
+            return None;
+        }
+        self.next_ended()
+    }
+
+    /// The next child to end; none once every child has.
+    fn next_ended(&mut self) -> Option<Ended> {
+        self.alive = self.alive.checked_sub(1)?;
+        self.ended.recv().ok()
+    }
+
+    /// Wait for `child` on a thread of its own, its `readers` drained before its end is told.
+    fn watch(
+        &mut self,
+        name: String,
+        mut child: std::process::Child,
+        readers: Vec<std::thread::JoinHandle<()>>,
+    ) {
+        let ends = self.ends.clone();
+        let watcher = std::thread::Builder::new()
+            .name(format!("rivet-reap-{name}"))
+            .spawn(move || {
+                let status = child.wait();
+                child_reaper::deregister(child.id());
+                for reader in readers {
+                    crate::workers::join_helper("child reader", reader);
+                }
+                crate::error::best_effort("telling a child's end", ends.send((name, status)));
+            });
+        match watcher {
+            Ok(_) => self.alive += 1,
+            Err(e) => log::debug!("ipc: failed to spawn reaper thread: {e:#}"),
+        }
+    }
+}
+
+/// How many children of `exports` run at once: the bound of `--parallel-exports`, and every stream that runs until stopped.
+pub(super) fn at_once(exports: &[&ExportConfig]) -> usize {
+    let (streams, bounded): (Vec<&ExportConfig>, Vec<&ExportConfig>) = exports
+        .iter()
+        .copied()
+        .partition(|e| e.cdc.as_ref().is_some_and(|c| c.runs_until_stopped()));
+    let slots = crate::workers::effective_pool(None, bounded.len()).min(bounded.len());
+    seeded!(
+        "a-process-for-every-export-at-once",
+        exports.len(),
+        slots + streams.len()
+    )
+}
+
+/// What the ended children of a run left behind.
+#[derive(Default)]
+struct Failed {
+    /// The reason of each export whose child failed.
+    wait_failures: BTreeMap<String, String>,
+    exit_codes: Vec<i32>,
+}
+
+impl Failed {
+    /// Take the end of one child and close its card.
+    fn settle(&mut self, cards: &mpsc::Sender<UiMessage>, (name, status): Ended) {
+        let msg = match status {
+            Ok(status) if status.success() => None,
+            Ok(status) => {
+                self.exit_codes.extend(status.code());
+                let code = status
+                    .code()
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "signal".to_string());
+                Some(format!("exited with status {code}"))
+            }
+            Err(e) => Some(format!("wait failed: {e:#}")),
+        };
+        let Some(msg) = msg else {
+            closed(cards, name, ChildWaitStatus::Success);
+            return;
+        };
+        self.wait_failures.insert(name.clone(), msg.clone());
+        closed(cards, name, ChildWaitStatus::Failed(msg));
+    }
+
+    /// One line for each export that failed or was not started, the failed ones in the order of `exports`.
+    fn told_with(
+        &self,
+        exports: &[&ExportConfig],
+        not_started: &BTreeMap<String, String>,
+    ) -> Vec<String> {
+        exports
+            .iter()
+            .filter_map(|e| Some((&e.name, self.wait_failures.get(&e.name)?)))
+            .map(|(name, msg)| format!("export '{name}' {msg}"))
+            .chain(
+                not_started
+                    .iter()
+                    .map(|(name, msg)| format!("export '{name}': {msg}")),
+            )
+            .collect()
+    }
+}
+
 /// Decode one stdout line from a CHILD PROCESS and adopt the process-local counters it carries into this process's totals.
 fn adopt_child_event(line: &str, retries_seen: &mut u64) -> serde_json::Result<ChildEvent> {
     let ev: ChildEvent = serde_json::from_str(line)?;
@@ -76,7 +202,7 @@ fn say_failures(
     dump
 }
 
-/// Re-invoke this binary once per export.
+/// Re-invoke this binary once per export, at most [`at_once`] at the same time.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_exports_as_child_processes(
     _run_set_allows: run_set::ChildProcessesOk,
@@ -107,8 +233,9 @@ pub(super) fn run_exports_as_child_processes(
     }
 
     log::info!(
-        "running {} exports as separate rivet processes (each child: single `--export`; SQLite state WAL allows concurrent writers; IPC card UI on)",
-        exports.len()
+        "running {} exports as separate rivet processes, at most {} at once (each child: single `--export`; SQLite state WAL allows concurrent writers; IPC card UI on)",
+        exports.len(),
+        at_once(exports)
     );
 
     let (tx, rx) = mpsc::channel::<UiMessage>();
@@ -131,28 +258,32 @@ pub(super) fn run_exports_as_child_processes(
 
     let child_reports: std::sync::Arc<std::sync::Mutex<ChildReports>> = Default::default();
 
-    let mut children: Vec<(String, std::process::Child)> = Vec::with_capacity(exports.len());
-    let mut reader_handles: Vec<std::thread::JoinHandle<()>> = Vec::with_capacity(exports.len());
+    let mut children = Children::of(at_once(exports));
+    let mut failed = Failed::default();
     let mut spawn_failures: BTreeMap<String, String> = BTreeMap::new();
     child_reaper::install_once();
     let flags = child_flags([validate, reconcile, resume, force, strict], params);
     for export in exports {
+        if let Some(ended) = children.before_the_next() {
+            failed.settle(&tx, ended);
+        }
         let mut cmd = export_command(&exe, &config_arg, export, has_siblings(exports.len()));
         cmd.args(&flags);
         log::debug!("spawning child for export '{}': {:?}", export.name, cmd);
         match cmd.spawn() {
             Ok(mut child) => {
                 child_reaper::register(child.id());
+                let mut readers = Vec::with_capacity(2);
                 if let Some(stdout) = child.stdout.take() {
                     let reports = std::sync::Arc::clone(&child_reports);
-                    reader_handles.extend(read_events(export, stdout, tx.clone(), reports));
+                    readers.extend(read_events(export, stdout, tx.clone(), reports));
                 }
                 if let Some((stderr, buf)) = child.stderr.take().zip(stderr_bufs.get(&export.name))
                 {
                     let buf = std::sync::Arc::clone(buf);
-                    reader_handles.extend(read_stderr(&export.name, stderr, buf));
+                    readers.extend(read_stderr(&export.name, stderr, buf));
                 }
-                children.push((export.name.clone(), child));
+                children.watch(export.name.clone(), child, readers);
             }
             Err(e) => {
                 spawn_failures.insert(export.name.clone(), format!("spawn failed: {e:#}"));
@@ -160,28 +291,21 @@ pub(super) fn run_exports_as_child_processes(
         }
     }
 
-    let Waited {
-        mut failures,
-        reasons: wait_failures,
-        exit_codes: child_exit_codes,
-    } = wait_for(children, &tx);
+    while let Some(ended) = children.next_ended() {
+        failed.settle(&tx, ended);
+    }
 
     drop(tx);
-    for h in reader_handles {
-        crate::workers::join_helper("child reader", h);
-    }
     if let Some(h) = ui_handle {
         crate::workers::join_helper("card", h);
     }
 
-    for (name, msg) in &spawn_failures {
-        failures.push(format!("export '{name}': {msg}"));
-    }
+    let failures = failed.told_with(exports, &spawn_failures);
     let mut all_failures = spawn_failures;
-    all_failures.extend(wait_failures);
+    all_failures.extend(failed.wait_failures);
     let stderr_dump = say_failures(exports, &all_failures, &stderr_bufs);
 
-    let result = aggregate_child_result(&failures, &child_exit_codes);
+    let result = aggregate_child_result(&failures, &failed.exit_codes);
     let reports = std::mem::take(&mut *child_reports.lock().unwrap_or_else(|p| p.into_inner()));
     (result, all_failures, stderr_dump, reports)
 }
@@ -191,15 +315,6 @@ const CHILD_STDERR_LINE_CAP: usize = 5_000;
 
 /// The kept stderr lines of a child, and how many more it wrote.
 type StderrBuf = std::sync::Arc<std::sync::Mutex<(Vec<String>, usize)>>;
-
-/// How the children ended.
-struct Waited {
-    /// One line for each child that failed.
-    failures: Vec<String>,
-    /// Why each of them failed, by export.
-    reasons: BTreeMap<String, String>,
-    exit_codes: Vec<i32>,
-}
 
 /// The flags of the parent run that every child repeats.
 fn child_flags(
@@ -307,69 +422,6 @@ fn read_stderr(
             }
         })
         .ok()
-}
-
-/// Wait for every child, each on a thread of its own, and tell the display as they end.
-fn wait_for(children: Vec<(String, std::process::Child)>, tx: &mpsc::Sender<UiMessage>) -> Waited {
-    let mut failures = Vec::new();
-    let mut wait_failures: BTreeMap<String, String> = BTreeMap::new();
-    let mut child_exit_codes: Vec<i32> = Vec::new();
-
-    type WaitOutcome = (String, std::io::Result<std::process::ExitStatus>);
-    let mut reaper_handles: Vec<std::thread::JoinHandle<WaitOutcome>> =
-        Vec::with_capacity(children.len());
-    for (name, mut child) in children {
-        let pid = child.id();
-        let handle = std::thread::Builder::new()
-            .name(format!("rivet-reap-{}", name))
-            .spawn(move || {
-                let status = child.wait();
-                child_reaper::deregister(pid);
-                (name, status)
-            });
-        match handle {
-            Ok(h) => reaper_handles.push(h),
-            Err(e) => {
-                log::debug!("ipc: failed to spawn reaper thread: {:#}", e);
-            }
-        }
-    }
-    for h in reaper_handles {
-        let (name, status) = match h.join() {
-            Ok(pair) => pair,
-            Err(payload) => std::panic::resume_unwind(payload),
-        };
-        let status = match status {
-            Ok(s) => s,
-            Err(e) => {
-                let msg = format!("wait failed: {e:#}");
-                failures.push(format!("export '{name}': {msg}"));
-                wait_failures.insert(name.clone(), msg.clone());
-                closed(tx, name, ChildWaitStatus::Failed(msg));
-                continue;
-            }
-        };
-        if !status.success() {
-            if let Some(c) = status.code() {
-                child_exit_codes.push(c);
-            }
-            let code = status
-                .code()
-                .map(|c| c.to_string())
-                .unwrap_or_else(|| "signal".to_string());
-            let msg = format!("exited with status {code}");
-            failures.push(format!("export '{name}' {msg}"));
-            wait_failures.insert(name.clone(), msg.clone());
-            closed(tx, name, ChildWaitStatus::Failed(msg));
-        } else {
-            closed(tx, name, ChildWaitStatus::Success);
-        }
-    }
-    Waited {
-        failures,
-        reasons: wait_failures,
-        exit_codes: child_exit_codes,
-    }
 }
 
 /// What each failed child said last: its last stderr line, or why it failed when it wrote none.
@@ -687,6 +739,107 @@ fn forwarded_globals() -> Vec<String> {
         .iter()
         .flat_map(|f| forwarded(f))
         .collect()
+}
+
+#[cfg(all(test, unix))]
+mod children_tests {
+    use crate::config::Config;
+    use crate::pipeline::parallel_children::{Children, Failed, at_once};
+    use crate::pipeline::parent_ui::{ChildWaitStatus, UiMessage};
+
+    /// A shell child that runs `script`.
+    fn shell(script: &str) -> std::io::Result<std::process::Child> {
+        std::process::Command::new("sh")
+            .args(["-c", script])
+            .spawn()
+    }
+
+    /// How many children a MySQL run of `tables` tables and `streams` endless CDC streams holds at once.
+    fn held(tables: usize, streams: usize) -> crate::error::Result<usize> {
+        let to = "format: parquet, destination: {type: local, path: ./out}";
+        let mut yaml = String::from("source: {type: mysql, url: \"mysql://h/d\"}\nexports:\n");
+        for i in 0..tables {
+            yaml += &format!("  - {{name: t{i}, table: t{i}, {to}}}\n");
+        }
+        for i in 0..streams {
+            yaml += &format!(
+                "  - {{name: s{i}, table: s{i}, mode: cdc, cdc: {{until_current: false, checkpoint: ./s{i}, server_id: {}}}, {to}}}\n",
+                i + 10
+            );
+        }
+        let config = Config::from_yaml(&yaml)?;
+        Ok(at_once(&config.exports.iter().collect::<Vec<_>>()))
+    }
+
+    /// A run holds sixteen children at once, a smaller one all of its own.
+    #[test]
+    fn a_run_holds_at_most_sixteen_children_at_once() {
+        assert_eq!(
+            [1, 15, 16, 17, 150].map(|n| held(n, 0).unwrap()),
+            [1, 15, 16, 16, 16]
+        );
+    }
+
+    /// A stream that ends only when it is stopped takes no slot, so it keeps no other export waiting.
+    #[test]
+    fn an_endless_stream_takes_no_slot() {
+        let held = [(0, 20), (150, 3), (2, 1)].map(|(t, s)| held(t, s).unwrap());
+        assert_eq!(held, [20, 19, 3]);
+    }
+
+    /// The child past the slots waits for whichever ends first, not for the first one started.
+    #[test]
+    fn the_next_child_starts_when_any_one_ends() {
+        let mut children = Children::of(2);
+        assert!(children.before_the_next().is_none());
+        children.watch("large".into(), shell("sleep 2").unwrap(), Vec::new());
+        assert!(children.before_the_next().is_none(), "a slot is free");
+        children.watch("small".into(), shell("exit 0").unwrap(), Vec::new());
+        let (name, status) = children.before_the_next().unwrap();
+        assert_eq!((name.as_str(), status.unwrap().success()), ("small", true));
+        assert!(children.before_the_next().is_none(), "its slot is free");
+        assert_eq!(children.next_ended().unwrap().0, "large");
+        assert!(children.next_ended().is_none(), "every child has ended");
+    }
+
+    /// Each child's end closes its card; a failed one leaves its reason and its exit code.
+    #[test]
+    fn a_failed_child_leaves_its_reason_and_code() {
+        let (tx, cards) = std::sync::mpsc::channel();
+        let mut failed = Failed::default();
+        for (name, script) in [("a", "exit 0"), ("b", "exit 3"), ("c", "kill -9 $$")] {
+            failed.settle(&tx, (name.into(), shell(script).unwrap().wait()));
+        }
+        failed.settle(&tx, ("d".into(), Err(std::io::Error::other("gone"))));
+        drop(tx);
+        let reasons: Vec<_> = failed
+            .wait_failures
+            .iter()
+            .map(|(n, w)| format!("{n} {w}"))
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                "b exited with status 3",
+                "c exited with status signal",
+                "d wait failed: gone"
+            ]
+        );
+        assert_eq!(failed.exit_codes, [3]);
+        let closed: Vec<bool> = cards
+            .iter()
+            .map(|m| {
+                matches!(
+                    m,
+                    UiMessage::ChildClosed {
+                        wait_status: ChildWaitStatus::Success,
+                        ..
+                    }
+                )
+            })
+            .collect();
+        assert_eq!(closed, [true, false, false, false]);
+    }
 }
 
 #[cfg(test)]

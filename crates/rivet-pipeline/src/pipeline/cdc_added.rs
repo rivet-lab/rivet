@@ -39,6 +39,8 @@ pub(super) struct Asked<'a> {
     /// The statements that altered the table since the stream last read it.
     pub alters: Alters<'a>,
     pub types: &'a dyn EngineTypes,
+    /// The marks of the table's columns when the run has just been told them; `None` asks the catalog.
+    pub marks: Option<Vec<ColumnMark>>,
 }
 
 /// The columns a stream reads a table under, and the ones whose earlier rows hold values nobody can tell it.
@@ -126,7 +128,10 @@ impl Asked<'_> {
     ) -> Result<Settled> {
         let relation = TableName::written(self.relation);
         let recorded = known.columns.as_deref().unwrap_or_default();
-        let marks = catalog.column_marks(relation)?;
+        let marks = match &self.marks {
+            Some(told) => told.clone(),
+            None => catalog.column_marks(relation)?,
+        };
         let Numbered { was, marks } = numbered(recorded, marks, self.alters, self.types)?;
         let mut columns = marked(delivered_columns(mappings), marks);
         let moves = known.moves_from(&was, &columns);
@@ -579,6 +584,7 @@ fn look_ahead(
             overrides: &of_table,
             alters: &|| logged_alters(stream, &target.read),
             types: open.types(),
+            marks: None,
         };
         let settled = asked.settle(resolver.source().catalog(), &known, &mappings)?;
         each(Ahead {
@@ -796,6 +802,7 @@ mod tests {
             overrides,
             alters: &|| Ok(Vec::new()),
             types: types(),
+            marks: None,
         };
         let settled = asked.settle(&mut catalog, &known(state, now), now).unwrap();
         (settled, catalog.filled_reads)
@@ -939,6 +946,7 @@ mod tests {
             overrides: &ColumnOverrides::new(),
             alters: &|| Ok(alters.to_vec()),
             types: types(),
+            marks: None,
         };
         let mut catalog = ScriptedCatalog::default().marks(marks);
         let known = known(state, &now);

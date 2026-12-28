@@ -1,6 +1,7 @@
 //! PostgreSQL `Source` implementation.
 
 mod arrow_convert;
+mod captured_facts;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
 mod date_text;
@@ -266,8 +267,7 @@ impl PostgresSource {
             ..self.limits
         };
         let rows = read_pinned_within(&mut self.client, limits, |client| {
-            let probe = prepare_fresh(client, sql)?;
-            client.query(&probe, &[])
+            client.query_typed(sql, &[])
         })
         .map_err(|e| {
             timed_out(
@@ -355,6 +355,11 @@ pub(crate) fn prepare_fresh(
 fn fresh_text(sql: &str, nonce: u64) -> String {
     format!("{sql} /* rivet {nonce:016x} */")
 }
+
+/// The server's version and the settings a run records.
+const SERVER_CONTEXT_SQL: &str = "SELECT version(), current_setting('statement_timeout'), \
+     current_setting('idle_in_transaction_session_timeout'), current_setting('TimeZone'), \
+     current_setting('max_connections')";
 
 const SERVER_TEXT_SESSION: &str = "SET LOCAL datestyle = 'ISO, MDY'; SET LOCAL bytea_output = 'hex'; \
      SET LOCAL intervalstyle = 'postgres'; SET LOCAL extra_float_digits = 3; SET LOCAL TimeZone = 'UTC';";
@@ -921,8 +926,7 @@ impl Catalog for PostgresSource {
         table: TableName<'_>,
     ) -> Result<Vec<crate::source::catalog::ColumnMark>> {
         let rows = read_pinned_within(&mut self.client, self.limits, |client| {
-            let asked = prepare_fresh(client, &column_marks_sql(table))?;
-            client.query(&asked, &[])
+            client.query_typed(&column_marks_sql(table), &[])
         })
         .pg()?;
         rows.iter()
@@ -961,6 +965,26 @@ impl Catalog for PostgresSource {
         };
         let found = self.scalar_within(&sql, 0)?.unwrap_or_default();
         Ok(crate::sql::answers_of(&found))
+    }
+
+    fn captured_facts(
+        &mut self,
+        tables: &[crate::source::catalog::CapturedTable],
+    ) -> Result<Vec<Option<crate::source::catalog::CapturedFacts>>> {
+        let read = self.within_limits(|client| captured_facts::read(client, tables))?;
+        let told = tables.iter().zip(read);
+        told.map(|(table, told)| {
+            let Some((mut facts, hints)) = told else {
+                return Ok(None);
+            };
+            if facts.mappings.is_none() {
+                let mappings =
+                    self.within_limits(|client| captured_facts::described(client, table, &hints))?;
+                facts.mappings = Some(mappings);
+            }
+            Ok(Some(facts))
+        })
+        .collect()
     }
 }
 
@@ -1058,7 +1082,7 @@ impl crate::source::Source for PostgresSource {
     fn harm_counters(&mut self) -> Option<Vec<(String, i64)>> {
         let client = &mut self.client;
         let row = client
-            .query_one(
+            .query_typed_one(
                 "SELECT blks_read::pg_catalog.int8, blks_hit::pg_catalog.int8, tup_returned::pg_catalog.int8, \
              tup_fetched::pg_catalog.int8, temp_files::pg_catalog.int8, deadlocks::pg_catalog.int8, temp_bytes::pg_catalog.int8 \
              FROM pg_stat_database WHERE datname = current_database()",
@@ -1080,7 +1104,7 @@ impl crate::source::Source for PostgresSource {
                 out.push(((*name).to_string(), v));
             }
         }
-        if let Ok(slots) = client.query_one(
+        if let Ok(slots) = client.query_typed_one(
             "SELECT COALESCE(SUM(spill_txns), 0)::pg_catalog.int8, COALESCE(SUM(spill_bytes), 0)::pg_catalog.int8, \
              COALESCE(SUM(total_bytes), 0)::pg_catalog.int8 FROM pg_stat_replication_slots",
             &[],
@@ -1107,31 +1131,23 @@ impl crate::source::Source for PostgresSource {
     }
 
     fn server_context(&mut self) -> Option<String> {
-        let version = self.query_scalar("SELECT version()").ok().flatten();
-        let stmt_timeout = self
-            .query_scalar("SELECT current_setting('statement_timeout')")
-            .ok()
-            .flatten();
-        let idle_timeout = self
-            .query_scalar("SELECT current_setting('idle_in_transaction_session_timeout')")
-            .ok()
-            .flatten();
-        let time_zone = self
-            .query_scalar("SELECT current_setting('TimeZone')")
-            .ok()
-            .flatten();
-        let max_conns = self
-            .query_scalar("SELECT current_setting('max_connections')")
-            .ok()
-            .flatten();
+        let limits = StatementLimits {
+            statement_timeout_s: 0,
+            ..self.limits
+        };
+        let row = read_pinned_within(&mut self.client, limits, |client| {
+            client.query_typed_one(SERVER_CONTEXT_SQL, &[])
+        })
+        .ok();
+        let cell = |i: usize| -> Option<String> { row.as_ref()?.try_get(i).ok()? };
         Some(
             serde_json::json!({
                 "engine": "postgres",
-                "version": version,
-                "statement_timeout": stmt_timeout,
-                "idle_in_transaction_session_timeout": idle_timeout,
-                "time_zone": time_zone,
-                "max_connections": max_conns,
+                "version": cell(0),
+                "statement_timeout": cell(1),
+                "idle_in_transaction_session_timeout": cell(2),
+                "time_zone": cell(3),
+                "max_connections": cell(4),
             })
             .to_string(),
         )
@@ -1382,6 +1398,23 @@ mod tests {
             s.introspect_for_chunking(table)
         });
         assert!(sent.is_empty(), "{sent:?}");
+    }
+
+    /// The recorded `statement_timeout` is the server's own: the context is read under the lock limit of the export and never under its statement limit.
+    #[test]
+    fn the_server_context_is_read_without_the_statement_limit_of_the_export() {
+        use crate::source::Source as _;
+        let (url, queries) = answering_server(Answer::Error("42501"));
+        let mut source = postgres::PostgresSource::connect(&url).unwrap();
+        source.limits = crate::tuning::StatementLimits {
+            statement_timeout_s: 5,
+            lock_timeout_s: 2,
+        };
+        source.server_context();
+        drop(source);
+        let begin = format!("{BEGIN_PINNED}; SET LOCAL lock_timeout = '2s'");
+        let sent = sent(queries);
+        assert!(sent.contains(&begin), "{sent:?}");
     }
 
     /// The primary key is asked of the server under the name as written, and only a lone integer column is taken.

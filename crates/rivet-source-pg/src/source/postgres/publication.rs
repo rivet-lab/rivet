@@ -5,6 +5,7 @@ use crate::error::codes;
 use anyhow::Context;
 use postgres::Client;
 use postgres::error::SqlState;
+use postgres::types::Type;
 
 use crate::error::Result;
 use crate::source::postgres::cdc::{OldImage, PgChangeStream, no_old_key_cause};
@@ -183,7 +184,7 @@ impl Mark {
 /// The server's version as `server_version_num`.
 pub(crate) fn server_version_num(client: &mut Client) -> Result<i32> {
     let v: String = client
-        .query_one("SELECT current_setting('server_version_num')", &[])
+        .query_typed_one("SELECT current_setting('server_version_num')", &[])
         .pg()?
         .get(0);
     Ok(v.parse().unwrap_or(0))
@@ -201,13 +202,13 @@ fn observe(client: &mut Client, name: &str) -> Result<Option<ObservedPublication
         "false"
     };
     let Some(head) = client
-        .query_opt(
+        .query_typed_opt(
             &format!(
                 "SELECT pubinsert AND pubupdate AND pubdelete AND pubtruncate, \
                     obj_description(oid, 'pg_publication'), {generated} \
                FROM pg_publication WHERE pubname = $1"
             ),
-            &[&name],
+            &[(&name, Type::NAME)],
         )
         .pg()?
     else {
@@ -226,7 +227,7 @@ fn observe(client: &mut Client, name: &str) -> Result<Option<ObservedPublication
     } else {
         ""
     };
-    let rows = client.query(
+    let rows = client.query_typed(
         &format!(
             "SELECT c.nspname::pg_catalog.text, c.relname::pg_catalog.text, {narrowed}, \
                     NOT p.puballtables \
@@ -239,7 +240,7 @@ fn observe(client: &mut Client, name: &str) -> Result<Option<ObservedPublication
                                FROM pg_class k WHERE k.oid = t.relid OFFSET 0) c \
               WHERE p.pubname = $1"
         ),
-        &[&name],
+        &[(&name, Type::NAME)],
     ).pg()?;
     Ok(Some(ObservedPublication {
         every_operation: head.get(0),
@@ -327,13 +328,13 @@ fn stored_generated(client: &mut Client, tables: &[PubTable]) -> Result<Vec<Stri
     let mut named = Vec::new();
     let quoted: Vec<String> = tables.iter().map(PubTable::quoted).collect();
     let rows = client
-        .query(
+        .query_typed(
             "SELECT t.name, a.attname::pg_catalog.text \
                FROM unnest($1::pg_catalog.text[]) AS t(name) \
                CROSS JOIN LATERAL (SELECT attname FROM pg_attribute \
                                     WHERE attrelid = to_regclass(t.name) AND attnum > 0 \
                                       AND attgenerated = 's' AND NOT attisdropped OFFSET 0) a",
-            &[&quoted],
+            &[(&quoted, Type::TEXT_ARRAY)],
         )
         .pg()?;
     for row in &rows {
@@ -656,14 +657,14 @@ pub(crate) fn refuse_a_table_that_left(
     at: SlotRef<'_>,
     quoted: &[String],
 ) -> Result<()> {
-    let left = client.query_opt(
+    let left = client.query_typed_opt(
         "SELECT t.name FROM unnest($2::pg_catalog.text[]) AS t(name) \
           WHERE NOT EXISTS (SELECT 1 FROM pg_publication_tables pt \
                               JOIN pg_namespace n ON n.nspname = pt.schemaname \
                               JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = pt.tablename \
                              WHERE pt.pubname = $1 AND c.oid = to_regclass(t.name)) \
           LIMIT 1",
-        &[&at.publication, &quoted],
+        &[(&at.publication, Type::NAME), (&quoted, Type::TEXT_ARRAY)],
     ).pg()?;
     match left {
         Some(row) => Err(left_the_publication(at, row.get(0))),
@@ -765,7 +766,10 @@ pub(crate) fn wait_for_older_writers(
     let since = std::time::Instant::now();
     let mut said = false;
     loop {
-        let settled: bool = client.query_one(&sql, &[&name]).pg()?.get(0);
+        let settled: bool = client
+            .query_typed_one(&sql, &[(&name, Type::NAME)])
+            .pg()?
+            .get(0);
         if settled {
             return Ok(());
         }
@@ -831,6 +835,17 @@ mod tests {
                     by_parent: false,
                 })
                 .collect(),
+        }
+    }
+
+    /// The version is the number the server states, and one it states no number for is taken as the oldest.
+    #[test]
+    fn the_version_is_the_number_the_server_states() {
+        use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+        for (stated, version) in [("160004", 160_004), ("120022", 120_022), ("devel", 0)] {
+            let (url, _queries) = answering_server(Answer::Rows(1, vec![vec![Some(stated)]]));
+            let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+            assert_eq!(server_version_num(&mut client).unwrap(), version);
         }
     }
 

@@ -12694,6 +12694,25 @@ seeds:
       mongo:
         cells: ["lib:a_dropped_session_closes_every_cursor_it_opened", "lib:a_dropped_change_stream_closes_its_cursor"]
 
+  - name: a-process-for-every-export-at-once
+    class: "a run of many exports holds a source connection for each of them at the same time: the server refuses the rest, and tables are not delivered"
+    history: "2026-12-27 - `--parallel-export-processes` over 150 tables opened 158 to 773 connections at once; one of two PostgreSQL runs delivered 34 of the 150 tables"
+    scope: source
+    switch: a-process-for-every-export-at-once
+    engines:
+      postgres:
+        cells: [parallel_processes_wait_on_the_source_sixteen_at_once]
+      mysql:
+        na: "one shared function bounds the child processes of every engine (crates/rivet-pipeline/src/pipeline/parallel_children.rs), graded live on postgres"
+      mssql:
+        na: "one shared function bounds the child processes of every engine (crates/rivet-pipeline/src/pipeline/parallel_children.rs), graded live on postgres"
+      oracle:
+        na: "one shared function bounds the child processes of every engine (crates/rivet-pipeline/src/pipeline/parallel_children.rs), graded live on postgres"
+      mongo:
+        na: "one shared function bounds the child processes of every engine (crates/rivet-pipeline/src/pipeline/parallel_children.rs), graded live on postgres"
+      lib:
+        cells: ["lib:a_run_holds_at_most_sixteen_children_at_once"]
+
   - name: connections-of-its-own-for-every-export
     class: "every export of a run opens connections of its own: a run of many tables logs in to the source twice a table and asks the same questions again on each connection"
     history: "2026-12-27 - 150 small tables in turn opened 300 connections (900 on MongoDB) and sent 4,145 to 10,331 requests"

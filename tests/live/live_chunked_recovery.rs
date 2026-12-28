@@ -1811,7 +1811,7 @@ fn every_chunk_landed_once(state: &StateCell, rig: &Rig, export: &str, chunks: i
     );
 }
 
-/// Crash after chunk 0's file is written and recorded but before its task commits, then `--resume`: chunk 0 runs again and the destination holds every row once.
+/// Crash after chunk 0's file is written and recorded but before its task commits, then `--resume`: chunk 0 runs again and the destination holds every row once. Fix cell of #1795.
 fn range_checkpoint_resume_after_a_crash_before_commit(kind: SourceType, state: &StateCell) {
     let _duckdb = state.needs_source::<DuckDb>(kind);
     let (_guard, rig, export) = checkpointed_range(kind, state, 150, &[]);

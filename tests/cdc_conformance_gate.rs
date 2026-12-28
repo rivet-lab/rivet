@@ -968,7 +968,8 @@ const PIN_INDEPENDENT: usize = 143; // ratchet-pin: cdc-census-independent (revi
 // 163 -> 162 (2026-12-24): the PostgreSQL timestamp-declared-text cell also compares with the server's own text (`query_one`).
 // 162 -> 161 (2026-12-25): the PG CDC declared-numeric cell runs its capture through a helper shared by text and decimal, which the census does not see.
 // 161 -> 159 (2026-12-25): the hand cells of `rivet cdc` are generated and run through one body; the PG crash before the ack also reads its parts with DuckDB.
-const PIN_SHARED_CODEC: usize = 159; // ratchet-pin: cdc-census-shared-codec (review 2027-02-01)
+// 159 -> 162 (2026-12-27): the MongoDB cell of cursors left open and the Oracle cells of a garbled number and of the key statement read the delivered changes with arrow; the rig oracle grades each run.
+const PIN_SHARED_CODEC: usize = 162; // ratchet-pin: cdc-census-shared-codec (review 2027-02-01)
 const PIN_SELF_COUNTER: usize = 6; // ratchet-pin: cdc-census-self-counter (review 2027-02-01)
 // 2026-09-28: +1 presence — the SQL Server undecodable-cell refusal, whose oracle is the refusal.
 // 2026-09-29: +2 presence — the PG CDC LMT-timezone and DOMAIN parity cells compare CDC to batch output.

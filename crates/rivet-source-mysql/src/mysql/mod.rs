@@ -1136,6 +1136,13 @@ impl Catalog for MysqlSource {
     ) -> Result<Vec<Option<crate::sql::FoundRelation>>> {
         Ok(Vec::new())
     }
+
+    fn captured_facts(
+        &mut self,
+        _tables: &[crate::source::catalog::CapturedTable],
+    ) -> Result<Vec<Option<crate::source::catalog::CapturedFacts>>> {
+        Ok(Vec::new())
+    }
 }
 
 impl crate::Source for MysqlSource {
