@@ -37,7 +37,6 @@ REPEATS = 32768
 BUDGET_MB = 64
 COPIES = 3
 OVER = "peak RSS above the documented bound"
-KEYS = rf"^{SCEN}\["
 COLUMNS = {"mongo": ("_id", "json_extract_string(document, '$.payload')")}
 _ROW = re.compile(r"^(\d+) (\d+) ([0-9a-f]{32})$")
 Rows = dict[int, tuple[int, str]]
@@ -263,7 +262,6 @@ def self_test() -> None:
         assert budget.count("tuning:") == 1 and f"    batch_size_memory_mb: {BUDGET_MB}\n" in budget
     assert BUDGET_MB > default_budget(), "the budget is past rivet's own default, so a batch held up to it is seen"
     assert message("mysql", "budget", "x") == "memory_within_budget[mysql/budget]: x"
-    assert re.search(KEYS, message("mongo", "budget", OVER)) and not re.search(KEYS, f"flat-rss[mongo/batch]: {SCEN}")
     assert delivery_sql("postgres") == "SELECT CAST(id AS BIGINT), octet_length(CAST(payload AS BLOB)), md5(payload) FROM {parts}"
     assert delivery_sql("mongo").count("document") == 2 and "_id" in delivery_sql("mongo")
     print(f"memory_within_budget self-test: ok ({ROWS} rows of {row_bytes()} bytes, budget {BUDGET_MB} MB)")

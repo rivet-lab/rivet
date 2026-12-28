@@ -1671,8 +1671,10 @@
       "port_env": null,
       "url": "postgresql://rivet:rivet@127.0.0.1:5518/rivet",
       "gate": "pg18-batch",
-      "stacks": [],
-      "half": "devbox",
+      "stacks": [
+        "replicas"
+      ],
+      "half": "hosted",
       "seed_sql": null,
       "seed": {
         "files": [

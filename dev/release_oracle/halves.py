@@ -49,6 +49,8 @@ STAGE_HALF: dict[str, str] = {
     "upgrade continuity cloud": DEVBOX,
     "upgrade from a field state": HOSTED,
     "upgrade from a field state cloud": DEVBOX,
+    "flat rss": HOSTED,
+    "memory within budget": HOSTED,
     "operator walk": HOSTED,
     "same-content parts": HOSTED,
     "state backend parity": HOSTED,
@@ -73,9 +75,9 @@ STAGE_HALF: dict[str, str] = {
 #: The half each `Need` variant of tests/common/mod.rs places a live test in: a test whose call graph names a need runs where the need is held; a variant missing here fails `needs_problems`.
 NEED_HALF: dict[str, str] = {
     "Credential": DEVBOX,
-    "MacOs": DEVBOX,
-    "Stand": DEVBOX,
+    "Stand": HOSTED,
     "Timing": DEVBOX,
+    "Volume": HOSTED,
 }
 
 #: The hosted runners beside the live slices, in slice order after the live slices: the stand stack each starts and the stages it runs.
@@ -85,10 +87,11 @@ OWN_RUNNERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "coverage": ("offline", ("live-only coverage",)),
     "upgrades": ("lean", ("upgrade continuity", "upgrade from a field state")),
     "walk": ("lean", ("operator walk", "no_secret_in_output")),
+    "memory": ("lean", ("flat rss", "memory within budget")),
 }
 
-#: The topology a live test's `#[ignore = "..."]` reason names that no call in the test says (a gate-only stand, a replica or availability-group pair, a standby, a latin1 server).
-TOPOLOGY = re.compile(r"gate-only|--profile replica|replica-profile|replica profile|mongo-rs2|mssql-ag|cdc-standby|oracle-latin1", re.I)
+#: The topology a live test's `#[ignore = "..."]` reason names that no call in the test says (a gate-only stand, a replica or availability-group pair, a standby, a latin1 server, the modern PostgreSQL).
+TOPOLOGY = re.compile(r"gate-only|--profile replica|replica-profile|replica profile|mongo-rs2|mssql-ag|cdc-standby|oracle-latin1|pg18-batch", re.I)
 
 #: The stage that runs the live tests the lean stack can run, the one that runs those that name a replica topology, and the one that runs the rest.
 LIVE_HOSTED_STAGE, LIVE_REPLICAS_STAGE, LIVE_DEVBOX_STAGE = "live modules", "live modules replicas", "live modules devbox"

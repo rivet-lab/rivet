@@ -9814,7 +9814,7 @@ define_scenarios! {
     SabotageExhaustDestinationVolumeFull => {
         matrix: Sabotage,
         id: "exhaust_destination_volume_full",
-        what: "the volume under the local destination of a live run filled once the run has committed a part (`TinyVolume`: a 4 MB disk image of the cell's own): the run delivers or fails loudly, every run into the full volume fails loudly, and with the space back a run delivers the source and `validate` passes",
+        what: "the volume under the local destination of a live run filled once the run has committed a part (`TinyVolume`: a 4 MB volume of the cell's own): the run delivers or fails loudly, every run into the full volume fails loudly, and with the space back a run delivers the source and `validate` passes",
         codes: &[],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly", stem: "a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly" }),
     };

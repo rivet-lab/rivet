@@ -1334,8 +1334,9 @@ def _known_red_lanes_follow_the_measured_stages() -> None:
     per_run = {st.name for st in selected_stages(parse_args([]), table)}
     assert measured_names and not measured_names & per_run, "the island is the measured stages and the per-run gate runs none of them"
     for owed in ("ab-diff[x]: DIFFERS", "ab-diff: 8 scenarios compared", "perf[postgres/batch]: x", "perf A/A[x]: y", "harm[mysql] regression: x",
-                 "field replay: x", "release regression: x", "scale[mysql]: x", "flat-rss[mysql/cdc]: x"):
+                 "field replay: x", "release regression: x", "scale[mysql]: x"):
         assert kr.lane_of(owed, island) == kr.ISLAND, f"a measured stage's red is owed by the island, never the per-run gate: {owed}"
+    assert kr.lane_of("flat-rss[mysql/cdc]: x", island) == kr.GATE, "a peak of memory is graded by the per-run gate"
     for k in kr.KNOWN_RED:
         for key in k.keys():
             claims, lane = [st.name for st in island_stages(table) if re.search(st.keys, key)], kr.lane_of(key, island)
@@ -1344,10 +1345,10 @@ def _known_red_lanes_follow_the_measured_stages() -> None:
     for engine in memory_within_budget.ENGINES:
         for leg in memory_within_budget.LEGS:
             line = memory_within_budget.message(engine, leg.name, memory_within_budget.OVER)
-            assert [st.name for st in island_stages(table) if re.search(st.keys, line)] == ["memory within budget"], line
+            assert not [st.name for st in island_stages(table) if re.search(st.keys, line)], line
             entry = kr.KnownRed(kr.RedKey.parse(line), kr.Cause.PRODUCT, "2026-12-08: self-test", "2099-01-01", kr._dt.date(2026, 12, 8))
-            assert kr.owed_by(entry, kr.ISLAND, island) and not kr.owed_by(entry, kr.GATE, island), f"{line}: a measured stage's entry is owed by the island only"
-            for lane, fails in ((kr.GATE, 0), (kr.ISLAND, 1)):
+            assert kr.owed_by(entry, kr.GATE, island) and not kr.owed_by(entry, kr.ISLAND, island), f"{line}: a per-run stage's entry is owed by the gate only"
+            for lane, fails in ((kr.GATE, 1), (kr.ISLAND, 0)):
                 led = Ledger(colour=False)
                 led._buf = []
                 with mock.patch.object(kr, "KNOWN_RED", (entry,)):
@@ -1527,10 +1528,10 @@ def _self_test() -> int:
         "the gate must bring up the profiles of the run's halves, then ask the servers the run needs, before any cell"
     started = {mode: set(readiness.profiles_for(run_halves(parse_args(argv)))) for mode, argv in
                {"hosted": ["--half", HOSTED], "devbox": ["--half", DEVBOX], "whole": [], "island": ["--island"]}.items()}
-    assert "pg18-batch" not in started["hosted"] and "pg18-batch" not in started["island"] and all("pg18-batch" in started[m] for m in ("devbox", "whole")), \
-        f"a profile the registry places in the devbox half is started only where that half runs: {started}"
-    sliced = {i: set(readiness.profiles_for({HOSTED}, run_stack(parse_args(["--half", HOSTED, "--live-shard", f"{i}/12"])))) for i in (0, 1, 8)}
-    assert sliced[0] == sliced[1] == started["hosted"] and {"minio", "mongo-rs"} <= sliced[8] and "governor" not in sliced[8], \
+    assert "pg18-batch" not in started["devbox"] and "pg18-batch" not in started["island"] and all("pg18-batch" in started[m] for m in ("hosted", "whole")), \
+        f"a profile the registry places in the hosted half is started only where that half runs: {started}"
+    sliced = {i: set(readiness.profiles_for({HOSTED}, run_stack(parse_args(["--half", HOSTED, "--live-shard", f"{i}/13"])))) for i in (0, 1, 8)}
+    assert sliced[0] == sliced[1] == started["hosted"] - {"pg18-batch"} and {"minio", "mongo-rs", "pg18-batch"} <= sliced[8] and "governor" not in sliced[8], \
         f"a slice's runner starts the profiles of its own stack and no other: {sliced}"
     assert inspect.getsource(main).count("stand_images.record_to_target()") == 2 and "stand_images.record_to_target()" in inspect.getsource(bring_up), \
         "the gate must record the stand's images at the start, after every bring-up and at the end"
@@ -2611,8 +2612,8 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         measured("previous-release differential", regression.verify_previous_release_differential, r"^ab-diff[\[:]"),
         measured("field symptom replay", regression.verify_field_symptom_replay, r"^field replay", "mysql"),
         measured("scale memory", regression.verify_scale_memory, r"^scale\["),
-        measured("flat rss", guarantees.verify_flat_rss, r"^flat-rss\["),
-        measured("memory within budget", memory_within_budget.verify_memory_within_budget, memory_within_budget.KEYS),
+        serial("flat rss", lambda led: guarantees.verify_flat_rss(led)),
+        serial("memory within budget", lambda led: memory_within_budget.verify_memory_within_budget(led)),
         serial("operator walk", lambda led: operator_walk.verify_operator_walk(led), *operator_walk.SERVERS),
         serial("same-content parts", lambda led: guarantees.verify_same_content_parts(led)),
         serial("state backend parity", lambda led: state_parity.verify_state_backend_parity(led, **state), *state_and_source),

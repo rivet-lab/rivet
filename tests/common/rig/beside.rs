@@ -160,52 +160,65 @@ impl Drop for ReadOnly {
     }
 }
 
-/// A small volume of its own that a cell fills and frees: a disk image mounted for the cell, detached on drop.
+/// A small volume of its own that a cell fills and frees: a disk image on macOS, a tmpfs elsewhere, unmounted on drop.
 pub struct TinyVolume {
     at: tempfile::TempDir,
 }
 
+/// Run `cmd`, its words apart; `Err` says what it answered.
+fn ran(cmd: &[&str]) -> Result<(), String> {
+    let out = std::process::Command::new(cmd[0])
+        .args(&cmd[1..])
+        .output()
+        .map_err(|e| format!("{cmd:?}: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(format!("{cmd:?}: {}", String::from_utf8_lossy(&out.stderr)))
+}
+
 impl TinyVolume {
-    /// Mount a volume of `megabytes`; `None`, with the skip recorded, where the cell cannot mount one.
+    /// Mount a volume of `megabytes`; `None`, with the skip recorded, where the cell may not mount one.
     pub fn mounted(megabytes: u32) -> Option<Self> {
-        if !cfg!(target_os = "macos") {
-            crate::common::skip_needs(
-                crate::common::Need::MacOs,
-                "no volume this cell may fill: it mounts a disk image with macOS `hdiutil` (a Linux tmpfs needs root)",
-            );
-            return None;
-        }
         let at = tempfile::tempdir().expect("a mount point");
-        let image = at.path().join("volume.dmg");
         let mount = at.path().join("mnt");
         std::fs::create_dir(&mount).expect("mkdir the mount point");
-        let hdiutil = |args: &[&str]| {
-            let out = std::process::Command::new("hdiutil")
-                .args(args)
-                .output()
-                .expect("run hdiutil");
-            assert!(
-                out.status.success(),
-                "hdiutil {args:?}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        };
-        let (size, image, mount) = (
-            format!("{megabytes}m"),
-            image.to_string_lossy().to_string(),
-            mount.to_string_lossy().to_string(),
-        );
-        hdiutil(&[
-            "create", "-size", &size, "-fs", "HFS+", "-volname", "rivet", "-quiet", &image,
-        ]);
-        hdiutil(&[
-            "attach",
-            "-nobrowse",
-            "-quiet",
-            "-mountpoint",
-            &mount,
-            &image,
-        ]);
+        let dir = mount.to_string_lossy();
+        if cfg!(target_os = "macos") {
+            let image = at.path().join("volume.dmg").to_string_lossy().to_string();
+            let size = format!("{megabytes}m");
+            ran(&[
+                "hdiutil", "create", "-size", &size, "-fs", "HFS+", "-volname", "rivet", "-quiet",
+                &image,
+            ])
+            .and_then(|()| {
+                ran(&[
+                    "hdiutil",
+                    "attach",
+                    "-nobrowse",
+                    "-quiet",
+                    "-mountpoint",
+                    &dir,
+                    &image,
+                ])
+            })
+            .unwrap_or_else(|why| panic!("{why}"));
+        } else {
+            if let Err(why) = ran(&["sudo", "-n", "true"]) {
+                crate::common::skip_needs(
+                    crate::common::Need::Volume,
+                    &format!(
+                        "no volume this cell may fill: a tmpfs needs root without a password: {why}"
+                    ),
+                );
+                return None;
+            }
+            let options = format!("size={megabytes}m,mode=0777");
+            ran(&[
+                "sudo", "-n", "mount", "-t", "tmpfs", "-o", &options, "rivet", &dir,
+            ])
+            .unwrap_or_else(|why| panic!("{why}"));
+        }
         Some(Self { at })
     }
 
@@ -248,10 +261,12 @@ impl TinyVolume {
 
 impl Drop for TinyVolume {
     fn drop(&mut self) {
-        let _ = std::process::Command::new("hdiutil")
-            .args(["detach", "-quiet", "-force"])
-            .arg(self.path())
-            .output();
+        let dir = self.path().to_string_lossy().to_string();
+        let _ = if cfg!(target_os = "macos") {
+            ran(&["hdiutil", "detach", "-quiet", "-force", &dir])
+        } else {
+            ran(&["sudo", "-n", "umount", "-l", &dir])
+        };
     }
 }
 
@@ -697,15 +712,16 @@ mod tests {
         assert_eq!(not_filled(false), None);
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_filled_volume_refuses_a_write_until_it_is_freed() {
-        let volume = TinyVolume::mounted(4).expect("macOS mounts one");
+        let Some(volume) = TinyVolume::mounted(4) else {
+            return;
+        };
         let file = volume.path().join("part");
-        std::fs::write(&file, [0u8; 8192]).expect("an empty volume takes a write");
+        std::fs::write(&file, vec![0u8; 8192]).expect("an empty volume takes a write");
         volume.fill();
-        assert!(std::fs::write(&file, [0u8; 65536]).is_err());
+        assert!(std::fs::write(&file, vec![0u8; 65536]).is_err());
         volume.free();
-        std::fs::write(&file, [0u8; 65536]).expect("a freed volume takes a write");
+        std::fs::write(&file, vec![0u8; 65536]).expect("a freed volume takes a write");
     }
 }

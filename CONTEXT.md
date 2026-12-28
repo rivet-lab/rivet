@@ -210,7 +210,7 @@ _Avoid_: service (a compose key), source (an engine the product reads).
 **Need**:
 The registry entries a live cell declares it uses. The handle a need returns is
 the only way to the entry's DSN, and the test binary lists every cell's needs.
-Not `tests/common::Need`, the environment class (Credential, MacOs, Stand,
+Not `tests/common::Need`, the environment class (Credential, Stand, Volume,
 Timing) that does not say which entry. _Avoid_: requirement, dependency, ignore reason.
 
 **Readiness**:
