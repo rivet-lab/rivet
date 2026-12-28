@@ -752,6 +752,7 @@ class _CountingProxy:
         self._counter = counter
         self.accepted = 0
         self.requests = 0
+        self.alive = self.peak = 0
         self._lock = threading.Lock()
         self._target = target
         self._srv = socket.create_server(("127.0.0.1", 0))
@@ -777,6 +778,9 @@ class _CountingProxy:
             for sock in (down, up):
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             counter = self._counter()
+            with self._lock:
+                self.alive += 1
+                self.peak = max(self.peak, self.alive)
             for a, b, client in ((down, up, True), (up, down, False)):
                 threading.Thread(target=self._pipe, args=(a, b, client, counter), daemon=True).start()
 
@@ -794,6 +798,9 @@ class _CountingProxy:
                 b.sendall(data)
         except OSError:
             pass
+        if client:
+            with self._lock:
+                self.alive -= 1
         for sock in (a, b):
             try:
                 sock.shutdown(socket.SHUT_RDWR)

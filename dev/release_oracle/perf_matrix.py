@@ -40,6 +40,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "cdc-conns": ("cdc-conns",),
     "cdc-conns-tables": ("cdc-conns-tables",),
     "harm": ("harm",),
+    "reference": ("reference", "cdc-reference"),
 }
 KEYS: dict[str, tuple[str, str]] = {"harm": ("harm_regression", "local")}
 
@@ -55,6 +56,8 @@ PERF_MATRIX: dict[str, dict[str, Cell]] = {
     "cdc-conns": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
     "cdc-conns-tables": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
     "harm": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
+    "reference": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
+    "cdc-reference": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
 }
 
 _FULL_ONLY = "rivet reads a MongoDB collection in `mode: full` only"

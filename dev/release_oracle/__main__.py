@@ -1928,6 +1928,13 @@ def _self_test() -> int:
     from .perf_conns import growth_verdict
     assert growth_verdict((2, 2), (3, 3)) == [] and growth_verdict((2, 11), (3, 12)) == []
     assert growth_verdict((2, 2), (3, 6)) and growth_verdict((9, 9), (3, 6))
+    # reference: one more connection, one held longer or one more request is red; reads and memory have their tolerance; a metric only one side has is red.
+    from . import perf_reference
+    held = {"connections": 1, "at_once": 1, "requests": 55, "pg_tup_returned": 200_000, "peak_rss_mb": 90}
+    assert perf_reference.verdict(held, held) == [] and perf_reference.verdict(held, held | {"pg_tup_returned": 240_000, "peak_rss_mb": 120}) == []
+    for worse in ({"connections": 2}, {"at_once": 2}, {"requests": 56}, {"pg_tup_returned": 400_000}, {"peak_rss_mb": 180}):
+        assert len(perf_reference.verdict(held, held | worse)) == 1, worse
+    assert len(perf_reference.verdict({}, held)) == len(held) and len(perf_reference.verdict(held, {})) == len(held)
     from unittest import mock
 
     from . import perf_matrix, skip_allow
