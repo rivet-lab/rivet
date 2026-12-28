@@ -740,6 +740,11 @@ impl SqlEngine {
         }
     }
 
+    /// Append what `select` returns to `columns` of `table`.
+    pub fn insert_select(self, table: &str, columns: &str, select: &str) {
+        self.exec(&add_rows_sql(table, &format!("({columns}) {select}")));
+    }
+
     /// Make the catalog's row estimate of `table` its real row count: the engine's statistics command (SQL Server counts rows without one).
     pub fn refresh_row_estimate(self, table: &str) {
         match self {

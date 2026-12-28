@@ -380,9 +380,8 @@ pub fn check_parallel_memory_risk(
     let rows = row_estimate.unwrap_or(0);
     if rows > 5_000_000 {
         Some(format!(
-            "Parallel={} on ~{}M rows: each worker buffers batch_size rows in memory. \
-             With wide rows this can cause high RSS. Lower parallel or batch_size_memory_mb \
-             if the machine is short of memory.",
+            "Parallel={} on ~{}M rows: each worker keeps its own row group and connection in memory. \
+             Lower parallel or parquet.target_row_group_mb if the machine is short of memory.",
             export.parallel,
             rows / 1_000_000,
         ))

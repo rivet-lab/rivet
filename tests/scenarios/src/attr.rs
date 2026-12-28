@@ -10316,6 +10316,17 @@ define_scenarios! {
             stem: "stand_older_tuning",
         }),
     };
+    CrossConfigWideRowsAfterNarrowOnes => {
+        matrix: CrossConfig,
+        id: "wide_rows_after_narrow_ones",
+        what: "a table of 600 short rows and then 32,000 rows of 4,000 bytes, no tuning set: every row arrives and the run's peak memory stays under 140 MB",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/batch_memory_policy.rs",
+            body: "wide_rows_after_narrow_ones_do_not_pile_up",
+            stem: "wide_rows_after_narrow_ones",
+        }),
+    };
     CrossConfigCrossDbParity => {
         matrix: CrossConfig,
         id: "cross_db_parity",
@@ -11525,7 +11536,7 @@ define_scenarios! {
         what: "ClickHouse: a change log partitioned otherwise than declared is refused",
         codes: &[],
         body: Body::External(External {
-            file: "crates/rivet-load-clickhouse/src/clickhouse.rs",
+            file: "crates/rivet-load-clickhouse/src/clickhouse/changelog.rs",
             test: "a_change_log_partitioned_otherwise_than_declared_is_refused",
         }),
     };

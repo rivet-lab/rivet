@@ -25,7 +25,7 @@ use oracledb::{Connection, Metadata, OracleNumber, OracleTimestamp, Row};
 
 use crate::config::{SourceType, TlsConfig};
 use crate::error::{ConnectCause, Result};
-use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
@@ -822,19 +822,20 @@ impl OracleSource {
         ctl.raise_configured_ceiling(request.tuning.effective_batch_size(Some(&schema)));
         sink.on_schema(Arc::clone(&schema))?;
 
-        let mut buf: Vec<Row> = Vec::with_capacity(probe_rows);
+        let long_cells = arrow_convert::LongCells::of(cursor.columns());
+        let mut held = Held::default();
         let mut emitted = false;
-        let mut emit = |buf: &mut Vec<Row>, ctl: &mut AdaptiveBatchController| -> Result<()> {
+        let mut emit = |held: &mut Held<Row>, ctl: &mut AdaptiveBatchController| -> Result<()> {
             let batch = arrow_convert::rows_to_batch(
-                buf,
+                held.rows(),
                 &schema,
                 max_value_bytes,
                 &empty_flags,
                 &row_index,
                 &native,
             )?;
-            let n = buf.len();
-            buf.clear();
+            let n = held.rows().len();
+            held.clear();
             sink.on_batch(&batch)?;
             ctl.cap_from_first_batch(
                 FirstBatch::of(&batch),
@@ -852,15 +853,16 @@ impl OracleSource {
                     crate::source::StatementDurationTimeout::oracle(budget.as_secs()).into(),
                 );
             }
-            buf.push(row.ora().map_err(timed_out)?);
-            let limit = if emitted { ctl.target() } else { probe_rows };
-            if buf.len() >= limit {
-                emit(&mut buf, &mut ctl)?;
+            let row = row.ora().map_err(timed_out)?;
+            let bytes = long_cells.row_bytes(&row);
+            let most = if emitted { ctl.target() } else { probe_rows };
+            if held.takes(row, bytes, most) {
+                emit(&mut held, &mut ctl)?;
                 emitted = true;
             }
         }
-        if !buf.is_empty() {
-            emit(&mut buf, &mut ctl)?;
+        if !held.rows().is_empty() {
+            emit(&mut held, &mut ctl)?;
         }
         Ok(())
     }

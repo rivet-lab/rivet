@@ -86,7 +86,7 @@ fn a_postgres_cdc_run_opens_at_most_two_source_connections() {
 
 #[test]
 #[ignore = "live+exclusive: requires mysql-cdc; counts server-wide connections"]
-fn a_mysql_cdc_run_opens_at_most_two_source_connections() {
+fn a_mysql_cdc_run_opens_a_fixed_number_of_source_connections() {
     if not_exclusive() {
         return;
     }
@@ -100,31 +100,45 @@ fn a_mysql_cdc_run_opens_at_most_two_source_connections() {
             .unwrap();
         row.1.parse().unwrap()
     };
-    let tbl = unique_name("rivet_cdc_conns");
-    c.query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
-        .unwrap();
-    let _tbl = MysqlCdcTable(tbl.clone());
-    let rig = Rig::mysql_cdc(&tbl).no_oracle(COUNTED);
-    rig.run_ok();
-    c.query_drop(format!("INSERT INTO {tbl} VALUES (1, 10)"))
-        .unwrap();
-    let before = connections(&mut c);
-    let out = rig.run_and_read();
-    let first = connections(&mut c) - before;
-    let opened = first.min(fewest(|| {
-        let before = connections(&mut c);
+    for (tables, column, needed) in [(1, "INT", 2), (4, "BLOB", 3)] {
+        let own: Vec<_> = (0..tables)
+            .map(|_| MysqlCdcTable(unique_name("rivet_cdc_conns")))
+            .collect();
+        let names: Vec<&str> = own.iter().map(|t| t.0.as_str()).collect();
+        for tbl in &names {
+            c.query_drop(format!(
+                "CREATE TABLE {tbl} (id INT PRIMARY KEY AUTO_INCREMENT, v {column})"
+            ))
+            .unwrap();
+        }
+        let rig = Rig::mysql_cdc(names[0]).no_oracle(COUNTED);
+        let rig = if tables == 1 { rig } else { rig.tables(&names) };
         rig.run_ok();
-        connections(&mut c) - before
-    }));
-    assert_eq!(
-        out.iter().map(|b| b.num_rows()).sum::<usize>(),
-        1,
-        "fixture: the run captured the change"
-    );
-    assert!(
-        opened <= 2,
-        "a bounded CDC run opened {opened} MySQL connections; it needs metadata + binlog"
-    );
+        let opened = fewest(|| {
+            for tbl in &names {
+                c.query_drop(format!("INSERT INTO {tbl} (v) VALUES (10)"))
+                    .unwrap();
+            }
+            let before = connections(&mut c);
+            rig.run_ok();
+            connections(&mut c) - before
+        });
+        let captured = |dir: std::path::PathBuf| -> usize {
+            read_all_parts(&dir).iter().map(|b| b.num_rows()).sum()
+        };
+        assert_eq!(
+            match tables {
+                1 => captured(rig.out_dir()),
+                _ => names.iter().map(|t| captured(rig.out_dir().join(t))).sum(),
+            },
+            3 * tables,
+            "fixture: every run captured its changes"
+        );
+        assert!(
+            opened <= needed,
+            "a bounded CDC run over {tables} tables of {column} opened {opened} MySQL connections; it needs {needed}: metadata, binlog, and one for the questions about a BLOB column"
+        );
+    }
 }
 
 #[test]
