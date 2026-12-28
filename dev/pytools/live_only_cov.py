@@ -67,9 +67,7 @@ ADJUDICATED: dict[str, tuple[str, int]] = {  # ratchet-pin: live-only-adjudicate
     # not answer counts as the whole body. With the exclusion lifted under `--lib --bins` the
     # `true` mutant is CAUGHT and the `false` one MISSED: only a standby answers `true`.
     "pg_in_recovery": ("a one-expression fn; offline reaches the unanswered probe, the answer needs a standby", 100),
-    "run_compacts": ("2026-11-04: Ok(()) stub MISSED under --lib --bins; offline reaches plan_loads' refusal only, the merge is graded by live_cdc_compact", 5),
     "run_cdc_inner": ("2026-11-04: its viable stub is MISSED under --lib --bins; the offline executions are binary-spawning CLI tests against an unreachable source, outside the mutation scope", 85),
-    "run_cdc_export": ("2026-11-04: stub MISSED under --lib --bins; the offline executions are binary-spawning CLI tests against an unreachable source, outside the mutation scope", 90),
     "timestamp_micros_column": ("2026-11-25: offline reaches the empty-rows probe of build_column only; the row loop reads a live oracle::Row, graded by the live ltz cells (#1183), measured 2 exec, 79% of body", 79),
     "date_column": ("2026-11-25: offline reaches the empty-rows probe of build_column only; the row loop reads a live oracle::Row, graded by the live ltz cells (#1183), measured 1 exec, 62% of body", 62),
 }  # ratchet-pin: end
