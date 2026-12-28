@@ -136,6 +136,14 @@ scenarios:
     mssql: { test: stand_low_memory_threshold_mssql }
     oracle: { test: stand_low_memory_threshold_oracle }
 
+  - id: wide_rows_after_narrow_ones
+    what: "a table of 600 short rows and then 32,000 rows of 4,000 bytes, no tuning set: every row arrives and the run's peak memory stays under 140 MB"
+    postgres: { test: wide_rows_after_narrow_ones_postgres }
+    mysql: { test: wide_rows_after_narrow_ones_mysql }
+    mssql: { test: wide_rows_after_narrow_ones_mssql }
+    oracle: { test: wide_rows_after_narrow_ones_oracle }
+    mongo: { test: wide_rows_after_narrow_ones_mongo }
+
   - id: cross_db_parity
     what: "one seed exports to the same rows from every SQL engine, in `mode: full` and `mode: chunked`; an empty table writes no part."
     needs: [mode_chunked]

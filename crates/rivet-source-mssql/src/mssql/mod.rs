@@ -35,7 +35,7 @@ use proxy::{detect_mssql_proxy_kind, warn_proxy_kind};
 
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
-use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
@@ -1353,8 +1353,10 @@ struct BatchRead<'r, 's> {
     sink: &'s mut dyn BatchSink,
     ctl: AdaptiveBatchController,
     columns: Vec<tiberius::Column>,
-    buf: Vec<tiberius::Row>,
+    held: Held<tiberius::Row>,
     schema: Option<SchemaRef>,
+    /// The first batch is held by its row count, because a column's type is read from its values.
+    types_wait: bool,
 }
 
 impl<'r, 's> BatchRead<'r, 's> {
@@ -1370,9 +1372,10 @@ impl<'r, 's> BatchRead<'r, 's> {
             hints,
             sink,
             columns: Vec::new(),
-            buf: Vec::with_capacity(ctl.target()),
+            held: Held::default(),
             ctl,
             schema: None,
+            types_wait: false,
         }
     }
 
@@ -1382,6 +1385,11 @@ impl<'r, 's> BatchRead<'r, 's> {
             return;
         }
         self.columns = columns.to_vec();
+        self.types_wait = arrow_convert::types_wait_for_values(
+            columns,
+            self.request.column_overrides,
+            self.hints.as_deref(),
+        );
         if let Ok((provisional, _)) = arrow_convert::mssql_columns_to_schema(
             &self.columns,
             self.request.column_overrides,
@@ -1396,17 +1404,20 @@ impl<'r, 's> BatchRead<'r, 's> {
 
     /// Hold one row, and hand a full batch to the sink.
     fn push(&mut self, row: tiberius::Row) -> Result<()> {
-        self.buf.push(row);
-        if self.buf.len() < self.ctl.target() {
+        let bytes = if self.types_wait {
+            0
+        } else {
+            arrow_convert::row_bytes(&row)
+        };
+        if !self.held.takes(row, bytes, self.ctl.target()) {
             return Ok(());
         }
         let first = self.emit()?;
-        let n = self.buf.len();
-        self.buf.clear();
+        let n = self.held.rows().len();
+        self.held.clear();
+        self.types_wait = false;
         let budget_mb = self.request.tuning.batch_size_memory_mb;
-        if let Some(rows) = cap_first_batch(&mut self.ctl, first, budget_mb) {
-            self.buf.reserve(rows);
-        }
+        cap_first_batch(&mut self.ctl, first, budget_mb);
         self.ctl.after_batch(|| None);
         self.ctl.throttle(n);
         Ok(())
@@ -1414,7 +1425,7 @@ impl<'r, 's> BatchRead<'r, 's> {
 
     /// Hand over what is left, or the bare schema when no row came.
     fn finish(mut self) -> Result<()> {
-        if !self.buf.is_empty() || self.schema.is_none() {
+        if !self.held.rows().is_empty() || self.schema.is_none() {
             self.emit()?;
         }
         Ok(())
@@ -1427,7 +1438,7 @@ impl<'r, 's> BatchRead<'r, 's> {
             self.request.column_overrides,
             self.hints.as_deref(),
             &mut self.schema,
-            &self.buf,
+            self.held.rows(),
             self.sink,
             self.request.tuning.max_value_bytes(),
         )

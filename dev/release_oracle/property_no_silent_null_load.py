@@ -176,8 +176,11 @@ class SnowflakeReader:
 
     def query(self, sql: str) -> list[tuple]:
         """Every row of one Snowflake statement."""
-        with self.lock:
-            return self.ora.rows(f"SELECT * FROM {self.ora.snowflake(sql)}")
+        try:
+            with self.lock:
+                return self.ora.rows(f"SELECT * FROM {self.ora.snowflake(sql)}")
+        except Exception as e:
+            raise read_refusal(e) from e
 
     def close(self) -> None:
         """Release the session."""
@@ -236,7 +239,16 @@ def read_snowflake(sf: SnowflakeReader, schema: str, table: str, col: str, key: 
     return {int(i): None if isnull else _sf_value(kind, text) for i, text, isnull in rows}
 
 
-QUOTA = re.compile(r"resource monitor .* has exceeded its quota")
+QUOTA = re.compile(r"resource monitor .* has exceeded its quota", re.S)
+
+
+def read_refusal(e: Exception) -> Exception:
+    """What a failed read of Snowflake amounts to: a spent quota or a dead transport grades nothing, any other error is the harness's own."""
+    if QUOTA.search(str(e)):
+        return Unreachable(f"the warehouse's credit quota is spent: {e}"[:300])
+    if isinstance(e, core.OracleUnavailable):
+        return Unreachable(f"the snowflake read-back failed: {e}"[:300])
+    return HarnessError(f"the snowflake read-back failed: {type(e).__name__}: {e}"[:300])
 
 
 def stop_verdict(p: core.Proc, stage: str) -> te.Verdict:
@@ -790,18 +802,22 @@ def spell_read_back(g: Got) -> str:
     return "ROW_MISSING" if g.value is MISSING else te.canon(g.value)
 
 
-def record_lane(led: Ledger, scenario: str, targets: tuple[str, ...], what: str) -> None:
-    """Run every engine of the stand at `targets` and write its results to the ledger, its verdict table to `verdict_path`."""
-    for engine in nsn.axes()["engines"]:
-        if engine not in nsn.STAND:
-            continue
+def record_engine(led: Ledger, engine: str, scenario: str, targets: tuple[str, ...], what: str) -> None:
+    """Run one engine of the stand at `targets`, timed as a span, and write its results to the ledger, its verdict table to `verdict_path`."""
+    with led.span(f"{scenario} {engine}"):
         try:
             results, _ = run_engine(engine, nsn.STAND[engine], work_dir(scenario) / engine, targets, led.phase, "", scenario == CLOUD_SCENARIO, verdict_path(scenario, engine))
         except Exception as e:
             led.failed(engine, "-", scenario, "-", f"{scenario}[{engine}]: the matrix raised", f"{type(e).__name__}: {e}"[:600])
-            continue
-        nsn.record(led, engine, results, scenario=scenario, target=CH_URL if scenario == SCENARIO else "cloud", what=f"{what}, verdict table {verdict_path(scenario, engine)}",
-                   cause=SkipCause.REDUCED if engine == "mongo" else SkipCause.ENV)
+            return
+    nsn.record(led, engine, results, scenario=scenario, target=CH_URL if scenario == SCENARIO else "cloud", what=f"{what}, verdict table {verdict_path(scenario, engine)}",
+               cause=SkipCause.REDUCED if engine == "mongo" else SkipCause.ENV)
+
+
+def record_lane(led: Ledger, scenario: str, targets: tuple[str, ...], what: str, parallel: int = 1) -> None:
+    """Every engine of the stand at `targets`, up to `parallel` at once: each has its own server, run id, seed tables, dataset and staged prefixes."""
+    engines = [e for e in nsn.axes()["engines"] if e in nsn.STAND]
+    core.run_lanes(led, [(e, lambda sub, e=e: record_engine(sub, e, scenario, targets, what)) for e in engines], workers=parallel)
 
 
 def verify_no_silent_null_load(led: Ledger) -> None:
@@ -810,13 +826,14 @@ def verify_no_silent_null_load(led: Ledger) -> None:
     record_lane(led, SCENARIO, STAND_TARGETS, "ledger cells read back")
 
 
-def verify_no_silent_null_load_cloud(led: Ledger) -> None:
-    """The same cells loaded into BigQuery and Snowflake; without credentials a skip the census grades, never a pass."""
-    record_lane(led, CLOUD_SCENARIO, CLOUD_TARGETS, "ledger cells read back from the cloud")
+def verify_no_silent_null_load_cloud(led: Ledger, parallel: int = 1) -> None:
+    """The same cells loaded into BigQuery and Snowflake, up to `parallel` engines at once; without credentials a skip the census grades, never a pass."""
+    record_lane(led, CLOUD_SCENARIO, CLOUD_TARGETS, "ledger cells read back from the cloud", max(1, parallel))
 
 
 def self_test() -> None:
     """Grade the grader: the targets come from the product, a refusal is read from its code, a value from the reader that holds it."""
+    self_test_lanes()
     assert "clickhouse" in load_targets(), load_targets()
     assert ch_projection("Nullable(FixedString(16))", "c") == ("base64Encode(`c`)", True) and ch_projection("Array(Nullable(String))", "c")[1] and ch_projection("Array(Int32)", "c") == ("`c`", False)
     assert _json_of("BYTES", '"AQI="') == b"\x01\x02" and _json_of("NUMERIC", "1.50") == Decimal("1.50") and _json_of("INT64", '"7"') == 7
@@ -844,6 +861,28 @@ def self_test() -> None:
         try:
             stop_verdict(refused, te.EXTRACT)
             raise SystemExit("a stand or harness refusal read as a verdict")
+        except exc:
+            pass
+    class Refusing:
+        """A DuckDB session whose every statement ends in `error`."""
+
+        def __init__(self, error: Exception) -> None:
+            self.error = error
+
+        def snowflake(self, sql: str) -> str:
+            """The statement as it is."""
+            return sql
+
+        def rows(self, sql: str) -> list[tuple]:
+            """Raise the error."""
+            raise self.error
+
+    for error, exc in ((OSError(quota), Unreachable), (core.OracleUnavailable("timed out"), Unreachable), (OSError("SQL compilation error"), HarnessError)):
+        reader = SnowflakeReader.__new__(SnowflakeReader)
+        reader.spec, reader.ora, reader.lock = {"database": "d"}, Refusing(error), threading.Lock()
+        try:
+            read_snowflake(reader, "s", "t", "c")
+            raise SystemExit("a refused Snowflake read ended without a refusal")
         except exc:
             pass
     col = Column("c001", "NUMBER(5)", "Int64", "int", None, ("1",), (te.Edge("1"),), te.Edge("NULL"))
@@ -937,6 +976,33 @@ def self_test() -> None:
     assert [(r.cell, r.klass) for r in ms.results([ch_])[0]] == [("mssql/NUMBER(5)->none/load-clickhouse", nsn.SPLIT)], "a refusal `rivet check` let through is a split"
     self_test_verdicts()
     print(f"no_silent_null_load self-test ok: targets {load_targets()}")
+
+
+def self_test_lanes() -> None:
+    """A lane at `parallel` runs that many engines at once, keeps every engine's row in the stand's order, names an engine that raised and records a time per engine."""
+    from unittest import mock
+
+    engines = [e for e in nsn.axes()["engines"] if e in nsn.STAND]
+    for parallel in (1, len(engines)):
+        running, peak, lock, together = [0], [0], threading.Lock(), threading.Barrier(parallel)
+
+        def fake(engine: str, *_a) -> tuple[list[Result], list[dict]]:
+            with lock:
+                running[0] += 1
+                peak[0] = max(peak[0], running[0])
+            together.wait(30)
+            with lock:
+                running[0] -= 1
+            if engine == engines[1]:
+                raise RuntimeError("planted")
+            return [Result(f"{engine}/a", DELIVERED, None, "")], []
+
+        led = Ledger(colour=False).buffered_child()
+        with mock.patch.object(nsn, "STAND", {e: "u" for e in engines}), mock.patch.dict(globals(), {"run_engine": fake}):
+            verify_no_silent_null_load_cloud(led, parallel)
+        assert peak[0] == parallel, (peak[0], parallel)
+        assert [c.engine for c in led.cells] == engines and [c.engine for c in led.cells if c.status == "FAIL"] == [engines[1]], [(c.engine, c.status) for c in led.cells]
+        assert sorted(n for n, _ in led._spans) == sorted(f"{CLOUD_SCENARIO} {e}" for e in engines), led._spans
 
 
 def self_test_declared_cells(jcol: Column, kcol: Column) -> None:
@@ -1105,6 +1171,7 @@ def main() -> int:
     ap.add_argument("--url", action="append", default=[], help="engine=URL to run an engine on another server")
     ap.add_argument("--only", default="", help="only the columns whose native type contains this text")
     ap.add_argument("--work", default=str(Path(tempfile.gettempdir()) / "no_silent_null_load"))
+    ap.add_argument("--parallel", type=int, default=1, help="how many engines run at once")
     ap.add_argument("--observe", default="", help="write every cell's observed verdict to this JSON file")
     ap.add_argument("--declared", action="store_true", help="add the declared rows: a json override, a keyset key before year 1, a stored cursor")
     ap.add_argument("--verdicts", default="", help="write each engine's verdict table to DIR/<engine>.json before its objects are dropped")
@@ -1117,12 +1184,22 @@ def main() -> int:
     urls = {**nsn.STAND, **dict(u.split("=", 1) for u in ns.url)}
     targets = tuple(ns.targets.split(","))
     results, seen = [], []
-    for engine in ns.engines.split(","):
+
+    def timed(engine: str) -> tuple[list[Result], list[dict], float]:
+        """One engine's results, observations and wall seconds."""
+        t0 = time.monotonic()
         r, s = run_engine(engine, urls[engine], Path(ns.work) / engine, targets, lambda m: print(m, flush=True), ns.only, ns.declared,
                           Path(ns.verdicts) / f"{engine}.json" if ns.verdicts else None)
-        results += r
-        seen += s
-        print("\n".join(nsn.known_red_lines(engine, r, SCENARIO)))
+        return r, s, time.monotonic() - t0
+
+    engines, began = ns.engines.split(","), time.monotonic()
+    with cf.ThreadPoolExecutor(max(1, ns.parallel)) as ex:
+        for engine, (r, s, seconds) in zip(engines, ex.map(timed, engines)):
+            results += r
+            seen += s
+            print("\n".join(nsn.known_red_lines(engine, r, SCENARIO)))
+            print(f"{SCENARIO} time {engine} {seconds:.0f}s")
+    print(f"{SCENARIO} time all {time.monotonic() - began:.0f}s, {ns.parallel} at once")
     if ns.observe:
         Path(ns.observe).write_text(json.dumps(seen, indent=0))
     for r in sorted(results, key=lambda r: r.cell):
