@@ -176,8 +176,15 @@ class SnowflakeReader:
 
     def query(self, sql: str) -> list[tuple]:
         """Every row of one Snowflake statement."""
-        with self.lock:
-            return self.ora.rows(f"SELECT * FROM {self.ora.snowflake(sql)}")
+        import duckdb
+
+        from .duck import OracleUnavailable
+
+        try:
+            with self.lock:
+                return self.ora.rows(f"SELECT * FROM {self.ora.snowflake(sql)}")
+        except (duckdb.Error, OracleUnavailable) as e:
+            raise read_refusal(e) from e
 
     def close(self) -> None:
         """Release the session."""
@@ -236,7 +243,18 @@ def read_snowflake(sf: SnowflakeReader, schema: str, table: str, col: str, key: 
     return {int(i): None if isnull else _sf_value(kind, text) for i, text, isnull in rows}
 
 
-QUOTA = re.compile(r"resource monitor .* has exceeded its quota")
+QUOTA = re.compile(r"resource monitor .* has exceeded its quota", re.S)
+
+
+def read_refusal(e: Exception) -> Exception:
+    """What a failed read of Snowflake amounts to: a spent quota or a dead transport grades nothing, any other error is the harness's own."""
+    from .duck import OracleUnavailable
+
+    if QUOTA.search(str(e)):
+        return Unreachable(f"the warehouse's credit quota is spent: {e}"[:300])
+    if isinstance(e, OracleUnavailable):
+        return Unreachable(f"the snowflake read-back failed: {e}"[:300])
+    return HarnessError(f"the snowflake read-back failed: {type(e).__name__}: {e}"[:300])
 
 
 def stop_verdict(p: core.Proc, stage: str) -> te.Verdict:
@@ -849,6 +867,32 @@ def self_test() -> None:
         try:
             stop_verdict(refused, te.EXTRACT)
             raise SystemExit("a stand or harness refusal read as a verdict")
+        except exc:
+            pass
+    import duckdb
+
+    from .duck import OracleUnavailable
+
+    class Refusing:
+        """A DuckDB session whose every statement ends in `error`."""
+
+        def __init__(self, error: Exception) -> None:
+            self.error = error
+
+        def snowflake(self, sql: str) -> str:
+            """The statement as it is."""
+            return sql
+
+        def rows(self, sql: str) -> list[tuple]:
+            """Raise the error."""
+            raise self.error
+
+    for error, exc in ((duckdb.IOException(quota), Unreachable), (OracleUnavailable("timed out"), Unreachable), (duckdb.IOException("SQL compilation error"), HarnessError)):
+        reader = SnowflakeReader.__new__(SnowflakeReader)
+        reader.spec, reader.ora, reader.lock = {"database": "d"}, Refusing(error), threading.Lock()
+        try:
+            read_snowflake(reader, "s", "t", "c")
+            raise SystemExit("a refused Snowflake read ended without a refusal")
         except exc:
             pass
     col = Column("c001", "NUMBER(5)", "Int64", "int", None, ("1",), (te.Edge("1"),), te.Edge("NULL"))
