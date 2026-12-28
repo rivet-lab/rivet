@@ -120,7 +120,7 @@ scenarios:
     mongo: { test: stand_older_tuning_mongo }
 
   - id: wide_rows_after_narrow_ones
-    what: "a table of 600 short rows and then 12,000 rows of 4,000 bytes, no tuning set: every row arrives and the run's peak memory stays under 140 MB"
+    what: "a table of 600 short rows and then 32,000 rows of 4,000 bytes, no tuning set: every row arrives and the run's peak memory stays under 140 MB"
     postgres: { test: wide_rows_after_narrow_ones_postgres }
     mysql: { test: wide_rows_after_narrow_ones_mysql }
     mssql: { test: wide_rows_after_narrow_ones_mssql }

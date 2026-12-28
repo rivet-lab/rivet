@@ -89,7 +89,7 @@ fn a_memory_budget_logs_the_cap_line_oracle() {
 
 /// Rows after which the wide ones follow, and the wide ones.
 const NARROW: i64 = 600;
-const WIDE: i64 = 12_000;
+const WIDE: i64 = 32_000;
 
 /// An export of `NARROW` short rows and then `WIDE` rows of 4,000 bytes, with the guard of its source.
 fn wide_rows_after_narrow_ones(kind: SourceType, export: &str) -> (Rig, Box<dyn std::any::Any>) {
@@ -99,8 +99,12 @@ fn wide_rows_after_narrow_ones(kind: SourceType, export: &str) -> (Rig, Box<dyn 
             let (table, guard) = e.create("wide_after", &columns);
             e.insert_rows(&table, "id, pad", 1..=NARROW, |i| format!("({i}, 'n')"));
             let pad = "w".repeat(4_000);
-            let wide = NARROW + 1..=NARROW + WIDE;
-            e.insert_rows(&table, "id, pad", wide, |i| format!("({i}, '{pad}')"));
+            let first = NARROW + 1..=NARROW + 500;
+            e.insert_rows(&table, "id, pad", first, |i| format!("({i}, '{pad}')"));
+            for wide in [500, 1_000, 2_000, 4_000, 8_000, 16_000] {
+                let again = format!("SELECT id + {wide}, pad FROM {table} WHERE id > {NARROW}");
+                e.insert_select(&table, "id, pad", &again);
+            }
             (e.rig(&table).export_named(export), guard)
         }
         LiveSource::Mongo => {
@@ -108,7 +112,7 @@ fn wide_rows_after_narrow_ones(kind: SourceType, export: &str) -> (Rig, Box<dyn 
             let url = mongo_url(kind, &db);
             let source = MongoTest::connect_url(&url, &db);
             source.append_padded("t", 1..=600, 1);
-            source.append_padded("t", 601..=12_600, 4_000);
+            source.append_padded("t", 601..=32_600, 4_000);
             let rig = Rig::mongo_batch("t").source_url(&url).export_named(export);
             (rig, Box::new(source))
         }

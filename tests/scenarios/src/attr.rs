@@ -10312,7 +10312,7 @@ define_scenarios! {
     CrossConfigWideRowsAfterNarrowOnes => {
         matrix: CrossConfig,
         id: "wide_rows_after_narrow_ones",
-        what: "a table of 600 short rows and then 12,000 rows of 4,000 bytes, no tuning set: every row arrives and the run's peak memory stays under 140 MB",
+        what: "a table of 600 short rows and then 32,000 rows of 4,000 bytes, no tuning set: every row arrives and the run's peak memory stays under 140 MB",
         codes: &[],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/batch_memory_policy.rs",
