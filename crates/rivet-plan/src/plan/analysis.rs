@@ -111,7 +111,7 @@ fn measured_this_source(
         return false;
     }
     let want = crate::manifest::destination_uri_for_manifest(&export.destination);
-    match m.run_id.as_deref().map(|id| state.run_prefix_of(id)) {
+    match m.run_id.as_deref().map(|id| state.runs().run_prefix_of(id)) {
         Some(Ok(Some(prefix))) => prefix == want,
         _ => true,
     }
@@ -129,6 +129,7 @@ pub fn overlay_measured_rows(
         return;
     }
     let measured = state
+        .metrics()
         .get_metrics(
             Some(crate::state::RunScope::new(&diag.export_name, source_key)),
             25,
@@ -854,6 +855,7 @@ mod tests {
     fn scope_state(engine: &str, run_prefix: Option<&str>) -> crate::state::StateStore {
         let state = crate::state::StateStore::open_in_memory().unwrap();
         state
+            .metrics()
             .record_metric_full(&crate::state::MetricRow {
                 export_name: "rivet_type_matrix".into(),
                 run_id: "foreign".into(),
@@ -865,6 +867,7 @@ mod tests {
             .unwrap();
         if let Some(prefix) = run_prefix {
             state
+                .runs()
                 .begin_run(
                     "foreign",
                     "rivet_type_matrix",
@@ -932,6 +935,7 @@ mod tests {
     fn overlay_swaps_catalog_for_the_recorded_actual_and_says_so() {
         let state = crate::state::StateStore::open_in_memory().unwrap();
         state
+            .metrics()
             .record_metric_full(&crate::state::MetricRow {
                 source_type: Some("postgres".into()),
                 export_name: "versioned_giant".into(),
@@ -989,6 +993,7 @@ mod tests {
     fn overlay_recomputes_row_scaled_warnings_from_the_measure() {
         let state = crate::state::StateStore::open_in_memory().unwrap();
         state
+            .metrics()
             .record_metric_full(&crate::state::MetricRow {
                 source_type: Some("postgres".into()),
                 export_name: "big_chunked".into(),
@@ -1042,6 +1047,7 @@ mod tests {
     fn overlay_keeps_a_none_suggestion_none_for_mongo() {
         let state = crate::state::StateStore::open_in_memory().unwrap();
         state
+            .metrics()
             .record_metric_full(&crate::state::MetricRow {
                 source_type: Some("postgres".into()),
                 export_name: "mongo_coll".into(),
@@ -1100,6 +1106,7 @@ mod tests {
 
         let state = crate::state::StateStore::open_in_memory().unwrap();
         state
+            .metrics()
             .record_metric_full(&crate::state::MetricRow {
                 source_type: Some("postgres".into()),
                 export_name: "big_incremental".into(),

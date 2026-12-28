@@ -405,7 +405,10 @@ fn run_history(
     export: &crate::config::ExportConfig,
     source: &str,
 ) -> Option<crate::plan::HistorySnapshot> {
-    match state.get_metrics(Some(crate::state::RunScope::new(&export.name, source)), 20) {
+    match state
+        .metrics()
+        .get_metrics(Some(crate::state::RunScope::new(&export.name, source)), 20)
+    {
         Ok(metrics) => Some(crate::plan::HistorySnapshot::summarize(&metrics)),
         Err(e) => {
             log::warn!(
@@ -581,6 +584,7 @@ fn compute_plan_data(
 
         ExtractionStrategy::Incremental(_) => {
             let cursor_snapshot = state
+                .cursors()
                 .get(&plan.export_name, &plan.source.state_key())?
                 .last_cursor_value;
             Ok(ComputedPlanData {
@@ -1163,6 +1167,7 @@ mod tests {
         let state = crate::state::StateStore::open_in_memory().expect("state");
         let rec = |name: &str, run: &str, ms: i64, status: &str| {
             state
+                .metrics()
                 .record_metric_full(&crate::state::MetricRow {
                     export_name: name.to_string(),
                     run_id: run.to_string(),
@@ -1223,6 +1228,7 @@ mod tests {
         let state = crate::state::StateStore::open_in_memory().expect("state");
         for (name, ms) in [("slowpoke", 90_000i64), ("quickie", 1_000i64)] {
             state
+                .metrics()
                 .record_metric_full(&crate::state::MetricRow {
                     export_name: name.to_string(),
                     run_id: format!("{name}_run"),
@@ -1244,6 +1250,7 @@ mod tests {
                 .expect("record");
         }
         state
+            .metrics()
             .record_metric_full(&crate::state::MetricRow {
                 export_name: "slowpoke".to_string(),
                 run_id: "slowpoke_failed".to_string(),
@@ -1302,6 +1309,7 @@ mod tests {
         let state = crate::state::StateStore::open_in_memory().expect("state");
         let rec = |name: &str, run: &str, ms: i64, status: &str| {
             state
+                .metrics()
                 .record_metric_full(&crate::state::MetricRow {
                     export_name: name.to_string(),
                     run_id: run.to_string(),
@@ -1354,6 +1362,7 @@ mod tests {
         let state = crate::state::StateStore::open_in_memory().expect("state");
         let rec = |name: &str, run: &str, ms: i64, rss: i64, status: &str| {
             state
+                .metrics()
                 .record_metric_full(&crate::state::MetricRow {
                     export_name: name.to_string(),
                     run_id: run.to_string(),
@@ -1410,6 +1419,7 @@ mod tests {
         let state = crate::state::StateStore::open_in_memory().expect("state");
         for n in ["lonely", "buddy"] {
             state
+                .metrics()
                 .record_metric_full(&crate::state::MetricRow {
                     export_name: n.to_string(),
                     run_id: format!("{n}_r"),

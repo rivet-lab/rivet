@@ -369,6 +369,7 @@ fn state_runs_lists_a_frozen_row_and_finish_run_releases_it() {
     {
         let store = rivet::state::StateStore::open(cfg).unwrap();
         store
+            .runs()
             .begin_run(
                 "r-dead",
                 "orders",
@@ -679,6 +680,7 @@ fn lock_wait_refuses_at_zero_times_out_by_code_and_takes_a_lease_let_go() {
     let key = rivet::pipeline::run_lease_key("orders", &config.source.state_key());
     let state = rivet::state::StateStore::open(cfg).unwrap();
     let held = state
+        .leases()
         .try_load_lease(&key)
         .unwrap()
         .expect("the test holds the run lease");

@@ -81,11 +81,15 @@ pub struct MetricRow {
     pub server_context_json: Option<String>,
 }
 
-/// Metrics store — reads and writes `export_metrics`.
-impl StateStore {
+/// What the runs measured, in `export_metrics`.
+pub struct Metrics<'a> {
+    pub(super) store: &'a StateStore,
+}
+
+impl Metrics<'_> {
     /// Drop a run's in-flight `running` aggregate.
     fn clear_running_metric(&self, run_id: &str) -> Result<()> {
-        self.execute(
+        self.store.db.execute(
             "DELETE FROM export_metrics WHERE run_id = ?1 AND status = 'running'",
             &[run_id.into()],
         )?;
@@ -115,7 +119,7 @@ impl StateStore {
                           count(*), count(*), coalesce(sum(bytes),0), 0 \
                    FROM file_log WHERE run_id = ?2 \
                    ON CONFLICT DO NOTHING";
-        self.execute(
+        self.store.db.execute(
             ins,
             &[
                 export_name.into(),
@@ -125,7 +129,7 @@ impl StateStore {
                 format.into(),
             ],
         )?;
-        self.execute(upd, &[run_id.into(), now.into()])?;
+        self.store.db.execute(upd, &[run_id.into(), now.into()])?;
         Ok(())
     }
 
@@ -146,7 +150,7 @@ impl StateStore {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
              ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31,
              ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39)";
-        self.execute(
+        self.store.db.execute(
             sql,
             &[
                 m.export_name.as_str().into(),
@@ -207,7 +211,7 @@ impl StateStore {
         let sql = "INSERT INTO export_harm (run_id, export_name, metric, delta, recorded_at) \
                    VALUES (?1, ?2, ?3, ?4, ?5)";
         for (metric, delta) in deltas {
-            self.execute(
+            self.store.db.execute(
                 sql,
                 &[
                     run_id.into(),
@@ -224,7 +228,7 @@ impl StateStore {
     /// Test-only read of the `export_harm` rows for a run, `(metric, delta)` sorted by metric.
     #[cfg(any(test, feature = "testkit"))]
     pub fn harm_rows_for_test(&self, run_id: &str) -> Vec<(String, i64)> {
-        match &self.conn {
+        match &self.store.db.conn {
             StateConn::Sqlite(c) => {
                 let mut stmt = c
                     .prepare(
@@ -245,7 +249,7 @@ impl StateStore {
     /// Test-only raw scalar read of a v9 metric column the typed `get_metrics` path intentionally doesn't surface.
     #[cfg(test)]
     pub(crate) fn metric_scalar_i64(&self, run_id: &str, column: &str) -> Option<i64> {
-        match &self.conn {
+        match &self.store.db.conn {
             StateConn::Sqlite(c) => c
                 .query_row(
                     &format!("SELECT {column} FROM export_metrics WHERE run_id = ?1"),
@@ -264,16 +268,20 @@ impl StateStore {
         export_name: &str,
         run_id: &str,
     ) -> Result<Option<ExportMetric>> {
-        let (own, others) = match self.source_of_run(run_id)? {
-            Some(source) => {
-                self.drop_other_sources(RunTable::Metrics, RunScope::new(export_name, &source), 3)?
-            }
+        let (own, others) = match self.store.runs().source_of_run(run_id)? {
+            Some(source) => self.store.runs().drop_other_sources(
+                RunTable::Metrics,
+                RunScope::new(export_name, &source),
+                3,
+            )?,
             None => (String::new(), Vec::new()),
         };
         let mut params = vec![export_name.into(), run_id.into()];
         params.extend(others);
         let cols = METRIC_COLUMNS;
         Ok(self
+            .store
+            .db
             .query(
                 &format!(
                     "SELECT {cols} FROM export_metrics \
@@ -290,11 +298,16 @@ impl StateStore {
 
     /// The most recent SUCCESS row of `scope`, regardless of how many failed/interrupted attempts sit between it and now.
     pub fn get_last_success_metric(&self, scope: RunScope<'_>) -> Result<Option<ExportMetric>> {
-        let (own, others) = self.drop_other_sources(RunTable::Metrics, scope, 2)?;
+        let (own, others) = self
+            .store
+            .runs()
+            .drop_other_sources(RunTable::Metrics, scope, 2)?;
         let mut params = vec![scope.export.into()];
         params.extend(others);
         let cols = METRIC_COLUMNS;
         Ok(self
+            .store
+            .db
             .query(
                 &format!(
                     "SELECT {cols} FROM export_metrics \
@@ -310,10 +323,13 @@ impl StateStore {
 
     /// The fingerprint of the columns the newest successful run of `scope` delivered, past the runs that delivered no row.
     pub fn last_delivered_schema(&self, scope: RunScope<'_>) -> Result<Option<String>> {
-        let (own, others) = self.drop_other_sources(RunTable::Metrics, scope, 2)?;
+        let (own, others) = self
+            .store
+            .runs()
+            .drop_other_sources(RunTable::Metrics, scope, 2)?;
         let mut params = vec![scope.export.into()];
         params.extend(others);
-        self.query_opt(
+        self.store.db.query_opt(
             &format!(
                 "SELECT schema_fingerprint FROM export_metrics \
                  WHERE export_name = ?1 AND status = 'success' \
@@ -336,10 +352,13 @@ impl StateStore {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         match scope {
             Some(scope) => {
-                let (own, others) = self.drop_other_sources(RunTable::Metrics, scope, 3)?;
+                let (own, others) =
+                    self.store
+                        .runs()
+                        .drop_other_sources(RunTable::Metrics, scope, 3)?;
                 let mut params = vec![scope.export.into(), limit.into()];
                 params.extend(others);
-                self.query(
+                self.store.db.query(
                     &format!(
                         "SELECT {cols} FROM export_metrics WHERE export_name = ?1{own} ORDER BY id DESC LIMIT ?2"
                     ),
@@ -347,7 +366,7 @@ impl StateStore {
                     extract,
                 )
             }
-            None => self.query(
+            None => self.store.db.query(
                 &format!("SELECT {cols} FROM export_metrics ORDER BY id DESC LIMIT ?1"),
                 &[limit.into()],
                 extract,
@@ -357,7 +376,7 @@ impl StateStore {
 
     /// The runs of `export_name` that wrote something and whose recorded error starts with `lead`, newest first.
     pub fn deliveries_with_error(&self, export_name: &str, lead: &str) -> Result<Vec<String>> {
-        self.query(
+        self.store.db.query(
             "SELECT run_id FROM export_metrics WHERE export_name = ?1 AND run_id IS NOT NULL \
              AND status <> 'skipped' AND substr(error_message, 1, length(?2)) = ?2 ORDER BY id DESC",
             &[export_name.into(), lead.into()],
@@ -367,7 +386,7 @@ impl StateStore {
 
     /// Replace what the row of `run_id` says went wrong.
     pub fn set_run_error(&self, run_id: &str, error: Option<&str>) -> Result<()> {
-        self.execute(
+        self.store.db.execute(
             "UPDATE export_metrics SET error_message = ?2 WHERE run_id = ?1",
             &[run_id.into(), error.into()],
         )?;
@@ -377,7 +396,7 @@ impl StateStore {
     /// The newest `export_metrics` row of one run, by its run id.
     pub fn get_metric_by_run_id(&self, run_id: &str) -> Result<Option<ExportMetric>> {
         Ok(self
-            .query(
+            .store.db.query(
                 &format!(
                     "SELECT {METRIC_COLUMNS} FROM export_metrics WHERE run_id = ?1 ORDER BY id DESC LIMIT 1"
                 ),
@@ -426,24 +445,26 @@ mod tests {
     fn the_database_refuses_a_second_running_aggregate_for_one_run() {
         let dir = tempfile::tempdir().unwrap();
         let st = StateStore::open_at_path(&dir.path().join("state.db")).expect("open");
-        st.record_file(crate::state::FilePart {
-            run_id: "r1",
-            export_name: "orders",
-            file_name: "part0.parquet",
-            rows: 10,
-            bytes: 100,
-            format: "parquet",
-            compression: None,
-            cursor_high: None,
-            content_fingerprint: "",
-            content_md5: "",
-        })
-        .expect("seed a durable part");
+        st.parts()
+            .record_file(crate::state::FilePart {
+                run_id: "r1",
+                export_name: "orders",
+                file_name: "part0.parquet",
+                rows: 10,
+                bytes: 100,
+                format: "parquet",
+                compression: None,
+                cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
+            })
+            .expect("seed a durable part");
 
-        st.project_running_aggregate("r1", "orders", "chunked", "parquet")
+        st.metrics()
+            .project_running_aggregate("r1", "orders", "chunked", "parquet")
             .expect("first projection");
 
-        let second = st.execute(
+        let second = st.db.execute(
             "INSERT INTO export_metrics (export_name, run_id, run_at, duration_ms, total_rows, \
              status, mode, format, files_produced, files_committed, bytes_written, retries) \
              VALUES ('orders', 'r1', '2026-01-01T00:00:00Z', 0, 10, 'running', 'chunked', \
@@ -451,6 +472,7 @@ mod tests {
             &[],
         );
         let n: i64 = st
+            .db
             .query(
                 "SELECT count(*) FROM export_metrics WHERE run_id = ?1 AND status = 'running'",
                 &["r1".into()],
@@ -467,14 +489,15 @@ mod tests {
              what projecting instead of appending was supposed to prevent"
         );
 
-        st.execute(
-            "INSERT INTO export_metrics (export_name, run_id, run_at, duration_ms, total_rows, \
+        st.db
+            .execute(
+                "INSERT INTO export_metrics (export_name, run_id, run_at, duration_ms, total_rows, \
              status, mode, format, files_produced, files_committed, bytes_written, retries) \
              VALUES ('orders', 'r1', '2026-01-01T00:00:01Z', 5, 10, 'success', 'chunked', \
              'parquet', 1, 1, 100, 0)",
-            &[],
-        )
-        .expect("a terminal row must not be blocked by the running-row index");
+                &[],
+            )
+            .expect("a terminal row must not be blocked by the running-row index");
     }
 
     use super::*;
@@ -486,46 +509,49 @@ mod tests {
     #[test]
     fn record_and_query_metrics() {
         let s = store();
-        s.record_metric_full(&crate::state::MetricRow {
-            export_name: "orders".to_string(),
-            run_id: "run_001".to_string(),
-            duration_ms: 1200,
-            total_rows: 50000,
-            peak_rss_mb: Some(142),
-            status: "success".to_string(),
-            error_message: None,
-            tuning_profile: Some("safe".to_string()),
-            format: Some("parquet".to_string()),
-            mode: Some("full".to_string()),
-            files_produced: 1,
-            bytes_written: 4096,
-            retries: 0,
-            validated: Some(true),
-            schema_changed: Some(false),
-            ..Default::default()
-        })
-        .unwrap();
-        s.record_metric_full(&crate::state::MetricRow {
-            export_name: "orders".to_string(),
-            run_id: "run_002".to_string(),
-            duration_ms: 300,
-            total_rows: 0,
-            peak_rss_mb: Some(30),
-            status: "failed".to_string(),
-            error_message: Some("timeout".to_string()),
-            tuning_profile: Some("safe".to_string()),
-            format: Some("parquet".to_string()),
-            mode: Some("full".to_string()),
-            files_produced: 0,
-            bytes_written: 0,
-            retries: 2,
-            validated: None,
-            schema_changed: None,
-            ..Default::default()
-        })
-        .unwrap();
+        s.metrics()
+            .record_metric_full(&crate::state::MetricRow {
+                export_name: "orders".to_string(),
+                run_id: "run_001".to_string(),
+                duration_ms: 1200,
+                total_rows: 50000,
+                peak_rss_mb: Some(142),
+                status: "success".to_string(),
+                error_message: None,
+                tuning_profile: Some("safe".to_string()),
+                format: Some("parquet".to_string()),
+                mode: Some("full".to_string()),
+                files_produced: 1,
+                bytes_written: 4096,
+                retries: 0,
+                validated: Some(true),
+                schema_changed: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        s.metrics()
+            .record_metric_full(&crate::state::MetricRow {
+                export_name: "orders".to_string(),
+                run_id: "run_002".to_string(),
+                duration_ms: 300,
+                total_rows: 0,
+                peak_rss_mb: Some(30),
+                status: "failed".to_string(),
+                error_message: Some("timeout".to_string()),
+                tuning_profile: Some("safe".to_string()),
+                format: Some("parquet".to_string()),
+                mode: Some("full".to_string()),
+                files_produced: 0,
+                bytes_written: 0,
+                retries: 2,
+                validated: None,
+                schema_changed: None,
+                ..Default::default()
+            })
+            .unwrap();
 
         let metrics = s
+            .metrics()
             .get_metrics(Some(RunScope::new("orders", "pg://a/db")), 10)
             .unwrap();
         assert_eq!(metrics.len(), 2);
@@ -545,7 +571,7 @@ mod tests {
     fn the_last_delivered_schema_passes_over_failed_and_empty_runs() {
         let s = store();
         let scope = RunScope::new("orders", "pg://a/db");
-        assert_eq!(s.last_delivered_schema(scope).unwrap(), None);
+        assert_eq!(s.metrics().last_delivered_schema(scope).unwrap(), None);
         let runs = [
             ("success", 5, Some("xxh3:1")),
             ("success", 5, Some("xxh3:2")),
@@ -554,57 +580,75 @@ mod tests {
             ("failed", 5, Some("xxh3:3")),
         ];
         for (i, (status, total_rows, fingerprint)) in runs.into_iter().enumerate() {
-            s.record_metric_full(&MetricRow {
-                export_name: "orders".into(),
-                run_id: format!("r{i}"),
-                status: status.into(),
-                total_rows,
-                schema_fingerprint: fingerprint.map(str::to_string),
-                ..Default::default()
-            })
-            .unwrap();
+            s.metrics()
+                .record_metric_full(&MetricRow {
+                    export_name: "orders".into(),
+                    run_id: format!("r{i}"),
+                    status: status.into(),
+                    total_rows,
+                    schema_fingerprint: fingerprint.map(str::to_string),
+                    ..Default::default()
+                })
+                .unwrap();
         }
-        let last = s.last_delivered_schema(scope).unwrap();
+        let last = s.metrics().last_delivered_schema(scope).unwrap();
         assert_eq!(last.as_deref(), Some("xxh3:2"));
     }
 
     #[test]
     fn record_metric_full_persists_v9_columns_in_order() {
         let s = store();
-        s.record_metric_full(&MetricRow {
-            export_name: "orders".into(),
-            run_id: "r1".into(),
-            duration_ms: 1200,
-            total_rows: 50_000,
-            status: "success".into(),
-            files_committed: 11,
-            source_count: Some(50_000),
-            pg_temp_bytes_delta: Some(1_048_576),
-            batch_size: 32_000,
-            chunk_size: Some(100_000),
-            parallel: Some(4),
-            longest_chunk_ms: Some(1_839),
-            ..Default::default()
-        })
-        .unwrap();
+        s.metrics()
+            .record_metric_full(&MetricRow {
+                export_name: "orders".into(),
+                run_id: "r1".into(),
+                duration_ms: 1200,
+                total_rows: 50_000,
+                status: "success".into(),
+                files_committed: 11,
+                source_count: Some(50_000),
+                pg_temp_bytes_delta: Some(1_048_576),
+                batch_size: 32_000,
+                chunk_size: Some(100_000),
+                parallel: Some(4),
+                longest_chunk_ms: Some(1_839),
+                ..Default::default()
+            })
+            .unwrap();
 
         let got = s
+            .metrics()
             .get_metrics(Some(RunScope::new("orders", "pg://a/db")), 1)
             .unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].total_rows, 50_000);
         assert_eq!(got[0].run_id.as_deref(), Some("r1"));
 
-        assert_eq!(s.metric_scalar_i64("r1", "files_committed"), Some(11));
-        assert_eq!(s.metric_scalar_i64("r1", "source_count"), Some(50_000));
         assert_eq!(
-            s.metric_scalar_i64("r1", "pg_temp_bytes_delta"),
+            s.metrics().metric_scalar_i64("r1", "files_committed"),
+            Some(11)
+        );
+        assert_eq!(
+            s.metrics().metric_scalar_i64("r1", "source_count"),
+            Some(50_000)
+        );
+        assert_eq!(
+            s.metrics().metric_scalar_i64("r1", "pg_temp_bytes_delta"),
             Some(1_048_576)
         );
-        assert_eq!(s.metric_scalar_i64("r1", "batch_size"), Some(32_000));
-        assert_eq!(s.metric_scalar_i64("r1", "chunk_size"), Some(100_000));
-        assert_eq!(s.metric_scalar_i64("r1", "parallel"), Some(4));
-        assert_eq!(s.metric_scalar_i64("r1", "longest_chunk_ms"), Some(1_839));
+        assert_eq!(
+            s.metrics().metric_scalar_i64("r1", "batch_size"),
+            Some(32_000)
+        );
+        assert_eq!(
+            s.metrics().metric_scalar_i64("r1", "chunk_size"),
+            Some(100_000)
+        );
+        assert_eq!(s.metrics().metric_scalar_i64("r1", "parallel"), Some(4));
+        assert_eq!(
+            s.metrics().metric_scalar_i64("r1", "longest_chunk_ms"),
+            Some(1_839)
+        );
     }
 
     #[test]
@@ -615,10 +659,12 @@ mod tests {
             ("pg_blks_read".to_string(), 2_048),
             ("pg_temp_files".to_string(), 3),
         ];
-        s.record_harm("run-h", "content_items", &deltas).unwrap();
+        s.metrics()
+            .record_harm("run-h", "content_items", &deltas)
+            .unwrap();
 
         assert_eq!(
-            s.harm_rows_for_test("run-h"),
+            s.metrics().harm_rows_for_test("run-h"),
             vec![
                 ("pg_blks_read".to_string(), 2_048),
                 ("pg_temp_files".to_string(), 3),
@@ -626,53 +672,55 @@ mod tests {
             ]
         );
 
-        s.record_harm("run-empty", "x", &[]).unwrap();
-        assert!(s.harm_rows_for_test("run-empty").is_empty());
+        s.metrics().record_harm("run-empty", "x", &[]).unwrap();
+        assert!(s.metrics().harm_rows_for_test("run-empty").is_empty());
     }
 
     #[test]
     fn query_metrics_all_exports() {
         let s = store();
-        s.record_metric_full(&crate::state::MetricRow {
-            export_name: "orders".to_string(),
-            run_id: "r1".to_string(),
-            duration_ms: 100,
-            total_rows: 1000,
-            peak_rss_mb: None,
-            status: "success".to_string(),
-            error_message: None,
-            tuning_profile: None,
-            format: None,
-            mode: None,
-            files_produced: 1,
-            bytes_written: 500,
-            retries: 0,
-            validated: None,
-            schema_changed: None,
-            ..Default::default()
-        })
-        .unwrap();
-        s.record_metric_full(&crate::state::MetricRow {
-            export_name: "users".to_string(),
-            run_id: "r2".to_string(),
-            duration_ms: 200,
-            total_rows: 2000,
-            peak_rss_mb: None,
-            status: "success".to_string(),
-            error_message: None,
-            tuning_profile: None,
-            format: None,
-            mode: None,
-            files_produced: 1,
-            bytes_written: 800,
-            retries: 0,
-            validated: None,
-            schema_changed: None,
-            ..Default::default()
-        })
-        .unwrap();
+        s.metrics()
+            .record_metric_full(&crate::state::MetricRow {
+                export_name: "orders".to_string(),
+                run_id: "r1".to_string(),
+                duration_ms: 100,
+                total_rows: 1000,
+                peak_rss_mb: None,
+                status: "success".to_string(),
+                error_message: None,
+                tuning_profile: None,
+                format: None,
+                mode: None,
+                files_produced: 1,
+                bytes_written: 500,
+                retries: 0,
+                validated: None,
+                schema_changed: None,
+                ..Default::default()
+            })
+            .unwrap();
+        s.metrics()
+            .record_metric_full(&crate::state::MetricRow {
+                export_name: "users".to_string(),
+                run_id: "r2".to_string(),
+                duration_ms: 200,
+                total_rows: 2000,
+                peak_rss_mb: None,
+                status: "success".to_string(),
+                error_message: None,
+                tuning_profile: None,
+                format: None,
+                mode: None,
+                files_produced: 1,
+                bytes_written: 800,
+                retries: 0,
+                validated: None,
+                schema_changed: None,
+                ..Default::default()
+            })
+            .unwrap();
 
-        let metrics = s.get_metrics(None, 10).unwrap();
+        let metrics = s.metrics().get_metrics(None, 10).unwrap();
         assert_eq!(metrics.len(), 2);
     }
 
@@ -680,27 +728,29 @@ mod tests {
     fn metrics_limit_works() {
         let s = store();
         for i in 0..10 {
-            s.record_metric_full(&crate::state::MetricRow {
-                export_name: "t".to_string(),
-                run_id: format!("r{}", i),
-                duration_ms: i * 100,
-                total_rows: i,
-                peak_rss_mb: None,
-                status: "success".to_string(),
-                error_message: None,
-                tuning_profile: None,
-                format: None,
-                mode: None,
-                files_produced: 0,
-                bytes_written: 0,
-                retries: 0,
-                validated: None,
-                schema_changed: None,
-                ..Default::default()
-            })
-            .unwrap();
+            s.metrics()
+                .record_metric_full(&crate::state::MetricRow {
+                    export_name: "t".to_string(),
+                    run_id: format!("r{}", i),
+                    duration_ms: i * 100,
+                    total_rows: i,
+                    peak_rss_mb: None,
+                    status: "success".to_string(),
+                    error_message: None,
+                    tuning_profile: None,
+                    format: None,
+                    mode: None,
+                    files_produced: 0,
+                    bytes_written: 0,
+                    retries: 0,
+                    validated: None,
+                    schema_changed: None,
+                    ..Default::default()
+                })
+                .unwrap();
         }
         let metrics = s
+            .metrics()
             .get_metrics(Some(RunScope::new("t", "pg://a/db")), 3)
             .unwrap();
         assert_eq!(metrics.len(), 3);

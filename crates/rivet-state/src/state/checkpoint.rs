@@ -29,15 +29,19 @@ pub(super) fn chunk_run_is_of(source: &str, stored: Option<&str>) -> bool {
     )
 }
 
-/// Chunk checkpoint store — reads and writes `chunk_run` and `chunk_task`.
-impl StateStore {
+/// The runs of chunked exports, in `chunk_run`.
+pub struct ChunkRuns<'a> {
+    pub(super) store: &'a StateStore,
+}
+
+impl ChunkRuns<'_> {
     /// Distinct `export_name` values with an `in_progress` chunk run of `source`; one that recorded no source counts.
     pub fn list_export_names_with_in_progress_chunk_runs(
         &self,
         source: &str,
     ) -> Result<Vec<String>> {
         let mut names: Vec<String> = self
-            .query(
+            .store.db.query(
                 "SELECT export_name, source FROM chunk_run WHERE status = 'in_progress' ORDER BY export_name ASC",
                 &[],
                 |r| (r.text(0), r.opt_text(1)),
@@ -52,12 +56,16 @@ impl StateStore {
 
     /// Whether `scope` has a resumable checkpoint: an in-progress chunk run or a held run id of its source, or of none.
     pub fn has_resumable_checkpoint(&self, scope: RunScope<'_>) -> Result<bool> {
-        let mut held = self.query(
+        let mut held = self.store.db.query(
             "SELECT DISTINCT source FROM chunk_run WHERE export_name = ?1 AND status = 'in_progress'",
             &[scope.export.into()],
             |r| r.opt_text(0),
         )?;
-        held.extend(self.sources_with_a_resume_run_id(scope.export)?);
+        held.extend(
+            self.store
+                .progress()
+                .sources_with_a_resume_run_id(scope.export)?,
+        );
         Ok(held
             .iter()
             .any(|stored| crate::state::run_status_store::is_of_scope(scope, stored.as_deref())))
@@ -77,7 +85,7 @@ impl StateStore {
             ),
             None => "source IS NULL AND ?2 = ''",
         };
-        self.query_opt(
+        self.store.db.query_opt(
             &format!(
                 "SELECT run_id, plan_hash FROM chunk_run \
                  WHERE export_name = ?1 AND status = 'in_progress' AND {by} \
@@ -100,7 +108,11 @@ impl StateStore {
         let Some((unowned, _)) = self.in_progress_chunk_run(export_name, None)? else {
             return Ok(None);
         };
-        let ambiguous = self.another_source_of(export_name, source)?.is_some();
+        let ambiguous = self
+            .store
+            .cursors()
+            .another_source_of(export_name, source)?
+            .is_some();
         Ok((!ambiguous).then_some(unowned))
     }
 
@@ -110,7 +122,7 @@ impl StateStore {
         export_name: &str,
         run_id: &str,
     ) -> Result<Option<String>> {
-        self.query_opt(
+        self.store.db.query_opt(
             "SELECT m.run_id FROM export_metrics m JOIN chunk_run c ON c.run_id = ?2 \
              WHERE m.export_name = ?1 AND m.status = 'success' AND c.source IS NULL \
                AND m.run_id <> c.run_id AND m.run_at > c.created_at \
@@ -126,7 +138,7 @@ impl StateStore {
         &self,
         export_name: &str,
     ) -> Result<Option<(String, String)>> {
-        self.query_opt(
+        self.store.db.query_opt(
             "SELECT run_id, plan_hash FROM chunk_run \
              WHERE export_name = ?1 AND status = 'in_progress' ORDER BY created_at DESC LIMIT 1",
             &[export_name.into()],
@@ -154,7 +166,7 @@ impl StateStore {
         max_chunk_attempts: u32,
     ) -> Result<()> {
         let now = chrono::Utc::now().to_rfc3339();
-        self.execute(
+        self.store.db.execute(
             "INSERT INTO chunk_run (run_id, export_name, source, plan_hash, status, max_chunk_attempts, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, 'in_progress', ?5, ?6, ?6)",
             &[
@@ -178,7 +190,7 @@ impl StateStore {
         max_chunk_attempts: u32,
         ranges: &[(i64, i64)],
     ) -> Result<()> {
-        self.transaction(|| {
+        self.store.db.transaction(|| {
             self.insert_chunk_run(
                 run_id,
                 &key.export_name,
@@ -186,8 +198,10 @@ impl StateStore {
                 plan_hash,
                 max_chunk_attempts,
             )?;
-            self.insert_chunk_tasks(run_id, ranges)?;
-            self.set_resume_run_id(key, run_id)
+            self.store
+                .chunk_tasks()
+                .insert_chunk_tasks(run_id, ranges)?;
+            self.store.cursors().set_resume_run_id(key, run_id)
         })
     }
 
@@ -197,12 +211,12 @@ impl StateStore {
         key: &crate::state::ProgressKey,
         run_id: &str,
     ) -> Result<()> {
-        self.transaction(|| {
-            self.execute(
+        self.store.db.transaction(|| {
+            self.store.db.execute(
                 "UPDATE chunk_run SET source = ?1 WHERE run_id = ?2 AND source IS NULL",
                 &[key.source.as_str().into(), run_id.into()],
             )?;
-            self.set_resume_run_id(key, run_id)
+            self.store.cursors().set_resume_run_id(key, run_id)
         })
     }
 
@@ -217,6 +231,138 @@ impl StateStore {
             .map(|(run_id, plan_hash, ..)| (run_id, plan_hash)))
     }
 
+    /// The count of `run_id`'s tasks not completed and all its tasks, read behind any writer removing the run's rows.
+    pub fn settle_chunk_run(
+        &self,
+        run_id: &str,
+        planned: usize,
+    ) -> Result<(i64, Vec<ChunkTaskInfo>)> {
+        let lock = match &self.store.db.conn {
+            StateConn::Sqlite(_) => "",
+            StateConn::Postgres(_) => seeded!(
+                "chunk-run-end-check-blind-to-removed-rows",
+                "",
+                seeded!("checkpoint-gone-at-completion", "", " FOR UPDATE")
+            ),
+        };
+        let tasks = self.store.chunk_tasks().chunk_tasks_of(run_id, lock)?;
+        let run = self.store.db.query_opt(
+            &format!("SELECT status FROM chunk_run WHERE run_id = ?1{lock}"),
+            &[run_id.into()],
+            |r| r.text(0),
+        )?;
+        if (run.is_none() || tasks.len() != planned)
+            && seeded!(
+                "chunk-run-end-check-blind-to-removed-rows",
+                false,
+                seeded!("checkpoint-gone-at-completion", false, true)
+            )
+        {
+            self.store.db.execute(
+                "UPDATE export_state SET resume_run_id = NULL, resume_owner = NULL \
+                 WHERE resume_run_id = ?1",
+                &[run_id.into()],
+            )?;
+            crate::rivet_bail!(
+                crate::error::codes::STATE_CHUNK_CHECKPOINT_GONE,
+                "chunk checkpoint run '{run_id}' lost its checkpoint rows while it ran (its \
+                 `chunk_run` row or planned chunk tasks are gone), so the parts it wrote are in no \
+                 manifest. Run the export again: it starts a new chunk run."
+            );
+        }
+        let pending = tasks.iter().filter(|t| t.status != "completed").count();
+        Ok((i64::try_from(pending).unwrap_or(i64::MAX), tasks))
+    }
+
+    /// Mark the chunk run completed; refuses when its row is gone (the checkpoint was removed under the run).
+    pub fn finalize_chunk_run_completed(&self, run_id: &str) -> Result<()> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let updated = self.store.db.transaction(|| {
+            self.store.db.execute(
+                "UPDATE export_state SET resume_run_id = NULL, resume_owner = NULL \
+                 WHERE resume_run_id = ?1",
+                &[run_id.into()],
+            )?;
+            self.store.db.execute(
+                "UPDATE chunk_run SET status = 'completed', updated_at = ?1 WHERE run_id = ?2",
+                &[now.as_str().into(), run_id.into()],
+            )
+        })?;
+        if updated == 0 && seeded!("checkpoint-gone-at-completion", false, true) {
+            crate::rivet_bail!(
+                crate::error::codes::STATE_CHUNK_CHECKPOINT_GONE,
+                "chunk checkpoint run '{run_id}' has no `chunk_run` row left to complete: its \
+                 checkpoint rows were removed while it ran, so the parts it wrote are in no \
+                 manifest. Run the export again: it starts a new chunk run."
+            );
+        }
+        Ok(())
+    }
+
+    /// Remove the chunk runs and tasks of `export_name` that belong to `source` (one that recorded no source belongs to every source) and the chunked resume anchor of `source`, a respelling of it re-keyed onto it first (abandon resume).
+    pub fn reset_chunk_checkpoint(&self, export_name: &str, source: &str) -> Result<usize> {
+        seeded!(
+            "reset-chunks-respelled-source-kept",
+            (),
+            self.store
+                .progress()
+                .adopt_respelled_source(export_name, source)?
+        );
+        let run_ids: Vec<String> = self
+            .store
+            .db
+            .query(
+                "SELECT run_id, source FROM chunk_run WHERE export_name = ?1",
+                &[export_name.into()],
+                |r| (r.text(0), r.opt_text(1)),
+            )?
+            .into_iter()
+            .filter(|(_, stored)| chunk_run_is_of(source, stored.as_deref()))
+            .map(|(run_id, _)| run_id)
+            .collect();
+        self.store.db.transaction(|| {
+            let mut removed = 0;
+            for rid in &run_ids {
+                self.store.db.execute(
+                    "DELETE FROM chunk_task WHERE run_id = ?1",
+                    &[rid.as_str().into()],
+                )?;
+                removed += self.store.db.execute(
+                    "DELETE FROM chunk_run WHERE run_id = ?1",
+                    &[rid.as_str().into()],
+                )?;
+                self.store.progress().forget_run_shape(rid)?;
+            }
+            self.store.db.execute(
+                "UPDATE export_state SET resume_run_id = NULL, resume_owner = NULL \
+                 WHERE export_name = ?1 AND prefix IN (?2, '') AND resume_owner = 'chunked'",
+                &[export_name.into(), source.into()],
+            )?;
+            Ok(removed)
+        })
+    }
+
+    /// Latest chunk_run row of `scope` (any status; a run that recorded no source counts), for `rivet state chunks` and the prefix verdict.
+    pub fn get_latest_chunk_run(
+        &self,
+        scope: RunScope<'_>,
+    ) -> Result<Option<(String, String, String, String)>> {
+        self.store.db.query_opt(
+            "SELECT run_id, plan_hash, status, updated_at FROM chunk_run
+             WHERE export_name = ?1 AND (source = ?2 OR source IS NULL)
+             ORDER BY updated_at DESC LIMIT 1",
+            &[scope.export.into(), scope.source.into()],
+            |r| (r.text(0), r.text(1), r.text(2), r.text(3)),
+        )
+    }
+}
+
+/// The chunks of a chunked run, in `chunk_task`.
+pub struct ChunkTasks<'a> {
+    pub(super) store: &'a StateStore,
+}
+
+impl ChunkTasks<'_> {
     /// Insert `pending` tasks for `ranges`, numbered from 0, all or none.
     pub fn insert_chunk_tasks(&self, run_id: &str, ranges: &[(i64, i64)]) -> Result<()> {
         self.insert_chunk_tasks_from(run_id, 0, ranges)
@@ -229,11 +375,13 @@ impl StateStore {
         replace: bool,
         ranges: &[(i64, i64)],
     ) -> Result<()> {
-        self.transaction(|| {
+        self.store.db.transaction(|| {
             if replace {
-                self.execute("DELETE FROM chunk_task WHERE run_id = ?1", &[run_id.into()])?;
+                self.store
+                    .db
+                    .execute("DELETE FROM chunk_task WHERE run_id = ?1", &[run_id.into()])?;
             }
-            let next = self.query_opt(
+            let next = self.store.db.query_opt(
                 "SELECT COALESCE(MAX(chunk_index), -1) + 1 FROM chunk_task WHERE run_id = ?1",
                 &[run_id.into()],
                 |r| r.i64(0),
@@ -250,9 +398,9 @@ impl StateStore {
         ranges: &[(i64, i64)],
     ) -> Result<()> {
         let now = chrono::Utc::now().to_rfc3339();
-        self.transaction(|| {
+        self.store.db.transaction(|| {
             for (i, (start, end)) in ranges.iter().enumerate() {
-                self.execute(
+                self.store.db.execute(
                     "INSERT INTO chunk_task (run_id, chunk_index, start_key, end_key, status, attempts, updated_at)
                      VALUES (?1, ?2, ?3, ?4, 'pending', 0, ?5)",
                     &[
@@ -271,7 +419,7 @@ impl StateStore {
     /// Mark tasks left `running` after a crash as `pending` so they can be retried.
     pub fn reset_stale_running_chunk_tasks(&self, run_id: &str) -> Result<usize> {
         let now = chrono::Utc::now().to_rfc3339();
-        self.execute(
+        self.store.db.execute(
             "UPDATE chunk_task SET status = 'pending', updated_at = ?1
              WHERE run_id = ?2 AND status = 'running'",
             &[now.into(), run_id.into()],
@@ -281,7 +429,7 @@ impl StateStore {
     /// Un-pin chunks a prior run gave up on so an explicit `--resume` retries them.
     pub fn reset_failed_chunk_tasks_for_resume(&self, run_id: &str) -> Result<usize> {
         let now = chrono::Utc::now().to_rfc3339();
-        self.execute(
+        self.store.db.execute(
             "UPDATE chunk_task SET status = 'pending', attempts = 0, updated_at = ?1
              WHERE run_id = ?2 AND status = 'failed'",
             &[now.into(), run_id.into()],
@@ -329,12 +477,12 @@ impl StateStore {
     /// Atomically claim the next pending or retryable failed chunk on this store's connection.
     pub fn claim_next_chunk_task(&self, run_id: &str) -> Result<Option<(i64, String, String)>> {
         let now = chrono::Utc::now().to_rfc3339();
-        match &self.conn {
+        match &self.store.db.conn {
             StateConn::Sqlite(conn) => {
                 let _turn = seeded!(
                     "sqlite-chunk-claim-takes-no-turn",
                     None,
-                    Some(self.write_turn())
+                    Some(self.store.db.write_turn())
                 );
                 let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
                     .or_code(&codes::STATE_BACKEND_FAILED)?;
@@ -378,7 +526,7 @@ impl StateStore {
         file_name: Option<&str>,
     ) -> Result<()> {
         let now = chrono::Utc::now().to_rfc3339();
-        self.execute(
+        self.store.db.execute(
             "UPDATE chunk_task
              SET status = 'completed', rows_written = ?1, file_name = ?2, last_error = NULL, updated_at = ?3
              WHERE run_id = ?4 AND chunk_index = ?5",
@@ -410,7 +558,7 @@ impl StateStore {
                     attempts = (SELECT max_chunk_attempts FROM chunk_run WHERE run_id = ?3)
              WHERE run_id = ?3 AND chunk_index = ?4"
         };
-        self.execute(
+        self.store.db.execute(
             sql,
             &[err.into(), now.into(), run_id.into(), chunk_index.into()],
         )?;
@@ -419,6 +567,8 @@ impl StateStore {
 
     pub fn count_chunk_tasks_total(&self, run_id: &str) -> Result<usize> {
         let n = self
+            .store
+            .db
             .query_opt(
                 "SELECT COUNT(*) FROM chunk_task WHERE run_id = ?1",
                 &[run_id.into()],
@@ -430,80 +580,14 @@ impl StateStore {
 
     pub fn count_chunk_tasks_not_completed(&self, run_id: &str) -> Result<i64> {
         Ok(self
+            .store
+            .db
             .query_opt(
                 "SELECT COUNT(*) FROM chunk_task WHERE run_id = ?1 AND status != 'completed'",
                 &[run_id.into()],
                 |r| r.i64(0),
             )?
             .unwrap_or(0))
-    }
-
-    /// The count of `run_id`'s tasks not completed and all its tasks, read behind any writer removing the run's rows.
-    pub fn settle_chunk_run(
-        &self,
-        run_id: &str,
-        planned: usize,
-    ) -> Result<(i64, Vec<ChunkTaskInfo>)> {
-        let lock = match &self.conn {
-            StateConn::Sqlite(_) => "",
-            StateConn::Postgres(_) => seeded!(
-                "chunk-run-end-check-blind-to-removed-rows",
-                "",
-                seeded!("checkpoint-gone-at-completion", "", " FOR UPDATE")
-            ),
-        };
-        let tasks = self.chunk_tasks_of(run_id, lock)?;
-        let run = self.query_opt(
-            &format!("SELECT status FROM chunk_run WHERE run_id = ?1{lock}"),
-            &[run_id.into()],
-            |r| r.text(0),
-        )?;
-        if (run.is_none() || tasks.len() != planned)
-            && seeded!(
-                "chunk-run-end-check-blind-to-removed-rows",
-                false,
-                seeded!("checkpoint-gone-at-completion", false, true)
-            )
-        {
-            self.execute(
-                "UPDATE export_state SET resume_run_id = NULL, resume_owner = NULL \
-                 WHERE resume_run_id = ?1",
-                &[run_id.into()],
-            )?;
-            crate::rivet_bail!(
-                crate::error::codes::STATE_CHUNK_CHECKPOINT_GONE,
-                "chunk checkpoint run '{run_id}' lost its checkpoint rows while it ran (its \
-                 `chunk_run` row or planned chunk tasks are gone), so the parts it wrote are in no \
-                 manifest. Run the export again: it starts a new chunk run."
-            );
-        }
-        let pending = tasks.iter().filter(|t| t.status != "completed").count();
-        Ok((to_i64(pending), tasks))
-    }
-
-    /// Mark the chunk run completed; refuses when its row is gone (the checkpoint was removed under the run).
-    pub fn finalize_chunk_run_completed(&self, run_id: &str) -> Result<()> {
-        let now = chrono::Utc::now().to_rfc3339();
-        let updated = self.transaction(|| {
-            self.execute(
-                "UPDATE export_state SET resume_run_id = NULL, resume_owner = NULL \
-                 WHERE resume_run_id = ?1",
-                &[run_id.into()],
-            )?;
-            self.execute(
-                "UPDATE chunk_run SET status = 'completed', updated_at = ?1 WHERE run_id = ?2",
-                &[now.as_str().into(), run_id.into()],
-            )
-        })?;
-        if updated == 0 && seeded!("checkpoint-gone-at-completion", false, true) {
-            crate::rivet_bail!(
-                crate::error::codes::STATE_CHUNK_CHECKPOINT_GONE,
-                "chunk checkpoint run '{run_id}' has no `chunk_run` row left to complete: its \
-                 checkpoint rows were removed while it ran, so the parts it wrote are in no \
-                 manifest. Run the export again: it starts a new chunk run."
-            );
-        }
-        Ok(())
     }
 
     /// Reset a single completed chunk task back to `pending` so the next `--resume` run re-exports it.
@@ -514,7 +598,7 @@ impl StateStore {
         reason: &str,
     ) -> Result<usize> {
         let now = chrono::Utc::now().to_rfc3339();
-        self.execute(
+        self.store.db.execute(
             "UPDATE chunk_task
              SET status = 'pending',
                  attempts = 0,
@@ -529,66 +613,13 @@ impl StateStore {
         )
     }
 
-    /// Remove the chunk runs and tasks of `export_name` that belong to `source` (one that recorded no source belongs to every source) and the chunked resume anchor of `source`, a respelling of it re-keyed onto it first (abandon resume).
-    pub fn reset_chunk_checkpoint(&self, export_name: &str, source: &str) -> Result<usize> {
-        seeded!(
-            "reset-chunks-respelled-source-kept",
-            (),
-            self.adopt_respelled_source(export_name, source)?
-        );
-        let run_ids: Vec<String> = self
-            .query(
-                "SELECT run_id, source FROM chunk_run WHERE export_name = ?1",
-                &[export_name.into()],
-                |r| (r.text(0), r.opt_text(1)),
-            )?
-            .into_iter()
-            .filter(|(_, stored)| chunk_run_is_of(source, stored.as_deref()))
-            .map(|(run_id, _)| run_id)
-            .collect();
-        self.transaction(|| {
-            let mut removed = 0;
-            for rid in &run_ids {
-                self.execute(
-                    "DELETE FROM chunk_task WHERE run_id = ?1",
-                    &[rid.as_str().into()],
-                )?;
-                removed += self.execute(
-                    "DELETE FROM chunk_run WHERE run_id = ?1",
-                    &[rid.as_str().into()],
-                )?;
-                self.forget_run_shape(rid)?;
-            }
-            self.execute(
-                "UPDATE export_state SET resume_run_id = NULL, resume_owner = NULL \
-                 WHERE export_name = ?1 AND prefix IN (?2, '') AND resume_owner = 'chunked'",
-                &[export_name.into(), source.into()],
-            )?;
-            Ok(removed)
-        })
-    }
-
-    /// Latest chunk_run row of `scope` (any status; a run that recorded no source counts), for `rivet state chunks` and the prefix verdict.
-    pub fn get_latest_chunk_run(
-        &self,
-        scope: RunScope<'_>,
-    ) -> Result<Option<(String, String, String, String)>> {
-        self.query_opt(
-            "SELECT run_id, plan_hash, status, updated_at FROM chunk_run
-             WHERE export_name = ?1 AND (source = ?2 OR source IS NULL)
-             ORDER BY updated_at DESC LIMIT 1",
-            &[scope.export.into(), scope.source.into()],
-            |r| (r.text(0), r.text(1), r.text(2), r.text(3)),
-        )
-    }
-
     pub fn list_chunk_tasks_for_run(&self, run_id: &str) -> Result<Vec<ChunkTaskInfo>> {
         self.chunk_tasks_of(run_id, "")
     }
 
     /// The tasks of `run_id` in chunk order, `lock` appended to the SELECT.
     fn chunk_tasks_of(&self, run_id: &str, lock: &str) -> Result<Vec<ChunkTaskInfo>> {
-        self.query(
+        self.store.db.query(
             &format!(
                 "SELECT chunk_index, start_key, end_key, status, attempts, last_error, rows_written, file_name
                  FROM chunk_task WHERE run_id = ?1 ORDER BY chunk_index ASC{lock}"
@@ -628,13 +659,16 @@ mod tests {
         let s = StateStore::open_in_memory().expect("open");
         let a = RunScope::new("orders", "pg://a/db");
         let b = RunScope::new("orders", "pg://b/db");
-        s.insert_chunk_run("a1", "orders", Some(a.source), "ph-a", 3)
+        s.chunk_runs()
+            .insert_chunk_run("a1", "orders", Some(a.source), "ph-a", 3)
             .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(5));
-        s.insert_chunk_run("b1", "orders", Some(b.source), "ph-b", 3)
+        s.chunk_runs()
+            .insert_chunk_run("b1", "orders", Some(b.source), "ph-b", 3)
             .unwrap();
         let run_of = |scope| {
-            s.get_latest_chunk_run(scope)
+            s.chunk_runs()
+                .get_latest_chunk_run(scope)
                 .unwrap()
                 .map(|(run, plan, status, _)| (run, plan, status))
         };
@@ -648,7 +682,8 @@ mod tests {
         );
         assert_eq!(run_of(RunScope::new("users", a.source)), None);
         std::thread::sleep(std::time::Duration::from_millis(5));
-        s.insert_chunk_run("old", "orders", None, "ph-old", 3)
+        s.chunk_runs()
+            .insert_chunk_run("old", "orders", None, "ph-old", 3)
             .unwrap();
         for scope in [a, b] {
             assert_eq!(run_of(scope).map(|r| r.0), Some("old".into()));
@@ -659,13 +694,30 @@ mod tests {
     #[test]
     fn completing_a_chunk_run_whose_row_is_gone_is_refused() {
         let (_dir, s) = store_on_disk();
-        s.create_chunk_run("run_1", "orders", "h", 1).unwrap();
-        s.finalize_chunk_run_completed("run_1").unwrap();
-        assert!(s.find_in_progress_chunk_run("orders").unwrap().is_none());
+        s.chunk_runs()
+            .create_chunk_run("run_1", "orders", "h", 1)
+            .unwrap();
+        s.chunk_runs()
+            .finalize_chunk_run_completed("run_1")
+            .unwrap();
+        assert!(
+            s.chunk_runs()
+                .find_in_progress_chunk_run("orders")
+                .unwrap()
+                .is_none()
+        );
 
-        s.create_chunk_run("run_2", "orders", "h", 1).unwrap();
-        assert_eq!(s.reset_chunk_checkpoint("orders", "pg/a").unwrap(), 2);
+        s.chunk_runs()
+            .create_chunk_run("run_2", "orders", "h", 1)
+            .unwrap();
+        assert_eq!(
+            s.chunk_runs()
+                .reset_chunk_checkpoint("orders", "pg/a")
+                .unwrap(),
+            2
+        );
         let err = s
+            .chunk_runs()
             .finalize_chunk_run_completed("run_2")
             .expect_err("the row was removed under the run");
         assert_eq!(
@@ -684,16 +736,23 @@ mod tests {
     #[test]
     fn settling_a_chunk_run_whose_rows_are_gone_is_refused_and_a_whole_one_is_counted() {
         let (_dir, s) = store_on_disk();
-        s.create_chunk_run("run_1", "orders", "h", 1).unwrap();
-        s.insert_chunk_tasks("run_1", &[(0, 9), (10, 19), (20, 29)])
+        s.chunk_runs()
+            .create_chunk_run("run_1", "orders", "h", 1)
             .unwrap();
-        s.claim_next_chunk_task("run_1").unwrap();
-        s.complete_chunk_task("run_1", 0, 3, Some("f.parquet"))
+        s.chunk_tasks()
+            .insert_chunk_tasks("run_1", &[(0, 9), (10, 19), (20, 29)])
             .unwrap();
-        let (pending, tasks) = s.settle_chunk_run("run_1", 3).unwrap();
+        s.chunk_tasks().claim_next_chunk_task("run_1").unwrap();
+        s.chunk_tasks()
+            .complete_chunk_task("run_1", 0, 3, Some("f.parquet"))
+            .unwrap();
+        let (pending, tasks) = s.chunk_runs().settle_chunk_run("run_1", 3).unwrap();
         assert_eq!((pending, tasks.len()), (2, 3));
         for (planned, what) in [(4, "a task short"), (2, "a task over")] {
-            let err = s.settle_chunk_run("run_1", planned).expect_err(what);
+            let err = s
+                .chunk_runs()
+                .settle_chunk_run("run_1", planned)
+                .expect_err(what);
             assert_eq!(
                 crate::error::error_code(&err),
                 Some("RIVET_STATE_CHUNK_CHECKPOINT_GONE"),
@@ -714,13 +773,14 @@ mod tests {
             resumable: true,
             shape: Default::default(),
         };
-        s.set_resume_run_id(&key, "run_1").unwrap();
-        s.execute("DELETE FROM chunk_run WHERE run_id = ?1", &["run_1".into()])
+        s.cursors().set_resume_run_id(&key, "run_1").unwrap();
+        s.db.execute("DELETE FROM chunk_run WHERE run_id = ?1", &["run_1".into()])
             .unwrap();
         let err = s
+            .chunk_runs()
             .settle_chunk_run("run_1", 3)
             .expect_err("no chunk_run row");
-        assert_eq!(s.get_resume_run_id("orders", "p").unwrap(), None);
+        assert_eq!(s.cursors().get_resume_run_id("orders", "p").unwrap(), None);
         assert_eq!(
             err.to_string(),
             "chunk checkpoint run 'run_1' lost its checkpoint rows while it ran (its \
@@ -732,65 +792,131 @@ mod tests {
     #[test]
     fn two_in_progress_runs_for_one_export_are_rejected_by_the_partial_unique_index() {
         let (_dir, s) = store_on_disk();
-        s.create_chunk_run("run_1", "orders", "h", 1).unwrap();
+        s.chunk_runs()
+            .create_chunk_run("run_1", "orders", "h", 1)
+            .unwrap();
         assert!(
-            s.create_chunk_run("run_2", "orders", "h", 1).is_err(),
+            s.chunk_runs()
+                .create_chunk_run("run_2", "orders", "h", 1)
+                .is_err(),
             "a second in_progress run for the same export must be rejected"
         );
-        assert!(s.create_chunk_run("run_3", "widgets", "h", 1).is_ok());
-        s.finalize_chunk_run_completed("run_1").unwrap();
-        assert!(s.create_chunk_run("run_4", "orders", "h", 1).is_ok());
+        assert!(
+            s.chunk_runs()
+                .create_chunk_run("run_3", "widgets", "h", 1)
+                .is_ok()
+        );
+        s.chunk_runs()
+            .finalize_chunk_run_completed("run_1")
+            .unwrap();
+        assert!(
+            s.chunk_runs()
+                .create_chunk_run("run_4", "orders", "h", 1)
+                .is_ok()
+        );
     }
 
     /// A claim runs on the store's own connection: an in-memory store claims its own chunks.
     #[test]
     fn claim_runs_on_the_stores_own_connection() {
         let s = StateStore::open_in_memory().unwrap();
-        s.create_chunk_run("run_m", "orders", "h", 1).unwrap();
-        s.insert_chunk_tasks("run_m", &[(1, 5)]).unwrap();
-        assert_eq!(s.claim_next_chunk_task("run_m").unwrap().unwrap().0, 0);
-        assert!(s.claim_next_chunk_task("run_m").unwrap().is_none());
+        s.chunk_runs()
+            .create_chunk_run("run_m", "orders", "h", 1)
+            .unwrap();
+        s.chunk_tasks()
+            .insert_chunk_tasks("run_m", &[(1, 5)])
+            .unwrap();
+        assert_eq!(
+            s.chunk_tasks()
+                .claim_next_chunk_task("run_m")
+                .unwrap()
+                .unwrap()
+                .0,
+            0
+        );
+        assert!(
+            s.chunk_tasks()
+                .claim_next_chunk_task("run_m")
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// Two worker-held stores on one database interleave claims without handing out a chunk twice.
     #[test]
     fn claim_next_chunk_task_on_two_held_stores_claims_distinct_chunks() {
         let (_dir, s) = store_on_disk();
-        s.create_chunk_run("run_w", "orders", "h", 1).unwrap();
-        s.insert_chunk_tasks("run_w", &[(1, 5), (6, 10), (11, 15)])
+        s.chunk_runs()
+            .create_chunk_run("run_w", "orders", "h", 1)
+            .unwrap();
+        s.chunk_tasks()
+            .insert_chunk_tasks("run_w", &[(1, 5), (6, 10), (11, 15)])
             .unwrap();
         let a = StateStore::open_at_ref(s.state_ref()).unwrap();
         let b = StateStore::open_at_ref(s.state_ref()).unwrap();
         let mut got = vec![
-            a.claim_next_chunk_task("run_w").unwrap().unwrap().0,
-            b.claim_next_chunk_task("run_w").unwrap().unwrap().0,
-            a.claim_next_chunk_task("run_w").unwrap().unwrap().0,
+            a.chunk_tasks()
+                .claim_next_chunk_task("run_w")
+                .unwrap()
+                .unwrap()
+                .0,
+            b.chunk_tasks()
+                .claim_next_chunk_task("run_w")
+                .unwrap()
+                .unwrap()
+                .0,
+            a.chunk_tasks()
+                .claim_next_chunk_task("run_w")
+                .unwrap()
+                .unwrap()
+                .0,
         ];
         got.sort();
         assert_eq!(got, vec![0, 1, 2]);
-        assert!(b.claim_next_chunk_task("run_w").unwrap().is_none());
-        assert!(a.claim_next_chunk_task("run_w").unwrap().is_none());
+        assert!(
+            b.chunk_tasks()
+                .claim_next_chunk_task("run_w")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            a.chunk_tasks()
+                .claim_next_chunk_task("run_w")
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// A chunk that failed for a DETERMINISTIC reason must not be re-claimed.
     #[test]
     fn a_permanently_failed_chunk_is_not_reclaimed() {
         let (_dir, s) = store_on_disk();
-        s.create_chunk_run("run_p", "orders", "h", 4).unwrap();
-        s.insert_chunk_tasks("run_p", &[(1, 5)]).unwrap();
-        s.claim_next_chunk_task("run_p").unwrap().expect("claim");
+        s.chunk_runs()
+            .create_chunk_run("run_p", "orders", "h", 4)
+            .unwrap();
+        s.chunk_tasks()
+            .insert_chunk_tasks("run_p", &[(1, 5)])
+            .unwrap();
+        s.chunk_tasks()
+            .claim_next_chunk_task("run_p")
+            .unwrap()
+            .expect("claim");
 
-        s.fail_chunk_task(
-            "run_p",
-            0,
-            "mysql: statement timeout after 300s (max_execution_time from \
+        s.chunk_tasks()
+            .fail_chunk_task(
+                "run_p",
+                0,
+                "mysql: statement timeout after 300s (max_execution_time from \
              tuning.statement_timeout_s) — this query exceeded its time budget (ERROR 3024)",
-            false,
-        )
-        .unwrap();
+                false,
+            )
+            .unwrap();
 
         assert!(
-            s.claim_next_chunk_task("run_p").unwrap().is_none(),
+            s.chunk_tasks()
+                .claim_next_chunk_task("run_p")
+                .unwrap()
+                .is_none(),
             "a chunk that failed on a deterministic error was re-claimed; the next attempt runs \
              the identical query against the identical data and cannot succeed. Retrying it to \
              the attempt cap spends the source's time budget N times over."
@@ -801,20 +927,35 @@ mod tests {
     #[test]
     fn resume_un_pins_a_permanently_failed_chunk() {
         let (_dir, s) = store_on_disk();
-        s.create_chunk_run("run_r", "orders", "h", 4).unwrap();
-        s.insert_chunk_tasks("run_r", &[(1, 5)]).unwrap();
-        s.claim_next_chunk_task("run_r").unwrap().expect("claim");
-        s.fail_chunk_task("run_r", 0, "deterministic boom (ERROR 3024)", false)
+        s.chunk_runs()
+            .create_chunk_run("run_r", "orders", "h", 4)
+            .unwrap();
+        s.chunk_tasks()
+            .insert_chunk_tasks("run_r", &[(1, 5)])
+            .unwrap();
+        s.chunk_tasks()
+            .claim_next_chunk_task("run_r")
+            .unwrap()
+            .expect("claim");
+        s.chunk_tasks()
+            .fail_chunk_task("run_r", 0, "deterministic boom (ERROR 3024)", false)
             .unwrap();
         assert!(
-            s.claim_next_chunk_task("run_r").unwrap().is_none(),
+            s.chunk_tasks()
+                .claim_next_chunk_task("run_r")
+                .unwrap()
+                .is_none(),
             "precondition: a permanently-failed chunk is not re-claimable while pinned"
         );
 
-        let n = s.reset_failed_chunk_tasks_for_resume("run_r").unwrap();
+        let n = s
+            .chunk_tasks()
+            .reset_failed_chunk_tasks_for_resume("run_r")
+            .unwrap();
         assert_eq!(n, 1, "exactly the one failed chunk is re-queued");
 
         let claimed = s
+            .chunk_tasks()
             .claim_next_chunk_task("run_r")
             .unwrap()
             .expect("the un-pinned chunk must be re-claimable after resume");
@@ -826,23 +967,46 @@ mod tests {
     #[test]
     fn resume_reset_leaves_completed_chunks_alone() {
         let (_dir, s) = store_on_disk();
-        s.create_chunk_run("run_c", "orders", "h", 4).unwrap();
-        s.insert_chunk_tasks("run_c", &[(1, 5), (6, 10)]).unwrap();
-        s.claim_next_chunk_task("run_c").unwrap().unwrap();
-        s.complete_chunk_task("run_c", 0, 3, Some("part0.csv"))
+        s.chunk_runs()
+            .create_chunk_run("run_c", "orders", "h", 4)
             .unwrap();
-        s.claim_next_chunk_task("run_c").unwrap().unwrap();
-        s.fail_chunk_task("run_c", 1, "boom", false).unwrap();
+        s.chunk_tasks()
+            .insert_chunk_tasks("run_c", &[(1, 5), (6, 10)])
+            .unwrap();
+        s.chunk_tasks()
+            .claim_next_chunk_task("run_c")
+            .unwrap()
+            .unwrap();
+        s.chunk_tasks()
+            .complete_chunk_task("run_c", 0, 3, Some("part0.csv"))
+            .unwrap();
+        s.chunk_tasks()
+            .claim_next_chunk_task("run_c")
+            .unwrap()
+            .unwrap();
+        s.chunk_tasks()
+            .fail_chunk_task("run_c", 1, "boom", false)
+            .unwrap();
 
-        let n = s.reset_failed_chunk_tasks_for_resume("run_c").unwrap();
+        let n = s
+            .chunk_tasks()
+            .reset_failed_chunk_tasks_for_resume("run_c")
+            .unwrap();
         assert_eq!(
             n, 1,
             "only the failed chunk is re-queued, not the completed one"
         );
-        let claimed = s.claim_next_chunk_task("run_c").unwrap().expect("claim");
+        let claimed = s
+            .chunk_tasks()
+            .claim_next_chunk_task("run_c")
+            .unwrap()
+            .expect("claim");
         assert_eq!(claimed.0, 1, "the completed chunk 0 must not be re-queued");
         assert!(
-            s.claim_next_chunk_task("run_c").unwrap().is_none(),
+            s.chunk_tasks()
+                .claim_next_chunk_task("run_c")
+                .unwrap()
+                .is_none(),
             "chunk 0 stays completed — nothing else to claim"
         );
     }
@@ -851,13 +1015,24 @@ mod tests {
     #[test]
     fn a_transiently_failed_chunk_is_still_reclaimed() {
         let (_dir, s) = store_on_disk();
-        s.create_chunk_run("run_t", "orders", "h", 4).unwrap();
-        s.insert_chunk_tasks("run_t", &[(1, 5)]).unwrap();
-        s.claim_next_chunk_task("run_t").unwrap().expect("claim");
-        s.fail_chunk_task("run_t", 0, "connection reset by peer", true)
+        s.chunk_runs()
+            .create_chunk_run("run_t", "orders", "h", 4)
+            .unwrap();
+        s.chunk_tasks()
+            .insert_chunk_tasks("run_t", &[(1, 5)])
+            .unwrap();
+        s.chunk_tasks()
+            .claim_next_chunk_task("run_t")
+            .unwrap()
+            .expect("claim");
+        s.chunk_tasks()
+            .fail_chunk_task("run_t", 0, "connection reset by peer", true)
             .unwrap();
         assert!(
-            s.claim_next_chunk_task("run_t").unwrap().is_some(),
+            s.chunk_tasks()
+                .claim_next_chunk_task("run_t")
+                .unwrap()
+                .is_some(),
             "a transient failure must still be retried"
         );
     }
@@ -865,15 +1040,24 @@ mod tests {
     #[test]
     fn replanned_tasks_follow_the_stored_ones_or_replace_them() {
         let (_dir, s) = store_on_disk();
-        s.create_chunk_run("run_a", "orders", "deadbeef", 2)
+        s.chunk_runs()
+            .create_chunk_run("run_a", "orders", "deadbeef", 2)
             .unwrap();
-        s.create_chunk_run("run_b", "other", "deadbeef", 2).unwrap();
-        s.insert_chunk_tasks("run_a", &[(1, 5), (6, 10)]).unwrap();
-        s.insert_chunk_tasks("run_b", &[(1, 5)]).unwrap();
-        s.complete_chunk_task("run_a", 0, 3, Some("part0.csv"))
+        s.chunk_runs()
+            .create_chunk_run("run_b", "other", "deadbeef", 2)
+            .unwrap();
+        s.chunk_tasks()
+            .insert_chunk_tasks("run_a", &[(1, 5), (6, 10)])
+            .unwrap();
+        s.chunk_tasks()
+            .insert_chunk_tasks("run_b", &[(1, 5)])
+            .unwrap();
+        s.chunk_tasks()
+            .complete_chunk_task("run_a", 0, 3, Some("part0.csv"))
             .unwrap();
         let plan = |run: &str| -> Vec<(i64, String, String, String)> {
-            s.list_chunk_tasks_for_run(run)
+            s.chunk_tasks()
+                .list_chunk_tasks_for_run(run)
                 .unwrap()
                 .into_iter()
                 .map(|t| (t.chunk_index, t.start_key, t.end_key, t.status))
@@ -881,7 +1065,8 @@ mod tests {
         };
         let task =
             |i: i64, lo: &str, hi: &str, status: &str| (i, lo.into(), hi.into(), status.into());
-        s.replan_chunk_tasks("run_a", false, &[(11, 15), (16, 17)])
+        s.chunk_tasks()
+            .replan_chunk_tasks("run_a", false, &[(11, 15), (16, 17)])
             .unwrap();
         assert_eq!(
             plan("run_a"),
@@ -892,7 +1077,9 @@ mod tests {
                 task(3, "16", "17", "pending"),
             ]
         );
-        s.replan_chunk_tasks("run_a", true, &[(1, 20)]).unwrap();
+        s.chunk_tasks()
+            .replan_chunk_tasks("run_a", true, &[(1, 20)])
+            .unwrap();
         assert_eq!(plan("run_a"), [task(0, "1", "20", "pending")]);
         assert_eq!(plan("run_b"), [task(0, "1", "5", "pending")], "another run");
     }
@@ -901,11 +1088,18 @@ mod tests {
     #[test]
     fn a_replan_beside_another_writer_of_the_state_waits_for_it() {
         let (dir, s) = store_on_disk();
-        s.create_chunk_run("run_a", "orders", "deadbeef", 2)
+        s.chunk_runs()
+            .create_chunk_run("run_a", "orders", "deadbeef", 2)
             .unwrap();
-        s.create_chunk_run("run_b", "other", "deadbeef", 2).unwrap();
-        s.insert_chunk_tasks("run_a", &[(1, 5)]).unwrap();
-        s.insert_chunk_tasks("run_b", &[(1, 5)]).unwrap();
+        s.chunk_runs()
+            .create_chunk_run("run_b", "other", "deadbeef", 2)
+            .unwrap();
+        s.chunk_tasks()
+            .insert_chunk_tasks("run_a", &[(1, 5)])
+            .unwrap();
+        s.chunk_tasks()
+            .insert_chunk_tasks("run_b", &[(1, 5)])
+            .unwrap();
         let cfg = dir.path().join("rivet.yaml");
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let writer = {
@@ -915,6 +1109,7 @@ mod tests {
                 let mut n = 0u64;
                 while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                     other
+                        .chunk_tasks()
                         .fail_chunk_task("run_b", 0, "x", true)
                         .expect("the other writer");
                     n += 1;
@@ -924,7 +1119,10 @@ mod tests {
         };
         let mut failed = Vec::new();
         for i in 0..1000i64 {
-            if let Err(e) = s.replan_chunk_tasks("run_a", false, &[(10 + i, 10 + i)]) {
+            if let Err(e) = s
+                .chunk_tasks()
+                .replan_chunk_tasks("run_a", false, &[(10 + i, 10 + i)])
+            {
                 failed.push(format!("{i}: {e:#}"));
             }
         }
@@ -936,7 +1134,10 @@ mod tests {
             failed.len(),
             failed[0]
         );
-        assert_eq!(s.count_chunk_tasks_total("run_a").unwrap(), 1001);
+        assert_eq!(
+            s.chunk_tasks().count_chunk_tasks_total("run_a").unwrap(),
+            1001
+        );
     }
 
     /// The most writes of a sibling that may land while one replan waits: one or two with turns, also on a disk of 0.7 s per fsync; 98 and more without them.
@@ -955,10 +1156,15 @@ mod tests {
     fn replans_get_their_turn_beside_a_sibling(hold: std::time::Duration, replans: u32) {
         use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
         let (dir, s) = store_on_disk();
-        s.create_chunk_run("run_a", "orders", "deadbeef", 2)
+        s.chunk_runs()
+            .create_chunk_run("run_a", "orders", "deadbeef", 2)
             .unwrap();
-        s.create_chunk_run("run_b", "other", "deadbeef", 2).unwrap();
-        s.insert_chunk_tasks("run_b", &[(1, 5)]).unwrap();
+        s.chunk_runs()
+            .create_chunk_run("run_b", "other", "deadbeef", 2)
+            .unwrap();
+        s.chunk_tasks()
+            .insert_chunk_tasks("run_b", &[(1, 5)])
+            .unwrap();
         let cfg = dir.path().join("rivet.yaml");
         let (stop, writes) = (AtomicBool::new(false), AtomicU64::new(0));
         let starved = std::thread::scope(|sc| {
@@ -966,8 +1172,9 @@ mod tests {
                 let other = StateStore::open(cfg.to_str().unwrap()).expect("second store");
                 while !stop.load(SeqCst) {
                     other
+                        .db
                         .transaction(|| {
-                            other.fail_chunk_task("run_b", 0, "x", true)?;
+                            other.chunk_tasks().fail_chunk_task("run_b", 0, "x", true)?;
                             std::thread::sleep(hold);
                             Ok(())
                         })
@@ -983,7 +1190,11 @@ mod tests {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
                 let before = writes.load(SeqCst);
-                let r = s.replan_chunk_tasks("run_a", false, &[(i64::from(i), i64::from(i))]);
+                let r = s.chunk_tasks().replan_chunk_tasks(
+                    "run_a",
+                    false,
+                    &[(i64::from(i), i64::from(i))],
+                );
                 let ahead = writes.load(SeqCst) - before;
                 if r.is_err() || ahead > SIBLING_WRITES_AHEAD {
                     starved.push(format!("{i}: {r:?} behind {ahead} writes"));
@@ -993,7 +1204,7 @@ mod tests {
         });
         assert!(starved.is_empty(), "starved: {starved:?}");
         assert_eq!(
-            s.count_chunk_tasks_total("run_a").unwrap(),
+            s.chunk_tasks().count_chunk_tasks_total("run_a").unwrap(),
             usize::try_from(replans).unwrap(),
             "every replan landed"
         );
@@ -1012,7 +1223,7 @@ mod tests {
     }
 
     fn sqlite_path_of(s: &StateStore) -> std::path::PathBuf {
-        match &s.state_ref {
+        match &s.db.state_ref {
             crate::state::StateRef::Sqlite(p) => p.clone(),
             crate::state::StateRef::Postgres(_) => unreachable!("a SQLite store"),
         }
@@ -1034,10 +1245,15 @@ mod tests {
     fn a_replan_that_runs_out_of_patience_behind_an_overdue_writer_gets_its_turn() {
         use std::sync::mpsc::channel;
         let (dir, s) = store_on_disk();
-        s.create_chunk_run("run_a", "orders", "deadbeef", 2)
+        s.chunk_runs()
+            .create_chunk_run("run_a", "orders", "deadbeef", 2)
             .unwrap();
-        s.create_chunk_run("run_b", "other", "deadbeef", 2).unwrap();
-        s.insert_chunk_tasks("run_b", &[(1, 5)]).unwrap();
+        s.chunk_runs()
+            .create_chunk_run("run_b", "other", "deadbeef", 2)
+            .unwrap();
+        s.chunk_tasks()
+            .insert_chunk_tasks("run_b", &[(1, 5)])
+            .unwrap();
         let db = sqlite_path_of(&s);
         let cfg = dir.path().join("rivet.yaml");
         let (held_tx, held_rx) = channel();
@@ -1046,7 +1262,7 @@ mod tests {
             let cfg = cfg.clone();
             std::thread::spawn(move || {
                 let x = StateStore::open(cfg.to_str().unwrap()).expect("holder store");
-                x.transaction(|| {
+                x.db.transaction(|| {
                     held_tx.send(()).unwrap();
                     let _ = release_rx.recv();
                     Ok(())
@@ -1058,7 +1274,7 @@ mod tests {
         let cfg_replan = cfg.clone();
         let sibling = std::thread::spawn(move || {
             let w = StateStore::open(cfg.to_str().unwrap()).expect("sibling store");
-            w.transaction(|| w.fail_chunk_task("run_b", 0, "x", true))
+            w.db.transaction(|| w.chunk_tasks().fail_chunk_task("run_b", 0, "x", true))
                 .expect("the sibling");
         });
         wait_until("the sibling holds the first overdue place", || {
@@ -1067,7 +1283,8 @@ mod tests {
         let replan = std::thread::scope(|sc| {
             let r = sc.spawn(|| {
                 let x = StateStore::open(cfg_replan.to_str().unwrap()).expect("replan store");
-                x.replan_chunk_tasks("run_a", false, &[(10, 10)])
+                x.chunk_tasks()
+                    .replan_chunk_tasks("run_a", false, &[(10, 10)])
             });
             let reached = {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -1088,20 +1305,23 @@ mod tests {
         holder.join().unwrap();
         assert!(replan.0, "the second overdue writer got no place");
         assert!(replan.1.is_ok(), "{:?}", replan.1);
-        assert_eq!(s.count_chunk_tasks_total("run_a").unwrap(), 1);
+        assert_eq!(s.chunk_tasks().count_chunk_tasks_total("run_a").unwrap(), 1);
     }
 
     /// A chunk claim takes its turn in the in-process write queue like any other write.
     #[test]
     fn a_chunk_claim_beside_a_writer_that_never_lets_go_gets_its_turn() {
         let (_dir, s) = store_on_disk();
-        s.create_chunk_run("run_a", "orders", "deadbeef", 2)
+        s.chunk_runs()
+            .create_chunk_run("run_a", "orders", "deadbeef", 2)
             .unwrap();
-        s.insert_chunk_tasks("run_a", &[(1, 5), (6, 10)]).unwrap();
+        s.chunk_tasks()
+            .insert_chunk_tasks("run_a", &[(1, 5), (6, 10)])
+            .unwrap();
         let db = sqlite_path_of(&s);
         for i in 0..2i64 {
             let before = write_turn::counts(&db).0;
-            let r = s.claim_next_chunk_task("run_a");
+            let r = s.chunk_tasks().claim_next_chunk_task("run_a");
             assert!(matches!(&r, Ok(Some((idx, _, _))) if *idx == i), "{r:?}");
             assert_eq!(
                 write_turn::counts(&db).0,
@@ -1109,74 +1329,141 @@ mod tests {
                 "claim {i} asked for no turn"
             );
         }
-        assert_eq!(s.claim_next_chunk_task("run_a").unwrap(), None);
+        assert_eq!(
+            s.chunk_tasks().claim_next_chunk_task("run_a").unwrap(),
+            None
+        );
     }
 
     #[test]
     fn chunk_claim_complete_and_finalize() {
         let (_dir, s) = store_on_disk();
-        s.create_chunk_run("run_a", "orders", "deadbeef", 2)
+        s.chunk_runs()
+            .create_chunk_run("run_a", "orders", "deadbeef", 2)
             .unwrap();
-        s.insert_chunk_tasks("run_a", &[(1, 5), (6, 10)]).unwrap();
+        s.chunk_tasks()
+            .insert_chunk_tasks("run_a", &[(1, 5), (6, 10)])
+            .unwrap();
 
-        let t0 = s.claim_next_chunk_task("run_a").unwrap().expect("claim 0");
+        let t0 = s
+            .chunk_tasks()
+            .claim_next_chunk_task("run_a")
+            .unwrap()
+            .expect("claim 0");
         assert_eq!(t0.0, 0);
         assert_eq!(t0.1, "1");
         assert_eq!(t0.2, "5");
 
-        s.complete_chunk_task("run_a", 0, 3, Some("part0.csv"))
+        s.chunk_tasks()
+            .complete_chunk_task("run_a", 0, 3, Some("part0.csv"))
             .unwrap();
 
-        let t1 = s.claim_next_chunk_task("run_a").unwrap().expect("claim 1");
+        let t1 = s
+            .chunk_tasks()
+            .claim_next_chunk_task("run_a")
+            .unwrap()
+            .expect("claim 1");
         assert_eq!(t1.0, 1);
-        s.complete_chunk_task("run_a", 1, 2, Some("part1.csv"))
+        s.chunk_tasks()
+            .complete_chunk_task("run_a", 1, 2, Some("part1.csv"))
             .unwrap();
 
-        assert_eq!(s.count_chunk_tasks_not_completed("run_a").unwrap(), 0);
-        s.finalize_chunk_run_completed("run_a").unwrap();
+        assert_eq!(
+            s.chunk_tasks()
+                .count_chunk_tasks_not_completed("run_a")
+                .unwrap(),
+            0
+        );
+        s.chunk_runs()
+            .finalize_chunk_run_completed("run_a")
+            .unwrap();
     }
 
     #[test]
     fn chunk_fail_then_retry_until_max() {
         let (_dir, s) = store_on_disk();
-        s.create_chunk_run("run_b", "orders", "ab", 2).unwrap();
-        s.insert_chunk_tasks("run_b", &[(1, 2)]).unwrap();
+        s.chunk_runs()
+            .create_chunk_run("run_b", "orders", "ab", 2)
+            .unwrap();
+        s.chunk_tasks()
+            .insert_chunk_tasks("run_b", &[(1, 2)])
+            .unwrap();
 
-        let t = s.claim_next_chunk_task("run_b").unwrap().unwrap();
+        let t = s
+            .chunk_tasks()
+            .claim_next_chunk_task("run_b")
+            .unwrap()
+            .unwrap();
         assert_eq!(t.0, 0);
-        s.fail_chunk_task("run_b", 0, "boom", true).unwrap();
+        s.chunk_tasks()
+            .fail_chunk_task("run_b", 0, "boom", true)
+            .unwrap();
 
-        let t2 = s.claim_next_chunk_task("run_b").unwrap().unwrap();
+        let t2 = s
+            .chunk_tasks()
+            .claim_next_chunk_task("run_b")
+            .unwrap()
+            .unwrap();
         assert_eq!(t2.0, 0);
-        s.fail_chunk_task("run_b", 0, "again", true).unwrap();
+        s.chunk_tasks()
+            .fail_chunk_task("run_b", 0, "again", true)
+            .unwrap();
 
-        assert!(s.claim_next_chunk_task("run_b").unwrap().is_none());
-        assert_eq!(s.count_chunk_tasks_not_completed("run_b").unwrap(), 1);
+        assert!(
+            s.chunk_tasks()
+                .claim_next_chunk_task("run_b")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            s.chunk_tasks()
+                .count_chunk_tasks_not_completed("run_b")
+                .unwrap(),
+            1
+        );
     }
 
     #[test]
     fn reset_chunk_checkpoint_clears_runs() {
         let (_dir, s) = store_on_disk();
-        s.create_chunk_run("r1", "e", "h", 1).unwrap();
-        s.insert_chunk_tasks("r1", &[(0, 1)]).unwrap();
-        assert_eq!(s.reset_chunk_checkpoint("e", "pg/a").unwrap(), 1);
-        assert!(s.find_in_progress_chunk_run("e").unwrap().is_none());
+        s.chunk_runs().create_chunk_run("r1", "e", "h", 1).unwrap();
+        s.chunk_tasks().insert_chunk_tasks("r1", &[(0, 1)]).unwrap();
+        assert_eq!(
+            s.chunk_runs().reset_chunk_checkpoint("e", "pg/a").unwrap(),
+            1
+        );
+        assert!(
+            s.chunk_runs()
+                .find_in_progress_chunk_run("e")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
     fn list_in_progress_exports_orders_and_deduplicates() {
         let (_dir, s) = store_on_disk();
         assert!(
-            s.list_export_names_with_in_progress_chunk_runs("pg/a")
+            s.chunk_runs()
+                .list_export_names_with_in_progress_chunk_runs("pg/a")
                 .unwrap()
                 .is_empty()
         );
-        s.create_chunk_run("r_old", "zebra", "h", 1).unwrap();
-        s.finalize_chunk_run_completed("r_old").unwrap();
-        s.create_chunk_run("r_a", "alpha", "h1", 1).unwrap();
-        s.create_chunk_run("r_b", "beta", "h2", 1).unwrap();
+        s.chunk_runs()
+            .create_chunk_run("r_old", "zebra", "h", 1)
+            .unwrap();
+        s.chunk_runs()
+            .finalize_chunk_run_completed("r_old")
+            .unwrap();
+        s.chunk_runs()
+            .create_chunk_run("r_a", "alpha", "h1", 1)
+            .unwrap();
+        s.chunk_runs()
+            .create_chunk_run("r_b", "beta", "h2", 1)
+            .unwrap();
         assert_eq!(
-            s.list_export_names_with_in_progress_chunk_runs("pg/a")
+            s.chunk_runs()
+                .list_export_names_with_in_progress_chunk_runs("pg/a")
                 .unwrap(),
             vec!["alpha".to_string(), "beta".to_string()]
         );
@@ -1208,12 +1495,12 @@ pub struct StrategySnapshot {
     pub probe_w: Option<i64>,
 }
 
-impl StateStore {
+impl ChunkRuns<'_> {
     /// Append a strategy snapshot.
     pub fn record_strategy_snapshot(&self, s: &StrategySnapshot) -> Result<()> {
         let now = chrono::Utc::now().to_rfc3339();
         let ver = env!("CARGO_PKG_VERSION");
-        self.execute(
+        self.store.db.execute(
             "INSERT INTO strategy_snapshot (
                  export_name, source_schema, source_table, row_estimate, total_bytes,
                  avg_row_bytes, chosen_mode, strategy_kind, key_column, chunk_size,

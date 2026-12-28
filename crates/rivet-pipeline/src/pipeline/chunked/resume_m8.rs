@@ -154,9 +154,9 @@ pub(crate) fn rehydrate_manifest_parts_probed(
     summary: &mut RunSummary,
     present: Option<&Listed>,
 ) -> Result<(usize, Vec<MissingPart>)> {
-    let files = state.list_files_for_run(run_id)?;
+    let files = state.parts().list_files_for_run(run_id)?;
 
-    let tasks = state.list_chunk_tasks_for_run(run_id)?;
+    let tasks = state.chunk_tasks().list_chunk_tasks_for_run(run_id)?;
     let mut surviving = surviving_attempts(&tasks);
     let mut missing: Vec<MissingPart> = Vec::new();
     for (idx, name) in under_logged_chunks(&tasks, &files)
@@ -331,7 +331,10 @@ impl Pass<'_> {
         summary: &mut RunSummary,
         stats: &mut M8Stats,
     ) -> Result<()> {
-        let tasks = self.state.list_chunk_tasks_for_run(self.run_id)?;
+        let tasks = self
+            .state
+            .chunk_tasks()
+            .list_chunk_tasks_for_run(self.run_id)?;
         let surviving = surviving_attempts(&tasks);
 
         let by_file: HashMap<&str, &crate::state::ChunkTaskInfo> = tasks
@@ -362,7 +365,7 @@ impl Pass<'_> {
                         stats.orphan_parts += 1;
                         continue;
                     };
-                    let n = self.state.reset_chunk_task_for_re_export(
+                    let n = self.state.chunk_tasks().reset_chunk_task_for_re_export(
                         self.run_id,
                         task.chunk_index,
                         "M8 reset: manifest part missing at destination",
@@ -376,7 +379,7 @@ impl Pass<'_> {
                         stats.orphan_parts += 1;
                         continue;
                     };
-                    let n = self.state.reset_chunk_task_for_re_export(
+                    let n = self.state.chunk_tasks().reset_chunk_task_for_re_export(
                         self.run_id,
                         task.chunk_index,
                         &format!("M8 reset: destination part diverged ({:?})", reason),
@@ -395,6 +398,7 @@ impl Pass<'_> {
     fn quarantine_surplus(&self, resume_plan: &ResumePlan, stats: &mut M8Stats) -> Result<usize> {
         let committed_parts: std::collections::HashSet<String> = self
             .state
+            .parts()
             .list_files_for_run(self.run_id)?
             .into_iter()
             .map(|f| f.file_name)
@@ -583,7 +587,7 @@ fn rehydrate_and_reset(
         let Some(idx) = idx else {
             return Err(committed_part_gone(&name));
         };
-        let n = state.reset_chunk_task_for_re_export(
+        let n = state.chunk_tasks().reset_chunk_task_for_re_export(
             run_id,
             i64::from(idx),
             "M8 reset: committed part missing at destination or from file_log",
@@ -599,7 +603,10 @@ fn rehydrate_and_reset(
     }
     let mut set_aside: std::collections::BTreeSet<String> = Default::default();
     if reset {
-        for path in prune_superseded_attempts(summary, &state.list_chunk_tasks_for_run(run_id)?) {
+        for path in prune_superseded_attempts(
+            summary,
+            &state.chunk_tasks().list_chunk_tasks_for_run(run_id)?,
+        ) {
             let base = path.rsplit('/').next().unwrap_or(&path);
             if seeded!(
                 "resume-leaves-a-re-read-chunks-part-in-the-prefix",
@@ -612,7 +619,7 @@ fn rehydrate_and_reset(
             set_aside.insert(base.to_string());
         }
     }
-    let logged = state.list_files_for_run(run_id)?;
+    let logged = state.parts().list_files_for_run(run_id)?;
     for name in unadopted_parts(summary, run_id, &logged, listed) {
         if !set_aside.contains(&name) {
             quarantine_move(dest, &name, run_id, &summary.export_name, stats);
@@ -795,6 +802,7 @@ pub(crate) mod tests {
             crate::state::StateStore::open_at_path(&state_dir.path().join("state.db")).unwrap();
         let run_id = "r_sizes";
         state
+            .chunk_tasks()
             .insert_chunk_tasks(run_id, &[(0, 9), (10, 19), (20, 29), (30, 39)])
             .unwrap();
         let (whole, cut) = (
@@ -803,7 +811,10 @@ pub(crate) mod tests {
         );
         seed_logged_chunk(&state, run_id, 0, &[(whole, 10)]);
         seed_logged_chunk(&state, run_id, 1, &[(cut, 10)]);
-        state.complete_chunk_task(run_id, 2, 0, None).unwrap();
+        state
+            .chunk_tasks()
+            .complete_chunk_task(run_id, 2, 0, None)
+            .unwrap();
         state.exec_for_test(
             "UPDATE chunk_task SET status = 'completed' WHERE run_id = 'r_sizes' AND chunk_index = 3",
         );
@@ -845,8 +856,12 @@ pub(crate) mod tests {
         let state =
             crate::state::StateStore::open_at_path(&state_dir.path().join("state.db")).unwrap();
         let run_id = "r_probe";
-        state.insert_chunk_tasks(run_id, &[(1, 100)]).unwrap();
         state
+            .chunk_tasks()
+            .insert_chunk_tasks(run_id, &[(1, 100)])
+            .unwrap();
+        state
+            .chunk_tasks()
             .complete_chunk_task(run_id, 0, 50, Some("orders_chunk0_p0.parquet"))
             .unwrap();
         for (file_name, rows) in [
@@ -854,6 +869,7 @@ pub(crate) mod tests {
             ("orders_chunk0_p1.parquet", 20),
         ] {
             state
+                .parts()
                 .record_file(FilePart {
                     run_id,
                     export_name: "orders",
@@ -892,11 +908,16 @@ pub(crate) mod tests {
         let state =
             crate::state::StateStore::open_at_path(&state_dir.path().join("state.db")).unwrap();
         let run_id = "r_rot";
-        state.insert_chunk_tasks(run_id, &[(1, 100)]).unwrap();
         state
+            .chunk_tasks()
+            .insert_chunk_tasks(run_id, &[(1, 100)])
+            .unwrap();
+        state
+            .chunk_tasks()
             .complete_chunk_task(run_id, 0, 50, Some("orders_chunk0_p0.parquet"))
             .unwrap();
         state
+            .parts()
             .record_file(FilePart {
                 run_id,
                 export_name: "orders",
@@ -911,6 +932,7 @@ pub(crate) mod tests {
             })
             .unwrap();
         state
+            .parts()
             .record_file(FilePart {
                 run_id,
                 export_name: "orders",
@@ -1016,6 +1038,7 @@ pub(crate) mod tests {
         let plan = m8_plan(dest_dir.path());
         let run_id = "r_par_resume";
         state
+            .parts()
             .record_file(FilePart {
                 run_id,
                 export_name: "orders",
@@ -1030,6 +1053,7 @@ pub(crate) mod tests {
             })
             .unwrap();
         state
+            .parts()
             .record_file(FilePart {
                 run_id,
                 export_name: "orders",
@@ -1090,10 +1114,12 @@ pub(crate) mod tests {
         let logged = chunk_part_filename(0, "orders", 2, "parquet");
         let state = crate::state::StateStore::open_in_memory().unwrap();
         state
+            .chunk_tasks()
             .insert_chunk_tasks(run_id, &[(1, 10), (11, 20), (21, 30)])
             .unwrap();
         for name in [&done, &logged] {
             state
+                .parts()
                 .record_file(FilePart {
                     run_id,
                     export_name: "orders",
@@ -1109,6 +1135,7 @@ pub(crate) mod tests {
                 .unwrap();
         }
         state
+            .chunk_tasks()
             .complete_chunk_task(run_id, 0, 10, Some(done.as_str()))
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -1148,6 +1175,7 @@ pub(crate) mod tests {
             crate::state::StateStore::open_at_path(&state_dir.path().join("state.db")).unwrap();
         let run_id = "r_rot";
         state
+            .chunk_tasks()
             .insert_chunk_tasks(run_id, &[(1, 100), (101, 200)])
             .unwrap();
 
@@ -1165,6 +1193,7 @@ pub(crate) mod tests {
         );
         for f in done.iter().chain(lost.iter()) {
             state
+                .parts()
                 .record_file(FilePart {
                     run_id,
                     export_name: "orders",
@@ -1180,6 +1209,7 @@ pub(crate) mod tests {
                 .unwrap();
         }
         state
+            .chunk_tasks()
             .complete_chunk_task(run_id, 0, 100, Some(&done[0]))
             .unwrap();
 
@@ -1214,7 +1244,10 @@ pub(crate) mod tests {
         let state =
             crate::state::StateStore::open_at_path(&state_dir.path().join("state.db")).unwrap();
         let run_id = "r_twice";
-        state.insert_chunk_tasks(run_id, &[(1, 100)]).unwrap();
+        state
+            .chunk_tasks()
+            .insert_chunk_tasks(run_id, &[(1, 100)])
+            .unwrap();
 
         let abandoned = crate::pipeline::commit::chunk_part_filename(0, "orders", 0, "parquet");
         let survivor = crate::pipeline::commit::chunk_part_filename(0, "orders", 0, "parquet");
@@ -1225,6 +1258,7 @@ pub(crate) mod tests {
         );
         for f in [&abandoned, &survivor] {
             state
+                .parts()
                 .record_file(FilePart {
                     run_id,
                     export_name: "orders",
@@ -1240,6 +1274,7 @@ pub(crate) mod tests {
                 .unwrap();
         }
         state
+            .chunk_tasks()
             .complete_chunk_task(run_id, 0, 50, Some(&survivor))
             .unwrap();
 
@@ -1279,12 +1314,15 @@ pub(crate) mod tests {
         let abandoned_part =
             crate::pipeline::commit::chunk_part_filename(0, "orders", 1, "parquet");
         state
+            .chunk_tasks()
             .insert_chunk_tasks(run_id, &[(1, 100), (101, 200)])
             .unwrap();
         state
+            .chunk_tasks()
             .complete_chunk_task(run_id, 0, 50, Some(&done_part))
             .unwrap();
         state
+            .parts()
             .record_file(FilePart {
                 run_id,
                 export_name: "orders",
@@ -1299,6 +1337,7 @@ pub(crate) mod tests {
             })
             .unwrap();
         state
+            .parts()
             .record_file(FilePart {
                 run_id,
                 export_name: "orders",
@@ -1359,6 +1398,7 @@ pub(crate) mod tests {
         let state =
             crate::state::StateStore::open_at_path(&state_dir.path().join("state.db")).unwrap();
         state
+            .chunk_tasks()
             .insert_chunk_tasks(run_id, &[(0, 10), (10, 20), (20, 30)])
             .unwrap();
         for (idx, name) in [
@@ -1366,8 +1406,9 @@ pub(crate) mod tests {
             (1, "part-b.parquet"),
             (2, "part-c.parquet"),
         ] {
-            state.claim_next_chunk_task(run_id).unwrap();
+            state.chunk_tasks().claim_next_chunk_task(run_id).unwrap();
             state
+                .chunk_tasks()
                 .complete_chunk_task(run_id, idx, 10, Some(name))
                 .unwrap();
         }
@@ -1416,7 +1457,10 @@ pub(crate) mod tests {
             "schema fingerprint hydrates from the prior manifest"
         );
 
-        let tasks = state.list_chunk_tasks_for_run(run_id).unwrap();
+        let tasks = state
+            .chunk_tasks()
+            .list_chunk_tasks_for_run(run_id)
+            .unwrap();
         let status_of = |i: i64| {
             tasks
                 .iter()
@@ -1454,9 +1498,13 @@ pub(crate) mod tests {
         let state_dir = tempfile::tempdir().unwrap();
         let state =
             crate::state::StateStore::open_at_path(&state_dir.path().join("state.db")).unwrap();
-        state.insert_chunk_tasks(run_id, &[(0, 50)]).unwrap();
-        state.claim_next_chunk_task(run_id).unwrap();
         state
+            .chunk_tasks()
+            .insert_chunk_tasks(run_id, &[(0, 50)])
+            .unwrap();
+        state.chunk_tasks().claim_next_chunk_task(run_id).unwrap();
+        state
+            .chunk_tasks()
             .complete_chunk_task(run_id, 0, 50, Some("chunk0-p0.parquet"))
             .unwrap();
 
@@ -1521,14 +1569,17 @@ pub(crate) mod tests {
         let state =
             crate::state::StateStore::open_at_path(&state_dir.path().join("state.db")).unwrap();
         state
+            .chunk_tasks()
             .insert_chunk_tasks(run_id, &[(0, 10), (11, 20)])
             .unwrap();
         for (idx, name) in [(0i64, &p0), (1, &p1)] {
-            state.claim_next_chunk_task(run_id).unwrap();
+            state.chunk_tasks().claim_next_chunk_task(run_id).unwrap();
             state
+                .chunk_tasks()
                 .complete_chunk_task(run_id, idx, 10, Some(name.as_str()))
                 .unwrap();
             state
+                .parts()
                 .record_file(FilePart {
                     run_id,
                     export_name: "orders",
@@ -1586,12 +1637,17 @@ pub(crate) mod tests {
         let state_dir = tempfile::tempdir().unwrap();
         let state =
             crate::state::StateStore::open_at_path(&state_dir.path().join("state.db")).unwrap();
-        state.insert_chunk_tasks(run_id, &[(0, 10)]).unwrap();
-        state.claim_next_chunk_task(run_id).unwrap();
         state
+            .chunk_tasks()
+            .insert_chunk_tasks(run_id, &[(0, 10)])
+            .unwrap();
+        state.chunk_tasks().claim_next_chunk_task(run_id).unwrap();
+        state
+            .chunk_tasks()
             .complete_chunk_task(run_id, 0, 10, Some("part-a.parquet"))
             .unwrap();
         state
+            .parts()
             .record_file(FilePart {
                 run_id,
                 export_name: "orders",
@@ -1606,6 +1662,7 @@ pub(crate) mod tests {
             })
             .unwrap();
         state
+            .parts()
             .record_file(FilePart {
                 run_id,
                 export_name: "orders",
@@ -1655,9 +1712,13 @@ pub(crate) mod tests {
         let state_dir = tempfile::tempdir().unwrap();
         let state =
             crate::state::StateStore::open_at_path(&state_dir.path().join("state.db")).unwrap();
-        state.insert_chunk_tasks(run_id, &[(0, 10)]).unwrap();
-        state.claim_next_chunk_task(run_id).unwrap();
         state
+            .chunk_tasks()
+            .insert_chunk_tasks(run_id, &[(0, 10)])
+            .unwrap();
+        state.chunk_tasks().claim_next_chunk_task(run_id).unwrap();
+        state
+            .chunk_tasks()
             .complete_chunk_task(run_id, 0, 10, Some("part-a.parquet"))
             .unwrap();
 
@@ -1691,9 +1752,13 @@ pub(crate) mod tests {
         let state_dir = tempfile::tempdir().unwrap();
         let state =
             crate::state::StateStore::open_at_path(&state_dir.path().join("state.db")).unwrap();
-        state.insert_chunk_tasks(run_id, &[(0, 10)]).unwrap();
-        state.claim_next_chunk_task(run_id).unwrap();
         state
+            .chunk_tasks()
+            .insert_chunk_tasks(run_id, &[(0, 10)])
+            .unwrap();
+        state.chunk_tasks().claim_next_chunk_task(run_id).unwrap();
+        state
+            .chunk_tasks()
             .complete_chunk_task(run_id, 0, 10, Some("part-a.parquet"))
             .unwrap();
 
@@ -1712,7 +1777,11 @@ pub(crate) mod tests {
             "no hydration from a foreign manifest"
         );
         assert_eq!(
-            state.list_chunk_tasks_for_run(run_id).unwrap()[0].status,
+            state
+                .chunk_tasks()
+                .list_chunk_tasks_for_run(run_id)
+                .unwrap()[0]
+                .status,
             "completed",
             "no task reset off a foreign manifest"
         );
@@ -1740,6 +1809,7 @@ pub(crate) mod tests {
             crate::state::StateStore::open_at_path(&state_dir.path().join("state.db")).unwrap();
         let run_id = "r_content";
         state
+            .chunk_tasks()
             .insert_chunk_tasks(run_id, &[(0, 9), (10, 19)])
             .unwrap();
         let (own, foreign) = (
@@ -1748,11 +1818,13 @@ pub(crate) mod tests {
         );
         for (chunk, name, bytes) in [(0, own, id_part(0..=9)), (1, foreign, id_part(20..=29))] {
             std::fs::write(dir.path().join(name), &bytes).unwrap();
-            state.claim_next_chunk_task(run_id).unwrap();
+            state.chunk_tasks().claim_next_chunk_task(run_id).unwrap();
             state
+                .chunk_tasks()
                 .complete_chunk_task(run_id, chunk, 10, Some(name))
                 .unwrap();
             state
+                .parts()
                 .record_file(FilePart {
                     run_id,
                     export_name: "orders",
@@ -1821,6 +1893,7 @@ pub(crate) mod tests {
         );
         let status = |i: i64| {
             state
+                .chunk_tasks()
                 .list_chunk_tasks_for_run(run_id)
                 .unwrap()
                 .into_iter()
@@ -1839,13 +1912,15 @@ pub(crate) mod tests {
         chunk: i64,
         parts: &[(&str, i64)],
     ) {
-        state.claim_next_chunk_task(run_id).unwrap();
+        state.chunk_tasks().claim_next_chunk_task(run_id).unwrap();
         let rows = parts.iter().map(|(_, r)| r).sum();
         state
+            .chunk_tasks()
             .complete_chunk_task(run_id, chunk, rows, Some(parts[0].0))
             .unwrap();
         for (file_name, rows) in parts {
             state
+                .parts()
                 .record_file(FilePart {
                     run_id,
                     export_name: "orders",
@@ -1878,7 +1953,10 @@ pub(crate) mod tests {
             let state_dir = tempfile::tempdir().unwrap();
             let state =
                 crate::state::StateStore::open_at_path(&state_dir.path().join("state.db")).unwrap();
-            state.insert_chunk_tasks(run_id, &[(0, 10)]).unwrap();
+            state
+                .chunk_tasks()
+                .insert_chunk_tasks(run_id, &[(0, 10)])
+                .unwrap();
             seed_logged_chunk(&state, run_id, 0, &[(gone, 10)]);
 
             let plan = m8_plan(dir.path());
@@ -1893,7 +1971,11 @@ pub(crate) mod tests {
                 "{manifest_run}: a part missing at the destination must not be declared"
             );
             assert_eq!(
-                state.list_chunk_tasks_for_run(run_id).unwrap()[0].status,
+                state
+                    .chunk_tasks()
+                    .list_chunk_tasks_for_run(run_id)
+                    .unwrap()[0]
+                    .status,
                 "pending",
                 "{manifest_run}: its chunk is re-exported"
             );
@@ -1909,18 +1991,21 @@ pub(crate) mod tests {
             crate::state::StateStore::open_at_path(&state_dir.path().join("state.db")).unwrap();
         let run_id = "r_unlogged";
         state
+            .chunk_tasks()
             .insert_chunk_tasks(run_id, &[(0, 10), (10, 20), (20, 30)])
             .unwrap();
         let logged = "orders_chunk0_00000000000000aa.parquet";
         let unlogged = "orders_chunk1_00000000000000bb.parquet";
         let short = "orders_chunk2_00000000000000cc_p0.parquet";
         seed_logged_chunk(&state, run_id, 0, &[(logged, 10)]);
-        state.claim_next_chunk_task(run_id).unwrap();
+        state.chunk_tasks().claim_next_chunk_task(run_id).unwrap();
         state
+            .chunk_tasks()
             .complete_chunk_task(run_id, 1, 10, Some(unlogged))
             .unwrap();
         seed_logged_chunk(&state, run_id, 2, &[(short, 6)]);
         state
+            .chunk_tasks()
             .complete_chunk_task(run_id, 2, 10, Some(short))
             .unwrap();
         let present: Listed = [logged, unlogged, short]
@@ -1985,15 +2070,18 @@ pub(crate) mod tests {
         let state =
             crate::state::StateStore::open_at_path(&state_dir.path().join("state.db")).unwrap();
         state
+            .chunk_tasks()
             .insert_chunk_tasks(run_id, &[(0, 9), (10, 19), (20, 29), (30, 39)])
             .unwrap();
         seed_logged_chunk(&state, run_id, 0, &[(logged, 10)]);
-        state.claim_next_chunk_task(run_id).unwrap();
+        state.chunk_tasks().claim_next_chunk_task(run_id).unwrap();
         state
+            .chunk_tasks()
             .complete_chunk_task(run_id, 1, 10, Some(unlogged))
             .unwrap();
         seed_logged_chunk(&state, run_id, 2, &[(short, 6)]);
         state
+            .chunk_tasks()
             .complete_chunk_task(run_id, 2, 10, Some(short))
             .unwrap();
         seed_logged_chunk(&state, run_id, 3, &[(rot0, 6), (rot1, 4)]);
@@ -2011,6 +2099,7 @@ pub(crate) mod tests {
         declared.sort_unstable();
         assert_eq!(declared, [logged, rot0, rot1]);
         let status: Vec<String> = state
+            .chunk_tasks()
             .list_chunk_tasks_for_run(run_id)
             .unwrap()
             .into_iter()
@@ -2057,12 +2146,17 @@ pub(crate) mod tests {
         let state_dir = tempfile::tempdir().unwrap();
         let state =
             crate::state::StateStore::open_at_path(&state_dir.path().join("state.db")).unwrap();
-        state.insert_chunk_tasks(run_id, &[(0, 9)]).unwrap();
-        state.claim_next_chunk_task(run_id).unwrap();
         state
+            .chunk_tasks()
+            .insert_chunk_tasks(run_id, &[(0, 9)])
+            .unwrap();
+        state.chunk_tasks().claim_next_chunk_task(run_id).unwrap();
+        state
+            .chunk_tasks()
             .complete_chunk_task(run_id, 0, 10, Some(repaired))
             .unwrap();
         state
+            .parts()
             .record_file(FilePart {
                 run_id: "repair-run",
                 export_name: "orders",
@@ -2109,9 +2203,13 @@ pub(crate) mod tests {
             let state_dir = tempfile::tempdir().unwrap();
             let state =
                 crate::state::StateStore::open_at_path(&state_dir.path().join("state.db")).unwrap();
-            state.insert_chunk_tasks(run_id, &[(0, 9)]).unwrap();
-            state.claim_next_chunk_task(run_id).unwrap();
             state
+                .chunk_tasks()
+                .insert_chunk_tasks(run_id, &[(0, 9)])
+                .unwrap();
+            state.chunk_tasks().claim_next_chunk_task(run_id).unwrap();
+            state
+                .chunk_tasks()
                 .complete_chunk_task(run_id, 0, 10, Some(unlogged))
                 .unwrap();
             let plan = m8_plan(dir.path());

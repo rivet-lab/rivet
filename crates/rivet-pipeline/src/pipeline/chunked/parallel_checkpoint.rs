@@ -44,7 +44,7 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
         summary.resumed = stats.adopted_prior_work();
     }
 
-    let planned = state.list_chunk_tasks_for_run(&run_id)?.len();
+    let planned = state.chunk_tasks().list_chunk_tasks_for_run(&run_id)?.len();
     let total_tasks = planned.max(1);
     let parallel = cp.parallel.min(total_tasks);
     let pb_cp = ChunkProgress::new(&plan.export_name, total_tasks);
@@ -114,7 +114,7 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
     )?;
 
     chunked::prune_superseded_attempts(summary, &tasks);
-    state.finalize_chunk_run_completed(&run_id)?;
+    state.chunk_runs().finalize_chunk_run_completed(&run_id)?;
     run_store::RunStore::finalize(state, plan, summary)
         .with_progression(run_store::Progression::Chunked)
         .commit()?;
@@ -185,7 +185,7 @@ impl Worker<'_> {
         };
         loop {
             let _permit = crate::pipeline::governor::TaskPermit::acquire(self.semaphore);
-            let claimed = match st.claim_next_chunk_task(self.run.run_id) {
+            let claimed = match st.chunk_tasks().claim_next_chunk_task(self.run.run_id) {
                 Ok(c) => c,
                 Err(e) => {
                     self.fan.fail("claim error", e);
@@ -222,7 +222,12 @@ impl Worker<'_> {
         );
         self.fan.fail_on_err(
             &format!("chunk {chunk_index} state"),
-            st.fail_chunk_task(self.run.run_id, chunk_index, &format!("{e:#}"), false),
+            st.chunk_tasks().fail_chunk_task(
+                self.run.run_id,
+                chunk_index,
+                &format!("{e:#}"),
+                false,
+            ),
         );
         self.fan.fail(&format!("chunk {chunk_index}"), e);
         None
@@ -296,7 +301,12 @@ impl Worker<'_> {
         crate::test_hook::maybe_panic_at_chunk("after_chunk_file", chunk_index);
         self.fan.fail_on_err(
             &format!("chunk {chunk_index} state"),
-            st.complete_chunk_task(self.run.run_id, chunk_index, rows, first.as_deref()),
+            st.chunk_tasks().complete_chunk_task(
+                self.run.run_id,
+                chunk_index,
+                rows,
+                first.as_deref(),
+            ),
         );
         crate::test_hook::maybe_panic_at_chunk("after_chunk_complete", chunk_index);
         self.pb.inc(self.streamed_rows.load(Ordering::Relaxed));
@@ -318,7 +328,8 @@ impl Worker<'_> {
         let retryable = crate::pipeline::retry::is_transient(&e);
         self.fan.fail_on_err(
             &format!("chunk {chunk_index} state"),
-            st.fail_chunk_task(self.run.run_id, chunk_index, &msg, retryable),
+            st.chunk_tasks()
+                .fail_chunk_task(self.run.run_id, chunk_index, &msg, retryable),
         );
         self.fan.fail(&format!("chunk {chunk_index}"), e);
     }
@@ -331,14 +342,17 @@ fn record_durable_parts(
     parts: &[commit::PartRecord],
 ) {
     for rec in parts {
-        if let Err(e) = store.record_durable_part(crate::state::DurablePart {
-            file_name: &rec.file_name,
-            rows: rec.rows,
-            bytes: to_i64(rec.bytes),
-            content_fingerprint: &rec.fingerprint,
-            content_md5: &rec.md5,
-            ..template
-        }) {
+        if let Err(e) = store
+            .parts()
+            .record_durable_part(crate::state::DurablePart {
+                file_name: &rec.file_name,
+                rows: rec.rows,
+                bytes: to_i64(rec.bytes),
+                content_fingerprint: &rec.fingerprint,
+                content_md5: &rec.md5,
+                ..template
+            })
+        {
             log::warn!(
                 "export '{}': file_log write failed for parallel checkpoint part '{}' (file was produced): {:#}",
                 template.export_name,
@@ -384,6 +398,7 @@ mod tests {
             &[part("a.parquet", 3), part("b.parquet", 4)],
         );
         let mut got: Vec<_> = store
+            .parts()
             .list_files_for_run("r1")
             .unwrap()
             .into_iter()

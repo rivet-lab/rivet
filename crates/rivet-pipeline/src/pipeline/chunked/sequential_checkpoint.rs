@@ -73,7 +73,9 @@ fn give_up(
         attempt: 1,
     });
     let failed = commit_debris(plan, summary, Some(state), chunk_index, debris, e);
-    state.fail_chunk_task(run_id, chunk_index, &msg, retryable)?;
+    state
+        .chunk_tasks()
+        .fail_chunk_task(run_id, chunk_index, &msg, retryable)?;
     Ok(failed)
 }
 
@@ -169,7 +171,7 @@ pub(crate) fn run_chunked_sequential_checkpoint(
         crate::test_hook::maybe_transient_once("after_resume_adopt")?;
     }
 
-    let planned = state.count_chunk_tasks_total(&run_id)?;
+    let planned = state.chunk_tasks().count_chunk_tasks_total(&run_id)?;
     let pb = ChunkProgress::new(&plan.export_name, planned);
     let reads = SequentialReads {
         idle: chunked::IdleSources::new(engines),
@@ -178,7 +180,7 @@ pub(crate) fn run_chunked_sequential_checkpoint(
         streamed_rows: std::sync::atomic::AtomicI64::new(0).into(),
     };
     let mut failures: Vec<(String, anyhow::Error)> = Vec::new();
-    while let Some((chunk_index, sk, ek)) = state.claim_next_chunk_task(&run_id)? {
+    while let Some((chunk_index, sk, ek)) = state.chunk_tasks().claim_next_chunk_task(&run_id)? {
         let start = bound(chunk_index, "start_key", &sk)?;
         let end = bound(chunk_index, "end_key", &ek)?;
 
@@ -211,7 +213,12 @@ pub(crate) fn run_chunked_sequential_checkpoint(
                 let fname = landed.parts().first().map(|p| p.file_name.clone());
                 landed.commit(plan, summary, Some(state), chunk_index, |_| {
                     crate::test_hook::maybe_panic_at_chunk("after_chunk_file", chunk_index);
-                    state.complete_chunk_task(&run_id, chunk_index, rows, fname.as_deref())?;
+                    state.chunk_tasks().complete_chunk_task(
+                        &run_id,
+                        chunk_index,
+                        rows,
+                        fname.as_deref(),
+                    )?;
                     crate::test_hook::maybe_panic_at_chunk("after_chunk_complete", chunk_index);
                     Ok(())
                 })?;
@@ -229,7 +236,7 @@ pub(crate) fn run_chunked_sequential_checkpoint(
 
     chunked::prune_superseded_attempts(summary, &tasks);
     pb.finish(summary.total_rows);
-    state.finalize_chunk_run_completed(&run_id)?;
+    state.chunk_runs().finalize_chunk_run_completed(&run_id)?;
     run_store::RunStore::finalize(state, plan, summary)
         .with_progression(run_store::Progression::Chunked)
         .commit()?;
