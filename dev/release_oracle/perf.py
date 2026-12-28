@@ -29,7 +29,9 @@ a loopback proxy the harness owns (a server counter also counts the stand's heal
 at most CONN_CEILING[engine], and never more than the previous release.
 
 `cdc-snapshot`: a first CDC run with `initial: snapshot` over a pre-populated table, each
-repetition on a fresh stream; complete when it holds the source's own row count.
+repetition on a fresh stream; complete when it holds the source's own row count. On MySQL and
+Oracle the table is over a second old first (FRESH_TABLE_WAIT): since #1966 a run waits out the
+second of a table's last ALTER or CREATE, which an operator's table is long past.
 
 `load` / `load-delta` / `compact`: BigQuery, the previous init's incremental config, both
 binaries; the compacted base must hold every source id.
@@ -52,6 +54,7 @@ import re
 import shutil
 import statistics
 import tempfile
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -788,6 +791,9 @@ def conns_verdict(engine: str, prev: int, cur: int) -> list[str]:
     return worse
 
 
+FRESH_TABLE_WAIT = ("mysql", "oracle")
+
+
 def _snapshot_side(binary: Path, engine: str, url: str) -> Sample | None:
     """A first run with `initial: snapshot` over CDC_CHANGES pre-existing changes: the
     minimum of REPS timed runs, each on a fresh stream, after a warm-up. None when a run
@@ -804,6 +810,8 @@ def _snapshot_side(binary: Path, engine: str, url: str) -> Sample | None:
             eng, work, _ = probe
             changes(engine, url, 1)
             want = rows(engine, url, getattr(eng, "table", _own(engine)))
+            if engine in FRESH_TABLE_WAIT:
+                time.sleep(1.1)
             s = _timed(binary, work, {"RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}, "run", "-c", "c.yaml",
                        probe=harness_read(engine, url), own=_own(engine))
             got = _declared(work / "output", f"SELECT count(DISTINCT {eng.id_col}) FROM {{parts}}")
