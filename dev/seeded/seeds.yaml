@@ -12701,15 +12701,15 @@ seeds:
     switch: a-process-for-every-export-at-once
     engines:
       postgres:
-        na: "one shared function bounds the child processes of every engine (crates/rivet-pipeline/src/pipeline/parallel_children.rs), graded offline"
+        cells: [parallel_processes_wait_on_the_source_sixteen_at_once]
       mysql:
-        na: "one shared function bounds the child processes of every engine (crates/rivet-pipeline/src/pipeline/parallel_children.rs), graded offline"
+        na: "one shared function bounds the child processes of every engine (crates/rivet-pipeline/src/pipeline/parallel_children.rs), graded live on postgres"
       mssql:
-        na: "one shared function bounds the child processes of every engine (crates/rivet-pipeline/src/pipeline/parallel_children.rs), graded offline"
+        na: "one shared function bounds the child processes of every engine (crates/rivet-pipeline/src/pipeline/parallel_children.rs), graded live on postgres"
       oracle:
-        na: "one shared function bounds the child processes of every engine (crates/rivet-pipeline/src/pipeline/parallel_children.rs), graded offline"
+        na: "one shared function bounds the child processes of every engine (crates/rivet-pipeline/src/pipeline/parallel_children.rs), graded live on postgres"
       mongo:
-        na: "one shared function bounds the child processes of every engine (crates/rivet-pipeline/src/pipeline/parallel_children.rs), graded offline"
+        na: "one shared function bounds the child processes of every engine (crates/rivet-pipeline/src/pipeline/parallel_children.rs), graded live on postgres"
       lib:
         cells: ["lib:a_run_holds_at_most_sixteen_children_at_once"]
 

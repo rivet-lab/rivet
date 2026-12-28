@@ -1777,6 +1777,41 @@ fn parallel_processes_hard_crash_writes_no_partial_file() {
     }
 }
 
+/// Twenty exports of a table held against readers: sixteen processes wait on the source at once, the rest start as those end, and every export is delivered.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_processes_wait_on_the_source_sixteen_at_once() {
+    let _postgres = needs::<Postgres>();
+    let table = seed_pg_numeric_table(10);
+    let name = table.name();
+    let rig = (1..20).fold(Rig::pg_batch(name), |rig, i| {
+        rig.also_batch_export(&format!("more_{i}"), name, "full")
+    });
+    let mut holder = pg_connect();
+    holder
+        .batch_execute(&format!(
+            "BEGIN; LOCK TABLE {name} IN ACCESS EXCLUSIVE MODE"
+        ))
+        .expect("lock the table");
+    let waiting = || -> i64 {
+        let asked = format!(
+            "SELECT count(DISTINCT pid) FROM pg_locks WHERE relation = '{name}'::regclass AND NOT granted"
+        );
+        pg_connect().query_one(&asked, &[]).unwrap().get(0)
+    };
+    let run = rig.spawn_mid_run_args(&["--parallel-export-processes"], &[], |_| waiting() >= 16);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let at_once = waiting();
+    holder.batch_execute("ROLLBACK").expect("let the table go");
+    let done = run.wait_with_output().expect("reap the run");
+    assert_eq!(at_once, 16, "processes waiting on the source at once");
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+}
+
 /// A targeted SIGTERM to the parent of `--parallel-export-processes` must reap the export children (OPT-6).
 #[cfg(unix)]
 fn assert_sigterm_reaps_children(rig: Rig) {
