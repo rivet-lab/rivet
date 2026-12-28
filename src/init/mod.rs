@@ -506,11 +506,6 @@ pub(crate) fn init(
     tls: Option<&crate::config::TlsConfig>,
     partitions: partition::Partitions,
 ) -> Result<()> {
-    let InitScope {
-        table,
-        schema,
-        filter,
-    } = scope;
     yaml_destination.validate()?;
     let engine = crate::config::SourceType::from_url_scheme(source_url);
     let mut yaml_destination = yaml_destination;
@@ -528,10 +523,8 @@ pub(crate) fn init(
             tls,
             source_url,
             provenance,
-            table,
-            schema,
+            scope,
             &yaml_destination,
-            filter,
             mode_override,
             partitions,
         )?,
@@ -548,7 +541,7 @@ pub(crate) fn init(
             }
             (
                 yaml_scaffold::Scaffold {
-                    text: init_discovery_json(engine, tls, source_url, table, schema, filter)?,
+                    text: init_discovery_json(engine, tls, source_url, scope)?,
                     decisions: Default::default(),
                 },
                 Vec::new(),
@@ -563,7 +556,7 @@ pub(crate) fn init(
     if matches!(format, InitFormat::Yaml) {
         refuse_nothing_exportable(&decisions, snapshots.len())?;
     }
-    if let Some(notice) = cursor_notice(&decisions, mode_override, table.is_none()) {
+    if let Some(notice) = cursor_notice(&decisions, mode_override, scope.table.is_none()) {
         eprintln!("{notice}");
     }
     let runnable = decisions.needs_cursor.is_empty();
@@ -883,13 +876,16 @@ fn init_yaml(
     tls: Option<&crate::config::TlsConfig>,
     source_url: &str,
     provenance: &SourceProvenance,
-    table: Option<&str>,
-    schema: Option<&str>,
+    scope: InitScope<'_>,
     dest: &InitYamlDestination,
-    filter: &TableFilter,
     mode_override: Option<&str>,
     partitions: partition::Partitions,
 ) -> Result<(yaml_scaffold::Scaffold, Vec<crate::state::StrategySnapshot>)> {
+    let InitScope {
+        table,
+        schema,
+        filter,
+    } = scope;
     let guess = dest.partition_guess();
     if let Some(t) = table {
         let (st, mut info) = introspect_single_table(
@@ -1065,10 +1061,13 @@ fn init_discovery_json(
     engine: Option<crate::config::SourceType>,
     tls: Option<&crate::config::TlsConfig>,
     source_url: &str,
-    table: Option<&str>,
-    schema: Option<&str>,
-    filter: &TableFilter,
+    scope: InitScope<'_>,
 ) -> Result<String> {
+    let InitScope {
+        table,
+        schema,
+        filter,
+    } = scope;
     let (st, infos, scope) = if let Some(t) = table {
         let (st, info) = introspect_single_table(engine, tls, source_url, t, schema, false)?;
         let scope = (crate::engines::of(st).init().table_scope)(&info);
@@ -1507,9 +1506,15 @@ mod tests {
     fn a_discovery_of_an_unreachable_source_is_an_error_not_an_empty_artifact() {
         let url = "postgresql://rivet:rivet@127.0.0.1:1/rivet";
         let engine = crate::config::SourceType::from_url_scheme(url);
-        let one = init_discovery_json(engine, None, url, Some("t"), None, &TableFilter::default());
+        let filter = TableFilter::default();
+        let scope = |table| InitScope {
+            table,
+            schema: None,
+            filter: &filter,
+        };
+        let one = init_discovery_json(engine, None, url, scope(Some("t")));
         assert!(one.is_err(), "{one:?}");
-        let all = init_discovery_json(engine, None, url, None, None, &TableFilter::default());
+        let all = init_discovery_json(engine, None, url, scope(None));
         assert!(all.is_err(), "{all:?}");
     }
     use crate::init::yaml_scaffold::ScaffoldDecisions;
