@@ -133,7 +133,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         1,
         0,
         1,
-        1,
+        0,
     ),
     // Excluded 2026-10-06 (its Ok(vec![]) stub only) at its existing per-column refusals; shrink as they are extracted.
     // 2026-10-15: the three LogMiner-capability refusals extracted into `mineable` (a pure predicate).
@@ -225,7 +225,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         0,
         0,
         1,
-        1,
+        0,
     ),
 ]; // ratchet-pin: end
 

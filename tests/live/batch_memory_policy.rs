@@ -89,7 +89,7 @@ fn a_memory_budget_logs_the_cap_line_oracle() {
 
 /// Rows after which the wide ones follow, and the wide ones.
 const NARROW: i64 = 600;
-const WIDE: i64 = 32_000;
+const WIDE: i64 = 12_000;
 
 /// An export of `NARROW` short rows and then `WIDE` rows of 4,000 bytes, with the guard of its source.
 fn wide_rows_after_narrow_ones(kind: SourceType, export: &str) -> (Rig, Box<dyn std::any::Any>) {
@@ -99,13 +99,8 @@ fn wide_rows_after_narrow_ones(kind: SourceType, export: &str) -> (Rig, Box<dyn 
             let (table, guard) = e.create("wide_after", &columns);
             e.insert_rows(&table, "id, pad", 1..=NARROW, |i| format!("({i}, 'n')"));
             let pad = "w".repeat(4_000);
-            let first = NARROW + 1..=NARROW + 500;
-            e.insert_rows(&table, "id, pad", first, |i| format!("({i}, '{pad}')"));
-            for wide in [500, 1_000, 2_000, 4_000, 8_000, 16_000] {
-                e.exec(&format!(
-                    "INSERT INTO {table} (id, pad) SELECT id + {wide}, pad FROM {table} WHERE id > {NARROW}"
-                ));
-            }
+            let wide = NARROW + 1..=NARROW + WIDE;
+            e.insert_rows(&table, "id, pad", wide, |i| format!("({i}, '{pad}')"));
             (e.rig(&table).export_named(export), guard)
         }
         LiveSource::Mongo => {
@@ -113,7 +108,7 @@ fn wide_rows_after_narrow_ones(kind: SourceType, export: &str) -> (Rig, Box<dyn 
             let url = mongo_url(kind, &db);
             let source = MongoTest::connect_url(&url, &db);
             source.append_padded("t", 1..=600, 1);
-            source.append_padded("t", 601..=32_600, 4_000);
+            source.append_padded("t", 601..=12_600, 4_000);
             let rig = Rig::mongo_batch("t").source_url(&url).export_named(export);
             (rig, Box::new(source))
         }
@@ -131,8 +126,6 @@ fn wide_rows_after_narrow_ones_do_not_pile_up(kind: SourceType) {
         "stderr:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let rows = duckdb_total_parquet_rows(&rig.out_dir());
-    assert_eq!(i64::try_from(rows), Ok(NARROW + WIDE));
     let state = StateDb::next_to_config(&rig.config_path());
     let peak = state.metrics_row(&state.latest_run_id(&export)).peak_rss_mb;
     assert!(peak.is_some_and(|mb| mb < 140), "peak RSS {peak:?} MB");

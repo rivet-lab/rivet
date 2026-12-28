@@ -986,27 +986,25 @@ fn mysql_run_export(
 
             sink.on_batch(&batch)?;
             ctl.throttle(batch.num_rows());
-            if !ctl.completes_portion(batch.num_rows()) {
-                continue;
-            }
+            if ctl.completes_portion(batch.num_rows()) {
+                if let Some((new, under_pressure)) = ctl.after_batch(|| {
+                    sample_pool
+                        .as_ref()
+                        .and_then(mysql_sample_extraction_pressure)
+                }) {
+                    log::info!(target: "rivet::source::mysql",
+                        "adaptive batch size → {} ({})",
+                        new,
+                        if under_pressure {
+                            "pressure"
+                        } else {
+                            "recovery"
+                        }
+                    );
+                }
 
-            if let Some((new, under_pressure)) = ctl.after_batch(|| {
-                sample_pool
-                    .as_ref()
-                    .and_then(mysql_sample_extraction_pressure)
-            }) {
-                log::info!(target: "rivet::source::mysql",
-                    "adaptive batch size → {} ({})",
-                    new,
-                    if under_pressure {
-                        "pressure"
-                    } else {
-                        "recovery"
-                    }
-                );
+                log::info!(target: "rivet::source::mysql", "fetched {} rows so far...", total_rows);
             }
-
-            log::info!(target: "rivet::source::mysql", "fetched {} rows so far...", total_rows);
         }
     }
 
