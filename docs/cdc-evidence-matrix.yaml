@@ -212,8 +212,8 @@ shapes:
     mysql:
       sound: "the Xid-less group is closed by is_commit_statement (COMMIT / XA COMMIT,
         #ebc9d87), and the OTHER silent QUERY-event drop — TRUNCATE — now bails:
-        truncate_target + truncate_refusal_message (crates/rivet-source-mysql/src/mysql/cdc.rs), graded by
-        a_mysql_truncate_statement_resolves_the_table_it_names (crates/rivet-source-mysql/src/mysql/cdc.rs) offline and
+        truncate_target (crates/rivet-source-mysql/src/mysql/cdc/ddl.rs) + truncate_refusal_message (crates/rivet-source-mysql/src/mysql/cdc/query_refusal.rs), graded by
+        a_mysql_truncate_statement_resolves_the_table_it_names (crates/rivet-source-mysql/src/mysql/cdc/ddl.rs) offline and
         roast_mysql_cdc_refuses_a_truncate_instead_of_silently_diverging live. RED
         against two mutants on different asserts: the guard disabled (back to the
         measured `status: success, rows: 2` over an EMPTY source) and the addressing
