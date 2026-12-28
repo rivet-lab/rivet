@@ -637,6 +637,147 @@ fn bucket_of<'d>(dest: &'d crate::config::DestinationConfig, name: &str) -> Resu
     })
 }
 
+/// Refuse an export staged where the warehouse does not read.
+fn refuse_unreadable_destination(
+    load: &LoadSection,
+    export: &crate::config::ExportConfig,
+) -> Result<()> {
+    let dest = &export.destination;
+    if !load.target.reads_from(dest.destination_type) {
+        crate::rivet_bail!(
+            crate::error::codes::LOAD_DESTINATION_TYPE_UNSUPPORTED,
+            "export `{}` has `load:` but its destination is `type: {}` — a {} load \
+             reads GCS only (Snowflake via storage integration, BigQuery via LOAD DATA; \
+             ClickHouse also reads S3 and Azure). Stage the export to a gcs destination, \
+             or drop the load block.",
+            export.name,
+            dest.destination_type.label(),
+            load.target.name()
+        );
+    }
+    Ok(())
+}
+
+/// Say that a `mode: time_window` load overwrites its table.
+fn note_time_window(export: &crate::config::ExportConfig) {
+    if matches!(export.mode, crate::config::ExportMode::TimeWindow) {
+        eprintln!(
+            "  note: export `{}` is mode: time_window — each load OVERWRITES the \
+             warehouse table with the current window; rows older than the window \
+             are dropped from the warehouse (append-history needs mode: \
+             incremental).",
+            export.name
+        );
+    }
+}
+
+/// The [`LoadPlan`] of one export's type report.
+fn build_plan_of(
+    cfg: &crate::config::Config,
+    load: &LoadSection,
+    report: crate::type_report::ExportTypeReport,
+    keys: &RecordedKeys,
+    fit: SpecFit,
+    targets: &std::sync::Arc<dyn Targets>,
+) -> Result<LoadPlan> {
+    let unit = report.table.clone();
+    let export = recorded_export(cfg, &report.export)?;
+    let source_table = source_table_of(export, report.table.as_deref());
+    let table = warehouse_table_name(&source_table, &export.name);
+
+    let dest = &export.destination;
+    refuse_unreadable_destination(load, export)?;
+    let bucket = bucket_of(dest, &export.name)?;
+    let base_prefix = resolve_load_prefix(dest, &export.name, bucket)?;
+    let gcs_prefix = match &report.table {
+        Some(t) => table_load_prefix(&base_prefix, t)?,
+        None => base_prefix,
+    };
+
+    let landings = crate::key_admission::landings(&report.columns);
+    let mut specs: Vec<TargetColumnSpec> = report
+        .columns
+        .into_iter()
+        .map(|c| spec_of(&export.name, load, c))
+        .collect::<Result<_>>()?;
+
+    let source_table = unit.as_deref().or(export.table.as_deref());
+    let fold = fold_lookalike_columns(&export.name, load, &mut specs, |file, latin| {
+        rename_note(cfg.source.source_type, export, source_table, (file, latin))
+    });
+    let mut refusal = fold.as_ref().err().map(|e| format!("{e:#}"));
+    let (renames, rename_warnings) = fold.unwrap_or_default();
+
+    push_meta_columns(export, load, &mut specs)?;
+
+    let mode = load_mode_of(cfg, export);
+    note_time_window(export);
+    let eff_load = overlay(load, export, unit.as_deref());
+    let recorded_pk: Option<Vec<String>> = keys
+        .get(&(export.name.clone(), unit))
+        .map(|k| k.iter().map(|c| folded(c)).collect());
+    let (pk, mut cluster_by) = resolve_keys(
+        &export.name,
+        &eff_load,
+        recorded_pk.as_deref(),
+        &specs,
+        fit,
+        targets.as_ref(),
+    )?;
+    let mut rename_warnings = rename_warnings;
+    if matches!(eff_load.cluster_by, KeyColumns::Auto) {
+        for col in unclustered_renames(&mut cluster_by, &renames) {
+            rename_warnings.push(format!(
+                "  note: export `{}`: `{col}` is left out of the automatic clustering — \
+                 a renamed column cannot shape the staging table the rename goes through",
+                export.name
+            ));
+        }
+    }
+    let partition =
+        resolve_partition(&export.name, &eff_load, mode, &specs, fit, targets.as_ref())?;
+    refusal = refusal.or_else(|| {
+        refuse_renamed_shape_column(&export.name, &renames, partition.as_ref(), &cluster_by)
+            .err()
+            .map(|e| format!("{e:#}"))
+    });
+    let clustering = match eff_load.cluster_by {
+        KeyColumns::Auto => Clustering::Auto(cluster_by),
+        KeyColumns::None | KeyColumns::Columns(_) => Clustering::Written(cluster_by),
+    };
+    Ok(LoadPlan {
+        export_name: export.name.clone(),
+        unit: report.table.clone(),
+        source_key: cfg.source.state_key(),
+        table,
+        partition,
+        specs,
+        gcs_prefix,
+        destination: export.destination.clone(),
+        layout: cdc_layout(
+            export,
+            mode,
+            eff_load.layout,
+            eff_load.target.base_support(),
+        ),
+        deleted_flag: eff_load
+            .deleted_flag
+            .unwrap_or(matches!(mode, LoadMode::Cdc)),
+        load: eff_load,
+        mode,
+        cursor_column: load_cursor_column(cfg, export).map(folded),
+        continued_key: crate::load_settings::continued_key(cfg, export).is_some(),
+        pk,
+        clustering,
+        pinned_run: None,
+        renames,
+        rename_warnings,
+        refusal,
+        landings,
+        targets: targets.clone(),
+    })
+}
+
 /// The **pure core** of [`plan_loads`]: map the resolver's type reports onto one [`LoadPlan`] per export, given the config and the shared `load:` section.
 pub fn build_plans_keyed(
     cfg: &crate::config::Config,
@@ -648,121 +789,7 @@ pub fn build_plans_keyed(
 ) -> Result<Vec<LoadPlan>> {
     let mut plans = Vec::with_capacity(reports.len());
     for report in reports {
-        let unit = report.table.clone();
-        let export = recorded_export(cfg, &report.export)?;
-        let source_table = source_table_of(export, report.table.as_deref());
-        let table = warehouse_table_name(&source_table, &export.name);
-
-        let dest = &export.destination;
-        if !load.target.reads_from(dest.destination_type) {
-            crate::rivet_bail!(
-                crate::error::codes::LOAD_DESTINATION_TYPE_UNSUPPORTED,
-                "export `{}` has `load:` but its destination is `type: {}` — a {} load \
-                 reads GCS only (Snowflake via storage integration, BigQuery via LOAD DATA; \
-                 ClickHouse also reads S3 and Azure). Stage the export to a gcs destination, \
-                 or drop the load block.",
-                export.name,
-                dest.destination_type.label(),
-                load.target.name()
-            );
-        }
-        let bucket = bucket_of(dest, &export.name)?;
-        let base_prefix = resolve_load_prefix(dest, &export.name, bucket)?;
-        let gcs_prefix = match &report.table {
-            Some(t) => table_load_prefix(&base_prefix, t)?,
-            None => base_prefix,
-        };
-
-        let landings = crate::key_admission::landings(&report.columns);
-        let mut specs: Vec<TargetColumnSpec> = report
-            .columns
-            .into_iter()
-            .map(|c| spec_of(&export.name, load, c))
-            .collect::<Result<_>>()?;
-
-        let source_table = unit.as_deref().or(export.table.as_deref());
-        let fold = fold_lookalike_columns(&export.name, load, &mut specs, |file, latin| {
-            rename_note(cfg.source.source_type, export, source_table, (file, latin))
-        });
-        let mut refusal = fold.as_ref().err().map(|e| format!("{e:#}"));
-        let (renames, rename_warnings) = fold.unwrap_or_default();
-
-        push_meta_columns(export, load, &mut specs)?;
-
-        let mode = load_mode_of(cfg, export);
-        if matches!(export.mode, crate::config::ExportMode::TimeWindow) {
-            eprintln!(
-                "  note: export `{}` is mode: time_window — each load OVERWRITES the \
-                 warehouse table with the current window; rows older than the window \
-                 are dropped from the warehouse (append-history needs mode: \
-                 incremental).",
-                export.name
-            );
-        }
-        let eff_load = overlay(load, export, unit.as_deref());
-        let recorded_pk: Option<Vec<String>> = keys
-            .get(&(export.name.clone(), unit))
-            .map(|k| k.iter().map(|c| folded(c)).collect());
-        let (pk, mut cluster_by) = resolve_keys(
-            &export.name,
-            &eff_load,
-            recorded_pk.as_deref(),
-            &specs,
-            fit,
-            targets.as_ref(),
-        )?;
-        let mut rename_warnings = rename_warnings;
-        if matches!(eff_load.cluster_by, KeyColumns::Auto) {
-            for col in unclustered_renames(&mut cluster_by, &renames) {
-                rename_warnings.push(format!(
-                    "  note: export `{}`: `{col}` is left out of the automatic clustering — \
-                     a renamed column cannot shape the staging table the rename goes through",
-                    export.name
-                ));
-            }
-        }
-        let partition =
-            resolve_partition(&export.name, &eff_load, mode, &specs, fit, targets.as_ref())?;
-        refusal = refusal.or_else(|| {
-            refuse_renamed_shape_column(&export.name, &renames, partition.as_ref(), &cluster_by)
-                .err()
-                .map(|e| format!("{e:#}"))
-        });
-        let clustering = match eff_load.cluster_by {
-            KeyColumns::Auto => Clustering::Auto(cluster_by),
-            KeyColumns::None | KeyColumns::Columns(_) => Clustering::Written(cluster_by),
-        };
-        plans.push(LoadPlan {
-            export_name: export.name.clone(),
-            unit: report.table.clone(),
-            source_key: cfg.source.state_key(),
-            table,
-            partition,
-            specs,
-            gcs_prefix,
-            destination: export.destination.clone(),
-            layout: cdc_layout(
-                export,
-                mode,
-                eff_load.layout,
-                eff_load.target.base_support(),
-            ),
-            deleted_flag: eff_load
-                .deleted_flag
-                .unwrap_or(matches!(mode, LoadMode::Cdc)),
-            load: eff_load,
-            mode,
-            cursor_column: load_cursor_column(cfg, export).map(folded),
-            continued_key: crate::load_settings::continued_key(cfg, export).is_some(),
-            pk,
-            clustering,
-            pinned_run: None,
-            renames,
-            rename_warnings,
-            refusal,
-            landings,
-            targets: targets.clone(),
-        });
+        plans.push(build_plan_of(cfg, load, report, keys, fit, targets)?);
     }
     let tables: Vec<_> = plans.iter().map(|p| (p.table.as_str(), p.mode)).collect();
     reject_duplicate_target_tables(targets.warehouse_of(&load.target), &tables)?;

@@ -23,9 +23,11 @@ const GCS_SCOPE: &str = "https://www.googleapis.com/auth/devstorage.read_write";
 struct PlainFileRead;
 
 impl reqsign::FileRead for PlainFileRead {
-    async fn file_read(&self, path: &str) -> reqsign::Result<Vec<u8>> {
-        std::fs::read(path)
-            .map_err(|e| reqsign::Error::config_invalid("cannot read the file").with_source(e))
+    fn file_read(&self, path: &str) -> impl Future<Output = reqsign::Result<Vec<u8>>> {
+        std::future::ready(
+            std::fs::read(path)
+                .map_err(|e| reqsign::Error::config_invalid("cannot read the file").with_source(e)),
+        )
     }
 }
 

@@ -312,10 +312,7 @@ pub fn family_of(rel: &str) -> Option<Family> {
             Family::Keyset,
         ),
         ("crates/rivet-pipeline/src/pipeline/cdc/", Family::Cdc),
-        (
-            "crates/rivet-source-mysql/src/mysql/cdc.rs",
-            Family::MysqlCdc,
-        ),
+        ("crates/rivet-source-mysql/src/mysql/cdc", Family::MysqlCdc),
         ("crates/rivet-load/src/", Family::Load),
         ("crates/rivet-load-bigquery/src/", Family::Load),
         ("crates/rivet-load-clickhouse/src/", Family::Load),
@@ -371,7 +368,7 @@ pub fn phase_hook(variant: &str) -> String {
 fn blank_literals(text: &str) -> String {
     let lit = regex::Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|//[^\n]*|/\*.*?\*/|'(?:\\.|[^'\\])'"#)
         .expect("literal pattern");
-    lit.replace_all(text, |c: &regex::Captures| {
+    lit.replace_all(text, |c: &regex::Captures<'_>| {
         c[0].chars()
             .map(|ch| if ch == '\n' { '\n' } else { ' ' })
             .collect::<String>()

@@ -70,7 +70,7 @@ pub enum RecommendationReasonKind {
 
 impl RecommendationReasonKind {
     /// Stable snake_case label (matches JSON `rename_all = "snake_case"`).
-    pub fn as_str(&self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::SmallTable => "small_table",
             Self::LargeTable => "large_table",

@@ -652,6 +652,18 @@ pub fn refuse_override_wire_mismatch(
     Ok(())
 }
 
+/// An array of what `read` makes of each of `rows`, NULL where it says `None`.
+pub fn primitive_column<T: arrow::datatypes::ArrowPrimitiveType, R>(
+    rows: &[R],
+    read: impl Fn(&R) -> Result<Option<T::Native>>,
+) -> Result<arrow::array::PrimitiveArray<T>> {
+    let mut b = arrow::array::PrimitiveBuilder::<T>::with_capacity(rows.len());
+    for row in rows {
+        b.append_option(read(row)?);
+    }
+    Ok(b.finish())
+}
+
 /// Pre-allocation per-value size guard, shared by every engine's `arrow_convert`.
 pub fn value_within_ceiling(
     column: &str,

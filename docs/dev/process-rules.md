@@ -118,9 +118,9 @@ A scenario is not covered by one favourable shape. Every cell that runs a genera
 
 A seed is graded by the bytes the server holds, compared with the seed file's text, through the same client session that loaded it. A loader's exit code, a row count, or a golden blessed from the loaded data never grades a seed, and a golden is checked against the source text before it is blessed.
 
-## A function does one thing, and the function-length ledger only shrinks
+## A function does one thing, and none is longer than the limit
 
-Write a new function at 120 lines or fewer, one responsibility each (SOLID: split by reason to change, depend on a narrow trait or struct, not on a bundle of handles); never fix a defect by growing a ledgered function, extract the phase you touch first. A split is behaviour-preserving: characterization test first, output byte-identical, and the ledger row lowered or deleted in the same PR. Refactors go one PR per module, not per function.
+Write a new function at 100 lines or fewer, one responsibility each (SOLID: split by reason to change, depend on a narrow trait or struct, not on a bundle of handles); never fix a defect by growing a long function, extract the phase you touch first. A split is behaviour-preserving: characterization test first, output byte-identical. `tests/offline/sprawl_ratchets.rs` refuses a product function over the limit, with no exceptions. The ast-grep rule `function-takes-ten-arguments` refuses a function with more than ten arguments, with no exceptions. Refactors go one PR per module, not per function.
 
 ## A source read the product adds is seen in a statement census against the previous release
 

@@ -1641,7 +1641,7 @@ mod tests {
         let rows = |n: u64| format!(r#"[[{{"status":"ok"}}],[{{"ROWS_":{n}}}]]"#);
         let (two, three) = (rows(2), rows(3));
         type Case<'a> = (&'a str, i32, i32, Option<u64>, Option<&'a str>, bool);
-        let cases: [Case; 5] = [
+        let cases: [Case<'_>; 5] = [
             (&two, 0, 0, Some(2), None, true),
             (&two, 0, 0, None, None, true),
             (

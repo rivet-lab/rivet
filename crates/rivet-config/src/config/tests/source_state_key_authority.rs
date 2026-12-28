@@ -41,7 +41,7 @@ fn a_state_key_changes_only_where_an_at_follows_the_authority() {
             }
             let a = authority(&url).unwrap();
             assert!(a.rest.contains('@'), "{url}: {old} -> {new}");
-            assert!(!new.contains("corp") && !new.contains("@"), "{url}: {new}");
+            assert!(!new.contains("corp") && !new.contains('@'), "{url}: {new}");
             changed += 1;
         }
     }

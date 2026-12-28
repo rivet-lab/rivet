@@ -4,18 +4,12 @@ use chrono::{Datelike, NaiveDateTime, Timelike};
 use serde::Serialize;
 
 /// Whether a column is written in its native Arrow type or as canonical text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Delivery {
+    #[default]
     Native,
     Text(TextForm),
-}
-
-impl Delivery {
-    /// True for [`Delivery::Native`].
-    pub(crate) fn is_native(&self) -> bool {
-        *self == Delivery::Native
-    }
 }
 
 crate::enum_with_all! {
