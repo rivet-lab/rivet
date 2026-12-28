@@ -75,6 +75,7 @@ from . import (
     cloud_legs,
     partner_shape,
     perf,
+    perf_reference,
     prebuilt,
     properties,
     property_no_secret_in_output,
@@ -1940,7 +1941,6 @@ def _self_test() -> int:
     assert growth_verdict((2, 2), (3, 3)) == [] and growth_verdict((2, 11), (3, 12)) == []
     assert growth_verdict((2, 2), (3, 6)) and growth_verdict((9, 9), (3, 6))
     # reference: one more connection, one held longer or one more request is red; reads and memory have their tolerance; a metric only one side has is red.
-    from . import perf_reference
     held = {"connections": 1, "at_once": 1, "requests": 55, "pg_tup_returned": 200_000, "peak_rss_mb": 90}
     assert perf_reference.verdict(held, held) == [] and perf_reference.verdict(held, held | {"pg_tup_returned": 240_000, "peak_rss_mb": 120}) == []
     for worse in ({"connections": 2}, {"at_once": 2}, {"requests": 56}, {"pg_tup_returned": 400_000}, {"peak_rss_mb": 180}):
@@ -2623,6 +2623,7 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         measured("scale memory", regression.verify_scale_memory, r"^scale\["),
         measured("flat rss", guarantees.verify_flat_rss, r"^flat-rss\["),
         measured("memory within budget", memory_within_budget.verify_memory_within_budget, memory_within_budget.KEYS),
+        serial("perf reference", lambda led: perf_reference.verify_perf_reference(led)),
         serial("operator walk", lambda led: operator_walk.verify_operator_walk(led), *operator_walk.SERVERS),
         serial("same-content parts", lambda led: guarantees.verify_same_content_parts(led)),
         serial("state backend parity", lambda led: state_parity.verify_state_backend_parity(led, **state), *state_and_source),
