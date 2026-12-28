@@ -5670,6 +5670,40 @@ mod tests {
         assert_eq!(sent(queries), ["SHOW wal_level"]);
     }
 
+    /// A bounded run stops at the log's end and at its marker, at the log's end alone when the marker is refused, and an endless one asks nothing.
+    #[test]
+    fn a_bounded_run_opens_with_the_end_of_the_log_and_its_marker() {
+        use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server, sent};
+        let end = || Script {
+            statement: "pg_current_wal_lsn()",
+            params: vec![],
+            columns: vec![25],
+            rows: vec![vec![Some(b"1/2A".to_vec())]],
+        };
+        let marker = || Script {
+            statement: "pg_logical_emit_message",
+            params: vec![25, 25],
+            columns: vec![25, 20],
+            rows: vec![vec![Some(b"1/30".to_vec()), Some(vec![0; 8])]],
+        };
+        let end_at = Some(0x1_0000_002A);
+        for (scripts, until_current, bound, marked, asked) in [
+            (vec![end(), marker()], true, end_at, true, 2),
+            (vec![end()], true, end_at, false, 2),
+            (vec![], false, None, false, 0),
+        ] {
+            let (url, queries) = answering_server(Answer::Scripted(scripts));
+            let mut client = crate::source::postgres::connect_client(&url, None).unwrap();
+            let mode = DrainMode::from_until_current(until_current);
+            let window = opening_window(&mut client, "orders_slot", mode).unwrap();
+            drop(client);
+            assert_eq!(window.bound, bound);
+            let marker = window.barrier.unwrap_or_default();
+            assert_eq!(marker.starts_with("orders_slot-"), marked, "{marker}");
+            assert_eq!(sent(queries).len(), asked);
+        }
+    }
+
     /// The scripted answer of the untouched-types statement: `base` per found name.
     fn untouched_script(rows: &[(&str, bool)]) -> crate::connect::postgres::wire_recorder::Script {
         use postgres::types::Type;
