@@ -282,6 +282,30 @@ def plan_apply(w: Walk) -> None:
     w.same("--force exported all of it", w.files(w.parts()), w.source(first))
 
 
+def plan_split(w: Walk) -> None:
+    """`--split` leaves a long table whole and names `parallel_safe: true`; with it the table runs as range units, and every row arrives once."""
+    ts = [w.table("long", 300_000), w.table("short", 400)]
+    long, short = (w.engine.export(t) for t in ts)
+
+    def split(units: bool) -> None:
+        """`--split` runs the long table as `units` or whole; both tables arrive."""
+        shutil.rmtree(w.dir / "output")
+        w.cli("apply rivet.yaml --pool 2 --split")
+        w.check(f"the long table ran {'as units' if units else 'whole'}", (f"{long}#1" in w.said) == units, w.said[-300:])
+        for t, n in zip(ts, (long, short)):
+            w.same(f"{n} holds the source", w.files(of_export(w.parts(), n)), w.source(t))
+
+    w.cli(f"init --source-env DATABASE_URL --include {long} {short} -o rivet.yaml")
+    w.cli("apply rivet.yaml --pool 2", why="its times are what the split is decided by")
+    split(units=False)
+    w.check("the way to a split is named", "parallel_safe: true" in w.said, w.said[-300:])
+    w.part = "the long table marked parallel_safe"
+    w.edit(r"^( +)(mode: chunked)$", r"\1\2\n\1parallel_safe: true", label="parallel_safe: true")
+    split(units=True)
+    w.part = "the units again"
+    split(units=True)
+
+
 def plan_cursor(w: Walk) -> None:
     """A plan of an incremental export is refused once another run moved the cursor."""
     t = w.table("t", 400)
