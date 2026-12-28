@@ -2,7 +2,7 @@
 
 Tuning controls how Rivet queries the source database: batch sizes, timeouts, throttling, and retries.
 
-> **MongoDB sources** don't use the SQL tuning on this page — a document store has no chunked mode or `chunk_size`, though `tuning.batch_size` (per-batch row cap) and `batch_size_memory_mb` (per-batch byte cap) ARE honored. Mongo's tuning levers are the driver connection pool and `parallel: N` `_id`-range fan-out; see [MongoDB → Connection pool & parallel tuning](mongodb.md#connection-pool).
+> **MongoDB sources** don't use the SQL tuning on this page — a document store has no chunked mode or `chunk_size`, though `tuning.batch_size` (per-batch row cap) and `batch_size_memory_mb` (which sizes that cap from the row width) ARE honored. Mongo's tuning levers are the driver connection pool and `parallel: N` `_id`-range fan-out; see [MongoDB → Connection pool & parallel tuning](mongodb.md#connection-pool).
 
 ## Where to place tuning
 
@@ -44,8 +44,8 @@ for a reason this page names.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `batch_size` | integer | sized from memory¹ | Rows fetched per batch. An explicit value turns the sizing by memory off |
-| `batch_size_memory_mb` | integer | `32` | Target memory per batch in MB. Cannot be used together with `batch_size` |
+| `batch_size` | integer | sized from memory¹ | The most rows of one batch. A batch also ends at 1 MB of rows. An explicit value turns the sizing by memory off |
+| `batch_size_memory_mb` | integer | `32` | Sizes `batch_size` from the width of the first rows, so that many rows are about this many MB. On PostgreSQL that is what one request asks the server for. Cannot be used together with `batch_size`. It does not raise memory: rows are written out every 1 MB ([why](#wide-rows-and-the-memory-budget)) |
 | `max_value_mb` | integer | `256` | Hard ceiling on a **single cell** (text/JSON/blob) in MB. A larger value stops the run with `RIVET_SOURCE_VALUE_TOO_LARGE`. `0` disables it. See [Per-value ceiling](#per-value-ceiling-max_value_mb) |
 | `statement_timeout_s` | integer | `300` | Database statement timeout in seconds (0 = no timeout); it also bounds each read of the parallel keyset range sampler (a `COUNT`, an `OFFSET` skip, a `MIN`/`MAX` or snap seek) and the statement a run sends to learn the column types of a `query:`. It does not bound the `COUNT(*)` of `--reconcile` |
 | `lock_timeout_s` | integer | `30` | How long a statement waits for a lock another session holds, in seconds (0 = the server's own limit). On MySQL it is `lock_wait_timeout`, the wait for a table's metadata lock. An Oracle read waits for no lock |
@@ -134,7 +134,7 @@ worst case held by any single query.
 
 ### Per-value ceiling (`max_value_mb`)
 
-`batch_size_memory_mb` is **average-based**: it sizes a batch from its mean row width. It does not bound a *single* pathological cell: one 300 MB JSONB document or `bytea` blob among otherwise-small rows still lands whole in memory and can OOM the process.
+A batch ends at 1 MB of rows, but a row is never cut, so that does not bound a *single* pathological cell: one 300 MB JSONB document or `bytea` blob among otherwise-small rows still lands whole in memory and can OOM the process.
 
 `max_value_mb` is a hard per-value ceiling. Before a batch is encoded, Rivet checks every variable-length cell (text / JSON / binary — fixed-width types can't be individually huge); a value over the limit aborts the run:
 
@@ -148,66 +148,40 @@ It is **on by default at 256 MB** — high enough to never trip on realistic dat
 
 ## Choosing `batch_size`
 
-`batch_size` decides memory usage. Leave it out and rivet sizes the batch from the row width; set it where the rows are wide or uneven.
+Leave it out. Rivet turns the rows it has read into a batch and writes it out every 1 MB of them, on every engine, so
+`batch_size` does not decide memory: a value above what fits 1 MB changes nothing in rivet itself. It still matters in two
+places:
 
-| batch_size | Memory per batch (narrow table) | Memory per batch (wide table) | Best for |
-|------------|-------------------------------|-------------------------------|----------|
-| 1,000 | ~1-5 MB | ~20-100 MB | Wide tables, low-memory environments |
-| 5,000 | ~5-25 MB | ~100-500 MB | Medium tables, shared databases |
-| 10,000 | ~10-50 MB | ~200 MB - 1 GB | General purpose |
-| 50,000 | ~50-250 MB | ~1-5 GB | Narrow tables only |
+- on **PostgreSQL** it is the number of rows one request asks the server for (50,000 unless set), so a small value costs a round trip per batch over a slow network;
+- a value **below** what fits 1 MB makes batches smaller than rivet would, which costs time and saves little.
 
-For wide tables (50+ columns, TEXT/JSONB fields), start with `batch_size: 1000-2000`.
-
-## Adaptive batch sizing
-
-Instead of a fixed row count, let Rivet adjust batch size based on memory:
-
-```yaml
-tuning:
-  batch_size_memory_mb: 64          # target ~64 MB per batch
-```
-
-Rivet samples the first batch to estimate row size, then adjusts subsequent batches. Cannot be used together with `batch_size`.
+`batch_size_memory_mb` sets the same number from the measured width of the first rows instead of a count. The two cannot
+be used together.
 
 ## Wide rows and the memory budget
 
-`batch_size_memory_mb` sizes the batches after the first read, but on MySQL and SQL Server the first
-read call is 500 rows and no later batch is smaller. The
-budget therefore cannot hold rows wider than about `budget / 500` (64 KiB at 32 MB). On these two engines the peak
-RSS of a wide-row table is about `min(batch_size, 500)` rows of the row width, held up to three times (the allowance the
-release gate grades), plus the process baseline, whatever `batch_size_memory_mb` is. PostgreSQL, Oracle and MongoDB honor the budget: PostgreSQL writes a batch out as soon as its rows fill it.
+A batch is built from at most 1 MB of rows, or from one row when that row alone is larger. Rows that turn wide in the
+middle of a table therefore do not pile up, and neither `batch_size` nor `batch_size_memory_mb` has to be lowered for them.
 
-For wide rows on MySQL or SQL Server, set `tuning.batch_size` explicitly. It switches adaptive sizing
-off, so remove `batch_size_memory_mb` (the two cannot be used together):
+Measured in a cloud container, peak RSS of `rivet run` in full mode with no tuning: rows of about 10 bytes and then rows
+of 48 KB (4 KB on Oracle).
 
-```yaml
-source:
-  tuning:
-    batch_size: 16
-```
+| Engine | Rows held up to 32 MB (before) | Rows held up to 1 MB (now) |
+|--------|-------------------------------:|---------------------------:|
+| PostgreSQL | 312 MB | 152 MB |
+| MySQL | 813 MB | 57 MB |
+| SQL Server | 820 MB | 54 MB |
+| Oracle | 490 MB | 71 MB |
 
-Measured on the release gate's stand: 200 rows of 1 MiB each, peak RSS of `rivet run` in full mode, three runs
-(the delivered rows are read back and equal the source's in every run).
+An ordinary table of 1,000,000 rows and 13 columns peaks at about 110 MB on the SQL engines and 150 MB on MongoDB.
 
-| Engine | `batch_size_memory_mb: 16` | `batch_size: 16` |
-|--------|----------------------------|------------------|
-| PostgreSQL | 115-130 MiB | 115-116 MiB |
-| MySQL | 490-491 MiB | 72-76 MiB |
-| SQL Server | 490-491 MiB | 74-76 MiB |
-| Oracle | 110-119 MiB | not needed |
-| MongoDB | 102-103 MiB | not needed |
-
-The release gate (cell `memory_within_budget`) holds every run under the engine's flat-memory ceiling plus three copies
-of the rows one batch holds: `min(rows in the table, 500)` rows (200 here) for the `batch_size_memory_mb` column of
-PostgreSQL, MySQL and SQL Server, the rows the 16 MB budget holds for Oracle and MongoDB, and 16 rows for the
-`batch_size: 16` column. On Oracle and MongoDB it also runs a budget four times as large and requires that run to peak
-between one and three copies of the extra rows above the 16 MB run, so a budget that is ignored or overshot fails.
+The release gate (cell `memory_within_budget`) reads 200 rows of 1 MiB on every engine, once with no tuning and once with
+`batch_size_memory_mb: 64`, and holds both runs under the engine's flat-memory ceiling plus three rows.
 
 ## Choosing `chunk_size` (and bounding statement duration)
 
-`chunk_size` is a different lever from `batch_size`. `batch_size` is internal —
-how many rows Rivet buffers in Arrow memory at a time (RSS only). `chunk_size`
+`chunk_size` is a different lever from `batch_size`, which only sets the most rows
+of one batch inside rivet. `chunk_size`
 is the unit of **work and output**: in chunked mode it is the size of one
 `WHERE key BETWEEN …` (or keyset `… LIMIT n`) window, which is **one SQL
 statement** and **one output part file**.
@@ -414,10 +388,9 @@ each chunk on its own worker and are not intra-chunk pipelined.
 
 ## Memory optimization tips
 
-1. **Lower `batch_size_memory_mb`**, or set `batch_size` where rows are wider than about 64 KB ([why](#wide-rows-and-the-memory-budget))
-2. **Lower `parallel`**: every worker holds its own batch and its own file writer
-3. **Lower `parquet.target_row_group_mb`**: the writer keeps one row group in memory
-4. **jemalloc is the default allocator** -- ordinary builds (`cargo build`, `cargo install rivet-cli`) already include it (a default cargo feature), so its 20-40% RSS reduction is in effect out of the box; only a `--no-default-features` build loses it
+1. **Lower `parallel`**: every worker holds its own batches and its own file writer
+2. **Lower `parquet.target_row_group_mb`**: the writer keeps one row group in memory
+3. **jemalloc is the default allocator** -- ordinary builds (`cargo build`, `cargo install rivet-cli`) already include it (a default cargo feature), so its 20-40% RSS reduction is in effect out of the box; only a `--no-default-features` build loses it
 
 Measured settings for small hosts: [Low-memory runners](../best-practices/low-memory-runners.md).
 
@@ -472,23 +445,14 @@ exports:
 ### Peak RSS formula
 
 ```
-peak_rss ≈ batch_size × avg_row_bytes × parallel_workers
+peak_rss ≈ (1 MB of rows + target_row_group_mb) × parallel_workers
          + Σ distinct destination.oneshot_budget_mb   (64 MB when unset; cloud only)
 ```
 
 The one-shot term is per rivet process: under `parallel_export_processes` each
 child adds its own. Add ~50–150 MB overhead for the Tokio runtime, the source connection pool, jemalloc bookkeeping, and the OS page cache on the temp file.
 
-### Rule of thumb by table width
-
-| Table type | Avg row bytes | Recommended batch_size | Expected peak RSS |
-|---|---|---|---|
-| Narrow (IDs, timestamps, small text) | ~100 B | 50 000–100 000 | ~50–200 MB |
-| Medium (mixed text, JSON) | ~1 KB | 10 000–25 000 | ~50–250 MB |
-| Wide (TEXT/JSONB payloads ≥ 10 KB avg) | ~10 KB | 500–2 000 | ~50–200 MB |
-
-For an explicit memory ceiling set `batch_size_memory_mb` (memory-driven sizing) or a
-smaller `batch_size` directly.
+The row width does not enter the formula: a batch ends at 1 MB of rows ([why](#wide-rows-and-the-memory-budget)).
 
 ### Parallelism and source capacity
 

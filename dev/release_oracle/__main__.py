@@ -1342,7 +1342,7 @@ def _known_red_lanes_follow_the_measured_stages() -> None:
             assert len(claims) <= 1, f"{key}: claimed by two stages {claims}"
             assert lane == kr.NIGHTLY or (lane == kr.ISLAND) == bool(claims), f"{key}: the stages {claims} claim it but its lane is {lane}"
     for engine in memory_within_budget.ENGINES:
-        for leg in memory_within_budget.legs(engine):
+        for leg in memory_within_budget.LEGS:
             line = memory_within_budget.message(engine, leg.name, memory_within_budget.OVER)
             assert [st.name for st in island_stages(table) if re.search(st.keys, line)] == ["memory within budget"], line
             entry = kr.KnownRed(kr.RedKey.parse(line), kr.Cause.PRODUCT, "2026-12-08: self-test", "2099-01-01", kr._dt.date(2026, 12, 8))

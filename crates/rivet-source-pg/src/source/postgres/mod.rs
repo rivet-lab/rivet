@@ -41,7 +41,7 @@ use crate::connect::postgres::{
     PgTxnGuard, TXN_FORMATS, detect_pg_transaction_pooler, read_pinned_within, set_local_limits,
 };
 use crate::error::Result;
-use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
@@ -702,37 +702,6 @@ fn prepare_read(
     Ok((read, described))
 }
 
-/// The rows received and not handed on yet, and their bytes on the wire.
-struct Held {
-    rows: Vec<postgres::Row>,
-    bytes: usize,
-    max_bytes: usize,
-}
-
-impl Held {
-    fn new(max_bytes: usize) -> Self {
-        Self {
-            rows: Vec::new(),
-            bytes: 0,
-            max_bytes,
-        }
-    }
-
-    /// Takes `row` in and says whether the rows held fill the budget.
-    fn takes(&mut self, row: postgres::Row) -> bool {
-        self.bytes += row.raw_size_bytes();
-        self.rows.push(row);
-        !seeded!("pg-wide-rows-after-narrow-ones-held-whole", true, false)
-            && self.bytes >= self.max_bytes
-    }
-
-    /// The rows held, leaving none.
-    fn empty(&mut self) -> Vec<postgres::Row> {
-        self.bytes = 0;
-        std::mem::take(&mut self.rows)
-    }
-}
-
 /// Where the rows of a read go: decoded under one schema, declared to the sink before the first batch.
 struct Batches<'a> {
     columns: Vec<(String, Type)>,
@@ -744,9 +713,9 @@ struct Batches<'a> {
 }
 
 impl Batches<'_> {
-    /// Hands `rows` to the sink as one batch and counts it in the portion; no rows are no batch.
-    fn emit(&mut self, rows: Vec<postgres::Row>) -> Result<()> {
-        if rows.is_empty() {
+    /// Hands the rows held to the sink as one batch and counts it in the portion; no rows are no batch.
+    fn emit(&mut self, held: &mut Held<postgres::Row>) -> Result<()> {
+        if held.rows().is_empty() {
             return Ok(());
         }
         let schema = match &self.schema {
@@ -758,8 +727,8 @@ impl Batches<'_> {
             }
         };
         let batch =
-            rows_to_record_batch_typed(&schema, &self.columns, &rows, self.max_value_bytes)?;
-        drop(rows);
+            rows_to_record_batch_typed(&schema, &self.columns, held.rows(), self.max_value_bytes)?;
+        held.clear();
         self.portion = self.portion.and(FirstBatch::of(&batch));
         self.sink.on_batch(&batch)
     }
@@ -788,9 +757,8 @@ fn pg_run_export(
         None
     });
     let mut total_rows: usize = 0;
-    let budget = tuning.batch_budget_mb();
-    let cap = CapRule::for_engine(SqlEngine::Postgres, Some(budget));
-    let max_batch_bytes = budget * 1024 * 1024;
+    let cap = CapRule::for_engine(SqlEngine::Postgres, Some(tuning.batch_budget_mb()));
+    let mut held = Held::default();
 
     let (read, described) = prepare_read(&mut txn, built_sql, column_overrides, numeric_hints)?;
     let mut out = Batches {
@@ -811,13 +779,13 @@ fn pg_run_export(
     let mut first_portion_done = false;
     loop {
         let requested = ctl.target();
-        let mut held = Held::new(max_batch_bytes);
         let mut portion_rows = 0;
         let mut rows = txn.query_portal_raw(&portal, portion(requested)).pg()?;
         while let Some(row) = rows.next().pg()? {
             portion_rows += 1;
-            if held.takes(row) {
-                out.emit(held.empty())?;
+            let bytes = row.raw_size_bytes();
+            if held.takes(row, bytes, usize::MAX) {
+                out.emit(&mut held)?;
             }
         }
         drop(rows);
@@ -825,7 +793,7 @@ fn pg_run_export(
             first_portion_done = true;
             crate::test_hook::maybe_pause_at("pg_after_snapshot_open");
         }
-        out.emit(held.empty())?;
+        out.emit(&mut held)?;
         ctl.refit(std::mem::take(&mut out.portion), &cap);
         total_rows += portion_rows;
 
@@ -1562,9 +1530,8 @@ mod tests {
         assert_eq!(sink.0, [500, 16_384, 3_116]);
     }
 
-    /// A portion of more bytes than the budget is handed on in batches that hold it, and the next portions are sized by its rows.
-    #[test]
-    fn wide_rows_after_narrow_ones_are_handed_on_as_they_fill_the_budget() {
+    /// The rows of each batch of an export of 1,000 rows of 10 bytes and then 1,000 of 10,000, under a memory budget of `budget_mb`.
+    fn batches_of_wide_rows_after_narrow_ones(budget_mb: Option<usize>) -> Vec<usize> {
         let row = |i: usize| vec![Some(vec![b'x'; if i < 1_000 { 10 } else { 10_000 }])];
         let (url, queries) = answering_server(Answer::Scripted(vec![Script {
             statement: "SELECT t FROM t",
@@ -1573,7 +1540,7 @@ mod tests {
             rows: (0..2_000).map(row).collect(),
         }]));
         let cfg = crate::tuning::TuningConfig {
-            batch_size_memory_mb: Some(1),
+            batch_size_memory_mb: budget_mb,
             throttle_ms: Some(0),
             ..Default::default()
         };
@@ -1590,9 +1557,21 @@ mod tests {
         assert_eq!(read.unwrap(), (2_000, true));
         drop(client);
         drop(queries);
-        assert_eq!(sink.0[..2], [500, 605]);
-        assert!(sink.0[2..].iter().all(|rows| *rows <= 105), "{:?}", sink.0);
         assert_eq!((sink.0.iter().sum::<usize>(), sink.1), (2_000, 1));
+        sink.0
+    }
+
+    /// A portion is handed on every megabyte of it, under a small memory budget and a large one.
+    #[test]
+    fn a_portion_is_handed_on_every_megabyte_whatever_the_budget() {
+        let batches = batches_of_wide_rows_after_narrow_ones(Some(1));
+        assert_eq!(batches[..2], [500, 605]);
+        assert!(batches[2..].iter().all(|r| *r <= 105), "{batches:?}");
+        for budget in [None, Some(256)] {
+            let batches = batches_of_wide_rows_after_narrow_ones(budget);
+            assert_eq!(batches[..2], [500, 605], "{budget:?}");
+            assert_eq!(batches[2..], [105, 105, 105, 105, 105, 105, 105, 105, 55]);
+        }
     }
 
     #[test]
