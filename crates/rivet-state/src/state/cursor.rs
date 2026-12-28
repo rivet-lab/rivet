@@ -1702,6 +1702,7 @@ impl StateStore {
                     ),
                     &params,
                 )?;
+                crate::test_hook::maybe_panic_at("state_reset_between_statements");
                 self.execute(
                     &format!(
                         "DELETE FROM export_progression WHERE export_name IN ({})",

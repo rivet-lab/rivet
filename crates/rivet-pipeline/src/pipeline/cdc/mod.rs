@@ -246,7 +246,6 @@ pub fn run_capture(
         Err(e) => return (Vec::new(), Err(e)),
     };
     crate::test_hook::maybe_panic_at("cdc_after_open");
-    crate::test_hook::maybe_pause_at("cdc_after_open");
     let cap_tables: Vec<String> = cap.outputs.iter().map(|o| o.table.clone()).collect();
     crate::test_hook::maybe_panic_at("cdc_before_resolve");
     if let Err(e) = admit_row_image(stream.as_mut(), &cap_tables, engine) {

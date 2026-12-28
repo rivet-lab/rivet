@@ -520,7 +520,7 @@ guarantees:
       - file: docs/cloud-destinations.md
         sentence: "`manifest.json` is written before `_SUCCESS`, so an Airflow / CI sensor that polls for `_SUCCESS` never sees a half-built manifest."
     held_by:
-      all: { gap: "no cell observes the destination between the manifest write and the marker write" }
+      all: { test: a_sensor_sees_the_whole_manifest_before_the_success_marker, asserts: "`_SUCCESS` came while the run was held" }
 
   - id: resume_quarantines_and_never_deletes
     stated:

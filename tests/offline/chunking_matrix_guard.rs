@@ -218,7 +218,8 @@ const GAPS: &[(&str, usize)] = &[
     // 94 -> 75 (2026-12-26): a CDC run held with a part unacknowledged is killed, stopped, cut off from its source and met by a second run on all five engines (live_cdc_held.rs).
     // 75 -> 65 (2026-12-26): a parallel run is killed and stopped softly, and a killed run is continued from a copy of its state in another directory, on all five engines (live_sabotage_ops.rs).
     // 65 -> 26 (2026-12-27): held CDC runs, load, source and `rivet init` refusals walked to their remedies, and the SELECT of an Oracle and a MongoDB login revoked mid-run.
-    ("docs/sabotage-matrix.yaml", 26),
+    // 26 -> 9 (2026-12-27): every crash point can hold a run for a signal, and a run is capped in memory or put under its own clock (live_sabotage.rs, live_sabotage_ops.rs, audit_repair.rs).
+    ("docs/sabotage-matrix.yaml", 9),
 ]; // ratchet-pin: end
 
 #[derive(Deserialize)]
