@@ -630,7 +630,7 @@ fn sortable(name: &str) -> bool {
 }
 
 /// Why a service the container's own first boot seeds can come up healthy on a data directory a failed first boot left part-loaded, `None` when it cannot: it mounts every seed file of its entry where the server reads it, the init mounts sort by a fixed rule and the seed ends by writing the marker.
-fn init_gap(site: &Site, root: &Path, marker: &Marker) -> Option<String> {
+fn init_gap(site: &Site<'_>, root: &Path, marker: &Marker) -> Option<String> {
     let mounts = site.seed_mounts();
     let mounted: BTreeSet<&str> = mounts.iter().map(|(_, path)| path.as_str()).collect();
     if let Some(missing) = site.seeds.iter().find(|s| !mounted.contains(s.as_str())) {

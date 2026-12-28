@@ -21,7 +21,7 @@ pub type CdcCase<'a> = (
 #[ignore = "live: requires docker compose stand"]
 fn an_oracle_cdc_time_override_is_graded_as_the_batch_override() {
     let _oracle = needs::<InTurn<Oracle>>();
-    let cases: &[CdcCase] = &[
+    let cases: &[CdcCase<'_>] = &[
         (
             "nso_cor9",
             "id NUMBER(10) PRIMARY KEY, ts9 TIMESTAMP(9)",

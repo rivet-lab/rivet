@@ -473,7 +473,7 @@ mod tests {
             keyed("r4", m("r4", "other", "other")),
         ];
         let census = ManifestCensus::new(&keyed);
-        let ids = |runs: Vec<&CensusRun>| -> Vec<String> {
+        let ids = |runs: Vec<&CensusRun<'_>>| -> Vec<String> {
             runs.iter().map(|r| r.manifest.run_id.clone()).collect()
         };
         assert_eq!(ids(census.completed("orders")), vec!["r1"]);

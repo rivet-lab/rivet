@@ -188,10 +188,10 @@ scenarios:
     oracle: { test: a_repointed_incremental_export_is_refused_and_walked_out_oracle }
 
   - id: refusal_state_interrupted_run_owner_mismatch_mongo
-    what: "an unfinished MongoDB `resume: true` run continued under another shape"
+    what: "an unfinished MongoDB `resume: true` run and the export now runs without `resume`; both named remedies deliver, an emptied destination leaves the refusal"
     code: [RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH]
     varies: none
-    cell: { gap: "an unfinished MongoDB `resume: true` run under another shape is the RESULTS 14 cell (live_operator_contract, an uncoded refusal); the coded refusal needs a MongoDB crash point before the walk can be written" }
+    cell: { test: an_unfinished_mongo_resume_run_without_resume_is_refused_and_walked_out }
 
   - id: refusal_state_interrupted_run_owner_mismatch
     what: "RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH: an unfinished range-chunk run and the export now runs as `incremental`; both named remedies deliver, `state reset` and an emptied destination leave the refusal"
@@ -443,7 +443,7 @@ scenarios:
     what: "RIVET_SOURCE_CURSOR_FINER_THAN_MICROSECOND: an incremental cursor on a column finer than a microsecond"
     code: [RIVET_SOURCE_CURSOR_FINER_THAN_MICROSECOND]
     varies: none
-    cell: { gap: "no cell asserts this refusal by code; the walk needs a TIMESTAMP(9) cursor column on the Oracle stand, which the machine this row was built on does not have" }
+    cell: { test: a_cursor_finer_than_a_microsecond_is_refused_and_walked_out }
 
   - id: refusal_source_cdc_foreign_checkpoint
     what: "RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT: a checkpoint written against another server or stream. A PostgreSQL slot and a MongoDB resume token belong to their server and the checkpoint keeps no server identity, so there is nothing to refuse: those cells check that it names none and that the stream goes on from it"
@@ -454,11 +454,6 @@ scenarios:
     mssql: { test: a_checkpoint_of_another_server_is_refused_or_names_no_server_mssql }
     oracle: { test: a_checkpoint_of_another_server_is_refused_or_names_no_server_oracle }
     mongo: { test: a_checkpoint_of_another_server_is_refused_or_names_no_server_mongo }
-
-  - id: refusal_source_cdc_log_gap_mongo_delivery
-    what: "the re-baseline after a MongoDB log gap, graded by the rig oracle"
-    varies: none
-    cell: { gap: "retained_changes_removed_after_a_changes_run_are_refused_by_code_mongo refuses by code twice, walks the wrong remedy, follows the re-baseline recipe and counts the snapshot itself: the rig oracle has no reader for the throwaway replica set the cell starts, so the walk helper cannot grade `DeliversTheSource` there (a reader for a cell-started replica set would close it)" }
 
   - id: refusal_source_cdc_log_gap
     what: "RIVET_SOURCE_CDC_LOG_GAP: an Oracle checkpoint older than the redo the server still holds; the re-baseline delivers the source"
@@ -512,7 +507,7 @@ scenarios:
     what: "RIVET_SOURCE_PROBE_UNREADABLE: a chunk, page or partition key of a type the min/max probe cannot read"
     code: [RIVET_SOURCE_PROBE_UNREADABLE]
     varies: none
-    cell: { gap: "asserted by its code, once, in live_planner_zero_rows; the walk is not written: refuse twice, each of the three remedies the text names (another key column, no `parallel:`, `mode: full`), and one wrong remedy" }
+    cell: { test: a_key_the_probe_cannot_read_is_refused_and_walked_out }
 
   - id: refusal_state_chunk_run_owner_unknown
     what: "RIVET_STATE_CHUNK_RUN_OWNER_UNKNOWN: an unfinished chunk run a rivet that recorded no source left, under a name two sources share; the state is written by the pinned v0.31.0 (`RIVET_MIGRATION_CARRIER_BIN`), `state reset-chunks` delivers and `state reset` does not lift it"
@@ -542,13 +537,13 @@ scenarios:
     what: "RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE: a value the warehouse type cannot hold"
     code: [RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE]
     varies: none
-    cell: { gap: "a_null_array_is_refused_not_loaded_as_an_empty_array (live_clickhouse_load.rs) asserts the NULL-array refusal by code and exit 5, and the_remedies_the_null_array_refusal_names_load loads both remedies; the walk (refuse twice, a wider declared type, a fixed source value, one wrong remedy) still needs a ClickHouse or BigQuery load cell" }
+    cell: { test: a_load_of_a_null_list_is_refused_and_walked_out }
 
   - id: refusal_load_adoption_column_mismatch
     what: "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH: an adopted warehouse table missing the export's new columns"
     code: [RIVET_LOAD_ADOPTION_COLUMN_MISMATCH]
     varies: none
-    cell: { gap: "no cell asserts this refusal by code; the walk needs a ClickHouse or BigQuery load cell: refuse twice, `ALTER TABLE ... ADD COLUMN`, and one wrong remedy (renaming the table aside, which the text forbids)" }
+    cell: { test: a_change_log_over_a_table_without_a_new_column_is_refused_and_walked_out }
 
   - id: warehouse_table_dropped__incremental
     what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of an incremental export were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run are refused, exit 5, and create nothing, another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
@@ -750,7 +745,7 @@ scenarios:
     what: "RIVET_LOAD_TARGET_NOT_RIVETS: a warehouse object this state database has no record of loading"
     code: [RIVET_LOAD_TARGET_NOT_RIVETS]
     varies: none
-    cell: { gap: "refused twice by code in live_clickhouse_load (no remedy walked) and asserted by its code in live_load_spec; the walk needs a load cell: drop, rename, another table, and one wrong remedy" }
+    cell: { test: a_load_over_someones_table_is_refused_and_walked_out }
 
   - id: refusal_load_buffer_not_compacted
     what: "RIVET_LOAD_BUFFER_NOT_COMPACTED: a whole-table pass over a base whose buffer still holds older changes"
@@ -808,25 +803,25 @@ scenarios:
     what: "RIVET_LOAD_RUN_NOT_LOADABLE: the runs to load are not complete under the prefix: no Success manifest, or parts gone"
     code: [RIVET_LOAD_RUN_NOT_LOADABLE]
     varies: none
-    cell: { gap: "asserted by its code offline (reconcile::tests::each_reconcile_refusal_carries_its_code, load::tests::each_whole_table_stop_carries_its_code); the walk needs a load cell over a prefix with a part removed: refuse twice, re-run the export, and one wrong remedy" }
+    cell: { test: a_load_of_a_run_without_its_part_is_refused_and_walked_out }
 
   - id: refusal_load_sources_shared
     what: "RIVET_LOAD_SOURCES_SHARED: a prefix or target table shared by two exports or two sources"
     code: [RIVET_LOAD_SOURCES_SHARED]
     varies: none
-    cell: { gap: "asserted by its code offline (reconcile::tests::each_reconcile_refusal_carries_its_code); the walk needs a load cell over two exports on one prefix: refuse twice, a prefix each, and one wrong remedy" }
+    cell: { test: a_load_of_a_prefix_two_exports_share_is_refused_and_walked_out }
 
   - id: refusal_load_staging_object_unsafe
     what: "RIVET_LOAD_STAGING_OBJECT_UNSAFE: an object under the staging prefix a rivet export did not write"
     code: [RIVET_LOAD_STAGING_OBJECT_UNSAFE]
     varies: none
-    cell: { gap: "asserted by its code offline (reconcile, partition_budget and load tests); the walk needs a load cell with a planted object: refuse twice, remove it, and one wrong remedy" }
+    cell: { test: a_load_beside_an_oversized_manifest_is_refused_and_walked_out }
 
   - id: refusal_load_table_busy
     what: "RIVET_LOAD_TABLE_BUSY: another `rivet load` or `rivet compact` holds the table's lease"
     code: [RIVET_LOAD_TABLE_BUSY]
     varies: none
-    cell: { gap: "asserted by its code offline (live_only_decisions::each_load_glue_stop_carries_its_code); live on BigQuery (live_load_lease_keeper::a_second_load_beside_a_live_one_is_busy_and_retryable_then_loads): a second load beside a first stopped under its lease is refused by code with exit 2 on two cycles, writes nothing, and the same command loads once the first ends; not walked through the rig's refusal walk (one wrong remedy)" }
+    cell: { test: a_load_beside_a_live_one_is_busy_and_walked_out }
 
   - id: refusal_load_key_column_lands_inexact
     what: "RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT: an incremental load whose cursor lands as text or whose primary-key column lands finer-collapsed; declare the column's type under `columns:` and run the export again"
@@ -838,7 +833,7 @@ scenarios:
     what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT: the warehouse object at the target name is not what the load writes (a view, another object, a table beside its change log)"
     code: [RIVET_LOAD_TARGET_OBJECT_CONFLICT]
     varies: none
-    cell: { gap: "asserted by its code offline (load::tests::each_whole_table_stop_carries_its_code and siblings); the walk needs a load cell: refuse twice, drop or rename the object, and one wrong remedy" }
+    cell: { test: a_full_load_over_a_change_log_is_refused_and_walked_out }
 
   - id: corrupt_keyset_range_rows
     what: "the `keyset_range` rows of an unfinished parallel keyset run edited: the resume delivers the source or refuses"
@@ -898,11 +893,11 @@ scenarios:
 
   - id: takeaway_source_session_cdc
     what: "the session of a live CDC stream killed on the server (walsender, binlog dump thread, capture reader, LogMiner session, change stream)"
-    postgres: { gap: "not written: a bounded CDC run ends in milliseconds and `tuning.throttle_ms` does not slow a stream, so the cell needs a backlog that keeps the stream's session alive until it is killed, per engine" }
-    mysql: { gap: "not written: a bounded CDC run ends in milliseconds and `tuning.throttle_ms` does not slow a stream, so the cell needs a backlog that keeps the stream's session alive until it is killed, per engine" }
-    mssql: { gap: "not written: a bounded CDC run ends in milliseconds and `tuning.throttle_ms` does not slow a stream, so the cell needs a backlog that keeps the stream's session alive until it is killed, per engine" }
-    oracle: { gap: "not written: a bounded CDC run ends in milliseconds and `tuning.throttle_ms` does not slow a stream, so the cell needs a backlog that keeps the stream's session alive until it is killed, per engine" }
-    mongo: { gap: "not written: a bounded CDC run ends in milliseconds and `tuning.throttle_ms` does not slow a stream, so the cell needs a backlog that keeps the stream's session alive until it is killed, per engine" }
+    postgres: { test: a_cdc_run_whose_source_session_is_killed_delivers_or_fails_loudly_postgres }
+    mysql: { test: a_cdc_run_whose_source_session_is_killed_delivers_or_fails_loudly_mysql }
+    mssql: { test: a_cdc_run_whose_source_session_is_killed_delivers_or_fails_loudly_mssql }
+    oracle: { test: a_cdc_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle }
+    mongo: { test: a_cdc_run_whose_source_session_is_killed_delivers_or_fails_loudly_mongo }
 
   - id: takeaway_destination_read_only_range
     what: "the local destination of a live run (range-chunked, no checkpoint) made read-only after its first part: the run delivers or fails loudly, so does every run while it is away, and with it back a run delivers the source and `validate` passes"
@@ -969,8 +964,8 @@ scenarios:
     postgres: { test: a_run_whose_select_is_revoked_fails_loudly_and_recovers_postgres }
     mysql: { test: a_run_whose_select_is_revoked_fails_loudly_and_recovers_mysql }
     mssql: { test: a_run_whose_select_is_revoked_fails_loudly_and_recovers_mssql }
-    oracle: { gap: "needs a least-privileged Oracle login under which the export's unqualified table still resolves to RIVET's (a logon trigger that sets CURRENT_SCHEMA); not written: no Oracle within reach of the machine this row was built on to read what the source's catalog probes do under such a login" }
-    mongo: { gap: "needs an auth-enabled MongoDB the cell may create a user on: the standalone on :27017 runs without access control, and the stand's auth instance (:27020) has one fixed read-only user" }
+    oracle: { test: a_run_whose_select_is_revoked_fails_loudly_and_recovers_oracle }
+    mongo: { test: a_run_whose_select_is_revoked_fails_loudly_and_recovers_mongo }
 
   - id: refusal_state_chunk_checkpoint_gone
     what: "RIVET_STATE_CHUNK_CHECKPOINT_GONE: the checkpoint rows of a chunk run removed while it ran (a trigger in the SQLite state removes them when its second task completes); refused twice while the trigger is there, with it dropped `run the export again` delivers, and `state reset-chunks` with it still there leaves the refusal"
@@ -1047,7 +1042,7 @@ scenarios:
     postgres: { test: a_second_range_run_beside_a_live_one_delivers_or_refuses_postgres }
     mysql: { test: a_second_range_run_beside_a_live_one_delivers_or_refuses_mysql }
     mssql: { test: a_second_range_run_beside_a_live_one_delivers_or_refuses_mssql }
-    oracle: { gap: "an open defect on PostgreSQL, MySQL and SQL Server; the Oracle cell is not written, because no stand that runs `open_defect_` cells has Oracle within reach of the machine this row was built on (CI skips them), so its first failing line could not be read" }
+    oracle: { test: a_second_range_run_beside_a_live_one_delivers_or_refuses_oracle }
 
   - id: beside_run_keyset
     what: "a second `rivet run` beside a live one of the same export (keyset (`chunk_by_key`), no checkpoint): each delivers or refuses by code, and a run then delivers the source and `validate` passes"
@@ -1055,7 +1050,7 @@ scenarios:
     postgres: { test: a_second_keyset_run_beside_a_live_one_delivers_or_refuses_postgres }
     mysql: { test: a_second_keyset_run_beside_a_live_one_delivers_or_refuses_mysql }
     mssql: { test: a_second_keyset_run_beside_a_live_one_delivers_or_refuses_mssql }
-    oracle: { gap: "an open defect on PostgreSQL, MySQL and SQL Server; the Oracle cell is not written, because no stand that runs `open_defect_` cells has Oracle within reach of the machine this row was built on (CI skips them), so its first failing line could not be read" }
+    oracle: { test: a_second_keyset_run_beside_a_live_one_delivers_or_refuses_oracle }
 
   - id: beside_run_keyset_checkpoint
     what: "a second `rivet run` beside a live one of the same export (keyset (`chunk_by_key`), `chunk_checkpoint: true`): each delivers or refuses by code, and a run then delivers the source and `validate` passes"
@@ -1063,7 +1058,7 @@ scenarios:
     postgres: { test: a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses_postgres }
     mysql: { test: a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses_mysql }
     mssql: { test: a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses_mssql }
-    oracle: { gap: "an open defect on PostgreSQL, MySQL and SQL Server; the Oracle cell is not written, because no stand that runs `open_defect_` cells has Oracle within reach of the machine this row was built on (CI skips them), so its first failing line could not be read" }
+    oracle: { test: a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses_oracle }
 
   - id: beside_run_same_instant
     what: "runs of one unthrottled single-runner export (`mode: incremental`; `full` names its part through the same function) started together, in rounds on a fresh state and destination: each delivers or refuses by code, no part is declared by two runs, every part is named `<export>_<yyyymmdd>_<hhmmss>_<mmm>_<pid>_<nonce>` after the run that declares it, and a run then delivers the source and `validate` passes. MongoDB has the row beside_run_same_instant_parallel_reader, one run of the parallel reader and the name only: its export is `mode: full`, and two `full` runs started together are the concurrent_full_runs row. Before the part was named after its run, two runs that ended their read in one millisecond wrote one file name (`rig oracle: COUNTER: this run's Success manifests declare 1600 rows, their parts hold 600`)"
@@ -1080,11 +1075,11 @@ scenarios:
 
   - id: beside_run_cdc
     what: "a second `rivet run` beside a live one of the same CDC stream"
-    postgres: { gap: "not written: two bounded runs of one stream overlap only with a backlog that keeps the first alive, the same fixture takeaway_source_session_cdc needs" }
-    mysql: { gap: "not written: two bounded runs of one stream overlap only with a backlog that keeps the first alive, the same fixture takeaway_source_session_cdc needs" }
-    mssql: { gap: "not written: two bounded runs of one stream overlap only with a backlog that keeps the first alive, the same fixture takeaway_source_session_cdc needs" }
-    oracle: { gap: "not written: two bounded runs of one stream overlap only with a backlog that keeps the first alive, the same fixture takeaway_source_session_cdc needs" }
-    mongo: { gap: "not written: two bounded runs of one stream overlap only with a backlog that keeps the first alive, the same fixture takeaway_source_session_cdc needs" }
+    postgres: { test: a_second_cdc_run_beside_a_live_one_delivers_or_refuses_postgres }
+    mysql: { test: a_second_cdc_run_beside_a_live_one_delivers_or_refuses_mysql }
+    mssql: { test: a_second_cdc_run_beside_a_live_one_delivers_or_refuses_mssql }
+    oracle: { test: a_second_cdc_run_beside_a_live_one_delivers_or_refuses_oracle }
+    mongo: { test: a_second_cdc_run_beside_a_live_one_delivers_or_refuses_mongo }
 
   - id: beside_state_reset
     what: "`rivet state reset` and `rivet state reset-chunks` beside a live incremental run that continues a stored cursor (no run lease): each delivers or refuses by code, and a run then delivers the source and `validate` passes"
@@ -1108,7 +1103,7 @@ scenarios:
     mysql: { test: validate_beside_a_live_run_delivers_or_fails_loudly_mysql }
     mssql: { test: validate_beside_a_live_run_delivers_or_fails_loudly_mssql }
     oracle: { test: validate_beside_a_live_run_delivers_or_fails_loudly_oracle }
-    mongo: { gap: "not written for MongoDB: the generator stages a SQL range-checkpoint export" }
+    mongo: { test: validate_beside_a_live_run_delivers_or_fails_loudly_mongo }
 
   - id: beside_reconcile
     what: "`rivet reconcile` beside a live range-checkpoint run: it reports or fails loudly, the run delivers or refuses by code, and a run then delivers the source and `validate` passes"
@@ -1124,12 +1119,12 @@ scenarios:
     postgres: { test: repair_beside_a_live_run_delivers_or_fails_loudly_postgres }
     mysql: { test: repair_beside_a_live_run_delivers_or_fails_loudly_mysql }
     mssql: { test: repair_beside_a_live_run_delivers_or_fails_loudly_mssql }
-    oracle: { gap: "an open defect on PostgreSQL, MySQL and SQL Server; the Oracle cell is not written, because no stand that runs `open_defect_` cells has Oracle within reach of the machine this row was built on (CI skips them), so its first failing line could not be read" }
+    oracle: { test: repair_beside_a_live_run_delivers_or_fails_loudly_oracle }
 
   - id: beside_load
     what: "`rivet load` beside a live run of the export it loads"
     varies: none
-    cell: { gap: "not written: `rivet load` beside a live run needs a `load:` block and a warehouse the cell may write (ClickHouse on the stand, or BigQuery); the load reads the manifest the run is about to replace" }
+    cell: { test: a_load_beside_a_live_run_delivers_the_round_before_it }
 
   - id: corrupt_chunk_task_marked_completed_resume
     what: "an unfinished range-chunk run whose pending task is marked `completed` in chunk_task, continued with `rivet run --resume`: it delivers the source or refuses"
@@ -1389,13 +1384,13 @@ scenarios:
     what: "RIVET_PLAN_ARTIFACT_STALE: a plan artifact older than 24 h, or whose cursor snapshot the state no longer matches, applied without `--force`"
     code: [RIVET_PLAN_ARTIFACT_STALE]
     varies: none
-    cell: { gap: "asserted by its code offline (apply_cmd: stale_error_without_force_is_rejected, cursor_drift_detected_no_prior_state); the walk needs a plan cell: refuse twice, `rivet plan` again, and `--force` as the second remedy" }
+    cell: { test: a_stale_plan_is_refused_and_walked_out }
 
   - id: refusal_plan_chunk_key_null
     what: "RIVET_PLAN_CHUNK_KEY_NULL: a range or date `chunk_column` with NULL values (also a `--pool --split` key), which every window's predicate would drop"
     code: [RIVET_PLAN_CHUNK_KEY_NULL]
     varies: none
-    cell: { gap: "asserted by its code offline (detect: null_keyed_rows_in_integer_range_bail_not_silently_dropped); the walk needs a chunked cell with a NULL key: refuse twice, a NOT NULL column, a `WHERE col IS NOT NULL` query, `mode: full`, and one wrong remedy" }
+    cell: { test: a_chunk_key_with_nulls_is_refused_and_walked_out }
 
   - id: refusal_plan_cursor_nullable
     what: "RIVET_PLAN_CURSOR_NULLABLE: an incremental `cursor_column` that can hold NULL without `incremental_cursor_mode: coalesce`, whose NULL-cursor rows are exported once and never again"
@@ -1419,13 +1414,13 @@ scenarios:
     what: "RIVET_SOURCE_KEYSET_KEY_COARSE: a keyset page that ends on the key value it started after (a TIMESTAMP(7..9) key read at microseconds)"
     code: [RIVET_SOURCE_KEYSET_KEY_COARSE]
     varies: none
-    cell: { gap: "asserted by its code offline (keyset: a_coarse_key_an_unreadable_key_and_gone_pages_are_refused_by_code); the walk needs a keyset cell on a sub-microsecond key: refuse twice, a cast in a curated query, a unique integer key, and one wrong remedy" }
+    cell: { gap: "asserted by its code offline (keyset: a_coarse_key_an_unreadable_key_and_gone_pages_are_refused_by_code) and reached by no stand case known: a key finer than a microsecond is refused before the first page as RIVET_PLAN_CHUNK_KEY_UNUSABLE (run on Oracle TIMESTAMP(9), live_keyset_key_type), so this refusal is a second line behind that one" }
 
   - id: refusal_state_chunk_run_unfinished
-    what: "RIVET_STATE_CHUNK_RUN_UNFINISHED: a plain run that meets an unfinished chunk checkpoint run of its export"
+    what: "RIVET_STATE_CHUNK_RUN_UNFINISHED: a `rivet repair` that meets an unfinished chunk checkpoint run of its export (a plain run resumes one)"
     code: [RIVET_STATE_CHUNK_RUN_UNFINISHED]
     varies: none
-    cell: { gap: "asserted by its code offline (chunked: an_unfinished_chunk_run_is_refused_by_code_raced_or_not); the walk needs a chunked cell crashed mid-run: refuse twice, `--resume`, `rivet state reset-chunks`, and one wrong remedy" }
+    cell: { test: an_unfinished_chunk_run_is_refused_and_walked_out }
 
   - id: refusal_dest_committed_part_gone
     what: "RIVET_DEST_COMMITTED_PART_GONE: a part a checkpoint committed, or a part the current manifest of a finished export names, is gone from the destination when the run resumes"
@@ -1440,46 +1435,46 @@ scenarios:
     what: "RIVET_DEST_CONTROL_ARTIFACT_INVALID: a manifest at the prefix that does not parse, or is larger than the control-artifact read cap"
     code: [RIVET_DEST_CONTROL_ARTIFACT_INVALID]
     varies: none
-    cell: { gap: "asserted by its code offline (validate_manifest: read_capped_boundary_is_exact; repair_cmd: a_missing_or_invalid_report_and_a_prefix_without_a_manifest_are_refused_by_code); the walk needs a cell with a damaged manifest.json: refuse twice, restore it, remove it, and one wrong remedy" }
+    cell: { test: a_damaged_manifest_is_refused_and_walked_out }
 
   - id: refusal_source_keyset_key_unordered
     what: "RIVET_SOURCE_KEYSET_KEY_UNORDERED: a MongoDB `_id` span a `$gt` seek cannot page over (a NaN at either end, or more than one BSON type bracket) under `page_size` or `parallel`"
     code: [RIVET_SOURCE_KEYSET_KEY_UNORDERED]
     varies: none
-    cell: { gap: "asserted by its code offline (mongo: an_unseekable_id_span_and_an_undecodable_cursor_token_are_refused_by_code); the walk needs a collection seeded with two `_id` types under `page_size`: refuse twice, drop `page_size` and `parallel`, normalise `_id`, and one wrong remedy" }
+    cell: { test: a_key_of_two_types_is_refused_and_walked_out }
 
   - id: refusal_source_id_types_mixed
     what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection holds `_id` values of more than one BSON type, at the snapshot, at the stream open, on a change of a second type, or at `rivet load`"
     code: [RIVET_SOURCE_ID_TYPES_MIXED]
     varies: none
-    cell: { gap: "asserted by its code and exit class on a live stand (live_clickhouse_load: a_keyed_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write, a_keyed_mongo_cdc_stream_refuses_an_event_of_a_second_id_type, a_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resumes, and the default-`pk` siblings a_default_pk_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write, a_default_pk_mongo_cdc_stream_refuses_an_event_of_a_second_id_type, a_default_pk_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resumes); the walk with its remedies needs a rig cell: refuse twice, load with `mode: full`, and one wrong remedy" }
+    cell: { test: a_stream_of_two_id_types_is_refused_and_walked_out }
 
   - id: refusal_init_cdc_name_taken
     what: "RIVET_INIT_CDC_NAME_TAKEN: `rivet init -o` for a CDC table whose checkpoint already exists (the config that wrote it moved aside) or whose checkpoint or destination another config in the directory names; refused twice writing nothing, `-o <other>.yaml` writes a scaffold that runs"
     code: [RIVET_INIT_CDC_NAME_TAKEN]
     varies: none
-    cell: { gap: "walked by the plain CLI cell init_over_a_taken_cdc_checkpoint_is_refused_twice_and_another_name_runs_mysql (init has no rig, so it cannot enter through refuses_twice_and_walks_out) and asserted offline by lib:a_scaffold_naming_another_streams_checkpoint_or_destination_is_refused" }
+    cell: { test: init_over_a_taken_cdc_checkpoint_is_refused_twice_and_another_name_runs_mysql }
 
   - id: refusal_init_nothing_exportable
     what: "RIVET_INIT_NOTHING_EXPORTABLE: `rivet init` whose scaffold leaves out every table it found (a CDC init of tables whose names fail the `table:` identifier gate on any engine, an Oracle CDC init of tables LogMiner cannot mine, or a MongoDB init of collections that fail the gate, one table or a schema); refused writing nothing, naming each table and its reason, and another `--mode` (or `--include` of a table it can export) writes a scaffold that runs"
     code: [RIVET_INIT_NOTHING_EXPORTABLE]
-    postgres: { gap: "init has no rig, so no cell walks it: a CDC init of only gate-refused names (a hyphen, a leading digit, a space) is asserted offline by lib:a_cdc_scaffold_leaves_out_a_name_the_table_gate_refuses_on_every_engine (MySQL also by lib:whole_db_cdc_on_mysql_of_only_ungated_tables_leaves_every_one_out_and_is_refused); plain CLI cells walk it on MongoDB (init_mongo_of_only_ungated_collections_is_refused_writing_nothing and its --mode cdc twin) and on Oracle" }
-    mysql: { gap: "init has no rig, so no cell walks it: a CDC init of only gate-refused names (a hyphen, a leading digit, a space) is asserted offline by lib:a_cdc_scaffold_leaves_out_a_name_the_table_gate_refuses_on_every_engine (MySQL also by lib:whole_db_cdc_on_mysql_of_only_ungated_tables_leaves_every_one_out_and_is_refused); plain CLI cells walk it on MongoDB (init_mongo_of_only_ungated_collections_is_refused_writing_nothing and its --mode cdc twin) and on Oracle" }
-    mssql: { gap: "init has no rig, so no cell walks it: a CDC init of only gate-refused names (a hyphen, a leading digit, a space) is asserted offline by lib:a_cdc_scaffold_leaves_out_a_name_the_table_gate_refuses_on_every_engine (MySQL also by lib:whole_db_cdc_on_mysql_of_only_ungated_tables_leaves_every_one_out_and_is_refused); plain CLI cells walk it on MongoDB (init_mongo_of_only_ungated_collections_is_refused_writing_nothing and its --mode cdc twin) and on Oracle" }
-    oracle: { gap: "init has no rig, so no cell walks it: a CDC init of only gate-refused names (a hyphen, a leading digit, a space) is asserted offline by lib:a_cdc_scaffold_leaves_out_a_name_the_table_gate_refuses_on_every_engine (MySQL also by lib:whole_db_cdc_on_mysql_of_only_ungated_tables_leaves_every_one_out_and_is_refused); plain CLI cells walk it on MongoDB (init_mongo_of_only_ungated_collections_is_refused_writing_nothing and its --mode cdc twin) and on Oracle" }
-    mongo: { gap: "init has no rig, so no cell walks it: a CDC init of only gate-refused names (a hyphen, a leading digit, a space) is asserted offline by lib:a_cdc_scaffold_leaves_out_a_name_the_table_gate_refuses_on_every_engine (MySQL also by lib:whole_db_cdc_on_mysql_of_only_ungated_tables_leaves_every_one_out_and_is_refused); plain CLI cells walk it on MongoDB (init_mongo_of_only_ungated_collections_is_refused_writing_nothing and its --mode cdc twin) and on Oracle" }
+    postgres: { test: an_init_of_nothing_exportable_is_refused_and_walked_out_postgres }
+    mysql: { test: an_init_of_nothing_exportable_is_refused_and_walked_out_mysql }
+    mssql: { test: an_init_of_nothing_exportable_is_refused_and_walked_out_mssql }
+    oracle: { test: an_init_of_nothing_exportable_is_refused_and_walked_out_oracle }
+    mongo: { test: an_init_of_nothing_exportable_is_refused_and_walked_out_mongo }
 
   - id: refusal_init_config_exists
     what: "RIVET_INIT_CONFIG_EXISTS: `rivet init -o <path>` over a config already at the path; the scaffold is written only beside it (`-o <new-path>`) or after the old one is moved aside"
     code: [RIVET_INIT_CONFIG_EXISTS]
     varies: none
-    cell: { gap: "asserted by its code offline (init: init_stops_carry_their_codes); the walk needs an init cell: refuse twice, move the config aside, `-o <new-path>` as the second remedy, and one wrong remedy" }
+    cell: { test: init_over_an_existing_config_is_refused_and_walked_out }
 
   - id: refusal_dest_prefix_mode_mismatch
     what: "RIVET_DEST_PREFIX_MODE_MISMATCH: an export whose destination prefix already holds a manifest of the other mode (a batch export over a CDC prefix, or the reverse); the export runs only from its own prefix"
     code: [RIVET_DEST_PREFIX_MODE_MISMATCH]
     varies: none
-    cell: { gap: "asserted by its code offline (manifest: cross_shape_overwrite_is_refused_same_shape_allowed); the walk needs a run cell: refuse twice, point the export at its own prefix, and one wrong remedy" }
+    cell: { test: a_prefix_of_the_other_mode_is_refused_and_walked_out }
 
   - id: refusal_dest_prefix_foreign_export
     what: "RIVET_DEST_PREFIX_FOREIGN_EXPORT: `--resume` of an export whose destination prefix holds the manifest of another export"
@@ -1494,13 +1489,13 @@ scenarios:
     what: "RIVET_LOAD_SPLIT_GENERATIONS_MIXED: a Full load over a `--pool --split` prefix whose parts span more than one split generation (a plain snapshot beside split units, two bottom or top windows, or interior bounds that do not tile); the load runs only from a fresh prefix or after the stale generation is cleared"
     code: [RIVET_LOAD_SPLIT_GENERATIONS_MIXED]
     varies: none
-    cell: { gap: "asserted by its code offline (manifest/census: ensure_single_generation_refuses_a_mixed_and_a_non_tiling_selection); the walk needs a split-run-then-load cell: refuse twice, load from a fresh prefix, clear the stale generation as the second remedy, and one wrong remedy" }
+    cell: { test: a_load_of_two_split_generations_is_refused_and_walked_out }
 
   - id: refusal_load_spec_missing
     what: "RIVET_LOAD_SPEC_MISSING: `rivet load` for an export whose column types no run recorded in the state DB; the load runs only after `rivet run` for that export"
     code: [RIVET_LOAD_SPEC_MISSING]
     varies: none
-    cell: { gap: "asserted by its code offline (preflight: an_unknown_target_and_an_export_with_no_recorded_spec_are_refused_by_code); the walk needs a load cell over a state DB with no spec: refuse twice, `rivet run` the export, and one wrong remedy" }
+    cell: { test: a_load_without_recorded_types_is_refused_and_walked_out }
 
   - id: edit_destination_path_cursor_stored_before_destinations_were_recorded
     what: "a cursor (incremental; MongoDB `resume`) whose row holds no destination (`export_state.destination` NULL, as rivet 0.31 and earlier wrote it): a run with the config unchanged continues and records where it delivers, and a destination moved after that is refused twice (RIVET_STATE_CURSOR_DESTINATION_MISMATCH)"
@@ -1781,7 +1776,7 @@ scenarios:
     postgres: { test: a_huge_cell_is_delivered_or_fails_loudly_postgres }
     mysql: { test: a_huge_cell_is_delivered_or_fails_loudly_mysql }
     mssql: { test: a_huge_cell_is_delivered_or_fails_loudly_mssql }
-    oracle: { gap: "not written: a CLOB past 4000 bytes takes a PL/SQL block, and the cell's `SqlEngine::exec` sends one statement" }
+    oracle: { test: a_huge_cell_is_delivered_or_fails_loudly_oracle }
     mongo: { test: a_huge_cell_is_delivered_or_fails_loudly_mongo }
 
   - id: hostile_numbers
@@ -1825,14 +1820,14 @@ scenarios:
     mongo: { gap: "not written: the run itself would have to read another clock (its run id, part names and manifest names carry the wall clock, which the state edit of clock_state_ahead_* does not move). The host clock is shared by every process on the stand, libfaketime is not installed on it, and the product has no clock seam (none is added for a test)" }
 
   - id: load_warehouse_away
-    what: "the warehouse taken away under a live `rivet load` (connection cut, table dropped mid-load)"
+    what: "the warehouse taken away under a live `rivet load` (connection cut at three points of what a load sends or is answered, what the cut load left kept or dropped): the load fails loudly, and with the warehouse back the next one delivers the source, after a table whose rename was not answered is refused and dropped"
     varies: none
-    cell: { gap: "not written: the stand's ClickHouse is shared and may not be stopped or cut off, so a cell needs a proxy of its own in front of it (as tests/live/live_pool_toxiproxy.rs has for sources); the load's kill points are kill_load, its refusals refusal_load_*" }
+    cell: { test: a_load_whose_warehouse_goes_away_fails_and_the_next_one_delivers }
 
   - id: signal_at_snapshot_open
     what: "SIGKILL, SIGTERM and SIGINT at the one park point the signal rows do not use: `pg_after_snapshot_open` (RIVET_TEST_PAUSE_AT, a snapshot open and nothing read)"
     varies: none
-    cell: { gap: "not written: the signal primitive (`Rig::stopped`) is not on main yet; with it this is one cell. Every other point a run can be killed at is a panic point (kill_* rows), and a signal there needs a park hook the product does not have" }
+    cell: { test: a_run_stopped_with_its_snapshot_open_is_taken_over_by_the_next_run }
 
   - id: sigkill_full_first_part_staged
     what: "SIGKILL of a `mode: full` run parked with its first part staged and none committed: the stop is not a success and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)"
@@ -1964,44 +1959,27 @@ scenarios:
 
   - id: sigkill_cdc_stream
     what: "SIGKILL of a `mode: cdc` run mid-drain: the next run closes the gap and the slot, capture position or checkpoint has one owner"
-    varies: none
-    cell: { test: gremlin_cdc_sigkill_mid_drain_recovers_without_gap }
-
-  - id: sigkill_cdc_stream_postgres
-    what: "the condition of row `sigkill_cdc_stream` on a PostgreSQL stream"
-    varies: none
-    cell: { gap: "not written: a CdcScenario cell that parks the stream between a flush and its ack with a real signal (the `cdc_after_flush_before_ack` point is a panic point), on a backlog large enough to be seen mid-drain; MySQL has the one cell" }
-
-  - id: sigkill_cdc_stream_mssql
-    what: "the condition of row `sigkill_cdc_stream` on a SQL Server stream"
-    varies: none
-    cell: { gap: "not written: a CdcScenario cell that parks the stream between a flush and its ack with a real signal (the `cdc_after_flush_before_ack` point is a panic point), on a backlog large enough to be seen mid-drain; MySQL has the one cell" }
-
-  - id: sigkill_cdc_stream_mongo
-    what: "the condition of row `sigkill_cdc_stream` on a MongoDB stream"
-    varies: none
-    cell: { gap: "not written: a CdcScenario cell that parks the stream between a flush and its ack with a real signal (the `cdc_after_flush_before_ack` point is a panic point), on a backlog large enough to be seen mid-drain; MySQL has the one cell" }
-
-  - id: sigkill_cdc_stream_oracle
-    what: "the condition of row `sigkill_cdc_stream` on an Oracle stream"
-    varies: none
-    cell: { gap: "not written: a CdcScenario cell that parks the stream between a flush and its ack with a real signal (the `cdc_after_flush_before_ack` point is a panic point), on a backlog large enough to be seen mid-drain; MySQL has the one cell" }
+    postgres: { test: a_killed_cdc_run_is_taken_over_by_the_next_one_postgres }
+    mysql: { test: a_killed_cdc_run_is_taken_over_by_the_next_one_mysql }
+    mssql: { test: a_killed_cdc_run_is_taken_over_by_the_next_one_mssql }
+    oracle: { test: a_killed_cdc_run_is_taken_over_by_the_next_one_oracle }
+    mongo: { test: a_killed_cdc_run_is_taken_over_by_the_next_one_mongo }
 
   - id: graceful_cdc_stream
     what: "SIGTERM and SIGINT of a `mode: cdc` run mid-drain, held to the SIGKILL of the same point"
-    postgres: { gap: "not written: needs the mid-drain park of the sigkill_cdc_stream row on every engine first" }
-    mysql: { gap: "not written: needs the mid-drain park of the sigkill_cdc_stream row on every engine first" }
-    mssql: { gap: "not written: needs the mid-drain park of the sigkill_cdc_stream row on every engine first" }
-    oracle: { gap: "not written: needs the mid-drain park of the sigkill_cdc_stream row on every engine first" }
-    mongo: { gap: "not written: needs the mid-drain park of the sigkill_cdc_stream row on every engine first" }
+    postgres: { test: a_graceful_stop_of_a_cdc_run_is_no_worse_than_a_kill_postgres }
+    mysql: { test: a_graceful_stop_of_a_cdc_run_is_no_worse_than_a_kill_mysql }
+    mssql: { test: a_graceful_stop_of_a_cdc_run_is_no_worse_than_a_kill_mssql }
+    oracle: { test: a_graceful_stop_of_a_cdc_run_is_no_worse_than_a_kill_oracle }
+    mongo: { test: a_graceful_stop_of_a_cdc_run_is_no_worse_than_a_kill_mongo }
 
   - id: stop_parallel_runner
     what: "a stop of a `parallel: N` range or keyset run and of MongoDB's parallel scan, by SIGKILL and gracefully"
-    postgres: { gap: "not written: `Rig::stopped` parks a parallel run the same way (every worker blocks at its own rename); the cells need the shapes and their x5 on each engine" }
-    mysql: { gap: "not written: `Rig::stopped` parks a parallel run the same way (every worker blocks at its own rename); the cells need the shapes and their x5 on each engine" }
-    mssql: { gap: "not written: `Rig::stopped` parks a parallel run the same way (every worker blocks at its own rename); the cells need the shapes and their x5 on each engine" }
-    oracle: { gap: "not written: `Rig::stopped` parks a parallel run the same way (every worker blocks at its own rename); the cells need the shapes and their x5 on each engine" }
-    mongo: { gap: "not written: `Rig::stopped` parks a parallel run the same way (every worker blocks at its own rename); the cells need the shapes and their x5 on each engine" }
+    postgres: { test: a_stop_of_a_parallel_run_is_taken_over_and_no_worse_than_a_kill_postgres }
+    mysql: { test: a_stop_of_a_parallel_run_is_taken_over_and_no_worse_than_a_kill_mysql }
+    mssql: { test: a_stop_of_a_parallel_run_is_taken_over_and_no_worse_than_a_kill_mssql }
+    oracle: { test: a_stop_of_a_parallel_run_is_taken_over_and_no_worse_than_a_kill_oracle }
+    mongo: { test: a_stop_of_a_parallel_run_is_taken_over_and_no_worse_than_a_kill_mongo }
 
   - id: stop_after_the_commit
     what: "a stop between a committed part and the manifest, between the manifest and the cursor, and after the last chunk's completion (the after_file_write, after_manifest_update, after_cursor_commit, after_chunk_complete and keyset_after_data_complete points)"
@@ -2013,8 +1991,8 @@ scenarios:
 
   - id: dead_owner_state_copied_elsewhere
     what: "the SQLite state and destination of a killed run copied to another working directory, then run there"
-    postgres: { gap: "not written: needs a rig re-homed onto a copy of its config directory; an SQLite-state lease is an flock on a sidecar file (crates/rivet-state/src/state/load_lease.rs), which a copy does not carry, and no host name is recorded" }
-    mysql: { gap: "not written: needs a rig re-homed onto a copy of its config directory; an SQLite-state lease is an flock on a sidecar file (crates/rivet-state/src/state/load_lease.rs), which a copy does not carry, and no host name is recorded" }
-    mssql: { gap: "not written: needs a rig re-homed onto a copy of its config directory; an SQLite-state lease is an flock on a sidecar file (crates/rivet-state/src/state/load_lease.rs), which a copy does not carry, and no host name is recorded" }
-    oracle: { gap: "not written: needs a rig re-homed onto a copy of its config directory; an SQLite-state lease is an flock on a sidecar file (crates/rivet-state/src/state/load_lease.rs), which a copy does not carry, and no host name is recorded" }
-    mongo: { gap: "not written: needs a rig re-homed onto a copy of its config directory; an SQLite-state lease is an flock on a sidecar file (crates/rivet-state/src/state/load_lease.rs), which a copy does not carry, and no host name is recorded" }
+    postgres: { test: a_killed_run_whose_state_is_copied_elsewhere_delivers_there_or_refuses_postgres }
+    mysql: { test: a_killed_run_whose_state_is_copied_elsewhere_delivers_there_or_refuses_mysql }
+    mssql: { test: a_killed_run_whose_state_is_copied_elsewhere_delivers_there_or_refuses_mssql }
+    oracle: { test: a_killed_run_whose_state_is_copied_elsewhere_delivers_there_or_refuses_oracle }
+    mongo: { test: a_killed_run_whose_state_is_copied_elsewhere_delivers_there_or_refuses_mongo }

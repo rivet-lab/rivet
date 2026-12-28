@@ -258,7 +258,7 @@ mod tests {
                     #[cfg(test)]\nmod t { fn g() { let s = \"}\"; h() } }\nfn k<'a>(x: &'a str) { m() }";
         let code = product_code(text);
         assert!(code.contains("a()") && code.contains("m()"));
-        assert!(!code.contains("h()") && !code.contains("z") && !code.contains("b"));
+        assert!(!code.contains("h()") && !code.contains('z') && !code.contains('b'));
     }
 
     #[test]

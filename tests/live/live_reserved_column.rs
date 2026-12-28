@@ -3,7 +3,7 @@
 use crate::common::*;
 use rivet::config::SourceType;
 
-const RESERVED: Refused = Refused::by_code("RIVET_LOAD_RESERVED_COLUMN", 1);
+const RESERVED: Refused<'_> = Refused::by_code("RIVET_LOAD_RESERVED_COLUMN", 1);
 const UNGRADED: &str = "the rig oracle reads a warehouse table that has `__is_deleted` as a change log and drops that column, so a source column of the name reads as absent; the cell reads the rows through the second client";
 
 /// An incremental export of `e` whose source has a column called `column`: its run succeeds, its load is refused twice with the warehouse untouched, and `mode: full` then delivers it.

@@ -38,6 +38,7 @@ pub(crate) use rivet_config::facade::enrich;
 pub(crate) use rivet_core::facade::error;
 pub(crate) use rivet_core::facade::gcp_auth;
 pub(crate) use rivet_core::facade::http;
+pub(crate) use rivet_core::facade::scalar;
 pub(crate) use rivet_core::facade::secret;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::skip_log;

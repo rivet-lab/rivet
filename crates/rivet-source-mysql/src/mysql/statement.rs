@@ -86,14 +86,17 @@ fn char_at(sql: &str, i: usize) -> Option<char> {
 
 /// Where the quote opened at `start` ends (one past its closer, or the end of the text) and whether it was closed.
 fn quote_end(sql: &str, start: usize, quote: char, mode: SqlMode) -> (usize, bool) {
-    #[expect(clippy::as_conversions)]
-    let (b, q, escapes) = (sql.as_bytes(), quote as u8, mode.escapes_in(quote));
+    let (b, q, escapes) = (
+        sql.as_bytes(),
+        u8::try_from(quote).ok(),
+        mode.escapes_in(quote),
+    );
     let mut j = start + 1;
     while let Some(&byte) = b.get(j) {
         match byte {
             b'\\' if escapes => j += 2,
-            c if c == q && b.get(j + 1) == Some(&q) => j += 2,
-            c if c == q => return (j + 1, true),
+            c if Some(c) == q && b.get(j + 1) == Some(&c) => j += 2,
+            c if Some(c) == q => return (j + 1, true),
             _ => j += char_at(sql, j).map_or(1, char::len_utf8),
         }
     }

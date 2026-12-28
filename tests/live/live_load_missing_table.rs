@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 const BUCKET: &str = "rivet-qa-load-tables";
-const REBASELINE: Refused = Refused::by_code("RIVET_LOAD_REBASELINE_OVER_CHANGES", 5);
-const MISSING: Refused = Refused::by_code("RIVET_LOAD_TARGET_MISSING", 5);
+const REBASELINE: Refused<'_> = Refused::by_code("RIVET_LOAD_REBASELINE_OVER_CHANGES", 5);
+const MISSING: Refused<'_> = Refused::by_code("RIVET_LOAD_TARGET_MISSING", 5);
 /// Rows each round finds new at the source.
 const ROUND: i64 = 20;
 

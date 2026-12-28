@@ -88,13 +88,12 @@ pub fn duckdb_run_python(py: &str) -> String {
         .args(["exec", "-i", DUCKDB_CONTAINER, "python", "-c", py])
         .output()
         .expect("spawn docker exec rivet-duckdb python");
-    if !output.status.success() {
-        panic!(
-            "python exec failed (status {:?}):\nSCRIPT:\n{py}\nSTDERR:\n{}",
-            output.status.code(),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
+    assert!(
+        output.status.success(),
+        "python exec failed (status {:?}):\nSCRIPT:\n{py}\nSTDERR:\n{}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
     String::from_utf8_lossy(&output.stdout).to_string()
 }
 

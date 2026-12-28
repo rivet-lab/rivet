@@ -7,7 +7,7 @@ use crate::pipeline::keyset;
 use crate::pipeline::parent_ui;
 use crate::pipeline::{format_bytes, multi_export_mode, strip_chunked_recovery_hint};
 use crate::plan::ResolvedRunPlan;
-use crate::scalar::to_i64;
+use crate::scalar::{to_f64, to_i64, to_u64};
 
 /// Build a `PlanSnapshot` from a `ResolvedRunPlan`.
 fn plan_snapshot_from(plan: &ResolvedRunPlan) -> PlanSnapshot {
@@ -423,13 +423,12 @@ impl RunSummary {
 
     /// Report this run's outcome as a `Finished` event; a no-op outside capturing mode.
     pub(super) fn emit_finished(&self) {
-        #[expect(clippy::as_conversions)]
         ipc::emit_event(&ChildEvent::Finished {
             export_name: self.export_name.clone(),
             run_id: self.run_id.clone(),
             status: self.status.clone(),
             total_rows: self.total_rows,
-            files_produced: self.files_produced as u64,
+            files_produced: to_u64(self.files_produced),
             bytes_written: self.bytes_written,
             duration_ms: self.duration_ms,
             peak_rss_mb: self.peak_rss_mb,
@@ -613,8 +612,7 @@ impl RunSummary {
         if temp <= 0 {
             return None;
         }
-        #[expect(clippy::as_conversions)]
-        let temp_mb = temp as f64 / (1024.0 * 1024.0);
+        let temp_mb = to_f64(temp) / (1024.0 * 1024.0);
         let label = if temp > 100 * 1024 * 1024 {
             format!(
                 "{:.1} MB ⚠ a sort or hash of the query outgrows work_mem",
@@ -897,15 +895,13 @@ fn fmt_duration_ms(ms: i64) -> String {
     let total_secs = ms / 1000;
     let h = total_secs / 3600;
     let m = (total_secs % 3600) / 60;
-    #[expect(clippy::as_conversions)]
-    let s_frac = (ms % 60_000) as f64 / 1000.0;
-    #[expect(clippy::as_conversions)]
+    let s_frac = to_f64(ms % 60_000) / 1000.0;
     if h > 0 {
         format!("{}h {:02}m {:04.1}s", h, m, s_frac)
     } else if m > 0 {
         format!("{}m {:04.1}s", m, s_frac)
     } else {
-        format!("{:.1}s", ms as f64 / 1000.0)
+        format!("{:.1}s", to_f64(ms) / 1000.0)
     }
 }
 
@@ -923,8 +919,7 @@ fn fmt_thousands(n: i64) -> String {
         if i > 0 && from_end.is_multiple_of(3) {
             out.push(',');
         }
-        #[expect(clippy::as_conversions)]
-        out.push(*b as char);
+        out.push(char::from(*b));
     }
     out
 }

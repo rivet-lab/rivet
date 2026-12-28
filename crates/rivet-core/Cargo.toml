@@ -23,6 +23,7 @@ env_logger = "0.11"
 jsonwebtoken = { version = "12", default-features = false, features = ["use_pem", "rust_crypto"] }
 libc = "0.2"
 log = "0.4"
+num-traits = "0.2"
 opendal = { version = "0.60", default-features = false, features = ["blocking", "services-fs", "services-s3", "services-gcs", "services-azblob"] }
 percent-encoding = "2"
 rivet-env = { workspace = true }

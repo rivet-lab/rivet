@@ -77,6 +77,42 @@ fn grants_projection(
     Ok(readable.and_then(|mut r| r.remove(table)).map(|r| r.select))
 }
 
+/// The smallest and the largest value of `expr` over `base`, as text.
+fn key_range(
+    conn: &mut mysql::PooledConn,
+    expr: &str,
+    base: &str,
+) -> Option<(Option<String>, Option<String>)> {
+    use mysql::prelude::Queryable;
+    let range_query = format!(
+        "SELECT CAST(min({expr}) AS CHAR), CAST(max({expr}) AS CHAR) FROM ({base}) AS _rivet"
+    );
+    conn.query_first(&range_query).unwrap_or_default()
+}
+
+/// How the server says it reads the query, and whether that uses an index.
+fn access_path(conn: &mut mysql::PooledConn, query: &str) -> (Option<String>, bool) {
+    use mysql::prelude::Queryable;
+    let explain_query = format!("EXPLAIN {query}");
+    let rows: Vec<mysql::Row> = conn.query(&explain_query).unwrap_or_default();
+    if let Some(row) = rows.first() {
+        let access_type = mysql_row_get_string(row, "type");
+        let key = mysql_row_get_string(row, "key");
+        let has_index = matches!(
+            access_type.as_deref(),
+            Some("ref") | Some("range") | Some("index") | Some("eq_ref") | Some("const")
+        );
+        let desc = match (&access_type, &key) {
+            (Some(t), Some(k)) => format!("{} using {}", t, k),
+            (Some(t), None) => t.clone(),
+            _ => "unknown".to_string(),
+        };
+        (Some(desc), has_index)
+    } else {
+        (None, false)
+    }
+}
+
 fn facts_mysql(
     conn: &mut mysql::PooledConn,
     export: &ExportConfig,
@@ -136,55 +172,16 @@ fn facts_mysql(
         })
     };
 
-    let (range_min, range_max) = if export.mode == ExportMode::Incremental {
-        if let Some(expr) = incremental_key_expr(export, crate::sql::dialect::SqlEngine::Mysql) {
-            let range_query = format!(
-                "SELECT CAST(min({expr}) AS CHAR), CAST(max({expr}) AS CHAR) FROM ({base}) AS _rivet",
-                expr = expr,
-                base = base_query,
-            );
-            match conn.query_first::<(Option<String>, Option<String>), _>(&range_query) {
-                Ok(Some((min_v, max_v))) => (min_v, max_v),
-                _ => (None, None),
-            }
-        } else {
-            (None, None)
-        }
-    } else if let Some(col) = range_col {
-        let expr = crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Mysql, col);
-        let range_query = format!(
-            "SELECT CAST(min({expr}) AS CHAR), CAST(max({expr}) AS CHAR) FROM ({base}) AS _rivet",
-            expr = expr,
-            base = base_query,
-        );
-        match conn.query_first::<(Option<String>, Option<String>), _>(&range_query) {
-            Ok(Some((min_v, max_v))) => (min_v, max_v),
-            _ => (None, None),
-        }
+    let range_expr = if export.mode == ExportMode::Incremental {
+        incremental_key_expr(export, crate::sql::dialect::SqlEngine::Mysql)
     } else {
-        (None, None)
+        range_col.map(|col| crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Mysql, col))
     };
+    let (range_min, range_max) = range_expr
+        .and_then(|expr| key_range(conn, &expr, base_query))
+        .unwrap_or_default();
 
-    let (scan_type, plan_uses_index) = {
-        let explain_query = format!("EXPLAIN {}", effective_query);
-        let rows: Vec<mysql::Row> = conn.query(&explain_query).unwrap_or_default();
-        if let Some(row) = rows.first() {
-            let access_type = mysql_row_get_string(row, "type");
-            let key = mysql_row_get_string(row, "key");
-            let has_index = matches!(
-                access_type.as_deref(),
-                Some("ref") | Some("range") | Some("index") | Some("eq_ref") | Some("const")
-            );
-            let desc = match (&access_type, &key) {
-                (Some(t), Some(k)) => format!("{} using {}", t, k),
-                (Some(t), None) => t.clone(),
-                _ => "unknown".to_string(),
-            };
-            (Some(desc), has_index)
-        } else {
-            (None, false)
-        }
-    };
+    let (scan_type, plan_uses_index) = access_path(conn, &effective_query);
 
     let catalog_index =
         index_probe_target(export, auto_pk.as_deref(), base_table).and_then(|(table, col)| {

@@ -1,6 +1,7 @@
 //! The `pgoutput` logical-decoding message format — PURE bytes-in, message-out.
 
 use crate::error::Result;
+use crate::scalar::to_usize;
 use crate::source::cdc::tx_buffer::{SpooledTail, TxBuffer};
 use crate::source::postgres::arrow_convert;
 use crate::source::postgres::cdc::TX_TERMS;
@@ -167,25 +168,49 @@ impl<'a> Reader<'a> {
                             "pgoutput: negative value length {len}"
                         );
                     }
-                    #[expect(clippy::as_conversions)]
-                    let raw = self.take(len as usize)?.to_vec();
+                    let raw = self.take(to_usize(len))?.to_vec();
                     if tag == b'b' {
                         Cell::Binary(raw)
                     } else {
                         Cell::Text(raw)
                     }
                 }
-                #[expect(clippy::as_conversions)]
                 other => crate::rivet_bail!(
                     crate::error::codes::INTERNAL_SOURCE_INVARIANT,
                     "pgoutput: unknown tuple cell tag {:?} — the protocol version \
                      may be newer than this decoder",
-                    other as char
+                    char::from(other)
                 ),
             });
         }
         Ok(out)
     }
+}
+
+/// The columns a relation message declares for the rows that follow it.
+fn decode_relation(r: &mut Reader<'_>) -> Result<Message> {
+    let relation_id = r.u32()?;
+    let namespace = r.cstr()?;
+    let name = r.cstr()?;
+    let _replica_identity = r.u8()?;
+    let n = r.u16()?;
+    let n = r.claimed(n.into(), 10, "column(s)")?;
+    let mut columns = Vec::with_capacity(n);
+    for _ in 0..n {
+        let flags = r.u8()?;
+        columns.push(Column {
+            name: r.cstr()?,
+            type_oid: r.u32()?,
+            type_modifier: r.i32()?,
+            is_key: flags & 1 == 1,
+        });
+    }
+    Ok(Message::Relation {
+        relation_id,
+        namespace,
+        name,
+        columns,
+    })
 }
 
 /// Decode ONE `pgoutput` message.
@@ -209,30 +234,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
                 end_lsn,
             }
         }
-        b'R' => {
-            let relation_id = r.u32()?;
-            let namespace = r.cstr()?;
-            let name = r.cstr()?;
-            let _replica_identity = r.u8()?;
-            let n = r.u16()?;
-            let n = r.claimed(n.into(), 10, "column(s)")?;
-            let mut columns = Vec::with_capacity(n);
-            for _ in 0..n {
-                let flags = r.u8()?;
-                columns.push(Column {
-                    name: r.cstr()?,
-                    type_oid: r.u32()?,
-                    type_modifier: r.i32()?,
-                    is_key: flags & 1 == 1,
-                });
-            }
-            Message::Relation {
-                relation_id,
-                namespace,
-                name,
-                columns,
-            }
-        }
+        b'R' => decode_relation(&mut r)?,
         b'I' => {
             let relation_id = r.u32()?;
             expect_tag(&mut r, b'N')?;
@@ -249,12 +251,11 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
                 before = Some(r.tuple()?);
                 tag = r.u8()?;
             }
-            #[expect(clippy::as_conversions)]
             if tag != b'N' {
                 crate::rivet_bail!(
                     crate::error::codes::INTERNAL_SOURCE_INVARIANT,
                     "pgoutput: UPDATE without a new tuple (tag {:?})",
-                    tag as char
+                    char::from(tag)
                 );
             }
             Message::Update {
@@ -266,12 +267,11 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
         b'D' => {
             let relation_id = r.u32()?;
             let tag = r.u8()?;
-            #[expect(clippy::as_conversions)]
             if tag != b'K' && tag != b'O' {
                 crate::rivet_bail!(
                     crate::error::codes::INTERNAL_SOURCE_INVARIANT,
                     "pgoutput: DELETE without an old tuple (tag {:?})",
-                    tag as char
+                    char::from(tag)
                 );
             }
             Message::Delete {
@@ -293,28 +293,25 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
             let transactional = r.u8()? != 0;
             let _lsn = r.u64()?;
             let prefix = r.cstr()?;
-            #[expect(clippy::as_conversions)]
-            let len = r.u32()? as usize;
+            let len = to_usize(r.u32()?);
             Message::Logical {
                 transactional,
                 prefix,
                 content: r.take(len)?.to_vec(),
             }
         }
-        #[expect(clippy::as_conversions)]
-        other => Message::Other(other as char),
+        other => Message::Other(char::from(other)),
     })
 }
 
 fn expect_tag(r: &mut Reader<'_>, want: u8) -> Result<()> {
     let got = r.u8()?;
-    #[expect(clippy::as_conversions)]
     if got != want {
         crate::rivet_bail!(
             crate::error::codes::INTERNAL_SOURCE_INVARIANT,
             "pgoutput: expected tuple tag {:?}, got {:?}",
-            want as char,
-            got as char
+            char::from(want),
+            char::from(got)
         );
     }
     Ok(())
@@ -381,7 +378,7 @@ pub(crate) fn value_from_binary(
         2950 => V::Bytes(de::<uuid::Uuid>(&ty, raw, "uuid")?.as_bytes().to_vec()),
         17 => V::Bytes(de::<Vec<u8>>(&ty, raw, "bytea")?),
         114 | 3802 => V::Bytes(
-            de::<arrow_convert::PgJsonRawText>(&ty, raw, "json")?
+            de::<arrow_convert::PgJsonRawText<'_>>(&ty, raw, "json")?
                 .0
                 .as_bytes()
                 .to_vec(),
@@ -672,6 +669,50 @@ impl Assembler {
         out
     }
 
+    /// Keep what a relation message says of its columns, for the rows that follow it.
+    fn learn_relation(
+        &mut self,
+        relation_id: u32,
+        namespace: String,
+        name: String,
+        columns: Vec<Column>,
+    ) {
+        let keep = self.keep.as_ref().and_then(|of| of(&namespace, &name));
+        let hidden: Vec<bool> = columns
+            .iter()
+            .map(|c| keep.as_ref().is_some_and(|k| !k.contains(&c.name)))
+            .collect();
+        let names: std::sync::Arc<[String]> = columns
+            .iter()
+            .zip(&hidden)
+            .filter(|(_, hidden)| !**hidden)
+            .map(|(c, _)| c.name.clone())
+            .collect();
+        let types = self.says_types.then(|| {
+            columns
+                .iter()
+                .zip(&hidden)
+                .filter(|(_, hidden)| !**hidden)
+                .map(|(c, _)| written_type(c))
+                .collect()
+        });
+        let as_text = self.types.declared_text_of(&name, &columns);
+        let foreign = self.foreign.as_ref().is_some_and(|f| f(&namespace, &name));
+        self.relations.insert(
+            relation_id,
+            RelationInfo {
+                schema: namespace,
+                table: name,
+                columns,
+                names,
+                types,
+                hidden,
+                as_text,
+                foreign,
+            },
+        );
+    }
+
     fn push_inner(&mut self, msg: Message) -> Result<Option<Closed>> {
         use crate::source::cdc::ChangeOp;
         match msg {
@@ -694,40 +735,7 @@ impl Assembler {
                 name,
                 columns,
             } => {
-                let keep = self.keep.as_ref().and_then(|of| of(&namespace, &name));
-                let hidden: Vec<bool> = columns
-                    .iter()
-                    .map(|c| keep.as_ref().is_some_and(|k| !k.contains(&c.name)))
-                    .collect();
-                let names: std::sync::Arc<[String]> = columns
-                    .iter()
-                    .zip(&hidden)
-                    .filter(|(_, hidden)| !**hidden)
-                    .map(|(c, _)| c.name.clone())
-                    .collect();
-                let types = self.says_types.then(|| {
-                    columns
-                        .iter()
-                        .zip(&hidden)
-                        .filter(|(_, hidden)| !**hidden)
-                        .map(|(c, _)| written_type(c))
-                        .collect()
-                });
-                let as_text = self.types.declared_text_of(&name, &columns);
-                let foreign = self.foreign.as_ref().is_some_and(|f| f(&namespace, &name));
-                self.relations.insert(
-                    relation_id,
-                    RelationInfo {
-                        schema: namespace,
-                        table: name,
-                        columns,
-                        names,
-                        types,
-                        hidden,
-                        as_text,
-                        foreign,
-                    },
-                );
+                self.learn_relation(relation_id, namespace, name, columns);
                 Ok(None)
             }
             Message::Insert { relation_id, after } => {
@@ -1215,6 +1223,20 @@ mod tests {
             "REPLICA IDENTITY FULL sends every column, so the pre-image is the whole \
              row — an empty tuple here would read as `the row had no values`"
         );
+    }
+
+    /// A DELETE names its old tuple by key (`K`) or whole (`O`); any other tag is refused.
+    #[test]
+    fn a_delete_reads_a_key_or_a_whole_old_tuple() {
+        let read = |tag: u8| decode(&[b'D', 0, 0, 0, 7, tag, 0, 1, b'n']);
+        let deleted = Message::Delete {
+            relation_id: 7,
+            before: vec![Cell::Null],
+        };
+        assert_eq!(read(b'K').unwrap(), deleted);
+        assert_eq!(read(b'O').unwrap(), deleted);
+        let refused = read(b'N').unwrap_err().to_string();
+        assert!(refused.contains("(tag 'N')"), "{refused}");
     }
 
     /// A DELETE carries its values in the pre-image, and nothing after.

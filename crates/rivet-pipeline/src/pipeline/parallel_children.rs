@@ -444,7 +444,7 @@ fn aggregate_child_result(failures: &[String], child_exit_codes: &[i32]) -> anyh
         Some(code) => Err(anyhow::Error::from(crate::error::PreclassifiedExit(code)).context(msg)),
         None => Err(crate::error::coded(
             crate::error::codes::RUN_UNITS_FAILED,
-            msg.to_string(),
+            msg.clone(),
         )),
     }
 }
@@ -476,8 +476,9 @@ mod child_reaper {
         if seeded!("children-orphaned-on-sigterm", true, false) {
             return;
         }
-        #[expect(clippy::as_conversions)]
-        let pid = pid as i32;
+        let Ok(pid) = i32::try_from(pid) else {
+            return;
+        };
         for slot in &SLOTS {
             if slot
                 .compare_exchange(EMPTY, pid, Ordering::AcqRel, Ordering::Acquire)
@@ -491,8 +492,9 @@ mod child_reaper {
 
     /// Clear a PID once the parent has `wait`ed it — so a future PID reuse can never be signalled by a late crash.
     pub(super) fn deregister(pid: u32) {
-        #[expect(clippy::as_conversions)]
-        let pid = pid as i32;
+        let Ok(pid) = i32::try_from(pid) else {
+            return;
+        };
         for slot in &SLOTS {
             if slot
                 .compare_exchange(pid, EMPTY, Ordering::AcqRel, Ordering::Acquire)

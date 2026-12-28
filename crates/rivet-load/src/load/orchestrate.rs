@@ -39,6 +39,100 @@ pub struct LoadArgs {
     ) -> &'static dyn crate::source::engine_interface::EngineInterface,
 }
 
+/// What every table of one `rivet load` is loaded with.
+struct TableLoads<'a> {
+    args: &'a LoadArgs,
+    run_id: &'a str,
+    cfg: &'a crate::config::Config,
+    engine: Option<crate::config::SourceType>,
+}
+
+impl TableLoads<'_> {
+    /// Load one table in its mode, saying what came of it.
+    fn load(
+        &self,
+        plan: &load::plan::LoadPlan,
+        state: Option<&StateStore>,
+        ledger_errored: bool,
+        journal: &load::result::JobJournal,
+    ) -> Result<TableDone> {
+        let args = self.args;
+        let load_id = ledger_load_id(self.run_id, "load", &plan.table);
+        let drift = plan.load.allow_source_drift;
+        let say = |line: String| args.report.say(&line);
+        let pinned = pin_plan_to_its_run(plan, state, self.cfg, "load")?;
+        let plan = &pinned;
+        let run = TableRun {
+            plan,
+            run_id: self.run_id,
+            allow_source_drift: drift,
+            rebuild_changelog: args.rebuild_changelog,
+            state,
+            load_id: &load_id,
+            journal,
+        };
+        match plan.mode {
+            load::plan::LoadMode::Cdc => {
+                let pk = require_pk(plan, "cdc")?;
+                refuse_unloadable_checkpoint_keys(args.engines, self.cfg, plan, &args.config)?;
+                let engine = cdc_engine(self.engine, plan)?;
+                match load_one_cdc(run, pk, engine, ledger_errored)? {
+                    Some(report) => {
+                        say(format!(
+                            "CDC LOAD OK [{}]: {}",
+                            plan.table,
+                            cdc_ok_line(&report)
+                        ));
+                        Ok(TableDone::Work(cdc_work(&report)))
+                    }
+                    None => {
+                        say(skip_line("CDC LOAD", &plan.table, journal));
+                        Ok(TableDone::Skipped(load::result::UP_TO_DATE))
+                    }
+                }
+            }
+            load::plan::LoadMode::Incremental => {
+                let pk = require_pk(plan, "incremental")?;
+                match load_one_incremental(run, pk, &args.config)? {
+                    Some(report) => {
+                        say(format!(
+                            "INCREMENTAL LOAD OK [{}]: {}",
+                            plan.table,
+                            report.summary()
+                        ));
+                        Ok(TableDone::Work(Work::loaded(report.rows(), report.wrote())))
+                    }
+                    None => {
+                        say(skip_line("INCREMENTAL LOAD", &plan.table, journal));
+                        Ok(TableDone::Skipped(load::result::UP_TO_DATE))
+                    }
+                }
+            }
+            load::plan::LoadMode::Full => {
+                match load_one(plan, self.run_id, drift, state, &load_id, journal)? {
+                    Some(report) => {
+                        say(format!(
+                            "LOAD OK [{}]: {} row(s) in `{}`{}",
+                            plan.table,
+                            report.rows_loaded,
+                            report.target_table,
+                            cleaned_suffix(report.source_cleaned)
+                        ));
+                        Ok(TableDone::Work(Work::loaded(
+                            report.rows_loaded,
+                            &report.target_table,
+                        )))
+                    }
+                    None => {
+                        say(skip_line("LOAD", &plan.table, journal));
+                        Ok(TableDone::Skipped(load::result::UP_TO_DATE))
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// `rivet load`: config-driven warehouse load.
 pub fn run_loads(args: LoadArgs) -> Result<()> {
     let plans = load::plan::plan_loads(&args.config, &args.selection, &args.targets)?;
@@ -64,6 +158,12 @@ pub fn run_loads(args: LoadArgs) -> Result<()> {
         None
     };
     let cfg = crate::config::Config::load(&args.config).context("parsing rivet config")?;
+    let one = TableLoads {
+        args: &args,
+        run_id: &run_id,
+        cfg: &cfg,
+        engine,
+    };
     let (state_ref, parent_had_state) = hand_off_state(state, args.pool, plans.len());
     let journals = journals_of(&plans);
     let outcomes = load::pool::run_workers(
@@ -82,81 +182,7 @@ pub fn run_loads(args: LoadArgs) -> Result<()> {
                     plan.table
                 );
             }
-            let load_id = ledger_load_id(&run_id, "load", &plan.table);
-            let drift = plan.load.allow_source_drift;
-            let say = |line: String| args.report.say(&line);
-            let outcome = (|| -> Result<TableDone> {
-                let pinned = pin_plan_to_its_run(plan, state.as_ref(), &cfg, "load")?;
-                let plan = &pinned;
-                let run = TableRun {
-                    plan,
-                    run_id: &run_id,
-                    allow_source_drift: drift,
-                    rebuild_changelog: args.rebuild_changelog,
-                    state: state.as_ref(),
-                    load_id: &load_id,
-                    journal,
-                };
-                match plan.mode {
-                    load::plan::LoadMode::Cdc => {
-                        let pk = require_pk(plan, "cdc")?;
-                        refuse_unloadable_checkpoint_keys(args.engines, &cfg, plan, &args.config)?;
-                        let engine = cdc_engine(engine, plan)?;
-                        match load_one_cdc(run, pk, engine, ledger_errored)? {
-                            Some(report) => {
-                                say(format!(
-                                    "CDC LOAD OK [{}]: {}",
-                                    plan.table,
-                                    cdc_ok_line(&report)
-                                ));
-                                Ok(TableDone::Work(cdc_work(&report)))
-                            }
-                            None => {
-                                say(skip_line("CDC LOAD", &plan.table, journal));
-                                Ok(TableDone::Skipped(load::result::UP_TO_DATE))
-                            }
-                        }
-                    }
-                    load::plan::LoadMode::Incremental => {
-                        let pk = require_pk(plan, "incremental")?;
-                        match load_one_incremental(run, pk, &args.config)? {
-                            Some(report) => {
-                                say(format!(
-                                    "INCREMENTAL LOAD OK [{}]: {}",
-                                    plan.table,
-                                    report.summary()
-                                ));
-                                Ok(TableDone::Work(Work::loaded(report.rows(), report.wrote())))
-                            }
-                            None => {
-                                say(skip_line("INCREMENTAL LOAD", &plan.table, journal));
-                                Ok(TableDone::Skipped(load::result::UP_TO_DATE))
-                            }
-                        }
-                    }
-                    load::plan::LoadMode::Full => {
-                        match load_one(plan, &run_id, drift, state.as_ref(), &load_id, journal)? {
-                            Some(report) => {
-                                say(format!(
-                                    "LOAD OK [{}]: {} row(s) in `{}`{}",
-                                    plan.table,
-                                    report.rows_loaded,
-                                    report.target_table,
-                                    cleaned_suffix(report.source_cleaned)
-                                ));
-                                Ok(TableDone::Work(Work::loaded(
-                                    report.rows_loaded,
-                                    &report.target_table,
-                                )))
-                            }
-                            None => {
-                                say(skip_line("LOAD", &plan.table, journal));
-                                Ok(TableDone::Skipped(load::result::UP_TO_DATE))
-                            }
-                        }
-                    }
-                }
-            })();
+            let outcome = one.load(plan, state.as_ref(), ledger_errored, journal);
             if let Err(e) = &outcome {
                 eprintln!(
                     "  LOAD FAILED [{}]: {}",
@@ -816,32 +842,13 @@ fn refuse_another_source(
     Ok(())
 }
 
-/// Reconcile the manifests under a load's prefix into its [`LoadInputs`], mode-aware and ledger-filtered.
-pub fn prepare_load(
-    store: &crate::destination::gcs::GcsStore,
-    plan: &load::plan::LoadPlan,
+/// The extraction runs `target_fqtn` already holds, by the ledger.
+fn already_loaded(
     state: Option<&StateStore>,
+    plan: &load::plan::LoadPlan,
     target_fqtn: &str,
-    allow_source_drift: bool,
-    journal: &load::result::JobJournal,
-) -> Result<Option<LoadInputs>> {
-    let active_at_fetch = writers_before_fetch(state, &plan.gcs_prefix);
-    let (keyed, foreign) = load::reconcile::own_manifests(
-        load::reconcile::fetch_manifests_keyed(store, &plan.gcs_prefix)?,
-        &plan.gcs_prefix,
-        &plan.export_name,
-        plan.mode,
-    )?;
-    if let Some(note) = foreign {
-        eprintln!("{note}");
-    }
-    let marker_active = bucket_writers(state, &keyed);
-    let active_at_fetch = active_at_fetch.map(|mut s| {
-        s.extend(marker_active.iter().cloned());
-        s
-    });
-    load::reconcile::ensure_single_export(&keyed)?;
-    let loaded = match state {
+) -> Result<std::collections::HashSet<String>> {
+    Ok(match state {
         Some(s) => match s.loaded_source_run_ids(target_fqtn) {
             Ok(set) => set,
             Err(e) if load::reconcile::ledger_read_failure_is_fatal(plan.mode) => {
@@ -867,7 +874,79 @@ pub fn prepare_load(
             }
         },
         None => std::collections::HashSet::new(),
-    };
+    })
+}
+
+/// The manifests under a load's prefix, and the runs that may still write there.
+struct Staged {
+    keyed: Vec<(String, crate::manifest::RunManifest)>,
+    active_at_fetch: Option<std::collections::HashSet<String>>,
+    marker_active: std::collections::HashSet<String>,
+}
+
+/// List the export's own manifests, asking who writes under the prefix before and after the listing.
+fn staged_runs(
+    store: &crate::destination::gcs::GcsStore,
+    plan: &load::plan::LoadPlan,
+    state: Option<&StateStore>,
+) -> Result<Staged> {
+    let active_at_fetch = writers_before_fetch(state, &plan.gcs_prefix);
+    let (keyed, foreign) = load::reconcile::own_manifests(
+        load::reconcile::fetch_manifests_keyed(store, &plan.gcs_prefix)?,
+        &plan.gcs_prefix,
+        &plan.export_name,
+        plan.mode,
+    )?;
+    if let Some(note) = foreign {
+        eprintln!("{note}");
+    }
+    let marker_active = bucket_writers(state, &keyed);
+    let active_at_fetch = active_at_fetch.map(|mut s| {
+        s.extend(marker_active.iter().cloned());
+        s
+    });
+    load::reconcile::ensure_single_export(&keyed)?;
+    Ok(Staged {
+        keyed,
+        active_at_fetch,
+        marker_active,
+    })
+}
+
+/// Print what the operator should know of the columns: the renames, and the drift between the plan and the files.
+fn print_column_notes(
+    plan: &load::plan::LoadPlan,
+    renames: &Renames,
+    manifests: &[crate::manifest::RunManifest],
+) {
+    for warning in &plan.rename_warnings {
+        eprintln!("{warning}");
+    }
+    let known: Vec<String> = plan
+        .file_column_names()
+        .into_iter()
+        .chain(renames.former_names())
+        .collect();
+    for note in spec_manifest_column_drift(&known, manifests) {
+        eprintln!("{note}");
+    }
+}
+
+/// Reconcile the manifests under a load's prefix into its [`LoadInputs`], mode-aware and ledger-filtered.
+pub fn prepare_load(
+    store: &crate::destination::gcs::GcsStore,
+    plan: &load::plan::LoadPlan,
+    state: Option<&StateStore>,
+    target_fqtn: &str,
+    allow_source_drift: bool,
+    journal: &load::result::JobJournal,
+) -> Result<Option<LoadInputs>> {
+    let Staged {
+        keyed,
+        active_at_fetch,
+        marker_active,
+    } = staged_runs(store, plan, state)?;
+    let loaded = already_loaded(state, plan, target_fqtn)?;
     if let Some(note) = empty_prefix_note(&plan.table, &plan.gcs_prefix, keyed.is_empty(), &loaded)
     {
         eprintln!("{note}");
@@ -917,17 +996,7 @@ pub fn prepare_load(
     let specs = filled_specs(plan, &new, &renames)?;
     refuse_another_source(state, target_fqtn, &new)?;
     let manifests: Vec<_> = new.iter().map(|(_, m)| m.clone()).collect();
-    for warning in &plan.rename_warnings {
-        eprintln!("{warning}");
-    }
-    let known: Vec<String> = plan
-        .file_column_names()
-        .into_iter()
-        .chain(renames.former_names())
-        .collect();
-    for note in spec_manifest_column_drift(&known, &manifests) {
-        eprintln!("{note}");
-    }
+    print_column_notes(plan, &renames, &manifests);
     let integrity = load::reconcile::reconcile(&manifests, allow_source_drift)?;
     let superseded = superseded_runs(plan, &new)?;
     let uris = load::reconcile::select_load_uris_except(
@@ -1183,6 +1252,54 @@ fn parts_fit_target(
     load::target_range::refuse_unholdable_parts(store, plan, uris)
 }
 
+/// Prepare a load's inputs, refusing runs whose target table has gone missing.
+fn prepare_for_target(job: &LoadJob<'_>, target_fqtn: &str) -> Result<Option<LoadInputs>> {
+    prepare_load(
+        &job.store,
+        job.plan,
+        job.state,
+        target_fqtn,
+        job.allow_source_drift,
+        &job.journal,
+    )
+    .and_then(|inputs| {
+        let runs = inputs.as_ref().map_or(&[][..], |i| &i.runs);
+        let note = refuse_missing_table(job.plan, job.state, &*job.loader, runs)?;
+        if let Some(note) = note {
+            log::warn!(target: "rivet::load::missing_tables", "{note}");
+        }
+        Ok(inputs)
+    })
+}
+
+/// Refuse, before anything is written, a load its target cannot take.
+fn may_write(job: &LoadJob<'_>, inputs: &LoadInputs) -> Result<()> {
+    let loader = &*job.loader;
+    let budgeted = budgeted_uris(job.plan.layout, &inputs.runs, &inputs.uris);
+    let appends = job.mode != load::plan::LoadMode::Full;
+    load::refuse_view_as_base(loader, &job.plan.table, job.plan.layout.log_is_disposable())
+        .and_then(|()| {
+            seeded!(
+                "load-append-writes-before-asking",
+                Ok(()),
+                load::before_write(load::ensure_target_own(
+                    loader,
+                    &job.plan.table,
+                    appends,
+                    inputs.ownership,
+                ))
+            )
+        })
+        .and_then(|()| {
+            load::before_write(parts_fit_target(
+                &job.store,
+                job.plan,
+                &budgeted,
+                &inputs.uris,
+            ))
+        })
+}
+
 /// The shared load envelope: open the store, build the loader, reconcile via the ledger, then run + record.
 pub fn execute_load<R>(
     job: LoadJob<'_>,
@@ -1212,22 +1329,7 @@ pub fn execute_load<R>(
         active_at_fetch: None,
         marker_active: std::collections::HashSet::new(),
     };
-    let prepared = prepare_load(
-        store,
-        job.plan,
-        job.state,
-        &target_fqtn,
-        job.allow_source_drift,
-        &job.journal,
-    )
-    .and_then(|inputs| {
-        let runs = inputs.as_ref().map_or(&[][..], |i| &i.runs);
-        let note = refuse_missing_table(job.plan, job.state, &**loader, runs)?;
-        if let Some(note) = note {
-            log::warn!(target: "rivet::load::missing_tables", "{note}");
-        }
-        Ok(inputs)
-    });
+    let prepared = prepare_for_target(&job, &target_fqtn);
     let inputs = match seeded!(
         "load-refusal-not-journaled",
         prepared,
@@ -1272,27 +1374,7 @@ pub fn execute_load<R>(
         consumed: Vec::new(),
         unrecorded: Vec::new(),
     };
-    let budgeted = budgeted_uris(job.plan.layout, &inputs.runs, &inputs.uris);
-    let appends = job.mode != load::plan::LoadMode::Full;
-    let (rows, mut report, staged) = match load::refuse_view_as_base(
-        &**loader,
-        &job.plan.table,
-        job.plan.layout.log_is_disposable(),
-    )
-    .and_then(|()| {
-        seeded!(
-            "load-append-writes-before-asking",
-            Ok(()),
-            load::before_write(load::ensure_target_own(
-                &**loader,
-                &job.plan.table,
-                appends,
-                inputs.ownership,
-            ))
-        )
-    })
-    .and_then(|()| load::before_write(parts_fit_target(store, job.plan, &budgeted, &inputs.uris)))
-    .and_then(|()| {
+    let (rows, mut report, staged) = match may_write(&job, &inputs).and_then(|()| {
         lease_still_held(holds(&lease), &target_fqtn, false)?;
         carry_renames(&job, &ctx, &inputs)?;
         load::before_write(ctx.record_writing())?;
@@ -1336,6 +1418,58 @@ fn carry_renames(job: &LoadJob<'_>, ctx: &LoadCtx<'_>, inputs: &LoadInputs) -> R
     renamed::carry(job.plan, loader, &owed, job.view_order.as_ref())
 }
 
+/// Create the base from the baseline's runs and record them, the superseded ones too, as loaded.
+fn land_baseline(
+    plan: &load::plan::LoadPlan,
+    (loader, store, inputs): (
+        &dyn load::TargetLoader,
+        &crate::destination::gcs::GcsStore,
+        &LoadInputs,
+    ),
+    legs: &mut LegLedger<'_>,
+    (baseline, superseded): (&[(String, crate::manifest::RunManifest)], Vec<String>),
+    allow_source_drift: bool,
+) -> Result<load::LoadReport> {
+    let uris = uris_to_write(store, plan, baseline)?;
+    let manifests: Vec<_> = baseline.iter().map(|(_, m)| m.clone()).collect();
+    let integrity = load::before_write(load::reconcile::reconcile(&manifests, allow_source_drift))?;
+    load::refuse_stale_buffer(loader, &plan.table, true)?;
+    let specs = base_specs(plan, loader);
+    let groups = inputs.renames.groups(&specs, &uris)?;
+    let one = load::before_write(renamed::only_group(&plan.table, groups))?;
+    let r = load::run_load(
+        loader,
+        &plan.table,
+        one.as_ref().map_or(&specs, |g| &g.specs),
+        &uris,
+        Some(integrity.file_rows),
+        inputs.ownership,
+    )?;
+    eprintln!(
+        "  baseline → `{}`: {} rows from {} leg(s) (source columns + `__is_deleted`)",
+        r.target_table,
+        r.rows_loaded,
+        baseline.len()
+    );
+    let ids: Vec<String> = baseline
+        .iter()
+        .map(|(_, m)| m.run_id.clone())
+        .chain(superseded)
+        .collect();
+    legs.landed(&ids, r.rows_loaded);
+    Ok(r)
+}
+
+/// Say which baselines a newer one replaces.
+fn note_superseded(superseded: &[String]) {
+    for id in superseded {
+        eprintln!(
+            "  note: baseline run {id} is superseded by a newer baseline — recorded as \
+             loaded, its files are not read"
+        );
+    }
+}
+
 /// The base-and-buffer CDC load: the first baseline CREATES the physical base (`<table>`, source columns + `__is_deleted`), the stream's runs APPEND into the per-cycle buffer `<table>__changes` that `rivet compact` merges and drops.
 pub fn load_one_cdc_base(
     job: LoadJob<'_>,
@@ -1367,12 +1501,7 @@ pub fn load_one_cdc_base(
             let mut baseline_leg: Option<load::LoadReport> = None;
             let (baseline, superseded) =
                 load::before_write(load::reconcile::latest_baseline_generation(baseline))?;
-            for id in &superseded {
-                eprintln!(
-                    "  note: baseline run {id} is superseded by a newer baseline — recorded as \
-                     loaded, its files are not read"
-                );
-            }
+            note_superseded(&superseded);
             let base_kind = match baseline.as_slice() {
                 [] => load::ObjectKind::Absent,
                 [_, ..] => load::before_write(loader.object_kind(&plan.table))?,
@@ -1396,34 +1525,14 @@ pub fn load_one_cdc_base(
             };
             let stream_uris = buffer_uris(stream_uris);
             if !rebaseline && let [_, ..] = baseline.as_slice() {
-                let uris = uris_to_write(store, plan, &baseline)?;
-                let manifests: Vec<_> = baseline.iter().map(|(_, m)| m.clone()).collect();
-                let integrity =
-                    load::before_write(load::reconcile::reconcile(&manifests, allow_source_drift))?;
-                load::refuse_stale_buffer(loader, &plan.table, true)?;
-                let specs = base_specs(plan, loader);
-                let groups = inputs.renames.groups(&specs, &uris)?;
-                let one = load::before_write(renamed::only_group(&plan.table, groups))?;
-                let r = load::run_load(
-                    loader,
-                    &plan.table,
-                    one.as_ref().map_or(&specs, |g| &g.specs),
-                    &uris,
-                    Some(integrity.file_rows),
-                    inputs.ownership,
+                let write = (loader, store, inputs);
+                let r = land_baseline(
+                    plan,
+                    write,
+                    legs,
+                    (&baseline, superseded),
+                    allow_source_drift,
                 )?;
-                eprintln!(
-                    "  baseline → `{}`: {} rows from {} leg(s) (source columns + `__is_deleted`)",
-                    r.target_table,
-                    r.rows_loaded,
-                    baseline.len()
-                );
-                let ids: Vec<String> = baseline
-                    .iter()
-                    .map(|(_, m)| m.run_id.clone())
-                    .chain(superseded)
-                    .collect();
-                legs.landed(&ids, r.rows_loaded);
                 landed.push(r.rows_loaded);
                 baseline_leg = Some(r);
             }
@@ -2204,6 +2313,49 @@ fn load_one_incremental(
     load_incremental_job(job, pk, &cursor, allow_source_drift, rebuild_changelog)
 }
 
+/// Land the whole-table run as the table, and record it and the runs it supersedes as loaded.
+fn land_first_pass(
+    plan: &load::plan::LoadPlan,
+    (loader, store, inputs): (
+        &dyn load::TargetLoader,
+        &crate::destination::gcs::GcsStore,
+        &LoadInputs,
+    ),
+    legs: &mut LegLedger<'_>,
+    (first, mut landed_ids): (&(String, crate::manifest::RunManifest), Vec<String>),
+    allow_source_drift: bool,
+) -> Result<(load::reconcile::LoadIntegrity, load::LoadReport)> {
+    landed_ids.push(first.1.run_id.clone());
+    let uris = uris_to_write(store, plan, std::slice::from_ref(first))?;
+    let integrity = load::before_write(load::reconcile::reconcile(
+        std::slice::from_ref(&first.1),
+        allow_source_drift,
+    ))?;
+    eprintln!(
+        "  incremental load {}: run {} holds the whole table (no cursor to resume \
+         from) — landing it as `{}`",
+        plan.table,
+        first.1.run_id,
+        loader.fqtn(&plan.table)
+    );
+    let base_and_buffer = plan.layout.log_is_disposable();
+    load::refuse_stale_buffer(loader, &plan.table, base_and_buffer)?;
+    let mut base_specs = plan.specs.clone();
+    if load::plan::base_carries_delete_flag(base_and_buffer, plan.deleted_flag) {
+        base_specs.push(load::cdc::flag_spec(loader.warehouse()));
+    }
+    let r = load::run_load(
+        loader,
+        &plan.table,
+        &base_specs,
+        &uris,
+        Some(integrity.file_rows),
+        inputs.ownership,
+    )?;
+    legs.landed(&landed_ids, r.rows_loaded);
+    Ok((integrity, r))
+}
+
 /// The incremental load of one job: a whole-table run lands (or joins the log), deltas append.
 pub fn load_incremental_job(
     job: LoadJob<'_>,
@@ -2257,34 +2409,10 @@ pub fn load_incremental_job(
             let passes = passes_over_the_log(store, plan, &split.deltas)?;
             let has_deltas = !passes.is_empty();
             if let Some(first) = split.first_pass {
-                let mut landed_ids = split.superseded.clone();
-                landed_ids.push(first.1.run_id.clone());
-                let uris = uris_to_write(store, plan, std::slice::from_ref(&first))?;
-                let integrity = load::before_write(load::reconcile::reconcile(
-                    std::slice::from_ref(&first.1),
-                    allow_source_drift,
-                ))?;
-                eprintln!(
-                    "  incremental load {}: run {} holds the whole table (no cursor to resume \
-                     from) — landing it as `{}`",
-                    plan.table,
-                    first.1.run_id,
-                    loader.fqtn(&plan.table)
-                );
-                load::refuse_stale_buffer(loader, &plan.table, base_and_buffer)?;
-                let mut base_specs = plan.specs.clone();
-                if load::plan::base_carries_delete_flag(base_and_buffer, plan.deleted_flag) {
-                    base_specs.push(load::cdc::flag_spec(loader.warehouse()));
-                }
-                let r = load::run_load(
-                    loader,
-                    &plan.table,
-                    &base_specs,
-                    &uris,
-                    Some(integrity.file_rows),
-                    inputs.ownership,
-                )?;
-                legs.landed(&landed_ids, r.rows_loaded);
+                let write = (loader, store, inputs);
+                let landed = (&first, split.superseded);
+                let (integrity, r) =
+                    land_first_pass(plan, write, legs, landed, allow_source_drift)?;
                 if has_deltas {
                     eprintln!("{}", full_done_line(&integrity, &r));
                 }

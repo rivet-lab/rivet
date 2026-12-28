@@ -196,8 +196,7 @@ fn render_cursor_value(
                 .downcast_ref::<TimestampMicrosecondArray>()?
                 .value(last_row);
             let secs = micros.div_euclid(1_000_000);
-            #[expect(clippy::as_conversions)]
-            let nsecs = (micros.rem_euclid(1_000_000) * 1_000) as u32;
+            let nsecs = u32::try_from(micros.rem_euclid(1_000_000) * 1_000).ok()?;
             let dt = chrono::DateTime::from_timestamp(secs, nsecs)?;
             Some(instant_text(source, dt.naive_utc(), 6))
         }
@@ -207,8 +206,7 @@ fn render_cursor_value(
                 .downcast_ref::<TimestampNanosecondArray>()?
                 .value(last_row);
             let secs = nanos.div_euclid(1_000_000_000);
-            #[expect(clippy::as_conversions)]
-            let nsecs = nanos.rem_euclid(1_000_000_000) as u32;
+            let nsecs = u32::try_from(nanos.rem_euclid(1_000_000_000)).ok()?;
             let dt = chrono::DateTime::from_timestamp(secs, nsecs)?;
             Some(instant_text(source, dt.naive_utc(), 9))
         }

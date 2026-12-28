@@ -80,14 +80,17 @@ impl BigQueryLoader {
         };
         let api = self.api()?;
         let target = self.fqtn(table);
-        let denied = match api.row_access_policies(&self.dataset, table)? {
+        let denied = match api.row_policies().read(&self.dataset, table)? {
             RowPolicies::Read(policies) => {
                 return Ok(seeded!("load-drops-the-row-policies", Vec::new(), policies));
             }
             RowPolicies::Denied(detail) => detail,
         };
         let probe = build_policy_probe_sql(&target, shape);
-        if api.row_policies_apply(&probe, &self.labels("load", table))? {
+        if api
+            .row_policies()
+            .govern(&probe, &self.labels("load", table))?
+        {
             crate::rivet_bail!(
                 crate::error::codes::LOAD_WAREHOUSE_ACCESS_DENIED,
                 "`{target}` has row access policies this credential may not read ({denied}), and a \
