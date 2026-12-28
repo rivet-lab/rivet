@@ -103,6 +103,18 @@ impl Tables {
         exited_0(&format!("apply {more:?}"), &self.apply(more, &[]))
     }
 
+    /// One pooled apply, recorded as sixty seconds for the large table and one for a small one, so the next `--split` divides the large one however slow the stand is.
+    fn primed(&self) {
+        self.applied(&["--pool", "2"]);
+        let db = StateDb::next_to_config(&self.rig.config_path());
+        for (name, rows) in self.held() {
+            let ms = if rows == ROWS { 60_000 } else { 1_000 };
+            let sql =
+                format!("UPDATE export_metrics SET duration_ms = {ms} WHERE export_name = $1");
+            db.execute(&sql, &[name]);
+        }
+    }
+
     /// DuckDB finds every key of every table in the parts the manifests declare, each prefix is marked whole, and no row is there twice, but in a small table an earlier apply delivered already (`primed`).
     fn delivered(&self, after: &str, primed: bool) {
         for (name, rows) in self.held() {
@@ -131,15 +143,6 @@ impl Tables {
         ids.sort_unstable();
         ids
     }
-}
-
-/// The `tuning:` line that makes the 40 rows of a large table, read by `workers`, take over three times a small table; an Oracle session is slower to open.
-fn slowed(kind: SourceType, workers: u32) -> String {
-    let ms = match LiveSource::of(kind) {
-        LiveSource::Sql(engine) if engine.folds_upper() => 300,
-        LiveSource::Sql(_) | LiveSource::Mongo => 40,
-    };
-    format!("tuning: {{ batch_size: 1, throttle_ms: {} }}", ms * workers)
 }
 
 /// What `out` said, once it exited 0.
@@ -185,17 +188,10 @@ fn a_split_run_with_parallel_units_is_resumed_and_loaded_whole(kind: SourceType)
         ),
     ] {
         let w = Warehouse::of(WarehouseKind::ClickHouse, "poolsplit").expect("a ClickHouse");
-        let slow = slowed(kind, 2);
-        let lines = [
-            key,
-            "chunk_size: 5",
-            "parallel: 2",
-            "parallel_safe: true",
-            &slow,
-        ];
+        let lines = [key, "chunk_size: 5", "parallel: 2", "parallel_safe: true"];
         let mut t = Tables::new(kind, "poolsplit", &lines);
         t.rig = w.shape(t.rig, &t.key);
-        t.applied(&["--pool", "2"]);
+        t.primed();
         assert!(t.rig.empty_fake_gcs_destination() > 0, "a staged run");
         let failed = t.apply(&["--pool", "2", "--split"], &[crash]);
         let text = said(&failed);
@@ -228,21 +224,19 @@ fn a_split_run_with_parallel_units_is_resumed_and_loaded_whole(kind: SourceType)
 fn a_whole_apply_killed_is_finished_by_the_same_command(kind: SourceType) {
     needs_source::<()>(kind);
     let sql = matches!(LiveSource::of(kind), LiveSource::Sql(_));
-    let slow = slowed(kind, 1);
     let lines = [
         "chunk_by_key: id",
         "chunk_size: 5",
         "chunk_checkpoint: true",
         "parallel_safe: true",
-        &slow,
     ];
     let ways: &[&[&str]] = &[&[], &["--pool", "2"], &["--pool", "2", "--split"]];
     for way in &ways[..if sql { 3 } else { 2 }] {
         for resume in [true, false] {
             let primed = way.contains(&"--split");
-            let t = Tables::new(kind, "applykill", &lines[..if primed { 5 } else { 4 }]);
+            let t = Tables::new(kind, "applykill", &lines);
             if primed {
-                t.applied(&["--pool", "2"]);
+                t.primed();
                 std::fs::remove_dir_all(t.rig.out_dir()).expect("empty the large prefix");
             }
             let config = t.rig.config_path();
