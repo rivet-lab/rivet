@@ -5,8 +5,6 @@ pub(crate) mod database;
 mod ddl;
 mod parts;
 mod server;
-#[cfg(test)]
-mod test_support;
 mod types;
 pub(crate) mod warehouse;
 
@@ -723,6 +721,9 @@ pub fn clickhouse_loader(
         .ca_file(ca_file.clone())
         .allow_plaintext(allow_plaintext)
 }
+
+#[cfg(test)]
+mod test_support;
 
 #[cfg(test)]
 mod tests {
