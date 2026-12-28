@@ -8,6 +8,8 @@ runs:
   using: composite
   steps:
     - uses: ./.github/actions/free-disk
+      with:
+        want-gib: ${{ inputs.stack == 'replicas' && '100' || '50' }}
 
     - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
       with:
