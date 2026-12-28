@@ -17,7 +17,7 @@ pub(super) fn placeholders(from: usize, count: usize) -> String {
         .join(", ")
 }
 
-/// Incremental cursor store — reads and writes `export_state`.
+/// Whether the stored cursor `owner` is `expected`; a `legacy` row may name only the first column of its `coalesce(`.
 fn identity_matches(owner: &str, expected: &str, legacy: bool) -> bool {
     if owner == expected {
         return true;
@@ -575,7 +575,7 @@ impl ProgressKey {
     }
 }
 
-/// Stored progress as one run may use it; obtained only from [`StateStore::claim`].
+/// Stored progress as one run may use it; obtained only from [`Progress::claim`].
 pub struct ProgressClaim<'s> {
     state: &'s StateStore,
     key: ProgressKey,
@@ -599,13 +599,14 @@ impl ProgressClaim<'_> {
             )
         })?;
         self.state
+            .cursors()
             .get_owned(&self.key.export_name, &self.key.source, column)
     }
 
     /// Whether the stored cursor is the high-water key of a page `run_id` committed.
     pub fn cursor_is_a_page_of(&self, run_id: &str) -> Result<bool> {
         match self.cursor()?.last_cursor_value {
-            Some(v) => self.state.is_committed_cursor_high(run_id, &v),
+            Some(v) => self.state.parts().is_committed_cursor_high(run_id, &v),
             None => Ok(false),
         }
     }
@@ -613,19 +614,26 @@ impl ProgressClaim<'_> {
     /// The interrupted run this stream is anchored on, or `None` when no run is in progress.
     pub fn resume_run_id(&self) -> Result<Option<String>> {
         self.state
+            .cursors()
             .get_resume_run_id(&self.key.export_name, &self.key.source)
     }
 
     /// The interrupted range-chunk run of this stream and its plan hash.
     pub fn chunk_run(&self) -> Result<Option<(String, String)>> {
         let (name, source) = (&self.key.export_name, &self.key.source);
-        if let Some(own) = self.state.in_progress_chunk_run(name, Some(source))? {
+        if let Some(own) = self
+            .state
+            .chunk_runs()
+            .in_progress_chunk_run(name, Some(source))?
+        {
             return Ok(Some(own));
         }
-        let Some((run_id, plan_hash)) = self.state.in_progress_chunk_run(name, None)? else {
+        let Some((run_id, plan_hash)) =
+            self.state.chunk_runs().in_progress_chunk_run(name, None)?
+        else {
             return Ok(None);
         };
-        if let Some(other) = self.state.another_source_of(name, source)? {
+        if let Some(other) = self.state.cursors().another_source_of(name, source)? {
             crate::rivet_bail!(
                 crate::error::codes::STATE_CHUNK_RUN_OWNER_UNKNOWN,
                 "export '{name}': chunk checkpoint run '{run_id}' was left in progress by a rivet \
@@ -637,7 +645,9 @@ impl ProgressClaim<'_> {
                 abandon_command(CHUNKED, name)
             );
         }
-        self.state.adopt_chunk_run(&self.key, &run_id)?;
+        self.state
+            .chunk_runs()
+            .adopt_chunk_run(&self.key, &run_id)?;
         log::warn!(target: "rivet::state::cursor",
             "export '{name}': chunk checkpoint run '{run_id}' predates source tracking — \
              recorded as belonging to `{source}`, which this export reads now"
@@ -653,6 +663,7 @@ impl ProgressClaim<'_> {
     /// The latest chunk run of this stream (any status) with the fingerprint of the chunk plan it was planned under.
     pub fn latest_chunk_run_plan(&self) -> Result<Option<(String, String)>> {
         self.state
+            .chunk_runs()
             .latest_chunk_run_of(&self.key.export_name, &self.key.source)
     }
 }
@@ -667,11 +678,20 @@ fn descriptor_cursor_column(descriptor: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-impl StateStore {
+/// The stored cursors.
+pub struct Cursors<'a> {
+    pub(super) store: &'a StateStore,
+}
+
+impl Cursors<'_> {
     /// The cursor of `export_name` writing to `scope` (its destination), or the legacy pre-v30 row no scoped run has claimed yet.
     pub fn get(&self, export_name: &str, scope: &str) -> Result<CursorState> {
-        self.adopt_respelled_source(export_name, scope)?;
+        self.store
+            .progress()
+            .adopt_respelled_source(export_name, scope)?;
         Ok(self
+            .store
+            .db
             .query_opt(
                 "SELECT last_cursor_value, last_run_at, cursor_column FROM export_state \
                  WHERE export_name = ?1 AND (prefix = ?2 OR prefix = '') \
@@ -692,13 +712,367 @@ impl StateStore {
             }))
     }
 
+    /// Read the cursor for a run progressing on `expected`, refusing one written for another column.
+    fn get_owned(&self, export_name: &str, scope: &str, expected: &str) -> Result<CursorState> {
+        let state = self.get(export_name, scope)?;
+        let Some(value) = state.last_cursor_value.as_deref() else {
+            return Ok(state);
+        };
+        let (owner, legacy) = match &state.cursor_column {
+            Some(c) => (Some(c.clone()), false),
+            None => (self.legacy_cursor_owner(export_name, value)?, true),
+        };
+        if let Some(owner) = owner
+            && !identity_matches(&owner, expected, legacy)
+        {
+            crate::rivet_bail!(
+                crate::error::codes::STATE_CURSOR_OWNER_MISMATCH,
+                "export '{export_name}': the stored cursor `{value}` was written for `{owner}`, \
+                 but this export now progresses on `{expected}` — comparing `{expected}` against \
+                 it selects the wrong rows (on MySQL silently none, on every run).\n  \
+                 Hint: `rivet state reset -c <config> --export {export_name}` starts `{expected}` over with a \
+                 full pass; or restore the previous cursor (`{owner}`)."
+            );
+        }
+        Ok(state)
+    }
+
+    /// A source key other than `source` that `export_name` holds progress under, if any.
+    pub(super) fn another_source_of(
+        &self,
+        export_name: &str,
+        source: &str,
+    ) -> Result<Option<String>> {
+        self.store.db.query_opt(
+            "SELECT prefix FROM export_state WHERE export_name = ?1 AND prefix NOT IN ('', ?2) \
+             UNION SELECT source FROM chunk_run WHERE export_name = ?1 AND source <> ?2 \
+             UNION SELECT source FROM keyset_range WHERE export_name = ?1 AND source <> ?2 \
+             ORDER BY 1 LIMIT 1",
+            &[export_name.into(), source.into()],
+            |r| r.text(0),
+        )
+    }
+
+    /// Owner of a pre-v26 row: the key of the latest successful run that wrote this value.
+    fn legacy_cursor_owner(&self, export_name: &str, value: &str) -> Result<Option<String>> {
+        let latest = self.store.db.query_opt(
+            "SELECT mode, chunk_key, cursor_max, key_descriptor_json FROM export_metrics \
+             WHERE export_name = ?1 AND status = 'success' ORDER BY id DESC LIMIT 1",
+            &[export_name.into()],
+            |r| (r.opt_text(0), r.opt_text(1), r.opt_text(2), r.opt_text(3)),
+        )?;
+        Ok(match latest {
+            Some((_, _, Some(max), _)) if max != value => None,
+            Some((Some(mode), Some(key), Some(_), _)) if mode == "keyset" => Some(key),
+            Some((_, _, Some(_), Some(descriptor))) => descriptor_cursor_column(&descriptor),
+            _ => None,
+        })
+    }
+
+    /// Advance the cursor of `key` and record which column/key and which stream it belongs to.
+    pub fn update_with_column(&self, key: &ProgressKey, cursor_value: &str) -> Result<()> {
+        let (export_name, scope) = (key.export_name.as_str(), key.source.as_str());
+        let cursor_column = key.column.as_deref().ok_or_else(|| {
+            crate::error::coded(crate::error::codes::INTERNAL_RUN_INVARIANT, format!(
+                "export '{export_name}': the run committed cursor `{cursor_value}` but its strategy has \
+                 no cursor identity to record it under — a defect in the strategy, not the \
+                 data; nothing was written"
+            ))
+        })?;
+        self.store.progress().claim_legacy_row(export_name, scope)?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let sql = "INSERT INTO export_state \
+             (export_name, prefix, last_cursor_value, last_run_at, cursor_column, stream, \
+              source_schema, population, destination)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(export_name, prefix) DO UPDATE SET
+                last_cursor_value = excluded.last_cursor_value,
+                last_run_at = excluded.last_run_at,
+                cursor_column = excluded.cursor_column,
+                stream = excluded.stream,
+                source_schema = excluded.source_schema,
+                population = excluded.population,
+                destination = excluded.destination";
+        let landing = (key.landing != Landing::default()).then_some(key.landing.to_stored());
+        self.store.db.execute(
+            sql,
+            &[
+                export_name.into(),
+                scope.into(),
+                cursor_value.into(),
+                now.into(),
+                cursor_column.into(),
+                key.stream.as_str().into(),
+                key.schema.as_str().into(),
+                key.population.as_str().into(),
+                landing.into(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Advance the cursor value without an identity: a pre-v26 row, as a fixture writes it.
+    pub fn update_legacy(&self, export_name: &str, cursor_value: &str) -> Result<()> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let sql = "INSERT INTO export_state (export_name, last_cursor_value, last_run_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(export_name, prefix) DO UPDATE SET
+                last_cursor_value = excluded.last_cursor_value,
+                last_run_at = excluded.last_run_at";
+        self.store
+            .db
+            .execute(sql, &[export_name.into(), cursor_value.into(), now.into()])?;
+        Ok(())
+    }
+
+    /// Round-5 (keyset checkpoint-resume manifest completeness).
+    pub fn set_resume_run_id(&self, key: &ProgressKey, run_id: &str) -> Result<()> {
+        let (export_name, scope) = (key.export_name.as_str(), key.source.as_str());
+        self.store.progress().claim_legacy_row(export_name, scope)?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let sql = "INSERT INTO export_state \
+             (export_name, prefix, resume_run_id, last_run_at, stream, resume_owner, \
+              source_schema, population)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(export_name, prefix) DO UPDATE SET \
+                resume_run_id = excluded.resume_run_id, stream = excluded.stream, \
+                resume_owner = excluded.resume_owner, source_schema = excluded.source_schema, \
+                population = excluded.population";
+        self.store.db.execute(
+            sql,
+            &[
+                export_name.into(),
+                scope.into(),
+                run_id.into(),
+                now.into(),
+                key.stream.as_str().into(),
+                key.mode.into(),
+                key.schema.as_str().into(),
+                key.population.as_str().into(),
+            ],
+        )?;
+        self.store.progress().record_run_shape(run_id, &key.shape)?;
+        Ok(())
+    }
+
+    /// The persisted in-progress keyset run_id, or None when no run is in progress.
+    pub fn get_resume_run_id(&self, export_name: &str, scope: &str) -> Result<Option<String>> {
+        self.store
+            .progress()
+            .adopt_respelled_source(export_name, scope)?;
+        let sql = "SELECT resume_run_id FROM export_state \
+                   WHERE export_name = ?1 AND (prefix = ?2 OR prefix = '') \
+                   ORDER BY prefix DESC LIMIT 1";
+        Ok(self
+            .store
+            .db
+            .query_opt(sql, &[export_name.into(), scope.into()], |r| r.opt_text(0))?
+            .flatten())
+    }
+
+    /// Clear the in-progress run_id once a keyset run has finalized its manifest.
+    pub fn clear_resume_run_id(&self, export_name: &str, scope: &str) -> Result<()> {
+        self.store.progress().claim_legacy_row(export_name, scope)?;
+        self.store.db.execute(
+            "UPDATE export_state SET resume_run_id = NULL, resume_owner = NULL \
+             WHERE export_name = ?1 AND prefix = ?2",
+            &[export_name.into(), scope.into()],
+        )?;
+        Ok(())
+    }
+
+    /// Clear every in-progress run_id this export name holds, in any scope (a split re-cut its windows).
+    pub fn clear_resume_run_id_every_scope(&self, export_name: &str) -> Result<()> {
+        self.store.db.execute(
+            "UPDATE export_state SET resume_run_id = NULL, resume_owner = NULL WHERE export_name = ?1",
+            &[export_name.into()],
+        )?;
+        Ok(())
+    }
+
+    /// Null ONLY the persisted keyset high-water mark (`last_cursor_value`), leaving `resume_run_id` and the progression boundary intact.
+    pub fn clear_cursor_value(&self, export_name: &str, scope: &str) -> Result<()> {
+        self.store.progress().claim_legacy_row(export_name, scope)?;
+        self.store.db.execute(
+            "UPDATE export_state SET last_cursor_value = NULL, destination = NULL \
+             WHERE export_name = ?1 AND prefix = ?2",
+            &[export_name.into(), scope.into()],
+        )?;
+        Ok(())
+    }
+
+    /// Return an export to a "never ran" state.
+    pub fn reset(&self, export_name: &str, source: &str) -> Result<()> {
+        self.reset_all(&[export_name.to_string()], source)
+    }
+
+    /// The export names that hold progress under a source other than `source`, in byte order.
+    pub fn export_names_held_elsewhere(&self, source: &str) -> Result<Vec<String>> {
+        self.store.db.query(
+            "SELECT DISTINCT export_name FROM export_state WHERE prefix NOT IN ('', ?1) \
+             AND (last_cursor_value IS NOT NULL OR resume_run_id IS NOT NULL) \
+             ORDER BY export_name",
+            &[source.into()],
+            |r| r.text(0),
+        )
+    }
+
+    /// The export names `source` holds progress under, in byte order.
+    pub fn stored_export_names(&self, source: &str) -> Result<Vec<String>> {
+        if seeded!("state-reset-misreads-stored-partitions", true, false) {
+            return self.store.db.query(
+                "SELECT export_name FROM export_state WHERE prefix IN (?1, '') \
+                 UNION SELECT export_name FROM export_progression ORDER BY export_name",
+                &[source.into()],
+                |r| r.text(0),
+            );
+        }
+        let cursors =
+            self.store
+                .db
+                .query("SELECT export_name, prefix FROM export_state", &[], |r| {
+                    (r.text(0), r.text(1))
+                })?;
+        let boundaries =
+            self.store
+                .db
+                .query("SELECT export_name FROM export_progression", &[], |r| {
+                    r.text(0)
+                })?;
+        let chunk_runs =
+            self.store
+                .db
+                .query("SELECT export_name, source FROM chunk_run", &[], |r| {
+                    (r.text(0), r.opt_text(1))
+                })?;
+        let mut cursor_of: std::collections::BTreeMap<String, bool> = Default::default();
+        for (name, prefix) in cursors {
+            let here = prefix.is_empty()
+                || prefix == source
+                || crate::config::canonical_source_key(&prefix) == source;
+            *cursor_of.entry(name).or_default() |= here;
+        }
+        let mut chunked_here: std::collections::BTreeMap<String, bool> = Default::default();
+        for (name, stored) in chunk_runs {
+            *chunked_here.entry(name).or_default() |=
+                checkpoint::chunk_run_is_of(source, stored.as_deref());
+        }
+        let mut names: std::collections::BTreeSet<String> = cursor_of
+            .iter()
+            .filter(|(_, here)| **here)
+            .map(|(name, _)| name.clone())
+            .collect();
+        names.extend(boundaries.into_iter().filter(|n| {
+            !cursor_of.contains_key(n)
+                && seeded!(
+                    "state-reset-takes-a-partition-of-another-sources-chunk-runs",
+                    true,
+                    chunked_here.get(n).copied().unwrap_or(true)
+                )
+        }));
+        Ok(names.into_iter().collect())
+    }
+
+    /// Whether the state holds a cursor, an interrupted run or a delivered part of `export_name`.
+    pub fn recorded_a_delivery(&self, export_name: &str) -> Result<bool> {
+        Ok(self
+            .store
+            .db
+            .query_opt(
+                "SELECT 1 FROM export_state WHERE export_name = ?1 \
+                 AND (last_cursor_value IS NOT NULL OR resume_run_id IS NOT NULL) \
+                 UNION ALL SELECT 1 FROM file_log WHERE export_name = ?1 LIMIT 1",
+                &[export_name.into()],
+                |r| r.i64(0),
+            )?
+            .is_some())
+    }
+
+    /// Whether the state holds anything under `export_name`.
+    pub fn holds_export(&self, export_name: &str) -> Result<bool> {
+        let sql = [
+            "export_state",
+            "export_progression",
+            "chunk_run",
+            "export_metrics",
+            "run_status",
+            "run_journal",
+            "file_log",
+        ]
+        .map(|t| format!("SELECT 1 FROM {t} WHERE export_name = ?1"))
+        .join(" UNION ALL ");
+        Ok(self
+            .store
+            .db
+            .query_opt(&format!("{sql} LIMIT 1"), &[export_name.into()], |r| {
+                r.i64(0)
+            })?
+            .is_some())
+    }
+
+    /// Return every export of `names` to a "never ran" state in one transaction, a statement per kind for each `RESET_BATCH` of them.
+    pub fn reset_all(&self, names: &[String], source: &str) -> Result<()> {
+        self.store.db.transaction(|| {
+            for batch in names.chunks(RESET_BATCH) {
+                self.store
+                    .progress()
+                    .adopt_respelled_sources(batch, source)?;
+                let marks = placeholders(2, batch.len());
+                let mut params: Vec<StateParam> = vec![source.into()];
+                params.extend(batch.iter().map(|n| StateParam::from(n.as_str())));
+                let prefix_scope = seeded!(
+                    "reset-clears-another-source",
+                    "AND (prefix IN (?1, '') OR 1 = 1)",
+                    "AND prefix IN (?1, '')"
+                );
+                self.store.db.execute(
+                    &format!(
+                        "DELETE FROM export_state WHERE export_name IN ({marks}) \
+                         {prefix_scope}"
+                    ),
+                    &params,
+                )?;
+                self.store.db.execute(
+                    &format!(
+                        "DELETE FROM export_progression WHERE export_name IN ({})",
+                        placeholders(1, batch.len())
+                    ),
+                    params.get(1..).unwrap_or_default(),
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn list_all(&self) -> Result<Vec<CursorState>> {
+        self.store.db.query(
+            "SELECT export_name, last_cursor_value, last_run_at, cursor_column FROM export_state \
+             WHERE last_cursor_value IS NOT NULL OR resume_run_id IS NOT NULL \
+             OR destination IS NULL ORDER BY export_name",
+            &[],
+            |r| CursorState {
+                export_name: r.text(0),
+                last_cursor_value: r.opt_text(1),
+                last_run_at: r.opt_text(2),
+                cursor_column: r.opt_text(3),
+            },
+        )
+    }
+}
+
+/// Whose stored progress a run may go on from.
+pub struct Progress<'a> {
+    pub(super) store: &'a StateStore,
+}
+
+impl<'a> Progress<'a> {
     /// Move the legacy (unscoped) row to `scope` if this scope has none yet.
     fn claim_legacy_row(&self, export_name: &str, scope: &str) -> Result<()> {
         self.adopt_respelled_source(export_name, scope)?;
         if scope.is_empty() {
             return Ok(());
         }
-        self.execute(
+        self.store.db.execute(
             "UPDATE export_state SET prefix = ?2 WHERE export_name = ?1 AND prefix = '' \
              AND NOT EXISTS (SELECT 1 FROM export_state WHERE export_name = ?1 AND prefix = ?2)",
             &[export_name.into(), scope.into()],
@@ -716,7 +1090,7 @@ impl StateStore {
         let marks = placeholders(2, names.len());
         let mut params: Vec<StateParam> = vec![scope.into()];
         params.extend(names.iter().map(|n| StateParam::from(n.as_str())));
-        let stored = self.query(
+        let stored = self.store.db.query(
             &format!(
                 "SELECT export_name, prefix, last_run_at FROM export_state \
                  WHERE export_name IN ({marks}) AND prefix NOT IN ('', ?1) \
@@ -750,9 +1124,11 @@ impl StateStore {
              AND NOT EXISTS (SELECT 1 FROM keyset_range k \
              WHERE k.export_name = ?1 AND k.source = ?2)",
         ] {
-            self.execute(sql, &[export_name.into(), to.into(), from.into()])?;
+            self.store
+                .db
+                .execute(sql, &[export_name.into(), to.into(), from.into()])?;
         }
-        self.execute(
+        self.store.db.execute(
             "DELETE FROM export_state WHERE export_name = ?1 AND prefix = ?2",
             &[export_name.into(), from.into()],
         )?;
@@ -761,7 +1137,7 @@ impl StateStore {
 
     /// Whether the export holds a cursor or an interrupted run on `key`'s source.
     fn holds_progress(&self, key: &ProgressKey) -> Result<bool> {
-        let held = self.query_opt(
+        let held = self.store.db.query_opt(
             "SELECT 1 FROM export_state WHERE export_name = ?1 AND prefix IN (?2, '') \
              AND (last_cursor_value IS NOT NULL OR resume_run_id IS NOT NULL)",
             &[key.export_name.as_str().into(), key.source.as_str().into()],
@@ -779,7 +1155,7 @@ impl StateStore {
         if self.holds_progress(key)? {
             return Ok(vec![]);
         }
-        let rows = self.query(
+        let rows = self.store.db.query(
             "SELECT export_name, last_cursor_value, prefix, destination, stream, source_schema, \
              population FROM export_state WHERE export_name <> ?1 \
              AND last_cursor_value IS NOT NULL AND destination IS NOT NULL \
@@ -814,9 +1190,9 @@ impl StateStore {
     pub fn accept_renamed(&self, key: &ProgressKey, from: &str) -> Result<()> {
         let (to, source) = (key.export_name.as_str(), key.source.as_str());
         self.adopt_respelled_source(from, source)?;
-        self.reset(to, source)?;
-        self.transaction(|| {
-            self.execute(
+        self.store.cursors().reset(to, source)?;
+        self.store.db.transaction(|| {
+            self.store.db.execute(
                 "DELETE FROM keyset_range WHERE export_name = ?1 AND source = ?2",
                 &[to.into(), source.into()],
             )?;
@@ -825,14 +1201,14 @@ impl StateStore {
                 ("chunk_run", "source"),
                 ("keyset_range", "source"),
             ] {
-                self.execute(
+                self.store.db.execute(
                     &format!(
                         "UPDATE {table} SET export_name = ?2 WHERE export_name = ?1 AND {scope} = ?3"
                     ),
                     &[from.into(), to.into(), source.into()],
                 )?;
             }
-            self.execute(
+            self.store.db.execute(
                 "UPDATE export_progression SET export_name = ?2 WHERE export_name = ?1",
                 &[from.into(), to.into()],
             )?;
@@ -850,7 +1226,7 @@ impl StateStore {
         if self.holds_progress(key)? {
             return Ok(vec![]);
         }
-        let rows = self.query(
+        let rows = self.store.db.query(
             "SELECT e.prefix, e.last_cursor_value, e.destination, \
                     CASE WHEN r.status = 'success' AND COALESCE(e.resume_owner, '') <> ?3 \
                          THEN NULL ELSE e.resume_run_id END, r.prefix, r.started_at \
@@ -899,7 +1275,7 @@ impl StateStore {
 
     /// Whether a run of `key`'s export (or, for a split unit, of the whole export) on its own source or on `holder` started after `then` finished where `key` delivers.
     fn delivered_since(&self, key: &ProgressKey, holder: &str, then: &str) -> Result<bool> {
-        let finished = self.query(
+        let finished = self.store.db.query(
             "SELECT prefix FROM run_status WHERE export_name IN (?1, ?4) AND source IN (?2, ?5) \
              AND status = 'success' AND started_at > ?3",
             &[
@@ -959,7 +1335,7 @@ impl StateStore {
     /// Refuse a run of `key` when a split of its export was interrupted under another source and delivers to the same destination.
     fn refuse_respelled_units(&self, key: &ProgressKey) -> Result<()> {
         let (export_name, scope) = (key.export_name.as_str(), key.source.as_str());
-        let names = self.export_names_held_elsewhere(scope)?;
+        let names = self.store.cursors().export_names_held_elsewhere(scope)?;
         for unit in names
             .iter()
             .filter(|name| split_giant(name) == Some(export_name))
@@ -988,34 +1364,9 @@ impl StateStore {
         Ok(())
     }
 
-    /// Read the cursor for a run progressing on `expected`, refusing one written for another column.
-    fn get_owned(&self, export_name: &str, scope: &str, expected: &str) -> Result<CursorState> {
-        let state = self.get(export_name, scope)?;
-        let Some(value) = state.last_cursor_value.as_deref() else {
-            return Ok(state);
-        };
-        let (owner, legacy) = match &state.cursor_column {
-            Some(c) => (Some(c.clone()), false),
-            None => (self.legacy_cursor_owner(export_name, value)?, true),
-        };
-        if let Some(owner) = owner
-            && !identity_matches(&owner, expected, legacy)
-        {
-            crate::rivet_bail!(
-                crate::error::codes::STATE_CURSOR_OWNER_MISMATCH,
-                "export '{export_name}': the stored cursor `{value}` was written for `{owner}`, \
-                 but this export now progresses on `{expected}` — comparing `{expected}` against \
-                 it selects the wrong rows (on MySQL silently none, on every run).\n  \
-                 Hint: `rivet state reset -c <config> --export {export_name}` starts `{expected}` over with a \
-                 full pass; or restore the previous cursor (`{owner}`)."
-            );
-        }
-        Ok(state)
-    }
-
     /// What the row a claim of `key` selects holds.
     fn stored_progress(&self, key: &ProgressKey) -> Result<StoredProgress> {
-        let row = self.query_opt(
+        let row = self.store.db.query_opt(
             "SELECT stream, last_cursor_value, resume_run_id, resume_owner, source_schema, \
              population, destination FROM export_state \
              WHERE export_name = ?1 AND (prefix = ?2 OR prefix = '') \
@@ -1067,7 +1418,7 @@ impl StateStore {
             if *now == Landing::default() {
                 return Ok(());
             }
-            self.execute(
+            self.store.db.execute(
                 "UPDATE export_state SET destination = ?3 WHERE export_name = ?1 \
                  AND (prefix = ?2 OR prefix = '') AND last_cursor_value IS NOT NULL",
                 &[
@@ -1110,7 +1461,7 @@ impl StateStore {
         if seeded!("finished-run-continued", true, false) {
             return Ok(());
         }
-        let released = self.execute(
+        let released = self.store.db.execute(
             "UPDATE export_state SET resume_run_id = NULL, resume_owner = NULL \
              WHERE export_name = ?1 AND prefix IN (?2, '') \
              AND COALESCE(resume_owner, '') <> ?3 \
@@ -1145,7 +1496,7 @@ impl StateStore {
             .as_deref()
             .is_some_and(|was| lacks_the_incarnation(was, &key.population));
         if incarnation_unrecorded {
-            self.execute(
+            self.store.db.execute(
                 "UPDATE export_state SET population = ?3 WHERE export_name = ?1 \
                  AND (prefix = ?2 OR prefix = '')",
                 &[
@@ -1164,7 +1515,7 @@ impl StateStore {
             .iter()
             .filter(|(c, legacy, now)| *legacy && (*c == "source_schema" || !now.is_empty()))
         {
-            self.execute(
+            self.store.db.execute(
                 &format!(
                     "UPDATE export_state SET {column} = ?3 WHERE export_name = ?1 \
                      AND (prefix = ?2 OR prefix = '') AND {column} IS NULL"
@@ -1192,7 +1543,7 @@ impl StateStore {
     }
 
     /// Claim the stored progress of `key`: refuse progress stored for another stream (relation, schema or rows).
-    pub fn claim(&self, key: ProgressKey) -> Result<ProgressClaim<'_>> {
+    pub fn claim(&self, key: ProgressKey) -> Result<ProgressClaim<'a>> {
         let (export_name, scope) = (&key.export_name, &key.source);
         self.adopt_respelled_source(export_name, scope)?;
         self.refuse_respelled_source(&key)?;
@@ -1210,7 +1561,10 @@ impl StateStore {
             self.own_anchor(&key, run)?;
         }
         let Some((held, stored)) = held else {
-            return Ok(ProgressClaim { state: self, key });
+            return Ok(ProgressClaim {
+                state: self.store,
+                key,
+            });
         };
         if let Some((was, now)) = stored.another_than(&key) {
             crate::rivet_bail!(
@@ -1257,13 +1611,18 @@ impl StateStore {
             self.claim_landing(&key, &cursor, landing)?;
         }
         self.record_what_progress_lacks(&key, &stored, &held)?;
-        Ok(ProgressClaim { state: self, key })
+        Ok(ProgressClaim {
+            state: self.store,
+            key,
+        })
     }
 
     /// The error the state gives the first write of a run, asked and rolled back.
     pub fn refuses_a_write(&self) -> Result<()> {
-        self.rehearsal(|| {
-            self.execute("UPDATE run_status SET status = status WHERE 1 = 0", &[])
+        self.store.db.rehearsal(|| {
+            self.store
+                .db
+                .execute("UPDATE run_status SET status = status WHERE 1 = 0", &[])
                 .map(|_| ())
         })
     }
@@ -1272,17 +1631,23 @@ impl StateStore {
     pub fn rehearse_a_claim<T>(
         &self,
         key: ProgressKey,
-        asks: impl FnOnce(&ProgressClaim<'_>) -> Result<T>,
+        asks: impl FnOnce(&ProgressClaim<'a>) -> Result<T>,
     ) -> Result<T> {
-        self.rehearsal(|| asks(&self.claim(key)?))
+        self.store.db.rehearsal(|| asks(&self.claim(key)?))
     }
 
     /// Refuse `key` while its stream holds an unfinished run this plan does not continue.
     fn refuse_unfinished_run(&self, key: &ProgressKey, anchor: Option<(&str, &str)>) -> Result<()> {
         let export_name = &key.export_name;
-        let chunk_run = self.unfinished_chunk_run(export_name, &key.source)?;
+        let chunk_run = self
+            .store
+            .chunk_runs()
+            .unfinished_chunk_run(export_name, &key.source)?;
         if let Some(run) = &chunk_run
-            && let Some(later) = self.finished_after_unsourced_chunk_run(export_name, run)?
+            && let Some(later) = self
+                .store
+                .chunk_runs()
+                .finished_after_unsourced_chunk_run(export_name, run)?
         {
             crate::rivet_bail!(
                 crate::error::codes::STATE_CHUNK_RUN_SUPERSEDED,
@@ -1340,7 +1705,7 @@ impl StateStore {
                 );
             }
             let now = key.landing.format.as_str();
-            if let Some(was) = self.another_format_of_run(&run, now)? {
+            if let Some(was) = self.store.parts().another_format_of_run(&run, now)? {
                 crate::rivet_bail!(
                     crate::error::codes::STATE_INTERRUPTED_RUN_OWNER_MISMATCH,
                     "export '{export_name}': run {run} of mode `{owner}` is unfinished and \
@@ -1403,162 +1768,15 @@ impl StateStore {
     /// Record `key` as the owner of the anchored run `run_id` on rows written before owners and sources were recorded.
     fn own_anchor(&self, key: &ProgressKey, run_id: &str) -> Result<()> {
         let (name, scope) = (key.export_name.as_str(), key.source.as_str());
-        self.execute(
+        self.store.db.execute(
             "UPDATE export_state SET resume_owner = ?3 WHERE export_name = ?1 \
              AND (prefix = ?2 OR prefix = '') AND resume_run_id = ?4 AND resume_owner IS NULL",
             &[name.into(), scope.into(), key.mode.into(), run_id.into()],
         )?;
-        self.execute(
+        self.store.db.execute(
             "UPDATE keyset_range SET source = ?2 WHERE export_name = ?1 AND run_id = ?3 \
              AND source IS NULL",
             &[name.into(), scope.into(), run_id.into()],
-        )?;
-        Ok(())
-    }
-
-    /// A source key other than `source` that `export_name` holds progress under, if any.
-    pub(super) fn another_source_of(
-        &self,
-        export_name: &str,
-        source: &str,
-    ) -> Result<Option<String>> {
-        self.query_opt(
-            "SELECT prefix FROM export_state WHERE export_name = ?1 AND prefix NOT IN ('', ?2) \
-             UNION SELECT source FROM chunk_run WHERE export_name = ?1 AND source <> ?2 \
-             UNION SELECT source FROM keyset_range WHERE export_name = ?1 AND source <> ?2 \
-             ORDER BY 1 LIMIT 1",
-            &[export_name.into(), source.into()],
-            |r| r.text(0),
-        )
-    }
-
-    /// Owner of a pre-v26 row: the key of the latest successful run that wrote this value.
-    fn legacy_cursor_owner(&self, export_name: &str, value: &str) -> Result<Option<String>> {
-        let latest = self.query_opt(
-            "SELECT mode, chunk_key, cursor_max, key_descriptor_json FROM export_metrics \
-             WHERE export_name = ?1 AND status = 'success' ORDER BY id DESC LIMIT 1",
-            &[export_name.into()],
-            |r| (r.opt_text(0), r.opt_text(1), r.opt_text(2), r.opt_text(3)),
-        )?;
-        Ok(match latest {
-            Some((_, _, Some(max), _)) if max != value => None,
-            Some((Some(mode), Some(key), Some(_), _)) if mode == "keyset" => Some(key),
-            Some((_, _, Some(_), Some(descriptor))) => descriptor_cursor_column(&descriptor),
-            _ => None,
-        })
-    }
-
-    /// Advance the cursor of `key` and record which column/key and which stream it belongs to.
-    pub fn update_with_column(&self, key: &ProgressKey, cursor_value: &str) -> Result<()> {
-        let (export_name, scope) = (key.export_name.as_str(), key.source.as_str());
-        let cursor_column = key.column.as_deref().ok_or_else(|| {
-            crate::error::coded(crate::error::codes::INTERNAL_RUN_INVARIANT, format!(
-                "export '{export_name}': the run committed cursor `{cursor_value}` but its strategy has \
-                 no cursor identity to record it under — a defect in the strategy, not the \
-                 data; nothing was written"
-            ))
-        })?;
-        self.claim_legacy_row(export_name, scope)?;
-        let now = chrono::Utc::now().to_rfc3339();
-        let sql = "INSERT INTO export_state \
-             (export_name, prefix, last_cursor_value, last_run_at, cursor_column, stream, \
-              source_schema, population, destination)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-             ON CONFLICT(export_name, prefix) DO UPDATE SET
-                last_cursor_value = excluded.last_cursor_value,
-                last_run_at = excluded.last_run_at,
-                cursor_column = excluded.cursor_column,
-                stream = excluded.stream,
-                source_schema = excluded.source_schema,
-                population = excluded.population,
-                destination = excluded.destination";
-        let landing = (key.landing != Landing::default()).then_some(key.landing.to_stored());
-        self.execute(
-            sql,
-            &[
-                export_name.into(),
-                scope.into(),
-                cursor_value.into(),
-                now.into(),
-                cursor_column.into(),
-                key.stream.as_str().into(),
-                key.schema.as_str().into(),
-                key.population.as_str().into(),
-                landing.into(),
-            ],
-        )?;
-        Ok(())
-    }
-
-    /// Advance the cursor value without an identity: a pre-v26 row, as a fixture writes it.
-    pub fn update_legacy(&self, export_name: &str, cursor_value: &str) -> Result<()> {
-        let now = chrono::Utc::now().to_rfc3339();
-        let sql = "INSERT INTO export_state (export_name, last_cursor_value, last_run_at)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(export_name, prefix) DO UPDATE SET
-                last_cursor_value = excluded.last_cursor_value,
-                last_run_at = excluded.last_run_at";
-        self.execute(sql, &[export_name.into(), cursor_value.into(), now.into()])?;
-        Ok(())
-    }
-
-    /// Round-5 (keyset checkpoint-resume manifest completeness).
-    pub fn set_resume_run_id(&self, key: &ProgressKey, run_id: &str) -> Result<()> {
-        let (export_name, scope) = (key.export_name.as_str(), key.source.as_str());
-        self.claim_legacy_row(export_name, scope)?;
-        let now = chrono::Utc::now().to_rfc3339();
-        let sql = "INSERT INTO export_state \
-             (export_name, prefix, resume_run_id, last_run_at, stream, resume_owner, \
-              source_schema, population)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(export_name, prefix) DO UPDATE SET \
-                resume_run_id = excluded.resume_run_id, stream = excluded.stream, \
-                resume_owner = excluded.resume_owner, source_schema = excluded.source_schema, \
-                population = excluded.population";
-        self.execute(
-            sql,
-            &[
-                export_name.into(),
-                scope.into(),
-                run_id.into(),
-                now.into(),
-                key.stream.as_str().into(),
-                key.mode.into(),
-                key.schema.as_str().into(),
-                key.population.as_str().into(),
-            ],
-        )?;
-        self.record_run_shape(run_id, &key.shape)?;
-        Ok(())
-    }
-
-    /// The persisted in-progress keyset run_id, or None when no run is in progress.
-    pub fn get_resume_run_id(&self, export_name: &str, scope: &str) -> Result<Option<String>> {
-        self.adopt_respelled_source(export_name, scope)?;
-        let sql = "SELECT resume_run_id FROM export_state \
-                   WHERE export_name = ?1 AND (prefix = ?2 OR prefix = '') \
-                   ORDER BY prefix DESC LIMIT 1";
-        Ok(self
-            .query_opt(sql, &[export_name.into(), scope.into()], |r| r.opt_text(0))?
-            .flatten())
-    }
-
-    /// Clear the in-progress run_id once a keyset run has finalized its manifest.
-    pub fn clear_resume_run_id(&self, export_name: &str, scope: &str) -> Result<()> {
-        self.claim_legacy_row(export_name, scope)?;
-        self.execute(
-            "UPDATE export_state SET resume_run_id = NULL, resume_owner = NULL \
-             WHERE export_name = ?1 AND prefix = ?2",
-            &[export_name.into(), scope.into()],
-        )?;
-        Ok(())
-    }
-
-    /// Clear every in-progress run_id this export name holds, in any scope (a split re-cut its windows).
-    pub fn clear_resume_run_id_every_scope(&self, export_name: &str) -> Result<()> {
-        self.execute(
-            "UPDATE export_state SET resume_run_id = NULL, resume_owner = NULL WHERE export_name = ?1",
-            &[export_name.into()],
         )?;
         Ok(())
     }
@@ -1568,150 +1786,11 @@ impl StateStore {
         &self,
         export_name: &str,
     ) -> Result<Vec<Option<String>>> {
-        self.query(
+        self.store.db.query(
             "SELECT prefix FROM export_state WHERE export_name = ?1 AND resume_run_id IS NOT NULL",
             &[export_name.into()],
             |r| Some(r.text(0)).filter(|p| !p.is_empty()),
         )
-    }
-
-    /// Null ONLY the persisted keyset high-water mark (`last_cursor_value`), leaving `resume_run_id` and the progression boundary intact.
-    pub fn clear_cursor_value(&self, export_name: &str, scope: &str) -> Result<()> {
-        self.claim_legacy_row(export_name, scope)?;
-        self.execute(
-            "UPDATE export_state SET last_cursor_value = NULL, destination = NULL \
-             WHERE export_name = ?1 AND prefix = ?2",
-            &[export_name.into(), scope.into()],
-        )?;
-        Ok(())
-    }
-
-    /// Return an export to a "never ran" state.
-    pub fn reset(&self, export_name: &str, source: &str) -> Result<()> {
-        self.reset_all(&[export_name.to_string()], source)
-    }
-
-    /// The export names that hold progress under a source other than `source`, in byte order.
-    pub fn export_names_held_elsewhere(&self, source: &str) -> Result<Vec<String>> {
-        self.query(
-            "SELECT DISTINCT export_name FROM export_state WHERE prefix NOT IN ('', ?1) \
-             AND (last_cursor_value IS NOT NULL OR resume_run_id IS NOT NULL) \
-             ORDER BY export_name",
-            &[source.into()],
-            |r| r.text(0),
-        )
-    }
-
-    /// The export names `source` holds progress under, in byte order.
-    pub fn stored_export_names(&self, source: &str) -> Result<Vec<String>> {
-        if seeded!("state-reset-misreads-stored-partitions", true, false) {
-            return self.query(
-                "SELECT export_name FROM export_state WHERE prefix IN (?1, '') \
-                 UNION SELECT export_name FROM export_progression ORDER BY export_name",
-                &[source.into()],
-                |r| r.text(0),
-            );
-        }
-        let cursors = self.query("SELECT export_name, prefix FROM export_state", &[], |r| {
-            (r.text(0), r.text(1))
-        })?;
-        let boundaries = self.query("SELECT export_name FROM export_progression", &[], |r| {
-            r.text(0)
-        })?;
-        let chunk_runs = self.query("SELECT export_name, source FROM chunk_run", &[], |r| {
-            (r.text(0), r.opt_text(1))
-        })?;
-        let mut cursor_of: std::collections::BTreeMap<String, bool> = Default::default();
-        for (name, prefix) in cursors {
-            let here = prefix.is_empty()
-                || prefix == source
-                || crate::config::canonical_source_key(&prefix) == source;
-            *cursor_of.entry(name).or_default() |= here;
-        }
-        let mut chunked_here: std::collections::BTreeMap<String, bool> = Default::default();
-        for (name, stored) in chunk_runs {
-            *chunked_here.entry(name).or_default() |=
-                checkpoint::chunk_run_is_of(source, stored.as_deref());
-        }
-        let mut names: std::collections::BTreeSet<String> = cursor_of
-            .iter()
-            .filter(|(_, here)| **here)
-            .map(|(name, _)| name.clone())
-            .collect();
-        names.extend(boundaries.into_iter().filter(|n| {
-            !cursor_of.contains_key(n)
-                && seeded!(
-                    "state-reset-takes-a-partition-of-another-sources-chunk-runs",
-                    true,
-                    chunked_here.get(n).copied().unwrap_or(true)
-                )
-        }));
-        Ok(names.into_iter().collect())
-    }
-
-    /// Whether the state holds a cursor, an interrupted run or a delivered part of `export_name`.
-    pub fn recorded_a_delivery(&self, export_name: &str) -> Result<bool> {
-        Ok(self
-            .query_opt(
-                "SELECT 1 FROM export_state WHERE export_name = ?1 \
-                 AND (last_cursor_value IS NOT NULL OR resume_run_id IS NOT NULL) \
-                 UNION ALL SELECT 1 FROM file_log WHERE export_name = ?1 LIMIT 1",
-                &[export_name.into()],
-                |r| r.i64(0),
-            )?
-            .is_some())
-    }
-
-    /// Whether the state holds anything under `export_name`.
-    pub fn holds_export(&self, export_name: &str) -> Result<bool> {
-        let sql = [
-            "export_state",
-            "export_progression",
-            "chunk_run",
-            "export_metrics",
-            "run_status",
-            "run_journal",
-            "file_log",
-        ]
-        .map(|t| format!("SELECT 1 FROM {t} WHERE export_name = ?1"))
-        .join(" UNION ALL ");
-        Ok(self
-            .query_opt(&format!("{sql} LIMIT 1"), &[export_name.into()], |r| {
-                r.i64(0)
-            })?
-            .is_some())
-    }
-
-    /// Return every export of `names` to a "never ran" state in one transaction, a statement per kind for each `RESET_BATCH` of them.
-    pub fn reset_all(&self, names: &[String], source: &str) -> Result<()> {
-        self.transaction(|| {
-            for batch in names.chunks(RESET_BATCH) {
-                self.adopt_respelled_sources(batch, source)?;
-                let marks = placeholders(2, batch.len());
-                let mut params: Vec<StateParam> = vec![source.into()];
-                params.extend(batch.iter().map(|n| StateParam::from(n.as_str())));
-                let prefix_scope = seeded!(
-                    "reset-clears-another-source",
-                    "AND (prefix IN (?1, '') OR 1 = 1)",
-                    "AND prefix IN (?1, '')"
-                );
-                self.execute(
-                    &format!(
-                        "DELETE FROM export_state WHERE export_name IN ({marks}) \
-                         {prefix_scope}"
-                    ),
-                    &params,
-                )?;
-                self.execute(
-                    &format!(
-                        "DELETE FROM export_progression WHERE export_name IN ({})",
-                        placeholders(1, batch.len())
-                    ),
-                    params.get(1..).unwrap_or_default(),
-                )?;
-            }
-            Ok(())
-        })
     }
 
     /// Re-bind the stored progress of `key` to the stream, schema and rows it reads now, on the operator's word.
@@ -1719,7 +1798,7 @@ impl StateStore {
         let (export_name, scope) = (key.export_name.as_str(), key.source.as_str());
         self.claim_legacy_row(export_name, scope)?;
         if let Some((from, held)) = self.progress_elsewhere(key)?.into_iter().next() {
-            self.execute(
+            self.store.db.execute(
                 "DELETE FROM export_state WHERE export_name = ?1 AND prefix = ?2 \
                  AND last_cursor_value IS NULL AND resume_run_id IS NULL",
                 &[export_name.into(), scope.into()],
@@ -1732,7 +1811,7 @@ impl StateStore {
             return Ok(Accepted::NoProgress);
         };
         if let Some(column) = &key.column {
-            self.get_owned(export_name, scope, column)?;
+            self.store.cursors().get_owned(export_name, scope, column)?;
         }
         let of = stored.recreated(key);
         let recreated = || of.map(|of| (of.numbered(&of.was), of.numbered(&of.now)));
@@ -1751,7 +1830,7 @@ impl StateStore {
                 abandon_command(&owner, export_name)
             );
         }
-        self.execute(
+        self.store.db.execute(
             seeded!(
                 "accepted-edit-not-recorded",
                 "UPDATE export_state SET stream = ?3, source_schema = ?4, population = ?5 \
@@ -1773,21 +1852,6 @@ impl StateStore {
             now,
             recreated: recreated_only,
         })
-    }
-
-    pub fn list_all(&self) -> Result<Vec<CursorState>> {
-        self.query(
-            "SELECT export_name, last_cursor_value, last_run_at, cursor_column FROM export_state \
-             WHERE last_cursor_value IS NOT NULL OR resume_run_id IS NOT NULL \
-             OR destination IS NULL ORDER BY export_name",
-            &[],
-            |r| CursorState {
-                export_name: r.text(0),
-                last_cursor_value: r.opt_text(1),
-                last_run_at: r.opt_text(2),
-                cursor_column: r.opt_text(3),
-            },
-        )
     }
 }
 
@@ -1830,10 +1894,10 @@ mod tests {
     #[test]
     fn a_state_that_takes_no_write_says_so() {
         let s = store();
-        s.refuses_a_write().expect("a writable state");
-        s.execute("ALTER TABLE run_status RENAME TO gone", &[])
+        s.progress().refuses_a_write().expect("a writable state");
+        s.db.execute("ALTER TABLE run_status RENAME TO gone", &[])
             .unwrap();
-        s.refuses_a_write().unwrap_err();
+        s.progress().refuses_a_write().unwrap_err();
     }
 
     fn put(
@@ -1844,28 +1908,31 @@ mod tests {
         column: &str,
         stream: &str,
     ) -> Result<()> {
-        s.update_with_column(&key(export, scope, column, stream), value)
+        s.cursors()
+            .update_with_column(&key(export, scope, column, stream), value)
     }
 
     fn anchor(s: &StateStore, export: &str, scope: &str, run_id: &str, stream: &str) -> Result<()> {
-        s.set_resume_run_id(&key(export, scope, "id", stream), run_id)
+        s.cursors()
+            .set_resume_run_id(&key(export, scope, "id", stream), run_id)
     }
 
     fn stream_refusal(s: &StateStore, stream: &str, continues: bool) -> Option<String> {
-        s.claim(ProgressKey {
-            mode: "keyset",
-            continues_high_water: continues,
-            ..key("orders", "pg/db", "id", stream)
-        })
-        .err()
-        .map(|e| {
-            assert_eq!(
-                crate::error::error_code(&e),
-                Some("RIVET_STATE_CURSOR_STREAM_MISMATCH")
-            );
-            assert_eq!(crate::error::classify_exit(&e), 5);
-            e.to_string()
-        })
+        s.progress()
+            .claim(ProgressKey {
+                mode: "keyset",
+                continues_high_water: continues,
+                ..key("orders", "pg/db", "id", stream)
+            })
+            .err()
+            .map(|e| {
+                assert_eq!(
+                    crate::error::error_code(&e),
+                    Some("RIVET_STATE_CURSOR_STREAM_MISMATCH")
+                );
+                assert_eq!(crate::error::classify_exit(&e), 5);
+                e.to_string()
+            })
     }
 
     fn as_mode(mode: &'static str, scope: &str) -> ProgressKey {
@@ -1919,12 +1986,13 @@ mod tests {
     #[test]
     fn an_interrupted_keyset_run_is_refused_for_another_mode_every_time_until_it_is_abandoned() {
         let s = store();
-        s.set_resume_run_id(&as_mode("keyset", "pg/db"), "run_7")
+        s.cursors()
+            .set_resume_run_id(&as_mode("keyset", "pg/db"), "run_7")
             .unwrap();
         put(&s, "orders", "pg/db", "100", "id", "orders_a").unwrap();
         for mode in ["incremental", "full", "chunked", "timewindow"] {
             for cycle in 1..=2 {
-                let said = refusal(s.claim(as_mode(mode, "pg/db")), OWNER);
+                let said = refusal(s.progress().claim(as_mode(mode, "pg/db")), OWNER);
                 for want in [
                     "run run_7 of mode `keyset`",
                     &format!("runs as `{mode}`"),
@@ -1938,33 +2006,43 @@ mod tests {
                 }
             }
         }
-        let own = s.claim(as_mode("keyset", "pg/db")).expect("its own mode");
+        let own = s
+            .progress()
+            .claim(as_mode("keyset", "pg/db"))
+            .expect("its own mode");
         assert_eq!(own.resume_run_id().unwrap().as_deref(), Some("run_7"));
         assert!(
-            s.claim(as_mode("incremental", "my/db")).is_ok(),
+            s.progress().claim(as_mode("incremental", "my/db")).is_ok(),
             "another source holds no interrupted run"
         );
-        s.reset("orders", "pg/db").unwrap();
-        assert!(s.claim(as_mode("incremental", "pg/db")).is_ok());
+        s.cursors().reset("orders", "pg/db").unwrap();
+        assert!(s.progress().claim(as_mode("incremental", "pg/db")).is_ok());
     }
 
     #[test]
     fn a_finished_keyset_run_leaves_a_high_water_any_mode_may_meet() {
         let s = store();
-        s.set_resume_run_id(&as_mode("keyset", "pg/db"), "run_7")
+        s.cursors()
+            .set_resume_run_id(&as_mode("keyset", "pg/db"), "run_7")
             .unwrap();
         put(&s, "orders", "pg/db", "100", "id", "orders_a").unwrap();
-        s.clear_resume_run_id("orders", "pg/db").unwrap();
-        let claim = s.claim(as_mode("incremental", "pg/db")).expect("MT2");
+        s.cursors().clear_resume_run_id("orders", "pg/db").unwrap();
+        let claim = s
+            .progress()
+            .claim(as_mode("incremental", "pg/db"))
+            .expect("MT2");
         assert_eq!(
             claim.cursor().unwrap().last_cursor_value.as_deref(),
             Some("100")
         );
-        s.set_resume_run_id(&as_mode("chunked", "pg/db"), "run_8")
+        s.cursors()
+            .set_resume_run_id(&as_mode("chunked", "pg/db"), "run_8")
             .unwrap();
-        s.clear_resume_run_id_every_scope("orders").unwrap();
+        s.cursors()
+            .clear_resume_run_id_every_scope("orders")
+            .unwrap();
         assert!(
-            s.claim(as_mode("incremental", "pg/db")).is_ok(),
+            s.progress().claim(as_mode("incremental", "pg/db")).is_ok(),
             "a cleared anchor leaves no owner behind"
         );
     }
@@ -1989,7 +2067,9 @@ mod tests {
         ] {
             let s = store();
             let started = "2026-01-01T00:00:00+00:00";
-            s.set_resume_run_id(&as_mode(mode, scope), "run_7").unwrap();
+            s.cursors()
+                .set_resume_run_id(&as_mode(mode, scope), "run_7")
+                .unwrap();
             put(&s, "orders", scope, "100", "id", "orders_a").unwrap();
             let others = [("items", "pg/db"), ("orders", "my/db")];
             let others = if scope.is_empty() {
@@ -2001,14 +2081,16 @@ mod tests {
                 anchor(&s, export, other, "run_7", "orders_a").unwrap();
             }
             if let Some(status) = status {
-                s.begin_run("run_7", "orders", "out", started).unwrap();
+                s.runs()
+                    .begin_run("run_7", "orders", "out", started)
+                    .unwrap();
                 if status != "running" {
-                    s.finish_run("run_7", status, started).unwrap();
+                    s.runs().finish_run("run_7", status, started).unwrap();
                 }
             }
             let case = format!("{mode} run recorded {status:?} under '{scope}'");
             let before = warned();
-            let claim = s.claim(as_mode(mode, "pg/db")).expect(&case);
+            let claim = s.progress().claim(as_mode(mode, "pg/db")).expect(&case);
             assert_eq!(warned() - before, usize::from(!kept), "says so, {case}");
             let anchored = claim.resume_run_id().unwrap();
             assert_eq!(anchored.as_deref(), kept.then_some("run_7"), "{case}");
@@ -2020,7 +2102,7 @@ mod tests {
             let kept_by_others = "SELECT resume_run_id FROM export_state \
                                   WHERE export_name = 'items' OR prefix = 'my/db'";
             assert_eq!(
-                s.query(kept_by_others, &[], |r| r.opt_text(0)).unwrap(),
+                s.db.query(kept_by_others, &[], |r| r.opt_text(0)).unwrap(),
                 vec![Some("run_7".to_string()); others.len()],
                 "another export and another source keep theirs, {case}"
             );
@@ -2030,17 +2112,20 @@ mod tests {
     #[test]
     fn an_anchor_written_before_owners_were_recorded_is_a_keyset_run() {
         let s = store();
-        s.set_resume_run_id(&as_mode("keyset", "pg/db"), "run_7")
+        s.cursors()
+            .set_resume_run_id(&as_mode("keyset", "pg/db"), "run_7")
             .unwrap();
         s.exec_for_test("UPDATE export_state SET resume_owner = NULL");
         s.exec_for_test(
             "INSERT INTO keyset_range (export_name, run_id, range_index, done, updated_at) \
              VALUES ('orders', 'run_7', 0, 0, 'then'), ('orders', 'run_dead', 1, 0, 'then')",
         );
-        let said = refusal(s.claim(as_mode("incremental", "pg/db")), OWNER);
+        let said = refusal(s.progress().claim(as_mode("incremental", "pg/db")), OWNER);
         assert!(said.contains("of mode `keyset`"), "{said}");
-        s.claim(as_mode("keyset", "pg/db")).expect("its own mode");
-        let owned = |sql: &str| s.query(sql, &[], |r| r.opt_text(0)).unwrap();
+        s.progress()
+            .claim(as_mode("keyset", "pg/db"))
+            .expect("its own mode");
+        let owned = |sql: &str| s.db.query(sql, &[], |r| r.opt_text(0)).unwrap();
         assert_eq!(
             owned("SELECT resume_owner FROM export_state"),
             vec![Some("keyset".to_string())]
@@ -2056,10 +2141,11 @@ mod tests {
     fn an_interrupted_chunk_run_is_refused_for_another_mode_until_finished_or_abandoned() {
         let s = store();
         let chunked = ProgressKey::chunked("orders", "pg/db");
-        s.open_chunk_run(&chunked, "run_c", "h", 3, &[(1, 10)])
+        s.chunk_runs()
+            .open_chunk_run(&chunked, "run_c", "h", 3, &[(1, 10)])
             .unwrap();
         for cycle in 1..=2 {
-            let said = refusal(s.claim(as_mode("incremental", "pg/db")), OWNER);
+            let said = refusal(s.progress().claim(as_mode("incremental", "pg/db")), OWNER);
             for want in [
                 "run run_c of mode `chunked`",
                 "`rivet state reset-chunks -c <config> --export orders` abandons it",
@@ -2072,17 +2158,22 @@ mod tests {
             ..chunked.clone()
         };
         assert!(
-            s.claim(repointed).is_ok(),
+            s.progress().claim(repointed).is_ok(),
             "a chunk run is compared by its plan hash, not by the stream"
         );
-        s.reset_chunk_checkpoint("orders", "pg/db").unwrap();
-        assert!(s.claim(as_mode("incremental", "pg/db")).is_ok());
-
-        s.open_chunk_run(&chunked, "run_d", "h", 3, &[(1, 10)])
+        s.chunk_runs()
+            .reset_chunk_checkpoint("orders", "pg/db")
             .unwrap();
-        assert!(s.claim(as_mode("incremental", "pg/db")).is_err());
-        s.finalize_chunk_run_completed("run_d").unwrap();
-        assert!(s.claim(as_mode("incremental", "pg/db")).is_ok());
+        assert!(s.progress().claim(as_mode("incremental", "pg/db")).is_ok());
+
+        s.chunk_runs()
+            .open_chunk_run(&chunked, "run_d", "h", 3, &[(1, 10)])
+            .unwrap();
+        assert!(s.progress().claim(as_mode("incremental", "pg/db")).is_err());
+        s.chunk_runs()
+            .finalize_chunk_run_completed("run_d")
+            .unwrap();
+        assert!(s.progress().claim(as_mode("incremental", "pg/db")).is_ok());
     }
 
     const SHAPE: &str = "RIVET_STATE_RUN_SHAPE_CHANGED";
@@ -2108,13 +2199,15 @@ mod tests {
                 "chunked",
                 "rivet state reset-chunks -c <config> --export orders",
                 |s| {
-                    s.reset_chunk_checkpoint("orders", "pg/db").unwrap();
+                    s.chunk_runs()
+                        .reset_chunk_checkpoint("orders", "pg/db")
+                        .unwrap();
                 },
             ),
             (
                 "keyset",
                 "rivet state reset -c <config> --export orders",
-                |s| s.reset("orders", "pg/db").unwrap(),
+                |s| s.cursors().reset("orders", "pg/db").unwrap(),
             ),
         ];
         for (mode, command, abandon) in cases {
@@ -2122,13 +2215,15 @@ mod tests {
             let opened = shaped(mode, &[("columns", "a"), ("compression", "z")]);
             match mode {
                 "chunked" => s
+                    .chunk_runs()
                     .open_chunk_run(&opened, "run_1", "h", 3, &[(1, 10)])
                     .unwrap(),
-                _ => s.set_resume_run_id(&opened, "run_1").unwrap(),
+                _ => s.cursors().set_resume_run_id(&opened, "run_1").unwrap(),
             }
             for cycle in 1..=2 {
                 let said = refusal(
-                    s.claim(shaped(mode, &[("columns", "a"), ("compression", "s")])),
+                    s.progress()
+                        .claim(shaped(mode, &[("columns", "a"), ("compression", "s")])),
                     SHAPE,
                 );
                 for want in ["run run_1", "`compression`", command] {
@@ -2146,13 +2241,15 @@ mod tests {
                 shaped(mode, &[]),
             ] {
                 assert!(
-                    s.claim(same).is_ok(),
+                    s.progress().claim(same).is_ok(),
                     "{mode}: an unchanged shape continues"
                 );
             }
             abandon(&s);
             assert!(
-                s.claim(shaped(mode, &[("compression", "s")])).is_ok(),
+                s.progress()
+                    .claim(shaped(mode, &[("compression", "s")]))
+                    .is_ok(),
                 "{mode}: an abandoned run pins nothing"
             );
         }
@@ -2181,12 +2278,16 @@ mod tests {
             };
             match mode {
                 "chunked" => s
+                    .chunk_runs()
                     .open_chunk_run(&of("7", "z"), "run_1", "h", 3, &[(1, 10)])
                     .unwrap(),
-                _ => s.set_resume_run_id(&of("7", "z"), "run_1").unwrap(),
+                _ => s
+                    .cursors()
+                    .set_resume_run_id(&of("7", "z"), "run_1")
+                    .unwrap(),
             }
             for again in [of("8", "z"), of("8", "s")] {
-                let said = refusal(s.claim(again), SHAPE);
+                let said = refusal(s.progress().claim(again), SHAPE);
                 for want in [
                     "table `mta.t` was dropped and created again after run run_1",
                     command,
@@ -2198,7 +2299,7 @@ mod tests {
                     "{said}"
                 );
             }
-            assert!(!refusal(s.claim(of("7", "s")), SHAPE).contains("created again"));
+            assert!(!refusal(s.progress().claim(of("7", "s")), SHAPE).contains("created again"));
         }
     }
 
@@ -2206,30 +2307,46 @@ mod tests {
     fn a_run_opened_before_shapes_were_recorded_adopts_the_first_shape_it_meets_then_pins_it() {
         let s = store();
         let opened = shaped("chunked", &[("compression", "z")]);
-        s.open_chunk_run(&opened, "run_old", "h", 3, &[(1, 10)])
+        s.chunk_runs()
+            .open_chunk_run(&opened, "run_old", "h", 3, &[(1, 10)])
             .unwrap();
         s.exec_for_test("DELETE FROM run_shape");
-        assert!(s.claim(shaped("chunked", &[("compression", "s")])).is_ok());
+        assert!(
+            s.progress()
+                .claim(shaped("chunked", &[("compression", "s")]))
+                .is_ok()
+        );
         for _ in 0..2 {
-            let said = refusal(s.claim(opened.clone()), SHAPE);
+            let said = refusal(s.progress().claim(opened.clone()), SHAPE);
             assert!(said.contains("`compression`"), "{said}");
         }
-        assert!(s.claim(shaped("chunked", &[("compression", "s")])).is_ok());
+        assert!(
+            s.progress()
+                .claim(shaped("chunked", &[("compression", "s")]))
+                .is_ok()
+        );
     }
 
     #[test]
     fn a_finished_run_pins_nothing_for_the_next() {
         let s = store();
-        s.open_chunk_run(
-            &shaped("chunked", &[("compression", "z")]),
-            "run_d",
-            "h",
-            3,
-            &[(1, 10)],
-        )
-        .unwrap();
-        s.finalize_chunk_run_completed("run_d").unwrap();
-        assert!(s.claim(shaped("chunked", &[("compression", "s")])).is_ok());
+        s.chunk_runs()
+            .open_chunk_run(
+                &shaped("chunked", &[("compression", "z")]),
+                "run_d",
+                "h",
+                3,
+                &[(1, 10)],
+            )
+            .unwrap();
+        s.chunk_runs()
+            .finalize_chunk_run_completed("run_d")
+            .unwrap();
+        assert!(
+            s.progress()
+                .claim(shaped("chunked", &[("compression", "s")]))
+                .is_ok()
+        );
     }
 
     /// `mode` with its checkpoint off: the plan that continues no interrupted run.
@@ -2251,27 +2368,33 @@ mod tests {
                 "(`chunk_checkpoint: true`)",
                 "`rivet state reset-chunks -c <config> --export orders` abandons it",
                 |s| {
-                    s.reset_chunk_checkpoint("orders", "pg/db").unwrap();
+                    s.chunk_runs()
+                        .reset_chunk_checkpoint("orders", "pg/db")
+                        .unwrap();
                 },
             ),
             (
                 "keyset",
                 "`keyset_incremental: true` or MongoDB's `source.mongo.resume: true`, whichever it had)",
                 "`rivet state reset -c <config> --export orders` abandons it",
-                |s| s.reset("orders", "pg/db").unwrap(),
+                |s| s.cursors().reset("orders", "pg/db").unwrap(),
             ),
         ];
         for (mode, setting, command, abandon) in cases {
             let s = store();
             let open = |run: &str| match mode {
                 "chunked" => s
+                    .chunk_runs()
                     .open_chunk_run(&as_mode(mode, "pg/db"), run, "h", 3, &[(1, 10)])
                     .unwrap(),
-                _ => s.set_resume_run_id(&as_mode(mode, "pg/db"), run).unwrap(),
+                _ => s
+                    .cursors()
+                    .set_resume_run_id(&as_mode(mode, "pg/db"), run)
+                    .unwrap(),
             };
             open("run_1");
             for cycle in 1..=2 {
-                let said = refusal(s.claim(uncheckpointed(mode, "pg/db")), OWNER);
+                let said = refusal(s.progress().claim(uncheckpointed(mode, "pg/db")), OWNER);
                 for want in [
                     format!("run run_1 of mode `{mode}` is unfinished"),
                     "runs without the checkpoint that run was opened with".to_string(),
@@ -2287,26 +2410,32 @@ mod tests {
                     );
                 }
             }
-            let own = s.claim(as_mode(mode, "pg/db")).expect("the checkpoint on");
+            let own = s
+                .progress()
+                .claim(as_mode(mode, "pg/db"))
+                .expect("the checkpoint on");
             assert_eq!(own.resume_run_id().unwrap().as_deref(), Some("run_1"));
             assert!(
-                s.claim(uncheckpointed(mode, "my/db")).is_ok(),
+                s.progress().claim(uncheckpointed(mode, "my/db")).is_ok(),
                 "{mode}: another source holds no interrupted run"
             );
             abandon(&s);
             assert!(
-                s.claim(uncheckpointed(mode, "pg/db")).is_ok(),
+                s.progress().claim(uncheckpointed(mode, "pg/db")).is_ok(),
                 "{mode}: abandoned"
             );
 
             open("run_2");
-            assert!(s.claim(uncheckpointed(mode, "pg/db")).is_err());
+            assert!(s.progress().claim(uncheckpointed(mode, "pg/db")).is_err());
             match mode {
-                "chunked" => s.finalize_chunk_run_completed("run_2").unwrap(),
-                _ => s.clear_resume_run_id("orders", "pg/db").unwrap(),
+                "chunked" => s
+                    .chunk_runs()
+                    .finalize_chunk_run_completed("run_2")
+                    .unwrap(),
+                _ => s.cursors().clear_resume_run_id("orders", "pg/db").unwrap(),
             }
             assert!(
-                s.claim(uncheckpointed(mode, "pg/db")).is_ok(),
+                s.progress().claim(uncheckpointed(mode, "pg/db")).is_ok(),
                 "{mode}: finished"
             );
         }
@@ -2316,29 +2445,39 @@ mod tests {
     fn a_chunk_run_with_no_anchor_is_still_an_unfinished_run() {
         let s = store();
         let chunked = ProgressKey::chunked("orders", "pg/db");
-        s.open_chunk_run(&chunked, "run_c", "h", 3, &[(1, 10)])
+        s.chunk_runs()
+            .open_chunk_run(&chunked, "run_c", "h", 3, &[(1, 10)])
             .unwrap();
-        s.reset("orders", "pg/db").unwrap();
-        assert_eq!(s.get_resume_run_id("orders", "pg/db").unwrap(), None);
+        s.cursors().reset("orders", "pg/db").unwrap();
+        assert_eq!(
+            s.cursors().get_resume_run_id("orders", "pg/db").unwrap(),
+            None
+        );
         for key in [uncheckpointed("chunked", "pg/db"), as_mode("full", "pg/db")] {
-            let said = refusal(s.claim(key), OWNER);
+            let said = refusal(s.progress().claim(key), OWNER);
             assert!(said.contains("run run_c of mode `chunked`"), "{said}");
         }
-        assert!(s.claim(uncheckpointed("chunked", "pg/other")).is_ok());
-        let own = s.claim(chunked).unwrap().chunk_run().unwrap();
+        assert!(
+            s.progress()
+                .claim(uncheckpointed("chunked", "pg/other"))
+                .is_ok()
+        );
+        let own = s.progress().claim(chunked).unwrap().chunk_run().unwrap();
         assert_eq!(own, Some(("run_c".into(), "h".into())));
     }
 
     #[test]
     fn a_chunk_run_that_recorded_no_source_is_unfinished_for_the_only_source() {
         let s = store();
-        s.create_chunk_run("run_l", "orders", "h", 3).unwrap();
+        s.chunk_runs()
+            .create_chunk_run("run_l", "orders", "h", 3)
+            .unwrap();
         for cycle in 1..=2 {
             for key in [
                 uncheckpointed("chunked", "pg/a"),
                 as_mode("incremental", "pg/a"),
             ] {
-                let said = refusal(s.claim(key), OWNER);
+                let said = refusal(s.progress().claim(key), OWNER);
                 assert!(
                     said.contains("run run_l of mode `chunked`")
                         && said.contains("`rivet state reset-chunks -c <config> --export orders`"),
@@ -2346,7 +2485,10 @@ mod tests {
                 );
             }
             assert!(
-                s.in_progress_chunk_run("orders", None).unwrap().is_some(),
+                s.chunk_runs()
+                    .in_progress_chunk_run("orders", None)
+                    .unwrap()
+                    .is_some(),
                 "cycle {cycle}: a refusal adopts nothing"
             );
         }
@@ -2356,12 +2498,13 @@ mod tests {
             as_mode("incremental", "pg/a"),
         ] {
             assert!(
-                s.claim(key).is_ok(),
+                s.progress().claim(key).is_ok(),
                 "with two sources nothing says whose run it is: only resuming it is refused"
             );
         }
         refusal(
-            s.claim(ProgressKey::chunked("orders", "pg/a"))
+            s.progress()
+                .claim(ProgressKey::chunked("orders", "pg/a"))
                 .unwrap()
                 .chunk_run(),
             UNKNOWN,
@@ -2371,7 +2514,9 @@ mod tests {
     #[test]
     fn a_chunk_run_that_recorded_no_source_is_not_resumed_past_a_run_that_finished_after_it() {
         let s = store();
-        s.create_chunk_run("run_l", "orders", "h", 3).unwrap();
+        s.chunk_runs()
+            .create_chunk_run("run_l", "orders", "h", 3)
+            .unwrap();
         let (later, earlier) = ("9999-01-01T00:00:00+00:00", "2000-01-01T00:00:00+00:00");
         let metric = |export: &str, run: &str, status: &str, at: &str| {
             s.exec_for_test(&format!(
@@ -2385,7 +2530,7 @@ mod tests {
         metric("users", "run_other", "success", later);
         let chunked = ProgressKey::chunked("orders", "pg/a");
         assert!(
-            s.claim(chunked.clone()).is_ok(),
+            s.progress().claim(chunked.clone()).is_ok(),
             "its own row, a failed run, an earlier run and another export finish nothing after it"
         );
 
@@ -2396,7 +2541,7 @@ mod tests {
                 uncheckpointed("chunked", "pg/a"),
                 as_mode("incremental", "pg/a"),
             ] {
-                let said = refusal(s.claim(key), "RIVET_STATE_CHUNK_RUN_SUPERSEDED");
+                let said = refusal(s.progress().claim(key), "RIVET_STATE_CHUNK_RUN_SUPERSEDED");
                 for want in [
                     "chunk checkpoint run 'run_l' was left in progress by rivet 0.31 or earlier",
                     "run 'run_n' of this export finished after it was opened",
@@ -2407,18 +2552,27 @@ mod tests {
                 }
             }
             assert!(
-                s.in_progress_chunk_run("orders", None).unwrap().is_some(),
+                s.chunk_runs()
+                    .in_progress_chunk_run("orders", None)
+                    .unwrap()
+                    .is_some(),
                 "cycle {cycle}: a refusal changes nothing"
             );
         }
-        s.reset_chunk_checkpoint("orders", "pg/a").unwrap();
-        assert!(s.claim(chunked.clone()).is_ok(), "the remedy lifts it");
+        s.chunk_runs()
+            .reset_chunk_checkpoint("orders", "pg/a")
+            .unwrap();
+        assert!(
+            s.progress().claim(chunked.clone()).is_ok(),
+            "the remedy lifts it"
+        );
 
-        s.open_chunk_run(&chunked, "run_s", "h", 3, &[(1, 10)])
+        s.chunk_runs()
+            .open_chunk_run(&chunked, "run_s", "h", 3, &[(1, 10)])
             .unwrap();
         metric("orders", "run_b", "success", later);
         assert!(
-            s.claim(chunked).is_ok(),
+            s.progress().claim(chunked).is_ok(),
             "a run that recorded its source is not judged by a same-named export's runs"
         );
     }
@@ -2430,21 +2584,33 @@ mod tests {
             ProgressKey::chunked("orders", "pg/a"),
             ProgressKey::chunked("orders", "pg/b"),
         );
-        s.open_chunk_run(&a, "run_a", "h", 3, &[(1, 10)]).unwrap();
-        let other = s.claim(b.clone()).unwrap();
+        s.chunk_runs()
+            .open_chunk_run(&a, "run_a", "h", 3, &[(1, 10)])
+            .unwrap();
+        let other = s.progress().claim(b.clone()).unwrap();
         assert_eq!(other.chunk_run().unwrap(), None, "P-02");
         assert_eq!(other.latest_chunk_run().unwrap(), None);
-        s.open_chunk_run(&b, "run_b", "h", 3, &[(1, 10)])
+        s.chunk_runs()
+            .open_chunk_run(&b, "run_b", "h", 3, &[(1, 10)])
             .expect("one in-progress run per source");
-        s.open_chunk_run(&b, "run_b2", "h", 3, &[(1, 10)])
+        s.chunk_runs()
+            .open_chunk_run(&b, "run_b2", "h", 3, &[(1, 10)])
             .expect_err("and no second one");
-        let own = |k: &ProgressKey| s.claim(k.clone()).unwrap().chunk_run().unwrap();
+        let own = |k: &ProgressKey| s.progress().claim(k.clone()).unwrap().chunk_run().unwrap();
         assert_eq!(own(&a), Some(("run_a".into(), "h".into())));
         assert_eq!(own(&b), Some(("run_b".into(), "h".into())));
-        s.finalize_chunk_run_completed("run_a").unwrap();
+        s.chunk_runs()
+            .finalize_chunk_run_completed("run_a")
+            .unwrap();
         assert_eq!(own(&a), None);
         assert_eq!(own(&b), Some(("run_b".into(), "h".into())));
-        let latest = |k: &ProgressKey| s.claim(k.clone()).unwrap().latest_chunk_run().unwrap();
+        let latest = |k: &ProgressKey| {
+            s.progress()
+                .claim(k.clone())
+                .unwrap()
+                .latest_chunk_run()
+                .unwrap()
+        };
         assert_eq!(latest(&a).as_deref(), Some("run_a"));
         assert_eq!(latest(&b).as_deref(), Some("run_b"));
     }
@@ -2453,26 +2619,31 @@ mod tests {
     fn a_boundary_with_no_cursor_belongs_to_the_source_of_its_chunk_runs() {
         let s = store();
         let open_unanchored = |name: &str, source: &str, run: &str| {
-            s.open_chunk_run(&ProgressKey::chunked(name, source), run, "h", 3, &[(1, 10)])
+            s.chunk_runs()
+                .open_chunk_run(&ProgressKey::chunked(name, source), run, "h", 3, &[(1, 10)])
                 .unwrap();
-            s.reset(name, source).unwrap();
+            s.cursors().reset(name, source).unwrap();
         };
         open_unanchored("here", "pg/a", "run_here");
         open_unanchored("there", "pg/b", "run_there");
         open_unanchored("both", "pg/a", "run_2");
         open_unanchored("both", "pg/b", "run_3");
-        s.create_chunk_run("run_l", "unsourced", "h", 3).unwrap();
+        s.chunk_runs()
+            .create_chunk_run("run_l", "unsourced", "h", 3)
+            .unwrap();
         for name in ["here", "there", "both", "never_chunked", "unsourced"] {
-            s.record_committed_chunked(name, 3, "run").unwrap();
+            s.progression()
+                .record_committed_chunked(name, 3, "run")
+                .unwrap();
         }
-        let anchors = s.query("SELECT 1 FROM export_state", &[], |r| r.i64(0));
+        let anchors = s.db.query("SELECT 1 FROM export_state", &[], |r| r.i64(0));
         assert!(anchors.unwrap().is_empty());
         assert_eq!(
-            s.stored_export_names("pg/a").unwrap(),
+            s.cursors().stored_export_names("pg/a").unwrap(),
             ["both", "here", "never_chunked", "unsourced"]
         );
         assert_eq!(
-            s.stored_export_names("pg/b").unwrap(),
+            s.cursors().stored_export_names("pg/b").unwrap(),
             ["both", "never_chunked", "there", "unsourced"]
         );
     }
@@ -2480,50 +2651,64 @@ mod tests {
     #[test]
     fn the_state_holds_an_export_that_has_any_record_and_no_other() {
         let s = store();
-        assert!(!s.holds_export("orders").unwrap());
-        s.record_committed_chunked("orders", 1, "run").unwrap();
-        assert!(s.holds_export("orders").unwrap());
-        assert!(!s.holds_export("order").unwrap());
-        assert!(!s.holds_export("orders__2026-01-01").unwrap());
-        s.create_chunk_run("run_l", "orders__2026-01-01", "h", 3)
+        assert!(!s.cursors().holds_export("orders").unwrap());
+        s.progression()
+            .record_committed_chunked("orders", 1, "run")
             .unwrap();
-        assert!(s.holds_export("orders__2026-01-01").unwrap());
+        assert!(s.cursors().holds_export("orders").unwrap());
+        assert!(!s.cursors().holds_export("order").unwrap());
+        assert!(!s.cursors().holds_export("orders__2026-01-01").unwrap());
+        s.chunk_runs()
+            .create_chunk_run("run_l", "orders__2026-01-01", "h", 3)
+            .unwrap();
+        assert!(s.cursors().holds_export("orders__2026-01-01").unwrap());
     }
 
     #[test]
     fn a_chunk_run_that_recorded_no_source_is_adopted_once_by_the_only_source() {
         let s = store();
-        s.create_chunk_run("run_l", "orders", "h", 3).unwrap();
+        s.chunk_runs()
+            .create_chunk_run("run_l", "orders", "h", 3)
+            .unwrap();
         put(&s, "orders", "pg/a", "5", "id", "orders_a").unwrap();
         put(&s, "other", "pg/b", "5", "id", "other").unwrap();
         let a = ProgressKey::chunked("orders", "pg/a");
-        let claim = s.claim(a.clone()).unwrap();
+        let claim = s.progress().claim(a.clone()).unwrap();
         assert_eq!(claim.latest_chunk_run().unwrap().as_deref(), Some("run_l"));
         assert_eq!(
             claim.chunk_run().unwrap(),
             Some(("run_l".into(), "h".into()))
         );
-        assert_eq!(s.in_progress_chunk_run("orders", None).unwrap(), None);
+        assert_eq!(
+            s.chunk_runs()
+                .in_progress_chunk_run("orders", None)
+                .unwrap(),
+            None
+        );
         assert_eq!(claim.resume_run_id().unwrap().as_deref(), Some("run_l"));
         assert_eq!(
-            s.claim(ProgressKey::chunked("orders", "pg/b"))
+            s.progress()
+                .claim(ProgressKey::chunked("orders", "pg/b"))
                 .unwrap()
                 .chunk_run()
                 .unwrap(),
             None,
             "once adopted it is its owner's"
         );
-        refusal(s.claim(as_mode("incremental", "pg/a")), OWNER);
+        refusal(s.progress().claim(as_mode("incremental", "pg/a")), OWNER);
     }
 
     #[test]
     fn a_chunk_run_that_recorded_no_source_is_refused_while_the_name_has_two_sources() {
         for other in ["cursor", "chunk_run", "keyset_range"] {
             let s = store();
-            s.create_chunk_run("run_l", "orders", "h", 3).unwrap();
+            s.chunk_runs()
+                .create_chunk_run("run_l", "orders", "h", 3)
+                .unwrap();
             match other {
                 "cursor" => put(&s, "orders", "pg/b", "5", "id", "orders_b").unwrap(),
                 "chunk_run" => s
+                    .chunk_runs()
                     .open_chunk_run(
                         &ProgressKey::chunked("orders", "pg/b"),
                         "run_b",
@@ -2533,10 +2718,14 @@ mod tests {
                     )
                     .unwrap(),
                 _ => s
+                    .keyset_ranges()
                     .persist_keyset_ranges("orders", "pg/b", "run_k", "id", &[(None, None)])
                     .unwrap(),
             }
-            let a = s.claim(ProgressKey::chunked("orders", "pg/a")).unwrap();
+            let a = s
+                .progress()
+                .claim(ProgressKey::chunked("orders", "pg/a"))
+                .unwrap();
             for cycle in 1..=2 {
                 let said = refusal(a.chunk_run(), UNKNOWN);
                 for want in [
@@ -2550,11 +2739,16 @@ mod tests {
                     );
                 }
                 assert!(
-                    s.in_progress_chunk_run("orders", None).unwrap().is_some(),
+                    s.chunk_runs()
+                        .in_progress_chunk_run("orders", None)
+                        .unwrap()
+                        .is_some(),
                     "{other} cycle {cycle}: a refusal changes nothing"
                 );
             }
-            s.reset_chunk_checkpoint("orders", "pg/a").unwrap();
+            s.chunk_runs()
+                .reset_chunk_checkpoint("orders", "pg/a")
+                .unwrap();
             assert_eq!(a.chunk_run().unwrap(), None, "{other}: the remedy lifts it");
         }
     }
@@ -2575,14 +2769,15 @@ mod tests {
             );
         }
         assert_eq!(
-            s.get("orders", "pg/db")
+            s.cursors()
+                .get("orders", "pg/db")
                 .unwrap()
                 .last_cursor_value
                 .as_deref(),
             Some("110"),
             "a refusal changes nothing"
         );
-        s.reset("orders", "pg/db").unwrap();
+        s.cursors().reset("orders", "pg/db").unwrap();
         assert_eq!(stream_refusal(&s, "orders_b", true), None);
     }
 
@@ -2594,7 +2789,10 @@ mod tests {
         put(&s, "orders", "my/db", "5", "id", "orders_a").unwrap();
         put(&s, "users", "pg/db", "9", "id", "users").unwrap();
 
-        let own = s.claim(key("orders", "pg/db", "id", "orders_a")).unwrap();
+        let own = s
+            .progress()
+            .claim(key("orders", "pg/db", "id", "orders_a"))
+            .unwrap();
         assert_eq!(own.key(), &key("orders", "pg/db", "id", "orders_a"));
         assert_eq!(
             own.cursor().unwrap().last_cursor_value.as_deref(),
@@ -2602,14 +2800,20 @@ mod tests {
         );
         assert_eq!(own.resume_run_id().unwrap().as_deref(), Some("run_7"));
 
-        let other_source = s.claim(key("orders", "my/db", "id", "orders_a")).unwrap();
+        let other_source = s
+            .progress()
+            .claim(key("orders", "my/db", "id", "orders_a"))
+            .unwrap();
         assert_eq!(
             other_source.cursor().unwrap().last_cursor_value.as_deref(),
             Some("5")
         );
         assert_eq!(other_source.resume_run_id().unwrap(), None);
 
-        let other_column = s.claim(key("orders", "pg/db", "ts", "orders_a")).unwrap();
+        let other_column = s
+            .progress()
+            .claim(key("orders", "pg/db", "ts", "orders_a"))
+            .unwrap();
         let e = other_column.cursor().unwrap_err();
         assert_eq!(
             crate::error::error_code(&e),
@@ -2625,13 +2829,13 @@ mod tests {
             column: None,
             ..key("orders", "pg/db", "id", "orders_a")
         };
-        let e = s.update_with_column(&keyless, "110").unwrap_err();
+        let e = s.cursors().update_with_column(&keyless, "110").unwrap_err();
         assert!(
             e.to_string()
                 .contains("committed cursor `110` but its strategy has no cursor identity"),
             "{e}"
         );
-        assert!(s.list_all().unwrap().is_empty());
+        assert!(s.cursors().list_all().unwrap().is_empty());
     }
 
     #[test]
@@ -2651,7 +2855,8 @@ mod tests {
         anchor(&s, "orders", "pg/db", "run_1", "orders_a").unwrap();
         assert!(stream_refusal(&s, "orders_b", true).is_some());
         assert_eq!(
-            s.claim(key("orders", "my/db", "id", "orders_b"))
+            s.progress()
+                .claim(key("orders", "my/db", "id", "orders_b"))
                 .ok()
                 .map(|_| ()),
             Some(()),
@@ -2663,7 +2868,7 @@ mod tests {
     fn progress_written_before_streams_were_recorded_is_adopted_once_then_guarded() {
         let s = store();
         put(&s, "orders", "pg/db", "110", "id", "orders_a").unwrap();
-        s.execute("UPDATE export_state SET stream = NULL", &[])
+        s.db.execute("UPDATE export_state SET stream = NULL", &[])
             .unwrap();
         assert_eq!(
             stream_refusal(&s, "orders_b", true),
@@ -2671,7 +2876,8 @@ mod tests {
             "adopted, not refused"
         );
         assert_eq!(
-            s.get("orders", "pg/db")
+            s.cursors()
+                .get("orders", "pg/db")
                 .unwrap()
                 .last_cursor_value
                 .as_deref(),
@@ -2713,7 +2919,7 @@ mod tests {
             None,
             "query then table"
         );
-        s.execute("UPDATE export_state SET stream = NULL", &[])
+        s.db.execute("UPDATE export_state SET stream = NULL", &[])
             .unwrap();
         assert_eq!(stream_refusal(&s, "", true), None);
         assert!(
@@ -2728,35 +2934,44 @@ mod tests {
         let s = store();
         put(&s, "orders", "pg/out", "2026-09-01", "updated_at", "").unwrap();
         assert_eq!(
-            s.get("orders", "my/out").unwrap().last_cursor_value,
+            s.cursors()
+                .get("orders", "my/out")
+                .unwrap()
+                .last_cursor_value,
             None,
             "another destination starts from nothing"
         );
         put(&s, "orders", "my/out", "2026-01-01", "updated_at", "").unwrap();
         assert_eq!(
-            s.get("orders", "pg/out")
+            s.cursors()
+                .get("orders", "pg/out")
                 .unwrap()
                 .last_cursor_value
                 .as_deref(),
             Some("2026-09-01")
         );
         assert_eq!(
-            s.get("orders", "my/out")
+            s.cursors()
+                .get("orders", "my/out")
                 .unwrap()
                 .last_cursor_value
                 .as_deref(),
             Some("2026-01-01")
         );
         anchor(&s, "orders", "pg/out", "r1", "").unwrap();
-        assert_eq!(s.get_resume_run_id("orders", "my/out").unwrap(), None);
+        assert_eq!(
+            s.cursors().get_resume_run_id("orders", "my/out").unwrap(),
+            None
+        );
     }
 
     #[test]
     fn a_legacy_cursor_is_continued_by_the_first_scope_that_writes_and_by_no_other() {
         let s = store();
-        s.update_legacy("orders", "100").unwrap();
+        s.cursors().update_legacy("orders", "100").unwrap();
         assert_eq!(
-            s.get("orders", "a/out")
+            s.cursors()
+                .get("orders", "a/out")
                 .unwrap()
                 .last_cursor_value
                 .as_deref(),
@@ -2765,25 +2980,33 @@ mod tests {
         );
         put(&s, "orders", "a/out", "200", "id", "").unwrap();
         assert_eq!(
-            s.get("orders", "a/out")
+            s.cursors()
+                .get("orders", "a/out")
                 .unwrap()
                 .last_cursor_value
                 .as_deref(),
             Some("200")
         );
         assert_eq!(
-            s.get("orders", "b/out").unwrap().last_cursor_value,
+            s.cursors()
+                .get("orders", "b/out")
+                .unwrap()
+                .last_cursor_value,
             None,
             "claimed: no other scope inherits it"
         );
-        assert_eq!(s.list_all().unwrap().len(), 1, "moved, not copied");
+        assert_eq!(
+            s.cursors().list_all().unwrap().len(),
+            1,
+            "moved, not copied"
+        );
     }
 
     const MASKED: &str = "postgres://host=h user=u password=*** dbname=d";
     const UNMASKED: &str = "postgres://host=h user=u password=s3cr3tpw dbname=d";
 
     fn scopes(s: &StateStore) -> Vec<String> {
-        s.query(
+        s.db.query(
             "SELECT prefix FROM export_state ORDER BY prefix",
             &[],
             |r| r.text(0),
@@ -2796,7 +3019,7 @@ mod tests {
     const OTHER_PORT: &str = "postgres://db.host:6000/app";
 
     fn column(s: &StateStore, sql: &str) -> Vec<String> {
-        s.query(sql, &[], |r| r.opt_text(0).unwrap_or_else(|| "NULL".into()))
+        s.db.query(sql, &[], |r| r.opt_text(0).unwrap_or_else(|| "NULL".into()))
             .unwrap()
     }
 
@@ -2807,7 +3030,7 @@ mod tests {
         put(&s, "orders", PORTLESS, "100", "id", "orders_a").unwrap();
         put(&s, "orders", OTHER_PORT, "7", "id", "orders_a").unwrap();
         put(&s, "users", PORTLESS, "55", "id", "users").unwrap();
-        let claim = s.claim(as_mode("incremental", SPELLED)).unwrap();
+        let claim = s.progress().claim(as_mode("incremental", SPELLED)).unwrap();
         assert_eq!(
             claim.cursor().unwrap().last_cursor_value.as_deref(),
             Some("100")
@@ -2817,7 +3040,10 @@ mod tests {
             [PORTLESS, SPELLED, OTHER_PORT],
             "this export's row moved; another port and another export are untouched"
         );
-        let other = s.claim(as_mode("incremental", OTHER_PORT)).unwrap();
+        let other = s
+            .progress()
+            .claim(as_mode("incremental", OTHER_PORT))
+            .unwrap();
         assert_eq!(
             other.cursor().unwrap().last_cursor_value.as_deref(),
             Some("7")
@@ -2826,7 +3052,7 @@ mod tests {
         let s = store();
         put(&s, "orders", PORTLESS, "100", "id", "orders_a").unwrap();
         put(&s, "orders", SPELLED, "300", "id", "orders_a").unwrap();
-        let claim = s.claim(as_mode("incremental", SPELLED)).unwrap();
+        let claim = s.progress().claim(as_mode("incremental", SPELLED)).unwrap();
         assert_eq!(
             claim.cursor().unwrap().last_cursor_value.as_deref(),
             Some("300"),
@@ -2840,18 +3066,26 @@ mod tests {
     fn an_interrupted_run_stored_without_the_default_port_is_resumed_under_the_spelled_one() {
         let s = store();
         anchor(&s, "orders", PORTLESS, "k1", "orders_a").unwrap();
-        s.persist_keyset_ranges("orders", PORTLESS, "k1", "id", &[(None, None)])
+        s.keyset_ranges()
+            .persist_keyset_ranges("orders", PORTLESS, "k1", "id", &[(None, None)])
             .unwrap();
-        let claim = s.claim(as_mode("keyset", SPELLED)).unwrap();
+        let claim = s.progress().claim(as_mode("keyset", SPELLED)).unwrap();
         assert_eq!(claim.resume_run_id().unwrap().as_deref(), Some("k1"));
         assert_eq!(column(&s, "SELECT source FROM keyset_range"), [SPELLED]);
 
         let s = store();
-        s.create_chunk_run("c1", "orders", "plan", 3).unwrap();
-        s.create_chunk_run("c0", "users", "plan", 3).unwrap();
-        s.execute("UPDATE chunk_run SET source = ?1", &[PORTLESS.into()])
+        s.chunk_runs()
+            .create_chunk_run("c1", "orders", "plan", 3)
             .unwrap();
-        let claim = s.claim(ProgressKey::chunked("orders", SPELLED)).unwrap();
+        s.chunk_runs()
+            .create_chunk_run("c0", "users", "plan", 3)
+            .unwrap();
+        s.db.execute("UPDATE chunk_run SET source = ?1", &[PORTLESS.into()])
+            .unwrap();
+        let claim = s
+            .progress()
+            .claim(ProgressKey::chunked("orders", SPELLED))
+            .unwrap();
         assert_eq!(
             claim.chunk_run().unwrap(),
             Some(("c1".to_string(), "plan".to_string()))
@@ -2863,20 +3097,28 @@ mod tests {
         );
 
         let s = store();
-        s.create_chunk_run("old", "orders", "plan", 3).unwrap();
-        s.execute("UPDATE chunk_run SET source = ?1", &[PORTLESS.into()])
+        s.chunk_runs()
+            .create_chunk_run("old", "orders", "plan", 3)
             .unwrap();
-        s.create_chunk_run("new", "orders", "plan", 3).unwrap();
-        s.execute(
+        s.db.execute("UPDATE chunk_run SET source = ?1", &[PORTLESS.into()])
+            .unwrap();
+        s.chunk_runs()
+            .create_chunk_run("new", "orders", "plan", 3)
+            .unwrap();
+        s.db.execute(
             "UPDATE chunk_run SET source = ?1 WHERE run_id = 'new'",
             &[SPELLED.into()],
         )
         .unwrap();
-        s.persist_keyset_ranges("orders", PORTLESS, "k1", "id", &[(None, None)])
+        s.keyset_ranges()
+            .persist_keyset_ranges("orders", PORTLESS, "k1", "id", &[(None, None)])
             .unwrap();
-        s.persist_keyset_ranges("orders", SPELLED, "k2", "id", &[(None, None)])
+        s.keyset_ranges()
+            .persist_keyset_ranges("orders", SPELLED, "k2", "id", &[(None, None)])
             .unwrap();
-        s.adopt_respelled_source("orders", SPELLED).unwrap();
+        s.progress()
+            .adopt_respelled_source("orders", SPELLED)
+            .unwrap();
         assert_eq!(
             column(&s, "SELECT source FROM chunk_run ORDER BY run_id"),
             [SPELLED, PORTLESS],
@@ -2894,12 +3136,12 @@ mod tests {
         let s = store();
         put(&s, "orders", PORTLESS, "100", "id", "orders_a").unwrap();
         put(&s, "orders", OTHER_PORT, "7", "id", "orders_a").unwrap();
-        s.update_legacy("orders", "1").unwrap();
+        s.cursors().update_legacy("orders", "1").unwrap();
         for cycle in 1..=2 {
-            s.reset("orders", SPELLED).unwrap();
+            s.cursors().reset("orders", SPELLED).unwrap();
             assert_eq!(scopes(&s), [OTHER_PORT], "cycle {cycle}");
         }
-        let kept = s.get("orders", OTHER_PORT).unwrap();
+        let kept = s.cursors().get("orders", OTHER_PORT).unwrap();
         assert_eq!(kept.last_cursor_value.as_deref(), Some("7"));
     }
 
@@ -2918,24 +3160,29 @@ mod tests {
     }
 
     fn cursor_of(s: &StateStore, scope: &str) -> Option<String> {
-        s.get("orders", scope).unwrap().last_cursor_value
+        s.cursors().get("orders", scope).unwrap().last_cursor_value
     }
 
     /// P-19: two sources that deliver to their own destinations keep their own cursors, in any order, however often they run.
     #[test]
     fn neighbour_two_sources_with_their_own_destinations_are_not_refused() {
         let s = store();
-        s.update_with_column(&delivering(LOOPBACK, "s3://bucket/a"), "100")
+        s.cursors()
+            .update_with_column(&delivering(LOOPBACK, "s3://bucket/a"), "100")
             .unwrap();
         for cycle in 1..=2 {
-            let claim = s.claim(delivering(LOCALHOST, "s3://bucket/b")).unwrap();
+            let claim = s
+                .progress()
+                .claim(delivering(LOCALHOST, "s3://bucket/b"))
+                .unwrap();
             assert_eq!(
                 claim.cursor().unwrap().last_cursor_value,
                 None,
                 "cycle {cycle}"
             );
         }
-        s.update_with_column(&delivering(LOCALHOST, "s3://bucket/b"), "7")
+        s.cursors()
+            .update_with_column(&delivering(LOCALHOST, "s3://bucket/b"), "7")
             .unwrap();
         assert_eq!(cursor_of(&s, LOOPBACK).as_deref(), Some("100"));
         assert_eq!(cursor_of(&s, LOCALHOST).as_deref(), Some("7"));
@@ -2947,10 +3194,15 @@ mod tests {
     fn neighbour_no_destination_signal_is_no_refusal() {
         let s = store();
         put(&s, "orders", LOOPBACK, "100", "id", "orders_a").unwrap();
-        assert!(s.claim(as_mode("incremental", LOCALHOST)).is_ok());
+        assert!(
+            s.progress()
+                .claim(as_mode("incremental", LOCALHOST))
+                .is_ok()
+        );
 
         let s = store();
-        s.update_with_column(&delivering(LOOPBACK, LANDING), "100")
+        s.cursors()
+            .update_with_column(&delivering(LOOPBACK, LANDING), "100")
             .unwrap();
         for mode in ["full", "chunked", "timewindow"] {
             let key = ProgressKey {
@@ -2962,27 +3214,30 @@ mod tests {
                 },
                 ..delivering(LOCALHOST, LANDING)
             };
-            assert!(s.claim(key).is_ok(), "{mode}");
+            assert!(s.progress().claim(key).is_ok(), "{mode}");
         }
 
         let s = store();
-        s.update_with_column(&delivering(LOOPBACK, LANDING), "100")
+        s.cursors()
+            .update_with_column(&delivering(LOOPBACK, LANDING), "100")
             .unwrap();
-        s.execute("UPDATE export_state SET destination = NULL", &[])
+        s.db.execute("UPDATE export_state SET destination = NULL", &[])
             .unwrap();
-        assert!(s.claim(delivering(LOCALHOST, LANDING)).is_ok());
+        assert!(s.progress().claim(delivering(LOCALHOST, LANDING)).is_ok());
     }
 
     /// A source that holds progress of its own continues from it, whatever else the export holds elsewhere.
     #[test]
     fn neighbour_a_source_with_its_own_progress_continues() {
         let s = store();
-        s.update_with_column(&delivering(LOOPBACK, LANDING), "100")
+        s.cursors()
+            .update_with_column(&delivering(LOOPBACK, LANDING), "100")
             .unwrap();
-        s.update_with_column(&delivering(LOCALHOST, LANDING), "7")
+        s.cursors()
+            .update_with_column(&delivering(LOCALHOST, LANDING), "7")
             .unwrap();
         for cycle in 1..=2 {
-            let claim = s.claim(delivering(LOCALHOST, LANDING)).unwrap();
+            let claim = s.progress().claim(delivering(LOCALHOST, LANDING)).unwrap();
             assert_eq!(
                 claim.cursor().unwrap().last_cursor_value.as_deref(),
                 Some("7"),
@@ -3005,9 +3260,9 @@ mod tests {
     fn progress_of_another_name_is_found_only_for_the_same_rows_source_and_destination() {
         let s = store();
         let was = named("orders", "a = 1", LANDING);
-        s.update_with_column(&was, "100").unwrap();
-        s.claim(was.clone()).unwrap();
-        let found = |key: &ProgressKey| s.progress_under_other_names(key).unwrap();
+        s.cursors().update_with_column(&was, "100").unwrap();
+        s.progress().claim(was.clone()).unwrap();
+        let found = |key: &ProgressKey| s.progress().progress_under_other_names(key).unwrap();
         let held = [("orders".to_string(), "100".to_string())];
         let now = named("orders_v2", "a = 1", LANDING);
         assert_eq!(found(&now), held);
@@ -3043,7 +3298,7 @@ mod tests {
         ] {
             assert_eq!(found(&key), [], "{why}");
         }
-        s.set_resume_run_id(&now, "r1").unwrap();
+        s.cursors().set_resume_run_id(&now, "r1").unwrap();
         assert_eq!(
             found(&now),
             [],
@@ -3061,9 +3316,10 @@ mod tests {
         ] {
             let s = store();
             let was = named("orders", "a = 1", written);
-            s.update_with_column(&was, "100").unwrap();
-            s.claim(was).unwrap();
+            s.cursors().update_with_column(&was, "100").unwrap();
+            s.progress().claim(was).unwrap();
             let found = s
+                .progress()
                 .progress_under_other_names(&named("orders_v2", "a = 1", written))
                 .unwrap();
             assert_eq!(!found.is_empty(), same, "{written}");
@@ -3077,18 +3333,23 @@ mod tests {
             named("orders", "a = 1", LANDING),
             named("orders_v2", "a = 1", LANDING),
         );
-        s.update_with_column(&was, "100").unwrap();
-        s.claim(was).unwrap();
-        s.persist_keyset_ranges("orders", LOCALHOST, "k1", "id", &[(None, None)])
+        s.cursors().update_with_column(&was, "100").unwrap();
+        s.progress().claim(was).unwrap();
+        s.keyset_ranges()
+            .persist_keyset_ranges("orders", LOCALHOST, "k1", "id", &[(None, None)])
             .unwrap();
-        s.persist_keyset_ranges("orders_v2", LOCALHOST, "k0", "id", &[(None, None)])
+        s.keyset_ranges()
+            .persist_keyset_ranges("orders_v2", LOCALHOST, "k0", "id", &[(None, None)])
             .unwrap();
-        s.create_chunk_run("c1", "orders", "plan", 3).unwrap();
-        s.execute("UPDATE chunk_run SET source = ?1", &[LOCALHOST.into()])
+        s.chunk_runs()
+            .create_chunk_run("c1", "orders", "plan", 3)
             .unwrap();
-        s.record_committed_incremental("orders", "100", "r1")
+        s.db.execute("UPDATE chunk_run SET source = ?1", &[LOCALHOST.into()])
             .unwrap();
-        s.accept_renamed(&now, "orders").unwrap();
+        s.progression()
+            .record_committed_incremental("orders", "100", "r1")
+            .unwrap();
+        s.progress().accept_renamed(&now, "orders").unwrap();
         for table in [
             "export_state",
             "export_progression",
@@ -3102,8 +3363,8 @@ mod tests {
             );
         }
         assert_eq!(column(&s, "SELECT run_id FROM keyset_range"), ["k1"]);
-        assert_eq!(s.progress_under_other_names(&now).unwrap(), []);
-        let moved = s.get("orders_v2", LOCALHOST).unwrap();
+        assert_eq!(s.progress().progress_under_other_names(&now).unwrap(), []);
+        let moved = s.cursors().get("orders_v2", LOCALHOST).unwrap();
         assert_eq!(moved.last_cursor_value.as_deref(), Some("100"));
     }
 
@@ -3115,19 +3376,20 @@ mod tests {
             export_name: "users".into(),
             ..delivering(LOOPBACK, LANDING)
         };
-        s.update_with_column(&users, "55").unwrap();
-        assert!(s.claim(delivering(LOCALHOST, LANDING)).is_ok());
+        s.cursors().update_with_column(&users, "55").unwrap();
+        assert!(s.progress().claim(delivering(LOCALHOST, LANDING)).is_ok());
     }
 
     #[test]
     fn a_host_respelled_with_the_same_destination_is_refused_every_time_until_the_progress_is_accepted()
      {
         let s = store();
-        s.update_with_column(&delivering(LOOPBACK, LANDING), "100")
+        s.cursors()
+            .update_with_column(&delivering(LOOPBACK, LANDING), "100")
             .unwrap();
         for cycle in 1..=2 {
             let said = refusal(
-                s.claim(delivering(LOCALHOST, LANDING)),
+                s.progress().claim(delivering(LOCALHOST, LANDING)),
                 "RIVET_STATE_CURSOR_SOURCE_RESPELLED",
             );
             for want in [
@@ -3147,7 +3409,10 @@ mod tests {
                 "cycle {cycle}: a refusal writes nothing"
             );
         }
-        let accepted = s.accept(&delivering(LOCALHOST, LANDING)).unwrap();
+        let accepted = s
+            .progress()
+            .accept(&delivering(LOCALHOST, LANDING))
+            .unwrap();
         assert_eq!(
             accepted,
             Accepted::Rekeyed {
@@ -3156,13 +3421,15 @@ mod tests {
             }
         );
         assert_eq!(scopes(&s), [LOCALHOST]);
-        let claim = s.claim(delivering(LOCALHOST, LANDING)).unwrap();
+        let claim = s.progress().claim(delivering(LOCALHOST, LANDING)).unwrap();
         assert_eq!(
             claim.cursor().unwrap().last_cursor_value.as_deref(),
             Some("100")
         );
         assert_eq!(
-            s.accept(&delivering(LOCALHOST, LANDING)).unwrap(),
+            s.progress()
+                .accept(&delivering(LOCALHOST, LANDING))
+                .unwrap(),
             Accepted::Unchanged
         );
     }
@@ -3175,10 +3442,11 @@ mod tests {
         let now = crate::config::source_state_key(crate::config::SourceType::Postgres, url);
         assert_eq!(now, "postgres://h1:5432/a");
         let s = store();
-        s.update_with_column(&delivering(old, LANDING), "100")
+        s.cursors()
+            .update_with_column(&delivering(old, LANDING), "100")
             .unwrap();
         let said = refusal(
-            s.claim(delivering(&now, LANDING)),
+            s.progress().claim(delivering(&now, LANDING)),
             "RIVET_STATE_CURSOR_SOURCE_RESPELLED",
         );
         for want in [
@@ -3190,9 +3458,9 @@ mod tests {
             assert!(said.contains(want), "{want}\n{said}");
         }
         assert_eq!(scopes(&s), [old], "a refusal writes nothing");
-        s.accept(&delivering(&now, LANDING)).unwrap();
+        s.progress().accept(&delivering(&now, LANDING)).unwrap();
         assert_eq!(scopes(&s), [now.as_str()]);
-        let claim = s.claim(delivering(&now, LANDING)).unwrap();
+        let claim = s.progress().claim(delivering(&now, LANDING)).unwrap();
         assert_eq!(
             claim.cursor().unwrap().last_cursor_value.as_deref(),
             Some("100")
@@ -3232,11 +3500,20 @@ mod tests {
                 ..keyed(LOCALHOST, LANDING)
             };
             match mode {
-                "incremental" => s.update_with_column(&keyed(old, landing), "100").unwrap(),
-                _ => s.set_resume_run_id(&keyed(old, landing), RUN).unwrap(),
+                "incremental" => s
+                    .cursors()
+                    .update_with_column(&keyed(old, landing), "100")
+                    .unwrap(),
+                _ => s
+                    .cursors()
+                    .set_resume_run_id(&keyed(old, landing), RUN)
+                    .unwrap(),
             }
             for _ in 0..2 {
-                let said = refusal(s.claim(now.clone()), "RIVET_STATE_CURSOR_SOURCE_RESPELLED");
+                let said = refusal(
+                    s.progress().claim(now.clone()),
+                    "RIVET_STATE_CURSOR_SOURCE_RESPELLED",
+                );
                 assert!(
                     said.contains(held) && said.contains(&shown),
                     "{mode}: {said}"
@@ -3245,7 +3522,7 @@ mod tests {
             }
             assert_eq!(scopes(&s), [old], "{mode}: a refusal writes nothing");
             assert_eq!(
-                s.accept(&now).unwrap(),
+                s.progress().accept(&now).unwrap(),
                 Accepted::Rekeyed {
                     held: held.into(),
                     from: old.into()
@@ -3253,7 +3530,7 @@ mod tests {
                 "{mode}"
             );
             assert_eq!(scopes(&s), [LOCALHOST], "{mode}");
-            let claim = s.claim(now).unwrap();
+            let claim = s.progress().claim(now).unwrap();
             match mode {
                 "incremental" => assert_eq!(
                     claim.cursor().unwrap().last_cursor_value.as_deref(),
@@ -3284,8 +3561,8 @@ mod tests {
     /// Record `run` of `scope` in the run ledger, started at hour `hour` and writing to `place`.
     fn ledgered(s: &StateStore, run: &str, scope: &str, place: &str, hour: u8) {
         let at = format!("2026-01-01T{hour:02}:00:00+00:00");
-        s.begin_run(run, "orders", place, &at).unwrap();
-        s.record_run_source(run, scope).unwrap();
+        s.runs().begin_run(run, "orders", place, &at).unwrap();
+        s.runs().record_run_source(run, scope).unwrap();
     }
 
     /// A run interrupted under another spelling of the server is refused, then moved by accept, wherever its destination is recorded.
@@ -3299,24 +3576,27 @@ mod tests {
         ] {
             let s = store();
             let old = resumable(mode, LOOPBACK, landing);
-            s.set_resume_run_id(&old, RUN).unwrap();
-            s.update_with_column(&old, "7").unwrap();
+            s.cursors().set_resume_run_id(&old, RUN).unwrap();
+            s.cursors().update_with_column(&old, "7").unwrap();
             if let Some(place) = ledger {
                 ledgered(&s, RUN, LOOPBACK, place, 1);
             }
             let key = resumable(mode, LOCALHOST, now);
             assert_eq!(
-                s.source_to_move_from(&key).unwrap().as_deref(),
+                s.progress().source_to_move_from(&key).unwrap().as_deref(),
                 Some(LOOPBACK)
             );
             for _ in 0..2 {
-                let said = refusal(s.claim(key.clone()), "RIVET_STATE_CURSOR_SOURCE_RESPELLED");
+                let said = refusal(
+                    s.progress().claim(key.clone()),
+                    "RIVET_STATE_CURSOR_SOURCE_RESPELLED",
+                );
                 assert!(said.contains("interrupted run orders_run_1"), "{said}");
             }
             assert_eq!(scopes(&s), [LOOPBACK], "a refusal writes nothing");
-            s.accept(&key).unwrap();
-            assert_eq!(s.source_to_move_from(&key).unwrap(), None);
-            let claim = s.claim(key).unwrap();
+            s.progress().accept(&key).unwrap();
+            assert_eq!(s.progress().source_to_move_from(&key).unwrap(), None);
+            let claim = s.progress().claim(key).unwrap();
             assert_eq!(claim.resume_run_id().unwrap().as_deref(), Some(RUN));
         }
     }
@@ -3325,12 +3605,17 @@ mod tests {
     #[test]
     fn neighbour_an_interrupted_run_that_wrote_elsewhere_is_not_refused() {
         let s = store();
-        s.set_resume_run_id(&resumable("keyset", LOOPBACK, LANDING), RUN)
+        s.cursors()
+            .set_resume_run_id(&resumable("keyset", LOOPBACK, LANDING), RUN)
             .unwrap();
-        s.update_with_column(&resumable("keyset", LOOPBACK, LANDING), "7")
+        s.cursors()
+            .update_with_column(&resumable("keyset", LOOPBACK, LANDING), "7")
             .unwrap();
         ledgered(&s, RUN, LOOPBACK, "s3://bucket/elsewhere", 1);
-        let claim = s.claim(resumable("keyset", LOCALHOST, LANDING)).unwrap();
+        let claim = s
+            .progress()
+            .claim(resumable("keyset", LOCALHOST, LANDING))
+            .unwrap();
         assert_eq!(claim.resume_run_id().unwrap(), None);
     }
 
@@ -3345,13 +3630,15 @@ mod tests {
             ("postgres://third:5432/app", LANDING, 2, "success", true),
         ] {
             let s = store();
-            s.set_resume_run_id(&resumable("chunked", LOOPBACK, LANDING), RUN)
+            s.cursors()
+                .set_resume_run_id(&resumable("chunked", LOOPBACK, LANDING), RUN)
                 .unwrap();
             ledgered(&s, RUN, LOOPBACK, LANDING, 1);
             ledgered(&s, "orders_run_2", scope, place, hour);
-            s.finish_run("orders_run_2", status, "2026-01-01T03:00:00+00:00")
+            s.runs()
+                .finish_run("orders_run_2", status, "2026-01-01T03:00:00+00:00")
                 .unwrap();
-            let claimed = s.claim(resumable("chunked", LOCALHOST, LANDING));
+            let claimed = s.progress().claim(resumable("chunked", LOCALHOST, LANDING));
             assert_eq!(claimed.is_err(), refused, "{scope} {place} {hour} {status}");
         }
     }
@@ -3373,14 +3660,15 @@ mod tests {
                 export_name: unit.into(),
                 ..resumable("chunked", LOOPBACK, place)
             };
-            s.set_resume_run_id(&key, RUN).unwrap();
+            s.cursors().set_resume_run_id(&key, RUN).unwrap();
             ledgered(&s, RUN, LOOPBACK, place, 1);
             if let Some(source) = later {
                 ledgered(&s, "orders_run_2", source, LANDING, 2);
-                s.finish_run("orders_run_2", "success", "2026-01-01T03:00:00+00:00")
+                s.runs()
+                    .finish_run("orders_run_2", "success", "2026-01-01T03:00:00+00:00")
                     .unwrap();
             }
-            let claimed = s.claim(resumable("chunked", LOCALHOST, LANDING));
+            let claimed = s.progress().claim(resumable("chunked", LOCALHOST, LANDING));
             assert_eq!(claimed.is_err(), refused, "{unit} {place} {later:?}");
             if refused {
                 let said = refusal(claimed, "RIVET_STATE_CURSOR_SOURCE_RESPELLED");
@@ -3391,13 +3679,14 @@ mod tests {
             }
         }
         let s = store();
-        s.set_resume_run_id(&resumable("chunked", LOOPBACK, LANDING), RUN)
+        s.cursors()
+            .set_resume_run_id(&resumable("chunked", LOOPBACK, LANDING), RUN)
             .unwrap();
         for unbound in [
             resumable("chunked", "", LANDING),
             resumable("chunked", LOCALHOST, ""),
         ] {
-            s.refuse_respelled_source(&unbound).unwrap();
+            s.progress().refuse_respelled_source(&unbound).unwrap();
         }
     }
 
@@ -3406,12 +3695,14 @@ mod tests {
     fn a_finished_run_held_elsewhere_counts_only_for_range_chunks() {
         for (mode, refused) in [("keyset", false), ("chunked", true)] {
             let s = store();
-            s.set_resume_run_id(&resumable(mode, LOOPBACK, LANDING), RUN)
+            s.cursors()
+                .set_resume_run_id(&resumable(mode, LOOPBACK, LANDING), RUN)
                 .unwrap();
             ledgered(&s, RUN, LOOPBACK, LANDING, 1);
-            s.finish_run(RUN, "success", "2026-01-01T03:00:00+00:00")
+            s.runs()
+                .finish_run(RUN, "success", "2026-01-01T03:00:00+00:00")
                 .unwrap();
-            let claimed = s.claim(resumable(mode, LOCALHOST, LANDING));
+            let claimed = s.progress().claim(resumable(mode, LOCALHOST, LANDING));
             assert_eq!(claimed.is_err(), refused, "{mode}");
         }
     }
@@ -3434,11 +3725,16 @@ mod tests {
                 superseded_source: Some("postgres://corp:5432".into()),
                 ..delivering(scope, destination)
             };
-            s.set_resume_run_id(&keyset(scope, destination), "orders_run_1")
+            s.cursors()
+                .set_resume_run_id(&keyset(scope, destination), "orders_run_1")
                 .unwrap();
-            s.update_with_column(&keyset(scope, destination), "7")
+            s.cursors()
+                .update_with_column(&keyset(scope, destination), "7")
                 .unwrap();
-            assert!(s.claim(keyset(LOCALHOST, LANDING)).is_ok(), "{scope}");
+            assert!(
+                s.progress().claim(keyset(LOCALHOST, LANDING)).is_ok(),
+                "{scope}"
+            );
         }
     }
 
@@ -3446,11 +3742,15 @@ mod tests {
     #[test]
     fn neighbour_a_key_without_a_source_is_not_refused_for_its_progress() {
         let s = store();
-        s.update_with_column(&delivering(LOCALHOST, LANDING), "100")
+        s.cursors()
+            .update_with_column(&delivering(LOCALHOST, LANDING), "100")
             .unwrap();
-        s.refuse_respelled_source(&delivering("", LANDING)).unwrap();
+        s.progress()
+            .refuse_respelled_source(&delivering("", LANDING))
+            .unwrap();
         refusal(
-            s.refuse_respelled_source(&delivering(LOOPBACK, LANDING)),
+            s.progress()
+                .refuse_respelled_source(&delivering(LOOPBACK, LANDING)),
             "RIVET_STATE_CURSOR_SOURCE_RESPELLED",
         );
     }
@@ -3459,22 +3759,26 @@ mod tests {
     #[test]
     fn two_servers_sharing_a_destination_start_over_by_accept_then_reset() {
         let s = store();
-        s.update_with_column(&delivering(LOOPBACK, LANDING), "100")
+        s.cursors()
+            .update_with_column(&delivering(LOOPBACK, LANDING), "100")
             .unwrap();
         refusal(
-            s.claim(delivering(LOCALHOST, LANDING)),
+            s.progress().claim(delivering(LOCALHOST, LANDING)),
             "RIVET_STATE_CURSOR_SOURCE_RESPELLED",
         );
-        s.accept(&delivering(LOCALHOST, LANDING)).unwrap();
-        s.reset("orders", LOCALHOST).unwrap();
-        assert_eq!(scopes(&s), Vec::<String>::new());
-        let claim = s.claim(delivering(LOCALHOST, LANDING)).unwrap();
-        assert_eq!(claim.cursor().unwrap().last_cursor_value, None);
-        s.update_with_column(&delivering(LOCALHOST, LANDING), "5")
+        s.progress()
+            .accept(&delivering(LOCALHOST, LANDING))
             .unwrap();
-        assert!(s.claim(delivering(LOCALHOST, LANDING)).is_ok());
+        s.cursors().reset("orders", LOCALHOST).unwrap();
+        assert_eq!(scopes(&s), Vec::<String>::new());
+        let claim = s.progress().claim(delivering(LOCALHOST, LANDING)).unwrap();
+        assert_eq!(claim.cursor().unwrap().last_cursor_value, None);
+        s.cursors()
+            .update_with_column(&delivering(LOCALHOST, LANDING), "5")
+            .unwrap();
+        assert!(s.progress().claim(delivering(LOCALHOST, LANDING)).is_ok());
         refusal(
-            s.claim(delivering(LOOPBACK, LANDING)),
+            s.progress().claim(delivering(LOOPBACK, LANDING)),
             "RIVET_STATE_CURSOR_SOURCE_RESPELLED",
         );
     }
@@ -3483,14 +3787,20 @@ mod tests {
     #[test]
     fn accept_moves_the_checkpoints_with_the_cursor() {
         let s = store();
-        s.update_with_column(&delivering(LOOPBACK, LANDING), "100")
+        s.cursors()
+            .update_with_column(&delivering(LOOPBACK, LANDING), "100")
             .unwrap();
-        s.persist_keyset_ranges("orders", LOOPBACK, "k1", "id", &[(None, None)])
+        s.keyset_ranges()
+            .persist_keyset_ranges("orders", LOOPBACK, "k1", "id", &[(None, None)])
             .unwrap();
-        s.create_chunk_run("c1", "orders", "plan", 3).unwrap();
-        s.execute("UPDATE chunk_run SET source = ?1", &[LOOPBACK.into()])
+        s.chunk_runs()
+            .create_chunk_run("c1", "orders", "plan", 3)
             .unwrap();
-        s.accept(&delivering(LOCALHOST, LANDING)).unwrap();
+        s.db.execute("UPDATE chunk_run SET source = ?1", &[LOOPBACK.into()])
+            .unwrap();
+        s.progress()
+            .accept(&delivering(LOCALHOST, LANDING))
+            .unwrap();
         assert_eq!(column(&s, "SELECT source FROM keyset_range"), [LOCALHOST]);
         assert_eq!(column(&s, "SELECT source FROM chunk_run"), [LOCALHOST]);
         assert_eq!(scopes(&s), [LOCALHOST]);
@@ -3500,14 +3810,19 @@ mod tests {
     #[test]
     fn accept_takes_the_newest_source() {
         let s = store();
-        s.update_with_column(&delivering(LOOPBACK, LANDING), "100")
+        s.cursors()
+            .update_with_column(&delivering(LOOPBACK, LANDING), "100")
             .unwrap();
-        s.update_with_column(
-            &delivering("postgres://db.internal:5432/app", LANDING),
-            "900",
-        )
-        .unwrap();
-        let accepted = s.accept(&delivering(LOCALHOST, LANDING)).unwrap();
+        s.cursors()
+            .update_with_column(
+                &delivering("postgres://db.internal:5432/app", LANDING),
+                "900",
+            )
+            .unwrap();
+        let accepted = s
+            .progress()
+            .accept(&delivering(LOCALHOST, LANDING))
+            .unwrap();
         assert_eq!(
             accepted,
             Accepted::Rekeyed {
@@ -3523,16 +3838,20 @@ mod tests {
     #[test]
     fn accept_moves_the_progress_over_an_empty_row_of_the_new_source() {
         let s = store();
-        s.update_with_column(&delivering(LOOPBACK, LANDING), "100")
+        s.cursors()
+            .update_with_column(&delivering(LOOPBACK, LANDING), "100")
             .unwrap();
-        s.update_with_column(&delivering(LOCALHOST, LANDING), "1")
+        s.cursors()
+            .update_with_column(&delivering(LOCALHOST, LANDING), "1")
             .unwrap();
-        s.clear_cursor_value("orders", LOCALHOST).unwrap();
+        s.cursors().clear_cursor_value("orders", LOCALHOST).unwrap();
         refusal(
-            s.claim(delivering(LOCALHOST, LANDING)),
+            s.progress().claim(delivering(LOCALHOST, LANDING)),
             "RIVET_STATE_CURSOR_SOURCE_RESPELLED",
         );
-        s.accept(&delivering(LOCALHOST, LANDING)).unwrap();
+        s.progress()
+            .accept(&delivering(LOCALHOST, LANDING))
+            .unwrap();
         assert_eq!(cursor_of(&s, LOCALHOST).as_deref(), Some("100"));
         assert_eq!(scopes(&s), [LOCALHOST]);
     }
@@ -3541,14 +3860,17 @@ mod tests {
     #[test]
     fn plan_reads_the_same_refusal_as_a_run() {
         let s = store();
-        s.update_with_column(&delivering(LOOPBACK, LANDING), "100")
+        s.cursors()
+            .update_with_column(&delivering(LOOPBACK, LANDING), "100")
             .unwrap();
         refusal(
-            s.refuse_respelled_source(&delivering(LOCALHOST, LANDING)),
+            s.progress()
+                .refuse_respelled_source(&delivering(LOCALHOST, LANDING)),
             "RIVET_STATE_CURSOR_SOURCE_RESPELLED",
         );
         assert!(
-            s.refuse_respelled_source(&delivering(LOOPBACK, LANDING))
+            s.progress()
+                .refuse_respelled_source(&delivering(LOOPBACK, LANDING))
                 .is_ok()
         );
     }
@@ -3570,7 +3892,7 @@ mod tests {
     fn an_edited_filter_or_another_schema_is_refused_until_it_is_restored_or_reset() {
         let s = store();
         let wrote = reading("orders", "", SPENT_1);
-        s.update_with_column(&wrote, "10").unwrap();
+        s.cursors().update_with_column(&wrote, "10").unwrap();
         assert_eq!(
             column(
                 &s,
@@ -3600,7 +3922,7 @@ mod tests {
         for (edited, was, now) in &edits[..2] {
             for cycle in 1..=2 {
                 let said = refusal(
-                    s.claim(edited.clone()),
+                    s.progress().claim(edited.clone()),
                     "RIVET_STATE_CURSOR_STREAM_MISMATCH",
                 );
                 for want in [
@@ -3618,16 +3940,22 @@ mod tests {
         }
         let (qualified, _, _) = &edits[2];
         assert!(
-            s.claim(qualified.clone()).is_ok(),
+            s.progress().claim(qualified.clone()).is_ok(),
             "a bare stored name may be the qualified one, as before"
         );
-        let restored = s.claim(wrote.clone()).expect("what it read, restored");
+        let restored = s
+            .progress()
+            .claim(wrote.clone())
+            .expect("what it read, restored");
         assert_eq!(
             restored.cursor().unwrap().last_cursor_value.as_deref(),
             Some("10")
         );
-        s.reset("orders", "pg/db").unwrap();
-        let fresh = s.claim(edits[0].0.clone()).expect("after the reset");
+        s.cursors().reset("orders", "pg/db").unwrap();
+        let fresh = s
+            .progress()
+            .claim(edits[0].0.clone())
+            .expect("after the reset");
         assert_eq!(fresh.cursor().unwrap().last_cursor_value, None);
     }
 
@@ -3682,27 +4010,32 @@ mod tests {
         let written = "from ? where spent = ${spent}";
         for (stored, now) in [(written, SPENT_1), (SPENT_1, written), (written, SPENT_0)] {
             let s = store();
-            s.update_with_column(&reading("orders", "", stored), "10")
+            s.cursors()
+                .update_with_column(&reading("orders", "", stored), "10")
                 .unwrap();
-            let claim = s.claim(reading("orders", "", now)).expect("one row set");
+            let claim = s
+                .progress()
+                .claim(reading("orders", "", now))
+                .expect("one row set");
             assert_eq!(
                 claim.cursor().unwrap().last_cursor_value.as_deref(),
                 Some("10")
             );
             assert_eq!(
-                s.accept(&reading("orders", "", now)).unwrap(),
+                s.progress().accept(&reading("orders", "", now)).unwrap(),
                 Accepted::Unchanged
             );
         }
         let s = store();
-        s.update_with_column(&reading("orders", "", written), "10")
+        s.cursors()
+            .update_with_column(&reading("orders", "", written), "10")
             .unwrap();
         for edited in [
             "from ? where spent = ${spent} and id > 0",
             "from ? where paid = 1",
         ] {
             refusal(
-                s.claim(reading("orders", "", edited)),
+                s.progress().claim(reading("orders", "", edited)),
                 "RIVET_STATE_CURSOR_STREAM_MISMATCH",
             );
         }
@@ -3717,12 +4050,14 @@ mod tests {
             population_of(rows.into(), Some("bb")),
         );
         let s = store();
-        s.update_with_column(&reading("orders", "", &first), "10")
+        s.cursors()
+            .update_with_column(&reading("orders", "", &first), "10")
             .unwrap();
-        s.claim(reading("orders", "", &first))
+        s.progress()
+            .claim(reading("orders", "", &first))
             .expect("the same collection");
         let said = refusal(
-            s.claim(reading("orders", "", &second)),
+            s.progress().claim(reading("orders", "", &second)),
             "RIVET_STATE_CURSOR_STREAM_MISMATCH",
         );
         for part in [
@@ -3735,13 +4070,16 @@ mod tests {
             assert!(said.contains(part), "{part}: {said}");
         }
         assert!(matches!(
-            s.accept(&reading("orders", "", &second)).unwrap(),
+            s.progress()
+                .accept(&reading("orders", "", &second))
+                .unwrap(),
             Accepted::Rebound { .. }
         ));
-        s.claim(reading("orders", "", &second))
+        s.progress()
+            .claim(reading("orders", "", &second))
             .expect("accepted as the collection it reads now");
         refusal(
-            s.claim(reading("orders", "", &first)),
+            s.progress().claim(reading("orders", "", &first)),
             "RIVET_STATE_CURSOR_STREAM_MISMATCH",
         );
     }
@@ -3755,17 +4093,21 @@ mod tests {
             population_of(rows.into(), Some("bb")),
         );
         let s = store();
-        s.update_with_column(&reading("orders", "", rows), "10")
+        s.cursors()
+            .update_with_column(&reading("orders", "", rows), "10")
             .unwrap();
-        s.claim(reading("orders", "", &first))
+        s.progress()
+            .claim(reading("orders", "", &first))
             .expect("adopted once");
-        s.update_with_column(&reading("orders", "", &first), "20")
+        s.cursors()
+            .update_with_column(&reading("orders", "", &first), "20")
             .unwrap();
         refusal(
-            s.claim(reading("orders", "", &second)),
+            s.progress().claim(reading("orders", "", &second)),
             "RIVET_STATE_CURSOR_STREAM_MISMATCH",
         );
-        s.claim(reading("orders", "", rows))
+        s.progress()
+            .claim(reading("orders", "", rows))
             .expect("a run that names none still continues");
     }
 
@@ -3793,11 +4135,15 @@ mod tests {
     #[test]
     fn a_table_found_in_another_schema_is_refused_until_accepted() {
         let s = store();
-        s.update_with_column(&found_in(&["mta.t"]), "10").unwrap();
-        s.claim(found_in(&["mta.t"])).expect("the same schema");
+        s.cursors()
+            .update_with_column(&found_in(&["mta.t"]), "10")
+            .unwrap();
+        s.progress()
+            .claim(found_in(&["mta.t"]))
+            .expect("the same schema");
         for cycle in 1..=2 {
             let said = refusal(
-                s.claim(found_in(&["mtb.t"])),
+                s.progress().claim(found_in(&["mtb.t"])),
                 "RIVET_STATE_CURSOR_STREAM_MISMATCH",
             );
             for part in [
@@ -3809,12 +4155,12 @@ mod tests {
             }
         }
         assert!(matches!(
-            s.accept(&found_in(&["mtb.t"])).unwrap(),
+            s.progress().accept(&found_in(&["mtb.t"])).unwrap(),
             Accepted::Rebound { .. }
         ));
-        s.claim(found_in(&["mtb.t"])).expect("accepted");
+        s.progress().claim(found_in(&["mtb.t"])).expect("accepted");
         refusal(
-            s.claim(found_in(&["mta.t"])),
+            s.progress().claim(found_in(&["mta.t"])),
             "RIVET_STATE_CURSOR_STREAM_MISMATCH",
         );
     }
@@ -3827,14 +4173,16 @@ mod tests {
             reading("", "", &population_of(rows.into(), incarnation.as_deref()))
         };
         let s = store();
-        s.update_with_column(&of(SPENT_1, "mta"), "10").unwrap();
+        s.cursors()
+            .update_with_column(&of(SPENT_1, "mta"), "10")
+            .unwrap();
         let said = refusal(
-            s.claim(of(SPENT_1, "mtb")),
+            s.progress().claim(of(SPENT_1, "mtb")),
             "RIVET_STATE_CURSOR_STREAM_MISMATCH",
         );
         assert!(said.contains("reading `its query in schema mta`"), "{said}");
         let said = refusal(
-            s.claim(of(SPENT_0, "mtb")),
+            s.progress().claim(of(SPENT_0, "mtb")),
             "RIVET_STATE_CURSOR_STREAM_MISMATCH",
         );
         assert!(
@@ -3849,15 +4197,21 @@ mod tests {
     #[test]
     fn progress_written_before_schemas_were_recorded_is_bound_by_the_first_claim() {
         let s = store();
-        s.update_with_column(&found_in(&[]), "10").unwrap();
-        s.claim(found_in(&["mta.t"])).expect("adopted once");
+        s.cursors()
+            .update_with_column(&found_in(&[]), "10")
+            .unwrap();
+        s.progress()
+            .claim(found_in(&["mta.t"]))
+            .expect("adopted once");
         let recorded = bound(&s);
         assert!(recorded[0].contains("mta"), "{recorded:?}");
         refusal(
-            s.claim(found_in(&["mtb.t"])),
+            s.progress().claim(found_in(&["mtb.t"])),
             "RIVET_STATE_CURSOR_STREAM_MISMATCH",
         );
-        s.claim(found_in(&[])).expect("a run that names none");
+        s.progress()
+            .claim(found_in(&[]))
+            .expect("a run that names none");
         assert_eq!(bound(&s), recorded);
     }
 
@@ -3866,18 +4220,23 @@ mod tests {
     fn a_table_created_again_is_refused_until_it_is_accepted() {
         let s = store();
         let first = ["mta.t#7", "ref.u#8"];
-        s.update_with_column(&found_in(&first), "10").unwrap();
+        s.cursors()
+            .update_with_column(&found_in(&first), "10")
+            .unwrap();
         for same in [
             found_in(&first),
             found_in(&["=mta.t#7", "ref.u#8"]),
             found_in(&["mta.t#7", "ref.v#9"]),
             found_in(&["mta.t", "ref.u"]),
         ] {
-            s.claim(same.clone()).expect("the same tables");
-            assert_eq!(s.accept(&same).unwrap(), Accepted::Unchanged);
+            s.progress().claim(same.clone()).expect("the same tables");
+            assert_eq!(s.progress().accept(&same).unwrap(), Accepted::Unchanged);
         }
         let again = found_in(&["=mta.t#7", "ref.u#88"]);
-        let said = refusal(s.claim(again.clone()), "RIVET_STATE_CURSOR_STREAM_MISMATCH");
+        let said = refusal(
+            s.progress().claim(again.clone()),
+            "RIVET_STATE_CURSOR_STREAM_MISMATCH",
+        );
         for part in [
             "table `ref.u` was dropped and created again",
             "cursor `10`",
@@ -3888,15 +4247,17 @@ mod tests {
         ] {
             assert!(said.contains(part), "{part}: {said}");
         }
-        let accepted = s.accept(&again).unwrap();
+        let accepted = s.progress().accept(&again).unwrap();
         assert!(
             matches!(&accepted, Accepted::Rebound { was, now, recreated: true, .. }
                 if was.contains("ref.u (number 8 ") && now.contains("ref.u (number 88 ")),
             "{accepted:?}"
         );
-        s.claim(again).expect("accepted as the table it reads now");
+        s.progress()
+            .claim(again)
+            .expect("accepted as the table it reads now");
         refusal(
-            s.claim(found_in(&first)),
+            s.progress().claim(found_in(&first)),
             "RIVET_STATE_CURSOR_STREAM_MISMATCH",
         );
     }
@@ -3905,10 +4266,14 @@ mod tests {
     #[test]
     fn numbers_are_recorded_by_the_first_claim_and_bind_an_unfinished_run() {
         let s = store();
-        s.update_with_column(&found_in(&["mta.t"]), "10").unwrap();
-        s.claim(found_in(&["mta.t#7"])).expect("adopted once");
+        s.cursors()
+            .update_with_column(&found_in(&["mta.t"]), "10")
+            .unwrap();
+        s.progress()
+            .claim(found_in(&["mta.t#7"]))
+            .expect("adopted once");
         refusal(
-            s.claim(found_in(&["mta.t#8"])),
+            s.progress().claim(found_in(&["mta.t#8"])),
             "RIVET_STATE_CURSOR_STREAM_MISMATCH",
         );
         let s = store();
@@ -3918,11 +4283,19 @@ mod tests {
             continues_high_water: false,
             ..found_in(&[&format!("mta.t#{number}")])
         };
-        s.set_resume_run_id(&keyset("7"), "run_7").unwrap();
-        s.claim(keyset("7")).expect("the same table");
-        refusal(s.claim(keyset("8")), "RIVET_STATE_CURSOR_STREAM_MISMATCH");
+        s.cursors()
+            .set_resume_run_id(&keyset("7"), "run_7")
+            .unwrap();
+        s.progress().claim(keyset("7")).expect("the same table");
+        refusal(
+            s.progress().claim(keyset("8")),
+            "RIVET_STATE_CURSOR_STREAM_MISMATCH",
+        );
         let before = bound(&s);
-        let said = refusal(s.accept(&keyset("8")), "RIVET_STATE_CURSOR_STREAM_MISMATCH");
+        let said = refusal(
+            s.progress().accept(&keyset("8")),
+            "RIVET_STATE_CURSOR_STREAM_MISMATCH",
+        );
         for part in [
             "interrupted run run_7 read part of mta.t (number 7 ",
             "`rivet state reset -c <config> --export orders` abandons that run",
@@ -3967,19 +4340,29 @@ mod tests {
             ("a ; collection created as x", "b ; collection created as x"),
         ] {
             let s = store();
-            s.update_with_column(&of(was, "t, u.v", "7"), "10").unwrap();
-            s.claim(of(was, "t, u.v", "7")).expect("the same table");
+            s.cursors()
+                .update_with_column(&of(was, "t, u.v", "7"), "10")
+                .unwrap();
+            s.progress()
+                .claim(of(was, "t, u.v", "7"))
+                .expect("the same table");
             for other in [of(now, "t, u.v", "7"), of(was, "t, u.v", "8")] {
-                refusal(s.claim(other), "RIVET_STATE_CURSOR_STREAM_MISMATCH");
+                refusal(
+                    s.progress().claim(other),
+                    "RIVET_STATE_CURSOR_STREAM_MISMATCH",
+                );
             }
         }
         let s = store();
         let unread = population_of("q".into(), Some("tables a.t, b.u"));
-        s.update_with_column(&reading("orders", "", &unread), "10")
+        s.cursors()
+            .update_with_column(&reading("orders", "", &unread), "10")
             .unwrap();
-        s.claim(of("a", "t", "7")).expect("recorded again");
+        s.progress()
+            .claim(of("a", "t", "7"))
+            .expect("recorded again");
         refusal(
-            s.claim(of("a", "t", "8")),
+            s.progress().claim(of("a", "t", "8")),
             "RIVET_STATE_CURSOR_STREAM_MISMATCH",
         );
     }
@@ -4017,8 +4400,11 @@ mod tests {
         assert!(!one_incarnation("aa", "tables []"));
         assert!(one_incarnation("aa", "aa") && !one_incarnation("aa", "bb"));
         let s = store();
-        s.update_with_column(&found_in(&["mta.t"]), "10").unwrap();
-        s.claim(found_in(&["mta.t", "ref.u"]))
+        s.cursors()
+            .update_with_column(&found_in(&["mta.t"]), "10")
+            .unwrap();
+        s.progress()
+            .claim(found_in(&["mta.t", "ref.u"]))
             .expect("a lookup added to the select list keeps the cursor");
     }
 
@@ -4045,10 +4431,10 @@ mod tests {
         ] {
             let s = store();
             let wrote = reading("orders", "", SPENT_1);
-            s.update_with_column(&wrote, "10").unwrap();
+            s.cursors().update_with_column(&wrote, "10").unwrap();
             for cycle in 1..=2 {
                 let said = refusal(
-                    s.claim(edited.clone()),
+                    s.progress().claim(edited.clone()),
                     "RIVET_STATE_CURSOR_STREAM_MISMATCH",
                 );
                 let accept = format!(
@@ -4062,9 +4448,12 @@ mod tests {
                 export_name: "customers".into(),
                 ..edited.clone()
             };
-            assert_eq!(s.accept(&other_export).unwrap(), Accepted::NoProgress);
+            assert_eq!(
+                s.progress().accept(&other_export).unwrap(),
+                Accepted::NoProgress
+            );
             refusal(
-                s.claim(edited.clone()),
+                s.progress().claim(edited.clone()),
                 "RIVET_STATE_CURSOR_STREAM_MISMATCH",
             );
 
@@ -4073,7 +4462,7 @@ mod tests {
                 was,
                 now: is,
                 recreated: false,
-            } = s.accept(&edited).unwrap()
+            } = s.progress().accept(&edited).unwrap()
             else {
                 panic!("the edit is accepted");
             };
@@ -4089,7 +4478,7 @@ mod tests {
                 "the row names what the export reads now and keeps its cursor"
             );
             for cycle in 1..=2 {
-                let claim = s.claim(edited.clone());
+                let claim = s.progress().claim(edited.clone());
                 let cursor = claim.expect("accepted").cursor().unwrap();
                 assert_eq!(
                     cursor.last_cursor_value.as_deref(),
@@ -4098,8 +4487,11 @@ mod tests {
                 );
                 assert_eq!(cursor.cursor_column.as_deref(), Some("id"));
             }
-            assert_eq!(s.accept(&edited).unwrap(), Accepted::Unchanged);
-            refusal(s.claim(wrote), "RIVET_STATE_CURSOR_STREAM_MISMATCH");
+            assert_eq!(s.progress().accept(&edited).unwrap(), Accepted::Unchanged);
+            refusal(
+                s.progress().claim(wrote),
+                "RIVET_STATE_CURSOR_STREAM_MISMATCH",
+            );
         }
     }
 
@@ -4108,27 +4500,34 @@ mod tests {
     fn an_acceptance_rebinds_only_progress_a_run_is_refused_for() {
         let s = store();
         let wrote = reading("orders", "", SPENT_1);
-        assert_eq!(s.accept(&wrote).unwrap(), Accepted::NoProgress, "no row");
-        s.update_with_column(&wrote, "10").unwrap();
+        assert_eq!(
+            s.progress().accept(&wrote).unwrap(),
+            Accepted::NoProgress,
+            "no row"
+        );
+        s.cursors().update_with_column(&wrote, "10").unwrap();
         let before = bound(&s);
-        assert_eq!(s.accept(&wrote).unwrap(), Accepted::Unchanged);
+        assert_eq!(s.progress().accept(&wrote).unwrap(), Accepted::Unchanged);
 
         let full = ProgressKey {
             continues_high_water: false,
             ..reading("orders", "", SPENT_0)
         };
         assert!(
-            s.claim(full.clone()).is_ok(),
+            s.progress().claim(full.clone()).is_ok(),
             "a full pass seeks from no cursor"
         );
-        assert_eq!(s.accept(&full).unwrap(), Accepted::NoProgress);
+        assert_eq!(s.progress().accept(&full).unwrap(), Accepted::NoProgress);
 
         let other_column = ProgressKey {
             column: Some("updated_at".into()),
             ..reading("orders", "", SPENT_0)
         };
         for cycle in 1..=2 {
-            let said = refusal(s.accept(&other_column), "RIVET_STATE_CURSOR_OWNER_MISMATCH");
+            let said = refusal(
+                s.progress().accept(&other_column),
+                "RIVET_STATE_CURSOR_OWNER_MISMATCH",
+            );
             assert!(
                 said.contains("was written for `id`"),
                 "cycle {cycle}: {said}"
@@ -4136,14 +4535,14 @@ mod tests {
         }
         assert_eq!(bound(&s), before, "nothing above changed the row");
 
-        s.execute(
+        s.db.execute(
             "UPDATE export_state SET prefix = '', stream = NULL, source_schema = NULL, population = NULL",
             &[],
         )
         .unwrap();
         let edited = reading("orders", "", SPENT_0);
         assert_eq!(
-            s.accept(&edited).unwrap(),
+            s.progress().accept(&edited).unwrap(),
             Accepted::Unchanged,
             "a row written before streams were recorded is adopted by the next run, not accepted"
         );
@@ -4159,16 +4558,18 @@ mod tests {
             continues_high_water: false,
             ..key("orders", "pg/db", "id", "orders")
         };
-        s.set_resume_run_id(&keyset(SPENT_1), "run_7").unwrap();
+        s.cursors()
+            .set_resume_run_id(&keyset(SPENT_1), "run_7")
+            .unwrap();
         refusal(
-            s.claim(keyset(SPENT_0)),
+            s.progress().claim(keyset(SPENT_0)),
             "RIVET_STATE_CURSOR_STREAM_MISMATCH",
         );
-        let Accepted::Rebound { held, .. } = s.accept(&keyset(SPENT_0)).unwrap() else {
+        let Accepted::Rebound { held, .. } = s.progress().accept(&keyset(SPENT_0)).unwrap() else {
             panic!("the edit is accepted");
         };
         assert_eq!(held, "interrupted run run_7");
-        let claim = s.claim(keyset(SPENT_0)).expect("accepted");
+        let claim = s.progress().claim(keyset(SPENT_0)).expect("accepted");
         assert_eq!(claim.resume_run_id().unwrap().as_deref(), Some("run_7"));
     }
 
@@ -4176,18 +4577,27 @@ mod tests {
     #[test]
     fn a_search_path_resolves_the_unqualified_name_it_is_compared_by() {
         let s = store();
-        s.update_with_column(&reading("orders", "sales", "from ?"), "10")
+        s.cursors()
+            .update_with_column(&reading("orders", "sales", "from ?"), "10")
             .unwrap();
-        assert!(s.claim(reading("sales.orders", "", "from ?")).is_ok());
-        assert!(s.claim(reading("sales.orders", "hr", "from ?")).is_ok());
+        assert!(
+            s.progress()
+                .claim(reading("sales.orders", "", "from ?"))
+                .is_ok()
+        );
+        assert!(
+            s.progress()
+                .claim(reading("sales.orders", "hr", "from ?"))
+                .is_ok()
+        );
         let said = refusal(
-            s.claim(reading("hr.orders", "", "from ?")),
+            s.progress().claim(reading("hr.orders", "", "from ?")),
             "RIVET_STATE_CURSOR_STREAM_MISMATCH",
         );
         assert!(said.contains("reading `sales.orders`"), "{said}");
         assert!(said.contains("reads `hr.orders`"), "{said}");
         let said = refusal(
-            s.claim(reading("orders", "", "from ?")),
+            s.progress().claim(reading("orders", "", "from ?")),
             "RIVET_STATE_CURSOR_STREAM_MISMATCH",
         );
         assert!(
@@ -4195,7 +4605,7 @@ mod tests {
             "{said}"
         );
         let said = refusal(
-            s.claim(reading("orders", "sales,hr", "from ?")),
+            s.progress().claim(reading("orders", "sales,hr", "from ?")),
             "RIVET_STATE_CURSOR_STREAM_MISMATCH",
         );
         assert!(
@@ -4206,10 +4616,11 @@ mod tests {
         assert_eq!(resolved("", "sales"), "");
 
         let s = store();
-        s.update_with_column(&reading("", "sales", "select 1"), "10")
+        s.cursors()
+            .update_with_column(&reading("", "sales", "select 1"), "10")
             .unwrap();
         let said = refusal(
-            s.claim(reading("", "", "select 1")),
+            s.progress().claim(reading("", "", "select 1")),
             "RIVET_STATE_CURSOR_STREAM_MISMATCH",
         );
         assert!(
@@ -4223,13 +4634,16 @@ mod tests {
     fn a_row_written_before_the_query_was_recorded_is_adopted_then_compared() {
         for stream in [None, Some("orders")] {
             let s = store();
-            s.execute(
+            s.db.execute(
                 "INSERT INTO export_state (export_name, prefix, last_cursor_value, cursor_column, stream) \
                  VALUES ('orders', 'pg/db', '10', 'id', ?1)",
                 &[stream.into()],
             )
             .unwrap();
-            let claim = s.claim(reading("orders", "sales", SPENT_1)).unwrap();
+            let claim = s
+                .progress()
+                .claim(reading("orders", "sales", SPENT_1))
+                .unwrap();
             assert_eq!(
                 claim.cursor().unwrap().last_cursor_value.as_deref(),
                 Some("10"),
@@ -4243,23 +4657,28 @@ mod tests {
                 [format!("orders|sales|{SPENT_1}")],
                 "{stream:?}"
             );
-            assert!(s.claim(reading("orders", "sales", SPENT_1)).is_ok());
+            assert!(
+                s.progress()
+                    .claim(reading("orders", "sales", SPENT_1))
+                    .is_ok()
+            );
             refusal(
-                s.claim(reading("orders", "sales", SPENT_0)),
+                s.progress().claim(reading("orders", "sales", SPENT_0)),
                 "RIVET_STATE_CURSOR_STREAM_MISMATCH",
             );
             refusal(
-                s.claim(reading("orders", "", SPENT_1)),
+                s.progress().claim(reading("orders", "", SPENT_1)),
                 "RIVET_STATE_CURSOR_STREAM_MISMATCH",
             );
         }
         let s = store();
-        s.update_legacy("orders", "10").unwrap();
-        s.claim(ProgressKey {
-            continues_high_water: true,
-            ..ProgressKey::chunked("orders", "pg/db")
-        })
-        .unwrap();
+        s.cursors().update_legacy("orders", "10").unwrap();
+        s.progress()
+            .claim(ProgressKey {
+                continues_high_water: true,
+                ..ProgressKey::chunked("orders", "pg/db")
+            })
+            .unwrap();
         assert_eq!(
             column(
                 &s,
@@ -4280,14 +4699,18 @@ mod tests {
         put(&s, "orders", "postgres://other:5432/d", "7", "id", "").unwrap();
         put(&s, "users", UNMASKED, "55", "id", "").unwrap();
         assert_eq!(
-            s.get("orders", MASKED)
+            s.cursors()
+                .get("orders", MASKED)
                 .unwrap()
                 .last_cursor_value
                 .as_deref(),
             Some("100")
         );
         assert_eq!(
-            s.get_resume_run_id("orders", MASKED).unwrap().as_deref(),
+            s.cursors()
+                .get_resume_run_id("orders", MASKED)
+                .unwrap()
+                .as_deref(),
             Some("r1")
         );
         assert_eq!(
@@ -4296,7 +4719,8 @@ mod tests {
             "this export's row moved; another source and another export are untouched"
         );
         assert_eq!(
-            s.get("orders", "postgres://other:5432/d")
+            s.cursors()
+                .get("orders", "postgres://other:5432/d")
                 .unwrap()
                 .last_cursor_value
                 .as_deref(),
@@ -4310,7 +4734,10 @@ mod tests {
         let s = store();
         anchor(&s, "orders", UNMASKED, "r1", "").unwrap();
         assert_eq!(
-            s.get_resume_run_id("orders", MASKED).unwrap().as_deref(),
+            s.cursors()
+                .get_resume_run_id("orders", MASKED)
+                .unwrap()
+                .as_deref(),
             Some("r1")
         );
         assert_eq!(scopes(&s), [MASKED]);
@@ -4320,7 +4747,8 @@ mod tests {
         anchor(&s, "orders", MASKED, "r2", "").unwrap();
         assert_eq!(scopes(&s), [MASKED]);
         assert_eq!(
-            s.get("orders", MASKED)
+            s.cursors()
+                .get("orders", MASKED)
                 .unwrap()
                 .last_cursor_value
                 .as_deref(),
@@ -4334,7 +4762,7 @@ mod tests {
     fn the_newest_unmasked_row_is_adopted_and_the_masked_row_outranks_it() {
         let rotated = "postgres://host=h user=u password=rotated dbname=d";
         let stage = |s: &StateStore, scope: &str, value: &str, at: &str| {
-            s.execute(
+            s.db.execute(
                 "INSERT INTO export_state (export_name, prefix, last_cursor_value, last_run_at) \
                  VALUES ('orders', ?1, ?2, ?3)",
                 &[scope.into(), value.into(), at.into()],
@@ -4345,7 +4773,8 @@ mod tests {
         stage(&s, UNMASKED, "100", "2026-09-01T00:00:00+00:00");
         stage(&s, rotated, "200", "2026-10-01T00:00:00+00:00");
         assert_eq!(
-            s.get("orders", MASKED)
+            s.cursors()
+                .get("orders", MASKED)
                 .unwrap()
                 .last_cursor_value
                 .as_deref(),
@@ -4357,7 +4786,8 @@ mod tests {
         stage(&s, MASKED, "300", "2026-08-01T00:00:00+00:00");
         stage(&s, UNMASKED, "100", "2026-09-01T00:00:00+00:00");
         assert_eq!(
-            s.get("orders", MASKED)
+            s.cursors()
+                .get("orders", MASKED)
                 .unwrap()
                 .last_cursor_value
                 .as_deref(),
@@ -4369,28 +4799,34 @@ mod tests {
     #[test]
     fn a_resume_run_id_is_listed_with_its_source_until_every_scope_is_cleared() {
         let s = store();
-        let held = |export: &str| s.sources_with_a_resume_run_id(export).unwrap();
+        let held = |export: &str| s.progress().sources_with_a_resume_run_id(export).unwrap();
         assert!(held("orders").is_empty());
         anchor(&s, "orders", "pg/out", "r1", "").unwrap();
         assert_eq!(held("orders"), [Some("pg/out".to_string())]);
         assert!(held("other").is_empty());
-        s.clear_resume_run_id_every_scope("orders").unwrap();
+        s.cursors()
+            .clear_resume_run_id_every_scope("orders")
+            .unwrap();
         assert!(held("orders").is_empty());
     }
 
     #[test]
     fn get_unknown_returns_empty_state() {
         let s = store();
-        let state = s.get("nonexistent", "").unwrap();
+        let state = s.cursors().get("nonexistent", "").unwrap();
         assert!(state.last_cursor_value.is_none());
     }
 
     #[test]
     fn update_then_get_returns_stored_cursor() {
         let s = store();
-        s.update_legacy("orders", "2024-06-01").unwrap();
+        s.cursors().update_legacy("orders", "2024-06-01").unwrap();
         assert_eq!(
-            s.get("orders", "").unwrap().last_cursor_value.as_deref(),
+            s.cursors()
+                .get("orders", "")
+                .unwrap()
+                .last_cursor_value
+                .as_deref(),
             Some("2024-06-01")
         );
     }
@@ -4398,10 +4834,14 @@ mod tests {
     #[test]
     fn update_overwrites_previous_cursor() {
         let s = store();
-        s.update_legacy("orders", "100").unwrap();
-        s.update_legacy("orders", "200").unwrap();
+        s.cursors().update_legacy("orders", "100").unwrap();
+        s.cursors().update_legacy("orders", "200").unwrap();
         assert_eq!(
-            s.get("orders", "").unwrap().last_cursor_value.as_deref(),
+            s.cursors()
+                .get("orders", "")
+                .unwrap()
+                .last_cursor_value
+                .as_deref(),
             Some("200")
         );
     }
@@ -4409,23 +4849,36 @@ mod tests {
     #[test]
     fn reset_clears_cursor_state() {
         let s = store();
-        s.update_legacy("orders", "100").unwrap();
-        s.reset("orders", "pg/db").unwrap();
-        assert!(s.get("orders", "").unwrap().last_cursor_value.is_none());
+        s.cursors().update_legacy("orders", "100").unwrap();
+        s.cursors().reset("orders", "pg/db").unwrap();
+        assert!(
+            s.cursors()
+                .get("orders", "")
+                .unwrap()
+                .last_cursor_value
+                .is_none()
+        );
     }
 
     #[test]
     fn clear_cursor_value_nulls_the_cursor_but_keeps_the_resume_run_id() {
         let s = store();
-        s.update_legacy("orders", "9000000").unwrap();
+        s.cursors().update_legacy("orders", "9000000").unwrap();
         anchor(&s, "orders", "", "run_2", "").unwrap();
-        s.clear_cursor_value("orders", "").unwrap();
+        s.cursors().clear_cursor_value("orders", "").unwrap();
         assert!(
-            s.get("orders", "").unwrap().last_cursor_value.is_none(),
+            s.cursors()
+                .get("orders", "")
+                .unwrap()
+                .last_cursor_value
+                .is_none(),
             "cursor must be nulled"
         );
         assert_eq!(
-            s.get_resume_run_id("orders", "").unwrap().as_deref(),
+            s.cursors()
+                .get_resume_run_id("orders", "")
+                .unwrap()
+                .as_deref(),
             Some("run_2"),
             "resume_run_id must survive"
         );
@@ -4435,11 +4888,13 @@ mod tests {
     #[test]
     fn list_all_leaves_out_a_cdc_capture_record() {
         let s = store();
-        s.update_with_column(&key("orders", "pg/a", "id", "orders"), "7")
+        s.cursors()
+            .update_with_column(&key("orders", "pg/a", "id", "orders"), "7")
             .unwrap();
         let cdc = ProgressKey::cdc("stream", "pg/a", &["t".to_string()]);
-        s.record_captured_tables(&cdc, "b/out").unwrap();
+        s.baselines().record_captured_tables(&cdc, "b/out").unwrap();
         let listed: Vec<String> = s
+            .cursors()
             .list_all()
             .unwrap()
             .into_iter()
@@ -4450,16 +4905,16 @@ mod tests {
 
     #[test]
     fn list_all_on_empty_store_returns_empty() {
-        assert!(store().list_all().unwrap().is_empty());
+        assert!(store().cursors().list_all().unwrap().is_empty());
     }
 
     #[test]
     fn list_all_returns_entries_sorted_by_name() {
         let s = store();
-        s.update_legacy("gamma", "3").unwrap();
-        s.update_legacy("alpha", "1").unwrap();
-        s.update_legacy("beta", "2").unwrap();
-        let all = s.list_all().unwrap();
+        s.cursors().update_legacy("gamma", "3").unwrap();
+        s.cursors().update_legacy("alpha", "1").unwrap();
+        s.cursors().update_legacy("beta", "2").unwrap();
+        let all = s.cursors().list_all().unwrap();
         assert_eq!(all[0].export_name, "alpha");
         assert_eq!(all[2].export_name, "gamma");
     }
@@ -4468,10 +4923,18 @@ mod tests {
     #[test]
     fn duplicate_cursor_values_are_stored_as_written() {
         let s = store();
-        s.update_legacy("orders", "2024-06-01T00:00:00Z").unwrap();
-        s.update_legacy("orders", "2024-06-01T00:00:00Z").unwrap();
+        s.cursors()
+            .update_legacy("orders", "2024-06-01T00:00:00Z")
+            .unwrap();
+        s.cursors()
+            .update_legacy("orders", "2024-06-01T00:00:00Z")
+            .unwrap();
         assert_eq!(
-            s.get("orders", "").unwrap().last_cursor_value.as_deref(),
+            s.cursors()
+                .get("orders", "")
+                .unwrap()
+                .last_cursor_value
+                .as_deref(),
             Some("2024-06-01T00:00:00Z")
         );
     }
@@ -4481,9 +4944,13 @@ mod tests {
     fn high_precision_timestamp_is_preserved_byte_for_byte() {
         let s = store();
         let ts = "2024-06-01T12:34:56.123456789+02:00";
-        s.update_legacy("events", ts).unwrap();
+        s.cursors().update_legacy("events", ts).unwrap();
         assert_eq!(
-            s.get("events", "").unwrap().last_cursor_value.as_deref(),
+            s.cursors()
+                .get("events", "")
+                .unwrap()
+                .last_cursor_value
+                .as_deref(),
             Some(ts)
         );
     }
@@ -4500,9 +4967,13 @@ mod tests {
             "",
         ];
         for v in values {
-            s.update_legacy("t", v).unwrap();
+            s.cursors().update_legacy("t", v).unwrap();
             assert_eq!(
-                s.get("t", "").unwrap().last_cursor_value.as_deref(),
+                s.cursors()
+                    .get("t", "")
+                    .unwrap()
+                    .last_cursor_value
+                    .as_deref(),
                 Some(v),
                 "cursor value {v:?} must round-trip exactly"
             );
@@ -4513,9 +4984,9 @@ mod tests {
     #[test]
     fn reset_clears_cursor_state_completely() {
         let s = store();
-        s.update_legacy("orders", "2024-06-01").unwrap();
-        s.reset("orders", "pg/db").unwrap();
-        let after = s.get("orders", "").unwrap();
+        s.cursors().update_legacy("orders", "2024-06-01").unwrap();
+        s.cursors().reset("orders", "pg/db").unwrap();
+        let after = s.cursors().get("orders", "").unwrap();
         assert!(after.last_cursor_value.is_none());
         assert!(
             after.last_run_at.is_none(),
@@ -4527,21 +4998,27 @@ mod tests {
     #[test]
     fn reset_clears_committed_progression() {
         let s = store();
-        s.update_legacy("orders", "100").unwrap();
-        s.record_committed_incremental("orders", "100", "run-1")
+        s.cursors().update_legacy("orders", "100").unwrap();
+        s.progression()
+            .record_committed_incremental("orders", "100", "run-1")
             .unwrap();
-        s.record_committed_incremental("users", "9", "run-u")
+        s.progression()
+            .record_committed_incremental("users", "9", "run-u")
             .unwrap();
 
-        s.reset("orders", "pg/db").unwrap();
+        s.cursors().reset("orders", "pg/db").unwrap();
 
-        let p = s.get_progression("orders").unwrap();
+        let p = s.progression().get_progression("orders").unwrap();
         assert!(
             p.committed.is_none() && p.verified.is_none(),
             "reset must clear the export's committed/verified boundary"
         );
         assert!(
-            s.get_progression("users").unwrap().committed.is_some(),
+            s.progression()
+                .get_progression("users")
+                .unwrap()
+                .committed
+                .is_some(),
             "reset must not touch another export's progression"
         );
     }
@@ -4557,7 +5034,7 @@ mod tests {
         max: &str,
         descriptor: Option<&str>,
     ) {
-        s.execute(
+        s.db.execute(
             "INSERT INTO export_metrics \
              (export_name, run_at, duration_ms, total_rows, status, mode, chunk_key, cursor_max, \
               key_descriptor_json) \
@@ -4576,7 +5053,7 @@ mod tests {
     fn get_owned_accepts_the_identity_that_wrote_the_cursor() {
         let s = store();
         put(&s, "orders", "", "100", "id", "").unwrap();
-        let c = s.get_owned("orders", "", "id").unwrap();
+        let c = s.cursors().get_owned("orders", "", "id").unwrap();
         assert_eq!(c.last_cursor_value.as_deref(), Some("100"));
         assert_eq!(c.cursor_column.as_deref(), Some("id"));
     }
@@ -4586,6 +5063,7 @@ mod tests {
         let s = store();
         put(&s, "orders", "", "3711169", "idvisit", "").unwrap();
         let e = s
+            .cursors()
             .get_owned("orders", "", "visit_last_action_time")
             .unwrap_err();
         assert_eq!(
@@ -4615,9 +5093,13 @@ mod tests {
     fn update_keeps_the_recorded_column() {
         let s = store();
         put(&s, "orders", "", "1", "id", "").unwrap();
-        s.update_legacy("orders", "2").unwrap();
+        s.cursors().update_legacy("orders", "2").unwrap();
         assert_eq!(
-            s.get("orders", "").unwrap().cursor_column.as_deref(),
+            s.cursors()
+                .get("orders", "")
+                .unwrap()
+                .cursor_column
+                .as_deref(),
             Some("id")
         );
     }
@@ -4626,23 +5108,27 @@ mod tests {
     fn get_owned_without_a_cursor_value_never_refuses() {
         let s = store();
         anchor(&s, "orders", "", "r1", "").unwrap();
-        assert!(s.get_owned("orders", "", "anything").is_ok());
+        assert!(s.cursors().get_owned("orders", "", "anything").is_ok());
     }
 
     #[test]
     fn legacy_row_is_owned_by_the_keyset_run_that_wrote_it() {
         let s = store();
-        s.update_legacy("orders", "3711169").unwrap();
+        s.cursors().update_legacy("orders", "3711169").unwrap();
         metric(&s, "keyset", Some("idvisit"), "3711169");
-        assert!(s.get_owned("orders", "", "idvisit").is_ok());
-        assert!(s.get_owned("orders", "", "visit_last_action_time").is_err());
+        assert!(s.cursors().get_owned("orders", "", "idvisit").is_ok());
+        assert!(
+            s.cursors()
+                .get_owned("orders", "", "visit_last_action_time")
+                .is_err()
+        );
     }
 
     /// A 0.25.0 incremental run left no `cursor_column`.
     #[test]
     fn legacy_row_is_owned_by_the_incremental_run_that_wrote_it() {
         let s = store();
-        s.update_legacy("orders", "3711169").unwrap();
+        s.cursors().update_legacy("orders", "3711169").unwrap();
         metric_with_descriptor(
             &s,
             "incremental",
@@ -4650,23 +5136,26 @@ mod tests {
             "3711169",
             Some(r#"{"strategy":"incremental","key":"idvisit","db_type":"int(10) unsigned"}"#),
         );
-        assert!(s.get_owned("orders", "", "idvisit").is_ok());
+        assert!(s.cursors().get_owned("orders", "", "idvisit").is_ok());
         let err = s
+            .cursors()
             .get_owned("orders", "", "visit_last_action_time")
             .unwrap_err()
             .to_string();
         assert!(err.contains("written for `idvisit`"), "{err}");
         assert!(err.contains("state reset"), "{err}");
         assert!(
-            s.get_owned("orders", "", "coalesce(idvisit,updated_at)")
+            s.cursors()
+                .get_owned("orders", "", "coalesce(idvisit,updated_at)")
                 .is_ok()
         );
         assert!(
-            s.get_owned("orders", "", "coalesce(updated_at,idvisit)")
+            s.cursors()
+                .get_owned("orders", "", "coalesce(updated_at,idvisit)")
                 .is_err()
         );
         let t = store();
-        t.update_legacy("orders", "500").unwrap();
+        t.cursors().update_legacy("orders", "500").unwrap();
         metric_with_descriptor(
             &t,
             "incremental",
@@ -4674,7 +5163,7 @@ mod tests {
             "499",
             Some(r#"{"strategy":"incremental","key":"id"}"#),
         );
-        assert!(t.get_owned("orders", "", "other").is_ok());
+        assert!(t.cursors().get_owned("orders", "", "other").is_ok());
     }
 
     #[test]
@@ -4698,14 +5187,16 @@ mod tests {
     #[test]
     fn legacy_row_without_a_matching_keyset_run_is_not_refused() {
         let s = store();
-        s.update_legacy("orders", "2026-09-11 10:00:00").unwrap();
+        s.cursors()
+            .update_legacy("orders", "2026-09-11 10:00:00")
+            .unwrap();
         metric(&s, "keyset", Some("idvisit"), "3711169");
-        assert!(s.get_owned("orders", "", "updated_at").is_ok());
+        assert!(s.cursors().get_owned("orders", "", "updated_at").is_ok());
 
         let t = store();
-        t.update_legacy("orders", "500").unwrap();
+        t.cursors().update_legacy("orders", "500").unwrap();
         metric(&t, "incremental", None, "500");
-        assert!(t.get_owned("orders", "", "anything").is_ok());
+        assert!(t.cursors().get_owned("orders", "", "anything").is_ok());
     }
 
     const DESTINATION: &str = "RIVET_STATE_CURSOR_DESTINATION_MISMATCH";
@@ -4726,14 +5217,16 @@ mod tests {
     fn a_cursor_stored_under_the_relative_local_spelling_continues_under_its_anchored_form() {
         let s = store();
         let legacy = landing("file://./out/orders/", "parquet");
-        s.update_with_column(&legacy, "40").unwrap();
+        s.cursors().update_with_column(&legacy, "40").unwrap();
         assert!(
-            s.claim(landing("file:///etc/rivet/out/orders", "parquet"))
+            s.progress()
+                .claim(landing("file:///etc/rivet/out/orders", "parquet"))
                 .is_ok(),
             "the anchored spelling of the same directory continues"
         );
         refusal(
-            s.claim(landing("file:///etc/rivet/out/items", "parquet")),
+            s.progress()
+                .claim(landing("file:///etc/rivet/out/items", "parquet")),
             DESTINATION,
         );
     }
@@ -4742,7 +5235,7 @@ mod tests {
     fn a_cursor_is_refused_for_another_destination_or_format_until_restored_or_reset() {
         let s = store();
         let home = landing("s3://b/orders/", "parquet");
-        s.update_with_column(&home, "40").unwrap();
+        s.cursors().update_with_column(&home, "40").unwrap();
         let edits = [
             (
                 landing("s3://b/moved/", "parquet"),
@@ -4752,7 +5245,7 @@ mod tests {
         ];
         for (edited, now) in &edits {
             for cycle in 1..=2 {
-                let said = refusal(s.claim(edited.clone()), DESTINATION);
+                let said = refusal(s.progress().claim(edited.clone()), DESTINATION);
                 for want in [
                     "its stored progress (cursor `40`) was written delivering to `s3://b/orders/ as parquet`",
                     &format!("now delivers to `{now}`"),
@@ -4767,14 +5260,17 @@ mod tests {
                 }
             }
         }
-        assert!(s.claim(home.clone()).is_ok(), "restored");
+        assert!(s.progress().claim(home.clone()).is_ok(), "restored");
         let full = ProgressKey {
             continues_high_water: false,
             ..edits[0].0.clone()
         };
-        assert!(s.claim(full).is_ok(), "a run that seeks from no cursor");
-        s.reset("orders", "pg/db").unwrap();
-        let claim = s.claim(edits[0].0.clone()).expect("reset");
+        assert!(
+            s.progress().claim(full).is_ok(),
+            "a run that seeks from no cursor"
+        );
+        s.cursors().reset("orders", "pg/db").unwrap();
+        let claim = s.progress().claim(edits[0].0.clone()).expect("reset");
         assert_eq!(claim.cursor().unwrap().last_cursor_value, None);
     }
 
@@ -4788,12 +5284,19 @@ mod tests {
             ["NULL"],
             "a key that names no landing stores none"
         );
-        assert!(s.claim(key("orders", "pg/db", "id", "orders")).is_ok());
+        assert!(
+            s.progress()
+                .claim(key("orders", "pg/db", "id", "orders"))
+                .is_ok()
+        );
         assert_eq!(stored(), ["NULL"], "and adopts none");
         let home = landing("file:///out", "parquet");
-        assert!(s.claim(home.clone()).is_ok(), "adopted");
+        assert!(s.progress().claim(home.clone()).is_ok(), "adopted");
         assert_eq!(stored(), [home.landing.to_stored()]);
-        refusal(s.claim(landing("file:///moved", "parquet")), DESTINATION);
+        refusal(
+            s.progress().claim(landing("file:///moved", "parquet")),
+            DESTINATION,
+        );
         assert_eq!(
             stored(),
             [home.landing.to_stored()],
@@ -4802,7 +5305,7 @@ mod tests {
         s.exec_for_test("UPDATE export_state SET destination = 'b/out'");
         let moved = landing("file:///moved", "csv");
         assert!(
-            s.claim(moved.clone()).is_ok(),
+            s.progress().claim(moved.clone()).is_ok(),
             "a CDC capture record is no landing"
         );
         assert_eq!(stored(), [moved.landing.to_stored()]);
@@ -4812,21 +5315,26 @@ mod tests {
     fn a_cursor_write_records_its_landing_and_a_cleared_cursor_holds_none() {
         let s = store();
         let home = landing("file:///out", "parquet");
-        s.update_with_column(&home, "40").unwrap();
+        s.cursors().update_with_column(&home, "40").unwrap();
         let stored = || column(&s, "SELECT destination FROM export_state");
         assert_eq!(
             stored(),
             [r#"{"destination":"file:///out","format":"parquet"}"#]
         );
-        s.update_with_column(&landing("file:///moved", "csv"), "41")
+        s.cursors()
+            .update_with_column(&landing("file:///moved", "csv"), "41")
             .unwrap();
         assert_eq!(
             stored(),
             [r#"{"destination":"file:///moved","format":"csv"}"#]
         );
-        s.clear_cursor_value("orders", "pg/db").unwrap();
+        s.cursors().clear_cursor_value("orders", "pg/db").unwrap();
         assert_eq!(stored(), ["NULL"]);
-        assert_eq!(s.list_all().unwrap().len(), 1, "the row is still listed");
+        assert_eq!(
+            s.cursors().list_all().unwrap().len(),
+            1,
+            "the row is still listed"
+        );
     }
 
     #[test]
@@ -4855,19 +5363,20 @@ mod tests {
 
     /// Log `file_name` as a part of `run_id` written as `format`.
     fn part(s: &StateStore, run_id: &str, file_name: &str, format: &str) {
-        s.record_file(crate::state::FilePart {
-            run_id,
-            export_name: "orders",
-            file_name,
-            rows: 5,
-            bytes: 50,
-            format,
-            compression: None,
-            cursor_high: None,
-            content_fingerprint: "",
-            content_md5: "",
-        })
-        .unwrap();
+        s.parts()
+            .record_file(crate::state::FilePart {
+                run_id,
+                export_name: "orders",
+                file_name,
+                rows: 5,
+                bytes: 50,
+                format,
+                compression: None,
+                cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
+            })
+            .unwrap();
     }
 
     #[test]
@@ -4878,16 +5387,17 @@ mod tests {
             ..landing("file:///out", format)
         };
         let s = store();
-        s.open_chunk_run(&writes("chunked", "parquet"), "run_c", "h", 3, &[(1, 5)])
+        s.chunk_runs()
+            .open_chunk_run(&writes("chunked", "parquet"), "run_c", "h", 3, &[(1, 5)])
             .unwrap();
         assert!(
-            s.claim(writes("chunked", "csv")).is_ok(),
+            s.progress().claim(writes("chunked", "csv")).is_ok(),
             "a run that wrote no part mixes none"
         );
         part(&s, "run_c", "orders_chunk0.parquet", "parquet");
         part(&s, "run_other", "orders_chunk0.csv", "csv");
         for cycle in 1..=2 {
-            let said = refusal(s.claim(writes("chunked", "csv")), OWNER);
+            let said = refusal(s.progress().claim(writes("chunked", "csv")), OWNER);
             for want in [
                 "run run_c of mode `chunked` is unfinished and wrote its parts as `parquet`",
                 "this export now writes `csv`",
@@ -4898,21 +5408,32 @@ mod tests {
                 assert!(said.contains(want), "cycle {cycle}: {want} in {said}");
             }
         }
-        assert!(s.claim(writes("chunked", "parquet")).is_ok(), "restored");
         assert!(
-            s.claim(ProgressKey::chunked("orders", "pg/db")).is_ok(),
+            s.progress().claim(writes("chunked", "parquet")).is_ok(),
+            "restored"
+        );
+        assert!(
+            s.progress()
+                .claim(ProgressKey::chunked("orders", "pg/db"))
+                .is_ok(),
             "a key that names no format"
         );
-        s.reset("orders", "pg/db").unwrap();
-        refusal(s.claim(writes("chunked", "csv")), OWNER);
-        s.reset_chunk_checkpoint("orders", "pg/db").unwrap();
-        assert!(s.claim(writes("chunked", "csv")).is_ok(), "abandoned");
+        s.cursors().reset("orders", "pg/db").unwrap();
+        refusal(s.progress().claim(writes("chunked", "csv")), OWNER);
+        s.chunk_runs()
+            .reset_chunk_checkpoint("orders", "pg/db")
+            .unwrap();
+        assert!(
+            s.progress().claim(writes("chunked", "csv")).is_ok(),
+            "abandoned"
+        );
 
         let k = store();
-        k.set_resume_run_id(&writes("keyset", "parquet"), "run_k")
+        k.cursors()
+            .set_resume_run_id(&writes("keyset", "parquet"), "run_k")
             .unwrap();
         part(&k, "run_k", "orders_pk_w0_0.parquet", "parquet");
-        let said = refusal(k.claim(writes("keyset", "csv")), OWNER);
+        let said = refusal(k.progress().claim(writes("keyset", "csv")), OWNER);
         assert!(
             said.contains("`rivet state reset -c <config> --export orders` abandons it"),
             "{said}"
@@ -4955,16 +5476,18 @@ mod tests {
                 Some("predates query tracking"),
             ),
         ] {
-            s.update_with_column(&tracked(export), "10").unwrap();
+            s.cursors()
+                .update_with_column(&tracked(export), "10")
+                .unwrap();
             if let Some(column) = untracked {
-                s.execute(
+                s.db.execute(
                     &format!("UPDATE export_state SET {column} = NULL WHERE export_name = ?1"),
                     &[export.into()],
                 )
                 .unwrap();
             }
             for claim in 1..=2 {
-                s.claim(tracked(export)).unwrap();
+                s.progress().claim(tracked(export)).unwrap();
                 let lines = predates(export);
                 match said {
                     None => assert!(lines.is_empty(), "{export} claim {claim}: {lines:?}"),

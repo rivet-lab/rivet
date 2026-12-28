@@ -1540,6 +1540,7 @@ fn lock_wait_times_out(live_rig: impl Fn() -> (String, Rig, Box<dyn std::any::An
         }
         .expect("the rig's state");
         let _lease = state
+            .leases()
             .try_load_lease(&key)
             .expect("take the lease")
             .expect("the cell holds the export's run lease");

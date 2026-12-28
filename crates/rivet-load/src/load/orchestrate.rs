@@ -337,8 +337,8 @@ fn base_was_never_built(
         return Ok(false);
     }
     let target = loader.fqtn(&plan.table);
-    Ok(state.loaded_baseline_legs(&target)? == (1, 0)
-        && !state.has_merged_rows(&target)?
+    Ok(state.loads().loaded_baseline_legs(&target)? == (1, 0)
+        && !state.loads().has_merged_rows(&target)?
         && loader.object_kind(&plan.table)? == load::ObjectKind::Absent
         && !buffered_rows_are_gone(plan, state, loader)?)
 }
@@ -349,7 +349,9 @@ fn buffered_rows_are_gone(
     state: &StateStore,
     loader: &dyn load::TargetLoader,
 ) -> Result<bool> {
-    let delivered = state.delivered_runs(&plan.table, &plan.gcs_prefix)?;
+    let delivered = state
+        .loads()
+        .delivered_runs(&plan.table, &plan.gcs_prefix)?;
     Ok(delivered.iter().any(|r| r.carried_rows)
         && loader.object_kind(&format!("{}__changes", plan.table))? == load::ObjectKind::Absent)
 }
@@ -611,7 +613,7 @@ pub fn take_table_lease<'a>(
 ) -> Result<Option<crate::state::LoadLease<'a>>> {
     let what = || format!("the table lease of `{target_fqtn}`");
     match state
-        .map(|s| s.take_lease_waiting(target_fqtn, &what))
+        .map(|s| s.leases().take_lease_waiting(target_fqtn, &what))
         .transpose()?
     {
         Some(None) => crate::rivet_bail!(
@@ -824,7 +826,7 @@ fn refuse_another_source(
         && let Some((_, m)) = new.first()
     {
         let mine = crate::manifest::identity_source(m);
-        let prior = s.loaded_source_idents(target_fqtn).map_err(|e| {
+        let prior = s.loads().loaded_source_idents(target_fqtn).map_err(|e| {
             e.context(format!(
                 "load: the ledger could not say which source last loaded `{target_fqtn}`, so this \
                  load cannot rule out replacing another source's rows — nothing was written; fix \
@@ -849,7 +851,7 @@ fn already_loaded(
     target_fqtn: &str,
 ) -> Result<std::collections::HashSet<String>> {
     Ok(match state {
-        Some(s) => match s.loaded_source_run_ids(target_fqtn) {
+        Some(s) => match s.loads().loaded_source_run_ids(target_fqtn) {
             Ok(set) => set,
             Err(e) if load::reconcile::ledger_read_failure_is_fatal(plan.mode) => {
                 return Err(crate::error::coded_over(
@@ -1171,7 +1173,7 @@ impl LoadCtx<'_> {
             status: status.to_string(),
             finished_at: chrono::Utc::now().to_rfc3339(),
         };
-        s.store_load(&rec)?;
+        s.loads().store_load(&rec)?;
         Ok(left_out)
     }
     /// Nothing new to load — the ledger already covers every run.
@@ -2295,7 +2297,10 @@ fn load_one_incremental(
         view_order: None,
     };
     let fqtn = job.loader.fqtn(&plan.table);
-    let loads = match state.map(|s| s.recent_loads(Some(&fqtn), 50)).transpose() {
+    let loads = match state
+        .map(|s| s.loads().recent_loads(Some(&fqtn), 50))
+        .transpose()
+    {
         Ok(rows) => rows.unwrap_or_default(),
         Err(e) => {
             log::warn!(

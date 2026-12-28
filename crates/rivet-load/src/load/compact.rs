@@ -285,7 +285,7 @@ fn record_compaction(
         },
         finished_at: chrono::Utc::now().to_rfc3339(),
     };
-    if let Err(e) = s.store_load(&rec) {
+    if let Err(e) = s.loads().store_load(&rec) {
         eprintln!("  warning: compact ledger write failed for `{target_fqtn}`: {e:#}");
     }
 }

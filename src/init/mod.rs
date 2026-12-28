@@ -1160,7 +1160,7 @@ fn record_strategy_snapshots(config_path: &str, snapshots: &[crate::state::Strat
         }
     };
     for s in snapshots {
-        if let Err(e) = store.record_strategy_snapshot(s) {
+        if let Err(e) = store.chunk_runs().record_strategy_snapshot(s) {
             log::debug!(
                 "init: strategy snapshot for '{}' not written (informational): {e:#}",
                 s.export_name
@@ -1210,7 +1210,11 @@ fn record_primary_keys(
             .primary_key(crate::sql::TableName::written(&relation))
         {
             Ok(Some(pk)) => {
-                if let Err(e) = store.record_primary_key(&s.export_name, None, &source_key, &pk) {
+                if let Err(e) =
+                    store
+                        .load_specs()
+                        .record_primary_key(&s.export_name, None, &source_key, &pk)
+                {
                     log::debug!(
                         "init: primary key for '{}' not written: {e:#}",
                         s.export_name

@@ -311,7 +311,10 @@ pub(super) fn warn_throughput_regressions(
 ) {
     let mut pairs = Vec::new();
     for e in entries.iter().filter(|e| e.status == "success") {
-        let Ok(Some(prev)) = state.last_success_beside(&e.export_name, &e.run_id) else {
+        let Ok(Some(prev)) = state
+            .metrics()
+            .last_success_beside(&e.export_name, &e.run_id)
+        else {
             continue;
         };
         pairs.push(throughput_pair(e, &prev));
@@ -457,7 +460,7 @@ fn truncate(s: &str, max_chars: usize) -> String {
 
 /// Persist to state DB and optionally write JSON.
 pub(super) fn persist(state: &StateStore, agg: &RunAggregate, summary_output: Option<&Path>) {
-    if let Err(e) = state.record_run_aggregate(agg) {
+    if let Err(e) = state.metrics().record_run_aggregate(agg) {
         log::warn!(
             "aggregate: failed to record run_aggregate (observational, ignored): {:#}",
             e
@@ -559,7 +562,7 @@ pub(super) fn collect_child_entries(
                     .get_metrics(None, 1000)
                     .map(|rows| rows.into_iter().find(|m| m.export_name == export.name))
             ),
-            own.map(|(run_id, _)| state.get_metric_by_run_id(run_id))
+            own.map(|(run_id, _)| state.metrics().get_metric_by_run_id(run_id))
         ) {
             Some(Ok(row)) => {
                 if let Some(m) = row
@@ -658,6 +661,7 @@ mod tests {
 
         for i in 0..3 {
             state
+                .parts()
                 .record_file(crate::state::FilePart {
                     run_id: "r_crashed",
                     export_name: "orders",
@@ -673,6 +677,7 @@ mod tests {
                 .unwrap();
         }
         state
+            .parts()
             .record_durable_part(crate::state::DurablePart {
                 run_id: "r_crashed",
                 export_name: "orders",
@@ -689,6 +694,7 @@ mod tests {
             .unwrap();
 
         let latest = state
+            .metrics()
             .get_metrics(Some(crate::state::RunScope::new("orders", "pg://a/db")), 1)
             .unwrap();
         assert_eq!(latest.len(), 1, "the projection must have written a row");
@@ -722,6 +728,7 @@ mod tests {
     /// One finished `export_metrics` row, as a run of `name` writes it.
     fn finished_metric(state: &crate::state::StateStore, name: &str, rows: i64, files: i64) {
         state
+            .metrics()
             .record_metric_full(&crate::state::MetricRow {
                 export_name: name.into(),
                 run_id: format!("{name}_run"),
@@ -899,8 +906,14 @@ mod tests {
             mode: Some("cdc".into()),
             ..Default::default()
         };
-        state.record_metric_full(&row("mine", "failed")).unwrap();
-        state.record_metric_full(&row("theirs", "success")).unwrap();
+        state
+            .metrics()
+            .record_metric_full(&row("mine", "failed"))
+            .unwrap();
+        state
+            .metrics()
+            .record_metric_full(&row("theirs", "success"))
+            .unwrap();
         let export = cdc_export("cdc: { initial: snapshot }\n");
         let mut ev = finished("pg_cdc", 0);
         if let ipc::ChildEvent::Finished { run_id, .. } = &mut ev {
@@ -1521,7 +1534,7 @@ mod tests {
 
         persist(&s, &agg, Some(&out));
 
-        let rows = s.get_recent_run_aggregates(1).unwrap();
+        let rows = s.metrics().get_recent_run_aggregates(1).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].run_aggregate_id, agg.run_aggregate_id);
         assert_eq!(rows[0].total_rows, 10);

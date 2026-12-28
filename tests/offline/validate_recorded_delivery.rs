@@ -23,9 +23,11 @@ fn write_cfg(dir: &Path, prefix: &Path) -> PathBuf {
 fn record_run(cfg: &Path, export: &str, run_id: &str, prefix: &str, status: &str) {
     let state = StateStore::open(cfg.to_str().unwrap()).unwrap();
     state
+        .runs()
         .begin_run(run_id, export, prefix, "2026-11-01T00:00:00Z")
         .unwrap();
     state
+        .runs()
         .finish_run(run_id, status, "2026-11-01T00:01:00Z")
         .unwrap();
 }

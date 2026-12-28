@@ -13,6 +13,7 @@ pub(super) fn renamed_from(
     key: &ProgressKey,
 ) -> Result<Option<(String, String)>> {
     Ok(state
+        .progress()
         .progress_under_other_names(key)?
         .into_iter()
         .find(|(name, _)| cli::owner_of(config, name).is_none()))
@@ -99,7 +100,7 @@ pub(super) fn accept_renamed(
         return Err(renamed_error(config, key, (&from, &cursor)));
     }
     let _from = chunked::claim_export_progress(state, &from, &key.source, "move its progress")?;
-    state.accept_renamed(key, &from)?;
+    state.progress().accept_renamed(key, &from)?;
     Ok(Some(format!(
         "stored progress (cursor `{cursor}`) held by the name `{from}` is moved to `{export}` by \
          `rivet state accept`"
@@ -164,8 +165,11 @@ mod tests {
     /// A state in which `name` holds cursor 100.
     fn held_by(name: &str) -> StateStore {
         let state = StateStore::open_in_memory().unwrap();
-        state.update_with_column(&key(name), "100").unwrap();
-        state.claim(key(name)).unwrap();
+        state
+            .cursors()
+            .update_with_column(&key(name), "100")
+            .unwrap();
+        state.progress().claim(key(name)).unwrap();
         state
     }
 

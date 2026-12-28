@@ -138,10 +138,12 @@ exports:
         shape: Default::default(),
     };
     store
+        .cursors()
         .update_with_column(&incremental, "2026-12-01 00:00:00")
         .unwrap();
     let chunked = ProgressKey::chunked("events", &source);
     store
+        .chunk_runs()
         .open_chunk_run(&chunked, "run-2", "plan-h", 3, &[(0, 99), (100, 199)])
         .unwrap();
     let cdc = ProgressKey::cdc(
@@ -149,8 +151,9 @@ exports:
         &source,
         &["public.b".to_string(), "public.a".to_string()],
     );
-    store.set_resume_run_id(&cdc, "run-3").unwrap();
+    store.cursors().set_resume_run_id(&cdc, "run-3").unwrap();
     let lease = store
+        .leases()
         .try_load_lease("orders@s3://b/runs/{date}:x+y/")
         .unwrap()
         .unwrap();

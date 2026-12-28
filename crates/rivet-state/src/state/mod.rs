@@ -36,25 +36,40 @@ mod schema;
 mod shape;
 mod write_turn;
 
+pub use cdc_snapshot_store::BaselineLog;
+pub use checkpoint::ChunkRuns;
+pub use checkpoint::ChunkTasks;
 #[allow(unused_imports)]
 pub use checkpoint::{ChunkTaskInfo, StrategySnapshot};
+pub use cursor::Cursors;
+pub use cursor::Progress;
+pub use file_log::PartLog;
 #[allow(unused_imports)]
 pub use file_log::{DurablePart, FilePart, FileRecord};
+pub use journal_store::Journals;
+pub use keyset_range::KeysetRanges;
 #[allow(unused_imports)]
 pub use keyset_range::{KeysetRangePart, KeysetRangeRow};
+pub use load_journal_store::Loads;
 pub use load_journal_store::{DeliveredRun, LoadRecord, LoadStatus};
+pub use load_lease::Leases;
+pub use load_spec_store::LoadSpecs;
 #[allow(unused_imports)]
 pub use load_spec_store::{LoadSpec, LoadSpecColumn};
 #[allow(unused_imports)]
 pub use metrics::ExportMetric;
 pub use metrics::MetricRow;
+pub use metrics::Metrics;
+pub use progression::Progression;
 #[allow(unused_imports)]
 pub use progression::{Boundary, ExportProgression};
 #[allow(unused_imports)]
 pub use run_aggregate::{RunAggregate, RunAggregateEntry};
 pub use run_shape::{RunShape, source_table_field};
+pub use run_status_store::Runs;
 pub use run_status_store::{FinishOutcome, RunScope};
 pub use run_status_store::{OnLeaseLoss, RecordedRun};
+pub use schema::Schemas;
 #[allow(unused_imports)]
 pub use schema::{
     CatalogMark, PendingBaselines, SchemaChange, SchemaColumn, arrow_schema_to_columns,
@@ -352,12 +367,22 @@ fn postgres_state_url(url: &str) -> Result<Option<&str>> {
     )
 }
 
+/// [`StateStore::names_a_server`] over the variable's value: anything set and not a SQLite file.
+fn names_a_server_in(url: Option<&str>) -> bool {
+    url.is_some_and(|u| !u.is_empty() && !u.starts_with("sqlite:"))
+}
+
 /// Entry point for all persistent state: a SQLite file beside the config, or PostgreSQL when `RIVET_STATE_URL` is set.
 pub struct StateStore {
+    pub(super) db: Db,
+}
+
+/// The connection to the state, and the SQL that runs on either backend.
+pub(super) struct Db {
     pub(super) conn: StateConn,
     /// Serialisable reference for reconnection (parallel chunk workers).
     pub(super) state_ref: StateRef,
-    /// Whether a [`StateStore::transaction`] is open on `conn`.
+    /// Whether a [`Db::transaction`] is open on `conn`.
     pub(super) in_tx: std::cell::Cell<bool>,
 }
 
@@ -411,12 +436,7 @@ impl StateStore {
 
     /// Whether `RIVET_STATE_URL` names a state server, so the state does not live beside the config.
     pub fn names_a_server() -> bool {
-        Self::names_a_server_in(state_url_var().as_ref().map(crate::secret::Secret::expose))
-    }
-
-    /// [`StateStore::names_a_server`] over the variable's value: anything set and not a SQLite file.
-    pub(crate) fn names_a_server_in(url: Option<&str>) -> bool {
-        url.is_some_and(|u| !u.is_empty() && !u.starts_with("sqlite:"))
+        names_a_server_in(state_url_var().as_ref().map(crate::secret::Secret::expose))
     }
 
     /// Which state `config_path` uses and that it answers, without creating or migrating it.
@@ -485,9 +505,11 @@ impl StateStore {
                 let conn = open_connection(db_path)?;
                 migrate(&conn)?;
                 Ok(Self {
-                    conn: StateConn::Sqlite(conn),
-                    state_ref: StateRef::Sqlite(db_path.clone()),
-                    in_tx: Default::default(),
+                    db: Db {
+                        conn: StateConn::Sqlite(conn),
+                        state_ref: StateRef::Sqlite(db_path.clone()),
+                        in_tx: Default::default(),
+                    },
                 })
             }
             StateRef::Postgres(url) => Self::open_postgres(url.expose()),
@@ -511,9 +533,11 @@ impl StateStore {
         let conn = open_connection(&db_path)?;
         migrate(&conn)?;
         Ok(Self {
-            conn: StateConn::Sqlite(conn),
-            state_ref: StateRef::Sqlite(db_path),
-            in_tx: Default::default(),
+            db: Db {
+                conn: StateConn::Sqlite(conn),
+                state_ref: StateRef::Sqlite(db_path),
+                in_tx: Default::default(),
+            },
         })
     }
 
@@ -530,9 +554,11 @@ impl StateStore {
         let mut client = connect_pg(url)?;
         migrate_pg(&mut client)?;
         Ok(Self {
-            conn: StateConn::Postgres(Box::new(std::cell::RefCell::new(client))),
-            state_ref: StateRef::Postgres(url.into()),
-            in_tx: Default::default(),
+            db: Db {
+                conn: StateConn::Postgres(Box::new(std::cell::RefCell::new(client))),
+                state_ref: StateRef::Postgres(url.into()),
+                in_tx: Default::default(),
+            },
         })
     }
 
@@ -545,7 +571,7 @@ impl StateStore {
 
     /// Serialisable connection reference for parallel chunk workers.
     pub fn state_ref(&self) -> &StateRef {
-        &self.state_ref
+        &self.db.state_ref
     }
 
     /// In-memory SQLite store for unit tests.
@@ -553,15 +579,92 @@ impl StateStore {
         let conn = Connection::open_in_memory().or_code(&codes::STATE_BACKEND_FAILED)?;
         migrate(&conn)?;
         Ok(Self {
-            conn: StateConn::Sqlite(conn),
-            state_ref: StateRef::Sqlite(std::path::PathBuf::from(":memory:")),
-            in_tx: Default::default(),
+            db: Db {
+                conn: StateConn::Sqlite(conn),
+                state_ref: StateRef::Sqlite(std::path::PathBuf::from(":memory:")),
+                in_tx: Default::default(),
+            },
         })
+    }
+
+    /// What the store knows of the baselines of a change stream.
+    pub fn baselines(&self) -> BaselineLog<'_> {
+        BaselineLog { store: self }
+    }
+
+    /// The runs of chunked exports.
+    pub fn chunk_runs(&self) -> ChunkRuns<'_> {
+        ChunkRuns { store: self }
+    }
+
+    /// The chunks of a chunked run.
+    pub fn chunk_tasks(&self) -> ChunkTasks<'_> {
+        ChunkTasks { store: self }
+    }
+
+    /// The stored cursors.
+    pub fn cursors(&self) -> Cursors<'_> {
+        Cursors { store: self }
+    }
+
+    /// Whose stored progress a run may go on from.
+    pub fn progress(&self) -> Progress<'_> {
+        Progress { store: self }
+    }
+
+    /// The files the runs wrote.
+    pub fn parts(&self) -> PartLog<'_> {
+        PartLog { store: self }
+    }
+
+    /// The journals of the runs.
+    pub fn journals(&self) -> Journals<'_> {
+        Journals { store: self }
+    }
+
+    /// The key ranges of a parallel keyset run.
+    pub fn keyset_ranges(&self) -> KeysetRanges<'_> {
+        KeysetRanges { store: self }
+    }
+
+    /// The loads into a warehouse.
+    pub fn loads(&self) -> Loads<'_> {
+        Loads { store: self }
+    }
+
+    /// The leases two loads of one table wait on.
+    pub fn leases(&self) -> Leases<'_> {
+        Leases { store: self }
+    }
+
+    /// What a run recorded for its load.
+    pub fn load_specs(&self) -> LoadSpecs<'_> {
+        LoadSpecs { store: self }
+    }
+
+    /// What the runs measured.
+    pub fn metrics(&self) -> Metrics<'_> {
+        Metrics { store: self }
+    }
+
+    /// How far each export has committed and verified.
+    pub fn progression(&self) -> Progression<'_> {
+        Progression { store: self }
+    }
+
+    /// The schema and the value shape an export had last.
+    pub fn schemas(&self) -> Schemas<'_> {
+        Schemas { store: self }
+    }
+
+    /// The status of the runs.
+    pub fn runs(&self) -> Runs<'_> {
+        Runs { store: self }
     }
 
     /// Rewrite a SQLite state DB without its free pages; `(bytes_before, bytes_after)`, `None` on Postgres.
     pub fn vacuum(&self) -> Result<Option<(i64, i64)>> {
-        let StateConn::Sqlite(c) = &self.conn else {
+        let StateConn::Sqlite(c) = &self.db.conn else {
             return Ok(None);
         };
         let size = || -> Result<i64> {
@@ -583,7 +686,7 @@ impl StateStore {
     /// Run raw SQL on an in-memory store, to put it in a state no product path reaches.
     #[cfg(any(test, feature = "testkit"))]
     pub fn exec_for_test(&self, sql: &str) {
-        if let StateConn::Sqlite(c) = &self.conn {
+        if let StateConn::Sqlite(c) = &self.db.conn {
             c.execute_batch(sql)
                 .unwrap_or_else(|e| test_panic!("{e:?}"));
         }
@@ -594,9 +697,11 @@ impl StateStore {
         let conn = open_connection(db_path)?;
         migrate(&conn)?;
         Ok(Self {
-            conn: StateConn::Sqlite(conn),
-            state_ref: StateRef::Sqlite(db_path.to_path_buf()),
-            in_tx: Default::default(),
+            db: Db {
+                conn: StateConn::Sqlite(conn),
+                state_ref: StateRef::Sqlite(db_path.to_path_buf()),
+                in_tx: Default::default(),
+            },
         })
     }
 }
@@ -625,9 +730,9 @@ mod vacuum {
             before > 1_500_000 && after < before / 4,
             "{before} -> {after}"
         );
-        let left = s
-            .query_opt("SELECT COUNT(*) FROM junk", &[], |r| r.i64(0))
-            .unwrap();
+        let left =
+            s.db.query_opt("SELECT COUNT(*) FROM junk", &[], |r| r.i64(0))
+                .unwrap();
         assert_eq!(left, Some(10));
     }
 }
@@ -1081,16 +1186,14 @@ mod state_url_tls_tests {
 
 #[cfg(test)]
 mod names_a_server_tests {
-    use crate::state::StateStore;
+    use crate::state::{StateStore, names_a_server_in};
 
     #[test]
     fn a_server_is_named_by_any_set_url_but_a_sqlite_file() {
-        assert!(!StateStore::names_a_server_in(None));
-        assert!(!StateStore::names_a_server_in(Some("")));
-        assert!(!StateStore::names_a_server_in(Some(
-            "sqlite:/var/lib/rivet/state.db"
-        )));
-        assert!(StateStore::names_a_server_in(Some("postgresql://u@db/s")));
+        assert!(!names_a_server_in(None));
+        assert!(!names_a_server_in(Some("")));
+        assert!(!names_a_server_in(Some("sqlite:/var/lib/rivet/state.db")));
+        assert!(names_a_server_in(Some("postgresql://u@db/s")));
     }
 
     /// The wrapper reads `RIVET_STATE_URL`: checked here against the value this process has, and, when it has none, once more in a child of this test binary that has a PostgreSQL URL.
@@ -1099,7 +1202,7 @@ mod names_a_server_tests {
         let url = crate::host_env::EnvVar::StateUrl.var().ok();
         assert_eq!(
             StateStore::names_a_server(),
-            StateStore::names_a_server_in(url.as_deref())
+            names_a_server_in(url.as_deref())
         );
         if url.is_none() {
             let child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -1156,7 +1259,7 @@ mod sqlite_state_url_tests {
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         refuse_a_state_left_behind(&beside, &target).unwrap();
         let s = StateStore::open_at_path(&beside).unwrap();
-        s.update_legacy("orders", "42").unwrap();
+        s.cursors().update_legacy("orders", "42").unwrap();
         drop(s);
         let err = refuse_a_state_left_behind(&beside, &target).unwrap_err();
         assert_eq!(
@@ -1177,7 +1280,7 @@ mod sqlite_state_url_tests {
         assert!(!holds_state(&db), "no file");
         let s = StateStore::open_at_path(&db).unwrap();
         assert!(!holds_state(&db), "a migrated state with no row");
-        s.update_legacy("orders", "1").unwrap();
+        s.cursors().update_legacy("orders", "1").unwrap();
         assert!(holds_state(&db), "one cursor row");
     }
 
@@ -1202,7 +1305,7 @@ mod sqlite_state_url_tests {
         let dir = tempfile::tempdir().unwrap();
         let beside = dir.path().join(".rivet_state.db");
         let s = StateStore::open_at_path(&beside).unwrap();
-        s.update_legacy("orders", "1").unwrap();
+        s.cursors().update_legacy("orders", "1").unwrap();
         drop(s);
         let sub = dir.path().join("sub");
         std::fs::create_dir(&sub).unwrap();
@@ -1218,7 +1321,7 @@ mod sqlite_state_url_tests {
         .unwrap();
         let both = dir.path().join("both.db");
         let t = StateStore::open_at_path(&both).unwrap();
-        t.update_legacy("orders", "2").unwrap();
+        t.cursors().update_legacy("orders", "2").unwrap();
         drop(t);
         refuse_a_state_left_behind(&beside, &both).unwrap();
         let err = refuse_a_state_left_behind(&beside, &dir.path().join("new.db")).unwrap_err();

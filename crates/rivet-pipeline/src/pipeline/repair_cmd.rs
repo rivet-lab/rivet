@@ -110,7 +110,7 @@ fn require_finished_export(
     config_path: &str,
     dest: &dyn crate::destination::Destination,
 ) -> Result<()> {
-    if let Some((run_id, _)) = state.claim(plan.progress_key())?.chunk_run()? {
+    if let Some((run_id, _)) = state.progress().claim(plan.progress_key())?.chunk_run()? {
         return Err(chunked::chunk_run_unfinished(
             &plan.export_name,
             &run_id,
@@ -171,6 +171,31 @@ fn load_or_build_reconcile(
     }
 }
 
+/// Rename the `parts` a repair wrote, so that each carries the index of the chunk it stands for; a file that keeps its name is durable all the same.
+fn carry_chunk_index(
+    dest: &dyn crate::destination::Destination,
+    parts: &mut [ManifestPart],
+    chunk_index: i64,
+) {
+    for p in parts {
+        let Some(renamed) = relabel_repair_chunk_index(&p.path, chunk_index) else {
+            continue;
+        };
+        match dest.r#move(&p.path, &renamed) {
+            Ok(()) => p.path = renamed,
+            Err(e) => log::warn!(
+                "repair: chunk {} re-exported but could not rename \
+                 '{}' → '{}' to carry the original chunk index \
+                 (the file is durable under its chunk0 name): {:#}",
+                chunk_index,
+                p.path,
+                renamed,
+                e
+            ),
+        }
+    }
+}
+
 pub fn execute_repair(
     engines: crate::source::engine_interface::Engines,
     plan: &mut ResolvedRunPlan,
@@ -191,7 +216,10 @@ pub fn execute_repair(
     } else {
         None
     };
-    let run_id = state.claim(plan.progress_key())?.latest_chunk_run()?;
+    let run_id = state
+        .progress()
+        .claim(plan.progress_key())?
+        .latest_chunk_run()?;
 
     let dest = crate::destination::create_destination(&plan.destination)?;
     require_finished_export(plan, state, config_path, &*dest)?;
@@ -233,23 +261,7 @@ pub fn execute_repair(
                     .ok_or_else(|| missing_part(parts_before, summary.manifest_parts.len()))?
                     .to_vec();
 
-                for p in &mut chunk_parts {
-                    if let Some(renamed) = relabel_repair_chunk_index(&p.path, a.chunk_index) {
-                        match dest.r#move(&p.path, &renamed) {
-                            Ok(()) => p.path = renamed,
-                            Err(e) => log::warn!(
-                                "repair: chunk {} re-exported but could not rename \
-                                 '{}' → '{}' to carry the original chunk index \
-                                 (the file is durable under its chunk0 name): {:#}",
-                                a.chunk_index,
-                                p.path,
-                                renamed,
-                                e
-                            ),
-                        }
-                    }
-                }
-
+                carry_chunk_index(&*dest, &mut chunk_parts, a.chunk_index);
                 repaired.push((a.chunk_index, chunk_parts));
                 results.push((a.clone(), RepairOutcome::Executed { rows_written: rows }));
             }
@@ -323,7 +335,10 @@ fn complete_repaired_chunks(
         };
         let rows = parts.iter().map(|p| p.rows).sum();
         let file_name = parts.last().map(|p| p.path.as_str());
-        if let Err(e) = state.complete_chunk_task(rid, *chunk, rows, file_name) {
+        if let Err(e) = state
+            .chunk_tasks()
+            .complete_chunk_task(rid, *chunk, rows, file_name)
+        {
             log::warn!(
                 "repair: chunk {chunk} re-exported but chunk_task update failed — \
                  reconcile will still report the old mismatch: {e:#}"
@@ -898,9 +913,11 @@ pub mod test_support {
             checkpoint: true,
             max_attempts: 1,
         });
-        state.open_chunk_run(&plan.progress_key(), "run2", "h", 1, &[(1, 10)])?;
+        state
+            .chunk_runs()
+            .open_chunk_run(&plan.progress_key(), "run2", "h", 1, &[(1, 10)])?;
         if finished {
-            state.finalize_chunk_run_completed("run2")?;
+            state.chunk_runs().finalize_chunk_run_completed("run2")?;
         }
         Ok((plan, state, prefix))
     }
@@ -1665,7 +1682,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (plan, state, prefix) = repair_setup(dir.path(), true).unwrap();
         let task = || {
-            let tasks = state.list_chunk_tasks_for_run("run2").unwrap();
+            let tasks = state
+                .chunk_tasks()
+                .list_chunk_tasks_for_run("run2")
+                .unwrap();
             (tasks[0].status.clone(), tasks[0].rows_written)
         };
         let before = task();

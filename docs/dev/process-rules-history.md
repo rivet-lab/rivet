@@ -9,7 +9,7 @@ together with its identity (column / key / stream), and every reader refuses a m
 instead of comparing against it. `export_state` was keyed by export name only: a changed
 `cursor_column` inherited the old column's value, and `visit_last_action_time > '3711169'`
 matched nothing on MySQL — exit 0, zero rows, every run (field: Matomo on 0.25.0; fixed by
-`export_state.cursor_column` + `StateStore::get_owned`). Process rule: the regression test
+`export_state.cursor_column` + `Cursors::get_owned`). Process rule: the regression test
 switches the identity WITHOUT a reset and must fail loudly
 (`docs/mode-transition-matrix.yaml`, e.g. `incremental_cursor_change_mysql`, RED on the
 0.25.0 binary via `RIVET_BIN_OVERRIDE`).
