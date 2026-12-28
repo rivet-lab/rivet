@@ -7,7 +7,7 @@ use crate::live_load_missing_table::{Feed, Served, run_beside};
 use rivet::config::SourceType;
 use std::rc::Rc;
 
-const CONFLICT: Refused = Refused::by_code("RIVET_LOAD_TARGET_OBJECT_CONFLICT", 5);
+const CONFLICT: Refused<'_> = Refused::by_code("RIVET_LOAD_TARGET_OBJECT_CONFLICT", 5);
 
 /// An export whose `load:` names a database two replicas hold.
 struct Replicated {

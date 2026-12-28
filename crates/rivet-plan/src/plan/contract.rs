@@ -682,7 +682,7 @@ mod tests {
         .unwrap();
         assert!(q.contains("\"ts\" >= "), "got: {}", q);
         assert!(
-            !q.contains("'"),
+            !q.contains('\''),
             "unix should not have value quotes, got: {}",
             q
         );

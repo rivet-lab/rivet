@@ -7,11 +7,10 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
 
 /// BigQuery's cap on partitions per table.
-pub const MAX_TABLE_PARTITIONS: i64 = 10_000;
+pub const MAX_TABLE_PARTITIONS: u32 = 10_000;
 
 /// Days before an hourly-partitioned table reaches [`MAX_TABLE_PARTITIONS`].
-#[expect(clippy::as_conversions)]
-pub const HOURLY_LIFETIME_DAYS: u32 = (MAX_TABLE_PARTITIONS / 24) as u32;
+pub const HOURLY_LIFETIME_DAYS: u32 = MAX_TABLE_PARTITIONS / 24;
 
 /// The top-level `load:` block: one warehouse for every export, plus the per-table defaults an export's own `load:` overrides.
 #[derive(Debug, Clone, Deserialize)]
@@ -186,88 +185,94 @@ impl LoadTargetKind {
     }
 }
 
+/// Refuse a `load:` block that names another warehouse's field or misses one of its own target's.
+fn refuse_foreign_fields(r: &RawLoadSection) -> Result<(), String> {
+    let name = r.target.label();
+    let fields: [(&str, bool, &[LoadTargetKind]); 11] = [
+        ("project", r.project.is_some(), &[LoadTargetKind::Bigquery]),
+        ("dataset", r.dataset.is_some(), &[LoadTargetKind::Bigquery]),
+        ("account", r.account.is_some(), &[LoadTargetKind::Snowflake]),
+        (
+            "private_key_path",
+            r.private_key_path.is_some(),
+            &[LoadTargetKind::Snowflake],
+        ),
+        (
+            "warehouse",
+            r.warehouse.is_some(),
+            &[LoadTargetKind::Snowflake],
+        ),
+        (
+            "database",
+            r.database.is_some(),
+            &[LoadTargetKind::Snowflake, LoadTargetKind::Clickhouse],
+        ),
+        ("schema", r.schema.is_some(), &[LoadTargetKind::Snowflake]),
+        (
+            "storage_integration",
+            r.storage_integration.is_some(),
+            &[LoadTargetKind::Snowflake],
+        ),
+        ("url", r.url.is_some(), &[LoadTargetKind::Clickhouse]),
+        (
+            "user",
+            r.user.is_some(),
+            &[LoadTargetKind::Snowflake, LoadTargetKind::Clickhouse],
+        ),
+        (
+            "password_env",
+            r.password_env.is_some(),
+            &[LoadTargetKind::Clickhouse],
+        ),
+    ];
+    let optional: [(&str, bool, &[LoadTargetKind]); 3] = [
+        ("role", r.role.is_some(), &[LoadTargetKind::Snowflake]),
+        (
+            "named_collection",
+            r.named_collection.is_some(),
+            &[LoadTargetKind::Clickhouse],
+        ),
+        (
+            "ca_file",
+            r.ca_file.is_some(),
+            &[LoadTargetKind::Clickhouse],
+        ),
+    ];
+    if r.allow_plaintext.is_some() && r.target != LoadTargetKind::Clickhouse {
+        crate::config::ConfigRule::CrossWarehouseLoadField.note();
+        return Err(format!(
+            "`load:` targets `{}` but carries `allow_plaintext`, a `clickhouse` field — remove it \
+             (it would be silently ignored, masking a mis-configured load)",
+            r.target.label()
+        ));
+    }
+    let foreign = fields
+        .iter()
+        .chain(optional.iter())
+        .find(|(_, set, of)| *set && !of.contains(&r.target));
+    if let Some((field, _, of)) = foreign {
+        let other = of.iter().map(|k| k.label()).collect::<Vec<_>>().join("`/`");
+        crate::config::ConfigRule::CrossWarehouseLoadField.note();
+        return Err(format!(
+            "`load:` targets `{name}` but carries `{field}`, a `{other}` field — remove it \
+             (it would be silently ignored, masking a mis-configured load)"
+        ));
+    }
+    let missing = fields
+        .iter()
+        .find(|(_, set, of)| !*set && of.contains(&r.target));
+    if let Some((field, _, _)) = missing {
+        return Err(format!("`load:` targets `{name}` but has no `{field}`"));
+    }
+    Ok(())
+}
+
 impl TryFrom<RawLoadSection> for LoadSection {
     type Error = String;
 
     /// The target's own fields must be present and the other warehouse's absent.
     fn try_from(r: RawLoadSection) -> Result<Self, String> {
-        let name = r.target.label();
-        let fields: [(&str, bool, &[LoadTargetKind]); 11] = [
-            ("project", r.project.is_some(), &[LoadTargetKind::Bigquery]),
-            ("dataset", r.dataset.is_some(), &[LoadTargetKind::Bigquery]),
-            ("account", r.account.is_some(), &[LoadTargetKind::Snowflake]),
-            (
-                "private_key_path",
-                r.private_key_path.is_some(),
-                &[LoadTargetKind::Snowflake],
-            ),
-            (
-                "warehouse",
-                r.warehouse.is_some(),
-                &[LoadTargetKind::Snowflake],
-            ),
-            (
-                "database",
-                r.database.is_some(),
-                &[LoadTargetKind::Snowflake, LoadTargetKind::Clickhouse],
-            ),
-            ("schema", r.schema.is_some(), &[LoadTargetKind::Snowflake]),
-            (
-                "storage_integration",
-                r.storage_integration.is_some(),
-                &[LoadTargetKind::Snowflake],
-            ),
-            ("url", r.url.is_some(), &[LoadTargetKind::Clickhouse]),
-            (
-                "user",
-                r.user.is_some(),
-                &[LoadTargetKind::Snowflake, LoadTargetKind::Clickhouse],
-            ),
-            (
-                "password_env",
-                r.password_env.is_some(),
-                &[LoadTargetKind::Clickhouse],
-            ),
-        ];
-        let optional: [(&str, bool, &[LoadTargetKind]); 3] = [
-            ("role", r.role.is_some(), &[LoadTargetKind::Snowflake]),
-            (
-                "named_collection",
-                r.named_collection.is_some(),
-                &[LoadTargetKind::Clickhouse],
-            ),
-            (
-                "ca_file",
-                r.ca_file.is_some(),
-                &[LoadTargetKind::Clickhouse],
-            ),
-        ];
-        if r.allow_plaintext.is_some() && r.target != LoadTargetKind::Clickhouse {
-            crate::config::ConfigRule::CrossWarehouseLoadField.note();
-            return Err(format!(
-                "`load:` targets `{}` but carries `allow_plaintext`, a `clickhouse` field — remove it \
-                 (it would be silently ignored, masking a mis-configured load)",
-                r.target.label()
-            ));
-        }
-        let foreign = fields
-            .iter()
-            .chain(optional.iter())
-            .find(|(_, set, of)| *set && !of.contains(&r.target));
-        if let Some((field, _, of)) = foreign {
-            let other = of.iter().map(|k| k.label()).collect::<Vec<_>>().join("`/`");
-            crate::config::ConfigRule::CrossWarehouseLoadField.note();
-            return Err(format!(
-                "`load:` targets `{name}` but carries `{field}`, a `{other}` field — remove it \
-                 (it would be silently ignored, masking a mis-configured load)"
-            ));
-        }
-        let missing = fields
-            .iter()
-            .find(|(_, set, of)| !*set && of.contains(&r.target));
-        if let Some((field, _, _)) = missing {
-            return Err(format!("`load:` targets `{name}` but has no `{field}`"));
-        }
+        refuse_foreign_fields(&r)?;
         let take = |v: &Option<String>| v.clone().unwrap_or_default();
         let target = match r.target {
             LoadTargetKind::Bigquery => LoadTarget::Bigquery {
@@ -863,6 +868,12 @@ fn partition_override<'de, D: serde::Deserializer<'de>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An hourly table fills its 10,000 partitions in 416 whole days.
+    #[test]
+    fn an_hourly_table_lasts_416_days() {
+        assert_eq!(HOURLY_LIFETIME_DAYS, 416);
+    }
 
     fn section(v: serde_json::Value) -> Result<LoadSection, String> {
         serde_json::from_value::<LoadSection>(v).map_err(|e| e.to_string())

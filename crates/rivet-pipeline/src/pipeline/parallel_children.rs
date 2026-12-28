@@ -45,6 +45,37 @@ fn adopt_child_event(line: &str, retries_seen: &mut u64) -> serde_json::Result<C
     Ok(ev)
 }
 
+/// The command that runs `export` alone in a process of its own.
+fn export_command(exe: &Path, config: &Path, export: &ExportConfig, siblings: bool) -> Command {
+    let mut cmd = child_command(exe);
+    cmd.args(forwarded_globals())
+        .arg("run")
+        .arg("--config")
+        .arg(config)
+        .arg("--export")
+        .arg(export.name.as_str());
+    if siblings {
+        cmd.env(EnvVar::ConcurrentSiblings.name(), "1");
+    }
+    cmd
+}
+
+/// Print the error the failed children share, if they do; the kept stderr of every child as one text.
+fn say_failures(
+    exports: &[&ExportConfig],
+    failed: &BTreeMap<String, String>,
+    stderr_bufs: &BTreeMap<String, StderrBuf>,
+) -> String {
+    let (stderr_snapshot, truncated_snapshot) = kept_stderr(stderr_bufs);
+    let dump = render_child_stderr(exports, &stderr_snapshot, &truncated_snapshot);
+    let any_success = exports.iter().any(|e| !failed.contains_key(&e.name));
+    let failed_msgs = last_words(failed, &stderr_snapshot);
+    if let Some(banner) = representative_error(&failed_msgs, any_success, 3) {
+        eprint!("{banner}");
+    }
+    dump
+}
+
 /// Re-invoke this binary once per export.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_exports_as_child_processes(
@@ -59,16 +90,10 @@ pub(super) fn run_exports_as_child_processes(
     strict: bool,
     name_floor: usize,
 ) -> (Result<()>, BTreeMap<String, String>, String, ChildReports) {
+    let none_started = |e| (Err(e), BTreeMap::new(), String::new(), ChildReports::new());
     let exe = match std::env::current_exe() {
         Ok(p) => p,
-        Err(e) => {
-            return (
-                Err(executable_unresolved(e)),
-                BTreeMap::new(),
-                String::new(),
-                ChildReports::new(),
-            );
-        }
+        Err(e) => return none_started(executable_unresolved(e)),
     };
 
     let config_arg = Path::new(config_path)
@@ -76,11 +101,8 @@ pub(super) fn run_exports_as_child_processes(
         .unwrap_or_else(|_| std::path::PathBuf::from(config_path));
 
     if let Err(e) = StateStore::open(config_path) {
-        return (
-            Err(e.context("failed to open / migrate state DB before spawning children")),
-            BTreeMap::new(),
-            String::new(),
-            ChildReports::new(),
+        return none_started(
+            e.context("failed to open / migrate state DB before spawning children"),
         );
     }
 
@@ -102,19 +124,10 @@ pub(super) fn run_exports_as_child_processes(
         .spawn(move || parent_ui::run_ui(rx, name_floor, n_cards))
         .ok();
 
-    const CHILD_STDERR_LINE_CAP: usize = 5_000;
-    type StderrBuf = std::sync::Arc<std::sync::Mutex<(Vec<String>, usize)>>;
-    let stderr_bufs: std::sync::Arc<BTreeMap<String, StderrBuf>> = std::sync::Arc::new(
-        exports
-            .iter()
-            .map(|e| {
-                (
-                    e.name.clone(),
-                    std::sync::Arc::new(std::sync::Mutex::new((Vec::new(), 0usize))),
-                )
-            })
-            .collect(),
-    );
+    let stderr_bufs: BTreeMap<String, StderrBuf> = exports
+        .iter()
+        .map(|e| (e.name.clone(), Default::default()))
+        .collect();
 
     let child_reports: std::sync::Arc<std::sync::Mutex<ChildReports>> = Default::default();
 
@@ -122,120 +135,22 @@ pub(super) fn run_exports_as_child_processes(
     let mut reader_handles: Vec<std::thread::JoinHandle<()>> = Vec::with_capacity(exports.len());
     let mut spawn_failures: BTreeMap<String, String> = BTreeMap::new();
     child_reaper::install_once();
+    let flags = child_flags([validate, reconcile, resume, force, strict], params);
     for export in exports {
-        let mut cmd = child_command(&exe);
-        cmd.args(forwarded_globals())
-            .arg("run")
-            .arg("--config")
-            .arg(&config_arg)
-            .arg("--export")
-            .arg(export.name.as_str());
-        if validate {
-            cmd.arg("--validate");
-        }
-        if reconcile {
-            cmd.arg("--reconcile");
-        }
-        if resume {
-            cmd.arg("--resume");
-        }
-        if force {
-            cmd.arg("--force");
-        }
-        if strict {
-            cmd.arg("--strict");
-        }
-        if let Some(p) = params {
-            for (k, v) in p {
-                cmd.arg("--param").arg(format!("{k}={v}"));
-            }
-        }
-        if has_siblings(exports.len()) {
-            cmd.env(EnvVar::ConcurrentSiblings.name(), "1");
-        }
+        let mut cmd = export_command(&exe, &config_arg, export, has_siblings(exports.len()));
+        cmd.args(&flags);
         log::debug!("spawning child for export '{}': {:?}", export.name, cmd);
         match cmd.spawn() {
             Ok(mut child) => {
                 child_reaper::register(child.id());
                 if let Some(stdout) = child.stdout.take() {
-                    let tx = tx.clone();
-                    let export_name = export.name.clone();
-                    let legs = aggregate::snapshot_leg_names(export);
-                    let sink = std::sync::Arc::clone(&child_reports);
-                    let h = std::thread::Builder::new()
-                        .name(format!("rivet-ipc-rx-{}", export.name))
-                        .spawn(move || {
-                            let reader = BufReader::new(stdout);
-                            let mut retries_seen = 0u64;
-                            for line in reader.lines() {
-                                let line = match line {
-                                    Ok(l) => l,
-                                    Err(e) => {
-                                        log::debug!(
-                                            "ipc: child '{}' stdout read error: {:#}",
-                                            export_name,
-                                            e
-                                        );
-                                        break;
-                                    }
-                                };
-                                let trimmed = line.trim();
-                                if trimmed.is_empty() {
-                                    continue;
-                                }
-                                match adopt_child_event(trimmed, &mut retries_seen) {
-                                    Ok(ev) => {
-                                        sink.lock()
-                                            .unwrap_or_else(|p| p.into_inner())
-                                            .entry(export_name.clone())
-                                            .or_default()
-                                            .take(&export_name, &legs, &ev);
-                                        show(&tx, UiMessage::Event(ev));
-                                    }
-                                    Err(e) => {
-                                        log::debug!(
-                                            "ipc: child '{}' emitted unparsable line: {} ({:#})",
-                                            export_name,
-                                            trimmed,
-                                            e
-                                        );
-                                    }
-                                }
-                            }
-                        })
-                        .ok();
-                    if let Some(h) = h {
-                        reader_handles.push(h);
-                    }
+                    let reports = std::sync::Arc::clone(&child_reports);
+                    reader_handles.extend(read_events(export, stdout, tx.clone(), reports));
                 }
-                if let Some(stderr) = child.stderr.take() {
-                    let export_name = export.name.clone();
-                    let buf = stderr_bufs.get(&export_name).cloned().unwrap_or_default();
-                    let h = std::thread::Builder::new()
-                        .name(format!("rivet-ipc-err-{}", export.name))
-                        .spawn(move || {
-                            let reader = BufReader::new(stderr);
-                            for line in reader.lines() {
-                                let line = match line {
-                                    Ok(l) => l,
-                                    Err(_) => break,
-                                };
-                                let line = sanitize_terminal(&line);
-                                let mut guard = match buf.lock() {
-                                    Ok(g) => g,
-                                    Err(p) => p.into_inner(),
-                                };
-                                if guard.0.len() >= CHILD_STDERR_LINE_CAP {
-                                    guard.1 += 1;
-                                } else {
-                                    guard.0.push(line);
-                                }
-                            }
-                        })
-                        .ok();
-                    if let Some(h) = h {
-                        reader_handles.push(h);
-                    }
+                if let Some((stderr, buf)) = child.stderr.take().zip(stderr_bufs.get(&export.name))
+                {
+                    let buf = std::sync::Arc::clone(buf);
+                    reader_handles.extend(read_stderr(&export.name, stderr, buf));
                 }
                 children.push((export.name.clone(), child));
             }
@@ -245,6 +160,157 @@ pub(super) fn run_exports_as_child_processes(
         }
     }
 
+    let Waited {
+        mut failures,
+        reasons: wait_failures,
+        exit_codes: child_exit_codes,
+    } = wait_for(children, &tx);
+
+    drop(tx);
+    for h in reader_handles {
+        crate::workers::join_helper("child reader", h);
+    }
+    if let Some(h) = ui_handle {
+        crate::workers::join_helper("card", h);
+    }
+
+    for (name, msg) in &spawn_failures {
+        failures.push(format!("export '{name}': {msg}"));
+    }
+    let mut all_failures = spawn_failures;
+    all_failures.extend(wait_failures);
+    let stderr_dump = say_failures(exports, &all_failures, &stderr_bufs);
+
+    let result = aggregate_child_result(&failures, &child_exit_codes);
+    let reports = std::mem::take(&mut *child_reports.lock().unwrap_or_else(|p| p.into_inner()));
+    (result, all_failures, stderr_dump, reports)
+}
+
+/// How many lines of a child's stderr are kept.
+const CHILD_STDERR_LINE_CAP: usize = 5_000;
+
+/// The kept stderr lines of a child, and how many more it wrote.
+type StderrBuf = std::sync::Arc<std::sync::Mutex<(Vec<String>, usize)>>;
+
+/// How the children ended.
+struct Waited {
+    /// One line for each child that failed.
+    failures: Vec<String>,
+    /// Why each of them failed, by export.
+    reasons: BTreeMap<String, String>,
+    exit_codes: Vec<i32>,
+}
+
+/// The flags of the parent run that every child repeats.
+fn child_flags(
+    [validate, reconcile, resume, force, strict]: [bool; 5],
+    params: Option<&BTreeMap<String, String>>,
+) -> Vec<String> {
+    let mut flags: Vec<String> = Vec::new();
+    if validate {
+        flags.push("--validate".into());
+    }
+    if reconcile {
+        flags.push("--reconcile".into());
+    }
+    if resume {
+        flags.push("--resume".into());
+    }
+    if force {
+        flags.push("--force".into());
+    }
+    if strict {
+        flags.push("--strict".into());
+    }
+    if let Some(p) = params {
+        for (k, v) in p {
+            flags.extend(["--param".into(), format!("{k}={v}")]);
+        }
+    }
+    flags
+}
+
+/// Read a child's events off its stdout into its report and the display.
+fn read_events(
+    export: &ExportConfig,
+    stdout: std::process::ChildStdout,
+    tx: mpsc::Sender<UiMessage>,
+    sink: std::sync::Arc<std::sync::Mutex<ChildReports>>,
+) -> Option<std::thread::JoinHandle<()>> {
+    let export_name = export.name.clone();
+    let legs = aggregate::snapshot_leg_names(export);
+    std::thread::Builder::new()
+        .name(format!("rivet-ipc-rx-{}", export.name))
+        .spawn(move || {
+            let reader = BufReader::new(stdout);
+            let mut retries_seen = 0u64;
+            for line in reader.lines() {
+                let line = match line {
+                    Ok(l) => l,
+                    Err(e) => {
+                        log::debug!("ipc: child '{}' stdout read error: {:#}", export_name, e);
+                        break;
+                    }
+                };
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                match adopt_child_event(trimmed, &mut retries_seen) {
+                    Ok(ev) => {
+                        sink.lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .entry(export_name.clone())
+                            .or_default()
+                            .take(&export_name, &legs, &ev);
+                        show(&tx, UiMessage::Event(ev));
+                    }
+                    Err(e) => {
+                        log::debug!(
+                            "ipc: child '{}' emitted unparsable line: {} ({:#})",
+                            export_name,
+                            trimmed,
+                            e
+                        );
+                    }
+                }
+            }
+        })
+        .ok()
+}
+
+/// Keep the first lines of a child's stderr in `buf`, and count the rest.
+fn read_stderr(
+    name: &str,
+    stderr: std::process::ChildStderr,
+    buf: StderrBuf,
+) -> Option<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name(format!("rivet-ipc-err-{}", name))
+        .spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines() {
+                let line = match line {
+                    Ok(l) => l,
+                    Err(_) => break,
+                };
+                let line = sanitize_terminal(&line);
+                let mut guard = match buf.lock() {
+                    Ok(g) => g,
+                    Err(p) => p.into_inner(),
+                };
+                if guard.0.len() >= CHILD_STDERR_LINE_CAP {
+                    guard.1 += 1;
+                } else {
+                    guard.0.push(line);
+                }
+            }
+        })
+        .ok()
+}
+
+/// Wait for every child, each on a thread of its own, and tell the display as they end.
+fn wait_for(children: Vec<(String, std::process::Child)>, tx: &mpsc::Sender<UiMessage>) -> Waited {
     let mut failures = Vec::new();
     let mut wait_failures: BTreeMap<String, String> = BTreeMap::new();
     let mut child_exit_codes: Vec<i32> = Vec::new();
@@ -279,7 +345,7 @@ pub(super) fn run_exports_as_child_processes(
                 let msg = format!("wait failed: {e:#}");
                 failures.push(format!("export '{name}': {msg}"));
                 wait_failures.insert(name.clone(), msg.clone());
-                closed(&tx, name, ChildWaitStatus::Failed(msg));
+                closed(tx, name, ChildWaitStatus::Failed(msg));
                 continue;
             }
         };
@@ -294,23 +360,43 @@ pub(super) fn run_exports_as_child_processes(
             let msg = format!("exited with status {code}");
             failures.push(format!("export '{name}' {msg}"));
             wait_failures.insert(name.clone(), msg.clone());
-            closed(&tx, name, ChildWaitStatus::Failed(msg));
+            closed(tx, name, ChildWaitStatus::Failed(msg));
         } else {
-            closed(&tx, name, ChildWaitStatus::Success);
+            closed(tx, name, ChildWaitStatus::Success);
         }
     }
-
-    drop(tx);
-    for h in reader_handles {
-        crate::workers::join_helper("child reader", h);
+    Waited {
+        failures,
+        reasons: wait_failures,
+        exit_codes: child_exit_codes,
     }
-    if let Some(h) = ui_handle {
-        crate::workers::join_helper("card", h);
-    }
+}
 
+/// What each failed child said last: its last stderr line, or why it failed when it wrote none.
+fn last_words(
+    all_failures: &BTreeMap<String, String>,
+    stderr_snapshot: &BTreeMap<String, Vec<String>>,
+) -> Vec<(String, String)> {
+    all_failures
+        .iter()
+        .map(|(name, reason)| {
+            let msg = stderr_snapshot
+                .get(name)
+                .and_then(|lines| lines.iter().rev().find(|l| !l.trim().is_empty()))
+                .cloned()
+                .unwrap_or_else(|| reason.clone());
+            (name.clone(), msg)
+        })
+        .collect()
+}
+
+/// The kept stderr lines of each child, and how many more it wrote.
+fn kept_stderr(
+    bufs: &BTreeMap<String, StderrBuf>,
+) -> (BTreeMap<String, Vec<String>>, BTreeMap<String, usize>) {
     let mut stderr_snapshot: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut truncated_snapshot: BTreeMap<String, usize> = BTreeMap::new();
-    for (name, buf) in stderr_bufs.as_ref() {
+    for (name, buf) in bufs {
         let guard = match buf.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
@@ -322,33 +408,7 @@ pub(super) fn run_exports_as_child_processes(
             truncated_snapshot.insert(name.clone(), guard.1);
         }
     }
-    let stderr_dump = render_child_stderr(exports, &stderr_snapshot, &truncated_snapshot);
-
-    for (name, msg) in &spawn_failures {
-        failures.push(format!("export '{name}': {msg}"));
-    }
-    let mut all_failures = spawn_failures;
-    all_failures.extend(wait_failures);
-
-    let any_success = exports.iter().any(|e| !all_failures.contains_key(&e.name));
-    let failed_msgs: Vec<(String, String)> = all_failures
-        .iter()
-        .map(|(name, reason)| {
-            let msg = stderr_snapshot
-                .get(name)
-                .and_then(|lines| lines.iter().rev().find(|l| !l.trim().is_empty()))
-                .cloned()
-                .unwrap_or_else(|| reason.clone());
-            (name.clone(), msg)
-        })
-        .collect();
-    if let Some(banner) = representative_error(&failed_msgs, any_success, 3) {
-        eprint!("{banner}");
-    }
-
-    let result = aggregate_child_result(&failures, &child_exit_codes);
-    let reports = std::mem::take(&mut *child_reports.lock().unwrap_or_else(|p| p.into_inner()));
-    (result, all_failures, stderr_dump, reports)
+    (stderr_snapshot, truncated_snapshot)
 }
 
 /// The command every child starts from: its output piped to the parent, and both markers of a child that leaves the self-check to that parent.
@@ -444,7 +504,7 @@ fn aggregate_child_result(failures: &[String], child_exit_codes: &[i32]) -> anyh
         Some(code) => Err(anyhow::Error::from(crate::error::PreclassifiedExit(code)).context(msg)),
         None => Err(crate::error::coded(
             crate::error::codes::RUN_UNITS_FAILED,
-            msg.to_string(),
+            msg.clone(),
         )),
     }
 }
@@ -476,8 +536,9 @@ mod child_reaper {
         if seeded!("children-orphaned-on-sigterm", true, false) {
             return;
         }
-        #[expect(clippy::as_conversions)]
-        let pid = pid as i32;
+        let Ok(pid) = i32::try_from(pid) else {
+            return;
+        };
         for slot in &SLOTS {
             if slot
                 .compare_exchange(EMPTY, pid, Ordering::AcqRel, Ordering::Acquire)
@@ -491,8 +552,9 @@ mod child_reaper {
 
     /// Clear a PID once the parent has `wait`ed it — so a future PID reuse can never be signalled by a late crash.
     pub(super) fn deregister(pid: u32) {
-        #[expect(clippy::as_conversions)]
-        let pid = pid as i32;
+        let Ok(pid) = i32::try_from(pid) else {
+            return;
+        };
         for slot in &SLOTS {
             if slot
                 .compare_exchange(pid, EMPTY, Ordering::AcqRel, Ordering::Acquire)

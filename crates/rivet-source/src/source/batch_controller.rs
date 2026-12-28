@@ -1,5 +1,6 @@
 //! Shared adaptive-batch state machine for the per-engine export loops.
 
+use crate::scalar::to_u64;
 use crate::sql::dialect::{SqlEngine, cap_floors};
 use crate::tuning::{ADAPTIVE_SAMPLE_INTERVAL, SourceTuning, next_adaptive_batch_size};
 
@@ -212,14 +213,13 @@ impl AdaptiveBatchController {
 }
 
 /// Row-proportional throttle, in **microseconds**.
-#[expect(clippy::as_conversions)]
 fn throttle_sleep_us(throttle_ms: u64, rows: usize, configured: usize) -> u64 {
     if throttle_ms == 0 || rows == 0 {
         return 0;
     }
-    #[expect(clippy::as_conversions)]
-    let configured = configured.max(1) as u128;
-    ((u128::from(throttle_ms) * 1_000 * rows as u128) / configured) as u64
+    let configured = u128::from(to_u64(configured.max(1)));
+    u64::try_from(u128::from(throttle_ms) * 1_000 * u128::from(to_u64(rows)) / configured)
+        .unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

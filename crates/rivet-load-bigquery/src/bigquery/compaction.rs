@@ -380,6 +380,116 @@ pub(crate) struct CompactProbe {
     pub(crate) in_hi: String,
 }
 
+/// One MERGE filter per window of days of a time-partitioned base, and one for the NULL keys.
+fn time_filters(
+    base: &str,
+    col: &str,
+    ty: &TargetType,
+    granularity: crate::load::plan::Granularity,
+    probe: &CompactProbe,
+) -> anyhow::Result<Vec<MergeFilter>> {
+    use crate::load::plan::Granularity;
+    let step = match granularity {
+        Granularity::Hour => 166,
+        Granularity::Day => 4000,
+        Granularity::Month => 4000 * 28,
+        Granularity::Year => 4000 * 365,
+    };
+    let parse = |d: &str| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d");
+    let (Ok(lo_d), Ok(hi_d)) = (parse(&probe.lo), parse(&probe.hi)) else {
+        return Err(unreadable_range(base, col, &probe.lo, &probe.hi));
+    };
+    let upper = |d: chrono::NaiveDate| {
+        if chrono::Datelike::year(&d) > 9999 {
+            String::new()
+        } else {
+            time_literal(ty, d)
+        }
+    };
+    let all_lo = time_literal(ty, lo_d);
+    let past_hi = hi_d + chrono::Duration::days(1);
+    let all_hi = upper(past_hi);
+    let (Ok(from_d), Ok(until_d)) = (parse(PARTITIONED_DAYS.0), parse(PARTITIONED_DAYS.1)) else {
+        let (from, until) = PARTITIONED_DAYS;
+        return Err(unreadable_range(base, col, from, until));
+    };
+    let mut windows = Vec::new();
+    if lo_d < from_d {
+        windows.push((lo_d, past_hi.min(from_d)));
+    }
+    let inside = match (parse(&probe.in_lo), parse(&probe.in_hi)) {
+        (Ok(a), Ok(b)) => Some((a, b)),
+        _ if probe.in_lo == NOTHING_INSIDE && probe.in_hi == NOTHING_INSIDE => None,
+        _ => {
+            let (a, b) = (
+                lo_d.max(from_d),
+                hi_d.min(until_d - chrono::Duration::days(1)),
+            );
+            (a <= b).then_some((a, b))
+        }
+    };
+    if let Some((a, b)) = inside {
+        windows.extend(day_windows(a, b, step));
+    }
+    if hi_d >= until_d {
+        windows.push((lo_d.max(until_d), past_hi));
+    }
+    let mut filters = Vec::new();
+    for (from, to) in windows {
+        filters.push(MergeFilter::Range(RangeBound {
+            column: col.to_string(),
+            lo: time_literal(ty, from),
+            hi_exclusive: upper(to),
+            all_lo: all_lo.clone(),
+            all_hi_exclusive: all_hi.clone(),
+        }));
+    }
+    if probe.nulls > 0 {
+        filters.push(MergeFilter::NullKeys(col.to_string()));
+    }
+    Ok(filters)
+}
+
+/// One MERGE filter per run of integer-range partitions, and one for the NULL keys; a key outside the partitioned range takes one MERGE over all.
+fn range_filters(
+    base: &str,
+    col: &str,
+    interval: i64,
+    held: std::ops::Range<i64>,
+    probe: &CompactProbe,
+) -> anyhow::Result<Vec<MergeFilter>> {
+    let (Ok(lo_i), Ok(hi_i)) = (probe.lo.parse::<i64>(), probe.hi.parse::<i64>()) else {
+        return Err(unreadable_range(base, col, &probe.lo, &probe.hi));
+    };
+    if lo_i < held.start || hi_i >= held.end {
+        return Ok(vec![MergeFilter::All]);
+    }
+    let step = interval.max(1).checked_mul(4000);
+    let all_hi = hi_i
+        .checked_add(1)
+        .map_or_else(String::new, |h| h.to_string());
+    let mut filters = Vec::new();
+    let mut from = lo_i;
+    loop {
+        let to = step.and_then(|step| from.checked_add(step));
+        filters.push(MergeFilter::Range(RangeBound {
+            column: col.to_string(),
+            lo: from.to_string(),
+            hi_exclusive: to.map_or_else(String::new, |t| t.to_string()),
+            all_lo: lo_i.to_string(),
+            all_hi_exclusive: all_hi.clone(),
+        }));
+        match to {
+            Some(t) if t <= hi_i => from = t,
+            _ => break,
+        }
+    }
+    if probe.nulls > 0 {
+        filters.push(MergeFilter::NullKeys(col.to_string()));
+    }
+    Ok(filters)
+}
+
 /// The MERGE statements one compaction runs, decided from the probe alone.
 pub(crate) fn plan_compact_merges(
     base: &str,
@@ -390,92 +500,15 @@ pub(crate) fn plan_compact_merges(
     key: Option<&crate::load::plan::PartitionKey>,
     probe: &CompactProbe,
 ) -> anyhow::Result<Vec<String>> {
-    use crate::load::plan::{Granularity, PartitionKey};
+    use crate::load::plan::PartitionKey;
     let order = order.into();
     if probe.rows == 0 {
         return Ok(Vec::new());
     }
     let (columns, pk_refs, deleted_flag) = merge_inputs(specs, pk);
-    let merge = |bound: Option<&RangeBound>, nulls_only: Option<&str>| {
-        let filter = match (bound, nulls_only) {
-            (Some(b), _) => MergeFilter::Range(b.clone()),
-            (None, Some(c)) => MergeFilter::NullKeys(c.to_string()),
-            (None, None) => MergeFilter::All,
-        };
-        compact_merge_filtered_sql(
-            base,
-            changes_fqtn,
-            &columns,
-            &pk_refs,
-            &order,
-            &filter,
-            deleted_flag,
-        )
-    };
-    let part_col = key.and_then(PartitionKey::column);
-    let mut merges = Vec::new();
-    match (key, part_col) {
+    let filters = match (key, key.and_then(PartitionKey::column)) {
         (Some(PartitionKey::Time { granularity, .. }), Some(col)) if !probe.lo.is_empty() => {
-            let ty = &column_type_of(specs, col);
-            let step = match granularity {
-                Granularity::Hour => 166,
-                Granularity::Day => 4000,
-                Granularity::Month => 4000 * 28,
-                Granularity::Year => 4000 * 365,
-            };
-            let parse = |d: &str| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d");
-            let (Ok(lo_d), Ok(hi_d)) = (parse(&probe.lo), parse(&probe.hi)) else {
-                return Err(unreadable_range(base, col, &probe.lo, &probe.hi));
-            };
-            let upper = |d: chrono::NaiveDate| {
-                if chrono::Datelike::year(&d) > 9999 {
-                    String::new()
-                } else {
-                    time_literal(ty, d)
-                }
-            };
-            let all_lo = time_literal(ty, lo_d);
-            let past_hi = hi_d + chrono::Duration::days(1);
-            let all_hi = upper(past_hi);
-            let (Ok(from_d), Ok(until_d)) = (parse(PARTITIONED_DAYS.0), parse(PARTITIONED_DAYS.1))
-            else {
-                let (from, until) = PARTITIONED_DAYS;
-                return Err(unreadable_range(base, col, from, until));
-            };
-            let mut windows = Vec::new();
-            if lo_d < from_d {
-                windows.push((lo_d, past_hi.min(from_d)));
-            }
-            let inside = match (parse(&probe.in_lo), parse(&probe.in_hi)) {
-                (Ok(a), Ok(b)) => Some((a, b)),
-                _ if probe.in_lo == NOTHING_INSIDE && probe.in_hi == NOTHING_INSIDE => None,
-                _ => {
-                    let (a, b) = (
-                        lo_d.max(from_d),
-                        hi_d.min(until_d - chrono::Duration::days(1)),
-                    );
-                    (a <= b).then_some((a, b))
-                }
-            };
-            if let Some((a, b)) = inside {
-                windows.extend(day_windows(a, b, step));
-            }
-            if hi_d >= until_d {
-                windows.push((lo_d.max(until_d), past_hi));
-            }
-            for (from, to) in windows {
-                let bound = RangeBound {
-                    column: col.to_string(),
-                    lo: time_literal(ty, from),
-                    hi_exclusive: upper(to),
-                    all_lo: all_lo.clone(),
-                    all_hi_exclusive: all_hi.clone(),
-                };
-                merges.push(merge(Some(&bound), None));
-            }
-            if probe.nulls > 0 {
-                merges.push(merge(None, Some(col)));
-            }
+            time_filters(base, col, &column_type_of(specs, col), *granularity, probe)?
         }
         (
             Some(PartitionKey::Range {
@@ -485,41 +518,21 @@ pub(crate) fn plan_compact_merges(
                 ..
             }),
             Some(col),
-        ) if !probe.lo.is_empty() => {
-            let (Ok(lo_i), Ok(hi_i)) = (probe.lo.parse::<i64>(), probe.hi.parse::<i64>()) else {
-                return Err(unreadable_range(base, col, &probe.lo, &probe.hi));
-            };
-            if lo_i < *start || hi_i >= *end {
-                merges.push(merge(None, None));
-                return Ok(merges);
-            }
-            let step = (*interval).max(1).checked_mul(4000);
-            let all_hi = hi_i
-                .checked_add(1)
-                .map_or_else(String::new, |h| h.to_string());
-            let mut from = lo_i;
-            loop {
-                let to = step.and_then(|step| from.checked_add(step));
-                let bound = RangeBound {
-                    column: col.to_string(),
-                    lo: from.to_string(),
-                    hi_exclusive: to.map_or_else(String::new, |t| t.to_string()),
-                    all_lo: lo_i.to_string(),
-                    all_hi_exclusive: all_hi.clone(),
-                };
-                merges.push(merge(Some(&bound), None));
-                match to {
-                    Some(t) if t <= hi_i => from = t,
-                    _ => break,
-                }
-            }
-            if probe.nulls > 0 {
-                merges.push(merge(None, Some(col)));
-            }
-        }
-        _ => merges.push(merge(None, None)),
-    }
-    Ok(merges)
+        ) if !probe.lo.is_empty() => range_filters(base, col, *interval, *start..*end, probe)?,
+        _ => vec![MergeFilter::All],
+    };
+    let merges = filters.iter().map(|filter| {
+        compact_merge_filtered_sql(
+            base,
+            changes_fqtn,
+            &columns,
+            &pk_refs,
+            &order,
+            filter,
+            deleted_flag,
+        )
+    });
+    Ok(merges.collect())
 }
 
 /// Partitions one MERGE statement may touch (BigQuery's cap per DML statement).

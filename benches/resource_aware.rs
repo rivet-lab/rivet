@@ -13,7 +13,7 @@
 /// Compare:         cargo bench --bench resource_aware -- --baseline v0_5_0
 use std::sync::Arc;
 
-use arrow::array::*;
+use arrow::array::{Array, Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};

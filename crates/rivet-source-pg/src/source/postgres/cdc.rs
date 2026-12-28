@@ -13,7 +13,7 @@ use crate::config::TlsConfig;
 use crate::connect::postgres::read_pinned_text;
 use crate::error::Result;
 use crate::source::cdc::tx_buffer::{Committed, SpooledTail, TxBuffer};
-use crate::source::cdc::value::RivetValue;
+use crate::source::cdc::value::{RivetValue, decode_hex};
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, PriorRun, ReadableColumns,
 };
@@ -765,6 +765,16 @@ impl PgChangeStream {
         self
     }
 
+    /// The settings every value is read under, on this connection.
+    fn settle_session(client: &mut Client) -> Result<()> {
+        client
+            .batch_execute(
+                "SET datestyle = 'ISO, MDY'; SET bytea_output = 'hex'; SET intervalstyle = 'postgres'; \
+                 SET extra_float_digits = 3; SET TimeZone = 'UTC';",
+            )
+            .pg()
+    }
+
     /// Connect and ensure a `test_decoding` logical slot named `slot` exists (idempotent.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn open<'a>(
@@ -795,10 +805,7 @@ impl PgChangeStream {
             refuse_grants_moved_since_resolved(&mut client, configured_tables, resolved)?;
         }
         if seeded!("session-set-on-a-pooled-cdc-connection", true, false) {
-            client.batch_execute(
-                "SET datestyle = 'ISO, MDY'; SET bytea_output = 'hex'; SET intervalstyle = 'postgres'; \
-                 SET extra_float_digits = 3; SET TimeZone = 'UTC';",
-            ).pg()?;
+            Self::settle_session(&mut client)?;
         }
         if seeded!("cdc-anchor-written-before-the-refusal", false, true) {
             Self::refuse_unmet_prerequisites_on(
@@ -809,12 +816,7 @@ impl PgChangeStream {
                 Probe::of(readable.as_deref()),
             )?;
         }
-        let mut bare_schema = HashMap::new();
-        for cfg in configured_tables {
-            if let Some(sch) = &names.of(&mut client, cfg)?.search_path_schema {
-                bare_schema.insert(cfg.clone(), sch.clone());
-            }
-        }
+        let bare_schema = search_path_schemas(&mut client, &mut names, configured_tables)?;
         let resumed = resumed_slot(&mut client, at, prior, checkpoint)?;
         if resumed.is_some() {
             settle_the_checkpoint(&mut client, slot, checkpoint)?;
@@ -852,43 +854,7 @@ impl PgChangeStream {
             assembler,
             skipped,
         )?;
-        let bound = if mode.is_bounded() {
-            use anyhow::Context as _;
-            let lsn: String = client
-                .query_one("SELECT pg_current_wal_lsn()::pg_catalog.text", &[])
-                .pg()
-                .context(
-                    "bounded (until_current) CDC pins its ceiling with pg_current_wal_lsn(), \
-                     which is unavailable during recovery — on a standby, stream continuously \
-                     (until_current: false) or point the source at the primary",
-                )?
-                .get(0);
-            parse_lsn(&lsn)
-        } else {
-            None
-        };
-        let barrier_nonce = mode
-            .is_bounded()
-            .then(|| {
-                let nonce = format!("{}-{}", slot, run_nonce());
-                match client.execute(
-                    "SELECT pg_logical_emit_message(false, $1, $2), txid_current()",
-                    &[&BARRIER_PREFIX, &nonce],
-                ) {
-                    Ok(_) => Some(nonce),
-                    Err(e) => {
-                        log::warn!(target: "rivet::source::postgres::cdc",
-                            "pg cdc: could not emit the drain barrier ({e}); falling back to \
-                         the pg_current_wal_lsn() ceiling, which stops at the first commit \
-                         past an open-time snapshot rather than at an exact marker. The \
-                         run still terminates and loses nothing — the boundary is just \
-                         approximate."
-                        );
-                        None
-                    }
-                }
-            })
-            .flatten();
+        let window = opening_window(&mut client, slot, mode)?;
         let mut types = load_domains(&mut client, configured_tables, &bare_schema)?;
         types.domains = types.domains.on_slot(slot, mode);
         Ok(Self {
@@ -904,14 +870,7 @@ impl PgChangeStream {
                 bare_schema,
                 readable,
             },
-            window: Window {
-                bound,
-                barrier: barrier_nonce,
-                frontier: 0,
-                frontier_text: None,
-                owed_through: None,
-                exhausted: false,
-            },
+            window,
             cells: TextCells {
                 types,
                 written: None,
@@ -922,6 +881,24 @@ impl PgChangeStream {
             held: Committed::default(),
             truncated: None,
         })
+    }
+
+    /// The next batch of the slot's text lines, read without consuming them.
+    fn peek_text_batch(&mut self) -> Result<Vec<postgres::Row>> {
+        self.cells.written = None;
+        self.cells.asked.clear();
+        self.cells.types.domains.proven.clear();
+        self.cells.retyped.next_batch();
+        self.forget_user_types();
+        let rows = read_pinned_text(&mut self.client, |c| {
+            c.query(
+                "SELECT lsn::pg_catalog.text, data FROM pg_logical_slot_peek_changes($1, NULL, $2)",
+                &[&self.slot.name, &self.slot.batch_limit],
+            )
+        })
+        .pg()?;
+        self.refuse_grants_moved()?;
+        Ok(rows)
     }
 
     /// Peek **one bounded batch** into `held` **without consuming it** (`pg_logical_slot_peek_changes(slot, NULL, batch_limit)`).
@@ -936,19 +913,7 @@ impl PgChangeStream {
             self.wire = Some(Wire::Pgoutput(reader));
             return filled;
         }
-        self.cells.written = None;
-        self.cells.asked.clear();
-        self.cells.types.domains.proven.clear();
-        self.cells.retyped.next_batch();
-        self.forget_user_types();
-        let rows = read_pinned_text(&mut self.client, |c| {
-            c.query(
-                "SELECT lsn::pg_catalog.text, data FROM pg_logical_slot_peek_changes($1, NULL, $2)",
-                &[&self.slot.name, &self.slot.batch_limit],
-            )
-        })
-        .pg()?;
-        self.refuse_grants_moved()?;
+        let rows = self.peek_text_batch()?;
         let n_rows = rows.len();
         let mut tx = TxBuffer::new(&TX_TERMS, self.spill_dir.clone());
         let mut stopped_to_spool = false;
@@ -963,16 +928,8 @@ impl PgChangeStream {
                     TxDisposition::Yield => {
                         let commit = Position::new(json!({ "lsn": lsn }));
                         let (head, tail) = tx.close_transaction(&commit, &lsn)?;
-                        let head = seeded!(
-                            "committed-every-event",
-                            head.into_iter()
-                                .map(|mut e| {
-                                    e.committed = true;
-                                    e
-                                })
-                                .collect::<Vec<_>>(),
-                            head
-                        );
+                        let head =
+                            seeded!("committed-every-event", every_event_committed(head), head);
                         yielded_any = true;
                         if self.hand_out(commit_lsn, lsn, head, tail) {
                             stopped_to_spool = true;
@@ -1853,6 +1810,83 @@ pub(crate) fn names_its_schema(cfg: &str) -> bool {
         )
 }
 
+/// The same events, each closing a transaction of its own.
+#[cfg(feature = "seeded")]
+fn every_event_committed(events: Vec<ChangeEvent>) -> Vec<ChangeEvent> {
+    let committed = |e: ChangeEvent| ChangeEvent {
+        committed: true,
+        ..e
+    };
+    events.into_iter().map(committed).collect()
+}
+
+/// The schema each table written without one resolves to on this connection.
+fn search_path_schemas(
+    client: &mut Client,
+    names: &mut TableNames,
+    tables: &[String],
+) -> Result<HashMap<String, String>> {
+    let mut bare_schema = HashMap::new();
+    for cfg in tables {
+        if let Some(sch) = &names.of(client, cfg)?.search_path_schema {
+            bare_schema.insert(cfg.clone(), sch.clone());
+        }
+    }
+    Ok(bare_schema)
+}
+
+/// The end of the write-ahead log now: where a bounded run stops.
+fn log_end(client: &mut Client) -> Result<Option<u64>> {
+    use anyhow::Context as _;
+    let lsn: String = client
+        .query_one("SELECT pg_current_wal_lsn()::pg_catalog.text", &[])
+        .pg()
+        .context(
+            "bounded (until_current) CDC pins its ceiling with pg_current_wal_lsn(), \
+             which is unavailable during recovery — on a standby, stream continuously \
+             (until_current: false) or point the source at the primary",
+        )?
+        .get(0);
+    Ok(parse_lsn(&lsn))
+}
+
+/// Where a stream opened now stops: a bounded one at the log's end and its marker, another nowhere.
+fn opening_window(client: &mut Client, slot: &str, mode: DrainMode) -> Result<Window> {
+    let (bound, barrier) = match mode.is_bounded() {
+        true => (log_end(client)?, emit_barrier(client, slot)),
+        false => (None, None),
+    };
+    Ok(Window {
+        bound,
+        barrier,
+        frontier: 0,
+        frontier_text: None,
+        owed_through: None,
+        exhausted: false,
+    })
+}
+
+/// Write the marker a bounded run drains to; `None` when the server refuses it and the log's end has to do.
+fn emit_barrier(client: &mut Client, slot: &str) -> Option<String> {
+    let nonce = format!("{}-{}", slot, run_nonce());
+    match client.execute(
+        "SELECT pg_logical_emit_message(false, $1, $2), txid_current()",
+        &[&BARRIER_PREFIX, &nonce],
+    ) {
+        Ok(_) => Some(nonce),
+        Err(e) => {
+            log::warn!(target: "rivet::source::postgres::cdc",
+                "pg cdc: could not emit the drain barrier ({e}); falling back to \
+             the pg_current_wal_lsn() ceiling, which stops at the first commit \
+             past an open-time snapshot rather than at an exact marker. The \
+             run still terminates and loses nothing — the boundary is just \
+             approximate."
+            );
+            None
+        }
+    }
+}
+
 /// The type labels of a captured table's change that the session has not met, in the order they appear.
 fn unmet_labels<'a>(
     line: &'a td_line::Line<'_>,
@@ -1929,6 +1963,86 @@ pub(crate) fn parse_test_decoding_keeping(
     decode_line(lsn, line, domains, keep)
 }
 
+/// Why a change is refused when a column's value has no faithful reading.
+fn undecodable_refusal(schema: &str, table: &str, cols: &[ParsedColumn]) -> Option<String> {
+    let bad: Vec<&str> = cols
+        .iter()
+        .filter(|c| c.unrepresentable)
+        .map(|c| c.name.as_str())
+        .collect();
+    (!bad.is_empty()).then(|| {
+        format!(
+            "pg cdc: {schema}.{table}: column(s) [{}] hold a value rivet cannot decode \
+             faithfully (e.g. `infinity`, a BC date, a time of 24:00:00). rivet \
+             refuses rather than writing NULL, because a NULL here is \
+             indistinguishable from a genuinely absent value and every count and \
+             checksum would agree about the loss. Map such values to representable \
+             ones in the source, or exclude the column from capture.",
+            bad.join(", ")
+        )
+    })
+}
+
+/// Why a change is refused when the source did not log a value it left unchanged.
+fn lost_toast_refusal(schema: &str, table: &str, unrecovered: &[String]) -> Option<String> {
+    (!unrecovered.is_empty()).then(|| {
+        format!(
+            "pg cdc: {schema}.{table}: column(s) [{}] arrived as an unchanged-TOAST \
+             datum with no pre-image value — logical decoding does not re-log an \
+             externally stored value that an UPDATE leaves unchanged, so rivet cannot \
+             recover it and refuses to write the literal `unchanged-toast-datum` marker \
+             as data. Capture the full pre-image so the value is preserved: \
+             ALTER TABLE {schema}.{table} REPLICA IDENTITY FULL;",
+            unrecovered.join(", ")
+        )
+    })
+}
+
+/// The values of one row image and the names they stand under.
+type NamedImage = (Image, Names);
+
+/// The values of one row image, one per column.
+type Image = Vec<RivetValue>;
+
+/// The column names a row image stands under.
+type Names = std::sync::Arc<[String]>;
+
+/// The before and after image of a change, then the names of the main image and of a before image that has its own.
+fn images(
+    op: ChangeOp,
+    cols: Vec<RivetValue>,
+    old: Option<NamedImage>,
+    names: Names,
+) -> (Option<Image>, Option<Image>, Option<Names>, Option<Names>) {
+    match op {
+        ChangeOp::Delete => (Some(cols), None, Some(names), None),
+        ChangeOp::Update => {
+            let (before, before_names) = old.unzip();
+            let (before, before_names) = seeded!(
+                "absent-old-cell-read-as-moved-key",
+                (
+                    before.zip(before_names).map(|(v, bn)| {
+                        names
+                            .iter()
+                            .map(|n| {
+                                let at = bn.iter().position(|b| b == n);
+                                match at.and_then(|i| v.get(i)) {
+                                    Some(old) => old.clone(),
+                                    None => RivetValue::Null,
+                                }
+                            })
+                            .collect::<Vec<RivetValue>>()
+                    }),
+                    None
+                ),
+                (before, before_names)
+            );
+            (before, Some(cols), Some(names), before_names)
+        }
+        ChangeOp::Insert => (None, Some(cols), Some(names), None),
+    }
+}
+
 /// One tokenized `test_decoding` line as a canonical change, keeping only the columns `keep` names for its table.
 fn decode_line(
     lsn: &str,
@@ -1969,42 +2083,14 @@ fn decode_line(
     }
 
     let unrecovered = recover_unchanged_toast(&mut named, old_named.as_deref());
-    let undecodable = |cols: &[ParsedColumn]| {
-        let bad: Vec<&str> = cols
-            .iter()
-            .filter(|c| c.unrepresentable)
-            .map(|c| c.name.as_str())
-            .collect();
-        (!bad.is_empty()).then(|| {
-            format!(
-                "pg cdc: {schema}.{table}: column(s) [{}] hold a value rivet cannot decode \
-                 faithfully (e.g. `infinity`, a BC date, a time of 24:00:00). rivet \
-                 refuses rather than writing NULL, because a NULL here is \
-                 indistinguishable from a genuinely absent value and every count and \
-                 checksum would agree about the loss. Map such values to representable \
-                 ones in the source, or exclude the column from capture.",
-                bad.join(", ")
-            )
-        })
-    };
     let refused = |cols: &[ParsedColumn]| {
-        undecodable(cols)
+        undecodable_refusal(&schema, &table, cols)
             .or_else(|| unresolved_label_refusal(&schema, &table, &domains.slot, cols))
             .or_else(|| shifted_label_refusal(&schema, &table, &domains.slot, cols))
     };
     let infinity_poison = refused(&named);
     let before_poison = old_named.as_deref().and_then(refused);
-    let poison = (!unrecovered.is_empty()).then(|| {
-        format!(
-            "pg cdc: {schema}.{table}: column(s) [{}] arrived as an unchanged-TOAST \
-             datum with no pre-image value — logical decoding does not re-log an \
-             externally stored value that an UPDATE leaves unchanged, so rivet cannot \
-             recover it and refuses to write the literal `unchanged-toast-datum` marker \
-             as data. Capture the full pre-image so the value is preserved: \
-             ALTER TABLE {schema}.{table} REPLICA IDENTITY FULL;",
-            unrecovered.join(", ")
-        )
-    });
+    let poison = lost_toast_refusal(&schema, &table, &unrecovered);
 
     let names: std::sync::Arc<[String]> = named.iter().map(|c| c.name.clone()).collect();
     let image_types = domains.says_types.then(|| {
@@ -2015,38 +2101,12 @@ fn decode_line(
             .collect()
     });
     let cols: Vec<RivetValue> = named.into_iter().map(|c| c.value).collect();
-    let old: Option<(Vec<RivetValue>, std::sync::Arc<[String]>)> = old_named.map(|o| {
+    let old: Option<NamedImage> = old_named.map(|o| {
         let kept: Vec<ParsedColumn> = o.into_iter().filter(|c| !c.toast_unchanged).collect();
         let old_names = kept.iter().map(|c| c.name.clone()).collect();
         (kept.into_iter().map(|c| c.value).collect(), old_names)
     });
-    let (before, after, image_names, before_names) = match op {
-        ChangeOp::Delete => (Some(cols), None, Some(names), None),
-        ChangeOp::Update => {
-            let (before, before_names) = old.unzip();
-            let (before, before_names) = seeded!(
-                "absent-old-cell-read-as-moved-key",
-                (
-                    before.zip(before_names).map(|(v, bn)| {
-                        names
-                            .iter()
-                            .map(|n| {
-                                let at = bn.iter().position(|b| b == n);
-                                match at.and_then(|i| v.get(i)) {
-                                    Some(old) => old.clone(),
-                                    None => RivetValue::Null,
-                                }
-                            })
-                            .collect::<Vec<RivetValue>>()
-                    }),
-                    None
-                ),
-                (before, before_names)
-            );
-            (before, Some(cols), Some(names), before_names)
-        }
-        ChangeOp::Insert => (None, Some(cols), Some(names), None),
-    };
+    let (before, after, image_names, before_names) = images(op, cols, old, names);
     let poisoned = [&poison, &infinity_poison, &before_poison]
         .iter()
         .any(|p| p.is_some());
@@ -3221,17 +3281,6 @@ fn parse_pg_time_micros_unbounded(val: &str) -> Option<i64> {
     secs.checked_mul(1_000_000)?.checked_add(us)
 }
 
-/// Decode an even-length hex string to bytes; `None` on any non-hex input.
-fn decode_hex(s: &str) -> Option<Vec<u8>> {
-    if !s.is_ascii() || !s.len().is_multiple_of(2) {
-        return None;
-    }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
-        .collect()
-}
-
 /// Parse a PostgreSQL timestamp rendering (`YYYY-MM-DD HH:MM:SS[.ffffff][±TZ][ BC]`).
 fn parse_pg_timestamp(val: &str) -> Option<RivetValue> {
     let v = date_text::signed_year(val.trim_end());
@@ -4376,8 +4425,6 @@ mod tests {
 
     #[test]
     fn map_pg_value_non_ascii_uuid_bytea_never_panics() {
-        assert_eq!(decode_hex("€€"), None);
-        assert_eq!(decode_hex("aa"), Some(vec![0xaa]));
         let _ = map_pg_value("uuid", "€€€€€€€€€€€€€€€€€€", false);
         let _ = map_pg_value("bytea", "\\x€€", false);
         assert_eq!(map_pg_value("uuid", "not-hex", false), None);

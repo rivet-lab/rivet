@@ -51,13 +51,30 @@ impl Drop for Held {
     }
 }
 
-/// Where the run is parked when the signal arrives (`RIVET_TEST_BLOCK_AT=before_commit_rename`).
+/// Where the run is parked when the signal arrives: `RIVET_TEST_BLOCK_AT=before_commit_rename`, a stream at its own pause point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Parked {
     /// Its first part is staged and no part is committed.
     FirstPartStaged,
     /// A part is committed and the next one is staged.
     APartCommitted,
+    /// Both workers of a `parallel: 2` run have a part staged and no part is committed.
+    BothWorkersStaged,
+    /// A CDC run holds a durable part its source was not told of.
+    PartUnacknowledged,
+    /// A PostgreSQL run has its snapshot open and has read nothing.
+    SnapshotOpen,
+}
+
+impl Parked {
+    /// The `RIVET_TEST_PAUSE_AT` point the run announces itself held at, `None` where the staged files show it.
+    fn announced(self) -> Option<&'static str> {
+        match self {
+            Parked::PartUnacknowledged => Some("cdc_after_parts_before_ack"),
+            Parked::SnapshotOpen => Some("pg_after_snapshot_open"),
+            Parked::FirstPartStaged | Parked::APartCommitted | Parked::BothWorkersStaged => None,
+        }
+    }
 }
 
 /// What a stopped run left.
@@ -71,7 +88,7 @@ pub struct Left {
     pub parts: usize,
     /// Staged `.tmp` files in the destination.
     pub staged: usize,
-    /// Whether `_SUCCESS` is there.
+    /// Whether the stopped run wrote `_SUCCESS`.
     pub success: bool,
     /// `run_status` rows the stopped process opened that are still `running`.
     pub running: i64,
@@ -134,9 +151,14 @@ pub(crate) fn its_running_rows(pid: u32) -> String {
 /// Why a run seen with `parts` committed and `staged` staged files is not parked at `at` yet, else `None`.
 pub(crate) fn not_parked(at: Parked, parts: usize, staged: usize) -> Option<&'static str> {
     match at {
-        Parked::FirstPartStaged if parts > 0 => Some("a part is committed already"),
+        Parked::FirstPartStaged | Parked::BothWorkersStaged if parts > 0 => {
+            Some("a part is committed already")
+        }
         Parked::APartCommitted if parts == 0 => Some("no part is committed"),
+        Parked::PartUnacknowledged => (parts == 0).then_some("no part is durable"),
+        Parked::SnapshotOpen => (parts + staged > 0).then_some("a part is written already"),
         _ if staged == 0 => Some("no part is staged"),
+        Parked::BothWorkersStaged => (staged < 2).then_some("one worker alone has a part staged"),
         Parked::FirstPartStaged | Parked::APartCommitted => None,
     }
 }
@@ -154,20 +176,56 @@ impl Rig {
         (ending(".parquet"), ending(".tmp"))
     }
 
+    /// The environment that holds a CDC run for `ms` once a part is durable and not yet acknowledged, and whether a run is held there now.
+    pub fn held_with_a_part_unacknowledged(
+        &self,
+        ms: u64,
+    ) -> ([(&'static str, String); 2], impl Fn(&Rig) -> bool + use<>) {
+        self.held_at("cdc_after_parts_before_ack", ms)
+    }
+
+    /// The environment that holds a run for `ms` at the pause point `point`, and whether a run is held there now.
+    fn held_at(
+        &self,
+        point: &str,
+        ms: u64,
+    ) -> ([(&'static str, String); 2], impl Fn(&Rig) -> bool + use<>) {
+        let marker = self.config_path().with_file_name("held.marker");
+        let _ = std::fs::remove_file(&marker);
+        let envs = [
+            ("RIVET_TEST_PAUSE_AT", format!("{point}:{ms}")),
+            ("RIVET_TEST_PAUSE_MARKER", marker.display().to_string()),
+        ];
+        (envs, move |_: &Rig| marker.is_file())
+    }
+
     /// Start `rivet run` with `extra` arguments and `envs`, park it at `at`, send `how` and reap it; panics unless it was parked there and alive when the signal went.
     pub fn stopped(&self, at: Parked, how: Stop, extra: &[&str], envs: &[(&str, &str)]) -> Left {
         use std::os::unix::process::ExitStatusExt as _;
         const WINDOW_MS: u64 = 4000;
         let block_ms = match at {
-            Parked::FirstPartStaged => "600000".to_string(),
-            Parked::APartCommitted => WINDOW_MS.to_string(),
+            Parked::FirstPartStaged | Parked::BothWorkersStaged => "600000".to_string(),
+            Parked::APartCommitted | Parked::PartUnacknowledged | Parked::SnapshotOpen => {
+                WINDOW_MS.to_string()
+            }
         };
+        let marked = || {
+            let marker = std::fs::metadata(self.out_dir().join("_SUCCESS")).ok()?;
+            marker.modified().ok()
+        };
+        let marked_before = marked();
+        let (held, is_held) = self.held_at(at.announced().unwrap_or_default(), WINDOW_MS);
+        let announced = at.announced().is_some();
         let mut envs = envs.to_vec();
-        envs.push(("RIVET_TEST_BLOCK_AT", "before_commit_rename"));
-        envs.push(("RIVET_TEST_BLOCK_MS", &block_ms));
+        if announced {
+            envs.extend(held.iter().map(|(name, value)| (*name, value.as_str())));
+        } else {
+            envs.push(("RIVET_TEST_BLOCK_AT", "before_commit_rename"));
+            envs.push(("RIVET_TEST_BLOCK_MS", &block_ms));
+        }
         let mut run = self.spawn_mid_run_args(extra, &envs, |rig| {
             let (parts, staged) = rig.parts_and_staged();
-            not_parked(at, parts, staged).is_none()
+            not_parked(at, parts, staged).is_none() && (!announced || is_held(rig))
         });
         let seen = std::time::Instant::now();
         assert!(
@@ -189,7 +247,7 @@ impl Rig {
             signal: status.signal(),
             parts,
             staged,
-            success: self.out_dir().join("_SUCCESS").exists(),
+            success: marked().is_some_and(|at| Some(at) != marked_before),
             running: self.state_count(&its_running_rows(pid)),
             leases: self.state_count(&format!(
                 "SELECT COUNT(*) FROM state_lease WHERE lease_key = '{}'",

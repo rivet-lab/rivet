@@ -4,18 +4,12 @@ use chrono::{Datelike, NaiveDateTime, Timelike};
 use serde::Serialize;
 
 /// Whether a column is written in its native Arrow type or as canonical text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Delivery {
+    #[default]
     Native,
     Text(TextForm),
-}
-
-impl Delivery {
-    /// True for [`Delivery::Native`].
-    pub(crate) fn is_native(&self) -> bool {
-        *self == Delivery::Native
-    }
 }
 
 crate::enum_with_all! {
@@ -75,12 +69,14 @@ pub fn decimal_plain(unscaled: i128, scale: i8) -> String {
     let sign = if unscaled < 0 { "-" } else { "" };
     let digits = unscaled.unsigned_abs().to_string();
     if scale <= 0 {
-        #[expect(clippy::as_conversions)]
-        let zeros = if unscaled == 0 { 0 } else { -scale as usize };
+        let zeros = if unscaled == 0 {
+            0
+        } else {
+            usize::from(scale.unsigned_abs())
+        };
         return format!("{sign}{digits}{}", "0".repeat(zeros));
     }
-    #[expect(clippy::as_conversions)]
-    let scale = scale as usize;
+    let scale = usize::from(scale.unsigned_abs());
     let padded = format!("{digits:0>width$}", width = scale + 1);
     let (int, frac) = padded.split_at(padded.len() - scale);
     format!("{sign}{int}.{frac}")

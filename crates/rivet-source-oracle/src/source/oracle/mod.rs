@@ -12,6 +12,7 @@ mod errors;
 mod init;
 mod interface;
 mod preflight;
+use crate::scalar::whole_i64;
 pub use interface::OracleEngine;
 mod kind;
 
@@ -568,8 +569,7 @@ impl OracleSource {
         for row in cursor {
             let row = row.ok()?;
             let name = cell_text(&row, 0).ok()??;
-            #[expect(clippy::as_conversions)]
-            let value = cell_text(&row, 1).ok()??.parse::<f64>().ok()? as i64;
+            let value = whole_i64(cell_text(&row, 1).ok()??.parse().ok()?);
             out.push((name, value));
         }
         Some(out)
@@ -811,21 +811,7 @@ impl OracleSource {
             Some(v) => stmt.query(&[v.as_db()]).ora().map_err(timed_out)?,
             None => stmt.query(&[]).ora().map_err(timed_out)?,
         };
-        let Some((row_index, metas)) = result_columns(
-            cursor.columns(),
-            projection.native.len(),
-            &projection.empty_flags,
-        ) else {
-            crate::rivet_bail!(
-                crate::error::codes::SOURCE_COLUMNS_CHANGED_UNDER_READ,
-                "oracle: the query returned {} column(s) where its type probe, a moment earlier, \
-                 described {}: a column left the table between the two. This read wrote nothing.",
-                cursor.columns().len(),
-                projection.native.len()
-            );
-        };
-        let mut native = projection.native.clone();
-        native.extend(metas.iter().skip(projection.native.len()).map(native_type));
+        let (row_index, metas, native) = described(cursor.columns(), &projection)?;
         refuse_sub_micro_cursor(request.incremental, &metas, &native)?;
         let empty_flags = projection.empty_flags.clone();
         let schema: SchemaRef = Arc::new(arrow_convert::oracle_schema(
@@ -958,6 +944,27 @@ fn result_columns<M: Clone>(
         .map(|&i| all.get(i).cloned())
         .collect::<Option<Vec<M>>>()?;
     (all.len() >= tail).then_some((row_index, metas))
+}
+
+/// The exported columns of a result: their places, their metadata and their declared types.
+fn described(
+    all: &[Metadata],
+    projection: &Projection,
+) -> Result<(Vec<usize>, Vec<Metadata>, Vec<String>)> {
+    let Some((row_index, metas)) =
+        result_columns(all, projection.native.len(), &projection.empty_flags)
+    else {
+        crate::rivet_bail!(
+            crate::error::codes::SOURCE_COLUMNS_CHANGED_UNDER_READ,
+            "oracle: the query returned {} column(s) where its type probe, a moment earlier, \
+             described {}: a column left the table between the two. This read wrote nothing.",
+            all.len(),
+            projection.native.len()
+        );
+    };
+    let mut native = projection.native.clone();
+    native.extend(metas.iter().skip(projection.native.len()).map(native_type));
+    Ok((row_index, metas, native))
 }
 
 /// The name a CDC stream gives a table as `cfg`, each part as the catalog spells it.
@@ -1318,10 +1325,9 @@ impl Source for OracleSource {
 
 /// Whether a catalog column type is a timestamp finer than the microsecond, which the run refuses as a cursor.
 pub fn is_sub_microsecond_type(data_type: &str, scale: Option<i32>) -> bool {
-    #[expect(clippy::as_conversions)]
     arrow_convert::sub_microsecond(
         &data_type.to_lowercase(),
-        scale.map_or(0, |s| s.clamp(0, i32::from(i8::MAX)) as i8),
+        scale.map_or(0, |s| i8::try_from(s.max(0)).unwrap_or(i8::MAX)),
     )
 }
 

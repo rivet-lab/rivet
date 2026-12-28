@@ -6,7 +6,7 @@ mod catalog_replay;
 mod yaml_scaffold;
 
 use crate::config::capability::EngineCapabilities as _;
-use crate::scalar::to_i64;
+use crate::scalar::{to_f64, to_i64};
 pub(crate) use artifact::{
     ChunkCandidate, CursorCandidate, CursorCandidateReason, DiscoveryArtifact, TableDiscovery,
 };
@@ -268,9 +268,8 @@ fn threshold_phrase(rows: i64) -> &'static str {
 
 /// Render a row estimate as a short human-readable string for inline YAML comments (`"1.0M"`, `"10K"`, `"950"`).
 fn fmt_row_estimate(rows: i64) -> String {
-    #[expect(clippy::as_conversions)]
     if rows >= 1_000_000 {
-        format!("{:.1}M", rows as f64 / 1_000_000.0)
+        format!("{:.1}M", to_f64(rows) / 1_000_000.0)
     } else if rows >= 1_000 {
         format!("{}K", rows / 1_000)
     } else {

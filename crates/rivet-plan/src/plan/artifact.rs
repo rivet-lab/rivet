@@ -262,7 +262,7 @@ impl PlanArtifact {
             &wave,
             &rec,
             &name,
-            &self.strategy.to_string(),
+            &self.strategy,
             &rows,
             &self.diagnostics.verdict,
             name_width,
@@ -289,43 +289,8 @@ impl PlanArtifact {
         format!("  {wave:<5} {rec:<4} {export:<name_width$}  {strategy:<11}  {rows:<12}  {verdict}")
     }
 
-    /// Pretty-print a human-readable plan summary to stdout.
-    pub fn print_summary(&self) {
-        println!();
-        println!("  Plan ID  : {}", self.plan_id);
-        println!(
-            "  Created  : {}",
-            self.created_at.format("%Y-%m-%d %H:%M:%S UTC")
-        );
-        println!("  Expires  : {}", self.expiry_text());
-        println!("  Export   : {}", self.export_name);
-        println!("  Strategy : {}", self.strategy);
-        if !self.plan_fingerprint.is_empty() {
-            println!("  Fingerprint : {}", self.plan_fingerprint);
-        }
-
-        if self.computed.chunk_count > 0 {
-            println!("  Chunks   : {}", self.computed.chunk_count);
-        }
-        if let Some(est) = self.computed.row_estimate {
-            println!("  Row est. : ~{}", format_rows(est));
-        }
-        if let Some(ref cur) = self.computed.cursor_snapshot {
-            println!("  Cursor   : {}", cur);
-        }
-
-        println!("  Verdict  : {}", self.diagnostics.verdict);
-        if !self.diagnostics.strategy_rationale.is_empty() {
-            println!("  Strategy :");
-            println!("    Why: {}", self.diagnostics.strategy_rationale);
-        }
-        if !self.diagnostics.warnings.is_empty() {
-            println!("  Warnings :");
-            for w in &self.diagnostics.warnings {
-                println!("    • {}", w);
-            }
-        }
-
+    /// Print the campaign advice for this export.
+    fn print_priority(&self) {
         if let Some(ref p) = self.prioritization {
             println!(
                 "  Priority   : score {} — {:?} (wave {})",
@@ -356,7 +321,10 @@ impl PlanArtifact {
                 }
             }
         }
+    }
 
+    /// Print the memory and pacing the run will use.
+    fn print_resources(&self) {
         let res = self.resolved_plan.tuning.resource_summary();
         println!("  Resources:");
         if let Some(mem_mb) = res.batch_size_memory_mb {
@@ -380,7 +348,10 @@ impl PlanArtifact {
                 res.batch_wide_mb
             );
         }
+    }
 
+    /// Print where the run writes and in which format.
+    fn print_output(&self) {
         let dest = &self.resolved_plan.destination;
         let dest_label = dest.destination_type.label();
         let dest_location = dest
@@ -423,6 +394,48 @@ impl PlanArtifact {
                 }
             }
         }
+    }
+
+    /// Pretty-print a human-readable plan summary to stdout.
+    pub fn print_summary(&self) {
+        println!();
+        println!("  Plan ID  : {}", self.plan_id);
+        println!(
+            "  Created  : {}",
+            self.created_at.format("%Y-%m-%d %H:%M:%S UTC")
+        );
+        println!("  Expires  : {}", self.expiry_text());
+        println!("  Export   : {}", self.export_name);
+        println!("  Strategy : {}", self.strategy);
+        if !self.plan_fingerprint.is_empty() {
+            println!("  Fingerprint : {}", self.plan_fingerprint);
+        }
+
+        if self.computed.chunk_count > 0 {
+            println!("  Chunks   : {}", self.computed.chunk_count);
+        }
+        if let Some(est) = self.computed.row_estimate {
+            println!("  Row est. : ~{}", format_rows(est));
+        }
+        if let Some(ref cur) = self.computed.cursor_snapshot {
+            println!("  Cursor   : {}", cur);
+        }
+
+        println!("  Verdict  : {}", self.diagnostics.verdict);
+        if !self.diagnostics.strategy_rationale.is_empty() {
+            println!("  Strategy :");
+            println!("    Why: {}", self.diagnostics.strategy_rationale);
+        }
+        if !self.diagnostics.warnings.is_empty() {
+            println!("  Warnings :");
+            for w in &self.diagnostics.warnings {
+                println!("    • {}", w);
+            }
+        }
+
+        self.print_priority();
+        self.print_resources();
+        self.print_output();
         println!();
     }
 }
@@ -493,8 +506,7 @@ fn format_number(n: usize) -> String {
         if i > 0 && (bytes.len() - i).is_multiple_of(3) {
             out.push(',');
         }
-        #[expect(clippy::as_conversions)]
-        out.push(b as char);
+        out.push(char::from(b));
     }
     out
 }
@@ -508,8 +520,7 @@ fn format_rows(n: i64) -> String {
         if i > 0 && (bytes.len() - i).is_multiple_of(3) {
             out.push(',');
         }
-        #[expect(clippy::as_conversions)]
-        out.push(b as char);
+        out.push(char::from(b));
     }
     out
 }
@@ -629,6 +640,19 @@ mod tests {
                 strategy_rationale: String::new(),
             },
         )
+    }
+
+    #[test]
+    fn a_plan_is_one_row_of_the_table() {
+        let mut plan = minimal_artifact();
+        plan.export_name = "orders_archive".into();
+        plan.strategy = "chunked".into();
+        plan.computed.row_estimate = Some(1500);
+        let row = plan.summary_line(8, Some(3));
+        let cells: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(cells[..4], ["3", "—", "orders_…", "chunked"], "{row}");
+        assert!(row.contains(&format!("~{}", format_rows(1500))), "{row}");
+        assert!(row.contains(&plan.diagnostics.verdict), "{row}");
     }
 
     #[test]
@@ -813,6 +837,7 @@ mod tests {
     #[test]
     fn format_rows_basic() {
         assert_eq!(artifact::format_rows(1000), "1,000");
+        assert_eq!(artifact::format_number(1_234_567), "1,234,567");
         assert_eq!(artifact::format_rows(1_000_000), "1,000,000");
         assert_eq!(artifact::format_rows(42), "42");
     }

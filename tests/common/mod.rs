@@ -105,7 +105,7 @@ pub fn skip_needs(need: Need, why: &str) {
 
 /// Fail unless `measured` is within `bound`: the one place a live test grades wall-clock time, which routes it to the devbox half.
 pub fn assert_wall_clock(measured: std::time::Duration, bound: std::time::Duration, what: &str) {
-    let _timing = Need::Timing;
+    let _: Need = Need::Timing;
     assert!(
         measured <= bound,
         "{what}: took {measured:?}, bound {bound:?}"

@@ -24,7 +24,7 @@ fn timestamp_format_produces_quoted_iso_literal() {
     )
     .unwrap();
     assert!(q.contains("_rivet WHERE \"created_at\" >= '"), "got: {q}");
-    assert!(q.contains("-"), "should have date format, got: {q}");
+    assert!(q.contains('-'), "should have date format, got: {q}");
 }
 
 #[test]

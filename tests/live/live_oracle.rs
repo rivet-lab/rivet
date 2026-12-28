@@ -193,7 +193,7 @@ fn oracle_full_export_matches_the_databases_own_rendering_for_every_type() {
     let ts = |s: &str| canon_ts(s.trim_start_matches('+').trim_start_matches(' '));
     // (column, the database's own expression, canonicaliser for that expression)
     type Canon<'a> = &'a dyn Fn(&str) -> String;
-    let checks: Vec<(&str, String, Canon)> = vec![
+    let checks: Vec<(&str, String, Canon<'_>)> = vec![
         ("N_BARE", "TO_CHAR(n_bare, 'TM9')".into(), &num),
         ("N_DEC", "TO_CHAR(n_dec, 'TM9')".into(), &num),
         ("N_INT", "TO_CHAR(n_int)".into(), &num),

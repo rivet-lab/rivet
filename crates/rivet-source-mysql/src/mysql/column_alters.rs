@@ -10,6 +10,8 @@ use crate::mysql::cdc::{
     MysqlChangeStream, binlog_read_error, client_collation, connect_conn, event_mode,
     is_schema_change_copy, look_id, significant, table_name_at, word_is,
 };
+use crate::mysql::cdc_names::own_db_on;
+use crate::mysql::cdc_server::folds_names_on;
 use crate::mysql::cell_fix::parse_enum_labels;
 use crate::mysql::errors::My as _;
 use crate::mysql::folded_name::{Spelling, lossless_text};
@@ -408,10 +410,10 @@ pub(super) fn logged(at: &CdcAnchor<'_>, table: TableName<'_>) -> Result<Vec<Col
     let mut gathered = Gathered::new(Watched {
         schema: match schema {
             Some(schema) => schema.to_string(),
-            None => MysqlChangeStream::own_db_on(&mut conn)?,
+            None => own_db_on(&mut conn)?,
         },
         table: name.to_string(),
-        folds: MysqlChangeStream::folds_names_on(&mut conn)?,
+        folds: folds_names_on(&mut conn)?,
     });
     let request = BinlogRequest::new(look_id())
         .with_filename(file.clone().into_bytes())

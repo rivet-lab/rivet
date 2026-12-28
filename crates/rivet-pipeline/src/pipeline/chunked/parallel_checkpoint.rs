@@ -4,6 +4,7 @@ use crate::scalar::to_i64;
 use std::sync::atomic::Ordering;
 
 use crate::error::Result;
+use crate::pipeline::RunSummary;
 use crate::pipeline::chunked;
 use crate::pipeline::chunked::attempt;
 use crate::pipeline::chunked::{
@@ -11,9 +12,9 @@ use crate::pipeline::chunked::{
 };
 use crate::pipeline::commit;
 use crate::pipeline::commit::{PartKind, PartRecord, UnitId};
+use crate::pipeline::progress::{ChunkProgress, ChunkProgressHandle};
 use crate::pipeline::run_store;
-use crate::pipeline::unit_driver::{ChunkDest, ChunkSpec, Fingerprint, drive_chunk};
-use crate::pipeline::{RunSummary, progress::ChunkProgress};
+use crate::pipeline::unit_driver::{ChunkDest, ChunkSpec, Fingerprint, Landed, drive_chunk};
 use crate::plan::ResolvedRunPlan;
 use crate::resource;
 use crate::state::StateStore;
@@ -21,6 +22,7 @@ use crate::state::StateStore;
 /// The label of this runner's failures, the one `summary::compact_error` and `job::classify_error_message` read.
 const RUNNER: &str = "parallel checkpoint worker";
 
+/// Read the chunks of a checkpointed run on several workers and publish what they landed.
 pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
     config_path: &str,
     state: &StateStore,
@@ -33,23 +35,7 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
     summary.state_backed = true;
     let cp = chunked_plan(plan)?;
 
-    let chunks = if plan.resume {
-        chunked::resumed_chunk_plan(meta.require()?, plan, state, summary, &chunk_source)?
-    } else {
-        match chunk_source {
-            ChunkSource::Detect => {
-                chunked::prepare_chunk_plan(meta.require()?, plan, Some(state), summary)?
-            }
-            ChunkSource::Precomputed(ranges) => {
-                summary.chunks_precomputed = true;
-                if chunked::precomputed_ranges_need_the_drift_gate(&ranges) {
-                    chunked::check_drift_only(meta.require()?, plan, Some(state), summary)?;
-                }
-                ranges
-            }
-        }
-    };
-
+    let chunks = chunks_of(meta, state, plan, summary, chunk_source)?;
     let run_id =
         ensure_chunk_checkpoint_plan(state, plan, cp, summary, &chunks, config_path, progress)?;
 
@@ -70,19 +56,11 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
         run_id
     );
 
-    let state_ref = state.state_ref().clone();
-    let run_id_arc = std::sync::Arc::new(run_id.clone());
     let streamed_rows = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
     let tally = attempt::RetryTally::default();
     let idle_sources = chunked::IdleSources::new(meta.engines());
     let fan = crate::pipeline::fan_in::FanIn::default();
     let shared_fingerprint: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-    let plan_for_workers = plan.clone();
-    let cp_for_workers = cp.clone();
-    let fmt_label = plan.format.label();
-    let comp_label = plan.compression.label();
-    let mode_label = plan.strategy.mode_label();
 
     let (shared_destination, _frame_ext) = crate::pipeline::frame::RunnerFrame::open_shared(plan)?;
 
@@ -93,154 +71,23 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
         governor.spawn_into(s, &semaphore, fan.finished(), parallel, &plan.export_name);
 
         for _ in 0..parallel {
-            let state_ref = state_ref.clone();
-            let shared_destination = std::sync::Arc::clone(&shared_destination);
-            let run_id_arc = std::sync::Arc::clone(&run_id_arc);
-            let tally = &tally;
-            let idle_sources = &idle_sources;
-            let fan_r = &fan;
-            let shared_fingerprint = &shared_fingerprint;
-            let plan_w = plan_for_workers.clone();
-            let cp_w = cp_for_workers.clone();
-            let fmt_label_w = fmt_label;
-            let comp_label_w = comp_label;
-            let mode_label_w = mode_label;
-            let pb_w = pb_cp_handle.clone();
-            let streamed_rows = std::sync::Arc::clone(&streamed_rows);
-            let semaphore = &semaphore;
-
-            s.spawn(move || {
-                let _finish = crate::pipeline::governor::WorkerFinished::new(fan_r.finished());
-                let shared_destination = shared_destination;
-                let st = match StateStore::open_at_ref(&state_ref) {
-                    Ok(st) => st,
-                    Err(e) => {
-                        fan_r.fail("state open", e);
-                        return;
-                    }
-                };
-                loop {
-                    let _permit = crate::pipeline::governor::TaskPermit::acquire(semaphore);
-                    let claimed = match st.claim_next_chunk_task(run_id_arc.as_str()) {
-                        Ok(c) => c,
-                        Err(e) => {
-                            fan_r.fail("claim error", e);
-                            break;
-                        }
-                    };
-                    let Some((chunk_index, sk, ek)) = claimed else {
-                        break;
-                    };
-
-                    let (start, end): (i64, i64) = match (sk.parse(), ek.parse()) {
-                        (Ok(s), Ok(e)) => (s, e),
-                        _ => {
-                            let e = crate::error::coded(
-                                crate::error::codes::STATE_CHUNK_WINDOWS_BROKEN,
-                                format!("chunk {chunk_index}: invalid window {sk:?}..{ek:?}"),
-                            );
-                            fan_r.fail_on_err(
-                                &format!("chunk {chunk_index} state"),
-                                st.fail_chunk_task(
-                                    run_id_arc.as_str(),
-                                    chunk_index,
-                                    &format!("{e:#}"),
-                                    false,
-                                ),
-                            );
-                            fan_r.fail(&format!("chunk {chunk_index}"), e);
-                            continue;
-                        }
-                    };
-
-                    let mut debris: Vec<PartRecord> = Vec::new();
-                    let result = attempt::run_with_retries(
-                        &plan_w,
-                        chunk_index,
-                        tally,
-                        |a| attempt::open_for_attempt(idle_sources, &plan_w.source, a),
-                        |thread_src| {
-                            drive_chunk(
-                                &mut **thread_src,
-                                &plan_w,
-                                &cp_w,
-                                ChunkSpec::new(&run_id_arc, (chunk_index, start, end), None),
-                                ChunkDest::Shared(&**shared_destination),
-                                (&pb_w, &streamed_rows),
-                                Fingerprint::Shared(shared_fingerprint),
-                            )?
-                            .settle(&mut debris)
-                        },
-                        |src| idle_sources.give(src),
-                    );
-
-                    let result = match (
-                        result,
-                        crate::test_hook::maybe_error_at_index("chunk_export", chunk_index),
-                    ) {
-                        (Ok(landed), Err(e)) => {
-                            debris.extend(landed.into_parts());
-                            Err(e)
-                        }
-                        (result, _) => result,
-                    };
-                    let part_row = crate::state::DurablePart {
-                        run_id: run_id_arc.as_str(),
-                        export_name: &plan_w.export_name,
-                        file_name: "",
-                        rows: 0,
-                        bytes: 0,
-                        format: fmt_label_w,
-                        compression: Some(comp_label_w),
-                        mode: mode_label_w,
-                        cursor_high: None,
-                        content_fingerprint: "",
-                        content_md5: "",
-                    };
-                    match result {
-                        Ok(landed) => {
-                            let rows = landed.rows();
-                            let fname_for_state: Option<String> =
-                                landed.parts().first().map(|first| first.file_name.clone());
-                            record_durable_parts(&st, part_row, landed.parts());
-                            landed.give_to_fan(fan_r, chunk_index);
-                            crate::test_hook::maybe_panic_at_chunk("after_chunk_file", chunk_index);
-                            fan_r.fail_on_err(
-                                &format!("chunk {chunk_index} state"),
-                                st.complete_chunk_task(
-                                    run_id_arc.as_str(),
-                                    chunk_index,
-                                    rows,
-                                    fname_for_state.as_deref(),
-                                ),
-                            );
-                            crate::test_hook::maybe_panic_at_chunk(
-                                "after_chunk_complete",
-                                chunk_index,
-                            );
-                            pb_w.inc(streamed_rows.load(Ordering::Relaxed));
-                        }
-                        Err(e) => {
-                            let msg = crate::redact::redact_error(&e);
-                            record_durable_parts(&st, part_row, &debris);
-                            let unit = UnitId::Chunk(chunk_index);
-                            for rec in debris.drain(..) {
-                                fan_r.part(unit, rec);
-                            }
-                            fan_r.fail_on_err(
-                                &format!("chunk {chunk_index} state"),
-                                st.fail_chunk_task(
-                                    run_id_arc.as_str(),
-                                    chunk_index,
-                                    &msg,
-                                    crate::pipeline::retry::is_transient(&e),
-                                ),
-                            );
-                            fan_r.fail(&format!("chunk {chunk_index}"), e);
-                        }
-                    }
-                }
-            });
+            let worker = Worker {
+                run: ChunkRun {
+                    state_ref: state.state_ref(),
+                    run_id: &run_id,
+                    plan,
+                    cp,
+                },
+                dest: &**shared_destination,
+                tally: &tally,
+                idle_sources: &idle_sources,
+                fan: &fan,
+                fingerprint: &shared_fingerprint,
+                streamed_rows: &streamed_rows,
+                pb: pb_cp_handle.clone(),
+                semaphore: &semaphore,
+            };
+            s.spawn(move || worker.work());
         }
     });
 
@@ -276,6 +123,205 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
         plan.export_name
     );
     Ok(())
+}
+
+/// The chunks this run reads: a resumed run's own, the plan's, or those detected now.
+fn chunks_of(
+    meta: &mut crate::pipeline::job::MetaConn<'_>,
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+    chunk_source: ChunkSource,
+) -> Result<Vec<(i64, i64)>> {
+    if plan.resume {
+        chunked::resumed_chunk_plan(meta.require()?, plan, state, summary, &chunk_source)
+    } else {
+        match chunk_source {
+            ChunkSource::Detect => {
+                chunked::prepare_chunk_plan(meta.require()?, plan, Some(state), summary)
+            }
+            ChunkSource::Precomputed(ranges) => {
+                summary.chunks_precomputed = true;
+                if chunked::precomputed_ranges_need_the_drift_gate(&ranges) {
+                    chunked::check_drift_only(meta.require()?, plan, Some(state), summary)?;
+                }
+                Ok(ranges)
+            }
+        }
+    }
+}
+
+/// The checkpointed run the workers take chunks of.
+struct ChunkRun<'a> {
+    state_ref: &'a crate::state::StateRef,
+    run_id: &'a str,
+    plan: &'a ResolvedRunPlan,
+    cp: &'a crate::plan::ChunkedPlan,
+}
+
+/// One thread that reads chunks until none is left.
+struct Worker<'a> {
+    run: ChunkRun<'a>,
+    dest: &'a dyn crate::destination::Destination,
+    tally: &'a attempt::RetryTally,
+    idle_sources: &'a chunked::IdleSources,
+    fan: &'a crate::pipeline::fan_in::FanIn,
+    fingerprint: &'a std::sync::OnceLock<String>,
+    streamed_rows: &'a std::sync::Arc<std::sync::atomic::AtomicI64>,
+    pb: ChunkProgressHandle,
+    semaphore: &'a resource::Semaphore,
+}
+
+impl Worker<'_> {
+    /// Claim and export chunks on a state connection of its own.
+    fn work(&self) {
+        let _finish = crate::pipeline::governor::WorkerFinished::new(self.fan.finished());
+        let st = match StateStore::open_at_ref(self.run.state_ref) {
+            Ok(st) => st,
+            Err(e) => {
+                self.fan.fail("state open", e);
+                return;
+            }
+        };
+        loop {
+            let _permit = crate::pipeline::governor::TaskPermit::acquire(self.semaphore);
+            let claimed = match st.claim_next_chunk_task(self.run.run_id) {
+                Ok(c) => c,
+                Err(e) => {
+                    self.fan.fail("claim error", e);
+                    break;
+                }
+            };
+            let Some((chunk_index, start, end)) = claimed else {
+                break;
+            };
+            let Some(window) = self.window(&st, chunk_index, (&start, &end)) else {
+                continue;
+            };
+            let mut debris: Vec<PartRecord> = Vec::new();
+            match self.export(chunk_index, window, &mut debris) {
+                Ok(landed) => self.complete(&st, chunk_index, landed),
+                Err(e) => self.give_up(&st, chunk_index, debris, e),
+            }
+        }
+    }
+
+    /// The bounds of a claimed chunk; one whose stored bounds are no numbers fails.
+    fn window(
+        &self,
+        st: &StateStore,
+        chunk_index: i64,
+        (sk, ek): (&str, &str),
+    ) -> Option<(i64, i64)> {
+        if let (Ok(start), Ok(end)) = (sk.parse(), ek.parse()) {
+            return Some((start, end));
+        }
+        let e = crate::error::coded(
+            crate::error::codes::STATE_CHUNK_WINDOWS_BROKEN,
+            format!("chunk {chunk_index}: invalid window {sk:?}..{ek:?}"),
+        );
+        self.fan.fail_on_err(
+            &format!("chunk {chunk_index} state"),
+            st.fail_chunk_task(self.run.run_id, chunk_index, &format!("{e:#}"), false),
+        );
+        self.fan.fail(&format!("chunk {chunk_index}"), e);
+        None
+    }
+
+    /// Read one chunk and write its parts, with retries; parts of a failed attempt go to `debris`.
+    fn export(
+        &self,
+        chunk_index: i64,
+        (start, end): (i64, i64),
+        debris: &mut Vec<PartRecord>,
+    ) -> Result<Landed> {
+        let ChunkRun {
+            run_id, plan, cp, ..
+        } = self.run;
+        let result = attempt::run_with_retries(
+            plan,
+            chunk_index,
+            self.tally,
+            |a| attempt::open_for_attempt(self.idle_sources, &plan.source, a),
+            |thread_src| {
+                drive_chunk(
+                    &mut **thread_src,
+                    plan,
+                    cp,
+                    ChunkSpec::new(run_id, (chunk_index, start, end), None),
+                    ChunkDest::Shared(self.dest),
+                    (&self.pb, self.streamed_rows),
+                    Fingerprint::Shared(self.fingerprint),
+                )?
+                .settle(debris)
+            },
+            |src| self.idle_sources.give(src),
+        );
+        match (
+            result,
+            crate::test_hook::maybe_error_at_index("chunk_export", chunk_index),
+        ) {
+            (Ok(landed), Err(e)) => {
+                debris.extend(landed.into_parts());
+                Err(e)
+            }
+            (result, _) => result,
+        }
+    }
+
+    /// What every `file_log` row of this run says.
+    fn part_row(&self) -> crate::state::DurablePart<'_> {
+        let ChunkRun { run_id, plan, .. } = self.run;
+        crate::state::DurablePart {
+            run_id,
+            export_name: &plan.export_name,
+            file_name: "",
+            rows: 0,
+            bytes: 0,
+            format: plan.format.label(),
+            compression: Some(plan.compression.label()),
+            mode: plan.strategy.mode_label(),
+            cursor_high: None,
+            content_fingerprint: "",
+            content_md5: "",
+        }
+    }
+
+    /// Record a chunk that landed: its parts, then the chunk itself.
+    fn complete(&self, st: &StateStore, chunk_index: i64, landed: Landed) {
+        let rows = landed.rows();
+        let first = landed.parts().first().map(|first| first.file_name.clone());
+        record_durable_parts(st, self.part_row(), landed.parts());
+        landed.give_to_fan(self.fan, chunk_index);
+        crate::test_hook::maybe_panic_at_chunk("after_chunk_file", chunk_index);
+        self.fan.fail_on_err(
+            &format!("chunk {chunk_index} state"),
+            st.complete_chunk_task(self.run.run_id, chunk_index, rows, first.as_deref()),
+        );
+        crate::test_hook::maybe_panic_at_chunk("after_chunk_complete", chunk_index);
+        self.pb.inc(self.streamed_rows.load(Ordering::Relaxed));
+    }
+
+    /// Record a chunk that failed, and the parts its attempts left.
+    fn give_up(
+        &self,
+        st: &StateStore,
+        chunk_index: i64,
+        debris: Vec<PartRecord>,
+        e: anyhow::Error,
+    ) {
+        let msg = crate::redact::redact_error(&e);
+        record_durable_parts(st, self.part_row(), &debris);
+        for rec in debris {
+            self.fan.part(UnitId::Chunk(chunk_index), rec);
+        }
+        let retryable = crate::pipeline::retry::is_transient(&e);
+        self.fan.fail_on_err(
+            &format!("chunk {chunk_index} state"),
+            st.fail_chunk_task(self.run.run_id, chunk_index, &msg, retryable),
+        );
+        self.fan.fail(&format!("chunk {chunk_index}"), e);
+    }
 }
 
 /// Write one `file_log` row per durable part on the worker's store (the drain records with no state).

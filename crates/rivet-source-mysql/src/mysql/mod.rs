@@ -1,8 +1,10 @@
 //! MySQL `Source` implementation.
 
-mod added_columns;
+pub(crate) mod added_columns;
 mod arrow_convert;
 pub(crate) mod cdc;
+mod cdc_names;
+mod cdc_server;
 mod cell_fix;
 mod column_alters;
 mod column_charset;
@@ -16,6 +18,7 @@ mod interface;
 mod preflight;
 use crate::error::codes;
 use crate::mysql::errors::{MYSQL, My as _};
+use crate::scalar::to_f64;
 pub use interface::MysqlEngine;
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) mod fake_server;
@@ -332,6 +335,57 @@ pub(crate) fn current_database(conn: &mut mysql::PooledConn) -> mysql::Result<Op
         .flatten())
 }
 
+/// The primary key's column when the key is one integer column.
+fn single_int_key(
+    conn: &mut mysql::PooledConn,
+    schema: &str,
+    table: &str,
+) -> Result<Option<String>> {
+    let pk_first: Option<(String,)> = conn
+        .exec_first(
+            "SELECT COLUMN_NAME \
+         FROM information_schema.STATISTICS \
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' AND SEQ_IN_INDEX = 1",
+            (schema, table),
+        )
+        .my()?;
+
+    let Some((col,)) = pk_first else {
+        return Ok(None);
+    };
+    let composite: Option<(String,)> = conn
+        .exec_first(
+            "SELECT COLUMN_NAME FROM information_schema.STATISTICS \
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' AND SEQ_IN_INDEX = 2 \
+         LIMIT 1",
+            (schema, table),
+        )
+        .my()?;
+    if composite.is_some() {
+        log::debug!(target: "rivet::source::mysql",
+            "introspect_mysql_table: composite PK on {schema}.{table} — skipping auto-resolve"
+        );
+        return Ok(None);
+    }
+    let type_row: Option<(String,)> = conn
+        .exec_first(
+            "SELECT DATA_TYPE FROM information_schema.COLUMNS \
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?",
+            (schema, table, &col),
+        )
+        .my()?;
+    Ok(match type_row.map(|(t,)| t.to_ascii_lowercase()) {
+        Some(t) if is_mysql_integer_type(&t) => Some(col),
+        Some(t) => {
+            log::debug!(target: "rivet::source::mysql",
+                "introspect_mysql_table: PK '{col}' on {schema}.{table} has non-int type '{t}' — skipping auto-resolve"
+            );
+            None
+        }
+        None => None,
+    })
+}
+
 /// Probe `information_schema` for stats chunked-mode planning needs.
 fn introspect_mysql_on(
     conn: &mut mysql::PooledConn,
@@ -366,48 +420,7 @@ fn introspect_mysql_on(
         None => (0, None),
     };
 
-    let pk_first: Option<(String,)> = conn
-        .exec_first(
-            "SELECT COLUMN_NAME \
-         FROM information_schema.STATISTICS \
-         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' AND SEQ_IN_INDEX = 1",
-            (&schema, &table),
-        )
-        .my()?;
-    let single_int_pk = if let Some((col,)) = pk_first {
-        let composite: Option<(String,)> = conn.exec_first(
-            "SELECT COLUMN_NAME FROM information_schema.STATISTICS \
-             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' AND SEQ_IN_INDEX = 2 \
-             LIMIT 1",
-            (&schema, &table),
-        ).my()?;
-        if composite.is_some() {
-            log::debug!(target: "rivet::source::mysql",
-                "introspect_mysql_table: composite PK on {schema}.{table} — skipping auto-resolve"
-            );
-            None
-        } else {
-            let type_row: Option<(String,)> = conn
-                .exec_first(
-                    "SELECT DATA_TYPE FROM information_schema.COLUMNS \
-                 WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?",
-                    (&schema, &table, &col),
-                )
-                .my()?;
-            match type_row.map(|(t,)| t.to_ascii_lowercase()) {
-                Some(t) if is_mysql_integer_type(&t) => Some(col),
-                Some(t) => {
-                    log::debug!(target: "rivet::source::mysql",
-                        "introspect_mysql_table: PK '{col}' on {schema}.{table} has non-int type '{t}' — skipping auto-resolve"
-                    );
-                    None
-                }
-                None => None,
-            }
-        }
-    } else {
-        None
-    };
+    let single_int_pk = single_int_key(conn, &schema, table)?;
 
     let keyset_rows: Vec<(String, String, String)> = conn
         .exec(
@@ -510,8 +523,7 @@ fn refuse_a_session_off_utc(zone: &str, offset_s: i64) -> Result<()> {
     if offset_s == 0 || seeded!("mysql-session-off-utc-read", !zone.is_empty(), false) {
         return Ok(());
     }
-    #[expect(clippy::as_conversions)]
-    let hours = offset_s as f64 / 3600.0;
+    let hours = to_f64(offset_s) / 3600.0;
     crate::rivet_bail!(
         crate::error::codes::SOURCE_SESSION_TIME_ZONE_NOT_APPLIED,
         "mysql: after `SET time_zone = '+00:00'` the session that reads is at `{zone}`, \

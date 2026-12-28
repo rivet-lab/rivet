@@ -3,7 +3,7 @@ use crate::config::{ExportConfig, ExportMode};
 use crate::plan::diagnostic;
 use crate::plan::diagnostic::HealthVerdict;
 pub(crate) use crate::plan::diagnostic::{Severity, Warning};
-use crate::scalar::to_u32;
+use crate::scalar::{to_f64, to_u32, whole_i64};
 use crate::source::preflight::{ProbeFacts, Reading, auto_resolved_chunk_pk};
 
 /// B1: Human-readable strategy name derived from mode + config.
@@ -218,8 +218,7 @@ pub fn chunk_sparsity_from_counts(
     chunk_size: usize,
 ) -> ChunkSparsityInfo {
     let range_span = Knob::range_span(min_i, max_i);
-    #[expect(clippy::as_conversions)]
-    let density = row_count as f64 / range_span as f64;
+    let density = to_f64(row_count) / to_f64(range_span);
     let logical_windows = Knob::logical_windows(range_span, chunk_size);
     let is_sparse = row_count > 0 && density < 0.1 && logical_windows > 10;
     ChunkSparsityInfo {
@@ -267,8 +266,7 @@ pub fn check_sparse_range(
         return None;
     }
 
-    #[expect(clippy::as_conversions)]
-    let empty_pct = ((1.0 - info.density).clamp(0.0, 1.0) * 100.0) as u32;
+    let empty_pct = whole_i64((1.0 - info.density).clamp(0.0, 1.0) * 100.0);
     Some(format!(
         "Sparse key range: ~{}% of chunk windows will be empty (range {}..{}, ~{} rows). \
          Switch to keyset pagination (`chunk_by_key: <unique key>`) — it pages by ROWS and is \
@@ -297,14 +295,15 @@ pub(crate) fn check_oversized_chunk(
         return None;
     }
 
-    #[expect(clippy::as_conversions)]
     let rows_per_chunk: i128 = if export.chunk_by_key.is_some() {
         Knob::wide(export.chunk_size)
     } else {
         let min_i: i64 = cursor_min?.parse().ok()?;
         let max_i: i64 = cursor_max?.parse().ok()?;
         let info = chunk_sparsity_from_counts(rows, min_i, max_i, export.chunk_size);
-        (info.density * export.chunk_size as f64).round() as i128
+        i128::from(whole_i64(
+            (info.density * to_f64(export.chunk_size)).round(),
+        ))
     };
     let rows_per_chunk = rows_per_chunk.clamp(1, rows.into());
 
@@ -539,6 +538,90 @@ pub fn compute_verdict(
     }
 }
 
+/// What to change in an export whose read degrades.
+fn degraded_suggestion(uses_index: bool, export: &ExportConfig) -> String {
+    let mut parts = Vec::new();
+    if !uses_index {
+        parts.push("No index detected -- full table scan.".to_string());
+    }
+    match export.mode {
+        ExportMode::Full if export.cursor_column.is_none() => {
+            parts.push("Add an indexed cursor column and switch to incremental mode.".to_string());
+        }
+        ExportMode::Chunked if !uses_index => {
+            let col = export
+                .chunk_column
+                .as_deref()
+                .or(export.chunk_key_lead())
+                .unwrap_or("chunk_column");
+            parts.push(format!(
+                "Create an index on '{}' to speed up range scans.",
+                col
+            ));
+        }
+        ExportMode::TimeWindow if !uses_index => {
+            let col = export.time_column.as_deref().unwrap_or("time_column");
+            parts.push(format!(
+                "Create an index on '{}' for efficient time-window filtering.",
+                col
+            ));
+        }
+        ExportMode::Full
+        | ExportMode::Incremental
+        | ExportMode::Chunked
+        | ExportMode::TimeWindow
+        | ExportMode::Cdc => {
+            if export.cursor_column.is_none() && !matches!(export.mode, ExportMode::Chunked) {
+                parts.push("Consider adding a cursor column for incremental mode.".to_string());
+            }
+        }
+    }
+    parts.join(" ")
+}
+
+/// What to change in an export that is unsafe to run.
+fn unsafe_suggestion(rows: i64, export: &ExportConfig) -> String {
+    let mut parts = vec![format!(
+        "~{}M row scan without index support.",
+        rows / 1_000_000
+    )];
+    match export.mode {
+        ExportMode::Full => {
+            parts.push(
+                "Add an indexed cursor column and use incremental mode to avoid full re-reads."
+                    .to_string(),
+            );
+        }
+        ExportMode::Chunked => {
+            let col = export
+                .chunk_column
+                .as_deref()
+                .or(export.chunk_key_lead())
+                .unwrap_or("chunk_column");
+            let fix = if export.chunk_by_key.is_some() {
+                "Create an index on '{col}' (keyset needs a unique index), or use mode: full for one snapshot scan."
+            } else {
+                "Create an index on '{col}'. Consider reducing chunk_size or adding parallel workers."
+            };
+            parts.push(fix.replace("{col}", col));
+        }
+        ExportMode::TimeWindow => {
+            let col = export.time_column.as_deref().unwrap_or("time_column");
+            parts.push(format!(
+                "Create an index on '{}'. Reduce days_window if possible.",
+                col
+            ));
+        }
+        ExportMode::Incremental => {
+            let col = export.cursor_column.as_deref().unwrap_or("cursor_column");
+            parts.push(format!("Create an index on '{}'.", col));
+        }
+        ExportMode::Cdc => {}
+    }
+    parts.push("Extract during off-peak hours.".to_string());
+    parts.join(" ")
+}
+
 pub fn build_suggestion(
     verdict: &HealthVerdict,
     row_estimate: Option<i64>,
@@ -569,88 +652,8 @@ pub fn build_suggestion(
                 None
             }
         }
-        HealthVerdict::Degraded => {
-            let mut parts = Vec::new();
-            if !uses_index {
-                parts.push("No index detected -- full table scan.".to_string());
-            }
-            match export.mode {
-                ExportMode::Full if export.cursor_column.is_none() => {
-                    parts.push(
-                        "Add an indexed cursor column and switch to incremental mode.".to_string(),
-                    );
-                }
-                ExportMode::Chunked if !uses_index => {
-                    let col = export
-                        .chunk_column
-                        .as_deref()
-                        .or(export.chunk_key_lead())
-                        .unwrap_or("chunk_column");
-                    parts.push(format!(
-                        "Create an index on '{}' to speed up range scans.",
-                        col
-                    ));
-                }
-                ExportMode::TimeWindow if !uses_index => {
-                    let col = export.time_column.as_deref().unwrap_or("time_column");
-                    parts.push(format!(
-                        "Create an index on '{}' for efficient time-window filtering.",
-                        col
-                    ));
-                }
-                ExportMode::Full
-                | ExportMode::Incremental
-                | ExportMode::Chunked
-                | ExportMode::TimeWindow
-                | ExportMode::Cdc => {
-                    if export.cursor_column.is_none() && !matches!(export.mode, ExportMode::Chunked)
-                    {
-                        parts.push(
-                            "Consider adding a cursor column for incremental mode.".to_string(),
-                        );
-                    }
-                }
-            }
-            Some(parts.join(" "))
-        }
-        HealthVerdict::Unsafe => {
-            let mut parts = vec![format!(
-                "~{}M row scan without index support.",
-                rows / 1_000_000
-            )];
-            match export.mode {
-                ExportMode::Full => {
-                    parts.push("Add an indexed cursor column and use incremental mode to avoid full re-reads.".to_string());
-                }
-                ExportMode::Chunked => {
-                    let col = export
-                        .chunk_column
-                        .as_deref()
-                        .or(export.chunk_key_lead())
-                        .unwrap_or("chunk_column");
-                    let fix = if export.chunk_by_key.is_some() {
-                        "Create an index on '{col}' (keyset needs a unique index), or use mode: full for one snapshot scan."
-                    } else {
-                        "Create an index on '{col}'. Consider reducing chunk_size or adding parallel workers."
-                    };
-                    parts.push(fix.replace("{col}", col));
-                }
-                ExportMode::TimeWindow => {
-                    let col = export.time_column.as_deref().unwrap_or("time_column");
-                    parts.push(format!(
-                        "Create an index on '{}'. Reduce days_window if possible.",
-                        col
-                    ));
-                }
-                ExportMode::Incremental => {
-                    let col = export.cursor_column.as_deref().unwrap_or("cursor_column");
-                    parts.push(format!("Create an index on '{}'.", col));
-                }
-                ExportMode::Cdc => {}
-            }
-            parts.push("Extract during off-peak hours.".to_string());
-            Some(parts.join(" "))
-        }
+        HealthVerdict::Degraded => Some(degraded_suggestion(uses_index, export)),
+        HealthVerdict::Unsafe => Some(unsafe_suggestion(rows, export)),
     }
 }
 
@@ -1360,6 +1363,8 @@ mod tests {
         assert!(w.is_some(), "expected sparse warning");
         let msg = w.unwrap();
         assert!(msg.contains("Sparse"), "got: {msg}");
+        let msg = check_sparse_range(&e, Some(250_000), Some("1"), Some("5000000")).unwrap();
+        assert!(msg.contains("~94% of chunk windows"), "got: {msg}");
     }
 
     #[test]
@@ -1574,7 +1579,7 @@ mod tests {
     #[test]
     fn check_connection_limit_exceeds_max_conn_warns() {
         let w = check_connection_limit(10, Some(8)).unwrap();
-        assert!(w.contains("10") && w.contains("8"), "got: {w}");
+        assert!(w.contains("10") && w.contains('8'), "got: {w}");
     }
 
     #[test]

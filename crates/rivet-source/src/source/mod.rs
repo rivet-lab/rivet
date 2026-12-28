@@ -18,6 +18,7 @@ pub(crate) mod server_rows;
 pub(crate) mod statement_truth;
 pub(crate) mod value_checksum;
 
+use crate::scalar::to_f64;
 use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 
@@ -651,13 +652,24 @@ pub fn refuse_override_wire_mismatch(
     Ok(())
 }
 
+/// An array of what `read` makes of each of `rows`, NULL where it says `None`.
+pub fn primitive_column<T: arrow::datatypes::ArrowPrimitiveType, R>(
+    rows: &[R],
+    read: impl Fn(&R) -> Result<Option<T::Native>>,
+) -> Result<arrow::array::PrimitiveArray<T>> {
+    let mut b = arrow::array::PrimitiveBuilder::<T>::with_capacity(rows.len());
+    for row in rows {
+        b.append_option(read(row)?);
+    }
+    Ok(b.finish())
+}
+
 /// Pre-allocation per-value size guard, shared by every engine's `arrow_convert`.
 pub fn value_within_ceiling(
     column: &str,
     len: usize,
     max_value_bytes: Option<usize>,
 ) -> Result<()> {
-    #[expect(clippy::as_conversions)]
     if let Some(limit) = max_value_bytes
         && len > limit
     {
@@ -668,7 +680,7 @@ pub fn value_within_ceiling(
              batch size. Raise `tuning.max_value_mb` (or set it to 0 to disable the guard) if \
              this value is expected.",
             column,
-            len as f64 / (1024.0 * 1024.0),
+            to_f64(len) / (1024.0 * 1024.0),
             limit / (1024 * 1024),
         );
     }

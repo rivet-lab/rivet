@@ -694,7 +694,7 @@ fn an_entry_with_no_seed_or_no_read_back_is_refused() {
 
 #[test]
 fn a_variable_resolves_in_composes_own_order_process_then_dotenv_then_default() {
-    let url = |dotenv: &str, process: Lookup| {
+    let url = |dotenv: &str, process: Lookup<'_>| {
         let source = Source {
             file: "fixture.yaml",
             text: GOOD,
@@ -707,8 +707,8 @@ fn a_variable_resolves_in_composes_own_order_process_then_dotenv_then_default() 
         })
     };
     let at = |port: &str| Ok(format!("postgresql://rivet@127.0.0.1:{port}/rivet"));
-    let none: Lookup = &|_| None;
-    let process: Lookup = &|n| (n == "RIVET_PG_PORT").then(|| "6001".to_string());
+    let none: Lookup<'_> = &|_| None;
+    let process: Lookup<'_> = &|n| (n == "RIVET_PG_PORT").then(|| "6001".to_string());
     assert_eq!(url("", none), at("5432"));
     assert_eq!(url("RIVET_PG_PORT=6002\n", none), at("6002"));
     assert_eq!(url("RIVET_PG_PORT=6002\n", process), at("6001"));
@@ -757,7 +757,7 @@ fn a_template_reads_the_three_spellings_compose_uses_in_these_files() {
 
 #[test]
 fn the_compose_port_parser_reads_every_spelling() {
-    let none: Lookup = &|_| None;
+    let none: Lookup<'_> = &|_| None;
     let cases = [
         ("5432:5432", None, Some(5432)),
         ("127.0.0.1:5432:5432", Some("127.0.0.1"), Some(5432)),

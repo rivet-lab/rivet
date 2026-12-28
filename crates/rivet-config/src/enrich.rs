@@ -180,11 +180,7 @@ pub fn enrich_batch(
 
 /// The columns `_rivet_row_hash` covers, in projection order for `row_hash: true`; a declared name outside the projection is refused.
 pub(crate) fn row_hash_columns(schema: &SchemaRef, spec: &RowHash) -> Result<Vec<String>> {
-    let available: Vec<String> = schema
-        .fields()
-        .iter()
-        .map(|f| f.name().to_string())
-        .collect();
+    let available: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
     row_hash_columns_of(&available, spec)
 }
 
@@ -219,8 +215,7 @@ pub fn row_hash_array(batch: &RecordBatch, cols: &[String]) -> Result<ArrayRef> 
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    #[expect(clippy::as_conversions)]
-    hash_column(batch, batch.num_rows(), &idx).map(|a| Arc::new(a) as ArrayRef)
+    hash_column(batch, batch.num_rows(), &idx).map(|a| -> ArrayRef { Arc::new(a) })
 }
 
 /// Absent value at any depth, distinct from a present value of length zero ([`TAG_PRESENT`] with a zero length).
@@ -247,7 +242,7 @@ fn is_container(dt: &DataType) -> bool {
 fn write_leaf(
     buf: &mut Vec<u8>,
     array: &dyn arrow::array::Array,
-    fmt: &arrow::util::display::ArrayFormatter,
+    fmt: &arrow::util::display::ArrayFormatter<'_>,
     row: usize,
     who: Who<'_>,
 ) -> Result<()> {
@@ -369,7 +364,7 @@ fn write_canon(
     array: &dyn arrow::array::Array,
     row: usize,
     who: Who<'_>,
-    options: &arrow::util::display::FormatOptions,
+    options: &arrow::util::display::FormatOptions<'_>,
 ) -> Result<()> {
     use arrow::array::{FixedSizeListArray, LargeListArray, ListArray, MapArray, StructArray};
 
@@ -424,7 +419,7 @@ fn write_elements(
     buf: &mut Vec<u8>,
     elements: &dyn arrow::array::Array,
     who: Who<'_>,
-    options: &arrow::util::display::FormatOptions,
+    options: &arrow::util::display::FormatOptions<'_>,
 ) -> Result<()> {
     buf.extend_from_slice(&to_u32(elements.len()).to_le_bytes());
     if is_container(elements.data_type()) {
@@ -443,7 +438,7 @@ fn write_elements(
 fn leaf_formatter<'a>(
     array: &'a dyn arrow::array::Array,
     who: Who<'_>,
-    options: &'a arrow::util::display::FormatOptions,
+    options: &'a arrow::util::display::FormatOptions<'_>,
 ) -> Result<arrow::util::display::ArrayFormatter<'a>> {
     arrow::util::display::ArrayFormatter::try_new(array, options)
         .map_err(|e| who.unrendered(array.data_type(), &e))
@@ -470,9 +465,9 @@ fn hash_column(batch: &RecordBatch, n: usize, cols: &[usize]) -> Result<Int64Arr
 
     let names: Vec<String> = cols
         .iter()
-        .map(|&i| batch.schema().field(i).name().to_string())
+        .map(|&i| batch.schema().field(i).name().clone())
         .collect();
-    let canons: Vec<CanonColumn> = cols
+    let canons: Vec<CanonColumn<'_>> = cols
         .iter()
         .zip(&names)
         .map(|(&i, name)| CanonColumn::new(batch.column(i).as_ref(), name, CanonUse::RowHash))
@@ -485,9 +480,8 @@ fn hash_column(batch: &RecordBatch, n: usize, cols: &[usize]) -> Result<Int64Arr
         for canon in &canons {
             canon.write(&mut buf, row)?;
         }
-        let h = xxh3_128(&buf);
-        #[expect(clippy::as_conversions)]
-        hashes.push(h as i64);
+        let h = xxh3_128(&buf).to_le_bytes();
+        hashes.push(h.first_chunk().map_or(0, |low| i64::from_le_bytes(*low)));
     }
     Ok(Int64Array::from(hashes))
 }

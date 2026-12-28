@@ -149,9 +149,9 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     (
         "crates/rivet-source-mssql/src/mssql/mod.rs::export",
         2,
-        1,
-        1,
-        3,
+        0,
+        0,
+        2,
     ),
     // `run_with_reconnect`'s row is GONE: its whole-function exclusion was lifted
     // 2026-08-29 after its stub proved CAUGHT by the offline battery. Its
@@ -332,18 +332,16 @@ const ANCHORED_UNGRADED_CEILING: usize = 56; // ratchet-pin: live-only-anchored-
 /// The verdict on the ungraded anchored exclusions against their pin: growth fails, a shrink asks to lower the pin.
 fn anchored_ungraded_problem(found: &[String]) -> Option<String> {
     let n = found.len();
-    if n > ANCHORED_UNGRADED_CEILING {
-        Some(format!(
+    match n.cmp(&ANCHORED_UNGRADED_CEILING) {
+        std::cmp::Ordering::Greater => Some(format!(
             "{n} anchored whole-function exclusions this gate cannot grade, pin ANCHORED_UNGRADED_CEILING = {ANCHORED_UNGRADED_CEILING}: \
              write the entry as `^<path>:\\d+:\\d+: replace <fn> with \\(\\)$` or teach this gate to grade it:\n{}",
             found.join("\n")
-        ))
-    } else if n < ANCHORED_UNGRADED_CEILING {
-        Some(format!(
+        )),
+        std::cmp::Ordering::Less => Some(format!(
             "{n} anchored whole-function exclusions this gate cannot grade, pin ANCHORED_UNGRADED_CEILING = {ANCHORED_UNGRADED_CEILING}: lower the pin to {n}"
-        ))
-    } else {
-        None
+        )),
+        std::cmp::Ordering::Equal => None,
     }
 }
 

@@ -8,6 +8,7 @@ use crate::error::Result;
 use crate::pipeline::aggregate;
 use crate::pipeline::load_spec;
 use crate::pipeline::run;
+use crate::pipeline::summary;
 use crate::plan::{PlanArtifact, ResolvedRunPlan, StalenessCheck};
 use crate::state::{ExportMetric, RunAggregate, RunAggregateEntry, StateStore};
 
@@ -23,6 +24,41 @@ fn is_config(file: &str) -> bool {
         .any(|yaml| extension.eq_ignore_ascii_case(yaml))
 }
 
+/// Run the exports of a config in waves, or in the pool of `schedule` with its split choice.
+fn apply_config(
+    plan_file: &str,
+    opts: run::RunOptions<'_>,
+    parallel: bool,
+    schedule: (Option<usize>, bool),
+    summary_output: Option<&Path>,
+    json_output: bool,
+) -> Result<()> {
+    let (pool, split) = schedule;
+    let Some(m) = pool else {
+        if split {
+            log::warn!(
+                "--split applies only to `--pool` scheduling (it breaks the pool's \
+                 single-export floor); ignored without --pool."
+            );
+        }
+        return run::run_waves(plan_file, opts, parallel, summary_output, json_output);
+    };
+    run::run_pool(plan_file, opts, m, split, summary_output, json_output)
+}
+
+/// Refuse `--pool` for a sealed plan, which holds one export.
+fn refuse_a_pool(pool: Option<usize>) -> Result<()> {
+    if pool.is_some() {
+        crate::rivet_bail!(
+            crate::error::codes::CLI_OPTION_UNSUPPORTED,
+            "--pool schedules a whole CONFIG's exports (it needs the full set to order by \
+             duration) and does not apply to a sealed single-export plan artifact. Pass the \
+             YAML config instead: `rivet apply <config.yaml> --pool N`."
+        );
+    }
+    Ok(())
+}
+
 /// Entry point for `rivet apply <plan-file> [--parallel-export-processes] [--resume] [--force] [--summary-output PATH] [--json]`.
 pub fn run_apply_command(
     plan_file: &str,
@@ -35,25 +71,16 @@ pub fn run_apply_command(
 ) -> Result<()> {
     let (engines, force, resume) = (opts.engines, opts.force, opts.resume);
     if is_config(plan_file) {
-        if let Some(m) = pool {
-            return run::run_pool(plan_file, opts, m, split, summary_output, json_output);
-        }
-        if split {
-            log::warn!(
-                "--split applies only to `--pool` scheduling (it breaks the pool's single-export \
-                 floor); ignored without --pool."
-            );
-        }
-        return run::run_waves(plan_file, opts, parallel, summary_output, json_output);
-    }
-    if pool.is_some() {
-        crate::rivet_bail!(
-            crate::error::codes::CLI_OPTION_UNSUPPORTED,
-            "--pool schedules a whole CONFIG's exports (it needs the full set to order by \
-             duration) and does not apply to a sealed single-export plan artifact. Pass the \
-             YAML config instead: `rivet apply <config.yaml> --pool N`."
+        return apply_config(
+            plan_file,
+            opts,
+            parallel,
+            (pool, split),
+            summary_output,
+            json_output,
         );
     }
+    refuse_a_pool(pool)?;
     if parallel || resume {
         log::warn!(
             "--parallel-export-processes / --resume apply only to wave-ordered config execution; ignored for a sealed plan artifact"
@@ -72,6 +99,72 @@ pub fn run_apply_command(
     let plan_dir = Path::new(plan_file)
         .parent()
         .unwrap_or_else(|| Path::new("."));
+    let state = open_state(&artifact, plan_dir)?;
+
+    if let Some(run_id) = applied_by(&artifact, &state)? {
+        if !force {
+            let entry = say_already_applied(&artifact, &state, &run_id);
+            if seeded!("already-applied-answer-text-only", false, true) {
+                run::emit_machine_document(
+                    &apply_document(entry, started_at, &artifact),
+                    summary_output,
+                    json_output,
+                );
+            }
+            return Ok(());
+        }
+        force_bypassed.push("already_applied".into());
+        log::warn!(
+            "plan '{}': plan {} already applied by run {run_id} — extracting again because \
+             --force was passed",
+            artifact.export_name,
+            artifact.plan_id,
+        );
+    }
+
+    admit_age(&artifact, force, &mut force_bypassed)?;
+
+    admit_cursor(&artifact, &state, force, &mut force_bypassed)?;
+
+    let apply_context = ApplyContext {
+        plan_id: artifact.plan_id.clone(),
+        forced: force,
+        force_bypassed,
+    };
+    let mut plan = artifact.resolved_plan.clone();
+    plan.resolve_destination(
+        &crate::destination::placeholder::PlaceholderContext::for_today(&plan.export_name),
+    );
+    let config = admitted_config(engines, &artifact, &state, plan_dir, &plan)?;
+    let (result, summary) = crate::pipeline::run_export_job_with_chunk_source(
+        engines,
+        &plan,
+        &state,
+        planned_chunks(&artifact),
+        plan_file,
+        config.as_ref(),
+        Some(apply_context),
+    );
+    if result.is_ok() {
+        record_applied(engines, &artifact, config.as_ref(), &state, &summary);
+    }
+
+    let entry = aggregate::entry_from_summary(&summary);
+    run::self_check_throughput(
+        &state,
+        std::slice::from_ref(&entry),
+        &run::RunModes::uniform(run::run_mode_label(1, false)),
+    );
+    run::emit_machine_document(
+        &apply_document(entry, started_at, &artifact),
+        summary_output,
+        json_output,
+    );
+    result
+}
+
+/// The state store of the run a plan was made for: beside its config, or beside the plan file when that directory is gone.
+fn open_state(artifact: &PlanArtifact, plan_dir: &Path) -> Result<StateStore> {
     let state_dir = match artifact
         .config_path
         .as_deref()
@@ -99,44 +192,14 @@ pub fn run_apply_command(
         }
     };
     let state_path = state_dir.join(".rivet_state.db");
-    let state = StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))?;
+    StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))
+}
 
-    let reusable = artifact.is_reusable();
-    if !reusable
-        && let Some(run_id) = seeded!(
-            "applied-plan-replayed",
-            None::<String>,
-            state.run_that_applied_plan(&artifact.export_name, &artifact.plan_id)?
-        )
-    {
-        if !force {
-            let metric = state.get_metric_by_run_id(&run_id).ok().flatten();
-            eprintln!(
-                "{}",
-                already_applied_report(&artifact, &run_id, metric.as_ref())
-            );
-            let entry = already_applied_entry(&artifact, &run_id, metric.as_ref());
-            if seeded!("already-applied-answer-text-only", false, true) {
-                run::emit_machine_document(
-                    &apply_document(entry, started_at, &artifact),
-                    summary_output,
-                    json_output,
-                );
-            }
-            return Ok(());
-        }
-        force_bypassed.push("already_applied".into());
-        log::warn!(
-            "plan '{}': plan {} already applied by run {run_id} — extracting again because \
-             --force was passed",
-            artifact.export_name,
-            artifact.plan_id,
-        );
-    }
-
+/// Refuse a plan older than 24 hours, or note that `--force` let it pass.
+fn admit_age(artifact: &PlanArtifact, force: bool, bypassed: &mut Vec<String>) -> Result<()> {
     let warn_threshold = Duration::hours(1);
     let error_threshold = Duration::hours(24);
-    let staleness = if reusable {
+    let staleness = if artifact.is_reusable() {
         StalenessCheck::Fresh
     } else {
         artifact.staleness(warn_threshold, error_threshold)
@@ -168,7 +231,7 @@ pub fn run_apply_command(
                     age_phrase,
                 );
             }
-            force_bypassed.push("staleness".into());
+            bypassed.push("staleness".into());
             log::warn!(
                 "plan '{}': ignoring staleness ({}) because --force was passed",
                 artifact.export_name,
@@ -176,7 +239,16 @@ pub fn run_apply_command(
             );
         }
     }
+    Ok(())
+}
 
+/// Refuse a plan whose cursor another run has moved, or note that `--force` let it pass.
+fn admit_cursor(
+    artifact: &PlanArtifact,
+    state: &StateStore,
+    force: bool,
+    bypassed: &mut Vec<String>,
+) -> Result<()> {
     if artifact.computed.cursor_snapshot.is_some() {
         let source = artifact.resolved_plan.source.state_key();
         let current = state.get(&artifact.export_name, &source)?.last_cursor_value;
@@ -202,7 +274,7 @@ pub fn run_apply_command(
                     current,
                 );
             }
-            force_bypassed.push("cursor_drift".into());
+            bypassed.push("cursor_drift".into());
             log::warn!(
                 "plan '{}': cursor has drifted (plan snapshot: {:?}, current: {:?}) — \
                  proceeding because --force was passed",
@@ -212,63 +284,7 @@ pub fn run_apply_command(
             );
         }
     }
-
-    let chunk_source = if artifact.computed.chunk_ranges.is_empty() {
-        ChunkSource::Detect
-    } else {
-        ChunkSource::Precomputed(artifact.computed.chunk_ranges.clone())
-    };
-
-    let apply_context = ApplyContext {
-        plan_id: artifact.plan_id.clone(),
-        forced: force,
-        force_bypassed,
-    };
-    let mut plan = artifact.resolved_plan.clone();
-    plan.resolve_destination(
-        &crate::destination::placeholder::PlaceholderContext::for_today(&plan.export_name),
-    );
-    let config = admitted_config(engines, &artifact, &state, plan_dir, &plan)?;
-    let (result, summary) = crate::pipeline::run_export_job_with_chunk_source(
-        engines,
-        &plan,
-        &state,
-        chunk_source,
-        plan_file,
-        config.as_ref(),
-        Some(apply_context),
-    );
-    if result.is_ok()
-        && let Some(warning) = record_applied_plan(&state, &artifact, &summary.run_id)
-    {
-        log::warn!("{warning}");
-    }
-    if result.is_ok()
-        && let Some(cfg_path) = artifact.config_path.as_deref()
-        && let Some(config) = config.as_ref()
-        && let Some(export) = config
-            .exports
-            .iter()
-            .find(|e| e.name == artifact.export_name)
-    {
-        let cfg_dir = Path::new(cfg_path)
-            .parent()
-            .unwrap_or_else(|| Path::new("."));
-        record_after_run(engines, config, export, &state, cfg_dir, None, &summary);
-    }
-
-    let entry = aggregate::entry_from_summary(&summary);
-    run::self_check_throughput(
-        &state,
-        std::slice::from_ref(&entry),
-        &run::RunModes::uniform(run::run_mode_label(1, false)),
-    );
-    run::emit_machine_document(
-        &apply_document(entry, started_at, &artifact),
-        summary_output,
-        json_output,
-    );
-    result
+    Ok(())
 }
 
 /// The plan's config, once the units recorded for its export still match what the source delivers.
@@ -332,6 +348,65 @@ fn apply_document(
         artifact.config_path.as_deref(),
         run::run_mode_label(1, false),
     )
+}
+
+/// The run that applied this single-use plan before, if one did; a reusable plan is applied any number of times.
+fn applied_by(artifact: &PlanArtifact, state: &StateStore) -> Result<Option<String>> {
+    if artifact.is_reusable() {
+        return Ok(None);
+    }
+    Ok(seeded!(
+        "applied-plan-replayed",
+        None::<String>,
+        state.run_that_applied_plan(&artifact.export_name, &artifact.plan_id)?
+    ))
+}
+
+/// The chunks the plan was sealed with, detected again when it holds none.
+fn planned_chunks(artifact: &PlanArtifact) -> ChunkSource {
+    if artifact.computed.chunk_ranges.is_empty() {
+        ChunkSource::Detect
+    } else {
+        ChunkSource::Precomputed(artifact.computed.chunk_ranges.clone())
+    }
+}
+
+/// Print that `run_id` applied the plan already; its entry in the machine document.
+fn say_already_applied(
+    artifact: &PlanArtifact,
+    state: &StateStore,
+    run_id: &str,
+) -> RunAggregateEntry {
+    let metric = state.get_metric_by_run_id(run_id).ok().flatten();
+    eprintln!(
+        "{}",
+        already_applied_report(artifact, run_id, metric.as_ref())
+    );
+    already_applied_entry(artifact, run_id, metric.as_ref())
+}
+
+/// Record that the plan was applied, and what its export left for the load beside the config it was planned from.
+fn record_applied(
+    engines: crate::source::engine_interface::Engines,
+    artifact: &PlanArtifact,
+    config: Option<&crate::config::Config>,
+    state: &StateStore,
+    summary: &summary::RunSummary,
+) {
+    if let Some(warning) = record_applied_plan(state, artifact, &summary.run_id) {
+        log::warn!("{warning}");
+    }
+    let Some(config) = config else {
+        return;
+    };
+    let planned = config
+        .exports
+        .iter()
+        .find(|e| e.name == artifact.export_name);
+    if let Some((path, export)) = artifact.config_path.as_deref().zip(planned) {
+        let dir = Path::new(path).parent().unwrap_or_else(|| Path::new("."));
+        record_after_run(engines, config, export, state, dir, None, summary);
+    }
 }
 
 /// The document entry of a replay answered by `run_id`.

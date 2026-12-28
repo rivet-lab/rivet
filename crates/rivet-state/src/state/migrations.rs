@@ -1619,8 +1619,7 @@ fn migrate_locked(conn: &Connection, copied: &mut Option<(i64, std::path::PathBu
 }
 
 /// The advisory-lock key for state migrations.
-#[expect(clippy::as_conversions)]
-const PG_MIGRATION_LOCK: i64 = 0x7269_7665_745f_6d69_u64 as i64;
+const PG_MIGRATION_LOCK: i64 = 0x7269_7665_745f_6d69;
 
 pub(super) fn migrate_pg(client: &mut postgres::Client) -> Result<()> {
     let unlocked = client
