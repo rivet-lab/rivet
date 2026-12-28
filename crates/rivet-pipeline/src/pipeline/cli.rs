@@ -1056,94 +1056,104 @@ pub fn show_journal(
             println!("  accepted: {message}");
         }
 
-        let files = journal.files();
-        if !files.is_empty() {
-            let total_rows: i64 = files
-                .iter()
-                .filter_map(|e| {
-                    if let RunEvent::FileWritten { rows, .. } = &e.event {
-                        Some(*rows)
-                    } else {
-                        None
-                    }
-                })
-                .sum();
-            let total_bytes: u64 = files
-                .iter()
-                .filter_map(|e| {
-                    if let RunEvent::FileWritten { bytes, .. } = &e.event {
-                        Some(*bytes)
-                    } else {
-                        None
-                    }
-                })
-                .sum();
-            println!(
-                "  files:  {}  rows: {}  size: {}",
-                files.len(),
-                total_rows,
-                format_bytes(total_bytes),
-            );
-            for e in &files {
-                if let RunEvent::FileWritten {
-                    file_name,
-                    rows,
-                    bytes,
-                    ..
-                } = &e.event
-                {
-                    println!(
-                        "    - {}  ({} rows, {})",
-                        file_name,
-                        rows,
-                        format_bytes(*bytes),
-                    );
-                }
-            }
-        }
+        print_files(journal);
 
-        let retries = journal.retries();
-        if !retries.is_empty() {
-            println!("  retries: {}", retries.len());
-        }
-
-        for e in journal.quality_issues() {
-            if let RunEvent::QualityIssue { severity, message } = &e.event {
-                println!("  quality [{severity}]: {message}");
-            }
-        }
-
-        for e in journal.schema_changes() {
-            if let RunEvent::SchemaChanged {
-                added,
-                removed,
-                type_changed,
-            } = &e.event
-            {
-                if !added.is_empty() {
-                    println!("  schema: +{}", added.join(", +"));
-                }
-                if !removed.is_empty() {
-                    println!("  schema: -{}", removed.join(", -"));
-                }
-                for (col, old, new) in type_changed {
-                    println!("  schema: {col} {old}→{new}");
-                }
-            }
-        }
-
-        if let Some(e) = journal.final_outcome()
-            && let RunEvent::RunCompleted {
-                error_message: Some(err),
-                ..
-            } = &e.event
-        {
-            let first_line = err.lines().next().unwrap_or(err);
-            println!("  error:  {first_line}");
-        }
+        print_findings(journal);
     }
     println!();
     Ok(())
+}
+
+/// Print the files a run wrote.
+fn print_files(journal: &crate::journal::RunJournal) {
+    let files = journal.files();
+    if !files.is_empty() {
+        let total_rows: i64 = files
+            .iter()
+            .filter_map(|e| {
+                if let RunEvent::FileWritten { rows, .. } = &e.event {
+                    Some(*rows)
+                } else {
+                    None
+                }
+            })
+            .sum();
+        let total_bytes: u64 = files
+            .iter()
+            .filter_map(|e| {
+                if let RunEvent::FileWritten { bytes, .. } = &e.event {
+                    Some(*bytes)
+                } else {
+                    None
+                }
+            })
+            .sum();
+        println!(
+            "  files:  {}  rows: {}  size: {}",
+            files.len(),
+            total_rows,
+            format_bytes(total_bytes),
+        );
+        for e in &files {
+            if let RunEvent::FileWritten {
+                file_name,
+                rows,
+                bytes,
+                ..
+            } = &e.event
+            {
+                println!(
+                    "    - {}  ({} rows, {})",
+                    file_name,
+                    rows,
+                    format_bytes(*bytes),
+                );
+            }
+        }
+    }
+}
+
+/// Print the retries, quality issues, schema changes and error of a run.
+fn print_findings(journal: &crate::journal::RunJournal) {
+    let retries = journal.retries();
+    if !retries.is_empty() {
+        println!("  retries: {}", retries.len());
+    }
+
+    for e in journal.quality_issues() {
+        if let RunEvent::QualityIssue { severity, message } = &e.event {
+            println!("  quality [{severity}]: {message}");
+        }
+    }
+
+    for e in journal.schema_changes() {
+        if let RunEvent::SchemaChanged {
+            added,
+            removed,
+            type_changed,
+        } = &e.event
+        {
+            if !added.is_empty() {
+                println!("  schema: +{}", added.join(", +"));
+            }
+            if !removed.is_empty() {
+                println!("  schema: -{}", removed.join(", -"));
+            }
+            for (col, old, new) in type_changed {
+                println!("  schema: {col} {old}→{new}");
+            }
+        }
+    }
+
+    if let Some(e) = journal.final_outcome()
+        && let RunEvent::RunCompleted {
+            error_message: Some(err),
+            ..
+        } = &e.event
+    {
+        let first_line = err.lines().next().unwrap_or(err);
+        println!("  error:  {first_line}");
+    }
 }
 
 /// The hint printed when the state DB has no runs yet.

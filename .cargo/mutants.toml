@@ -225,12 +225,12 @@ exclude_re = [
     # - row_estimate_mssql needs SQL Server; None is exactly the DMV-permission
     #   failure mssql_check_reports_a_row_estimate_for_a_read_only_login guards (RED
     #   against the old dm_db_partition_stats query too).
-    # - the resume arm of run_keyset_parallel's range match: disabled, a crashed
+    # - the resume arm of planned_ranges, the range match of a parallel keyset run: disabled, a crashed
     #   parallel run re-samples instead of reloading (parallel_keyset_crash_recovery_postgres RED).
     # - print_chunked_recovery writes stderr only; its block is graded through
     #   write_chunked_recovery / chunked_recovery_text (the print_pool_estimate precedent).
     "replace row_estimate_mssql ->",
-    "delete match arm \\(Some\\(rid\\), Some\\(st\\)\\) in run_keyset_parallel",
+    "delete match arm \\(Some\\(rid\\), Some\\(st\\)\\) in planned_ranges",
     "replace print_chunked_recovery with \\(\\)",
     # print_up_to_date writes stderr only; its text is graded through up_to_date_line
     # (the_up_to_date_line_names_the_mode_table_and_warehouse, the print_pool_estimate precedent).
