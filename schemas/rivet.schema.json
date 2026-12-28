@@ -29,6 +29,7 @@
       "default": false
     },
     "parallel_export_processes": {
+      "description": "Same as `rivet run --parallel-export-processes`: every export is a `rivet` process of its own, at most 16 at once (a CDC export with `until_current: false` is not counted); the next one starts when one ends.",
       "type": "boolean",
       "default": false
     },

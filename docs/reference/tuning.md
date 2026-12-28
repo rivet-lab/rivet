@@ -462,4 +462,4 @@ Each parallel chunk worker opens its own source connection. Postgres `max_connec
 
 ### Per-export memory isolation
 
-`--parallel-export-processes` spawns one OS process per export — each export has its own allocator and heap, so peak RSS is per-export rather than aggregate. Use this mode when running many wide-table exports at once on memory-constrained hosts.
+`--parallel-export-processes` spawns one OS process per export, at most 16 at once — each export has its own allocator and heap, so peak RSS is per-export rather than aggregate. Use this mode when running many wide-table exports at once on memory-constrained hosts.
