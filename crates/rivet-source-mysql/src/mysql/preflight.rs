@@ -100,7 +100,7 @@ fn access_path(conn: &mut mysql::PooledConn, query: &str) -> (Option<String>, bo
         let key = mysql_row_get_string(row, "key");
         let has_index = matches!(
             access_type.as_deref(),
-            Some("ref") | Some("range") | Some("index") | Some("eq_ref") | Some("const")
+            Some("ref" | "range" | "index" | "eq_ref" | "const")
         );
         let desc = match (&access_type, &key) {
             (Some(t), Some(k)) => format!("{} using {}", t, k),

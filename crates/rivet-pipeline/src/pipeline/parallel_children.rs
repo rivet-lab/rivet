@@ -202,18 +202,23 @@ fn say_failures(
     dump
 }
 
+/// What the parent run asks of every child.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct ChildFlags<'a> {
+    pub(super) validate: bool,
+    pub(super) reconcile: bool,
+    pub(super) resume: bool,
+    pub(super) force: bool,
+    pub(super) strict: bool,
+    pub(super) params: Option<&'a BTreeMap<String, String>>,
+}
+
 /// Re-invoke this binary once per export, at most [`at_once`] at the same time.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn run_exports_as_child_processes(
     _run_set_allows: run_set::ChildProcessesOk,
     config_path: &str,
     exports: &[&ExportConfig],
-    validate: bool,
-    reconcile: bool,
-    resume: bool,
-    force: bool,
-    params: Option<&BTreeMap<String, String>>,
-    strict: bool,
+    asked: ChildFlags<'_>,
     name_floor: usize,
 ) -> (Result<()>, BTreeMap<String, String>, String, ChildReports) {
     let none_started = |e| (Err(e), BTreeMap::new(), String::new(), ChildReports::new());
@@ -262,7 +267,7 @@ pub(super) fn run_exports_as_child_processes(
     let mut failed = Failed::default();
     let mut spawn_failures: BTreeMap<String, String> = BTreeMap::new();
     child_reaper::install_once();
-    let flags = child_flags([validate, reconcile, resume, force, strict], params);
+    let flags = child_flags(asked);
     for export in exports {
         if let Some(ended) = children.before_the_next() {
             failed.settle(&tx, ended);
@@ -317,27 +322,24 @@ const CHILD_STDERR_LINE_CAP: usize = 5_000;
 type StderrBuf = std::sync::Arc<std::sync::Mutex<(Vec<String>, usize)>>;
 
 /// The flags of the parent run that every child repeats.
-fn child_flags(
-    [validate, reconcile, resume, force, strict]: [bool; 5],
-    params: Option<&BTreeMap<String, String>>,
-) -> Vec<String> {
+fn child_flags(asked: ChildFlags<'_>) -> Vec<String> {
     let mut flags: Vec<String> = Vec::new();
-    if validate {
+    if asked.validate {
         flags.push("--validate".into());
     }
-    if reconcile {
+    if asked.reconcile {
         flags.push("--reconcile".into());
     }
-    if resume {
+    if asked.resume {
         flags.push("--resume".into());
     }
-    if force {
+    if asked.force {
         flags.push("--force".into());
     }
-    if strict {
+    if asked.strict {
         flags.push("--strict".into());
     }
-    if let Some(p) = params {
+    if let Some(p) = asked.params {
         for (k, v) in p {
             flags.extend(["--param".into(), format!("{k}={v}")]);
         }
@@ -405,10 +407,7 @@ fn read_stderr(
         .spawn(move || {
             let reader = BufReader::new(stderr);
             for line in reader.lines() {
-                let line = match line {
-                    Ok(l) => l,
-                    Err(_) => break,
-                };
+                let Ok(line) = line else { break };
                 let line = sanitize_terminal(&line);
                 let mut guard = match buf.lock() {
                     Ok(g) => g,

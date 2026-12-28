@@ -120,13 +120,11 @@ fn files_under(dir: &Path, root: &Path, out: &mut Vec<(String, String)>) {
         let rel = path.strip_prefix(root).unwrap().display().to_string();
         if path.is_dir() {
             files_under(&path, root, out);
-        } else if rel == "c.yaml" {
-            continue;
         } else if rel.ends_with(".db") {
             for (table, text) in state_db_tables(&path) {
                 out.push((format!("{rel}:{table}"), text));
             }
-        } else {
+        } else if rel != "c.yaml" {
             out.push((
                 rel,
                 String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned(),

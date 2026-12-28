@@ -171,7 +171,9 @@ pub fn probe_keyset_refusals(
             Ok(None)
         }
         Err(e) => {
-            columns.iter_mut().for_each(|c| c.not_keyset = true);
+            for c in columns {
+                c.not_keyset = true;
+            }
             Ok(Some(format!("{e:#}")))
         }
     }

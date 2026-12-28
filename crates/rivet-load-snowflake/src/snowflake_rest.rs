@@ -25,7 +25,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_TRANSIENT_RETRIES: u32 = 5;
 
 /// How long the poll loop waits for ONE statement before giving up on it.
-const STATEMENT_POLL_DEADLINE: Duration = Duration::from_secs(4 * 60 * 60);
+const STATEMENT_POLL_DEADLINE: Duration = Duration::from_hours(4);
 
 /// How long a token lives.
 const JWT_LIFETIME_SECS: u64 = 55 * 60;
@@ -850,7 +850,7 @@ mod tests {
         );
         assert_eq!(
             crate::snowflake_rest::STATEMENT_POLL_DEADLINE,
-            std::time::Duration::from_secs(4 * 3600)
+            std::time::Duration::from_hours(4)
         );
     }
 

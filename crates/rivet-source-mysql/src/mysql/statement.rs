@@ -181,7 +181,9 @@ pub(super) fn tokens(sql: &str, mode: SqlMode) -> Vec<Tok<'_>> {
 #[cfg(test)]
 pub(super) fn executable_text(sql: &str, mode: SqlMode) -> String {
     let mut out = String::with_capacity(sql.len());
-    tokens(sql, mode).iter().for_each(|t| t.raw(&mut out));
+    for t in tokens(sql, mode) {
+        t.raw(&mut out);
+    }
     out
 }
 

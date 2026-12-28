@@ -25,7 +25,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(120);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How long the poll loop waits for ONE job before giving up on it.
-const JOB_POLL_DEADLINE: Duration = Duration::from_secs(4 * 60 * 60);
+const JOB_POLL_DEADLINE: Duration = Duration::from_hours(4);
 
 /// A blocking BigQuery JSON-API client scoped to one project.
 pub struct BigQueryApi {

@@ -89,7 +89,7 @@ fn cells(row: &Value) -> Result<Vec<(String, Cell)>, String> {
             .filter(|k| cell.get(k).is_some())
             .collect();
         let parsed = match kinds.as_slice() {
-            ["test"] | ["gate"] => {
+            ["test" | "gate"] => {
                 let name = text(cell, kinds[0]).unwrap_or_default();
                 let asserts = text(cell, "asserts").unwrap_or_default();
                 if name.is_empty() || asserts.trim().len() < 12 {
@@ -301,15 +301,15 @@ fn every_cited_cell_runs_and_carries_its_assertion() {
         for (col, cell) in cells(&row).unwrap_or_default() {
             let problem = match cell {
                 Cell::Test { name, asserts } => {
-                    if !tests.contains(&name) {
-                        Some(format!(
-                            "`{name}` is not a test function under src/ or tests/"
-                        ))
-                    } else {
+                    if tests.contains(&name) {
                         let body = squashed_closure(&name, &mut squashed);
                         (!body.contains(&squash(&asserts))).then(|| {
                             format!("`{name}` and what it reaches in its file do not contain {asserts:?}")
                         })
+                    } else {
+                        Some(format!(
+                            "`{name}` is not a test function under src/ or tests/"
+                        ))
                     }
                 }
                 Cell::Gate { stage, asserts } => gate_cell_problem(&gate, &stage, &asserts),

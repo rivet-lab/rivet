@@ -171,12 +171,9 @@ impl Schemas<'_> {
         export_name: &str,
         current: &[SchemaColumn],
     ) -> Result<Option<SchemaChange>> {
-        let stored = match self.get_stored_schema(export_name)? {
-            Some(s) => s,
-            None => {
-                self.store_schema(export_name, current)?;
-                return Ok(None);
-            }
+        let Some(stored) = self.get_stored_schema(export_name)? else {
+            self.store_schema(export_name, current)?;
+            return Ok(None);
         };
 
         Ok(schema_change_between(&stored, current))
@@ -213,10 +210,10 @@ pub fn schema_change_between(
         .iter()
         .filter_map(|c| {
             stored_map.get(c.name.as_str()).and_then(|old_type| {
-                if *old_type != c.data_type.as_str() {
-                    Some((c.name.clone(), old_type.to_string(), c.data_type.clone()))
-                } else {
+                if *old_type == c.data_type.as_str() {
                     None
+                } else {
+                    Some((c.name.clone(), old_type.to_string(), c.data_type.clone()))
                 }
             })
         })

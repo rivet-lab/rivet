@@ -89,19 +89,23 @@ pub(crate) fn multi_export_concurrent() -> bool {
             .is_some()
 }
 
+/// What decides how a `rivet run` fans out.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FanOut {
+    pub(crate) flag: bool,
+    pub(crate) config_flag: bool,
+    pub(crate) one_export_named: bool,
+    pub(crate) exports: usize,
+    pub(crate) sibling_child: bool,
+}
+
 /// How a `rivet run` fans out: `(exports_in_parallel, snapshot_legs_may_fan_out)`.
-pub(crate) fn run_concurrency(
-    flag: bool,
-    config_flag: bool,
-    one_export_named: bool,
-    exports: usize,
-    sibling_child: bool,
-) -> (bool, bool) {
-    let requested = flag || config_flag;
-    let exports_parallel = requested && !one_export_named && exports > 1;
+pub(crate) fn run_concurrency(asked: FanOut) -> (bool, bool) {
+    let requested = asked.flag || asked.config_flag;
+    let exports_parallel = requested && !asked.one_export_named && asked.exports > 1;
     (
         exports_parallel,
-        requested && !exports_parallel && !sibling_child,
+        requested && !exports_parallel && !asked.sibling_child,
     )
 }
 
@@ -405,12 +409,14 @@ fn run_in_children(
             children_ok,
             config_path,
             exports,
-            opts.validate,
-            opts.reconcile,
-            opts.resume,
-            opts.force,
-            opts.params,
-            opts.strict,
+            parallel_children::ChildFlags {
+                validate: opts.validate,
+                reconcile: opts.reconcile,
+                resume: opts.resume,
+                force: opts.force,
+                strict: opts.strict,
+                params: opts.params,
+            },
             longest_name(exports),
         );
     let finished_at = chrono::Utc::now();
@@ -532,13 +538,13 @@ pub fn run(
     let expanded = run_set.in_process(engines, &config.source, &config_dir, params)?;
     let exports: Vec<&ExportConfig> = expanded.iter().collect();
 
-    let (run_parallel, parallel_snapshots) = run_concurrency(
-        parallel_exports_cli,
-        config.parallel_exports,
-        export_name.is_some(),
-        exports.len(),
-        multi_export_concurrent(),
-    );
+    let (run_parallel, parallel_snapshots) = run_concurrency(FanOut {
+        flag: parallel_exports_cli,
+        config_flag: config.parallel_exports,
+        one_export_named: export_name.is_some(),
+        exports: exports.len(),
+        sibling_child: multi_export_concurrent(),
+    });
     let sessions = RunSessions::of_run(engines, exports.len());
     let opts = RunOptions {
         parallel_snapshots,
@@ -695,12 +701,11 @@ impl<'a> WaveTally<'a> {
                 children_ok,
                 config_path,
                 batch,
-                false,
-                false,
-                resume,
-                force,
-                None,
-                false,
+                parallel_children::ChildFlags {
+                    resume,
+                    force,
+                    ..Default::default()
+                },
                 name_floor,
             );
             self.why.extend(why);
@@ -1852,7 +1857,7 @@ mod render_guard_tests {
 
 #[cfg(test)]
 mod run_concurrency_tests {
-    use crate::pipeline::run::{RunSummary, run_concurrency, run_export_pool};
+    use crate::pipeline::run::{FanOut, RunSummary, run_concurrency, run_export_pool};
 
     /// Every export gets its own outcome, in input order, on a pool no wider than the work.
     #[test]
@@ -1906,12 +1911,15 @@ mod run_concurrency_tests {
             ((true, false, false, 1, true), (false, false)),
             ((false, false, false, 1, false), (false, false)),
         ];
-        for ((f, c, named, n, sib), want) in rows {
-            assert_eq!(
-                run_concurrency(f, c, named, n, sib),
-                want,
-                "flag={f} config={c} named={named} exports={n} sibling={sib}"
-            );
+        for ((flag, config_flag, one_export_named, exports, sibling_child), want) in rows {
+            let asked = FanOut {
+                flag,
+                config_flag,
+                one_export_named,
+                exports,
+                sibling_child,
+            };
+            assert_eq!(run_concurrency(asked), want, "{asked:?}");
         }
     }
 }

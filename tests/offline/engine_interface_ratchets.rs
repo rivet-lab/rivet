@@ -1325,7 +1325,9 @@ fn enum_drift(files: &[(String, syn::File)], enums: &[EngineEnum]) -> Vec<String
         engines,
         engine_like: Vec::new(),
     };
-    files.iter().for_each(|(_, ast)| d.visit_file(ast));
+    for (_, ast) in files {
+        d.visit_file(ast);
+    }
     let mut drift: Vec<String> = ENGINE_ENUMS
         .iter()
         .filter(|(n, _)| d.names.get(*n) != Some(&1))
