@@ -559,6 +559,7 @@ pub(super) fn collect_child_entries(
             "child-entry-by-name-on-shared-state",
             Some(
                 state
+                    .metrics()
                     .get_metrics(None, 1000)
                     .map(|rows| rows.into_iter().find(|m| m.export_name == export.name))
             ),

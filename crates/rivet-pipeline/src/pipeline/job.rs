@@ -1243,7 +1243,7 @@ fn anchor_holds_a_part(state: &StateStore, progress: &ProgressClaim<'_>) -> bool
     match progress.resume_run_id() {
         Ok(Some(anchor)) => seeded!(
             "keyset-anchor-kept-without-a-part",
-            state.list_files_for_run(&anchor).is_ok(),
+            state.parts().list_files_for_run(&anchor).is_ok(),
             !state
                 .parts()
                 .list_files_for_run(&anchor)
