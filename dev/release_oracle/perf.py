@@ -475,6 +475,9 @@ def _batch(led: Ledger, prev: Path, root: Path) -> None:
     for engine, url in _cells(led, "batch"):
         for path, mode in (("full", "full"), ("keyset", "chunked"), ("incremental", "incremental"),
                            ("resume", "chunked")):
+            if reason := perf_matrix.MODES_NA.get((engine, mode)):
+                led.not_applicable(engine, "-", SCEN, path, reason)
+                continue
             table = f"perf_{engine[:2]}_{path}_{os.getpid()}"
             try:
                 perf_table.create(engine, url, table, ROWS)
@@ -836,6 +839,8 @@ def _conns(led: Ledger, prev: Path) -> None:
 BATCH_CONN_CEILING = {  # ratchet-pin: batch-connection-ceiling (review 2027-02-01) sum
     "full": 2, "chunked": 2,
 }  # ratchet-pin: end
+# The MongoDB driver opens two monitoring connections beside the one that reads.
+CONNS_PER_SESSION = {"mongo": 3}
 
 
 def _batch_conns_side(binary: Path, prev: Path, root: Path, engine: str, url: str, mode: str,
@@ -874,8 +879,11 @@ def _batch_conns_side(binary: Path, prev: Path, root: Path, engine: str, url: st
 def _batch_conns(led: Ledger, prev: Path, root: Path) -> None:
     """Source connections per batch run, per engine and mode: ceiling, and never above prev."""
     for engine, url in _cells(led, "batch-conns"):
-        for mode, ceiling in BATCH_CONN_CEILING.items():
-            label = f"batch-conns-{mode}"
+        for mode, sessions in BATCH_CONN_CEILING.items():
+            label, ceiling = f"batch-conns-{mode}", sessions * CONNS_PER_SESSION.get(engine, 1)
+            if reason := perf_matrix.MODES_NA.get((engine, mode)):
+                led.not_applicable(engine, "-", SCEN, label, reason)
+                continue
             p = _batch_conns_side(prev, prev, root, engine, url, mode, "prev")
             c = _batch_conns_side(rivet_bin(), prev, root, engine, url, mode, "cur")
             if p is None or c is None:

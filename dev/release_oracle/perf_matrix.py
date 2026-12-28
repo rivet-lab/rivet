@@ -57,6 +57,9 @@ PERF_MATRIX: dict[str, dict[str, Cell]] = {
     "harm": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
 }
 
+_FULL_ONLY = "rivet reads a MongoDB collection in `mode: full` only"
+MODES_NA: dict[tuple[str, str], str] = {("mongo", "chunked"): _FULL_ONLY, ("mongo", "incremental"): _FULL_ONLY}
+
 CDC_URL_VARS = {"oracle": "RIVET_UPG_ORACLE_CDC_URL"}
 
 
