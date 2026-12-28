@@ -12693,3 +12693,22 @@ seeds:
         na: 'a cursor belongs to its connection: the server frees it when the connection ends'
       mongo:
         cells: ["lib:a_dropped_session_closes_every_cursor_it_opened", "lib:a_dropped_change_stream_closes_its_cursor"]
+
+  - name: connections-of-its-own-for-every-export
+    class: "every export of a run opens connections of its own: a run of many tables logs in to the source twice a table and asks the same questions again on each connection"
+    history: "2026-12-27 - 150 small tables in turn opened 300 connections (900 on MongoDB) and sent 4,145 to 10,331 requests"
+    scope: source
+    switch: connections-of-its-own-for-every-export
+    engines:
+      postgres:
+        cells: [exports_in_turn_open_no_connection_of_their_own_postgres]
+      mysql:
+        cells: [exports_in_turn_open_no_connection_of_their_own_mysql]
+      mssql:
+        cells: [exports_in_turn_open_no_connection_of_their_own_mssql]
+      oracle:
+        cells: [exports_in_turn_open_no_connection_of_their_own_oracle]
+      mongo:
+        cells: [exports_in_turn_open_no_connection_of_their_own_mongo]
+      lib:
+        cells: ["lib:a_connection_handed_back_opens_the_next_export_once"]
