@@ -4418,7 +4418,10 @@ fn a_cdc_baseline_under_reconcile_is_not_counted(kind: SourceType) {
         }
     };
     let rig = std::mem::replace(&mut s.rig, spare);
-    let first = reconcile_run_beside(&rig, hold.as_ref(), || s.delete(1));
+    let first = reconcile_run_beside(&rig, hold.as_ref(), || {
+        s.delete(1);
+        s.settle();
+    });
     s.rig = rig;
     assert_eq!(
         (
