@@ -1132,9 +1132,68 @@ impl StateStore {
         Ok(())
     }
 
+    /// Record the stream, schema and population that stored progress was written without.
+    fn record_what_progress_lacks(
+        &self,
+        key: &ProgressKey,
+        stored: &StoredStream,
+        held: &str,
+    ) -> Result<()> {
+        let (export_name, scope, stream) = (&key.export_name, &key.source, &key.stream);
+        let incarnation_unrecorded = stored
+            .population
+            .as_deref()
+            .is_some_and(|was| lacks_the_incarnation(was, &key.population));
+        if incarnation_unrecorded {
+            self.execute(
+                "UPDATE export_state SET population = ?3 WHERE export_name = ?1 \
+                 AND (prefix = ?2 OR prefix = '')",
+                &[
+                    export_name.as_str().into(),
+                    scope.as_str().into(),
+                    key.population.as_str().into(),
+                ],
+            )?;
+        }
+        let unrecorded = [
+            ("stream", stored.stream.is_none(), stream),
+            ("source_schema", stored.schema.is_none(), &key.schema),
+            ("population", stored.population.is_none(), &key.population),
+        ];
+        for (column, _, now) in unrecorded
+            .iter()
+            .filter(|(c, legacy, now)| *legacy && (*c == "source_schema" || !now.is_empty()))
+        {
+            self.execute(
+                &format!(
+                    "UPDATE export_state SET {column} = ?3 WHERE export_name = ?1 \
+                     AND (prefix = ?2 OR prefix = '') AND {column} IS NULL"
+                ),
+                &[
+                    export_name.as_str().into(),
+                    scope.as_str().into(),
+                    now.as_str().into(),
+                ],
+            )?;
+        }
+        if stored.stream.is_none() && !stream.is_empty() {
+            log::warn!(target: "rivet::state::cursor",
+                "export '{export_name}': its stored progress ({held}) predates stream \
+                 tracking — recorded as belonging to `{stream}`, which this export reads now"
+            );
+        } else if stored.population.is_none() && !key.population.is_empty() {
+            log::warn!(target: "rivet::state::cursor",
+                "export '{export_name}': its stored progress ({held}) predates query \
+                 tracking — recorded as belonging to `{}`, which this export reads now",
+                key.population
+            );
+        }
+        Ok(())
+    }
+
     /// Claim the stored progress of `key`: refuse progress stored for another stream (relation, schema or rows).
     pub fn claim(&self, key: ProgressKey) -> Result<ProgressClaim<'_>> {
-        let (export_name, scope, stream) = (&key.export_name, &key.source, &key.stream);
+        let (export_name, scope) = (&key.export_name, &key.source);
         self.adopt_respelled_source(export_name, scope)?;
         self.refuse_respelled_source(&key)?;
         self.release_a_finished_anchor(&key)?;
@@ -1197,54 +1256,7 @@ impl StateStore {
         if let Some((cursor, landing)) = landed {
             self.claim_landing(&key, &cursor, landing)?;
         }
-        let incarnation_unrecorded = stored
-            .population
-            .as_deref()
-            .is_some_and(|was| lacks_the_incarnation(was, &key.population));
-        if incarnation_unrecorded {
-            self.execute(
-                "UPDATE export_state SET population = ?3 WHERE export_name = ?1 \
-                 AND (prefix = ?2 OR prefix = '')",
-                &[
-                    export_name.as_str().into(),
-                    scope.as_str().into(),
-                    key.population.as_str().into(),
-                ],
-            )?;
-        }
-        let unrecorded = [
-            ("stream", stored.stream.is_none(), stream),
-            ("source_schema", stored.schema.is_none(), &key.schema),
-            ("population", stored.population.is_none(), &key.population),
-        ];
-        for (column, _, now) in unrecorded
-            .iter()
-            .filter(|(c, legacy, now)| *legacy && (*c == "source_schema" || !now.is_empty()))
-        {
-            self.execute(
-                &format!(
-                    "UPDATE export_state SET {column} = ?3 WHERE export_name = ?1 \
-                     AND (prefix = ?2 OR prefix = '') AND {column} IS NULL"
-                ),
-                &[
-                    export_name.as_str().into(),
-                    scope.as_str().into(),
-                    now.as_str().into(),
-                ],
-            )?;
-        }
-        if stored.stream.is_none() && !stream.is_empty() {
-            log::warn!(target: "rivet::state::cursor",
-                "export '{export_name}': its stored progress ({held}) predates stream \
-                 tracking — recorded as belonging to `{stream}`, which this export reads now"
-            );
-        } else if stored.population.is_none() && !key.population.is_empty() {
-            log::warn!(target: "rivet::state::cursor",
-                "export '{export_name}': its stored progress ({held}) predates query \
-                 tracking — recorded as belonging to `{}`, which this export reads now",
-                key.population
-            );
-        }
+        self.record_what_progress_lacks(&key, &stored, &held)?;
         Ok(ProgressClaim { state: self, key })
     }
 

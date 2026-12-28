@@ -859,6 +859,24 @@ impl Catalog for MongoSource {
     }
 }
 
+/// The documents past `after`, or from the start of the range, up to the range's end.
+fn id_filter(past: &str, after: Option<&Bson>, range: Option<&(Bson, Bson)>) -> Document {
+    let mut cond = Document::new();
+    if let Some(id) = after {
+        cond.insert(past, id.clone());
+    } else if let Some((lo, _)) = range {
+        cond.insert("$gte", lo.clone());
+    }
+    if let Some((_, hi)) = range {
+        cond.insert("$lt", hi.clone());
+    }
+    if cond.is_empty() {
+        doc! {}
+    } else {
+        doc! { "_id": cond }
+    }
+}
+
 /// How a read pages by `_id`: its row limit, the operator its cursor is compared by and the sort order; an edge read takes one document.
 fn paged_as(
     page_limit: Option<usize>,
@@ -978,27 +996,7 @@ impl Source for MongoSource {
         }
 
         let total = self.session.block_on(async {
-            let filter = {
-                let mut cond = Document::new();
-                match &after_id {
-                    Some(id) => {
-                        cond.insert(past, id.clone());
-                    }
-                    None => {
-                        if let Some((lo, _)) = &id_range {
-                            cond.insert("$gte", lo.clone());
-                        }
-                    }
-                }
-                if let Some((_, hi)) = &id_range {
-                    cond.insert("$lt", hi.clone());
-                }
-                if cond.is_empty() {
-                    doc! {}
-                } else {
-                    doc! { "_id": cond }
-                }
-            };
+            let filter = id_filter(past, after_id.as_ref(), id_range.as_ref());
             let mut find = coll.find(filter);
             if let Some(page) = page_limit {
                 find = find.sort(doc! { "_id": order }).limit(to_i64(page));

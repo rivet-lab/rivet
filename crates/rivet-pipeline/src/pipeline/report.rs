@@ -332,6 +332,49 @@ pub(crate) fn render_markdown(r: &RunReport) -> String {
     }
     out.push('\n');
 
+    push_verdicts(&mut out, r);
+
+    if !r.schema_changes.is_empty() {
+        out.push_str("## Schema changes\n\n");
+        for ch in &r.schema_changes {
+            if !ch.added.is_empty() {
+                out.push_str(&format!("- Added: {}\n", ch.added.join(", ")));
+            }
+            if !ch.removed.is_empty() {
+                out.push_str(&format!("- Removed: {}\n", ch.removed.join(", ")));
+            }
+            for (name, old, new) in &ch.type_changed {
+                out.push_str(&format!("- Type changed: `{}` {} → {}\n", name, old, new));
+            }
+        }
+        out.push('\n');
+    }
+
+    if !r.plan_warnings.is_empty() {
+        out.push_str("## Plan warnings\n\n");
+        for w in &r.plan_warnings {
+            out.push_str(&format!("- `{}`: {}\n", w.rule, w.message));
+        }
+        out.push('\n');
+    }
+
+    if let Some(err) = &r.error_message {
+        out.push_str("## Error\n\n");
+        out.push_str("```\n");
+        out.push_str(err);
+        if !err.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str("```\n\n");
+    }
+
+    push_resume(&mut out, r);
+
+    out
+}
+
+/// The verdicts of a run: validation, reconciliation, schema.
+fn push_verdicts(out: &mut String, r: &RunReport) {
     out.push_str("## Verdicts\n\n");
     out.push_str(&format!(
         "- Validation: {}\n",
@@ -394,41 +437,10 @@ pub(crate) fn render_markdown(r: &RunReport) -> String {
         ));
     }
     out.push('\n');
+}
 
-    if !r.schema_changes.is_empty() {
-        out.push_str("## Schema changes\n\n");
-        for ch in &r.schema_changes {
-            if !ch.added.is_empty() {
-                out.push_str(&format!("- Added: {}\n", ch.added.join(", ")));
-            }
-            if !ch.removed.is_empty() {
-                out.push_str(&format!("- Removed: {}\n", ch.removed.join(", ")));
-            }
-            for (name, old, new) in &ch.type_changed {
-                out.push_str(&format!("- Type changed: `{}` {} → {}\n", name, old, new));
-            }
-        }
-        out.push('\n');
-    }
-
-    if !r.plan_warnings.is_empty() {
-        out.push_str("## Plan warnings\n\n");
-        for w in &r.plan_warnings {
-            out.push_str(&format!("- `{}`: {}\n", w.rule, w.message));
-        }
-        out.push('\n');
-    }
-
-    if let Some(err) = &r.error_message {
-        out.push_str("## Error\n\n");
-        out.push_str("```\n");
-        out.push_str(err);
-        if !err.ends_with('\n') {
-            out.push('\n');
-        }
-        out.push_str("```\n\n");
-    }
-
+/// How to go on after a failed run.
+fn push_resume(out: &mut String, r: &RunReport) {
     if r.resumable {
         out.push_str("## Resume\n\n");
         out.push_str("The run failed after committing one or more files. ");
@@ -447,8 +459,6 @@ pub(crate) fn render_markdown(r: &RunReport) -> String {
              from the start.  Inspect the error above before retrying.\n",
         );
     }
-
-    out
 }
 
 fn verdict_badge(status: &str) -> &'static str {

@@ -154,7 +154,7 @@ impl Commands {
             Commands::Run(_) => Leaf::Run,
             Commands::Check { .. } => Leaf::Check,
             Commands::Doctor { .. } => Leaf::Doctor,
-            Commands::Cdc { .. } => Leaf::Cdc,
+            Commands::Cdc(_) => Leaf::Cdc,
             Commands::Load { .. } => Leaf::Load,
             Commands::Compact { .. } => Leaf::Compact,
             Commands::State { action } => match action {
@@ -173,7 +173,7 @@ impl Commands {
                 StateAction::Loads { .. } => Leaf::StateLoads,
             },
             Commands::Completions { .. } => Leaf::Completions,
-            Commands::Init { .. } => Leaf::Init,
+            Commands::Init(_) => Leaf::Init,
             Commands::Plan(_) => Leaf::Plan,
             Commands::Apply { .. } => Leaf::Apply,
             Commands::Repair(_) => Leaf::Repair,

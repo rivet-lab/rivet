@@ -165,6 +165,71 @@ pub(super) fn refuse_undeclared_key(
     Ok(())
 }
 
+/// Each captured table with the columns, fills and key its changes are written under, and what it was asked by.
+fn resolved_outputs<'a>(
+    outputs: Vec<CaptureOutput<'a>>,
+    stream: &mut dyn crate::source::cdc::ChangeStream,
+    resolver: &mut CdcSchemaResolver<'_>,
+    open: &'static dyn crate::source::engine_interface::EngineInterface,
+    (export_name, policy, gate): (
+        &str,
+        &crate::types::policy::TypePolicy,
+        Option<&SchemaGate<'_>>,
+    ),
+) -> Result<(
+    Vec<sink::TableOutput<'a>>,
+    std::collections::HashMap<String, Probe>,
+)> {
+    let mut resolved = Vec::with_capacity(outputs.len());
+    let mut probes = std::collections::HashMap::new();
+    for o in outputs {
+        let probe = match stream.resolved_identity(&o.table) {
+            Some((schema, table)) => format!("{schema}.{table}"),
+            None => o.table.clone(),
+        };
+        let subject = format!("export '{}' table '{}'", export_name, o.table);
+        let readable = stream.readable_columns(&o.table);
+        probes.insert(
+            o.table.clone(),
+            (probe.clone(), o.overrides.clone(), readable.clone()),
+        );
+        let columns = resolver
+            .resolve(&probe, &o.overrides, readable.as_ref())
+            .and_then(|c| crate::types::plan_columns(c, policy, &subject))?;
+        let overridden = o.overrides.keys().cloned().collect();
+        let named = (o.table.as_str(), probe.as_str());
+        let fills = settled_fills(gate, named, &columns, resolver, open, &overridden)?;
+        let key = match o.key {
+            Some(k) => {
+                refuse_undeclared_key(export_name, &o.table, &k, &columns)?;
+                k
+            }
+            None => crate::source::catalog::primary_key_or_empty(
+                resolver.source().catalog(),
+                crate::sql::TableName::written(&probe),
+            )?,
+        };
+        if let Some(w) =
+            sink::unbudgetable_partition_warning(&o.table, o.partition.as_ref(), &columns)
+        {
+            log::warn!("{w}");
+        }
+        resolved.push(sink::TableOutput {
+            table: o.table,
+            columns,
+            fills,
+            dest: o.dest,
+            dest_uri: o.dest_uri,
+            row_hash: o.row_hash,
+            partition: o.partition,
+            partition_guard: o.partition_guard,
+            key,
+            overridden,
+        });
+    }
+    Ok((resolved, probes))
+}
+
 /// Open the change stream (with the engine's permission/TLS gate), resolve each table's typed schema, and drive the commit-seam file sink.
 pub fn run_capture(
     engines: crate::source::engine_interface::Engines,
@@ -182,8 +247,6 @@ pub fn run_capture(
     };
     crate::test_hook::maybe_panic_at("cdc_after_open");
     let cap_tables: Vec<String> = cap.outputs.iter().map(|o| o.table.clone()).collect();
-    let mut outputs = Vec::with_capacity(cap.outputs.len());
-    let mut probes: std::collections::HashMap<String, Probe> = std::collections::HashMap::new();
     crate::test_hook::maybe_panic_at("cdc_before_resolve");
     if let Err(e) = admit_row_image(stream.as_mut(), &cap_tables, engine) {
         return (Vec::new(), Err(e));
@@ -192,62 +255,12 @@ pub fn run_capture(
         Ok(r) => r,
         Err(e) => return (Vec::new(), Err(e)),
     };
-    for o in cap.outputs {
-        let probe = match stream.resolved_identity(&o.table) {
-            Some((schema, table)) => format!("{schema}.{table}"),
-            None => o.table.clone(),
-        };
-        let subject = format!("export '{}' table '{}'", cap.export_name, o.table);
-        let readable = stream.readable_columns(&o.table);
-        probes.insert(
-            o.table.clone(),
-            (probe.clone(), o.overrides.clone(), readable.clone()),
-        );
-        let columns = match resolver
-            .resolve(&probe, &o.overrides, readable.as_ref())
-            .and_then(|c| crate::types::plan_columns(c, &cap.policy, &subject))
-        {
-            Ok(c) => c,
+    let gates = (cap.export_name.as_str(), &cap.policy, cap.schema_gate);
+    let (outputs, probes) =
+        match resolved_outputs(cap.outputs, stream.as_mut(), &mut resolver, open, gates) {
+            Ok(resolved) => resolved,
             Err(e) => return (Vec::new(), Err(e)),
         };
-        let overridden = o.overrides.keys().cloned().collect();
-        let named = (o.table.as_str(), probe.as_str());
-        let gate = cap.schema_gate;
-        let fills = match settled_fills(gate, named, &columns, &mut resolver, open, &overridden) {
-            Ok(fills) => fills,
-            Err(e) => return (Vec::new(), Err(e)),
-        };
-        let key = match o.key {
-            Some(k) => match refuse_undeclared_key(&cap.export_name, &o.table, &k, &columns) {
-                Ok(()) => k,
-                Err(e) => return (Vec::new(), Err(e)),
-            },
-            None => match crate::source::catalog::primary_key_or_empty(
-                resolver.source().catalog(),
-                crate::sql::TableName::written(&probe),
-            ) {
-                Ok(k) => k,
-                Err(e) => return (Vec::new(), Err(e)),
-            },
-        };
-        if let Some(w) =
-            sink::unbudgetable_partition_warning(&o.table, o.partition.as_ref(), &columns)
-        {
-            log::warn!("{w}");
-        }
-        outputs.push(sink::TableOutput {
-            table: o.table,
-            columns,
-            fills,
-            dest: o.dest,
-            dest_uri: o.dest_uri,
-            row_hash: o.row_hash,
-            partition: o.partition,
-            partition_guard: o.partition_guard,
-            key,
-            overridden,
-        });
-    }
     let (policy, schema_gate, export_name) =
         (&cap.policy, cap.schema_gate, cap.export_name.clone());
     let reschema: sink::Reschema<'_> = Box::new(move |table: &str| {

@@ -92,6 +92,58 @@ pub(super) fn cdc_ignored_run_flags_warning(
     (!said.is_empty()).then(|| format!("export '{export}': {}.", said.join(". ")))
 }
 
+/// Warn of each setting of the export a change stream does not read.
+fn warn_of_ignored_settings(export: &ExportConfig) {
+    let ignored = [
+        cdc_ignored_meta_warning(export),
+        cdc_ignored_knobs_warning(export),
+    ];
+    for msg in ignored.into_iter().flatten() {
+        log::warn!("{msg}");
+    }
+}
+
+/// The milliseconds since `started`.
+fn elapsed_ms(started: std::time::Instant) -> i64 {
+    to_i64(started.elapsed().as_millis())
+}
+
+/// Journal every file the manifests name.
+fn journal_the_files(summary: &mut RunSummary, manifests: &[crate::manifest::RunManifest]) {
+    for (i, part) in manifests.iter().flat_map(|m| &m.parts).enumerate() {
+        summary
+            .journal
+            .record(crate::journal::RunEvent::FileWritten {
+                file_name: part.path.clone(),
+                rows: part.rows,
+                bytes: part.size_bytes,
+                part_index: i,
+            });
+    }
+}
+
+/// The record of a run whose ledger row could not be opened.
+fn failed_to_begin(
+    run_id: &str,
+    export: &ExportConfig,
+    started: std::time::Instant,
+    e: &anyhow::Error,
+) -> RunSummary {
+    let mut summary = cdc_summary(
+        run_id,
+        export,
+        "failed",
+        0,
+        0,
+        0,
+        0,
+        elapsed_ms(started),
+        Some(crate::redact::coded_line(e)),
+    );
+    summary.connect_class = job::connect_class(e);
+    summary
+}
+
 pub(super) fn run_cdc_export(
     config_path: &str,
     config: &Config,
@@ -102,15 +154,7 @@ pub(super) fn run_cdc_export(
     meta: Option<Box<dyn crate::source::Source>>,
 ) -> (Result<()>, RunSummary) {
     let (engines, strict) = (opts.engines, opts.strict);
-    for msg in [
-        cdc_ignored_meta_warning(export),
-        cdc_ignored_knobs_warning(export),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        log::warn!("{msg}");
-    }
+    warn_of_ignored_settings(export);
     let started = std::time::Instant::now();
     let run_id = summary::fresh_run_id(&export.name);
 
@@ -129,18 +173,7 @@ pub(super) fn run_cdc_export(
     });
     if let Err(e) = begun {
         if seeded!("cdc-run-without-ledger-row", false, true) {
-            let mut summary = cdc_summary(
-                &run_id,
-                export,
-                "failed",
-                0,
-                0,
-                0,
-                0,
-                to_i64(started.elapsed().as_millis()),
-                Some(crate::redact::coded_line(&e)),
-            );
-            summary.connect_class = job::connect_class(&e);
+            let summary = failed_to_begin(&run_id, export, started, &e);
             return (Err(e), summary);
         }
         log::warn!("{e:#}");
@@ -164,7 +197,7 @@ pub(super) fn run_cdc_export(
         strict,
         admitted,
     );
-    let duration_ms = to_i64(started.elapsed().as_millis());
+    let duration_ms = elapsed_ms(started);
     let peak_rss_mb = job::peak_rss_mb(
         rss_sampler.stop(),
         crate::resource::get_rss_mb(),
@@ -205,16 +238,7 @@ pub(super) fn run_cdc_export(
         log::warn!("{line}");
     }
 
-    for (i, part) in manifests.iter().flat_map(|m| &m.parts).enumerate() {
-        summary
-            .journal
-            .record(crate::journal::RunEvent::FileWritten {
-                file_name: part.path.clone(),
-                rows: part.rows,
-                bytes: part.size_bytes,
-                part_index: i,
-            });
-    }
+    journal_the_files(&mut summary, &manifests);
     publish_run(
         config_path,
         config,
@@ -794,6 +818,80 @@ fn cdc_opts(
     }
 }
 
+/// One captured table, where its files go and how that place is written down.
+struct WiredTable {
+    table: String,
+    dest: Box<dyn crate::destination::Destination>,
+    uri: String,
+}
+
+/// The destination of each captured table, opened and free of another mode's manifests.
+fn wired_tables(export: &ExportConfig) -> Result<Vec<WiredTable>> {
+    let mut wired: Vec<WiredTable> = Vec::new();
+    for (table, dcfg) in table_destinations(export)? {
+        let dest = crate::destination::create_destination(&dcfg)?;
+        let uri = dcfg
+            .path
+            .clone()
+            .or_else(|| dcfg.prefix.clone())
+            .unwrap_or_default();
+        wired.push(WiredTable { table, dest, uri });
+    }
+    crate::workers::run_each(&wired, |w| {
+        crate::manifest::guard_manifest_mode(w.dest.as_ref(), "cdc")
+    })
+    .into_iter()
+    .collect::<Result<()>>()?;
+    Ok(wired)
+}
+
+/// How each captured table is typed, partitioned and written.
+fn capture_outputs<'w>(
+    config: &Config,
+    export: &ExportConfig,
+    wired: &'w [WiredTable],
+    all_overrides: &crate::types::ColumnOverrides,
+) -> Vec<cdc::CaptureOutput<'w>> {
+    wired
+        .iter()
+        .map(
+            |WiredTable {
+                 table: t,
+                 dest,
+                 uri,
+             }| cdc::CaptureOutput {
+                table: t.clone(),
+                dest: dest.as_ref(),
+                dest_uri: uri.clone(),
+                overrides: crate::types::overrides_for_unit(all_overrides, Some(t)),
+                row_hash: export.meta_columns.row_hash.clone(),
+                partition: crate::plan::build::cdc_partition_rollover(config, export, t),
+                partition_guard: crate::load::plan::resolved_layout(config, export, Some(t))
+                    .log_is_disposable()
+                    .then(|| crate::load::plan::resolved_partition(config, export, Some(t)))
+                    .flatten()
+                    .and_then(|s| crate::source::cdc::partition_guard::PartitionGuard::of(&s.form)),
+                key: crate::config::load::effective_load(config, export, Some(t))
+                    .and_then(|l| l.pk.declared()),
+            },
+        )
+        .collect()
+}
+
+/// Say what a stream that runs until stopped means on the engine of `config`.
+fn warn_of_the_continuous_model(config: &Config) {
+    let shape = config.source.source_type.continuous_shape();
+    log::warn!(
+        concat!(
+            "cdc: `until_current: false` opts into the continuous model, which on {:?} {}. ",
+            "For the scheduler model, omit it or set `until_current: true` (the default) ",
+            "to drain to the log end and exit.",
+        ),
+        config.source.source_type,
+        shape
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_cdc_inner(
     engines: crate::source::engine_interface::Engines,
@@ -813,70 +911,21 @@ fn run_cdc_inner(
         Err(e) => return (Vec::new(), Err(e)),
     };
     let cdc = export.cdc.clone().unwrap_or_default();
-    let destinations = match table_destinations(export) {
-        Ok(destinations) => destinations,
+    let wired = match wired_tables(export) {
+        Ok(wired) => wired,
         Err(e) => return (Vec::new(), Err(e)),
     };
-    let tables: Vec<String> = destinations.iter().map(|(t, _)| t.clone()).collect();
-    let mut wired: Vec<(String, Box<dyn crate::destination::Destination>, String)> =
-        Vec::with_capacity(tables.len());
-    for (t, dcfg) in destinations {
-        let dest = match crate::destination::create_destination(&dcfg) {
-            Ok(d) => d,
-            Err(e) => return (Vec::new(), Err(e)),
-        };
-        let uri = dcfg
-            .path
-            .clone()
-            .or_else(|| dcfg.prefix.clone())
-            .unwrap_or_default();
-        wired.push((t, dest, uri));
-    }
-    if let Err(e) = crate::workers::run_each(&wired, |(_, dest, _)| {
-        crate::manifest::guard_manifest_mode(dest.as_ref(), "cdc")
-    })
-    .into_iter()
-    .collect::<Result<()>>()
-    {
-        return (Vec::new(), Err(e));
-    }
     let columns = crate::config::effective_columns(export, &config.exports);
     let all_overrides = match crate::plan::build::parse_column_overrides_pub(&columns, &export.name)
     {
         Ok(v) => v,
         Err(e) => return (Vec::new(), Err(e)),
     };
-    let outputs = wired
-        .iter()
-        .map(|(t, d, u)| cdc::CaptureOutput {
-            table: t.clone(),
-            dest: d.as_ref(),
-            dest_uri: u.clone(),
-            overrides: crate::types::overrides_for_unit(&all_overrides, Some(t)),
-            row_hash: export.meta_columns.row_hash.clone(),
-            partition: crate::plan::build::cdc_partition_rollover(config, export, t),
-            partition_guard: crate::load::plan::resolved_layout(config, export, Some(t))
-                .log_is_disposable()
-                .then(|| crate::load::plan::resolved_partition(config, export, Some(t)))
-                .flatten()
-                .and_then(|s| crate::source::cdc::partition_guard::PartitionGuard::of(&s.form)),
-            key: crate::config::load::effective_load(config, export, Some(t))
-                .and_then(|l| l.pk.declared()),
-        })
-        .collect();
+    let outputs = capture_outputs(config, export, &wired, &all_overrides);
     let now = chrono::Utc::now().to_rfc3339();
 
     if cdc.runs_until_stopped() {
-        let shape = config.source.source_type.continuous_shape();
-        log::warn!(
-            concat!(
-                "cdc: `until_current: false` opts into the continuous model, which on {:?} {}. ",
-                "For the scheduler model, omit it or set `until_current: true` (the default) ",
-                "to drain to the log end and exit.",
-            ),
-            config.source.source_type,
-            shape
-        );
+        warn_of_the_continuous_model(config);
     }
 
     let pending = std::sync::Mutex::new(crate::state::PendingBaselines::default());
@@ -921,7 +970,7 @@ fn run_cdc_inner(
                     config,
                     export,
                     &cdc,
-                    wired.iter().map(|(t, _, _)| t.clone()).collect(),
+                    wired.iter().map(|w| w.table.clone()).collect(),
                     admitted.grants(),
                     &all_overrides,
                 )

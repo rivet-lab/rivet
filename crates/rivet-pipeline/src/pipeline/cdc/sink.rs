@@ -1396,6 +1396,28 @@ fn column_cells(
         .map(Some)
 }
 
+/// How many dates of a column a fix turned into NULL.
+fn nulled_dates(
+    events: &[ChangeEvent],
+    column: &str,
+    memo: Option<(&Arc<[String]>, Option<usize>)>,
+    fixes: &[(usize, Option<Box<dyn value::CellFix>>)],
+    cells: &[Option<RivetValue>],
+) -> u64 {
+    let nulled = events
+        .iter()
+        .enumerate()
+        .zip(cells)
+        .filter(|((row, e), out)| {
+            match (out, image_cell(e, column, memo), fix_of_row(fixes, *row)) {
+                (Some(out), Some(input), Some(fix)) => fix.nulled_a_date(input, out),
+                _ => false,
+            }
+        })
+        .count();
+    to_u64(nulled)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn flush(
     events: &[ChangeEvent],
@@ -1453,23 +1475,9 @@ fn flush(
         )
         .map_err(refuse)?;
         if let Some(o) = &owned {
-            let nulled = events
-                .iter()
-                .enumerate()
-                .zip(o)
-                .filter(|((row, e), out)| {
-                    match (
-                        out,
-                        image_cell(e, &m.column_name, memo),
-                        fix_of_row(&fixes, *row),
-                    ) {
-                        (Some(out), Some(input), Some(fix)) => fix.nulled_a_date(input, out),
-                        _ => false,
-                    }
-                })
-                .count();
+            let nulled = nulled_dates(events, &m.column_name, memo, &fixes, o);
             if nulled > 0 {
-                nulled_cells.push((m.column_name.clone(), to_u64(nulled)));
+                nulled_cells.push((m.column_name.clone(), nulled));
             }
         }
         let cells: Vec<Option<&RivetValue>> = match &owned {
