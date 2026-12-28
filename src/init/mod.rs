@@ -486,20 +486,31 @@ pub(crate) enum SourceProvenance {
     File(String),
 }
 
+/// The part of the source a scaffold covers: one table, or the tables of a schema a filter keeps.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InitScope<'a> {
+    pub table: Option<&'a str>,
+    pub schema: Option<&'a str>,
+    pub filter: &'a TableFilter,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn init(
     source_url: &str,
     provenance: &SourceProvenance,
-    table: Option<&str>,
-    schema: Option<&str>,
+    scope: InitScope<'_>,
     output: Option<&str>,
     format: InitFormat,
     yaml_destination: InitYamlDestination,
-    filter: &TableFilter,
     mode_override: Option<&str>,
     tls: Option<&crate::config::TlsConfig>,
     partitions: partition::Partitions,
 ) -> Result<()> {
+    let InitScope {
+        table,
+        schema,
+        filter,
+    } = scope;
     yaml_destination.validate()?;
     let engine = crate::config::SourceType::from_url_scheme(source_url);
     let mut yaml_destination = yaml_destination;

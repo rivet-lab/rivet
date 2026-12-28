@@ -84,10 +84,10 @@ impl<'a> PartitionPick<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PartitionGuess, PartitionPick, RivetType};
     use crate::config::load::{Granularity, LoadTargetKind};
+    use crate::init::partition::{PartitionGuess, PartitionPick};
     use crate::init::{ColumnInfo, TableInfo};
-    use crate::types::{SourceColumn, TextForm, TimeUnit, TypeMapping};
+    use crate::types::{RivetType, SourceColumn, TextForm, TimeUnit, TypeMapping};
 
     const NONE: &str = "";
 
