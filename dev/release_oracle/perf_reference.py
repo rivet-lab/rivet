@@ -100,7 +100,7 @@ def _batch(binary: Path, engine: str, url: str, path: str) -> dict[str, int]:
 
 
 def _cdc(binary: Path, engine: str, url: str) -> dict[str, int]:
-    """The costs of one steady CDC run over a set of changes, past the runs in which Oracle loads its own LogMiner dictionary; every inserted row has to be delivered."""
+    """The costs of one steady CDC run over a set of changes, past the runs that Oracle answers from a cold dictionary; every inserted row has to be delivered."""
     from .perf import CDC_CHANGES
     from .upgrade import _declared, cdc_stream
 
