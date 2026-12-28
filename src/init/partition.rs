@@ -72,7 +72,7 @@ impl<'a> PartitionPick<'a> {
             return None;
         };
         let declare = timezone.as_ref().map_or("timestamp", |_| "timestamp_tz");
-        let name = crate::init::yaml_scaffold::yaml_quote_if_needed(&c.name);
+        let name = crate::init::yaml_scaffold::yaml_text::yaml_quote_if_needed(&c.name);
         Some(format!(
             "no partition by {name}: it holds digits below a microsecond, and a {} load does not partition \
              by such a column; to partition by it, declare {name}: {declare} under the export's columns: (those \
