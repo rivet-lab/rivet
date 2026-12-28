@@ -11,7 +11,7 @@ import urllib.parse
 from pathlib import Path
 
 from ..pytools import registry
-from . import perf_matrix
+from . import perf_matrix, perf_table
 from .cdc import _wait_mssql_captured
 from .core import Ledger, rivet_bin, run
 from .engines import sql
@@ -21,8 +21,7 @@ STAGE = "cdc-conns-tables"
 TABLES = 4
 ROWS = 3
 # Oracle CDC captures RAW and refuses BLOB.
-BINARY = {"postgres": "BYTEA", "mysql": "BLOB", "mssql": "VARBINARY(MAX)", "oracle": "RAW(200)"}
-_VALUE = {"postgres": "'\\x00ff'", "mysql": "x'00ff'", "mssql": "0x00ff", "oracle": "HEXTORAW('00ff')"}
+BINARY = {"postgres": ("BYTEA", "'\\x00ff'"), "mysql": ("BLOB", "x'00ff'"), "mssql": ("VARBINARY(MAX)", "0x00ff"), "oracle": ("RAW(200)", "HEXTORAW('00ff')")}
 
 
 def _must(engine: str, url: str, statement: str) -> None:
@@ -42,7 +41,7 @@ def _create(engine: str, url: str, table: str) -> None:
     if engine == "mongo":
         return _must(engine, url, f"db.createCollection('{table}');")
     key = "NUMBER(9)" if engine == "oracle" else "INT"
-    _must(engine, url, f"CREATE TABLE {table} (id {key} PRIMARY KEY, b {BINARY[engine]});")
+    _must(engine, url, f"CREATE TABLE {table} (id {key} PRIMARY KEY, b {BINARY[engine][0]});")
     if engine == "oracle":
         _must(engine, url, f"ALTER TABLE {table} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS; GRANT SELECT ON {table} TO \"C##RIVETCDC\";")
     if engine == "mssql":
@@ -52,10 +51,9 @@ def _create(engine: str, url: str, table: str) -> None:
 
 def _insert(engine: str, url: str, table: str, lo: int) -> None:
     """ROWS rows from id `lo`."""
-    ids = range(lo, lo + ROWS)
     if engine == "mongo":
-        return _must(engine, url, f"db.{table}.insertMany([{', '.join(f'{{_id: {i}, b: BinData(0, `AP8=`)}}' for i in ids)}]);")
-    return _must(engine, url, " ".join(f"INSERT INTO {table} VALUES ({i}, {_VALUE[engine]});" for i in ids))
+        return perf_table.append(engine, url, table, lo - 1, lo - 1 + ROWS)
+    return _must(engine, url, " ".join(f"INSERT INTO {table} VALUES ({i}, {BINARY[engine][1]});" for i in range(lo, lo + ROWS)))
 
 
 def _drop(engine: str, url: str, tables: list[str], slot: str) -> None:

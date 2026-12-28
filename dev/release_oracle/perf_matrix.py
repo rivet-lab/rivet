@@ -47,18 +47,8 @@ KEYS: dict[str, tuple[str, str]] = {"harm": ("harm_regression", "local")}
 _NO_BUFFER = NotApplicable("the engine has no transaction buffer to spill: it refuses at the transaction cap")
 
 PERF_MATRIX: dict[str, dict[str, Cell]] = {
-    "batch": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
-    "batch-conns": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
-    "cdc": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
-    "cdc-spill": {"postgres": None, "mysql": None, "mssql": None, "oracle": _NO_BUFFER, "mongo": _NO_BUFFER},
-    "cdc-resume": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
-    "cdc-snapshot": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
-    "cdc-conns": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
-    "cdc-conns-tables": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
-    "harm": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
-    "reference": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
-    "cdc-reference": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
-}
+    stage: dict.fromkeys(SOURCE_ENGINES) for group in GROUPS.values() for stage in group
+} | {"cdc-spill": dict.fromkeys(SOURCE_ENGINES) | {"oracle": _NO_BUFFER, "mongo": _NO_BUFFER}}
 
 _FULL_ONLY = "rivet reads a MongoDB collection in `mode: full` only"
 MODES_NA: dict[tuple[str, str], str] = {("mongo", "chunked"): _FULL_ONLY, ("mongo", "incremental"): _FULL_ONLY}
