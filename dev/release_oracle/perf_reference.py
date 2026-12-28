@@ -139,8 +139,9 @@ def bound(metric: str, recorded: int) -> int:
 
 def verdict(recorded: dict[str, int], now: dict[str, int]) -> list[str]:
     """Every metric above its bound, and every one that only one side has."""
-    return [f"{m} {now[m]} > {bound(m, recorded[m])} (recorded {recorded[m]})" for m in recorded if m in now and now[m] > bound(m, recorded[m])] + [
-        f"{m} was {'not measured' if m in recorded else 'never recorded'}" for m in sorted(set(recorded) ^ set(now))]
+    return [f"{m} {now[m]} > {bound(m, v)} (recorded {v})" for m, v in recorded.items() if m in now and now[m] > bound(m, v)] + [
+        f"{m} {now[m]} has no recorded value" for m in now if m not in recorded] + [
+        f"{m} was not measured (recorded {v})" for m, v in recorded.items() if m not in now]
 
 
 def _missing(engine: str, path: str) -> str:
