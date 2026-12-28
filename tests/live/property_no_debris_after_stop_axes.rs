@@ -99,6 +99,10 @@ pub enum Family {
     Load,
     Mongo,
     PgSource,
+    /// `state reset` and `repair`: no run reaches their hooks.
+    Command,
+    /// Past the published manifest: the next run delivers the rows again (docs/semantics.md), so no equal re-run is owed; the sabotage row stop_after_the_commit grades it.
+    Published,
 }
 
 /// A way an export runs.
@@ -252,6 +256,7 @@ impl Family {
             Family::Keyset => &[Shape::Keyset],
             Family::Cdc | Family::MysqlCdc => &[Shape::Cdc],
             Family::Load => &[Shape::Load],
+            Family::Command | Family::Published => &[],
             Family::Mongo => &[Shape::MongoFull],
             Family::PgSource => &[
                 Shape::Full,
@@ -275,7 +280,9 @@ impl Family {
             | Family::Keyset
             | Family::Cdc
             | Family::Load
-            | Family::Mongo => None,
+            | Family::Mongo
+            | Family::Command
+            | Family::Published => None,
         }
     }
 }
@@ -312,6 +319,16 @@ pub fn family_of(rel: &str) -> Option<Family> {
             Family::Keyset,
         ),
         ("crates/rivet-pipeline/src/pipeline/cdc/", Family::Cdc),
+        (
+            "crates/rivet-pipeline/src/pipeline/manifest_writer.rs",
+            Family::Published,
+        ),
+        (
+            "crates/rivet-pipeline/src/pipeline/repair_cmd.rs",
+            Family::Command,
+        ),
+        ("crates/rivet-pipeline/src/pipeline/cli.rs", Family::Command),
+        ("crates/rivet-state/src/state/cursor.rs", Family::Command),
         ("crates/rivet-source-mysql/src/mysql/cdc", Family::MysqlCdc),
         ("crates/rivet-load/src/", Family::Load),
         ("crates/rivet-load-bigquery/src/", Family::Load),
@@ -748,7 +765,7 @@ impl Stop {
             ),
             (Stop::Fault, false) => Some("the hook only parks the run, it injects no fault"),
             (Stop::Term | Stop::Kill, true) => Some(
-                "the hook only faults: nothing parks the run there for a real signal (option: let maybe_panic_at honour RIVET_TEST_BLOCK_AT)",
+                "the hook only faults: a run held at a crash point is sent a real signal by the sabotage row stop_after_the_commit, not here",
             ),
             _ => None,
         }
