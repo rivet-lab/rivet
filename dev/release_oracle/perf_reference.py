@@ -46,6 +46,7 @@ def config(engine: str, tables: list[str], keyset: bool) -> dict[str, object]:
 
 def _costs(engine: str, samples: list[Sample], counted: list[dict[str, int]]) -> dict[str, int]:
     """The smallest value of each metric over the measured runs, the largest of one read from a cache that evicts; a failed run raises."""
+    print("TRIAL samples", engine, [(c, s.harm, s.rss // MIB) for c, s in zip(counted, samples)], flush=True)
     best = _best(samples)
     if best is None or not best.ok:
         raise RuntimeError(f"a run failed: {best.why if best else 'none measured'}")
@@ -119,6 +120,14 @@ def _cdc(binary: Path, engine: str, url: str) -> dict[str, int]:
             got = _declared(work / "output", f"SELECT count(DISTINCT {eng.id_col}) FROM {{parts}}")
             if not got or got[0][0] < (REPS + 1) * CDC_CHANGES:
                 raise RuntimeError(f"cdc delivered {got[0][0] if got else 0} of {(REPS + 1) * CDC_CHANGES} inserted rows")
+            if engine == "oracle":
+                from .perf import _oracle_cursor
+
+                with _oracle_cursor(url) as cur:
+                    cur.execute("ALTER SESSION SET CONTAINER = CDB$ROOT")
+                    cur.execute("SELECT con_id, sql_id, loads, executions, buffer_gets, rows_processed, substr(sql_text, 1, 160) FROM v$sql WHERE parsing_schema_name = (SELECT user FROM dual) ORDER BY buffer_gets DESC FETCH FIRST 15 ROWS ONLY")
+                    for r in cur.fetchall():
+                        print("TRIAL cursor", r, flush=True)
             return _costs(engine, [s for s, _ in runs[1:]], [c for _, c in runs[1:]])
     finally:
         proxy.close()
