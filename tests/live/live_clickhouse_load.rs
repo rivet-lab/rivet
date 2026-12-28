@@ -3895,6 +3895,44 @@ fn entries(doc: &serde_json::Value) -> Vec<(String, String, Option<String>, i64)
         .collect()
 }
 
+/// A load whose scratch table is another export's table is refused before any write, and that table keeps its rows. Fix cell of #1847.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_load_keeps_another_exports_table_named_like_its_scratch_table() {
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
+    ensure_gcs_bucket(BUCKET);
+    let (one, _t1, _c1) = pg_batch_seeded("rivet_ch_swap", 5);
+    let two = format!("{one}__rivet_swap");
+    let _t2 = pg_table_on(POSTGRES_URL, &two, "id BIGINT PRIMARY KEY, v BIGINT");
+    SqlEngine::Pg.insert_rows(&two, "id, v", 1..=3, |i| format!("({i}, {i})"));
+    let db = Db::new("rivet_chtest");
+    let rig = batch_into_clickhouse(
+        Rig::pg_batch(&one)
+            .mode("full")
+            .also_batch_export(&two, &two, "full"),
+        &db,
+    );
+    rig.run_ok();
+    let password = [(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())];
+    let theirs = batch_into_clickhouse(Rig::pg_batch(&two).mode("full"), &db);
+    theirs.run_ok();
+    let loaded = theirs.load_args_env(&[], &password);
+    let said = String::from_utf8_lossy(&loaded.stderr);
+    assert!(loaded.status.success(), "{said}");
+    let first = rig.export_name().to_string();
+    let out = rig.load_args_env(&["--export", &first], &password);
+    let kept = ch(&format!(
+        "SELECT count() FROM system.tables WHERE database = '{}' AND name = '{two}' FORMAT TSV",
+        db.0
+    ));
+    assert_eq!(kept, "1", "the other export's table is there");
+    assert_eq!(
+        ch(&format!("SELECT count() FROM {}.{two} FORMAT TSV", db.0)),
+        "3"
+    );
+    assert_refused(&out, Refused::by_code("RIVET_LOAD_TARGET_COLLISION", 1));
+}
+
 /// `--export`, `--table`, `--json` and `--summary-output` of `rivet load` and `rivet compact`: each
 /// table's entry names what the warehouse holds after it, read back over ClickHouse's own HTTP client;
 /// a failed table carries the error object whose exit code is the process's; a name the config does

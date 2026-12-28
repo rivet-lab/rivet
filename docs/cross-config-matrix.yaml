@@ -119,6 +119,23 @@ scenarios:
     oracle: { test: stand_older_tuning_oracle }
     mongo: { test: stand_older_tuning_mongo }
 
+  - id: setting_past_its_bound
+    what: "a size in megabytes past what rivet can compute with, and more than 64 parallel workers, are refused by code before the source is opened; 0.34.0 took each of them"
+    code: [RIVET_CONFIG_VALUE_OUT_OF_RANGE]
+    postgres: { test: stand_setting_past_its_bound_postgres }
+    mysql: { test: stand_setting_past_its_bound_mysql }
+    mssql: { test: stand_setting_past_its_bound_mssql }
+    oracle: { test: stand_setting_past_its_bound_oracle }
+    mongo: { test: stand_setting_past_its_bound_mongo }
+
+  - id: low_memory_threshold
+    what: "a parallel range export whose config names a memory threshold no process fits in ends and delivers every row; 0.34.0 waited without end"
+    needs: [mode_chunked]
+    postgres: { test: stand_low_memory_threshold_postgres }
+    mysql: { test: stand_low_memory_threshold_mysql }
+    mssql: { test: stand_low_memory_threshold_mssql }
+    oracle: { test: stand_low_memory_threshold_oracle }
+
   - id: wide_rows_after_narrow_ones
     what: "a table of 600 short rows and then 32,000 rows of 4,000 bytes, no tuning set: every row arrives and the run's peak memory stays under 140 MB"
     postgres: { test: wide_rows_after_narrow_ones_postgres }

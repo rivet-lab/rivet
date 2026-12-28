@@ -380,3 +380,23 @@ fn a_run_on_a_hundred_thousand_run_ledger_is_not_slowed_by_the_history() {
         &format!("a run on a 100k-run ledger against {empty:?} on an empty one"),
     );
 }
+
+/// A state upgrade that meets a disk with no room is a failed write and never another rivet process; once there is room, the same state upgrades. Fix cell of #1957.
+#[test]
+#[ignore = "live: requires docker compose stand + RIVET_MIGRATION_CARRIER_BIN"]
+fn a_full_disk_at_a_state_upgrade_is_not_another_process() {
+    const NO_ROOM: &str = r#"trap '' XFSZ && ulimit -f 8 && exec "$0" "$@""#;
+    let (_source, _duckdb) = needs::<(Postgres, DuckDb)>();
+    let (table, _guard) = SqlEngine::Pg.table("disk_up");
+    let rig = SqlEngine::Pg.rig(&table).on_state(String::new());
+    let Some(older) = rig.as_migration_carrier() else {
+        return;
+    };
+    older.run_ok();
+    let full = rig.twin().under(&["/bin/sh", "-c", NO_ROOM]);
+    assert_refused(
+        &full.run(),
+        Refused::by_code("RIVET_STATE_BACKEND_FAILED", 1),
+    );
+    rig.run_ok();
+}

@@ -2507,7 +2507,7 @@ fn a_stream_into_a_missing_bucket_is_refused(kind: SourceType, store: &str) {
     run_into_a_missing_bucket(&rig, &bucket, false, MINIO_ENV);
 }
 
-/// A change stream whose login lacks a right to read the log: check, doctor and run give one refusal, and pass once it is granted.
+/// A change stream whose login lacks a right to read the log: check, doctor and run give one refusal, and pass once it is granted. Fix cell of #1943.
 fn a_stream_its_login_may_not_read_is_refused_by_every_command(kind: SourceType) {
     each_missing_log_right(kind, &mut |right, rig, grant| {
         unreadable_until(right, rig, grant)
@@ -4609,16 +4609,33 @@ fn a_finished_run_is_not_continued(rig: &Rig, grow: impl FnOnce()) {
     assert_ne!(state.latest_run_id(rig.export_name()), finished);
 }
 
-/// The operator-contract row `cursor_write_fails` on the source `kind`.
+/// The operator-contract row `cursor_write_fails` on the source `kind`. Fix cell of #1972.
 fn a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0(kind: SourceType) {
     let engine = sql(kind);
     cursor_write_fails(engine);
     anchor_not_released(engine);
-    let (table, _guard) = id_v_table(engine, "oc_finished", ROWS);
-    let rig = KEYSET_INCREMENTAL
-        .iter()
-        .fold(engine.rig(&table).mode("chunked"), |r, l| r.export_line(l));
-    a_finished_run_is_not_continued(&rig, || insert_ids(engine, &table, ROWS + 1..=ROWS + 3));
+}
+
+/// The operator-contract row `finished_run_is_not_continued` on the source `kind`. Fix cell of #1971.
+fn a_run_recorded_as_a_success_is_not_continued(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (table, _guard) = id_v_table(engine, "oc_finished", ROWS);
+            let rig = KEYSET_INCREMENTAL
+                .iter()
+                .fold(engine.rig(&table).mode("chunked"), |r, l| r.export_line(l));
+            let more = || insert_ids(engine, &table, ROWS + 1..=ROWS + 3);
+            a_finished_run_is_not_continued(&rig, more);
+        }
+        LiveSource::Mongo => {
+            let (url, m, _guard) = mongo_db("oc_finished", 1);
+            m.seed_objectid("t", ROWS);
+            let rig = Rig::mongo_batch("t")
+                .source_url(&url)
+                .mongo("page_size: 10, resume: true");
+            a_finished_run_is_not_continued(&rig, || m.append_objectid("t", 5));
+        }
+    }
 }
 
 /// The operator-contract row `cursor_column_case_code` on the source `kind`.
@@ -7635,7 +7652,6 @@ fn resume_mongo_cursor_delivers_the_delta() {
         };
         assert!(out.status.success(), "{entry} --resume: {}", text(&out));
     }
-    a_finished_run_is_not_continued(&rig, || m.append_objectid("t", 5));
 }
 
 /// A later run killed before it writes lifts nothing: a gone part of the delivered manifest stays refused under `run --resume` and `apply --resume`, twice.
@@ -9606,6 +9622,42 @@ fn a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mssql() {
 fn a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_recorded_as_a_success_is_not_continued_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_recorded_as_a_success_is_not_continued(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_recorded_as_a_success_is_not_continued_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_recorded_as_a_success_is_not_continued(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_recorded_as_a_success_is_not_continued_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_recorded_as_a_success_is_not_continued(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_recorded_as_a_success_is_not_continued_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_recorded_as_a_success_is_not_continued(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_recorded_as_a_success_is_not_continued_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_recorded_as_a_success_is_not_continued(SourceType::Mongo)
 }
 
 #[test]

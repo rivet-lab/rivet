@@ -333,7 +333,7 @@ fn a_missing_collection_named_plainly_exits_by_its_code_mongo() {
     missing_collection_exits_by_its_code(&NAMED_PLAINLY);
 }
 
-/// The operator-contract row `missing_column_exits_by_its_code` on the source `kind`.
+/// The operator-contract row `missing_column_exits_by_its_code` on the source `kind`. Fix cell of #1796 (postgres, mysql).
 fn a_missing_column_exits_by_its_code_whatever_its_name_holds(kind: SourceType) {
     match LiveSource::of(kind) {
         LiveSource::Sql(engine) => {
@@ -509,6 +509,158 @@ fn an_unknown_function_named_for_a_resolver_is_not_retried(kind: SourceType) {
             let statements = FUNCTIONS_NAMED_FOR_A_RESOLVER
                 .map(|word| (word.to_string(), format!("SELECT {word}(id) AS x FROM t")));
             mongo_refuses_each_query(&statements, "queries over unknown function names");
+        }
+    }
+}
+
+/// The port of a server that accepts every connection and never speaks, until it closes them all after `held`.
+fn silent_server(held: std::time::Duration) -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let port = listener.local_addr().expect("its address").port();
+    listener.set_nonblocking(true).expect("a polled listener");
+    std::thread::spawn(move || {
+        let until = std::time::Instant::now() + held;
+        let mut clients = Vec::new();
+        while std::time::Instant::now() < until {
+            clients.extend(listener.accept().ok());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    });
+    port
+}
+
+/// `doctor` gives up a source that accepts the connection and never speaks within its login limit, and says that nothing answered. Fix cell of #1959 (postgres, mysql, oracle).
+fn a_silent_server_is_given_up(kind: SourceType) {
+    needs_source::<()>(kind);
+    let (rig, scheme, login) = match LiveSource::of(kind) {
+        LiveSource::Sql(e) => {
+            let scheme = e.url().split_once("://").expect("a URL").0;
+            (e.rig("sc_silent"), scheme.to_string(), "u:p@")
+        }
+        LiveSource::Mongo => (Rig::mongo_batch("sc_silent"), "mongodb".to_string(), ""),
+    };
+    let port = silent_server(std::time::Duration::from_secs(90));
+    let server = format!("{login}127.0.0.1:{port}");
+    let rig = rig
+        .source_url(&format!("{scheme}://{server}/db"))
+        .export_line("tuning: {max_retries: 0}");
+    let asked = std::time::Instant::now();
+    let out = rig.cli(&["doctor"]);
+    let waited = asked.elapsed().as_secs();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!out.status.success(), "{said}");
+    assert!(waited < 75, "waited {waited} s\n{said}");
+    assert!(
+        said.contains(&format!("no answer from 127.0.0.1:{port}")),
+        "{said}"
+    );
+    let run = rig.run();
+    let ran = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{ran}");
+}
+
+/// A small read that splits a SQL Server table by key and meets a lock is stopped by the setting's code; the run after the lock delivers every row once. Fix cell of #1848.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_split_read_stopped_at_its_budget_names_the_setting() {
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
+    let e = SqlEngine::Mssql;
+    let (table, _guard) = e.create("split_limit", "id BIGINT PRIMARY KEY, payload INT NOT NULL");
+    e.insert_rows(&table, "id, payload", 1..=100, |i| format!("({i}, {i})"));
+    let lines = [
+        "chunk_by_key: id",
+        "keyset_incremental: true",
+        "chunk_checkpoint: true",
+        "chunk_size: 10",
+        "parallel: 2",
+        "tuning: {statement_timeout_s: 1, max_retries: 0}",
+    ];
+    let rig = e.staged(e.rig(&table), "chunked", &lines);
+    rig.run_ok();
+    e.insert_rows(&table, "id, payload", 101..=200, |i| format!("({i}, {i})"));
+    let held = locked_against_readers(e, &table);
+    let out = rig
+        .run_with_envs_bounded(&[], std::time::Duration::from_secs(30))
+        .expect("the split read waits for the lock past its limit of 1 s");
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_STATEMENT_TIMEOUT", 1));
+    drop(held);
+    rig.run_ok();
+    assert_eq!(total_parquet_rows(&rig.out_dir()), 200);
+}
+
+/// A PostgreSQL query whose start alone outlasts `statement_timeout_s` is stopped by the setting's code. Fix cell of #1970.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_limit_that_expires_before_the_first_row_names_the_setting() {
+    let _pg = needs::<Postgres>();
+    let slow = [32_177, 32_176, 32_175].map(|n| format!("factorial({n}) > 0"));
+    let out = Rig::pg_batch("sc_slow_start")
+        .query(&format!("SELECT {} AS id", slow.join(" AND ")))
+        .source_line("tuning: {statement_timeout_s: 1, max_retries: 0}")
+        .run();
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_STATEMENT_TIMEOUT", 1));
+}
+
+/// A `max_file_size` rivet cannot read is refused with what is wrong with it, not only with its text. Fix cell of #1936.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_refused_file_size_says_what_is_wrong_with_it() {
+    let _pg = needs::<Postgres>();
+    for (size, why) in [("10XB", "KB/MB/GB"), ("-5MB", "at least 1 byte")] {
+        let out = Rig::pg_batch("orders")
+            .export_line(&format!("max_file_size: {size}"))
+            .run();
+        assert_refused(&out, Refused::by_code("RIVET_CONFIG_VALUE_OUT_OF_RANGE", 1));
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains(why), "{said}");
+    }
+}
+
+/// `doctor` over a store nobody listens at blames the connection, whatever words the operator's prefix holds, and the same prefix at a live store delivers. Fix cell of #1786.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_prefix_named_for_a_failure_is_not_the_stores_answer() {
+    let _stand = needs::<((Postgres, DuckDb), (Minio, FakeGcs, Azurite))>();
+    let (table, _guard) = SqlEngine::Pg.table("sc_prefix");
+    let (host, _) = MINIO_ENDPOINT.rsplit_once(':').expect("a port");
+    let nobody = format!("{host}:{}", rivet_core::facade::test_stub::CLOSED_PORT);
+    ensure_minio_bucket("sc-prefix");
+    ensure_gcs_bucket("sc-prefix");
+    ensure_azure_container("sc-prefix");
+    type Store = (&'static str, &'static str, fn(Rig, &str, &str) -> Rig);
+    let stores: [Store; 3] = [
+        ("S3", MINIO_ENDPOINT, |r, p, at| {
+            r.dest_s3("sc-prefix", p, at)
+        }),
+        ("GCS", FAKE_GCS_ENDPOINT, |r, p, at| {
+            r.dest_gcs("sc-prefix", p, at)
+        }),
+        ("Azure", AZURITE_ENDPOINT, |r, p, at| {
+            r.dest_azure_at("sc-prefix", p, at)
+        }),
+    ];
+    let keys = [
+        ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
+        ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY),
+        ("RIVET_TEST_AZURITE_KEY", AZURITE_KEY),
+    ];
+    for (store, live, at) in stores {
+        for prefix in ["token_events", "day403", "n404"] {
+            let rig = at(SqlEngine::Pg.rig(&table), prefix, &nobody);
+            let out = rig.cli_env(&["doctor"], &keys);
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(!out.status.success(), "{store} {prefix}\n{said}");
+            assert!(
+                said.contains("connectivity error"),
+                "{store} under {prefix}/ is unreachable\n{said}"
+            );
+            let reached = at(SqlEngine::Pg.rig(&table), prefix, live);
+            let both = reached.run_after_env(&["doctor"], &[], &keys, Pairing::SameRefusal);
+            assert!(both.green, "{store} under {prefix}/ is reachable");
         }
     }
 }
@@ -854,6 +1006,42 @@ fn an_unresolvable_source_host_exits_retryable_oracle() {
 fn an_unresolvable_source_host_exits_retryable_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     an_unresolvable_source_host_exits_retryable(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_silent_server_is_given_up_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_silent_server_is_given_up(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_silent_server_is_given_up_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_silent_server_is_given_up(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_silent_server_is_given_up_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_silent_server_is_given_up(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_silent_server_is_given_up_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_silent_server_is_given_up(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_silent_server_is_given_up_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_silent_server_is_given_up(SourceType::Mongo)
 }
 
 #[test]

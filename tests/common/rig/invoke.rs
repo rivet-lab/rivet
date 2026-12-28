@@ -49,8 +49,15 @@ impl Rig {
         if let Some(back) = self.clock_back_s {
             crate::common::rig::clock::set_clock_back(&mut cmd, back);
         }
-        match self.memory_kib {
+        let cmd = match self.memory_kib {
             Some(most) => crate::common::child_process::with_cap(&cmd, "-v", most),
+            None => cmd,
+        };
+        match self.under.split_first() {
+            Some((program, lead)) => {
+                let lead: Vec<&str> = lead.iter().map(String::as_str).collect();
+                crate::common::child_process::wrapped(&cmd, program, &lead)
+            }
             None => cmd,
         }
     }
