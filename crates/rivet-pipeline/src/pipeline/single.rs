@@ -9,12 +9,13 @@ use crate::pipeline::RunSummary;
 use crate::pipeline::chunked;
 use crate::pipeline::chunked::{run_chunked_sequential, run_chunked_sequential_checkpoint};
 use crate::pipeline::finalize;
+use crate::pipeline::job::MetaConn;
 use crate::pipeline::keyset;
 use crate::pipeline::mongo_parallel;
+use crate::pipeline::open_columns::TypesFrom;
 use crate::pipeline::retry;
 use crate::pipeline::retry::{RetryClass, classify_error};
 use crate::pipeline::run_store;
-use crate::pipeline::sessions::RunSessions;
 use crate::pipeline::unit_driver;
 use crate::pipeline::unit_driver::runner_of;
 use crate::plan::ResolvedRunPlan;
@@ -61,15 +62,15 @@ fn wait_before_retry(
 }
 
 pub(crate) fn run_with_reconnect(
-    sessions: &RunSessions,
-    state: &StateStore,
+    meta: &mut MetaConn<'_>,
+    (state, types): (&StateStore, TypesFrom<'_>),
     progress: &crate::state::ProgressClaim<'_>,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     config_path: &str,
     chunk_source: chunked::ChunkSource,
 ) -> Result<()> {
-    let engines = sessions.engines();
+    let engines = meta.engines();
     let mut last_err: Option<anyhow::Error> = None;
     let before_first_attempt = summary.clone();
 
@@ -82,7 +83,7 @@ pub(crate) fn run_with_reconnect(
         }
 
         let opened = match attempt {
-            0 => sessions.open_to_read(&plan.source),
+            0 => meta.lend_to_read(),
             _ => engines.create_source(&plan.source),
         };
         let mut src = match opened {
@@ -120,6 +121,7 @@ pub(crate) fn run_with_reconnect(
             Reader {
                 engines,
                 src: &mut *src,
+                types,
             },
             state,
             progress,
@@ -129,7 +131,7 @@ pub(crate) fn run_with_reconnect(
             chunk_source.clone(),
         ) {
             Ok(()) => {
-                sessions.keep(src);
+                meta.take_back(src);
                 return Ok(());
             }
             Err(e) => match decide_export_retry(
@@ -217,6 +219,7 @@ fn decide_export_retry(
 pub(crate) struct Reader<'a> {
     pub(crate) engines: crate::source::engine_interface::Engines,
     pub(crate) src: &'a mut dyn Source,
+    pub(crate) types: TypesFrom<'a>,
 }
 
 /// The one query a non-chunked `plan` reads, refused for a source that has none.
@@ -236,7 +239,11 @@ fn single_query(plan: &ResolvedRunPlan) -> Result<String> {
 }
 
 pub(crate) fn run_export(
-    Reader { engines, src }: Reader<'_>,
+    Reader {
+        engines,
+        src,
+        types,
+    }: Reader<'_>,
     state: &StateStore,
     progress: &crate::state::ProgressClaim<'_>,
     plan: &ResolvedRunPlan,
@@ -249,7 +256,11 @@ pub(crate) fn run_export(
     match runner_of(plan) {
         BatchRunner::ChunkedSequentialCheckpoint | BatchRunner::ChunkedParallelCheckpoint => {
             return run_chunked_sequential_checkpoint(
-                Reader { engines, src },
+                Reader {
+                    engines,
+                    src,
+                    types,
+                },
                 state,
                 plan,
                 summary,
@@ -285,7 +296,7 @@ pub(crate) fn run_export(
         &query,
         cursor_state.as_ref(),
         plan,
-        Some(state),
+        (Some(state), types),
         summary,
     )
 }
@@ -350,7 +361,7 @@ pub(super) fn run_single_export(
     query: &str,
     cursor: Option<&crate::types::CursorState>,
     plan: &ResolvedRunPlan,
-    state: Option<&StateStore>,
+    (state, types): (Option<&StateStore>, TypesFrom<'_>),
     summary: &mut RunSummary,
 ) -> Result<()> {
     let request = source::ExportRequest::wrapped(
@@ -371,7 +382,8 @@ pub(super) fn run_single_export(
         cursor
     ));
 
-    let Some(sealed) = unit_driver::drive_unit(src, plan, summary, state, &request)? else {
+    let Some(sealed) = unit_driver::drive_unit(src, plan, summary, (state, types), &request)?
+    else {
         return Ok(());
     };
 
@@ -479,7 +491,14 @@ mod tests {
         plan: &ResolvedRunPlan,
     ) -> (crate::error::Result<()>, RunSummary) {
         let mut summary = RunSummary::new(plan);
-        let result = run_single_export(src, "SELECT 1", None, plan, None, &mut summary);
+        let result = run_single_export(
+            src,
+            "SELECT 1",
+            None,
+            plan,
+            (None, TypesFrom::Question),
+            &mut summary,
+        );
         (result, summary)
     }
 

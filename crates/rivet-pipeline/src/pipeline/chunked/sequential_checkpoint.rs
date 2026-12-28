@@ -147,7 +147,7 @@ fn settled_tasks(
 
 /// Read the chunks of a checkpointed run one after another and publish what they landed.
 pub(crate) fn run_chunked_sequential_checkpoint(
-    Reader { engines, src }: Reader<'_>,
+    Reader { engines, src, .. }: Reader<'_>,
     state: &StateStore,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,

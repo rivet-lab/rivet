@@ -981,6 +981,10 @@ impl Source for MongoSource {
         let db = self.session.client().database(self.session.db());
         self.confirm_before_read(coll_name)?;
         let mappings = self.flat_mappings(Some(coll_name), request.column_overrides)?;
+        request.tell(
+            &|_| Ok(mappings.clone()),
+            Some(crate::source::Finer::default()),
+        )?;
         let schema = blob_schema(&mappings)?;
         sink.on_schema(schema.clone())?;
 

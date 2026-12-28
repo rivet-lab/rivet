@@ -264,45 +264,45 @@ fn batch_run_opens(engine: SqlEngine, lines: &[&str]) -> i64 {
 
 #[test]
 #[ignore = "live+exclusive: requires postgres; counts server-wide sessions"]
-fn a_postgres_batch_run_opens_at_most_two_source_connections() {
+fn a_postgres_batch_run_opens_one_source_connection() {
     if not_exclusive() {
         return;
     }
     for lines in [&[][..], KEYSET] {
         let opened = batch_run_opens(SqlEngine::Pg, lines);
         assert!(
-            opened <= 2,
-            "a batch run {lines:?} opened {opened} PostgreSQL sessions; it needs two (metadata + data)"
+            opened <= 1,
+            "a batch run {lines:?} opened {opened} PostgreSQL sessions; its questions and its rows share one"
         );
     }
 }
 
 #[test]
 #[ignore = "live+exclusive: requires mysql; counts server-wide connections"]
-fn a_mysql_batch_run_opens_at_most_two_source_connections() {
+fn a_mysql_batch_run_opens_one_source_connection() {
     if not_exclusive() {
         return;
     }
     for lines in [&[][..], KEYSET] {
         let opened = batch_run_opens(SqlEngine::Mysql, lines);
         assert!(
-            opened <= 2,
-            "a batch run {lines:?} opened {opened} MySQL connections; it needs two (metadata + data)"
+            opened <= 1,
+            "a batch run {lines:?} opened {opened} MySQL connections; its questions and its rows share one"
         );
     }
 }
 
 #[test]
 #[ignore = "live+exclusive: requires mssql; counts server-wide logins"]
-fn a_sql_server_batch_run_opens_at_most_two_source_connections() {
+fn a_sql_server_batch_run_opens_one_source_connection() {
     if not_exclusive() {
         return;
     }
     for lines in [&[][..], KEYSET] {
         let opened = batch_run_opens(SqlEngine::Mssql, lines);
         assert!(
-            opened <= 2,
-            "a batch run {lines:?} opened {opened} SQL Server logins; it needs two (metadata + data)"
+            opened <= 1,
+            "a batch run {lines:?} opened {opened} SQL Server logins; its questions and its rows share one"
         );
     }
 }
@@ -312,8 +312,8 @@ fn exports_in_turn_open_no_connection_of_their_own(kind: SourceType) {
     let source = seeded_full(kind, 500);
     let (forward, _) = respelled_source(source.rig.cdc_source_url());
     let (table, most) = match LiveSource::of(kind) {
-        LiveSource::Sql(_) => (source.rig.export_name().to_string(), 2),
-        LiveSource::Mongo => ("t".to_string(), 6),
+        LiveSource::Sql(_) => (source.rig.export_name().to_string(), 1),
+        LiveSource::Mongo => ("t".to_string(), 3),
     };
     let rig = ["second", "third"]
         .into_iter()

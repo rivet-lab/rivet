@@ -806,6 +806,7 @@ mod tests {
             key_rest: &[],
             key_range: false,
             edge: None,
+            judge: None,
         };
         let page = build_export_query(&request(Some(100), None), SqlEngine::Postgres).unwrap();
         assert_eq!(

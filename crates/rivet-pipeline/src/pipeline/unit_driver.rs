@@ -3,6 +3,7 @@
 use crate::config::capability::EngineCapabilities as _;
 use crate::pipeline::commit;
 use crate::pipeline::manifest_writer;
+use crate::pipeline::open_columns::TypesFrom;
 use crate::pipeline::summary;
 use std::sync::Arc;
 use std::sync::atomic::AtomicI64;
@@ -78,10 +79,14 @@ pub(super) fn drive_unit(
     src: &mut dyn Source,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
-    state: Option<&StateStore>,
+    (state, types): (Option<&StateStore>, TypesFrom<'_>),
     request: &source::ExportRequest<'_>,
 ) -> Result<Option<SealedUnit>> {
-    let mut sink = read_unit(src, plan, request, Feed::Whole)?;
+    let mut read = |request: &source::ExportRequest<'_>| read_unit(src, plan, request, Feed::Whole);
+    let mut sink = match types {
+        TypesFrom::Question => read(request)?,
+        TypesFrom::Read(judging) => judging.over(plan, summary, request, read)?,
+    };
 
     sink.drain_observations_into(&mut summary.ledger);
 
@@ -989,6 +994,7 @@ mod tests {
             single::Reader {
                 engines,
                 src: &mut streaming(3),
+                types: TypesFrom::Question,
             },
             &state,
             &progress,

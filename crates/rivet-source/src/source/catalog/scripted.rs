@@ -444,6 +444,15 @@ impl Source for ScriptedSource {
     }
 
     fn export(&mut self, request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()> {
+        let finer = crate::source::Finer {
+            timestamps: self.catalog.finer_in_query.answer.clone(),
+            times: Vec::new(),
+        };
+        let mappings = std::cell::RefCell::new(&mut self.catalog.mappings);
+        request.tell(
+            &|declared| (*mappings.borrow_mut())(request.query, declared),
+            Some(finer),
+        )?;
         (self.export)(request, sink)
     }
 

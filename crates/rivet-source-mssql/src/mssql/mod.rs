@@ -363,11 +363,16 @@ impl MssqlSource {
             answer
         });
         answer.unwrap_or_else(|| {
-            self.client = None;
-            self.lock_timeout_applied = false;
-            self.snapshot_applied = false;
+            self.hang_up();
             Err(crate::source::StatementDurationTimeout::mssql(statement_timeout_s).into())
         })
+    }
+
+    /// Close the connection with whatever answer is still on its way, which the server then stops sending.
+    fn hang_up(&mut self) {
+        self.client = None;
+        self.lock_timeout_applied = false;
+        self.snapshot_applied = false;
     }
 
     /// Give this session `SET LOCK_TIMEOUT` of `seconds`; 0 leaves it as it is.
@@ -565,6 +570,7 @@ impl MssqlSource {
             fine_timestamps,
             fine_times,
             from_statement: false,
+            complete,
         });
         if seeded!("mssql-catalog-hints-failed-lookup-cached", true, complete) {
             self.catalog_hints.insert(table, Arc::clone(&hints));
@@ -1008,7 +1014,8 @@ impl Source for MssqlSource {
             })?;
         }
 
-        self.answer_within(statement_timeout_s, async |client| {
+        let refused = std::cell::Cell::new(false);
+        let done = self.answer_within(statement_timeout_s, async |client| {
             use futures_util::stream::TryStreamExt;
             use tiberius::QueryItem;
 
@@ -1039,7 +1046,9 @@ impl Source for MssqlSource {
                     .into());
                 }
                 match item {
-                    QueryItem::Metadata(meta) => read.describe(meta.columns()),
+                    QueryItem::Metadata(meta) => read
+                        .describe(meta.columns())
+                        .inspect_err(|_| refused.set(true))?,
                     QueryItem::Row(row) => read.push(row)?,
                 }
             }
@@ -1058,7 +1067,11 @@ impl Source for MssqlSource {
                     })?;
             }
             Ok::<_, anyhow::Error>(())
-        })?;
+        });
+        if refused.get() {
+            self.hang_up();
+        }
+        done?;
         self.snapshot_applied = false;
         Ok(())
     }
@@ -1411,9 +1424,9 @@ impl<'r, 's> BatchRead<'r, 's> {
     }
 
     /// Take the columns of the first result, and the batch size their width allows.
-    fn describe(&mut self, columns: &[tiberius::Column]) {
+    fn describe(&mut self, columns: &[tiberius::Column]) -> Result<()> {
         if !self.columns.is_empty() {
-            return;
+            return Ok(());
         }
         self.columns = columns.to_vec();
         self.types_wait = arrow_convert::types_wait_for_values(
@@ -1421,6 +1434,11 @@ impl<'r, 's> BatchRead<'r, 's> {
             self.request.column_overrides,
             self.hints.as_deref(),
         );
+        let hints = self.hints.as_deref();
+        self.request.tell(
+            &|declared| arrow_convert::mssql_type_mappings(columns, declared, hints),
+            hints.and_then(arrow_convert::CatalogHints::finer),
+        )?;
         if let Ok((provisional, _)) = arrow_convert::mssql_columns_to_schema(
             &self.columns,
             self.request.column_overrides,
@@ -1431,6 +1449,7 @@ impl<'r, 's> BatchRead<'r, 's> {
             let rows = self.request.tuning.effective_batch_size(Some(&schema));
             self.ctl.raise_configured_ceiling(rows);
         }
+        Ok(())
     }
 
     /// Hold one row, and hand a full batch to the sink.

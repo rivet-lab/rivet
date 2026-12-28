@@ -309,6 +309,7 @@ mod tests {
             crate::pipeline::single::Reader {
                 engines: crate::pipeline::TEST_ENGINES,
                 src: &mut src,
+                types: crate::pipeline::open_columns::TypesFrom::Question,
             },
             &state,
             &progress,
