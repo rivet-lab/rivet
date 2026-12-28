@@ -49,7 +49,7 @@ from .core import DEVBOX, cleared_rivet_env, GATE_FAILURES, HALVES, HOSTED, REPL
 from ..pytools.release import CANONICAL_CONFIG, ISLAND_GATE, binary_is_tree
 from ..pytools.shell import find_keg_tools, loopback_publish, mysql_client
 from . import seed_charset, typed_seed
-from .halves import FULL_TIER, LIVE_DEVBOX_STAGE, LIVE_HOSTED_STAGE, LIVE_REPLICAS_STAGE, OWN_RUNNERS, half_seeds, live_slices, parse_live_shard, slice_stack, stage_half, stage_slices
+from .halves import FIX_STAGES, FULL_TIER, LIVE_DEVBOX_STAGE, LIVE_HOSTED_STAGE, LIVE_REPLICAS_STAGE, OWN_RUNNERS, half_seeds, live_slices, parse_live_shard, slice_stack, stage_half, stage_slices
 from . import (
     bigquery,
     blessed_flow,
@@ -2640,7 +2640,8 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
             led, keep=ns.keep, parallel=ns.engine_parallel, bring_up=bring_up, seed_engine=seed_engine),
             frozenset({"the BigQuery golden's containers"})))
     # The cells a fix added or edited since the baseline, through the baseline: each must fail there.
-    table.append(serial("fix cells", lambda led: fix_cells.verify_fix_cells(led)))
+    for stage, place in FIX_STAGES.items():
+        table.append(serial(stage, lambda led, part=place: fix_cells.verify_fix_cells(led, part=part)))
     shard = live_cut(ns)
     table.append(serial(LIVE_DEVBOX_STAGE, lambda led: live_modules.verify_live_modules(led, live_modules.engines_arg(ns.engines), DEVBOX)))
     table.append(serial(LIVE_REPLICAS_STAGE, lambda led: live_modules.verify_live_modules(led, live_modules.engines_arg(ns.engines), REPLICAS)))
