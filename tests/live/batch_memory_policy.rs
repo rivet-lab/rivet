@@ -134,6 +134,26 @@ fn wide_rows_after_narrow_ones_do_not_pile_up(kind: SourceType) {
     assert!(peak.is_some_and(|mb| mb < 140), "peak RSS {peak:?} MB");
 }
 
+/// A poll lets each driver row go as its change is made: one transaction of 30,000 rows of 4,000 bytes is delivered in under 280 MB.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_a_poll_holds_no_row_it_converted() {
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
+    const ROWS: usize = 30_000;
+    let columns = "id INT PRIMARY KEY, v INT, pad TEXT";
+    let s = CdcScenario::mssql_with("cdc_poll_ms", columns, |rig, _| rig);
+    mssql_seed_one_transaction_wide(&s.table, 1..=ROWS, 4_000);
+    wait_for_capture(&format!("dbo_{}", s.table), i64::try_from(ROWS).unwrap());
+
+    s.rig.run_ok();
+
+    let state = StateDb::next_to_config(&s.rig.config_path());
+    let run = state.metrics_row(&state.latest_run_id(s.rig.export_name()));
+    assert_eq!(run.total_rows, i64::try_from(ROWS).ok());
+    let peak = run.peak_rss_mb;
+    assert!(peak.is_some_and(|mb| mb < 280), "peak RSS {peak:?} MB");
+}
+
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
