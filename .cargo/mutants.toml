@@ -364,7 +364,6 @@ exclude_re = [
     # 2026-11-21 load_domains reads the catalog on a live Client; witness: live_ddl_on_a_type_after_the_open_leaves_array_decoding_as_the_open_map_does, RED under the stub (hand run 2026-12-04 on the one-statement open).
     "replace load_domains -> Result<TypeKnowledge> with ",
     # 2026-12-05 live catalog and slot reads of the PG CDC reader; each stub CAUGHT by a cargo-mutants live run on PG16 over live_suite cells roast_pg_cdc_a_bare_table_name_beside_a_same_named_relation_gets_no_foreign_row, roast_pg_cdc_refuses_a_partitioned_parent_before_acking_the_slot, roast_pg_cdc_empty_transaction_churn_must_not_pin_the_slot, a_slot_another_config_advanced_is_refused_instead_of_losing_its_changes, live_cdc_column_grants_postgres::*.
-    "replace PgChangeStream::check_configured_tables_are_routable -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     "replace refuse_a_slot_another_reader_advanced -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     "^crates/rivet-source-pg/src/source/postgres/column_grants\\.rs:\\d+:\\d+: replace read_columns -> Result<Option<\\(String, String, ReadableColumns\\)>> with .*$",
     # 2026-12-10 mssql read_columns reads the grants catalog on a live client; stub run by hand (Ok(None) RED in 10 of 13 live_cdc_column_grants_mssql cells, led by live_cdc_column_grants_mssql::a_cdc_run_under_column_grants_delivers_no_hidden_value_mssql; the Some(.., Default::default()) stubs do not compile).
@@ -514,15 +513,6 @@ exclude_re = [
     # RED against the stub (2026-10-08: "the config `rivet init` wrote does not run (exit
     # Some(1))").
     "replace pg_in_recovery -> bool with false",
-    # The base-and-buffer siblings of `load_one_cdc` / `run_loads` (2026-09-17):
-    # the same live-only script (state DB, bucket listing, a BigQuery loader), so
-    # their body stubs are born MISSED for the documented reason above. Their
-    # decisions are named predicates next door, each unit-tested: `is_baseline_leg`
-    # (RED against the name-based classifier that overwrote the base with a delta),
-    # `buffer_uris`, `base_done_line`, `latest_baseline_generation` (load/reconcile.rs); `run_compacts` (load/compact.rs) decides through the loader's
-    # `compact_*_sql` builders (unit-tested) and `lease_busy_message`. Live:
-    # tests/live/live_cdc_compact.rs (both cells) and the `warehouse_layout` gate cell.
-    "replace run_compacts ->",
     # (`redact::install_logger` is NOT excluded: the bin's own unit test
     # `the_installed_logger_sends_a_redacted_line_through_its_route` (src/main.rs, a test
     # process where nothing else installs a logger) grades its stub under `--lib --bins`.)
@@ -595,16 +585,6 @@ exclude_re = [
     # both read "alive". The guard that matters, a negative pid (a process GROUP to
     # kill(2)), is graded by `a_dead_holder_on_this_host_is_recognised_and_nothing_else_is`.
     "replace > with >= in holder_is_dead_here",
-    # `run_cdc_export` (pipeline/cdc_job.rs) is the CDC run's live-only script:
-    # a run-status row in the state DB, the anchor + backfill + drain against a
-    # real source, manifests in a real destination, the summary card. Every
-    # decision it makes is a named predicate or a pure builder next door
-    # (`cdc_metric_row`, `cdc_summary`, `AdmittedStream::of`, …), and its
-    # stub is caught by every live CDC test (the run captures nothing and the
-    # independent readback reads zero rows). Entered the in-diff scope for the
-    # peak-RSS bracket (graded live: the backfill cycle test reads
-    # `export_metrics.peak_rss_mb` back).
-    "replace run_cdc_export -> \\(Result<\\(\\)>, RunSummary\\)",
     # `same_leaf_typed_pair` (config/cdc.rs) walks `pairs.iter().skip(i + 1)`
     # inside `enumerate()`; `skip(i * 1)` = `skip(i)` adds the (i, i) pair to
     # every walk, and the body's `a != b` guard rejects exactly that pair — the

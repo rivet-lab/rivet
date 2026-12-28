@@ -1116,7 +1116,7 @@ mod tests {
         )
         .unwrap()
         .progress_key();
-        state.update_with_column(&key, "10").unwrap();
+        state.cursors().update_with_column(&key, "10").unwrap();
         let before = stored_rows(dir);
         assert_eq!(before.len(), 1, "{before:?}");
 
@@ -1144,7 +1144,7 @@ mod tests {
         let (dir, config_path) = (dir.path(), dir.path().join("rivet.yaml"));
         let config = incremental_config(dir, "updated_at", "out");
         let state = StateStore::open(config_path.to_str().unwrap()).unwrap();
-        state.update_legacy("orders", "10").unwrap();
+        state.cursors().update_legacy("orders", "10").unwrap();
         let before = stored_rows(dir);
         assert!(
             verdict_of_orders(&config, dir).is_ok(),
@@ -1164,7 +1164,7 @@ mod tests {
         )
         .unwrap()
         .progress_key();
-        state.claim(key).unwrap();
+        state.progress().claim(key).unwrap();
         assert_ne!(stored_rows(dir), before, "run's claim does complete it");
 
         let full = std::fs::read_to_string(dir.join("rivet.yaml"))

@@ -858,6 +858,13 @@ impl Catalog for MssqlSource {
         let found = self.query_scalar(&sql)?.unwrap_or_default();
         Ok(crate::sql::answers_of(&found))
     }
+
+    fn captured_facts(
+        &mut self,
+        _tables: &[crate::source::catalog::CapturedTable],
+    ) -> Result<Vec<Option<crate::source::catalog::CapturedFacts>>> {
+        Ok(Vec::new())
+    }
 }
 
 impl MssqlSource {

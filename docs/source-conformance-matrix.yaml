@@ -217,3 +217,11 @@ scenarios:
     mssql: { test: source_schemas_of_mssql }
     oracle: { test: source_schemas_of_oracle }
     mongo: { test: source_schemas_of_mongo }
+
+  - id: source_captured_facts
+    what: "the catalog's captured_facts answers of each table what type_mappings, column_marks and primary_key answer of it alone, none for a name that finds nothing, and waits for no lock on a table (MySQL, SQL Server, Oracle and MongoDB: an empty list)"
+    postgres: { test: source_captured_facts_postgres }
+    mysql: { test: source_captured_facts_mysql }
+    mssql: { test: source_captured_facts_mssql }
+    oracle: { test: source_captured_facts_oracle }
+    mongo: { test: source_captured_facts_mongo }

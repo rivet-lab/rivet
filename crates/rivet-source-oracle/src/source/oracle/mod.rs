@@ -1190,6 +1190,13 @@ impl Catalog for OracleSource {
             })
             .collect()
     }
+
+    fn captured_facts(
+        &mut self,
+        _tables: &[crate::source::catalog::CapturedTable],
+    ) -> Result<Vec<Option<crate::source::catalog::CapturedFacts>>> {
+        Ok(Vec::new())
+    }
 }
 
 impl OracleSource {

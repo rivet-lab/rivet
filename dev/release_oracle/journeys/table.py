@@ -12,6 +12,7 @@ JOURNEYS: dict[str, Journey] = {
     "J04": Journey(exports.incremental, SQL),
     "J04-resume": Journey(exports.mongo_resume, ("mongo",)),
     "J05": Journey(exports.plan_apply),
+    "J05-split": Journey(exports.plan_split, SQL),
     "J05-cursor": Journey(exports.plan_cursor, SQL),
     "J05-gone": Journey(exports.resume_over_damage),
     "J10": Journey(exports.read_back),

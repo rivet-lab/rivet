@@ -415,7 +415,7 @@ fn run_in_children(
         );
     let finished_at = chrono::Utc::now();
     run_harm.close_and_warn(HarmWindow::Parallel {
-        exports: exports.len(),
+        exports: parallel_children::at_once(exports),
     });
     match StateStore::open(config_path) {
         Ok(state) => {
@@ -687,7 +687,7 @@ impl<'a> WaveTally<'a> {
             log::warn!("{line}");
             self.warned_of_no_gain = true;
         }
-        self.peak = self.peak.max(sizes.into_iter().max().unwrap_or(0));
+        self.peak = self.peak.max(peak_of(&batches));
         self.modes.extend(wave_batch_modes(&batches));
         let name_floor = longest_name(&pending);
         for batch in &batches {
@@ -909,7 +909,7 @@ fn finish_run_tail(
 pub(crate) enum HarmWindow {
     /// `--pool m`: `exports` exports drained through `slots` slots.
     Pool { exports: usize, slots: usize },
-    /// `--parallel-exports` (at most 16 at once, also CDC snapshot legs) / `--parallel-export-processes` (no cap) / `apply --parallel`.
+    /// `--parallel-exports` (at most 16 at once, also CDC snapshot legs) / `--parallel-export-processes` (the same 16) / `apply --parallel`.
     Parallel { exports: usize },
     /// A run that ASKED for parallelism and got none.
     Serial { exports: usize },
@@ -975,6 +975,12 @@ fn cost_gate_batches<'a>(pending: &[&'a ExportConfig]) -> Vec<Vec<&'a ExportConf
         batches.push(safe);
     }
     batches
+}
+
+/// The most exports of one of `batches` that run at once.
+fn peak_of(batches: &[Vec<&ExportConfig>]) -> usize {
+    let held = batches.iter().map(|b| parallel_children::at_once(b));
+    held.max().unwrap_or(0)
 }
 
 /// Each export's OWN concurrency label, derived from the batch it ran in.
@@ -1111,7 +1117,7 @@ fn run_harm_verdict(deltas: &[(String, i64)], window: HarmWindow) -> Option<Stri
             "parallel run",
             format!("the run window ({exports} concurrent exports)"),
             Some(
-                "the export concurrency (`--pool N` bounds it; `--parallel-exports` is capped at 16)",
+                "the export concurrency (`--pool N` bounds it; `--parallel-exports` and `--parallel-export-processes` run at most 16)",
             ),
         ),
         HarmWindow::Serial { exports } => (
@@ -2234,7 +2240,8 @@ mod pool_harm_tests {
             "the cost gate emits one single-child batch per heavy export plus \
              one concurrent batch for the parallel_safe ones"
         );
-        let peak = batches.iter().map(Vec::len).max().unwrap();
+        let peak = crate::pipeline::run::peak_of(&batches);
+        assert_eq!((peak, crate::pipeline::run::peak_of(&[])), (3, 0));
         assert_eq!(wave_mode_label(peak), "wave-parallel-processes");
 
         let modes: std::collections::HashMap<String, &'static str> =
@@ -2792,6 +2799,7 @@ pub(crate) mod run_tail_tests {
         let export = "run_tail_selfcheck_probe_export";
         let state = crate::state::StateStore::open_in_memory().expect("in-memory state");
         state
+            .metrics()
             .record_metric_full(&crate::state::MetricRow {
                 export_name: export.to_string(),
                 run_id: "baseline-run".to_string(),
@@ -2863,6 +2871,7 @@ pub(crate) mod run_tail_tests {
         let mut entries = Vec::new();
         for name in [lone, batched] {
             state
+                .metrics()
                 .record_metric_full(&crate::state::MetricRow {
                     export_name: name.to_string(),
                     run_id: "baseline-run".to_string(),
@@ -2932,6 +2941,7 @@ pub(crate) mod run_tail_tests {
         let mut entries = Vec::new();
         for name in [solo, overlapped] {
             state
+                .metrics()
                 .record_metric_full(&crate::state::MetricRow {
                     export_name: name.to_string(),
                     run_id: "baseline-run".to_string(),

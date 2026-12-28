@@ -76,7 +76,10 @@ pub(super) fn opened_with(
             .find(|m| m.column_name == key)
             .map(|m| m.source_native_type.clone());
     }
-    if let Err(e) = state.store_schema_if_absent(&summary.export_name, &cols) {
+    if let Err(e) = state
+        .schemas()
+        .store_schema_if_absent(&summary.export_name, &cols)
+    {
         log::debug!(
             "open-forensics: store_schema_if_absent failed for '{}': {e}",
             summary.export_name
@@ -213,7 +216,11 @@ mod tests {
         done.unwrap();
         assert_eq!(summary.open_mappings.as_ref().map(Vec::len), Some(2));
         assert_eq!(summary.open_finer_than_microsecond, ["at", "tick"]);
-        let stored = state.get_stored_schema(&plan.export_name).unwrap().unwrap();
+        let stored = state
+            .schemas()
+            .get_stored_schema(&plan.export_name)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             stored.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
             ["id", "at"]

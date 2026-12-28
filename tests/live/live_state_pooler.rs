@@ -155,13 +155,17 @@ fn a_lease_is_refused_while_held_and_free_the_moment_it_is_dropped() {
     let st = rivet::state::StateStore::open_at_ref(&rivet::state::StateRef::Postgres(url.into()))
         .expect("the scratch state DB");
     let key = unique_name("lease_release");
-    let held = st.try_load_lease(&key).unwrap().expect("the first take");
+    let held = st
+        .leases()
+        .try_load_lease(&key)
+        .unwrap()
+        .expect("the first take");
     assert!(
-        st.try_load_lease(&key).unwrap().is_none(),
+        st.leases().try_load_lease(&key).unwrap().is_none(),
         "held: a second take, even by this process, is refused"
     );
     drop(held);
-    let free = st.try_load_lease(&key).unwrap().is_some();
+    let free = st.leases().try_load_lease(&key).unwrap().is_some();
     drop(st);
     let _ = postgres::Client::connect(admin, postgres::NoTls)
         .map(|mut c| c.batch_execute(&format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)")));

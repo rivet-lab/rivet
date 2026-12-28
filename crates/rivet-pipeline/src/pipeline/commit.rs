@@ -496,7 +496,7 @@ pub(crate) fn record_part(
     };
 
     if let Some(st) = state.filter(|_| seeded!("file-log-row-never-written", false, true))
-        && let Err(e) = st.record_durable_part(crate::state::DurablePart {
+        && let Err(e) = st.parts().record_durable_part(crate::state::DurablePart {
             run_id: &summary.run_id,
             export_name: &plan.export_name,
             file_name: &part.file_name,
@@ -567,9 +567,13 @@ pub(crate) mod tests {
             content_md5,
         };
         let with = ("xxh3:0123456789abcdef", "CY9rzUYh03PK3k6DJie09g==");
-        store.record_file(part("a", with.0, with.1)).unwrap();
-        store.record_file(part("b", "", "")).unwrap();
+        store
+            .parts()
+            .record_file(part("a", with.0, with.1))
+            .unwrap();
+        store.parts().record_file(part("b", "", "")).unwrap();
         let declared: Vec<_> = store
+            .parts()
             .list_files_for_run("r")
             .unwrap()
             .into_iter()
@@ -1155,7 +1159,10 @@ pub(crate) mod tests {
             UnitId::Chunk(0),
         );
 
-        let files = state.get_files(Some(&plan.export_name), 16).unwrap();
+        let files = state
+            .parts()
+            .get_files(Some(&plan.export_name), 16)
+            .unwrap();
         assert_eq!(files.len(), 1, "I7: file_log must carry exactly one entry");
         assert_eq!(files[0].file_name, part.file_name);
         assert_eq!(files[0].row_count, part.rows);

@@ -20,6 +20,12 @@ through a helper) proves nothing on the previous release: it is NOT PROVEN and f
 names the test that sees its defect, with a dated reason; that row is a SKIP, never a PASS.
 A selection on the command line that matches no fix cell fails, naming what it did not match.
 
+A test that names its fix in its docstring, `Fix cell of #1935.`, is a cell of the commit whose subject ends in that
+number, whenever the test was written. The docstring is the test's own or that of the shared body it calls directly;
+`Fix cell of #1959 (mysql, oracle).` keeps the tests of those engines; of a `state_cells!` pair the SQLite one is the
+cell. A number that no commit carries, or a marker no test comes from, fails the derivation. A cell credited only by
+its marker that skips itself proves nothing: its commit stays NOT PROVEN.
+
 A fix commit that rewrote many cells mechanically (a port-env rename) credits
 every body it changed; FIX_SCOPE names, per commit, the one pattern of cells that
 commit is the fix for. A cell that fails on the previous release only because its
@@ -55,6 +61,9 @@ V = TypeVar("V")
 GIT = "/usr/bin/git" if Path("/usr/bin/git").exists() else "git"
 FIX = re.compile(r"fix[(:!]")
 TEST = re.compile(r"^#\[test\]\n(?:#\[[^\n]*\n)*(?:pub )?fn (\w+)\(\) \{\n(.*?)^\}", re.M | re.S)
+MARK = re.compile(r"Fix cell of ((?:#\d+(?:, )?)+)(?: \(([a-z, ]+)\))?\.")
+DOCUMENTED = re.compile(r"((?:^///[^\n]*\n)+)(?:^#\[[^\n]*\n)*(?:pub(?:\([^)]*\))? )?fn (\w+)\(", re.M)
+STATE_FN = re.compile(r"^fn (\w+)\(state: &StateCell\) \{\n(.*?)^\}", re.M | re.S)
 #: Fix cell allowed to pass on the previous release → (its fix commit, reason). Shrink-only.
 GREEN_ON_PREV: dict[str, tuple[str, str]] = {  # ratchet-pin: fix-cells-green-on-previous-release (review 2027-02-01) strings
     "a_bounded_scalar_read_is_cancelled_at_its_budget_mysql": (
@@ -117,10 +126,237 @@ GREEN_ON_PREV: dict[str, tuple[str, str]] = {  # ratchet-pin: fix-cells-green-on
         "64312e43",
         "2026-12-04: control: 0.33.0 already streamed 0 and 1 as flags; the non-flag refusal cells of #995 are red there; closes when the baseline moves past 0.33.0",
     ),
+    "a_bare_numeric_under_a_text_override_keeps_its_display_scale_postgres": (
+        "bb1a97e7",
+        "2026-12-27: fixture edit: the table is made by a helper; the decimal cells of #1846 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_bare_table_name_is_planned_as_the_login_reads_it_oracle": (
+        "b5c69aee",
+        "2026-12-27: control: Oracle asked CURRENT_SCHEMA already; the PostgreSQL and SQL Server cells of #1845 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_cdc_column_replaced_after_the_write_never_takes_its_value_mongo": (
+        "515fda90",
+        "2026-12-27: control: a document names its own fields; the PostgreSQL and MySQL cells of #1771 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_cdc_column_replaced_after_the_write_never_takes_its_value_mssql": (
+        "515fda90",
+        "2026-12-27: control: 0.34.0 refuses it already on SQL Server; the PostgreSQL and MySQL cells of #1771 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_cdc_column_replaced_after_the_write_never_takes_its_value_oracle": (
+        "515fda90",
+        "2026-12-27: control: 0.34.0 refuses it already on Oracle; the PostgreSQL and MySQL cells of #1771 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_cdc_insert_whose_every_answer_is_lost_fails_after_five_attempts": (
+        "664086ee",
+        "2026-12-27: fixture edit: the declared leftovers moved into a helper; the missing-part cells of #1770 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_cdc_run_under_column_grants_delivers_no_hidden_value_mongo": (
+        "37af50f6",
+        "2026-12-27: control: `check --strict` of a stream passed already; the batch cell of a view account of #1940 is red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_column_grant_account_reads_only_its_columns_in_every_batch_mode_mysql": (
+        "37af50f6",
+        "2026-12-27: control: MySQL reads its own columns already; the MongoDB cell of #1940 is red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_column_grant_login_reads_only_its_columns_in_every_batch_mode_mssql": (
+        "37af50f6",
+        "2026-12-27: control: SQL Server reads its own columns already; the MongoDB cell of #1940 is red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_column_retyped_or_added_with_a_default_is_refused_naming_the_table_and_the_remedy_mysql": (
+        "5fb718d3",
+        "2026-12-27: control: these statements stay a refusal; the read-past cells of #1853 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_column_retyped_while_a_run_is_open_lands_as_written_mongo": (
+        "515fda90",
+        "2026-12-27: control: a document carries its own types; the cells of the other engines of #1771 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_column_retyped_while_a_run_is_open_lands_as_written_oracle": (
+        "515fda90",
+        "2026-12-27: control: 0.34.0 refuses it already on Oracle; the cells of the other engines of #1771 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_corrupted_part_fails_validate_on_the_value_checksum": (
+        "5a4f8fe8",
+        "2026-12-27: control of the value checksum: the fixture clears the fingerprint #1851 compares first; the changed-bytes cells of #1851 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_drifted_keyset_run_refused_after_its_data_records_the_observed_fingerprint_and_form_b": (
+        "53a066e8",
+        "2026-12-27: control: the cell was rewritten to stop after its data; 0.34.0 records both already; the drift cells of #1950 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_full_load_insert_whose_answer_is_lost_is_not_resent": (
+        "664086ee",
+        "2026-12-27: fixture edit: the declared leftovers moved into a helper; the missing-part cells of #1770 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_full_load_replaces_a_fixed_string_uuid_table_with_the_native_column": (
+        "3b9ad3d9",
+        "2026-12-27: fixture edit: the table is made by a helper; the replicated-database cells of #1803 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_hidden_cursor_or_chunk_column_is_refused_by_code_before_the_read_mssql": (
+        "ad6634f3",
+        "2026-12-27: fixture edit: the SQL Server body moved into a shared one; the code of its refusal is that of 0.34.0; closes when the baseline moves past 0.34.0",
+    ),
+    "a_joined_decimal_loads_into_clickhouse_with_every_digit_mysql": (
+        "53a066e8",
+        "2026-12-27: control: MySQL sends the scale of a computed decimal; the SQL Server cell of #1950 is red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_joined_decimal_loads_into_clickhouse_with_every_digit_oracle": (
+        "53a066e8",
+        "2026-12-27: control: Oracle sends the scale of a computed decimal; the SQL Server cell of #1950 is red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_materialized_view_on_the_change_log_does_not_break_the_count": (
+        "3b9ad3d9",
+        "2026-12-27: fixture edit: the table is made by a helper; the replicated-database cells of #1803 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_mysql_null_literal_read_in_chunks_is_admitted_by_check_and_delivered": (
+        "55cb9f59",
+        "2026-12-27: control: a derived table types the literal, so nothing is refused before or after #1905; the refusal cell is red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_mysql_cdc_run_opens_a_fixed_number_of_source_connections": (
+        "0792a52f",
+        "2026-12-28: #1994 the connection per table came with #1793, after 0.34.0; the cell is green on 0.34.0; closes when the baseline moves past 0.34.0",
+    ),
+    "a_postgres_stored_generated_column_loads_as_the_source_has_it": (
+        "de953b43",
+        "2026-12-27: #1920 the NULL values came with #1798, after 0.34.0, so no cell of it can be red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_range_refusal_claims_nothing_so_a_table_made_after_it_stays_foreign": (
+        "3b9ad3d9",
+        "2026-12-27: fixture edit: the table is made by a helper; the replicated-database cells of #1803 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_run_by_key_paused_after_its_first_file_delivers_each_once_mssql": (
+        "53267002",
+        "2026-12-27: control: the SQL Server driver repeats a read a signal broke off; the Oracle cell of #1942 is red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_run_by_key_paused_after_its_first_file_delivers_each_once_mysql": (
+        "53267002",
+        "2026-12-27: control: the MySQL driver repeats a read a signal broke off; the Oracle cell of #1942 is red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_run_by_key_paused_after_its_first_file_delivers_each_once_postgres": (
+        "53267002",
+        "2026-12-27: control: the PostgreSQL driver repeats a read a signal broke off; the Oracle cell of #1942 is red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_run_paused_while_it_waits_for_rows_delivers_each_once_mongo": (
+        "53267002",
+        "2026-12-27: control: the MongoDB driver repeats a read a signal broke off; the Oracle cell of #1942 is red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_run_paused_while_it_waits_for_rows_delivers_each_once_mssql": (
+        "53267002",
+        "2026-12-27: control: the SQL Server driver repeats a read a signal broke off; the Oracle cell of #1942 is red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_run_paused_while_it_waits_for_rows_delivers_each_once_mysql": (
+        "53267002",
+        "2026-12-27: control: the MySQL driver repeats a read a signal broke off; the Oracle cell of #1942 is red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_run_paused_while_it_waits_for_rows_delivers_each_once_postgres": (
+        "53267002",
+        "2026-12-27: control: the PostgreSQL driver repeats a read a signal broke off; the Oracle cell of #1942 is red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_source_dropped_since_the_last_run_is_refused_by_every_command_mssql": (
+        "53a066e8",
+        "2026-12-27: control: 0.34.0 gives one code on SQL Server, the split between the commands came later; the MongoDB cell of #1950 is red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_source_dropped_since_the_last_run_is_refused_by_every_command_mysql": (
+        "53a066e8",
+        "2026-12-27: control: 0.34.0 gives one code on MySQL, the split between the commands came later; the MongoDB cell of #1950 is red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_source_dropped_since_the_last_run_is_refused_by_every_command_oracle": (
+        "53a066e8",
+        "2026-12-27: control: 0.34.0 gives one code on Oracle, the split between the commands came later; the MongoDB cell of #1950 is red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_source_dropped_since_the_last_run_is_refused_by_every_command_postgres": (
+        "53a066e8",
+        "2026-12-27: control: 0.34.0 gives one code on PostgreSQL, the split between the commands came later; the MongoDB cell of #1950 is red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_split_export_of_an_unchanged_table_reads_no_drift_mysql": (
+        "6c4b0168",
+        "2026-12-27: control: MySQL sends precision and scale through a wrapped query; the PostgreSQL and SQL Server cells of #1963 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_split_export_of_an_unchanged_table_reads_no_drift_oracle": (
+        "6c4b0168",
+        "2026-12-27: control: Oracle sends precision and scale through a wrapped query; the PostgreSQL and SQL Server cells of #1963 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_stream_over_an_underscored_column_is_delivered_mssql": (
+        "c8bd8ee2",
+        "2026-12-27: control: SQL Server does not fold the name; the Oracle cell of #1862 is red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_stream_over_an_underscored_column_is_delivered_mysql": (
+        "c8bd8ee2",
+        "2026-12-27: control: MySQL does not fold the name; the Oracle cell of #1862 is red there; closes when the baseline moves past 0.34.0",
+    ),
+    "a_value_written_before_a_type_change_lands_as_written_mongo": (
+        "515fda90",
+        "2026-12-27: control: a document carries its own types; the MySQL cell of #1771 is red there; closes when the baseline moves past 0.34.0",
+    ),
+    "an_added_column_the_server_fills_reaches_the_earlier_rows_mongo": (
+        "4349b816",
+        "2026-12-27: control: MongoDB logs the change; the PostgreSQL, MySQL and Oracle cells of #1907 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "an_interrupted_run_login_picks_another_schema_mysql": (
+        "1a1f1427",
+        "2026-12-27: control: the database of a bare name is in the MySQL URL; the cells of the other SQL engines of #1780 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "an_interrupted_run_table_created_again_mysql": (
+        "0acd99b5",
+        "2026-12-27: control: MySQL shows a login no number of a table, so nothing is compared; the cells of the other SQL engines of #1820 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "an_invisible_column_is_never_read_in_every_batch_mode_oracle": (
+        "37af50f6",
+        "2026-12-27: control: Oracle reads its own columns already; the MongoDB cell of #1940 is red there; closes when the baseline moves past 0.34.0",
+    ),
+    "cdc_concurrent_writers_capture_converges_to_source_state": (
+        "b17c8f7f",
+        "2026-12-27: type edit: the expected rows are held in an ordered map; the message cells of #1936 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "doctor_notes_unreadable_harm_views_for_a_least_privilege_user": (
+        "6f3f85bf",
+        "2026-12-27: fixture edit: the login is made by a shared helper; the log-right cells of #1913 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "incremental_login_picks_another_schema_mysql": (
+        "1a1f1427",
+        "2026-12-27: control: the database of a bare name is in the MySQL URL; the cells of the other SQL engines of #1780 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "incremental_table_dropped_and_created_again_mysql": (
+        "0acd99b5",
+        "2026-12-27: control: MySQL shows a login no number of a table, so nothing is compared; the cells of the other SQL engines of #1820 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "mssql_incremental_on_a_locking_database_warns_with_the_fix": (
+        "df612fd9",
+        "2026-12-27: control: an idle run warns once, before and after #1800; closes when the baseline moves past 0.34.0",
+    ),
+    "repaired_prefix_with_a_corrupted_part_still_fails_validate_full": (
+        "5a4f8fe8",
+        "2026-12-27: control of the value checksum: the fixture clears the fingerprint #1851 compares first; the changed-bytes cells of #1851 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "rules_over_an_empty_table_pass_every_command_mongo": (
+        "c8bd8ee2",
+        "2026-12-27: control: the MongoDB reader describes an empty result; the PostgreSQL and MySQL cells of #1862 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "rules_over_an_empty_table_pass_every_command_mssql": (
+        "c8bd8ee2",
+        "2026-12-27: control: the SQL Server reader describes an empty result; the PostgreSQL and MySQL cells of #1862 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "rules_over_an_empty_table_pass_every_command_oracle": (
+        "c8bd8ee2",
+        "2026-12-27: control: the Oracle reader describes an empty result; the PostgreSQL and MySQL cells of #1862 are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running": (
+        "3decc257",
+        "2026-12-27: control: a cut-over keeps the stream running before and after #1789; the replaced-table cells are red there; closes when the baseline moves past 0.34.0",
+    ),
+    "mongo_cdc_delivers_a_column_added_to_the_source": (
+        "515fda90",
+        "2026-12-27: control: a document names its own fields; the PostgreSQL and MySQL cells of #1771 are red there; closes when the baseline moves past 0.34.0",
+    ),
 }  # ratchet-pin: end
 #: Fix commit (short sha) → pattern of the only cells it is the fix for, with its reason. Shrink-only.
 FIX_SCOPE: dict[str, tuple[str, str]] = {
     "5ae3d4a5": (r"(_in_parallel|_keeps_the_run)_mssql$", "2026-11-25: #1078 fixes the text of a parallel split point read by the mssql samplers (RIVET_SOURCE_QUERY_FAILED on every parallel range, per the commit body); the cursor cells of all four engines (mssql and postgres also gained datetimeoffset(6) and timestamptz(6) keys) read no split point, and the mysql, oracle and postgres parallel cells run no mssql code; read from the diff, not measured on 0.33.0; closes when the mssql stand grades the cursor cell on 0.33.0 or the baseline moves past 0.33.0"),
+    "42de3172": (r"^time_limits_hold_.*(?<!_oracle)$", "2026-12-27: #1882 changes no Oracle code path, its type probe waits for no table lock and its read kept the limit already; the source_* conformance cells run a trait method in process, never the baseline binary, so their verdict says nothing of the release; closes when the baseline moves past 0.34.0"),
+    "86a776f9": (r"^(?!source_)", "2026-12-27: #1898 the source_* conformance cells run a trait method in process, never the baseline binary, so their verdict says nothing of the release; closes when the baseline moves past 0.34.0"),
+    "55cb9f59": (r"^(?!source_)", "2026-12-27: #1905 the source_* conformance cells run a trait method in process, never the baseline binary, so their verdict says nothing of the release; closes when the baseline moves past 0.34.0"),
+    "4349b816": (r"^(?!source_)", "2026-12-27: #1907 the source_* conformance cells run a trait method in process, never the baseline binary, so their verdict says nothing of the release; closes when the baseline moves past 0.34.0"),
+    "fe515c68": (r"^(?!source_)", "2026-12-27: #1951 the source_* conformance cells run a trait method in process, never the baseline binary, so their verdict says nothing of the release; closes when the baseline moves past 0.34.0"),
+    "0409a825": (r"^mongo_cdc_refuses_a_configured_collection_that_does_not_exist$", "2026-12-27: #1975 makes a stream refuse a missing collection, so its commit swaps drop_collection for create_empty_collection in the fixture of every other MongoDB stream cell; 35 of those pass on 0.34.0 with nothing else changed; closes when the baseline moves past 0.34.0"),
+    "df612fd9": (r"^(a_source_whose_newest_rows_are_gone_|mssql_incremental_on_)", "2026-12-27: #1800 adds a field to ExportRequest, so its commit edits every cell that builds one; those call the source in process, never the baseline binary; closes when the baseline moves past 0.34.0"),
 }
 #: Fix commit (short sha) → (a test that sees its defect, reason) for a fix that credits no live cell. Shrink-only.
 NO_LIVE_CELL: dict[str, tuple[str, str]] = {
@@ -139,6 +375,42 @@ NO_LIVE_CELL: dict[str, tuple[str, str]] = {
     "b61f7dc8": (
         "a_corrupt_source_is_refused_as_corrupt",
         "2026-11-25: #1087 lib test in crates/rivet-state/src/state/copy.rs, no live cell; closes when a live cell copies a corrupt SQLite state or the baseline moves past 0.33.0",
+    ),
+    "b0786c68": (
+        "a_resume_load_into_another_database",
+        "2026-12-27: #1808 the append passes that refused their own table came with #1794; the 0.34.0 source has none; closes when the baseline moves past 0.34.0",
+    ),
+    "bddbfa4d": (
+        "live_a_slot_of_another_database_is_not_taken",
+        "2026-12-27: #1826 0.34.0 has no `state move-slot`; closes when the baseline moves past 0.34.0",
+    ),
+    "bdd03543": (
+        "edge_oracle_types_export_losslessly",
+        "2026-12-27: #1835 the XMLTYPE refusal came with #1762, after 0.34.0; the cell is green there; closes when the baseline moves past 0.34.0",
+    ),
+    "84df7029": (
+        "mongo_export_recovers_after_mid_stream_connection_cut_with_retries",
+        "2026-12-27: #1869 the MongoDB driver of #1766, after 0.34.0, reports a cut reply another way; the cell is green on 0.34.0; closes when the baseline moves past 0.34.0",
+    ),
+    "a8863643": (
+        "live_the_checks_of_a_slot_do_not_read_the_whole_table_list",
+        "2026-12-27: #1886 the publication check came with #1798; in 0.34.0 no stream runs one, its publication module has no caller; closes when the baseline moves past 0.34.0",
+    ),
+    "55506835": (
+        "mysql_cdc_steady_state_run_opens_no_extra_source_connection",
+        "2026-12-27: #1895 the extra connections came with #1871, after 0.34.0; the cell is green on 0.34.0; closes when the baseline moves past 0.34.0",
+    ),
+    "a681076e": (
+        "mongo_export_fails_cleanly_when_proxy_is_disabled_before_run",
+        "2026-12-27: #1945 the advice was lost in #1900, after 0.34.0; the cell is green on 0.34.0; closes when the baseline moves past 0.34.0",
+    ),
+    "173ce727": (
+        "live_an_open_and_its_check_look_the_table_names_up_in_one_statement",
+        "2026-12-27: #1952 the repeated catalog reads came after 0.34.0; there a run over 20 tables beside 3000 others reads pg_class by its index, as main does; closes when the baseline moves past 0.34.0",
+    ),
+    "89326897": (
+        "every_fuzz_matrix_target_is_fully_wired",
+        "2026-12-27: #1981 the nightly Fuzz run did not build, the product did; that run is what sees it, and the test holds every target to it; closes when the baseline moves past 0.34.0",
     ),
 }
 
@@ -212,6 +484,49 @@ def credited(fixed: list[tuple[str, str, list[str]]]) -> list[tuple[str, str, st
     return out
 
 
+def runnable(text: str) -> dict[str, str]:
+    """[`tests_in`] and the SQLite half of every `state_cells!(fn name)` of a Rust file, by the name nextest gives it."""
+    paired = set(re.findall(r"^state_cells!\(fn (\w+)\);", text, re.M))
+    return tests_in(text) | {f"{name}::sqlite": body for name, body in STATE_FN.findall(text) if name in paired}
+
+
+def marks_in(text: str) -> list[tuple[int, str, list[str]]]:
+    """(PR number, marked fn, cells) of every `Fix cell of #N` in a Rust file: the cells are the marked test, or the tests that call the marked body."""
+    out, tests = [], runnable(text)
+    for doc, fn in DOCUMENTED.findall(text):
+        for numbers, engines in MARK.findall(doc):
+            cells = [n for n, body in tests.items() if n.split("::")[0] == fn or re.search(rf"\b{fn}\(", body)]
+            if engines:
+                cells = [n for n in cells if n.split("::")[0].endswith(tuple(f"_{e}" for e in engines.split(", ")))]
+            out += [(int(n), fn, sorted(cells)) for n in re.findall(r"\d+", numbers)]
+    return out
+
+
+def marked(fixed: list[tuple[str, str, list[str]]], marks: list[tuple[int, str, list[str]]], subjects: list[str]) -> list[tuple[str, str, str]]:
+    """(full sha, subject, cell) for every test a marker gives to one of the `fixed` commits; a marker for no commit of `subjects`, or with no cell, is a ValueError."""
+    def number(subject: str) -> int:
+        """The PR number a squash subject ends in, or 0."""
+        m = re.search(r"\(#(\d+)\)$", subject)
+        return int(m.group(1)) if m else 0
+
+    known, by_number = {number(s) for s in subjects}, {number(subject): (sha, subject) for sha, subject, _ in fixed}
+    wrong = [f"`Fix cell of #{n}` on {fn} names no commit" for n, fn, _ in marks if n not in known]
+    wrong += [f"`Fix cell of #{n}` on {fn} reaches no live test" for n, fn, cells in marks if not cells]
+    if wrong:
+        raise ValueError("; ".join(wrong))
+    return [(*by_number[n], cell) for n, _, cells in marks if n in by_number for cell in cells]
+
+
+def bare_name(name: str) -> str:
+    """nextest's `module::cell` without the module; the half of a `state_cells!` pair stays."""
+    return re.sub(r"^.*?::(?=\w+(::(sqlite|postgres))?$)", "", name)
+
+
+def live_texts() -> list[str]:
+    """The text of every file of tests/live."""
+    return [f.read_text() for f in sorted((ROOT / "tests" / "live").glob("*.rs"))]
+
+
 def scoped(sha: str, name: str, scope: dict[str, tuple[str, str]]) -> bool:
     """False when `scope` names `sha` and `name` is not among the cells that commit is the fix for."""
     return all(re.search(pat, name) for known, (pat, _) in scope.items() if sha.startswith(known))
@@ -220,7 +535,7 @@ def scoped(sha: str, name: str, scope: dict[str, tuple[str, str]]) -> bool:
 def live_cells(seen: list[tuple[str, str, str]], scope: dict[str, tuple[str, str]] | None = None) -> list[tuple[str, str, str]]:
     """The `seen` credits that are in scope, still in tests/live, and not an open defect's."""
     scope = FIX_SCOPE if scope is None else scope
-    now = {n for f in sorted((ROOT / "tests" / "live").glob("*.rs")) for n in tests_in(f.read_text())}
+    now = {n for text in live_texts() for n in runnable(text)}
     return [(sha, subject, name) for sha, subject, name in seen
             if scoped(sha, name, scope) and name in now and not name.startswith("open_defect_")]
 
@@ -233,9 +548,16 @@ def fix_cells(seen: list[tuple[str, str, str]], scope: dict[str, tuple[str, str]
 def derive(tag: str) -> tuple[list, list, dict, dict, dict, dict[str, str]]:
     """(fix commits, credited cells, GREEN_ON_PREV, FIX_SCOPE, NO_LIVE_CELL, cells) since `tag`: what the stage runs and the stand preflight asks servers for."""
     fixed = fixes(tag)
-    seen = credited(fixed)
+    edited = credited(fixed)
+    by_mark = marked(fixed, [m for text in live_texts() for m in marks_in(text)], git("log", "--format=%s", "HEAD").splitlines())
+    seen = edited + [c for c in by_mark if c not in edited]
     green, scope, nolive = active_ledgers(tag)
     return fixed, seen, green, scope, nolive, fix_cells(seen, scope)
+
+
+def proving(kept: list[tuple[str, str, str]], edited: list[tuple[str, str, str]], skipped: set[str]) -> list[tuple[str, str, str]]:
+    """`kept` without the credits that only a marker gives and whose cell skipped itself."""
+    return [c for c in kept if c in edited or c[2] not in skipped]
 
 
 def uncelled(fixed: list[tuple[str, str, list[str]]], kept: list[tuple[str, str, str]]) -> list[tuple[str, str]]:
@@ -313,9 +635,21 @@ def grade(cells: dict[str, str], verdicts: dict[str, str], skipped: dict[str, st
     return rows
 
 
+def alone_again(first: tuple[dict, dict, dict], leg: Callable[[str], tuple[dict, dict, dict]]) -> tuple[dict, dict, dict]:
+    """(verdicts, self-skips, panics) of `first`, with each cell that asked to run alone taken from a second `leg`."""
+    verdicts, skipped, panics = first
+    owed = sorted(n for n, why in skipped.items() if "RIVET_TEST_EXCLUSIVE" in why)
+    if not owed:
+        return first
+    v2, s2, p2 = leg(" | ".join(f"test(={n})" for n in owed))
+    return ({n: v for n, v in verdicts.items() if n not in owed} | v2,
+            {n: w for n, w in skipped.items() if n not in owed} | s2, panics | p2)
+
+
 def verify_fix_cells(led: Ledger, only: list[str] | None = None) -> None:
     """Run every fix cell since the baseline's tag through the baseline binary; one ledger row per cell."""
     from .regression import _require_prev_binary
+    from .live_modules import EXCLUSIVE_ENV
     from .scenarios import nextest_live, work_dir
     led.phase("fix cells · each must fail on the previous release")
     prev = _require_prev_binary(led, "all", "-", SCEN, "-", "fix cells")
@@ -337,13 +671,21 @@ def verify_fix_cells(led: Ledger, only: list[str] | None = None) -> None:
         verdicts, skipped, panics = {}, {}, {}
     else:
         since = stand_health.BOOK.mark()
-        verdicts, _, skipped, panics = nextest_live(
-            work_dir() / "fix_cells_prev.log", "test(/::(" + "|".join(sorted(cells)) + ")$/)",
-            env={"RIVET_BIN": str(prev), "RIVET_BIN_OVERRIDE": str(prev),
-                 "RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": "", "RIVET_TEST_STATE_URL": ""})
+        env = {"RIVET_BIN": str(prev), "RIVET_BIN_OVERRIDE": str(prev),
+               "RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": "", "RIVET_TEST_STATE_URL": ""}
+
+        def leg(log: str, expr: str, extra: dict[str, str], threads: int | None) -> tuple[dict, dict, dict]:
+            """One nextest leg over the baseline binary: (verdicts, self-skips, panics)."""
+            got, _, skips, first = nextest_live(work_dir() / log, expr, env=env | extra, threads=threads)
+            return got, skips, first
+
+        verdicts, skipped, panics = alone_again(
+            leg("fix_cells_prev.log", "test(/::(" + "|".join(sorted(cells)) + ")$/)", {}, None),
+            lambda expr: leg("fix_cells_prev_alone.log", expr, EXCLUSIVE_ENV, 1))
+
     def bare(d: dict[str, str]) -> dict[str, str]:
-        """nextest's `module::cell` keys as the bare cell name."""
-        return {name.rsplit("::", 1)[-1]: v for name, v in d.items()}
+        """`d` keyed by the bare cell name."""
+        return {bare_name(name): v for name, v in d.items()}
 
     record = {"PASS": led.passed, "FAIL": led.failed, "INFRA": led.ungraded}
     stand = stand_health.judge("", since) if cells else stand_health.ALIVE
@@ -355,7 +697,7 @@ def verify_fix_cells(led: Ledger, only: list[str] | None = None) -> None:
     for known in [] if only else stale_scope(seen, scope):
         led.failed("all", "-", SCEN, "-", f"fix scope · {known} — STALE: its commit is not among the fixes since {tag}, "
                    "or its pattern no longer separates the cells it credits; remove it from FIX_SCOPE")
-    for status, sha, line in [] if only else grade_uncelled(uncelled(fixed, live_cells(seen, scope)), nolive, test_fns(), tag):
+    for status, sha, line in [] if only else grade_uncelled(uncelled(fixed, proving(live_cells(seen, scope), credited(fixed), set(bare(skipped)))), nolive, test_fns(), tag):
         if status == "SKIP":
             led.skipped("all", "-", SCEN, sha, f"fix commit · {sha} — {line}", cause=SkipCause.DESIGN)
         else:
@@ -405,6 +747,32 @@ def _self_test() -> None:
     mixed = ({"c1": ("aa11aa11", "r1"), "c2": ("cc33cc33", "r2")}, {"aa11aa11": ("p", "r"), "cc33cc33": ("q", "r")}, {"aa11aa11": ("f", "r"), "cc33cc33": ("g", "r")})
     kept = active_ledgers("v1", lambda sha, tag: sha.startswith("aa11"), mixed)
     assert kept == ({"c2": "r2"}, {"cc33cc33": ("q", "r")}, {"cc33cc33": ("g", "r")}), "every ledger drops the entries of a shipped fix and no other"
+    body = "/// A shared body. Fix cell of #7, #8 (red, blue).\nfn shared(k: K) {\n}\n\n"
+    wrapper = '#[test]\n#[ignore = "live"]\nfn stem_{0}() {{\n    shared(K::{0});\n}}\n\n'
+    paired = "/// Fix cell of #9.\nfn one(state: &StateCell) {\n}\nstate_cells!(fn one);\n\n/// Fix cell of #9.\n#[test]\nfn plain() {\n}\n"
+    source = body + "".join(wrapper.format(e) for e in ("green", "red", "blue")) + paired
+    marks = marks_in(source)
+    pair = ["stem_blue", "stem_red"]
+    assert marks == [(7, "shared", pair), (8, "shared", pair), (9, "one", ["one::sqlite"]), (9, "plain", ["plain"])], marks
+    ours, all_subjects = [("aa11", "fix: a (#7)", []), ("bb22", "fix: b (#9)", [])], ["fix: a (#7)", "fix: old (#8)", "fix: b (#9)"]
+    credits = marked(ours, marks, all_subjects)
+    assert credits == [("aa11", "fix: a (#7)", c) for c in pair] + [("bb22", "fix: b (#9)", c) for c in ("one::sqlite", "plain")], "a shipped number credits nothing"
+    for bad, why in (((70, "f", ["c"]), "names no commit"), ((7, "f", []), "reaches no live test")):
+        try:
+            marked(ours, [bad], all_subjects)
+        except ValueError as e:
+            assert why in str(e), e
+        else:
+            raise AssertionError(f"a marker that {why} was taken")
+    assert [c[2] for c in proving(credits, credits[:1], {"stem_blue", "plain"})] == ["stem_blue", "stem_red", "one::sqlite"], "a marked cell that skips proves nothing"
+    assert [bare_name(n) for n in ("m::x", "m::x::sqlite", "a::m::x")] == ["x", "x::sqlite", "x"]
+    asked = {"m::a": "run with RIVET_TEST_EXCLUSIVE=1", "m::b": "no server"}
+    ran = alone_again(({"m::a": "PASS", "m::b": "PASS", "m::c": "FAIL"}, asked, {"m::c": "p"}), lambda expr: ({"m::a": "FAIL"} if expr == "test(=m::a)" else {}, {}, {"m::a": "q"}))
+    assert ran == ({"m::a": "FAIL", "m::b": "PASS", "m::c": "FAIL"}, {"m::b": "no server"}, {"m::a": "q", "m::c": "p"}), ran
+    for text in live_texts():
+        read = sum(len(MARK.findall(doc)) for doc, _ in DOCUMENTED.findall(text))
+        assert text.count("Fix cell of #") == read, f"{text.count('Fix cell of #')} markers are written and {read} are read"
+        assert all(cells for _, _, cells in marks_in(text)), "a marker of tests/live reaches no live test"
     assert is_ancestor("HEAD", "HEAD") and not is_ancestor("0" * 40, "HEAD"), "an unknown commit is never shipped"
     assert all(len(sha) == 8 and why.strip() for sha, why in GREEN_ON_PREV.values()), "a GREEN_ON_PREV entry has no commit or reason"
     assert all(pat and why.strip() for pat, why in FIX_SCOPE.values()), "a FIX_SCOPE entry has no pattern or reason"

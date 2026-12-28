@@ -607,7 +607,11 @@ fn reset_beside_a_run_of_one_partition(engine: SqlEngine, state: Option<&str>) {
     };
     {
         let store = state_of(&rig);
-        let _run = store.try_load_lease(&key).unwrap().expect("a live run");
+        let _run = store
+            .leases()
+            .try_load_lease(&key)
+            .unwrap()
+            .expect("a live run");
         let at_once = rig.cli(&["--lock-wait", "0", "state", "reset", "--export", &export]);
         let said = text_of(&at_once);
         assert_eq!(at_once.status.code(), Some(2), "{said}");
@@ -636,7 +640,11 @@ fn reset_beside_a_run_of_one_partition(engine: SqlEngine, state: Option<&str>) {
                 .unwrap(),
                 None => rivet::state::StateStore::open(&config.display().to_string()).unwrap(),
             };
-            let run = store.try_load_lease(&key).unwrap().expect("a live run");
+            let run = store
+                .leases()
+                .try_load_lease(&key)
+                .unwrap()
+                .expect("a live run");
             taken.send(()).unwrap();
             std::thread::sleep(std::time::Duration::from_secs(2));
             drop(run);

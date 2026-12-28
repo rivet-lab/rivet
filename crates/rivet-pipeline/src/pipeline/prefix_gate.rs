@@ -107,6 +107,7 @@ fn read_evidence(
     }
     let target = if cursor {
         state
+            .runs()
             .newest_delivering_run(scope, &uri)
             .unwrap_or_else(|e| {
                 state_error.get_or_insert(e);
@@ -152,7 +153,7 @@ fn logged_delivery(
     canonical: &RunManifest,
     run: &str,
 ) -> Result<Option<RunManifest>> {
-    let files = state.list_files_for_run(run)?;
+    let files = state.parts().list_files_for_run(run)?;
     if files.is_empty() {
         return Ok(None);
     }
@@ -211,18 +212,21 @@ fn state_view(
     let mut keep = |e: anyhow::Error| {
         error.get_or_insert(e);
     };
-    let newest = state.newest_run(scope).unwrap_or_else(|e| {
+    let newest = state.runs().newest_run(scope).unwrap_or_else(|e| {
         keep(e);
         None
     });
-    let failed = state.last_run_failed(scope).unwrap_or_else(|e| {
+    let failed = state.runs().last_run_failed(scope).unwrap_or_else(|e| {
         keep(e);
         false
     });
-    let last_success = state.newest_success_run(scope, uri).unwrap_or_else(|e| {
-        keep(e);
-        None
-    });
+    let last_success = state
+        .runs()
+        .newest_success_run(scope, uri)
+        .unwrap_or_else(|e| {
+            keep(e);
+            None
+        });
     let unfinished_run = match &newest {
         Some((id, status)) if matches!(status.as_str(), "running" | "interrupted") => {
             Some(id.clone())
@@ -240,7 +244,10 @@ fn state_view(
 
 /// The key range of each keyset page the manifest's run logged: from the previous page's high (the run's own low for the first) to its own.
 fn page_ranges(state: &StateStore, m: &RunManifest) -> BTreeMap<String, PartRange> {
-    let pages = state.page_cursor_highs(&m.run_id).unwrap_or_default();
+    let pages = state
+        .parts()
+        .page_cursor_highs(&m.run_id)
+        .unwrap_or_default();
     if pages.iter().all(|(_, hi)| hi.is_none()) {
         return BTreeMap::new();
     }
@@ -264,10 +271,11 @@ fn page_ranges(state: &StateStore, m: &RunManifest) -> BTreeMap<String, PartRang
 
 /// The recorded key range of each part the newest chunk run wrote.
 fn chunk_part_ranges(state: &StateStore, scope: RunScope<'_>) -> BTreeMap<String, PartRange> {
-    let Ok(Some((run_id, ..))) = state.get_latest_chunk_run(scope) else {
+    let Ok(Some((run_id, ..))) = state.chunk_runs().get_latest_chunk_run(scope) else {
         return BTreeMap::new();
     };
     state
+        .chunk_tasks()
         .list_chunk_tasks_for_run(&run_id)
         .unwrap_or_default()
         .into_iter()
@@ -442,11 +450,15 @@ mod tests {
                 ("a1", "2026-01-01T00:00:00Z", vec![("a.parquet", 10)]),
                 ("a2", "2026-01-02T00:00:00Z", vec![]),
             ] {
-                state.begin_run(run, "orders", &dest.uri(), at).unwrap();
-                state.record_run_source(run, &source).unwrap();
-                state.finish_run(run, "success", at).unwrap();
+                state
+                    .runs()
+                    .begin_run(run, "orders", &dest.uri(), at)
+                    .unwrap();
+                state.runs().record_run_source(run, &source).unwrap();
+                state.runs().finish_run(run, "success", at).unwrap();
                 for (file, rows) in &parts {
                     state
+                        .parts()
                         .record_file(FilePart {
                             run_id: run,
                             export_name: "orders",
@@ -490,14 +502,22 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         let scope = RunScope::new("orders", "pg://a/db");
         assert!(chunk_part_ranges(&state, scope).is_empty());
-        state.create_chunk_run("c1", "orders", "ph", 3).unwrap();
         state
+            .chunk_runs()
+            .create_chunk_run("c1", "orders", "ph", 3)
+            .unwrap();
+        state
+            .chunk_tasks()
             .insert_chunk_tasks("c1", &[(1, 10), (11, 20)])
             .unwrap();
         state
+            .chunk_tasks()
             .complete_chunk_task("c1", 0, 10, Some("a.parquet"))
             .unwrap();
-        state.complete_chunk_task("c1", 1, 0, None).unwrap();
+        state
+            .chunk_tasks()
+            .complete_chunk_task("c1", 1, 0, None)
+            .unwrap();
         let expected = BTreeMap::from([(
             "a.parquet".to_string(),
             PartRange::Part {

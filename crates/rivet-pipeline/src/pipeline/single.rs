@@ -389,6 +389,7 @@ pub(super) fn run_single_export(
 
     if let (Some(last_val), Some(st)) = (&sealed.last_cursor_value, state) {
         let prior_low = st
+            .cursors()
             .get(&plan.export_name, &plan.source.state_key())
             .ok()
             .and_then(|e| e.last_cursor_value.clone());
@@ -859,9 +860,11 @@ mod tests {
         let verdict = |stored: Option<&str>| {
             let s = crate::state::StateStore::open_in_memory().unwrap();
             if let Some(v) = stored {
-                s.update_with_column(&plan.progress_key(), v).unwrap();
+                s.cursors()
+                    .update_with_column(&plan.progress_key(), v)
+                    .unwrap();
             }
-            let progress = s.claim(plan.progress_key()).unwrap();
+            let progress = s.progress().claim(plan.progress_key()).unwrap();
             refuse_a_cursor_past_the_manifest(&plan, &progress)
                 .err()
                 .map(|e| {

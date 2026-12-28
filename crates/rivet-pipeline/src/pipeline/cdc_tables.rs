@@ -74,7 +74,9 @@ impl CapturedNumbers {
         pending: &[&str],
     ) -> Result<(BTreeMap<String, String>, Self)> {
         let unasked = Self::ask(config, export, None, &[])?;
-        let was = state.captured_numbers(&unasked.key, &unasked.destination)?;
+        let was = state
+            .baselines()
+            .captured_numbers(&unasked.key, &unasked.destination)?;
         let mut own = match (&meta, was.is_empty()) {
             (None, false) => Some(engines.create_source(&config.source)?),
             _ => None,
@@ -115,7 +117,9 @@ impl CapturedNumbers {
         if self.now.is_empty() {
             return Ok(());
         }
-        state.record_captured_numbers(&self.key, &self.destination, &self.now)
+        state
+            .baselines()
+            .record_captured_numbers(&self.key, &self.destination, &self.now)
     }
 
     /// Record the marks the columns of each table have before the run reads its baseline.
@@ -131,7 +135,9 @@ impl CapturedNumbers {
             return;
         }
         let capture = match self.pinned {
-            true => state.record_captured_tables(&self.key, &self.destination),
+            true => state
+                .baselines()
+                .record_captured_tables(&self.key, &self.destination),
             false => Ok(()),
         };
         if let Err(e) = capture.and_then(|()| self.record(state)) {
@@ -296,7 +302,7 @@ mod tests {
             crate::manifest::snapshot_leg_name("c", "orders"),
             export.destination.state_key()
         );
-        let kept = state.get_stored_schema(&key).unwrap().unwrap();
+        let kept = state.schemas().get_stored_schema(&key).unwrap().unwrap();
         assert_eq!(kept[0].mark.as_ref().map(|m| m.number), Some(1));
     }
 
@@ -333,7 +339,10 @@ mod tests {
     /// The numbers the state holds for the stream.
     fn held((config, state): &(Config, StateStore)) -> Vec<(String, String)> {
         let of = CapturedNumbers::ask(config, &config.exports[0], None, &[]).unwrap();
-        let held = state.captured_numbers(&of.key, &of.destination).unwrap();
+        let held = state
+            .baselines()
+            .captured_numbers(&of.key, &of.destination)
+            .unwrap();
         held.into_iter().collect()
     }
 
@@ -418,7 +427,11 @@ mod tests {
             .unwrap()
             .keep(&mysql.1, &Ok(()));
         let of = CapturedNumbers::ask(&mysql.0, &mysql.0.exports[0], None, &[]).unwrap();
-        let captured = mysql.1.captured_tables(&of.key, &of.destination).unwrap();
+        let captured = mysql
+            .1
+            .baselines()
+            .captured_tables(&of.key, &of.destination)
+            .unwrap();
         assert_eq!(
             captured, None,
             "an engine with no numbers records no capture"
@@ -431,7 +444,8 @@ mod tests {
         let first = start(&s, [Some("1"), Some("2")], &[]).unwrap();
         first.keep(&s.1, &Ok(()));
         assert_eq!(held(&s), []);
-        s.1.record_captured_tables(&first.key, &first.destination)
+        s.1.baselines()
+            .record_captured_tables(&first.key, &first.destination)
             .unwrap();
         first.keep(&s.1, &Ok(()));
         assert_eq!(held(&s).len(), 2);
@@ -455,7 +469,8 @@ mod tests {
         for (s, accepted) in [(postgres(), true), (oracle(), false)] {
             let export = &s.0.exports[0];
             let first = start(&s, [Some("1"), Some("2")], &[]).unwrap();
-            s.1.record_captured_tables(&first.key, &first.destination)
+            s.1.baselines()
+                .record_captured_tables(&first.key, &first.destination)
                 .unwrap();
             first.keep(&s.1, &Ok(()));
             let accept = |numbers: [Option<&str>; 2]| {

@@ -49,6 +49,7 @@ fn file_store() -> (StateStore, tempfile::NamedTempFile) {
 /// Shorthand: record a parquet file entry in the manifest.
 fn record_file(state: &StateStore, run_id: &str, export: &str, file: &str, rows: i64) {
     state
+        .parts()
         .record_file(FilePart {
             run_id,
             export_name: export,
@@ -75,7 +76,7 @@ fn f1_pre_write_failure_leaves_manifest_clean() {
 
     // dest.write() returned Err — record_file is never called.
 
-    let files = state.get_files(Some("orders"), 10).unwrap();
+    let files = state.parts().get_files(Some("orders"), 10).unwrap();
     assert!(
         files.is_empty(),
         "manifest must be empty when dest.write() never succeeded"
@@ -91,12 +92,13 @@ fn f1_pre_write_failure_leaves_cursor_at_prior_value() {
 
     // Cursor was advanced by a previous successful run.
     state
+        .cursors()
         .update_legacy("orders", "2024-01-31T00:00:00Z")
         .unwrap();
 
     // Export fails — state.update() is never called again.
 
-    let cursor = state.get("orders", "").unwrap();
+    let cursor = state.cursors().get("orders", "").unwrap();
     assert_eq!(
         cursor.last_cursor_value.as_deref(),
         Some("2024-01-31T00:00:00Z"),
@@ -122,7 +124,7 @@ fn f2_crash_window_manifest_written_cursor_absent() {
 
     // state.update() never called.
 
-    let files = state.get_files(Some("orders"), 10).unwrap();
+    let files = state.parts().get_files(Some("orders"), 10).unwrap();
     assert_eq!(
         files.len(),
         1,
@@ -130,7 +132,7 @@ fn f2_crash_window_manifest_written_cursor_absent() {
     );
     assert_eq!(files[0].file_name, "orders_20240601.parquet");
 
-    let cursor = state.get("orders", "").unwrap();
+    let cursor = state.cursors().get("orders", "").unwrap();
     assert!(
         cursor.last_cursor_value.is_none(),
         "cursor must be absent — crash prevented the advance after record_file"
@@ -149,8 +151,8 @@ fn f2_crash_window_is_detectable_via_state_inspection() {
     record_file(&state, "run-b", "events", "events_20240601.parquet", 500);
     // state.update() not called — crash window
 
-    let files = state.get_files(Some("events"), 10).unwrap();
-    let cursor = state.get("events", "").unwrap();
+    let files = state.parts().get_files(Some("events"), 10).unwrap();
+    let cursor = state.cursors().get("events", "").unwrap();
 
     let manifest_has_file = !files.is_empty();
     let cursor_absent = cursor.last_cursor_value.is_none();
@@ -161,8 +163,8 @@ fn f2_crash_window_is_detectable_via_state_inspection() {
     );
 
     // A recovery procedure can reset cursor state to force a clean re-run.
-    state.reset("events", "").unwrap();
-    let after = state.get("events", "").unwrap();
+    state.cursors().reset("events", "").unwrap();
+    let after = state.cursors().get("events", "").unwrap();
     assert!(
         after.last_cursor_value.is_none(),
         "reset is idempotent when cursor is already absent"
@@ -185,20 +187,21 @@ fn f3_write_cycle_complete_without_metric_is_recoverable() {
     // Full write cycle: file written, cursor advanced.
     record_file(&state, "run-c", "users", "users_20240601.parquet", 200);
     state
+        .cursors()
         .update_legacy("users", "2024-06-01T00:00:00Z")
         .unwrap();
 
     // state.record_metric() never called — process crashed before final verdict.
 
     // Write phase is intact:
-    let files = state.get_files(Some("users"), 10).unwrap();
+    let files = state.parts().get_files(Some("users"), 10).unwrap();
     assert_eq!(
         files.len(),
         1,
         "file must be recorded in the manifest despite the missing metric"
     );
 
-    let cursor = state.get("users", "").unwrap();
+    let cursor = state.cursors().get("users", "").unwrap();
     assert_eq!(
         cursor.last_cursor_value.as_deref(),
         Some("2024-06-01T00:00:00Z"),
@@ -207,6 +210,7 @@ fn f3_write_cycle_complete_without_metric_is_recoverable() {
 
     // Verdict is missing:
     let metrics = state
+        .metrics()
         .get_metrics(Some(RunScope::new("users", "pg://a/db")), 10)
         .unwrap();
     assert!(
@@ -233,7 +237,7 @@ fn f4_manifest_not_idempotent_duplicate_calls_create_duplicate_entries() {
     record_file(&state, "run-d", "sales", "sales_20240601.parquet", 100); // retry 1
     record_file(&state, "run-d", "sales", "sales_20240601.parquet", 100); // retry 2
 
-    let files = state.get_files(Some("sales"), 10).unwrap();
+    let files = state.parts().get_files(Some("sales"), 10).unwrap();
     assert_eq!(
         files.len(),
         3,
@@ -254,7 +258,7 @@ fn f4_state_written_exactly_once_after_retries() {
     // Attempt 3: dest.write() → Ok  → record_file called once.
     record_file(&state, "run-e", "sales", "sales_20240601.parquet", 100);
 
-    let files = state.get_files(Some("sales"), 10).unwrap();
+    let files = state.parts().get_files(Some("sales"), 10).unwrap();
     assert_eq!(
         files.len(),
         1,
@@ -270,6 +274,7 @@ fn f4_retry_count_captured_in_metric() {
     let state = StateStore::open_in_memory().unwrap();
 
     state
+        .metrics()
         .record_metric_full(&rivet_state::facade::state::MetricRow {
             export_name: "sales".to_string(),
             run_id: "run-f".to_string(),
@@ -291,6 +296,7 @@ fn f4_retry_count_captured_in_metric() {
         .unwrap();
 
     let metrics = state
+        .metrics()
         .get_metrics(Some(RunScope::new("sales", "pg://a/db")), 1)
         .unwrap();
     assert_eq!(metrics.len(), 1);
@@ -313,35 +319,52 @@ fn f5_resume_preserves_completed_chunk_data_after_stale_reset() {
     let (state, _f) = file_store();
 
     state
+        .chunk_runs()
         .create_chunk_run("run-r1", "events", "hash-abc", 3)
         .unwrap();
     state
+        .chunk_tasks()
         .insert_chunk_tasks("run-r1", &[(0, 100), (100, 200), (200, 300)])
         .unwrap();
 
     // Chunk 0: complete successfully.
-    let (idx, _, _) = state.claim_next_chunk_task("run-r1").unwrap().unwrap();
+    let (idx, _, _) = state
+        .chunk_tasks()
+        .claim_next_chunk_task("run-r1")
+        .unwrap()
+        .unwrap();
     assert_eq!(idx, 0);
     state
+        .chunk_tasks()
         .complete_chunk_task("run-r1", 0, 150, Some("events_chunk0.parquet"))
         .unwrap();
 
     // Chunk 1: claim but crash — left in "running".
-    let (idx, _, _) = state.claim_next_chunk_task("run-r1").unwrap().unwrap();
+    let (idx, _, _) = state
+        .chunk_tasks()
+        .claim_next_chunk_task("run-r1")
+        .unwrap()
+        .unwrap();
     assert_eq!(idx, 1);
     // Process crash — complete_chunk_task never called for chunk 1.
 
     // Chunk 2: still pending (never claimed).
 
     // Resume: reset stale running tasks.
-    let reset_count = state.reset_stale_running_chunk_tasks("run-r1").unwrap();
+    let reset_count = state
+        .chunk_tasks()
+        .reset_stale_running_chunk_tasks("run-r1")
+        .unwrap();
     assert_eq!(
         reset_count, 1,
         "exactly one stale task (chunk 1) must be reset"
     );
 
     // Inspect post-reset state.
-    let tasks = state.list_chunk_tasks_for_run("run-r1").unwrap();
+    let tasks = state
+        .chunk_tasks()
+        .list_chunk_tasks_for_run("run-r1")
+        .unwrap();
     assert_eq!(tasks.len(), 3);
 
     // Chunk 0: completed data must be preserved.
@@ -388,23 +411,37 @@ fn f5_full_resume_sequence_completes_interrupted_run() {
     let (state, _f) = file_store();
 
     state
+        .chunk_runs()
         .create_chunk_run("run-r2", "logs", "hash-xyz", 3)
         .unwrap();
     state
+        .chunk_tasks()
         .insert_chunk_tasks("run-r2", &[(0, 50), (50, 100), (100, 150)])
         .unwrap();
 
     // First partial run: complete chunk 0, crash during chunk 1.
-    let (i0, _, _) = state.claim_next_chunk_task("run-r2").unwrap().unwrap();
+    let (i0, _, _) = state
+        .chunk_tasks()
+        .claim_next_chunk_task("run-r2")
+        .unwrap()
+        .unwrap();
     assert_eq!(i0, 0);
-    state.complete_chunk_task("run-r2", 0, 50, None).unwrap();
+    state
+        .chunk_tasks()
+        .complete_chunk_task("run-r2", 0, 50, None)
+        .unwrap();
 
-    let (i1, _, _) = state.claim_next_chunk_task("run-r2").unwrap().unwrap();
+    let (i1, _, _) = state
+        .chunk_tasks()
+        .claim_next_chunk_task("run-r2")
+        .unwrap()
+        .unwrap();
     assert_eq!(i1, 1);
     // Crash — chunk 1 left in "running", chunk 2 still pending.
 
     // Resume: detect in-progress run.
     let (found_run_id, _plan_hash, status, _) = state
+        .chunk_runs()
         .get_latest_chunk_run(RunScope::new("logs", "pg://tests/recovery"))
         .unwrap()
         .expect("the interrupted run");
@@ -412,41 +449,69 @@ fn f5_full_resume_sequence_completes_interrupted_run() {
     assert_eq!(found_run_id, "run-r2");
 
     // Reset stale running tasks.
-    let reset = state.reset_stale_running_chunk_tasks("run-r2").unwrap();
+    let reset = state
+        .chunk_tasks()
+        .reset_stale_running_chunk_tasks("run-r2")
+        .unwrap();
     assert_eq!(
         reset, 1,
         "one stale task (chunk 1) must be reset to pending"
     );
 
     // Re-claim: chunk 1 is the lowest-indexed pending task (chunk 0 is completed).
-    let (r1, _, _) = state.claim_next_chunk_task("run-r2").unwrap().unwrap();
+    let (r1, _, _) = state
+        .chunk_tasks()
+        .claim_next_chunk_task("run-r2")
+        .unwrap()
+        .unwrap();
     assert_eq!(
         r1, 1,
         "first re-claim after reset must return chunk 1 (completed chunk 0 is skipped)"
     );
-    state.complete_chunk_task("run-r2", 1, 50, None).unwrap();
+    state
+        .chunk_tasks()
+        .complete_chunk_task("run-r2", 1, 50, None)
+        .unwrap();
 
     // Claim and complete chunk 2.
-    let (r2, _, _) = state.claim_next_chunk_task("run-r2").unwrap().unwrap();
+    let (r2, _, _) = state
+        .chunk_tasks()
+        .claim_next_chunk_task("run-r2")
+        .unwrap()
+        .unwrap();
     assert_eq!(r2, 2);
-    state.complete_chunk_task("run-r2", 2, 50, None).unwrap();
+    state
+        .chunk_tasks()
+        .complete_chunk_task("run-r2", 2, 50, None)
+        .unwrap();
 
     // No more tasks — queue is drained.
     assert!(
-        state.claim_next_chunk_task("run-r2").unwrap().is_none(),
+        state
+            .chunk_tasks()
+            .claim_next_chunk_task("run-r2")
+            .unwrap()
+            .is_none(),
         "all tasks completed — claim queue must be empty"
     );
 
     // I6 gate passes — safe to finalize.
-    let remaining = state.count_chunk_tasks_not_completed("run-r2").unwrap();
+    let remaining = state
+        .chunk_tasks()
+        .count_chunk_tasks_not_completed("run-r2")
+        .unwrap();
     assert_eq!(
         remaining, 0,
         "I6: all tasks completed — finalization is safe"
     );
-    state.finalize_chunk_run_completed("run-r2").unwrap();
+    state
+        .chunk_runs()
+        .finalize_chunk_run_completed("run-r2")
+        .unwrap();
 
     // Verify final run status.
     let run = state
+        .chunk_runs()
         .get_latest_chunk_run(RunScope::new("logs", "pg://tests/recovery"))
         .unwrap()
         .unwrap();

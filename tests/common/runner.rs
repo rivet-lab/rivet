@@ -61,6 +61,15 @@ pub fn rivet_bin_label() -> String {
 /// Absolute path to the `rivet-mcp` binary built for this integration test.
 pub const RIVET_MCP_BIN: &str = env!("CARGO_BIN_EXE_rivet-mcp");
 
+/// The `rivet-mcp` beside the binary [`rivet_bin`] names, as a release ships them, or this tree's when none is there.
+pub fn rivet_mcp_bin() -> PathBuf {
+    let beside = std::path::Path::new(rivet_bin()).with_file_name("rivet-mcp");
+    match beside.is_file() {
+        true => beside,
+        false => PathBuf::from(RIVET_MCP_BIN),
+    }
+}
+
 /// Write `yaml` to `<tmpdir>/rivet.yaml` and return the path.  The tempdir is
 /// returned too so the caller can keep it alive for the duration of the run.
 pub fn write_config(tmpdir: &tempfile::TempDir, yaml: &str) -> PathBuf {

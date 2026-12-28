@@ -31,7 +31,11 @@ pub struct TcpForward {
     sent: Arc<Mutex<Vec<u8>>>,
     most: Arc<AtomicUsize>,
     answers: Arc<Answers>,
+    reworded: Arc<Mutex<Vec<Reworded>>>,
 }
+
+/// The bytes of a client's statement and those of the same length the server gets in their place.
+type Reworded = (Vec<u8>, Vec<u8>);
 
 /// How much of the upstream's answers a connection gets before the forwarder keeps the rest back.
 struct Answers {
@@ -43,8 +47,34 @@ struct Answers {
     left: AtomicUsize,
 }
 
-/// What a relay of requests records of them, and how many bytes it carries in all.
-type Tap = (Arc<Mutex<Vec<u8>>>, Arc<AtomicUsize>);
+/// What a relay of requests records of them, how many bytes it carries in all, and the statements it changes.
+#[derive(Clone)]
+struct Tap {
+    sent: Arc<Mutex<Vec<u8>>>,
+    most: Arc<AtomicUsize>,
+    reworded: Arc<Mutex<Vec<Reworded>>>,
+}
+
+impl Tap {
+    /// Put the changed statements into `bytes`, record them, and answer how many of them go upstream.
+    fn take(&self, bytes: &mut [u8]) -> usize {
+        for (said, instead) in self
+            .reworded
+            .lock()
+            .expect("the reworded statements")
+            .iter()
+        {
+            if let Some(at) = bytes.windows(said.len()).position(|w| w == said) {
+                bytes[at..at + said.len()].copy_from_slice(instead);
+            }
+        }
+        let mut sent = self.sent.lock().expect("sent bytes");
+        let most = self.most.load(SeqCst);
+        let pass = bytes.len().min(most - sent.len().min(most));
+        sent.extend_from_slice(&bytes[..pass]);
+        pass
+    }
+}
 
 impl Answers {
     /// How many of `n` more bytes a connection that has `carried` bytes is given; they are taken off what is left.
@@ -103,7 +133,12 @@ impl TcpForward {
         let counted = accepted.clone();
         let sent = Arc::new(Mutex::new(Vec::new()));
         let most = Arc::new(AtomicUsize::new(usize::MAX));
-        let tap: Tap = (sent.clone(), most.clone());
+        let reworded = Arc::new(Mutex::new(Vec::new()));
+        let tap = Tap {
+            sent: sent.clone(),
+            most: most.clone(),
+            reworded: reworded.clone(),
+        };
         let answers = Arc::new(Answers {
             pass: AtomicUsize::new(usize::MAX),
             held: AtomicBool::new(false),
@@ -136,6 +171,7 @@ impl TcpForward {
             sent,
             most,
             answers,
+            reworded,
         }
     }
 
@@ -168,6 +204,24 @@ impl TcpForward {
     /// Keep back what the upstream answers on a connection past its first `bytes`, until [`TcpForward::let_answers_through`].
     pub fn hold_answers_after(&self, bytes: usize) {
         self.answers.pass.store(bytes, SeqCst);
+    }
+
+    /// Give the server `other`, padded with spaces, where a client sends the longer `statement` in clear text.
+    pub fn reword(&self, statement: &str, other: &str) {
+        assert!(other.len() <= statement.len(), "{other} is the longer text");
+        let other = format!("{other:<width$}", width = statement.len());
+        self.reworded
+            .lock()
+            .expect("the reworded statements")
+            .push((statement.into(), other.into()));
+    }
+
+    /// Give the server each later statement as its client sends it.
+    pub fn stop_rewording(&self) {
+        self.reworded
+            .lock()
+            .expect("the reworded statements")
+            .clear();
     }
 
     /// Whether an answer has been kept back.
@@ -217,11 +271,8 @@ fn relay(mut from: TcpStream, mut to: TcpStream, tap: Option<Tap>, gate: Option<
                 carried += pass;
                 gate.wait_for(carried);
             }
-            if let Some((sent, most)) = &tap {
-                let mut sent = sent.lock().expect("sent bytes");
-                let most = most.load(SeqCst);
-                pass = n.min(most - sent.len().min(most));
-                sent.extend_from_slice(&buf[..pass]);
+            if let Some(tap) = &tap {
+                pass = tap.take(&mut buf[..n]);
             }
             if n == 0 || std::io::Write::write_all(&mut to, &buf[..pass]).is_err() || pass < n {
                 break;

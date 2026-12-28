@@ -35,6 +35,38 @@ scenarios:
     mssql: { test: stand_pool_split_keyset_recovers_a_crash_mssql }
     oracle: { test: stand_pool_split_keyset_recovers_a_crash_oracle }
 
+  - id: split_parallel_units_crash_resume_load
+    what: "`apply --pool 2 --split` whose units each run `parallel: 2`, range and keyset: a unit fails, `rivet load` then serves none of the table, and `--resume` and a load bring ClickHouse every row once"
+    needs: [range_split]
+    postgres: { test: a_split_run_with_parallel_units_is_resumed_and_loaded_whole_postgres }
+    mysql: { test: a_split_run_with_parallel_units_is_resumed_and_loaded_whole_mysql }
+    mssql: { test: a_split_run_with_parallel_units_is_resumed_and_loaded_whole_mssql }
+    oracle: { test: a_split_run_with_parallel_units_is_resumed_and_loaded_whole_oracle }
+
+  - id: whole_apply_killed
+    what: "the whole `rivet apply` of three exports killed by SIGKILL between a part and its manifest, by waves, under `--pool` and under `--pool --split` (not on MongoDB, which cannot split): the same command, with `--resume` and without it, delivers every table once"
+    postgres: { test: a_whole_apply_killed_is_finished_by_the_same_command_postgres }
+    mysql: { test: a_whole_apply_killed_is_finished_by_the_same_command_mysql }
+    mssql: { test: a_whole_apply_killed_is_finished_by_the_same_command_mssql }
+    oracle: { test: a_whole_apply_killed_is_finished_by_the_same_command_oracle }
+    mongo: { test: a_whole_apply_killed_is_finished_by_the_same_command_mongo }
+
+  - id: plan_whose_apply_died_applied_again
+    what: "`rivet apply <plan>` that died after its first part: the same plan applied again delivers every row once, and a third apply names the run that applied it and writes nothing"
+    postgres: { test: a_plan_whose_apply_died_is_applied_again_postgres }
+    mysql: { test: a_plan_whose_apply_died_is_applied_again_mysql }
+    mssql: { test: a_plan_whose_apply_died_is_applied_again_mssql }
+    oracle: { test: a_plan_whose_apply_died_is_applied_again_oracle }
+    mongo: { test: a_plan_whose_apply_died_is_applied_again_mongo }
+
+  - id: pooled_load_of_several_tables
+    what: "`rivet load --pool 3` of three tables into ClickHouse, one missing a staged part: that one fails alone and is not served, the other two hold their source, and after a new export the same command serves all three"
+    postgres: { test: a_pooled_load_of_several_tables_serves_each_or_fails_it_alone_postgres }
+    mysql: { test: a_pooled_load_of_several_tables_serves_each_or_fails_it_alone_mysql }
+    mssql: { test: a_pooled_load_of_several_tables_serves_each_or_fails_it_alone_mssql }
+    oracle: { test: a_pooled_load_of_several_tables_serves_each_or_fails_it_alone_oracle }
+    mongo: { test: a_pooled_load_of_several_tables_serves_each_or_fails_it_alone_mongo }
+
   - id: reconstruct_survives_adjacent_crashes
     what: "TWO adjacent units hard-crash (no manifest): reconstruct must rebuild the FULL partition, never truncate. A leading gap must not answer None and re-sample (silent loss); an interior gap must not become an open-ended unit that re-covers a survivor (silent dup)."
     varies: none
