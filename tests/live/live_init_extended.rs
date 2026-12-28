@@ -657,14 +657,14 @@ fn run_and_load(engine: SqlEngine, yaml: &str) -> (bool, String) {
         ("GOOGLE_APPLICATION_CREDENTIALS", no_key.as_str()),
         ("RIVET_BQ_ACCESS_TOKEN", ""),
     ];
-    let rivet = |verb: &str| run_rivet_in_dir(dir.path(), &[verb, "-c", "rivet.yaml"], &envs);
-    let ran = rivet("run");
+    let rivet = |args: &[&str]| run_rivet_in_dir(dir.path(), args, &envs);
+    let ran = rivet(&["run", "-c", "rivet.yaml"]);
     assert!(
         ran.status.success(),
         "the generated config runs:\n{yaml}\n{}",
         String::from_utf8_lossy(&ran.stderr)
     );
-    let load = rivet("load");
+    let load = rivet(&["load", "-c", "rivet.yaml"]);
     let said = String::from_utf8_lossy(&load.stderr).to_string();
     (load.status.success(), said)
 }
