@@ -58,6 +58,14 @@ scenarios:
     oracle: { test: source_limit_statements_oracle }
     mongo: { test: source_limit_statements_mongo }
 
+  - id: source_renew
+    what: "renew tells that the connection can be used again, asked or not, and leaves none of the limits of the export before (MongoDB: a pinned collection incarnation is forgotten)"
+    postgres: { test: source_renew_postgres }
+    mysql: { test: source_renew_mysql }
+    mssql: { test: source_renew_mssql }
+    oracle: { test: source_renew_oracle }
+    mongo: { test: source_renew_mongo }
+
   - id: source_replication_slot_exists
     what: "replication_slot_exists tells a slot of the server from a name that is none (every engine but PostgreSQL: refused with RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED)"
     postgres: { test: source_replication_slot_exists_postgres }

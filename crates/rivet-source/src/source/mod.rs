@@ -342,6 +342,9 @@ pub trait Source: Send {
     /// Put `limits` on the statements this source sends to describe the export's query, from now on; an export brings its own.
     fn limit_statements(&mut self, limits: crate::tuning::StatementLimits) -> Result<()>;
 
+    /// Leave this connection as a new one would be for the next export (no limits, pins or facts of the last one, its counters told to the server) and say whether it can be used again, after a question to the server when `ask`; `false` asks the caller to close it.
+    fn renew(&mut self, ask: bool) -> bool;
+
     /// Whether the logical replication slot `slot` exists on the server this connection reads; only PostgreSQL has slots.
     fn replication_slot_exists(&mut self, slot: &str) -> Result<bool>;
 

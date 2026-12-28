@@ -194,3 +194,11 @@ scenarios:
     what: "`query_file:` is read from beside the config and its `${VAR}` are replaced"
     varies: none
     cell: { test: resolve_query_file_with_params_substitutes }
+
+  - id: exports_in_turn_share_connections
+    what: "three exports of one config that run in turn open no more source connections than one export does, and deliver every source row"
+    postgres: { test: exports_in_turn_open_no_connection_of_their_own_postgres }
+    mysql: { test: exports_in_turn_open_no_connection_of_their_own_mysql }
+    mssql: { test: exports_in_turn_open_no_connection_of_their_own_mssql }
+    oracle: { test: exports_in_turn_open_no_connection_of_their_own_oracle }
+    mongo: { test: exports_in_turn_open_no_connection_of_their_own_mongo }
