@@ -87,11 +87,10 @@ fn a_memory_budget_logs_the_cap_line_oracle() {
     assert_cap_line(&memory_cap_line(rig, &export), "oracle", None);
 }
 
-/// Rows after which the wide ones follow, and the wide ones.
+/// Rows after which the wide ones follow.
 const NARROW: i64 = 600;
-const WIDE: i64 = 32_000;
 
-/// An export of `NARROW` short rows and then `WIDE` rows of 4,000 bytes, with the guard of its source.
+/// An export of `NARROW` short rows and then 32,000 rows of 4,000 bytes, with the guard of its source.
 fn wide_rows_after_narrow_ones(kind: SourceType, export: &str) -> (Rig, Box<dyn std::any::Any>) {
     match LiveSource::of(kind) {
         LiveSource::Sql(e) => {
