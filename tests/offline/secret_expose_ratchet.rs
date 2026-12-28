@@ -21,7 +21,9 @@ const CEILINGS: &[(&str, usize)] = &[
     ("src/init/yaml_scaffold.rs", 1),
     ("crates/rivet-load-bigquery/src/bq_rest.rs", 1),
     // 2026-12-17 raise 3 to 4: the url expose moved from crates/rivet-load/src/load/mod.rs (ceiling 1, deleted) into the ClickHouse target, no new exposure; closes when the loader takes the Secret and exposes only at the request.
-    ("crates/rivet-load-clickhouse/src/clickhouse.rs", 4),
+    // 2026-12-27: three of the four sites moved with the HTTP client into clickhouse/server.rs; no new exposure.
+    ("crates/rivet-load-clickhouse/src/clickhouse.rs", 1),
+    ("crates/rivet-load-clickhouse/src/clickhouse/server.rs", 3),
     ("crates/rivet-load-snowflake/src/snowflake_rest.rs", 4),
     ("crates/rivet-pipeline/src/notify.rs", 1),
     ("crates/rivet-pipeline/src/pipeline/apply_cmd.rs", 1),

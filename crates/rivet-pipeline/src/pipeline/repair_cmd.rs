@@ -273,6 +273,7 @@ pub fn execute_repair(
     }
 
     if !repaired.is_empty() {
+        crate::test_hook::maybe_panic_at("repair_after_parts");
         settle_repair(
             plan,
             state,
@@ -304,6 +305,7 @@ fn settle_repair(
         &integrity.column_checksums,
         integrity.checksum_key_column.as_deref(),
     );
+    crate::test_hook::maybe_panic_at("repair_after_manifest");
     if crate::pipeline::manifest_writer::landed(&recorded)
         || seeded!(
             "repair-completes-a-chunk-the-manifest-does-not-name",

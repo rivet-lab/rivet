@@ -79,6 +79,10 @@ HOSTED_SHARD_GATE = f"{FULL_GATE}-{HOSTED}-shard"
 TAG_GATES = (FULL_GATE, ISLAND_GATE, *map(half_gate, HALVES), HOSTED_SHARD_GATE)
 
 
+class OracleUnavailable(Exception):
+    """The oracle's own transport failed on every try: the cell graded nothing, which is not a product verdict."""
+
+
 class Status(str, Enum):
     """A cell's outcome.
 

@@ -3278,6 +3278,38 @@ fn out_of_file_descriptors(rig: Rig) {
     recovers(&rig, &[]);
 }
 
+/// Rows of eight megabytes in the table a capped run cannot hold.
+const HUGE_ROWS: i64 = 12;
+
+/// Runs of `big` under an address-space cap the export `small` delivers under both end by a failed allocation, with no `_SUCCESS`, and without the cap a run delivers the source.
+fn out_of_memory(small: Rig, big: Rig) {
+    if !cfg!(target_os = "linux") {
+        skip_live("a run under a memory cap: only Linux takes a lower RLIMIT_AS");
+        return;
+    }
+    let small = stopped_mid_run(small, &[]);
+    let cap = (1..=10)
+        .map(|step| step * 125_000)
+        .find(|kib| small.twin().memory_cap_kib(*kib).run().status.success())
+        .expect("fixture: the small export delivers under a cap");
+    let big = stopped_mid_run(big, &[]);
+    let capped = big.twin().memory_cap_kib(cap);
+    for _ in 0..2 {
+        let out = capped.run();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && said.contains("memory allocation of"),
+            "a run capped at {cap} KiB ended with {:?}, not by a failed allocation:\n{said}",
+            out.status
+        );
+        assert!(
+            !big.out_dir().join("_SUCCESS").exists(),
+            "a run out of memory left `_SUCCESS`"
+        );
+    }
+    recovers(&big, &[]);
+}
+
 // ddl_*: the source table changed under a live run
 
 /// One change of the table a live run reads.
@@ -3688,6 +3720,28 @@ fn clock_back_unfinished(engine: SqlEngine) {
     delivers_and_validates_or_refuses(&rig);
 }
 
+/// A run, then one under a wall clock a day behind it over `grow`n rows, then one under the host's clock again: each delivers the source, or the stepped one refuses by code, and a delivered export validates.
+fn clock_stepped_back_under_the_run(rig: &Rig, grow: impl Fn(i64)) {
+    if !cfg!(target_os = "linux") {
+        skip_live("a run under its own clock: the preloaded clock is built for Linux");
+        return;
+    }
+    rig.run_ok();
+    grow(1);
+    let behind = rig.twin().clock_back(86_400);
+    delivers_and_validates_or_refuses(&behind);
+    let today = chrono::Utc::now().format("_%Y%m%dT").to_string();
+    let dated_today = rig.state_count(&format!(
+        "SELECT COUNT(*) FROM run_status WHERE export_name = '{{export}}' AND run_id LIKE '%{today}%'"
+    ));
+    assert_eq!(
+        dated_today, 1,
+        "fixture: one of the two runs ran under the other clock"
+    );
+    grow(2);
+    recovers(rig, &[]);
+}
+
 // hostile_*: values a naive reader mangles
 
 /// How one run of a hostile value ended, and that the next run of it ends the same way: both deliver (the default oracle compares the value with the source, and the export validates) or both fail loudly.
@@ -3725,6 +3779,12 @@ fn hostile(engine: SqlEngine, values: &[(&str, &str)]) {
     }
 }
 
+/// The document `{ _id: id, v: value }` added to the collection `t` of `db`.
+fn one_document(db: &str, id: i64, value: mongodb::bson::Bson) {
+    MongoTest::connect(MONGO_PORT, db)
+        .insert_many("t", vec![mongodb::bson::doc! { "_id": id, "v": value }]);
+}
+
 /// Each value alone in a collection of its own, exported whole twice: delivered as the source holds it, or a loud failure both times.
 fn hostile_mongo(values: Vec<(&str, mongodb::bson::Bson)>) {
     let _mongo = needs::<Mongo>();
@@ -3734,8 +3794,7 @@ fn hostile_mongo(values: Vec<(&str, mongodb::bson::Bson)>) {
             port: MONGO_PORT,
             db: db.clone(),
         };
-        MongoTest::connect(MONGO_PORT, &db)
-            .insert_many("t", vec![mongodb::bson::doc! { "_id": 1_i64, "v": value }]);
+        one_document(&db, 1, value);
         let rig = Rig::mongo_batch("t").source_url(&MongoTest::url(MONGO_PORT, &db));
         delivered_or_failed_loudly_twice(&rig, what);
     }
@@ -4960,6 +5019,52 @@ fn a_run_out_of_file_descriptors_fails_loudly_and_the_next_delivers(kind: Source
         LiveSource::Mongo => {
             let (rig, _guard) = mongo_rig("sab_fds");
             out_of_file_descriptors(rig);
+        }
+    }
+}
+
+/// The sabotage row `exhaust_memory_cap` on the source `kind`.
+fn a_run_out_of_memory_leaves_no_success_and_the_next_delivers(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (small, _guard) = seeded(engine, "sab_mem_small");
+            let (column, value) = hostile_huge(engine)[0];
+            let columns = format!("id {} PRIMARY KEY, v {column}", engine.int64());
+            let (big, _big_guard) = engine.create("sab_mem_big", &columns);
+            for id in 1..=HUGE_ROWS {
+                engine.insert_rows(&big, "id, v", id..=id, |id| format!("({id}, {value})"));
+            }
+            out_of_memory(engine.rig(&small), engine.rig(&big));
+        }
+        LiveSource::Mongo => {
+            let (small, _guard) = mongo_rig("sab_mem_small");
+            let db = unique_name("sab_mem_big");
+            let _big_guard = MongoDbGuard {
+                port: MONGO_PORT,
+                db: db.clone(),
+            };
+            for id in 1..=HUGE_ROWS {
+                one_document(&db, id, "x".repeat(8_388_608).into());
+            }
+            let url = MongoTest::url(MONGO_PORT, &db);
+            out_of_memory(small, Rig::mongo_batch("t").source_url(&url));
+        }
+    }
+}
+
+/// The sabotage row `clock_process_under_a_stepped_clock` on the source `kind`.
+fn a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (rig, grow, _guard) = growing(engine, "sab_stepped");
+            clock_stepped_back_under_the_run(&rig, grow);
+        }
+        LiveSource::Mongo => {
+            let (rig, _guard) = mongo_rig("sab_stepped");
+            let db = rig.export_name().to_string();
+            clock_stepped_back_under_the_run(&rig, |step| {
+                one_document(&db, 1000 + step, step.into());
+            });
         }
     }
 }
@@ -8874,6 +8979,42 @@ fn a_run_out_of_file_descriptors_fails_loudly_and_the_next_delivers_mongo() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn a_run_out_of_memory_leaves_no_success_and_the_next_delivers_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_out_of_memory_leaves_no_success_and_the_next_delivers(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_out_of_memory_leaves_no_success_and_the_next_delivers_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_out_of_memory_leaves_no_success_and_the_next_delivers(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_out_of_memory_leaves_no_success_and_the_next_delivers_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_out_of_memory_leaves_no_success_and_the_next_delivers(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_out_of_memory_leaves_no_success_and_the_next_delivers_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_out_of_memory_leaves_no_success_and_the_next_delivers(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_out_of_memory_leaves_no_success_and_the_next_delivers_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_out_of_memory_leaves_no_success_and_the_next_delivers(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn a_column_dropped_under_a_live_run_delivers_or_fails_loudly_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_column_dropped_under_a_live_run_delivers_or_fails_loudly(SourceType::Postgres)
@@ -9216,6 +9357,42 @@ fn an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses_mssql() {
 fn an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses(SourceType::Mongo)
 }
 
 // @generated end

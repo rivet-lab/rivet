@@ -1032,6 +1032,7 @@ impl Cursors<'_> {
                     ),
                     &params,
                 )?;
+                crate::test_hook::maybe_panic_at("state_reset_between_statements");
                 self.store.db.execute(
                     &format!(
                         "DELETE FROM export_progression WHERE export_name IN ({})",

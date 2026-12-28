@@ -411,6 +411,7 @@ fn reset_family(
         state.cursors().reset_all(batch, source)?;
         cleared += batch.len();
     }
+    crate::test_hook::maybe_panic_at("state_reset_after_partitions");
     state.cursors().reset(export, source)
 }
 

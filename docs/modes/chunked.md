@@ -467,6 +467,6 @@ with `N`.
 
 **Many empty chunks** -- Your ID column has gaps. Use `chunk_by_key` on a unique key, or `chunk_count: N`.
 
-**High memory usage with parallel > 1** -- Lower `parallel` or `tuning.batch_size_memory_mb`.
+**High memory usage with parallel > 1** -- Lower `parallel` or `parquet.target_row_group_mb`.
 
 **Export fails midway through 1000 chunks** -- Enable `chunk_checkpoint: true`; the next run resumes from the completed chunks, whether the last run crashed or failed.

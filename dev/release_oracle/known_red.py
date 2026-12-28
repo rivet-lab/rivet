@@ -48,7 +48,7 @@ def key_forms() -> tuple[str, ...]:
     lines = [cloud_legs.ledger_message(prop, tier, "CAUSE", []) for prop in cloud_legs.PROPS for tier in cloud_legs.TIERS]
     lines += [nsn.failure_message(engine, "CAUSE", [], scenario, tier) for engine in SOURCE_ENGINES
               for scenario in (nsn.SCENARIO, nsn_cdc.SCENARIO, nsn_load.SCENARIO, nsn_load.CLOUD_SCENARIO) for tier in ("", "smoke", "full")]
-    lines += [memory_within_budget.message(e, leg.name, memory_within_budget.OVER) for e in memory_within_budget.ENGINES for leg in memory_within_budget.legs(e)]
+    lines += [memory_within_budget.message(e, leg.name, memory_within_budget.OVER) for e in memory_within_budget.ENGINES for leg in memory_within_budget.LEGS]
     return tuple(lines)
 
 
@@ -491,14 +491,6 @@ KNOWN_RED: tuple[KnownRed, ...] = (
     KnownRed(held("no_silent_null_cdc[mssql]: CHECK_RUN_SPLIT over 3 source->override pairs #1d290db3", Verdict.CHECK_RUN_SPLIT), Cause.PRODUCT,
              "2026-11-19: CDC leg, PR-PRECHECK: check exits 0 and run refuses RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5) because check reads no values; open, closes when check decides the remaining refusal or the owner accepts it; accepted 2026-11-12: 0.33 ships it as a known issue, 0.34 closes it; re-keyed 2026-11-21 from two release-binary runs on 4b389582 over the pairs left once the grid stopped grading group-mates of a refused column and format refusals as stream failures; reviewed 2026-11-22 on main 1606571b: cdc stage on the live stand printed this exact key (35 pairs), still red; reviewed 2026-11-28 on main cfefd496: the cdc stage on the live stand printed this exact key (35 pairs), still red; re-measured 2026-11-28 on the PR build (live stand, release binary of 8ee7cb4a, product code unchanged): 40 pairs over 138 cells, every cell CHECK_RUN_SPLIT; main with the same binary reads 38 pairs over 134 cells, and the two added pairs are the DATETIMEOFFSET to timestamp and timestamp_tz fine-fraction units on the added and type_changed legs (4 cells, RIVET_SOURCE_CDC_PREREQUISITE, the same refusal as every other unit on those legs); closes with the same check decision; re-review 2026-12-15; keyed by class 2026-11-29: the delivered columns add pairs on the added and type_changed legs, so the pair count grows with the ledger, same cause; measured on the live stand with the release binary of 388d352a1: 72 pairs #8d01f621 over 264 CHECK_RUN_SPLIT cells and the 6 SILENT_NULL cells of the entry below; re-keyed 2026-11-30 from 72 to 2 pairs #04533e41 over 10 CHECK_RUN_SPLIT cells, all RIVET_SOURCE_VALUE_UNREPRESENTABLE (BIGINT to decimal(18,4) and decimal(9,2) on the data legs, a value refusal that belongs to the run): check and doctor now ask the stream's prerequisites the run asks, so the 250 RIVET_SOURCE_CDC_PREREQUISITE cells on the added and type_changed legs are a stop check reports alike, graded by the grid as the contract (a capture instance keeps the columns it was enabled over; the stop names the re-enable remedy); measured on the live stand with the release binary of the PR build; re-keyed 2026-12-02 from 2 to 5 pairs #80330756 over 26 CHECK_RUN_SPLIT cells on the merged head 8d51a80f (PASS 1787, SILENT_NULL 0, CDC_VERDICT_DIFFERS 0): the 8 cells of the 2 BIGINT pairs, and the 18 cells of TEXT, NTEXT and IMAGE (system_type_id 35, 99, 34; every stream leg in csv and parquet) where check exits 0 and run exits 1 RIVET_SOURCE_CDC_PREREQUISITE: since #1295 the run refuses a delete row whose columns include text, ntext or image (refuse_legacy_lob_delete, crates/rivet-source-mssql/src/mssql/cdc.rs), so the refusal comes only when a delete row arrives and check does not signal it yet (the 6 SILENT_NULL cells of the deleted #1d290db3 entry are these refusals now); the removed DDL leg is the contract stop like added and type_changed, since the grid's legs share one table that keeps nsn_add; closes with a check-side WARN or coded report line for these columns, not a hard refusal, so insert-only tables are not over-refused; re-keyed 2026-12-03 from 5 to 3 pairs #1d290db3 over 18 CHECK_RUN_SPLIT cells on the release binary of 214d252d (live stand, PASS all other cells, SILENT_NULL 0): only TEXT, NTEXT and IMAGE remain red, the BIGINT pairs no longer split; the no_silent_null_cdc[mysql] entry is deleted, its cell measured RED=0 over 3325 PASS; " + RENEWED,
              _EXPIRES, _dt.date(2026, 11, 19)),
-    KnownRed(held("ab-diff[keyset_parallel]: DIFFERS from the previous release in files, manifest.fingerp, manifest.part_co, manifest.fingerprints[len], "
-                  "manifest.fingerprints[0], manifest.part_count — an observable behaviour change; it needs a verdict (intended and changelogged, or a regression)",
-                  Shape.DIFFERS), Cause.PRODUCT,
-             "2026-11-24: ab-diff against the previous release: the parallel keyset export (chunk_by_key, chunk_size 5000, parallel 4, 50000 rows) writes 64 parts where 0.33.0 wrote 12; rows read back by DuckDB are identical (50000), exit 0 on both; the cause is the recut of #1125 (an integer or uuid key takes the seek and recut path at any table size, so the ranges are cut by density instead of by exact row percentiles), changelogged in changelog.d/keyset-uuid-recut.md; a run crashed by the previous release is resumed by this build with no duplicate and no lost row (50000 rows, 50000 distinct ids, manifest success), as it is by each release alone, measured 2026-11-24 on the live stand; intended by #1125, recorded 2026-11-24; closes when 0.34.0 is the previous release the ab-diff compares against, or when the part count is graded as intended; reviewed 2026-11-28 on main cfefd496: the ab-diff stage on the live stand against the v0.33.0 binary printed this exact key, still red; " + RENEWED,
-             _EXPIRES, _dt.date(2026, 11, 24)),
-    KnownRed(held("ab-diff: 8 scenarios compared, 1 DIFFER (keyset_parallel) — see the rows above", Shape.COUNT), Cause.PRODUCT,
-             "2026-11-24: the count row of the ab-diff stage that reports the keyset_parallel part-count difference of the entry above; closes with it; reviewed 2026-11-28 on main cfefd496: the ab-diff stage on the live stand against the v0.33.0 binary printed this exact count row, still red; " + RENEWED,
-             _EXPIRES, _dt.date(2026, 11, 24)),
     KnownRed(RedKey(Stage.PERF, Engine.ORACLE, "cdc", "oracle_logical_reads >"), Cause.PRODUCT,
              "2026-12-06: accepted by the owner for 0.34.0; oracle_logical_reads 8994 > 6497×1.25+200 (run 47638128909 on 007aa0ae); first reading of a cell added by #1377; scoped to linux 2026-12-07: the devbox (macos) reads 454-531 against 453 and the cell passes there, so the entry excuses and is owed on linux only; closes with #1407",
              _EXPIRES, _dt.date(2026, 12, 6),
@@ -878,7 +870,7 @@ def _memory_entries_hold_the_stage_messages() -> None:
     from . import memory_within_budget as m
 
     kept = [k for e in KNOWN_RED for k in (e.key, *e.alt) if k.text.startswith(f"{m.SCEN}[")]
-    legs = [(e, leg.name) for e in m.ENGINES for leg in m.legs(e)]
+    legs = [(e, leg.name) for e in m.ENGINES for leg in m.LEGS]
     printed = {m.message(e, leg, m.OVER) for e, leg in legs}
     assert all(any(holds(RedKey.parse(p), k) for p in printed) for k in kept), f"the ledger holds a key the stage does not print: {kept}"
     day = _dt.date(2026, 12, 8)
@@ -1180,8 +1172,6 @@ BENIGN = (
     f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK} at crates/rivet-state/src/state/migrate.rs:77",
     f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK} after 600s",
     f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK.replace(' config ', ' config /tmp/r/rivet.yaml ')} (12.4s)",
-    "ab-diff[keyset_parallel]: DIFFERS from the previous release in files, manifest.fingerp, manifest.part_co, manifest.fingerprints[len], "
-    "manifest.fingerprints[0], manifest.part_count — an observable behaviour change; it needs a verdict (intended and changelogged, or a regression) /rows/lost",
     f"{_CHECK}success (exit 0), expected refused[RIVET_TYPE_UNSAFE_MAPPING exit 1] at src/check.rs:1",
     "m::open_defect_sided — batch and the stream disagree on a timestamp declared text: "
     "batch delivered, stream /refused/elsewhere side=stream refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]",

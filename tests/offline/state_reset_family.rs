@@ -63,7 +63,7 @@ fn rivet(cfg: &Path, args: &[&str], open_files: Option<u64>) -> Output {
     let mut cmd = Command::new(RIVET_BIN);
     cmd.args(args).arg("-c").arg(cfg);
     if let Some(most) = open_files {
-        cmd = child_process::with_open_file_cap(&cmd, most);
+        cmd = child_process::with_cap(&cmd, "-n", most);
     }
     cmd.output().expect("spawn rivet")
 }
