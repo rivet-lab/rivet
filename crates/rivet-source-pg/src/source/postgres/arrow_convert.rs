@@ -2484,3 +2484,53 @@ mod numeric_cell_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod borrowed_cell_tests {
+    use super::{AnyAsStr, PgCellSource};
+    use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server};
+    use crate::source::value_checksum::CellSource as _;
+    use postgres::types::{FromSql as _, Kind, Type};
+
+    /// The checksum side reads a uuid sent as 16 bytes, as text or as NULL.
+    #[test]
+    fn the_checksum_side_reads_the_bytes_of_a_uuid() {
+        let id = uuid::Uuid::from_u128(0x0011_2233_4455_6677_8899_aabb_ccdd_eeff);
+        let (url, queries) = answering_server(Answer::Scripted(vec![Script {
+            statement: "SELECT u FROM t",
+            params: vec![],
+            columns: vec![Type::UUID.oid()],
+            rows: vec![
+                vec![Some(id.as_bytes().to_vec())],
+                vec![Some(id.to_string().into_bytes())],
+                vec![None],
+            ],
+        }]));
+        let mut client = crate::source::postgres::connect_client(&url, None).unwrap();
+        let rows = client.query("SELECT u FROM t", &[]).unwrap();
+        drop(client);
+        drop(queries);
+        let columns = [("u".to_string(), Type::UUID)];
+        let side = PgCellSource {
+            columns: &columns,
+            rows: &rows,
+        };
+        for row in 0..2 {
+            assert_eq!(
+                side.fixed_binary(0, row).as_deref(),
+                Some(&id.as_bytes()[..])
+            );
+        }
+        assert_eq!(side.fixed_binary(0, 2), None);
+    }
+
+    /// An enum of the user's own is read as the text its bytes hold, and bytes that are no text are refused.
+    #[test]
+    fn an_enum_cell_is_read_as_its_text() {
+        let labels = Kind::Enum(vec!["calm".to_string()]);
+        let mood = Type::new("mood".to_string(), 70_000, labels, "public".to_string());
+        assert!(AnyAsStr::accepts(&mood));
+        assert_eq!(AnyAsStr::from_sql(&mood, b"calm").unwrap().0, "calm");
+        assert!(AnyAsStr::from_sql(&mood, &[0xff]).is_err());
+    }
+}
