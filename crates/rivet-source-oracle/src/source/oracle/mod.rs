@@ -18,10 +18,11 @@ mod kind;
 
 use kind::OraKind;
 
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use arrow::datatypes::SchemaRef;
-use oracledb::{Connection, Metadata, OracleNumber, OracleTimestamp, Row};
+use oracledb::{Connection, Cursor, Metadata, OracleNumber, OracleTimestamp, Row};
 
 use crate::config::{SourceType, TlsConfig};
 use crate::error::{ConnectCause, Result};
@@ -331,15 +332,11 @@ fn cause_by_number(number: usize) -> ConnectCause {
     }
 }
 
-/// Rows to fetch per round trip and in the first (probe) batch.
-fn probe_rows(has_lob: bool, target: usize) -> usize {
-    const LOB_PROBE_ROWS: usize = 16;
-    if has_lob {
-        target.min(LOB_PROBE_ROWS)
-    } else {
-        target
-    }
-}
+/// Rows that come with the execution of a read, before the rest is streamed.
+const FIRST_ROWS: u32 = 16;
+
+/// Bytes of a response whose rows are handed on while the rest of it arrives.
+const PORTION_BYTES: usize = 1 << 20;
 
 /// A missing view or privilege (ORA-00942 / ORA-01031), as opposed to a failure that says nothing about grants.
 fn privilege_denied(err: &anyhow::Error) -> bool {
@@ -514,8 +511,6 @@ struct Projection {
     finer: Vec<String>,
     /// For a LOB column, the index of its trailing "zero-length" flag column.
     empty_flags: Vec<Option<usize>>,
-    /// Some column is fetched as a LOB, so the row width is unknown until rows arrive.
-    has_lob: bool,
 }
 
 impl Projection {
@@ -656,7 +651,6 @@ impl OracleSource {
             date_columns,
             finer: finer_timestamps(&metas),
             empty_flags,
-            has_lob: metas.iter().any(|m| OraKind::of(m).fetched_as_lob()),
         })
     }
 }
@@ -811,13 +805,12 @@ impl OracleSource {
         let max_value_bytes = request.tuning.max_value_bytes();
 
         let started = std::time::Instant::now();
-        let probe_rows = probe_rows(projection.has_lob, ctl.target());
-        let fetch = u32::try_from(probe_rows).unwrap_or(u32::MAX);
+        let fetch = u32::try_from(request.tuning.batch_size.max(1)).unwrap_or(u32::MAX);
         let stmt = self
             .conn
             .statement(&built.sql)
             .ora()?
-            .fetch_array_size(fetch)
+            .fetch_array_size(fetch.min(FIRST_ROWS))
             .prefetch_rows(1)
             .build()
             .ora()?;
@@ -833,7 +826,7 @@ impl OracleSource {
             .cursor_param
             .as_deref()
             .map(|v| seek_bind(v, seek_key));
-        let cursor = match &seek {
+        let mut cursor = match &seek {
             Some(v) => stmt.query(&[v.as_db()]).ora().map_err(timed_out)?,
             None => stmt.query(&[]).ora().map_err(timed_out)?,
         };
@@ -854,7 +847,6 @@ impl OracleSource {
 
         let long_cells = arrow_convert::LongCells::of(cursor.columns());
         let mut held = Held::default();
-        let mut emitted = false;
         let mut emit = |held: &mut Held<Row>, ctl: &mut AdaptiveBatchController| -> Result<()> {
             let batch = arrow_convert::rows_to_batch(
                 held.rows(),
@@ -875,7 +867,7 @@ impl OracleSource {
             ctl.throttle(n);
             Ok(())
         };
-        for row in cursor {
+        let take = |row: Row| -> Result<()> {
             if let Some(budget) = stmt_timeout
                 && budget_spent(started.elapsed(), budget)
             {
@@ -883,19 +875,42 @@ impl OracleSource {
                     crate::source::StatementDurationTimeout::oracle(budget.as_secs()).into(),
                 );
             }
-            let row = row.ora().map_err(timed_out)?;
             let bytes = long_cells.row_bytes(&row);
-            let most = if emitted { ctl.target() } else { probe_rows };
-            if held.takes(row, bytes, most) {
+            if held.takes(row, bytes, ctl.target()) {
                 emit(&mut held, &mut ctl)?;
-                emitted = true;
             }
-        }
+            Ok(())
+        };
+        each_row(&mut cursor, fetch, take, timed_out)?;
         if !held.rows().is_empty() {
             emit(&mut held, &mut ctl)?;
         }
         Ok(())
     }
+}
+
+/// Hands the rows of `cursor` to `take`, `fetch` a request, while the answer still arrives; `failed` words an error of the read.
+fn each_row(
+    cursor: &mut Cursor,
+    fetch: u32,
+    mut take: impl FnMut(Row) -> Result<()>,
+    failed: impl Fn(anyhow::Error) -> anyhow::Error,
+) -> Result<()> {
+    cursor.set_fetch_array_size(seeded!(
+        "oracle-lob-rows-fetched-sixteen-at-a-time",
+        fetch.min(FIRST_ROWS),
+        fetch
+    ));
+    let mut taken = Ok(());
+    let read = cursor.stream(PORTION_BYTES, &mut |rows| {
+        taken = rows.into_iter().try_for_each(&mut take);
+        match taken {
+            Ok(()) => ControlFlow::Continue(()),
+            Err(_) => ControlFlow::Break(()),
+        }
+    });
+    taken?;
+    read.ora().map_err(failed)
 }
 
 /// Refuse an incremental read whose cursor column the server described as a timestamp finer than a microsecond.
@@ -1954,13 +1969,6 @@ mod tests {
         let over = with_lob(MAX_SELECT_COLUMNS);
         assert_eq!(over.cols.len(), MAX_SELECT_COLUMNS);
         assert!(over.empty_flags.iter().all(Option::is_none));
-    }
-
-    #[test]
-    fn a_lob_projection_probes_a_few_rows_first() {
-        assert_eq!(probe_rows(true, 500), 16);
-        assert_eq!(probe_rows(true, 8), 8);
-        assert_eq!(probe_rows(false, 500), 500);
     }
 
     #[test]
