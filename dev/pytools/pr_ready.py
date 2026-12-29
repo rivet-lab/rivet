@@ -1163,7 +1163,7 @@ def run_local(args: argparse.Namespace) -> int:
         ("offline suite", lambda: offline_suite(out)),
         ("clippy default", lambda: clippy(out, "default", [])),
         ("clippy jemalloc", lambda: clippy(out, "jemalloc", ["--no-default-features", "--features", "jemalloc"])),
-        ("clippy seeded", lambda: clippy(out, "seeded", ["--workspace", "--features", "seeded"])),
+        ("clippy seeded", lambda: clippy(out, "seeded", ["--workspace", "--features", "seeded,fuzzing"])),
         ("ast-grep rules", lint_ast),
     ):
         print(f"pr-ready: {name} ...", file=sys.stderr, flush=True)
