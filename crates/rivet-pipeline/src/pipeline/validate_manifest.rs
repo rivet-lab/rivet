@@ -1318,7 +1318,9 @@ mod tests {
         assert!(!v.legacy_run && !v.passed && !v.manifest_found);
         assert_eq!(
             v.failures,
-            [Failure::ManifestMissingUnderMarker { prefix: "".into() }]
+            [Failure::ManifestMissingUnderMarker {
+                prefix: String::new()
+            }]
         );
         assert!(v.has_verified_wrong_failure(), "exit class: integrity");
         let mut pinned = v.clone();

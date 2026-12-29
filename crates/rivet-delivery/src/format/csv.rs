@@ -142,10 +142,8 @@ fn scalar_serializable(dt: &DataType) -> bool {
             | DataType::Binary
             | DataType::FixedSizeBinary(16)
             | DataType::Date32
-            | DataType::Time64(TimeUnit::Microsecond)
-            | DataType::Time64(TimeUnit::Nanosecond)
-            | DataType::Timestamp(TimeUnit::Microsecond, _)
-            | DataType::Timestamp(TimeUnit::Nanosecond, _)
+            | DataType::Time64(TimeUnit::Microsecond | TimeUnit::Nanosecond)
+            | DataType::Timestamp(TimeUnit::Microsecond | TimeUnit::Nanosecond, _)
     )
 }
 

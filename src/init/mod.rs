@@ -514,7 +514,7 @@ pub(crate) fn init(
         yaml_destination.cdc_name_stem = seeded!(
             "init-cdc-stream-names-shared",
             output.and(None),
-            output.and_then(yaml_scaffold::output_stem)
+            output.and_then(yaml_scaffold::cdc_names::output_stem)
         );
     }
     let (scaffold, snapshots) = match format {
@@ -601,7 +601,10 @@ pub(crate) fn init(
 }
 
 /// Refuse a scaffold that left out every table it found, naming each table with its reason.
-fn refuse_nothing_exportable(d: &yaml_scaffold::ScaffoldDecisions, tables: usize) -> Result<()> {
+fn refuse_nothing_exportable(
+    d: &yaml_scaffold::decisions::ScaffoldDecisions,
+    tables: usize,
+) -> Result<()> {
     if tables == 0 || d.skipped.len() < tables {
         return Ok(());
     }
@@ -615,7 +618,7 @@ fn refuse_nothing_exportable(d: &yaml_scaffold::ScaffoldDecisions, tables: usize
 }
 
 /// The next-steps line for a scaffold that left its `load:` block out because the loader refuses it.
-fn no_load_note(d: &yaml_scaffold::ScaffoldDecisions) -> &'static str {
+fn no_load_note(d: &yaml_scaffold::decisions::ScaffoldDecisions) -> &'static str {
     if d.load_refused {
         "\nNo `load:` block: `rivet load` cannot take this source's CDC stream yet (the reason \
          is in the file). `rivet run` writes its Parquet; load those parts with your own tooling.\n"
@@ -629,9 +632,9 @@ fn next_steps_block(
     path: &str,
     provenance: &SourceProvenance,
     mode: Option<&str>,
-    d: &yaml_scaffold::ScaffoldDecisions,
+    d: &yaml_scaffold::decisions::ScaffoldDecisions,
 ) -> String {
-    let yaml_scaffold::ScaffoldDecisions {
+    let yaml_scaffold::decisions::ScaffoldDecisions {
         has_baseline,
         has_load,
         compacts: has_compact,
@@ -941,7 +944,7 @@ fn init_yaml(
 
 /// The stderr line naming every export init could not give a cursor, when there is one.
 fn cursor_notice(
-    d: &yaml_scaffold::ScaffoldDecisions,
+    d: &yaml_scaffold::decisions::ScaffoldDecisions,
     mode: Option<&str>,
     whole_schema: bool,
 ) -> Option<String> {
@@ -950,11 +953,11 @@ fn cursor_notice(
 }
 
 /// The stderr note for a scaffold that wrote the default `decimal(38,18)`, when it did.
-fn decimal_notice(d: &yaml_scaffold::ScaffoldDecisions) -> Option<String> {
+fn decimal_notice(d: &yaml_scaffold::decisions::ScaffoldDecisions) -> Option<String> {
     d.decimal_review.then(|| {
         format!(
             "rivet: note: YAML uses default decimal(38,18) for column(s) with NUMERIC without (p,s) in the DDL — search for `{}` under columns: and fix before production.",
-            yaml_scaffold::INIT_DECIMAL_REVIEW_MARKER
+            yaml_scaffold::decimals::INIT_DECIMAL_REVIEW_MARKER
         )
     })
 }
@@ -979,13 +982,13 @@ fn cursor_missing_message(names: &[String], mode: Option<&str>, whole_schema: bo
          the config will NOT load until you set one for each (search for `{}`){way_out}: {}",
         names.len(),
         mode.unwrap_or("this mode"),
-        yaml_scaffold::INIT_CURSOR_REVIEW_MARKER,
+        yaml_scaffold::export_block::INIT_CURSOR_REVIEW_MARKER,
         names.join(", "),
     )
 }
 
 /// One line per informational decision, naming every export it was made for.
-fn marked_exports_warning(d: &yaml_scaffold::ScaffoldDecisions) -> String {
+fn marked_exports_warning(d: &yaml_scaffold::decisions::ScaffoldDecisions) -> String {
     let mut out = String::new();
     if !d.skipped.is_empty() {
         out.push_str(&format!(
@@ -1023,8 +1026,8 @@ fn snapshot_of(
     mode_override: Option<&str>,
     engine: crate::config::SourceType,
 ) -> crate::state::StrategySnapshot {
-    let keyset_form = yaml_scaffold::table_form_ok(info, engine);
-    let d = yaml_scaffold::decided_strategy(info, mode_override, keyset_form);
+    let keyset_form = yaml_scaffold::recipe::table_form_ok(info, engine);
+    let d = yaml_scaffold::strategy::decided_strategy(info, mode_override, keyset_form);
     crate::state::StrategySnapshot {
         export_name: info.table.clone(),
         source_schema: (!info.schema.is_empty()).then(|| info.schema.clone()),
@@ -1521,7 +1524,7 @@ mod tests {
         let all = init_discovery_json(engine, None, url, scope(None));
         assert!(all.is_err(), "{all:?}");
     }
-    use crate::init::yaml_scaffold::ScaffoldDecisions;
+    use crate::init::yaml_scaffold::decisions::ScaffoldDecisions;
 
     /// Recording primary keys must not re-load and re-VALIDATE the config.
     #[test]
@@ -2474,7 +2477,7 @@ mod tests {
             ),
         ];
         for (label, info) in cases {
-            let d = yaml_scaffold::decided_strategy(&info, None, true);
+            let d = yaml_scaffold::strategy::decided_strategy(&info, None, true);
             let yaml = yaml_scaffold::generate_config(
                 &info,
                 "postgresql://localhost/db",
@@ -2534,7 +2537,7 @@ mod tests {
                 2_000_000,
                 vec![col("id", "bigint", true), col("name", "text", false)],
             );
-            if !yaml_scaffold::table_form_ok(&info, *kind) {
+            if !yaml_scaffold::recipe::table_form_ok(&info, *kind) {
                 info.table = info.table.to_uppercase();
                 info.columns
                     .iter_mut()
@@ -2762,7 +2765,7 @@ mod tests {
             scaffolded(&info, Some("chunked")).decisions.no_chunk_key,
             vec!["orders".to_string()]
         );
-        let d = yaml_scaffold::decided_strategy(&info, Some("chunked"), true);
+        let d = yaml_scaffold::strategy::decided_strategy(&info, Some("chunked"), true);
         assert_eq!(
             (d.mode.as_str(), d.kind),
             ("full", "full"),
@@ -3136,7 +3139,7 @@ mod tests {
     fn yaml_quoting_is_noop_for_safe_values() {
         for v in ["bucket-1", "my_table", "exports/orders/", "us-east-1"] {
             assert_eq!(
-                yaml_scaffold::yaml_quote_if_needed(v),
+                yaml_scaffold::yaml_text::yaml_quote_if_needed(v),
                 v,
                 "unexpected quoting for {v:?}"
             );
@@ -3145,30 +3148,51 @@ mod tests {
 
     #[test]
     fn yaml_quoting_handles_risky_values() {
-        assert_eq!(yaml_scaffold::yaml_quote_if_needed("true"), "\"true\"");
-        assert_eq!(yaml_scaffold::yaml_quote_if_needed("NO"), "\"NO\"");
-        assert_eq!(yaml_scaffold::yaml_quote_if_needed("null"), "\"null\"");
-        assert_eq!(yaml_scaffold::yaml_quote_if_needed("123"), "\"123\"");
-        assert_eq!(yaml_scaffold::yaml_quote_if_needed("1.5"), "\"1.5\"");
         assert_eq!(
-            yaml_scaffold::yaml_quote_if_needed("-leading-dash"),
+            yaml_scaffold::yaml_text::yaml_quote_if_needed("true"),
+            "\"true\""
+        );
+        assert_eq!(
+            yaml_scaffold::yaml_text::yaml_quote_if_needed("NO"),
+            "\"NO\""
+        );
+        assert_eq!(
+            yaml_scaffold::yaml_text::yaml_quote_if_needed("null"),
+            "\"null\""
+        );
+        assert_eq!(
+            yaml_scaffold::yaml_text::yaml_quote_if_needed("123"),
+            "\"123\""
+        );
+        assert_eq!(
+            yaml_scaffold::yaml_text::yaml_quote_if_needed("1.5"),
+            "\"1.5\""
+        );
+        assert_eq!(
+            yaml_scaffold::yaml_text::yaml_quote_if_needed("-leading-dash"),
             "\"-leading-dash\""
         );
         assert_eq!(
-            yaml_scaffold::yaml_quote_if_needed("foo: bar"),
+            yaml_scaffold::yaml_text::yaml_quote_if_needed("foo: bar"),
             "\"foo: bar\""
         );
         assert_eq!(
-            yaml_scaffold::yaml_quote_if_needed("foo #bar"),
+            yaml_scaffold::yaml_text::yaml_quote_if_needed("foo #bar"),
             "\"foo #bar\""
         );
         assert_eq!(
-            yaml_scaffold::yaml_quote_if_needed(" leading"),
+            yaml_scaffold::yaml_text::yaml_quote_if_needed(" leading"),
             "\" leading\""
         );
-        assert_eq!(yaml_scaffold::yaml_quote_if_needed(""), "\"\"");
-        assert_eq!(yaml_scaffold::yaml_quote_if_needed("a\"b"), "\"a\\\"b\"");
-        assert_eq!(yaml_scaffold::yaml_quote_if_needed("c\\d"), "\"c\\\\d\"");
+        assert_eq!(yaml_scaffold::yaml_text::yaml_quote_if_needed(""), "\"\"");
+        assert_eq!(
+            yaml_scaffold::yaml_text::yaml_quote_if_needed("a\"b"),
+            "\"a\\\"b\""
+        );
+        assert_eq!(
+            yaml_scaffold::yaml_text::yaml_quote_if_needed("c\\d"),
+            "\"c\\\\d\""
+        );
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 /// HTTP timeout for one ClickHouse call (20 min); one part's INSERT is seconds on a LAN.
-const HTTP_TIMEOUT: Duration = Duration::from_secs(1200);
+const HTTP_TIMEOUT: Duration = Duration::from_mins(20);
 
 /// Attempts per statement, the first included; retries back off 250 ms, 500 ms, 1 s, 2 s.
 const MAX_ATTEMPTS: u32 = 5;

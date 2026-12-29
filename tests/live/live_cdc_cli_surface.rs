@@ -304,7 +304,9 @@ fn a_second_dump_under_one_server_id_ends_the_first(d: &mut Driver) {
         dump.wait_for("the stream delivers the row", |dump| {
             dump.text().matches(&table).count() >= seen
         });
-        neighbour.into_iter().for_each(|id| beside(id));
+        if let Some(id) = neighbour {
+            beside(id);
+        }
     }
     beside(&id);
     dump.wait_for("the first dump ends", |dump| {

@@ -493,7 +493,7 @@ fn select_list(cols: &[(&str, OraKind)]) -> SelectList {
             cols.len()
         );
         flags.clear();
-        empty_flags.iter_mut().for_each(|f| *f = None);
+        empty_flags.fill(None);
     }
     exprs.extend(flags);
     SelectList {

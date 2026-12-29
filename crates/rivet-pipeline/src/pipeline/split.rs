@@ -355,7 +355,7 @@ fn reconstruct_units_from_manifests(
     let mut boundaries: Vec<Option<String>> =
         (0..=max_pos).map(|i| bmap.get(&i).cloned()).collect();
     let mut last: Option<String> = None;
-    for slot in boundaries.iter_mut() {
+    for slot in &mut boundaries {
         match slot.as_ref() {
             Some(v) => last = Some(v.clone()),
             None => slot.clone_from(&last),

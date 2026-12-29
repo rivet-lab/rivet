@@ -438,9 +438,8 @@ fn allow_anonymous_beside_any_credential_field_is_refused_by_code() {
     with_token.session_token_env = Some("RIVET_TEST_S3_NAMED_TOK".into());
     with_token.allow_anonymous = true;
     for cfg in [with_keys, with_profile, with_token] {
-        let err = match create_destination(&cfg) {
-            Err(e) => e,
-            Ok(_) => panic!("{cfg:?} was built"),
+        let Err(err) = create_destination(&cfg) else {
+            panic!("{cfg:?} was built");
         };
         assert_eq!(
             rivet_core::facade::error::error_code(&err),
@@ -460,9 +459,8 @@ fn a_session_token_without_its_keys_is_refused_by_code() {
     let mock = Mock::start();
     let mut cfg = s3(&mock.endpoint, None);
     cfg.session_token_env = Some("RIVET_TEST_S3_NAMED_TOK".into());
-    let err = match create_destination(&cfg) {
-        Err(e) => e,
-        Ok(_) => panic!("built"),
+    let Err(err) = create_destination(&cfg) else {
+        panic!("built");
     };
     assert_eq!(
         rivet_core::facade::error::error_code(&err),
