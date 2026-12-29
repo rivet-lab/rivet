@@ -5,5 +5,4 @@
   collection of the database stopped every run. All keys of extended JSON were concerned (`$oid`, `$date`,
   `$binary`, `$uuid` and the others), in batch and CDC. **Now** every document is delivered as it is stored.
   Real numbers, dates and ids are delivered as before. **What to do:** nothing, unless a collection holds such
-  sub-documents (MongoDB stores them from 5.0 on): export it again, and expect the sub-document where a plain
-  value stood.
+  sub-documents: export it again, and expect the sub-document where a plain value stood.
