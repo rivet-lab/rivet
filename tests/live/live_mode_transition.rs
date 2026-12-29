@@ -1316,7 +1316,7 @@ pub(crate) fn delivered_ids(engine: SqlEngine, out: &Path) -> Vec<i64> {
         let ids = ids.as_any().downcast_ref::<Int64Array>().unwrap();
         v.extend((0..ids.len()).map(|i| ids.value(i)));
     }
-    v.sort();
+    v.sort_unstable();
     v
 }
 
@@ -1644,7 +1644,7 @@ fn delivered_spent(engine: SqlEngine, out: &Path) -> Vec<(i64, i64)> {
         };
         rows.extend(ints("id").into_iter().zip(ints("time_spent")));
     }
-    rows.sort();
+    rows.sort_unstable();
     rows
 }
 

@@ -6043,7 +6043,7 @@ mod tests {
         assert_eq!(result.is_err(), stop, "{result:?}");
         let lsn = |p: &Position| p.0.get("lsn").and_then(|v| v.as_str()).unwrap().to_string();
         let mut delivered: Vec<i64> = part_rows(dir.path()).into_iter().map(|r| r.1).collect();
-        delivered.sort();
+        delivered.sort_unstable();
         (
             source,
             delivered,

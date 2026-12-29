@@ -1384,7 +1384,7 @@ fn sorted_ids(
             col.values().to_vec()
         })
         .collect();
-    ids.sort();
+    ids.sort_unstable();
     ids
 }
 

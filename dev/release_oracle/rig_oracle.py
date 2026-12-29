@@ -766,11 +766,13 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
         cols = ", ".join(col_renders.get(c, "{c}").replace("{c}", f"[{c}]") + f" AS [{c}]" for c in native)
         return f"mssql_scan('ms', {_lit(f'SELECT {cols} FROM [{sch}].[{leaf}]')})", key, native
     if engine == "mongo":
-        from .value_diff import mongo_mixed_id_source
+        from .value_diff import mongo_mixed_id_source, mongo_plain_id_source
 
         if not spec["database"]:
             raise Unreachable(f"the mongodb URL names no database, so the collection `{leaf}` cannot be read")
         mixed = mongo_mixed_id_source(ora, spec["url"], spec["database"], leaf)
+        if no_scanner(spec):
+            return mixed or mongo_plain_id_source(ora, spec["url"], spec["database"], leaf), ["_id"], native
         # The scanner infers a schema (flattening nested keys); only `_id` is shared with the document blob.
         return mixed or f'(SELECT "_id" FROM mg.{spec["database"]}.{_qi(leaf)})', ["_id"], native
     raise ValueError(f"no source reader for engine {engine!r}")
@@ -802,6 +804,11 @@ def absent(e: Exception) -> bool:
     return any(k in str(e).lower() for k in ABSENT)
 
 
+def no_scanner(spec: dict) -> bool:
+    """Whether the source is read by its own client: DuckDB's BigQuery extension resolves no host in a process where its MongoDB scanner has read."""
+    return spec["engine"] == "mongo" and (spec.get("load") or {}).get("target") == "bigquery"
+
+
 def _attach(spec: dict) -> dict:
     """The `duck.Oracle` keywords that attach the spec's source."""
     from urllib.parse import urlparse
@@ -810,6 +817,8 @@ def _attach(spec: dict) -> dict:
 
     engine, url = spec["engine"], spec["url"]
     if engine == "oracle":
+        return {}
+    if no_scanner(spec):
         return {}
     if engine == "mongo":
         u = urlparse(url)
@@ -2589,6 +2598,7 @@ def _self_test() -> None:
     _ndjson_self_test()
     _stdout_self_test()
     _mongo_mixed_id_self_test()
+    _mongo_no_scanner_self_test()
     _range_window_self_test()
     _window_clause_self_test()
     _standing_delivery_self_test()
@@ -2970,6 +2980,13 @@ def _zone_less_self_test() -> None:
             pass
         else:
             raise AssertionError("a binary that names no version must be an error, not a verdict")
+
+
+def _mongo_no_scanner_self_test() -> None:
+    """A BigQuery load from MongoDB attaches no scanner; every other target does."""
+    spec = lambda target: {"engine": "mongo", "url": "mongodb://h:1/d", "load": {"target": target}}  # noqa: E731
+    assert _attach(spec("bigquery")) == {} and _attach(spec("clickhouse")) == {"mongo": "mongodb://h:1/"}
+    assert _attach({"engine": "mongo", "url": "mongodb://h:1/d"}) == {"mongo": "mongodb://h:1/"}, "a run without a load keeps the scanner"
 
 
 def _mongo_mixed_id_self_test() -> None:

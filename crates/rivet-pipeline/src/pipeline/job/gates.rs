@@ -187,16 +187,16 @@ fn reconcile_source_count(
                 summary.total_rows
             };
             summary.reconciled = Some(exported_total == count);
-            if exported_total != count {
-                log::warn!(target: "rivet_pipeline::pipeline::job",
-                    "reconcile MISMATCH for '{}': committed {} rows, source has {}",
+            if exported_total == count {
+                log::info!(target: "rivet_pipeline::pipeline::job",
+                    "reconcile MATCH for '{}': {}/{}",
                     plan.export_name,
                     exported_total,
                     count
                 );
             } else {
-                log::info!(target: "rivet_pipeline::pipeline::job",
-                    "reconcile MATCH for '{}': {}/{}",
+                log::warn!(target: "rivet_pipeline::pipeline::job",
+                    "reconcile MISMATCH for '{}': committed {} rows, source has {}",
                     plan.export_name,
                     exported_total,
                     count

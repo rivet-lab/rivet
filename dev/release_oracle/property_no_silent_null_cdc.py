@@ -15,9 +15,11 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
+from ..pytools import stand_lock
 from . import cdc, core
 from . import property_no_silent_null as nsn
 from .core import Ledger, SkipCause
@@ -172,10 +174,20 @@ class TextReplError(RuntimeError):
 
 @contextlib.contextmanager
 def text_repl_unlimited(engine: str, url: str) -> Iterator[None]:
-    """SQL Server: lift `max text repl size` for the whole grid, then put the stand's own value back."""
+    """SQL Server: lift `max text repl size` for the whole grid under the server's exclusive stand lock, then put the stand's own value back."""
     if engine != "mssql":
         yield
         return
+    container = cdc._container_for(url)
+    if container is None:
+        raise TextReplError(f"mssql `{TEXT_REPL}` could not be read: no container of this machine publishes the server")
+    with stand_lock.hold(container, alone=True), _text_repl_lifted(engine, url):
+        yield
+
+
+@contextlib.contextmanager
+def _text_repl_lifted(engine: str, url: str) -> Iterator[None]:
+    """`max text repl size` at -1 for the block, then the value it had."""
     p = sql(engine, url, f"SET NOCOUNT ON; SELECT CONVERT(varchar(20), value_in_use) FROM sys.configurations WHERE name = '{TEXT_REPL}'")
     prev = next((x.strip() for x in p.out.splitlines() if re.fullmatch(r"-?\d+", x.strip())), None)
     if prev is None:
@@ -280,10 +292,17 @@ def declared_stop(engine: str, leg: str, tag: str) -> tuple[str, str] | None:
 
 @contextlib.contextmanager
 def row_image_global(engine: str, url: str, image: str) -> Iterator[None]:
-    """MySQL: hold the server's global `binlog_row_image` at `image` for one round, then put the stand's own value back."""
+    """MySQL: hold the server's global `binlog_row_image` at `image` for one round under the server's exclusive stand lock, then put the stand's own value back."""
     if engine != "mysql" or not image:
         yield
         return
+    with stand_lock.hold(cdc._container_for(url), alone=True), _row_image_set(engine, url, image):
+        yield
+
+
+@contextlib.contextmanager
+def _row_image_set(engine: str, url: str, image: str) -> Iterator[None]:
+    """`binlog_row_image` at `image` for the block, then the value it had."""
     p = sql(engine, url, "SELECT @@global.binlog_row_image;")
     prev = next((x.strip() for x in p.out.splitlines() if re.fullmatch(r"[A-Z]+", x.strip())), None)
     if prev is None:
@@ -703,6 +722,7 @@ def mongo_self_test() -> bool:
     return True
 
 
+@mock.patch.object(cdc, "_container_for", lambda _url: "self-test")
 def self_test() -> None:
     """Grade the grader: the axes come from the product and every leg's expectation names the rows the DML wrote."""
     assert set(CDC_STAND) == set(nsn.axes()["engines"]), f"CDC_STAND {sorted(CDC_STAND)} must name every SourceType variant"

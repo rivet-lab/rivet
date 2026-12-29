@@ -140,11 +140,18 @@ def _json_of(kind: str, text: str):
 
 def read_bigquery(project: str, dataset: str, table: str, col: str, key: str = "id") -> tuple[str, dict[int, object]]:
     """The column type BigQuery holds for `col` and its value by `key`, read as JSON text by the REST API (never rivet's own client)."""
-    kinds = gcp.bq_rows(project, f"SELECT column_name, data_type FROM `{project}.{dataset}`.INFORMATION_SCHEMA.COLUMNS WHERE table_name = '{table}'")
-    kind = next((r["data_type"] for r in kinds if r["column_name"].lower() == col.lower()), "")
-    base = kind.split("<")[0].split("(")[0]
-    rows = gcp.bq_rows(project, f"SELECT `{key}` AS id, `{col}` IS NULL AS n, {_bq_cell(kind, col)} AS v FROM `{project}.{dataset}.{table}`")
-    return kind, {int(r["id"]): None if r["n"] == "true" else _bq_value(kind, base, r["v"]) for r in rows}
+    return read_bigquery_columns(project, dataset, table, [col], key)[col]
+
+
+def read_bigquery_columns(project: str, dataset: str, table: str, cols: list[str], key: str = "id") -> dict[str, tuple[str, dict[int, object]]]:
+    """`read_bigquery` of several columns of one table in one query; a column the table does not hold has no type."""
+    held = {r["column_name"].lower(): r["data_type"] for r in
+            gcp.bq_rows(project, f"SELECT column_name, data_type FROM `{project}.{dataset}`.INFORMATION_SCHEMA.COLUMNS WHERE table_name = '{table}'")}
+    kinds = {c: held.get(c.lower(), "") for c in cols}
+    items = [f"`{c}` IS NULL AS n{i}, {_bq_cell(kinds[c], c)} AS v{i}" for i, c in enumerate(cols) if kinds[c]]
+    rows = gcp.bq_rows(project, f"SELECT {', '.join([f'`{key}` AS id', *items])} FROM `{project}.{dataset}.{table}`") if items else []
+    return {c: (k, {int(r["id"]): None if r[f"n{i}"] == "true" else _bq_value(k, k.split("<")[0].split("(")[0], r[f"v{i}"]) for r in rows} if k else {})
+            for i, (c, k) in enumerate(kinds.items())}
 
 
 def _bq_cell(kind: str, col: str) -> str:
@@ -845,6 +852,10 @@ def self_test() -> None:
         return (200, {"jobComplete": True, "jobReference": {"jobId": "j"}, "schema": {"fields": [{"name": "v"}]}, "rows": [row("a")], "pageToken": "t"}) if method == "POST" else (200, {"rows": [row("b")]})
     with mock.patch.object(gcp, "_bq", paged):
         assert gcp.bq_rows("p", "SELECT 1") == [{"v": "a"}, {"v": "b"}], "a query result page past the first is read"
+    answers = {"I": [{"column_name": "A", "data_type": "INT64"}, {"column_name": "b", "data_type": "STRING"}],
+               "S": [{"id": "1", "n0": "false", "v0": "7", "n1": "true", "v1": "null"}]}
+    with mock.patch.object(gcp, "bq_rows", lambda p, q: answers["I" if "INFORMATION_SCHEMA" in q else "S"]):
+        assert read_bigquery_columns("p", "d", "t", ["a", "b", "gone"]) == {"a": ("INT64", {1: 7}), "b": ("STRING", {1: None}), "gone": ("", {})}
     assert _json_of("FLOAT64", '"Infinity"') == float("inf") and _json_of("STRING", '"x"') == "x" and _json_of("JSON", "null") == "null"
     assert _sf_value("BINARY", "0102") == b"\x01\x02" and _sf_value("BOOLEAN", "true") is True and _sf_value("NUMBER", "12.50") == Decimal("12.50")
     assert sf_text("DATE", "c") == 'TO_VARCHAR("c", \'UUUU-MM-DD\')', "a DATE is read with the signed year, never the session format"

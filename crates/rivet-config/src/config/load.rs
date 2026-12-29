@@ -376,7 +376,7 @@ impl LoadSection {
             eff.allow_source_drift = d;
         }
         if let Some(p) = &o.partition {
-            eff.partition = p.clone();
+            eff.partition.clone_from(p);
         }
         if let Some(l) = o.layout {
             eff.layout = Some(l);

@@ -12857,3 +12857,20 @@ seeds:
         na: "the driver is synchronous: the columns are told with no runtime of rivet's own waiting (crates/rivet-source-oracle)"
       mongo:
         na: "a collection's two columns are told before its runtime waits (crates/rivet-source-mongo)"
+
+  - name: oracle-lob-rows-fetched-sixteen-at-a-time
+    class: "the first small portion of a read stays its size to the end, so a table with a JSON or LOB column asks the server once per sixteen rows and a remote source reaches the statement limit"
+    history: "2026-12-29 - 1,000,000 rows with a JSON column took 62,545 requests; at 20 ms each the read hit the 300 s limit, no cell counted fetches"
+    scope: source
+    switch: oracle-lob-rows-fetched-sixteen-at-a-time
+    engines:
+      oracle:
+        cells: [rows_with_a_json_or_lob_column_are_fetched_by_the_batch_size]
+      postgres:
+        na: "the portion of a read is the FETCH count of the batch controller, with no size of its own for wide types (crates/rivet-source-postgres)"
+      mysql:
+        na: "the server sends the rows of a query in one answer, there is no portion to ask for (crates/rivet-source-mysql)"
+      mssql:
+        na: "the server sends the rows of a query in one answer, there is no portion to ask for (crates/rivet-source-mssql)"
+      mongo:
+        na: "a getMore is sized by the driver from the batch size, with no size of its own for wide documents (crates/rivet-source-mongo)"

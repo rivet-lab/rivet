@@ -1348,8 +1348,8 @@ pub fn execute_load<R>(
         Ok(Some(i))
             if nothing_to_load(holds_whole_table_pass(job.plan, &i.runs), i.uris.is_empty()) =>
         {
-            ctx.active_at_fetch = i.active_at_fetch.clone();
-            ctx.marker_active = i.marker_active.clone();
+            ctx.active_at_fetch.clone_from(&i.active_at_fetch);
+            ctx.marker_active.clone_from(&i.marker_active);
             if let Err(e) = carry_renames(&job, &ctx, &i) {
                 ctx.record(&[], 0, closing_status(&e, &[]));
                 return Err(e);
@@ -1359,9 +1359,9 @@ pub fn execute_load<R>(
             return Ok(None);
         }
         Ok(Some(i)) => {
-            ctx.source_ident = i.source_ident.clone();
-            ctx.active_at_fetch = i.active_at_fetch.clone();
-            ctx.marker_active = i.marker_active.clone();
+            ctx.source_ident.clone_from(&i.source_ident);
+            ctx.active_at_fetch.clone_from(&i.active_at_fetch);
+            ctx.marker_active.clone_from(&i.marker_active);
             i
         }
         Ok(None) => {
