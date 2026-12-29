@@ -2,7 +2,7 @@
 
 use std::io::{Read, Write};
 
-/// What the server answers to every prepared statement.
+/// What the server answers to every prepared statement; the rows also answer a simple query that selects.
 pub enum Answer {
     /// This many text columns and these rows of them; `None` is NULL.
     Rows(usize, Vec<Vec<Option<&'static str>>>),
@@ -241,10 +241,15 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
                 (b'Q', _) => {
                     let sql = String::from_utf8_lossy(body.strip_suffix(b"\0").unwrap_or(&body))
                         .to_string();
-                    let mut reply = if sql.contains("fail") {
-                        error("XX000")
-                    } else {
-                        message(b'C', b"SET\0")
+                    let mut reply = match &answer {
+                        _ if sql.contains("fail") => error("XX000"),
+                        Some(Answer::Rows(columns, rows)) if sql.contains("SELECT") => {
+                            let mut told = text_columns(*columns);
+                            told.extend(rows.iter().flat_map(|r| data_row(r)));
+                            told.extend(message(b'C', b"SELECT\0"));
+                            told
+                        }
+                        _ => message(b'C', b"SET\0"),
                     };
                     seen.push(sql);
                     reply.extend(ready);

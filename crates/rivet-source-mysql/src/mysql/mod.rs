@@ -152,9 +152,20 @@ impl MysqlSource {
     pub fn proxy_kind(&self) -> MysqlProxyKind {
         self.proxy_kind
     }
-    /// A connection of the pool.
+    /// The connection that answered a moment ago, else one of the pool, which has to answer first.
     fn conn(&self) -> Result<mysql::PooledConn> {
-        dial::pooled(&self.pool, &self.at)
+        match self.session.take_answered() {
+            Some(conn) => Ok(conn),
+            None => dial::pooled(&self.pool, &self.at),
+        }
+    }
+
+    /// Ask `question` on [`Self::conn`]; only a connection that answered is taken again without a ping.
+    fn ask<T>(&self, question: impl FnOnce(&mut mysql::PooledConn) -> Result<T>) -> Result<T> {
+        let mut conn = self.conn()?;
+        let told = question(&mut conn)?;
+        self.session.keep_answered(conn);
+        Ok(told)
     }
 
     /// Run `read`, given the statement limit in seconds, on a connection under the lock limit, or as the pool hands it out when there are none.
@@ -163,26 +174,28 @@ impl MysqlSource {
         read: impl FnOnce(&mut mysql::PooledConn, u64) -> Result<T>,
     ) -> Result<T> {
         let limits = self.session.limits();
-        let mut conn = self.conn()?;
-        if limits == crate::tuning::StatementLimits::default() {
-            return read(&mut conn, 0);
-        }
-        let lock = self.session.limits_within(0);
-        let mut guard = MysqlSessionGuard::apply(&mut conn, &self.session, lock)?;
-        read(guard.conn(), limits.statement_timeout_s)
-            .map_err(|e| timed_out(e, limits.statement_timeout_s))
+        self.ask(|conn| {
+            if limits == crate::tuning::StatementLimits::default() {
+                return read(conn, 0);
+            }
+            let lock = self.session.limits_within(0);
+            let mut guard = MysqlSessionGuard::apply(conn, &self.session, lock)?;
+            read(guard.conn(), limits.statement_timeout_s)
+                .map_err(|e| timed_out(e, limits.statement_timeout_s))
+        })
     }
 
     /// The first cell of `sql`'s first row under `max_execution_time` of `statement_timeout_s` seconds (0 = the server's).
     fn scalar_within(&mut self, sql: &str, statement_timeout_s: u64) -> Result<Option<String>> {
-        let mut conn = self.conn()?;
         let limits = self.session.limits_within(statement_timeout_s);
-        let mut guard = MysqlSessionGuard::apply(&mut conn, &self.session, limits)?;
-        let row: Option<mysql::Row> = guard.conn().query_first(sql).map_err(|e| {
-            timed_out(
-                anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e),
-                statement_timeout_s,
-            )
+        let row: Option<mysql::Row> = self.ask(|conn| {
+            let mut guard = MysqlSessionGuard::apply(conn, &self.session, limits)?;
+            guard.conn().query_first(sql).map_err(|e| {
+                timed_out(
+                    anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e),
+                    statement_timeout_s,
+                )
+            })
         })?;
         match row {
             Some(r) => {
@@ -600,8 +613,12 @@ struct SessionPlan {
     keeps_session: bool,
     defaults: std::sync::OnceLock<ServerDefaults>,
     given: std::sync::Mutex<std::collections::HashMap<u32, SessionLimits>>,
+    answered: std::sync::Mutex<Option<(mysql::PooledConn, std::time::Instant)>>,
     limits: std::sync::Mutex<crate::tuning::StatementLimits>,
 }
+
+/// How long a connection that answered may lie unused and be taken for a live one.
+const ASK_AFTER_IDLE: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl SessionPlan {
     /// The limits of the export this source plans; none until it is told.
@@ -627,6 +644,30 @@ impl SessionPlan {
             .unwrap_or_else(|e| e.into_inner())
             .get(&id)
             .copied()
+    }
+
+    /// The connection that answered within [`ASK_AFTER_IDLE`]; an older one goes back to the pool.
+    fn take_answered(&self) -> Option<mysql::PooledConn> {
+        let kept = self
+            .answered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        kept.filter(|(_, at)| at.elapsed() <= ASK_AFTER_IDLE)
+            .map(|(conn, _)| conn)
+    }
+
+    /// Keep `conn`, which answered now, for the next question; the one kept before goes back to the pool, and so does `conn` when the pool is a caller's own, who may wait for it.
+    fn keep_answered(&self, conn: mysql::PooledConn) {
+        if !self.keeps_session {
+            return;
+        }
+        let kept = Some((conn, std::time::Instant::now()));
+        let before = std::mem::replace(
+            &mut *self.answered.lock().unwrap_or_else(|e| e.into_inner()),
+            kept,
+        );
+        drop(before);
     }
 
     /// Record that connection `id` was given `limits`.
@@ -713,6 +754,21 @@ impl<'a> MysqlSessionGuard<'a> {
         plan: &SessionPlan,
         limits: crate::tuning::StatementLimits,
     ) -> Result<Self> {
+        let guard = Self::apply_for_catalog(conn, plan, limits)?;
+        let offset_s: i64 = guard.conn.query_first(SESSION_OFFSET).my()?.unwrap_or(0);
+        if offset_s != 0 {
+            let zone: Option<String> = guard.conn.query_first("SELECT @@session.time_zone").my()?;
+            refuse_a_session_off_utc(zone.as_deref().unwrap_or(""), offset_s)?;
+        }
+        Ok(guard)
+    }
+
+    /// Bring the session to what a catalog question needs, whose answer holds no time.
+    fn apply_for_catalog(
+        conn: &'a mut mysql::PooledConn,
+        plan: &SessionPlan,
+        limits: crate::tuning::StatementLimits,
+    ) -> Result<Self> {
         let defaults = plan.defaults(conn)?;
         let wanted = SessionLimits::of(limits, defaults.limits);
         let id = conn.connection_id();
@@ -721,11 +777,6 @@ impl<'a> MysqlSessionGuard<'a> {
             conn.query_drop(set).my()?;
         }
         plan.record(id, wanted);
-        let offset_s: i64 = conn.query_first(SESSION_OFFSET).my()?.unwrap_or(0);
-        if offset_s != 0 {
-            let zone: Option<String> = conn.query_first("SELECT @@session.time_zone").my()?;
-            refuse_a_session_off_utc(zone.as_deref().unwrap_or(""), offset_s)?;
-        }
         Ok(Self { conn })
     }
 
@@ -1058,10 +1109,11 @@ impl Catalog for MysqlSource {
              AND TABLE_NAME = '{}' ORDER BY ORDINAL_POSITION",
             name.replace('\'', "''")
         );
-        let mut conn = self.conn()?;
-        let mut guard =
-            MysqlSessionGuard::apply(&mut conn, &self.session, self.session.limits_within(0))?;
-        let cols: Vec<String> = guard.conn().query(sql).my()?;
+        let cols: Vec<String> = self.ask(|conn| {
+            let limits = self.session.limits_within(0);
+            let mut guard = MysqlSessionGuard::apply_for_catalog(conn, &self.session, limits)?;
+            guard.conn().query(sql).my()
+        })?;
         Ok(crate::source::split_key_list(Some(cols.join("\u{1f}"))))
     }
 
@@ -1205,26 +1257,23 @@ impl crate::Source for MysqlSource {
             built.sql
         );
 
-        let mut conn = self.conn()?;
-
         let limits = request.tuning.limits();
-        let mut guard = MysqlSessionGuard::apply(&mut conn, &self.session, limits)?;
-
         let sample_pool = if request.tuning.adaptive {
             Some(self.pool.clone())
         } else {
             None
         };
-        let result = mysql_run_export(
-            guard.conn(),
-            sample_pool,
-            &built.sql,
-            built.cursor_param.as_deref(),
-            request,
-            sink,
-        );
-
-        let total_rows = result?;
+        let total_rows = self.ask(|conn| {
+            let mut guard = MysqlSessionGuard::apply(conn, &self.session, limits)?;
+            mysql_run_export(
+                guard.conn(),
+                sample_pool,
+                &built.sql,
+                built.cursor_param.as_deref(),
+                request,
+                sink,
+            )
+        })?;
         if read_no_rows(total_rows) {
             sink.on_schema(Arc::new(Schema::empty()))?;
         }
@@ -1246,19 +1295,21 @@ impl crate::Source for MysqlSource {
 
     /// Governor FOREIGN-pressure proxy: `Innodb_log_waits` (redo-write pressure a read-only export cannot move).
     fn sample_governor_pressure(&mut self) -> Option<u64> {
+        drop(self.session.take_answered());
         mysql_sample_foreign_pressure(&self.pool)
     }
 
     /// Snapshot the broader source-harm counters from `SHOW GLOBAL STATUS`.
     fn harm_counters(&mut self) -> Option<Vec<(String, i64)>> {
-        let pool = &self.pool;
-        let mut conn = pool.get_conn().ok()?;
-        let rows: Vec<(String, i64)> = conn
-            .query(
-                "SHOW GLOBAL STATUS WHERE Variable_name IN \
+        let rows: Vec<(String, i64)> = self
+            .ask(|conn| {
+                conn.query(
+                    "SHOW GLOBAL STATUS WHERE Variable_name IN \
              ('Innodb_rows_read', 'Innodb_buffer_pool_reads', 'Created_tmp_disk_tables', \
               'Handler_read_rnd_next', 'Innodb_row_lock_waits', 'Innodb_row_lock_time')",
-            )
+                )
+                .my()
+            })
             .ok()?;
         if rows.is_empty() {
             return None;
@@ -1271,16 +1322,16 @@ impl crate::Source for MysqlSource {
     }
 
     fn server_context(&mut self) -> Option<String> {
-        let rows: Vec<(String, String)> = (|| -> Result<Vec<(String, String)>> {
-            let mut conn = self.conn()?;
-            let mut guard =
-                MysqlSessionGuard::apply(&mut conn, &self.session, self.session.limits_within(0))?;
-            guard.conn().query(
+        let rows: Vec<(String, String)> = self
+            .ask(|conn| {
+                let limits = self.session.limits_within(0);
+                let mut guard = MysqlSessionGuard::apply_for_catalog(conn, &self.session, limits)?;
+                guard.conn().query(
                 "SHOW GLOBAL VARIABLES WHERE Variable_name IN ('version', 'max_execution_time', \
                  'sql_mode', 'time_zone', 'wait_timeout', 'max_connections')",
             ).my()
-        })()
-        .unwrap_or_default();
+            })
+            .unwrap_or_default();
         let var = |name: &str| {
             rows.iter()
                 .find(|(n, _)| n.eq_ignore_ascii_case(name))
@@ -1328,6 +1379,61 @@ mod tests {
             };
             assert_eq!(plan.limits_within(statement_timeout_s), own);
         }
+    }
+
+    /// A connection that answered a moment ago is taken as it is; one that lay idle or failed its last question has to answer, and a dead one is replaced.
+    #[test]
+    fn a_connection_has_to_answer_unless_it_did_a_moment_ago() {
+        use crate::mysql::errors::My as _;
+        use mysql::prelude::Queryable as _;
+        let (url, greeted) = crate::mysql::fake_server::deaf_to_pings();
+        let source = crate::mysql::MysqlSource::connect(&url).expect("connect");
+        let ask = || source.ask(|conn| conn.query_drop("DO 1").my());
+        let dialled = || greeted.load(std::sync::atomic::Ordering::SeqCst);
+        ask().expect("the first question");
+        let first = dialled();
+        ask().expect("a question right after it");
+        assert_eq!(dialled(), first, "it answered a moment ago");
+        let long_ago = std::time::Instant::now()
+            .checked_sub(2 * crate::mysql::ASK_AFTER_IDLE)
+            .expect("a machine up for two seconds");
+        source
+            .session
+            .answered
+            .lock()
+            .unwrap()
+            .as_mut()
+            .expect("the connection is kept")
+            .1 = long_ago;
+        ask().expect("a question after a pause");
+        assert_eq!(dialled(), first + 1, "it lay idle");
+        let failed: crate::error::Result<()> =
+            source.ask(|_| crate::rivet_bail!(crate::error::codes::SOURCE_QUERY_FAILED, "no"));
+        assert!(failed.is_err());
+        ask().expect("a question after a failed one");
+        assert_eq!(dialled(), first + 2, "its last question failed");
+    }
+
+    /// A source over a caller's pool gives the connection back after every question, so a pool of one connection serves both.
+    #[test]
+    fn a_callers_pool_has_its_connection_back_after_each_question() {
+        use crate::mysql::errors::My as _;
+        use mysql::prelude::Queryable as _;
+        let (url, _greeted) = crate::mysql::fake_server::deaf_to_pings();
+        let one = mysql::PoolOpts::default()
+            .with_constraints(mysql::PoolConstraints::new_const::<1, 1>())
+            .with_reset_connection(false);
+        let opts = crate::mysql::session_opts(mysql::OptsBuilder::from_opts(
+            mysql::Opts::from_url(&url).expect("a URL"),
+        ));
+        let pool = mysql::Pool::new(opts.pool_opts(one)).expect("a pool");
+        let source = crate::mysql::MysqlSource::from_pool(pool.clone());
+        source
+            .ask(|conn| conn.query_drop("DO 1").my())
+            .expect("a question");
+        assert!(source.session.answered.lock().unwrap().is_none());
+        pool.try_get_conn(std::time::Duration::from_secs(5))
+            .expect("the pool has its connection");
     }
 
     #[test]

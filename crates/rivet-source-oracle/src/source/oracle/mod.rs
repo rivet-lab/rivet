@@ -147,16 +147,18 @@ fn known_failure_hint(msg: &str) -> Option<&'static str> {
 }
 
 /// Session state pinned on every connection.
-const SESSION_PIN: &[&str] = &[
-    "ALTER SESSION SET TIME_ZONE = '+00:00'",
-    "ALTER SESSION SET NLS_CALENDAR = 'GREGORIAN'",
-    "ALTER SESSION SET NLS_NUMERIC_CHARACTERS = '.,'",
-    "ALTER SESSION SET NLS_SORT = BINARY",
-    "ALTER SESSION SET NLS_COMP = BINARY",
-    "ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD\"T\"HH24:MI:SS\".000000\"'",
-    "ALTER SESSION SET NLS_TIMESTAMP_FORMAT = 'YYYY-MM-DD\"T\"HH24:MI:SS.FF'",
-    "ALTER SESSION SET NLS_TIMESTAMP_TZ_FORMAT = 'YYYY-MM-DD\"T\"HH24:MI:SS.FF TZH:TZM'",
-];
+const SESSION_PIN: &str = "ALTER SESSION SET \
+    TIME_ZONE = '+00:00' \
+    NLS_CALENDAR = 'GREGORIAN' \
+    NLS_NUMERIC_CHARACTERS = '.,' \
+    NLS_SORT = BINARY \
+    NLS_COMP = BINARY \
+    NLS_DATE_FORMAT = 'YYYY-MM-DD\"T\"HH24:MI:SS\".000000\"' \
+    NLS_TIMESTAMP_FORMAT = 'YYYY-MM-DD\"T\"HH24:MI:SS.FF' \
+    NLS_TIMESTAMP_TZ_FORMAT = 'YYYY-MM-DD\"T\"HH24:MI:SS.FF TZH:TZM'";
+
+/// More rows than a counters question answers, so they come with the first exchange.
+const COUNTER_ROWS: u32 = 20;
 
 /// The run-window harm counters: lock waits (count + ms), disk sorts (the temp spill `job::spill_total` folds via its `temp_files` key), and read volume.
 const HARM_COUNTERS_SQL: &str = "\
@@ -282,9 +284,7 @@ pub(crate) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> 
         move || oracledb::connect(config),
     )?
     .map_err(|e| dial_failed(url, &e))?;
-    for sql in SESSION_PIN {
-        conn.execute(sql, &[]).ora()?;
-    }
+    conn.execute(SESSION_PIN, &[]).ora()?;
     let signed_year: &[&str] = seeded!(
         "oracle-session-signed-year-pin",
         cdc::cell::SIGNED_YEAR_PIN,
@@ -340,6 +340,20 @@ fn probe_rows(has_lob: bool, target: usize) -> usize {
         target
     }
 }
+
+/// The rows one exchange brings: a batch of them while the widest rows of the description fit [`FETCH_BYTES`], never fewer than the first batch asks for.
+fn fetch_rows(widest_row: Option<u64>, probe_rows: usize, batch_size: usize) -> u32 {
+    let rows = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let least = rows(probe_rows).max(1);
+    let Some(widest_row) = widest_row else {
+        return least;
+    };
+    let fitting = u32::try_from(FETCH_BYTES / widest_row.max(1)).unwrap_or(u32::MAX);
+    fitting.clamp(least, rows(batch_size).max(least))
+}
+
+/// What one exchange of a read may hold of rows at their described width.
+const FETCH_BYTES: u64 = 8 * 1024 * 1024;
 
 /// A missing view or privilege (ORA-00942 / ORA-01031), as opposed to a failure that says nothing about grants.
 fn privilege_denied(err: &anyhow::Error) -> bool {
@@ -512,6 +526,8 @@ struct Projection {
     date_columns: Vec<String>,
     /// The columns declared finer than a microsecond by name.
     finer: Vec<String>,
+    /// The bytes the described columns can take in one row.
+    widest_row: u64,
     /// For a LOB column, the index of its trailing "zero-length" flag column.
     empty_flags: Vec<Option<usize>>,
     /// Some column is fetched as a LOB, so the row width is unknown until rows arrive.
@@ -519,6 +535,11 @@ struct Projection {
 }
 
 impl Projection {
+    /// The bytes one row can take; none when a LOB leaves that unknown.
+    fn told_width(&self) -> Option<u64> {
+        (!self.has_lob).then_some(self.widest_row)
+    }
+
     /// The columns whose fraction a file would cut.
     fn finer(&self) -> crate::source::Finer {
         crate::source::Finer {
@@ -589,7 +610,14 @@ impl OracleSource {
 
     /// Every row of a `(name, number)` query, as integer pairs; `None` when the probe fails.
     fn named_counters(&self, sql: &str) -> Option<Vec<(String, i64)>> {
-        let cursor = self.conn.query(sql, &[]).ok()?;
+        let stmt = self
+            .conn
+            .statement(sql)
+            .ok()?
+            .prefetch_rows(COUNTER_ROWS)
+            .build()
+            .ok()?;
+        let cursor = stmt.query(&[]).ok()?;
         let mut out = Vec::new();
         for row in cursor {
             let row = row.ok()?;
@@ -655,6 +683,7 @@ impl OracleSource {
             native,
             date_columns,
             finer: finer_timestamps(&metas),
+            widest_row: metas.iter().map(|m| u64::from(m.buffer_size())).sum(),
             empty_flags,
             has_lob: metas.iter().any(|m| OraKind::of(m).fetched_as_lob()),
         })
@@ -808,11 +837,11 @@ impl OracleSource {
             AdaptiveBatchController::new(request.tuning, request.tuning.batch_size.max(1));
         let stmt_timeout = (request.tuning.statement_timeout_s > 0)
             .then(|| std::time::Duration::from_secs(request.tuning.statement_timeout_s));
-        let max_value_bytes = request.tuning.max_value_bytes();
 
         let started = std::time::Instant::now();
         let probe_rows = probe_rows(projection.has_lob, ctl.target());
-        let fetch = u32::try_from(probe_rows).unwrap_or(u32::MAX);
+        let width = projection.told_width();
+        let fetch = fetch_rows(width, probe_rows, request.tuning.batch_size);
         let stmt = self
             .conn
             .statement(&built.sql)
@@ -859,7 +888,7 @@ impl OracleSource {
             let batch = arrow_convert::rows_to_batch(
                 held.rows(),
                 &schema,
-                max_value_bytes,
+                request.tuning.max_value_bytes(),
                 &empty_flags,
                 &row_index,
                 &native,
@@ -1954,6 +1983,18 @@ mod tests {
         let over = with_lob(MAX_SELECT_COLUMNS);
         assert_eq!(over.cols.len(), MAX_SELECT_COLUMNS);
         assert!(over.empty_flags.iter().all(Option::is_none));
+    }
+
+    /// An exchange brings a batch of narrow rows, as many wide ones as fit its bytes, and never fewer than the first batch asks for.
+    #[test]
+    fn an_exchange_brings_the_rows_that_fit_its_bytes() {
+        assert_eq!(fetch_rows(Some(100), 500, 10_000), 10_000);
+        assert_eq!(fetch_rows(Some(8 * 1024), 500, 10_000), 1_024);
+        assert_eq!(fetch_rows(Some(64 * 1024), 500, 10_000), 500);
+        assert_eq!(fetch_rows(Some(0), 500, 10_000), 10_000);
+        assert_eq!(fetch_rows(Some(100), 500, 100), 500);
+        assert_eq!(fetch_rows(None, 16, 10_000), 16);
+        assert_eq!(fetch_rows(None, 0, 10_000), 1);
     }
 
     #[test]
