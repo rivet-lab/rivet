@@ -289,6 +289,12 @@ impl Rig {
         )
     }
 
+    /// The documents change while a run reads them, and `collection` holds them as they were: each is owed as it was or as it is.
+    pub fn documents_were(mut self, collection: &str) -> Self {
+        self.documents_were = Some(collection.to_string());
+        self
+    }
+
     /// The key column the census counts DISTINCT on — set it and duplication
     /// stops hiding behind a matching total.
     pub fn census_key(mut self, col: &str) -> Self {
