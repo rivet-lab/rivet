@@ -607,6 +607,9 @@ impl KeySampler for MongoSource {
     ) -> Result<Vec<String>> {
         self.confirm_collection(relation)?;
         self.guard_id_type(relation)?;
+        if parts < 2 {
+            return Ok(Vec::new());
+        }
         let after = floor.map(decode_id_cursor).transpose()?;
         let last = ceil.map(decode_id_cursor).transpose()?;
         let window = id_filter("$gt", after.as_ref(), last.as_ref());
@@ -2164,6 +2167,7 @@ mod collection_identity_tests {
         let mut run = source(&fake);
         let bounds = run.key_bounds("t", 4, None, None).unwrap();
         assert_eq!(bounds, [key(2), key(4), key(6)]);
+        assert_eq!(run.key_bounds("t", 2, None, None).unwrap(), [key(4)]);
         let after = ["$sample", "$match", "$sort", "$project"].map(str::to_string);
         assert_eq!(sampled(&fake), (after.to_vec(), doc! {}));
         let bounds = run.key_bounds("t", 4, None, Some(&key(6))).unwrap();
