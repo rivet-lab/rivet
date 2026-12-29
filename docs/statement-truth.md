@@ -5,7 +5,7 @@ test author thought the server does. Each engine has a stand (servers that run t
 generator (sends them and records what changed) and a fixture (the recording, committed). An offline
 Rust test replays every recorded statement through the reader and compares the two verdicts.
 
-MySQL is the first engine: the binlog reader's QUERY-event verdict (`crates/rivet-source-mysql/src/mysql/cdc.rs`).
+MySQL is the first engine: the binlog reader's QUERY-event verdict (`crates/rivet-source-mysql/src/mysql/cdc/query_refusal.rs`).
 Another engine adds a `dev/pytools/statement_truth_<engine>.py` module, a fixture directory and an
 adapter next to its reader, and one row in the `ENGINES` table of `dev/pytools/statement_truth.py` (its `--self-test` fails on a row without a module or a fixture); `crates/rivet-source/src/source/statement_truth.rs` does not change.
 

@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::mysql::cdc;
-use crate::mysql::cdc::MYSQL_CDC_HINT;
+use crate::mysql::cdc::session::MYSQL_CDC_HINT;
 use crate::mysql::column_grants;
 use crate::mysql::init;
 use crate::mysql::preflight;
@@ -62,7 +62,7 @@ impl EngineInterface for MysqlEngine {
         declared: &HashMap<String, Vec<String>>,
         _capture_instance: Option<&str>,
     ) -> Result<ColumnGrants> {
-        cdc::MysqlChangeStream::resolve_grants(url, tls, tables, declared)
+        cdc::account_grants::resolve_grants(url, tls, tables, declared)
     }
 
     fn column_denied_by_server(&self, err: &anyhow::Error) -> Option<String> {
@@ -119,7 +119,7 @@ impl EngineInterface for MysqlEngine {
     }
 
     fn cdc_cell_rules(&self) -> &'static CellRules {
-        &cdc::CELL_RULES
+        &cdc::cells::CELL_RULES
     }
 
     fn open_change_stream(
@@ -221,7 +221,7 @@ impl EngineInterface for MysqlEngine {
         tls: Option<&TlsConfig>,
         tables: &[String],
     ) -> Result<HashMap<String, ReadableColumns>> {
-        cdc::MysqlChangeStream::readable_columns_at(url, tls, tables)
+        cdc::account_grants::readable_columns_at(url, tls, tables)
     }
 
     fn capture_instance_relation(
