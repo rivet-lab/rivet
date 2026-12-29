@@ -1331,10 +1331,11 @@ fn oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes() {
             ));
         }
         let ckpt = d.path().join("cdc.ckpt");
-        rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
+        let keyed = |t: &OracleTable, out: &Path| rig(t, &ckpt, out).census_key("ID");
+        keyed(&t, &d.path().join("anchor")).run_ok();
         put(&name, 1, 1);
         let out1 = d.path().join("out1");
-        let before = rig(&t, &ckpt, &out1).duckdb_oracle();
+        let before = keyed(&t, &out1).duckdb_oracle();
         run_and_assert_complete(&before, 1, what);
         let _guard = if ddl.is_empty() {
             drop(t);
@@ -1348,7 +1349,7 @@ fn oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes() {
         let t = OracleTable::adopt(name.clone());
         for run in ["run 2", "run 3"] {
             let out = d.path().join(run);
-            let r = rig(&t, &ckpt, &out).run_args(&[]);
+            let r = keyed(&t, &out).run_args(&[]);
             let err = String::from_utf8_lossy(&r.stderr);
             assert_eq!(r.status.code(), Some(5), "{what}, {run}: {err}");
             assert!(
