@@ -501,7 +501,7 @@ seeds:
       oracle:
         cells: [a_refusal_in_a_checkpointed_chunk_exits_by_code_and_so_does_its_resume_oracle]
       mongo:
-        na: the range-chunk checkpoint runners (chunk_column + chunk_checkpoint) read SQL ranges; MongoDB fans out through mongo_parallel, which drains through FanIn (worker-error-loses-its-class)
+        na: the range-chunk checkpoint runners (chunk_column + chunk_checkpoint) read SQL ranges; MongoDB fans out over `_id` ranges, which drain through FanIn (worker-error-loses-its-class)
       lib:
         cells:
           - "lib:a_coded_chunk_failure_decides_the_runs_exit_under_the_resume_remedy"
@@ -779,7 +779,7 @@ seeds:
           - a_refused_parallel_keyset_checkpoint_run_keeps_refusing_oracle
           - a_refused_keyset_incremental_run_keeps_refusing_oracle
       mongo:
-        na: "no gate can refuse a Mongo keyset export after its data: the reader's fixed (_id, document) schema never drifts, _id is never duplicated and document is never null, so only row-count rules can fail, and those count adopted rows and refuse again; mongo_parallel persists no anchor at all. By reading (blob_schema() in MongoSource::export, mongo_parallel.rs); no Mongo stand ran on 2026-10-07"
+        na: "no gate can refuse a Mongo keyset export after its data: the reader's fixed (_id, document) schema never drifts, _id is never duplicated and document is never null, so only row-count rules can fail, and those count adopted rows and refuse again. By reading (blob_schema() in MongoSource::export); no Mongo stand ran on 2026-10-07"
       lib:
         cells:
           - "lib:a_refused_run_releases_its_keyset_anchor_so_the_next_run_is_graded_again"
@@ -4442,6 +4442,22 @@ seeds:
         cells: [a_collection_created_again_before_the_workers_connect_is_refused_by_code_mongo]
       oracle:
         na: "a SQL table dropped and created again is read as the new table by its name: the engine records no incarnation the run pins, so the class is unguarded on SQL (reported as its own defect); the collection incarnation check is MongoDB's"
+  - name: mongo-client-per-session
+    class: "each session of a MongoDB run builds a driver client of its own, so every worker brings a pool and two monitoring connections and a parallel run opens several times the connections it reads on"
+    history: "2026-12-29 - `parallel: 4` over 12,000 documents opened 21 connections on main e8ca1c712 (serverStatus `totalCreated`), 6 with one client per process; this seed builds a client for each session"
+    scope: source
+    switch: mongo-client-per-session
+    engines:
+      postgres:
+        na: "a SQL engine opens a session per source and its parallel runs hand idle ones on; the client that pools connections is the MongoDB driver's"
+      mysql:
+        na: "a SQL engine opens a session per source and its parallel runs hand idle ones on; the client that pools connections is the MongoDB driver's"
+      mssql:
+        na: "a SQL engine opens a session per source and its parallel runs hand idle ones on; the client that pools connections is the MongoDB driver's"
+      mongo:
+        cells: [keyset_parallel_fanout_mongo]
+      oracle:
+        na: "a SQL engine opens a session per source and its parallel runs hand idle ones on; the client that pools connections is the MongoDB driver's"
   - name: mongo-listing-failure-fails-open
     class: "a failed listCollections of a MongoDB collection is read as no listing, so the identity check is skipped and the run reads a collection it could not confirm"
     history: "2026-11-05 - the check treated any listing error as the role not being allowed to list; only the Unauthorized code (13) lifts the check, any other failure stops the run; this seed lifts the check on every error"
@@ -9597,7 +9613,7 @@ seeds:
       oracle:
         cells: ["lib:every_dialect_samples_by_seeks_to_the_same_boundaries"]
       mongo:
-        na: "MongoDB parallel is the separate `_id`-range reader (mongo_parallel), not the SQL keyset range sampler"
+        na: "MongoDB samples its `_id` ranges with `$sample` (KeySampler), not with the SQL keyset range sampler"
 
   - name: keyset-sampler-unbounded
     class: "the parallel keyset range sampler's reads (the row COUNT, the OFFSET skip, the catalog estimate, the MIN/MAX and snap seeks, the density probes) run with no statement timeout, so `tuning.statement_timeout_s` does not reach them: one COUNT over a large table runs for minutes while the run's own statements are cancelled at the budget"
@@ -9614,7 +9630,7 @@ seeds:
       oracle:
         cells: ["lib:every_sampler_read_runs_under_the_statement_timeout", "lib:a_seek_that_times_out_degrades_to_the_cuts_found_so_far", "lib:a_percentile_read_that_times_out_fails_with_the_statement_timeout_code"]
       mongo:
-        na: "MongoDB parallel is the separate `_id`-range reader (mongo_parallel), not the SQL keyset range sampler"
+        na: "MongoDB samples its `_id` ranges with `$sample` (KeySampler), not with the SQL keyset range sampler"
 
   - name: store-error-detail-unmasked
     class: "a destination error carried into a validate failure's detail (manifest, `_SUCCESS` or listing read) is printed as the store returned it, so a credential the store put in the error's request URI (an Azure SAS token in `?<token>`) reaches the validate output file and stderr"
@@ -9711,7 +9727,7 @@ seeds:
       mssql:
         na: "a SQL Server uniqueidentifier orders by its last bytes, so it has no key-space axis and keeps row percentiles by design (a_skewed_uniqueidentifier_keyset_keeps_row_percentiles_mssql, lib:a_sql_server_uuid_key_is_not_recut)"
       mongo:
-        na: "MongoDB parallel is the separate `_id`-range reader (mongo_parallel), not the SQL keyset range sampler"
+        na: "MongoDB samples its `_id` ranges with `$sample` (KeySampler), not with the SQL keyset range sampler"
 
   - name: keyset-snap-stacks-passed-cuts
     class: "the keyset sampler snaps a cut that the previous snapped boundary already passed to the next existing key, so several cuts inside an empty stretch become consecutive one-row ranges and one-row files"
@@ -9728,7 +9744,7 @@ seeds:
       oracle:
         cells: ["lib:a_uuid_key_with_a_gap_after_its_dense_block_is_recut_into_balanced_ranges"]
       mongo:
-        na: "MongoDB parallel is the separate `_id`-range reader (mongo_parallel), not the SQL keyset range sampler"
+        na: "MongoDB samples its `_id` ranges with `$sample` (KeySampler), not with the SQL keyset range sampler"
 
   - name: keyset-mssql-uuid-gets-an-axis
     class: "the keyset sampler gives a SQL Server uniqueidentifier key a uuid axis although SQL Server sorts uuids in its own byte order, so key-space cuts and the recut split the table at places that are not where the sort puts them"
@@ -9745,7 +9761,7 @@ seeds:
       oracle:
         na: "the guard is the SQL Server uniqueidentifier byte order; Oracle stores the uuid as text or RAW with the text order"
       mongo:
-        na: "MongoDB parallel is the separate `_id`-range reader (mongo_parallel), not the SQL keyset range sampler"
+        na: "MongoDB samples its `_id` ranges with `$sample` (KeySampler), not with the SQL keyset range sampler"
 
   - name: keyset-refine-span-never-splits
     class: "the keyset density recut never splits a span where its density changes, so a dense stretch before an empty one is spread across it and one worker reads most of the table"
@@ -9762,7 +9778,7 @@ seeds:
       oracle:
         cells: ["lib:a_skewed_key_keeps_every_row_once_in_balanced_ranges", "lib:uuid_v7_bursts_are_recut_into_balanced_ranges"]
       mongo:
-        na: "MongoDB parallel is the separate `_id`-range reader (mongo_parallel), not the SQL keyset range sampler"
+        na: "MongoDB samples its `_id` ranges with `$sample` (KeySampler), not with the SQL keyset range sampler"
 
   - name: keyset-recut-quits-early
     class: "the density recut gives up after two rounds that do not improve the estimate and keeps a cut whose heaviest range holds several bursts, so one worker reads a large share of the table"
@@ -9779,7 +9795,7 @@ seeds:
       oracle:
         cells: ["lib:uuid_v7_bursts_are_recut_into_balanced_ranges"]
       mongo:
-        na: "MongoDB parallel is the separate `_id`-range reader (mongo_parallel), not the SQL keyset range sampler"
+        na: "MongoDB samples its `_id` ranges with `$sample` (KeySampler), not with the SQL keyset range sampler"
 
   - name: check-skips-declared-columns
     class: "`check` and `doctor` say good over a `quality` or `row_hash` rule on a column the export does not deliver, and `run` refuses"
@@ -12882,7 +12898,7 @@ seeds:
       oracle:
         cells: [exports_in_turn_open_no_connection_of_their_own_oracle]
       mongo:
-        cells: [exports_in_turn_open_no_connection_of_their_own_mongo]
+        na: "every session of a process on one server shares one driver client (seed mongo-client-per-session), so a second session opens no connection"
       lib:
         cells: ["lib:the_rows_are_read_over_the_held_connection"]
 

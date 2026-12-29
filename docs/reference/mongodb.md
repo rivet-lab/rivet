@@ -306,7 +306,7 @@ Measured over a 13-collection export (~800K documents, `parallel: 1`):
 | query plan | `LIMIT → FETCH → IXSCAN(_id)` | every page rides the `_id` index — **never a collection scan** |
 | docs examined ÷ returned | **1.000** | each document is read **exactly once** — zero wasted scan |
 | queries issued | ~43 | 13 collections paged (`find({_id:{$gt:…}}).limit(page_size)`) |
-| peak connections | 8 | modest |
+| connections opened | 3 | one for the pages, two the driver watches the server with |
 | per-page latency | ~17 ms | for a 25K page |
 
 Why this is gentle on a production Mongo:
@@ -326,12 +326,12 @@ Why this is gentle on a production Mongo:
 boundaries found with `$sample`, **not** a full-scan `$bucketAuto`) and scans them
 concurrently. Same 8 heavy/medium collections, varying N:
 
-| `parallel` | wall-time | speed-up | peak connections | docs examined ÷ returned |
-| ---------: | --------: | -------: | ---------------: | -----------------------: |
-| **1** | 35.7 s | 1.0× | 8 | 1.000 |
-| **4** | 12.4 s | 2.9× | 20 | 1.042 |
-| **6** | 8.3 s | 4.3× | 26 | 1.042 |
-| **8** | 7.1 s | 5.0× | 32 | 1.042 |
+| `parallel` | wall-time | speed-up | connections opened | docs examined ÷ returned |
+| ---------: | --------: | -------: | -----------------: | -----------------------: |
+| **1** | 35.7 s | 1.0× | 3 | 1.000 |
+| **4** | 12.4 s | 2.9× | 6 | 1.042 |
+| **6** | 8.3 s | 4.3× | 8 | 1.042 |
+| **8** | 7.1 s | 5.0× | 10 | 1.042 |
 
 Reading the curve:
 
@@ -339,46 +339,53 @@ Reading the curve:
   **1.042** and does not move — the only overhead is the one-time `$sample`
   boundary probe (~+4%, fixed *per collection*, independent of N). More workers do
   **not** scan the source harder; the range scans stay index-bound and disjoint.
-- **Connections grow linearly** (~3 per unit of `N`): 8 → 20 → 26 → 32.
-- **Speed-up has a knee at ~6.** 1→4 is 2.9×, 4→6 adds 1.5×, but 6→8 adds only
-  1.17× (+23% wall improvement for +23% connections — parity). Below the knee,
-  connections buy speed cheaply; above it, they don't.
+- **One connection per worker, plus two.** The workers share one driver client, so a run opens
+  `N + 2` connections: one per worker and the two the driver watches the server with.
+- **Speed-up has a knee at ~6.** 1→4 is 2.9×, 4→6 adds 1.5×, but 6→8 adds only 1.17×.
 
-So the choice is purely **Mongo's connection budget vs. desired wall-time** — the
+So the choice is **how many queries Mongo runs at once vs. desired wall-time** — the
 scan footprint barely changes:
 
 | setting | when |
 | ------- | ---- |
-| `parallel: 1` | a production Mongo under load — smallest footprint (8 conns, `examined ÷ returned = 1.000`) |
-| **`parallel: 6`** | the sweet spot — 4.3× at 26 connections |
-| `parallel: 8` | only when Mongo has connection headroom — 5× at 32 connections |
+| `parallel: 1` | a production Mongo under load — smallest footprint (3 connections, `examined ÷ returned = 1.000`) |
+| **`parallel: 6`** | the sweet spot — 4.3× at 8 connections |
+| `parallel: 8` | only when Mongo has headroom for 8 queries at once — 5× at 10 connections |
 
 The bigger the collection, the more `parallel` pays off — the fixed ~+4% `$sample`
 cost amortises better over 300K rows than over 30K.
 
+### `parallel: N` with `resume: true`
+
+The two work together. A run that continues past the last `_id` samples only the new
+documents, cuts them into N ranges and reads the ranges at once. Every range that is finished is recorded, so after a crash the next run
+adopts the finished ranges and reads only the others. The position moves on once every
+range is delivered. `parallel` may change from run to run, with one exception: a run
+interrupted at `parallel: 1` is finished at `parallel: 1` first
+(`RIVET_STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED`, exit 5, says so).
+
 ### Connection pool
 
 There is no external pooler (no pgBouncer/ProxySQL analog) — the **MongoDB driver
-pools connections itself**, one pool per `Client`, and rivet passes the pool
-knobs straight through from the connection URL (it sets none of its own):
+pools connections itself**, and one rivet process holds one client, so one pool, per
+connection URL. The pool knobs of the connection URL are passed on as written:
 
 | URL param | driver default | effect |
 | --------- | -------------- | ------ |
-| `maxPoolSize` | **10** | hard cap on connections per client |
+| `maxPoolSize` | no cap | hard cap on connections of the whole process |
 | `minPoolSize` | 0 | keep-warm minimum |
 | `maxIdleTimeMS` | ∞ | idle connection TTL |
 | `maxConnecting` | 2 | concurrent handshakes |
 
-The one thing to know: **`parallel: N` opens N independent clients — N pools.**
-So the connection ceiling is `N × maxPoolSize`. In practice each worker runs a
-*sequential* keyset scan and holds only ~1–2 connections (the measured peak was
-20 at `parallel: 4`, not 4 × 10 = 40 — workers don't saturate their pools), but
-`N × maxPoolSize` is the ceiling to size against the server's budget:
+The workers of `parallel: N`, and exports that run side by side in one process, take
+their connections from that one pool: each worker holds one while it reads a page. The
+driver's own cap of 10 is lifted, because N is the cap. A `maxPoolSize` in the URL below N
+makes the workers wait for each other:
 
 ```yaml
 source:
   type: mongo
-  # cap each worker's pool; with parallel: 4 the ceiling is 4 × 5 = 20
+  # at most five connections read at once, whatever `parallel` says
   url: "mongodb://host/db?maxPoolSize=5"
 ```
 
@@ -593,9 +600,9 @@ The batch read path carries the same reliability surface as the SQL engines
 | concern | Mongo behavior |
 | ------- | -------------- |
 | **retry** | transient errors are classified and retried on a fresh connection — network drops, `ServerSelection`, pool-cleared, and the retryable-read command codes (a replica-set failover / stepdown mid-scan). See `classify_mongo_error`. |
-| **crash-recovery** | a crash mid-export (any commit window) + a clean re-run loses **nothing** — every `_id` is present — at **at-least-once**: a keyset full export keeps no mid-run checkpoint, so the re-run removes the dead run's pages and rescans. |
+| **crash-recovery** | a crash mid-export (any commit window) + a clean re-run loses **nothing** — every `_id` is present — at **at-least-once**: a keyset full export keeps no mid-run checkpoint, so the re-run removes the dead run's pages and rescans. With `resume: true` the re-run adopts what the dead run finished and reads the rest, each `_id` once. |
 | **reconcile** | `rivet run --reconcile` — source `count_documents` vs destination rows, reports `MATCH`. |
-| **resume** | `source.mongo.resume: true` — the export persists the keyset cursor; the next run reads only `_id` greater than last time (incremental append-by-`_id`, no rescan); a document written late is skipped ([Documents written late](#late-documents)). As with `mode: incremental`, `manifest.json` counts the rows of the latest run only (`from_first_key: false`); each earlier run keeps its own `manifest-<run_id>.json`, and `rivet load` takes the parts of every run. |
+| **resume** | `source.mongo.resume: true` — the export persists the keyset cursor; the next run reads only `_id` greater than last time (incremental append-by-`_id`, no rescan), on `parallel` workers too; a document written late is skipped ([Documents written late](#late-documents)). As with `mode: incremental`, `manifest.json` counts the rows of the latest run only (`from_first_key: false`); each earlier run keeps its own `manifest-<run_id>.json`, and `rivet load` takes the parts of every run. |
 | **harm metrics** | source-impact counters come from `serverStatus` (needs the `clusterMonitor` role / `serverStatus` action). A read-only login without it degrades gracefully — the counters are simply absent, the export is unaffected. |
 
 Deliberately **N/A** (not gaps):

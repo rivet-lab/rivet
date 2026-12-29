@@ -1069,7 +1069,7 @@ scenarios:
     oracle: { test: incremental_runs_started_together_each_declare_their_own_part_oracle }
 
   - id: beside_run_same_instant_parallel_reader
-    what: "every part a run declares is named `<export>_<yyyymmdd>_<hhmmss>_<mmm>_<pid>_<nonce>` after that run. The MongoDB cell is one run of the parallel reader: a MongoDB export is `mode: full`, and two `full` runs started together are the concurrent_full_runs row; each other column is the cell of beside_run_same_instant, whose runs are started together"
+    what: "every part a run declares is named after that run. The MongoDB cell is one run of the parallel reader: a MongoDB export is `mode: full`, and two `full` runs started together are the concurrent_full_runs row; each other column is the cell of beside_run_same_instant, whose runs are started together"
     varies: none
     cell: { test: parallel_parts_are_named_after_their_run_mongo }
 

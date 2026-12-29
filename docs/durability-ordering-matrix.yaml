@@ -2,7 +2,7 @@
 # Every test reads by the manifest, as `rivet load` does, never by a parquet glob, which hides an orphan part.
 # Columns, `reach:` and `seam:` as in runner-coverage-matrix.yaml; `guarantee:` names a `Guarantee` of tests/scenarios/src/lib.rs that a crash body declares.
 
-engines: [single, chunked_sequential, chunked_parallel, chunked_sequential_checkpoint, chunked_parallel_checkpoint, keyset_sequential, keyset_parallel, mongo_parallel, cdc]
+engines: [single, chunked_sequential, chunked_parallel, chunked_sequential_checkpoint, chunked_parallel_checkpoint, keyset_sequential, keyset_parallel, cdc]
 
 scenarios:
   - id: manifest_durable_before_state_advance
@@ -40,7 +40,6 @@ scenarios:
     reach: every
     seam: manifest_writer
     single: { test: rapid_incremental_runs_keep_every_part_postgres }
-    mongo_parallel: { test: mongo_parallel_two_rapid_runs_into_same_prefix_do_not_clobber }
     cdc: { test: roast_second_run_into_same_prefix_must_not_clobber_prior_manifest }
 
   - id: repair_updates_the_run_unique_sidecar

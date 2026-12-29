@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
+use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
@@ -13,8 +13,7 @@ use crate::source::cdc::{
     resolve_checkpoint, resumes_from, with_setup_hint,
 };
 use crate::source::engine_interface::{
-    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, KeyRange, RecordedKeyTypes,
-    UnresolvedCapture,
+    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, RecordedKeyTypes, UnresolvedCapture,
 };
 use crate::source::mongo;
 use crate::source::mongo::cdc;
@@ -206,36 +205,6 @@ impl EngineInterface for MongoEngine {
         mongo::MongoSession::connect(url, tls)?.collection_incarnation(collection)
     }
 
-    fn split_key_ranges(
-        &self,
-        url: &str,
-        source: &SourceConfig,
-        collection: &str,
-        incarnation: Option<&str>,
-        parallel: usize,
-    ) -> Result<Vec<Box<dyn KeyRange>>> {
-        let mut probe =
-            mongo::MongoSource::connect(url, source.tls.as_ref(), source.mongo.as_ref())?;
-        if let Some(incarnation) = incarnation {
-            probe.pin_incarnation(collection, incarnation);
-        }
-        probe.confirm_collection(collection)?;
-        let ranges = probe.sample_id_ranges(collection, parallel)?;
-        let pinned = probe.pinned();
-        Ok(ranges
-            .into_iter()
-            .map(|(lo, hi)| -> Box<dyn KeyRange> {
-                Box::new(IdRange {
-                    lo,
-                    hi,
-                    pinned: pinned.clone(),
-                    tls: source.tls.clone(),
-                    mongo: source.mongo.clone(),
-                })
-            })
-            .collect())
-    }
-
     fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>> {
         Ok(preflight::open(source))
     }
@@ -281,27 +250,6 @@ impl RecordedKeyTypes for KnownIdTypes {
             id_types::id_span_on(&session, c)
         })
         .map(|_| ())
-    }
-}
-
-/// One `_id` range of a parallel read and the collection pins of the run that sampled it.
-struct IdRange {
-    lo: mongodb::bson::Bson,
-    hi: mongodb::bson::Bson,
-    pinned: HashMap<String, Vec<u8>>,
-    tls: Option<TlsConfig>,
-    mongo: Option<MongoConfig>,
-}
-
-impl KeyRange for IdRange {
-    fn open(self: Box<Self>, url: &str) -> Result<Box<dyn Source>> {
-        let src = mongo::MongoSource::connect(url, self.tls.as_ref(), self.mongo.as_ref())?
-            .with_id_range(self.lo, self.hi);
-        Ok(Box::new(seeded!(
-            "mongo-parallel-worker-pins-its-own-uuid",
-            src,
-            src.with_pinned(self.pinned)
-        )))
     }
 }
 

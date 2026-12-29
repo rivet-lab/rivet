@@ -577,17 +577,6 @@ impl Config {
             {
                 return Err(r.raise_in_export(&e.name));
             }
-            if parallel_fans_out(e.parallel) && mongo.is_some_and(|m| m.resume) {
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-                    "export '{}': `source.mongo.resume: true` cannot be combined with \
-                     `parallel: {}` — the parallel `_id`-range fan-out keeps no keyset \
-                     checkpoint, so resume would be silently ignored. Drop `parallel` \
-                     to keep cross-run resume, or drop `resume` to keep the fan-out.",
-                    e.name,
-                    e.parallel
-                );
-            }
         }
         if let Some(page) = mongo.and_then(|m| m.page_size) {
             Knob::PAGE_SIZE.validate_source(page)?;

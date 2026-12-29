@@ -14,12 +14,7 @@ use crate::common::*;
 
 const PORT: u16 = 27017;
 
-/// Run-uniqueness for the PARALLEL Mongo runner (mongo_parallel.rs worker stamp:
-/// `%3f` + `w{worker}` + page). Two rapid `parallel: 4` runs into ONE prefix must
-/// each materialise their files — the later must not overwrite the earlier. The
-/// parallel twin of the test above (which runs the single keyset path, so it does
-/// not exercise the per-worker naming). (runner-coverage-matrix
-/// run_unique_part_naming: mongo_parallel cell.)
+/// Two rapid `parallel: 4` runs into one prefix each keep their files: the later never overwrites the earlier.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mongo_parallel_two_rapid_runs_into_same_prefix_do_not_clobber() {

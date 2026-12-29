@@ -113,22 +113,26 @@ pub(crate) fn declared_twice(manifests: &[serde_json::Value]) -> Vec<String> {
         .collect()
 }
 
-/// The parts of `manifest` whose name does not hold the stamp of the run that declares them (run id `<export>_<yyyymmdd>T<hhmmss>.<mmm>_<pid>`, stamp `<yyyymmdd>_<hhmmss>_<mmm>_<pid>`, a nonce after it), sorted.
+/// The parts of `manifest` whose name does not hold the stamp of the run that declares them (run id `<export>_<yyyymmdd>T<hhmmss>.<mmm>_<pid>`, stamp `<yyyymmdd>_<hhmmss>_<mmm>_<pid>`, or with the `T` kept in a keyset part), sorted.
 pub(crate) fn not_named_by_its_run(manifest: &serde_json::Value) -> Vec<String> {
     let (run_id, export) = (
         manifest["run_id"].as_str().unwrap_or_default(),
         manifest["export_name"].as_str().unwrap_or_default(),
     );
-    let stamp = run_id
+    let own = run_id
         .strip_prefix(export)
         .unwrap_or(run_id)
-        .replace(['T', '.'], "_");
+        .replace('.', "_");
+    let heads = [
+        format!("{export}{}_", own.replace('T', "_")),
+        format!("{export}{own}_"),
+    ];
     let mut odd: Vec<String> = manifest["parts"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|p| p["path"].as_str())
-        .filter(|path| !path.starts_with(&format!("{export}{stamp}_")))
+        .filter(|path| !heads.iter().any(|head| path.starts_with(head)))
         .map(str::to_string)
         .collect();
     odd.sort();
@@ -639,14 +643,16 @@ mod tests {
         let own = [
             "orders_20261008_174117_653_33972_9f3a1c0b5d7e2a41.parquet",
             "orders_20261008_174117_653_33972_9f3a1c0b5d7e2a41_part1.parquet",
+            "orders_20261008T174117_653_33972_pk_w0_1.parquet",
         ];
         assert!(not_named_by_its_run(&m(&own)).is_empty());
         let other = [
+            "orders_20261008T174117_653_33973_pk_w0_1.parquet",
             "orders_20261008_174117_653_33973_9f3a1c0b5d7e2a41.parquet",
             "orders_20261008_174122_776.parquet",
         ];
         assert_eq!(
-            not_named_by_its_run(&m(&[own[0], other[1], other[0]])),
+            not_named_by_its_run(&m(&[own[0], other[2], other[1], other[0]])),
             other
         );
     }

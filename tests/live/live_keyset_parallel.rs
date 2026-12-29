@@ -1,11 +1,10 @@
-//! Parallel-keyset coverage through the canonical Rig, on EVERY SQL keyset engine
+//! Parallel-keyset coverage through the canonical Rig, on EVERY keyset engine
 //! (feat/parallel-keyset). One assertion helper or shared body per scenario,
 //! one cell per engine. Replaces the single-engine, hand-rolled
 //! `write_config`/`run_rivet_export` parallel tests with the rig seam so the
 //! chunking / resilience matrices can cite a real per-engine cell.
 //!
-//! Mongo's `parallel: N` is the SEPARATE `_id`-range path (`mongo_parallel`), not
-//! SQL keyset, so it is out of this file by construction.
+//! MongoDB reads the same way through `page_size` and `parallel: N`, so the rows it shares grade it too.
 
 use std::collections::BTreeSet;
 
@@ -2400,32 +2399,81 @@ fn a_skewed_uniqueidentifier_keyset_keeps_row_percentiles_mssql() {
     mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
 }
 
-/// `chunk_by_key` with `parallel: 4` delivers every key exactly once, over more ranges than it opens source connections. Fix cell of #1877.
+/// A parallel export by key of `kind`: its rig, the forwarder its connections pass, the key column and the source's guard.
+struct ByKey {
+    rig: Rig,
+    forward: TcpForward,
+    key: &'static str,
+    _source: Box<dyn std::any::Any>,
+}
+
+/// The keys `1..=rows` read by `parallel: 4` in pages of `page`; with `resumes` a rerun continues an unfinished run.
+fn by_key(kind: SourceType, label: &str, rows: i64, page: i64, resumes: bool) -> ByKey {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(e) => {
+            let columns = format!("id {} PRIMARY KEY, payload INT NOT NULL", e.range_int());
+            let (table, guard) = e.create(label, &columns);
+            e.insert_rows(&table, "id, payload", 1..=rows, |i| format!("({i}, {i})"));
+            e.refresh_row_estimate(&table);
+            let size = format!("chunk_size: {page}");
+            let mut lines = vec!["chunk_by_key: id", "parallel: 4", &size];
+            if resumes {
+                lines.push("chunk_checkpoint: true");
+            }
+            let (forward, via) = respelled_source(e.url());
+            let rig = e.staged(e.rig(&table).source_url(&via), "chunked", &lines);
+            ByKey {
+                rig,
+                forward,
+                key: "id",
+                _source: guard,
+            }
+        }
+        LiveSource::Mongo => {
+            let db = unique_name(label);
+            let url = mongo_url(kind, &db);
+            let source = MongoTest::connect_url(&url, &db);
+            source.seed_int_id("t", rows);
+            let (forward, via) = respelled_source(&url);
+            let rig = Rig::mongo_batch("t")
+                .source_url(&via)
+                .mongo(&format!("page_size: {page}, resume: {resumes}"))
+                .export_line("parallel: 4");
+            let guard = MongoCollection {
+                db: source,
+                name: "t".to_string(),
+            };
+            ByKey {
+                rig,
+                forward,
+                key: "_id",
+                _source: Box::new(guard),
+            }
+        }
+    }
+}
+
+/// `parallel: 4` by key delivers every key exactly once, and opens no connection per range. Fix cell of #1877.
 fn parallel_keyset_fans_out_and_reads_every_key(kind: SourceType) {
-    let e = sql(kind);
-    let _duckdb = e.alive_with::<DuckDb>();
-    let columns = format!("id {} PRIMARY KEY, payload INT NOT NULL", e.range_int());
-    let (table, _guard) = e.create("pk_par", &columns);
-    e.insert_rows(&table, "id, payload", 1..=3000, |i| format!("({i}, {i})"));
-    let lines = ["chunk_by_key: id", "parallel: 4", "chunk_size: 500"];
-    let (forward, via) = respelled_source(e.url());
-    let rig = e.staged(e.rig(&table).source_url(&via), "chunked", &lines);
-    rig.run_ok();
-    let opened = forward.accepted();
-    let out = rig.out_dir();
+    let _duckdb = needs_source::<DuckDb>(kind);
+    let source = by_key(kind, "pk_par", 3000, 500, false);
+    source.rig.run_ok();
+    let opened = source.forward.accepted();
+    let out = source.rig.out_dir();
+    let mut keys = duckdb_dir_parquet_i64(&out, source.key);
+    keys.sort_unstable();
     assert_eq!(
-        duckdb_total_parquet_rows(&out),
-        3000,
-        "row count must round-trip exactly across all workers (no boundary drop/dupe)"
-    );
-    assert_eq!(
-        duckdb_dir_parquet_id_set(&out),
-        (1..=3000).collect::<BTreeSet<i64>>(),
-        "the union of all workers' keys must equal 1..=n"
+        keys,
+        (1..=3000).collect::<Vec<i64>>(),
+        "the workers together must deliver every key once (no boundary drop or dupe)"
     );
     let ranges = worker_fanout(&out);
+    let least = match LiveSource::of(kind) {
+        LiveSource::Sql(_) => 7,
+        LiveSource::Mongo => 4,
+    };
     assert!(
-        ranges > 6,
+        ranges >= least,
         "{ranges} ranges: the boundary probe collapsed, or a connection per range would fit too"
     );
     assert!(
@@ -2436,26 +2484,17 @@ fn parallel_keyset_fans_out_and_reads_every_key(kind: SourceType) {
 
 /// A hard exit after range 0 commits (a worker panic would wait for the other ranges), then a re-run: it adopts the finished range, the manifest declares every row and none is delivered twice.
 fn parallel_keyset_rerun_after_a_range_committed(kind: SourceType) {
-    let e = sql(kind);
-    let _duckdb = e.alive_with::<DuckDb>();
-    let columns = format!("id {} PRIMARY KEY, payload INT NOT NULL", e.range_int());
-    let (table, _guard) = e.create("pk_crash", &columns);
-    e.insert_rows(&table, "id, payload", 1..=2000, |i| format!("({i}, {i})"));
-    e.refresh_row_estimate(&table);
-    let lines = [
-        "chunk_by_key: id",
-        "parallel: 4",
-        "chunk_checkpoint: true",
-        "chunk_size: 200",
-    ];
-    let rig = e.staged(e.rig(&table), "chunked", &lines);
-    let crash = rig.run_with_env("RIVET_TEST_PANIC_AT", "keyset_parallel_range_committed:0");
+    let _duckdb = needs_source::<DuckDb>(kind);
+    let source = by_key(kind, "pk_crash", 2000, 200, true);
+    let crash = source
+        .rig
+        .run_with_env("RIVET_TEST_PANIC_AT", "keyset_parallel_range_committed:0");
     assert!(
         !crash.status.success(),
         "the injected hard exit must fail run 1"
     );
-    rig.run_ok();
-    let out = rig.out_dir();
+    source.rig.run_ok();
+    let out = source.rig.out_dir();
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(out.join("manifest.json")).unwrap())
             .expect("destination manifest.json");
@@ -2464,14 +2503,12 @@ fn parallel_keyset_rerun_after_a_range_committed(kind: SourceType) {
         Some(2000),
         "the manifest of the re-run must declare the finished range too"
     );
+    let mut keys = duckdb_dir_parquet_i64(&out, source.key);
+    keys.sort_unstable();
     assert_eq!(
-        duckdb_total_parquet_rows(&out),
-        2000,
+        keys,
+        (1..=2000).collect::<Vec<i64>>(),
         "the parts together must hold every row once"
-    );
-    assert_eq!(
-        duckdb_dir_parquet_id_set(&out),
-        (1..=2000).collect::<BTreeSet<i64>>()
     );
 }
 
@@ -2549,6 +2586,13 @@ fn keyset_parallel_fanout_oracle() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn keyset_parallel_fanout_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    parallel_keyset_fans_out_and_reads_every_key(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn pause_after_the_read_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_chunk_rests_after_its_read_not_inside_it(SourceType::Postgres)
@@ -2603,6 +2647,13 @@ fn parallel_keyset_crash_recovery_mssql() {
 fn parallel_keyset_crash_recovery_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     parallel_keyset_rerun_after_a_range_committed(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_crash_recovery_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    parallel_keyset_rerun_after_a_range_committed(SourceType::Mongo)
 }
 
 // @generated end

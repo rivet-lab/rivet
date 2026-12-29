@@ -4,7 +4,7 @@ use crate::error::codes;
 use crate::scalar::{to_i64, whole_i64};
 use crate::source::mongo::errors::{MONGO, Mongo as _};
 use anyhow::OrCode as _;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use arrow::array::{ArrayRef, StringArray};
 use arrow::datatypes::{Schema, SchemaRef};
@@ -18,10 +18,11 @@ use tokio::runtime::Runtime;
 
 use crate::config::{MongoConfig, MongoReadConcern, SourceType, TlsConfig};
 use crate::error::{ConnectCause, Result, Said};
+use crate::secret::Secret;
 use crate::source::batch_controller::Held;
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
-use crate::source::{BatchSink, CursorEdge, ExportRequest, Source};
+use crate::source::{BatchSink, CursorEdge, ExportRequest, KeySampler, Source};
 use crate::sql::TableName;
 use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 use crate::unreachable::cause_by_wire;
@@ -54,18 +55,48 @@ fn tls_to_mongo(cfg: &TlsConfig) -> mongodb::options::Tls {
     Tls::Enabled(o)
 }
 
-/// A connected MongoDB session: the async client plus the tokio runtime that drives it, so the sync `Source` trait can `block_on` every driver call (ADR-0011, mirrors MSSQL/tiberius).
-pub struct MongoSession {
+/// One driver client of a server and the tokio runtime that drives it, shared by every session a process holds on that server.
+struct SharedClient {
     rt: Runtime,
     client: Client,
     /// Database resolved from the connection URL path (`mongodb://…/<db>`).
     db: String,
+    heartbeat: KeptHeartbeat,
 }
 
-impl MongoSession {
-    /// Connect + `ping`.
-    pub fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Self> {
-        crate::source::require_tls_or_loopback(url, tls)?;
+/// The server a [`SharedClient`] talks to: its URL and TLS policy.
+struct Server {
+    url: Secret,
+    tls: Option<TlsConfig>,
+}
+
+/// The clients this process holds open, each alive while a session of its server is.
+static CLIENTS: std::sync::Mutex<Vec<(Server, Weak<SharedClient>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+impl SharedClient {
+    /// The client a live session of `url` under `tls` holds, else a new one, which has not talked to the server yet.
+    fn of(url: &str, tls: Option<&TlsConfig>) -> Result<Arc<Self>> {
+        let mut clients = CLIENTS.lock().unwrap_or_else(|e| e.into_inner());
+        clients.retain(|(_, held)| held.strong_count() > 0);
+        let live = clients
+            .iter()
+            .filter(|(server, _)| server.url == url && server.tls.as_ref() == tls)
+            .find_map(|(_, held)| held.upgrade());
+        if let Some(live) = seeded!("mongo-client-per-session", None, live) {
+            return Ok(live);
+        }
+        let fresh = Arc::new(Self::new(url, tls)?);
+        let server = Server {
+            url: Secret::new(url),
+            tls: tls.cloned(),
+        };
+        clients.push((server, Arc::downgrade(&fresh)));
+        Ok(fresh)
+    }
+
+    /// A client of `url`; it opens its connections as they are asked for.
+    fn new(url: &str, tls: Option<&TlsConfig>) -> Result<Self> {
         let rt = crate::source::driver_runtime(
             "mongodb",
             tokio::runtime::Builder::new_multi_thread()
@@ -75,48 +106,46 @@ impl MongoSession {
         )?;
         let heartbeat = KeptHeartbeat::default();
         let kept = Arc::clone(&heartbeat);
-        let mut heard = Heartbeat::default();
-        let (client, db) = rt
-            .block_on(async {
-                let mut opts = ClientOptions::parse(url).await.mongo()?;
-                default_server_selection_timeout(&mut opts);
-                if let Some(cfg) = tls {
-                    opts.tls = Some(tls_to_mongo(cfg));
-                }
-                opts.sdam_event_handler = Some(keep_heartbeat(kept));
-                let db = opts.default_database.clone().ok_or_else(|| {
-                    crate::error::coded(
-                        crate::error::codes::CONFIG_SOURCE_URL_INVALID,
-                        "mongodb url must include a database: mongodb://user:pass@host:port/<db>"
-                            .to_string(),
-                    )
-                })?;
-                let client = Client::with_options(opts).mongo()?;
-                let pinged = client.database(&db).run_command(doc! { "ping": 1 }).await;
-                heard = told_so_far(&heartbeat);
-                pinged.mongo()?;
-                Ok::<_, anyhow::Error>((client, db))
-            })
-            .map_err(|e| dial_failed(url, is_tls_on(tls), &heard, e))?;
-        Ok(Self { rt, client, db })
+        let (client, db) = rt.block_on(async {
+            let mut opts = ClientOptions::parse(url).await.mongo()?;
+            default_server_selection_timeout(&mut opts);
+            default_pool_ceiling(&mut opts);
+            if let Some(cfg) = tls {
+                opts.tls = Some(tls_to_mongo(cfg));
+            }
+            opts.sdam_event_handler = Some(keep_heartbeat(kept));
+            let db = opts.default_database.clone().ok_or_else(|| {
+                crate::error::coded(
+                    crate::error::codes::CONFIG_SOURCE_URL_INVALID,
+                    "mongodb url must include a database: mongodb://user:pass@host:port/<db>"
+                        .to_string(),
+                )
+            })?;
+            Ok::<_, anyhow::Error>((Client::with_options(opts).mongo()?, db))
+        })?;
+        Ok(Self {
+            rt,
+            client,
+            db,
+            heartbeat,
+        })
     }
 
-    pub fn client(&self) -> &Client {
-        &self.client
-    }
-    pub fn db(&self) -> &str {
-        &self.db
-    }
-    /// Drive a future to completion on the owned runtime.
-    pub fn block_on<T>(&self, fut: impl std::future::Future<Output = T>) -> T {
-        self.rt.block_on(fut)
+    /// Ask the server for a sign of life.
+    fn ping(&self) -> Result<()> {
+        let db = self.client.database(&self.db);
+        let pinged = self
+            .rt
+            .block_on(async { db.run_command(doc! { "ping": 1 }).await });
+        pinged.mongo()?;
+        Ok(())
     }
 }
 
-/// How long a dropped session waits for the server to close its cursors.
+/// How long the last session of a server waits for it to close their cursors.
 const CLOSE_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
 
-impl Drop for MongoSession {
+impl Drop for SharedClient {
     /// Let the driver close its cursors before the runtime its tasks run on ends; every cursor must be dropped by now.
     fn drop(&mut self) {
         if seeded!("mongo-session-ends-before-its-cursors-close", true, false) {
@@ -133,8 +162,36 @@ impl Drop for MongoSession {
     }
 }
 
+/// A connected MongoDB session over the process's one client of its server, so the sync `Source` trait can `block_on` every driver call (ADR-0011, mirrors MSSQL/tiberius).
+pub struct MongoSession {
+    shared: Arc<SharedClient>,
+}
+
+impl MongoSession {
+    /// Connect + `ping`.
+    pub fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Self> {
+        crate::source::require_tls_or_loopback(url, tls)?;
+        let failed = |heard: &Heartbeat, e| dial_failed(url, is_tls_on(tls), heard, e);
+        let shared = SharedClient::of(url, tls).map_err(|e| failed(&Heartbeat::default(), e))?;
+        let pinged = shared.ping();
+        pinged.map_err(|e| failed(&told_so_far(&shared.heartbeat), e))?;
+        Ok(Self { shared })
+    }
+
+    pub fn client(&self) -> &Client {
+        &self.shared.client
+    }
+    pub fn db(&self) -> &str {
+        &self.shared.db
+    }
+    /// Drive a future to completion on the client's runtime.
+    pub fn block_on<T>(&self, fut: impl std::future::Future<Output = T>) -> T {
+        self.shared.rt.block_on(fut)
+    }
+}
+
 /// What the driver's heartbeats told of the server: server selection reports it as text only.
-#[derive(Default)]
+#[derive(Clone, Default)]
 enum Heartbeat {
     /// None completed or failed yet.
     #[default]
@@ -148,11 +205,11 @@ enum Heartbeat {
 /// The slot the driver's event handler and the session share.
 type KeptHeartbeat = Arc<std::sync::Mutex<Heartbeat>>;
 
-/// What the heartbeats told until now; read while the client lives, because dropping it fails the heartbeat under way.
+/// What the heartbeats told until now; every session of the client may ask.
 fn told_so_far(heartbeat: &KeptHeartbeat) -> Heartbeat {
     heartbeat
         .lock()
-        .map(|mut kept| std::mem::take(&mut *kept))
+        .map(|kept| kept.clone())
         .unwrap_or_default()
 }
 
@@ -229,6 +286,11 @@ fn cause_by_heartbeat(url: &str, tls: bool, cause: &mongodb::error::Error) -> Co
 fn default_server_selection_timeout(opts: &mut ClientOptions) {
     opts.server_selection_timeout
         .get_or_insert(std::time::Duration::from_secs(10));
+}
+
+/// Lift the driver's ceiling of 10 connections unless the URL sets `maxPoolSize`: the pool opens one only when none is idle, so the readers at work bound it.
+fn default_pool_ceiling(opts: &mut ClientOptions) {
+    opts.max_pool_size.get_or_insert(u32::MAX);
 }
 
 /// Whether the server refused the command for want of the privilege (code 13, `Unauthorized`).
@@ -340,8 +402,6 @@ pub(crate) struct MongoSource {
     snapshot: bool,
     /// Set `noCursorTimeout` on the scan cursor.
     no_cursor_timeout: bool,
-    /// A disjoint `_id` slice `[lo, hi)` for ONE parallel worker.
-    id_range: Option<(Bson, Bson)>,
     /// The id span of each collection [`Self::ensure_uniform_id_type`] vetted for the pages of this export.
     vetted: std::collections::HashMap<String, IdSpan>,
     /// The UUID each collection was listed under when this source first read it.
@@ -371,7 +431,6 @@ impl MongoSource {
             text,
             snapshot,
             no_cursor_timeout,
-            id_range: None,
             vetted: std::collections::HashMap::new(),
             started_as: std::collections::HashMap::new(),
             confirmed: std::collections::HashSet::new(),
@@ -421,26 +480,6 @@ impl MongoSource {
                 .entry(collection.to_string())
                 .or_insert(uuid);
         }
-    }
-
-    /// The UUIDs this source has pinned, by collection.
-    pub(crate) fn pinned(&self) -> std::collections::HashMap<String, Vec<u8>> {
-        self.started_as.clone()
-    }
-
-    /// Read under the UUIDs another source pinned, so a worker never pins a collection created after its run began.
-    pub(crate) fn with_pinned(
-        mut self,
-        pinned: std::collections::HashMap<String, Vec<u8>>,
-    ) -> Self {
-        self.started_as = pinned;
-        self
-    }
-
-    /// Bind this reader to one disjoint `_id` slice `[lo, hi)` (a parallel worker).
-    pub(crate) fn with_id_range(mut self, lo: Bson, hi: Bson) -> Self {
-        self.id_range = Some((lo, hi));
-        self
     }
 
     /// The min and max `_id` of `collection` by BSON sort order, or `None` if it is empty.
@@ -516,24 +555,39 @@ impl MongoSource {
         }
     }
 
-    /// Split the collection's `_id` space into `n` disjoint, size-balanced ranges `[lo, hi)` whose union tiles the whole BSON key space (so the union read is the complete collection, no overlap).
-    pub(crate) fn sample_id_ranges(&self, collection: &str, n: usize) -> Result<Vec<(Bson, Bson)>> {
-        self.ensure_uniform_id_type(collection, None)?;
-        let n = n.max(1);
-        let full_range = || vec![(Bson::MinKey, Bson::MaxKey)];
-        if n == 1 {
-            return Ok(full_range());
+    /// Refuse once per source a collection whose `_id`s no range read can seek whole.
+    fn guard_id_type(&mut self, collection: &str) -> Result<()> {
+        if !self.vetted.contains_key(collection) {
+            self.vet_pages(collection, None)?;
         }
-        let sample_size = (n * 250).clamp(2000, 50_000);
+        Ok(())
+    }
+
+    /// The `_id`s of a random sample of `collection` between the bounds of `window`, in order; without a `floor` the server draws it by its random cursor.
+    fn sampled_ids(
+        &self,
+        collection: &str,
+        window: Document,
+        floor: bool,
+        n: usize,
+    ) -> Result<Vec<Bson>> {
+        let sample = doc! { "$sample": { "size": sample_size(n) } };
+        let within = doc! { "$match": window };
+        let (first, second) = if floor {
+            (within, sample)
+        } else {
+            (sample, within)
+        };
         let coll = self
             .session
             .client()
             .database(self.session.db())
             .collection::<Document>(collection);
-        let ids: Vec<Bson> = self.session.block_on(async move {
+        self.session.block_on(async move {
             let mut cursor = coll
-                .aggregate(vec![
-                    doc! { "$sample": { "size": to_i64(sample_size) } },
+                .aggregate([
+                    first,
+                    second,
                     doc! { "$sort": { "_id": 1 } },
                     doc! { "$project": { "_id": 1 } },
                 ])
@@ -541,31 +595,67 @@ impl MongoSource {
                 .mongo()?;
             let mut ids = Vec::new();
             while let Some(d) = cursor.try_next().await.mongo()? {
-                if let Some(id) = d.get("_id") {
-                    ids.push(id.clone());
-                }
+                ids.extend(d.get("_id").cloned());
             }
-            Ok::<_, anyhow::Error>(ids)
-        })?;
-        if ids.len() < 2 {
-            return Ok(full_range());
+            Ok(ids)
+        })
+    }
+}
+
+/// How many documents a sample draws to cut a read into `parts` ranges.
+fn sample_size(parts: usize) -> i64 {
+    to_i64((parts * 250).clamp(2000, 50_000))
+}
+
+impl KeySampler for MongoSource {
+    fn key_ceiling(&mut self, relation: &str, anchor: Option<&str>) -> Result<Option<String>> {
+        self.confirm_collection(relation)?;
+        self.guard_id_type(relation)?;
+        let after = anchor.map(decode_id_cursor).transpose()?;
+        let coll = self
+            .session
+            .client()
+            .database(self.session.db())
+            .collection::<Document>(relation);
+        let newest = coll
+            .find_one(id_filter("$gt", after.as_ref(), None))
+            .sort(doc! { "_id": -1 })
+            .projection(doc! { "_id": 1 });
+        let newest = self.session.block_on(async { newest.await }).mongo()?;
+        newest
+            .and_then(|d| d.get("_id").map(encode_id_cursor))
+            .transpose()
+    }
+
+    fn key_bounds(
+        &mut self,
+        relation: &str,
+        parts: usize,
+        floor: Option<&str>,
+        ceil: Option<&str>,
+    ) -> Result<Vec<String>> {
+        self.confirm_collection(relation)?;
+        self.guard_id_type(relation)?;
+        if parts < 2 {
+            return Ok(Vec::new());
         }
-        let mut bounds = vec![Bson::MinKey];
-        for i in 1..n {
-            let at = i * ids.len() / n;
-            bounds.push(ids.get(at).cloned().ok_or_else(|| {
-                crate::error::coded(
-                    crate::error::codes::INTERNAL_SOURCE_INVARIANT,
-                    format!("mongo: no sampled _id {at} among {}", ids.len()),
-                )
-            })?);
-        }
-        bounds.push(Bson::MaxKey);
-        Ok(bounds
-            .array_windows()
-            .filter(|[lo, hi]| lo != hi)
-            .map(|[lo, hi]| (lo.clone(), hi.clone()))
-            .collect())
+        let after = floor.map(decode_id_cursor).transpose()?;
+        let last = ceil.map(decode_id_cursor).transpose()?;
+        let window = id_filter("$gt", after.as_ref(), last.as_ref());
+        let ids = self.sampled_ids(relation, window, after.is_some(), parts)?;
+        let cuts = (1..parts).filter_map(|i| ids.get(i * ids.len() / parts));
+        let mut bounds = cuts
+            .filter(|cut| last.as_ref() != Some(*cut))
+            .map(encode_id_cursor)
+            .collect::<Result<Vec<_>>>()?;
+        bounds.dedup();
+        Ok(bounds)
+    }
+
+    fn read_incarnation(&self, relation: &str) -> Option<String> {
+        self.started_as
+            .get(relation)
+            .map(|uuid| crate::types::hex_bytes(uuid))
     }
 }
 
@@ -907,16 +997,14 @@ impl Catalog for MongoSource {
     }
 }
 
-/// The documents past `after`, or from the start of the range, up to the range's end.
-fn id_filter(past: &str, after: Option<&Bson>, range: Option<&(Bson, Bson)>) -> Document {
+/// The documents past `after`, up to `last` with it.
+fn id_filter(past: &str, after: Option<&Bson>, last: Option<&Bson>) -> Document {
     let mut cond = Document::new();
     if let Some(id) = after {
         cond.insert(past, id.clone());
-    } else if let Some((lo, _)) = range {
-        cond.insert("$gte", lo.clone());
     }
-    if let Some((_, hi)) = range {
-        cond.insert("$lt", hi.clone());
+    if let Some(id) = last {
+        cond.insert("$lte", id.clone());
     }
     if cond.is_empty() {
         doc! {}
@@ -995,6 +1083,10 @@ impl Source for MongoSource {
         MongoSource::pin_incarnation(self, collection, incarnation);
     }
 
+    fn key_sampler(&mut self) -> Option<&mut dyn KeySampler> {
+        Some(self)
+    }
+
     fn harm_counters(&mut self) -> Option<Vec<(String, i64)>> {
         let session = &self.session;
         session.block_on(async {
@@ -1035,7 +1127,6 @@ impl Source for MongoSource {
         let text = self.text;
         let no_cursor_timeout =
             sets_no_cursor_timeout(self.no_cursor_timeout, self.started_as.get(coll_name));
-        let id_range = self.id_range.clone();
         let batch_rows = request.tuning.effective_batch_size(Some(&schema)).max(1);
 
         let (page_limit, past, order) = paged_as(request.page_limit, request.edge);
@@ -1045,14 +1136,15 @@ impl Source for MongoSource {
                 None => None,
             };
 
+        let last_id = request.upper_bound.map(decode_id_cursor).transpose()?;
+
         match page_limit {
-            _ if id_range.is_some() => {}
             Some(_) => self.vet_pages(coll_name, span)?,
             None => self.warn_if_heterogeneous_id(coll_name, span),
         }
 
         let total = self.session.block_on(async {
-            let filter = id_filter(past, after_id.as_ref(), id_range.as_ref());
+            let filter = id_filter(past, after_id.as_ref(), last_id.as_ref());
             let mut find = coll.find(filter);
             if let Some(page) = page_limit {
                 find = find.sort(doc! { "_id": order }).limit(to_i64(page));
@@ -1240,6 +1332,34 @@ mod fake_server;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sample grows with the ranges between its two limits.
+    #[test]
+    fn a_sample_grows_with_the_ranges_it_cuts() {
+        let sizes = [1, 8, 12, 200, 512].map(sample_size);
+        assert_eq!(sizes, [2000, 2000, 3000, 50_000, 50_000]);
+    }
+
+    /// Two sessions of one server share its client, another server has its own, and a client nobody holds leaves the list.
+    #[test]
+    fn a_client_is_shared_while_a_session_holds_it() {
+        let open =
+            |port: u16| SharedClient::of(&format!("mongodb://127.0.0.1:{port}/db"), None).unwrap();
+        let listed = |port: u16| {
+            let url = format!("mongodb://127.0.0.1:{port}/db");
+            let clients = CLIENTS.lock().unwrap();
+            clients
+                .iter()
+                .filter(|(s, _)| s.url == url.as_str())
+                .count()
+        };
+        let first = open(1);
+        assert!(Arc::ptr_eq(&first, &open(1)));
+        assert!(!Arc::ptr_eq(&first, &open(2)));
+        drop(first);
+        let _other = open(3);
+        assert_eq!([listed(1), listed(2), listed(3)], [0, 0, 1]);
+    }
 
     /// A server counter is read from every number type, a double by its whole part.
     #[test]
@@ -1845,18 +1965,13 @@ mod collection_identity_tests {
         mixed
     }
 
-    /// Pages over ids of two types are refused; a worker's own range was vetted when the ranges were made.
+    /// Pages over ids of two types are refused.
     #[test]
-    fn pages_over_mixed_ids_are_refused_except_in_a_range_of_a_worker() {
+    fn pages_over_mixed_ids_are_refused() {
         assert_eq!(
             code(read(&mut source(&mixed()), Some(3)).0),
             Some("RIVET_SOURCE_KEYSET_KEY_UNORDERED")
         );
-        let fake = mixed();
-        let mut worker = source(&fake).with_id_range(Bson::MinKey, Bson::MaxKey);
-        let (outcome, rows) = read(&mut worker, Some(3));
-        outcome.unwrap();
-        assert_eq!(rows, 1);
     }
 
     #[test]
@@ -2055,9 +2170,11 @@ mod collection_identity_tests {
         let fake = FakeMongo::serving(&FIRST, documents(3));
         let mut probe = source(&fake);
         probe.confirm_collection("t").expect("the probe pins");
-        assert_eq!(probe.pinned().get("t").map(Vec::as_slice), Some(&FIRST[..]));
+        let pinned = probe.read_incarnation("t").expect("the listed UUID");
+        assert_eq!(pinned, crate::types::hex_bytes(&FIRST));
         fake.shelf.lock().unwrap().uuid = Some(SECOND.to_vec());
-        let mut worker = source(&fake).with_pinned(probe.pinned());
+        let mut worker = source(&fake);
+        Source::pin_incarnation(&mut worker, "t", &pinned);
         let (outcome, rows) = read(&mut worker, None);
         assert_eq!(code(outcome), Some("RIVET_SOURCE_COLLECTION_NOT_FOUND"));
         assert_eq!((rows, fake.shelf.lock().unwrap().finds), (0, 0));
@@ -2067,21 +2184,21 @@ mod collection_identity_tests {
     fn a_source_without_a_pin_pins_the_collection_it_first_lists() {
         let fake = FakeMongo::serving(&FIRST, documents(1));
         let mut reader = source(&fake);
-        assert!(reader.pinned().is_empty());
+        assert_eq!(reader.read_incarnation("t"), None);
         reader
             .confirm_collection("t")
             .expect("the collection is listed");
         assert_eq!(
-            reader.pinned().get("t").map(Vec::as_slice),
-            Some(&FIRST[..])
+            reader.read_incarnation("t"),
+            Some(crate::types::hex_bytes(&FIRST))
         );
         fake.shelf.lock().unwrap().uuid = Some(SECOND.to_vec());
         reader
             .confirm_collection("t")
             .expect_err("the second listing differs from the pin");
         assert_eq!(
-            reader.pinned().get("t").map(Vec::as_slice),
-            Some(&FIRST[..])
+            reader.read_incarnation("t"),
+            Some(crate::types::hex_bytes(&FIRST))
         );
     }
 
@@ -2101,6 +2218,171 @@ mod collection_identity_tests {
         let (outcome, rows) = read(&mut source(&fake), None);
         outcome.expect("a view has an empty UUID and stays readable");
         assert_eq!(rows, 2);
+    }
+
+    /// The `_id` token a cursor, a floor or a ceiling carries.
+    fn key(id: i32) -> String {
+        encode_id_cursor(&Bson::Int32(id)).unwrap()
+    }
+
+    /// The `$match` and `$sample` stages of the last sample, by name in the order sent, and the window.
+    fn sampled(fake: &FakeMongo) -> (Vec<String>, Document) {
+        let asked = fake.shelf.lock().unwrap().sampled.take().expect("a sample");
+        let stage = |b: &Bson| b.as_document().unwrap().clone();
+        let stages: Vec<Document> = asked
+            .get_array("pipeline")
+            .unwrap()
+            .iter()
+            .map(stage)
+            .collect();
+        let names = stages.iter().flat_map(|s| s.keys().cloned()).collect();
+        let window = stages.iter().find_map(|s| s.get_document("$match").ok());
+        (names, window.expect("a window").clone())
+    }
+
+    /// The key bounds cut the sample at even quantiles; only a floor puts the window before the sample, which costs the server its random cursor.
+    #[test]
+    fn the_key_bounds_are_the_quantiles_of_a_sample_of_the_window() {
+        let fake = FakeMongo::serving(&FIRST, documents(8));
+        let mut run = source(&fake);
+        let bounds = run.key_bounds("t", 4, None, None).unwrap();
+        assert_eq!(bounds, [key(2), key(4), key(6)]);
+        assert_eq!(run.key_bounds("t", 2, None, None).unwrap(), [key(4)]);
+        let after = ["$sample", "$match", "$sort", "$project"].map(str::to_string);
+        assert_eq!(sampled(&fake), (after.to_vec(), doc! {}));
+        let bounds = run.key_bounds("t", 4, None, Some(&key(6))).unwrap();
+        assert_eq!(bounds, [key(2), key(4)], "a cut at the ceiling is no cut");
+        assert_eq!(
+            sampled(&fake),
+            (after.to_vec(), doc! { "_id": { "$lte": 6 } })
+        );
+        run.key_bounds("t", 4, Some(&key(1)), Some(&key(6)))
+            .unwrap();
+        let before = ["$match", "$sample", "$sort", "$project"].map(str::to_string);
+        assert_eq!(
+            sampled(&fake),
+            (before.to_vec(), doc! { "_id": { "$gt": 1, "$lte": 6 } })
+        );
+        assert_eq!(
+            run.key_bounds("t", 1, None, None).unwrap(),
+            Vec::<String>::new()
+        );
+        assert!(
+            fake.shelf.lock().unwrap().sampled.is_none(),
+            "one range needs no sample"
+        );
+        fake.shelf.lock().unwrap().docs = documents(1);
+        assert_eq!(
+            run.key_bounds("t", 4, None, None).unwrap(),
+            [key(0)],
+            "one document cuts at itself: the ranges past it are empty"
+        );
+    }
+
+    /// The ceiling is the highest `_id` past the anchor, and none on an empty window; a collection gone or with ids of two types is refused before any key is read.
+    #[test]
+    fn the_key_ceiling_is_the_newest_id_past_the_anchor() {
+        let fake = FakeMongo::serving(&FIRST, documents(8));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&asked);
+        fake.shelf.lock().unwrap().on_find = Some(Box::new(move |shelf, find| {
+            seen.lock().unwrap().push(find.clone());
+            if find.get_document("filter").is_ok_and(|f| !f.is_empty()) {
+                shelf.docs = documents(1);
+            }
+        }));
+        let mut run = source(&fake);
+        assert_eq!(run.key_ceiling("t", Some(&key(3))).unwrap(), Some(key(0)));
+        let last = asked.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(
+            last.get_document("filter").unwrap(),
+            &doc! { "_id": { "$gt": 3 } }
+        );
+        assert_eq!(last.get_document("sort").unwrap(), &doc! { "_id": -1 });
+        fake.shelf.lock().unwrap().docs.clear();
+        assert_eq!(run.key_ceiling("t", None).unwrap(), None);
+        fake.shelf.lock().unwrap().uuid = None;
+        let gone = source(&fake).key_ceiling("t", None).map(drop);
+        assert_eq!(code(gone), Some("RIVET_SOURCE_COLLECTION_NOT_FOUND"));
+        let mixed = FakeMongo::serving(&FIRST, documents(1));
+        mixed.shelf.lock().unwrap().on_find = Some(Box::new(|shelf, _| {
+            shelf.docs = vec![match shelf.finds {
+                1 => doc! { "_id": 1 },
+                _ => doc! { "_id": "one" },
+            }];
+        }));
+        let refused = source(&mixed).key_bounds("t", 4, None, None).map(drop);
+        assert_eq!(code(refused), Some("RIVET_SOURCE_KEYSET_KEY_UNORDERED"));
+        assert!(mixed.shelf.lock().unwrap().sampled.is_none());
+    }
+
+    /// A range worker's page is bounded on both sides, and its `_id` types are checked once.
+    #[test]
+    fn a_range_page_asks_for_the_ids_past_its_floor_up_to_its_ceiling() {
+        let fake = FakeMongo::serving(&FIRST, documents(3));
+        let filters = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&filters);
+        fake.shelf.lock().unwrap().on_find = Some(Box::new(move |_, find| {
+            let filter = find.get_document("filter").cloned().unwrap_or_default();
+            seen.lock().unwrap().push(filter);
+        }));
+        let (tuning, overrides) = (SourceTuning::from_config(None), ColumnOverrides::default());
+        let (floor, ceil) = (key(1), key(2));
+        let from = crate::types::CursorState {
+            export_name: "e".into(),
+            last_cursor_value: Some(floor),
+            cursor_column: None,
+            last_run_at: None,
+        };
+        let request = ExportRequest::unwrapped("SELECT * FROM t", &tuning, &overrides)
+            .with_cursor(Some(&from))
+            .with_upper_bound(Some(&ceil))
+            .with_page_limit(10);
+        let mut worker = source(&fake);
+        let asked = |worker: &mut MongoSource| {
+            filters.lock().unwrap().clear();
+            worker.export(&request, &mut Rows::default()).unwrap();
+            filters.lock().unwrap().clone()
+        };
+        let first = asked(&mut worker);
+        assert_eq!(first.last(), Some(&doc! { "_id": { "$gt": 1, "$lte": 2 } }));
+        assert_eq!(asked(&mut worker).len(), first.len() - 2);
+    }
+
+    /// Sessions of one server share one client while one of them lives; another TLS policy or a later session gets its own.
+    #[test]
+    fn the_sessions_of_a_server_share_one_client_while_one_is_open() {
+        let fake = FakeMongo::serving(&FIRST, documents(1));
+        let url = fake.url("shop");
+        let open = |tls: Option<&TlsConfig>| MongoSession::connect(&url, tls).expect("connect");
+        let (first, second) = (open(None), open(None));
+        assert!(Arc::ptr_eq(&first.shared, &second.shared));
+        let off = TlsConfig {
+            mode: crate::config::TlsMode::Disable,
+            ..TlsConfig::default()
+        };
+        assert!(!Arc::ptr_eq(&first.shared, &open(Some(&off)).shared));
+        let held = Arc::downgrade(&first.shared);
+        drop(first);
+        assert!(held.upgrade().is_some(), "the second session holds it");
+        drop(second);
+        assert!(held.upgrade().is_none(), "the last session ends it");
+        open(None);
+    }
+
+    /// The pool grows with the readers at work unless the URL caps it.
+    #[test]
+    fn the_pool_has_no_ceiling_of_the_driver_but_the_url_sets_one() {
+        let ceiling = |url: &str| {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let mut opts = rt
+                .block_on(async { ClientOptions::parse(url).await })
+                .unwrap();
+            default_pool_ceiling(&mut opts);
+            opts.max_pool_size
+        };
+        assert_eq!(ceiling("mongodb://h/db"), Some(u32::MAX));
+        assert_eq!(ceiling("mongodb://h/db?maxPoolSize=3"), Some(3));
     }
 
     #[test]
