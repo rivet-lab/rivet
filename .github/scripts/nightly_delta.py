@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """One verdict for a night's parts: red only on a red class the ledger does not know, a lost part, an exit nothing explains, or an expired entry.
 
-    nightly_delta.py --workflow FILE --job NAME --parts DIR [--part NAME] [--prefix gate-part-] [--json FILE] [--today YYYY-MM-DD]
+    nightly_delta.py --workflow FILE --job NAME --parts DIR [--part NAME] [--prefix gate-part-] [--left-out JSON] [--json FILE] [--today YYYY-MM-DD]
+    nightly_delta.py --workflow FILE --job NAME --sundays      print the matrix rows marked `sundays: true`, as the matrix's `exclude` takes them
     nightly_delta.py --self-test
 
 The parts are the matrix names of `jobs.NAME.strategy.matrix.part` in FILE, read from the workflow and never listed here.
+A part of `--left-out` did not run this night and is named in the table, never graded.
 A part NAME leaves `DIR/<prefix>NAME/part.txt` and `exit-code.txt`. Its red classes are read from the matrix verdict lines,
 the test runner's failure lines and the gate's FAIL rows; the baseline is the ledger the gate already keeps,
 dev/release_oracle/known_red.py (`nightly_classes`), with its reason and its expiry.
@@ -20,6 +22,7 @@ import json
 import re
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 
 import yaml
@@ -47,8 +50,17 @@ LOST, GREEN, KNOWN, NEW = "LOST", "GREEN", "KNOWN", "NEW"
 
 def parts_of(workflow: Path, job: str) -> list[str]:
     """The part names the workflow's own matrix of `job` defines."""
-    doc = yaml.safe_load(workflow.read_text())
-    return [p["name"] for p in doc["jobs"][job]["strategy"]["matrix"]["part"]]
+    return [p["name"] for p in rows_of(workflow, job)]
+
+
+def rows_of(workflow: Path, job: str) -> list[dict]:
+    """The rows of the workflow's own matrix of `job`."""
+    return yaml.safe_load(workflow.read_text())["jobs"][job]["strategy"]["matrix"]["part"]
+
+
+def sunday_rows(rows: list[dict]) -> list[dict]:
+    """The rows that run on Sundays only, whole, as `exclude` entries of the matrix."""
+    return [{"part": r} for r in rows if r.get("sundays")]
 
 
 def first_word(text: str) -> str:
@@ -138,11 +150,11 @@ def read_part(root: Path, prefix: str, name: str) -> tuple[int | None, str]:
     return code, text
 
 
-def verdict(names: list[str], root: Path, prefix: str, today: dt.date) -> dict:
-    """The night: every part the workflow defines graded, red when any part is NEW or LOST."""
+def verdict(names: list[str], root: Path, prefix: str, today: dt.date, left_out: Sequence[str] = ()) -> dict:
+    """The night: every part the workflow defines graded but those left out, red when any part is NEW or LOST."""
     baseline = known_red.nightly_classes()
-    graded = {n: grade_part(*read_part(root, prefix, n), baseline, today) for n in names}
-    return {"parts": graded, "verdict": "red" if any(g["verdict"] in (NEW, LOST) for g in graded.values()) else "green"}
+    graded = {n: grade_part(*read_part(root, prefix, n), baseline, today) for n in names if n not in left_out}
+    return {"parts": graded, "left_out": list(left_out), "verdict": "red" if any(g["verdict"] in (NEW, LOST) for g in graded.values()) else "green"}
 
 
 def devbox_line() -> str:
@@ -158,6 +170,7 @@ def render(night: dict, baseline: dict[str, known_red.KnownRed]) -> str:
     for name, g in night["parts"].items():
         rows.append(f"| {name} | {g['exit'] if g['exit'] is not None else 'none'} | {g['verdict']} | {len(g['known'])} | {len(g['new'])} |")
     out = [f"### Nightly delta: {night['verdict']}", *rows, devbox_line()]
+    out += [f"- not run this night: {name}, on Sundays only; Gate hosted half runs the same cells" for name in night.get("left_out", [])]
     for name, g in night["parts"].items():
         out += [f"- NEW {name}: {n}" for n in g["new"][:20]]
         out += [f"- notice {name} (non-blocking): {n}" for n in g["notices"][:5]]
@@ -264,9 +277,21 @@ def self_test() -> int:
         (root / f"gate-part-{names[0]}" / "exit-code.txt").write_text("2\n")
         with contextlib.redirect_stdout(io.StringIO()):
             assert (alone(names[0]), alone(names[1])) == (1, 0), "a part graded alone is red on its own unexplained exit only"
-    wf = (ROOT / ".github" / "workflows" / "nightly-gate.yml").read_text()
+    gate = ROOT / ".github" / "workflows" / "nightly-gate.yml"
+    sundays = sunday_rows(rows_of(gate, "part"))
+    off = [r["part"]["name"] for r in sundays]
+    assert off and set(off) < set(names) and all(r["part"] in rows_of(gate, "part") for r in sundays), sundays
+    with tempfile.TemporaryDirectory() as t:
+        for n in (n for n in names if n not in off):
+            (Path(t) / f"gate-part-{n}").mkdir()
+            (Path(t) / f"gate-part-{n}" / "exit-code.txt").write_text("0\n")
+        weeknight = verdict(names, Path(t), "gate-part-", today, off)
+        assert weeknight["verdict"] == "green" and not set(off) & set(weeknight["parts"]), "a part left out this night is not LOST"
+        assert all(f"not run this night: {n}" in render(weeknight, base) for n in off), "the table names what the night left out"
+        assert verdict(names, Path(t), "gate-part-", today)["verdict"] == "red", "the same parts missing on a Sunday are LOST"
+    wf = gate.read_text()
     assert names == re.findall(r"- \{ name: ([\w-]+),", wf), "every part the workflow's matrix defines is graded, in its order"
-    assert wf.count("nightly_delta.py") == 2 and '--part "$PART"' in wf, "each part's job and the verdict job must call the delta verdict"
+    assert wf.count("nightly_delta.py --workflow .github/workflows/nightly-gate.yml --job part --parts ") == 2 and '--part "$PART"' in wf, "each part's job and the verdict job must call the delta verdict"
     table = render({"parts": {}, "verdict": "green"}, base)
     assert f"the {sum(h == DEVBOX for h in STAGE_HALF.values())} devbox-half stages" in table and "--half devbox" in table, "the table does not say where the devbox half is graded"
     print(f"self-test ok: {len(names)} parts read from the workflow; acknowledged, new, lost, unexplained, crashed and expired each decide")
@@ -282,17 +307,23 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--parts", type=Path)
     ap.add_argument("--part", help="grade this part alone, in its own job; the verdict job grades them all")
     ap.add_argument("--prefix", default="gate-part-")
+    ap.add_argument("--sundays", action="store_true", help="print the rows that run on Sundays only")
+    ap.add_argument("--left-out", type=json.loads, default=[], help="the rows this night left out, as --sundays printed them")
     ap.add_argument("--json", type=Path)
     ap.add_argument("--today", default=dt.datetime.now(dt.timezone.utc).date().isoformat())
     ns = ap.parse_args(argv)
     if ns.self_test:
         return self_test()
+    if ns.sundays and ns.workflow and ns.job:
+        print(json.dumps(sunday_rows(rows_of(ns.workflow, ns.job))))
+        return 0
     if not (ns.workflow and ns.job and ns.parts):
         ap.error("--workflow, --job and --parts are required")
     names = parts_of(ns.workflow, ns.job)
     if ns.part and ns.part not in names:
         ap.error(f"{ns.workflow} has no part {ns.part!r}")
-    night = verdict([ns.part] if ns.part else names, ns.parts, ns.prefix, dt.date.fromisoformat(ns.today))
+    left_out = [row["part"]["name"] for row in ns.left_out]
+    night = verdict([ns.part] if ns.part else names, ns.parts, ns.prefix, dt.date.fromisoformat(ns.today), left_out)
     print(render(night, known_red.nightly_classes()))
     if ns.json:
         ns.json.write_text(json.dumps(night, indent=1, sort_keys=True) + "\n")

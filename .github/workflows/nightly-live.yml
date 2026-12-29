@@ -44,16 +44,17 @@ jobs:
     outputs:
       full: ${{ steps.day.outputs.full }}
       parts: ${{ steps.day.outputs.parts }}
+      legs: ${{ steps.day.outputs.legs }}
     steps:
-      - name: Sundays run every live test, in three parts
+      - name: Sundays run every live test, on the release and on the debug build
         id: day
         env:
           FULL: ${{ inputs.full }}
         run: |
           if [ "$(date -u +%u)" = 7 ] || [ "$FULL" = true ]; then
-            printf 'full=yes\nparts=["1/3","2/3","3/3"]\n'
+            printf 'full=yes\nparts=["1/3","2/3","3/3"]\nlegs=["pre","1/5","2/5","3/5","4/5","5/5"]\n'
           else
-            printf 'full=no\nparts=["1/1"]\n'
+            printf 'full=no\nparts=["1/1"]\nlegs=["pre"]\n'
           fi | tee -a "$GITHUB_OUTPUT"
 
   release-build:
@@ -625,7 +626,7 @@ jobs:
 
   e2e:
     name: E2E (${{ matrix.leg }})
-    needs: e2e-build
+    needs: [start, e2e-build]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -634,7 +635,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [pre, 1/5, 2/5, 3/5, 4/5, 5/5]
+        leg: ${{ fromJSON(needs.start.outputs.legs) }}
     env:
       RIVET_TEST_STATE_URL: postgresql://rivet:rivet@127.0.0.1:5433/rivet_state_ci
       RIVET_SKIP_LOG: ${{ github.workspace }}/target/rivet-skips.log
@@ -864,7 +865,7 @@ jobs:
           python3 -m dev.release_oracle.skip_census target/rivet-skips.log --lacking "$LACKING" --legs-result "$LEGS"
 
       - name: Rig oracle verdict census
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.start.outputs.full == 'yes' }}
         env:
           LEGS: ${{ needs.e2e.result }}
         run: python3 -m dev.release_oracle.skip_census --verdicts target/rivet-oracle.log --lane ci --legs-result "$LEGS"
