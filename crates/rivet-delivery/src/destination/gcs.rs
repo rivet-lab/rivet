@@ -404,6 +404,21 @@ mod tests {
         assert!(none.is_empty());
     }
 
+    /// A streamed object arrives 4 MB at a time, so its reader never holds it whole.
+    #[test]
+    fn a_streamed_object_arrives_four_megabytes_at_a_time() {
+        use std::io::Read as _;
+        const MB: usize = 1024 * 1024;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("part"), vec![b'x'; 9 * MB]).unwrap();
+        let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
+        let (mut body, size) = store.stream("part").unwrap();
+        assert_eq!(size, 9 * 1024 * 1024);
+        let mut whole = vec![0_u8; 9 * MB];
+        let reads = std::iter::from_fn(|| Some(body.read(&mut whole).unwrap()).filter(|n| *n > 0));
+        assert_eq!(reads.collect::<Vec<_>>(), [4 * MB, 4 * MB, MB]);
+    }
+
     #[test]
     fn an_object_exactly_at_the_cap_is_read_whole() {
         let dir = tempfile::tempdir().unwrap();
