@@ -1,6 +1,40 @@
 
 seeds:
 
+  - name: batch-value-checksum-mismatch-delivered
+    class: "a batch whose built column holds another value than the source cells is delivered at exit 0: the value checksum is computed and its mismatch does not stop the run"
+    history: "2026-12-28 - values planted in the batch path (one flipped, one NULL, one stale) of main dc35893: PostgreSQL stopped with exit 6, Oracle and MongoDB delivered every one, since neither compared its source cells with the batch"
+    scope: source
+    switch: batch-value-checksum-mismatch-delivered
+    engines:
+      postgres:
+        cells: ["lib:verify_fails_on_mismatch_naming_the_column"]
+      mysql:
+        cells: ["lib:verify_fails_on_mismatch_naming_the_column"]
+      mssql:
+        cells: ["lib:a_corrupted_text_cell_fails_the_value_checksum"]
+      oracle:
+        cells: ["lib:a_column_of_numbers_or_instants_is_refused_beside_another_value", "lib:a_column_of_text_or_bytes_is_refused_beside_another_value"]
+      mongo:
+        cells: ["lib:a_batch_is_refused_beside_other_ids_or_texts"]
+
+  - name: mongo-document-text-altered
+    class: "a MongoDB document is rendered into JSON text that holds another value than the document, and is delivered at exit 0"
+    history: "2026-12-28 - a wrong rendering planted on main dc35893 passed run, --validate, --reconcile and validate --depth full; the checksum of the finished text cannot see it, `source.mongo.verify_json: true` does"
+    scope: source
+    switch: mongo-document-text-altered
+    engines:
+      mongo:
+        cells: ["lib:a_document_of_every_type_reads_back_in_both_forms", mongo_batch_type_fidelity_document_is_verbatim_extjson, mongo_cdc_delivers_values_as_batch_does]
+      postgres:
+        na: "a value is delivered in a typed column, not rendered into one JSON text by rivet"
+      mysql:
+        na: "a value is delivered in a typed column, not rendered into one JSON text by rivet"
+      mssql:
+        na: "a value is delivered in a typed column, not rendered into one JSON text by rivet"
+      oracle:
+        na: "a value is delivered in a typed column, not rendered into one JSON text by rivet"
+
   - name: bare-table-name-read-in-a-fixed-schema
     class: "the planner reads the catalog of `public.<table>` / `dbo.<table>` for a `table:` written without a schema, while the login's own SELECT reads another schema's table: a chunk key that is no key there is accepted and rows are lost at exit 0"
     history: "2026-12-25 - the search for one decision written twice: `chunk_by_key` delivered 2,942 of 3,000 rows, exit 0, PostgreSQL and SQL Server, on main 86522bb52 and on 0.34.0"
@@ -9181,7 +9215,7 @@ seeds:
       mssql:
         na: "SQL Server bit is read as ColumnData::Bit on both sides, so there is no second rule to disagree"
       oracle:
-        na: "an Oracle source has no value checksum cell source, and its boolean is read by the driver as bool"
+        na: "an Oracle boolean is read by the driver as bool on both sides, so there is no second rule to disagree"
       mongo:
         na: "a MongoDB value is a BSON bool and no integer is turned into a flag"
 

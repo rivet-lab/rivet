@@ -55,7 +55,7 @@ claims:
     what: "the source-side value digest, computed from `CellSource` as rows are read."
     verified_by: "compared against Form B at the end of every run — a genuine cross-check between two different extractions of the same values."
     independence: self
-    note: "Form A shares the writer's own rendering, so the pair detects an Arrow-build fault and cannot detect a shared misreading of the source. Its accessors gained their first unit tests on 2026-08-02."
+    note: "Form A shares the writer's own rendering, so the pair detects an Arrow-build fault and cannot detect a shared misreading of the source. Its accessors gained their first unit tests on 2026-08-02. Every engine runs it on batch exports, Oracle and MongoDB since 2026-12-28. MongoDB hashes the finished JSON text, so a wrong rendering is outside it; `source.mongo.verify_json: true` reads the text back for that. A sum has no row key, so two values swapped between rows of one batch pass."
     type_coverage: "every RivetType via `rivet_type_matrix` (generated from docs/type-capability-matrix.yaml, one column per ledger row), same export as Form B (they are compared to each other at the end of every run, so a type absent from one is absent from both)."
 
   - id: delivered_counts_vs_source

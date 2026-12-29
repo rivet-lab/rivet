@@ -372,7 +372,7 @@ pub fn source_checksums<S: CellSource>(schema: &SchemaRef, src: &S) -> Vec<u64> 
 /// Compare the source-side ("A") and Arrow-side ("B") checksums column-by-column.
 pub fn verify(source: &[u64], arrow: &[u64], schema: &SchemaRef) -> Result<()> {
     for (i, (a, b)) in source.iter().zip(arrow.iter()).enumerate() {
-        if a != b {
+        if a != b && seeded!("batch-value-checksum-mismatch-delivered", false, true) {
             let col = schema.field(i).name();
             crate::rivet_bail!(
                 crate::error::codes::INTERNAL_VALUE_CONVERTER,
