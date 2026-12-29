@@ -141,10 +141,7 @@ pub(crate) fn run_with_reconnect(
                 &plan.export_name,
                 &e,
             ) {
-                ExportRetry::Retry => {
-                    last_err = Some(e);
-                    continue;
-                }
+                ExportRetry::Retry => last_err = Some(e),
                 ExportRetry::BailDuplicateGuard(err) => return Err(err),
                 ExportRetry::BailOriginal => return Err(e),
             },

@@ -842,7 +842,7 @@ impl Rig {
         if self.mode == "cdc" && !self.cdc_lines.iter().any(|l| l == "__CKPT__") {
             self.cdc_lines.push("__CKPT__".to_string());
         }
-        for l in self.cdc_lines.iter_mut() {
+        for l in &mut self.cdc_lines {
             if l == "__CKPT__" {
                 *l = format!("checkpoint: \"{rel}\"");
             }

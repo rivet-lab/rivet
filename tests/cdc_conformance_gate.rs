@@ -360,9 +360,7 @@ fn every_cdc_engine_covers_every_conformance_case() {
         ] {
             match expect {
                 Test(needle) => {
-                    if !hay.contains(needle) {
-                        missing.push(format!("{engine} × {case}: no test matching `{needle}`"));
-                    } else {
+                    if hay.contains(needle) {
                         // Strength floor (M4): existence is not coverage — a
                         // hollowed-out test (name kept, asserts removed) must
                         // not satisfy the gate. Count assert tokens in the fn
@@ -380,6 +378,8 @@ fn every_cdc_engine_covers_every_conformance_case() {
                                  tokens — hollowed out?"
                             ));
                         }
+                    } else {
+                        missing.push(format!("{engine} × {case}: no test matching `{needle}`"));
                     }
                 }
                 NA(reason) => {

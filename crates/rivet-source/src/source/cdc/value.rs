@@ -124,8 +124,7 @@ pub fn is_buildable(dt: &DataType) -> bool {
             | DataType::Float32
             | DataType::Float64
             | DataType::Date32
-            | DataType::Time64(TimeUnit::Microsecond)
-            | DataType::Time64(TimeUnit::Nanosecond)
+            | DataType::Time64(TimeUnit::Microsecond | TimeUnit::Nanosecond)
             | DataType::Decimal128(_, _)
             | DataType::Decimal256(_, _)
             | DataType::Utf8
@@ -133,8 +132,7 @@ pub fn is_buildable(dt: &DataType) -> bool {
             | DataType::Binary
             | DataType::LargeBinary
             | DataType::FixedSizeBinary(_)
-            | DataType::Timestamp(TimeUnit::Microsecond, _)
-            | DataType::Timestamp(TimeUnit::Nanosecond, _)
+            | DataType::Timestamp(TimeUnit::Microsecond | TimeUnit::Nanosecond, _)
     )
 }
 

@@ -66,7 +66,7 @@ fn every_claim_names_a_verifier_or_admits_none() {
         let v = field(&c, "verified_by");
         match v.as_deref() {
             None => bad.push(format!("{}: no `verified_by` at all", id(&c))),
-            Some("none") | Some("None") => {
+            Some("none" | "None") => {
                 if field(&c, "gap").is_none() {
                     bad.push(format!(
                         "{}: `verified_by: none` with no `gap:` explaining what that costs",
@@ -109,7 +109,7 @@ fn a_self_claim_says_what_it_cannot_see() {
     let mut bad = Vec::new();
     for c in claims() {
         let ind = field(&c, "independence");
-        if matches!(ind.as_deref(), Some("self") | Some("internal"))
+        if matches!(ind.as_deref(), Some("self" | "internal"))
             && field(&c, "negative_proof").is_none()
             && field(&c, "note").is_none()
         {
@@ -131,12 +131,7 @@ fn a_self_claim_says_what_it_cannot_see() {
 fn every_claim_has_a_verifier() {
     let n = claims()
         .iter()
-        .filter(|c| {
-            matches!(
-                field(c, "verified_by").as_deref(),
-                Some("none") | Some("None")
-            )
-        })
+        .filter(|c| matches!(field(c, "verified_by").as_deref(), Some("none" | "None")))
         .count();
     assert_eq!(
         n, 0,

@@ -1110,7 +1110,7 @@ impl Case {
         }
         let dest = e.get("destination").ok_or("no destination")?;
         match s(dest, "type") {
-            Some("local") | Some("gcs") | Some("azure") => {}
+            Some("local" | "gcs" | "azure") => {}
             Some("stdout") if self.stdout_exports().len() == 1 => {}
             Some("stdout") => {
                 return Err(

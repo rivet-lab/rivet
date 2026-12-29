@@ -265,7 +265,7 @@ fn every_gate_function_has_a_ledger_row_and_vice_versa() {
         // guard was off exactly where the claim was newest.
         if matches!(
             e.get("status").map(scalar).as_deref(),
-            Some("test") | Some("partial")
+            Some("test" | "partial")
         ) && id != "state_upgrade"
             && id != "state_concurrency"
         {

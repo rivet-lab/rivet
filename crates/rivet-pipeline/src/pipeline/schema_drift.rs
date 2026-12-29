@@ -417,18 +417,18 @@ fn hold_or_refuse(
         SchemaDriftPolicy::Continue => pending.set(key, columns.to_vec()),
         SchemaDriftPolicy::Warn => {
             log::warn!("export '{export_name}': schema changed!");
-            drift_lines(&change)
-                .iter()
-                .for_each(|line| log::warn!("{line}"));
+            for line in drift_lines(&change) {
+                log::warn!("{line}");
+            }
             pending.set(key, columns.to_vec());
         }
         SchemaDriftPolicy::Fail => {
             log::error!(
                 "export '{export_name}': schema drift detected — aborting (on_schema_drift: fail)"
             );
-            drift_lines(&change)
-                .iter()
-                .for_each(|line| log::error!("{line}"));
+            for line in drift_lines(&change) {
+                log::error!("{line}");
+            }
             return Err(crate::error::coded(
                 crate::error::codes::RUN_SCHEMA_DRIFT,
                 format!(

@@ -391,16 +391,13 @@ fn write_run_manifest(
 ) -> Delivery {
     check_run_integrity(plan, summary, kind);
 
-    let snapshot = match summary.journal.plan_snapshot() {
-        Some(s) => s,
-        None => {
-            log::debug!(
-                "{} '{}': no plan snapshot, manifest skipped",
-                kind,
-                summary.export_name
-            );
-            return Delivery::nothing_owed();
-        }
+    let Some(snapshot) = summary.journal.plan_snapshot() else {
+        log::debug!(
+            "{} '{}': no plan snapshot, manifest skipped",
+            kind,
+            summary.export_name
+        );
+        return Delivery::nothing_owed();
     };
 
     let landed = plan.parts_landed.load(std::sync::atomic::Ordering::Relaxed);
