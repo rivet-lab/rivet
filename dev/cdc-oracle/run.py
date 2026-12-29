@@ -47,7 +47,7 @@ MYSQL_FRESH_PORT = 13317
 MYSQL_IMAGE = "mysql:8.0.46@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b"
 SINK_IMAGE = "python:3.12.13-slim@sha256:423ed6ab25b1921a477529254bfeeabf5855151dc2c3141699a1bfc852199fbf"
 DEBEZIUM_IMAGE = "quay.io/debezium/server:3.0.0.Final@sha256:11a759a438270574ff3a5f1aea3c781e8a5e11bf944765e2853df2273679ac6c"
-DEBEZIUM_ORACLE_IMAGE = "quay.io/debezium/server:3.7.1.Final@sha256:bda5a6fea92ef89efb08186511fb99f5f60977fee19baf0d73634db88a163090"
+DEBEZIUM_ORACLE_IMAGE = "quay.io/debezium/server:3.7.0.Final@sha256:f66869737e4dad136f75c5a5ada2211491e9c8296af98a3d56b79a6d56c386d7"
 
 
 def fresh_mysql_source(net: str) -> None:

@@ -77,16 +77,24 @@ BUCKET = "rivet-field-state"
 ROWS, STEP = 2000, 150
 KILL_ROWS, PAGE = 60_000, 500
 SEED, STREAM_TABLES, BIG = 40, 4, 40_000
+KILL_TRIES = 3
 #: The verdict of a line a cron wrapper reads from `run`, `load` and `compact`.
 VERDICT = re.compile(r"^\s*(?:(status:)\s*(\w+)|((?:CDC )?LOAD|COMPACT) (OK|SKIP|FAILED|REFUSED)\b|(\d+ of \d+) .*(failed)|(Error):(?: \[(RIVET_\w+)\])?)")
 #: A wrapper-visible difference between an old release and this build that is intended, with its reason:
 #: `<situation> · <step>: <was> -> <is>`.
 ACCEPTED_DIFFERENCES: dict[str, str] = {  # ratchet-pin: field-state-accepted-differences (review 2027-02-01) strings
-    "a warehouse table dropped · compact: exit 1; 1x COMPACT FAILED; 1x COMPACT OK; 1x Error -> exit 5; 1x COMPACT FAILED; "
-    "1x COMPACT OK; 1x Error RIVET_LOAD_COMPACT_BASE_MISSING":
-        "the exit follows the code class: a compact over a dropped base table is the refusal "
-        "RIVET_LOAD_COMPACT_BASE_MISSING, exit 5, where 0.31.0 and earlier exited 1 (0ba4c93ba, #586; "
-        "changelog.d/fix-load-errors-carry-codes.md)",
+    "a warehouse table dropped · load: exit 0; 2x CDC LOAD OK -> "
+    "exit 5; 1x CDC LOAD OK; 1x Error RIVET_LOAD_TARGET_MISSING; 1x LOAD FAILED":
+        "a load of changes alone over a table that is gone is refused RIVET_LOAD_TARGET_MISSING, exit 5, and the other tables load; "
+        "earlier releases built a table of the newest changes only and exited 0 (#1772; owner 2026-12-29)",
+    "a warehouse table dropped · compact: exit 1; 1x COMPACT FAILED; 1x COMPACT OK; 1x Error -> "
+    "exit 0; 1x COMPACT OK; 1x COMPACT SKIP":
+        "the refused load left no buffer, so compact has nothing to merge and skips the table; the load carries the error "
+        "(#1772; owner 2026-12-29)",
+    "a warehouse table dropped · compact: exit 5; 1x COMPACT FAILED; 1x COMPACT OK; 1x Error RIVET_LOAD_COMPACT_BASE_MISSING -> "
+    "exit 0; 1x COMPACT OK; 1x COMPACT SKIP":
+        "the refused load left no buffer, so compact has nothing to merge and skips the table; the load carries the error "
+        "(#1772; owner 2026-12-29)",
 }  # ratchet-pin: end
 #: A step that died on the road to the warehouse or its token service said nothing about rivet's contract.
 TRANSPORT = re.compile(r"ADC token request failed|HTTP 5\d\d|Timeout was reached|timed out|connection reset|Connection refused", re.I)
@@ -814,11 +822,24 @@ def _stream_state(o, src, engine: str, parts: list[str]) -> tuple[str, int]:
     return _join(live), int(dup)
 
 
+def until_in_time(attempt: Callable[[bool], bool | None], tries: int = KILL_TRIES) -> None:
+    """Run `attempt` until its kill landed in time (no True), `tries` times at most; the last one is told to grade whatever it met."""
+    for left in reversed(range(tries)):
+        if not attempt(left == 0):
+            return
+
+
 def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: str, url: str, baseline: str,
                 how: str, state_url: str, cloud: bool = False) -> None:
+    """One stream cell, begun again on fresh tables when the kill came after the old run had declared its parts: at-least-once then delivers them twice, which says nothing about this build."""
+    until_in_time(lambda last: _stream_attempt(led, olds, root, engine, url, baseline, how, state_url, cloud, last))
+
+
+def _stream_attempt(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: str, url: str, baseline: str,
+                    how: str, state_url: str, cloud: bool, last: bool) -> bool | None:
     """The client's CDC shape with one run killed, then this build twice; `how`: "" (the bucket as run), "cleaned" (emptied as a `cleanup_source` load leaves it) or "killed-baseline".
 
-    `cloud` grades the config row alone, whose `check` asks BigQuery for the dataset; without it that row is left to the cloud stage."""
+    `cloud` grades the config row alone, whose `check` asks BigQuery for the dataset; without it that row is left to the cloud stage. True: the kill came too late and nothing was graded, unless this is the `last` attempt or a cloud cell."""
     from .duck import Oracle as Duck
     from .scenarios import _manifest_declared_parts, pull_prefix, store_up
     from .upgrade import _Env
@@ -935,6 +956,10 @@ def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: s
                     if p.returncode != -9 or watch.running() <= held:
                         return fail("setup", f"the kill missed: v{olds[-1][0]} ended with exit {p.returncode}: {p.why}")
                 owed = _touched(cycle)
+                _settled(pfx)
+                if not (last or cloud) and _manifests(pulled()) - seen:
+                    led.ok(f"{name}: the kill came after v{olds[-1][0]} had declared its parts; the cell begins again")
+                    return True
             ver0, wrote = state_facts(state)
             ckpt = sorted(str(f.relative_to(e.dir)) for f in e.dir.rglob("*.ckpt"))
             loads = re.search(r"(?m)^load:", cfg.read_text()) is not None
@@ -1568,6 +1593,10 @@ def _self_test() -> None:
     assert finding(src, old + new[:1], new[:1], new)[0] == "loss"
     assert finding(src, src + src[:1])[0] == "duplicate" and finding(src, old)[0] == "loss"
     assert finding(src, [*old, (9, 9), (10, -10)])[0] == "loss"
+    for late, want in ((0, [False]), (1, [False, False]), (9, [False, False, True])):
+        told: list[bool] = []
+        until_in_time(lambda last: told.append(last) or len(told) <= late)
+        assert told == want, f"{late} late kill(s): {told}"
     before = {"p/cdc/a/snapshot/x.parquet": "1", "p/cdc/a/snapshot/_SUCCESS": "2", "p/cdc/a/cdc-1.parquet": "3"}
     assert rebaselined(before, {**before, "p/cdc/a/cdc-2.parquet": "9"}, ["a"]) == []
     assert rebaselined(before, {**before, "p/cdc/a/snapshot/y.parquet": "9"}, ["a"]) == ["p/cdc/a/snapshot/y.parquet"]

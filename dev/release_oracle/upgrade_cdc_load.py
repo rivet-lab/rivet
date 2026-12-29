@@ -20,7 +20,7 @@ import os
 import re
 from pathlib import Path
 
-from ..pytools import registry
+from ..pytools import registry, stand_lock
 from .core import Ledger, SkipCause, Proc, mysql_client, rivet_bin, run, run_lanes, server_of
 from .rig_oracle import release_version
 from .upgrade_matrix import UNIT_REMEDY, settle_unit, unit_recorded
@@ -51,7 +51,7 @@ class Src:
     init_args: tuple[str, ...] = ("--tls", "disable")
     bq_id = "id"
     bq_v = "CAST(v AS BIGINT)"
-    bq_epoch_this = ""
+    bq_epoch_int = ""
     bq_epoch = "epoch(created_at)"
     tz_note = ""
 
@@ -125,18 +125,32 @@ class MySQL(Src):
         return docker_exec(c, *mysql_client("-N", user="root"), stdin=q) if c else _no_container(self.url)
 
     def __enter__(self):
-        from .cdc import _mysql
+        from .cdc import _container_for
         self.attach = {"mysql": self.url}
+        self.lock = stand_lock.hold(_container_for(self.url), alone=bool(self.tz))
+        self.lock.__enter__()
+        try:
+            self._enter_zone()
+        except BaseException:
+            self.lock.__exit__(None, None, None)
+            raise
+        return self
+
+    def _enter_zone(self) -> None:
+        """Set the server's GLOBAL time_zone to the unit's zone, when it has one."""
+        from .cdc import _mysql
         if self.tz:
             self.was = self._root("SELECT @@GLOBAL.time_zone;").stdout.strip()
             if (not self.was or not self._root(f"SET GLOBAL time_zone = '{self.tz}';").ok
                     or _mysql(self.url, "SELECT @@session.time_zone;").stdout.split()[-1:] != [self.tz]):
                 raise RuntimeError(f"could not set the MySQL GLOBAL time_zone to {self.tz} (was {self.was!r})")
-        return self
 
     def __exit__(self, *_exc):
-        if self.tz:
-            self._root(f"SET GLOBAL time_zone = '{self.was}';")
+        try:
+            if self.tz:
+                self._root(f"SET GLOBAL time_zone = '{self.was}';")
+        finally:
+            self.lock.__exit__(None, None, None)
 
 
 class Postgres(Src):
@@ -186,7 +200,7 @@ class Postgres(Src):
 
 
 class MSSQL(Src):
-    bq_epoch_this = "created_at // 1000000000"
+    bq_epoch_int = "created_at // 1000000000"
     CT_OP = {"ins": "insert", "set_v": "update", "set_ts": "update", "neg": "update", "del": "delete"}
     ts_type = "DATETIMEOFFSET"
     anchor_first = True
@@ -258,6 +272,9 @@ class Oracle(Src):
 
     def name(self, k):
         return super().name(k).upper()
+
+    def bq_table(self, t):
+        return f"{self.owner}_{t}"  # the load names an Oracle table `<schema>_<table>`
 
     def lit(self, ts):
         return f"TIMESTAMP '{ts}'"
@@ -346,61 +363,23 @@ CDC_LOAD_ENGINES: dict[str, tuple[type[Src], tuple[str, ...], str | None]] = {
 EMPTY_BASELINE_ENGINES = ("mysql", "postgres")
 
 
+def _epoch(o, src: Src, rel: str) -> str:
+    """The epoch-seconds expression for the type `rel` holds `created_at` in: a 7-digit SQL Server instant lands as INT64 nanoseconds unless the config declares it."""
+    held = src.bq_epoch_int and o.rows(f"DESCRIBE SELECT created_at FROM {rel}")[0][1]
+    return src.bq_epoch_int if held == "BIGINT" else src.bq_epoch
+
+
 def _state(o, src: Src, dset: str, t: str) -> tuple[str, str, str, int, bool]:
     """(source `id:v:epoch`, base live `id:v:epoch`, flagged ids, rows minus distinct ids, buffer exists)."""
     w = src.bq_table(t)
     rel = f'bq.{dset}."{w}"'
     i = src.bq_id
-    live = _join(o.rows(f"SELECT {i}, {src.bq_v}, {src.bq_epoch} FROM {rel} WHERE NOT __is_deleted"))
+    live = _join(o.rows(f"SELECT {i}, {src.bq_v}, {_epoch(o, src, rel)} FROM {rel} WHERE NOT __is_deleted"))
     gone = ",".join(str(int(r[0])) for r in sorted(o.rows(f"SELECT {i} FROM {rel} WHERE __is_deleted")))
     dup = o.scalar(f"SELECT count(*) - count(DISTINCT {i}) FROM {rel}")
     buf = o.scalar("SELECT count(*) FROM information_schema.tables WHERE table_catalog = 'bq' "
                    f"AND table_schema = '{dset}' AND table_name = '{w}__changes'")
     return src.fp(o, t), live, gone, dup, buf > 0
-
-
-def _oracle_no_load(led: Ledger, name: str, fail, step, body: str, bucket: str, pfx: str,
-                    tables: list[str], src: Src, d: Path) -> None:
-    """Oracle CDC does not load yet (ADR-0037; the GA work): init writes no `load:` block, says why,
-    and `run` writes every table's baseline to Parquet whose `id:v:epoch` equals the source's."""
-    import duckdb
-    import yaml
-
-    from . import gcp
-    from .scenarios import _declared_read
-
-    if "\nload:" in body or "ADR-0037" not in body:
-        return fail("init", "an Oracle CDC scaffold must carry no `load:` block and name ADR-0037: " + body[-400:])
-    r = step(rivet_bin(), "run", "-c", "c.yaml")
-    if not r.ok:
-        return fail("run", f"this {r.why}")
-    names = gcp.gcs_list(bucket, f"{pfx}/")
-    # Each table's prefix as init wrote it, not a layout the harness guesses (#634 moved it to `<t>_cdc/`).
-    prefix = {str(x.get("table", "")).rsplit(".", 1)[-1].strip('"').upper(): x["destination"]["prefix"]
-              for x in yaml.safe_load(body)["exports"]}
-    bad = []
-    for t in tables:
-        # The snapshot leg's objects, then only the parts its manifest DECLARES (what a consumer reads).
-        snap = f"{prefix.get(t.upper(), f'<no export of {t}>/')}snapshot/"
-        objs = [n for n in names if n.startswith(snap) and "/" not in n[len(snap):]]
-        local = d / "baseline" / t
-        local.mkdir(parents=True)
-        for n in objs:
-            gcp.gcs_download(bucket, n, local / n.rsplit("/", 1)[1])
-        declared = _declared_read(local, ".parquet")
-        if declared is None:
-            bad.append(f"{t}: the manifest declares no baseline Parquet ({len(objs)} objects)")
-            continue
-        got = _join(duckdb.sql(f"SELECT ID, V, epoch(CREATED_AT) FROM read_parquet({declared})").fetchall())
-        want = src.fp(None, t)
-        if not want or got != want:
-            bad.append(f"{t}: parquet={got!r} src={want!r}")
-    if bad:
-        return fail("run", "the baseline Parquet differs from the source — " + "; ".join(bad)[:600])
-    led.passed("oracle", "-", SCEN, "cdc-load", f"{name}: init writes no `load:` block (Oracle CDC load is "
-               f"the GA work, ADR-0037), `check` passes, `run` writes each of {len(tables)} tables' baseline "
-               "to Parquet equal to the source `id:v:epoch` (DuckDB over the Parquet, python-oracledb over "
-               "the source)", "cdc-load")
 
 
 NO_BASE = "the base table does not exist"
@@ -443,7 +422,6 @@ def cdc_load_leg(led: Ledger, prev: Path, root: Path, engine: str, url: str, tz:
     # 0.30.0's init writes no baseline for a per-table stream; this tree's always does.
     anchor_first = CDC_LOAD_ENGINES[engine][0].anchor_first and not init_this
     src = CDC_LOAD_ENGINES[engine][0](url, tz, tag)
-    src.bq_epoch = (init_this and src.bq_epoch_this) or src.bq_epoch
     tables = [src.name(k) for k in range(CDC_TABLES)]
     dset = bq_tmp(f"upgcdc_{tag}")
     pfx = f"upgrade-cdc/{tag}"
@@ -496,8 +474,6 @@ def cdc_load_leg(led: Ledger, prev: Path, root: Path, engine: str, url: str, tz:
                 chk = step(initer, "check", "-c", "c.yaml")
                 if not chk.ok:
                     return fail("check", f"this binary refuses its own init's config: {chk.why}")
-            if init_this and engine == "oracle":
-                return _oracle_no_load(led, name, fail, step, body, bucket, pfx, tables, src, d)
             if anchor_first:
                 # init's own advice for a changes-only stream: anchor first, then the rows arrive.
                 a = step(prev, "run", "-c", "c.yaml")
