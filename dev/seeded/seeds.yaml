@@ -12787,6 +12787,23 @@ seeds:
       lib:
         cells: ["lib:a_connection_handed_back_opens_the_next_export_once"]
 
+  - name: cdc-question-on-a-connection-of-its-own
+    class: "each question a change stream asks before it reads opens a connection of its own, so a run logs in to the source many times for every table it captures"
+    history: "2026-12-27 - 150 SQL Server tables opened 1,200 connections in the first CDC run and 450 in each run after it"
+    scope: source
+    switch: cdc-question-on-a-connection-of-its-own
+    engines:
+      postgres:
+        na: "the switch sits in the SQL Server reader, the only one that takes a kept connection for a CDC question"
+      mysql:
+        na: "the switch sits in the SQL Server reader, the only one that takes a kept connection for a CDC question"
+      mssql:
+        cells: [sql_server_streams_in_turn_open_two_connections]
+      oracle:
+        na: "the switch sits in the SQL Server reader, the only one that takes a kept connection for a CDC question"
+      mongo:
+        na: "the switch sits in the SQL Server reader, the only one that takes a kept connection for a CDC question"
+
   - name: a-second-connection-for-the-rows
     class: "an export reads its rows over a second connection while the one that asked its questions lies idle"
     history: "2026-12-27 - every plain export held two source connections, 20 tables in turn opened 2 (6 on MongoDB) where 1 (3) is enough"
