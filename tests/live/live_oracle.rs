@@ -1024,17 +1024,15 @@ fn a_query_with_a_trailing_semicolon_or_comment_still_exports() {
     }
 }
 
-/// The fetch calls the server counted for rivet's reads of `table` that returned `rows` rows or more.
-fn fetches_of(table: &str, rows: i64) -> i64 {
+/// The fetch calls the server counted for rivet's reads of `table` that returned `rows` rows or more; none once it dropped those cursors.
+fn fetches_of(table: &str, rows: i64) -> Option<i64> {
     let sql = format!(
         "SELECT TO_CHAR(SUM(fetches)) FROM v$sql WHERE sql_text LIKE '%{table}%' \
          AND sql_text NOT LIKE '%v$sql%' AND command_type = 3 AND module = 'rivet' AND rows_processed >= {rows}"
     );
     ora_text_rows(&sql)[0][0]
         .as_ref()
-        .unwrap_or_else(|| panic!("the server remembers no read of {table}"))
-        .parse()
-        .unwrap()
+        .map(|fetches| fetches.parse().unwrap())
 }
 
 /// A table with a JSON or LOB column is read in as few fetches as one without: 3,000 rows in under five.
@@ -1052,8 +1050,12 @@ fn rows_with_a_json_or_lob_column_are_fetched_by_the_batch_size() {
         let t = OracleTable::create("ora_few", &format!("id NUMBER PRIMARY KEY, doc {column}"));
         let rows = format!("SELECT LEVEL, {value} FROM dual CONNECT BY LEVEL <= {n}");
         SqlEngine::Oracle.insert_select(t.name(), "id, doc", &rows);
-        assert_ok(&Rig::oracle_batch(t.name()).run_args(&[]), column);
-        let fetches = fetches_of(t.name(), n);
+        let read_and_count = |_| {
+            assert_ok(&Rig::oracle_batch(t.name()).run_args(&[]), column);
+            fetches_of(t.name(), n)
+        };
+        let fetches = (0..5).find_map(read_and_count);
+        let fetches = fetches.expect("the server forgot every one of five reads");
         assert!(fetches < 5, "{column}: {n} rows took {fetches} fetches");
     }
 }
