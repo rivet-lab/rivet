@@ -938,8 +938,8 @@ fn mysql_run_export(
     };
 
     let mut result = match cursor_param {
-        Some(val) => conn.exec_iter(sql, (val,)).map_err(&wrap_timeout)?,
-        None => conn.exec_iter(sql, ()).map_err(&wrap_timeout)?,
+        Some(val) => conn.exec_iter(sql, (val,)).map_err(wrap_timeout)?,
+        None => conn.exec_iter(sql, ()).map_err(wrap_timeout)?,
     };
     let columns = result.columns().as_ref().to_vec();
 
@@ -968,7 +968,7 @@ fn mysql_run_export(
     let max_value_bytes = tuning.max_value_bytes();
 
     for row_result in row_set {
-        let row = row_result.map_err(&wrap_timeout)?;
+        let row = row_result.map_err(wrap_timeout)?;
         let bytes = arrow_convert::row_bytes(&row);
         if held.takes(row, bytes, ctl.target()) {
             total_rows += held.rows().len();

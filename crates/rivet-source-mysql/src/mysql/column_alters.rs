@@ -125,7 +125,7 @@ impl Gathered {
             return;
         }
         let Some(((table, at), alter)) = altered_table(&toks)
-            .and_then(&named)
+            .and_then(named)
             .and_then(|(table, at)| Some(((table, at), alter_of(toks.get(at..)?))))
         else {
             return;
