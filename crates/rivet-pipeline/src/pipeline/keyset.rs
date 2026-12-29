@@ -285,6 +285,11 @@ fn refine_span(
     refine_span(src, plan, key, fence, right, out)
 }
 
+/// The estimated rows above which one of `parts` ranges is heavy: [`BALANCE_FACTOR`] times their mean.
+fn heavy_rows(spans: &[Span], parts: usize) -> f64 {
+    spans.iter().map(Span::rows).sum::<f64>() / to_f64(parts) * BALANCE_FACTOR
+}
+
 /// How the density check left the parallel key-space cuts.
 enum Recut {
     Even,
@@ -729,7 +734,7 @@ fn balance_by_density(
                 }
             }
         }
-        let heavy = spans.iter().map(Span::rows).sum::<f64>() / to_f64(m) * BALANCE_FACTOR;
+        let heavy = heavy_rows(&spans, m);
         let mut refined = Vec::with_capacity(spans.len());
         for s in spans.drain(..) {
             if s.rows() > heavy {
@@ -3523,6 +3528,37 @@ mod tests {
         );
         assert_eq!(probe(keys(1..=50), 0, 1000), 50.0 / 1000.0);
         assert_eq!(probe(keys(1..=1000), 500, 1000), 200.0 / 201.0);
+    }
+
+    /// A span of as many estimated rows as one probe skips is probed and split; one row fewer is kept whole.
+    #[test]
+    fn a_span_of_one_probes_rows_is_split_where_its_density_changes() {
+        let plan = crate::plan::test_support::test_plan();
+        let k = crate::sql::quote_ident(SqlEngine::Postgres, "k");
+        let refined = |end: i128| {
+            let mut src = Indexed::postgres(keys(1..=200), true);
+            let span = Span {
+                start: 0,
+                end,
+                density: 0.5,
+            };
+            let mut out = Vec::new();
+            refine_span(&mut src, &plan, (&k, Axis::Int), &[], span, &mut out).unwrap();
+            out.iter().map(|s| (s.start, s.end)).collect::<Vec<_>>()
+        };
+        assert_eq!(refined(400), [(0, 200), (200, 400)]);
+        assert_eq!(refined(398), [(0, 398)]);
+    }
+
+    /// A range is heavy above twice the mean of the estimated rows.
+    #[test]
+    fn a_heavy_range_holds_more_than_twice_the_mean() {
+        let span = |start, end| Span {
+            start,
+            end,
+            density: 1.0,
+        };
+        assert_eq!(heavy_rows(&[span(0, 30), span(30, 80)], 4), 40.0);
     }
 
     /// Spans without an estimated row give no cut and never loop.
