@@ -171,7 +171,7 @@ fn named(cfg: &str, found: Vec<Found>, say_note: bool) -> Result<NamedTable> {
     for f in found {
         if f.on_search_path
             && f.relation.capturable
-            && !crate::source::postgres::cdc::names_its_schema(cfg)
+            && !crate::source::postgres::cdc::routing::names_its_schema(cfg)
         {
             search_path_schema = Some(f.relation.schema.clone());
         }

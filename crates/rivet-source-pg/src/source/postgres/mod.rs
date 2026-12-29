@@ -48,7 +48,6 @@ use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
 use crate::sql::TableName;
 use crate::sql::dialect::SqlEngine;
-use crate::tuning::SourceTuning;
 use crate::tuning::StatementLimits;
 use crate::types::{ColumnOverrides, TypeMapping};
 
@@ -267,7 +266,8 @@ impl PostgresSource {
             ..self.limits
         };
         let rows = read_pinned_within(&mut self.client, limits, |client| {
-            client.query_typed(sql, &[])
+            let probe = prepare_fresh(client, sql)?;
+            client.query(&probe, &[])
         })
         .map_err(|e| {
             timed_out(
@@ -407,9 +407,18 @@ pub fn type_mappings_on(
     let wrapped = format!("SELECT * FROM ({}) AS _rivet_type_probe LIMIT 0", query);
     let stmt = prepare_fresh(client, &wrapped).pg()?;
     let hints = pg_numeric_catalog_hints_opt(client, query);
-    stmt.columns()
+    mappings_of(stmt.columns(), column_overrides, hints.as_ref())
+}
+
+/// The delivered type of each of the described `columns`.
+fn mappings_of(
+    columns: &[postgres::Column],
+    column_overrides: &ColumnOverrides,
+    hints: Option<&HashMap<String, (u8, i8)>>,
+) -> Result<Vec<TypeMapping>> {
+    columns
         .iter()
-        .map(|col| pg_column_mapping(col, column_overrides, hints.as_ref()))
+        .map(|col| pg_column_mapping(col, column_overrides, hints))
         .collect()
 }
 
@@ -706,14 +715,18 @@ const NO_PARALLEL_PLAN: &str = "; SET LOCAL max_parallel_workers_per_gather = 0"
 fn prepare_read(
     txn: &mut Transaction<'_>,
     built_sql: &str,
-    column_overrides: &ColumnOverrides,
+    request: &crate::source::ExportRequest<'_>,
     numeric_hints: Option<&HashMap<String, (u8, i8)>>,
 ) -> Result<(postgres::Statement, postgres::Statement)> {
     let one = one_statement(built_sql);
     let described = prepare_fresh(txn, &read_in_portions(one)).pg()?;
+    request.tell(
+        &|declared| mappings_of(described.columns(), declared, numeric_hints),
+        Some(crate::source::Finer::default()),
+    )?;
     let columns = pg_text_columns(
         described.columns().iter().map(|c| (c.name(), c.type_())),
-        column_overrides,
+        request.column_overrides,
         numeric_hints,
     );
     let Some(text_sql) = pg_server_text_query(one, &columns) else {
@@ -760,11 +773,11 @@ impl Batches<'_> {
 fn pg_run_export(
     client: &mut Client,
     built_sql: &str,
-    tuning: &SourceTuning,
-    column_overrides: &ColumnOverrides,
+    request: &crate::source::ExportRequest<'_>,
     sink: &mut dyn crate::source::BatchSink,
     numeric_hints: Option<&HashMap<String, (u8, i8)>>,
 ) -> Result<(usize, bool)> {
+    let (tuning, column_overrides) = (request.tuning, request.column_overrides);
     let mut txn = client.transaction().pg()?;
     txn.batch_execute(&format!(
         "{TXN_FORMATS}{NO_PARALLEL_PLAN}{}",
@@ -782,7 +795,7 @@ fn pg_run_export(
     let cap = CapRule::for_engine(SqlEngine::Postgres, Some(tuning.batch_budget_mb()));
     let mut held = Held::default();
 
-    let (read, described) = prepare_read(&mut txn, built_sql, column_overrides, numeric_hints)?;
+    let (read, described) = prepare_read(&mut txn, built_sql, request, numeric_hints)?;
     let mut out = Batches {
         columns: read
             .columns()
@@ -915,7 +928,7 @@ impl Catalog for PostgresSource {
         let Some(json) = json else {
             return Ok(Vec::new());
         };
-        Ok(cdc::held_defaults(&json)?
+        Ok(cdc::cell::held_defaults(&json)?
             .into_iter()
             .filter(|f| added.contains(&f.column))
             .collect())
@@ -1037,8 +1050,7 @@ impl crate::source::Source for PostgresSource {
         let (total_rows, had_schema) = pg_run_export(
             &mut self.client,
             &built.sql,
-            request.tuning,
-            request.column_overrides,
+            request,
             sink,
             numeric_hints.as_ref(),
         )
@@ -1063,7 +1075,7 @@ impl crate::source::Source for PostgresSource {
     }
 
     fn replication_slot_exists(&mut self, slot: &str) -> Result<bool> {
-        cdc::slot_exists_on(&mut self.client, slot)
+        cdc::slot::slot_exists_on(&mut self.client, slot)
     }
 
     fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
@@ -1374,8 +1386,11 @@ mod tests {
             let e = postgres::pg_run_export(
                 &mut client,
                 "SELECT id FROM t",
-                &crate::tuning::SourceTuning::from_config(Some(&cfg)),
-                &crate::types::ColumnOverrides::new(),
+                &crate::source::ExportRequest::unwrapped(
+                    "SELECT id FROM t",
+                    &crate::tuning::SourceTuning::from_config(Some(&cfg)),
+                    &crate::types::ColumnOverrides::new(),
+                ),
                 &mut Seen::default(),
                 None,
             )
@@ -1522,8 +1537,11 @@ mod tests {
         let read = postgres::pg_run_export(
             &mut client,
             "SELECT id FROM t",
-            &crate::tuning::SourceTuning::from_config(Some(tuning)),
-            &crate::types::ColumnOverrides::new(),
+            &crate::source::ExportRequest::unwrapped(
+                "SELECT id FROM t",
+                &crate::tuning::SourceTuning::from_config(Some(tuning)),
+                &crate::types::ColumnOverrides::new(),
+            ),
             &mut sink,
             None,
         )
@@ -1604,8 +1622,11 @@ mod tests {
         let read = postgres::pg_run_export(
             &mut client,
             "SELECT t FROM t",
-            &crate::tuning::SourceTuning::from_config(Some(&cfg)),
-            &crate::types::ColumnOverrides::new(),
+            &crate::source::ExportRequest::unwrapped(
+                "SELECT t FROM t",
+                &crate::tuning::SourceTuning::from_config(Some(&cfg)),
+                &crate::types::ColumnOverrides::new(),
+            ),
             &mut sink,
             None,
         );

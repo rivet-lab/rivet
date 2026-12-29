@@ -250,6 +250,24 @@ fn check_strict_and_run_strict_agree_on_an_undeclared_timestamp_9_and_refuse_a_d
     assert_eq!(parquet_parts(&lossy_out), 0, "run --strict wrote a part");
 }
 
+/// SQL Server types a read as it starts it: a run refused for its types hangs up, and the rows already on their way are not read to their end.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_sql_server_read_refused_for_its_types_is_not_drained() {
+    let _mssql = needs::<Mssql>();
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().join("out");
+    let run = SqlEngine::Mssql
+        .rig("orders")
+        .dest_path(out.clone())
+        .export_line("columns: {ID: text}")
+        .run_args_env(&[], &[("RUST_LOG", "warn")]);
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert!(said.contains("RIVET_CONFIG_COLUMN_OVERRIDE_CASE"), "{said}");
+    assert!(!said.contains("Flushing unhandled packet"), "{said}");
+    assert_eq!(parquet_parts(&out), 0, "a refused run wrote a part");
+}
+
 /// A PostgreSQL json[], jsonb[], interval[], oid[] and enum[] column is delivered as a list of its elements, NULL elements kept.
 #[test]
 #[ignore = "live: requires docker compose postgres + duckdb"]

@@ -467,6 +467,31 @@ mod tests {
         assert!(buf.head().is_empty());
     }
 
+    /// The changes held for the reader come out once each, memory before disk, and none is left behind.
+    #[test]
+    fn held_changes_come_out_once_each_until_nothing_is_left() {
+        let d = tempfile::tempdir().expect("dir");
+        let mut buf = TxBuffer::with_caps(&TERMS, Some(d.path().to_path_buf()), (1, usize::MAX));
+        fill(&mut buf, &[(1, "x"), (2, "x"), (3, "x")]);
+        let commit = Position::new(json!({ "lsn": "0/C" }));
+        let (head, tail) = buf.close_transaction(&commit, &"0/C").expect("close");
+        assert_eq!((head.len(), tail.is_some()), (2, true), "fixture: no tail");
+        let mut held = Committed::default();
+        assert!(held.is_empty() && held.first().is_none());
+        held.hold(head, tail);
+        for (expected, in_memory) in [(1, true), (2, true), (3, false)] {
+            assert!(!held.is_empty(), "row {expected} is still held");
+            assert_eq!(held.first().map(id), in_memory.then_some(expected));
+            let next = held
+                .next(decode_event)
+                .expect("a held row")
+                .expect("decode");
+            assert_eq!(id(&next), expected);
+        }
+        assert!(held.next(decode_event).is_none());
+        assert!(held.is_empty());
+    }
+
     /// Under the cap nothing spills: one close, last row committed, no tail.
     #[test]
     fn an_unspilled_transaction_closes_on_its_last_row_with_no_tail() {

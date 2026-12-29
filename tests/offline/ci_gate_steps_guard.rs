@@ -5,6 +5,8 @@
 use std::path::Path;
 
 const ALWAYS: &str = "${{ !cancelled() }}";
+/// The ceilings of the verdict census count the whole live sweep, which runs on Sundays.
+const FULL_NIGHT: &str = "${{ !cancelled() && needs.start.outputs.full == 'yes' }}";
 /// The E2E job is a matrix; these run on its `pre` leg only, so once per check, and only on a stand that is ready.
 const PRE_LEG: &str =
     "${{ !cancelled() && steps.stand.outcome == 'success' && matrix.leg == 'pre' }}";
@@ -63,7 +65,7 @@ const GATES: &[(&str, &str, &str, &str, &str)] = &[
         "e2e-matrix",
         "Rig oracle verdict census",
         "python3 -m dev.release_oracle.skip_census --verdicts target/rivet-oracle.log --lane ci --legs-result \"$LEGS\"",
-        ALWAYS,
+        FULL_NIGHT,
     ),
 ];
 
@@ -150,6 +152,26 @@ fn partitions_of(legs: &[&str]) -> Option<usize> {
         .flatten()
 }
 
+/// The JSON list `key` that the `start` job prints on a night whose `full` is `full`.
+fn night_list(wf: &serde_yaml_ng::Value, full: &str, key: &str) -> Vec<String> {
+    let steps = steps_of(wf, "start");
+    let run = steps
+        .iter()
+        .find(|s| s["id"].as_str() == Some("day"))
+        .and_then(|s| s["run"].as_str())
+        .expect("the start job has a step with id `day`");
+    let line = run
+        .lines()
+        .find(|l| l.contains(&format!("full={full}\\n")))
+        .unwrap_or_else(|| panic!("no branch prints full={full}: {run}"));
+    let list = line
+        .split("\\n")
+        .map(|part| part.rsplit('\'').next().unwrap_or(part))
+        .find_map(|part| part.strip_prefix(&format!("{key}=")))
+        .unwrap_or_else(|| panic!("full={full} prints no `{key}`: {line}"));
+    serde_json::from_str(list).unwrap_or_else(|e| panic!("{key} is not a JSON list: {e}: {list}"))
+}
+
 /// A leg list short of one partition drops a third of the live suite and stays green.
 #[test]
 fn the_e2e_legs_are_pre_plus_every_partition_and_the_verdict_job_needs_them() {
@@ -166,17 +188,28 @@ fn the_e2e_legs_are_pre_plus_every_partition_and_the_verdict_job_needs_them() {
         assert_eq!(partitions_of(bad), None, "{bad:?}");
     }
     let ci = workflow("nightly-live.yml");
-    let legs: Vec<String> = ci["jobs"]["e2e"]["strategy"]["matrix"]["leg"]
-        .as_sequence()
-        .expect("the e2e job has a `leg` matrix")
-        .iter()
-        .map(|v| v.as_str().expect("a leg is a string").to_string())
-        .collect();
-    let legs: Vec<&str> = legs.iter().map(String::as_str).collect();
+    assert_eq!(
+        ci["jobs"]["e2e"]["strategy"]["matrix"]["leg"].as_str(),
+        Some("${{ fromJSON(needs.start.outputs.legs) }}")
+    );
+    let (sunday, weeknight) = (
+        night_list(&ci, "yes", "legs"),
+        night_list(&ci, "no", "legs"),
+    );
+    let legs: Vec<&str> = sunday.iter().map(String::as_str).collect();
     assert!(
         partitions_of(&legs).is_some(),
-        "the e2e legs {legs:?} are not `pre` plus every `i/N` of one N: a partition nobody runs is a silent cut"
+        "the Sunday e2e legs {legs:?} are not `pre` plus every `i/N` of one N: a partition nobody runs is a silent cut"
     );
+    assert_eq!(weeknight, ["pre"], "the weeknight e2e legs");
+    for full in ["yes", "no"] {
+        let parts = night_list(&ci, full, "parts");
+        let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+        assert!(
+            every_partition(&parts).is_some(),
+            "live-full, full={full}: {parts:?}"
+        );
+    }
     let sweep = steps_of(&ci, "e2e")
         .into_iter()
         .find(|s| s["name"].as_str() == Some("Run live cargo integration tests"))
@@ -186,9 +219,10 @@ fn the_e2e_legs_are_pre_plus_every_partition_and_the_verdict_job_needs_them() {
         Some(PARTITION_LEG),
         "every partition leg runs the sweep"
     );
+    assert_eq!(sweep["env"]["LEG"].as_str(), Some("${{ matrix.leg }}"));
     let run = sweep["run"].as_str().unwrap_or_default();
     for flag in [
-        "--partition \"count:${{ matrix.leg }}\"",
+        "--partition \"count:$LEG\"",
         "--run-ignored only ",
         "--profile pr ",
     ] {

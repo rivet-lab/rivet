@@ -1,10 +1,5 @@
 //! The public surface of rivet-load: every item named outside the crate, by module path.
 
-pub mod key_admission {
-    pub use crate::key_admission::{
-        ColumnLanding, admit_load_keys, admits_keys, landings_of_mappings,
-    };
-}
 pub mod load {
     pub use crate::load::{
         Append, Ask, CdcLoadReport, ChangelogDrift, ChangelogTarget, CompactReport, GcsStore,
@@ -83,9 +78,9 @@ pub mod load {
         pub use crate::load::plan::{
             CdcLayout, Clustering, Granularity, KeyColumns, LoadMode, LoadPlan, LoadSection,
             LoadTarget, PartitionForm, PartitionKey, PartitionSpec, Rename, Selection, SpecFit,
-            TablePartition, base_carries_delete_flag, base_type, build_plans_keyed, check_spec_fit,
-            file_name, fold_lookalike_columns, hourly_limit_warning,
-            hourly_partitions_outlive_the_table, list_or_none, load_mode_of,
+            TablePartition, admit_load_shape, base_carries_delete_flag, base_type,
+            build_plans_keyed, check_spec_fit, file_name, fold_lookalike_columns,
+            hourly_limit_warning, hourly_partitions_outlive_the_table, list_or_none, load_mode_of,
             lookalike_spelling_changes, moving_partition_warning, plan_loads,
             refuse_renamed_shape_column, reject_duplicate_target_tables, resolve_keys,
             resolve_load_prefix, resolve_partition, resolved_deleted_flag, resolved_layout,

@@ -6,7 +6,7 @@ use mysql::prelude::Queryable as _;
 
 use crate::config::TlsConfig;
 use crate::error::Result;
-use crate::mysql::cdc::{
+use crate::mysql::cdc::session::{
     MysqlRoutingVerdict, classify_mysql_routing, connect_conn, server_error_code,
     table_probe_refusal, unanswered,
 };

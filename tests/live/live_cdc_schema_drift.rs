@@ -1431,6 +1431,7 @@ fn a_value_written_before_a_type_change_lands_as_written(kind: SourceType) {
                     &accepts_what_no_log_tells,
                 );
             }
+            a_label_the_enum_lacks_is_refused_by_name_and_passes_as_an_old_value();
         }
         LiveSource::Sql(SqlEngine::Mysql) => {
             const ALTER: &str = "MODIFY COLUMN {c} {t}";
@@ -2165,6 +2166,55 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
                 4,
                 "every document filled later is a change: {docs:?}"
             );
+        }
+    }
+}
+
+/// A PostgreSQL type of the CDC database, dropped with this.
+struct CdcPgType(String);
+
+impl Drop for CdcPgType {
+    fn drop(&mut self) {
+        let dropped = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+            .and_then(|mut c| c.batch_execute(&format!("DROP TYPE IF EXISTS {} CASCADE", self.0)));
+        if let Err(e) = dropped {
+            eprintln!("type {} is left: {e}", self.0);
+        }
+    }
+}
+
+/// A text column turned into an enum that lacks the label an earlier change wrote: the change is refused by name on every run, and one that holds the label only as the row's old value is delivered.
+fn a_label_the_enum_lacks_is_refused_by_name_and_passes_as_an_old_value() {
+    for old_value_only in [false, true] {
+        let mut scn = CdcScenario::pg("label_gone_pg", "id BIGINT PRIMARY KEY, v VARCHAR(16)");
+        let t = scn.table.clone();
+        let mood = CdcPgType(unique_name("label_gone_mood"));
+        scn.sql(&format!("CREATE TYPE {} AS ENUM ('sad')", mood.0));
+        scn.sql(&format!("ALTER TABLE {t} REPLICA IDENTITY FULL"));
+        scn.sql(&insert_into(&t, "id, v", "1, 'glad'"));
+        if old_value_only {
+            scn.rig.run_ok();
+        }
+        scn.sql(&format!("UPDATE {t} SET v = 'sad' WHERE id = 1"));
+        let to_enum = "ALTER COLUMN {c} TYPE {t} USING {c}::{t}";
+        scn.sql(&retype(to_enum, &t, "v", &mood.0));
+        accepts_what_no_log_tells(&mut scn.rig);
+        if old_value_only {
+            scn.rig.run_ok();
+            let mut cells = delivered_cells(&read_all_parts(&scn.rig.out_dir()), "v");
+            cells.sort();
+            let want = ["glad", "sad"].map(|v| ("1".to_string(), v.to_string()));
+            assert_eq!(cells, want, "both changes, once each");
+            continue;
+        }
+        for _ in 0..2 {
+            let refused = scn.rig.run();
+            assert_refused(
+                &refused,
+                Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5),
+            );
+            let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+            assert!(said.contains("v (written as character varying"), "{said}");
         }
     }
 }

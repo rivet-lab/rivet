@@ -72,23 +72,35 @@ fn an_init_of_nothing_exportable_is_refused_and_walked_out(kind: SourceType) {
 
 const NOTHING: Refused<'_> = Refused::by_code("RIVET_INIT_NOTHING_EXPORTABLE", 5);
 
-/// The table is found by `--include` alone, so the refusal is about its name and nothing else on the stand.
+/// The table is found by `--include` alone, so the refusal is about its name and nothing else on the stand; on SQL Server it lives in a database of the cell's own, where no other cell's DDL deadlocks the scan.
 fn only_ungated_table(engine: SqlEngine) {
     engine.alive();
+    if let SqlEngine::Mssql = engine {
+        let db = engine.scratch_database("init_gate");
+        let table = unique_name("init_gate");
+        let hyphenated = format!("{table}-x");
+        db.table_with(&format!("[{hyphenated}]"), 1..=20);
+        ungated_table_is_refused(engine, &db.url(), &table, &hyphenated);
+        return;
+    }
     let (table, _guard) = engine.table("init_gate");
     engine.insert(&table, 1..=20, 5, None);
     let hyphenated = format!("{table}-x");
     engine.rename(&table, &hyphenated);
     let _back = Renamed(engine, &hyphenated, &table);
-    let url = engine.url();
+    ungated_table_is_refused(engine, engine.url(), &table, &hyphenated);
+}
+
+/// `init` over the database at `url`, whose table `hyphenated` alone is included, is refused twice and walked out.
+fn ungated_table_is_refused(engine: SqlEngine, url: &str, table: &str, hyphenated: &str) {
     let schema = engine.own_schema();
     let init = |file: &'static str, mode: &'static str| {
-        let find = ["--schema", schema, "--include", &hyphenated];
+        let find = ["--schema", schema, "--include", hyphenated];
         let mut argv = vec!["init", "--source", url, "--mode", mode, "-o", file];
         argv.extend(find);
         argv
     };
-    at_home(engine.rig(&table)).refuses_twice_and_walks_out(
+    at_home(engine.rig(table).source_url(url)).refuses_twice_and_walks_out(
         &init("a.yaml", "cdc"),
         &[("DATABASE_URL", url)],
         NOTHING,
