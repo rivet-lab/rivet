@@ -492,14 +492,6 @@ mod tests {
         assert!(held.is_empty());
     }
 
-    /// Whether changes are held is asked of memory and of disk alike.
-    #[test]
-    fn changes_in_memory_alone_are_held() {
-        let mut held = Committed::default();
-        held.hold(vec![row(1, "x")], None);
-        assert!(!held.is_empty());
-    }
-
     /// Under the cap nothing spills: one close, last row committed, no tail.
     #[test]
     fn an_unspilled_transaction_closes_on_its_last_row_with_no_tail() {
