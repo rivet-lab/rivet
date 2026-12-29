@@ -9,6 +9,7 @@
 
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_mssql_incremental_isolation::wait_visible;
 use crate::live_value_refusal_text_remedy_load::{ChDb, clickhouse_rows_json, json_text};
 
 const COLS: &str = "id INT PRIMARY KEY, v sql_variant, h hierarchyid, g geometry, gg geography";
@@ -562,7 +563,8 @@ fn a_labelled_geometry_column_loads_into_bigquery_and_from_hex_recovers_the_clr_
 #[ignore = "live+gate-only: requires docker compose mssql; quarantined from CI, where the reader was not blocked on 3 of 4 runs (cause open)"]
 fn a_read_blocked_longer_than_thirty_seconds_still_completes() {
     let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
-    let table = format!("rivet.dbo.{}", unique_name("mssql_slow"));
+    let name = unique_name("mssql_slow");
+    let table = format!("rivet.dbo.{name}");
     mssql_exec(&format!(
         "CREATE TABLE {table} (id BIGINT PRIMARY KEY, v BIGINT NOT NULL);\nINSERT INTO {table} VALUES (1,1);"
     ));
@@ -574,32 +576,19 @@ fn a_read_blocked_longer_than_thirty_seconds_still_completes() {
         .source_line("  statement_timeout_s: 0")
         .source_line("  max_retries: 0");
     // A schema-modification lock blocks every reader, snapshot isolation included.
-    let tx = format!(
-        "BEGIN TRAN; ALTER TABLE {table} ADD blocker INT NULL;\nWAITFOR DELAY '00:01:30';\nROLLBACK;"
+    let held = MssqlOpenTransaction::holding(&format!("ALTER TABLE {table} ADD blocker INT NULL"));
+    let past = format!(
+        "SELECT COUNT(*) FROM sys.dm_exec_requests r CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) t \
+         WHERE r.wait_type LIKE 'LCK%' AND r.wait_time > 31000 AND CHARINDEX(N'{name}', t.text) > 0"
     );
-    // Resolved before the lock: OBJECT_ID itself waits on the schema lock it would look for.
-    let oid = mssql_query_i64(&format!("SELECT OBJECT_ID('{table}')"));
-    let writer = std::thread::spawn(move || mssql_exec(&tx));
-    let t0 = std::time::Instant::now();
-    while mssql_query_i64(&format!(
-        "SELECT COUNT(*) FROM sys.dm_tran_locks WHERE request_mode = 'Sch-M' \
-         AND resource_associated_entity_id = {oid}"
-    )) == 0
-    {
-        assert!(
-            t0.elapsed().as_secs() < 5,
-            "fixture: the writer never took the schema lock"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    let started = std::time::Instant::now();
-    let said = rig.run_ok_capture();
-    let took = started.elapsed();
-    writer.join().expect("writer thread");
-    assert!(
-        took.as_secs() >= 31,
-        "the read was not blocked past tiberius' 30 s default ({took:?}), so this proves nothing:\n{said}"
-    );
+    let writer = std::thread::spawn(move || {
+        wait_visible(&past, "a read of the table blocked for over 31 s");
+        drop(held);
+    });
+    rig.run_ok();
+    writer
+        .join()
+        .expect("the read was blocked past tiberius' 30 s default by a lock held to the end");
     assert_eq!(duckdb_dir_parquet_i64(&rig.out_dir(), "v"), vec![1]);
 }
 

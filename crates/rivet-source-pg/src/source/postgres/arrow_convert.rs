@@ -25,6 +25,7 @@ use postgres::types::{FromSql as PgFromSql, Kind, Type};
 use crate::error::Result;
 use crate::source::pg_numeric_wire::{
     PgNumericWire, numeric_wire_plain_at_display_scale, numeric_wire_special_text,
+    numeric_wire_to_scaled_i128,
 };
 use crate::source::schema_build::SchemaBuild;
 use crate::types::kind::CommonKind;
@@ -33,11 +34,10 @@ use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 use crate::source::interval_iso::pg_interval_to_iso8601;
 use crate::source::{primitive_column, unheld_decimal, value_within_ceiling};
 
-/// PostgreSQL `uuid` rows materialised as their canonical 16-byte form.
-#[derive(Clone)]
-struct PgUuidBytes([u8; 16]);
+/// A PostgreSQL `uuid` as its canonical 16 bytes, borrowed from the row.
+struct PgUuidBytes<'a>(Cow<'a, [u8; 16]>);
 
-impl<'a> PgFromSql<'a> for PgUuidBytes {
+impl<'a> PgFromSql<'a> for PgUuidBytes<'a> {
     fn accepts(ty: &Type) -> bool {
         ty == &Type::UUID
     }
@@ -46,13 +46,11 @@ impl<'a> PgFromSql<'a> for PgUuidBytes {
         _ty: &Type,
         raw: &'a [u8],
     ) -> std::result::Result<Self, Box<dyn std::error::Error + Sync + Send>> {
-        if raw.len() == 16 {
-            let mut bytes = [0u8; 16];
-            bytes.copy_from_slice(raw);
-            return Ok(Self(bytes));
+        if let Ok(bytes) = raw.try_into() {
+            return Ok(Self(Cow::Borrowed(bytes)));
         }
         let text = simdutf8::basic::from_utf8(raw)?.trim();
-        Ok(Self(*uuid::Uuid::parse_str(text)?.as_bytes()))
+        Ok(Self(Cow::Owned(uuid::Uuid::parse_str(text)?.into_bytes())))
     }
 }
 
@@ -177,7 +175,12 @@ fn side_a<T>(cell: Result<Option<T>>) -> Option<T> {
 }
 
 /// Narrow a widened integer to the declared width, refusing a value that does not fit.
-fn narrow_int<T: TryFrom<i64>>(v: i64, col: &str, wire: &str, declared: &str) -> Result<T> {
+fn narrow_int<T: TryFrom<i64>>(
+    v: i64,
+    col: &str,
+    wire: impl std::fmt::Display,
+    declared: &str,
+) -> Result<T> {
     T::try_from(v).map_err(|_too_large| {
         anyhow::Error::new(crate::error::CodedError::new(
             crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
@@ -209,7 +212,7 @@ fn pg_int_cell<T: TryFrom<i64>>(row: &Row, col_idx: usize, declared: &str) -> Re
         None => Ok(None),
         Some(PgInt(v)) => {
             let c = pg_column(row, col_idx)?;
-            narrow_int(v, c.name(), &c.type_().to_string(), declared).map(Some)
+            narrow_int(v, c.name(), c.type_(), declared).map(Some)
         }
     }
 }
@@ -606,15 +609,30 @@ impl<'a> postgres_types::FromSql<'a> for PgInterval {
     }
 }
 
-/// Generic wrapper that reads any Postgres binary value as a UTF-8 string.
+/// Any PostgreSQL value read as the UTF-8 text its bytes hold, borrowed from the row.
+struct AnyAsStr<'a>(&'a str);
+
+impl<'a> PgFromSql<'a> for AnyAsStr<'a> {
+    fn from_sql(
+        _ty: &Type,
+        raw: &'a [u8],
+    ) -> std::result::Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        Ok(Self(simdutf8::basic::from_utf8(raw)?))
+    }
+    fn accepts(_ty: &Type) -> bool {
+        true
+    }
+}
+
+/// [`AnyAsStr`] owned, for the elements of an array.
 pub(super) struct AnyAsString(String);
 
 impl<'a> postgres_types::FromSql<'a> for AnyAsString {
     fn from_sql(
-        _ty: &postgres_types::Type,
+        ty: &postgres_types::Type,
         raw: &'a [u8],
     ) -> std::result::Result<Self, Box<dyn std::error::Error + Sync + Send>> {
-        Ok(AnyAsString(simdutf8::basic::from_utf8(raw)?.to_string()))
+        Ok(Self(AnyAsStr::from_sql(ty, raw)?.0.to_string()))
     }
     fn accepts(_ty: &postgres_types::Type) -> bool {
         true
@@ -738,7 +756,7 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
         side_a(pg_cell(self.row(row)?, col, "bool"))
     }
     fn binary(&self, col: usize, row: usize) -> Option<Cow<'_, [u8]>> {
-        side_a(pg_cell::<Vec<u8>>(self.row(row)?, col, "bytes")).map(Cow::Owned)
+        side_a(pg_cell::<&[u8]>(self.row(row)?, col, "bytes")).map(Cow::Borrowed)
     }
     fn utf8(&self, col: usize, row: usize) -> Option<Cow<'_, [u8]>> {
         let r = self.row(row)?;
@@ -754,9 +772,9 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
                 Ok(Some(t)) => Some(Cow::Owned(t.into_bytes())),
                 _ => None,
             },
-            Type::UUID => match r.try_get::<_, Option<PgUuidBytes>>(col) {
+            Type::UUID => match r.try_get::<_, Option<PgUuidBytes<'_>>>(col) {
                 Ok(Some(PgUuidBytes(b))) => Some(Cow::Owned(
-                    uuid::Uuid::from_bytes(b).to_string().into_bytes(),
+                    uuid::Uuid::from_bytes(*b).to_string().into_bytes(),
                 )),
                 _ => None,
             },
@@ -764,8 +782,8 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
                 Cow::Owned(pg_interval_to_iso8601(iv.months, iv.days, iv.microseconds).into_bytes())
             }),
             ref t if matches!(t.kind(), Kind::Enum(_)) => {
-                side_a(pg_cell::<AnyAsString>(r, col, "string"))
-                    .map(|s| Cow::Owned(s.0.into_bytes()))
+                side_a(pg_cell::<AnyAsStr<'_>>(r, col, "string"))
+                    .map(|s| Cow::Borrowed(s.0.as_bytes()))
             }
             _ => None,
         }
@@ -778,8 +796,9 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
             .map(naive_time_to_micros)
     }
     fn fixed_binary(&self, col: usize, row: usize) -> Option<Cow<'_, [u8]>> {
-        match self.row(row)?.try_get::<_, Option<PgUuidBytes>>(col) {
-            Ok(Some(PgUuidBytes(b))) => Some(Cow::Owned(b.to_vec())),
+        match self.row(row)?.try_get::<_, Option<PgUuidBytes<'_>>>(col) {
+            Ok(Some(PgUuidBytes(Cow::Borrowed(b)))) => Some(Cow::Borrowed(b)),
+            Ok(Some(PgUuidBytes(Cow::Owned(b)))) => Some(Cow::Owned(b.to_vec())),
             _ => None,
         }
     }
@@ -945,10 +964,10 @@ fn build_pg_bytes_array(
 ) -> Result<Arc<dyn Array>> {
     let mut b = BinaryBuilder::with_capacity(rows.len(), rows.len() * 64);
     for row in rows {
-        match pg_cell::<Vec<u8>>(row, col_idx, "bytes")? {
+        match pg_cell::<&[u8]>(row, col_idx, "bytes")? {
             Some(v) => {
                 value_within_ceiling(column, v.len(), max_value_bytes)?;
-                b.append_value(&v);
+                b.append_value(v);
             }
             None => b.append_null(),
         }
@@ -960,10 +979,10 @@ fn build_pg_bytes_array(
 fn build_pg_uuid_array(col_idx: usize, rows: &[Row]) -> Result<Arc<dyn Array>> {
     let mut b = FixedSizeBinaryBuilder::with_capacity(rows.len(), 16);
     for row in rows {
-        match row.try_get::<_, Option<PgUuidBytes>>(col_idx).pg()? {
+        match row.try_get::<_, Option<PgUuidBytes<'_>>>(col_idx).pg()? {
             None => b.append_null(),
             Some(PgUuidBytes(bytes)) => b
-                .append_value(bytes)
+                .append_value(*bytes)
                 .or_code(&codes::INTERNAL_TYPE_BUILDER)?,
         }
     }
@@ -1010,10 +1029,12 @@ fn build_pg_text_array(
         }
         Type::UUID => {
             for row in rows {
-                match row.try_get::<_, Option<PgUuidBytes>>(col_idx).pg()? {
+                match row.try_get::<_, Option<PgUuidBytes<'_>>>(col_idx).pg()? {
                     None => b.append_null(),
                     Some(PgUuidBytes(bytes)) => {
-                        b.append_value(uuid::Uuid::from_bytes(bytes).to_string())
+                        let mut text = uuid::Uuid::encode_buffer();
+                        let id = uuid::Uuid::from_bytes(*bytes).hyphenated();
+                        b.append_value(id.encode_lower(&mut text));
                     }
                 }
             }
@@ -1030,8 +1051,8 @@ fn build_pg_text_array(
         }
         _ if matches!(pg_type.kind(), Kind::Enum(_)) => {
             for row in rows {
-                match pg_cell::<AnyAsString>(row, col_idx, "string")? {
-                    Some(s) => b.append_value(&s.0),
+                match pg_cell::<AnyAsStr<'_>>(row, col_idx, "string")? {
+                    Some(s) => b.append_value(s.0),
                     None => b.append_null(),
                 }
             }
@@ -1303,10 +1324,10 @@ fn build_pg_list_array(
             if seeded!("pg-temporal-uuid-bytea-array-refused", false, true) =>
         {
             list_mapped!(
-                PgUuidBytes,
+                uuid::Uuid,
                 FixedSizeBinaryBuilder::new(16),
                 b,
-                u => b.append_value(u.0).or_code(&codes::INTERNAL_TYPE_BUILDER)?
+                u => b.append_value(u.as_bytes()).or_code(&codes::INTERNAL_TYPE_BUILDER)?
             )
         }
         DataType::Binary if seeded!("pg-temporal-uuid-bytea-array-refused", false, true) => {
@@ -1320,7 +1341,7 @@ fn build_pg_list_array(
 fn pg_numeric_optional_plain(row: &Row, col_idx: usize) -> Result<Option<String>> {
     match row.try_get::<_, Option<PgNumericWire<'_>>>(col_idx) {
         Ok(Some(wire)) => match numeric_wire_plain_at_display_scale(wire.0) {
-            Some(plain) => Ok(non_empty_text(plain.trim().to_string())),
+            Some(plain) => Ok(non_empty_text(plain)),
             None => Err(crate::error::coded(
                 crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
                 format!(
@@ -1382,6 +1403,11 @@ fn pg_numeric_optional_scaled_i128(
     precision: u8,
     scale: i8,
 ) -> Result<Option<i128>> {
+    if let Ok(Some(PgNumericWire(wire))) = row.try_get(col_idx)
+        && let Some(v) = numeric_wire_to_scaled_i128(wire, scale)
+    {
+        return Ok(Some(v));
+    }
     let Some(text) = pg_numeric_optional_plain(row, col_idx)? else {
         return Ok(None);
     };
@@ -2456,5 +2482,55 @@ mod numeric_cell_tests {
                 assert!(err.to_string().contains(said), "{err}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod borrowed_cell_tests {
+    use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server};
+    use crate::source::postgres::arrow_convert::{AnyAsStr, PgCellSource};
+    use crate::source::value_checksum::CellSource as _;
+    use postgres::types::{FromSql as _, Kind, Type};
+
+    /// The checksum side reads a uuid sent as 16 bytes, as text or as NULL.
+    #[test]
+    fn the_checksum_side_reads_the_bytes_of_a_uuid() {
+        let id = uuid::Uuid::from_u128(0x0011_2233_4455_6677_8899_aabb_ccdd_eeff);
+        let (url, queries) = answering_server(Answer::Scripted(vec![Script {
+            statement: "SELECT u FROM t",
+            params: vec![],
+            columns: vec![Type::UUID.oid()],
+            rows: vec![
+                vec![Some(id.as_bytes().to_vec())],
+                vec![Some(id.to_string().into_bytes())],
+                vec![None],
+            ],
+        }]));
+        let mut client = crate::source::postgres::connect_client(&url, None).unwrap();
+        let rows = client.query("SELECT u FROM t", &[]).unwrap();
+        drop(client);
+        drop(queries);
+        let columns = [("u".to_string(), Type::UUID)];
+        let side = PgCellSource {
+            columns: &columns,
+            rows: &rows,
+        };
+        for row in 0..2 {
+            assert_eq!(
+                side.fixed_binary(0, row).as_deref(),
+                Some(&id.as_bytes()[..])
+            );
+        }
+        assert_eq!(side.fixed_binary(0, 2), None);
+    }
+
+    /// An enum of the user's own is read as the text its bytes hold, and bytes that are no text are refused.
+    #[test]
+    fn an_enum_cell_is_read_as_its_text() {
+        let labels = Kind::Enum(vec!["calm".to_string()]);
+        let mood = Type::new("mood".to_string(), 70_000, labels, "public".to_string());
+        assert!(AnyAsStr::accepts(&mood));
+        assert_eq!(AnyAsStr::from_sql(&mood, b"calm").unwrap().0, "calm");
+        assert!(AnyAsStr::from_sql(&mood, &[0xff]).is_err());
     }
 }

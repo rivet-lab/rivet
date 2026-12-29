@@ -863,8 +863,8 @@ def self_test() -> None:
     assert profile_flag("pg18-batch", registry.gate_profiles()["pg18-batch"]) == \
         ["-p", "stand", "-f", "dev/stand/docker-compose.yaml", "--profile", "batch"], "pg18-batch is the `stand` project's service, not the gate's"
     assert {p["half"] for p in registry.gate_profiles().values() if "half" in p} <= set(HALVES), "a gate profile names a half the gate does not have"
-    assert "pg18-batch" not in profiles_for({HOSTED}) and "pg18-batch" in profiles_for({HOSTED, DEVBOX}) and "pg18-batch" in profiles_for({DEVBOX}), \
-        "a profile the registry places in the devbox half is not started by a hosted run"
+    assert "pg18-batch" not in profiles_for({DEVBOX}) and "pg18-batch" in profiles_for({HOSTED, DEVBOX}) and "pg18-batch" in profiles_for({HOSTED}), \
+        "a profile the registry places in the hosted half is not started by a devbox run"
     calls.clear()
     state.update(a=True, b=True, c=True)
     gone = {"c": ["sc: source gone: /deleted/worktree/dev/x.xml"]}
