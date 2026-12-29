@@ -309,7 +309,7 @@ impl RolloverPolicy {
 }
 
 /// The most memory an open part's writer may hold before its rows go to the part's temp file.
-const WRITER_MEMORY: usize = 64 << 20;
+const WRITER_MEMORY: usize = crate::config::ParquetConfig::OPEN_GROUP_MB << 20;
 
 /// A part whose rows go to its temp file as they arrive; it reaches the destination only in a roll.
 struct OpenPart {
@@ -1684,6 +1684,24 @@ mod partition_budget_tests {
             "x".parse::<i64>().unwrap_err(),
         ));
         assert_eq!(format!("{other:#}"), "invalid digit found in string");
+    }
+
+    /// Small slices of changes share one row group: the part's writer lets go only past its memory limit.
+    #[test]
+    fn small_slices_of_changes_stay_in_one_row_group() {
+        use arrow::array::{ArrayRef, Int64Array};
+        let ids: ArrayRef = std::sync::Arc::new(Int64Array::from(vec![1, 2, 3]));
+        let rows = arrow::record_batch::RecordBatch::try_from_iter([("id", ids)]).unwrap();
+        let mut part =
+            sink::OpenPart::create(&rows.schema(), crate::config::FormatType::Parquet).unwrap();
+        for _ in 0..3 {
+            part.write(&rows, &[]).unwrap();
+        }
+        let file = part.close(None).unwrap().tmp.reopen().unwrap();
+        let read =
+            parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file).unwrap();
+        let groups = read.metadata().row_groups().iter();
+        assert_eq!(groups.map(|g| g.num_rows()).collect::<Vec<_>>(), [9]);
     }
 
     #[test]

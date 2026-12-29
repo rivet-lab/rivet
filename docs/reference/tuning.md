@@ -389,7 +389,7 @@ each chunk on its own worker and are not intra-chunk pipelined.
 ## Memory optimization tips
 
 1. **Lower `parallel`**: every worker holds its own batches and its own file writer
-2. **Lower `parquet.target_row_group_mb`**: the writer keeps one row group in memory
+2. **Lower `parquet.target_row_group_mb`**: the writer keeps one row group in memory, 64 MB at most unless the target is above 128
 3. **jemalloc is the default allocator** -- ordinary builds (`cargo build`, `cargo install rivet-cli`) already include it (a default cargo feature), so its 20-40% RSS reduction is in effect out of the box; only a `--no-default-features` build loses it
 
 Measured settings for small hosts: [Low-memory runners](../best-practices/low-memory-runners.md).
@@ -445,7 +445,7 @@ exports:
 ### Peak RSS formula
 
 ```
-peak_rss ≈ (1 MB of rows + target_row_group_mb) × parallel_workers
+peak_rss ≈ (1 MB of rows + 64 MB of row group) × parallel_workers
          + Σ distinct destination.oneshot_budget_mb   (64 MB when unset; cloud only)
 ```
 

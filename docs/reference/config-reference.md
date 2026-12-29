@@ -174,8 +174,8 @@ Rendered from the JSON Schema `rivet schema config` emits (schemars ← the Rust
 |-------|------|:--------:|-------------|
 | `row_group_strategy` | `auto` \| `fixed_rows` \| `fixed_memory` |  | How to determine the row group size. Default: `auto`. |
 | `row_group_rows` | `integer` |  | Exact number of rows per group (`fixed_rows` only). |
-| `target_row_group_mb` | `integer` |  | Target Arrow buffer memory per row group in MB (`auto` and `fixed_memory`). Default: 128. |
-| `max_row_group_mb` | `integer` |  | Hard upper bound on row group memory in MB. When set, further reduces computed row count. |
+| `target_row_group_mb` | `integer` |  | Target Arrow buffer memory per row group in MB (`auto` and `fixed_memory`). Default: 128. The group also ends once the file writer holds 64 MB for it, or the target when that is below 64 or above 128. |
+| `max_row_group_mb` | `integer` |  | Hard upper bound on row group memory in MB, for every strategy: it reduces the computed row count, and the group ends once the file writer holds this much. |
 
 ### `load` (the warehouse target, consumed by `rivet load`)
 
