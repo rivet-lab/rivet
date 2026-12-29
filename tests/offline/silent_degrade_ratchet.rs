@@ -49,7 +49,7 @@ fn silent_degrade_shapes_are_each_listed() {
             .iter()
             .flat_map(|s| text.match_indices(s).map(move |(at, _)| (at, *s)))
             .collect();
-        hits.sort();
+        hits.sort_unstable();
         ids.extend(
             hits.into_iter()
                 .map(|(at, s)| format!("{rel}::{}: {s}", enclosing_fn(&text, at))),

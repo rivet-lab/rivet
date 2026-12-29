@@ -233,7 +233,7 @@ fn task_9_2_chunked_parallelism_exports_all_rows_without_duplicates() {
             }
         }
     }
-    ids.sort();
+    ids.sort_unstable();
     let expected: Vec<i64> = (0..ROWS).collect();
     assert_eq!(
         ids, expected,

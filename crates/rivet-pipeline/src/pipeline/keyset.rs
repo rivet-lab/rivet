@@ -29,7 +29,7 @@ use crate::pipeline::summary;
 use crate::pipeline::unit_driver::{PageSpec, commit_page_debris, drive_page};
 use crate::pipeline::{RunSummary, key_space::Axis};
 use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, KeysetPlan, ResolvedRunPlan};
-use crate::scalar::{count_usize, to_i64};
+use crate::scalar::{count_usize, to_f64, to_i64, whole_i128};
 use crate::source::Source;
 use crate::sql::{first_rows, row_at};
 use crate::state::StateStore;
@@ -250,9 +250,8 @@ struct Span {
 
 impl Span {
     /// Estimated rows in the range: its density times its key width.
-    #[expect(clippy::as_conversions)]
     fn rows(&self) -> f64 {
-        self.density * (self.end - self.start).max(1) as f64
+        self.density * to_f64((self.end - self.start).max(1))
     }
 }
 
@@ -266,8 +265,7 @@ fn refine_span(
     out: &mut Vec<Span>,
 ) -> Result<()> {
     let mid = span.start + (span.end - span.start) / 2;
-    #[expect(clippy::as_conversions)]
-    if mid <= span.start || span.rows() < PROBE_ROWS as f64 {
+    if mid <= span.start || span.rows() < to_f64(PROBE_ROWS) {
         out.push(span);
         return Ok(());
     }
@@ -539,11 +537,9 @@ fn probe_density(
 ) -> Result<f64> {
     let landed = probe_at(src, plan, key, fence, (start, end), PROBE_ROWS)?;
     Ok(match landed.and_then(|v| key.1.ord(&v)) {
-        #[expect(clippy::as_conversions)]
-        Some(at) => PROBE_ROWS as f64 / (at - start).max(1) as f64,
-        #[expect(clippy::as_conversions)]
+        Some(at) => to_f64(PROBE_ROWS) / to_f64((at - start).max(1)),
         None => {
-            window_rows(src, plan, key, fence, (start, end))? as f64 / (end - start).max(1) as f64
+            to_f64(window_rows(src, plan, key, fence, (start, end))?) / to_f64((end - start).max(1))
         }
     })
 }
@@ -563,17 +559,19 @@ fn spans_from(lo: i128, hi: i128, cuts: &[i128]) -> Vec<Span> {
 
 /// The integer cuts that split the spans' estimated rows into `parts` equal shares, interpolated inside each span.
 fn equal_row_cuts(spans: &[Span], parts: usize) -> Vec<i128> {
-    #[expect(clippy::as_conversions)]
-    let share = spans.iter().map(Span::rows).sum::<f64>() / parts as f64;
+    let share = spans.iter().map(Span::rows).sum::<f64>() / to_f64(parts);
     let mut cuts: Vec<i128> = Vec::with_capacity(parts);
     let mut next = share;
     for _ in 1..parts {
         let mut seen = 0.0;
         for s in spans {
             if next <= seen + s.rows() {
-                #[expect(clippy::as_conversions)]
-                let at = s.start + ((next - seen) / s.density).round() as i128;
-                if at > s.start && at < s.end && cuts.last().is_none_or(|c| *c < at) {
+                let into = whole_i128(((next - seen) / s.density).round());
+                if let Some(at) = into.and_then(|keys| s.start.checked_add(keys))
+                    && at > s.start
+                    && at < s.end
+                    && cuts.last().is_none_or(|c| *c < at)
+                {
                     cuts.push(at);
                 }
                 break;
@@ -731,8 +729,7 @@ fn balance_by_density(
                 }
             }
         }
-        #[expect(clippy::as_conversions)]
-        let heavy = spans.iter().map(Span::rows).sum::<f64>() / m as f64 * BALANCE_FACTOR;
+        let heavy = spans.iter().map(Span::rows).sum::<f64>() / to_f64(m) * BALANCE_FACTOR;
         let mut refined = Vec::with_capacity(spans.len());
         for s in spans.drain(..) {
             if s.rows() > heavy {
@@ -742,8 +739,7 @@ fn balance_by_density(
             }
         }
         spans = refined;
-        #[expect(clippy::as_conversions)]
-        let mean = spans.iter().map(Span::rows).sum::<f64>() / m as f64;
+        let mean = spans.iter().map(Span::rows).sum::<f64>() / to_f64(m);
         let ratio = spans.iter().map(Span::rows).fold(0f64, f64::max) / mean;
         if ratio <= BALANCE_FACTOR {
             let recut = if rounds == 0 {
@@ -1265,7 +1261,7 @@ impl RangeWorker<'_> {
             if ridx == 0 {
                 let mut first = self.first_key.lock().unwrap_or_else(|e| e.into_inner());
                 if first.is_none() {
-                    *first = page.first_cursor.clone();
+                    first.clone_from(&page.first_cursor);
                 }
             }
             checksums.push(page.checksums);
@@ -1379,7 +1375,7 @@ fn planned_ranges(
     let stored = kp.checkpoint.then_some(state).flatten();
     let (ranges, committed_max) = match (&resume_run_id, state) {
         (Some(rid), Some(st)) => {
-            summary.run_id = rid.clone();
+            summary.run_id.clone_from(rid);
             summary.resumed = true;
             stored_ranges(ranges_to_resume(st, &plan.export_name, &scope, rid, &key)?)
         }
@@ -1568,7 +1564,7 @@ pub(crate) fn run_keyset_parallel(
         && let Some(hi) = &anchor_ceiling
     {
         summary.cursor_high = Some(hi.clone());
-        summary.cursor_low = anchor_floor.clone();
+        summary.cursor_low.clone_from(&anchor_floor);
     }
     Ok(())
 }
@@ -1832,13 +1828,13 @@ fn take_up(
             .set_resume_run_id(progress.key(), &summary.run_id)?;
         return Ok(None);
     };
-    summary.run_id = rid.clone();
+    summary.run_id.clone_from(&rid);
     let forgotten = st.parts().forget_unfinished_page_parts(&rid)?;
     log::debug!("keyset resume: {forgotten} part(s) of an unfinished page re-read");
     rehydrate_keyset_pages_probed(st, &rid, plan, summary)?;
     let high = st.parts().last_committed_cursor_high(&rid)?;
     if high.is_some() {
-        summary.cursor_low = high.clone();
+        summary.cursor_low.clone_from(&high);
     }
     Ok(high)
 }
@@ -1965,7 +1961,7 @@ pub(crate) fn run_keyset(
             Err(e) => return commit_page_debris(plan, summary, state, index, parts, e),
         };
         let Some(mut page) = page else {
-            summary.cursor_high = last.clone();
+            summary.cursor_high.clone_from(&last);
             break;
         };
 

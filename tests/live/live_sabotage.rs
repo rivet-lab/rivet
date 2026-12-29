@@ -826,7 +826,7 @@ fn declared_keys(rig: &Rig, key: &str) -> Vec<i64> {
             col.values().to_vec()
         })
         .collect();
-    ids.sort();
+    ids.sort_unstable();
     ids
 }
 

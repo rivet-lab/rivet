@@ -933,7 +933,7 @@ mod tests {
                 .unwrap()
                 .0,
         ];
-        got.sort();
+        got.sort_unstable();
         assert_eq!(got, vec![0, 1, 2]);
         assert!(
             b.chunk_tasks()

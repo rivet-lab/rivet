@@ -27,6 +27,7 @@ use crate::init::yaml_scaffold::recipe::{recipe_baseline_engine, recipe_mode, re
 use crate::init::yaml_scaffold::skipped::skip_line;
 use crate::init::yaml_scaffold::yaml_text::{one_line_comment, wrap_comments};
 use crate::init::{InitYamlDestination, TableInfo, TableStrategy};
+use crate::scalar::to_f64;
 
 /// Split "schema.table" or just "table" into (schema, table).
 pub(super) fn parse_table(table: &str) -> (String, &str) {
@@ -74,11 +75,10 @@ pub(super) fn scaffold_table(
         } else {
             format!("{}.{}", info.schema, info.table)
         };
-    #[expect(clippy::as_conversions)]
     let row_note = if info.row_estimate > 1_000_000 {
-        format!("~{:.1}M rows", info.row_estimate as f64 / 1_000_000.0)
+        format!("~{:.1}M rows", to_f64(info.row_estimate) / 1_000_000.0)
     } else if info.row_estimate > 1_000 {
-        format!("~{:.0}K rows", info.row_estimate as f64 / 1_000.0)
+        format!("~{:.0}K rows", to_f64(info.row_estimate) / 1_000.0)
     } else {
         format!("~{} rows", info.row_estimate)
     };
