@@ -6,6 +6,7 @@
 
 use crate::common::need::{Alone, DuckDb, Postgres, PostgresState, Toxiproxy, needs};
 use crate::common::*;
+use rivet::config::SourceType;
 
 const ROWS: i64 = 20_000;
 
@@ -400,3 +401,53 @@ fn a_full_disk_at_a_state_upgrade_is_not_another_process() {
     );
     rig.run_ok();
 }
+
+/// Two runs of a plain export on a Postgres state: the first records the columns, the second is judged against them, and each delivers what the source holds.
+fn a_plain_export_judges_its_columns_on_a_postgres_state(kind: SourceType) {
+    let state = StateCell::new(StateBackend::Postgres);
+    state.needs_source::<DuckDb>(kind);
+    let source = seeded_full(kind, 300);
+    let rig = state.rig(source.rig);
+    rig.run_ok();
+    rig.run_ok();
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_plain_export_judges_its_columns_on_a_postgres_state_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_plain_export_judges_its_columns_on_a_postgres_state(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_plain_export_judges_its_columns_on_a_postgres_state_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_plain_export_judges_its_columns_on_a_postgres_state(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_plain_export_judges_its_columns_on_a_postgres_state_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_plain_export_judges_its_columns_on_a_postgres_state(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_plain_export_judges_its_columns_on_a_postgres_state_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_plain_export_judges_its_columns_on_a_postgres_state(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_plain_export_judges_its_columns_on_a_postgres_state_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_plain_export_judges_its_columns_on_a_postgres_state(SourceType::Mongo)
+}
+
+// @generated end

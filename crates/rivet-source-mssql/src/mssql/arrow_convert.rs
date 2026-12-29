@@ -465,6 +465,8 @@ pub(super) struct CatalogHints {
     pub fine_times: HashSet<String>,
     /// The server described the statement, so these are not the facts of a table alone.
     pub from_statement: bool,
+    /// Every question for these facts was answered.
+    pub complete: bool,
 }
 
 /// The warning on a sub-microsecond timestamp column delivered as `Timestamp(ns)`.
@@ -492,7 +494,17 @@ impl CatalogHints {
             fine_timestamps: names(named(&[SQL_DATETIME2, SQL_DATETIMEOFFSET], true)),
             fine_times: names(named(&[SQL_TIME], true)),
             from_statement: true,
+            complete: true,
         }
+    }
+
+    /// The columns declared finer than a microsecond, `None` when the server did not say.
+    pub(super) fn finer(&self) -> Option<crate::source::Finer> {
+        let named = |of: &HashSet<String>| of.iter().cloned().collect();
+        self.complete.then(|| crate::source::Finer {
+            timestamps: named(&self.fine_timestamps),
+            times: named(&self.fine_times),
+        })
     }
 
     /// Whether the type of `column` is known from the server's description of the statement alone.
@@ -1242,6 +1254,26 @@ mod type_map_tests {
             (ColumnType::Udt, None, RivetType::String),
             (ColumnType::Xml, None, RivetType::String),
         ]
+    }
+
+    /// The finer columns are said only when every question for them was answered.
+    #[test]
+    fn unanswered_catalog_questions_leave_the_finer_columns_unsaid() {
+        let mut hints = crate::mssql::arrow_convert::CatalogHints::described(
+            std::collections::HashMap::new(),
+            &[
+                ("at".into(), 42, 7),
+                ("tick".into(), 41, 7),
+                ("on".into(), 42, 3),
+            ],
+        );
+        let said = hints.finer().unwrap();
+        assert_eq!(
+            (said.timestamps, said.times),
+            (vec!["at".into()], vec!["tick".into()])
+        );
+        hints.complete = false;
+        assert!(hints.finer().is_none());
     }
 
     /// Every wire type reads as its common kind, or as none for a type this engine alone carries.

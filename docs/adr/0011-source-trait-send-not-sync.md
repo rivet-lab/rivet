@@ -106,3 +106,12 @@ Open a follow-up ADR if:
 - Profiling shows connect handshakes dominating end-to-end latency on a real workload — currently far from the case (200K-row content_items chunked export: connect <50ms, query+stream 8s).
 
 [RefCell]: https://doc.rust-lang.org/std/cell/struct.RefCell.html
+
+## Amendment 2026-12-27, second part: an export needs one connection
+
+An export read over a second connection while the one that asked its questions lay idle.
+
+- `MetaConn::lend_to_read` gives the connection of the questions to the first attempt of a read, `MetaConn::take_back` has it back when the read delivered. An export whose read is one statement holds one connection from its first question to its last, a run of many such exports in turn opens one (three on MongoDB, whose driver opens three a client).
+- A read that failed keeps nothing: its connection is closed and the retry opens its own.
+- On PostgreSQL below 15 the connection is closed after the read, as before, and the counters are read over a new one. The two are never open together.
+- The parallel chunk workers and the change stream still open connections of their own.

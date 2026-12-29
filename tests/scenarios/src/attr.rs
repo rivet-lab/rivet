@@ -10539,6 +10539,17 @@ define_scenarios! {
             stem: "exports_in_turn_open_no_connection_of_their_own",
         }),
     };
+    CrossConfigPlainExportOnAPostgresState => {
+        matrix: CrossConfig,
+        id: "plain_export_on_a_postgres_state",
+        what: "a plain export whose state is on a PostgreSQL server judges its columns against the recorded ones, on the first run and on the next, and delivers every source row",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_backend.rs",
+            body: "a_plain_export_judges_its_columns_on_a_postgres_state",
+            stem: "a_plain_export_judges_its_columns_on_a_postgres_state",
+        }),
+    };
     TypeLedgerNativeTypes => {
         matrix: TypeFidelity,
         id: "ledger_native_types",
