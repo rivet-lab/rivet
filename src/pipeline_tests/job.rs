@@ -89,7 +89,14 @@ fn a_pending_snapshot_over_mixed_id_types_is_refused_and_a_changes_only_run_is_n
 #[test]
 fn the_harm_snapshot_is_the_sources_named_counters_and_nothing_when_it_cannot_connect() {
     use rivet_source_pg::facade::connect::postgres::wire_recorder::{Answer, answering_server};
-    let (url, _queries) = answering_server(Answer::Int8(vec![11, 12, 13, 14, 15, 16, 17]));
+    let (url, _queries) = answering_server(Answer::Rows(
+        10,
+        vec![
+            ["11", "12", "13", "14", "15", "16", "17", "18", "19", "20"]
+                .map(Some)
+                .to_vec(),
+        ],
+    ));
     let mut source = SourceConfig {
         url: Some("postgresql://nobody@127.0.0.1:1/x".into()),
         ..test_plan().source
@@ -104,9 +111,9 @@ fn the_harm_snapshot_is_the_sources_named_counters_and_nothing_when_it_cannot_co
         ("pg_temp_files", 15),
         ("pg_deadlocks", 16),
         (crate::source::PG_TEMP_BYTES_KEY, 17),
-        ("pg_slot_spill_txns", 11),
-        ("pg_slot_spill_bytes", 12),
-        ("pg_slot_decoded_bytes", 13),
+        ("pg_slot_spill_txns", 18),
+        ("pg_slot_spill_bytes", 19),
+        ("pg_slot_decoded_bytes", 20),
     ]
     .into_iter()
     .map(|(name, value)| (name.to_string(), value))

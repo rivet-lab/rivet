@@ -322,6 +322,12 @@ impl MongoSession {
     }
 }
 
+/// The documents with the least and the greatest `_id` of a collection, none for an empty one.
+type IdSpan = Option<(Document, Document)>;
+
+/// The documents a whole read asks for at a time, more than a reply of 16 MB holds of most: the server's own first batch is 101 documents and costs a second exchange.
+const FIRST_BATCH_DOCS: u32 = 100_000;
+
 /// MongoDB source over a [`MongoSession`], carrying the resolved `source.mongo:` read options `export` applies.
 pub(crate) struct MongoSource {
     session: MongoSession,
@@ -333,8 +339,8 @@ pub(crate) struct MongoSource {
     no_cursor_timeout: bool,
     /// A disjoint `_id` slice `[lo, hi)` for ONE parallel worker.
     id_range: Option<(Bson, Bson)>,
-    /// Collections already vetted by [`Self::ensure_uniform_id_type`] this run.
-    id_guard_checked: std::collections::HashSet<String>,
+    /// The id span of each collection [`Self::ensure_uniform_id_type`] vetted for the pages of this export.
+    vetted: std::collections::HashMap<String, IdSpan>,
     /// The UUID each collection was listed under when this source first read it.
     started_as: std::collections::HashMap<String, Vec<u8>>,
     /// The collections whose last listing this source confirmed and no read has used since.
@@ -363,7 +369,7 @@ impl MongoSource {
             snapshot,
             no_cursor_timeout,
             id_range: None,
-            id_guard_checked: std::collections::HashSet::new(),
+            vetted: std::collections::HashMap::new(),
             started_as: std::collections::HashMap::new(),
             confirmed: std::collections::HashSet::new(),
         })
@@ -435,43 +441,64 @@ impl MongoSource {
     }
 
     /// The min and max `_id` of `collection` by BSON sort order, or `None` if it is empty.
-    fn id_span(&self, collection: &str) -> Result<Option<(Document, Document)>> {
+    fn id_span(&self, collection: &str) -> Result<IdSpan> {
         id_types::id_span_on(&self.session, collection)
     }
 
-    /// Guard against silent loss on a heterogeneous-`_id` collection.
-    pub(crate) fn ensure_uniform_id_type(&self, collection: &str) -> Result<()> {
-        if let Some((lo, hi)) = self.id_span(collection)?
+    /// Guard against silent loss on a heterogeneous-`_id` collection, by the span `asked` for already or asked now, which it returns.
+    pub(crate) fn ensure_uniform_id_type(
+        &self,
+        collection: &str,
+        asked: Option<IdSpan>,
+    ) -> Result<IdSpan> {
+        let span = asked.map_or_else(|| self.id_span(collection), Ok)?;
+        if let Some((lo, hi)) = &span
             && let (Some(lo_id), Some(hi_id)) = (lo.get("_id"), hi.get("_id"))
         {
             seekable_id_span(collection, lo_id, hi_id)?;
         }
+        Ok(span)
+    }
+
+    /// Guard the order of the pages of `collection` once an export, and keep the span for the pages after.
+    fn vet_pages(&mut self, collection: &str, asked: Option<IdSpan>) -> Result<()> {
+        let span = self.ensure_uniform_id_type(collection, asked)?;
+        self.vetted.insert(collection.to_string(), span);
         Ok(())
     }
 
-    /// The two blob mappings, the flat `_id` labelled by the BSON types `collection` holds when its `_id` is not overridden.
+    /// The two blob mappings, the flat `_id` labelled by the BSON types `collection` holds when its `_id` is not overridden, and the span that takes: the `known` one or one asked now.
     fn flat_mappings(
         &self,
         collection: Option<&str>,
         overrides: &ColumnOverrides,
-    ) -> Result<Vec<TypeMapping>> {
+        known: Option<IdSpan>,
+    ) -> Result<(Vec<TypeMapping>, Option<IdSpan>)> {
         let mut mappings = blob_mappings(overrides)?;
+        let mut told = known;
         if let Some(c) = collection
             && let Some(id) = mappings.first_mut()
             && id.rivet_type == RivetType::String
-            && let Some((lo, hi)) = self.id_span(c)?
-            && let (Some(lo_id), Some(hi_id)) = (lo.get("_id"), hi.get("_id"))
         {
-            let (native, fidelity) = id_types::flat_id_label(lo_id, hi_id);
-            id.source_native_type = native.to_string();
-            id.fidelity = fidelity;
+            let span = match told.take() {
+                Some(span) => span,
+                None => self.id_span(c)?,
+            };
+            if let Some((lo, hi)) = told.insert(span)
+                && let (Some(lo_id), Some(hi_id)) = (lo.get("_id"), hi.get("_id"))
+            {
+                let (native, fidelity) = id_types::flat_id_label(lo_id, hi_id);
+                id.source_native_type = native.to_string();
+                id.fidelity = fidelity;
+            }
         }
-        Ok(mappings)
+        Ok((mappings, told))
     }
 
     /// Advisory sibling of [`Self::ensure_uniform_id_type`] for the **full-scan** path (no `page_size`, no `parallel`).
-    pub(crate) fn warn_if_heterogeneous_id(&self, collection: &str) {
-        let Ok(Some((lo, hi))) = self.id_span(collection) else {
+    pub(crate) fn warn_if_heterogeneous_id(&self, collection: &str, asked: Option<IdSpan>) {
+        let span = asked.or_else(|| self.id_span(collection).ok());
+        let Some(Some((lo, hi))) = span else {
             return;
         };
         if let (Some(lo_id), Some(hi_id)) = (lo.get("_id"), hi.get("_id"))
@@ -488,7 +515,7 @@ impl MongoSource {
 
     /// Split the collection's `_id` space into `n` disjoint, size-balanced ranges `[lo, hi)` whose union tiles the whole BSON key space (so the union read is the complete collection, no overlap).
     pub(crate) fn sample_id_ranges(&self, collection: &str, n: usize) -> Result<Vec<(Bson, Bson)>> {
-        self.ensure_uniform_id_type(collection)?;
+        self.ensure_uniform_id_type(collection, None)?;
         let n = n.max(1);
         let full_range = || vec![(Bson::MinKey, Bson::MaxKey)];
         if n == 1 {
@@ -797,7 +824,12 @@ impl Catalog for MongoSource {
         query: &str,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
-        self.flat_mappings(crate::sql::strip_select_star_from(query), column_overrides)
+        self.flat_mappings(
+            crate::sql::strip_select_star_from(query),
+            column_overrides,
+            None,
+        )
+        .map(|(mappings, _)| mappings)
     }
 
     fn statement_mappings(
@@ -929,7 +961,7 @@ impl Source for MongoSource {
     fn renew(&mut self, _ask: bool) -> bool {
         self.started_as.clear();
         self.confirmed.clear();
-        self.id_guard_checked.clear();
+        self.vetted.clear();
         true
     }
 
@@ -987,7 +1019,9 @@ impl Source for MongoSource {
         let coll_name = collection_of(request.base_relation, request.query)?;
         let db = self.session.client().database(self.session.db());
         self.confirm_before_read(coll_name)?;
-        let mappings = self.flat_mappings(Some(coll_name), request.column_overrides)?;
+        let vetted = request.page_limit.and(self.vetted.get(coll_name).cloned());
+        let (mappings, span) =
+            self.flat_mappings(Some(coll_name), request.column_overrides, vetted)?;
         request.tell(
             &|_| Ok(mappings.clone()),
             Some(crate::source::Finer::default()),
@@ -1018,14 +1052,10 @@ impl Source for MongoSource {
                 None => None,
             };
 
-        if page_limit.is_some() && id_range.is_none() && !self.id_guard_checked.contains(coll_name)
-        {
-            self.ensure_uniform_id_type(coll_name)?;
-            self.id_guard_checked.insert(coll_name.to_string());
-        }
-
-        if page_limit.is_none() && id_range.is_none() {
-            self.warn_if_heterogeneous_id(coll_name);
+        match page_limit {
+            _ if id_range.is_some() => {}
+            Some(_) => self.vet_pages(coll_name, span)?,
+            None => self.warn_if_heterogeneous_id(coll_name, span),
         }
 
         let total = self.session.block_on(async {
@@ -1033,6 +1063,8 @@ impl Source for MongoSource {
             let mut find = coll.find(filter);
             if let Some(page) = page_limit {
                 find = find.sort(doc! { "_id": order }).limit(to_i64(page));
+            } else {
+                find = find.batch_size(FIRST_BATCH_DOCS);
             }
             if no_cursor_timeout {
                 find = find.no_cursor_timeout(true);
@@ -1802,6 +1834,33 @@ mod collection_identity_tests {
         crate::error::error_code(&outcome.expect_err("the read is refused"))
     }
 
+    /// A server whose first find answers an integer id and every later one a text id.
+    fn mixed() -> FakeMongo {
+        let mixed = FakeMongo::serving(&FIRST, documents(1));
+        mixed.shelf.lock().unwrap().on_find = Some(Box::new(|shelf, _| {
+            shelf.docs = vec![if shelf.finds == 1 {
+                doc! { "_id": 1 }
+            } else {
+                doc! { "_id": "one" }
+            }];
+        }));
+        mixed
+    }
+
+    /// Pages over ids of two types are refused; a worker's own range was vetted when the ranges were made.
+    #[test]
+    fn pages_over_mixed_ids_are_refused_except_in_a_range_of_a_worker() {
+        assert_eq!(
+            code(read(&mut source(&mixed()), Some(3)).0),
+            Some("RIVET_SOURCE_KEYSET_KEY_UNORDERED")
+        );
+        let fake = mixed();
+        let mut worker = source(&fake).with_id_range(Bson::MinKey, Bson::MaxKey);
+        let (outcome, rows) = read(&mut worker, Some(3));
+        outcome.unwrap();
+        assert_eq!(rows, 1);
+    }
+
     #[test]
     fn a_collection_whose_first_and_last_id_differ_in_type_is_warned_and_a_uniform_one_is_not() {
         crate::test_stub::warn_log::install_warn_capture();
@@ -1811,18 +1870,44 @@ mod collection_identity_tests {
             ))
             .is_empty()
         };
-        let mixed = FakeMongo::serving(&FIRST, documents(1));
-        mixed.shelf.lock().unwrap().on_find = Some(Box::new(|shelf, _| {
-            shelf.docs = vec![if shelf.finds == 1 {
-                doc! { "_id": 1 }
-            } else {
-                doc! { "_id": "one" }
-            }];
-        }));
-        source(&mixed).warn_if_heterogeneous_id("mixed_ids");
+        source(&mixed()).warn_if_heterogeneous_id("mixed_ids", None);
         assert!(warned("mixed_ids"));
-        source(&FakeMongo::serving(&FIRST, documents(3))).warn_if_heterogeneous_id("uniform_ids");
+        source(&FakeMongo::serving(&FIRST, documents(3)))
+            .warn_if_heterogeneous_id("uniform_ids", None);
         assert!(!warned("uniform_ids"));
+    }
+
+    /// A read asks the two ends of the ids once, for their label and the warning or the guard of the pages' order: a later page does not ask, an export after a renewal does. Only a whole read takes large batches.
+    #[test]
+    fn a_read_asks_the_two_ends_of_the_ids_once_however_many_pages() {
+        for (page, batch) in [(None, Some(FIRST_BATCH_DOCS)), (Some(3), None)] {
+            let fake = FakeMongo::serving(&FIRST, documents(3));
+            let sizes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let seen = sizes.clone();
+            fake.shelf.lock().unwrap().on_find = Some(Box::new(move |_, command| {
+                let size = command.get("batchSize").and_then(Bson::as_i32);
+                seen.lock().unwrap().push(size);
+            }));
+            let mut mongo = source(&fake);
+            let mut asked = Vec::new();
+            for step in 0..3 {
+                if step == 2 {
+                    assert!(mongo.renew(false));
+                }
+                let (outcome, rows) = read(&mut mongo, page);
+                outcome.unwrap();
+                assert_eq!(rows, 3);
+                let mut sizes = sizes.lock().unwrap();
+                assert_eq!(
+                    sizes.last().copied().flatten(),
+                    batch.map(|n| i32::try_from(n).unwrap())
+                );
+                asked.push(sizes.len());
+                sizes.clear();
+            }
+            let later = if page.is_some() { 1 } else { 3 };
+            assert_eq!(asked, [3, later, 3], "page {page:?}");
+        }
     }
 
     /// A count is the server's, slots and chunking are refused by code, and no foreign pressure is sampled.
@@ -2067,8 +2152,8 @@ mod collection_identity_tests {
     #[test]
     fn a_detected_flat_id_is_labelled_by_the_collection_ids() {
         let fake = FakeMongo::serving(&FIRST, vec![doc! { "_id": "a", "v": 1 }]);
-        let mappings = source(&fake)
-            .flat_mappings(Some("t"), &ColumnOverrides::default())
+        let (mappings, _) = source(&fake)
+            .flat_mappings(Some("t"), &ColumnOverrides::default(), None)
             .expect("mappings");
         assert_eq!(mappings[0].source_native_type, "string");
         assert_eq!(
