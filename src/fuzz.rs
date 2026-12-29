@@ -15,7 +15,7 @@
 /// hostile or garbled file must produce a clean error — never a panic.
 pub fn config_from_yaml(data: &[u8]) {
     if let Ok(s) = std::str::from_utf8(data) {
-        let _ = crate::config::Config::from_yaml(s);
+        drop(crate::config::Config::from_yaml(s));
     }
 }
 
@@ -28,7 +28,11 @@ pub fn pg_test_decoding(data: &[u8]) {
     if let Ok(s) = std::str::from_utf8(data) {
         // A fixed valid LSN — all the parsing under test lives in `data`.
         let domains = crate::source::postgres::cdc::Domains::default();
-        let _ = crate::source::postgres::cdc::parse_test_decoding("0/16B2D48", s, &domains);
+        drop(crate::source::postgres::cdc::parse_test_decoding(
+            "0/16B2D48",
+            s,
+            &domains,
+        ));
     }
 }
 
@@ -54,7 +58,7 @@ pub fn oracle_mine_value(data: &[u8]) {
 /// untrusted binary-parse path reached from a JSON checkpoint field.
 pub fn mongo_resume_token(data: &[u8]) {
     if let Ok(v) = serde_json::from_slice::<serde_json::Value>(data) {
-        let _ = crate::source::mongo::cdc::decode_resume_token(&v);
+        drop(crate::source::mongo::cdc::decode_resume_token(&v));
     }
 }
 
@@ -65,7 +69,7 @@ pub fn mongo_resume_token(data: &[u8]) {
 /// length prefix (up to 4 GiB pre-committed) — both now refused; this target
 /// holds the whole frame surface to "Err, never panic".
 pub fn spill_frame_decode(data: &[u8]) {
-    let _ = crate::source::cdc::spill::decode_event(data);
+    drop(crate::source::cdc::spill::decode_event(data));
 }
 
 /// Query-text recognisers — the operator-authored `query:` every export is read through: the table-form and plain-projection shortcuts, the outer `FROM` relation, the row-set text and the preflight relation scan. Any UTF-8 text is recognised or declined, never a panic.
@@ -74,24 +78,24 @@ pub fn sql_query_text(data: &[u8]) {
         return;
     };
     let _ = crate::sql::strip_select_star_from(query);
-    let _ = crate::sql::row_set(query);
-    let _ = crate::sql::outer_from_relation(query);
-    let _ = crate::sql::single_relation(query, true);
-    let _ = crate::sql::single_relation(query, false);
-    let _ = crate::sql::table_from_simple_query(query);
-    let _ = crate::sql::relations_read(query);
+    drop(crate::sql::row_set(query));
+    drop(crate::sql::outer_from_relation(query));
+    drop(crate::sql::single_relation(query, true));
+    drop(crate::sql::single_relation(query, false));
+    drop(crate::sql::table_from_simple_query(query));
+    drop(crate::sql::relations_read(query));
     for engine in crate::sql::dialect::SqlEngine::ALL {
-        let _ = crate::sql::aggregate_sql(engine, "min", "id", query);
-        let _ = crate::sql::null_key_probe_sql(engine, "id", query);
-        let _ = crate::sql::select_over(engine, "COUNT(*)", query, "r");
-        let _ = crate::sql::bounded_count_sql(engine, query, 6);
+        drop(crate::sql::aggregate_sql(engine, "min", "id", query));
+        drop(crate::sql::null_key_probe_sql(engine, "id", query));
+        drop(crate::sql::select_over(engine, "COUNT(*)", query, "r"));
+        drop(crate::sql::bounded_count_sql(engine, query, 6));
     }
 }
 
 /// The secret redactors and the recovery-hint stripper — every log line and error text passes through them, and that text quotes drivers, servers and operator input. Any UTF-8 text is rewritten or returned, never a panic.
 pub fn redact_text(data: &[u8]) {
     if let Ok(text) = std::str::from_utf8(data) {
-        let _ = crate::redact::redact_secrets(text);
+        drop(crate::redact::redact_secrets(text));
         let _ = crate::pipeline::strip_chunked_recovery_hint(text);
     }
 }
