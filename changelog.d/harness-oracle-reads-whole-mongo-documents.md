@@ -1,0 +1,1 @@
+- **The rig oracle compares a MongoDB document whole.** Until now it compared `_id` alone, so a changed field in a delivered document passed it. It also grades the tables without a primary key in eight live cells, and a load over runs that never finished. Product behaviour does not change. **What to do:** nothing.

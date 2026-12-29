@@ -200,7 +200,8 @@ fn a_split_run_with_parallel_units_is_resumed_and_loaded_whole(kind: SourceType)
             "fixture: no split:\n{text}"
         );
         assert!(!failed.status.success(), "{key}: a unit failed:\n{text}");
-        let early = t.rig.load_args_env(&["--pool", "2"], &w.load_envs());
+        let envs = [&[(SOURCE, t.url.as_str())], &w.load_envs()[..]].concat();
+        let early = t.rig.load_args_env(&["--pool", "2"], &envs);
         let whole = served(w.database(), &t.names[0], &t.key);
         assert!(
             whole.is_none(),

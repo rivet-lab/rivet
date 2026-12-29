@@ -57,6 +57,8 @@ pub(crate) struct KnownDefect<'a> {
 pub(crate) struct Opts<'a> {
     pub xfail: Option<KnownDefect<'a>>,
     pub key: Option<&'a str>,
+    /// The MongoDB documents changed while the run read them.
+    pub documents_change: bool,
     /// What the caller declared a failed run may leave (refusal.rs).
     pub leaves: &'a [Leftover],
     /// The pinned release binary this invocation ran, when it is not this tree's build.
@@ -981,12 +983,25 @@ impl Case {
                 "upper": with_ext(&self.image(e, "prev"), "parquet"),
                 "anchor_keys": with_ext(&self.image(e, "anchor-keys"), "parquet"),
                 "released_by": self.released_by(e, opts.release),
+                "unfinished": self.unfinished(e),
             })
             .as_object()
             .expect("an object")
             .clone(),
         );
         Ok((spec, "grade-load"))
+    }
+
+    /// Whether the fake GCS prefix of `e` holds manifests and none of them is Success.
+    fn unfinished(&self, e: &Value) -> bool {
+        let store = e.get("destination").filter(|d| s(d, "type") == Some("gcs"));
+        if store.is_none_or(|d| s(d, "endpoint").is_none()) {
+            return false;
+        }
+        self.local_out(e).is_ok_and(|out| {
+            !parquet::declared_manifests(&out).is_empty()
+                && Self::manifests_of(e, &out).iter().all(BTreeSet::is_empty)
+        })
     }
 
     /// The pinned release binaries that have loaded `e`, `now` among them, kept beside the stream's images so every handle on the rig sees the same list.
@@ -1057,12 +1072,14 @@ impl Case {
         });
         Ok(serde_json::json!({
             "engine": s(src, "type"),
+            "columns_from": s(src, "columns_from"),
             "export": s(e, "name"),
             "url": url,
             "database": url.rsplit('/').next().and_then(|d| d.split('?').next()).unwrap_or(""),
             "table": s(e, "table"),
             "query": query,
             "mode": if s(e, "mode") == Some("cdc") { "cdc" } else { "batch" },
+            "documents_change": opts.documents_change,
             "key": opts.key.into_iter().collect::<Vec<_>>(),
             "overrides": overrides,
             "cursor_expr": cursor_expr,

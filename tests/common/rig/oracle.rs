@@ -289,6 +289,12 @@ impl Rig {
         )
     }
 
+    /// MongoDB documents change while this handle's run reads them, so no one state of the source is owed: their `_id`s alone are graded, a named partial.
+    pub fn documents_change_under_the_run(mut self) -> Self {
+        self.documents_change = true;
+        self
+    }
+
     /// The key column the census counts DISTINCT on — set it and duplication
     /// stops hiding behind a matching total.
     pub fn census_key(mut self, col: &str) -> Self {

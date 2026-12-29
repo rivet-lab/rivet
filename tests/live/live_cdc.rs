@@ -4064,8 +4064,10 @@ fn roast_pg_cdc_refuses_a_partitioned_parent_before_acking_the_slot() {
          now and the guard bought nothing"
     );
 
-    let right = Rig::pg_cdc(&format!("public.{part}"), &slot).source_url(cdc_db.url());
-    run_rivet_ok(&right.config_path());
+    let right = Rig::pg_cdc(&format!("public.{part}"), &slot)
+        .source_url(cdc_db.url())
+        .census_key("id");
+    right.run_ok();
     let captured: usize = right
         .read_declared_parts()
         .iter()
@@ -4376,7 +4378,9 @@ fn a_first_stream_postgres_cannot_start_is_refused_by_every_command() {
         sql(then.to_string());
         let slot = slot();
         let _slot = Slot::new(slot.clone());
-        let rig = Rig::pg_cdc(name, &slot).source_url(db.url());
+        let rig = Rig::pg_cdc(name, &slot)
+            .source_url(db.url())
+            .census_key("id");
         refused_until(name, &rig, || {
             sql(format!("ALTER TABLE {name} REPLICA IDENTITY FULL"))
         });
@@ -7252,8 +7256,10 @@ fn pg_cdc_classification_asks_about_the_resolved_relation_not_the_search_path_on
     )
     .unwrap();
 
-    let rig = Rig::pg_cdc(&name, &slot).source_url(cdc_db.url());
-    let out = run_rivet(&["run", "--config", rig.config_path().to_str().unwrap()]);
+    let rig = Rig::pg_cdc(&name, &slot)
+        .source_url(cdc_db.url())
+        .census_key("id");
+    let out = rig.run_args(&[]);
     let said = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -7305,8 +7311,10 @@ fn pg_cdc_matview_is_a_loud_partial_not_a_refusal() {
     ))
     .unwrap();
 
-    let rig = Rig::pg_cdc(&format!("public.{mv}"), &slot).source_url(cdc_db.url());
-    let out = run_rivet(&["run", "--config", rig.config_path().to_str().unwrap()]);
+    let rig = Rig::pg_cdc(&format!("public.{mv}"), &slot)
+        .source_url(cdc_db.url())
+        .census_key("id");
+    let out = rig.run_args(&[]);
     let said = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),

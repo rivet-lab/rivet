@@ -584,65 +584,83 @@ def tuple_mismatches(ora, source: str, dest: str) -> tuple[int, list[str]]:
     return n, missing
 
 
-def mongo_id_json(v: object) -> str:
-    """One `_id` as canonical extended JSON, an int64 folded to its integer (a relaxed `document` cannot tell int32 from int64)."""
+def _mongo_json(**kw):
+    """The `json_util` options both sides of a document are read and written with: an instant past Python's calendar stays an instant."""
+    from bson.codec_options import DatetimeConversion
+    from bson.json_util import JSONOptions
+
+    return JSONOptions(tz_aware=True, datetime_conversion=DatetimeConversion.DATETIME_AUTO, **kw)
+
+
+def mongo_form(v: object) -> str:
+    """A BSON value as canonical extended JSON, its key order kept, an int64 folded to its integer (a relaxed `document` cannot tell int32 from int64)."""
     from bson import json_util
     from bson.int64 import Int64
 
-    return json_util.dumps(int(v) if isinstance(v, Int64) else v, json_options=json_util.CANONICAL_JSON_OPTIONS)
+    def fold(x: object) -> object:
+        if isinstance(x, dict):
+            return {k: fold(e) for k, e in x.items()}
+        if isinstance(x, list):
+            return [fold(e) for e in x]
+        return int(x) if isinstance(x, Int64) else x
+
+    return json_util.dumps(fold(v), json_options=_mongo_json(json_mode=json_util.JSONMode.CANONICAL))
 
 
-def mongo_delivered_id(document_id: str, id_column: str) -> str:
-    """The delivered `document._id` in `mongo_id_json` form, or a JSON marker naming both when rivet's `_id` column does not show that value."""
+def mongo_delivered_form(document: str) -> str:
+    """`mongo_form` of a delivered extended-JSON `document`, relaxed or canonical."""
+    from bson import json_util
+
+    return mongo_form(json_util.loads(document, json_options=_mongo_json()))
+
+
+def mongo_id_text(v: object) -> str:
+    """The text rivet's `_id` column shows for one `_id`: a string or an ObjectId bare, any other type as relaxed extended JSON."""
     from bson import ObjectId, json_util
 
-    v = json_util.loads(document_id)
-    shown = v if isinstance(v, str) else str(v) if isinstance(v, (ObjectId, int)) and not isinstance(v, bool) else None
-    if shown is not None and shown != id_column:
-        return json.dumps({"_id column": id_column, "document._id": mongo_id_json(v)})
-    return mongo_id_json(v)
+    if isinstance(v, (str, ObjectId)):
+        return str(v)
+    return json_util.dumps(v, json_options=_mongo_json(json_mode=json_util.JSONMode.RELAXED), separators=(",", ":"))
 
 
-def mongo_mixed_id_source(ora, url: str, database: str, collection: str) -> str | None:
-    """When `collection`'s `_id` holds more than one BSON type (the scanner casts each `_id` to the type it sampled: 'zzz' reads as 0), every `_id` read by pymongo as a `JSON` relation in `mongo_id_json` form; else None."""
+def mongo_table(ids: list, documents: list[str]):
+    """The Arrow table of a collection: `_id` as BIGINT when every one is an integer, else as `mongo_id_text`; `document` in `mongo_form`."""
     import pyarrow as pa
+
+    number = bool(ids) and all(isinstance(v, int) and not isinstance(v, bool) for v in ids)
+    shown = pa.array([int(v) for v in ids], pa.int64()) if number else pa.array([mongo_id_text(v) for v in ids], pa.string())
+    return pa.table({"_id": shown, "document": pa.array(documents, pa.string())})
+
+
+def mongo_source(ora, url: str, database: str, collection: str, grants: bool = False) -> str:
+    """Every document of `collection` (with `grants`, as the only view over it shows it), read by pymongo, as a relation of `_id` and `document` (`mongo_table`); an absent collection is an error."""
     import pymongo
 
-    with pymongo.MongoClient(url, serverSelectionTimeoutMS=5000) as client:
-        coll = client[database][collection]
-        first = list(coll.aggregate([{"$sort": {"_id": 1}}, {"$limit": 1}, {"$project": {"t": {"$type": "$_id"}}}]))
-        if not first or coll.find_one({"_id": {"$not": {"$type": first[0]["t"]}}}, {"_id": 1}) is None:
-            return None
-        ids = [mongo_id_json(d["_id"]) for d in coll.find({}, {"_id": 1})]
-    ora.db.register("mongo_mixed_ids", pa.table({"_id": pa.array(ids, pa.string())}))
-    return '(SELECT CAST("_id" AS JSON) AS "_id" FROM mongo_mixed_ids)'
+    with pymongo.MongoClient(url, serverSelectionTimeoutMS=5000, tz_aware=True, datetime_conversion="DATETIME_AUTO") as client:
+        if grants:
+            views = [c["name"] for c in client[database].list_collections() if c.get("options", {}).get("viewOn") == collection]
+            collection = views[0] if len(views) == 1 else collection
+        rows = [(d["_id"], mongo_form(d)) for d in client[database][collection].find({})]
+        if not rows and collection not in client[database].list_collection_names():
+            raise LookupError(f"collection {database}.{collection} does not exist")
+    ora.db.register("mongo_source_rows", mongo_table([i for i, _ in rows], [d for _, d in rows]))
+    return "mongo_source_rows"
 
 
-def mongo_plain_id_source(ora, url: str, database: str, collection: str) -> str:
-    """Every `_id` of a collection of one BSON type, read by pymongo in the DuckDB type the scanner gives it: BIGINT for an integer, text for a string or an ObjectId."""
+def mongo_delivered(ora, source: str, dest: str) -> str:
+    """`dest` (rivet's `_id` and `document`) with `_id` in the source's type and `document` in `mongo_form`."""
     import pyarrow as pa
-    import pymongo
-    from bson import ObjectId
 
-    with pymongo.MongoClient(url, serverSelectionTimeoutMS=5000) as client:
-        ids = [d["_id"] for d in client[database][collection].find({}, {"_id": 1})]
-    if not all(isinstance(v, (int, str, ObjectId)) and not isinstance(v, bool) for v in ids):
-        raise ValueError(f"mongo `{collection}`: an `_id` of type {sorted({type(v).__name__ for v in ids})} has no plain column form")
-    number = bool(ids) and all(isinstance(v, int) for v in ids)
-    ora.db.register("mongo_plain_ids", pa.table({"_id": pa.array(ids if number else [str(v) for v in ids], pa.int64() if number else pa.string())}))
-    return '(SELECT "_id" FROM mongo_plain_ids)'
+    typ = dict(r[:2] for r in ora.db.sql(f"DESCRIBE SELECT * FROM {source}").fetchall())["_id"]
+    got = ora.db.sql(f'SELECT * REPLACE (CAST("_id" AS {typ}) AS "_id", CAST("document" AS VARCHAR) AS "document") FROM {dest}').to_arrow_table()
+    forms = [None if d is None else mongo_delivered_form(d) for d in got["document"].to_pylist()]
+    ora.db.register("mongo_delivered_rows", got.set_column(got.schema.get_field_index("document"), "document", pa.array(forms, pa.string())))
+    return "mongo_delivered_rows"
 
 
 def mongo_document_columns(ora, source: str, dest: str) -> str:
-    """`dest` (rivet's `_id` + extended-JSON `document`) unpacked into the source's columns and types, so `tuple_mismatches` can compare them; a `JSON` source `_id` (`mongo_mixed_id_source`) is compared as the document's `_id` in the same form."""
-    import pyarrow as pa
-
+    """`dest` (rivet's `_id` + extended-JSON `document`) unpacked into the source's columns and types, so `tuple_mismatches` can compare them."""
     cols = ora.db.sql(f"DESCRIBE SELECT * FROM {source}").fetchall()
-    if [(n, t) for n, t, *_ in cols] == [("_id", "JSON")]:
-        got = ora.db.sql(f"""SELECT CAST(document->'_id' AS VARCHAR), "_id" FROM {dest}""").fetchall()
-        ids = [None if d is None else mongo_delivered_id(d, i) for d, i in got]
-        ora.db.register("mongo_delivered_ids", pa.table({"_id": pa.array(ids, pa.string())}))
-        return '(SELECT CAST("_id" AS JSON) AS "_id" FROM mongo_delivered_ids)'
     proj = []
     for name, typ, *_ in cols:
         if name == "_id":

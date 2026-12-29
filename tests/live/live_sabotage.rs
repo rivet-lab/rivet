@@ -3392,7 +3392,8 @@ fn refused_over_a_new_table_until_its_run_is_abandoned(mut rig: Rig) {
 /// `update` on every document of the collection of a live MongoDB export, held once it has committed a part until the update is done: the run delivers or fails loudly, and then a run delivers the documents as they are now.
 fn documents_changed_under_it(update: mongodb::bson::Document) {
     let (rig, m, guard) = mongo_live("sab_ddl");
-    let met = rig.beside_a_held_run(Rig::has_a_part, |_| {
+    let moving = rig.twin().documents_change_under_the_run();
+    let met = moving.beside_a_held_run(Rig::has_a_part, |_| {
         let said = m
             .run_command_on(
                 &guard.db,
