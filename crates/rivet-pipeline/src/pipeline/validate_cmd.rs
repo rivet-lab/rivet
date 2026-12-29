@@ -872,7 +872,6 @@ pub mod test_support {
             verification: ManifestVerification::legacy(),
             recorded_as: recorded.then(|| {
                 let dest = crate::config::DestinationConfig {
-                    destination_type: crate::config::DestinationType::Local,
                     path: Some(uri.trim_start_matches("file://").to_string()),
                     ..Default::default()
                 };
@@ -1913,6 +1912,43 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A passing manifest beside an open split unit is unfinished until `_SUCCESS` says the export ended.
+    #[test]
+    fn a_passing_manifest_beside_an_open_split_unit_is_refused_only_without_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = write_cfg(dir.path(), &dir.path().join("out"));
+        record_run(&cfg, "orders#1", "u1", "file:///data/out", "interrupted");
+        for ended in [false, true] {
+            let verification = ManifestVerification {
+                manifest_found: true,
+                legacy_run: false,
+                passed: true,
+                success_marker_consistent: ended,
+                ..ManifestVerification::legacy()
+            };
+            let mut results = vec![ExportVerdict {
+                verification,
+                ..bare_verdict("orders", "file:///data/out", true)
+            }];
+            settle_recorded_deliveries(cfg.to_str().unwrap(), &source_of(&cfg), &mut results)
+                .unwrap();
+            let v = &results[0].verification;
+            assert_eq!(verdict_fails_exit(v), !ended, "_SUCCESS there: {ended}");
+        }
+    }
+
+    /// A delivered CDC baseline that its consumer removed is not a lost delivery.
+    #[test]
+    fn a_removed_cdc_baseline_is_not_a_lost_delivery() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = write_cfg(dir.path(), &dir.path().join("out"));
+        let leg = crate::manifest::snapshot_leg_name("orders", "t");
+        record_run(&cfg, &leg, "b1", "file:///data/out", "success");
+        let mut results = vec![bare_verdict(&leg, "file:///data/out", true)];
+        settle_recorded_deliveries(cfg.to_str().unwrap(), &source_of(&cfg), &mut results).unwrap();
+        assert!(results[0].verification.is_bare_legacy());
     }
 
     /// A prefix a failed run wrote to that cannot be listed is could-not-verify, not a legacy pass.
