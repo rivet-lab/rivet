@@ -167,9 +167,9 @@ pub(super) fn settle_anchor(
 ) -> crate::error::Result<()> {
     match finalize_keyset_anchor(state, progress, plan, run_id, o) {
         Ok(warning) => {
-            warning
-                .iter()
-                .for_each(|w| log::warn!(target: "rivet_pipeline::pipeline::job", "{w}"));
+            if let Some(w) = warning {
+                log::warn!(target: "rivet_pipeline::pipeline::job", "{w}");
+            }
             Ok(())
         }
         Err(e) => {

@@ -1014,7 +1014,7 @@ mod tests {
             .into_iter()
             .filter_map(|(id, (_, v))| v.map(|v| (id, v)))
             .collect();
-        live.sort();
+        live.sort_unstable();
         live
     }
 

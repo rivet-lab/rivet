@@ -698,6 +698,6 @@ fn the_previous_release_reads_a_checkpoint_this_one_wrote() {
     let ran = old.run_args(&[]);
     assert_refused(&ran, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
     let mut ids = ids_of(&read_all_parts(&out.path().join("new")));
-    ids.sort();
+    ids.sort_unstable();
     assert_eq!(ids, (1..=last).collect::<Vec<i64>>());
 }

@@ -694,8 +694,8 @@ fn apply_backfill_recipe(
     label: &str,
 ) -> Result<()> {
     leg.mode = recipe.mode;
-    leg.chunk_column = recipe.chunk_column.clone();
-    leg.chunk_by_key = recipe.chunk_by_key.clone();
+    leg.chunk_column.clone_from(&recipe.chunk_column);
+    leg.chunk_by_key.clone_from(&recipe.chunk_by_key);
     leg.chunk_size = recipe.chunk_size;
     leg.chunk_size_memory_mb = recipe.chunk_size_memory_mb;
     leg.chunk_count = recipe.chunk_count;
@@ -704,7 +704,7 @@ fn apply_backfill_recipe(
     leg.chunk_max_attempts = recipe.chunk_max_attempts;
     leg.parallel = recipe.parallel;
     if recipe.tuning.is_some() {
-        leg.tuning = recipe.tuning.clone();
+        leg.tuning.clone_from(&recipe.tuning);
     }
     let mut columns = crate::types::overrides_for_unit(&recipe.columns, Some(label));
     columns.extend(crate::types::overrides_for_unit(
