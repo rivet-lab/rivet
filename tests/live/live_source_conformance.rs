@@ -751,8 +751,7 @@ fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
         .collect();
     let mut answered = named(&added, false);
     let mut filled = filled.to_vec();
-    #[cfg(feature = "oracle")]
-    if let SqlEngine::Oracle = engine {
+    if engine.source_type() == SourceType::Oracle {
         answered.sort();
         filled.sort();
     }
@@ -764,8 +763,7 @@ fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
         SqlEngine::Oracle => filled,
     };
     let mut answered = named(&added, true);
-    #[cfg(feature = "oracle")]
-    if let SqlEngine::Oracle = engine {
+    if engine.source_type() == SourceType::Oracle {
         answered.sort();
     }
     assert_eq!(answered, under_grants);
