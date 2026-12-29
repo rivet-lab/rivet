@@ -649,7 +649,7 @@ pub(super) fn ensure_chunk_checkpoint_plan(
             Some((rid, stored_hash)) => {
                 refuse_unresumable_run(state, plan, cp, (&rid, &stored_hash), config_path)?;
                 replan_resumed_run(state, &plan.export_name, &rid, chunks)?;
-                summary.run_id = rid.clone();
+                summary.run_id.clone_from(&rid);
                 state.cursors().set_resume_run_id(progress.key(), &rid)?;
                 let n = state.chunk_tasks().reset_stale_running_chunk_tasks(&rid)?;
                 if n > 0 {

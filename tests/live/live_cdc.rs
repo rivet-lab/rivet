@@ -4335,7 +4335,7 @@ fn pg_cdc_a_relation_named_with_a_dot_is_refused_by_a_remedy_that_can_be_followe
     let rig = Rig::pg_cdc("d_s.t", &slot).source_url(cdc_db.url());
     let batches = rig.run_and_read();
     let mut ids = ids_of(&batches);
-    ids.sort();
+    ids.sort_unstable();
     assert_eq!(
         ids,
         vec![1, 2],

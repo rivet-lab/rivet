@@ -42,6 +42,11 @@ pub fn whole_i64(number: f64) -> i64 {
     number.to_i64().unwrap_or(end)
 }
 
+/// The whole part of a float; `None` past an end and for not-a-number.
+pub fn whole_i128(number: f64) -> Option<i128> {
+    number.to_i128()
+}
+
 /// The whole part of a float that counts something; a negative one and not-a-number are 0, one past the end is the largest `u64`.
 pub fn whole_u64(number: f64) -> u64 {
     let end = if number.is_nan() || number.is_sign_negative() {
@@ -140,6 +145,12 @@ mod tests {
             (10_000_000_000_000_000_000, u64::MAX)
         );
         assert_eq!((whole_u64(-1e30), whole_u64(f64::NAN)), (0, 0));
+        assert_eq!((whole_i128(2.9), whole_i128(-2.9)), (Some(2), Some(-2)));
+        assert_eq!((whole_i128(1e39), whole_i128(-1e39)), (None, None));
+        assert_eq!(
+            (whole_i128(f64::NAN), whole_i128(1e30)),
+            (None, Some(1_000_000_000_000_000_019_884_624_838_656))
+        );
     }
 
     fn d(s: &str) -> chrono::NaiveDate {

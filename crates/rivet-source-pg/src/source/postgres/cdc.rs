@@ -15,6 +15,7 @@ use crate::config::TlsConfig;
 use crate::config::dial::postgres::{POSTGRES, Pg};
 use crate::connect::postgres::read_pinned_text;
 use crate::error::Result;
+use crate::scalar::to_usize;
 use crate::source::cdc::tx_buffer::{Committed, SpooledTail, TxBuffer};
 use crate::source::cdc::{
     ChangeEvent, ChangeStream, DrainMode, Position, PriorRun, ReadableColumns,
@@ -525,8 +526,7 @@ impl PgChangeStream {
                 }
             }
         }
-        #[expect(clippy::as_conversions)]
-        if !stopped_to_spool && (n_rows < self.slot.batch_limit as usize || !yielded_any) {
+        if !stopped_to_spool && (n_rows < to_usize(self.slot.batch_limit) || !yielded_any) {
             self.window.exhausted = true;
         }
         Ok(())

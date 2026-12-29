@@ -24,10 +24,14 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from dev.release_oracle.core import DEVBOX, HOSTED, HOSTED_SHARD_GATE, half_gate  # noqa: E402
 from dev.release_oracle.halves import OWN_RUNNERS, live_slices  # noqa: E402
+from dev.seeded.run_record import RUNS_FILE  # noqa: E402
 
 WORKFLOW = ".github/workflows/gate-hosted.yml"
 #: The workflow that builds one binary and calls `WORKFLOW` with it beside the other hosted parts of the gate.
 PRE_RELEASE = ".github/workflows/pre-release-gate.yml"
+#: The workflow that grades the hosted seeds of the recall; the pre-release gate calls it, and both upload its lines as `RECALL_ARTIFACT`.
+RECALL = ".github/workflows/nightly-recall.yml"
+RECALL_ARTIFACT = "recall-verdict"
 VERDICT_SCRIPT = ROOT / ".github" / "scripts" / "hosted_gate_verdict.py"
 BRANCH = "main"
 RUN_LIMIT = 30
@@ -263,11 +267,34 @@ def tag_refusal(sha: str, gate: Path, hosted: Path | None, gh: Gh = run_gh) -> s
         return fetch_hosted(sha, Path(tmp), repo_slug(), gh) or halves_refusal(sha, gate, Path(tmp))
 
 
-def hosted_runs(repo: str, gh: Gh = run_gh) -> list[dict]:
-    """The last `RUN_LIMIT` runs on main of each workflow that grades the hosted half, newest first."""
-    runs = [run for path in (WORKFLOW, PRE_RELEASE) for run in json.loads(gh([
+def hosted_runs(repo: str, gh: Gh = run_gh, workflows: Sequence[str] = (WORKFLOW, PRE_RELEASE)) -> list[dict]:
+    """The last `RUN_LIMIT` runs on main of each of `workflows`, by default those that grade the hosted half, newest first."""
+    runs = [run for path in workflows for run in json.loads(gh([
         "run", "list", "--repo", repo, "--workflow", Path(path).name, "--branch", BRANCH, "--limit", str(RUN_LIMIT), "--json", "databaseId,status,headSha,conclusion"]))]
     return sorted(runs, key=lambda run: run["databaseId"], reverse=True)
+
+
+def hosted_recall(hosted: Path | None, gh: Gh = run_gh) -> str:
+    """The run-record lines of the hosted seeds, oldest first: `recall-runs.jsonl` in `hosted`, else the recall artifact of every completed run on main that graded them."""
+    if hosted is not None:
+        kept = hosted / RUNS_FILE
+        return kept.read_text() if kept.is_file() else ""
+    repo, lines = repo_slug(), []
+    try:
+        runs = hosted_runs(repo, gh, (RECALL, PRE_RELEASE))
+    except (subprocess.CalledProcessError, OSError, ValueError) as e:
+        print(f"the hosted seeds' runs could not be listed with gh ({e})", file=sys.stderr)
+        return ""
+    for run in reversed(runs):
+        if run.get("status") != "completed":
+            continue
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                gh(["run", "download", str(run["databaseId"]), "--repo", repo, "--name", RECALL_ARTIFACT, "--dir", tmp])
+                lines += (Path(tmp) / RUNS_FILE).read_text().splitlines()
+            except (subprocess.CalledProcessError, OSError):
+                continue
+    return "".join(f"{line}\n" for line in lines)
 
 
 def run_records(repo: str, run_id: object, gh: Gh = run_gh) -> tuple[str, str]:
@@ -458,6 +485,32 @@ def fetch_self_test(good: dict) -> None:
             assert (got is None and want is None) or (got and want and got.startswith(want) and f"run {run_id}" in got), (run_id, got)
 
 
+def recall_self_test() -> None:
+    """`hosted_recall` reads every completed run of both workflows, oldest first, and a kept directory in place of them."""
+    runs = {RECALL: {5: "old red", 3: None}, PRE_RELEASE: {8: "new green", 9: "running"}}
+
+    def gh(args: Sequence[str]) -> str:
+        if args[:2] == ["run", "list"]:
+            path = next(p for p in runs if Path(p).name == args[args.index("--workflow") + 1])
+            assert args[args.index("--branch") + 1] == BRANCH, args
+            return json.dumps([{"databaseId": i, "status": "in_progress" if i == 9 else "completed"} for i in runs[path]])
+        body = {**runs[RECALL], **runs[PRE_RELEASE]}[int(args[2])]
+        assert args[args.index("--name") + 1] == RECALL_ARTIFACT, args
+        if body is None:
+            raise subprocess.CalledProcessError(1, args)
+        (Path(args[args.index("--dir") + 1]) / RUNS_FILE).write_text(body + "\n")
+        return ""
+
+    assert hosted_recall(None, gh) == "old red\nnew green\n", hosted_recall(None, gh)
+    with tempfile.TemporaryDirectory() as tmp:
+        assert hosted_recall(Path(tmp), gh) == "", "a directory without recall lines adds none"
+        (Path(tmp) / RUNS_FILE).write_text("kept\n")
+        assert hosted_recall(Path(tmp), gh) == "kept\n", "the kept lines are read in place of a fetch"
+    uploads = [s["with"]["name"] for j in workflow_doc(RECALL)["jobs"].values() for s in j.get("steps", []) if "upload-artifact" in str(s.get("uses"))]
+    assert RECALL_ARTIFACT in uploads, f"{RECALL} uploads {uploads}"
+    assert any(j.get("uses") == f"./{RECALL}" for j in workflow_doc(PRE_RELEASE)["jobs"].values()), f"{PRE_RELEASE} calls {RECALL}"
+
+
 def self_test() -> int:
     """The green fixture passes on the real stage table, each mutant of it refuses with its own code, and the fetch picks the right run."""
     good = green()
@@ -484,6 +537,7 @@ def self_test() -> int:
         assert got and got.startswith("HALVES_STAGE_UNPLACED: "), got
         assert (halves_refusal(SHA, Path(tmp) / "absent.jsonl", hosted, plans=d["plans"], repo=REPO) or "").startswith("HALVES_SHA: ")
     fetch_self_test(good)
+    recall_self_test()
     plan = workflow_plan()
     assert "workflow_dispatch" in plan["events"] and set(plan["events"]) <= {"workflow_dispatch", "schedule"}, plan
     assert job_names(plan, 2) == [f"Resolve the commit and the slices ({BRANCH})", f"slice 0 ({BRANCH})", f"slice 1 ({BRANCH})", f"slice 2 ({BRANCH})", f"Hosted half verdict ({BRANCH})"], job_names(plan, 2)

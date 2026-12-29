@@ -194,7 +194,7 @@ fn apply_pool_writes_only_the_export_on_stdout() {
     let stdout = String::from_utf8_lossy(&applied.stdout);
     let id_of = |line: &str| line.split(',').next().and_then(|c| c.parse::<i64>().ok());
     let mut delivered: Vec<i64> = stdout.lines().filter_map(id_of).collect();
-    delivered.sort();
+    delivered.sort_unstable();
     let source: Vec<i64> = pg_connect()
         .query(&format!("SELECT id FROM {} ORDER BY id", table.name()), &[])
         .unwrap()

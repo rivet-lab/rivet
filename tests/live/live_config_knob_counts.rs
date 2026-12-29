@@ -76,7 +76,7 @@ fn delivered_ids(dir: &std::path::Path) -> Vec<i64> {
             }
         }
     }
-    ids.sort();
+    ids.sort_unstable();
     ids
 }
 

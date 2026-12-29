@@ -38,7 +38,8 @@ Preconditions the script enforces, in order (1-5 unchanged from the bash):
 11. `--halves` replaces 6 with the two halves of the gate (`dev/pytools/release_halves.py`): a clean, green,
    canonical `release-oracle-full-devbox` line of exactly HEAD in the gate record, and the hosted half of a finished, wholly
    green run of `gate-hosted.yml` or `pre-release-gate.yml` on main of this repository, each built from HEAD by its own binary, together running every
-   stage of the gate once. 7-9 are unchanged; `--graded-sha` is refused beside it.
+   stage of the gate once. 7 reads the devbox record and the hosted seeds' lines (artifact `recall-verdict` of the runs on
+   main of `nightly-recall.yml` and `pre-release-gate.yml`) as one record. 8 and 9 are unchanged; `--graded-sha` is refused beside it.
 
 12. Every docs/gifs GIF shows the release binary's output (`dev/release_oracle/gifs.py`); a stale or unrecorded one refuses the tag with the re-render command.
 
@@ -73,6 +74,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -89,6 +91,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from dev.pytools import release_halves, satellite  # noqa: E402
 from dev.release_oracle import gifs  # noqa: E402
+from dev.seeded import run_record  # noqa: E402
 from dev.release_oracle.core import FULL_GATE, ISLAND_GATE, TAG_GATES, file_sha256, rivet_bin  # noqa: E402
 
 CARGO_TOML = ROOT / "Cargo.toml"
@@ -108,7 +111,7 @@ Options:
   --graded-sha  Tag HEAD on the account of the gates of this earlier commit: HEAD must descend from it, differ from it only under harness paths, and build the byte-identical release binary
   --binary      The release binary built from HEAD for --graded-sha (default: target/release/rivet under $CARGO_TARGET_DIR); build it with RIVET_GIT_SHA set to the graded binary's stamp
   --halves      Read the gate from its two halves (the devbox half in --gate-record, the hosted half from the latest gate-hosted or pre-release-gate run on main) instead of one release-oracle-full line; see dev/pytools/release_halves.py
-  --hosted-record  With --halves, the directory holding the hosted half's verdict.json, run.json and jobs.json (default: fetched with `gh` from the latest run of that sha)
+  --hosted-record  With --halves, the directory holding the hosted half's verdict.json, run.json and jobs.json (default: fetched with `gh` from the latest run of that sha), and recall-runs.jsonl with the hosted seeds' lines
   --self-test   Check the gate-record precondition on fixtures; tags nothing
   -h, --help    Show this help"""
 
@@ -419,13 +422,20 @@ def island_refusal(sha: str, record: Path) -> str | None:
     return gate_refusal(sha, record, ISLAND_GATE)
 
 
+def recall_record() -> Path:
+    """The seeded recall's run record of this machine."""
+    return run_record.seeded_dir() / run_record.RUNS_FILE
+
+
+def joined_recall(devbox: Path, hosted: str, out: Path) -> Path:
+    """The run record `out` of both halves: the lines of the `devbox` record, when there is one, then the `hosted` lines."""
+    out.write_text((devbox.read_text() if devbox.is_file() else "") + hosted)
+    return out
+
+
 def recall_refusal(sha: str, record: Path | None, required: Sequence[str] | None = None) -> str | None:
     """Why `sha` may not be tagged on the seeded recall's account: a ledger seed with no green clean run of exactly this commit, from the devbox run and the hosted verdict together."""
-    if str(ROOT) not in sys.path:
-        sys.path.insert(0, str(ROOT))
-    from dev.seeded import run_record
-
-    return run_record.refusal(sha, record or run_record.seeded_dir() / run_record.RUNS_FILE,
+    return run_record.refusal(sha, record or recall_record(),
                               run_record.ledger_seeds() if required is None else required)
 
 
@@ -712,6 +722,13 @@ def halves_self_test(sha: str, rec, run, write_satellites) -> int:  # noqa: ANN0
         assert refused and refused[0].startswith("HALVES_REF: "), f"graded_refusal forwards the halves: {refused}"
         refused = graded_refusal(sha, "b" * 40, [], "", gate, recall_ok, None, sats, halves)
         assert refused and refused[0].startswith("HALVES_REUSE: "), "the halves do not reuse a graded ancestor"
+        mine, both = root / "mine.jsonl", root / "both.jsonl"
+        half = lambda seeds, green=True: json.dumps({"sha": sha, "complete": False, "green": green, "dirty": False, "seeds": seeds}) + "\n"  # noqa: E731
+        mine.write_text(half(["a"]))
+        for hosted_lines, want in ((half(["b"]), None), ("", "no run of it covers"), (half(["b"]) + half(["b"], False), "red or dirty")):
+            got = recall_refusal(sha, joined_recall(mine, hosted_lines, both), ["a", "b"])
+            assert (got is None and want is None) or (got and want and want in got), (hosted_lines, got)
+        assert recall_refusal(sha, joined_recall(root / "absent", half(["a", "b"]), both), ["a", "b"]) is None, "no devbox record adds no line"
     parsed = parse_args(["--halves", "--hosted-record", "dir"])
     assert parsed.halves and parsed.hosted_record == "dir" and not parse_args([]).halves
     try:
@@ -991,11 +1008,16 @@ def main_cli(argv: list[str] | None = None) -> int:
     if args.graded_sha:
         graded = _git("rev-parse", "--verify", f"{args.graded_sha}^{{commit}}").check(f"git rev-parse {args.graded_sha}").stdout.strip()
     reused = graded != sha
-    refused = graded_refusal(sha, graded, changed_between(graded, sha) if reused else [],
-                             file_sha256(Path(args.binary) if args.binary else rivet_bin()) if reused else "",
-                             record, Path(args.recall_record) if args.recall_record else None, island,
-                             Path(args.satellite_record) if args.satellite_record else None,
-                             (lambda: release_halves.tag_refusal(sha, record, Path(args.hosted_record) if args.hosted_record else None)) if args.halves else None)
+    hosted = Path(args.hosted_record) if args.hosted_record else None
+    with tempfile.TemporaryDirectory() as tmp:
+        recall = Path(args.recall_record) if args.recall_record else None
+        if args.halves:
+            recall = joined_recall(recall or recall_record(), release_halves.hosted_recall(hosted), Path(tmp) / "recall-of-both-halves.jsonl")
+        refused = graded_refusal(sha, graded, changed_between(graded, sha) if reused else [],
+                                 file_sha256(Path(args.binary) if args.binary else rivet_bin()) if reused else "",
+                                 record, recall, island,
+                                 Path(args.satellite_record) if args.satellite_record else None,
+                                 (lambda: release_halves.tag_refusal(sha, record, hosted)) if args.halves else None)
     if refused:
         raise shell.Fail(f"error: {refused[0]}", hint=refused[1])
     binary = Path(args.binary) if args.binary else rivet_bin()

@@ -103,7 +103,7 @@ fn rehearse(
     config_path: &str,
 ) -> Result<()> {
     if seeded!("check-skips-the-state-write", false, true) {
-        crate::pipeline::job::refuse_an_unwritable_state(state, &plan.export_name)?;
+        crate::pipeline::job::ledger::refuse_an_unwritable_state(state, &plan.export_name)?;
     }
     let key = plan.progress_key();
     state.progress().rehearse_a_claim(key.clone(), |_| Ok(()))?;

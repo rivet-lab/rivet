@@ -319,8 +319,8 @@ fn the_tests_check_fails_unless_every_shard_and_the_gates_succeeded() {
         .filter_map(|v| v.as_str())
         .collect();
     got.retain(|j| *j != QUEUE_JOB);
-    want.sort();
-    got.sort();
+    want.sort_unstable();
+    got.sort_unstable();
     assert_eq!(
         got, want,
         "`Tests` must need exactly every `Tests (...)` job and `{QUEUE_JOB}`"
@@ -371,8 +371,8 @@ fn the_nightly_verdict_waits_for_every_other_nightly_job() {
         .iter()
         .filter_map(|v| v.as_str())
         .collect();
-    want.sort();
-    got.sort();
+    want.sort_unstable();
+    got.sort_unstable();
     assert_eq!(
         got, want,
         "nightly-verdict must need exactly every other nightly job"
