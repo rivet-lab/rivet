@@ -750,7 +750,7 @@ pub(crate) fn type_table() -> OracleTable {
 }
 
 pub(crate) fn seed_types(table: &str) {
-    for row in [
+    let rows = [
         "1, 123.45, 1.5, 42, 9007199254740993, 1.5, 2.25, \
          TO_DATE('2024-02-29 13:14:15','YYYY-MM-DD HH24:MI:SS'), \
          TO_TIMESTAMP('2024-02-29 13:14:15.123456','YYYY-MM-DD HH24:MI:SS.FF'), \
@@ -768,9 +768,27 @@ pub(crate) fn seed_types(table: &str) {
          NULL, NULL",
         "4, -0.000000000000000000000000000000000000001, 0.5, 0, 0, -0.1, 0.1, NULL, NULL, \
          NULL, NULL, NULL, NULL, NULL, NULL, NULL",
-    ] {
+    ];
+    add_each(table, &rows);
+}
+
+/// Add each of `rows` to `table`, a transaction a row.
+fn add_each(table: &str, rows: &[&str]) {
+    for row in rows {
         ora_exec(&format!("INSERT INTO {table} VALUES ({row})"));
     }
+}
+
+/// The capture under `cdc_out` holds `rows` rows, each column of them equal to what `batch` exports.
+fn assert_equals_batch(cdc_out: &Path, batch: &Rig, rows: usize) {
+    batch.run_ok();
+    let cdc = duckdb_run_sql_json(&cells_sql(cdc_out, true));
+    let batch = duckdb_run_sql_json(&cells_sql(&batch.out_dir(), false));
+    assert_eq!(cdc["rows"].as_array().map(Vec::len), Some(rows));
+    assert_eq!(
+        (&cdc["columns"], &cdc["rows"]),
+        (&batch["columns"], &batch["rows"])
+    );
 }
 
 /// SQL for every column of the parquet under `dir` (CDC meta columns dropped when `cdc`), by `ID`.
@@ -818,19 +836,7 @@ fn oracle_cdc_non_utc_session_matches_batch() {
     let cdc_out = d.path().join("cdc");
     rig(&t, &ckpt, &cdc_out).export_line(declared).run_ok();
     let batch = Rig::oracle_batch(t.name()).export_line(declared);
-    batch.run_ok();
-    let cdc = duckdb_run_sql_json(&cells_sql(&cdc_out, true));
-    let batch = duckdb_run_sql_json(&cells_sql(&batch.out_dir(), false));
-    assert_eq!(
-        cdc["rows"].as_array().map(Vec::len),
-        Some(4),
-        "every seeded row is captured"
-    );
-    assert_eq!(
-        (&cdc["columns"], &cdc["rows"]),
-        (&batch["columns"], &batch["rows"]),
-        "an odd capture session decodes every value exactly as the batch export"
-    );
+    assert_equals_batch(&cdc_out, &batch, 4);
     assert_eq!(
         (utc_micros(&cdc_out, "TSTZ"), utc_micros(&cdc_out, "TSLTZ")),
         (
@@ -2260,29 +2266,22 @@ fn oracle_cdc_a_change_printed_over_several_rows_is_read_whole() {
     );
     let ckpt = d.path().join("cdc.ckpt");
     rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
-    for row in [
-        "1, RPAD('''', 4000, ''''), RPAD(UNISTR('\\0416'), 1000, UNISTR('\\D83D\\DE00')), \
+    add_each(
+        t.name(),
+        &[
+            "1, RPAD('''', 4000, ''''), RPAD(UNISTR('\\0416'), 1000, UNISTR('\\D83D\\DE00')), \
          RPAD('\" = NULL and \"', 4000, 'x'), UTL_RAW.COPIES('00FF', 1000)",
-        "2, RPAD(UNISTR('\\0416'), 4000, UNISTR('\\0416')), UNISTR('\\005C') || 'x''' || CHR(10), \
+            "2, RPAD(UNISTR('\\0416'), 4000, UNISTR('\\0416')), UNISTR('\\005C') || 'x''' || CHR(10), \
          'a' || CHR(10) || CHR(13) || CHR(9) || 'b'';', NULL",
-        "3, NULL, NULL, 'NULL', NULL",
-    ] {
-        ora_exec(&format!("INSERT INTO {} VALUES ({row})", t.name()));
-    }
+            "3, NULL, NULL, 'NULL', NULL",
+        ],
+    );
     let out = d.path().join("cdc");
     let ran = rig(&t, &ckpt, &out).run();
     let said = String::from_utf8_lossy(&ran.stderr);
     assert!(ran.status.success(), "{said}");
     assert!(!said.contains(UNREAD_TEXT), "{said}");
-    let batch = Rig::oracle_batch(t.name());
-    batch.run_ok();
-    let cdc = duckdb_run_sql_json(&cells_sql(&out, true));
-    let batch = duckdb_run_sql_json(&cells_sql(&batch.out_dir(), false));
-    assert_eq!(cdc["rows"].as_array().map(Vec::len), Some(3));
-    assert_eq!(
-        (&cdc["columns"], &cdc["rows"]),
-        (&batch["columns"], &batch["rows"])
-    );
+    assert_equals_batch(&out, &Rig::oracle_batch(t.name()), 3);
 }
 
 /// A change printed in a shape rivet does not know is asked for column by column, and delivered.
