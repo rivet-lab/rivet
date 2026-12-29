@@ -542,8 +542,7 @@ impl MongoSource {
         floor: bool,
         n: usize,
     ) -> Result<Vec<Bson>> {
-        let size = to_i64((n * 250).clamp(2000, 50_000));
-        let sample = doc! { "$sample": { "size": size } };
+        let sample = doc! { "$sample": { "size": sample_size(n) } };
         let within = doc! { "$match": window };
         let (first, second) = if floor {
             (within, sample)
@@ -572,6 +571,11 @@ impl MongoSource {
             Ok(ids)
         })
     }
+}
+
+/// How many documents a sample draws to cut a read into `parts` ranges.
+fn sample_size(parts: usize) -> i64 {
+    to_i64((parts * 250).clamp(2000, 50_000))
 }
 
 impl KeySampler for MongoSource {
@@ -603,9 +607,6 @@ impl KeySampler for MongoSource {
     ) -> Result<Vec<String>> {
         self.confirm_collection(relation)?;
         self.guard_id_type(relation)?;
-        if parts < 2 {
-            return Ok(Vec::new());
-        }
         let after = floor.map(decode_id_cursor).transpose()?;
         let last = ceil.map(decode_id_cursor).transpose()?;
         let window = id_filter("$gt", after.as_ref(), last.as_ref());
@@ -1300,6 +1301,31 @@ mod fake_server;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sample grows with the ranges between its two limits.
+    #[test]
+    fn a_sample_grows_with_the_ranges_it_cuts() {
+        let sizes = [1, 8, 12, 200, 512].map(sample_size);
+        assert_eq!(sizes, [2000, 2000, 3000, 50_000, 50_000]);
+    }
+
+    /// Two sessions of one server share its client, another server has its own, and a client nobody holds leaves the list.
+    #[test]
+    fn a_client_is_shared_while_a_session_holds_it() {
+        let open =
+            |port: u16| SharedClient::of(&format!("mongodb://127.0.0.1:{port}/db"), None).unwrap();
+        let listed = |port: u16| {
+            let url = format!("mongodb://127.0.0.1:{port}/db");
+            let clients = CLIENTS.lock().unwrap();
+            clients.iter().filter(|(s, _)| s.url == url).count()
+        };
+        let first = open(1);
+        assert!(Arc::ptr_eq(&first, &open(1)));
+        assert!(!Arc::ptr_eq(&first, &open(2)));
+        drop(first);
+        let _other = open(3);
+        assert_eq!([listed(1), listed(2), listed(3)], [0, 0, 1]);
+    }
 
     /// A server counter is read from every number type, a double by its whole part.
     #[test]

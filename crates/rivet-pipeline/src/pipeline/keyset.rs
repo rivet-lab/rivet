@@ -925,6 +925,11 @@ pub(super) fn refuse_an_unreadable_ceiling(
     ceiling_past(src, plan, &kp.key_column, anchor.as_deref()).map(|_| ())
 }
 
+/// How many key ranges `parallel` workers share on an engine SQL seeks sample.
+fn ranges_for(parallel: usize) -> usize {
+    (parallel * RANGES_PER_WORKER).clamp(parallel, MAX_RANGES.max(parallel))
+}
+
 /// Sample the N key ranges for a FRESH parallel keyset run.
 #[allow(clippy::type_complexity)]
 fn sample_parallel_ranges(
@@ -938,7 +943,7 @@ fn sample_parallel_ranges(
     let bounds = match src.key_sampler() {
         Some(sampler) => sampler.key_bounds(sampled_relation(plan)?, parallel, floor, ceil)?,
         None => {
-            let ranges = (parallel * RANGES_PER_WORKER).clamp(parallel, MAX_RANGES.max(parallel));
+            let ranges = ranges_for(parallel);
             sample_key_boundaries(src, plan, key, parallel, ranges, floor, ceil)?
         }
     };
@@ -2141,6 +2146,13 @@ mod tests {
             });
         source.sampler = Some(Box::new(Echo));
         source
+    }
+
+    /// Every worker has sixteen ranges until the cap, and never less than one.
+    #[test]
+    fn the_ranges_grow_with_the_workers_up_to_the_cap() {
+        let ranges = [1, 2, 16, 64, 300].map(keyset::ranges_for);
+        assert_eq!(ranges, [16, 32, 256, 256, 300]);
     }
 
     /// The ceiling and the ranges of a source with its own sampler come from it, over the bare relation; a hand-written query is refused.

@@ -141,6 +141,15 @@ pub fn capability_cells() -> Vec<CapabilityCell> {
 mod tests {
     use super::*;
 
+    /// Every engine has one cell per batch runner, named by both.
+    #[test]
+    fn every_engine_runner_pair_has_one_cell() {
+        let named: std::collections::BTreeSet<String> =
+            runner_cells().into_iter().map(|(name, _)| name).collect();
+        assert_eq!(named.len(), SourceType::ALL.len() * BatchRunner::ALL.len());
+        assert!(named.contains("mongo_keyset_parallel"));
+    }
+
     /// Every engine x capability pair has exactly one cell, carrying its engine's label, the capability's id and the seam's refusal.
     #[test]
     fn every_engine_capability_pair_has_exactly_one_cell() {
