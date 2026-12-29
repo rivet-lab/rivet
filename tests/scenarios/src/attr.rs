@@ -10418,6 +10418,17 @@ define_scenarios! {
             stem: "wide_rows_after_narrow_ones",
         }),
     };
+    CrossConfigRowGroupMemory => {
+        matrix: CrossConfig,
+        id: "row_group_ends_at_the_writer_memory",
+        what: "3,000 rows of 4,000 distinct bytes under `target_row_group_mb: 1` are written in row groups of under 3 MB, and every row arrives; a row count alone put 4 MB and more in a group",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/batch_memory_policy.rs",
+            body: "a_row_group_ends_at_the_writer_memory",
+            stem: "row_group_ends_at_the_writer_memory",
+        }),
+    };
     CrossConfigCrossDbParity => {
         matrix: CrossConfig,
         id: "cross_db_parity",

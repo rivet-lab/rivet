@@ -145,7 +145,7 @@ Every engine turns the rows it reads into an Arrow batch and writes it out once 
 Parquet row group:
 
 ```
-peak ≈ (1 MB of rows + target_row_group_mb) * parallel_threads
+peak ≈ (1 MB of rows + 64 MB of row group) * parallel_threads
 ```
 
 Real process RSS is higher because of database connection pools, the

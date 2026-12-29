@@ -84,6 +84,8 @@ pub(super) struct PartFormat {
     pub(super) parquet: Option<crate::config::ParquetConfig>,
     /// Resolved rows-per-row-group, computed from schema in `on_schema`.
     pub(super) group_rows: Option<usize>,
+    /// Memory of the file writer at which the open row group ends.
+    pub(super) group_bytes: Option<usize>,
 }
 
 /// The open part, the closed ones, and when one ends.
@@ -385,6 +387,7 @@ impl PartWriter {
                 level: plan.compression_level,
                 parquet: plan.parquet.clone(),
                 group_rows: None,
+                group_bytes: plan.parquet.clone().unwrap_or_default().open_group_bytes(),
             },
             tmp: tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?,
             rows: 0,
@@ -642,6 +645,13 @@ impl ExportSink {
 
         if let Some(w) = self.parts.writer.as_mut() {
             w.write_batch(&output)?;
+            if let Some(bytes) = seeded!(
+                "row-group-held-past-the-writer-memory",
+                None::<usize>,
+                self.parts.format.group_bytes
+            ) {
+                w.release_past(bytes)?;
+            }
         }
         self.parts.maybe_split(self.shape.enriched.as_ref())
     }
