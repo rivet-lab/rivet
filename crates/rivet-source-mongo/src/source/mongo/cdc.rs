@@ -2140,7 +2140,9 @@ mod vanished_document_tests {
 
 #[cfg(test)]
 mod absent_and_tier_log_tests {
-    use crate::source::mongo::cdc::{MongoCdcCapability, absent_collections};
+    use crate::source::mongo::cdc::{
+        BOUND_WAIT_CEILING, MongoCdcCapability, OpenBound, absent_collections,
+    };
     use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
 
     fn names(of: &[&str]) -> Vec<String> {
@@ -2183,6 +2185,28 @@ mod absent_and_tier_log_tests {
                 "{major}"
             );
         }
+    }
+
+    /// A drain short of its bound waits without a word and warns only when it gives up; one at its bound stops without a word.
+    #[test]
+    fn a_drain_warns_of_its_bound_only_when_it_gives_up_on_it() {
+        install_warn_capture();
+        let warned = || captured_warnings_mentioning("did not reach the cluster time").len();
+        let read_to = Some("82000000640000000A");
+        let opened_at = |time| OpenBound {
+            target: Some("81".into()),
+            at: None,
+            floor: Some(mongodb::bson::Timestamp { time, increment: 0 }),
+        };
+        let mut waiting = None;
+        assert!(opened_at(100).ends_at(read_to, &mut waiting));
+        assert_eq!((waiting, warned()), (None, 0));
+        assert!(!opened_at(101).ends_at(read_to, &mut waiting));
+        assert_eq!((waiting.is_some(), warned()), (true, 0));
+        waiting = std::time::Instant::now().checked_sub(BOUND_WAIT_CEILING);
+        assert!(waiting.is_some(), "the clock is younger than the ceiling");
+        assert!(opened_at(101).ends_at(read_to, &mut waiting));
+        assert_eq!(warned(), 1);
     }
 }
 
@@ -2247,7 +2271,7 @@ mod engine_interface_tests {
 mod stream_answer_tests {
     use crate::source::cdc::{ChangeStream, DrainMode, RowImage};
     use crate::source::mongo::cdc::{
-        MongoChangeStream, OpenBound, Reading, refuse_absent_captures,
+        MongoChangeStream, OpenBound, Reading, read_to, refuse_absent_captures,
     };
     use crate::source::mongo::fake_server::FakeMongo;
 
@@ -2290,6 +2314,18 @@ mod stream_answer_tests {
                 .expect("a stream opens on the fake server");
         }
         assert_eq!(fake.shelf.lock().unwrap().cursors_killed, 20);
+    }
+
+    /// How far a stream was read is the token of its last batch, an empty one included.
+    #[test]
+    fn an_empty_batch_says_how_far_the_stream_was_read() {
+        let fake = FakeMongo::serving(&[1; 16], Vec::new());
+        fake.shelf.lock().unwrap().stream_cursor = 7;
+        let mode = DrainMode::Continuous;
+        let opened =
+            MongoChangeStream::open(&fake.url("shop"), None, None, false, mode, &[], &[], None)
+                .expect("a stream opens on the fake server");
+        assert_eq!(read_to(&opened.stream).as_deref(), Some("00"));
     }
 
     /// A stream over a collection the server does not list is refused by the open and before it; a login that may not list is served.
