@@ -9620,6 +9620,26 @@ seeds:
           - "lib:an_empty_string_is_quoted_and_distinct_from_null"
           - "lib:an_empty_binary_is_quoted_and_distinct_from_null"
 
+  - name: csv-last-bytes-not-flushed
+    class: "the last buffered bytes of a CSV part are written while the writer is dropped, so a full temporary disk cuts the end of the part and the manifest still names every row"
+    history: "2026-12-29: a CSV export of 60 rows with room for 4,096 bytes delivered 44 lines and a manifest of 60 rows; found while the part digests were moved into the writer"
+    scope: source
+    switch: csv-last-bytes-not-flushed
+    engines:
+      postgres:
+        na: "the CSV writer is one engine-independent module (crates/rivet-delivery/src/format/csv.rs); its lib cell is the catch for every engine"
+      mysql:
+        na: "the CSV writer is one engine-independent module (crates/rivet-delivery/src/format/csv.rs); its lib cell is the catch for every engine"
+      mssql:
+        na: "the CSV writer is one engine-independent module (crates/rivet-delivery/src/format/csv.rs); its lib cell is the catch for every engine"
+      oracle:
+        na: "the CSV writer is one engine-independent module (crates/rivet-delivery/src/format/csv.rs); its lib cell is the catch for every engine"
+      mongo:
+        na: "a MongoDB export has no CSV format: the document lands whole in its one column"
+      lib:
+        cells:
+          - "lib:a_part_whose_last_bytes_do_not_fit_is_refused"
+
   - name: mysql-zero-date-null-without-warn
     class: "a MySQL zero or partial date is written as NULL with no counted WARN, so the NULL is silent: the WARN is the only record that the cell was not delivered"
     history: "2026-11-18, hosted gate run 44261857361: the no_silent_null matrix exempts a zero-date NULL only when the run's WARN count equals the zero-date NULLs delivered; this seed drops the WARN on the batch and the CDC sink and the matrix must grade the NULLs SILENT_NULL"
