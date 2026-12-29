@@ -4419,6 +4419,7 @@ dependencies = [
  "rivet-cli-core",
  "rivet-cli-error",
  "rivet-cli-source",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
