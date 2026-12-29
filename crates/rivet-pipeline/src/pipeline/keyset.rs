@@ -1475,7 +1475,11 @@ fn read_ranges(
     } = work;
 
     let (dest, ext) = frame::RunnerFrame::open_shared(plan)?;
-    let run_tag = summary::run_scoped_tag(&summary.run_id, &plan.export_name);
+    let run_tag = seeded!(
+        "part-named-by-the-clock",
+        chrono::Utc::now().format("%Y%m%d_%H%M%S_%3f").to_string(),
+        summary::run_scoped_tag(&summary.run_id, &plan.export_name)
+    );
     let run_id = summary.run_id.clone();
     let (key, key_plan) = (kp.cursor_identity(), key_plan_of(kp));
     let parallel = kp.parallel;

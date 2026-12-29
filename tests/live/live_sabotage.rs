@@ -1675,7 +1675,7 @@ fn runs_at_one_instant(engine: SqlEngine, shape: Shape) {
     }
 }
 
-/// One run of the MongoDB parallel reader, whose worker parts carry the single runner's stamp: every part is named after its run (two `full` runs started together are the concurrent_full_runs row).
+/// One parallel MongoDB run: every part is named after its run.
 fn parallel_parts_named_by_their_run_mongo() {
     let (rig, _guard) = mongo_rig("sab_name");
     let rig = rig.mongo("page_size: 10").export_line("parallel: 2");

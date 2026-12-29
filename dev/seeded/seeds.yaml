@@ -12818,7 +12818,7 @@ seeds:
       oracle:
         cells: [exports_in_turn_open_no_connection_of_their_own_oracle]
       mongo:
-        cells: [exports_in_turn_open_no_connection_of_their_own_mongo]
+        na: "every session of a process on one server shares one driver client (seed mongo-client-per-session), so a second session opens no connection"
       lib:
         cells: ["lib:the_rows_are_read_over_the_held_connection"]
 
