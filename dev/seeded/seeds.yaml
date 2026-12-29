@@ -12807,3 +12807,20 @@ seeds:
         na: "one shared question decides it for every engine (crates/rivet-pipeline/src/pipeline/open_columns.rs), graded by the lib cell"
       lib:
         cells: ["lib:only_a_read_of_the_own_statement_tells_its_types"]
+
+  - name: mssql-columns-judged-inside-the-runtime
+    class: "a source tells its columns while its own runtime waits, so a listener that waits on a runtime of its own panics"
+    history: "2026-12-28 - on a PostgreSQL state every plain export of SQL Server ended with exit 101; Recall of the PR caught it, no stand run on an SQLite state could"
+    scope: source
+    switch: mssql-columns-judged-inside-the-runtime
+    engines:
+      mssql:
+        cells: [a_plain_export_judges_its_columns_on_a_postgres_state_mssql]
+      postgres:
+        na: "the driver is synchronous: the columns are told with no runtime of rivet's own waiting (crates/rivet-source-postgres)"
+      mysql:
+        na: "the driver is synchronous: the columns are told with no runtime of rivet's own waiting (crates/rivet-source-mysql)"
+      oracle:
+        na: "the driver is synchronous: the columns are told with no runtime of rivet's own waiting (crates/rivet-source-oracle)"
+      mongo:
+        na: "a collection's two columns are told before its runtime waits (crates/rivet-source-mongo)"
