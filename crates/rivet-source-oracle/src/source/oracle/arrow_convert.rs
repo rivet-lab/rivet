@@ -12,7 +12,9 @@ use arrow::datatypes::{
     TimestampMicrosecondType, TimestampNanosecondType,
 };
 use arrow::record_batch::RecordBatch;
+mod cell_source;
 mod column;
+use cell_source::{FetchedCells, OracleCellSource};
 use column::ColumnCells;
 use oracledb::{Metadata, OracleIntervalDS, OracleIntervalYM, OracleNumber, OracleTimestamp, Row};
 
@@ -766,7 +768,11 @@ pub(super) fn rows_to_batch(
             )
         })
         .collect::<Result<Vec<_>>>()?;
-    RecordBatch::try_new(Arc::clone(schema), columns).or_code(&codes::INTERNAL_TYPE_BUILDER)
+    let batch =
+        RecordBatch::try_new(Arc::clone(schema), columns).or_code(&codes::INTERNAL_TYPE_BUILDER)?;
+    let fetched = FetchedCells::of(rows, row_index, empty_flags);
+    OracleCellSource::new(fetched, rows.len(), schema, native).verify(&batch)?;
+    Ok(batch)
 }
 
 #[cfg(test)]

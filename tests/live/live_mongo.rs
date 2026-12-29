@@ -76,9 +76,9 @@ fn mongo_batch_parallel_integer_id_no_loss_or_dup() {
 
 /// Form B on the parallel-Mongo runner (round-9 gap fix): the manifest must
 /// record the `document` column's per-column value checksum, XOR-combined across
-/// the `_id`-range workers. Mongo has NO Form A (the document is a verbatim blob
-/// with no per-column source pass), so Form B is its main value-integrity check at
-/// validate time — previously the parallel runner dropped it entirely. RED before
+/// the `_id`-range workers. Form A compares the texts held with the built column
+/// during the run; Form B is the value-integrity check at validate time —
+/// previously the parallel runner dropped it entirely. RED before
 /// the run-wide harvest (manifest column_checksums is null/empty).
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -284,27 +284,34 @@ fn mongo_batch_type_fidelity_document_is_verbatim_extjson() {
             // of structured JSON through Parquet) needs its own evidence, not a
             // ride on the scalar asserts.
             "nested": doc! { "k": "v-\u{00e9}\u{4e2d}", "arr": [1_i32, 2_i32, 3_i32] },
-        }],
+        }, document_of_every_bson_type(2)],
     );
 
-    let rig = batch(&db, "t");
-    rig.run_ok();
+    for read_as in [
+        "json: relaxed",
+        "verify_json: true",
+        "verify_json: true, json: canonical",
+    ] {
+        let rig = batch(&db, "t").mongo(read_as);
+        rig.run_ok();
 
-    let docs = duckdb_dir_parquet_distinct_strings(&rig.out_dir(), "document");
-    let doc_text = docs.iter().next().expect("one document");
-    assert!(
-        doc_text.contains("9007199254740993"),
-        "large Int64 must be verbatim in the document text, got: {doc_text}"
-    );
-    assert!(
-        doc_text.contains("123456789.987654321012345"),
-        "Decimal128 must be verbatim (type-tagged), got: {doc_text}"
-    );
-    // type_json: nested structure + non-ASCII content survive verbatim.
-    assert!(
-        doc_text.contains("v-\u{00e9}\u{4e2d}") && doc_text.contains("arr"),
-        "nested JSON (unicode value + array) must be verbatim, got: {doc_text}"
-    );
+        let docs = duckdb_dir_parquet_distinct_strings(&rig.out_dir(), "document");
+        assert_eq!(docs.len(), 2, "{read_as}: both documents: {docs:?}");
+        let doc_text = (docs.iter().find(|d| d.contains("i64_big"))).expect("the first document");
+        assert!(
+            doc_text.contains("9007199254740993"),
+            "{read_as}: large Int64 must be verbatim in the document text, got: {doc_text}"
+        );
+        assert!(
+            doc_text.contains("123456789.987654321012345"),
+            "{read_as}: Decimal128 must be verbatim (type-tagged), got: {doc_text}"
+        );
+        // type_json: nested structure + non-ASCII content survive verbatim.
+        assert!(
+            doc_text.contains("v-\u{00e9}\u{4e2d}") && doc_text.contains("arr"),
+            "{read_as}: nested JSON (unicode value + array) must be verbatim, got: {doc_text}"
+        );
+    }
 }
 
 #[test]

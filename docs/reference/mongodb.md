@@ -388,6 +388,7 @@ server, just without topology discovery.
 | key | values | default | effect |
 | --- | ------ | ------- | ------ |
 | `json` | `relaxed` \| `canonical` | `relaxed` | how `document` renders (see [Type fidelity](#type-fidelity)) |
+| `verify_json` | `bool` | `false` | read each `document` text back and compare it with its document (see [Checking the text](#checking-the-text)) |
 | `page_size` | `N` | — | keyset (seek) paging on `_id`; bounds query time on big collections; from 1 to 9223372036854775807, `0` is `RIVET_CONFIG_VALUE_OUT_OF_RANGE` |
 | `resume` | `bool` | `false` | resume batch keyset paging across runs (reuses the export checkpoint); a document written late is skipped, see [Documents written late](#late-documents) |
 | `read_concern` | `server` \| `snapshot` | `server` | `snapshot` gives a point-in-time read (5.0+ replica set) |
@@ -429,6 +430,30 @@ paths:
 **Guidance:** for a Snowflake/BigQuery target, `relaxed` is safe and the better
 default. Choose `canonical` if a downstream f64 JSON parser will touch large
 integers.
+
+### Checking the text
+
+Every batch is compared with the texts it was built from before it is written: a
+checksum of the `_id` and `document` texts against a checksum of the built columns.
+A difference stops the run with `RIVET_INTERNAL_VALUE_CONVERTER`, exit 6. It is always
+on and has no measurable cost.
+
+That checksum starts from the finished text, so it cannot see a text that was written
+wrong from the document. `verify_json: true` covers that step as well, in batch and in
+`mode: cdc`: rivet reads each text back with an extended JSON reader and compares every
+value with the document the driver returned. A difference stops the run with the same
+code and names the `_id` and the field. In the `relaxed` form a 64-bit integer may read
+back as a 32-bit one of the same value, since that form does not write the width.
+
+```yaml
+source:
+  type: mongo
+  url: "mongodb://host/db"
+  mongo:
+    verify_json: true
+```
+
+It costs time: a million small documents on a local server took 11.8 s instead of 6.6 s.
 
 ---
 

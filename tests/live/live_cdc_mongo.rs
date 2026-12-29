@@ -612,7 +612,7 @@ fn roast_checkpoint_advances_on_uncaptured_only_traffic() {
     );
 }
 
-/// Audit blind cell (Mongo CDC per-type value fidelity).
+/// Audit blind cell (Mongo CDC per-type value fidelity), each text read back by `verify_json`.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_delivers_values_as_batch_does() {
@@ -622,22 +622,27 @@ fn mongo_cdc_delivers_values_as_batch_does() {
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.create_empty_collection("t");
 
-    let rig = cdc(&db, "t");
+    let rig = cdc(&db, "t").mongo("verify_json: true");
     rig.run_ok();
 
     m.insert_many(
         "t",
-        vec![doc! {
-            "_id": 1_i64,
-            "i64_big": 9_007_199_254_740_993_i64,
-            "dec": Bson::Decimal128("123456789.987654321012345".parse().unwrap()),
-            "nested": doc! { "k": "v-\u{00e9}\u{4e2d}", "arr": [1_i32, 2_i32, 3_i32] },
-        }],
+        vec![
+            document_of_every_bson_type(2),
+            doc! {
+                "_id": 1_i64,
+                "i64_big": 9_007_199_254_740_993_i64,
+                "dec": Bson::Decimal128("123456789.987654321012345".parse().unwrap()),
+                "nested": doc! { "k": "v-\u{00e9}\u{4e2d}", "arr": [1_i32, 2_i32, 3_i32] },
+            },
+        ],
     );
     m.upsert_set("t", 1, "note", "changed");
     rig.run_ok();
 
     let changes = read_mongo_cdc_changes(&rig.out_dir());
+    let every_type = |c: &MongoCdcChange| c.document.contains(r#""flag":true"#);
+    assert!(changes.iter().any(every_type), "the document of every type");
     let with_doc: Vec<&MongoCdcChange> = changes
         .iter()
         .filter(|c| c.document.contains("i64_big"))

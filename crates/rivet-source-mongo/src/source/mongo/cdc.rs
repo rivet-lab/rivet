@@ -18,7 +18,7 @@ use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, ReadableColumns, Waiting,
 };
-use crate::source::mongo::{MongoSession, document_to_json, id_to_string};
+use crate::source::mongo::{DocumentText, MongoSession, id_to_string};
 use std::collections::HashMap;
 
 /// What a MongoDB change stream asks of the server and the login, put before a start-up error rivet did not raise itself.
@@ -71,8 +71,8 @@ impl Reading {
 
 /// What a stream captures and how it renders it.
 struct Capture {
-    /// Render `document` as canonical (type-tagged) extended JSON when set.
-    canonical: bool,
+    /// How `document` is written.
+    text: DocumentText,
     /// The watched database — the `schema` field of every emitted change.
     db_name: String,
     /// The collections this export captures, so a DDL event can be told apart from one on another collection.
@@ -97,7 +97,7 @@ impl Capture {
         if hidden_only {
             boundary_marker(&cse, stamp)
         } else {
-            to_change_event(cse, self.canonical, &self.db_name, stamp)
+            to_change_event(cse, self.text, &self.db_name, stamp)
         }
     }
 }
@@ -716,7 +716,7 @@ impl MongoChangeStream {
         url: &str,
         tls: Option<&TlsConfig>,
         checkpoint: Option<&std::path::Path>,
-        canonical: bool,
+        text: DocumentText,
         mode: DrainMode,
         configured_tables: &[String],
         keyed_tables: &[String],
@@ -774,7 +774,7 @@ impl MongoChangeStream {
             session,
             stream,
             capture: Capture {
-                canonical,
+                text,
                 db_name,
                 tables: configured_tables.to_vec(),
                 projected: column_grants::projected_collections(grants),
@@ -924,7 +924,7 @@ pub(crate) fn pin_checkpoint_at_current(
         url,
         tls,
         Some(checkpoint),
-        false,
+        DocumentText::default(),
         DrainMode::Continuous,
         &[],
         &[],
@@ -1110,7 +1110,7 @@ pub(crate) fn probe_capability(url: &str, tls: Option<&TlsConfig>) -> Result<Mon
 /// Map one driver change event to the canonical [`ChangeEvent`] (JSON-blob image).
 fn to_change_event(
     cse: ChangeStreamEvent<Document>,
-    canonical: bool,
+    text: DocumentText,
     db_name: &str,
     stamp: (u64, u64),
 ) -> Result<ChangeEvent> {
@@ -1144,7 +1144,7 @@ fn to_change_event(
         cse.full_document.as_ref()
     };
     let doc_val = match doc_source {
-        Some(d) => RivetValue::Bytes(document_to_json(d, canonical)?.into_bytes()),
+        Some(d) => RivetValue::Bytes(text.render(d)?.into_bytes()),
         None => RivetValue::Null,
     };
 
@@ -2087,7 +2087,7 @@ mod vanished_document_tests {
     #[test]
     fn the_document_cell_of_an_event_is_the_post_image_or_null() {
         use mongodb::bson::doc;
-        let to = |cse| to_change_event(cse, false, "shop", (1, 0)).unwrap();
+        let to = |cse| to_change_event(cse, DocumentText::default(), "shop", (1, 0)).unwrap();
         let gone = to(change("update", None));
         assert_eq!(gone.op, ChangeOp::Update);
         assert_eq!(document_cell(&gone), RivetValue::Null);
@@ -2270,6 +2270,7 @@ mod engine_interface_tests {
 #[cfg(test)]
 mod stream_answer_tests {
     use crate::source::cdc::{ChangeStream, DrainMode, RowImage};
+    use crate::source::mongo::DocumentText;
     use crate::source::mongo::cdc::{
         MongoChangeStream, OpenBound, Reading, read_to, refuse_absent_captures,
     };
@@ -2283,7 +2284,7 @@ mod stream_answer_tests {
             &fake.url("shop"),
             None,
             None,
-            false,
+            DocumentText::default(),
             DrainMode::Continuous,
             &[],
             &[],
@@ -2309,9 +2310,18 @@ mod stream_answer_tests {
         fake.shelf.lock().unwrap().stream_cursor = 7;
         for _ in 0..20 {
             let mode = DrainMode::Continuous;
-            MongoChangeStream::open(&fake.url("shop"), None, None, false, mode, &[], &[], None)
-                .map(drop)
-                .expect("a stream opens on the fake server");
+            MongoChangeStream::open(
+                &fake.url("shop"),
+                None,
+                None,
+                DocumentText::default(),
+                mode,
+                &[],
+                &[],
+                None,
+            )
+            .map(drop)
+            .expect("a stream opens on the fake server");
         }
         assert_eq!(fake.shelf.lock().unwrap().cursors_killed, 20);
     }
@@ -2322,9 +2332,17 @@ mod stream_answer_tests {
         let fake = FakeMongo::serving(&[1; 16], Vec::new());
         fake.shelf.lock().unwrap().stream_cursor = 7;
         let mode = DrainMode::Continuous;
-        let opened =
-            MongoChangeStream::open(&fake.url("shop"), None, None, false, mode, &[], &[], None)
-                .expect("a stream opens on the fake server");
+        let opened = MongoChangeStream::open(
+            &fake.url("shop"),
+            None,
+            None,
+            DocumentText::default(),
+            mode,
+            &[],
+            &[],
+            None,
+        )
+        .expect("a stream opens on the fake server");
         assert_eq!(read_to(&opened.stream).as_deref(), Some("00"));
     }
 
@@ -2339,7 +2357,7 @@ mod stream_answer_tests {
                 &url,
                 None,
                 None,
-                false,
+                DocumentText::default(),
                 DrainMode::Continuous,
                 &tables,
                 &[],
@@ -2367,8 +2385,17 @@ mod stream_answer_tests {
     fn a_stream_that_reads_on_pauses_and_stops_at_its_token() {
         let fake = FakeMongo::serving(&[1; 16], Vec::new());
         let open = |mode| {
-            MongoChangeStream::open(&fake.url("shop"), None, None, false, mode, &[], &[], None)
-                .expect("a stream opens on the fake server")
+            MongoChangeStream::open(
+                &fake.url("shop"),
+                None,
+                None,
+                DocumentText::default(),
+                mode,
+                &[],
+                &[],
+                None,
+            )
+            .expect("a stream opens on the fake server")
         };
         let mut stream = open(DrainMode::Continuous);
         assert!(!stream.waiting().expect("it stays up").caught_up());

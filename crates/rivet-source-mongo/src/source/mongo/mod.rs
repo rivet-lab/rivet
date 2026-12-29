@@ -16,7 +16,7 @@ use mongodb::bson::{Bson, Document, doc};
 use mongodb::options::{ClientOptions, CollectionOptions, ReadConcern};
 use tokio::runtime::Runtime;
 
-use crate::config::{MongoConfig, MongoJsonMode, MongoReadConcern, SourceType, TlsConfig};
+use crate::config::{MongoConfig, MongoReadConcern, SourceType, TlsConfig};
 use crate::error::{ConnectCause, Result, Said};
 use crate::source::batch_controller::Held;
 use crate::source::catalog::Catalog;
@@ -29,11 +29,13 @@ use crate::unreachable::cause_by_wire;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
 mod doctor;
+mod document_text;
 mod engine_types;
 mod errors;
 mod init;
 mod interface;
 mod preflight;
+pub(crate) use document_text::DocumentText;
 pub use interface::MongoEngine;
 pub(crate) mod id_types;
 
@@ -325,8 +327,8 @@ impl MongoSession {
 /// MongoDB source over a [`MongoSession`], carrying the resolved `source.mongo:` read options `export` applies.
 pub(crate) struct MongoSource {
     session: MongoSession,
-    /// Render the `document` column as canonical (type-tagged) extended JSON.
-    canonical_json: bool,
+    /// How the `document` column is written.
+    text: DocumentText,
     /// Scan under `readConcern: snapshot` (point-in-time; 5.0+ replica set).
     snapshot: bool,
     /// Set `noCursorTimeout` on the scan cursor.
@@ -349,17 +351,17 @@ impl MongoSource {
         cfg: Option<&MongoConfig>,
     ) -> Result<Self> {
         let session = MongoSession::connect(url, tls)?;
-        let (canonical_json, snapshot, no_cursor_timeout) = match cfg {
-            None => (false, false, true),
+        let (text, snapshot, no_cursor_timeout) = match cfg {
+            None => (DocumentText::default(), false, true),
             Some(c) => (
-                matches!(c.json, MongoJsonMode::Canonical),
+                DocumentText::of(c),
                 matches!(c.read_concern, MongoReadConcern::Snapshot),
                 c.no_cursor_timeout,
             ),
         };
         Ok(Self {
             session,
-            canonical_json,
+            text,
             snapshot,
             no_cursor_timeout,
             id_range: None,
@@ -726,17 +728,6 @@ fn hex_to_bytes(s: &str) -> Result<Vec<u8>> {
         .collect()
 }
 
-/// Render a whole BSON document as an extended-JSON string.
-fn document_to_json(doc: &Document, canonical: bool) -> Result<String> {
-    let bson = Bson::Document(doc.clone());
-    let value = if canonical {
-        bson.into_canonical_extjson()
-    } else {
-        bson.into_relaxed_extjson()
-    };
-    serde_json::to_string(&value).or_code(&codes::INTERNAL_SOURCE_INVARIANT)
-}
-
 /// Where the documents of a read go: a batch as soon as those held are one.
 struct Documents<'a> {
     schema: SchemaRef,
@@ -771,6 +762,7 @@ impl Documents<'_> {
         ];
         let batch = RecordBatch::try_new(self.schema.clone(), columns)
             .or_code(&codes::INTERNAL_TYPE_BUILDER)?;
+        document_text::MongoCellSource(self.held.rows()).verify(&batch, &self.schema)?;
         self.held.clear();
         self.sink.on_batch(&batch)
     }
@@ -1005,7 +997,7 @@ impl Source for MongoSource {
         } else {
             db.collection::<Document>(coll_name)
         };
-        let canonical = self.canonical_json;
+        let text = self.text;
         let no_cursor_timeout =
             sets_no_cursor_timeout(self.no_cursor_timeout, self.started_as.get(coll_name));
         let id_range = self.id_range.clone();
@@ -1048,7 +1040,7 @@ impl Source for MongoSource {
             let mut max_id: Option<Bson> = None;
             while let Some(d) = cursor.try_next().await.mongo()? {
                 let id = id_to_string(d.get("_id"));
-                let json = document_to_json(&d, canonical)?;
+                let json = text.render(&d)?;
                 if page_limit.is_some() {
                     max_id = d.get("_id").cloned();
                 }
@@ -1589,7 +1581,7 @@ mod tests {
             "big": 9_223_372_036_854_775_807i64,
             "nested": doc! { "d": true },
         };
-        let relaxed = document_to_json(&d, false).unwrap();
+        let relaxed = DocumentText::default().render(&d).unwrap();
         assert!(relaxed.contains("\"a\":1"), "got: {relaxed}");
         assert!(relaxed.contains("\"b\":\"x\""), "got: {relaxed}");
         assert!(
@@ -1600,7 +1592,11 @@ mod tests {
             relaxed.contains("\"big\":9223372036854775807"),
             "int64 is a bare number in relaxed: {relaxed}"
         );
-        let canonical = document_to_json(&d, true).unwrap();
+        let canonical = DocumentText {
+            canonical: true,
+            verify: false,
+        };
+        let canonical = canonical.render(&d).unwrap();
         assert!(
             canonical.contains("\"$numberLong\":\"9223372036854775807\""),
             "int64 is type-tagged in canonical: {canonical}"
