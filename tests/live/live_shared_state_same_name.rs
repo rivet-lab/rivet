@@ -436,7 +436,7 @@ fn cdc_cycle(mut legs: Vec<Leg>, state: &str) {
     assert_state_accounts_for(&mut oracle, &legs, "cdc run 1", true);
 
     // 2. A delta everywhere → run all → load all.
-    for leg in legs.iter_mut() {
+    for leg in &mut legs {
         for id in ids(leg.k, 6, 8) {
             leg.scn.insert(id);
         }
@@ -452,7 +452,7 @@ fn cdc_cycle(mut legs: Vec<Leg>, state: &str) {
 
     // 3. EVERY stream crashes at once after flushing, before acking; the plain
     //    runs that follow re-read the un-acked changes, and the view stays exact.
-    for leg in legs.iter_mut() {
+    for leg in &mut legs {
         for id in ids(leg.k, 9, 10) {
             leg.scn.insert(id);
         }
@@ -481,7 +481,7 @@ fn cdc_cycle(mut legs: Vec<Leg>, state: &str) {
     // 4. The streams crash ONE AT A TIME while the others run clean — the shared
     //    state must not let a neighbour's success or crash change this run's verdict.
     for victim in 0..legs.len() {
-        for leg in legs.iter_mut() {
+        for leg in &mut legs {
             leg.scn
                 .insert(leg.k * 100 + 11 + i64::try_from(victim).unwrap());
             leg.scn.settle();
@@ -551,7 +551,7 @@ fn batch_cycle(mut legs: Vec<Leg>, state: &str) {
     assert_state_accounts_for(&mut oracle, &legs, "batch run 1", false);
 
     // 2. More rows → run all → load all: the full load overwrites with the latest run.
-    for leg in legs.iter_mut() {
+    for leg in &mut legs {
         for id in ids(leg.k, 6, 8) {
             leg.scn.insert(id);
         }
@@ -569,7 +569,7 @@ fn batch_cycle(mut legs: Vec<Leg>, state: &str) {
 
     // 3. Every snapshot crashes at once after a part is written; the plain runs
     //    that follow re-read the table, the loads take the latest COMPLETE run.
-    for leg in legs.iter_mut() {
+    for leg in &mut legs {
         for id in ids(leg.k, 9, 10) {
             leg.scn.insert(id);
         }

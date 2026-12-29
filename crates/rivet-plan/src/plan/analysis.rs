@@ -255,9 +255,8 @@ pub fn check_sparse_range(
         return None;
     }
 
-    let (min_val, max_val) = match (cursor_min, cursor_max) {
-        (Some(a), Some(b)) => (a, b),
-        _ => return None,
+    let (Some(min_val), Some(max_val)) = (cursor_min, cursor_max) else {
+        return None;
     };
 
     let min_i: i64 = min_val.parse().ok()?;

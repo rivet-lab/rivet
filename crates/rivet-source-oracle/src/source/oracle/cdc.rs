@@ -454,7 +454,9 @@ impl OracleChangeStream {
         TxnFramer::close_group(&mut events, &pos);
         seeded!(
             "committed-every-event",
-            events.iter_mut().for_each(|e| e.committed = true),
+            for e in &mut events {
+                e.committed = true;
+            },
             ()
         );
         self.prove_online_read(self.miner.carry.is_some().then_some(commit))?;

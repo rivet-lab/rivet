@@ -51,7 +51,7 @@ fn classify_mssql_proxy(
     {
         return MssqlProxyKind::Multiplexed;
     }
-    if matches!(engine_edition, Some(5) | Some(8)) {
+    if matches!(engine_edition, Some(5 | 8)) {
         return MssqlProxyKind::AzureGateway;
     }
     if let Some(v) = version_banner {

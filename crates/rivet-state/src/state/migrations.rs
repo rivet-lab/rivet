@@ -2298,7 +2298,7 @@ mod tests {
         assert_eq!(
             row,
             (
-                "".into(),
+                String::new(),
                 "2026-01-01".into(),
                 "r1".into(),
                 "updated_at".into()

@@ -324,11 +324,7 @@ impl Cell {
 
     /// Whether this is a `test:` cell whose oracle could hide a shared-decode value bug; an un-annotated one is weak.
     fn is_weak_oracle(&self) -> bool {
-        self.test.is_some()
-            && !matches!(
-                self.oracle.as_deref(),
-                Some("independent") | Some("fail_loud")
-            )
+        self.test.is_some() && !matches!(self.oracle.as_deref(), Some("independent" | "fail_loud"))
     }
 }
 

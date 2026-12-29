@@ -20,7 +20,7 @@ pub(super) fn config_header_lines(
                 .to_string(),
         );
     }
-    lines.push("".to_string());
+    lines.push(String::new());
     lines.extend([
         "source:".to_string(),
         format!("  type: {}", source_type.label()),
@@ -29,7 +29,7 @@ pub(super) fn config_header_lines(
     if let Some(t) = tls {
         lines.push(tls_line(t));
     }
-    lines.push("".to_string());
+    lines.push(String::new());
     lines
 }
 
