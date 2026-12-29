@@ -3580,7 +3580,7 @@ fn pg_cdc_column_types_match_batch_export() {
     let _slot = Slot::new(slot.clone());
     let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id int, amount numeric(10,2), \
+        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id int PRIMARY KEY, amount numeric(10,2), \
          meta jsonb, label text, ts timestamp, tstz timestamptz, u uuid)"
     ))
     .unwrap();
