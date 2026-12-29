@@ -42,12 +42,18 @@ impl<T> Peek<T> {
         }
     }
 
-    /// The next rows, their payloads given to `read`; empty after the last one.
+    /// The next rows, their payloads given to `read`; a peek that is over has none and is refused.
     pub(in crate::source::postgres) fn next_rows(
         &mut self,
         mut read: impl FnMut(&str, &[u8]) -> Result<T>,
     ) -> Result<Vec<(String, T)>> {
         let rows = self.rows.portion()?;
+        if rows.is_empty() {
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+                "pg cdc: a peek with rows left gave none"
+            );
+        }
         rows.iter()
             .map(|rec| {
                 let (lsn, data) = wire_frame(rec)?;
@@ -55,18 +61,6 @@ impl<T> Peek<T> {
                 Ok((lsn, read))
             })
             .collect()
-    }
-
-    /// Take the next `rows` in hand; a peek that is not over has some.
-    pub(in crate::source::postgres) fn refill(&mut self, rows: Vec<(String, T)>) -> Result<()> {
-        if rows.is_empty() {
-            crate::rivet_bail!(
-                crate::error::codes::INTERNAL_SOURCE_INVARIANT,
-                "pg cdc: a peek with rows left gave none"
-            );
-        }
-        self.portion = rows.into();
-        Ok(())
     }
 
     /// Whether every row was looked at.
@@ -126,21 +120,21 @@ mod tests {
     /// Put the next portion of `peek` in hand.
     fn refill(peek: &mut Peek<String>) {
         let rows = peek.next_rows(|_, data| wire_text(data)).unwrap();
-        peek.refill(rows).unwrap();
+        peek.portion = rows.into();
     }
 
-    /// A peek is over when neither its file nor its hand holds a row, and one that gives nothing before that is refused.
+    /// A peek is over when neither its file nor its hand holds a row, and it is not asked for more.
     #[test]
     fn a_peek_is_over_after_its_last_row_and_not_before() {
         assert!(peek(0).is_over());
         let mut two = peek(2);
         assert!(!two.is_over(), "rows wait in the log");
-        assert!(two.refill(Vec::new()).is_err());
         refill(&mut two);
         assert_eq!(two.portion.pop_front(), Some(("0/1".into(), "0/1".into())));
         assert!(!two.is_over(), "a row waits in hand");
         two.portion.clear();
         assert!(two.is_over());
+        assert!(two.next_rows(|_, data| wire_text(data)).is_err());
     }
 
     /// A peek that gave as many rows as it was asked for may have left some.

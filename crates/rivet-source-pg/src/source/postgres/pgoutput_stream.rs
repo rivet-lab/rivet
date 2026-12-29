@@ -88,7 +88,7 @@ struct BinaryPeek {
 }
 
 impl BinaryPeek {
-    /// The next portion of the peek behind the relations its rows stand under; empty after the last one.
+    /// The next portion of the peek behind the relations its rows stand under.
     fn next_batch(&mut self) -> Result<Vec<(String, Message)>> {
         let mut batch = self
             .relations
@@ -356,8 +356,7 @@ impl PgChangeStream {
         };
         while !held.peek.is_over() {
             if held.peek.portion.is_empty() {
-                let rows = self.decode_portion(reader, &mut held)?;
-                held.peek.refill(rows)?;
+                held.peek.portion = self.decode_portion(reader, &mut held)?.into();
             }
             while let Some(next) = held.peek.portion.pop_front() {
                 match self.take_message(&mut reader.assembler, next, &mut held.peek)? {

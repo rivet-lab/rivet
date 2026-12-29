@@ -465,8 +465,7 @@ impl PgChangeStream {
         };
         while !peek.is_over() {
             if peek.portion.is_empty() {
-                let rows = peek.next_rows(|_, data| wire_text(data))?;
-                peek.refill(rows)?;
+                peek.portion = peek.next_rows(|_, data| wire_text(data))?.into();
             }
             while let Some((lsn, data)) = peek.portion.pop_front() {
                 match self.take_line(&mut peek, &mut tx, lsn, &data)? {
