@@ -821,6 +821,11 @@ def _stream_state(o, src, engine: str, parts: list[str]) -> tuple[str, int]:
     return _join(live), int(dup)
 
 
+def twice_too_many(twice: int, landed: int) -> bool:
+    """Whether a table holds change events twice that at-least-once does not explain: a killed run's own declared events come again all together (its position was not saved) or not at all."""
+    return twice not in (0, landed)
+
+
 def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: str, url: str, baseline: str,
                 how: str, state_url: str, cloud: bool = False) -> None:
     """The client's CDC shape with one run killed, then this build twice; `how`: "" (the bucket as run), "cleaned" (emptied as a `cleanup_source` load leaves it) or "killed-baseline".
@@ -914,6 +919,7 @@ def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: s
                 seen: set[str] = set()
                 owed: list[int] = []
                 read = None
+                landed: list[str] = []
             else:
                 p = e.rivet(olds[0][1], "run", "-c", "c.yaml")
                 if lacks(led, row, name, olds[0][0], (engine, "stream"), p):
@@ -942,6 +948,9 @@ def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: s
                     if p.returncode != -9 or watch.running() <= held:
                         return fail("setup", f"the kill missed: v{olds[-1][0]} ended with exit {p.returncode}: {p.why}")
                 owed = _touched(cycle)
+                _settled(pfx)
+                after = pulled()
+                landed = _parts(after, _manifests(after) - seen)
             ver0, wrote = state_facts(state)
             ckpt = sorted(str(f.relative_to(e.dir)) for f in e.dir.rglob("*.ckpt"))
             loads = re.search(r"(?m)^load:", cfg.read_text()) is not None
@@ -985,8 +994,11 @@ def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: s
                     for t in live:
                         image, twice = _stream_state(o, src, engine, _of(declared, t))
                         truth = src.fp(o, t)
-                        if twice:
-                            return fail("duplicate", f"after run {n} of this build {twice} change event(s) of {t} are declared twice")
+                        mine = _of(landed, t, False)
+                        already = int(o.scalar(f"SELECT count(*) FROM read_parquet({mine})")) if mine else 0
+                        if twice_too_many(twice, already):
+                            return fail("duplicate", f"after run {n} of this build {twice} change event(s) of {t} are declared twice, "
+                                                     f"the killed run had declared {already}")
                         if not truth or image != truth:
                             return fail("loss", f"after run {n} of this build the latest image of {t} differs from the source: "
                                                 f"{len(image.split(','))} live keys against {len(truth.split(','))}")
@@ -1575,6 +1587,8 @@ def _self_test() -> None:
     assert finding(src, old + new[:1], new[:1], new)[0] == "loss"
     assert finding(src, src + src[:1])[0] == "duplicate" and finding(src, old)[0] == "loss"
     assert finding(src, [*old, (9, 9), (10, -10)])[0] == "loss"
+    assert [twice_too_many(*c) for c in ((0, 0), (0, 5), (5, 5))] == [False] * 3, "none, or all that the killed run declared"
+    assert [twice_too_many(*c) for c in ((5, 0), (1, 0), (3, 5), (10, 5))] == [True] * 4, "a second delivery the kill does not explain"
     before = {"p/cdc/a/snapshot/x.parquet": "1", "p/cdc/a/snapshot/_SUCCESS": "2", "p/cdc/a/cdc-1.parquet": "3"}
     assert rebaselined(before, {**before, "p/cdc/a/cdc-2.parquet": "9"}, ["a"]) == []
     assert rebaselined(before, {**before, "p/cdc/a/snapshot/y.parquet": "9"}, ["a"]) == ["p/cdc/a/snapshot/y.parquet"]
