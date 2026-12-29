@@ -657,6 +657,28 @@ fn a_stored_cursor_on_another_destination_is_refused_oracle() {
     a_stored_cursor_the_config_no_longer_matches_is_refused(SqlEngine::Oracle, Drift::Destination);
 }
 
+/// A PostgreSQL export with a cursor describes its table once a run, before its cursor is admitted, and delivers a row added later with its NUMERIC digits.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_postgres_export_describes_its_table_once() {
+    let engine = sql(SourceType::Postgres);
+    engine.alive();
+    let (table, _guard) = engine.create("described_once", "id INT PRIMARY KEY, n NUMERIC(9,3)");
+    engine.exec(&format!("INSERT INTO {table} VALUES (1, 1.125)"));
+    let (rig, forward) = incremental(engine, &table, &["cursor_column: id"]).behind_a_forward();
+    for run in 1..=2 {
+        rig.run_ok();
+        assert_eq!(forward.sent_count("_rivet_type_probe"), run, "run {run}");
+        engine.exec(&format!("INSERT INTO {table} VALUES ({}, 2.5)", run + 1));
+    }
+    assert_eq!(forward.sent_count("information_schema.columns"), 0);
+    assert_eq!(delivered_ids(&rig.out_dir()), [1, 2]);
+    for batch in read_all_parts(&rig.out_dir()) {
+        let field = batch.schema().field_with_name("n").unwrap().clone();
+        assert_eq!(field.data_type(), &DataType::Decimal128(9, 3));
+    }
+}
+
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
