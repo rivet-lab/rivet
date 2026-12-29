@@ -187,12 +187,7 @@ fn run_cdc_job(
         Ok(admitted) => admitted,
         Err(e) => return stop_around_baseline(stream, state, first_run, e),
     };
-    sessions.expect(pending.len());
-    if !pending.is_empty()
-        && let Some(src) = meta.take()
-    {
-        sessions.keep(src);
-    }
+    let meta = sessions.lend_to_baselines(pending.len(), meta);
     let outcomes = run_snapshot_legs(
         config_path,
         config,

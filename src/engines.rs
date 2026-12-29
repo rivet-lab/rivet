@@ -907,8 +907,54 @@ mod pipeline_answer_tests {
                 prior: Default::default(),
                 export_args: None,
             };
-            let alters = e.logged_alters(&at, crate::sql::TableName::written("orders"));
+            let table = crate::sql::TableName::written("orders");
+            let alters = e.logged_alters(&at, table);
             assert!(alters.is_ok_and(|a| a.is_empty()), "{engine:?}");
+            let dir = tempfile::tempdir().unwrap();
+            let saved = dir.path().join("o.ckpt");
+            std::fs::write(&saved, r#"{"file":"binlog.000001","pos":4}"#).unwrap();
+            let at = crate::source::engine_interface::CdcAnchor {
+                checkpoint: Some(&saved),
+                ..at
+            };
+            let reads_the_log = match engine {
+                SourceType::Mysql => true,
+                SourceType::Oracle => cfg!(feature = "oracle"),
+                SourceType::Postgres | SourceType::Mssql | SourceType::Mongo => false,
+            };
+            let alters = e.logged_alters(&at, table);
+            assert_eq!(alters.is_err(), reads_the_log, "{engine:?}");
+        }
+    }
+
+    /// The prerequisites and the anchor of a stream are asked of the server, so every engine fails on a dead one.
+    #[test]
+    fn each_engine_asks_its_server_before_a_stream_starts() {
+        let tables = vec!["orders".to_string()];
+        for engine in SourceType::ALL {
+            let e = crate::engines::of(engine);
+            let source = crate::source::engine_interface::SourceLink::alone(dead_url(engine), None);
+            let refused = e.refuse_unmet_cdc_prerequisites(
+                source,
+                &tables,
+                crate::source::cdc::DrainMode::from_until_current(true),
+                Some("dbo_orders"),
+                false,
+            );
+            assert!(refused.is_err(), "{engine:?}");
+            let dir = tempfile::tempdir().unwrap();
+            let checkpoint = dir.path().join("o.ckpt");
+            let anchored = e.ensure_cdc_anchor(&crate::source::engine_interface::CdcAnchor {
+                source,
+                slot: "s",
+                publication: None,
+                tables: &tables,
+                capture_instance: Some("dbo_orders"),
+                checkpoint: Some(&checkpoint),
+                prior: Default::default(),
+                export_args: None,
+            });
+            assert!(anchored.is_err(), "{engine:?}");
         }
     }
 

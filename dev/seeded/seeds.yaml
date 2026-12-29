@@ -12818,7 +12818,7 @@ seeds:
       mysql:
         na: "the switch sits in the SQL Server reader, the only one that takes a kept connection for a CDC question"
       mssql:
-        cells: [sql_server_streams_in_turn_open_two_connections]
+        cells: [a_sql_server_cdc_run_opens_at_most_two_source_connections]
       oracle:
         na: "the switch sits in the SQL Server reader, the only one that takes a kept connection for a CDC question"
       mongo:

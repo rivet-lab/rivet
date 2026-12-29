@@ -66,7 +66,7 @@ const WRITE_VERBS: &str = r"\b((?:insert\s+(?:ignore\s+)?(?:all\s+)?into|update(
 // 996 -> 992 (2026-12-25): the CDC sweep script and the hand crash sweep on MySQL are deleted for the cdc-axis cells.
 // 992 -> 991 (2026-12-26): the cells of the removed batch memory policies are gone.
 // 990 -> 989 (2026-12-29): the oracle reads MongoDB documents by pymongo and spells no table for them.
-const CREATE_TABLE_PIN: usize = 989; // ratchet-pin: statement-create-table (review 2027-02-01)
+const CREATE_TABLE_PIN: usize = 988; // ratchet-pin: statement-create-table (review 2027-02-01)
 
 // 0 -> 1500 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 2 folds the seed paths into one seed per engine and step 4 fills the probes from the seed.
 // 1499 -> 1482 (2026-12-22): the per-engine copies of the chunking rows are one seeded body each.
@@ -80,7 +80,7 @@ const CREATE_TABLE_PIN: usize = 989; // ratchet-pin: statement-create-table (rev
 // 1458 -> 1455 (2026-12-25): the `rivet cdc` flag cells are generated over one body per command.
 // 1455 -> 1448 (2026-12-25): the CDC sweep script and the hand crash sweep on MySQL are deleted for the cdc-axis cells.
 // 1448 -> 1447 (2026-12-26): the cells of the removed batch memory policies are gone.
-const INSERT_PIN: usize = 1446; // ratchet-pin: statement-insert (review 2027-02-01)
+const INSERT_PIN: usize = 1445; // ratchet-pin: statement-insert (review 2027-02-01)
 
 // 0 -> 822 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 4 drops only clones named by the S4 grammar, which the sweep owns.
 // 820 -> 812 (2026-12-22): the per-engine copies of the chunking rows are one seeded body each.

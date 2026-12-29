@@ -257,9 +257,9 @@ mod load_probe_tests {
                 .readable_columns("sqlserver://u:p@127.0.0.1:1/app", None, &["t".to_string()])
                 .is_err()
         );
-        assert!(matches!(
-            MssqlEngine.capture_instance_relation("sqlserver://u:p@127.0.0.1:1/app", None, "dbo_t"),
-            Some(Err(_))
-        ));
+        let relation =
+            MssqlEngine.capture_instance_relation("sqlserver://u:p@127.0.0.1:1/app", None, "dbo_t");
+        let why = relation.unwrap().err().unwrap().why;
+        assert!(why.starts_with("could not read cdc.change_tables"), "{why}");
     }
 }

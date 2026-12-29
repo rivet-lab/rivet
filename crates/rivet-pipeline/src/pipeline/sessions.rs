@@ -121,6 +121,22 @@ impl RunSessions {
         None
     }
 
+    /// Wait for `baselines` of one stream, which take over its connection `src`; with none to take it stays the stream's.
+    pub(crate) fn lend_to_baselines(
+        &self,
+        baselines: usize,
+        src: Option<Box<dyn Source>>,
+    ) -> Option<Box<dyn Source>> {
+        self.expect(baselines);
+        if baselines == 0 {
+            return src;
+        }
+        if let Some(src) = src {
+            self.keep(src);
+        }
+        None
+    }
+
     /// Close every kept connection but the last one after `baselines` of one stream, several of which are read at once.
     pub(crate) fn close_surplus_of(&self, baselines: usize) {
         if baselines > 1 {
@@ -350,6 +366,19 @@ mod tests {
             }
             sessions.close_surplus_of(baselines);
             assert_eq!(unused(&sessions), left, "{baselines} baselines");
+        }
+    }
+
+    /// The connection of a stream goes to its baselines, and stays with a stream that has none.
+    #[test]
+    fn a_stream_lends_its_connection_to_the_baselines_it_has() {
+        for (baselines, stays, kept) in [(0, true, 0), (2, false, 1)] {
+            let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 1);
+            let src: Box<dyn crate::source::Source> = Box::new(ScriptedSource::default());
+            let left = sessions.lend_to_baselines(baselines, Some(src));
+            assert_eq!(left.is_some(), stays, "{baselines} baselines");
+            assert_eq!(unused(&sessions), kept, "{baselines} baselines");
+            assert!(sessions.lend_to_baselines(baselines, None).is_none());
         }
     }
 
