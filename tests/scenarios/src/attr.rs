@@ -2113,7 +2113,7 @@ define_scenarios! {
         what: "a run whose validation fails gives the exit and code `rivet validate` gives",
         codes: &[codes::VALIDATE_FAILED],
         body: Body::External(External {
-            file: "crates/rivet-pipeline/src/pipeline/job.rs",
+            file: "crates/rivet-pipeline/src/pipeline/job/gates.rs",
             test: "run_validate_gate_gives_the_exit_rivet_validate_gives",
         }),
     };
@@ -10460,7 +10460,7 @@ define_scenarios! {
         what: "a plan that still holds the `{partition}` token is refused before a source or a destination is opened",
         codes: &[],
         body: Body::External(External {
-            file: "crates/rivet-pipeline/src/pipeline/job.rs",
+            file: "crates/rivet-pipeline/src/pipeline/job/execute.rs",
             test: "a_plan_with_an_unexpanded_partition_token_is_refused_before_any_write",
         }),
     };

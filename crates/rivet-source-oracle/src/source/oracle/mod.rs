@@ -158,7 +158,7 @@ const SESSION_PIN: &[&str] = &[
     "ALTER SESSION SET NLS_TIMESTAMP_TZ_FORMAT = 'YYYY-MM-DD\"T\"HH24:MI:SS.FF TZH:TZM'",
 ];
 
-/// The run-window harm counters: lock waits (count + ms), disk sorts (the temp spill `job::spill_total` folds via its `temp_files` key), and read volume.
+/// The run-window harm counters: lock waits (count + ms), disk sorts (the temp spill `job::harm::spill_total` folds via its `temp_files` key), and read volume.
 const HARM_COUNTERS_SQL: &str = "\
     SELECT 'oracle_lock_waits', NVL(SUM(total_waits), 0) FROM v$system_event \
       WHERE event LIKE 'enq: TX%' OR event LIKE 'enq: TM%' \
