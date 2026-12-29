@@ -382,11 +382,34 @@ fn a_run_on_a_hundred_thousand_run_ledger_is_not_slowed_by_the_history() {
     );
 }
 
+/// The shell line that runs a command which can write no more than 4 KB into any one file, as on a disk that fills there.
+const NO_ROOM: &str = r#"trap '' XFSZ && ulimit -f 8 && exec "$0" "$@""#;
+
+/// A CSV part whose last bytes find no room is refused by code and not delivered; once there is room, the same export delivers every row. Fix cell of #2054.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_csv_part_whose_last_bytes_find_no_room_is_refused_and_not_delivered() {
+    let _stand = needs::<OnTheStateServer>();
+    let db = ScratchDb::new("st_csv");
+    let table = seed_pg_wide_table(60, 90);
+    let rig = SqlEngine::Pg
+        .rig(table.name())
+        .query(&format!("SELECT id, payload FROM {}", table.name()))
+        .with_format("csv")
+        .dest_stdout()
+        .on_state(db.url());
+    let full = rig.twin().under(&["/bin/sh", "-c", NO_ROOM]).run();
+    assert_refused(&full, Refused::by_code("RIVET_RUN_PART_NOT_WRITTEN", 1));
+    assert_eq!(String::from_utf8_lossy(&full.stdout), "");
+    let whole = rig.run();
+    let lines = String::from_utf8_lossy(&whole.stdout).lines().count();
+    assert_eq!(lines, 61, "the header and every row");
+}
+
 /// A state upgrade that meets a disk with no room is a failed write and never another rivet process; once there is room, the same state upgrades. Fix cell of #1957.
 #[test]
 #[ignore = "live: requires docker compose stand + RIVET_MIGRATION_CARRIER_BIN"]
 fn a_full_disk_at_a_state_upgrade_is_not_another_process() {
-    const NO_ROOM: &str = r#"trap '' XFSZ && ulimit -f 8 && exec "$0" "$@""#;
     let (_source, _duckdb) = needs::<(Postgres, DuckDb)>();
     let (table, _guard) = SqlEngine::Pg.table("disk_up");
     let rig = SqlEngine::Pg.rig(&table).on_state(String::new());

@@ -40,8 +40,9 @@ before this one, plus the keys the stream touched. A stream's first successful r
 from its ANCHOR (recorded before a run while the stream's slot or checkpoint did not exist
 yet: that run's own image, all of SQL Server's capture instance; a PostgreSQL slot found
 existing adds the keys its pending changes name); a stream anchored before any run the
-oracle saw is `partial`, never a plain pass; a keyless CDC relation is a SKIP. Mongo
-grades `_id` only, reported as `partial`. Oracle is read through python-oracledb (DuckDB has
+oracle saw is `partial`, never a plain pass; a keyless CDC relation is a SKIP. MongoDB is
+read through pymongo: `_id` and the whole `document`, both sides in canonical extended JSON (an
+int64 counts as its integer: a relaxed `document` cannot tell it from an int32). Oracle is read through python-oracledb (DuckDB has
 no scanner), so its TYPE check sees text and grades a NUMBER from its catalog type. The CDC
 checkpoint of PostgreSQL, MySQL and SQL Server is graded against the server's own position by
 `cdc_position` (not behind this run's events, not ahead of the server, the engine's own
@@ -766,15 +767,11 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
         cols = ", ".join(col_renders.get(c, "{c}").replace("{c}", f"[{c}]") + f" AS [{c}]" for c in native)
         return f"mssql_scan('ms', {_lit(f'SELECT {cols} FROM [{sch}].[{leaf}]')})", key, native
     if engine == "mongo":
-        from .value_diff import mongo_mixed_id_source, mongo_plain_id_source
+        from .value_diff import mongo_source
 
         if not spec["database"]:
             raise Unreachable(f"the mongodb URL names no database, so the collection `{leaf}` cannot be read")
-        mixed = mongo_mixed_id_source(ora, spec["url"], spec["database"], leaf)
-        if no_scanner(spec):
-            return mixed or mongo_plain_id_source(ora, spec["url"], spec["database"], leaf), ["_id"], native
-        # The scanner infers a schema (flattening nested keys); only `_id` is shared with the document blob.
-        return mixed or f'(SELECT "_id" FROM mg.{spec["database"]}.{_qi(leaf)})', ["_id"], native
+        return mongo_source(ora, spec["url"], spec["database"], leaf, spec.get("columns_from") == "grants"), ["_id"], native
     raise ValueError(f"no source reader for engine {engine!r}")
 
 
@@ -804,25 +801,13 @@ def absent(e: Exception) -> bool:
     return any(k in str(e).lower() for k in ABSENT)
 
 
-def no_scanner(spec: dict) -> bool:
-    """Whether the source is read by its own client: DuckDB's BigQuery extension resolves no host in a process where its MongoDB scanner has read."""
-    return spec["engine"] == "mongo" and (spec.get("load") or {}).get("target") == "bigquery"
-
-
 def _attach(spec: dict) -> dict:
-    """The `duck.Oracle` keywords that attach the spec's source."""
-    from urllib.parse import urlparse
-
+    """The `duck.Oracle` keywords that attach the spec's source; Oracle and MongoDB are read by their own clients."""
     from .value_diff import source_attach
 
     engine, url = spec["engine"], spec["url"]
-    if engine == "oracle":
+    if engine in ("oracle", "mongo"):
         return {}
-    if no_scanner(spec):
-        return {}
-    if engine == "mongo":
-        u = urlparse(url)
-        return {"mongo": f"mongodb://{u.netloc}/" + (f"?{u.query}" if u.query else "")}
     if engine == "postgres":
         from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
@@ -1587,17 +1572,20 @@ def write_keys(keys: list[tuple[str, ...]], cols: list[str], path: str) -> None:
     os.replace(tmp, path)
 
 
+#: The column of a MongoDB source compared as its exact text (`mongo_form`), by whether the engine is MongoDB.
+MONGO_VERBATIM = (frozenset(), frozenset({"document"}))
+
+
 def _value_findings(
     ora, engine: str, fmt: str, native: dict, rows: dict, src: str, dst: str | None, key: list[str], partial: list[str],
-    overrides: dict | None = None,
+    overrides: dict | None = None, were: str | None = None,
 ) -> tuple[dict, dict, frozenset]:
-    """The value leg every graded delivery shares: (`compare`'s findings of `src` against `dst`, the type-ledger row per column, the columns a known defect collapses to BOOLEAN); what it could not cover is appended to `partial`."""
-    from .value_diff import mongo_document_columns
+    """The value leg every graded delivery shares (`were`: the MongoDB documents as they were before they changed under the run): (`compare`'s findings of `src` against `dst`, the type-ledger row per column, the columns a known defect collapses to BOOLEAN); what it could not cover is appended to `partial`."""
+    from .value_diff import mongo_delivered, mongo_either
 
-    if engine == "mongo":
-        partial.append("Mongo: only `_id` is graded (the scanner's inferred schema shares nothing else with the document blob)")
-        if dst:
-            dst = mongo_document_columns(ora, src, dst)
+    if engine == "mongo" and dst:
+        dst = mongo_delivered(ora, src, dst)
+        src = mongo_either(src, were, dst) if were else src
     bits = frozenset(c for c, n in native.items() if n.startswith("BIT")) if engine == "mysql" else frozenset()
     numbers = frozenset(
         c for c, n in native.items() if (n.startswith(ORACLE_NUMERIC) if engine == "oracle" else catalog_duck(n))
@@ -1613,7 +1601,7 @@ def _value_findings(
     verbatim = frozenset(
         c for c, n in native.items()
         if (engine == "postgres" and n == "JSON") or (TEXT_NATIVE.match(n) and c not in duck and c not in canons and c not in numbers)
-    )
+    ) | MONGO_VERBATIM[engine == "mongo"]
     if fmt in ("csv", "ndjson"):
         src = f"(SELECT {csv_text(_columns(ora, 'source_rows'))} FROM {src})"
     text_dest = frozenset(c for c, t in (overrides or {}).items() if override_duck(t or "") == "VARCHAR")
@@ -1665,6 +1653,7 @@ def grade_stdout(spec: dict) -> dict:
 def grade(spec: dict) -> dict:
     """Grade one run: `{failures, notes, facts}` (plus `partial`: what a PASS did not cover)."""
     from .duck import Oracle
+    from .value_diff import mongo_source
 
     notes: list[str] = []
     extra: list[str] = []
@@ -1806,7 +1795,8 @@ def grade(spec: dict) -> dict:
             on = " AND ".join(f"CAST(s.{_qi(k)} AS VARCHAR) = CAST(e.{_qi(k)} AS VARCHAR)" for k in key)
             src = f"(SELECT s.* FROM {src} s SEMI JOIN (SELECT DISTINCT {kl} FROM got) e ON {on})"
             partial.append("a sealed plan replays the chunk ranges it was planned with: the delivered rows are graded, completeness against the live source is not")
-        f, row_of, collapse = _value_findings(ora, engine, fmt, native, rows, src, dst, key, partial, spec.get("overrides"))
+        were = mongo_source(ora, spec["url"], spec["database"], spec["documents_were"], name="mongo_rows_were") if spec.get("documents_were") else None
+        f, row_of, collapse = _value_findings(ora, engine, fmt, native, rows, src, dst, key, partial, spec.get("overrides"), were)
         if spec.get("nothing_new") and not cumulative:
             if f["src_count"] == 0:
                 raise Unreachable("the run wrote no new Success manifest, and the source holds no row")
@@ -1888,11 +1878,20 @@ def bq_table_types(ora, fq: str) -> list[str]:
         raise
 
 
-def absent_table(target: str, fq: str, n_src: int, notes: list[str], detail: str = "") -> dict:
-    """The verdict on a warehouse table that does not exist: a FAIL while the source holds rows (ClickHouse: always), else a named skip."""
+def absent_table(target: str, fq: str, n_src: int, notes: list[str], detail: str = "", unfinished: bool = False) -> dict:
+    """The verdict on a warehouse table that does not exist: a pass when the export's prefix holds manifests and none is Success (`unfinished`: nothing was owed yet), a FAIL while the source holds rows (ClickHouse: always), else a named skip."""
+    if unfinished:
+        return {"failures": [], "notes": [*notes, "no run under the export's prefix is Success: the load owes no table, and there is none"]}
     if n_src or target == "clickhouse":
         return {"failures": [f"WAREHOUSE {target} `{fq}`: the table does not exist while the source holds {n_src} row(s){detail}"], "notes": notes}
     return {"skip": f"`{fq}` does not exist and the source holds no row: nothing to compare", "notes": notes}
+
+
+def recipe_load(n: int) -> dict:
+    """The verdict on the load of a `cdc.backfill` recipe: its CDC export's stream carries its rows into the table they share, so the invocation records one load of that table at most."""
+    if n > 1:
+        return {"failures": [f"WAREHOUSE: the invocation recorded {n} loads of one table: the backfill recipe was loaded beside its stream"], "notes": []}
+    return {"failures": [], "notes": ["a `cdc.backfill` recipe is no load target: only its stream's load is recorded"]}
 
 
 def load_run_filter(spec: dict) -> str:
@@ -1950,6 +1949,7 @@ def clickhouse_type_findings(ch_of: dict, row_of: dict, wh_types: dict, native: 
 def grade_load(spec: dict) -> dict:
     """Grade the warehouse table a `rivet load` (or `compact`) left: its live rows against the source, per column like a run."""
     from .duck import Oracle
+    from .value_diff import mongo_delivered
 
     engine, cdc = spec["engine"], spec["mode"] == "cdc"
     load = spec["load"]
@@ -1973,6 +1973,11 @@ def grade_load(spec: dict) -> dict:
             raise
         ora.db.sql("SET TimeZone = 'UTC'")
         mine = load_run_filter(spec)
+        if spec.get("recipe"):
+            return recipe_load(ora.scalar(
+                f"SELECT count(*) FROM {_state_table(ora, spec, 'load_run')} WHERE {mine} "
+                f"AND CAST(finished_at AS TIMESTAMPTZ) >= CAST({_lit(spec['since'])} AS TIMESTAMPTZ)"
+            ))
         loaded = ora.rows(
             f"SELECT target_table FROM {_state_table(ora, spec, 'load_run')} "
             f"WHERE {mine} AND status = 'success' ORDER BY finished_at DESC LIMIT 1"
@@ -2061,7 +2066,7 @@ def grade_load(spec: dict) -> dict:
                 if not buffered:
                     rel = f"bigquery_query('bq', {_lit(f'SELECT * FROM `{fq}`')})"  # a view has no storage-API read
         if not wh_types and target == "clickhouse":
-            return absent_table(target, fq, n_src, notes, f" (ClickHouse database `{db}`)")
+            return absent_table(target, fq, n_src, notes, f" (ClickHouse database `{db}`)", bool(spec.get("unfinished")))
         if buffered and spec.get("verb") == "compact":
             return {"failures": [f"WAREHOUSE {target} `{fq}`: `rivet compact` exited 0 and left `{leaf}__changes` behind"], "notes": notes}
         if buffered and not key:
@@ -2157,7 +2162,12 @@ def grade_load(spec: dict) -> dict:
         verbatim = frozenset(
             c for c, n in native.items()
             if (engine == "postgres" and n == "JSON") or (TEXT_NATIVE.match(n) and c not in duck and c not in canons and c not in numbers)
-        )
+        ) | MONGO_VERBATIM[engine == "mongo"]
+        if engine == "mongo" and wh_types.get("document") in ("String", "Nullable(String)"):
+            ora.db.sql(f"CREATE OR REPLACE TEMP TABLE wh AS SELECT * FROM {mongo_delivered(ora, 'source_rows', 'wh')}")
+        elif engine == "mongo":
+            src = f"(SELECT * EXCLUDE (document) FROM {src})"
+            partial.append("Mongo: `document` is graded in ClickHouse only, elsewhere only `_id`")
         f = compare(ora, src, "wh", bits, numbers, defects, duck, canons, engine != "oracle", verbatim, key)
         if target == "bigquery" and any(st == "TIMESTAMP WITH TIME ZONE" and dt == "TIMESTAMP" for _, st, _, dt in f["pairs"]):
             # DuckDB's BigQuery reader types TIMESTAMP and DATETIME alike; BigQuery's own catalog tells them apart.
@@ -2597,8 +2607,7 @@ def _self_test() -> None:
     _layout_self_test()
     _ndjson_self_test()
     _stdout_self_test()
-    _mongo_mixed_id_self_test()
-    _mongo_no_scanner_self_test()
+    _mongo_document_self_test()
     _range_window_self_test()
     _window_clause_self_test()
     _standing_delivery_self_test()
@@ -2700,6 +2709,9 @@ def _absent_table_self_test() -> None:
         assert "bigquery_query" in str(e), f"a BigQuery view is read through a query job, not called absent: {e}"
     else:
         raise AssertionError("a BigQuery view must reach its read, which the stand-in cannot serve")
+    unfinished = absent_table("clickhouse", "d.t", 40, [], "", True)
+    assert not unfinished["failures"] and "none" in unfinished["notes"][0], "a prefix that holds manifests and no Success one owes no table"
+    assert not recipe_load(1)["failures"] and recipe_load(2)["failures"], "a recipe loaded beside its stream is a FAIL"
 
 
 def _mssql_query_projection_self_test() -> None:
@@ -2982,42 +2994,54 @@ def _zone_less_self_test() -> None:
             raise AssertionError("a binary that names no version must be an error, not a verdict")
 
 
-def _mongo_no_scanner_self_test() -> None:
-    """A BigQuery load from MongoDB attaches no scanner; every other target does."""
-    spec = lambda target: {"engine": "mongo", "url": "mongodb://h:1/d", "load": {"target": target}}  # noqa: E731
-    assert _attach(spec("bigquery")) == {} and _attach(spec("clickhouse")) == {"mongo": "mongodb://h:1/"}
-    assert _attach({"engine": "mongo", "url": "mongodb://h:1/d"}) == {"mongo": "mongodb://h:1/"}, "a run without a load keeps the scanner"
+def _mongo_document_self_test() -> None:
+    """A MongoDB document is graded whole: every value, BSON type and key order rivet's relaxed and canonical forms show passes, any other delivery is a difference."""
+    import datetime
 
-
-def _mongo_mixed_id_self_test() -> None:
-    """A mixed-type Mongo `_id` is graded by value and BSON type, and rivet's `_id` column must show the document's `_id`; a homogeneous `_id` keeps its typed cast."""
-    import pyarrow as pa
-    from bson import ObjectId
+    from bson import Binary, Decimal128, MaxKey, ObjectId, Regex, Timestamp, json_util
+    from bson.datetime_ms import DatetimeMS
     from bson.int64 import Int64
 
-    from .value_diff import mongo_document_columns, mongo_id_json
+    from .value_diff import mongo_delivered, mongo_either, mongo_form, mongo_id_text, mongo_table
 
     oid = ObjectId("65f000000000000000000001")
-    source = [1, Int64(2), "zzz", oid, 3.5, "7"]
-    good = [('{"_id":1,"v":"a"}', "1"), ('{"_id":2}', "2"), ('{"_id":"zzz"}', "zzz"),
-            ('{"_id":{"$oid":"65f000000000000000000001"}}', str(oid)), ('{"_id":3.5}', "3.5"), ('{"_id":"7"}', "7")]
+    whole = {"z": 1, "a": Int64(2**40), "d": 1.0, "nan": float("nan"), "dec": Decimal128("1.10"), "b": Binary(b"\x00\xff", 5), "n": None,
+             "t": datetime.datetime(2024, 1, 2, 3, 4, 5, 678000, datetime.timezone.utc), "far": DatetimeMS(2**55), "old": DatetimeMS(-1),
+             "ts": Timestamp(7, 1), "re": Regex("^x", "i"), "max": MaxKey(), "in": {"y": [1, "1", {"x": True}]},
+             "as": [{"$numberLong": "5"}, {"$numberLong": "5", "extra": "x"}, {"$date": "no"}, {"$numberDouble": "?"}]}
+    source = [{"_id": 1, "v": "a"}, {"_id": Int64(2)}, {"_id": "zzz"}, {"_id": oid}, {"_id": 3.5}, {"_id": "7", **whole}]
 
-    def diff(delivered: list[tuple[str, str]]) -> tuple[int, int]:
+    def delivered(mode) -> list[tuple[str, str]]:
+        options = json_util.JSONOptions(json_mode=mode)
+        return [(mongo_id_text(d["_id"]), json_util.dumps(d, json_options=options)) for d in source]
+
+    def diff(rows: list[tuple[str, str]], docs: list[dict] = source) -> tuple[int, int]:
         with _Mem() as ora:
-            ora.db.register("ids", pa.table({"_id": pa.array([mongo_id_json(v) for v in source], pa.string())}))
-            ora.db.sql('CREATE TABLE s AS SELECT CAST("_id" AS JSON) AS "_id" FROM ids')
-            ora.db.register("parts", pa.table({"_id": [i for _, i in delivered], "document": [d for d, _ in delivered]}))
-            f = compare(ora, "s", mongo_document_columns(ora, "s", "parts"), key=["_id"])
+            ora.db.register("held", mongo_table([d["_id"] for d in docs], [mongo_form(d) for d in docs]))
+            ora.db.register("parts", mongo_table([i for i, _ in rows], [d for _, d in rows]))
+            f = compare(ora, "held", mongo_delivered(ora, "held", "parts"), key=["_id"], verbatim=MONGO_VERBATIM[True])
+            assert not f["missing"], f
             return f["only_src"], f["only_dst"]
 
-    assert diff(good) == (0, 0), diff(good)
-    assert diff(good[:-1] + [('{"_id":7}', "7")]) == (1, 1), "a string `_id` delivered as an integer is a difference"
-    assert diff(good[:4] + [('{"_id":3}', "3")] + good[5:]) == (1, 1), "a double `_id` delivered truncated is a difference"
-    assert diff(good[:2] + [('{"_id":"zzz"}', "zzy")] + good[3:]) == (1, 1), "an `_id` column that does not show the document's `_id`"
+    good = delivered(json_util.JSONMode.RELAXED)
+    assert diff(good) == diff(delivered(json_util.JSONMode.CANONICAL)) == (0, 0), diff(good)
+    assert diff(good[:1], source[:1]) == (0, 0), "a collection of integer `_id`s"
     assert diff(good[:-1]) == (1, 0), "a document not delivered"
+    for was, now in (('"_id": "7"', '"_id": 7'), ('"z": 1,', '"z": 1.0,'), ('"z": 1,', '"z": "1",'), ('"d": 1.0', '"d": 1'), ("1.10", "1.1"),
+                     ('"n": null, ', ""), (".678Z", ".677Z"), ('{"y": [1, "1"', '{"y": ["1", 1'), ('"z": 1, ', ""), ("36028797018963968", "36028797018963967"),
+                     (', "extra": "x"', ""), ('"$date": "no"', '"$date": "on"')):
+        row = (good[-1][0], good[-1][1].replace(was, now, 1))
+        assert row != good[-1], f"no `{was}` in {good[-1]}"
+        assert diff(good[:-1] + [row]) == (1, 1), f"`{was}` delivered as `{now}` is a difference"
+    assert diff(good[:2] + [("zzy", good[2][1])] + good[3:]) == (1, 1), "an `_id` column that does not show the document's `_id`"
     with _Mem() as ora:
-        ora.db.sql('CREATE TABLE s AS SELECT 1::BIGINT AS "_id"')
-        assert 'CAST("_id" AS BIGINT)' in mongo_document_columns(ora, "s", "parts"), "a homogeneous `_id` keeps its typed cast"
+        for name, v in (("now", "b"), ("were", "a")):
+            ora.db.register(name, mongo_table([1, 2, 3], [mongo_form({"_id": i, "v": v}) for i in (1, 2, 3)]))
+        for third, differ in (("b", 0), ("c", 1)):
+            shown = ", ".join(f"({i}, '{{\"_id\": {i}, \"v\": \"{v}\"}}')" for i, v in ((1, "a"), (2, "b"), (3, third)))
+            got = mongo_delivered(ora, "now", f'(SELECT * FROM (VALUES {shown}) v("_id", "document"))')
+            f = compare(ora, mongo_either("now", "were", got), got, key=["_id"], verbatim=MONGO_VERBATIM[True])
+            assert (f["only_src"], f["only_dst"]) == (differ, differ), f"a document as it was or as it is, no third state: {f}"
 
 
 def _range_window_self_test() -> None:
