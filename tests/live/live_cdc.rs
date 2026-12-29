@@ -6757,6 +6757,16 @@ fn roast_pg_cdc_run_warns_about_an_abandoned_slot_pinning_wal() {
     );
 }
 
+/// A stream over `truncated` and `kept` that a TRUNCATE ends after it delivered what it had read.
+fn pg_rig_refused_at_a_truncate(slot: &str, truncated: &str, kept: &str) -> Rig {
+    Rig::pg_cdc(truncated, slot)
+        .a_failed_run_may_leave(
+            &[Leftover::OrphanPart, Leftover::FileLog, Leftover::CdcFlush],
+            "the stream delivers the rows it read before the TRUNCATE it refuses",
+        )
+        .tables(&[truncated, kept])
+}
+
 /// The TRUNCATE refusal must not throw away what it has already read.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -6787,12 +6797,7 @@ fn roast_pg_cdc_truncate_refusal_delivers_the_rows_it_already_read() {
         .unwrap();
     c.execute(&format!("TRUNCATE {ta}"), &[]).unwrap();
 
-    let rig = Rig::pg_cdc(&format!("public.{ta}"), &slot)
-        .a_failed_run_may_leave(
-            &[Leftover::OrphanPart, Leftover::FileLog, Leftover::CdcFlush],
-            "the stream delivers the rows it read before the TRUNCATE it refuses",
-        )
-        .tables(&[&format!("public.{ta}"), &format!("public.{tb}")]);
+    let rig = pg_rig_refused_at_a_truncate(&slot, &format!("public.{ta}"), &format!("public.{tb}"));
     let said = rig.run_expect_fail();
     assert!(
         said.to_lowercase().contains("truncate"),
@@ -8756,12 +8761,7 @@ fn pg_cdc_a_peek_longer_than_a_portion_is_delivered_whole_up_to_a_truncate() {
             "BEGIN; TRUNCATE {ta}; INSERT INTO {tb} SELECT g, g, '' FROM generate_series(20001, 26000) g; COMMIT"
         ))
         .unwrap();
-        let rig = Rig::pg_cdc(&ta, &slot)
-            .a_failed_run_may_leave(
-                &[Leftover::OrphanPart, Leftover::FileLog, Leftover::CdcFlush],
-                "the stream delivers the rows it read before the TRUNCATE it refuses",
-            )
-            .tables(&[&ta, &tb]);
+        let rig = pg_rig_refused_at_a_truncate(&slot, &ta, &tb);
         let said = rig.run_expect_fail();
         let past: String = c
             .query_one(past_the_truncate_sql(&slot, &ta).as_str(), &[])
