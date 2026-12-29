@@ -213,7 +213,7 @@ impl RunSummary {
     pub(crate) fn error_class(&self) -> Option<&'static str> {
         let said = self.error_message.as_deref();
         self.connect_class
-            .or_else(|| said.and_then(crate::pipeline::job::classify_error_message))
+            .or_else(|| said.and_then(crate::pipeline::job::error_class::classify_error_message))
     }
 
     /// Record the key a keyset run starts after, and whether that is the table's first page.

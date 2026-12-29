@@ -3,7 +3,7 @@
 //!
 //! The unit suite already proves the pieces in isolation —
 //! `state::metrics::record_metric_full` maps a `MetricRow` to the right SQL
-//! columns, `pipeline::job::build_metric_row` maps a summary/plan to the right
+//! columns, `pipeline::job::metrics::build_metric_row` maps a summary/plan to the right
 //! `MetricRow` fields, `harm_deltas` floors and intersects counter snapshots.
 //! What no unit test can prove is the *whole chain* on the real run path:
 //!

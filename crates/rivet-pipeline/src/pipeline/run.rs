@@ -134,7 +134,7 @@ pub(crate) fn run_export_pool(
                     export.name
                 ),
             );
-            let summary = job::synthetic_failed_summary(&export.name, &err);
+            let summary = job::status::synthetic_failed_summary(&export.name, &err);
             Box::new((Err(err), summary))
         },
     );
@@ -1098,13 +1098,13 @@ fn nothing_to_run_message(split_noticed: bool) -> String {
     }
 }
 
-/// The run-window harm verdict, pure so the threshold and wording are unit-tested (its per-export sibling in `job::run_diagnosis` always was.
+/// The run-window harm verdict, pure so the threshold and wording are unit-tested (its per-export sibling in `job::harm::run_diagnosis` always was.
 fn run_harm_verdict(deltas: &[(String, i64)], window: HarmWindow) -> Option<String> {
-    let job::Spill {
+    let job::harm::Spill {
         total: spills,
         unit,
-    } = job::spill_total(deltas);
-    if spills < job::SPILL_FLAG_MIN {
+    } = job::harm::spill_total(deltas);
+    if spills < job::harm::SPILL_FLAG_MIN {
         return None;
     }
     let (scope, frame, lever) = match window {
@@ -1156,7 +1156,8 @@ impl<'a> RunHarmBracket<'a> {
         engines: crate::source::engine_interface::Engines,
         source: &'a crate::config::SourceConfig,
     ) -> (Self, chrono::DateTime<chrono::Utc>) {
-        let (before, window_start) = snapshot_then_stamp(|| job::harm_snapshot(engines, source));
+        let (before, window_start) =
+            snapshot_then_stamp(|| job::harm::harm_snapshot(engines, source));
         (
             Self {
                 engines,
@@ -1169,9 +1170,10 @@ impl<'a> RunHarmBracket<'a> {
 
     /// Take the `after` snapshot and WARN the verdict if the window crossed the shared threshold.
     pub(crate) fn close_and_warn(self, window: HarmWindow) {
-        if let (Some(before), Some(after)) =
-            (&self.before, job::harm_snapshot(self.engines, self.source))
-            && let Some(line) = run_harm_verdict(&job::harm_deltas(before, &after), window)
+        if let (Some(before), Some(after)) = (
+            &self.before,
+            job::harm::harm_snapshot(self.engines, self.source),
+        ) && let Some(line) = run_harm_verdict(&job::harm::harm_deltas(before, &after), window)
         {
             log::warn!("{line}");
         }
@@ -1342,7 +1344,7 @@ fn pool_worker(w: &PoolWorker<'_>) {
                         export.name, e
                     ),
                 );
-                let summary = job::synthetic_failed_summary(&export.name, &err);
+                let summary = job::status::synthetic_failed_summary(&export.name, &err);
                 (Err(err), summary)
             }
         };

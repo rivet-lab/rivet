@@ -176,7 +176,7 @@ exclude_re = [
     # Its INNER decisions do still survive and are now graded per-diff by
     # cargo-mutants directly, which is the stronger contract than the purity
     # ceiling that stood in for them.
-    # execute_resolved_plan (pipeline/job.rs) is THE post-plan execution script
+    # execute_resolved_plan (pipeline/job/execute.rs) is THE post-plan execution script
     # both orchestrator entry points route through (arch-roast 2026-08-21): it
     # opens a real source, drives a runner, brackets source-harm, finalizes the
     # manifest and writes the metric row — live-only end to end, so its

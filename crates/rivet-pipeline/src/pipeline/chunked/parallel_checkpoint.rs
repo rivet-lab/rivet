@@ -19,7 +19,7 @@ use crate::plan::ResolvedRunPlan;
 use crate::resource;
 use crate::state::StateStore;
 
-/// The label of this runner's failures, the one `summary::compact_error` and `job::classify_error_message` read.
+/// The label of this runner's failures, the one `summary::compact_error` and `job::error_class::classify_error_message` read.
 const RUNNER: &str = "parallel checkpoint worker";
 
 /// Read the chunks of a checkpointed run on several workers and publish what they landed.
@@ -29,7 +29,7 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     chunk_source: ChunkSource,
-    meta: &mut crate::pipeline::job::MetaConn<'_>,
+    meta: &mut crate::pipeline::job::meta_conn::MetaConn<'_>,
     progress: &crate::state::ProgressClaim<'_>,
 ) -> Result<()> {
     summary.state_backed = true;
@@ -127,7 +127,7 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
 
 /// The chunks this run reads: a resumed run's own, the plan's, or those detected now.
 fn chunks_of(
-    meta: &mut crate::pipeline::job::MetaConn<'_>,
+    meta: &mut crate::pipeline::job::meta_conn::MetaConn<'_>,
     state: &StateStore,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
