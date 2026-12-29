@@ -12841,3 +12841,20 @@ seeds:
         na: "the driver is synchronous: the columns are told with no runtime of rivet's own waiting (crates/rivet-source-oracle)"
       mongo:
         na: "a collection's two columns are told before its runtime waits (crates/rivet-source-mongo)"
+
+  - name: mongo-dollar-keys-read-as-types
+    class: "a stored MongoDB sub-document whose key names an extended JSON type is delivered as that typed value, loses the fields beside the key, or stops the read when it does not parse"
+    history: "2026-12-29 - on main cd751b7 a stored {$numberLong: '5', extra: 'x'} was delivered as 5 at exit 0, and {$date: 'no'} in a collection nobody captures stopped every CDC run"
+    scope: source
+    switch: mongo-dollar-keys-read-as-types
+    engines:
+      mongo:
+        cells: ["lib:a_sub_document_of_dollar_keys_is_read_as_the_sub_document_it_is", mongo_batch_and_cdc_deliver_a_sub_document_of_dollar_keys_as_stored]
+      postgres:
+        na: "extended JSON keys and the driver's reading of them are MongoDB's; the engine delivers typed columns"
+      mysql:
+        na: "extended JSON keys and the driver's reading of them are MongoDB's; the engine delivers typed columns"
+      mssql:
+        na: "extended JSON keys and the driver's reading of them are MongoDB's; the engine delivers typed columns"
+      oracle:
+        na: "extended JSON keys and the driver's reading of them are MongoDB's; the engine delivers typed columns"

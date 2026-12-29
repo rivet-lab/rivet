@@ -674,6 +674,45 @@ fn mongo_cdc_delivers_values_as_batch_does() {
     }
 }
 
+/// A sub-document of `$` keys is delivered as stored, and one in a collection nobody captures stops no run.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_batch_and_cdc_deliver_a_sub_document_of_dollar_keys_as_stored() {
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
+    use mongodb::bson::doc;
+    let db = unique_name("dollar");
+    let m = MongoTest::connect(mongo_rs_port(), &db);
+    if m.server_major() < 5 {
+        skip_live(
+            "ping: a stored field name may start with `$` from MongoDB 5.0 on (server is 4.x)",
+        );
+        return;
+    }
+    m.create_empty_collection("t");
+    m.create_empty_collection("unrelated");
+    let rig = cdc(&db, "t");
+    rig.run_ok();
+
+    let broken = doc! { "$date": "no" };
+    m.upsert_fields("unrelated", 1, doc! { "v": broken.clone() });
+    let stored = doc! {
+        "beside": { "$numberLong": "5", "extra": "kept" },
+        "broken": broken,
+        "listed": [{ "$oid": "zz" }],
+    };
+    m.upsert_fields("t", 1, stored);
+    rig.run_ok();
+    let batch = Rig::mongo_batch("t").source_url(&MongoTest::url(mongo_rs_port(), &db));
+    batch.run_ok();
+
+    let text = r#"{"_id":1,"beside":{"$numberLong":"5","extra":"kept"},"broken":{"$date":"no"},"listed":[{"$oid":"zz"}]}"#;
+    let changes = read_mongo_cdc_changes(&rig.out_dir());
+    let changed: Vec<&str> = changes.iter().map(|c| c.document.as_str()).collect();
+    assert_eq!(changed, [text]);
+    let read = dir_parquet_display(&batch.out_dir(), "document");
+    assert_eq!(read, [Some(text.to_string())]);
+}
+
 /// Per-FIELD presence profile against MONGODB ITSELF.
 #[test]
 #[ignore = "live: requires docker compose stand"]

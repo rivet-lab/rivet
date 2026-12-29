@@ -12,7 +12,7 @@ use arrow::record_batch::RecordBatch;
 use futures_util::TryStreamExt;
 use mongodb::Client;
 use mongodb::bson::oid::ObjectId;
-use mongodb::bson::{Bson, Document, doc};
+use mongodb::bson::{Bson, Document, RawDocumentBuf, doc};
 use mongodb::options::{ClientOptions, CollectionOptions, ReadConcern};
 use tokio::runtime::Runtime;
 
@@ -36,6 +36,7 @@ mod interface;
 mod preflight;
 pub use interface::MongoEngine;
 pub(crate) mod id_types;
+mod stored;
 
 /// Map rivet's [`TlsConfig`] onto the mongodb driver's `Tls`, mirroring the SQL engines' posture.
 fn tls_to_mongo(cfg: &TlsConfig) -> mongodb::options::Tls {
@@ -996,14 +997,14 @@ impl Source for MongoSource {
         sink.on_schema(schema.clone())?;
 
         let coll = if self.snapshot {
-            db.collection_with_options::<Document>(
+            db.collection_with_options::<RawDocumentBuf>(
                 coll_name,
                 CollectionOptions::builder()
                     .read_concern(ReadConcern::snapshot())
                     .build(),
             )
         } else {
-            db.collection::<Document>(coll_name)
+            db.collection::<RawDocumentBuf>(coll_name)
         };
         let canonical = self.canonical_json;
         let no_cursor_timeout =
@@ -1046,7 +1047,8 @@ impl Source for MongoSource {
                 sink,
             };
             let mut max_id: Option<Bson> = None;
-            while let Some(d) = cursor.try_next().await.mongo()? {
+            while let Some(raw) = cursor.try_next().await.mongo()? {
+                let d = stored::document_of(&raw).mongo()?;
                 let id = id_to_string(d.get("_id"));
                 let json = document_to_json(&d, canonical)?;
                 if page_limit.is_some() {
