@@ -212,9 +212,9 @@ impl<'a> AdmittedStream<'a> {
         }
     }
 
-    /// The connections the run keeps to the source.
-    pub(super) fn kept(&self) -> &'a dyn KeptConnections {
-        self.stream.kept
+    /// The stream that was admitted.
+    pub(super) fn stream(&self) -> Stream<'a> {
+        self.stream
     }
 
     /// The grants every part of the run takes.

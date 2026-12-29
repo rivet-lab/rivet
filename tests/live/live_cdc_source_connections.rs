@@ -337,7 +337,7 @@ fn sql_server_streams_in_turn_open_two_connections() {
         let table = unique_name(name);
         let ci = format!("dbo_{table}");
         mssql_cdc_exec(&format!(
-            "CREATE TABLE dbo.{table}(id INT PRIMARY KEY, v INT); INSERT INTO dbo.{table} VALUES (1, 10), (2, 20)"
+            "SELECT * INTO dbo.{table} FROM (VALUES (1, 10), (2, 20)) s(id, v)"
         ));
         enable_cdc(&table, &ci);
         MssqlCdcTable { table, ci }
@@ -351,12 +351,11 @@ fn sql_server_streams_in_turn_open_two_connections() {
                 rig.also_cdc_export(&t.table, &t.table, &["initial: snapshot", &instance])
             },
         )
-        .no_oracle("each export is read back on its own below")
         .behind_a_forward();
     rig.run_ok();
     assert_eq!(forward.accepted(), 2, "the first run with its baselines");
     for t in &held {
-        mssql_cdc_exec(&format!("INSERT INTO dbo.{} VALUES (3, 30)", t.table));
+        mssql_cdc_exec(&insert_into(&format!("dbo.{}", t.table), "id, v", "3, 30"));
         wait_for_capture(&t.ci, 1);
     }
     rig.run_ok();
@@ -366,8 +365,7 @@ fn sql_server_streams_in_turn_open_two_connections() {
         rig.out_dir_for(&held[1].table),
         rig.out_dir_for(&held[2].table),
     ]) {
-        let baseline = duckdb_dir_parquet_id_set(&dir.join("snapshot"));
-        assert_eq!(baseline.into_iter().collect::<Vec<i64>>(), [1, 2]);
+        assert_eq!(dir_parquet_ids(&dir.join("snapshot")), [1, 2]);
         assert_eq!(cdc_id_ops(&dir), [(3, "insert".to_string())], "{}", t.table);
     }
 }

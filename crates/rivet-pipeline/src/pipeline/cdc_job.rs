@@ -240,7 +240,7 @@ pub(super) fn run_cdc_export(
     summary.server_context_json = server_context;
     let harm_deltas = harm.close_on(meta.as_deref_mut(), state, &mut summary);
     if let Some(src) = meta.filter(|_| delivered) {
-        admitted.kept().give(src);
+        admitted.stream().kept.give(src);
     }
     if let Some(line) = run_diagnosis(&summary, &harm_deltas, run::multi_export_concurrent()) {
         log::warn!("{line}");
@@ -953,13 +953,7 @@ fn run_cdc_inner(
     }
 
     let pending = std::sync::Mutex::new(crate::state::PendingBaselines::default());
-    let stream = cdc_admission::Stream {
-        engines,
-        config,
-        export,
-        config_path,
-        kept: admitted.kept(),
-    };
+    let stream = admitted.stream();
     let schema_gate = |table: &str,
                        relation: &str,
                        cols: &[crate::types::TypeMapping],
@@ -1011,7 +1005,7 @@ fn run_cdc_inner(
             run_id: run_id.to_string(),
             started_at: now,
             state: Some(state),
-            kept: admitted.kept(),
+            kept: stream.kept,
             schema_gate: Some(&schema_gate),
             refused_open: Some(&|e| admitted.first_refusal(e)),
             meta: meta.map_or(
