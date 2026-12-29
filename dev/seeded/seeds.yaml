@@ -12862,6 +12862,23 @@ seeds:
       mongo:
         na: "a collection's two columns are told before its runtime waits (crates/rivet-source-mongo)"
 
+  - name: mongo-dollar-keys-read-as-types
+    class: "a stored MongoDB sub-document whose key names an extended JSON type is delivered as that typed value, loses the fields beside the key, or stops the read when it does not parse"
+    history: "2026-12-29 - on main cd751b7 a stored {$numberLong: '5', extra: 'x'} was delivered as 5 at exit 0, and {$date: 'no'} in a collection nobody captures stopped every CDC run"
+    scope: source
+    switch: mongo-dollar-keys-read-as-types
+    engines:
+      mongo:
+        cells: ["lib:a_sub_document_of_dollar_keys_is_read_as_the_sub_document_it_is", mongo_cdc_delivers_values_as_batch_does]
+      postgres:
+        na: "extended JSON keys and the driver's reading of them are MongoDB's; the engine delivers typed columns"
+      mysql:
+        na: "extended JSON keys and the driver's reading of them are MongoDB's; the engine delivers typed columns"
+      mssql:
+        na: "extended JSON keys and the driver's reading of them are MongoDB's; the engine delivers typed columns"
+      oracle:
+        na: "extended JSON keys and the driver's reading of them are MongoDB's; the engine delivers typed columns"
+
   - name: oracle-lob-rows-fetched-sixteen-at-a-time
     class: "the first small portion of a read stays its size to the end, so a table with a JSON or LOB column asks the server once per sixteen rows and a remote source reaches the statement limit"
     history: "2026-12-29 - 1,000,000 rows with a JSON column took 62,545 requests; at 20 ms each the read hit the 300 s limit, no cell counted fetches"
