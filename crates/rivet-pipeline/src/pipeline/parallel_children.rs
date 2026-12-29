@@ -213,6 +213,17 @@ pub(super) struct ChildFlags<'a> {
     pub(super) params: Option<&'a BTreeMap<String, String>>,
 }
 
+impl ChildFlags<'_> {
+    /// What an `apply` of a whole config asks: only `--resume` and `--force` reach its children.
+    pub(super) fn of_apply(resume: bool, force: bool) -> Self {
+        Self {
+            resume,
+            force,
+            ..Self::default()
+        }
+    }
+}
+
 /// Re-invoke this binary once per export, at most [`at_once`] at the same time.
 pub(super) fn run_exports_as_child_processes(
     _run_set_allows: run_set::ChildProcessesOk,
@@ -1098,6 +1109,16 @@ mod tests {
         assert!(!has_siblings(1));
         assert!(has_siblings(2));
         assert!(has_siblings(3));
+    }
+
+    /// The children of an `apply` get the flags it was given and no other.
+    #[test]
+    fn an_apply_hands_resume_and_force_to_its_children() {
+        let flags = |resume, force| child_flags(ChildFlags::of_apply(resume, force));
+        assert!(flags(false, false).is_empty());
+        assert_eq!(flags(true, false), ["--resume"]);
+        assert_eq!(flags(false, true), ["--force"]);
+        assert_eq!(flags(true, true), ["--resume", "--force"]);
     }
 
     fn make_export(name: &str) -> crate::config::ExportConfig {

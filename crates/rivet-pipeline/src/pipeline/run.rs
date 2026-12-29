@@ -701,11 +701,7 @@ impl<'a> WaveTally<'a> {
                 children_ok,
                 config_path,
                 batch,
-                parallel_children::ChildFlags {
-                    resume,
-                    force,
-                    ..Default::default()
-                },
+                parallel_children::ChildFlags::of_apply(resume, force),
                 name_floor,
             );
             self.why.extend(why);
