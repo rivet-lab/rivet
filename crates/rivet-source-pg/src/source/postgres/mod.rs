@@ -916,7 +916,7 @@ impl Catalog for PostgresSource {
         let Some(json) = json else {
             return Ok(Vec::new());
         };
-        Ok(cdc::held_defaults(&json)?
+        Ok(cdc::cell::held_defaults(&json)?
             .into_iter()
             .filter(|f| added.contains(&f.column))
             .collect())
@@ -1064,7 +1064,7 @@ impl crate::source::Source for PostgresSource {
     }
 
     fn replication_slot_exists(&mut self, slot: &str) -> Result<bool> {
-        cdc::slot_exists_on(&mut self.client, slot)
+        cdc::slot::slot_exists_on(&mut self.client, slot)
     }
 
     fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {

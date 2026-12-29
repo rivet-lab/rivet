@@ -16,9 +16,11 @@ use postgres::error::SqlState;
 use crate::config::TlsConfig;
 use crate::connect::postgres::read_pinned_text;
 use crate::error::Result;
-use crate::source::postgres::cdc::{
-    PgChangeStream, SlotPlugin, TxDisposition, is_a_foreign_twin, later_lsn, parse_lsn,
-    past_the_bound, slot_plugin_refusal, truncate_refusal_message, tx_disposition,
+use crate::source::postgres::cdc::PgChangeStream;
+use crate::source::postgres::cdc::routing::{is_a_foreign_twin, truncate_refusal_message};
+use crate::source::postgres::cdc::slot::{SlotPlugin, slot_plugin_refusal};
+use crate::source::postgres::cdc::window::{
+    TxDisposition, later_lsn, parse_lsn, past_the_bound, tx_disposition,
 };
 use crate::source::postgres::pgoutput::{
     Assembler, ForeignTwin, KeepColumns, Message, decode, is_our_barrier,
@@ -1608,7 +1610,8 @@ mod tests {
                 export_args: None,
             };
             LOOKUPS.set((0, 0));
-            crate::source::postgres::cdc::refuse_an_unpublished_table(&p.url, None, at).unwrap();
+            crate::source::postgres::cdc::slot::refuse_an_unpublished_table(&p.url, None, at)
+                .unwrap();
             assert_eq!(LOOKUPS.replace((0, 0)), (2, 1), "{side}: the check");
             drop(
                 open_at(
@@ -1711,7 +1714,7 @@ mod tests {
                 ("b".to_string(), ChangeOp::Delete),
             ]
         );
-        cdc::drop_slot(&p.url, &format!("{}_made", p.db), None).unwrap();
+        cdc::slot::drop_slot(&p.url, &format!("{}_made", p.db), None).unwrap();
         assert_eq!(p.made_objects(), (None, None));
         drop(p.made(&["public.m"]).unwrap());
         assert_eq!(p.made_objects(), (Some("test_decoding".into()), None));
@@ -1977,7 +1980,7 @@ mod tests {
             .unwrap();
         drop(p.made(&["public.a"]).unwrap());
         assert_eq!(p.made_objects().0.as_deref(), Some("pgoutput"));
-        cdc::drop_slot(&p.url, &name, None).unwrap();
+        cdc::slot::drop_slot(&p.url, &name, None).unwrap();
         assert_eq!(
             p.made_objects(),
             (None, Some("a,b".into())),

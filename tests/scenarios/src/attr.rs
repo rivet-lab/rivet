@@ -4400,7 +4400,7 @@ define_scenarios! {
         what: "PostgreSQL: a CDC session open reads the type catalog for the captured tables only, so the tuples it reads do not grow with a thousand uncaptured tables; a_user_type_named_like_a_cast_target_leaves_a_batch_export_unchanged grades the batch statements.",
         codes: &[],
         body: Body::External(External {
-            file: "crates/rivet-source-pg/src/source/postgres/cdc.rs",
+            file: "crates/rivet-source-pg/src/source/postgres/cdc/live_types.rs",
             test: "live_a_session_open_does_not_read_the_types_of_uncaptured_tables",
         }),
     };
@@ -11124,7 +11124,7 @@ define_scenarios! {
         codes: &[],
         oracle: "fail_loud",
         body: Body::External(External {
-            file: "crates/rivet-source-pg/src/source/postgres/cdc.rs",
+            file: "crates/rivet-source-pg/src/source/postgres/cdc/decode.rs",
             test: "multidim_array_literal_is_refused_not_flattened_to_bogus_nulls",
         }),
     };
