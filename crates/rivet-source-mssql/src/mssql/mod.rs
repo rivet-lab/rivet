@@ -340,34 +340,29 @@ impl MssqlSource {
         read: impl AsyncFnOnce(&mut MssqlClient) -> Result<T>,
     ) -> Result<T> {
         let (rt, client) = self.session()?;
-        let answer = rt.block_on(async {
-            if statement_timeout_s == 0
-                || seeded!("mssql-silent-query-outlives-its-limit", true, false)
-            {
-                return Some(read(client).await);
-            }
-            let budget = std::time::Duration::from_secs(statement_timeout_s);
-            let answer = tokio::time::timeout(budget, read(client)).await.ok();
-            let stopped = match &answer {
-                Some(Err(e)) => e.is::<crate::source::StatementDurationTimeout>(),
-                Some(Ok(_)) => false,
-                None => true,
-            };
-            if stopped {
-                crate::error::best_effort(
-                    "mssql: cancelling a query past its limit",
-                    tokio::time::timeout(CANCEL_WAIT, client.cancel_query()).await,
-                );
-                return None;
-            }
-            answer
-        });
-        answer.unwrap_or_else(|| {
-            self.client = None;
-            self.lock_timeout_applied = false;
-            self.snapshot_applied = false;
-            Err(crate::source::StatementDurationTimeout::mssql(statement_timeout_s).into())
-        })
+        let answer = rt.block_on(within(time_limit(statement_timeout_s), read(client)));
+        self.finished(statement_timeout_s, answer)
+    }
+
+    /// What a read under a limit of `statement_timeout_s` seconds answered; one stopped at the limit (`None`) is cancelled on the server and its connection closed.
+    fn finished<T>(&mut self, statement_timeout_s: u64, answer: Option<Result<T>>) -> Result<T> {
+        if let Some(answer) = answer {
+            return answer;
+        }
+        let (rt, client) = self.session()?;
+        crate::error::best_effort(
+            "mssql: cancelling a query past its limit",
+            rt.block_on(async { tokio::time::timeout(CANCEL_WAIT, client.cancel_query()).await }),
+        );
+        self.hang_up();
+        Err(crate::source::StatementDurationTimeout::mssql(statement_timeout_s).into())
+    }
+
+    /// Close the connection with whatever answer is still on its way, which the server then stops sending.
+    fn hang_up(&mut self) {
+        self.client = None;
+        self.lock_timeout_applied = false;
+        self.snapshot_applied = false;
     }
 
     /// Give this session `SET LOCK_TIMEOUT` of `seconds`; 0 leaves it as it is.
@@ -565,6 +560,7 @@ impl MssqlSource {
             fine_timestamps,
             fine_times,
             from_statement: false,
+            complete,
         });
         if seeded!("mssql-catalog-hints-failed-lookup-cached", true, complete) {
             self.catalog_hints.insert(table, Arc::clone(&hints));
@@ -1015,57 +1011,30 @@ impl Source for MssqlSource {
             })?;
         }
 
-        self.answer_within(statement_timeout_s, async |client| {
-            use futures_util::stream::TryStreamExt;
-            use tiberius::QueryItem;
-
-            let started = std::time::Instant::now();
-            let mut stream = client.query(sql.as_str(), &[]).await.map_err(|e| {
+        let read = BatchRead::of(request, catalog_hints, sink);
+        let (rt, client) = self.session()?;
+        match rows_into(rt, client, &sql, time_limit(statement_timeout_s), read) {
+            RowsEnd::Answered(answer) => self.finished(statement_timeout_s, answer)?,
+            RowsEnd::Refused(refusal) => {
+                self.hang_up();
+                return Err(refusal);
+            }
+        }
+        if snapshot_read {
+            let (rt, client) = self.session()?;
+            rt.block_on(session_set(
+                client,
+                "SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
+            ))
+            .map_err(|e| {
                 crate::error::coded_driver(
                     crate::error::codes::SOURCE_QUERY_FAILED,
                     &MSSQL,
-                    "mssql: query failed",
+                    "mssql: resetting the isolation level failed",
                     e,
                 )
             })?;
-
-            let mut read = BatchRead::of(request, catalog_hints, sink);
-
-            while let Some(item) = stream.try_next().await.map_err(|e| {
-                crate::error::coded_driver(
-                    crate::error::codes::SOURCE_QUERY_FAILED,
-                    &MSSQL,
-                    "mssql: streaming rows failed",
-                    e,
-                )
-            })? {
-                if statement_timeout_s > 0 && started.elapsed().as_secs() >= statement_timeout_s {
-                    return Err(crate::source::StatementDurationTimeout::mssql(
-                        statement_timeout_s,
-                    )
-                    .into());
-                }
-                match item {
-                    QueryItem::Metadata(meta) => read.describe(meta.columns()),
-                    QueryItem::Row(row) => read.push(row)?,
-                }
-            }
-            read.finish()?;
-            drop(stream);
-            if snapshot_read {
-                session_set(client, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-                    .await
-                    .map_err(|e| {
-                        crate::error::coded_driver(
-                            crate::error::codes::SOURCE_QUERY_FAILED,
-                            &MSSQL,
-                            "mssql: resetting the isolation level failed",
-                            e,
-                        )
-                    })?;
-            }
-            Ok::<_, anyhow::Error>(())
-        })?;
+        }
         self.snapshot_applied = false;
         Ok(())
     }
@@ -1384,6 +1353,91 @@ fn cap_first_batch(
     ctl.cap_from_first_batch(first?, &CapRule::for_engine(SqlEngine::Mssql, budget_mb))
 }
 
+/// The limit of `seconds`, `None` for 0.
+fn time_limit(seconds: u64) -> Option<std::time::Duration> {
+    let limited = seconds > 0 && !seeded!("mssql-silent-query-outlives-its-limit", true, false);
+    limited.then_some(std::time::Duration::from_secs(seconds))
+}
+
+/// What `read` answers within `limit`; `None` when the limit stopped it.
+async fn within<T>(
+    limit: Option<std::time::Duration>,
+    read: impl Future<Output = Result<T>>,
+) -> Option<Result<T>> {
+    match limit {
+        Some(limit) => tokio::time::timeout(limit, read).await.ok(),
+        None => Some(read.await),
+    }
+}
+
+/// How the read of an export's rows ended.
+enum RowsEnd {
+    /// The answer to the read, `None` when its limit stopped it.
+    Answered(Option<Result<()>>),
+    /// Whoever heard the columns refused them.
+    Refused(anyhow::Error),
+}
+
+/// Read the rows of `sql` into `read` within `limit`. The columns are told between two waits, because whoever hears them may wait on a runtime of its own.
+fn rows_into(
+    rt: &Runtime,
+    client: &mut MssqlClient,
+    sql: &str,
+    limit: Option<std::time::Duration>,
+    mut read: BatchRead<'_, '_>,
+) -> RowsEnd {
+    use futures_util::stream::TryStreamExt;
+
+    let started = std::time::Instant::now();
+    let opened = rt.block_on(within(limit, async {
+        let mut stream = client.query(sql, &[]).await.map_err(query_failed)?;
+        let columns = stream.columns().await.map_err(query_failed)?;
+        let columns = columns.map(<[_]>::to_vec);
+        Ok((stream, columns))
+    }));
+    let (mut stream, columns) = match opened {
+        Some(Ok(opened)) => opened,
+        Some(Err(e)) => return RowsEnd::Answered(Some(Err(e))),
+        None => return RowsEnd::Answered(None),
+    };
+    if let Some(columns) = columns {
+        let told = seeded!(
+            "mssql-columns-judged-inside-the-runtime",
+            rt.block_on(async { read.describe(columns) }),
+            read.describe(columns)
+        );
+        if let Err(refusal) = told {
+            return RowsEnd::Refused(refusal);
+        }
+    }
+    let left = limit.map(|limit| limit.checked_sub(started.elapsed()).unwrap_or_default());
+    RowsEnd::Answered(rt.block_on(within(left, async {
+        while let Some(item) = stream.try_next().await.map_err(|e| {
+            crate::error::coded_driver(
+                crate::error::codes::SOURCE_QUERY_FAILED,
+                &MSSQL,
+                "mssql: streaming rows failed",
+                e,
+            )
+        })? {
+            if let tiberius::QueryItem::Row(row) = item {
+                read.push(row)?;
+            }
+        }
+        read.finish()
+    })))
+}
+
+/// The refusal of a query the server did not take.
+fn query_failed(e: tiberius::error::Error) -> anyhow::Error {
+    crate::error::coded_driver(
+        crate::error::codes::SOURCE_QUERY_FAILED,
+        &MSSQL,
+        "mssql: query failed",
+        e,
+    )
+}
+
 /// The rows of one export on their way to its sink.
 struct BatchRead<'r, 's> {
     request: &'r ExportRequest<'r>,
@@ -1418,16 +1472,19 @@ impl<'r, 's> BatchRead<'r, 's> {
     }
 
     /// Take the columns of the first result, and the batch size their width allows.
-    fn describe(&mut self, columns: &[tiberius::Column]) {
-        if !self.columns.is_empty() {
-            return;
-        }
-        self.columns = columns.to_vec();
+    fn describe(&mut self, columns: Vec<tiberius::Column>) -> Result<()> {
+        self.columns = columns;
+        let columns = self.columns.as_slice();
         self.types_wait = arrow_convert::types_wait_for_values(
             columns,
             self.request.column_overrides,
             self.hints.as_deref(),
         );
+        let hints = self.hints.as_deref();
+        self.request.tell(
+            &|declared| arrow_convert::mssql_type_mappings(columns, declared, hints),
+            hints.and_then(arrow_convert::CatalogHints::finer),
+        )?;
         if let Ok((provisional, _)) = arrow_convert::mssql_columns_to_schema(
             &self.columns,
             self.request.column_overrides,
@@ -1438,6 +1495,7 @@ impl<'r, 's> BatchRead<'r, 's> {
             let rows = self.request.tuning.effective_batch_size(Some(&schema));
             self.ctl.raise_configured_ceiling(rows);
         }
+        Ok(())
     }
 
     /// Hold one row, and hand a full batch to the sink.
@@ -1827,6 +1885,29 @@ mod tls_posture_tests {
 
 #[cfg(test)]
 mod tests {
+    use crate::error::Result;
+    use crate::mssql::{time_limit, within};
+
+    /// A limit of 0 seconds is no limit, and a read past its limit has no answer.
+    #[test]
+    fn a_read_is_stopped_at_its_limit_and_only_there() {
+        assert_eq!(time_limit(0), None);
+        assert_eq!(time_limit(1), Some(std::time::Duration::from_secs(1)));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let short = Some(std::time::Duration::from_millis(5));
+        assert!(
+            rt.block_on(within(short, std::future::pending::<Result<()>>()))
+                .is_none()
+        );
+        let answer = rt.block_on(within(None, async { Ok(7) }));
+        assert_eq!(answer.unwrap().unwrap(), 7);
+        let answer = rt.block_on(within(time_limit(60), async { Ok(8) }));
+        assert_eq!(answer.unwrap().unwrap(), 8);
+    }
+
     /// A password holding every URL delimiter survives fields -> URL -> `parse_mssql_url`.
     #[test]
     fn mssql_url_from_fields_roundtrips_through_parse_mssql_url() {

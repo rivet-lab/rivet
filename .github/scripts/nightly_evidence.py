@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The evidence ledger of a night, from the runs that stay nightly: E2E, the release run of nightly-live.yml, and the newest hosted gate half on main.
+"""The evidence ledger of a night, from nightly-live.yml (the release run, and E2E on Sundays) and the newest hosted gate half on main.
 
     nightly_evidence.py NIGHT GATE      record the junit files under NIGHT, then the nextest logs of the newest graded gate run, fetched into GATE
     nightly_evidence.py --self-test

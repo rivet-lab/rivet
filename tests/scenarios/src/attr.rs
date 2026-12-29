@@ -1813,7 +1813,7 @@ define_scenarios! {
         what: "RIVET_INIT_NOTHING_EXPORTABLE: `rivet init` whose scaffold leaves out every table it found (a CDC init of tables whose names fail the `table:` identifier gate on any engine, an Oracle CDC init of tables LogMiner cannot mine, or a MongoDB init of collections that fail the gate, one table or a schema); refused writing nothing, naming each table and its reason, and another `--mode` (or `--include` of a table it can export) writes a scaffold that runs",
         codes: &[codes::INIT_NOTHING_EXPORTABLE],
         body: Body::External(External {
-            file: "src/init/yaml_scaffold.rs",
+            file: "src/init/yaml_scaffold/skipped.rs",
             test: "whole_db_cdc_on_mysql_of_only_ungated_tables_leaves_every_one_out_and_is_refused",
         }),
     };
@@ -4463,7 +4463,7 @@ define_scenarios! {
         what: "The config `rivet init --mode time_window` scaffolds from PostgreSQL catalog facts names `time_column:` and `days_window:` (offline: no test runs that config).",
         codes: &[],
         body: Body::External(External {
-            file: "src/init/yaml_scaffold.rs",
+            file: "src/init/yaml_scaffold/export_block.rs",
             test: "time_window_mode_scaffolds_time_column_and_days_window",
         }),
     };
@@ -10537,6 +10537,17 @@ define_scenarios! {
             file: "tests/live/live_cdc_source_connections.rs",
             body: "exports_in_turn_open_no_connection_of_their_own",
             stem: "exports_in_turn_open_no_connection_of_their_own",
+        }),
+    };
+    CrossConfigPlainExportOnAPostgresState => {
+        matrix: CrossConfig,
+        id: "plain_export_on_a_postgres_state",
+        what: "a plain export whose state is on a PostgreSQL server judges its columns against the recorded ones, on the first run and on the next, and delivers every source row",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_backend.rs",
+            body: "a_plain_export_judges_its_columns_on_a_postgres_state",
+            stem: "a_plain_export_judges_its_columns_on_a_postgres_state",
         }),
     };
     TypeLedgerNativeTypes => {

@@ -148,10 +148,10 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // Excluded 2026-10-01 (its Ok(()) stub only) at its existing decisions; shrink as they are extracted.
     (
         "crates/rivet-source-mssql/src/mssql/mod.rs::export",
-        2,
+        1,
         0,
         0,
-        2,
+        0,
     ),
     // `run_with_reconnect`'s row is GONE: its whole-function exclusion was lifted
     // 2026-08-29 after its stub proved CAUGHT by the offline battery. Its

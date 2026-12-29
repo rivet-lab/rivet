@@ -4,7 +4,7 @@
 //! prefix (`live+gate-only: ...`) means no CI job holds its topology and the release gate is
 //! its only runner; every other live_suite test is in `live-full`'s filter (or in
 //! `mongo-versions` for a test whose path names mongo) and, minus the named E2E-only cuts,
-//! runs in the nightly `e2e` job. `live-full` runs its whole filter on Sundays; on the other
+//! runs in the `e2e` job on Sundays. `live-full` runs its whole filter on Sundays; on the other
 //! nights only what the hosted gate half does not run, which `nightly_structure.py narrow` derives. The CI filters are substring lists kept by hand in nightly-live.yml;
 //! these tests grade them against the markers, in both directions: a gate-only test that a
 //! CI filter still selects (the `*_failover_to_the_standby` red run), and a filter term that

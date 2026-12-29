@@ -5810,7 +5810,7 @@ seeds:
     engines:
       mysql:
         cells:
-        - a_mysql_batch_run_opens_at_most_two_source_connections
+        - a_mysql_batch_run_opens_one_source_connection
         - a_mysql_cdc_run_opens_a_fixed_number_of_source_connections
       postgres:
         na: "the proxy probe is MySQL's (crates/rivet-source-mysql/src/mysql/mod.rs connect_own); PostgreSQL detects no proxy on connect"
@@ -12786,3 +12786,58 @@ seeds:
         cells: [exports_in_turn_open_no_connection_of_their_own_mongo]
       lib:
         cells: ["lib:a_connection_handed_back_opens_the_next_export_once"]
+
+  - name: a-second-connection-for-the-rows
+    class: "an export reads its rows over a second connection while the one that asked its questions lies idle"
+    history: "2026-12-27 - every plain export held two source connections, 20 tables in turn opened 2 (6 on MongoDB) where 1 (3) is enough"
+    scope: source
+    switch: a-second-connection-for-the-rows
+    engines:
+      postgres:
+        cells: [exports_in_turn_open_no_connection_of_their_own_postgres, a_postgres_batch_run_opens_one_source_connection]
+      mysql:
+        cells: [exports_in_turn_open_no_connection_of_their_own_mysql, a_mysql_batch_run_opens_one_source_connection]
+      mssql:
+        cells: [exports_in_turn_open_no_connection_of_their_own_mssql, a_sql_server_batch_run_opens_one_source_connection]
+      oracle:
+        cells: [exports_in_turn_open_no_connection_of_their_own_oracle]
+      mongo:
+        cells: [exports_in_turn_open_no_connection_of_their_own_mongo]
+      lib:
+        cells: ["lib:the_rows_are_read_over_the_held_connection"]
+
+  - name: types-asked-before-a-read-that-tells-them
+    class: "a run asks the source for the types of a statement and then sends the same statement to read it"
+    history: "2026-12-27 - the type question cost up to 8 of the requests of every plain export"
+    scope: source
+    switch: types-asked-before-a-read-that-tells-them
+    engines:
+      postgres:
+        na: "one shared question decides it for every engine (crates/rivet-pipeline/src/pipeline/open_columns.rs), graded by the lib cell"
+      mysql:
+        na: "one shared question decides it for every engine (crates/rivet-pipeline/src/pipeline/open_columns.rs), graded by the lib cell"
+      mssql:
+        cells: [mssql_catalog_hints_are_read_once_however_many_chunks]
+      oracle:
+        na: "one shared question decides it for every engine (crates/rivet-pipeline/src/pipeline/open_columns.rs), graded by the lib cell"
+      mongo:
+        na: "one shared question decides it for every engine (crates/rivet-pipeline/src/pipeline/open_columns.rs), graded by the lib cell"
+      lib:
+        cells: ["lib:only_a_read_of_the_own_statement_tells_its_types"]
+
+  - name: mssql-columns-judged-inside-the-runtime
+    class: "a source tells its columns while its own runtime waits, so a listener that waits on a runtime of its own panics"
+    history: "2026-12-28 - on a PostgreSQL state every plain export of SQL Server ended with exit 101; Recall of the PR caught it, no stand run on an SQLite state could"
+    scope: source
+    switch: mssql-columns-judged-inside-the-runtime
+    engines:
+      mssql:
+        cells: [a_plain_export_judges_its_columns_on_a_postgres_state_mssql]
+      postgres:
+        na: "the driver is synchronous: the columns are told with no runtime of rivet's own waiting (crates/rivet-source-postgres)"
+      mysql:
+        na: "the driver is synchronous: the columns are told with no runtime of rivet's own waiting (crates/rivet-source-mysql)"
+      oracle:
+        na: "the driver is synchronous: the columns are told with no runtime of rivet's own waiting (crates/rivet-source-oracle)"
+      mongo:
+        na: "a collection's two columns are told before its runtime waits (crates/rivet-source-mongo)"

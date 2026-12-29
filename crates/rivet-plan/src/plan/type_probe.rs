@@ -188,6 +188,31 @@ pub fn probe_mappings(
     Ok(mappings)
 }
 
+/// The mappings of a read that described its own columns, graded as [`probe_mappings`] grades them.
+pub fn described_mappings(
+    described: &source::Described<'_>,
+    column_overrides: &ColumnOverrides,
+) -> Result<Vec<crate::types::TypeMapping>> {
+    let mut mappings = (described.typed)(column_overrides)?;
+    downgrade_narrowing_overrides(
+        &mut mappings,
+        column_overrides,
+        || (described.typed)(&ColumnOverrides::new()),
+        || match &described.finer {
+            Some(finer) => Ok(finer.all()),
+            None => crate::rivet_bail!(
+                crate::error::codes::SOURCE_QUERY_FAILED,
+                "the server did not describe the query's result columns"
+            ),
+        },
+    )?;
+    Ok(if seeded!("check-run-refusal-split", false, true) {
+        mappings.into_iter().map(refuse_unmapped).collect()
+    } else {
+        mappings
+    })
+}
+
 /// A batch column no Arrow type carries is refused, under every policy, with the reason its mapping names.
 fn refuse_unmapped(m: crate::types::TypeMapping) -> crate::types::TypeMapping {
     if m.arrow_type.is_some() || m.refusal.is_some() {
@@ -444,6 +469,58 @@ mod tests {
             (ReadAs::by(&plan), plan.typed_query()),
             (ReadAs::Derived, "own")
         );
+    }
+
+    /// A read's description is graded as a type question is: a declared type that cuts a finer column is lossy, also when the source could not say, and a type no Arrow type carries is refused.
+    #[test]
+    fn a_reads_description_is_graded_like_a_type_question() {
+        use crate::source::{Described, Finer};
+        use crate::types::{
+            ColumnOverrides, RivetType, SourceColumn, TimeUnit, TypeFidelity, TypeMapping,
+        };
+        let micros = || RivetType::Timestamp {
+            unit: TimeUnit::Microsecond,
+            timezone: None,
+        };
+        let graded = |finer: Option<Finer>, declared: &ColumnOverrides| {
+            let typed = |_: &ColumnOverrides| {
+                let odd = RivetType::Unsupported {
+                    native_type: "odd".into(),
+                    reason: "no such type".into(),
+                };
+                Ok([("at", micros()), ("odd", odd)]
+                    .map(|(n, t)| {
+                        TypeMapping::from_source(&SourceColumn::simple(n, "native", true), t)
+                    })
+                    .to_vec())
+            };
+            type_probe::described_mappings(
+                &Described {
+                    typed: &typed,
+                    finer,
+                },
+                declared,
+            )
+            .unwrap()
+        };
+        let fine = || {
+            Some(Finer {
+                timestamps: vec!["at".into()],
+                times: Vec::new(),
+            })
+        };
+        let declared = ColumnOverrides::from([("at".to_string(), micros())]);
+        let own = ColumnOverrides::new();
+        for (finer, declared, lossy) in [
+            (fine(), &declared, true),
+            (None, &declared, true),
+            (Some(Finer::default()), &declared, false),
+            (fine(), &own, false),
+        ] {
+            let columns = graded(finer, declared);
+            assert_eq!(columns[0].fidelity == TypeFidelity::Lossy, lossy);
+            assert!(columns[1].refusal.is_some());
+        }
     }
 
     /// The load capture records the key the source's catalog answers for the unit's relation, and none without a relation.

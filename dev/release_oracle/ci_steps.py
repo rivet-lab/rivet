@@ -99,13 +99,14 @@ def render(text: str, ctx: dict) -> str:
 
 
 def cells(spec: dict) -> list[dict | None]:
-    """The matrix cells of a job (`include` merged, `exclude` dropped), [None] for a job with no matrix or one built by an expression."""
+    """The matrix cells of a job (`include` merged, `exclude` dropped, one built by an expression drops none), [None] for a job with no matrix or one built by an expression."""
     matrix = (spec.get("strategy") or {}).get("matrix")
     if not isinstance(matrix, dict):
         return [None]
     axes = {k: (v if isinstance(v, list) else [v]) for k, v in matrix.items() if k not in ("include", "exclude")}
     base = [dict(zip(axes, combo)) for combo in itertools.product(*axes.values())] if axes else []
-    base = [c for c in base if not any(all(c.get(k) == v for k, v in ex.items()) for ex in matrix.get("exclude") or [])]
+    excluded = matrix.get("exclude") if isinstance(matrix.get("exclude"), list) else []
+    base = [c for c in base if not any(all(c.get(k) == v for k, v in ex.items()) for ex in excluded)]
     for inc in matrix.get("include") or []:
         hit = [c for c in base if all(c.get(k) == inc[k] for k in axes if k in inc)]
         for c in hit:
@@ -426,6 +427,7 @@ def template_checks() -> None:
     assert render("${{ matrix.p.none || 'dflt' }}", ctx) == "dflt" and render("${{ github.sha }}", ctx) == "${{ github.sha }}"
     spec = {"strategy": {"matrix": {"a": [1, 2], "b": ["x"], "include": [{"a": 2, "c": "z"}, {"a": 3, "b": "y"}], "exclude": [{"a": 1}]}}}
     assert cells(spec) == [{"a": 2, "b": "x", "c": "z"}, {"a": 3, "b": "y"}] and cells({}) == [None]
+    assert cells({"strategy": {"matrix": {"a": [1, 2], "exclude": "${{ fromJSON(x) }}"}}}) == [{"a": 1}, {"a": 2}], "a cell that only some runs leave out is read"
 
 
 def self_test(services: set[str], stacks: dict[str, set[str]], largest: str) -> None:
