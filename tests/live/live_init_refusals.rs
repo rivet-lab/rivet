@@ -76,7 +76,7 @@ const NOTHING: Refused<'_> = Refused::by_code("RIVET_INIT_NOTHING_EXPORTABLE", 5
 fn only_ungated_table(engine: SqlEngine) {
     engine.alive();
     if let SqlEngine::Mssql = engine {
-        let db = engine.second_database("init_gate");
+        let db = engine.scratch_database("init_gate");
         let table = unique_name("init_gate");
         let hyphenated = format!("{table}-x");
         db.table_with(&format!("[{hyphenated}]"), 1..=20);
