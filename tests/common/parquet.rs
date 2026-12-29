@@ -469,6 +469,21 @@ pub fn parquet_column_type(dir: &Path, col: &str) -> arrow::datatypes::DataType 
         .clone()
 }
 
+/// The uncompressed bytes of every row group in the `.parquet` parts under `dir`.
+pub fn parquet_row_group_bytes(dir: &Path) -> Vec<i64> {
+    let parts = files_with_extension(dir, "parquet");
+    assert!(!parts.is_empty(), "no parquet part under {}", dir.display());
+    parts
+        .iter()
+        .flat_map(|part| {
+            let f = std::fs::File::open(part).expect("open part");
+            let b = ParquetRecordBatchReaderBuilder::try_new(f).expect("parquet part");
+            let groups = b.metadata().row_groups().iter();
+            groups.map(|g| g.total_byte_size()).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 /// The `rivet.native_type` and `rivet.fidelity` labels of `col` in every `.parquet` under `dir`, at any depth.
 pub fn parquet_field_labels(dir: &Path, col: &str) -> Vec<(String, String)> {
     let mut parts: Vec<_> = crate::common::files_under(dir)

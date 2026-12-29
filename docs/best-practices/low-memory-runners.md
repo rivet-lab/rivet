@@ -10,17 +10,17 @@ the `rivet` process, the middle of three runs.
 
 ## What holds memory
 
-The Parquet row group being written. Its size is `parquet.target_row_group_mb`, 128 MB by default, and every
-`parallel` worker has its own. The rows just read take 1 MB whatever `batch_size` and `batch_size_memory_mb` say
+The Parquet row group being written. It ends once the writer holds 64 MB of memory for it, or earlier at
+`parquet.target_row_group_mb`, and every `parallel` worker has its own. The rows just read take 1 MB whatever `batch_size` and `batch_size_memory_mb` say
 ([why](../reference/tuning.md#wide-rows-and-the-memory-budget)).
 
 | Config | PostgreSQL | MySQL | Output |
 |--------|-----------:|------:|-------:|
-| defaults | 206 MB | 209 MB | 160 MB |
-| `target_row_group_mb: 32` | 204 MB | 209 MB | 160 MB |
-| `target_row_group_mb: 16` | 150 MB | 155 MB | 160 MB |
-| `target_row_group_mb: 16`, `batch_size: 500` | 149 MB | 155 MB | 160 MB |
-| `target_row_group_mb: 16`, `compression_profile: fast` | 256 MB | 261 MB | 304 MB |
+| defaults | 117 MB | 123 MB | 160 MB |
+| `target_row_group_mb: 32` | 87 MB | 93 MB | 160 MB |
+| `target_row_group_mb: 16` | 70 MB | 76 MB | 160 MB |
+| `target_row_group_mb: 16`, `batch_size: 500` | 68 MB | 77 MB | 160 MB |
+| `target_row_group_mb: 16`, `compression_profile: fast` | 75 MB | 75 MB | 300 MB |
 
 The fast profile was a third quicker and doubled the output; the other rows took the same time.
 
@@ -62,8 +62,8 @@ exports:
       target_row_group_mb: 16
 ```
 
-`compression_profile: fast` (snappy) does not save memory: on this table it took
-more, and nearly doubled the file. Keep the default zstd unless CPU is what you
+`compression_profile: fast` (snappy) does not save memory, and on this table it
+nearly doubled the file. Keep the default zstd unless CPU is what you
 are short of.
 
 ---

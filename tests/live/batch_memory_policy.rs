@@ -134,6 +134,46 @@ fn wide_rows_after_narrow_ones_do_not_pile_up(kind: SourceType) {
     assert!(peak.is_some_and(|mb| mb < 140), "peak RSS {peak:?} MB");
 }
 
+/// An export of 3,000 rows of 4,000 bytes, no two alike, with the guard of its source.
+fn distinct_wide_rows(kind: SourceType) -> (Rig, Box<dyn std::any::Any>) {
+    let pad = |id: i64| format!("{id:08}").repeat(500);
+    match LiveSource::of(kind) {
+        LiveSource::Sql(e) => {
+            let columns = format!("id {} PRIMARY KEY, pad VARCHAR(4000) NOT NULL", e.int64());
+            let (table, guard) = e.create("group_mem", &columns);
+            e.insert_rows(&table, "id, pad", 1..=DISTINCT, |i| {
+                format!("({i}, '{}')", pad(i))
+            });
+            (e.rig(&table), guard)
+        }
+        LiveSource::Mongo => {
+            let db = unique_name("group_mem");
+            let url = mongo_url(kind, &db);
+            let source = MongoTest::connect_url(&url, &db);
+            source.append_padded("t", 1..=usize::try_from(DISTINCT).unwrap(), 4_000);
+            (Rig::mongo_batch("t").source_url(&url), Box::new(source))
+        }
+    }
+}
+
+/// Rows of [`distinct_wide_rows`].
+const DISTINCT: i64 = 3_000;
+
+/// A row group ends at the memory its writer holds, whatever the row estimate says, and every row arrives.
+fn a_row_group_ends_at_the_writer_memory(kind: SourceType) {
+    let _duckdb = needs_source::<DuckDb>(kind);
+    let (rig, _source) = distinct_wide_rows(kind);
+    let rig = rig
+        .export_line("compression: none")
+        .export_line("parquet: { target_row_group_mb: 1 }");
+    rig.run_ok();
+    let groups = parquet_row_group_bytes(&rig.out_dir());
+    assert!(
+        groups.iter().all(|bytes| *bytes < 3 << 20),
+        "a row group past the writer memory: {groups:?}"
+    );
+}
+
 /// A poll lets each driver row go as its change is made: one transaction of 30,000 rows of 4,000 bytes is delivered in under 280 MB.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -190,6 +230,42 @@ fn wide_rows_after_narrow_ones_oracle() {
 fn wide_rows_after_narrow_ones_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     wide_rows_after_narrow_ones_do_not_pile_up(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn row_group_ends_at_the_writer_memory_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_row_group_ends_at_the_writer_memory(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn row_group_ends_at_the_writer_memory_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_row_group_ends_at_the_writer_memory(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn row_group_ends_at_the_writer_memory_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_row_group_ends_at_the_writer_memory(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn row_group_ends_at_the_writer_memory_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_row_group_ends_at_the_writer_memory(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn row_group_ends_at_the_writer_memory_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_row_group_ends_at_the_writer_memory(SourceType::Mongo)
 }
 
 // @generated end

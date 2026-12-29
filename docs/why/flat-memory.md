@@ -4,15 +4,16 @@ Rivet's memory is bounded by how much you buffer before a flush — **not** by h
 big the table is. It streams rows into Arrow batches, and every time a batch
 fills it is written to a Parquet part and dropped. From a million rows on, peak
 resident memory does not depend on the table's size in `mode: full` and
-`mode: incremental` once the Parquet row group is capped
-(`parquet.target_row_group_mb`, or fixed-row groups); in `mode: chunked` it is
+`mode: incremental` once the Parquet row group is capped, as it is by default
+(64 MB in the file writer, or a lower `parquet.target_row_group_mb`); in `mode: chunked` it is
 set by the page (`chunk_size`), not by the table.
 
 What is buffered decides the level:
 
 - **One open Parquet row group.** With the 128 MB group `rivet init` writes, a
   narrow table buffers one group — about 5 million rows of a three-column
-  table — before memory levels off.
+  table — before memory levels off. A table of wide or poorly compressible rows
+  ends its group earlier, once the file writer holds 64 MB for it.
 - **One page in `mode: chunked`.** Each page is its own part. `rivet init` picks
   a larger page for a larger table (250,000 rows from 1 to 10 million,
   1,000,000 up to 100 million), so the level follows the page.
