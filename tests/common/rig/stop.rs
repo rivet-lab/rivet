@@ -326,7 +326,7 @@ impl Rig {
         assert_eq!(status.signal(), Some(Signal::KILL.as_raw()), "{status:?}");
     }
 
-    /// [`Rig::stopped`], held to [`not_a_stop`], then the next plain run: it delivers the source or gives one coded refusal twice.
+    /// [`Rig::stopped`], held to [`not_a_stop`], then `validate`, which refuses a stop that left no manifest, then the next plain run: it delivers the source or gives one coded refusal twice.
     pub fn stopped_then_run(&self, at: Parked, how: Stop, envs: &[(&str, &str)]) -> StoppedRun {
         let left = self.stopped(at, how, &[], envs);
         assert!(
@@ -339,6 +339,10 @@ impl Rig {
         };
         if let Some(why) = not_a_stop(&judged, how) {
             panic!("a run stopped by {how:?} at {at:?} {why}: {left:?}");
+        }
+        let ended = |file: &str| self.out_dir().join(file).exists();
+        if !ended("manifest.json") && !ended("_SUCCESS") {
+            self.validate_fails("RIVET_VERIFY_DELIVERY_UNFINISHED");
         }
         let next = self.delivers_or_refuses(&["run"], envs);
         StoppedRun { left, next }

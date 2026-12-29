@@ -436,6 +436,13 @@ fn run_pool_split_rerun_with(
         partial < n,
         "run 1 must leave the split INCOMPLETE (a unit crashed), got {partial} of {n}"
     );
+    let left = run_rivet_env(&["validate", "-c", cfg.to_str().unwrap()], &[]);
+    assert_eq!(
+        left.status.code(),
+        Some(3),
+        "`validate` over a split that did not finish: {}",
+        String::from_utf8_lossy(&left.stdout)
+    );
 
     // Optional source growth between the crash and the resume.
     if let Some((lo, hi)) = grow {
