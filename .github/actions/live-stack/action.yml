@@ -2,12 +2,14 @@ name: Live stack
 description: Rust toolchain, the docker stand of nightly-live started, waited for and seeded.
 inputs:
   stack:
-    description: a stack of the stand's entries (full, lean, core, replicas, engines or offline; each entry names its stacks in docker-compose.yaml) or none (the toolchain and the Python environment, no service).
+    description: a stack of the stand's entries (full, lean, core, replicas, replica-seeds, engines or offline; each entry names its stacks in docker-compose.yaml) or none (the toolchain and the Python environment, no service).
     default: full
 runs:
   using: composite
   steps:
     - uses: ./.github/actions/free-disk
+      with:
+        want-gib: ${{ inputs.stack == 'replicas' && '100' || '50' }}
 
     - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
       with:

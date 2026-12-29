@@ -45,6 +45,8 @@ jobs:
         run: |
           rustup toolchain install "$FUZZ_NIGHTLY" --profile minimal
           cargo install cargo-fuzz --locked
+      - name: Fuzz the driver forks rivet ships, not the crates.io ones
+        run: sed -n '/^\[patch.crates-io\]/,/^$/p' Cargo.toml >> fuzz/Cargo.toml
       - name: Seed the corpus
         run: |
           mkdir -p "fuzz/corpus/${TARGET}"

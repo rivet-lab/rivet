@@ -25,7 +25,7 @@ fn the_gate_stage_table_runs_the_fix_cell_stage() {
     let staged = main
         .lines()
         .filter(|l| l.trim_start().starts_with("table.append("))
-        .filter(|l| l.contains("fix_cells.verify_fix_cells(led)"))
+        .filter(|l| l.contains("fix_cells.verify_fix_cells(led, part=part)"))
         .count();
     assert_eq!(
         staged, 1,

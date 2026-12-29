@@ -73,7 +73,7 @@ fn grants_projection(
         return Ok(None);
     };
     let tables = [table.clone()];
-    let readable = crate::mysql::cdc::MysqlChangeStream::readable_on(conn.as_mut(), &tables, true)?;
+    let readable = crate::mysql::cdc::account_grants::readable_on(conn.as_mut(), &tables, true)?;
     Ok(readable.and_then(|mut r| r.remove(table)).map(|r| r.select))
 }
 

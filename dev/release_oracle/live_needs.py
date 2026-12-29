@@ -198,9 +198,11 @@ class Graph:
                         self.imports[f][name] = f"live/{mod}"
         self._edges: dict[Fn, list[tuple[Fn, tuple]]] = {}
 
-    def resolve(self, caller: Fn, name: str, method: bool, qual: str | None) -> list[Fn]:
-        """The functions a call to `name` can mean from `caller`: `Type::name` means that type's `impl`, `.name` a method, a bare name a free function; the caller's file shadows an import, an import shadows tests/common."""
+    def resolve(self, caller: Fn, name: str, method: bool, qual: str | None, bare: bool = False) -> list[Fn]:
+        """The functions a call to `name` can mean from `caller`: `Type::name` means that type's `impl`, `.name` a method, a `bare` name a free function and never one of an `impl`; the caller's file shadows an import, an import shadows tests/common."""
         cands = self.by_name.get(name, [])
+        if bare:
+            cands = [c for c in cands if c.owner is None]
         if qual is not None:
             typed = [c for c in cands if c.owner == (caller.owner if qual == "Self" else qual)]
             if typed:
@@ -230,7 +232,7 @@ class Graph:
                 q = _trailing_ident(fn.body, m.start())
                 qual = q if q[:1].isupper() else None
             guards = tuple(a for s, e, a in spans if s <= m.start() < e and a)
-            out += [(c, guards) for c in self.resolve(fn, name, m["pre"] == ".", qual) if c is not fn]
+            out += [(c, guards) for c in self.resolve(fn, name, m["pre"] == ".", qual, not m["pre"]) if c is not fn]
         self._edges[fn] = out
         return out
 
@@ -307,6 +309,7 @@ pub enum Need { Credential, MacOs }
 pub fn skip_needs(_: Need, _why: &str) {}
 pub struct Vol;
 impl Vol {
+    pub fn pick(_: Kind) { token(); }
     pub fn mounted() -> Option<Self> { skip_needs(Need::MacOs, "hdiutil"); None }
 }
 pub fn token() { skip_needs(Need::Credential, "gcloud"); }
@@ -343,6 +346,8 @@ fn own() { token(); }
 #[test] fn unnamed_tag() { of(Kind::from(tag())); }
 #[test] fn comment_and_string_only() { quiet(); run(3); }
 #[test] fn shadowed_method() { Thing.of(1); }
+#[test] fn closure_named_like_a_method() { let pick = |k| k; pick(Kind::Plain); }
+#[test] fn associated_by_type() { Vol::pick(Kind::Plain); }
 #[test] fn plain_beside_a_comparison() { of(Kind::Plain); assert!(pick() != Kind::Cloud); }
 #[test] fn plain_beside_a_match() { of(Kind::Plain); if matches!(pick(), Kind::Cloud) { return; } match pick() { Kind::Cloud | Kind::Plain => {} } }
 #[test] fn cloud_beside_a_comparison() { of(Kind::Cloud); assert!(pick() != Kind::Plain); }
@@ -369,6 +374,8 @@ impl Thing { fn of(&self, _n: u8) {} }
         "named_in_another_live_file": set(),
         "comment_and_string_only": set(),
         "shadowed_method": set(),
+        "closure_named_like_a_method": set(),
+        "associated_by_type": {"Credential"},
     }
     for name, needs in want.items():
         assert got[("live_a", name)] == needs, f"{name}: the scanner reads {sorted(got[('live_a', name)])}, expected {sorted(needs)}"

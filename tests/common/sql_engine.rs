@@ -635,6 +635,12 @@ impl SqlEngine {
                 tables: Default::default(),
             };
         }
+        self.scratch_database(tag)
+    }
+
+    /// A database of the caller's own on the stand server, dropped with the value; no compose service beside the engine's own is reached.
+    pub fn scratch_database(self, tag: &str) -> SecondDatabase {
+        self.drove();
         let name = unique_name(tag);
         match self {
             SqlEngine::Mysql => mysql_root_connect()

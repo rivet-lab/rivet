@@ -1,0 +1,860 @@
+//! A mined value as rivet delivers it, spelled as the batch export spells it.
+
+use crate::error::Result;
+use crate::scalar::{count_usize, to_i64, to_usize};
+use crate::source::cdc::value::{RivetValue, decode_hex};
+use crate::source::oracle::arrow_convert;
+use crate::types::kind::CommonKind;
+use chrono::NaiveDateTime;
+
+/// What an Oracle change stream does to a captured cell: a date or timestamp in a text column printed as the batch prints it.
+pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
+    crate::source::cdc::value::CellRules {
+        fix: |_, _, _| None,
+        reprints: is_stamp_type,
+        text: batch_text,
+        text_is_utf8: false,
+    };
+
+/// Whether the native type is a date or a timestamp.
+fn is_stamp_type(native: &str) -> bool {
+    let n = native.to_ascii_uppercase();
+    n == "DATE" || n.starts_with("TIMESTAMP")
+}
+
+/// A date or timestamp as the batch export's text of it, every other cell untouched.
+fn batch_text(v: crate::source::cdc::value::RivetValue) -> crate::source::cdc::value::RivetValue {
+    use crate::source::cdc::value::RivetValue;
+    match v {
+        RivetValue::DateTime(d) => {
+            seeded!(
+                "cdc-timestamp-text-is-the-batch-text",
+                RivetValue::DateTime(d),
+                RivetValue::Bytes(crate::types::oracle_timestamp_text(d).into_bytes())
+            )
+        }
+        v @ (RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_)) => v,
+    }
+}
+
+rivet_core::enum_with_all! {
+/// How a mined column's text becomes a value; `None` from [`ColKind::of`] is a refused type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ColKind {
+    Number,
+    Float,
+    /// A BINARY_FLOAT, which LogMiner prints with one digit more than the single holds.
+    Single,
+    Date,
+    Timestamp,
+    TimestampTz,
+    Text,
+    Raw,
+    /// A DATE or TIMESTAMP declared text: Oracle's own text of its fields.
+    StampText,
+    /// A TIMESTAMP WITH TIME ZONE declared text: Oracle's own text of its UTC fields.
+    StampTzText,
+    /// A RAW declared text: upper-case hex.
+    RawText,
+    /// A BINARY_FLOAT declared text: the shortest text of the single.
+    SingleText,
+}
+}
+
+/// The common kinds the columns the stream captures are read as.
+pub(in crate::source::oracle) fn common_kinds() -> Vec<CommonKind> {
+    CommonKind::each_once(ColKind::ALL.into_iter().flat_map(ColKind::common_kinds))
+}
+
+impl ColKind {
+    /// The kind for an `ALL_TAB_COLUMNS.DATA_TYPE`, or `None` for a type rivet does not capture.
+    pub(crate) fn of(data_type: &str) -> Option<Self> {
+        let t = data_type.to_ascii_uppercase();
+        Some(match t.as_str() {
+            "NUMBER" | "FLOAT" => Self::Number,
+            "BINARY_DOUBLE" => Self::Float,
+            "BINARY_FLOAT" => seeded!(
+                "oracle-cdc-binary-float-read-as-double",
+                Self::Float,
+                Self::Single
+            ),
+            "DATE" => Self::Date,
+            "VARCHAR2" | "NVARCHAR2" | "CHAR" | "NCHAR" => Self::Text,
+            "RAW" => Self::Raw,
+            _ if t.starts_with("TIMESTAMP") && t.ends_with("WITH TIME ZONE") => Self::TimestampTz,
+            _ if t.starts_with("TIMESTAMP") => Self::Timestamp,
+            _ => return None,
+        })
+    }
+
+    /// The kind that reads a column declared text as the batch export's text of it.
+    fn declared_text(self) -> Self {
+        match self {
+            Self::Date | Self::Timestamp => Self::StampText,
+            Self::TimestampTz => Self::StampTzText,
+            Self::Raw => Self::RawText,
+            Self::Single => Self::SingleText,
+            Self::Number
+            | Self::Float
+            | Self::Text
+            | Self::StampText
+            | Self::StampTzText
+            | Self::RawText
+            | Self::SingleText => self,
+        }
+    }
+
+    /// The common kinds the columns of this kind are read as.
+    fn common_kinds(self) -> Vec<CommonKind> {
+        match self {
+            Self::Number => arrow_convert::number_kinds(),
+            Self::Float => vec![CommonKind::F64],
+            Self::Single => vec![CommonKind::F32],
+            Self::Date | Self::Timestamp => vec![CommonKind::Naive],
+            Self::TimestampTz => vec![CommonKind::Utc],
+            Self::Text | Self::StampText | Self::StampTzText | Self::RawText | Self::SingleText => {
+                vec![CommonKind::Text]
+            }
+            Self::Raw => vec![CommonKind::Binary],
+        }
+    }
+}
+
+/// `text` from `MINE_VALUE` as the value the sink builds for this kind; `Err` when it cannot be read.
+pub(crate) fn decode(kind: ColKind, text: &str) -> std::result::Result<RivetValue, String> {
+    let bad = || format!("unreadable {kind:?} value {text:?}");
+    Ok(match kind {
+        ColKind::Number => {
+            let plain = canonical_number(text).ok_or_else(bad)?;
+            match plain.parse::<i64>() {
+                Ok(i) => RivetValue::Int(i),
+                Err(_) => RivetValue::Bytes(plain.into_bytes()),
+            }
+        }
+        ColKind::Float => {
+            RivetValue::Float(text.trim().parse::<f64>().map_err(|_not_a_number| bad())?)
+        }
+        ColKind::Single => RivetValue::Float(f64::from(
+            text.trim().parse::<f32>().map_err(|_not_a_number| bad())?,
+        )),
+        ColKind::SingleText => {
+            let single = text.trim().parse::<f32>().map_err(|_not_a_number| bad())?;
+            RivetValue::Bytes(single.to_string().into_bytes())
+        }
+        ColKind::Date | ColKind::Timestamp => {
+            RivetValue::DateTime(parse_datetime(text).ok_or_else(bad)?)
+        }
+        ColKind::TimestampTz => {
+            let (wall, offset) = text.trim().rsplit_once(' ').ok_or_else(bad)?;
+            let wall = parse_datetime(wall).ok_or_else(bad)?;
+            let secs = parse_offset(offset).ok_or_else(bad)?;
+            let utc = wall.checked_sub_signed(chrono::Duration::seconds(secs));
+            RivetValue::DateTime(utc.ok_or_else(bad)?)
+        }
+        ColKind::Text => RivetValue::Bytes(text.as_bytes().to_vec()),
+        ColKind::Raw => RivetValue::Bytes(decode_hex(text.trim()).ok_or_else(bad)?),
+        ColKind::StampText => stamp_fields(text).ok_or_else(bad)?.text(),
+        ColKind::StampTzText => {
+            let (wall, offset) = text.trim().rsplit_once(' ').ok_or_else(bad)?;
+            let wall = stamp_fields(wall).ok_or_else(bad)?;
+            let secs = parse_offset(offset).ok_or_else(bad)?;
+            wall.minus_seconds(secs).ok_or_else(bad)?.text()
+        }
+        ColKind::RawText => {
+            decode_hex(text.trim()).ok_or_else(bad)?;
+            RivetValue::Bytes(text.trim().to_ascii_uppercase().into_bytes())
+        }
+    })
+}
+
+/// The number of kinds `text` reads as a value of, for the fuzz target.
+pub fn read_any_text(text: &str) -> usize {
+    ColKind::ALL
+        .into_iter()
+        .filter(|kind| decode(*kind, text).is_ok())
+        .count()
+}
+
+/// The plain fields of a mined date or timestamp, on Oracle's own calendar (Julian before 1582-10-15, no year 0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StampFields {
+    year: i32,
+    month: u32,
+    day: u32,
+    second_of_day: i64,
+    nanos: u32,
+}
+
+/// The fields of `[-]YYYY-MM-DDTHH:MI:SS[.fraction]`, or `None` when the text has another shape.
+fn stamp_fields(text: &str) -> Option<StampFields> {
+    let t = text.trim();
+    let (bc, t) = t.strip_prefix('-').map_or((false, t), |r| (true, r));
+    let (base, frac) = t.split_once('.').unwrap_or((t, ""));
+    let (date, time) = base.split_once('T')?;
+    let numbers = |s: &str, sep: char| -> Option<[u32; 3]> {
+        s.split(sep)
+            .map(|p| p.parse().ok())
+            .collect::<Option<Vec<u32>>>()?
+            .try_into()
+            .ok()
+    };
+    let [year, month, day] = numbers(date, '-')?;
+    let [h, mi, s] = numbers(time, ':')?;
+    if !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let year = i32::try_from(year).ok()?;
+    Some(StampFields {
+        year: if bc { -year } else { year },
+        month,
+        day,
+        second_of_day: i64::from(h) * 3600 + i64::from(mi) * 60 + i64::from(s),
+        nanos: format!("{:0<9}", frac.get(..9).unwrap_or(frac))
+            .parse()
+            .ok()?,
+    })
+}
+
+impl StampFields {
+    /// The text a batch export delivers for these fields.
+    fn text(self) -> RivetValue {
+        let clock =
+            |unit: i64, of: i64| u32::try_from(self.second_of_day / unit % of).unwrap_or_default();
+        RivetValue::Bytes(
+            crate::types::oracle_fields_text(
+                self.year,
+                [
+                    self.month,
+                    self.day,
+                    clock(3600, 24),
+                    clock(60, 60),
+                    clock(1, 60),
+                ],
+                self.nanos,
+            )
+            .into_bytes(),
+        )
+    }
+
+    /// These fields `secs` earlier, a time-zone offset of less than one day; `None` when that is another day and these fields name none.
+    fn minus_seconds(self, secs: i64) -> Option<Self> {
+        let moved = self.second_of_day - secs;
+        let day = match moved.div_euclid(86_400) {
+            0 => self,
+            _ if !self.is_a_day() => return None,
+            ..0 => self.day_before(),
+            _ => self.day_after(),
+        };
+        Some(Self {
+            second_of_day: moved.rem_euclid(86_400),
+            ..day
+        })
+    }
+
+    /// Whether the year, month and day are a day of Oracle's calendar.
+    fn is_a_day(self) -> bool {
+        (-99_999..=99_999).contains(&self.year)
+            && (1..=12).contains(&self.month)
+            && (1..=days_in_month(self.year, self.month)).contains(&self.day)
+    }
+
+    /// The next day of Oracle's calendar, which goes from 1582-10-04 to 1582-10-15 and from year -1 to year 1.
+    fn day_after(self) -> Self {
+        let (year, month, day) = (self.year, self.month, self.day);
+        let (year, month, day) = match (year, month, day) {
+            (1582, 10, 4) => (1582, 10, 15),
+            (-1, 12, 31) => (1, 1, 1),
+            (y, 12, 31) => (y + 1, 1, 1),
+            (y, m, d) if d >= days_in_month(y, m) => (y, m + 1, 1),
+            (y, m, d) => (y, m, d + 1),
+        };
+        Self {
+            year,
+            month,
+            day,
+            ..self
+        }
+    }
+
+    /// The previous day of Oracle's calendar.
+    fn day_before(self) -> Self {
+        let (year, month, day) = match (self.year, self.month, self.day) {
+            (1582, 10, 15) => (1582, 10, 4),
+            (1, 1, 1) => (-1, 12, 31),
+            (y, 1, 1) => (y - 1, 12, 31),
+            (y, m, 1) => (y, m - 1, days_in_month(y, m - 1)),
+            (y, m, d) => (y, m, d - 1),
+        };
+        Self {
+            year,
+            month,
+            day,
+            ..self
+        }
+    }
+}
+
+/// The days of a month of Oracle's calendar, whose every fourth year is a leap year before 1582.
+fn days_in_month(year: i32, month: u32) -> u32 {
+    let julian = (..1583).contains(&year);
+    let leap = year % 4 == 0 && (julian || year % 100 != 0 || year % 400 == 0);
+    match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// One cell LogMiner printed, or why it has no faithful value.
+pub(super) fn mined_cell(
+    raw: Option<String>,
+    kind: ColKind,
+    (owner, table, name): (&str, &str, &str),
+) -> Result<RivetValue> {
+    match raw {
+        None => Ok(RivetValue::Null),
+        Some(s) if is_number_infinity(kind, &s) => Err(crate::error::coded(
+            crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
+            format!(
+                "oracle cdc: `{owner}.{table}`.{name} holds Oracle's NUMBER infinity \
+                 (LogMiner prints it as `{s}`; FLOAT arithmetic that overflows 9.99E125 \
+                 stores it). rivet refuses rather than writing a finite number for an \
+                 infinite value, as the batch export does. Set the column to a finite \
+                 value at the source; the redo that holds the infinity is read again on \
+                 resume, so re-baseline the stream past it. {}",
+                crate::source::cdc::checkpoint_identity::RECOVER
+            ),
+        )),
+        Some(s) => decode(kind, &s).map_err(|e| {
+            crate::error::coded(
+                crate::error::codes::SOURCE_CDC_CELL_UNSUPPORTED,
+                format!("oracle cdc: `{owner}.{table}`.{name}: {e}"),
+            )
+        }),
+    }
+}
+
+/// Whether `text` is how LogMiner prints Oracle's NUMBER infinity (`~`, `-~`) for a NUMBER or FLOAT column.
+fn is_number_infinity(kind: ColKind, text: &str) -> bool {
+    kind == ColKind::Number
+        && matches!(text.trim(), "~" | "-~")
+        && seeded!("oracle-cdc-number-infinity-uncoded", false, true)
+}
+
+/// The largest power of ten of a mined NUMBER, which holds 1E-130 to 9.99E+125 in up to 40 digits.
+const MAX_NUMBER_EXPONENT: u64 = 170;
+
+/// Oracle's number text (`-.5`, `1.0E+125`) in the plain form the batch export writes (`-0.5`, `1` and 125 zeros).
+pub(crate) fn canonical_number(text: &str) -> Option<String> {
+    let t = text.trim();
+    let (neg, t) = match t.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, t.strip_prefix('+').unwrap_or(t)),
+    };
+    let (mant, exp) = match t.split_once(['E', 'e']) {
+        Some((m, e)) => (m, e.parse::<i64>().ok()?),
+        None => (t, 0),
+    };
+    if exp.unsigned_abs() > MAX_NUMBER_EXPONENT {
+        return None;
+    }
+    let (int, frac) = mant.split_once('.').unwrap_or((mant, ""));
+    if int.is_empty() && frac.is_empty()
+        || !int.bytes().chain(frac.bytes()).all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let digits = format!("{int}{frac}");
+    let point = to_i64(int.len()) + exp;
+    let (whole, fraction) = if point <= 0 {
+        (
+            String::new(),
+            format!("{}{digits}", "0".repeat(to_usize(point.unsigned_abs()))),
+        )
+    } else if count_usize(point) >= digits.len() {
+        (
+            format!("{digits}{}", "0".repeat(count_usize(point) - digits.len())),
+            String::new(),
+        )
+    } else {
+        let (w, f) = digits.split_at(count_usize(point));
+        (w.to_string(), f.to_string())
+    };
+    let whole = whole.trim_start_matches('0');
+    let fraction = fraction.trim_end_matches('0');
+    let whole = if whole.is_empty() { "0" } else { whole };
+    let zero = whole == "0" && fraction.is_empty();
+    let sign = if neg && !zero { "-" } else { "" };
+    Some(if fraction.is_empty() {
+        format!("{sign}{whole}")
+    } else {
+        format!("{sign}{whole}.{fraction}")
+    })
+}
+
+/// The mining session's datetime formats: `SYYYY` so `MINE_VALUE` keeps a BC year's sign.
+pub(in crate::source::oracle) const SIGNED_YEAR_PIN: &[&str] = &[
+    "ALTER SESSION SET NLS_DATE_FORMAT = 'SYYYY-MM-DD\"T\"HH24:MI:SS\".000000\"'",
+    "ALTER SESSION SET NLS_TIMESTAMP_FORMAT = 'SYYYY-MM-DD\"T\"HH24:MI:SS.FF'",
+    "ALTER SESSION SET NLS_TIMESTAMP_TZ_FORMAT = 'SYYYY-MM-DD\"T\"HH24:MI:SS.FF TZH:TZM'",
+];
+
+/// `SYYYY-MM-DDTHH:MI:SS[.fraction]` (a `-` year is BC), the fraction up to nine digits, every digit kept.
+pub(crate) fn parse_datetime(text: &str) -> Option<NaiveDateTime> {
+    use chrono::Datelike as _;
+    let t = text.trim();
+    let (bc, t) = t.strip_prefix('-').map_or((false, t), |r| (true, r));
+    let (base, frac) = t.split_once('.').unwrap_or((t, ""));
+    let dt = NaiveDateTime::parse_from_str(base, "%Y-%m-%dT%H:%M:%S").ok()?;
+    if !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let kept = seeded!("oracle-cdc-timestamp-fraction-truncated", 6, 9);
+    let nanos: u32 = format!("{:0<9}", frac.get(..kept).unwrap_or(frac))
+        .parse()
+        .ok()?;
+    let dt = if bc {
+        dt.with_year(arrow_convert::chrono_year(-dt.year()))?
+    } else {
+        dt
+    };
+    dt.checked_add_signed(chrono::Duration::nanoseconds(nanos.into()))
+}
+
+/// `+HH:MM` / `-HH:MM` as seconds east of UTC, less than one day.
+fn parse_offset(text: &str) -> Option<i64> {
+    let (sign, rest) = match text.strip_prefix('-') {
+        Some(rest) => (-1i64, rest),
+        None => (1, text.strip_prefix('+')?),
+    };
+    let (h, m) = rest.split_once(':')?;
+    let (h, m) = (h.parse::<u8>().ok()?, m.parse::<u8>().ok()?);
+    (h < 24 && m < 60).then(|| sign * (i64::from(h) * 3600 + i64::from(m) * 60))
+}
+
+/// Turns the kind of each column of `text` into the one that reads it as the batch export's text.
+pub(super) fn read_as_text(
+    columns: &mut [(String, ColKind)],
+    text: &std::collections::BTreeSet<String>,
+) {
+    for (name, kind) in columns {
+        if text.contains(name) && seeded!("cdc-declared-text-reprinted", false, true) {
+            *kind = kind.declared_text();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::source::cdc::value::RivetValue;
+    use crate::source::oracle::cdc::cell::{
+        ColKind, SIGNED_YEAR_PIN, canonical_number, days_in_month, decode, is_number_infinity,
+        is_stamp_type, parse_datetime, read_any_text, read_as_text,
+    };
+    use crate::types::decimal_plain;
+    use chrono::NaiveDateTime;
+
+    #[test]
+    fn a_number_or_an_offset_no_oracle_value_has_is_refused() {
+        for (kind, mined) in [
+            (ColKind::Number, "1E9223372036854775807"),
+            (ColKind::Number, "1E-9223372036854775808"),
+            (ColKind::Number, "1E+000171"),
+            (
+                ColKind::TimestampTz,
+                "2024-01-01T00:00:00 +00:9223372036854775807",
+            ),
+            (
+                ColKind::TimestampTz,
+                "2024-01-01T00:00:00 +99999999999999:00",
+            ),
+            (ColKind::TimestampTz, "2024-01-01T00:00:00 +24:00"),
+            (ColKind::TimestampTz, "2024-01-01T00:00:00 +00:60"),
+            (ColKind::StampTzText, "2147483647-12-31T23:00:00 -02:00"),
+            (ColKind::StampTzText, "2024-00-01T00:00:00 +01:00"),
+            (ColKind::StampTzText, "2024-01-00T00:00:00 +01:00"),
+        ] {
+            assert_eq!(
+                decode(kind, mined),
+                Err(format!("unreadable {kind:?} value {mined:?}"))
+            );
+        }
+    }
+
+    #[test]
+    fn a_number_at_the_edge_of_oracles_range_is_read() {
+        let max = format!("9.{}E+125", "9".repeat(39));
+        for (mined, digits) in [("1E+125", 126), ("1E-130", 132), (max.as_str(), 126)] {
+            let read = decode(ColKind::Number, mined).unwrap();
+            assert!(
+                matches!(&read, RivetValue::Bytes(b) if b.len() == digits),
+                "{read:?}"
+            );
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn any_text_is_a_value_of_a_kind_or_an_error(
+            free in "\\PC{0,40}",
+            number in "[-+]?[0-9]{0,5}[.]?[0-9]{0,5}[eE][-+]?[0-9]{1,20}",
+            stamp in "-?[0-9]{1,10}-[0-9]{1,2}-[0-9]{1,2}T[0-9]{1,2}:[0-9]{1,2}:[0-9]{1,10}([.][0-9]{0,12})? [-+][0-9]{1,20}:[0-9]{1,20}",
+            near in "-?[0-9]{1,10}-[01]?[0-9]-[0-3]?[0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9] [-+][01][0-9]:[0-5][0-9]",
+        ) {
+            for text in [&free, &number, &stamp, &near] {
+                for kind in ColKind::ALL {
+                    let refusal = format!("unreadable {kind:?} value {text:?}");
+                    proptest::prop_assert!(decode(kind, text).map_or_else(|e| e == refusal, |_| true));
+                }
+            }
+        }
+    }
+
+    /// The fuzz entry reads its text as every kind: digits are more than one of them, a broken number is text alone.
+    #[test]
+    fn the_fuzz_entry_counts_the_kinds_that_read_a_text() {
+        assert_eq!([read_any_text("12"), read_any_text("1,5")], [7, 1]);
+    }
+
+    #[test]
+    fn numbers_read_back_in_the_batch_exports_plain_form() {
+        for (mined, plain) in [
+            ("-.5", "-0.5"),
+            (".5", "0.5"),
+            ("42", "42"),
+            ("-0", "0"),
+            (
+                "1.00000000000000000000000000000000000000E+125",
+                &format!("1{}", "0".repeat(125)),
+            ),
+            ("1.5E-003", "0.0015"),
+            ("123.4500", "123.45"),
+            ("100", "100"),
+            ("-1.2E+002", "-120"),
+        ] {
+            assert_eq!(canonical_number(mined).as_deref(), Some(plain), "{mined}");
+        }
+        let widest = format!("1{}", "0".repeat(170));
+        assert_eq!(canonical_number("1E170"), Some(widest));
+        assert_eq!(canonical_number("1E171"), None);
+        assert_eq!(canonical_number("1,5"), None);
+        assert_eq!(canonical_number(""), None);
+    }
+
+    /// Only a NUMBER or FLOAT column holding `~` or `-~` is the NUMBER infinity the stream refuses.
+    #[test]
+    fn only_a_number_kind_with_the_infinity_text_is_number_infinity() {
+        assert!(is_number_infinity(ColKind::Number, "~"));
+        assert!(is_number_infinity(ColKind::Number, " -~ "));
+        assert!(!is_number_infinity(ColKind::Number, "1.0E+125"));
+        assert!(!is_number_infinity(ColKind::Number, "1"));
+        assert!(!is_number_infinity(ColKind::Text, "~"));
+        assert!(!is_number_infinity(ColKind::Float, "-~"));
+    }
+
+    #[test]
+    fn an_integral_number_is_an_int_and_a_fraction_stays_exact_text() {
+        assert_eq!(
+            decode(ColKind::Number, "123456789012345678").unwrap(),
+            RivetValue::Int(123456789012345678)
+        );
+        assert_eq!(
+            decode(ColKind::Number, "-.5").unwrap(),
+            RivetValue::Bytes(b"-0.5".to_vec())
+        );
+        assert_eq!(
+            decode(ColKind::Number, "99999999999999999999").unwrap(),
+            RivetValue::Bytes(b"99999999999999999999".to_vec())
+        );
+    }
+
+    #[test]
+    fn timestamps_keep_every_digit_and_an_offset_moves_to_utc() {
+        let dt = |s| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f").unwrap();
+        assert_eq!(
+            parse_datetime("2026-09-28T01:02:03.123456789"),
+            Some(dt("2026-09-28 01:02:03.123456789"))
+        );
+        assert_eq!(
+            parse_datetime("2026-09-28T01:02:03.000000001"),
+            Some(dt("2026-09-28 01:02:03.000000001"))
+        );
+        assert_eq!(
+            decode(ColKind::TimestampTz, "2026-09-28T01:02:03.123456789 +09:00").unwrap(),
+            RivetValue::DateTime(dt("2026-09-27 16:02:03.123456789"))
+        );
+        assert_eq!(
+            parse_datetime("2026-09-28T01:02:03."),
+            Some(dt("2026-09-28 01:02:03"))
+        );
+        assert_eq!(
+            parse_datetime("2026-09-28T01:02:03.000000"),
+            Some(dt("2026-09-28 01:02:03"))
+        );
+        assert_eq!(
+            parse_datetime("2026-09-28T01:02:03.5"),
+            Some(dt("2026-09-28 01:02:03.5"))
+        );
+        assert_eq!(parse_datetime("28-SEP-26 01.02.03"), None);
+        assert_eq!(
+            parse_datetime(" 2026-09-28T00:00:00.000000"),
+            Some(dt("2026-09-28 00:00:00"))
+        );
+        assert_eq!(
+            parse_datetime("-0044-03-15T00:00:00.000000"),
+            Some(dt("-0043-03-15 00:00:00"))
+        );
+        assert_eq!(
+            decode(ColKind::TimestampTz, "-0001-06-15T00:00:00.000000 +00:00").unwrap(),
+            RivetValue::DateTime(
+                chrono::DateTime::from_timestamp_micros(-62_152_876_800_000_000)
+                    .unwrap()
+                    .naive_utc()
+            )
+        );
+        assert!(
+            SIGNED_YEAR_PIN.iter().all(|s| s.contains("= 'SYYYY-")),
+            "{SIGNED_YEAR_PIN:?}"
+        );
+        assert_eq!(
+            decode(ColKind::TimestampTz, "2026-09-28T01:02:03.500000 +09:00").unwrap(),
+            RivetValue::DateTime(dt("2026-09-27 16:02:03.5"))
+        );
+        assert_eq!(
+            decode(ColKind::TimestampTz, "2026-09-28T01:02:03.000000 -03:30").unwrap(),
+            RivetValue::DateTime(dt("2026-09-28 04:32:03"))
+        );
+    }
+
+    #[test]
+    fn floats_raw_and_text_decode_as_mined() {
+        assert_eq!(
+            decode(ColKind::Float, "1.5E+000").unwrap(),
+            RivetValue::Float(1.5)
+        );
+        assert!(
+            matches!(decode(ColKind::Float, "Nan").unwrap(), RivetValue::Float(f) if f.is_nan())
+        );
+        assert_eq!(
+            decode(ColKind::Float, "-Inf").unwrap(),
+            RivetValue::Float(f64::NEG_INFINITY)
+        );
+        assert_eq!(
+            decode(ColKind::Raw, "deadbeef").unwrap(),
+            RivetValue::Bytes(vec![0xde, 0xad, 0xbe, 0xef])
+        );
+        assert_eq!(
+            decode(ColKind::Text, "it's, \"q\" ").unwrap(),
+            RivetValue::Bytes(b"it's, \"q\" ".to_vec())
+        );
+        assert!(decode(ColKind::Raw, "xyz").is_err());
+        assert_eq!(
+            decode(ColKind::of("BINARY_FLOAT").unwrap(), "1.00000001E-001").unwrap(),
+            RivetValue::Float(f64::from(0.1f32))
+        );
+        assert!(decode(ColKind::Single, "one").is_err());
+    }
+
+    /// Only the named columns of a table are read as text.
+    #[test]
+    fn only_a_column_declared_text_changes_its_kind() {
+        let mut columns = [("A", ColKind::Raw), ("B", ColKind::Raw)].map(|(n, k)| (n.into(), k));
+        read_as_text(&mut columns, &["B".to_string()].into());
+        assert_eq!(columns.map(|(_, k)| k), [ColKind::Raw, ColKind::RawText]);
+    }
+
+    /// A column declared text is mined as Oracle's own text, on Oracle's calendar, so a day only that calendar holds is delivered.
+    #[test]
+    fn a_column_declared_text_decodes_to_the_batch_text() {
+        let text = |kind: ColKind, mined: &str| match decode(kind.declared_text(), mined) {
+            Ok(RivetValue::Bytes(b)) => String::from_utf8(b).unwrap(),
+            other => panic!("{mined}: {other:?}"),
+        };
+        for (kind, mined, want) in [
+            (
+                ColKind::Date,
+                "1500-02-29T00:00:00",
+                "1500-02-29T00:00:00.000000",
+            ),
+            (
+                ColKind::Date,
+                "-0044-03-15T01:02:03",
+                "-0044-03-15T01:02:03.000000",
+            ),
+            (
+                ColKind::Timestamp,
+                " 2024-02-29T13:14:15.123456789",
+                "2024-02-29T13:14:15.123456789",
+            ),
+            (
+                ColKind::TimestampTz,
+                "2024-02-29T13:14:15.500000 +02:00",
+                "2024-02-29T11:14:15.500000",
+            ),
+            (
+                ColKind::TimestampTz,
+                "1500-03-01T00:30:00.000000 +01:00",
+                "1500-02-29T23:30:00.000000",
+            ),
+            (
+                ColKind::TimestampTz,
+                "1582-10-15T00:30:00.000000 +01:00",
+                "1582-10-04T23:30:00.000000",
+            ),
+            (
+                ColKind::TimestampTz,
+                "1582-10-04T23:30:00.000000 -01:00",
+                "1582-10-15T00:30:00.000000",
+            ),
+            (
+                ColKind::TimestampTz,
+                "0001-01-01T00:30:00.000000 +01:00",
+                "-0001-12-31T23:30:00.000000",
+            ),
+            (
+                ColKind::TimestampTz,
+                "-0001-12-31T23:30:00.000000 -01:00",
+                "0001-01-01T00:30:00.000000",
+            ),
+            (
+                ColKind::TimestampTz,
+                "2024-01-01T00:30:00.000000 +01:00",
+                "2023-12-31T23:30:00.000000",
+            ),
+            (
+                ColKind::TimestampTz,
+                "2023-12-31T23:30:00.000000 -01:00",
+                "2024-01-01T00:30:00.000000",
+            ),
+            (
+                ColKind::TimestampTz,
+                "2023-02-28T23:30:00.000000 -01:00",
+                "2023-03-01T00:30:00.000000",
+            ),
+            (
+                ColKind::TimestampTz,
+                "2023-05-01T00:30:00.000000 +01:00",
+                "2023-04-30T23:30:00.000000",
+            ),
+            (
+                ColKind::TimestampTz,
+                "2023-05-02T00:30:00.000000 +01:00",
+                "2023-05-01T23:30:00.000000",
+            ),
+            (
+                ColKind::TimestampTz,
+                "2023-05-02T23:30:00.000000 -01:00",
+                "2023-05-03T00:30:00.000000",
+            ),
+            (ColKind::Raw, "deadBEEF", "DEADBEEF"),
+            (
+                ColKind::of("BINARY_FLOAT").unwrap(),
+                "1.00000001E-001",
+                "0.1",
+            ),
+            (ColKind::Text, "a b", "a b"),
+        ] {
+            assert_eq!(text(kind, mined), want, "{mined}");
+        }
+        for (kind, mined) in [
+            (ColKind::Date, "28-SEP-26"),
+            (ColKind::Date, "2024-02-29T00:00:00.5x"),
+            (ColKind::TimestampTz, "2024-02-29T00:00:00"),
+            (ColKind::Raw, "xyz"),
+            (ColKind::Single, "one"),
+        ] {
+            assert!(decode(kind.declared_text(), mined).is_err(), "{mined}");
+        }
+        assert_eq!(
+            [1600, 1700, 1900, 2000].map(|y| days_in_month(y, 2)),
+            [29, 28, 28, 29]
+        );
+    }
+
+    #[test]
+    fn column_kinds_cover_the_preview_types_and_refuse_the_rest() {
+        assert_eq!(
+            ColKind::of("TIMESTAMP(6) WITH TIME ZONE"),
+            Some(ColKind::TimestampTz)
+        );
+        assert_eq!(
+            ColKind::of("TIMESTAMP(9) WITH LOCAL TIME ZONE"),
+            Some(ColKind::Timestamp)
+        );
+        assert_eq!(ColKind::of("TIMESTAMP(6)"), Some(ColKind::Timestamp));
+        assert_eq!(ColKind::of("NVARCHAR2"), Some(ColKind::Text));
+        assert_eq!(ColKind::of("BINARY_DOUBLE"), Some(ColKind::Float));
+        for refused in [
+            "CLOB",
+            "BLOB",
+            "LONG",
+            "XMLTYPE",
+            "JSON",
+            "INTERVAL DAY(2) TO SECOND(6)",
+            "ROWID",
+            "BOOLEAN",
+        ] {
+            assert_eq!(ColKind::of(refused), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn canonical_number_matches_decimal_plain_without_trailing_zeros() {
+        for (mined, u, s) in [
+            ("123.45", 12345, 2),
+            ("-123.45", -12345, 2),
+            ("-.005", -5, 3),
+            ("42", 42, 0),
+            ("-42", -42, 0),
+            ("0", 0, 0),
+            ("1.2E+4", 12_000, 0),
+            (
+                ".99999999999999999999999999999999999999",
+                99_999_999_999_999_999_999_999_999_999_999_999_999,
+                38,
+            ),
+        ] {
+            assert_eq!(
+                canonical_number(mined),
+                Some(decimal_plain(u, s)),
+                "{mined}"
+            );
+        }
+    }
+
+    #[test]
+    /// Strict known divergence: ADR-0038 divergence.
+    #[should_panic(expected = "assertion")]
+    fn canonical_number_keeps_the_scale_like_decimal_plain() {
+        for (mined, u, s) in [("1.50", 150, 2), ("0.000", 0, 3)] {
+            assert_eq!(
+                canonical_number(mined),
+                Some(decimal_plain(u, s)),
+                "{mined}"
+            );
+        }
+    }
+
+    /// Only a date or a timestamp is printed again as the batch prints it.
+    #[test]
+    fn a_reprinted_type_is_a_date_or_a_timestamp() {
+        let of = [
+            "DATE",
+            "date",
+            "TIMESTAMP(6) WITH TIME ZONE",
+            "NUMBER",
+            "VARCHAR2",
+        ]
+        .map(is_stamp_type);
+        assert_eq!(of, [true, true, true, false, false]);
+    }
+}

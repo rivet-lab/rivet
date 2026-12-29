@@ -5,9 +5,11 @@ use serde_json::Value as Json;
 
 use crate::config::TlsConfig;
 use crate::error::{Result, codes};
-use crate::mysql::cdc::{
-    BinlogEventAt, UNKNOWN_STATEMENT, answer_or_unknown, binlog_disabled, connect_conn, folds_case,
-    log_refusal, refuse_compressed_binlog, refuse_replica_without_relog, server_error_code,
+use crate::mysql::cdc::identity::BinlogEventAt;
+use crate::mysql::cdc::routing::folds_case;
+use crate::mysql::cdc::session::{
+    UNKNOWN_STATEMENT, answer_or_unknown, binlog_disabled, connect_conn, log_refusal,
+    refuse_compressed_binlog, refuse_replica_without_relog, server_error_code,
 };
 use crate::mysql::cdc_names::{check_configured_tables_are_routable, refuse_absent_tables_on};
 use crate::mysql::errors::{MYSQL, My as _};

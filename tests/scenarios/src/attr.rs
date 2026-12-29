@@ -4400,7 +4400,7 @@ define_scenarios! {
         what: "PostgreSQL: a CDC session open reads the type catalog for the captured tables only, so the tuples it reads do not grow with a thousand uncaptured tables; a_user_type_named_like_a_cast_target_leaves_a_batch_export_unchanged grades the batch statements.",
         codes: &[],
         body: Body::External(External {
-            file: "crates/rivet-source-pg/src/source/postgres/cdc.rs",
+            file: "crates/rivet-source-pg/src/source/postgres/cdc/live_types.rs",
             test: "live_a_session_open_does_not_read_the_types_of_uncaptured_tables",
         }),
     };
@@ -6473,6 +6473,21 @@ define_scenarios! {
             file: "tests/live/check_override_wire_cdc.rs",
             body: "a_partial_cdc_row_image_is_refused_by_check_doctor_and_run",
             stem: "a_partial_cdc_row_image_is_refused_by_check_doctor_and_run",
+        }),
+    };
+    ContractCheckRefusesWhatTheLoadPlanRefuses => {
+        matrix: OperatorContract,
+        id: "check_refuses_what_the_load_plan_refuses",
+        what: "`rivet check` before any run refuses the `load:` shapes `rivet load` refuses after one, with the same code and the same reason (exit 1), in a `mode: full` and a `mode: cdc` export loading into ClickHouse: a partition on a column whose type the warehouse does not partition by, a partition or `cluster_by` column the export does not deliver, a partition form the warehouse does not have; one planner (`admit_load_shape` over `build_plans_keyed`) asked by both. A shape the load takes passes `check` and loads",
+        codes: &[
+            codes::CONFIG_LOAD_PARTITION_UNSUPPORTED,
+            codes::LOAD_KEY_COLUMN_INVALID,
+        ],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_check_warehouse_target.rs",
+            body: "check_refuses_the_load_shapes_the_load_refuses",
+            stem: "check_refuses_the_load_shapes_the_load_refuses",
         }),
     };
     ContractCheckDoctorRunRefuseACaptureInstanceThatMissesAColumnByName => {
@@ -9867,7 +9882,7 @@ define_scenarios! {
     SabotageExhaustDestinationVolumeFull => {
         matrix: Sabotage,
         id: "exhaust_destination_volume_full",
-        what: "the volume under the local destination of a live run filled once the run has committed a part (`TinyVolume`: a 4 MB disk image of the cell's own): the run delivers or fails loudly, every run into the full volume fails loudly, and with the space back a run delivers the source and `validate` passes",
+        what: "the volume under the local destination of a live run filled once the run has committed a part (`TinyVolume`: a 4 MB volume of the cell's own): the run delivers or fails loudly, every run into the full volume fails loudly, and with the space back a run delivers the source and `validate` passes",
         codes: &[],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly", stem: "a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly" }),
     };
@@ -11109,7 +11124,7 @@ define_scenarios! {
         codes: &[],
         oracle: "fail_loud",
         body: Body::External(External {
-            file: "crates/rivet-source-pg/src/source/postgres/cdc.rs",
+            file: "crates/rivet-source-pg/src/source/postgres/cdc/decode.rs",
             test: "multidim_array_literal_is_refused_not_flattened_to_bogus_nulls",
         }),
     };

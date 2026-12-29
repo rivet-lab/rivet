@@ -1,6 +1,6 @@
 //! Which statements naming a captured table a `columns_from: grants` stream reads on through: those that rename, drop, retype or hide no column and change no stored value.
 
-use crate::mysql::cdc::{significant, table_name_at, word_is};
+use crate::mysql::cdc::ddl::{significant, table_name_at, word_is};
 use crate::mysql::statement::{SqlMode, Tok};
 
 /// The words that open an index or a constraint after `ADD`; the server reserves them all, so none is a bare column name.

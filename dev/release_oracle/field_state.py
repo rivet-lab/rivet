@@ -75,7 +75,7 @@ GCS = "http://127.0.0.1:4443"
 CONFIG_IN_CLOUD = "the config names BigQuery, so the stage `upgrade from a field state cloud` grades it"
 BUCKET = "rivet-field-state"
 ROWS, STEP = 2000, 150
-KILL_ROWS, PAGE = 60_000, 2000
+KILL_ROWS, PAGE = 60_000, 500
 SEED, STREAM_TABLES, BIG = 40, 4, 40_000
 #: The verdict of a line a cron wrapper reads from `run`, `load` and `compact`.
 VERDICT = re.compile(r"^\s*(?:(status:)\s*(\w+)|((?:CDC )?LOAD|COMPACT) (OK|SKIP|FAILED|REFUSED)\b|(\d+ of \d+) .*(failed)|(Error):(?: \[(RIVET_\w+)\])?)")

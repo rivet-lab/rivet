@@ -13,7 +13,8 @@ GREEN_ON_PREV names it with a reason. `open_defect_*` cells are known_red's.
 
 The cells run on the SQLite state only: the previous binary must neither migrate
 nor be refused by the gate's Postgres state. A cell that needs one self-skips
-there and is recorded SKIP with its reason.
+there; it then runs once more with that state and a `rivet` that only fails. Green there, it never starts the binary,
+so no release can turn it red: it is no fix cell and its commit needs another. Red there, it stays SKIP with its reason.
 
 A `fix` commit touching `src/` that credits no live cell (its test is a lib test, or the cell changed only
 through a helper) proves nothing on the previous release: it is NOT PROVEN and fails the stage unless NO_LIVE_CELL
@@ -42,6 +43,7 @@ is inert (its fix shipped), never red. An entry whose commit is after the tag bu
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -52,7 +54,7 @@ from typing import TypeVar
 from dev.pytools.workspace import is_product, product_src
 
 from . import stand_health
-from .core import ROOT, Ledger, SkipCause, run
+from .core import HOSTED, ROOT, Ledger, SkipCause, run
 
 __all__ = ["verify_fix_cells", "GREEN_ON_PREV", "FIX_SCOPE", "NO_LIVE_CELL"]
 
@@ -596,6 +598,12 @@ def select(cells: dict[str, str], allowed: dict[str, str], only: list[str] | Non
             sorted(n for n in set(only) if n not in cells and n not in allowed))
 
 
+def placed(cells: dict[str, str], part: str | None, table: list[tuple[str, str, str]]) -> dict[str, str]:
+    """The `cells` that the live-test `table` places in `part`; all of them when None, and one the table lacks is hosted."""
+    places = {name: place for _, name, place in table}
+    return {c: w for c, w in cells.items() if part is None or places.get(c, HOSTED) == part}
+
+
 def stale_scope(seen: list[tuple[str, str, str]], scope: dict[str, tuple[str, str]]) -> list[str]:
     """FIX_SCOPE entries whose commit is not in `seen`, or whose pattern keeps none of its cells or drops none."""
     rows = []
@@ -646,10 +654,28 @@ def alone_again(first: tuple[dict, dict, dict], leg: Callable[[str], tuple[dict,
             {n: w for n, w in skipped.items() if n not in owed} | s2, panics | p2)
 
 
-def verify_fix_cells(led: Ledger, only: list[str] | None = None) -> None:
-    """Run every fix cell since the baseline's tag through the baseline binary; one ledger row per cell."""
+def in_process(skipped: dict[str, str], leg: Callable[[str], tuple[dict, dict, dict]]) -> set[str]:
+    """The cells that skipped for want of a Postgres state and pass a second `leg`, whose `rivet` only fails: they never start the binary."""
+    owed = sorted(n for n, why in skipped.items() if "RIVET_TEST_STATE_URL" in why)
+    if not owed:
+        return set()
+    verdicts, skips, _ = leg(" | ".join(f"test(={n})" for n in owed))
+    return {n for n in owed if verdicts.get(n) in ("PASS", "LEAK") and n not in skips}
+
+
+def failing_rivet(at: Path) -> Path:
+    """A `rivet` in the directory `at` that exits 97 whatever it is asked."""
+    at.mkdir(parents=True, exist_ok=True)
+    stub = at / "rivet"
+    stub.write_text("#!/bin/sh\nexit 97\n")
+    stub.chmod(0o755)
+    return stub
+
+
+def verify_fix_cells(led: Ledger, only: list[str] | None = None, part: str | None = None) -> None:
+    """Run the fix cells since the baseline's tag that `part` holds (all when None) through the baseline binary, one ledger row per cell; the rows with no cell are the hosted part's."""
     from .regression import _require_prev_binary
-    from .live_modules import EXCLUSIVE_ENV
+    from .live_modules import EXCLUSIVE_ENV, live_test_table
     from .scenarios import nextest_live, work_dir
     led.phase("fix cells · each must fail on the previous release")
     prev = _require_prev_binary(led, "all", "-", SCEN, "-", "fix cells")
@@ -662,13 +688,18 @@ def verify_fix_cells(led: Ledger, only: list[str] | None = None) -> None:
         led.failed("all", "-", SCEN, "-", f"fix cells: the set could not be derived: {e}", getattr(e, "stderr", "") or "")
         return
     cells, allowed, unmatched = select(cells, green, only)
+    every, cells = cells, placed(cells, part, live_test_table())
+    rest = part in (None, HOSTED) and not only
+    allowed = {c: w for c, w in allowed.items() if c in cells or (part in (None, HOSTED) and c not in every)}
     if unmatched:
         led.failed("all", "-", SCEN, "-", f"fix cells: the selection names no fix cell since {tag}: {', '.join(unmatched)}")
     if not cells:
         n = len(git("log", "--no-merges", "--format=%h", f"{tag}..HEAD").split())
-        if not unmatched:
+        if every:
+            led.passed("all", "-", SCEN, "-", f"fix cells: none of the {len(every)} since {tag} needs the {part} part")
+        elif not unmatched:
             led.passed("all", "-", SCEN, "-", f"fix cells: no fix commit among the {n} since {tag} adds or edits a live cell")
-        verdicts, skipped, panics = {}, {}, {}
+        verdicts, skipped, panics, inside = {}, {}, {}, set()
     else:
         since = stand_health.BOOK.mark()
         env = {"RIVET_BIN": str(prev), "RIVET_BIN_OVERRIDE": str(prev),
@@ -682,11 +713,19 @@ def verify_fix_cells(led: Ledger, only: list[str] | None = None) -> None:
         verdicts, skipped, panics = alone_again(
             leg("fix_cells_prev.log", "test(/::(" + "|".join(sorted(cells)) + ")$/)", {}, None),
             lambda expr: leg("fix_cells_prev_alone.log", expr, EXCLUSIVE_ENV, 1))
+        state = os.environ.get("RIVET_GATE_STATE_URL") or os.environ.get("RIVET_TEST_STATE_URL")
+        stub = str(failing_rivet(work_dir() / "fix_cells_no_rivet"))
+        inside = in_process(skipped if state else {}, lambda expr: leg(
+            "fix_cells_in_process.log", expr, {"RIVET_BIN": stub, "RIVET_BIN_OVERRIDE": stub, "RIVET_TEST_STATE_URL": state}, None))
 
     def bare(d: dict[str, str]) -> dict[str, str]:
         """`d` keyed by the bare cell name."""
         return {bare_name(name): v for name, v in d.items()}
 
+    no_binary = {bare_name(n) for n in inside}
+    for cell in sorted(no_binary):
+        led.skipped("all", "-", SCEN, cell, f"fix cell · {cell} — NO FIX CELL: it passes with a rivet that only fails, so it never starts the binary "
+                    f"({cells.pop(cell)})", cause=SkipCause.DESIGN)
     record = {"PASS": led.passed, "FAIL": led.failed, "INFRA": led.ungraded}
     stand = stand_health.judge("", since) if cells else stand_health.ALIVE
     for status, cell, line in grade(cells, bare(verdicts), bare(skipped), allowed, tag, bare(panics), stand):
@@ -694,10 +733,11 @@ def verify_fix_cells(led: Ledger, only: list[str] | None = None) -> None:
             led.skipped("all", "-", SCEN, cell, f"fix cell · {cell} — {line}", cause=SkipCause.ENV)
         else:
             record[status]("all", "-", SCEN, "-", f"fix cell · {cell} — {line}")
-    for known in [] if only else stale_scope(seen, scope):
+    for known in [] if not rest else stale_scope(seen, scope):
         led.failed("all", "-", SCEN, "-", f"fix scope · {known} — STALE: its commit is not among the fixes since {tag}, "
                    "or its pattern no longer separates the cells it credits; remove it from FIX_SCOPE")
-    for status, sha, line in [] if only else grade_uncelled(uncelled(fixed, proving(live_cells(seen, scope), credited(fixed), set(bare(skipped)))), nolive, test_fns(), tag):
+    kept = [c for c in proving(live_cells(seen, scope), credited(fixed), set(bare(skipped))) if c[2] not in no_binary]
+    for status, sha, line in [] if not rest else grade_uncelled(uncelled(fixed, kept), nolive, test_fns(), tag):
         if status == "SKIP":
             led.skipped("all", "-", SCEN, sha, f"fix commit · {sha} — {line}", cause=SkipCause.DESIGN)
         else:
@@ -769,6 +809,10 @@ def _self_test() -> None:
     asked = {"m::a": "run with RIVET_TEST_EXCLUSIVE=1", "m::b": "no server"}
     ran = alone_again(({"m::a": "PASS", "m::b": "PASS", "m::c": "FAIL"}, asked, {"m::c": "p"}), lambda expr: ({"m::a": "FAIL"} if expr == "test(=m::a)" else {}, {}, {"m::a": "q"}))
     assert ran == ({"m::a": "FAIL", "m::b": "PASS", "m::c": "FAIL"}, {"m::b": "no server"}, {"m::a": "q", "m::c": "p"}), ran
+    owing = {"m::a": "RIVET_TEST_STATE_URL unset", "m::b": "RIVET_TEST_STATE_URL unset", "m::c": "RIVET_TEST_STATE_URL unset", "m::d": "no server"}
+    stubbed = {"test(=m::a) | test(=m::b) | test(=m::c)": ({"m::a": "PASS", "m::b": "FAIL", "m::c": "PASS"}, {"m::c": "no server"}, {})}
+    assert in_process(owing, stubbed.__getitem__) == {"m::a"}, "only a cell green beside a failing rivet runs in the test process"
+    assert in_process({"m::d": "no server"}, stubbed.__getitem__) == set(), "no cell owes the state, so no leg runs"
     for text in live_texts():
         read = sum(len(MARK.findall(doc)) for doc, _ in DOCUMENTED.findall(text))
         assert text.count("Fix cell of #") == read, f"{text.count('Fix cell of #')} markers are written and {read} are read"
@@ -793,6 +837,9 @@ def _self_test() -> None:
     kept, free, unmatched = select({"x": "w", "y": "w"}, {"z": "r"}, ["x", "typo", "z"])
     assert (kept, free, unmatched) == ({"x": "w"}, {"z": "r"}, ["typo"]), "a name that is no fix cell is reported"
     assert select({"x": "w"}, {"z": "r"}, None) == ({"x": "w"}, {"z": "r"}, []) and select({"x": "w"}, {}, ["a", "b"])[2] == ["a", "b"]
+    table = [("m", "a", HOSTED), ("m", "b", "devbox")]
+    split = [placed({"a": "w", "b": "w", "new": "w"}, p, table) for p in (HOSTED, "devbox", "replicas")]
+    assert split == [{"a": "w", "new": "w"}, {"b": "w"}, {}] and placed({"b": "w"}, None, table) == {"b": "w"}, "each cell runs in one part, one the table lacks in the hosted one"
     fns = test_fns()
     assert len(fns) > 1000, f"the fn pattern reads {len(fns)} functions: it stopped matching"
     assert all(len(k) == 8 and fn in fns for k, (fn, _) in NO_LIVE_CELL.items()), "a NO_LIVE_CELL entry names no test or a short sha"

@@ -59,7 +59,41 @@ pub(crate) fn numeric_wire_plain_at_display_scale(wire: &[u8]) -> Option<String>
         natural_scale.max(display_scale)
     };
 
-    Some(bd.with_scale(scale).to_plain_string().trim().to_string())
+    Some(bd.with_scale(scale).to_plain_string())
+}
+
+/// The value times 10^`scale` folded from the wire's base-10000 digits; `None` when it is not finite, not whole at that scale or past `i128`.
+pub(crate) fn numeric_wire_to_scaled_i128(wire: &[u8], scale: i8) -> Option<i128> {
+    let base = i128::from(PG_NBASE);
+    let mut fields = wire.as_chunks().0.iter().copied().map(u16::from_be_bytes);
+    let ndigits = fields.next()?;
+    let weight = fields.next()?.cast_signed();
+    let negative = match fields.next()? {
+        NUMERIC_POS => false,
+        NUMERIC_NEG => true,
+        _ => return None,
+    };
+    let _display_scale = fields.next()?;
+    let mut digits: i128 = 0;
+    for _ in 0..ndigits {
+        let digit = i128::from(fields.next()?);
+        if digit >= base {
+            return None;
+        }
+        digits = digits.checked_mul(base)?.checked_add(digit)?;
+    }
+    if digits == 0 {
+        return Some(0);
+    }
+    let last_digit = i32::from(weight) + 1 - i32::from(ndigits);
+    let exponent = last_digit * 4 + i32::from(scale);
+    let power = 10i128.checked_pow(exponent.unsigned_abs())?;
+    let scaled = if exponent >= 0 {
+        digits.checked_mul(power)?
+    } else {
+        (digits % power == 0).then(|| digits / power)?
+    };
+    Some(if negative { -scaled } else { scaled })
 }
 
 pub(crate) fn wire_to_big_decimal(wire: &[u8]) -> Option<BigDecimal> {
@@ -310,7 +344,7 @@ mod tests {
 
 #[cfg(test)]
 mod renderer_twins {
-    use crate::source::pg_numeric_wire::numeric_wire_plain_at_display_scale;
+    use super::*;
     use crate::types::decimal_plain;
 
     /// The PG `numeric` wire payload for `unscaled * 10^-scale` with display scale `scale`.
@@ -381,5 +415,43 @@ mod renderer_twins {
                 "({u}, {s})"
             );
         }
+    }
+
+    #[test]
+    fn a_value_folded_from_the_wire_is_the_one_its_text_gives() {
+        for s in 0..=24u16 {
+            for u in [0, 1, -1, 150, -1_000, 123_456_789, i128::from(i64::MAX)] {
+                for scale in [0, 2, 4, 9, 24, 30] {
+                    let wire = wire(u, s);
+                    let text = numeric_wire_plain_at_display_scale(&wire).unwrap();
+                    assert_eq!(
+                        numeric_wire_to_scaled_i128(&wire, scale),
+                        crate::types::decimal::decimal_str_to_scaled_i128(&text, scale),
+                        "({u}, {s}) at {scale}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_wire_value_that_no_i128_holds_exactly_is_not_folded() {
+        let max = i128::MAX;
+        assert_eq!(numeric_wire_to_scaled_i128(&wire(max, 0), 0), Some(max));
+        assert_eq!(numeric_wire_to_scaled_i128(&wire(-max, 0), 0), Some(-max));
+        assert_eq!(numeric_wire_to_scaled_i128(&wire(max, 0), 1), None);
+        assert_eq!(numeric_wire_to_scaled_i128(&wire(1, 0), 39), None);
+        assert_eq!(numeric_wire_to_scaled_i128(&wire(125, 2), 1), None);
+        assert_eq!(numeric_wire_to_scaled_i128(&wire(1_250, 0), -1), Some(125));
+        assert_eq!(numeric_wire_to_scaled_i128(&wire(1_255, 0), -1), None);
+        for not_finite in [NUMERIC_NAN, NUMERIC_PINF, NUMERIC_NINF] {
+            let [hi, lo] = not_finite.to_be_bytes();
+            let wire = [0, 0, 0, 0, hi, lo, 0, 0];
+            assert_eq!(numeric_wire_to_scaled_i128(&wire, 2), None);
+        }
+        let past_the_base = [0, 1, 0, 0, 0, 0, 0, 0, 0x27, 0x10];
+        assert_eq!(numeric_wire_to_scaled_i128(&past_the_base, 0), None);
+        let cut = wire(123_456_789, 0);
+        assert_eq!(numeric_wire_to_scaled_i128(&cut[..cut.len() - 2], 0), None);
     }
 }
