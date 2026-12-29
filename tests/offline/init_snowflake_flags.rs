@@ -1,7 +1,7 @@
 //! `rivet init --snowflake-*` refusals through the real binary. Every one fires
 //! before init connects, so these need no stand (`.invalid` never resolves, RFC 6761).
 //! The accepted path — the generated `load:` block parsing into a Snowflake target —
-//! is pinned by `init::yaml_scaffold::load_block_tests` on the scaffold itself.
+//! is pinned by `init::yaml_scaffold::load_block::tests` on the scaffold itself.
 
 const SRC: [&str; 4] = [
     "--source",
