@@ -1020,7 +1020,6 @@ impl Source for MongoSource {
         let db = self.session.client().database(self.session.db());
         self.confirm_before_read(coll_name)?;
         let vetted = request.page_limit.and(self.vetted.get(coll_name).cloned());
-        let is_vetted = vetted.is_some();
         let (mappings, span) =
             self.flat_mappings(Some(coll_name), request.column_overrides, vetted)?;
         request.tell(
@@ -1054,7 +1053,7 @@ impl Source for MongoSource {
             };
 
         match page_limit {
-            _ if id_range.is_some() || is_vetted => {}
+            _ if id_range.is_some() => {}
             Some(_) => self.vet_pages(coll_name, span)?,
             None => self.warn_if_heterogeneous_id(coll_name, span),
         }
@@ -1835,6 +1834,33 @@ mod collection_identity_tests {
         crate::error::error_code(&outcome.expect_err("the read is refused"))
     }
 
+    /// A server whose first find answers an integer id and every later one a text id.
+    fn mixed() -> FakeMongo {
+        let mixed = FakeMongo::serving(&FIRST, documents(1));
+        mixed.shelf.lock().unwrap().on_find = Some(Box::new(|shelf, _| {
+            shelf.docs = vec![if shelf.finds == 1 {
+                doc! { "_id": 1 }
+            } else {
+                doc! { "_id": "one" }
+            }];
+        }));
+        mixed
+    }
+
+    /// Pages over ids of two types are refused; a worker's own range was vetted when the ranges were made.
+    #[test]
+    fn pages_over_mixed_ids_are_refused_except_in_a_range_of_a_worker() {
+        assert_eq!(
+            code(read(&mut source(&mixed()), Some(3)).0),
+            Some("RIVET_SOURCE_ID_TYPES_MIXED")
+        );
+        let fake = mixed();
+        let mut worker = source(&fake).with_id_range(Bson::MinKey, Bson::MaxKey);
+        let (outcome, rows) = read(&mut worker, Some(3));
+        outcome.unwrap();
+        assert_eq!(rows, 1);
+    }
+
     #[test]
     fn a_collection_whose_first_and_last_id_differ_in_type_is_warned_and_a_uniform_one_is_not() {
         crate::test_stub::warn_log::install_warn_capture();
@@ -1844,15 +1870,7 @@ mod collection_identity_tests {
             ))
             .is_empty()
         };
-        let mixed = FakeMongo::serving(&FIRST, documents(1));
-        mixed.shelf.lock().unwrap().on_find = Some(Box::new(|shelf, _| {
-            shelf.docs = vec![if shelf.finds == 1 {
-                doc! { "_id": 1 }
-            } else {
-                doc! { "_id": "one" }
-            }];
-        }));
-        source(&mixed).warn_if_heterogeneous_id("mixed_ids", None);
+        source(&mixed()).warn_if_heterogeneous_id("mixed_ids", None);
         assert!(warned("mixed_ids"));
         source(&FakeMongo::serving(&FIRST, documents(3)))
             .warn_if_heterogeneous_id("uniform_ids", None);
