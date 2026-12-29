@@ -518,7 +518,7 @@ fn a_split_export_of_an_unchanged_table_reads_no_drift(kind: SourceType) {
             for (name, ms) in [(rig.export_name(), 60_000), (small.as_str(), 1_000)] {
                 let sql =
                     format!("UPDATE export_metrics SET duration_ms = {ms} WHERE export_name = $1");
-                assert!(db.execute(&sql, &[&name]) > 0, "fixture: no run of {name}");
+                assert!(db.execute(&sql, &[name]) > 0, "fixture: no run of {name}");
             }
             let out = pool(&["--split"]);
             let said = String::from_utf8_lossy(&out.stderr);
