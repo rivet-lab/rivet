@@ -1,10 +1,5 @@
 //! The public surface of rivet-load: every item named outside the crate, by module path.
 
-pub mod key_admission {
-    pub use crate::key_admission::{
-        ColumnLanding, admit_load_keys, admits_keys, landings_of_mappings,
-    };
-}
 pub mod load {
     pub use crate::load::{
         Append, Ask, CdcLoadReport, ChangelogDrift, ChangelogTarget, CompactReport, GcsStore,

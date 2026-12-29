@@ -150,19 +150,6 @@ pub(crate) fn load_units(
     )
 }
 
-/// Refuses an incremental export whose load orders or keys by a column that lands inexactly, from what the source resolves now.
-pub(crate) fn refuse_inexact_load_keys(
-    config: &Config,
-    export: &ExportConfig,
-    units: &[CapturedUnit],
-) -> Result<()> {
-    if admits_load_keys(config, export) {
-        refuse_captured_units(config, export, units)
-    } else {
-        Ok(())
-    }
-}
-
 /// The load planner's verdict on a config over the column reports of its exports, passed in from above.
 pub(crate) type AdmitLoad = fn(
     &Config,
@@ -187,6 +174,9 @@ pub(crate) fn refuse_unloadable_shape(
     let mut keys = crate::plan::load_settings::RecordedKeys::new();
     let mut reports = Vec::new();
     for (export, units) in captured {
+        if seeded!("load-key-check-skips-cdc", is_stream(export), false) {
+            continue;
+        }
         for unit in units {
             if let Some(pk) = unit.primary_key {
                 keys.insert((export.name.clone(), unit.table.clone()), pk);
@@ -202,51 +192,6 @@ pub(crate) fn refuse_unloadable_shape(
         }
     }
     admit_load(config, load, reports, &keys)
-}
-
-/// Whether the export loads in a mode whose keys are admitted by their landing, the same predicate `rivet load` refuses by.
-fn admits_load_keys(config: &Config, export: &ExportConfig) -> bool {
-    let mode = crate::plan::load_settings::load_mode_of(config, export);
-    config.load.is_some()
-        && crate::preflight::key_admission::admits_keys(mode)
-        && !seeded!(
-            "load-key-check-skips-cdc",
-            mode == crate::plan::load_settings::LoadMode::Cdc,
-            false
-        )
-}
-
-/// Refuses the captured units whose cursor or primary key lands inexactly.
-fn refuse_captured_units(
-    config: &Config,
-    export: &ExportConfig,
-    units: &[CapturedUnit],
-) -> Result<()> {
-    let mode = crate::plan::load_settings::load_mode_of(config, export);
-    for unit in units {
-        let Some(load) = crate::config::load::effective_load(config, export, unit.table.as_deref())
-        else {
-            continue;
-        };
-        let pk: Vec<String> = match &load.pk {
-            crate::config::load::KeyColumns::Columns(cols) => cols.clone(),
-            crate::config::load::KeyColumns::Auto => unit.primary_key.clone().unwrap_or_default(),
-            crate::config::load::KeyColumns::None => Vec::new(),
-        };
-        let landings: Vec<crate::preflight::key_admission::ColumnLanding> =
-            crate::preflight::key_admission::landings_of_mappings(
-                &unit.mappings,
-                &unit.finer_than_microsecond,
-            );
-        crate::preflight::key_admission::admit_load_keys(
-            &export.name,
-            mode,
-            crate::plan::build::continued_key(config, export).or(export.cursor_column.as_deref()),
-            &pk,
-            &landings,
-        )?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -900,7 +845,7 @@ exports:
             "type: oracle\n  url: \"oracle://u:p@127.0.0.1:1/x\""
         };
         cfg_from(&format!(
-            "source:\n  {source}\n{load}exports:\n  - name: e\n    table: T\n    mode: {mode}\n{cursor}    format: parquet\n    destination:\n      type: local\n      path: /tmp/x\n"
+            "source:\n  {source}\n{load}exports:\n  - name: e\n    table: T\n    mode: {mode}\n{cursor}    format: parquet\n    destination:\n      type: s3\n      bucket: b\n      prefix: p/\n      region: us-east-1\n"
         ))
     }
 
@@ -926,36 +871,46 @@ exports:
 
     const INEXACT: &str = "RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT";
 
-    /// Key admission at check reads an incremental or cdc export that has a load block.
+    /// The code `check` refuses the one unit of `config` with.
+    fn refused_code(config: &Config, unit: CapturedUnit) -> Option<&'static str> {
+        type_report::refuse_unloadable_shape(
+            config,
+            vec![(&config.exports[0], vec![unit])],
+            crate::targets::admit_load_shape,
+        )
+        .err()
+        .map(|e| crate::error::error_code(&e).unwrap_or("uncoded"))
+    }
+
+    /// A key finer than a microsecond is refused for an incremental or cdc export that has a load block, and for no other.
     #[test]
     fn key_admission_reads_only_an_incremental_or_cdc_export_with_a_load() {
+        let micros = crate::types::RivetType::Timestamp {
+            unit: crate::types::TimeUnit::Microsecond,
+            timezone: None,
+        };
         for (mode, load, want) in [
-            ("incremental", true, true),
-            ("incremental", false, false),
-            ("cdc", true, true),
-            ("cdc", false, false),
-            ("full", true, false),
-            ("full", false, false),
+            ("incremental", true, Some(INEXACT)),
+            ("incremental", false, None),
+            ("cdc", true, Some(INEXACT)),
+            ("cdc", false, None),
+            ("full", true, None),
+            ("full", false, None),
         ] {
             let c = keyed_cfg(mode, load, "");
-            assert_eq!(
-                admits_load_keys(&c, &c.exports[0]),
-                want,
-                "{mode} load={load}"
-            );
+            let key = unit("datetime2", micros.clone(), Some(&["TS"]), &["TS"]);
+            assert_eq!(refused_code(&c, key), want, "{mode} load={load}");
         }
     }
 
     /// A captured unit whose cursor lands as text is refused by code; a numeric landing is not.
     #[test]
     fn a_captured_cursor_that_lands_as_text_is_refused_and_a_number_is_not() {
-        let c = keyed_cfg("incremental", true, "");
+        let c = keyed_cfg("incremental", true, ", pk: [TS]");
         let text = unit("NUMBER", crate::types::RivetType::String, None, &[]);
-        let err = refuse_captured_units(&c, &c.exports[0], &[text]).unwrap_err();
-        assert_eq!(crate::error::error_code(&err), Some(INEXACT), "{err:#}");
+        assert_eq!(refused_code(&c, text), Some(INEXACT));
         let number = unit("NUMBER", crate::types::RivetType::Int64, None, &[]);
-        refuse_captured_units(&c, &c.exports[0], &[number]).unwrap();
-        refuse_captured_units(&c, &c.exports[0], &[]).unwrap();
+        assert_eq!(refused_code(&c, number), None);
     }
 
     /// A key declared finer than a microsecond is refused whether `pk:` names it, leaves it to the recorded key, or the unit has none.
@@ -968,9 +923,7 @@ exports:
         let finer = |pk: Option<&[&str]>| unit("datetime2", micros.clone(), pk, &["TS"]);
         let refused = |load_pk: &str, u: CapturedUnit| {
             let c = keyed_cfg("incremental", true, load_pk);
-            refuse_captured_units(&c, &c.exports[0], &[u])
-                .err()
-                .and_then(|e| crate::error::error_code(&e))
+            refused_code(&c, u)
         };
         assert_eq!(refused(", pk: [TS]", finer(None)), Some(INEXACT));
         assert_eq!(refused("", finer(Some(&["TS"]))), Some(INEXACT));

@@ -3,7 +3,6 @@ use crate::plan::analysis;
 use anyhow::OrCode as _;
 pub(crate) mod cdc_health;
 mod doctor;
-pub use rivet_load::facade::key_admission;
 pub mod type_report;
 pub use rivet_load::facade::type_report::load_type_reports;
 
@@ -181,7 +180,7 @@ fn admitted_by_plan(export: &ExportConfig, strategies: &PlannedStrategies) -> bo
         )
 }
 
-/// The refusals the run meets from the source for each declared export: a `columns:` override the converter refuses, a load key that lands inexactly, a load shape the warehouse does not take.
+/// The refusals the run meets from the source for each declared export: a `columns:` override the converter refuses, a load shape or key the warehouse does not take.
 fn refuse_source_decided_exports(
     config: &Config,
     exports: &[&ExportConfig],
@@ -204,7 +203,6 @@ fn refuse_source_decided_exports(
             )?;
         }
         let units = type_report::load_units(config, export, &column_overrides, config_dir, params)?;
-        type_report::refuse_inexact_load_keys(config, export, &units)?;
         captured.push((*export, units));
     }
     type_report::refuse_unloadable_shape(config, captured, admit_load)
