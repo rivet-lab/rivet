@@ -3,8 +3,10 @@
 use std::cell::RefCell;
 
 use crate::error::Result;
-use crate::pipeline::job::warn_then_check_settle;
-use crate::pipeline::job::{open_probe_failure, plan_open_columns, strategy_key_column};
+use crate::pipeline::job::open_columns_check::{
+    open_probe_failure, plan_open_columns, strategy_key_column,
+};
+use crate::pipeline::job::settle::warn_then_check_settle;
 use crate::pipeline::unit_driver::runner_of;
 use crate::pipeline::{BatchRunner, RunSummary, schema_drift};
 use crate::plan::ResolvedRunPlan;

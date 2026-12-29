@@ -31,7 +31,8 @@ pub mod pipeline {
         };
     }
     pub mod job {
-        pub use crate::pipeline::job::{harm_snapshot, run_export_job_inner};
+        pub use crate::pipeline::job::harm::harm_snapshot;
+        pub use crate::pipeline::job::run_export_job_inner;
     }
     pub mod repair_cmd {
         pub use crate::pipeline::repair_cmd::execute_repair;

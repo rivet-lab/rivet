@@ -17,7 +17,7 @@ fn delivered_ids(engine: SqlEngine, out: &Path) -> Vec<i64> {
         let cast = cast.as_any().downcast_ref::<Int64Array>().unwrap();
         ids.extend((0..cast.len()).map(|i| cast.value(i)));
     }
-    ids.sort();
+    ids.sort_unstable();
     ids
 }
 

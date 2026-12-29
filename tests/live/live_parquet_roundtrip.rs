@@ -339,8 +339,8 @@ fn an_int2_and_int4_column_widened_by_an_int8_override_round_trip_exactly() {
             .map(|r| r.get(0))
             .collect();
         let mut got = duckdb_dir_parquet_i64(&out, col);
-        want.sort();
-        got.sort();
+        want.sort_unstable();
+        got.sort_unstable();
         assert_eq!(got, want, "column {col} must round-trip the source values");
     }
 }

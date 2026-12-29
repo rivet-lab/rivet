@@ -211,7 +211,7 @@ fn needle_offsets(code: &str) -> Vec<usize> {
             at.extend(std::iter::repeat_n(open, items.len()));
         }
     }
-    at.sort();
+    at.sort_unstable();
     at
 }
 

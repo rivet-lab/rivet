@@ -460,7 +460,7 @@ mod tests {
     #[test]
     fn synthetic_failed_summary_carries_error_and_status() {
         let err = test_anyhow!("could not connect to source: timeout");
-        let s = job::synthetic_failed_summary("orders", &err);
+        let s = job::status::synthetic_failed_summary("orders", &err);
         assert_eq!(s.export_name, "orders");
         assert_eq!(s.status, "failed");
         assert_eq!(

@@ -105,10 +105,10 @@ pub(crate) fn build_loader(
                 private_key_path,
                 role.as_deref(),
             );
-            l.warehouse = warehouse.clone();
-            l.database = database.clone();
-            l.schema = schema.clone();
-            l.storage_integration = storage_integration.clone();
+            l.warehouse.clone_from(warehouse);
+            l.database.clone_from(database);
+            l.schema.clone_from(schema);
+            l.storage_integration.clone_from(storage_integration);
             l.cluster_by = plan.clustering.columns().to_vec();
             l.partition_expr = plan.partition.as_ref().map(|p| p.expr.clone());
             l.run_id = Some(run_id.to_string());
