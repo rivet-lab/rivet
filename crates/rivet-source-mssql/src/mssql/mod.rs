@@ -329,12 +329,12 @@ impl MssqlSource {
 
     /// The connection the run keeps to `source`, or a new one.
     pub(crate) fn lent(source: SourceLink<'_>) -> Result<Self> {
-        let kept: Option<Box<dyn std::any::Any>> = seeded!(
+        let kept = seeded!(
             "cdc-question-on-a-connection-of-its-own",
             None,
             source.kept.take()
         )
-        .map(|src| src as _);
+        .map(|src: Box<dyn Source>| -> Box<dyn std::any::Any> { src });
         match kept.and_then(|src| src.downcast::<Self>().ok()) {
             Some(src) => Ok(*src),
             None => Self::connect_with_tls(source.url, source.tls),
