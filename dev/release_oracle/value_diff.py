@@ -618,6 +618,21 @@ def mongo_mixed_id_source(ora, url: str, database: str, collection: str) -> str 
     return '(SELECT CAST("_id" AS JSON) AS "_id" FROM mongo_mixed_ids)'
 
 
+def mongo_plain_id_source(ora, url: str, database: str, collection: str) -> str:
+    """Every `_id` of a collection of one BSON type, read by pymongo in the DuckDB type the scanner gives it: BIGINT for an integer, text for a string or an ObjectId."""
+    import pyarrow as pa
+    import pymongo
+    from bson import ObjectId
+
+    with pymongo.MongoClient(url, serverSelectionTimeoutMS=5000) as client:
+        ids = [d["_id"] for d in client[database][collection].find({}, {"_id": 1})]
+    if not all(isinstance(v, (int, str, ObjectId)) and not isinstance(v, bool) for v in ids):
+        raise ValueError(f"mongo `{collection}`: an `_id` of type {sorted({type(v).__name__ for v in ids})} has no plain column form")
+    number = bool(ids) and all(isinstance(v, int) for v in ids)
+    ora.db.register("mongo_plain_ids", pa.table({"_id": pa.array(ids if number else [str(v) for v in ids], pa.int64() if number else pa.string())}))
+    return '(SELECT "_id" FROM mongo_plain_ids)'
+
+
 def mongo_document_columns(ora, source: str, dest: str) -> str:
     """`dest` (rivet's `_id` + extended-JSON `document`) unpacked into the source's columns and types, so `tuple_mismatches` can compare them; a `JSON` source `_id` (`mongo_mixed_id_source`) is compared as the document's `_id` in the same form."""
     import pyarrow as pa
