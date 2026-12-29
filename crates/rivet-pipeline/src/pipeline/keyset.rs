@@ -2602,7 +2602,7 @@ mod tests {
     fn an_unreadable_key_error_is_classified_and_names_the_last_readable_key() {
         let msg = seek(Some("7"), None).unwrap_err().to_string();
         assert_eq!(
-            crate::pipeline::job::classify_error_message(&msg),
+            crate::pipeline::job::error_class::classify_error_message(&msg),
             Some("keyset_unreadable_key"),
             "{msg}"
         );

@@ -9,7 +9,7 @@ use crate::pipeline::RunSummary;
 use crate::pipeline::chunked;
 use crate::pipeline::chunked::{run_chunked_sequential, run_chunked_sequential_checkpoint};
 use crate::pipeline::finalize;
-use crate::pipeline::job::MetaConn;
+use crate::pipeline::job::meta_conn::MetaConn;
 use crate::pipeline::keyset;
 use crate::pipeline::open_columns::TypesFrom;
 use crate::pipeline::retry;
