@@ -639,6 +639,68 @@ impl ChunkTasks<'_> {
     }
 }
 
+/// One table's SHAPE at the moment a strategy was chosen for it.
+#[derive(Debug, Clone)]
+pub struct StrategySnapshot {
+    pub export_name: String,
+    pub source_schema: Option<String>,
+    pub source_table: String,
+    pub row_estimate: Option<i64>,
+    /// Physical size from the catalog — `DATA_LENGTH` on MySQL, `pg_total_ relation_size` on PostgreSQL.
+    pub total_bytes: Option<i64>,
+    pub avg_row_bytes: Option<i64>,
+    pub chosen_mode: String,
+    /// `keyset` / `range` / `full` / `incremental`.
+    pub strategy_kind: Option<String>,
+    pub key_column: Option<String>,
+    pub chunk_size: Option<i64>,
+    /// The catalog's ORIGINAL row claim when a probe replaced it (None = the snapshot's row_estimate IS the catalog figure).
+    pub catalog_rows: Option<i64>,
+    /// Rows per key-unit from the stratified sample (None = not probed).
+    pub density: Option<f64>,
+    /// probed / counted / catalog-exact / catalog-triaged / unverified.
+    pub estimate_method: Option<String>,
+    pub probe_k: Option<i64>,
+    pub probe_w: Option<i64>,
+}
+
+impl ChunkRuns<'_> {
+    /// Append a strategy snapshot.
+    pub fn record_strategy_snapshot(&self, s: &StrategySnapshot) -> Result<()> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let ver = env!("CARGO_PKG_VERSION");
+        self.store.db.execute(
+            "INSERT INTO strategy_snapshot (
+                 export_name, source_schema, source_table, row_estimate, total_bytes,
+                 avg_row_bytes, chosen_mode, strategy_kind, key_column, chunk_size,
+                 rivet_version, captured_at,
+                 catalog_rows, density, estimate_method, probe_k, probe_w
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+                 ?13, ?14, ?15, ?16, ?17)",
+            &[
+                s.export_name.as_str().into(),
+                s.source_schema.as_deref().into(),
+                s.source_table.as_str().into(),
+                s.row_estimate.into(),
+                s.total_bytes.into(),
+                s.avg_row_bytes.into(),
+                s.chosen_mode.as_str().into(),
+                s.strategy_kind.as_deref().into(),
+                s.key_column.as_deref().into(),
+                s.chunk_size.into(),
+                ver.into(),
+                now.into(),
+                s.catalog_rows.into(),
+                s.density.into(),
+                s.estimate_method.as_deref().into(),
+                s.probe_k.into(),
+                s.probe_w.into(),
+            ],
+        )?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::state::write_turn;
@@ -1467,67 +1529,5 @@ mod tests {
                 .unwrap(),
             vec!["alpha".to_string(), "beta".to_string()]
         );
-    }
-}
-
-/// One table's SHAPE at the moment a strategy was chosen for it.
-#[derive(Debug, Clone)]
-pub struct StrategySnapshot {
-    pub export_name: String,
-    pub source_schema: Option<String>,
-    pub source_table: String,
-    pub row_estimate: Option<i64>,
-    /// Physical size from the catalog — `DATA_LENGTH` on MySQL, `pg_total_ relation_size` on PostgreSQL.
-    pub total_bytes: Option<i64>,
-    pub avg_row_bytes: Option<i64>,
-    pub chosen_mode: String,
-    /// `keyset` / `range` / `full` / `incremental`.
-    pub strategy_kind: Option<String>,
-    pub key_column: Option<String>,
-    pub chunk_size: Option<i64>,
-    /// The catalog's ORIGINAL row claim when a probe replaced it (None = the snapshot's row_estimate IS the catalog figure).
-    pub catalog_rows: Option<i64>,
-    /// Rows per key-unit from the stratified sample (None = not probed).
-    pub density: Option<f64>,
-    /// probed / counted / catalog-exact / catalog-triaged / unverified.
-    pub estimate_method: Option<String>,
-    pub probe_k: Option<i64>,
-    pub probe_w: Option<i64>,
-}
-
-impl ChunkRuns<'_> {
-    /// Append a strategy snapshot.
-    pub fn record_strategy_snapshot(&self, s: &StrategySnapshot) -> Result<()> {
-        let now = chrono::Utc::now().to_rfc3339();
-        let ver = env!("CARGO_PKG_VERSION");
-        self.store.db.execute(
-            "INSERT INTO strategy_snapshot (
-                 export_name, source_schema, source_table, row_estimate, total_bytes,
-                 avg_row_bytes, chosen_mode, strategy_kind, key_column, chunk_size,
-                 rivet_version, captured_at,
-                 catalog_rows, density, estimate_method, probe_k, probe_w
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-                 ?13, ?14, ?15, ?16, ?17)",
-            &[
-                s.export_name.as_str().into(),
-                s.source_schema.as_deref().into(),
-                s.source_table.as_str().into(),
-                s.row_estimate.into(),
-                s.total_bytes.into(),
-                s.avg_row_bytes.into(),
-                s.chosen_mode.as_str().into(),
-                s.strategy_kind.as_deref().into(),
-                s.key_column.as_deref().into(),
-                s.chunk_size.into(),
-                ver.into(),
-                now.into(),
-                s.catalog_rows.into(),
-                s.density.into(),
-                s.estimate_method.as_deref().into(),
-                s.probe_k.into(),
-                s.probe_w.into(),
-            ],
-        )?;
-        Ok(())
     }
 }

@@ -110,10 +110,8 @@ fn cfg_is_test(m: &Meta) -> bool {
             };
             if l.path.is_ident("all") {
                 kids.iter().any(cfg_is_test)
-            } else if l.path.is_ident("any") {
-                !kids.is_empty() && kids.iter().all(cfg_is_test)
             } else {
-                false
+                l.path.is_ident("any") && !kids.is_empty() && kids.iter().all(cfg_is_test)
             }
         }
         Meta::NameValue(nv) => {
