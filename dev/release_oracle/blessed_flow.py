@@ -1556,7 +1556,7 @@ FLAG_EXCUSED = {
     "--clickhouse-user": "the ClickHouse `load:` scaffold's user — see --clickhouse-url.",
     "--snowflake-account": "scaffolds a Snowflake `load:` section, which the blessed chain never "
                            "loads and the local stand cannot (Snowflake is cloud-only). The "
-                           "scaffold is pinned offline: yaml_scaffold::load_block_tests::"
+                           "scaffold is pinned offline: yaml_scaffold::load_block::tests::"
                            "a_snowflake_load_block_carries_its_key_pair_login_and_parses_into_the_"
                            "target parses the generated file into the Snowflake target, and "
                            "args::tests::init_clap_ties_the_snowflake_flags_together_and_to_a_"
