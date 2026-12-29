@@ -842,10 +842,11 @@ jobs:
       - name: One log of the whole matrix
         if: ${{ !cancelled() }}
         run: |
+          shopt -s globstar
           mkdir -p target
-          cat e2e-logs/*/rivet-skips.log > target/rivet-skips.log
-          cat e2e-logs/*/rivet-oracle.log > target/rivet-oracle.log
-          wc -l e2e-logs/*/*.log target/rivet-skips.log target/rivet-oracle.log
+          cat e2e-logs/**/rivet-skips.log > target/rivet-skips.log
+          cat e2e-logs/**/rivet-oracle.log > target/rivet-oracle.log
+          wc -l e2e-logs/**/*.log target/rivet-skips.log target/rivet-oracle.log
 
       - name: Self-skip census
         if: ${{ !cancelled() }}
