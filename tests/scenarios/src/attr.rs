@@ -6475,6 +6475,21 @@ define_scenarios! {
             stem: "a_partial_cdc_row_image_is_refused_by_check_doctor_and_run",
         }),
     };
+    ContractCheckRefusesWhatTheLoadPlanRefuses => {
+        matrix: OperatorContract,
+        id: "check_refuses_what_the_load_plan_refuses",
+        what: "`rivet check` before any run refuses the `load:` shapes `rivet load` refuses after one, with the same code and the same reason (exit 1), in a `mode: full` and a `mode: cdc` export loading into ClickHouse: a partition on a column whose type the warehouse does not partition by, a partition or `cluster_by` column the export does not deliver, a partition form the warehouse does not have; one planner (`admit_load_shape` over `build_plans_keyed`) asked by both. A shape the load takes passes `check` and loads",
+        codes: &[
+            codes::CONFIG_LOAD_PARTITION_UNSUPPORTED,
+            codes::LOAD_KEY_COLUMN_INVALID,
+        ],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_check_warehouse_target.rs",
+            body: "check_refuses_the_load_shapes_the_load_refuses",
+            stem: "check_refuses_the_load_shapes_the_load_refuses",
+        }),
+    };
     ContractCheckDoctorRunRefuseACaptureInstanceThatMissesAColumnByName => {
         matrix: OperatorContract,
         id: "check_doctor_run_refuse_a_capture_instance_that_misses_a_column_by_name",

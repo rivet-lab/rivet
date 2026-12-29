@@ -404,6 +404,7 @@ fn dispatch_check(
         json,
         tgt,
         &planned_strategies(&plans),
+        crate::targets::admit_load_shape,
     );
     let type_clean = match checked {
         Ok(clean) => clean,

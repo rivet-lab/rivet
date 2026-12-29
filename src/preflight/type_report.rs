@@ -129,30 +129,79 @@ fn refuse_unstreamable_unit(
     }
 }
 
-/// Refuses an incremental export whose load orders or keys by a column that lands inexactly, from what the source resolves now.
-pub(crate) fn refuse_inexact_load_keys(
+/// What a run would record now for the load of `export`, read from the source; nothing without a `load:` block.
+pub(crate) fn load_units(
     config: &Config,
     export: &ExportConfig,
     column_overrides: &ColumnOverrides,
     config_dir: &std::path::Path,
     params: Option<&std::collections::BTreeMap<String, String>>,
+) -> Result<Vec<CapturedUnit>> {
+    if config.load.is_none() {
+        return Ok(Vec::new());
+    }
+    capture_load_units(
+        crate::engines::of,
+        config,
+        export,
+        column_overrides,
+        config_dir,
+        params,
+    )
+}
+
+/// Refuses an incremental export whose load orders or keys by a column that lands inexactly, from what the source resolves now.
+pub(crate) fn refuse_inexact_load_keys(
+    config: &Config,
+    export: &ExportConfig,
+    units: &[CapturedUnit],
 ) -> Result<()> {
     if admits_load_keys(config, export) {
-        refuse_captured_units(
-            config,
-            export,
-            &capture_load_units(
-                crate::engines::of,
-                config,
-                export,
-                column_overrides,
-                config_dir,
-                params,
-            )?,
-        )
+        refuse_captured_units(config, export, units)
     } else {
         Ok(())
     }
+}
+
+/// The load planner's verdict on a config over the column reports of its exports, passed in from above.
+pub(crate) type AdmitLoad = fn(
+    &Config,
+    &crate::config::load::LoadSection,
+    Vec<ExportTypeReport>,
+    &crate::plan::load_settings::RecordedKeys,
+) -> Result<()>;
+
+/// Refuses what `rivet load` would refuse once a run recorded `captured`: a partition, cluster or key column the warehouse does not take.
+pub(crate) fn refuse_unloadable_shape(
+    config: &Config,
+    captured: Vec<(&ExportConfig, Vec<CapturedUnit>)>,
+    admit_load: AdmitLoad,
+) -> Result<()> {
+    let Some(load) = &config.load else {
+        return Ok(());
+    };
+    if seeded!("check-leaves-the-load-shape-unasked", true, false) {
+        return Ok(());
+    }
+    let target = ExportTarget::parse(load.target.name());
+    let mut keys = crate::plan::load_settings::RecordedKeys::new();
+    let mut reports = Vec::new();
+    for (export, units) in captured {
+        for unit in units {
+            if let Some(pk) = unit.primary_key {
+                keys.insert((export.name.clone(), unit.table.clone()), pk);
+            }
+            reports.push(report_from_mappings(
+                export,
+                unit.table,
+                unit.mappings,
+                &TypePolicy::warn_only(),
+                target,
+                &unit.finer_than_microsecond,
+            ));
+        }
+    }
+    admit_load(config, load, reports, &keys)
 }
 
 /// Whether the export loads in a mode whose keys are admitted by their landing, the same predicate `rivet load` refuses by.
@@ -206,6 +255,46 @@ mod tests {
     use crate::plan::type_probe::report_units;
     use crate::preflight::type_report;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+
+    /// The per-table partition of one table of a stream is held to that table's own columns, in every warehouse, by the code and the words of the load.
+    #[test]
+    fn check_refuses_the_shape_one_table_of_a_stream_cannot_load_with() {
+        use crate::types::{RivetType, SourceColumn, TypeMapping};
+        let unit = |table: &str, stamp: RivetType| crate::plan::type_probe::CapturedUnit {
+            table: Some(table.into()),
+            mappings: vec![
+                TypeMapping::from_source(
+                    &SourceColumn::simple("id", "bigint", false),
+                    RivetType::Int64,
+                ),
+                TypeMapping::from_source(&SourceColumn::simple("made", "x", false), stamp),
+            ],
+            primary_key: Some(vec!["id".into()]),
+            finer_than_microsecond: Vec::new(),
+        };
+        let asked = |target: &str, second: RivetType| {
+            let config = cfg_from(&format!(
+                "source: {{ type: postgres, url: \"postgresql://u@127.0.0.1:1/d\" }}\nexports:\n  - name: s\n    tables: [a, b]\n    mode: cdc\n    format: parquet\n    cdc: {{ checkpoint: ./c.ckpt, initial: snapshot }}\n    destination: {{ type: gcs, bucket: b, prefix: p/ }}\n    load: {{ tables: {{ b: {{ partition: {{ column: made, granularity: day }} }} }} }}\nload: {{ {target} }}\n"
+            ));
+            let units = vec![unit("a", RivetType::Text), unit("b", second)];
+            type_report::refuse_unloadable_shape(
+                &config,
+                vec![(&config.exports[0], units)],
+                crate::targets::admit_load_shape,
+            )
+        };
+        for target in [
+            "target: bigquery, project: p, dataset: d",
+            "target: snowflake, account: a, user: u, private_key_path: /k.p8, storage_integration: i, database: d, schema: s, warehouse: w",
+            "target: clickhouse, url: \"http://127.0.0.1:1\", database: d, user: u, password_env: P",
+        ] {
+            asked(target, RivetType::Date).unwrap_or_else(|e| panic!("{target}: {e:#}"));
+            let refused = asked(target, RivetType::Text).expect_err(target);
+            crate::error::assert_coded(&refused, "RIVET_CONFIG_LOAD_PARTITION_UNSUPPORTED", 1);
+            let said = format!("{refused:#}");
+            assert!(said.contains("cannot partition on `made`"), "{said}");
+        }
+    }
 
     /// A column no Arrow type carries is refused on the batch probe and kept as it is on the stream probe.
     #[test]
@@ -485,7 +574,7 @@ exports:
         let config = cfg_from(
             "source:\n  type: postgres\n  url: \"postgresql://u:p@127.0.0.1:1/db\"\n  tuning: { max_retries: 0 }\nexports:\n  - name: orders\n    table: orders\n    mode: incremental\n    cursor_column: id\n    format: parquet\n    destination: { type: gcs, bucket: b, prefix: p/ }\nload: { target: bigquery, project: p, dataset: d }\n",
         );
-        let got = refuse_inexact_load_keys(
+        let got = load_units(
             &config,
             &config.exports[0],
             &ColumnOverrides::new(),

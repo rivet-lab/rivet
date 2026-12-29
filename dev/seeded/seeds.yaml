@@ -5871,6 +5871,23 @@ seeds:
       clickhouse:
         na: "the seed edits crates/rivet-load-bigquery/src/bq_rest.rs, which only a BigQuery load runs; ClickHouse loads through its own loader (crates/rivet-load-clickhouse/src/clickhouse.rs)"
 
+  - name: check-leaves-the-load-shape-unasked
+    class: "`rivet check` exits 0 over a `load:` block whose partition, cluster column or key `rivet load` refuses from the config and the column types alone, because check never asks the load's planner"
+    history: "2026-12-28 - found beside the `rivet init` partition fix: check said \"Looks good\" over the partition 0.34.0's init wrote on a SQL Server `datetime2(7)` and an Oracle `TIMESTAMP(9)`, and `rivet load` stopped with RIVET_CONFIG_LOAD_PARTITION_UNSUPPORTED"
+    scope: target
+    switch: check-leaves-the-load-shape-unasked
+    engines:
+      bigquery:
+        cells:
+          - "lib:check_refuses_the_shape_one_table_of_a_stream_cannot_load_with"
+      snowflake:
+        cells:
+          - "lib:check_refuses_the_shape_one_table_of_a_stream_cannot_load_with"
+      clickhouse:
+        cells:
+          - "lib:check_refuses_the_shape_one_table_of_a_stream_cannot_load_with"
+          - check_refuses_the_load_shapes_the_load_refuses_postgres
+
   - name: check-leaves-warehouse-target-unprobed
     class: "`rivet check` exits 0 over a `load:` block whose BigQuery dataset, ClickHouse database, or Snowflake database or schema the warehouse does not show, where `rivet load` stops at its first statement, because check never contacts the warehouse"
     history: "2026-11-10 - the check_equals_run_cloud cloud leg, known red #3aec5ed8 (CHECK_RUN_SPLIT: check exits 0, load exits 1); RED on main 2026-11-22 on the live BigQuery tier and the recorded offline tier; 2026-11-27 - ClickHouse and Snowflake found open on the BigQuery-only probe and closed"
