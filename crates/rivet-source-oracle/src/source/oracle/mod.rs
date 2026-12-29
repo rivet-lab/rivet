@@ -336,7 +336,7 @@ fn cause_by_number(number: usize) -> ConnectCause {
 const FIRST_ROWS: u32 = 16;
 
 /// Bytes of a response whose rows are handed on while the rest of it arrives.
-const PORTION_BYTES: usize = 1 << 20;
+const PORTION_BYTES: usize = 1_048_576;
 
 /// A missing view or privilege (ORA-00942 / ORA-01031), as opposed to a failure that says nothing about grants.
 fn privilege_denied(err: &anyhow::Error) -> bool {
