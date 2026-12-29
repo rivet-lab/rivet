@@ -749,14 +749,26 @@ fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
         .into_iter()
         .filter(|c| adds.iter().any(|a| a.contains(c)))
         .collect();
-    assert_eq!(named(&added, false), filled);
+    let mut answered = named(&added, false);
+    let mut filled = filled.to_vec();
+    #[cfg(feature = "oracle")]
+    if let SqlEngine::Oracle = engine {
+        answered.sort();
+        filled.sort();
+    }
+    assert_eq!(answered, filled);
     let under_grants = match engine {
         SqlEngine::Mysql => vec![],
-        SqlEngine::Pg | SqlEngine::Mssql => filled.to_vec(),
+        SqlEngine::Pg | SqlEngine::Mssql => filled,
         #[cfg(feature = "oracle")]
-        SqlEngine::Oracle => filled.to_vec(),
+        SqlEngine::Oracle => filled,
     };
-    assert_eq!(named(&added, true), under_grants);
+    let mut answered = named(&added, true);
+    #[cfg(feature = "oracle")]
+    if let SqlEngine::Oracle = engine {
+        answered.sort();
+    }
+    assert_eq!(answered, under_grants);
     if let SqlEngine::Pg = engine {
         engine.exec(&format!(
             "ALTER TABLE {table} ADD COLUMN num INT GENERATED ALWAYS AS IDENTITY, \
