@@ -621,19 +621,26 @@ fn mongo_cdc_delivers_values_as_batch_does() {
     let db = unique_name("cdc_types");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.create_empty_collection("t");
+    m.create_empty_collection("unrelated");
 
     let rig = cdc(&db, "t");
     rig.run_ok();
 
-    m.insert_many(
-        "t",
-        vec![doc! {
-            "_id": 1_i64,
-            "i64_big": 9_007_199_254_740_993_i64,
-            "dec": Bson::Decimal128("123456789.987654321012345".parse().unwrap()),
-            "nested": doc! { "k": "v-\u{00e9}\u{4e2d}", "arr": [1_i32, 2_i32, 3_i32] },
-        }],
-    );
+    let typed = doc! {
+        "_id": 1_i64,
+        "i64_big": 9_007_199_254_740_993_i64,
+        "dec": Bson::Decimal128("123456789.987654321012345".parse().unwrap()),
+        "nested": doc! { "k": "v-\u{00e9}\u{4e2d}", "arr": [1_i32, 2_i32, 3_i32] },
+    };
+    let dollar_keys = doc! {
+        "_id": 2_i64,
+        "beside": { "$numberLong": "5", "extra": "kept" },
+        "broken": { "$date": "no" },
+        "listed": [{ "$oid": "zz" }],
+    };
+    for collection in ["unrelated", "t"] {
+        m.insert_many(collection, vec![typed.clone(), dollar_keys.clone()]);
+    }
     m.upsert_set("t", 1, "note", "changed");
     rig.run_ok();
 
@@ -672,6 +679,19 @@ fn mongo_cdc_delivers_values_as_batch_does() {
             ch.document
         );
     }
+
+    let as_stored = r#"{"_id":2,"beside":{"$numberLong":"5","extra":"kept"},"broken":{"$date":"no"},"listed":[{"$oid":"zz"}]}"#;
+    let second = |c: &&MongoCdcChange| c.document.starts_with(r#"{"_id":2,"#);
+    let changed: Vec<&str> = changes
+        .iter()
+        .filter(second)
+        .map(|c| c.document.as_str())
+        .collect();
+    assert_eq!(changed, [as_stored]);
+    let batch = Rig::mongo_batch("t").source_url(&MongoTest::url(mongo_rs_port(), &db));
+    batch.run_ok();
+    let read = dir_parquet_display(&batch.out_dir(), "document");
+    assert_eq!(read.last(), Some(&Some(as_stored.to_string())));
 }
 
 /// Per-FIELD presence profile against MONGODB ITSELF.

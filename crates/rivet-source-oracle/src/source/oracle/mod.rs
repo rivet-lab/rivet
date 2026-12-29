@@ -148,16 +148,18 @@ fn known_failure_hint(msg: &str) -> Option<&'static str> {
 }
 
 /// Session state pinned on every connection.
-const SESSION_PIN: &[&str] = &[
-    "ALTER SESSION SET TIME_ZONE = '+00:00'",
-    "ALTER SESSION SET NLS_CALENDAR = 'GREGORIAN'",
-    "ALTER SESSION SET NLS_NUMERIC_CHARACTERS = '.,'",
-    "ALTER SESSION SET NLS_SORT = BINARY",
-    "ALTER SESSION SET NLS_COMP = BINARY",
-    "ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD\"T\"HH24:MI:SS\".000000\"'",
-    "ALTER SESSION SET NLS_TIMESTAMP_FORMAT = 'YYYY-MM-DD\"T\"HH24:MI:SS.FF'",
-    "ALTER SESSION SET NLS_TIMESTAMP_TZ_FORMAT = 'YYYY-MM-DD\"T\"HH24:MI:SS.FF TZH:TZM'",
-];
+const SESSION_PIN: &str = "ALTER SESSION SET \
+    TIME_ZONE = '+00:00' \
+    NLS_CALENDAR = 'GREGORIAN' \
+    NLS_NUMERIC_CHARACTERS = '.,' \
+    NLS_SORT = BINARY \
+    NLS_COMP = BINARY \
+    NLS_DATE_FORMAT = 'YYYY-MM-DD\"T\"HH24:MI:SS\".000000\"' \
+    NLS_TIMESTAMP_FORMAT = 'YYYY-MM-DD\"T\"HH24:MI:SS.FF' \
+    NLS_TIMESTAMP_TZ_FORMAT = 'YYYY-MM-DD\"T\"HH24:MI:SS.FF TZH:TZM'";
+
+/// More rows than a counters question answers, so they come with the first exchange.
+const COUNTER_ROWS: u32 = 20;
 
 /// The run-window harm counters: lock waits (count + ms), disk sorts (the temp spill `job::harm::spill_total` folds via its `temp_files` key), and read volume.
 const HARM_COUNTERS_SQL: &str = "\
@@ -283,9 +285,7 @@ pub(crate) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> 
         move || oracledb::connect(config),
     )?
     .map_err(|e| dial_failed(url, &e))?;
-    for sql in SESSION_PIN {
-        conn.execute(sql, &[]).ora()?;
-    }
+    conn.execute(SESSION_PIN, &[]).ora()?;
     let signed_year: &[&str] = seeded!(
         "oracle-session-signed-year-pin",
         cdc::cell::SIGNED_YEAR_PIN,
@@ -584,7 +584,14 @@ impl OracleSource {
 
     /// Every row of a `(name, number)` query, as integer pairs; `None` when the probe fails.
     fn named_counters(&self, sql: &str) -> Option<Vec<(String, i64)>> {
-        let cursor = self.conn.query(sql, &[]).ok()?;
+        let stmt = self
+            .conn
+            .statement(sql)
+            .ok()?
+            .prefetch_rows(COUNTER_ROWS)
+            .build()
+            .ok()?;
+        let cursor = stmt.query(&[]).ok()?;
         let mut out = Vec::new();
         for row in cursor {
             let row = row.ok()?;

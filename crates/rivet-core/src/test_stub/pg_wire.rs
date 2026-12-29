@@ -2,14 +2,12 @@
 
 use std::io::{Read, Write};
 
-/// What the server answers to every prepared statement.
+/// What the server answers to every prepared statement; the rows also answer a simple query that selects.
 pub enum Answer {
     /// This many text columns and these rows of them; `None` is NULL.
     Rows(usize, Vec<Vec<Option<&'static str>>>),
     /// An error with this SQLSTATE and the message `refused`.
     Error(&'static str),
-    /// One row of these `bigint` cells.
-    Int8(Vec<i64>),
     /// One `int4` cell per execution: these pids in turn, the last one again once they run out.
     Pids(Vec<i32>),
     /// Each statement by the first script whose text it holds.
@@ -176,24 +174,6 @@ fn binary_columns(columns: usize, oid: u32, width: i16) -> Vec<u8> {
     message(b'T', &body)
 }
 
-/// The RowDescription of `columns` bigint columns.
-fn int8_columns(columns: usize) -> Vec<u8> {
-    binary_columns(columns, 20, 8)
-}
-
-/// One DataRow of bigint cells in the binary format.
-fn int8_row(cells: &[i64]) -> Vec<u8> {
-    let mut body = u16::try_from(cells.len())
-        .unwrap_or_else(|e| test_panic!("{e:?}"))
-        .to_be_bytes()
-        .to_vec();
-    for cell in cells {
-        body.extend(8i32.to_be_bytes());
-        body.extend(cell.to_be_bytes());
-    }
-    message(b'D', &body)
-}
-
 /// Accept one client and answer it until it leaves, a read times out, or a prepared statement arrives with no `answer` to give.
 fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<String>>) {
     let listener = crate::test_stub::bind();
@@ -241,10 +221,15 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
                 (b'Q', _) => {
                     let sql = String::from_utf8_lossy(body.strip_suffix(b"\0").unwrap_or(&body))
                         .to_string();
-                    let mut reply = if sql.contains("fail") {
-                        error("XX000")
-                    } else {
-                        message(b'C', b"SET\0")
+                    let mut reply = match &answer {
+                        _ if sql.contains("fail") => error("XX000"),
+                        Some(Answer::Rows(columns, rows)) if sql.contains("SELECT") => {
+                            let mut told = text_columns(*columns);
+                            told.extend(rows.iter().flat_map(|r| data_row(r)));
+                            told.extend(message(b'C', b"SELECT\0"));
+                            told
+                        }
+                        _ => message(b'C', b"SET\0"),
                     };
                     seen.push(sql);
                     reply.extend(ready);
@@ -269,10 +254,7 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
                             error(sqlstate)
                         }
                         Some(
-                            Answer::CancelledAfterBind(_)
-                            | Answer::Rows(..)
-                            | Answer::Int8(..)
-                            | Answer::Pids(..),
+                            Answer::CancelledAfterBind(_) | Answer::Rows(..) | Answer::Pids(..),
                         ) => message(b'1', b""),
                     }
                 }
@@ -284,11 +266,6 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
                 (b'D', Some(Answer::Rows(columns, _))) => {
                     let mut reply = message(b't', &[0, 0]);
                     reply.extend(text_columns(*columns));
-                    reply
-                }
-                (b'D', Some(Answer::Int8(cells))) => {
-                    let mut reply = message(b't', &[0, 0]);
-                    reply.extend(int8_columns(cells.len()));
                     reply
                 }
                 (b'D', Some(Answer::Pids(_))) => {
@@ -322,11 +299,6 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
                 (b'E', Some(Answer::Rows(_, rows))) => {
                     let mut reply: Vec<u8> = rows.iter().flat_map(|r| data_row(r)).collect();
                     reply.extend(message(b'C', format!("SELECT {}\0", rows.len()).as_bytes()));
-                    reply
-                }
-                (b'E', Some(Answer::Int8(cells))) => {
-                    let mut reply = int8_row(cells);
-                    reply.extend(message(b'C', b"SELECT 1\0"));
                     reply
                 }
                 (b'E', Some(Answer::Pids(pids))) => {

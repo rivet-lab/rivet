@@ -404,7 +404,7 @@ pub(crate) fn is_hidden_only_update(
     projected: &[String],
     collection: Option<&str>,
     op: &mongodb::change_stream::event::OperationType,
-    description: Option<&mongodb::change_stream::event::UpdateDescription>,
+    description: Option<&crate::source::mongo::stored::Updated>,
 ) -> bool {
     collection.is_some_and(|c| projected.iter().any(|p| p == c))
         && update_shows_nothing(op, description)
@@ -413,7 +413,7 @@ pub(crate) fn is_hidden_only_update(
 /// Whether an update the server already filtered changes nothing this run may deliver.
 pub(crate) fn update_shows_nothing(
     op: &mongodb::change_stream::event::OperationType,
-    description: Option<&mongodb::change_stream::event::UpdateDescription>,
+    description: Option<&crate::source::mongo::stored::Updated>,
 ) -> bool {
     matches!(op, mongodb::change_stream::event::OperationType::Update)
         && description.is_some_and(|d| {
@@ -433,9 +433,10 @@ mod tests {
 
     #[test]
     fn only_an_empty_update_of_a_projected_collection_is_hidden_only() {
-        use mongodb::change_stream::event::{OperationType, UpdateDescription};
+        use crate::source::mongo::stored::Updated;
+        use mongodb::change_stream::event::OperationType;
         let described = |fields: Document| {
-            mongodb::bson::from_document::<UpdateDescription>(
+            mongodb::bson::from_document::<Updated>(
                 doc! { "updatedFields": fields, "removedFields": [] },
             )
             .unwrap()
@@ -443,9 +444,8 @@ mod tests {
         let empty = described(Document::new());
         let shown = described(doc! { "name": "x" });
         let projected = vec!["people".to_string()];
-        let hidden = |c, op: &OperationType, d: &UpdateDescription| {
-            is_hidden_only_update(&projected, c, op, Some(d))
-        };
+        let hidden =
+            |c, op: &OperationType, d: &Updated| is_hidden_only_update(&projected, c, op, Some(d));
         assert!(hidden(Some("people"), &OperationType::Update, &empty));
         assert!(!hidden(Some("other"), &OperationType::Update, &empty));
         assert!(!hidden(None, &OperationType::Update, &empty));

@@ -217,7 +217,7 @@ The run report and `rivet validate` show coverage explicitly, e.g.
 
 ### Parquet row group tuning
 
-Parquet row groups affect memory usage during write, compression ratio, and downstream query performance (predicate pushdown, column skipping). When `parquet:` is omitted, Rivet uses the library default of 1,048,576 rows per group, which is optimal for narrow tables but can be large for wide tables.
+Parquet row groups affect memory usage during write, compression ratio, and downstream query performance (predicate pushdown, column skipping). When `parquet:` is omitted, a group ends at 1,048,576 rows or once the file writer holds 64 MB for it, whichever comes first.
 
 ```yaml
 exports:
@@ -233,8 +233,8 @@ exports:
 |---|---|---|---|
 | `row_group_strategy` | `auto` \| `fixed_rows` \| `fixed_memory` | `auto` | How to determine row group size |
 | `row_group_rows` | integer | — | Exact rows per group; used with `fixed_rows` only |
-| `target_row_group_mb` | integer | `128` | Target Arrow buffer per group in MB; used with `auto` and `fixed_memory` |
-| `max_row_group_mb` | integer | — | Hard upper bound on group memory in MB (all strategies) |
+| `target_row_group_mb` | integer | `128` | Target Arrow buffer per group in MB; used with `auto` and `fixed_memory`. The group also ends once the file writer holds 64 MB for it, or the target when that is below 64 or above 128 |
+| `max_row_group_mb` | integer | — | Hard upper bound on group memory in MB (all strategies): lowers the computed row count, and ends the group once the file writer holds this much |
 
 | Strategy | Behavior |
 |---|---|

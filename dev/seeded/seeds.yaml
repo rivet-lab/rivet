@@ -12608,6 +12608,32 @@ seeds:
       mongo:
         cells:
           - "lib:a_batch_is_one_megabyte_of_rows_or_the_rows_asked_for"
+  - name: row-group-held-past-the-writer-memory
+    class: "an open Parquet row group is ended by its row count alone, so the writer holds the whole file of a table with many columns or poorly compressible values"
+    history: "2026-12-29 profile of the peak: 100,000 rows of 120 columns peaked at 417 to 437 MB on four engines, and at 116 to 138 MB once the group ends at 64 MB of writer memory"
+    scope: source
+    switch: row-group-held-past-the-writer-memory
+    engines:
+      postgres:
+        cells:
+          - "lib:a_batch_export_ends_its_row_group_at_the_writer_memory"
+          - row_group_ends_at_the_writer_memory_postgres
+      mysql:
+        cells:
+          - "lib:a_batch_export_ends_its_row_group_at_the_writer_memory"
+          - row_group_ends_at_the_writer_memory_mysql
+      mssql:
+        cells:
+          - "lib:a_batch_export_ends_its_row_group_at_the_writer_memory"
+          - row_group_ends_at_the_writer_memory_mssql
+      oracle:
+        cells:
+          - "lib:a_batch_export_ends_its_row_group_at_the_writer_memory"
+          - row_group_ends_at_the_writer_memory_oracle
+      mongo:
+        cells:
+          - "lib:a_batch_export_ends_its_row_group_at_the_writer_memory"
+          - row_group_ends_at_the_writer_memory_mongo
   - name: mssql-cdc-converted-rows-held
     class: "a SQL Server poll keeps every driver row until the last one is a change, so a large transaction is in memory twice"
     history: "2026-12-27 allocation profile: 200,000 changes in one transaction peaked at 900 MB, and at 434 MB once each row is freed as its change is made"
@@ -12909,6 +12935,23 @@ seeds:
         na: "the driver is synchronous: the columns are told with no runtime of rivet's own waiting (crates/rivet-source-oracle)"
       mongo:
         na: "a collection's two columns are told before its runtime waits (crates/rivet-source-mongo)"
+
+  - name: mongo-dollar-keys-read-as-types
+    class: "a stored MongoDB sub-document whose key names an extended JSON type is delivered as that typed value, loses the fields beside the key, or stops the read when it does not parse"
+    history: "2026-12-29 - on main cd751b7 a stored {$numberLong: '5', extra: 'x'} was delivered as 5 at exit 0, and {$date: 'no'} in a collection nobody captures stopped every CDC run"
+    scope: source
+    switch: mongo-dollar-keys-read-as-types
+    engines:
+      mongo:
+        cells: ["lib:a_sub_document_of_dollar_keys_is_read_as_the_sub_document_it_is", mongo_cdc_delivers_values_as_batch_does]
+      postgres:
+        na: "extended JSON keys and the driver's reading of them are MongoDB's; the engine delivers typed columns"
+      mysql:
+        na: "extended JSON keys and the driver's reading of them are MongoDB's; the engine delivers typed columns"
+      mssql:
+        na: "extended JSON keys and the driver's reading of them are MongoDB's; the engine delivers typed columns"
+      oracle:
+        na: "extended JSON keys and the driver's reading of them are MongoDB's; the engine delivers typed columns"
 
   - name: oracle-lob-rows-fetched-sixteen-at-a-time
     class: "the first small portion of a read stays its size to the end, so a table with a JSON or LOB column asks the server once per sixteen rows and a remote source reaches the statement limit"
