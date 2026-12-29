@@ -796,6 +796,19 @@ pub fn build_plans_keyed(
     Ok(plans)
 }
 
+/// Refuses a config whose load the columns in `reports` already decide against, with the load's own refusal.
+pub fn admit_load_shape(
+    cfg: &crate::config::Config,
+    load: &LoadSection,
+    reports: Vec<crate::type_report::ExportTypeReport>,
+    keys: &RecordedKeys,
+    targets: &std::sync::Arc<dyn Targets>,
+) -> Result<()> {
+    build_plans_keyed(cfg, load, reports, keys, SpecFit::Strict, targets)?
+        .iter()
+        .try_for_each(LoadPlan::refused)
+}
+
 /// A column's (Parquet name, warehouse name).
 pub type Rename = (String, String);
 

@@ -50,6 +50,16 @@ fn warehouse_of(kind: LoadTargetKind) -> &'static dyn Warehouse {
     }
 }
 
+/// The load planner's verdict on the shape a config gives its load, over the columns the source delivers now.
+pub(crate) fn admit_load_shape(
+    config: &crate::config::Config,
+    load: &crate::config::load::LoadSection,
+    reports: Vec<rivet_load::facade::type_report::ExportTypeReport>,
+    keys: &crate::plan::load_settings::RecordedKeys,
+) -> Result<()> {
+    crate::load::plan::admit_load_shape(config, load, reports, keys, &targets())
+}
+
 /// Whether the warehouse of `kind` partitions by `spec` a column that lands there as `landed`.
 pub(crate) fn partitions(kind: LoadTargetKind, spec: &PartitionSpec, landed: &TargetType) -> bool {
     warehouse_of(kind)
