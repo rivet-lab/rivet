@@ -309,7 +309,7 @@ impl RolloverPolicy {
 }
 
 /// The most memory an open part's writer may hold before its rows go to the part's temp file.
-const WRITER_MEMORY: usize = 64 << 20;
+const WRITER_MEMORY: usize = crate::config::ParquetConfig::OPEN_GROUP_MB << 20;
 
 /// A part whose rows go to its temp file as they arrive; it reaches the destination only in a roll.
 struct OpenPart {

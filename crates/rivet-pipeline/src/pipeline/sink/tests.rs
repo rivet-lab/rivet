@@ -708,6 +708,7 @@ fn minimal_sink() -> ExportSink {
                 level: None,
                 parquet: None,
                 group_rows: None,
+                group_bytes: None,
             },
             tmp: tempfile::NamedTempFile::new().unwrap(),
             rows: 0,
@@ -1012,6 +1013,49 @@ impl crate::format::FormatWriter for SplitTriggerWriter {
     fn release_past(&mut self, _bytes: usize) -> crate::error::Result<()> {
         Ok(())
     }
+}
+
+/// The row groups a batch export writes for five batches under `parquet`, one entry per group.
+fn groups_written(parquet: &str) -> Vec<i64> {
+    let mut sink = minimal_sink();
+    let pc: crate::config::ParquetConfig = serde_yaml_ng::from_str(parquet).unwrap();
+    sink.parts.format.format = crate::config::FormatType::Parquet;
+    sink.parts.format.group_bytes = pc.open_group_bytes();
+    let schema = Arc::new(Schema::new(vec![Field::new("t", DataType::Utf8, false)]));
+    sink.on_schema(schema.clone()).unwrap();
+    for batch in 0..5u64 {
+        let texts: Vec<String> = (0..600u64)
+            .map(|row| {
+                (0..64u64)
+                    .map(|n| {
+                        let word = xxhash_rust::xxh3::xxh3_64(
+                            &(batch * 38_400 + row * 64 + n).to_le_bytes(),
+                        );
+                        format!("{word:016x}")
+                    })
+                    .collect()
+            })
+            .collect();
+        let texts: arrow::array::ArrayRef = Arc::new(StringArray::from(texts));
+        sink.on_batch(&RecordBatch::try_new(schema.clone(), vec![texts]).unwrap())
+            .unwrap();
+    }
+    sink.parts.writer.take().unwrap().finish().unwrap();
+    let file = sink.parts.tmp.reopen().unwrap();
+    let read =
+        parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file).unwrap();
+    let groups = read.metadata().row_groups();
+    groups.iter().map(|g| g.num_rows()).collect()
+}
+
+/// A batch export ends the open row group at the memory its settings name, whatever the row estimate says.
+#[test]
+fn a_batch_export_ends_its_row_group_at_the_writer_memory() {
+    assert_eq!(groups_written("{}"), [3000]);
+    let capped = groups_written("max_row_group_mb: 1");
+    assert_eq!(capped.iter().sum::<i64>(), 3000);
+    assert!(capped.len() > 1, "{capped:?}");
+    assert_eq!(groups_written("row_group_strategy: fixed_rows"), [3000]);
 }
 
 #[test]
