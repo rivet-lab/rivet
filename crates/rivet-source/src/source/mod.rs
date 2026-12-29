@@ -320,6 +320,24 @@ impl<'a> ExportRequest<'a> {
 /// The harm-counter key PostgreSQL reports `pg_stat_database.temp_bytes` under.
 pub const PG_TEMP_BYTES_KEY: &str = "pg_temp_bytes";
 
+/// How a source whose keys SQL cannot seek cuts a parallel keyset read; keys are the tokens its own cursor carries.
+pub trait KeySampler {
+    /// The highest key of `relation` past `anchor` now; `None` when there is none.
+    fn key_ceiling(&mut self, relation: &str, anchor: Option<&str>) -> Result<Option<String>>;
+
+    /// At most `parts - 1` ordered keys that cut `relation` past `floor` up to `ceil` into ranges of about equal rows.
+    fn key_bounds(
+        &mut self,
+        relation: &str,
+        parts: usize,
+        floor: Option<&str>,
+        ceil: Option<&str>,
+    ) -> Result<Vec<String>>;
+
+    /// The incarnation of `relation` this source reads, for the workers to pin; `None` before it has listed one.
+    fn read_incarnation(&self, relation: &str) -> Option<String>;
+}
+
 pub trait Source: Send {
     /// What this source's engine knows about its column types, as the override table asks it.
     fn types(&self) -> &'static dyn crate::types::EngineTypes;
@@ -329,6 +347,9 @@ pub trait Source: Send {
 
     /// Read `collection` only as the incarnation a stored cursor was written against.
     fn pin_incarnation(&mut self, collection: &str, incarnation: &str);
+
+    /// The engine's own sampler of its key space; `None` where SQL seeks sample it.
+    fn key_sampler(&mut self) -> Option<&mut dyn KeySampler>;
 
     fn query_scalar(&mut self, sql: &str) -> Result<Option<String>>;
 

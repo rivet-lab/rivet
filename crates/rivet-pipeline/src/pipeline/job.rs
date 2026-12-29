@@ -1762,8 +1762,7 @@ fn run_batch_runner(
         | BatchRunner::ChunkedSequential
         | BatchRunner::ChunkedSequentialCheckpoint
         | BatchRunner::KeysetSequential
-        | BatchRunner::KeysetParallel
-        | BatchRunner::MongoParallel => run_with_reconnect(
+        | BatchRunner::KeysetParallel => run_with_reconnect(
             sessions,
             state,
             progress,
@@ -5817,17 +5816,6 @@ mod harm_bracket_tests {
             collection: &str,
         ) -> crate::error::Result<Option<String>> {
             NOTHING.collection_incarnation(url, tls, collection)
-        }
-
-        fn split_key_ranges(
-            &self,
-            url: &str,
-            source: &crate::config::SourceConfig,
-            collection: &str,
-            incarnation: Option<&str>,
-            parallel: usize,
-        ) -> crate::error::Result<Vec<Box<dyn crate::source::engine_interface::KeyRange>>> {
-            NOTHING.split_key_ranges(url, source, collection, incarnation, parallel)
         }
 
         fn open_export_probe<'a>(

@@ -2541,9 +2541,9 @@ define_scenarios! {
         matrix: Chunking,
         also: &[Matrix::CrossConfig],
         id: "keyset_parallel_fanout",
-        what: "`chunk_by_key` with `parallel:` delivers every key exactly once and fans out to at least two range workers.",
+        what: "`chunk_by_key` with `parallel:` (on MongoDB `page_size` with `parallel:`) delivers every key exactly once over several key ranges on at most two connections more than its workers.",
         codes: &[],
-        needs: &[Capability::Mode(ExportMode::Chunked)],
+        needs: &[],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_keyset_parallel.rs",
             body: "parallel_keyset_fans_out_and_reads_every_key",
@@ -7386,7 +7386,7 @@ define_scenarios! {
     TransitionParallelKeysetThenIncrementalSameKey => {
         matrix: ModeTransition,
         id: "parallel_keyset_then_incremental_same_key",
-        what: "MT2 — parallel keyset records the highest range max; incremental on the key continues. On MongoDB the parallel reader stores no position, so `resume` after it is a full pass",
+        what: "MT2 — parallel keyset records the highest range max; incremental on the key continues. On MongoDB `parallel` pages, then `resume`",
         codes: &[],
         needs: &[],
         body: Body::LiveSource(LiveBody {
@@ -7742,7 +7742,7 @@ define_scenarios! {
     TransitionParallelKeysetIncrementalRepointedAtAnotherTable => {
         matrix: ModeTransition,
         id: "parallel_keyset_incremental_repointed_at_another_table",
-        what: "parallel keyset_incremental anchor repointed in place: refused twice. On MongoDB the parallel reader stores no position, so nothing is refused and the other collection is read whole",
+        what: "parallel keyset_incremental anchor repointed in place: refused twice. On MongoDB plain `parallel` pages continue nothing, so nothing is refused and the other collection is read whole",
         codes: &[],
         needs: &[],
         body: Body::LiveSource(LiveBody {
@@ -8170,9 +8170,9 @@ define_scenarios! {
     ResilienceParallelKeysetCrashRecovery => {
         matrix: Resilience,
         id: "parallel_keyset_crash_recovery",
-        what: "`chunk_by_key` with `parallel: 4` and `chunk_checkpoint`, a hard exit after one key range commits (the unit of recovery is the range, not the chunk), then a re-run: the finished range is adopted, the manifest declares every row and none is delivered twice.",
+        what: "`chunk_by_key` with `parallel: 4` and `chunk_checkpoint` (on MongoDB `page_size` with `parallel: 4` and `resume: true`), a hard exit after one key range commits (the unit of recovery is the range, not the chunk), then a re-run: the finished range is adopted, the manifest declares every row and none is delivered twice.",
         codes: &[],
-        needs: CHUNKED,
+        needs: &[],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_keyset_parallel.rs",
             body: "parallel_keyset_rerun_after_a_range_committed",
@@ -9278,7 +9278,7 @@ define_scenarios! {
     SabotageBesideRunSameInstantParallelReader => {
         matrix: Sabotage,
         id: "beside_run_same_instant_parallel_reader",
-        what: "every part a run declares is named `<export>_<yyyymmdd>_<hhmmss>_<mmm>_<pid>_<nonce>` after that run. The MongoDB cell is one run of the parallel reader: a MongoDB export is `mode: full`, and two `full` runs started together are the concurrent_full_runs row; each other column is the cell of beside_run_same_instant, whose runs are started together",
+        what: "every part a run declares is named after that run. The MongoDB cell is one run of the parallel reader: a MongoDB export is `mode: full`, and two `full` runs started together are the concurrent_full_runs row; each other column is the cell of beside_run_same_instant, whose runs are started together",
         codes: &[],
         body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "parallel_parts_are_named_after_their_run_mongo" }),
     };

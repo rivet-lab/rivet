@@ -34,6 +34,14 @@ scenarios:
     oracle: { test: source_pin_incarnation_oracle }
     mongo: { test: source_pin_incarnation_mongo }
 
+  - id: source_key_sampler
+    what: "key_sampler gives MongoDB's own sampler: the highest `_id` past an anchor, ordered cuts below a ceiling and the UUID it read; an engine SQL seeks sample gives none"
+    postgres: { test: source_key_sampler_postgres }
+    mysql: { test: source_key_sampler_mysql }
+    mssql: { test: source_key_sampler_mssql }
+    oracle: { test: source_key_sampler_oracle }
+    mongo: { test: source_key_sampler_mongo }
+
   - id: source_query_scalar
     what: "query_scalar returns a number as text and a NULL as none (MongoDB: the reconcile count, and none for any other scalar)"
     postgres: { test: source_query_scalar_postgres }

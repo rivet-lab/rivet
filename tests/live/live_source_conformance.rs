@@ -16,7 +16,7 @@ use rivet::source::catalog::{CapturedFacts, CapturedTable, Catalog, ColumnMark, 
 use rivet::source::cdc::ReadableColumns;
 use rivet::source::cdc::value::RivetValue;
 use rivet::source::cursor_plan::IncrementalCursorPlan;
-use rivet::source::{BatchSink, ExportRequest, Source, TableIntrospection};
+use rivet::source::{BatchSink, ExportRequest, KeySampler, Source, TableIntrospection};
 use rivet::tuning::{SourceTuning, StatementLimits};
 use rivet::types::{ColumnOverrides, EngineTypes, TypeMapping};
 use rivet_core::facade::error::{Result, error_code};
@@ -323,6 +323,7 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
             s.pin_incarnation(table, &"00".repeat(16));
             exports_every_row_once(s, engine, table);
         }
+        SourceMethod::KeySampler => assert!(s.key_sampler().is_none(), "SQL seeks sample the key"),
         SourceMethod::QueryScalar => answers_scalars(s, engine, table),
         SourceMethod::QueryScalarWithin => {
             crate::live_keyset_parallel::assert_scalar_within_obeys_on(engine, s);
@@ -1040,6 +1041,7 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
             exports_every_document_once(s);
         }
         SourceMethod::PinIncarnation => refuses_another_incarnation(s),
+        SourceMethod::KeySampler => samples_its_own_keys(s.key_sampler().expect("a sampler")),
         SourceMethod::QueryScalar => {
             assert_eq!(s.query_scalar(count).unwrap().as_deref(), Some("40"));
             assert_eq!(s.query_scalar("SELECT MIN(_id) FROM t").unwrap(), None);
@@ -1179,6 +1181,21 @@ fn exports_every_document_once(s: &mut Noted) {
     assert_eq!((none.rows, none.schemas), (0, vec![document]));
 }
 
+/// The ceiling is the highest `_id` and nothing lies past it, the cuts are at most one fewer than the ranges and below it, and the read collection's UUID is known.
+fn samples_its_own_keys(sampler: &mut dyn KeySampler) {
+    let last = sampler.key_ceiling("t", None).unwrap().expect("a key");
+    assert_eq!(sampler.key_ceiling("t", Some(&last)).unwrap(), None);
+    let cuts = sampler.key_bounds("t", 4, None, Some(&last)).unwrap();
+    let distinct: std::collections::BTreeSet<_> = cuts.iter().collect();
+    assert!((1..=3).contains(&cuts.len()), "{cuts:?}");
+    assert_eq!(distinct.len(), cuts.len(), "{cuts:?}");
+    assert!(
+        !cuts.contains(&last),
+        "a cut on the ceiling leaves an empty range: {cuts:?}"
+    );
+    assert!(sampler.read_incarnation("t").is_some());
+}
+
 /// A read of a collection pinned to a UUID it does not have stops by its code.
 fn refuses_another_incarnation(s: &mut Noted) {
     s.pin_incarnation("t", &"00".repeat(16));
@@ -1299,6 +1316,42 @@ fn source_pin_incarnation_oracle() {
 fn source_pin_incarnation_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_source_answers(SourceType::Mongo, SourceMethod::PinIncarnation)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_key_sampler_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::KeySampler)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_key_sampler_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::KeySampler)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_key_sampler_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::KeySampler)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_key_sampler_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::KeySampler)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_key_sampler_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::KeySampler)
 }
 
 #[test]

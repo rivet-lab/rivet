@@ -1,13 +1,11 @@
 //! **Layer: Execution** - the read-unit driver (ADR-0042 D1): the one order a unit is read, sealed and committed in.
 
-use crate::config::capability::EngineCapabilities as _;
 use crate::pipeline::commit;
 use crate::pipeline::manifest_writer;
 use crate::pipeline::summary;
 use std::sync::Arc;
 use std::sync::atomic::AtomicI64;
 
-use crate::config::capability::KeysetFanOut;
 use crate::destination::Destination;
 use crate::error::Result;
 use crate::pipeline::RunSummary;
@@ -40,12 +38,10 @@ pub(super) fn runner_of(plan: &ResolvedRunPlan) -> BatchRunner {
             }
         }
         ExtractionStrategy::Keyset(kp) => {
-            match (kp.fans_out(), plan.source.source_type.keyset_fan_out()) {
-                (true, KeysetFanOut::IdRanges) => BatchRunner::MongoParallel,
-                (true, KeysetFanOut::KeyRanges) => BatchRunner::KeysetParallel,
-                (false, KeysetFanOut::KeyRanges | KeysetFanOut::IdRanges) => {
-                    BatchRunner::KeysetSequential
-                }
+            if kp.fans_out() {
+                BatchRunner::KeysetParallel
+            } else {
+                BatchRunner::KeysetSequential
             }
         }
     }
@@ -901,7 +897,7 @@ mod tests {
             (keyset(1), sql, BatchRunner::KeysetSequential),
             (keyset(2), sql, BatchRunner::KeysetParallel),
             (keyset(1), SourceType::Mongo, BatchRunner::KeysetSequential),
-            (keyset(2), SourceType::Mongo, BatchRunner::MongoParallel),
+            (keyset(2), SourceType::Mongo, BatchRunner::KeysetParallel),
         ];
         for (strategy, engine, want) in cases {
             assert_eq!(
@@ -968,9 +964,6 @@ mod tests {
                 (plan_of(keyset(1), SourceType::Mongo), ExportMode::Full),
             ],
             BatchRunner::KeysetParallel => vec![(plan_of(keyset(2), sql), ExportMode::Chunked)],
-            BatchRunner::MongoParallel => {
-                vec![(plan_of(keyset(2), SourceType::Mongo), ExportMode::Full)]
-            }
         }
     }
 

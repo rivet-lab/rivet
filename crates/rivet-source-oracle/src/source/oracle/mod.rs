@@ -1248,6 +1248,10 @@ impl Source for OracleSource {
 
     fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
 
+    fn key_sampler(&mut self) -> Option<&mut dyn crate::source::KeySampler> {
+        None
+    }
+
     fn renew(&mut self, ask: bool) -> bool {
         !ask || self.conn.ping().is_ok()
     }

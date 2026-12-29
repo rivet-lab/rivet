@@ -331,6 +331,8 @@ pub struct ScriptedSource {
     slot: Option<SlotFn>,
     /// Answers every renewal; told whether the server is to be asked.
     pub renew: Box<dyn FnMut(bool) -> bool + Send>,
+    /// The engine's own key sampler, for a source SQL cannot seek.
+    pub sampler: Option<Box<dyn crate::source::KeySampler + Send>>,
     pressure: Option<PressureFn>,
     harm: Option<HarmFn>,
     unstreamable: Option<RefuseFn>,
@@ -356,6 +358,7 @@ impl Default for ScriptedSource {
             scalar: Box::new(|_| Ok(None)),
             introspect: None,
             slot: None,
+            sampler: None,
             pressure: None,
             harm: None,
             unstreamable: None,
@@ -463,6 +466,13 @@ impl Source for ScriptedSource {
     }
 
     fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
+
+    fn key_sampler(&mut self) -> Option<&mut dyn crate::source::KeySampler> {
+        match &mut self.sampler {
+            Some(sampler) => Some(sampler.as_mut()),
+            None => None,
+        }
+    }
 
     fn types(&self) -> &'static dyn EngineTypes {
         self.types

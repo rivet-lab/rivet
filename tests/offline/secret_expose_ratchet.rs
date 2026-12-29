@@ -31,7 +31,6 @@ const CEILINGS: &[(&str, usize)] = &[
     ("crates/rivet-pipeline/src/pipeline/cdc_job.rs", 5),
     ("crates/rivet-pipeline/src/pipeline/cdc_release.rs", 2),
     ("crates/rivet-pipeline/src/pipeline/incarnation.rs", 1),
-    ("crates/rivet-pipeline/src/pipeline/mongo_parallel.rs", 2),
     ("crates/rivet-plan/src/plan/build.rs", 2),
     // 2026-12-22: the two sites of src/preflight/mod.rs became this one; no new exposure.
     ("crates/rivet-plan/src/plan/preflight.rs", 1),

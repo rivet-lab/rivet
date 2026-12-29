@@ -115,13 +115,11 @@ pub fn runner_cells() -> Vec<(String, CapabilityCell)> {
     SourceType::ALL
         .into_iter()
         .flat_map(|engine| {
-            BatchRunner::ALL.iter().filter_map(move |runner| {
-                runner.needs().map(|capability| {
-                    (
-                        format!("{}_{}", engine.label(), runner.label()),
-                        cell(engine, capability),
-                    )
-                })
+            BatchRunner::ALL.iter().map(move |runner| {
+                (
+                    format!("{}_{}", engine.label(), runner.label()),
+                    cell(engine, runner.needs()),
+                )
             })
         })
         .collect()

@@ -18,7 +18,6 @@ enum Shape {
     Whole,
     Windows,
     Keys,
-    IdRanges,
     Stream,
 }
 
@@ -56,7 +55,6 @@ impl Runner {
             Runner::Batch(BatchRunner::ChunkedParallelCheckpoint) => (Shape::Windows, true, true),
             Runner::Batch(BatchRunner::KeysetSequential) => (Shape::Keys, false, true),
             Runner::Batch(BatchRunner::KeysetParallel) => (Shape::Keys, true, true),
-            Runner::Batch(BatchRunner::MongoParallel) => (Shape::IdRanges, true, false),
             Runner::Cdc => (Shape::Stream, false, true),
         };
         Traits {
@@ -98,8 +96,6 @@ pub enum Reach {
     KeepsACursor,
     /// A runner that stores how far it delivered.
     AdvancesAPosition,
-    /// A runner whose source has typed columns: every one but the MongoDB reader.
-    TypedColumns,
     /// A runner MongoDB can take: every one but the chunked ones.
     NotWindowed,
 }
@@ -122,7 +118,6 @@ impl Reach {
             Reach::Resumable => "resumable",
             Reach::KeepsACursor => "keeps_a_cursor",
             Reach::AdvancesAPosition => "advances_a_position",
-            Reach::TypedColumns => "typed_columns",
             Reach::NotWindowed => "not_windowed",
         }
     }
@@ -151,7 +146,6 @@ impl Reach {
             Reach::Resumable => traits.resumes,
             Reach::KeepsACursor => matches!(traits.shape, Shape::Whole | Shape::Keys),
             Reach::AdvancesAPosition => traits.resumes || traits.shape == Shape::Whole,
-            Reach::TypedColumns => traits.shape != Shape::IdRanges,
             Reach::NotWindowed => traits.shape != Shape::Windows,
         }
     }
@@ -320,7 +314,6 @@ const CHUNKED_CHECKPOINT: Runner = Runner::Batch(BatchRunner::ChunkedSequentialC
 const CHUNKED_PARALLEL_CHECKPOINT: Runner = Runner::Batch(BatchRunner::ChunkedParallelCheckpoint);
 const KEYSET: Runner = Runner::Batch(BatchRunner::KeysetSequential);
 const KEYSET_PARALLEL: Runner = Runner::Batch(BatchRunner::KeysetParallel);
-const MONGO_PARALLEL: Runner = Runner::Batch(BatchRunner::MongoParallel);
 const CDC: Runner = Runner::Cdc;
 
 /// Every row, in file order.
@@ -347,10 +340,6 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
             (
                 &[KEYSET_PARALLEL],
                 Test("parallel_keyset_worker_error_still_counts_the_durable_parts_postgres"),
-            ),
-            (
-                &[MONGO_PARALLEL],
-                Test("mongo_parallel_worker_error_still_counts_the_durable_parts"),
             ),
             (
                 &[CDC],
@@ -383,7 +372,7 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
         matrix: RunnerMatrix::Coverage,
         id: "schema_drift_gate",
         what: "on_schema_drift enforcement — a drifted schema under `fail` aborts (exit 4). Round-8: keyset + mongo_parallel had SILENTLY dropped it (exit 0 on drift) — each runner re-applied the gate by hand then. Since ADR-0028 the gate runs ONCE at the finalize_export seam from the ledger's drift schema; runners only FEED the schema they resolved (chunked feeds none — its gate is pre-chunk via check_from_type_mappings, ADR-0021). The test cells grade the feed + seam end-to-end.",
-        reach: Reach::TypedColumns,
+        reach: Reach::Every,
         seam: Some(Seam::ChunkPreamble),
         cells: &[
             (&[SINGLE], Test("schema_drift_removed_column_is_detected")),
@@ -427,10 +416,6 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
             (
                 &[KEYSET_PARALLEL],
                 Test("quality_gate_fails_a_duplicate_split_across_parallel_keyset_ranges"),
-            ),
-            (
-                &[MONGO_PARALLEL],
-                Test("quality_gate_fails_a_short_mongo_parallel_export"),
             ),
         ],
     },
@@ -483,10 +468,6 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
                 &[KEYSET, KEYSET_PARALLEL],
                 Test("shape_drift_warns_on_the_keyset_runner"),
             ),
-            (
-                &[MONGO_PARALLEL],
-                Test("shape_drift_warns_on_the_mongo_parallel_runner"),
-            ),
         ],
     },
     RunnerRow {
@@ -509,10 +490,6 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
                 &[KEYSET, KEYSET_PARALLEL],
                 Test("skip_empty_skips_on_the_keyset_runner"),
             ),
-            (
-                &[MONGO_PARALLEL],
-                Test("skip_empty_skips_on_the_mongo_parallel_runner"),
-            ),
         ],
     },
     RunnerRow {
@@ -534,10 +511,6 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
             (
                 &[KEYSET, KEYSET_PARALLEL],
                 Test("keyset_export_records_form_b_checksums_and_validate_passes"),
-            ),
-            (
-                &[MONGO_PARALLEL],
-                Test("mongo_parallel_export_records_form_b_checksum"),
             ),
             (
                 &[CDC],
@@ -593,10 +566,6 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
                 &[KEYSET_PARALLEL],
                 Test("parallel_keyset_worker_error_still_counts_the_durable_parts_postgres"),
             ),
-            (
-                &[MONGO_PARALLEL],
-                Test("mongo_parallel_worker_error_still_counts_the_durable_parts"),
-            ),
         ],
     },
     RunnerRow {
@@ -615,10 +584,6 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
                 Test(
                     "a_refusal_in_a_checkpointed_chunk_exits_by_code_and_so_does_its_resume_postgres",
                 ),
-            ),
-            (
-                &[MONGO_PARALLEL],
-                Test("a_coded_failure_in_one_worker_keeps_its_code_mongo"),
             ),
         ],
     },
@@ -642,10 +607,6 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
             (
                 &[KEYSET, KEYSET_PARALLEL],
                 Test("keyset_export_refuses_to_clobber_a_cdc_manifest"),
-            ),
-            (
-                &[MONGO_PARALLEL],
-                Test("mongo_parallel_export_refuses_to_clobber_a_cdc_manifest"),
             ),
             (
                 &[CDC],
@@ -698,10 +659,6 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
                 Test("parallel_keyset_two_full_runs_into_same_prefix_no_clobber_postgres"),
             ),
             (
-                &[MONGO_PARALLEL],
-                Test("mongo_parallel_two_rapid_runs_into_same_prefix_do_not_clobber"),
-            ),
-            (
                 &[CDC],
                 Test("roast_second_run_into_same_prefix_must_not_clobber_prior_parts"),
             ),
@@ -721,10 +678,6 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
             (
                 &[KEYSET, KEYSET_PARALLEL],
                 Test("keyset_part_names_do_not_double_the_export_name"),
-            ),
-            (
-                &[MONGO_PARALLEL],
-                Test("parallel_parts_are_named_after_their_run_mongo"),
             ),
         ],
     },
@@ -763,16 +716,10 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
         what: "a run whose terminal manifest.json write failed is `failed` in the run journal (`rivet journal`) and on the run card, on `rivet run` and `rivet apply`; the journal row and the card are written by the shared tail `execute_resolved_plan` after `finalize_manifest`, never by a runner.",
         reach: Reach::Batch,
         seam: Some(Seam::JobTail),
-        cells: &[
-            (
-                &[SINGLE],
-                Test("run_journals_a_run_whose_manifest_never_landed_as_failed_postgres"),
-            ),
-            (
-                &[MONGO_PARALLEL],
-                Test("run_journals_a_run_whose_manifest_never_landed_as_failed_mongo"),
-            ),
-        ],
+        cells: &[(
+            &[SINGLE],
+            Test("run_journals_a_run_whose_manifest_never_landed_as_failed_postgres"),
+        )],
     },
     RunnerRow {
         matrix: RunnerMatrix::Coverage,
@@ -907,7 +854,7 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
         id: "cdc_backfill_leg",
         what: "the CDC baseline leg under `cdc.backfill:` BORROWS its recipe's read (mode, key, workers, page size, resume, tuning, column types narrowed by the table label) and keeps its own identity and prefix — built once in `apply_backfill_recipe` and dispatched through the ordinary `run_export_job`, so WHICH runner runs is the recipe's mode, and no runner re-applies anything the leg could bypass. The cells name the recipe mode each is proven with.",
         reach: Reach::Every,
-        seam: Some(Seam::JobWrapper),
+        seam: None,
         cells: &[
             (&[SINGLE], Test("full_cdc_cycle_mysql")),
             (
@@ -932,7 +879,7 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
         matrix: RunnerMatrix::Coverage,
         id: "partition_budget_footer_note",
         what: "the writer keeps every part inside the load job's partition cap and records the number of partitions it measured in the Parquet footer (`rivet.partition_buckets`), on every part including the last, which each runner closes itself",
-        reach: Reach::TypedColumns,
+        reach: Reach::Every,
         seam: None,
         cells: &[
             (
@@ -963,7 +910,7 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
         matrix: RunnerMatrix::Coverage,
         id: "type_policy_gate",
         what: "the type policy grades the export's column plan before any data is read: a lossy or unsupported column warns, `rivet run --strict` refuses it with RIVET_TYPE_UNSAFE_MAPPING, and a column no Arrow type carries, or one the export's `format:` cannot write, is refused under any policy. `check`, `doctor` and `plan` give the same verdicts",
-        reach: Reach::TypedColumns,
+        reach: Reach::Every,
         seam: Some(Seam::Admission),
         cells: &[
             (
@@ -982,7 +929,7 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
         matrix: RunnerMatrix::Coverage,
         id: "narrowing_time_override_is_graded_by_the_result_column",
         what: "a `timestamp` or `timestamp_tz` override over a result column finer than a microsecond reads `lossy` in `check --type-report` and is refused by `run --strict` with RIVET_TYPE_UNSAFE_MAPPING. The verdict follows the column the query returns: an alias or a join stays lossy, a CAST to a coarser type is exact, a failed describe is lossy with its cause",
-        reach: Reach::TypedColumns,
+        reach: Reach::Every,
         seam: Some(Seam::Admission),
         cells: &[
             (
@@ -999,7 +946,7 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
         matrix: RunnerMatrix::Coverage,
         id: "oracle_value_the_type_cannot_carry_is_refused",
         what: "an Oracle NUMBER or FLOAT holding infinity (or an exact 1E125 the client prints with the same bytes) and an INTERVAL DAY TO SECOND with a sub-microsecond fraction stop the run with RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5), naming the column and the `TO_CHAR(col) AS col` remedy, before any part is written (a CDC run refuses the NUMBER infinity LogMiner prints as `~` the same way); finite values and microsecond-exact intervals are delivered unchanged",
-        reach: Reach::TypedColumns,
+        reach: Reach::Every,
         seam: Some(Seam::RowConverter),
         cells: &[
             (
@@ -1018,7 +965,7 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
         matrix: RunnerMatrix::Coverage,
         id: "clickhouse_load_refuses_a_null_array",
         what: "a part holding a NULL list column value is refused by `rivet load` into ClickHouse with RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE (exit 5) naming the column and the `COALESCE(col, '{}') AS col` and `col::text AS col` remedies, before a table is created or a row inserted, because a ClickHouse Array cannot be NULL and the load would turn it into []; an empty list, a list with a NULL element and a change-log delete row (non-key columns NULL) load unchanged (one seam: checked_part_rows reads the list leaf columns of every part, for a full load and a change log alike)",
-        reach: Reach::TypedColumns,
+        reach: Reach::Every,
         seam: Some(Seam::LoadParts),
         cells: &[
             (
@@ -1037,7 +984,7 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
         matrix: RunnerMatrix::Coverage,
         id: "bigquery_load_refuses_a_null_list",
         what: "a part holding a NULL list column value is refused by `rivet load` into BigQuery with RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE (exit 5) naming the column and the `COALESCE(col, '{}') AS col` and `col::text AS col` remedies (a CDC export: the source fix and the re-baseline), before the warehouse write, because a BigQuery REPEATED field cannot be NULL and the load would turn it into []; an empty list, a list with a NULL element, a column the plan does not declare an array and a change-log delete row load unchanged (one seam: refuse_unholdable_parts reads the list leaf columns of every part, for a full load and a change log alike)",
-        reach: Reach::TypedColumns,
+        reach: Reach::Every,
         seam: Some(Seam::LoadParts),
         cells: &[(
             &[SINGLE, CDC],
@@ -1061,7 +1008,7 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
         matrix: RunnerMatrix::Coverage,
         id: "check_plan_doctor_refuse_what_run_refuses",
         what: "a batch export, or the pending baseline leg of a `mode: cdc` export (`initial: snapshot` or `backfill:` with no `snapshot/_SUCCESS` marker: `AdmittedStream::legs`), whose column the export's `format:` cannot write, or that no Arrow type carries and no `columns:` entry declares, is refused before any read by `check`, `doctor` and `run` (and by `plan` for a batch export) with the same code (RIVET_CONFIG_FORMAT_COLUMN_UNSUPPORTED, RIVET_TYPE_UNSAFE_MAPPING): one `plan_open_columns` (format::refuse_unwritable_columns) and one `refuse_unmapped` in `probe_mappings`, both reached through `plan_run`",
-        reach: Reach::TypedColumns,
+        reach: Reach::Every,
         seam: Some(Seam::Admission),
         cells: &[
             (
@@ -1089,7 +1036,7 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
         matrix: RunnerMatrix::Coverage,
         id: "check_refuses_an_override_it_could_not_admit",
         what: "an export that declares `columns:` and whose source connection failed is refused by `check`, `doctor` and `plan` with RIVET_SOURCE_CONNECT_FAILED (exit 2) naming the export and the driver's words, never passed as a plan whose overrides were not checked against the catalog; an export with no `columns:` plans as before and a `columns_from: grants` export still stops on the connect error (one seam: `plan_and_admit`, reached through `plan_run`, for a batch export and for the pending baseline leg of a `mode: cdc` export)",
-        reach: Reach::TypedColumns,
+        reach: Reach::Every,
         seam: Some(Seam::Admission),
         cells: &[(
             &[SINGLE, CDC],
@@ -1104,7 +1051,7 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
         seam: None,
         cells: &[
             (
-                &[SINGLE, KEYSET, KEYSET_PARALLEL, MONGO_PARALLEL],
+                &[SINGLE, KEYSET, KEYSET_PARALLEL],
                 Test("mongo_batch_flat_id_is_labelled_by_the_bson_types_the_collection_holds"),
             ),
             (
@@ -1117,7 +1064,7 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
         matrix: RunnerMatrix::Coverage,
         id: "pg_unmapped_type_server_text",
         what: "a PostgreSQL column of a type with no Arrow mapping is delivered as the server's text (one seam: pg_run_export re-declares the cursor over a text projection when pg_server_text names a column)",
-        reach: Reach::TypedColumns,
+        reach: Reach::Every,
         seam: Some(Seam::RowConverter),
         cells: &[
             (
@@ -1142,7 +1089,7 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
         matrix: RunnerMatrix::Coverage,
         id: "a_refused_run_leaves_the_stored_baseline",
         what: "a run refused after the drift check (the quality gate, a coded stop of the CDC window or the load key) leaves the export's stored schema baseline as it found it, so the next run reads the drift again; only a run that ends clean stores the schema it observed (one seam: PendingBaselines, committed by job.rs and cdc_job.rs after the result is Ok)",
-        reach: Reach::TypedColumns,
+        reach: Reach::Every,
         seam: Some(Seam::JobTail),
         cells: &[
             (
@@ -1246,10 +1193,6 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
             (
                 &[SINGLE],
                 Test("rapid_incremental_runs_keep_every_part_postgres"),
-            ),
-            (
-                &[MONGO_PARALLEL],
-                Test("mongo_parallel_two_rapid_runs_into_same_prefix_do_not_clobber"),
             ),
             (
                 &[CDC],

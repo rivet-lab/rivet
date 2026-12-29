@@ -1667,7 +1667,7 @@ fn runs_at_one_instant(engine: SqlEngine, shape: Shape) {
         );
         assert!(
             odd.is_empty(),
-            "round {round}: a part is named `<export>_<yyyymmdd>_<hhmmss>_<mmm>_<pid>_<nonce>` after the run that declares it, these are not: {odd:?}"
+            "round {round}: a part is named after the run that declares it, these are not: {odd:?}"
         );
         if round + 1 == ROUNDS {
             recovers(&rig, &[]);
@@ -1687,7 +1687,7 @@ fn parallel_parts_named_by_their_run_mongo() {
     let odd = rig.parts_not_named_by_their_run();
     assert!(
         odd.is_empty(),
-        "a part is named `<export>_<yyyymmdd>_<hhmmss>_<mmm>_<pid>_<nonce>` after the run that declares it, these are not: {odd:?}"
+        "a part is named after the run that declares it, these are not: {odd:?}"
     );
 }
 
