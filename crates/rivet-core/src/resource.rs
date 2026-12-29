@@ -78,7 +78,7 @@ fn macos_rss_mb() -> usize {
             mach2::traps::mach_task_self(),
             libc::MACH_TASK_BASIC_INFO,
             (&raw mut info).cast(),
-            &mut count,
+            &raw mut count,
         );
         if kr == libc::KERN_SUCCESS {
             crate::scalar::to_usize(info.resident_size) / (1024 * 1024)
