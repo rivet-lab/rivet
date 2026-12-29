@@ -48,12 +48,7 @@ impl<T> Peek<T> {
         mut read: impl FnMut(&str, &[u8]) -> Result<T>,
     ) -> Result<Vec<(String, T)>> {
         let rows = self.rows.portion()?;
-        if rows.is_empty() {
-            crate::rivet_bail!(
-                crate::error::codes::INTERNAL_SOURCE_INVARIANT,
-                "pg cdc: a peek with rows left gave none"
-            );
-        }
+        refuse_no_rows(&rows)?;
         rows.iter()
             .map(|rec| {
                 let (lsn, data) = wire_frame(rec)?;
@@ -61,6 +56,13 @@ impl<T> Peek<T> {
                 Ok((lsn, read))
             })
             .collect()
+    }
+
+    /// Take the next `rows` in hand.
+    pub(in crate::source::postgres) fn refill(&mut self, rows: Vec<(String, T)>) -> Result<()> {
+        refuse_no_rows(&rows)?;
+        self.portion = rows.into();
+        Ok(())
     }
 
     /// Whether every row was looked at.
@@ -87,6 +89,17 @@ impl<T> Peek<T> {
         }
         Ok(None)
     }
+}
+
+/// Refuse a portion without `rows`: a drain that asks again would never end.
+fn refuse_no_rows<R>(rows: &[R]) -> Result<()> {
+    if rows.is_empty() {
+        crate::rivet_bail!(
+            crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+            "pg cdc: a peek with rows left gave none"
+        );
+    }
+    Ok(())
 }
 
 /// Take every row `(lsn, payload)` of a peek off the connection, what passes one portion into a file under `dir`.
@@ -120,7 +133,7 @@ mod tests {
     /// Put the next portion of `peek` in hand.
     fn refill(peek: &mut Peek<String>) {
         let rows = peek.next_rows(|_, data| wire_text(data)).unwrap();
-        peek.portion = rows.into();
+        peek.refill(rows).unwrap();
     }
 
     /// A peek is over when neither its file nor its hand holds a row, and it is not asked for more.
@@ -135,6 +148,7 @@ mod tests {
         two.portion.clear();
         assert!(two.is_over());
         assert!(two.next_rows(|_, data| wire_text(data)).is_err());
+        assert!(two.refill(Vec::new()).is_err());
     }
 
     /// A peek that gave as many rows as it was asked for may have left some.

@@ -356,7 +356,8 @@ impl PgChangeStream {
         };
         while !held.peek.is_over() {
             if held.peek.portion.is_empty() {
-                held.peek.portion = self.decode_portion(reader, &mut held)?.into();
+                let rows = self.decode_portion(reader, &mut held)?;
+                held.peek.refill(rows)?;
             }
             while let Some(next) = held.peek.portion.pop_front() {
                 match self.take_message(&mut reader.assembler, next, &mut held.peek)? {
