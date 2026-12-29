@@ -434,6 +434,28 @@ mod document_tests {
         );
     }
 
+    /// A compaction is a row of the ledger under the server and table it merged into.
+    #[test]
+    fn a_compaction_is_recorded_under_its_server() {
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        let orders = crate::state::TargetTable::new("ch-a", "d.orders");
+        compact::record_compaction(
+            &state,
+            "c1".into(),
+            &crate::load::plan::test_plan(
+                LoadMode::Cdc,
+                "gs://b/p/",
+                std::sync::Arc::new(crate::load::target::NoTargets),
+            ),
+            orders.clone(),
+            &Err(anyhow::Error::msg("the merge broke")),
+        );
+        let rows = state.loads().recent_loads_of(&orders, 5).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].mode.as_str(), rows[0].rows_loaded), ("compact", 0));
+        assert_eq!(rows[0].status, "failed");
+    }
+
     /// The word `compact_skip_reason` gives a table of this shape.
     fn skipped(
         mode: LoadMode,
