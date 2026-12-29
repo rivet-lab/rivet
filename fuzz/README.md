@@ -31,6 +31,9 @@ Needs nightly Rust and `cargo-fuzz`:
 rustup toolchain install nightly
 cargo install cargo-fuzz
 
+# the driver forks rivet ships (`fuzz/` is a workspace of its own and sees no patch of the root); do not commit it
+sed -n '/^\[patch.crates-io\]/,/^$/p' Cargo.toml >> fuzz/Cargo.toml
+
 # one target, 60 seconds, seeded from the committed corpus
 cp -n fuzz/seeds/pg_test_decoding/* fuzz/corpus/pg_test_decoding/ 2>/dev/null || true
 cargo +nightly fuzz run pg_test_decoding -- -max_total_time=60
