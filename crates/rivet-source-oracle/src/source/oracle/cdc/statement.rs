@@ -15,6 +15,9 @@ pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
         head: (usize::MAX, usize::MAX),
     };
 
+/// The select expression of a DDL's own text.
+const DDL_TEXT: &str = "CASE WHEN OPERATION = 'DDL' THEN SQL_REDO END";
+
 /// The contents query's columns ahead of the per-column slots, in select order.
 const FIXED_COLUMNS: [&str; 12] = [
     "TO_CHAR(COMMIT_SCN)",
@@ -25,11 +28,24 @@ const FIXED_COLUMNS: [&str; 12] = [
     "TABLE_NAME",
     "TO_CHAR(STATUS)",
     "INFO",
-    "CASE WHEN OPERATION = 'DDL' THEN SQL_REDO END",
+    DDL_TEXT,
     "ROW_ID",
     "TO_CHAR(SCN)",
     "USERNAME",
 ];
+
+/// How a row change's column values are asked for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Ask {
+    /// The SQL text of the change, printed by LogMiner once a row and read here.
+    #[default]
+    Text,
+    /// Three function calls a column, for a text this reader cannot read.
+    Calls,
+}
+
+/// Select-list index of the flag that says the SQL text goes on in the next row ([`Ask::Text`]).
+pub(super) const GOES_ON: usize = FIXED_COLUMNS.len();
 
 /// The operations LogMiner writes for a captured table that change no row of it.
 const ROWLESS_OPERATIONS: &str = "'INTERNAL', 'SELECT_FOR_UPDATE'";
@@ -56,8 +72,16 @@ fn mined_column(owner: &str, table: &str, column: &str) -> String {
     format!("\"{owner}\".\"{table}\".\"{column}\"")
 }
 
-/// The contents query's select list: the fixed columns, then three slots per column.
-fn contents_select(tables: &[Captured]) -> Vec<String> {
+/// The contents query's select list: the fixed columns, then the text's flag or three slots per column.
+fn contents_select(tables: &[Captured], ask: Ask) -> Vec<String> {
+    if ask == Ask::Text {
+        return FIXED_COLUMNS
+            .iter()
+            .map(|c| if *c == DDL_TEXT { "SQL_REDO" } else { *c })
+            .chain(["TO_CHAR(CSF)"])
+            .map(String::from)
+            .collect();
+    }
     let slots = tables.iter().map(|t| t.columns.len()).max().unwrap_or(0);
     let is = |t: &Captured| {
         format!(
@@ -95,7 +119,12 @@ fn contents_select(tables: &[Captured]) -> Vec<String> {
 }
 
 /// The contents query: one row per captured change of `tables` committed after `after_commit`.
-pub(super) fn contents_sql(tables: &[Captured], con_name: &str, after_commit: u64) -> String {
+pub(super) fn contents_sql(
+    tables: &[Captured],
+    con_name: &str,
+    after_commit: u64,
+    ask: Ask,
+) -> String {
     let is = |t: &Captured| {
         format!(
             "SEG_OWNER = {} AND TABLE_NAME = {}",
@@ -114,11 +143,15 @@ pub(super) fn contents_sql(tables: &[Captured], con_name: &str, after_commit: u6
         format!("{ROWLESS_OPERATIONS}, 'DIRECT INSERT'"),
         ROWLESS_OPERATIONS.to_string()
     );
+    let whole = match ask {
+        Ask::Text => "",
+        Ask::Calls => "CSF = 0 AND ",
+    };
     format!(
         "SELECT {} FROM V$LOGMNR_CONTENTS WHERE OPERATION = 'MISSING_SCN' OR ({container}\
          (COMMIT_SCN > {after_commit} OR (COMMIT_SCN IS NULL AND OPERATION = 'DDL')) AND (OPERATION = 'DDL' OR \
-         (OPERATION NOT IN ({rowless}) AND CSF = 0 AND ({}))))",
-        contents_select(tables).join(", "),
+         (OPERATION NOT IN ({rowless}) AND {whole}({}))))",
+        contents_select(tables, ask).join(", "),
         captured.join(" OR ")
     )
 }
@@ -171,9 +204,11 @@ pub(crate) enum Side {
     Undo,
 }
 
-/// `(before, after)` sources for one column of `op`, from its `COLUMN_PRESENT` bits (redo 2, undo 1).
-pub(crate) fn image_sides(op: ChangeOp, present: u8) -> Option<(Option<Side>, Option<Side>)> {
-    let (redo, undo) = (present & 2 != 0, present & 1 != 0);
+/// `(before, after)` sources for one column of `op`, from whether its redo and its undo carry the column.
+pub(crate) fn image_sides(
+    op: ChangeOp,
+    (redo, undo): (bool, bool),
+) -> Option<(Option<Side>, Option<Side>)> {
     let either = |first: Side| match (first, redo, undo) {
         (Side::Redo, true, _) | (Side::Undo, true, false) => Some(Side::Redo),
         (Side::Undo, _, true) | (Side::Redo, false, true) => Some(Side::Undo),
@@ -237,8 +272,8 @@ pub(crate) fn commit_group_order(rows: &[(&str, u64)]) -> Vec<usize> {
 mod tests {
     use crate::source::cdc::ChangeOp;
     use crate::source::oracle::cdc::statement::{
-        FIXED_COLUMNS, Side, TX_TERMS, changes_no_value, commit_group_order, commit_is_after,
-        commit_of_sql, contents_select, contents_sql, ddl_is_after, image_sides,
+        Ask, FIXED_COLUMNS, GOES_ON, Side, TX_TERMS, changes_no_value, commit_group_order,
+        commit_is_after, commit_of_sql, contents_select, contents_sql, ddl_is_after, image_sides,
         joins_commit_group, not_decoded, presence_slot, row_move_refusal_message, row_operation,
         value_slot,
     };
@@ -267,7 +302,7 @@ mod tests {
             captured("APP", "ORDERS", &["ID", "NOTE", "AT"]),
             captured("O'X", "T", &["K"]),
         ];
-        let select = contents_select(&tables);
+        let select = contents_select(&tables, Ask::Calls);
         assert_eq!(select.len(), 12 + 3 * 3, "the widest table sizes the list");
         assert_eq!(select[..12], FIXED_COLUMNS);
         for (j, col) in ["ID", "NOTE", "AT"].iter().enumerate() {
@@ -312,15 +347,37 @@ mod tests {
             captured("O'X", "T", &["K"]),
         ];
         assert_eq!(
-            contents_sql(&tables, "PDB1", 42),
+            contents_sql(&tables, "PDB1", 42, Ask::Calls),
             include_str!("../fixtures/contents_two_tables.sql")
+        );
+    }
+
+    /// The query for the SQL text calls no LogMiner function and reads every row a long text is split over.
+    #[test]
+    fn the_text_query_reads_the_whole_text_and_calls_nothing_a_column() {
+        let one = [captured("APP", "T", &["K", "V"])];
+        let select = contents_select(&one, Ask::Text);
+        assert_eq!((select.len(), GOES_ON), (13, 12));
+        assert_eq!([&select[8], &select[12]], ["SQL_REDO", "TO_CHAR(CSF)"]);
+        let sql = contents_sql(&one, "", 7, Ask::Text);
+        assert!(
+            !sql.contains("DBMS_LOGMNR") && !sql.contains("CSF = 0"),
+            "{sql}"
+        );
+        assert_eq!(
+            sql.split_once(" FROM ").unwrap().1,
+            contents_sql(&one, "", 7, Ask::Calls)
+                .split_once(" FROM ")
+                .unwrap()
+                .1
+                .replace("CSF = 0 AND ", "")
         );
     }
 
     #[test]
     fn the_contents_query_names_its_operations_container_and_floor() {
         let one = [captured("O'X", "T", &["K"])];
-        let sql = contents_sql(&one, "", 7);
+        let sql = contents_sql(&one, "", 7, Ask::Calls);
         assert!(
             sql.starts_with(&format!("SELECT {}, CASE WHEN ", FIXED_COLUMNS.join(", "))),
             "{sql}"
@@ -335,7 +392,7 @@ mod tests {
             "{sql}"
         );
         assert!(
-            contents_sql(&one, "PDB1", 7)
+            contents_sql(&one, "PDB1", 7, Ask::Calls)
                 .contains(" OR (SRC_CON_NAME = 'PDB1' AND (COMMIT_SCN > 7 OR ")
         );
     }
@@ -401,23 +458,29 @@ mod tests {
     #[test]
     fn a_column_missing_from_the_image_its_op_carries_is_refused_not_nulled() {
         use ChangeOp::*;
-        assert_eq!(image_sides(Insert, 2), Some((None, Some(Side::Redo))));
-        assert_eq!(image_sides(Insert, 1), None);
-        assert_eq!(image_sides(Delete, 1), Some((Some(Side::Undo), None)));
-        assert_eq!(image_sides(Delete, 2), None);
         assert_eq!(
-            image_sides(Update, 3),
+            image_sides(Insert, (true, false)),
+            Some((None, Some(Side::Redo)))
+        );
+        assert_eq!(image_sides(Insert, (false, true)), None);
+        assert_eq!(
+            image_sides(Delete, (false, true)),
+            Some((Some(Side::Undo), None))
+        );
+        assert_eq!(image_sides(Delete, (true, false)), None);
+        assert_eq!(
+            image_sides(Update, (true, true)),
             Some((Some(Side::Undo), Some(Side::Redo)))
         );
         assert_eq!(
-            image_sides(Update, 1),
+            image_sides(Update, (false, true)),
             Some((Some(Side::Undo), Some(Side::Undo)))
         );
         assert_eq!(
-            image_sides(Update, 2),
+            image_sides(Update, (true, false)),
             Some((Some(Side::Redo), Some(Side::Redo)))
         );
-        assert_eq!(image_sides(Update, 0), None);
+        assert_eq!(image_sides(Update, (false, false)), None);
     }
 
     #[test]

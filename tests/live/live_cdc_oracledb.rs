@@ -2241,6 +2241,75 @@ fn oracle_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
     );
 }
 
+/// The columns of the contents query around the SQL text of a change.
+const PRINTED_TEXT: &str =
+    "TO_CHAR(STATUS), INFO, SQL_REDO, ROW_ID, TO_CHAR(SCN), USERNAME, TO_CHAR(CSF)";
+
+/// What a run says when it cannot read the SQL text of a change.
+const UNREAD_TEXT: &str = "has a shape rivet does not know";
+
+/// A change whose SQL text LogMiner splits over several rows, with quotes, line ends and wide characters, is read as the batch reads the row.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_change_printed_over_several_rows_is_read_whole() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let d = tempfile::tempdir().unwrap();
+    let t = cdc_table(
+        "ora_long",
+        "id NUMBER(18) PRIMARY KEY, v VARCHAR2(4000), n NVARCHAR2(1000), w VARCHAR2(4000), r RAW(2000)",
+    );
+    let ckpt = d.path().join("cdc.ckpt");
+    rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
+    for row in [
+        "1, RPAD('''', 4000, ''''), RPAD(UNISTR('\\0416'), 1000, UNISTR('\\D83D\\DE00')), \
+         RPAD('\" = NULL and \"', 4000, 'x'), UTL_RAW.COPIES('00FF', 1000)",
+        "2, RPAD(UNISTR('\\0416'), 4000, UNISTR('\\0416')), UNISTR('\\005C') || 'x''' || CHR(10), \
+         'a' || CHR(10) || CHR(13) || CHR(9) || 'b'';', NULL",
+        "3, NULL, NULL, 'NULL', NULL",
+    ] {
+        ora_exec(&format!("INSERT INTO {} VALUES ({row})", t.name()));
+    }
+    let out = d.path().join("cdc");
+    let ran = rig(&t, &ckpt, &out).run();
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success(), "{said}");
+    assert!(!said.contains(UNREAD_TEXT), "{said}");
+    let batch = Rig::oracle_batch(t.name());
+    batch.run_ok();
+    let cdc = duckdb_run_sql_json(&cells_sql(&out, true));
+    let batch = duckdb_run_sql_json(&cells_sql(&batch.out_dir(), false));
+    assert_eq!(cdc["rows"].as_array().map(Vec::len), Some(3));
+    assert_eq!(
+        (&cdc["columns"], &cdc["rows"]),
+        (&batch["columns"], &batch["rows"])
+    );
+}
+
+/// A change printed in a shape rivet does not know is asked for column by column, and delivered.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_change_printed_in_an_unknown_shape_is_delivered() {
+    let _oracle = needs::<InTurn<Oracle>>();
+    let t = cdc_table("ora_shape", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    let (forward, via) = respelled_source(oracle_cdc_url());
+    let rig = Rig::oracle_cdc(t.name()).source_url(&via);
+    rig.run_ok();
+    put(t.name(), 1, 10);
+    ora_exec(&format!("UPDATE {} SET v = 20", t.name()));
+    forward.reword(
+        PRINTED_TEXT,
+        "'0','',REPLACE(SQL_REDO,'update','merge into'),ROW_ID,'1','','0'",
+    );
+    let out = rig.run();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains(UNREAD_TEXT), "{said}");
+    assert_eq!(
+        cdc_id_ops(&rig.out_dir()),
+        ops(&[(1, "insert"), (1, "update")])
+    );
+}
+
 /// A mined number of a size no NUMBER has stops the run with a code, not the process. Fix cell of #1899.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -2252,8 +2321,8 @@ fn oracle_cdc_a_garbled_number_stops_the_run_with_a_code() {
     rig.run_ok();
     put(t.name(), 1, 10);
     forward.reword(
-        "SYS.DBMS_LOGMNR.MINE_VALUE(REDO_VALUE, ",
-        "COALESCE('1E9223372036854775807', ",
+        PRINTED_TEXT,
+        "'0','',REPLACE(SQL_REDO,'''10''','''1E9223372036854775807'''),ROW_ID,1,'',0",
     );
     let out = rig.run();
     assert_refused(
