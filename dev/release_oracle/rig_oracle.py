@@ -3007,7 +3007,8 @@ def _mongo_document_self_test() -> None:
     oid = ObjectId("65f000000000000000000001")
     whole = {"z": 1, "a": Int64(2**40), "d": 1.0, "nan": float("nan"), "dec": Decimal128("1.10"), "b": Binary(b"\x00\xff", 5), "n": None,
              "t": datetime.datetime(2024, 1, 2, 3, 4, 5, 678000, datetime.timezone.utc), "far": DatetimeMS(2**55), "old": DatetimeMS(-1),
-             "ts": Timestamp(7, 1), "re": Regex("^x", "i"), "max": MaxKey(), "in": {"y": [1, "1", {"x": True}]}}
+             "ts": Timestamp(7, 1), "re": Regex("^x", "i"), "max": MaxKey(), "in": {"y": [1, "1", {"x": True}]},
+             "as": [{"$numberLong": "5"}, {"$numberLong": "5", "extra": "x"}, {"$date": "no"}, {"$numberDouble": "?"}]}
     source = [{"_id": 1, "v": "a"}, {"_id": Int64(2)}, {"_id": "zzz"}, {"_id": oid}, {"_id": 3.5}, {"_id": "7", **whole}]
 
     def delivered(mode) -> list[tuple[str, str]]:
@@ -3017,8 +3018,7 @@ def _mongo_document_self_test() -> None:
     def diff(rows: list[tuple[str, str]], docs: list[dict] = source) -> tuple[int, int]:
         with _Mem() as ora:
             ora.db.register("held", mongo_table([d["_id"] for d in docs], [mongo_form(d) for d in docs]))
-            ora.db.execute('CREATE TABLE parts ("_id" VARCHAR, "document" VARCHAR)')
-            ora.db.executemany("INSERT INTO parts VALUES (?, ?)", rows)
+            ora.db.register("parts", mongo_table([i for i, _ in rows], [d for _, d in rows]))
             f = compare(ora, "held", mongo_delivered(ora, "held", "parts"), key=["_id"], verbatim=MONGO_VERBATIM[True])
             assert not f["missing"], f
             return f["only_src"], f["only_dst"]
@@ -3028,7 +3028,8 @@ def _mongo_document_self_test() -> None:
     assert diff(good[:1], source[:1]) == (0, 0), "a collection of integer `_id`s"
     assert diff(good[:-1]) == (1, 0), "a document not delivered"
     for was, now in (('"_id": "7"', '"_id": 7'), ('"z": 1,', '"z": 1.0,'), ('"z": 1,', '"z": "1",'), ('"d": 1.0', '"d": 1'), ("1.10", "1.1"),
-                     ('"n": null, ', ""), (".678Z", ".677Z"), ('{"y": [1, "1"', '{"y": ["1", 1'), ('"z": 1, ', ""), ("36028797018963968", "36028797018963967")):
+                     ('"n": null, ', ""), (".678Z", ".677Z"), ('{"y": [1, "1"', '{"y": ["1", 1'), ('"z": 1, ', ""), ("36028797018963968", "36028797018963967"),
+                     (', "extra": "x"', ""), ('"$date": "no"', '"$date": "on"')):
         row = (good[-1][0], good[-1][1].replace(was, now, 1))
         assert row != good[-1], f"no `{was}` in {good[-1]}"
         assert diff(good[:-1] + [row]) == (1, 1), f"`{was}` delivered as `{now}` is a difference"

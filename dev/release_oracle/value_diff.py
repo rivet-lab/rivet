@@ -592,26 +592,42 @@ def _mongo_json(**kw):
     return JSONOptions(tz_aware=True, datetime_conversion=DatetimeConversion.DATETIME_AUTO, **kw)
 
 
-def mongo_form(v: object) -> str:
-    """A BSON value as canonical extended JSON, its key order kept, an int64 folded to its integer (a relaxed `document` cannot tell int32 from int64)."""
+def mongo_form(document: object) -> str:
+    """The `mongo_delivered_form` of a document as pymongo read it."""
     from bson import json_util
-    from bson.int64 import Int64
 
-    def fold(x: object) -> object:
-        if isinstance(x, dict):
-            return {k: fold(e) for k, e in x.items()}
-        if isinstance(x, list):
-            return [fold(e) for e in x]
-        return int(x) if isinstance(x, Int64) else x
-
-    return json_util.dumps(fold(v), json_options=_mongo_json(json_mode=json_util.JSONMode.CANONICAL))
+    return mongo_delivered_form(json_util.dumps(document, json_options=_mongo_json(json_mode=json_util.JSONMode.CANONICAL)))
 
 
 def mongo_delivered_form(document: str) -> str:
-    """`mongo_form` of a delivered extended-JSON `document`, relaxed or canonical."""
-    from bson import json_util
+    """An extended-JSON `document`, relaxed or canonical, with one spelling per value and its key order kept; int32 and int64 are one type (a relaxed text cannot tell them apart), and a stored `$` key stays the text it is."""
+    def one(x: object) -> object:
+        """The one spelling of a JSON value and everything under it."""
+        if isinstance(x, list):
+            return [one(e) for e in x]
+        if isinstance(x, float):
+            return {"$numberDouble": repr(x)}
+        if isinstance(x, int) and not isinstance(x, bool):
+            return {"$numberLong": str(x)}
+        if not isinstance(x, dict):
+            return x
+        name, v = next(iter(x.items())) if len(x) == 1 else ("", None)
+        if name == "$numberInt" and isinstance(v, str):
+            return {"$numberLong": v}
+        if name == "$numberDouble" and isinstance(v, str):
+            with contextlib.suppress(ValueError):
+                return {name: repr(float(v))}
+        if name == "$date" and isinstance(v, str):
+            with contextlib.suppress(ValueError, TypeError):
+                since = dt.datetime.fromisoformat(v) - dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
+                return {name: {"$numberLong": str(since // dt.timedelta(milliseconds=1))}}
+        if name == "$undefined":
+            return None
+        if name in ("$symbol", "$dbPointer"):
+            return one(v)
+        return {k: one(e) for k, e in x.items()}
 
-    return mongo_form(json_util.loads(document, json_options=_mongo_json()))
+    return json.dumps(one(json.loads(document)), ensure_ascii=False)
 
 
 def mongo_id_text(v: object) -> str:
