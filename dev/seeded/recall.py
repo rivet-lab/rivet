@@ -28,6 +28,7 @@ from pathlib import Path
 
 from dev.pytools import evidence
 from dev.pytools.engine_keys import source_keys
+from dev.pytools.shell import wait_until
 from dev.release_oracle import stand_health, stand_needs
 from dev.release_oracle.core import SKIP_ALLOWED, Ledger, SkipCause, isolate_state_db, nextest_filter, nextest_outcomes, nextest_panics, read_yaml, self_skipped
 from dev.release_oracle.live_modules import EXCLUSIVE_ENV, exclusive_tests, live_modules_env, state_backends
@@ -1129,13 +1130,21 @@ def stand_gate_self_test() -> None:
     assert [(v.status, v.row) for v in out.values()] == [(STAND_DOWN, row)], out
 
 
+def running(pid: int) -> bool:
+    """Whether Linux still holds the memory of process `pid`; a killed one keeps it for a moment after the signal."""
+    try:
+        return bool(Path(f"/proc/{pid}/cmdline").read_bytes())
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+
+
 def hang_self_test() -> None:
     """A nextest call past its deadline is killed with every process it started, keeps what it printed, says where it stood, and its cells are HUNG: no catch, no miss."""
     began = time.monotonic()
     p = sh(["bash", "-c", "echo listed; sleep 611 & echo pid $!; wait"], timeout=1.0)
     grandchild = int(p.stdout.split("pid ")[1].split()[0])
     assert p.returncode is None and "listed" in p.stdout and "sleep 611" in p.stdout and time.monotonic() - began < 300, p.stdout
-    assert not Path(f"/proc/{grandchild}/cmdline").exists() or not Path(f"/proc/{grandchild}/cmdline").read_bytes(), "the hung call's grandchild outlived it"
+    assert wait_until(lambda: not running(grandchild), tries=100, delay=0.1), "the hung call's grandchild outlived it"
     assert sh(["bash", "-c", "echo x; exit 3"], timeout=60.0).returncode == 3, "a call inside its deadline keeps its own exit"
     real_sh = globals()["sh"]
     asked: list[float | None] = []
