@@ -7,9 +7,6 @@ crates/rivet-source-mssql/src/mssql/cdc.rs::cell_to_rivet: map_or(RivetValue::Nu
 crates/rivet-source-mssql/src/mssql/cdc.rs::cell_to_rivet: map_or(RivetValue::Null #3	2026-12-27 read against the code: stays; a genuine NULL: a failed read already returned its error
 crates/rivet-source-mssql/src/mssql/cdc.rs::cell_to_rivet: map_or(RivetValue::Null #4	2026-12-27 read against the code: stays; a genuine NULL: a failed read already returned its error
 crates/rivet-source-mssql/src/mssql/cdc.rs::cell_to_rivet: map_or(RivetValue::Null #5	2026-12-27 read against the code: stays; a genuine NULL: a failed read already returned its error
-crates/rivet-source-mssql/src/mssql/mod.rs::fetch_mssql_decimal_catalog_hints: .ok().flatten()	2026-12-27 read against the code: stays; a catalog hint, not a value; without it the scale comes from the rows
-crates/rivet-source-mssql/src/mssql/mod.rs::fetch_mssql_decimal_catalog_hints: .ok().flatten() #2	2026-12-27 read against the code: stays; a catalog hint, not a value; without it the scale comes from the rows
-crates/rivet-source-mssql/src/mssql/mod.rs::fetch_mssql_decimal_catalog_hints: .ok().flatten() #3	2026-12-27 read against the code: stays; a catalog hint, not a value; without it the scale comes from the rows
 crates/rivet-source-mysql/src/mysql/arrow_convert.rs::int64: .ok().flatten()	2026-12-27 read against the code: stays; side A of the value checksum: a lost value differs from side B and fails the run
 crates/rivet-source-mysql/src/mysql/arrow_convert.rs::time64_micros: .ok().flatten()	2026-12-27 read against the code: stays; side A of the value checksum: a lost value differs from side B and fails the run
 crates/rivet-source-pg/src/source/postgres/arrow_convert.rs::side_a: .ok().flatten()	2026-12-27 read against the code: stays; side A of the value checksum: a lost value differs from side B and fails the run
