@@ -37,12 +37,34 @@ impl Stop {
 pub struct Held(u32);
 
 impl Held {
-    /// Stop the child `pid` this test started.
+    /// Stop the child `pid` this test started and wait until none of its threads runs.
     pub fn stop(pid: u32) -> Self {
         signal_pid(pid, Signal::STOP)
             .unwrap_or_else(|e| panic!("SIGSTOP was not delivered to {pid}: {e}"));
-        Self(pid)
+        let held = Self(pid);
+        let t0 = std::time::Instant::now();
+        while !stands_still(pid) {
+            assert!(
+                t0.elapsed() < std::time::Duration::from_secs(30),
+                "fixture: {pid} still runs 30 s after SIGSTOP"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        held
     }
+}
+
+/// Whether each thread of the process `pid` is stopped or gone; off Linux, where no `/proc` says it, true.
+fn stands_still(pid: u32) -> bool {
+    let Ok(threads) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+        return true;
+    };
+    threads.flatten().all(|thread| {
+        std::fs::read_to_string(thread.path().join("stat")).map_or(true, |stat| {
+            let state = stat.rsplit(") ").next().unwrap_or_default();
+            state.starts_with(['T', 'Z', 'X'])
+        })
+    })
 }
 
 impl Drop for Held {
