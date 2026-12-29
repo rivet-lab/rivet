@@ -178,7 +178,7 @@ fn no_cast(from: &str, to: &str, e: &postgres::Error) -> String {
     format!("written as {from}, now {to}, SQLSTATE {state}")
 }
 
-/// Cast one statement's worth of cells; a NULL result is no value of the cell's.
+/// Cast one statement's worth of cells; a NULL result is no value of the cell's. The statement is described before it runs: the driver asks the server about a type it has not met, which a refused cast would leave unanswered.
 fn cast_chunk(
     client: &mut Client,
     casts: &[Cast],
@@ -197,15 +197,16 @@ fn cast_chunk(
             Some((RawCell(raw), ty))
         })
         .collect();
-    let params: Vec<(&(dyn ToSql + Sync), Type)> = raw
+    let types: Vec<Type> = raw.iter().map(|(_, ty)| ty.clone()).collect();
+    let cells: Vec<&(dyn ToSql + Sync)> = raw
         .iter()
-        .map(|(cell, ty)| {
-            let cell: &(dyn ToSql + Sync) = cell;
-            (cell, ty.clone())
-        })
+        .map(|(cell, _)| -> &(dyn ToSql + Sync) { cell })
         .collect();
     let sql = cast_statement(casts, chunk, form);
-    let row = read_pinned_text(client, |c| c.query_typed_one(&sql, &params))?;
+    let row = read_pinned_text(client, |c| {
+        let described = c.prepare_typed(&sql, &types)?;
+        c.query_one(&described, &cells)
+    })?;
     (0..row.len())
         .map(|i| {
             row.try_get::<_, Option<AnyBytes>>(i)

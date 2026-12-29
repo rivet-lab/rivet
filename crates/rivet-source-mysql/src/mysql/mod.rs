@@ -47,7 +47,6 @@ use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
 use crate::sql::TableName;
 use crate::sql::dialect::SqlEngine;
-use crate::tuning::SourceTuning;
 use crate::types::ColumnOverrides;
 
 #[cfg(test)]
@@ -926,10 +925,10 @@ fn mysql_run_export(
     sample_pool: Option<Pool>,
     sql: &str,
     cursor_param: Option<&str>,
-    tuning: &SourceTuning,
-    column_overrides: &ColumnOverrides,
+    request: &crate::ExportRequest<'_>,
     sink: &mut dyn crate::BatchSink,
 ) -> Result<usize> {
+    let (tuning, column_overrides) = (request.tuning, request.column_overrides);
     let wrap_timeout = |e: mysql::Error| {
         timed_out(
             anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e),
@@ -937,10 +936,16 @@ fn mysql_run_export(
         )
     };
 
+    let statement = conn.prep(sql).map_err(wrap_timeout)?;
+    request.tell(
+        &|declared| mappings_of(&statement.columns(), declared),
+        Some(crate::source::Finer::default()),
+    )?;
     let mut result = match cursor_param {
-        Some(val) => conn.exec_iter(sql, (val,)).map_err(wrap_timeout)?,
-        None => conn.exec_iter(sql, ()).map_err(wrap_timeout)?,
-    };
+        Some(val) => conn.exec_iter(&statement, (val,)),
+        None => conn.exec_iter(&statement, ()),
+    }
+    .map_err(wrap_timeout)?;
     let columns = result.columns().as_ref().to_vec();
 
     let (schema, arrow_types) = mysql_schema_and_arrow_types(&columns, column_overrides)?;
@@ -1063,7 +1068,7 @@ impl Catalog for MysqlSource {
     fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>> {
         let tables = [table.as_written().to_string()];
         let mut conn = self.conn()?;
-        cdc::MysqlChangeStream::readable_for_batch(conn.as_mut(), &tables)
+        cdc::account_grants::readable_for_batch(conn.as_mut(), &tables)
             .map(|mut readable| readable.remove(table.as_written()))
     }
 
@@ -1215,8 +1220,7 @@ impl crate::Source for MysqlSource {
             sample_pool,
             &built.sql,
             built.cursor_param.as_deref(),
-            request.tuning,
-            request.column_overrides,
+            request,
             sink,
         );
 

@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "15 2 * * *"
   workflow_dispatch:
+    inputs:
+      full:
+        description: Run every part, as on Sundays.
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       sha:
@@ -30,11 +35,24 @@ jobs:
     timeout-minutes: 60
     outputs:
       sha256: ${{ inputs.binary_sha256 || steps.build.outputs.sha256 }}
+      left_out: ${{ steps.day.outputs.left_out }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.sha || github.sha }}
           persist-credentials: false
+
+      - name: Weeknights leave out the parts that the hosted gate half repeats
+        id: day
+        env:
+          FULL: ${{ inputs.full || inputs.sha != '' }}
+        run: |
+          if [ "$(date -u +%u)" = 7 ] || [ "$FULL" = true ]; then
+            left_out='[]'
+          else
+            left_out=$(python3 .github/scripts/nightly_delta.py --workflow .github/workflows/nightly-gate.yml --job part --sundays)
+          fi
+          echo "left_out=$left_out" | tee -a "$GITHUB_OUTPUT"
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
@@ -69,12 +87,13 @@ jobs:
       fail-fast: false
       matrix:
         part:
-          - { name: no-silent-null, target: property-no-silent-null, binary: adopt }
-          - { name: no-secret-in-output, target: property-no-secret-in-output, stack: core }
+          - { name: no-silent-null, target: property-no-silent-null, binary: adopt, sundays: true }
+          - { name: no-secret-in-output, target: property-no-secret-in-output, stack: core, sundays: true }
           - { name: refusal-names-true-cause, target: property-refusal-names-true-cause-live }
           - { name: open-defects, target: open-defects }
           - { name: prev-release-compat, target: release-oracle-compat, binary: gate }
           - { name: seeded-recall, target: release-oracle-seeded-recall, binary: gate }
+        exclude: ${{ fromJSON(needs.build.outputs.left_out || '[]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -152,7 +171,7 @@ jobs:
 
   verdict:
     name: Gate parts verdict
-    needs: part
+    needs: [build, part]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -167,5 +186,7 @@ jobs:
           path: parts
         continue-on-error: true
       - name: One table for the night
-        run: python3 .github/scripts/nightly_delta.py --workflow .github/workflows/nightly-gate.yml --job part --parts parts | tee -a "$GITHUB_STEP_SUMMARY"
+        env:
+          LEFT_OUT: ${{ needs.build.outputs.left_out || '[]' }}
+        run: python3 .github/scripts/nightly_delta.py --workflow .github/workflows/nightly-gate.yml --job part --parts parts --left-out "$LEFT_OUT" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash

@@ -14,9 +14,9 @@ pub mod source {
             PostgresEngine, PostgresSource, connect_client, pg_in_recovery, type_mappings_on,
         };
         pub mod cdc {
-            pub use crate::source::postgres::cdc::{
-                Domains, drop_slot, parse_test_decoding, slot_exists,
-            };
+            pub use crate::source::postgres::cdc::decode::parse_test_decoding;
+            pub use crate::source::postgres::cdc::slot::{drop_slot, slot_exists};
+            pub use crate::source::postgres::cdc::types::Domains;
         }
         pub mod server_stats {
             pub use crate::source::postgres::server_stats::{

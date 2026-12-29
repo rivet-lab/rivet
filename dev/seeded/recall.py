@@ -10,13 +10,16 @@ See docs/seeded-recall.md for what a row means and how to add a seed.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -357,13 +360,56 @@ def grade(row: Row, control: dict[str, str], seeded: dict[str, str] | None,
 GIT_HOOK_VARS = ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")
 
 
+#: Seconds one nextest call of the recall may take: nextest's own limits cover a running test, never the listing, which hung for an hour and more on 2026-12-25 and 2026-12-28; the slowest call of a green shard took under 700.
+NEXTEST_DEADLINE_S = 3600.0
+
+#: The verdict of a cell that had not ended when its nextest call was stopped at the deadline.
+HUNG = "HUNG"
+
+
 def sh(argv: list[str], *, cwd: Path = ROOT, env: dict[str, str] | None = None,
        timeout: float | None = None) -> subprocess.CompletedProcess:
-    """Run argv (no shell) with exactly `env` (or the inherited one less a hook's GIT_DIR/GIT_INDEX_FILE/GIT_WORK_TREE); stdout+stderr merged into `.stdout`."""
+    """Run argv (no shell) with exactly `env` (or the inherited one less a hook's GIT_DIR/GIT_INDEX_FILE/GIT_WORK_TREE); stdout+stderr merged into `.stdout`; past `timeout` seconds its whole session is killed, `.stdout` ends with where each process stood and `.returncode` is None."""
     if env is None:
         env = {k: v for k, v in os.environ.items() if k not in GIT_HOOK_VARS}
-    return subprocess.run(argv, cwd=cwd, env=env, timeout=timeout, text=True,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if timeout is None:
+        return subprocess.run(argv, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    with tempfile.TemporaryFile("w+", errors="replace") as out:
+        p = subprocess.Popen(argv, cwd=cwd, env=env, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        rc, stood = None, ""
+        try:
+            rc = p.wait(timeout)
+        except subprocess.TimeoutExpired:
+            stood = f"\nstopped after {timeout:.0f} s; its processes stood here:\n{standing(p.pid)}"
+        finally:
+            if p.poll() is None:
+                for pid in session_pids(p.pid):
+                    with contextlib.suppress(ProcessLookupError):
+                        os.kill(pid, signal.SIGKILL)
+                p.wait()
+        out.seek(0)
+        return subprocess.CompletedProcess(argv, rc, out.read() + stood)
+
+
+def session_pids(sid: int) -> list[int]:
+    """The processes of session `sid`."""
+    return [int(x) for x in subprocess.run(["ps", "-o", "pid=", "-s", str(sid)], text=True, stdout=subprocess.PIPE).stdout.split()]
+
+
+def standing(sid: int) -> str:
+    """Every thread of session `sid` with its state and kernel wait, then each process's own stacks where gdb can read them."""
+    asks = [["ps", "-L", "-o", "pid,ppid,lwp,stat,etime,wchan:32,args", "-s", str(sid)]]
+    if gdb := shutil.which("gdb"):
+        root = ["sudo", "-n"] if os.geteuid() and shutil.which("sudo") else []
+        asks += [[*root, gdb, "-p", str(pid), "-batch", "-ex", "thread apply all bt 40"] for pid in session_pids(sid)[:8]]
+    said = []
+    for ask in asks:
+        try:
+            said.append(subprocess.run(ask, text=True, errors="replace", timeout=60, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout[-20_000:])
+        except subprocess.TimeoutExpired:
+            said.append(f"{' '.join(ask)}: no answer in 60 s")
+    return "\n".join(said)
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -529,10 +575,14 @@ class Cargo:
             skip_log.write_text("")
             p = sh([*self.nextest(["run"], group), "--run-ignored", "all", "--no-fail-fast", "--retries", "0", *threads,
                     "-E", nextest_filter([n for c in group for n in spellings(c)])],
-                   cwd=self.tree, env={**self.env, **extra, **env, "RIVET_SKIP_LOG": str(skip_log)})
+                   cwd=self.tree, env={**self.env, **extra, **env, "RIVET_SKIP_LOG": str(skip_log)}, timeout=NEXTEST_DEADLINE_S)
             (log if not tag else log.with_suffix(f"{tag}.log")).write_text(p.stdout)
             skipped = self_skipped(skip_log)
-            return cell_outcomes(p.stdout, skipped, tuple(group)), skipped
+            got = cell_outcomes(p.stdout, skipped, tuple(group))
+            if p.returncode is None:
+                print(f"✗ nextest hung in {log.name}\n{p.stdout[-60_000:]}", flush=True)
+                got = {c: v if v == "FAIL" else HUNG for c, v in got.items()}
+            return got, skipped
 
         out, why = again(cells, "", {})
         owed = [c for c in cells if self.again and out.get(c) == "SKIP" and any(self.again[0] in why[k] for k in skip_keys(why, c))]
@@ -561,8 +611,8 @@ def stand_refusal(cargo: Cargo, cells: list[str], sleep=time.sleep) -> str:
 
     def nextest(args, env: dict[str, str]) -> tuple[int, str]:
         """One run of the built live_suite under the cargo env plus `env`."""
-        p = sh([*cargo.nextest(["run"], live), "--retries", "0", *args], cwd=cargo.tree, env={**cargo.env, **env})
-        return p.returncode, p.stdout
+        p = sh([*cargo.nextest(["run"], live), "--retries", "0", *args], cwd=cargo.tree, env={**cargo.env, **env}, timeout=NEXTEST_DEADLINE_S)
+        return 1 if p.returncode is None else p.returncode, p.stdout
 
     named = [n for c in live for n in spellings(c)]
     return stand_needs.ask(nextest, {}, [("", n) for n in named], {}, again=cargo.again[1] if cargo.again else None,
@@ -1079,6 +1129,28 @@ def stand_gate_self_test() -> None:
     assert [(v.status, v.row) for v in out.values()] == [(STAND_DOWN, row)], out
 
 
+def hang_self_test() -> None:
+    """A nextest call past its deadline is killed with every process it started, keeps what it printed, says where it stood, and its cells are HUNG: no catch, no miss."""
+    began = time.monotonic()
+    p = sh(["bash", "-c", "echo listed; sleep 611 & echo pid $!; wait"], timeout=1.0)
+    grandchild = int(p.stdout.split("pid ")[1].split()[0])
+    assert p.returncode is None and "listed" in p.stdout and "sleep 611" in p.stdout and time.monotonic() - began < 300, p.stdout
+    assert not Path(f"/proc/{grandchild}/cmdline").exists() or not Path(f"/proc/{grandchild}/cmdline").read_bytes(), "the hung call's grandchild outlived it"
+    assert sh(["bash", "-c", "echo x; exit 3"], timeout=60.0).returncode == 3, "a call inside its deadline keeps its own exit"
+    real_sh = globals()["sh"]
+    asked: list[float | None] = []
+    globals()["sh"] = lambda argv, cwd=None, env=None, timeout=None: (
+        asked.append(timeout), subprocess.CompletedProcess(argv, None, "    FAIL [   0.2s] (1/2) rivet-cli::live_suite live_a::t2\n"))[1]
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            got = Cargo(Path(d), Path(d), None).run(["t1", "t2"], Path(d) / "x.log")
+    finally:
+        globals()["sh"] = real_sh
+    assert got == {"t1": HUNG, "t2": "FAIL"} and asked == [NEXTEST_DEADLINE_S], (got, asked)
+    row = Row("s", "postgres", cells=("t1",))
+    assert grade(row, {"t1": "PASS"}, {"t1": HUNG}).status == ABORTED and grade(row, {"t1": HUNG}, {"t1": "FAIL"}).status == NO_CONTROL
+
+
 def selector_self_test() -> None:
     """The cell selector: one `{scenario, boundary, engines}` entry names the generated cell of each engine it covers, and a stale one is refused."""
     import tempfile
@@ -1523,6 +1595,7 @@ def self_test() -> int:
     patch_form_self_test()
     switch_self_test()
     selector_self_test()
+    hang_self_test()
     stand_gate_self_test()
     print(f"self-test ok: seeded recall — manifest ({len(real)} rows), grading, build pool, stale and build checks, run record")
     return 0

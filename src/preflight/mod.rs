@@ -3,7 +3,6 @@ use crate::plan::analysis;
 use anyhow::OrCode as _;
 pub(crate) mod cdc_health;
 mod doctor;
-pub use rivet_load::facade::key_admission;
 pub mod type_report;
 pub use rivet_load::facade::type_report::load_type_reports;
 
@@ -181,14 +180,16 @@ fn admitted_by_plan(export: &ExportConfig, strategies: &PlannedStrategies) -> bo
         )
 }
 
-/// The refusals the run meets from the source for each declared export: a `columns:` override the converter refuses, a load key that lands inexactly.
+/// The refusals the run meets from the source for each declared export: a `columns:` override the converter refuses, a load shape or key the warehouse does not take.
 fn refuse_source_decided_exports(
     config: &Config,
     exports: &[&ExportConfig],
     config_dir: &std::path::Path,
     params: Option<&std::collections::BTreeMap<String, String>>,
     strategies: &PlannedStrategies,
+    admit_load: type_report::AdmitLoad,
 ) -> Result<()> {
+    let mut captured = Vec::with_capacity(exports.len());
     for export in exports {
         let column_overrides =
             crate::plan::parse_column_overrides_pub(&export.columns, &export.name)?;
@@ -201,15 +202,10 @@ fn refuse_source_decided_exports(
                 params,
             )?;
         }
-        type_report::refuse_inexact_load_keys(
-            config,
-            export,
-            &column_overrides,
-            config_dir,
-            params,
-        )?;
+        let units = type_report::load_units(config, export, &column_overrides, config_dir, params)?;
+        captured.push((*export, units));
     }
-    Ok(())
+    type_report::refuse_unloadable_shape(config, captured, admit_load)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -222,6 +218,7 @@ pub fn check(
     json_output: bool,
     target: Option<ExportTarget>,
     strategies: &PlannedStrategies,
+    admit_load: type_report::AdmitLoad,
 ) -> Result<bool> {
     let config = Config::load_with_params(config_path, params)?;
 
@@ -291,7 +288,9 @@ pub fn check(
     let config_dir = std::path::Path::new(config_path)
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."));
-    refuse_source_decided_exports(&config, &exports, config_dir, params, strategies)?;
+    refuse_source_decided_exports(
+        &config, &exports, config_dir, params, strategies, admit_load,
+    )?;
 
     let clean = !show_type_report
         || type_report_is_clean(
@@ -718,6 +717,7 @@ mod tests {
             false,
             None,
             &Default::default(),
+            crate::targets::admit_load_shape,
         );
         crate::error::assert_coded(&checked.unwrap_err(), "RIVET_SOURCE_CONNECT_FAILED", 2);
     }
@@ -1840,6 +1840,7 @@ exports:
                 dir,
                 None,
                 &strategies,
+                crate::targets::admit_load_shape,
             )
         };
         let unadmitted = run(&[overridden], &[]).unwrap_err();

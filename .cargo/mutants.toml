@@ -156,7 +156,6 @@ exclude_re = [
     "replace mysql_run_export -> Result<usize> with Ok\\(1\\)",
     # 2026-12-11: the mssql first batch feeds the cap rule; both stubs run by hand on the live stand, RED in a_memory_budget_logs_the_cap_line_over_the_probe_rows_mssql (Ok(None) delivers 0 of 1200 rows; `<` emits no first batch so no `memory cap:` line, left: 0 right: 1); closes with an offline SQL Server fake.
     "^crates/rivet-source-mssql/src/mssql/mod\\.rs:\\d+:\\d+: replace emit_mssql_batch -> Result<Option<FirstBatch>> with Ok\\(None\\)$",
-    "^crates/rivet-source-mssql/src/mssql/mod\\.rs:\\d+:\\d+: replace >= with < in <impl Source for MssqlSource>::export$",
     # run_plan_command (pipeline/plan_cmd.rs) is the whole `rivet plan` command:
     # it builds a StateStore, opens a real source per export, runs preflight and
     # the cost model, and emits artifacts — unkillable OFFLINE. It entered the
@@ -390,9 +389,9 @@ exclude_re = [
     # readable_columns: a stream method over the live `readable` map; stub run by hand 2026-11-19 (5 cells RED, led by live_cdc_column_grants_postgres::a_cdc_run_under_column_grants_delivers_no_hidden_value_postgres).
     "^crates/rivet-source-pg/src/source/postgres/cdc\\.rs:\\d+:\\d+: replace <impl ChangeStream for PgChangeStream>::readable_columns -> Option<ReadableColumns> with None$",
     # Probe::select_of prepares the projected select on a live client; stub runs by hand 2026-11-19: "xyzzy" 7 cells RED, empty live_cdc_column_grants_postgres::a_bit_column_is_refused_when_the_role_reads_it_and_never_looked_at_when_it_may_not_in_cdc_postgres.
-    "^crates/rivet-source-pg/src/source/postgres/cdc\\.rs:\\d+:\\d+: replace Probe<'a>::select_of -> Result<String> with .*$",
+    "^crates/rivet-source-pg/src/source/postgres/cdc/routing\\.rs:\\d+:\\d+: replace Probe<'a>::select_of -> Result<String> with .*$",
     # refuse_grants_moved_since_resolved re-reads the grants on a live client; stub run by hand 2026-11-19 (live_cdc_column_grants_postgres::a_revoke_during_a_run_is_refused_by_code_and_the_next_run_delivers_the_row_without_the_column_in_cdc_postgres RED).
-    "^crates/rivet-source-pg/src/source/postgres/cdc\\.rs:\\d+:\\d+: replace refuse_grants_moved_since_resolved -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    "^crates/rivet-source-pg/src/source/postgres/cdc/routing\\.rs:\\d+:\\d+: replace refuse_grants_moved_since_resolved -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     # PgChangeStream::parse reads a wire row of a live slot; stub run by hand 2026-11-19 (6 cells RED, led by live_cdc_column_grants_postgres::a_cdc_run_under_column_grants_delivers_no_hidden_value_postgres).
     "^crates/rivet-source-pg/src/source/postgres/cdc\\.rs:\\d+:\\d+: replace PgChangeStream::parse -> Result<Option<ChangeEvent>> with Ok\\(None\\)$",
     # PgChangeStream::refuse_grants_moved re-reads the grants after each peek on a live client; stub run by hand 2026-11-19 (live_cdc_column_grants_postgres::a_revoke_during_a_run_is_refused_by_code_and_the_next_run_delivers_the_row_without_the_column_in_cdc_postgres RED).

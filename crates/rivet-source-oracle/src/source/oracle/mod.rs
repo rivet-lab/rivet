@@ -510,14 +510,35 @@ struct Projection {
     native: Vec<String>,
     /// The DATE and TIMESTAMP columns by name.
     date_columns: Vec<String>,
+    /// The columns declared finer than a microsecond by name.
+    finer: Vec<String>,
     /// For a LOB column, the index of its trailing "zero-length" flag column.
     empty_flags: Vec<Option<usize>>,
     /// Some column is fetched as a LOB, so the row width is unknown until rows arrive.
     has_lob: bool,
 }
 
+impl Projection {
+    /// The columns whose fraction a file would cut.
+    fn finer(&self) -> crate::source::Finer {
+        crate::source::Finer {
+            timestamps: self.finer.clone(),
+            times: Vec::new(),
+        }
+    }
+}
+
 pub struct OracleSource {
     conn: Connection,
+}
+
+/// The described columns finer than a microsecond by name.
+fn finer_timestamps(metas: &[Metadata]) -> Vec<String> {
+    metas
+        .iter()
+        .filter(|m| is_finer_timestamp(&kind::native_label(m), m.scale()))
+        .map(|m| m.name().to_string())
+        .collect()
 }
 
 /// Whether a described column is a TIMESTAMP whose fraction is finer than a microsecond.
@@ -633,6 +654,7 @@ impl OracleSource {
             sql,
             native,
             date_columns,
+            finer: finer_timestamps(&metas),
             empty_flags,
             has_lob: metas.iter().any(|m| OraKind::of(m).fetched_as_lob()),
         })
@@ -817,6 +839,10 @@ impl OracleSource {
         };
         let (row_index, metas, native) = described(cursor.columns(), &projection)?;
         refuse_sub_micro_cursor(request.incremental, &metas, &native)?;
+        request.tell(
+            &|declared| arrow_convert::oracle_type_mappings(&metas, &native, declared),
+            Some(projection.finer()),
+        )?;
         let empty_flags = projection.empty_flags.clone();
         let schema: SchemaRef = Arc::new(arrow_convert::oracle_schema(
             &metas,
@@ -1105,12 +1131,7 @@ impl Catalog for OracleSource {
     }
 
     fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Vec<String>> {
-        Ok(self
-            .describe(query)?
-            .iter()
-            .filter(|m| is_finer_timestamp(&kind::native_label(m), m.scale()))
-            .map(|m| m.name().to_string())
-            .collect())
+        Ok(finer_timestamps(&self.describe(query)?))
     }
 
     fn refuse_read(

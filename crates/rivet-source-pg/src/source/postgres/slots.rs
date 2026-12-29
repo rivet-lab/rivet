@@ -5,7 +5,7 @@ use crate::error::Result;
 use crate::source::engine_interface::{CdcAnchor, CdcSlots, ReplacedTable, SlotMove};
 use crate::source::postgres;
 use crate::source::postgres::cdc;
-use crate::source::postgres::cdc::SlotPlugin;
+use crate::source::postgres::cdc::slot::SlotPlugin;
 use crate::source::postgres::interface;
 use crate::source::postgres::slot_move;
 
@@ -14,7 +14,7 @@ pub(crate) struct PgSlots;
 
 impl CdcSlots for PgSlots {
     fn exists(&self, url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<bool> {
-        cdc::slot_exists(url, slot, tls)
+        cdc::slot::slot_exists(url, slot, tls)
     }
 
     fn over_a_replaced_table(
@@ -23,12 +23,12 @@ impl CdcSlots for PgSlots {
         slot: &str,
         tls: Option<&TlsConfig>,
     ) -> Result<ReplacedTable> {
-        let plugin = cdc::slot_plugin_on(&mut postgres::connect_client(url, tls)?, slot)?;
+        let plugin = cdc::slot::slot_plugin_on(&mut postgres::connect_client(url, tls)?, slot)?;
         Ok(read_through(plugin.as_ref(), slot))
     }
 
     fn drop_slot(&self, url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<()> {
-        cdc::drop_slot(url, slot, tls)
+        cdc::slot::drop_slot(url, slot, tls)
     }
 
     fn drop_statement(&self, slot: &str) -> String {

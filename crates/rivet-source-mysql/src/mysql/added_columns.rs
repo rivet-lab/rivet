@@ -197,7 +197,7 @@ fn as_logged(kind: ColumnType, meta: &[u8], raw: &[u8]) -> Option<RivetValue> {
     use mysql_common::io::ParseBuf;
     let mut buf = ParseBuf(raw);
     let read: BinlogValue<'_> = buf.parse((kind, meta, false, false)).ok()?;
-    crate::mysql::cdc::binlog_value_to_rivet(&read)
+    crate::mysql::cdc::cells::binlog_value_to_rivet(&read)
 }
 
 /// How many of the two TIME storage forms read `data` as a value: its first byte is the column's fractional digits, the rest the cell; for the fuzz target.

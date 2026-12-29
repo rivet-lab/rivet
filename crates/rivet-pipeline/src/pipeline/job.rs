@@ -14,6 +14,7 @@ use crate::pipeline::incarnation;
 use crate::pipeline::load_spec;
 use crate::pipeline::manifest_writer;
 use crate::pipeline::nulled_dates::zero_date_warning;
+use crate::pipeline::open_columns::{TypesFrom, judge_open_columns, opened_with, read_tells_types};
 use crate::pipeline::planning;
 use crate::pipeline::refilled;
 use crate::pipeline::run;
@@ -96,7 +97,7 @@ pub(crate) fn classify_error_message(msg: &str) -> Option<&'static str> {
 }
 
 /// The resolved strategy's `(label, key column)` — the column the run pages by.
-fn strategy_key_column(plan: &ResolvedRunPlan) -> Option<(&'static str, &str)> {
+pub(super) fn strategy_key_column(plan: &ResolvedRunPlan) -> Option<(&'static str, &str)> {
     #[expect(clippy::wildcard_enum_match_arm)]
     match &plan.strategy {
         ExtractionStrategy::Keyset(k) => Some(("keyset", &k.key_column)),
@@ -138,6 +139,16 @@ fn capture_open_forensics(
         return meta.open_failure();
     };
     summary.server_context_json = sessions.server_context(src);
+    if want_key && let Some(relation) = plan.source_table.as_deref() {
+        summary.open_primary_key = crate::source::catalog::primary_key_of(
+            src.catalog(),
+            &plan.export_name,
+            crate::sql::TableName::written(relation),
+        );
+    }
+    if read_tells_types(plan) {
+        return None;
+    }
     match crate::plan::type_probe::probe_mappings(
         src,
         crate::plan::type_probe::ReadAs::by(plan),
@@ -147,13 +158,6 @@ fn capture_open_forensics(
         Ok(mut mappings) => {
             schema_drift::recall_windowed_probe(src, state, plan, &mut mappings);
             if want_key {
-                if let Some(relation) = plan.source_table.as_deref() {
-                    summary.open_primary_key = crate::source::catalog::primary_key_of(
-                        src.catalog(),
-                        &plan.export_name,
-                        crate::sql::TableName::written(relation),
-                    );
-                }
                 summary.open_finer_than_microsecond =
                     crate::plan::type_probe::finer_than_microsecond_of(
                         src,
@@ -162,42 +166,7 @@ fn capture_open_forensics(
                         &plan.export_name,
                     );
             }
-            schema_drift::migrate_baseline(
-                state,
-                &mut summary.pending_baselines,
-                &summary.export_name,
-                &mappings,
-                schema_drift::BaselineOf::by(plan),
-            );
-            let cols: Vec<crate::state::SchemaColumn> = mappings
-                .iter()
-                .map(|m| crate::state::SchemaColumn {
-                    name: m.column_name.clone(),
-                    data_type: m
-                        .arrow_type
-                        .as_ref()
-                        .map(|t| format!("{t:?}"))
-                        .unwrap_or_else(|| m.source_native_type.clone()),
-                    fill: None,
-                    mark: None,
-                })
-                .collect();
-            if let Some((_, key)) = strategy_key_column(plan) {
-                summary.key_native_type = mappings
-                    .iter()
-                    .find(|m| m.column_name == key)
-                    .map(|m| m.source_native_type.clone());
-            }
-            if let Err(e) = state
-                .schemas()
-                .store_schema_if_absent(&summary.export_name, &cols)
-            {
-                log::debug!(
-                    "open-forensics: store_schema_if_absent failed for '{}': {e}",
-                    summary.export_name
-                );
-            }
-            summary.open_mappings = Some(mappings);
+            opened_with(plan, state, summary, mappings);
             None
         }
         Err(e) => Some(open_probe_failure(plan, e)),
@@ -205,7 +174,7 @@ fn capture_open_forensics(
 }
 
 /// A failed open column probe, logged and coded as `rivet check` codes its cause.
-fn open_probe_failure(plan: &ResolvedRunPlan, e: anyhow::Error) -> anyhow::Error {
+pub(super) fn open_probe_failure(plan: &ResolvedRunPlan, e: anyhow::Error) -> anyhow::Error {
     log::debug!(
         "open-forensics: type_mappings failed for '{}': {e}",
         plan.export_name
@@ -314,7 +283,7 @@ pub(super) fn settle_columns_are_temporal(
 }
 
 /// Print the unsettled-cursor warning once, then apply the settle-column gate.
-fn warn_then_check_settle(
+pub(super) fn warn_then_check_settle(
     plan: &ResolvedRunPlan,
     mappings: Option<&[crate::types::TypeMapping]>,
 ) -> Result<()> {
@@ -551,6 +520,31 @@ impl<'a> MetaConn<'a> {
             self.sessions.keep(src);
         }
         result
+    }
+
+    /// The connection the rows are read over, the last one the export opens: the held one, or one of the run's.
+    pub(super) fn lend_to_read(&mut self) -> Result<Box<dyn crate::source::Source>> {
+        let held = self.src.take();
+        let (lent, kept) = seeded!(
+            "a-second-connection-for-the-rows",
+            (None, held),
+            (held, None)
+        );
+        self.src = kept;
+        match lent {
+            Some(src) => {
+                self.sessions.close_unwanted();
+                Ok(src)
+            }
+            None => self.sessions.open_to_read(self.cfg),
+        }
+    }
+
+    /// Take back the connection a read has delivered over, unless it cannot be used again.
+    pub(super) fn take_back(&mut self, mut src: Box<dyn crate::source::Source>) {
+        if self.src.is_none() && src.renew(false) {
+            self.src = Some(src);
+        }
     }
 
     /// The held connection, if the run has one.
@@ -1726,7 +1720,7 @@ fn settle_summary_status(
 
 /// Run `plan` on the batch runner its strategy dispatches to.
 fn run_batch_runner(
-    state: &StateStore,
+    (state, types): (&StateStore, TypesFrom<'_>),
     progress: &AdmittedProgress<'_>,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
@@ -1764,8 +1758,8 @@ fn run_batch_runner(
         | BatchRunner::KeysetSequential
         | BatchRunner::KeysetParallel
         | BatchRunner::MongoParallel => run_with_reconnect(
-            sessions,
-            state,
+            meta,
+            (state, types),
             progress,
             plan,
             summary,
@@ -1825,28 +1819,24 @@ fn refuse_an_empty_read_of_a_refilled_source(
     refused
 }
 
-/// The refusals a run meets after its record is opened and before it reads a row, a binding question its source did not answer among them.
-fn refused_before_reading(
+/// The refusals a run meets after its record is opened and before it reads, a binding question its source did not answer among them; else where its types come from.
+fn refused_before_reading<'a>(
     plan: &ResolvedRunPlan,
-    state: &StateStore,
+    state: &'a StateStore,
     summary: &mut RunSummary,
     strict: bool,
     unresolved: Option<anyhow::Error>,
     asked: incarnation::Asked,
-) -> Result<()> {
+) -> Result<TypesFrom<'a>> {
     let answered = asked.told_to(summary);
-    warn_then_check_settle(plan, summary.open_mappings.as_deref())
-        .and_then(|()| plan_open_columns(plan, &mut summary.open_mappings, strict, unresolved))
-        .and_then(|()| match summary.open_mappings.take() {
-            Some(open) => {
-                let said = schema_drift::refuse_open_drift(state, plan, &open, summary);
-                summary.open_mappings = Some(open);
-                said
-            }
-            None => Ok(()),
-        })
-        .and_then(|()| frame::RunnerFrame::refuse_cross_shape_prefix(plan))
-        .and(answered)
+    let types = if read_tells_types(plan) {
+        TypesFrom::the_read(state, strict)
+    } else {
+        judge_open_columns(plan, state, summary, strict, unresolved)?;
+        TypesFrom::Question
+    };
+    frame::RunnerFrame::refuse_cross_shape_prefix(plan)?;
+    answered.map(|()| types)
 }
 
 /// The outcome of a run refused before it began.
@@ -2047,7 +2037,7 @@ impl EndedRun<'_> {
 
 /// Run the plan's runner once `gate` lets it, under the run's lease; the result, and whether the lease was lost.
 fn read_the_source(
-    gate: Result<()>,
+    gate: Result<TypesFrom<'_>>,
     state: &StateStore,
     plan: &ResolvedRunPlan,
     (progress, lease): (&AdmittedProgress<'_>, &crate::state::LoadLease<'_>),
@@ -2055,7 +2045,8 @@ fn read_the_source(
     source: (&str, chunked::ChunkSource),
     meta: &mut MetaConn<'_>,
 ) -> (Result<()>, bool) {
-    let result = gate.and_then(|()| run_batch_runner(state, progress, plan, summary, source, meta));
+    let result = gate
+        .and_then(|types| run_batch_runner((state, types), progress, plan, summary, source, meta));
     let settled = settle_run_lease(result, lease, state, plan, &summary.run_id);
     let lease_lost = settled.lost();
     let result = settled.into_result().and_then(|()| {
@@ -2689,11 +2680,11 @@ mod snapshot_leg_tests {
         assert_eq!(summary.export_name, "orders");
     }
 
-    /// A run that delivers leaves both its connections to the next export; one that fails leaves none.
+    /// A run reads over the connection it asks its questions on and leaves it to the next export; one that fails leaves none.
     #[test]
-    fn only_a_run_that_delivers_leaves_its_connections_to_the_next() {
+    fn only_a_run_that_delivers_leaves_its_connection_to_the_next() {
         use crate::source::catalog::scripted::ScriptedSource;
-        for (delivers, left) in [(true, 2), (false, 0)] {
+        for (delivers, left) in [(true, 1), (false, 0)] {
             let dir = tempfile::tempdir().unwrap();
             let mut plan = crate::plan::test_support::test_plan();
             plan.destination.path = Some(dir.path().to_string_lossy().into_owned());
@@ -2702,13 +2693,11 @@ mod snapshot_leg_tests {
             let state = StateStore::open_in_memory().unwrap();
             let config = dir.path().join("rivet.yaml").to_string_lossy().into_owned();
             let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 2);
-            for _ in 0..2 {
-                let src = ScriptedSource::default();
-                sessions.keep(Box::new(match delivers {
-                    true => src.export_with(|_, _| Ok(())),
-                    false => src,
-                }));
-            }
+            let src = ScriptedSource::default();
+            sessions.keep(Box::new(match delivers {
+                true => src.export_with(|_, _| Ok(())),
+                false => src,
+            }));
             let (result, _) = execute_resolved_plan(
                 &plan,
                 &state,
@@ -5200,6 +5189,34 @@ mod tests {
             src: Some(Box::new(src)),
             failed: None,
         }
+    }
+
+    /// The rows are read over the held connection, which comes back unless it cannot be used again.
+    #[test]
+    fn the_rows_are_read_over_the_held_connection() {
+        let cfg = unreachable_source();
+        for renews in [true, false] {
+            let mut src = crate::source::catalog::scripted::ScriptedSource::default();
+            src.renew = Box::new(move |_| renews);
+            let mut meta = meta_holding(&cfg, src);
+            let reader = meta.lend_to_read().unwrap();
+            assert!(meta.get().is_none(), "one connection, lent");
+            assert!(meta.lend_to_read().is_err(), "nothing listens for another");
+            meta.take_back(reader);
+            assert_eq!(meta.get().is_some(), renews);
+        }
+    }
+
+    /// A connection opened while the rows were read is kept over the one that comes back.
+    #[test]
+    fn a_connection_opened_meanwhile_is_kept() {
+        let cfg = unreachable_source();
+        let named =
+            |n: &str| crate::source::catalog::scripted::ScriptedSource::default().context(n);
+        let mut meta = meta_holding(&cfg, named("opened"));
+        meta.take_back(Box::new(named("lent")));
+        let context = meta.get().and_then(|s| s.server_context());
+        assert_eq!(context.as_deref(), Some("opened"));
     }
 
     /// Every signature phrase names its class on its own, in any letter case.
