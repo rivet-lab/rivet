@@ -992,16 +992,16 @@ fn reconcile_source_count(
                 summary.total_rows
             };
             summary.reconciled = Some(exported_total == count);
-            if exported_total != count {
-                log::warn!(
-                    "reconcile MISMATCH for '{}': committed {} rows, source has {}",
+            if exported_total == count {
+                log::info!(
+                    "reconcile MATCH for '{}': {}/{}",
                     plan.export_name,
                     exported_total,
                     count
                 );
             } else {
-                log::info!(
-                    "reconcile MATCH for '{}': {}/{}",
+                log::warn!(
+                    "reconcile MISMATCH for '{}': committed {} rows, source has {}",
                     plan.export_name,
                     exported_total,
                     count
@@ -1236,7 +1236,9 @@ fn settle_anchor(
 ) -> crate::error::Result<()> {
     match finalize_keyset_anchor(state, progress, plan, run_id, o) {
         Ok(warning) => {
-            warning.iter().for_each(|w| log::warn!("{w}"));
+            if let Some(w) = warning {
+                log::warn!("{w}");
+            }
             Ok(())
         }
         Err(e) => {
