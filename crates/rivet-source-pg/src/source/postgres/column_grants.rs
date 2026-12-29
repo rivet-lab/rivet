@@ -250,7 +250,7 @@ pub(crate) fn only_unread_columns_changed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::postgres::cdc::parse_test_decoding_keeping;
+    use crate::source::postgres::cdc::decode::parse_test_decoding_keeping;
 
     fn names(cols: &[&str]) -> Vec<String> {
         cols.iter().map(|c| c.to_string()).collect()

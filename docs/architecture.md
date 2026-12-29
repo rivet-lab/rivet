@@ -373,7 +373,7 @@ src/
     schema.rs               Schema migrations v1 → v4+
 
   init/                   `rivet init` scaffolding + discovery artifact
-    mod.rs, artifact.rs, candidates.rs, yaml_scaffold.rs
+    mod.rs, artifact.rs, candidates.rs, yaml_scaffold.rs, yaml_scaffold/
                               (catalog reads: `init.rs` of each engine crate, shared parts in rivet-source `source/init/`)
 
   bin/

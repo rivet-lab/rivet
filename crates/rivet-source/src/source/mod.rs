@@ -186,7 +186,35 @@ pub trait BatchSink {
     fn note_nulled(&mut self, column: &str, n: u64);
 }
 
+/// The columns of a read the source declares finer than a microsecond.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Finer {
+    pub timestamps: Vec<String>,
+    pub times: Vec<String>,
+}
+
+impl Finer {
+    /// The timestamps and the times.
+    pub fn all(&self) -> Vec<String> {
+        [self.timestamps.as_slice(), self.times.as_slice()].concat()
+    }
+}
+
+/// The columns of a read, typed under the declared types given, none for the source's own.
+pub type TypedBy<'a> = &'a dyn Fn(&ColumnOverrides) -> Result<Vec<crate::types::TypeMapping>>;
+
+/// What a read tells of its own columns before its first row.
+pub struct Described<'a> {
+    pub typed: TypedBy<'a>,
+    /// `None` when the source could not say.
+    pub finer: Option<Finer>,
+}
+
+/// What the run says to the columns a read describes; a refusal ends the read with no row taken.
+pub type Judge<'a> = &'a dyn Fn(Described<'_>) -> Result<()>;
+
 /// Read-only inputs for a single export call.
+#[derive(Clone, Copy)]
 pub struct ExportRequest<'a> {
     /// Already-materialized SQL (after `resolve_query`).
     pub query: &'a str,
@@ -209,6 +237,8 @@ pub struct ExportRequest<'a> {
     pub key_range: bool,
     /// Read one row at the edge of what the cursor column holds instead of the rows past `cursor`.
     pub edge: Option<CursorEdge>,
+    /// Hears the read's own description of its columns before the first row.
+    pub judge: Option<Judge<'a>>,
 }
 
 /// The one row a request with [`ExportRequest::edge`] reads.
@@ -240,6 +270,7 @@ impl<'a> ExportRequest<'a> {
             key_rest: &[],
             key_range: false,
             edge: None,
+            judge: None,
         }
     }
 
@@ -263,6 +294,23 @@ impl<'a> ExportRequest<'a> {
             key_rest: &[],
             key_range: false,
             edge: None,
+            judge: None,
+        }
+    }
+
+    /// Tell the run what the read describes, when it listens.
+    pub fn tell(&self, typed: TypedBy<'_>, finer: Option<Finer>) -> Result<()> {
+        match self.judge {
+            Some(judge) => judge(Described { typed, finer }),
+            None => Ok(()),
+        }
+    }
+
+    /// The same request, its description heard by `judge`.
+    pub fn judged_by<'b>(&'b self, judge: Judge<'b>) -> ExportRequest<'b> {
+        ExportRequest {
+            judge: Some(judge),
+            ..*self
         }
     }
 
@@ -507,7 +555,7 @@ impl BatchSink for WatchedSink<'_> {
     }
 }
 
-/// The export read every pipeline path calls: [`Source::export`] into `sink`, a failure of the source coded by [`code_read_failure`], one the sink raised returned as it is.
+/// The export read every pipeline path calls: [`Source::export`] into `sink`, a failure of the source coded by [`code_read_failure`], one the sink or the request's judge raised returned as it is.
 pub fn read_export(
     src: &mut dyn Source,
     request: &ExportRequest<'_>,
@@ -517,8 +565,13 @@ pub fn read_export(
         sink,
         failed: false,
     };
-    match src.export(request, &mut watched) {
-        Err(e) if !watched.failed => Err(code_read_failure(e)),
+    let refused = std::cell::Cell::new(false);
+    let judge = |described: Described<'_>| match request.judge {
+        Some(judge) => judge(described).inspect_err(|_| refused.set(true)),
+        None => Ok(()),
+    };
+    match src.export(&request.judged_by(&judge), &mut watched) {
+        Err(e) if !watched.failed && !refused.get() => Err(code_read_failure(e)),
         other => other,
     }
 }
@@ -1606,6 +1659,19 @@ mod read_export_tests {
     fn the_words_the_code_adds_do_not_make_a_permanent_failure_transient() {
         let err = code_read_failure(test_anyhow!("a value the converter cannot hold"));
         crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
+    }
+
+    /// What the run says to the read's description is the run's own refusal.
+    #[test]
+    fn a_failure_the_judge_raised_is_not_called_a_source_failure() {
+        let tuning = crate::tuning::SourceTuning::from_config(None);
+        let overrides = ColumnOverrides::new();
+        let judge = |_: Described<'_>| Err(test_anyhow!("no baseline"));
+        let request = ExportRequest::unwrapped("SELECT a FROM t", &tuning, &overrides);
+        let mut src = ScriptedSource::default().exports_nothing();
+        let err = read_export(&mut src, &request.judged_by(&judge), &mut Sink("")).unwrap_err();
+        assert_eq!(format!("{err:#}"), "no baseline");
+        read_export(&mut src, &request, &mut Sink("")).unwrap();
     }
 
     #[test]

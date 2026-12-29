@@ -7,7 +7,7 @@ use postgres::error::SqlState;
 
 use crate::error::Result;
 use crate::source::engine_interface::SlotMove;
-use crate::source::postgres::cdc::{
+use crate::source::postgres::cdc::slot::{
     SlotPlugin, slot_exists_on, slot_plugin_on, slot_plugin_refusal,
 };
 use crate::source::postgres::pgoutput_stream::{SlotRef, sends_binary};

@@ -1813,7 +1813,7 @@ define_scenarios! {
         what: "RIVET_INIT_NOTHING_EXPORTABLE: `rivet init` whose scaffold leaves out every table it found (a CDC init of tables whose names fail the `table:` identifier gate on any engine, an Oracle CDC init of tables LogMiner cannot mine, or a MongoDB init of collections that fail the gate, one table or a schema); refused writing nothing, naming each table and its reason, and another `--mode` (or `--include` of a table it can export) writes a scaffold that runs",
         codes: &[codes::INIT_NOTHING_EXPORTABLE],
         body: Body::External(External {
-            file: "src/init/yaml_scaffold.rs",
+            file: "src/init/yaml_scaffold/skipped.rs",
             test: "whole_db_cdc_on_mysql_of_only_ungated_tables_leaves_every_one_out_and_is_refused",
         }),
     };
@@ -4400,7 +4400,7 @@ define_scenarios! {
         what: "PostgreSQL: a CDC session open reads the type catalog for the captured tables only, so the tuples it reads do not grow with a thousand uncaptured tables; a_user_type_named_like_a_cast_target_leaves_a_batch_export_unchanged grades the batch statements.",
         codes: &[],
         body: Body::External(External {
-            file: "crates/rivet-source-pg/src/source/postgres/cdc.rs",
+            file: "crates/rivet-source-pg/src/source/postgres/cdc/live_types.rs",
             test: "live_a_session_open_does_not_read_the_types_of_uncaptured_tables",
         }),
     };
@@ -4463,7 +4463,7 @@ define_scenarios! {
         what: "The config `rivet init --mode time_window` scaffolds from PostgreSQL catalog facts names `time_column:` and `days_window:` (offline: no test runs that config).",
         codes: &[],
         body: Body::External(External {
-            file: "src/init/yaml_scaffold.rs",
+            file: "src/init/yaml_scaffold/export_block.rs",
             test: "time_window_mode_scaffolds_time_column_and_days_window",
         }),
     };
@@ -6473,6 +6473,21 @@ define_scenarios! {
             file: "tests/live/check_override_wire_cdc.rs",
             body: "a_partial_cdc_row_image_is_refused_by_check_doctor_and_run",
             stem: "a_partial_cdc_row_image_is_refused_by_check_doctor_and_run",
+        }),
+    };
+    ContractCheckRefusesWhatTheLoadPlanRefuses => {
+        matrix: OperatorContract,
+        id: "check_refuses_what_the_load_plan_refuses",
+        what: "`rivet check` before any run refuses the `load:` shapes `rivet load` refuses after one, with the same code and the same reason (exit 1), in a `mode: full` and a `mode: cdc` export loading into ClickHouse: a partition on a column whose type the warehouse does not partition by, a partition or `cluster_by` column the export does not deliver, a partition form the warehouse does not have; one planner (`admit_load_shape` over `build_plans_keyed`) asked by both. A shape the load takes passes `check` and loads",
+        codes: &[
+            codes::CONFIG_LOAD_PARTITION_UNSUPPORTED,
+            codes::LOAD_KEY_COLUMN_INVALID,
+        ],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_check_warehouse_target.rs",
+            body: "check_refuses_the_load_shapes_the_load_refuses",
+            stem: "check_refuses_the_load_shapes_the_load_refuses",
         }),
     };
     ContractCheckDoctorRunRefuseACaptureInstanceThatMissesAColumnByName => {
@@ -10524,6 +10539,17 @@ define_scenarios! {
             stem: "exports_in_turn_open_no_connection_of_their_own",
         }),
     };
+    CrossConfigPlainExportOnAPostgresState => {
+        matrix: CrossConfig,
+        id: "plain_export_on_a_postgres_state",
+        what: "a plain export whose state is on a PostgreSQL server judges its columns against the recorded ones, on the first run and on the next, and delivers every source row",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_backend.rs",
+            body: "a_plain_export_judges_its_columns_on_a_postgres_state",
+            stem: "a_plain_export_judges_its_columns_on_a_postgres_state",
+        }),
+    };
     TypeLedgerNativeTypes => {
         matrix: TypeFidelity,
         id: "ledger_native_types",
@@ -11109,7 +11135,7 @@ define_scenarios! {
         codes: &[],
         oracle: "fail_loud",
         body: Body::External(External {
-            file: "crates/rivet-source-pg/src/source/postgres/cdc.rs",
+            file: "crates/rivet-source-pg/src/source/postgres/cdc/decode.rs",
             test: "multidim_array_literal_is_refused_not_flattened_to_bogus_nulls",
         }),
     };

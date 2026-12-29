@@ -16,8 +16,8 @@ const HINT_PATTERNS: [&str; 3] = [
     "= time AND c.scale",
 ];
 
-/// The hint statements of each pattern a request adds beyond a whole read: the chunk planner reads one `datetime2` scale.
-const PLAN_READS: [i64; 3] = [0, 1, 0];
+/// The hint statements of each pattern a request adds beyond a whole read, which tells its own scales: the chunk planner and the open each read one `datetime2` scale.
+const PLAN_READS: [i64; 3] = [0, 2, 0];
 
 /// What the server received over one export: each hint pattern's statements and every recorded statement but the marker, whatever its wording.
 #[derive(Clone, Copy)]
