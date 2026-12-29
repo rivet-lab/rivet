@@ -4888,13 +4888,13 @@ seeds:
       postgres:
         cells: ["a_lease_lost_while_the_run_counts_its_source_publishes_nothing_postgres"]
       mysql:
-        na: "the late lease check is one engine-independent site (publish_under_lease, defined in crates/rivet-pipeline/src/pipeline/dead_parts.rs and called from crates/rivet-pipeline/src/pipeline/job.rs) behind every source; the Postgres live cell parks the run in its source count and the lib cell grades the check itself"
+        na: "the late lease check is one engine-independent site (publish_under_lease, defined in crates/rivet-pipeline/src/pipeline/dead_parts.rs and called from crates/rivet-pipeline/src/pipeline/job/execute.rs) behind every source; the Postgres live cell parks the run in its source count and the lib cell grades the check itself"
       mssql:
-        na: "the late lease check is one engine-independent site (publish_under_lease, defined in crates/rivet-pipeline/src/pipeline/dead_parts.rs and called from crates/rivet-pipeline/src/pipeline/job.rs) behind every source; the Postgres live cell parks the run in its source count and the lib cell grades the check itself"
+        na: "the late lease check is one engine-independent site (publish_under_lease, defined in crates/rivet-pipeline/src/pipeline/dead_parts.rs and called from crates/rivet-pipeline/src/pipeline/job/execute.rs) behind every source; the Postgres live cell parks the run in its source count and the lib cell grades the check itself"
       mongo:
-        na: "the late lease check is one engine-independent site (publish_under_lease, defined in crates/rivet-pipeline/src/pipeline/dead_parts.rs and called from crates/rivet-pipeline/src/pipeline/job.rs) behind every source; the Postgres live cell parks the run in its source count and the lib cell grades the check itself"
+        na: "the late lease check is one engine-independent site (publish_under_lease, defined in crates/rivet-pipeline/src/pipeline/dead_parts.rs and called from crates/rivet-pipeline/src/pipeline/job/execute.rs) behind every source; the Postgres live cell parks the run in its source count and the lib cell grades the check itself"
       oracle:
-        na: "the late lease check is one engine-independent site (publish_under_lease, defined in crates/rivet-pipeline/src/pipeline/dead_parts.rs and called from crates/rivet-pipeline/src/pipeline/job.rs) behind every source; the Postgres live cell parks the run in its source count and the lib cell grades the check itself"
+        na: "the late lease check is one engine-independent site (publish_under_lease, defined in crates/rivet-pipeline/src/pipeline/dead_parts.rs and called from crates/rivet-pipeline/src/pipeline/job/execute.rs) behind every source; the Postgres live cell parks the run in its source count and the lib cell grades the check itself"
       lib:
         cells: ["lib:a_lease_lost_after_the_first_check_publishes_nothing_and_removes_the_runs_parts"]
   - name: dead-parts-read-after-their-row-closes
@@ -9654,6 +9654,26 @@ seeds:
           - "lib:an_empty_string_is_quoted_and_distinct_from_null"
           - "lib:an_empty_binary_is_quoted_and_distinct_from_null"
 
+  - name: csv-last-bytes-not-flushed
+    class: "the last buffered bytes of a CSV part are written while the writer is dropped, so a full temporary disk cuts the end of the part and the manifest still names every row"
+    history: "2026-12-29: a CSV export of 60 rows with room for 4,096 bytes delivered 44 lines and a manifest of 60 rows; found while the part digests were moved into the writer"
+    scope: source
+    switch: csv-last-bytes-not-flushed
+    engines:
+      postgres:
+        na: "the CSV writer is one engine-independent module (crates/rivet-delivery/src/format/csv.rs); its lib cell is the catch for every engine"
+      mysql:
+        na: "the CSV writer is one engine-independent module (crates/rivet-delivery/src/format/csv.rs); its lib cell is the catch for every engine"
+      mssql:
+        na: "the CSV writer is one engine-independent module (crates/rivet-delivery/src/format/csv.rs); its lib cell is the catch for every engine"
+      oracle:
+        na: "the CSV writer is one engine-independent module (crates/rivet-delivery/src/format/csv.rs); its lib cell is the catch for every engine"
+      mongo:
+        na: "a MongoDB export has no CSV format: the document lands whole in its one column"
+      lib:
+        cells:
+          - "lib:a_part_whose_last_bytes_do_not_fit_is_refused"
+
   - name: mysql-zero-date-null-without-warn
     class: "a MySQL zero or partial date is written as NULL with no counted WARN, so the NULL is silent: the WARN is the only record that the cell was not delivered"
     history: "2026-11-18, hosted gate run 44261857361: the no_silent_null matrix exempts a zero-date NULL only when the run's WARN count equals the zero-date NULLs delivered; this seed drops the WARN on the batch and the CDC sink and the matrix must grade the NULLs SILENT_NULL"
@@ -12875,3 +12895,37 @@ seeds:
         na: "the driver is synchronous: the columns are told with no runtime of rivet's own waiting (crates/rivet-source-oracle)"
       mongo:
         na: "a collection's two columns are told before its runtime waits (crates/rivet-source-mongo)"
+
+  - name: mongo-dollar-keys-read-as-types
+    class: "a stored MongoDB sub-document whose key names an extended JSON type is delivered as that typed value, loses the fields beside the key, or stops the read when it does not parse"
+    history: "2026-12-29 - on main cd751b7 a stored {$numberLong: '5', extra: 'x'} was delivered as 5 at exit 0, and {$date: 'no'} in a collection nobody captures stopped every CDC run"
+    scope: source
+    switch: mongo-dollar-keys-read-as-types
+    engines:
+      mongo:
+        cells: ["lib:a_sub_document_of_dollar_keys_is_read_as_the_sub_document_it_is", mongo_cdc_delivers_values_as_batch_does]
+      postgres:
+        na: "extended JSON keys and the driver's reading of them are MongoDB's; the engine delivers typed columns"
+      mysql:
+        na: "extended JSON keys and the driver's reading of them are MongoDB's; the engine delivers typed columns"
+      mssql:
+        na: "extended JSON keys and the driver's reading of them are MongoDB's; the engine delivers typed columns"
+      oracle:
+        na: "extended JSON keys and the driver's reading of them are MongoDB's; the engine delivers typed columns"
+
+  - name: oracle-lob-rows-fetched-sixteen-at-a-time
+    class: "the first small portion of a read stays its size to the end, so a table with a JSON or LOB column asks the server once per sixteen rows and a remote source reaches the statement limit"
+    history: "2026-12-29 - 1,000,000 rows with a JSON column took 62,545 requests; at 20 ms each the read hit the 300 s limit, no cell counted fetches"
+    scope: source
+    switch: oracle-lob-rows-fetched-sixteen-at-a-time
+    engines:
+      oracle:
+        cells: [rows_with_a_json_or_lob_column_are_fetched_by_the_batch_size]
+      postgres:
+        na: "the portion of a read is the FETCH count of the batch controller, with no size of its own for wide types (crates/rivet-source-postgres)"
+      mysql:
+        na: "the server sends the rows of a query in one answer, there is no portion to ask for (crates/rivet-source-mysql)"
+      mssql:
+        na: "the server sends the rows of a query in one answer, there is no portion to ask for (crates/rivet-source-mssql)"
+      mongo:
+        na: "a getMore is sized by the driver from the batch size, with no size of its own for wide documents (crates/rivet-source-mongo)"

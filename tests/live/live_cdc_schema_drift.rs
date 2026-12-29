@@ -1401,7 +1401,7 @@ fn a_label_in_another_character_set_keeps_its_value_through_a_reorder() {
     );
 }
 
-/// The CDC row `cdc_value_written_before_a_type_change` on the source `kind`.
+/// The CDC row `cdc_value_written_before_a_type_change` on the source `kind`. Fix cell of #2033 (postgres).
 fn a_value_written_before_a_type_change_lands_as_written(kind: SourceType) {
     needs_stream::<()>(kind);
     match LiveSource::of(kind) {

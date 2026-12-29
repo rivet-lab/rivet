@@ -178,6 +178,11 @@ $ duckdb -c "SELECT document FROM read_parquet('out/products/*.parquet') LIMIT 1
 Every document is verbatim relaxed extended JSON — note `$oid` and
 `$numberDecimal` type tags, which a warehouse `PARSE_JSON` reconstructs.
 
+A sub-document that itself holds such a key, for example a stored
+`{"$numberLong": "5"}`, is delivered as that sub-document. The text alone does
+not tell a stored `{"$oid": "…"}` from a real ObjectId; extended JSON has no way
+to mark the difference.
+
 ---
 
 ## Scenario B — CDC (change capture)

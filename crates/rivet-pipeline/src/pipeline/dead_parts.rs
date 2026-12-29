@@ -575,7 +575,7 @@ mod tests {
     }
 
     fn start(state: &StateStore, plan: &ResolvedRunPlan, run_id: &str) -> Result<()> {
-        job::begin_batch_run(state, plan, "orders", run_id, None)
+        job::ledger::begin_batch_run(state, plan, "orders", run_id, None)
     }
 
     fn dead_ids(state: &StateStore, plan: &ResolvedRunPlan) -> Vec<String> {

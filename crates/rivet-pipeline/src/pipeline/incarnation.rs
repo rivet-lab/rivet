@@ -97,7 +97,7 @@ impl Asked {
 /// `plan` bound to what its source finds now, for a run that holds `meta`; the error is a MongoDB listing that failed.
 pub(super) fn bound_for_the_run(
     plan: &ResolvedRunPlan,
-    meta: &mut job::MetaConn<'_>,
+    meta: &mut job::meta_conn::MetaConn<'_>,
     config_path: &str,
 ) -> Result<Bound> {
     match bound_to_collection(meta.engines(), plan)? {
@@ -112,7 +112,7 @@ pub(super) fn bound_for_the_run(
 /// [`bound_to_schemas`] over the run's connection, dialled again as the run itself would be when it fails.
 fn bound_over_the_run(
     plan: &ResolvedRunPlan,
-    meta: &mut job::MetaConn<'_>,
+    meta: &mut job::meta_conn::MetaConn<'_>,
     config_path: &str,
 ) -> Bound {
     if tables_to_bind(plan).is_empty() {
@@ -451,7 +451,7 @@ mod tests {
     /// The run's open connection answers with no new one; a run whose open failed dials, and a plan with nothing to bind does neither.
     #[test]
     fn a_run_asks_over_the_connection_it_holds() {
-        use crate::pipeline::job::MetaConn;
+        use crate::pipeline::job::meta_conn::MetaConn;
         let plan = sql_plan(crate::config::SourceType::Postgres, keyset(true, true));
         let held = ScriptedSource::over(ScriptedCatalog::default().schemas(&["", "ref"]));
         let mut meta = MetaConn::holding(&plan.source, held);
@@ -491,7 +491,7 @@ mod tests {
     /// A MongoDB plan is bound by its collection alone, and a listing that fails stops the run before its record.
     #[test]
     fn a_run_of_a_collection_is_stopped_by_a_failed_listing() {
-        use crate::pipeline::job::MetaConn;
+        use crate::pipeline::job::meta_conn::MetaConn;
         let mongo = mongo_plan(keyset(true, false));
         let mut meta = MetaConn::empty(&mongo.source);
         assert!(bound_for_the_run(&mongo, &mut meta, "c.yaml").is_err());

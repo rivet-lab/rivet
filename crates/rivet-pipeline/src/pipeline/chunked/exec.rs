@@ -93,7 +93,7 @@ pub(crate) fn run_chunked_sequential(
 
 /// The ranges to read: detected now, or as the plan artifact fixed them.
 fn ranges_to_read(
-    meta: &mut crate::pipeline::job::MetaConn<'_>,
+    meta: &mut crate::pipeline::job::meta_conn::MetaConn<'_>,
     plan: &ResolvedRunPlan,
     state: &StateStore,
     summary: &mut RunSummary,
@@ -182,7 +182,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     chunk_source: chunked::ChunkSource,
-    meta: &mut crate::pipeline::job::MetaConn<'_>,
+    meta: &mut crate::pipeline::job::meta_conn::MetaConn<'_>,
 ) -> Result<()> {
     summary.state_backed = true;
     let cp = crate::pipeline::chunked::chunked_plan(plan)?;
@@ -462,7 +462,7 @@ mod tests {
             &plan,
             &mut summary,
             ChunkSource::Precomputed(vec![]),
-            &mut crate::pipeline::job::MetaConn::empty(&plan.source),
+            &mut crate::pipeline::job::meta_conn::MetaConn::empty(&plan.source),
         )
         .unwrap();
         assert_eq!(summary.total_rows, 0);

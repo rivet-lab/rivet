@@ -175,5 +175,8 @@ keyset or incremental seek over a BC `DATE` or `TIMESTAMP` key binds the value a
   would exceed Oracle's 1000-column select list, so zero-length LOBs read as NULL,
   with a warning. On 21c an export of such a table by `chunk_by_key` fails with
   ORA-01792.
+- A `TIMESTAMP` key that holds year 0000 can repeat rows in a `chunk_by_key` export, which
+  still ends with success. Oracle has no such year, but 21c stores it when an interval is added
+  to a timestamp across 1 BC. The same dates in a `DATE` key are read right.
 - Each chunk or page reads its own statement-level snapshot; there is no
   cross-chunk consistency.

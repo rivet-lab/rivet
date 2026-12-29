@@ -3147,7 +3147,7 @@ dependencies = [
 [[package]]
 name = "oracledb"
 version = "26.0.0-beta.7"
-source = "git+https://github.com/rivet-lab/rust-oracledb?rev=e8b3d042a5f1ae1af6f77969cf28b0c574989b3e#e8b3d042a5f1ae1af6f77969cf28b0c574989b3e"
+source = "git+https://github.com/rivet-lab/rust-oracledb?rev=bf8c04a5607663b01b97a7c8e5c9d277be71c203#bf8c04a5607663b01b97a7c8e5c9d277be71c203"
 dependencies = [
  "aes",
  "base16ct",
@@ -4419,6 +4419,7 @@ dependencies = [
  "rivet-cli-core",
  "rivet-cli-error",
  "rivet-cli-source",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

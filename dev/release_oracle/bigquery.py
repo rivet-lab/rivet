@@ -4,8 +4,8 @@ For every SQL engine (postgres / mysql / mssql / oracle — Mongo has no type ma
 trip goes through rivet on BOTH legs: `rivet run` stages that engine's
 `rivet_type_matrix` to a REAL GCS bucket and `rivet load` loads it into BigQuery.
 The expected value is the SOURCE table, never a golden blessed from rivet's output:
-one DuckDB session attaches the source and BigQuery and compares every column value
-(`value_diff.compare_to_bigquery`). The golden this replaced froze rivet's own
+every cell is read by BigQuery's REST API and graded against the literal that seeded it,
+as docs/type-capability-matrix.yaml declares it (`matrix_faults`). The golden this replaced froze rivet's own
 UUID-as-unreadable-STRING as "expected" from 0.22 to 0.27.
 """
 
@@ -17,11 +17,9 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Callable
-from urllib.parse import unquote, urlsplit
 
-from . import gcp, scenarios, stand_health, typed_seed
+from . import gcp, property_no_silent_null as psn, scenarios, stand_health, type_edges, type_matrix as tm, typed_seed
 from .core import (
-    sqlcmd,
     Ledger, SkipCause,
     docker,
     docker_exec,
@@ -36,6 +34,9 @@ from .core import (
 _PORTS = {"postgres": 55099, "mysql": 55098, "mssql": 55097, "oracle": 55096}
 
 _TAG = "bq"
+
+_NULL_LIST = "RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE"
+_NO_TYPE = "RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED"
 
 
 def _grade_chain(led: Ledger, engine: str, url: str, table: str, bucket: str, pfx: str,
@@ -60,42 +61,86 @@ def _grade_chain(led: Ledger, engine: str, url: str, table: str, bucket: str, pf
                    f"load_run = BigQuery = {c['source']} rows, run {c['run_ids'][0]}, no undeclared parts")
 
 
-def _seed_seventh_digit(name: str, url: str) -> bool:
-    """Give row 1 of this cell's own SQL Server matrix a non-zero 7th fractional digit; False when it did not land."""
-    naive, aware = (typed_seed.column_of("mssql", n) for n in ("DATETIME2", "DATETIMEOFFSET"))
-    sql = (f"UPDATE {typed_seed.TABLE} SET {naive} = DATEADD(nanosecond, 700, {naive}), "
-           f"{aware} = DATEADD(nanosecond, 700, {aware}) WHERE id = 1; IF @@ROWCOUNT <> 1 THROW 50000, 'no row 1', 1;")
-    return docker_exec(name, *sqlcmd(name), "-S", "localhost", "-U", "sa", "-P", unquote(urlsplit(url).password or ""),
-                       "-d", "rivet", "-b", "-Q", sql).ok
+def _refused_nulls(engine: str) -> dict[str, list[str]]:
+    """The matrix columns whose NULL the ledger says BigQuery refuses, by code: a NULL list, and a type BigQuery has no column for."""
+    out: dict[str, list[str]] = {_NULL_LIST: [], _NO_TYPE: []}
+    for row, col in zip(psn.ledger_rows(engine), typed_seed.seed_columns(engine)):
+        null = next((e.verdict("bigquery") for e in type_edges.edges_of(row) if e.lit == "NULL"), type_edges.EXACT_V)
+        if null.kind == type_edges.REFUSE and col.table == typed_seed.TABLE:
+            out[null.code].append(col.name)
+    return out
 
 
-def _grade_against_source(led: Ledger, engine: str, url: str, dset: str, table: str) -> None:
-    """Every column of the loaded table against the SOURCE row, both read by DuckDB; a golden rivet wrote would grade change, not correctness."""
-    from .duck import bq_target
-    from .value_diff import compare_to_bigquery
+def _empty_list(col: psn.Col) -> str:
+    """The source literal of an empty list of a column's type."""
+    return "''" if col.native.upper().endswith("VECTOR") else "'{}'"
 
-    if bq_target() is None:
-        led.skipped("bigquery", engine, "golden", "-",
-                    "BigQuery: the DuckDB oracle needs BQ_ORACLE_PROJECT and BQ_ORACLE_DATASET",
-                    "no creds", cause=SkipCause.ENV)
-        return
+
+def _fill_null_lists(engine: str, url: str) -> str:
+    """Empty lists in place of the NULL lists of this cell's own matrix, which the load refuses whole; the reason when the source did not take them."""
+    nulls = _refused_nulls(engine)[_NULL_LIST]
+    for c in (c for c in typed_seed.seed_columns(engine) if c.name in nulls):
+        p = psn.sql(engine, url, f"UPDATE {typed_seed.TABLE} SET {c.name} = {_empty_list(c)} WHERE {c.name} IS NULL;")
+        if not p.ok:
+            return f"{c.name}: {p.out.strip()[:200]}"
+    return ""
+
+
+def _text_columns(engine: str) -> str:
+    """The export's `columns:` line that loads each decimal BigQuery has no type for as text, or nothing."""
+    cols = _refused_nulls(engine)[_NO_TYPE]
+    return f"    columns: {{{', '.join(f'{c}: string' for c in cols)}}}\n" if cols else ""
+
+
+def matrix_faults(engine: str, url: str, target: str, read: Callable[[list[str]], dict]) -> tuple[int, list[str]]:
+    """(rows, faults) of the loaded matrix: every cell `read` returns against what the type ledger says the seeded literal is at `target`, and every column type."""
+    refused, n_rows = _refused_nulls(engine), typed_seed.tables(engine)[typed_seed.TABLE]
+    cols = {c.name: (c, tm.column_of(engine, c.name, r)) for r, c in zip(psn.ledger_rows(engine), typed_seed.seed_columns(engine)) if c.table == typed_seed.TABLE}
+    spare = [c.name for c in typed_seed.extra_columns(engine)]
+    got, bad = read([*cols, *spare]), []
+    for name, (seeded, col) in cols.items():
+        kind, values = got[name]
+        want_kind = "STRING" if name in refused[_NO_TYPE] else col.bq_type
+        if target == "bigquery" and kind != want_kind:
+            bad.append(f"`{name}` is {kind or 'absent'}, the ledger says {want_kind}")
+        if set(values) != set(range(1, n_rows + 1)):
+            bad.append(f"`{name}` holds {len(values)} of {n_rows} rows")
+            continue
+        graded = psn.server_text_graded(engine, seeded.delivery)
+        texts = psn.server_text_of(url, typed_seed.TABLE, name, n_rows) if graded else None
+        if graded and texts is None:
+            bad.append(f"`{name}` the source's own text could not be read")
+            continue
+        edges = dict(zip(col.lits, col.edges))
+        for i in range(1, n_rows + 1):
+            lit = seeded.lits[i - 1] if i <= len(seeded.lits) else _empty_list(seeded) if name in refused[_NULL_LIST] else "NULL"
+            want = edges[lit].verdict(target) if lit in edges else type_edges.EXACT_V
+            want = type_edges.EXACT_V if want.kind == type_edges.REFUSE and name in refused[_NO_TYPE] else want
+            seen = tm.observe_server_text(texts[i - 1], values[i]) if graded else tm.observe(engine, col, lit, values[i], want)
+            if klass := tm.klass(want, seen):
+                bad.append(f"`{name}` {klass} at id {i}: {lit[:40]} expected {tm.spell(want)[:80]}, observed {tm.spell(seen)[:80]}")
+    bad += [f"`{c}` holds a value in a column the source leaves NULL" for c in spare if len(got[c][1]) != n_rows or any(v is not None for v in got[c][1].values())]
+    return n_rows, bad
+
+
+def _grade_against_source(led: Ledger, engine: str, url: str, proj: str, dset: str, table: str) -> None:
+    """Every cell of the loaded table against the literal that seeded the source, read by BigQuery's REST API; a golden rivet wrote would grade change, not correctness."""
+    from .property_no_silent_null_load import read_bigquery_columns
+
     try:
-        rows, diffs = compare_to_bigquery(engine, url, dset, table)
+        rows, bad = matrix_faults(engine, url, "bigquery", lambda cols: read_bigquery_columns(proj, dset, table, cols))
     except Exception as e:  # noqa: BLE001 — an oracle that cannot read is a FAIL, never a pass
         led.failed("bigquery", engine, "golden", "-",
-                   f"BigQuery[{engine}]: the DuckDB oracle could not compare — {str(e).splitlines()[0][:160]}",
+                   f"BigQuery[{engine}]: the loaded matrix could not be read — {(str(e).splitlines() or [repr(e)])[0][:160]}",
                    "oracle")
         return
-    if diffs:
+    if bad:
         led.failed("bigquery", engine, "golden", "-",
-                   f"BigQuery[{engine}] differs from the SOURCE: " + " | ".join(diffs)[:600], "diverged")
-    elif rows == 0:
-        led.failed("bigquery", engine, "golden", "-",
-                   f"BigQuery[{engine}]: the warehouse table is empty — the oracle compared nothing",
-                   "empty-readback")
+                   f"BigQuery[{engine}] differs from the SOURCE in {len(bad)} place(s): " + " | ".join(bad)[:900], "diverged")
     else:
         led.passed("bigquery", engine, "golden", "-",
-                   f"BigQuery[{engine}]: {rows} row(s), every column equal to the source (DuckDB on both sides)")
+                   f"BigQuery[{engine}]: {rows} row(s), every column equal to the seeded source literal")
+
 
 def _work_dir() -> Path:
     """The driver exports `WORK` for the whole run; make our own if it did not."""
@@ -533,9 +578,14 @@ def _bq_one_engine(
     except stand_health.BringUpError as e:
         led.failed("bigquery", engine, "golden", "-", f"BigQuery[{engine}]: bring-up failed: {e}", f"bring-up: {e}")
         return None
-    if seed(engine, _TAG, url) or (engine == "mssql" and not _seed_seventh_digit(engine_container(engine, _TAG), url)):
+    if seed(engine, _TAG, url):
         led.skipped("bigquery", engine, "golden", "-",
                     f"BigQuery[{engine}]: seed errors", "seed", cause=SkipCause.ENV)
+        if not keep:
+            docker("rm", "-fv", engine_container(engine, _TAG))
+        return None
+    if why := _fill_null_lists(engine, url):
+        led.failed("bigquery", engine, "golden", "-", f"BigQuery[{engine}]: a NULL list stays in the matrix: {why}", "seed")
         if not keep:
             docker("rm", "-fv", engine_container(engine, _TAG))
         return None
@@ -562,6 +612,7 @@ def _bq_one_engine(
         f"    table: {matrix}\n"
         "    mode: full\n"
         "    format: parquet\n"
+        f"{_text_columns(engine)}"
         f"    destination: {{type: gcs, bucket: {bucket}, prefix: {pfx}/}}\n"
         "load:\n"
         "  target: bigquery\n"
@@ -585,7 +636,7 @@ def _bq_one_engine(
             lp = rivet("load", "-c", str(cfgf), env=child, timeout=None)
     if rp.ok and lp is not None and lp.ok:
         with led.span(f"bq {engine}: source-vs-warehouse"):
-            _grade_against_source(led, engine, url, eng_dset, exp)
+            _grade_against_source(led, engine, url, proj, eng_dset, exp)
             got = "loaded"
         with led.span(f"bq {engine}: chain"):
             _grade_chain(led, engine, url, exp, bucket, pfx, cfgf, eng_dset)
@@ -693,3 +744,28 @@ def run_bigquery_golden(
             list(ex.map(run_one, engines))
         for engine in engines:  # deterministic order, not completion order
             subs[engine].flush_into(led)
+
+
+def self_test() -> None:
+    """The matrix grader passes values that are the seeded literals and names a changed, a lost, a missing and a retyped column; the refused NULLs are read from the ledger."""
+    engine = "mssql"
+    n = typed_seed.tables(engine)[typed_seed.TABLE]
+    cols = {c.name: tm.column_of(engine, c.name, r) for r, c in zip(psn.ledger_rows(engine), typed_seed.seed_columns(engine))}
+    seeded = {c.name: c for c in typed_seed.all_columns(engine) if c.table == typed_seed.TABLE}
+    ints = [k for k, c in seeded.items() if c.native == "BIGINT"]
+    value = lambda c, i: psn.parse_lit(engine, c.lits[i - 1]) if i <= len(c.lits) else None  # noqa: E731
+    good = {k: (cols[k].bq_type if k in cols else "INT64", {i: value(c, i) for i in range(1, n + 1)}) for k, c in seeded.items()}
+    faults = lambda got: [f for f in matrix_faults(engine, "", "bigquery", lambda names: {c: got[c] for c in names})[1] if f.startswith(f"`{ints[0]}`")]  # noqa: E731
+    kind, held = good[ints[0]]
+    assert not faults(good), faults(good)
+    assert faults({**good, ints[0]: (kind, {**held, 1: held[1] + 1})}), "a changed value is a fault"
+    assert faults({**good, ints[0]: (kind, {**held, 1: None})}), "a value read as NULL is a fault"
+    assert faults({**good, ints[0]: (kind, {i: v for i, v in held.items() if i != 1})}), "a lost row is a fault"
+    assert faults({**good, ints[0]: ("STRING", held)}), "a column of another type is a fault"
+    assert faults({**good, ints[0]: ("", {})}), "an absent column is a fault"
+    assert _refused_nulls("postgres")[_NULL_LIST] and _refused_nulls("mysql")[_NO_TYPE] and not _text_columns("oracle")
+    print("bigquery golden self-test ok")
+
+
+if __name__ == "__main__":
+    self_test()

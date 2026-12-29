@@ -9,7 +9,7 @@ use anyhow::OrCode as _;
 use mongodb::action::Action;
 use mongodb::bson::{Document, doc};
 use mongodb::change_stream::ChangeStream as DriverStream;
-use mongodb::change_stream::event::{ChangeStreamEvent, OperationType};
+use mongodb::change_stream::event::OperationType;
 use mongodb::options::{FullDocumentBeforeChangeType, FullDocumentType};
 
 use crate::config::TlsConfig;
@@ -18,6 +18,7 @@ use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, ReadableColumns, Waiting,
 };
+use crate::source::mongo::stored::StoredEvent;
 use crate::source::mongo::{DocumentText, MongoSession, id_to_string};
 use std::collections::HashMap;
 
@@ -32,7 +33,7 @@ static IMAGE_NAMES: std::sync::LazyLock<std::sync::Arc<[String]>> =
 
 pub(crate) struct MongoChangeStream {
     /// Before `session`: fields drop in order, and the session waits for its cursors.
-    stream: DriverStream<ChangeStreamEvent<Document>>,
+    stream: DriverStream<StoredEvent>,
     session: MongoSession,
     capture: Capture,
     /// The end of the oplog when the run opened.
@@ -83,7 +84,7 @@ struct Capture {
 
 impl Capture {
     /// The change `cse` carries under `stamp`: a marker without a row when it touches only fields the policy hides.
-    fn deliver(&self, cse: ChangeStreamEvent<Document>, stamp: (u64, u64)) -> Result<ChangeEvent> {
+    fn deliver(&self, cse: StoredEvent, stamp: (u64, u64)) -> Result<ChangeEvent> {
         let hidden_only = seeded!(
             "mongo-cdc-hidden-only-update-delivered",
             false,
@@ -163,7 +164,7 @@ struct IdWatch {
 
 impl IdWatch {
     /// Record the `_id` of `cse`, refused when a keyed collection already delivered another type; the first mix is warned of.
-    fn admit(&mut self, cse: &ChangeStreamEvent<Document>) -> Result<()> {
+    fn admit(&mut self, cse: &StoredEvent) -> Result<()> {
         id_types::admit_change(
             &mut self.delivered,
             &self.keyed_tables,
@@ -287,11 +288,7 @@ fn invalidated() -> anyhow::Error {
 }
 
 /// Refuse the DDL event `cse` when it removes or replaces a captured collection.
-fn refuse_a_ddl_event(
-    cse: &ChangeStreamEvent<Document>,
-    db: &str,
-    configured: &[String],
-) -> Result<()> {
+fn refuse_a_ddl_event(cse: &StoredEvent, db: &str, configured: &[String]) -> Result<()> {
     let coll = cse.ns.as_ref().and_then(|n| n.coll.as_deref());
     let to = cse.to.as_ref();
     let to = to.and_then(|n| Some((n.db.as_str(), n.coll.as_deref()?)));
@@ -341,6 +338,7 @@ pub(crate) fn refuse_a_removed_capture(
             Some(at) => watch.start_at_operation_time(at).await,
             None => watch.resume_after(token).await,
         }
+        .map(DriverStream::with_type::<StoredEvent>)
         .map_err(diagnose_stream_error)
     })?;
     let since = std::time::Instant::now();
@@ -766,6 +764,7 @@ impl MongoChangeStream {
                     .max_await_time(std::time::Duration::from_millis(500))
                     .resume_after(resume)
                     .await
+                    .map(DriverStream::with_type)
             })
             .map_err(diagnose_stream_error)?;
         refuse_absent_collections(&session, (url, tls), configured_tables, loaded.as_ref())?;
@@ -832,7 +831,7 @@ impl MongoChangeStream {
     fn next_event(
         &mut self,
         waiting: &mut Option<std::time::Instant>,
-    ) -> Option<Result<ChangeStreamEvent<Document>>> {
+    ) -> Option<Result<StoredEvent>> {
         match self.reading {
             Reading::ToTheEnd => self.next_to_the_end(waiting),
             Reading::On { caught_up, woke } => self.next_on(caught_up, woke),
@@ -841,11 +840,7 @@ impl MongoChangeStream {
     }
 
     /// The next event of a stream that reads on, `None` when it pauses: before each event but the first, and at an empty batch.
-    fn next_on(
-        &mut self,
-        caught_up: bool,
-        woke: bool,
-    ) -> Option<Result<ChangeStreamEvent<Document>>> {
+    fn next_on(&mut self, caught_up: bool, woke: bool) -> Option<Result<StoredEvent>> {
         if woke {
             self.reading = Reading::On {
                 caught_up,
@@ -869,7 +864,7 @@ impl MongoChangeStream {
     fn next_to_the_end(
         &mut self,
         waiting: &mut Option<std::time::Instant>,
-    ) -> Option<Result<ChangeStreamEvent<Document>>> {
+    ) -> Option<Result<StoredEvent>> {
         let (stream, bound) = (&mut self.stream, &self.end);
         loop {
             match self.session.block_on(async { stream.next_if_any().await }) {
@@ -886,7 +881,7 @@ impl MongoChangeStream {
 }
 
 /// The `_data` of the resume token `stream` read up to.
-fn read_to(stream: &DriverStream<ChangeStreamEvent<Document>>) -> Option<String> {
+fn read_to(stream: &DriverStream<StoredEvent>) -> Option<String> {
     stream
         .resume_token()
         .and_then(|t| serde_json::to_value(&t).ok())
@@ -1109,7 +1104,7 @@ pub(crate) fn probe_capability(url: &str, tls: Option<&TlsConfig>) -> Result<Mon
 
 /// Map one driver change event to the canonical [`ChangeEvent`] (JSON-blob image).
 fn to_change_event(
-    cse: ChangeStreamEvent<Document>,
+    cse: StoredEvent,
     text: DocumentText,
     db_name: &str,
     stamp: (u64, u64),
@@ -1265,7 +1260,7 @@ fn hetero_should_warn(first: &mut Option<Option<u8>>, warned: bool, bracket: Opt
 }
 
 /// An event that routes to no table and carries no row, whose position moves the checkpoint past `cse`.
-fn boundary_marker(cse: &ChangeStreamEvent<Document>, stamp: (u64, u64)) -> Result<ChangeEvent> {
+fn boundary_marker(cse: &StoredEvent, stamp: (u64, u64)) -> Result<ChangeEvent> {
     let mut ev = ChangeEvent {
         op: ChangeOp::Update,
         schema: String::new(),
@@ -2060,10 +2055,7 @@ mod vanished_document_tests {
     use super::*;
 
     /// One driver change event of `op` on `shop.orders` with `_id` 7 and the given post-image.
-    fn change(
-        op: &str,
-        full_document: Option<mongodb::bson::Document>,
-    ) -> ChangeStreamEvent<Document> {
+    fn change(op: &str, full_document: Option<mongodb::bson::Document>) -> StoredEvent {
         use mongodb::bson::{Bson, doc};
         let mut raw = doc! {
             "_id": { "_data": "8200000001000000012B" },
@@ -2075,7 +2067,8 @@ mod vanished_document_tests {
             "fullDocument",
             full_document.map_or(Bson::Null, Bson::Document),
         );
-        mongodb::bson::from_document(raw).expect("a well-formed change event")
+        let bytes = mongodb::bson::to_vec(&raw).expect("its bytes");
+        mongodb::bson::from_slice(&bytes).expect("a well-formed change event")
     }
 
     fn document_cell(ev: &ChangeEvent) -> RivetValue {

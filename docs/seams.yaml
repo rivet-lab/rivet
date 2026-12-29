@@ -75,7 +75,7 @@ seams:
       - {at: crates/rivet-pipeline/src/pipeline/cdc_job.rs::resolve_grants, dated: 2026-10-31, reason: "copy of the table and tables fold, not reachable", closes: "call cdc_captured_tables after the gate"}
       - {at: crates/rivet-source-oracle/src/source/oracle/doctor.rs::oracle_checks, dated: 2026-10-31, reason: "copy of the table and tables fold, not reachable", closes: "call cdc_captured_tables after the gate"}
   - id: run-closing
-    owner: crates/rivet-pipeline/src/pipeline/job.rs::ledger_begin_run
+    owner: crates/rivet-pipeline/src/pipeline/job/ledger.rs::ledger_begin_run
     reads: "the run-status row a run opens before its first write, and the failed or finished outcome every run closes once, with its notification"
     bypass:
       - "begin_run_under_lease ("

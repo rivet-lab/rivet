@@ -826,7 +826,7 @@ fn declared_keys(rig: &Rig, key: &str) -> Vec<i64> {
             col.values().to_vec()
         })
         .collect();
-    ids.sort();
+    ids.sort_unstable();
     ids
 }
 
@@ -3392,6 +3392,12 @@ fn refused_over_a_new_table_until_its_run_is_abandoned(mut rig: Rig) {
 /// `update` on every document of the collection of a live MongoDB export, held once it has committed a part until the update is done: the run delivers or fails loudly, and then a run delivers the documents as they are now.
 fn documents_changed_under_it(update: mongodb::bson::Document) {
     let (rig, m, guard) = mongo_live("sab_ddl");
+    m.run_command_on(
+        &guard.db,
+        mongodb::bson::doc! { "aggregate": "t", "pipeline": [{ "$out": "t_was" }], "cursor": {} },
+    )
+    .expect("the documents are kept as they were");
+    let rig = rig.documents_were("t_was");
     let met = rig.beside_a_held_run(Rig::has_a_part, |_| {
         let said = m
             .run_command_on(

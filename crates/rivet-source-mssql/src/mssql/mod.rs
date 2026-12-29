@@ -46,6 +46,11 @@ use crate::types::{ColumnOverrides, TypeMapping};
 
 pub(crate) type MssqlClient = Client<Compat<wire::Wire>>;
 
+/// The server's settings a run records, joined by the unit separator.
+const SERVER_CONTEXT_SQL: &str = "SELECT CONCAT(CAST(SERVERPROPERTY('ProductVersion') AS NVARCHAR(128)), CHAR(31), \
+     CAST(SERVERPROPERTY('Edition') AS NVARCHAR(128)), CHAR(31), @@LOCK_TIMEOUT, CHAR(31), @@MAX_CONNECTIONS, CHAR(31), \
+     CAST(SERVERPROPERTY('Collation') AS NVARCHAR(128)))";
+
 /// SQL Server source.
 const SERVER_COUNTERS_GRANTED: &str = "SELECT CAST(CASE WHEN HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER PERFORMANCE STATE') = 1 \
      OR HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER STATE') = 1 THEN 1 ELSE 0 END AS NVARCHAR(1))";
@@ -514,6 +519,11 @@ impl MssqlSource {
         if let Some(hints) = cached {
             return Some(Arc::clone(hints));
         }
+        if let Some(hints) = self.table_hints_at_once(&table) {
+            let hints = Arc::new(hints);
+            self.catalog_hints.insert(table, Arc::clone(&hints));
+            return Some(hints);
+        }
         let mut complete = true;
         let decimals = match self.fetch_mssql_decimal_catalog_hints(&table) {
             Ok(m) => m.unwrap_or_default(),
@@ -568,19 +578,44 @@ impl MssqlSource {
         Some(hints)
     }
 
+    /// The three catalog facts of `table` asked in one exchange; `None` when the server refuses any of them, so each is asked by itself.
+    fn table_hints_at_once(&mut self, table: &str) -> Option<arrow_convert::CatalogHints> {
+        let name = TableName::written(table);
+        let asked = format!(
+            "{}; {}; {}",
+            decimal_digits_sql(name),
+            finer_than_microsecond_sql(name),
+            finer_time_sql(name)
+        );
+        let (rt, client) = self.session().ok()?;
+        let told = rt.block_on(async {
+            client
+                .simple_query(asked.as_str())
+                .await
+                .ok()?
+                .into_results()
+                .await
+                .ok()
+        })?;
+        let [decimals, timestamps, times] = told.as_slice() else {
+            return None;
+        };
+        Some(arrow_convert::CatalogHints {
+            decimals: decimals_of(decimals).ok()?,
+            scales: HashMap::new(),
+            fine_timestamps: joined_columns(timestamps).ok()?,
+            fine_times: joined_columns(times).ok()?,
+            from_statement: false,
+            complete: true,
+        })
+    }
+
     /// Probe `sys.columns` for each `decimal`/`numeric` column's declared `(precision, scale)`.
     fn fetch_mssql_decimal_catalog_hints(
         &mut self,
         table: &str,
     ) -> Result<Option<HashMap<String, (u8, i8)>>> {
-        let sql = format!(
-            "SELECT c.name, c.precision, c.scale \
-             FROM sys.columns c \
-             JOIN sys.types t ON t.user_type_id = c.user_type_id \
-             WHERE c.object_id = {} \
-             AND t.name IN ('decimal', 'numeric')",
-            object_id(TableName::written(table))
-        );
+        let sql = decimal_digits_sql(TableName::written(table));
         let (rt, client) = self.session()?;
         let rows = rt.block_on(async {
             client
@@ -606,27 +641,8 @@ impl MssqlSource {
                 })
         })?;
 
-        let mut map = HashMap::new();
-        for row in &rows {
-            let name: Option<&str> = row.try_get(0).ok().flatten();
-            let precision: Option<u8> = row.try_get(1).ok().flatten();
-            let scale: Option<u8> = row.try_get(2).ok().flatten();
-            if let (Some(name), Some(p), Some(s)) = (name, precision, scale)
-                && let Some(pair) = catalog_decimal_to_params(p, s)
-            {
-                map.insert(name.to_string(), pair);
-            }
-        }
-
-        if map.is_empty() {
-            Ok(None)
-        } else {
-            log::debug!(target: "rivet::source::mssql",
-                "mssql decimal catalog: resolved {} DECIMAL/NUMERIC column(s) for {table}",
-                map.len(),
-            );
-            Ok(Some(map))
-        }
+        let map = decimals_of(&rows).ms()?;
+        Ok((!map.is_empty()).then_some(map))
     }
 }
 
@@ -1076,37 +1092,8 @@ impl Source for MssqlSource {
     }
 
     fn server_context(&mut self) -> Option<String> {
-        let version = self
-            .query_scalar("SELECT CAST(SERVERPROPERTY('ProductVersion') AS NVARCHAR(128))")
-            .ok()
-            .flatten();
-        let edition = self
-            .query_scalar("SELECT CAST(SERVERPROPERTY('Edition') AS NVARCHAR(128))")
-            .ok()
-            .flatten();
-        let lock_timeout = self
-            .query_scalar("SELECT CAST(@@LOCK_TIMEOUT AS NVARCHAR(32))")
-            .ok()
-            .flatten();
-        let max_conns = self
-            .query_scalar("SELECT CAST(@@MAX_CONNECTIONS AS NVARCHAR(32))")
-            .ok()
-            .flatten();
-        let collation = self
-            .query_scalar("SELECT CAST(SERVERPROPERTY('Collation') AS NVARCHAR(128))")
-            .ok()
-            .flatten();
-        Some(
-            serde_json::json!({
-                "engine": "mssql",
-                "version": version,
-                "edition": edition,
-                "lock_timeout_ms": lock_timeout,
-                "max_connections": max_conns,
-                "collation": collation,
-            })
-            .to_string(),
-        )
+        let told = self.query_scalar(SERVER_CONTEXT_SQL).unwrap_or_default();
+        Some(settings_told(told.as_deref().unwrap_or_default()).to_string())
     }
 }
 
@@ -1718,6 +1705,66 @@ pub fn finer_than_microsecond_columns(
         .unwrap_or_default()
         .into_iter()
         .map(|c| (c, crate::source::keyset_key::Wider::FinerTimestamp))
+        .collect())
+}
+
+/// The record of the settings in the answer of [`SERVER_CONTEXT_SQL`], one the server did not tell as null.
+fn settings_told(told: &str) -> serde_json::Value {
+    let mut cells = told.split('\u{1f}');
+    let mut next = || cells.next().filter(|cell| !cell.is_empty());
+    let (version, edition, lock_timeout, max_conns, collation) =
+        (next(), next(), next(), next(), next());
+    serde_json::json!({
+        "engine": "mssql",
+        "version": version,
+        "edition": edition,
+        "lock_timeout_ms": lock_timeout,
+        "max_connections": max_conns,
+        "collation": collation,
+    })
+}
+
+/// SQL for the declared digits of each `decimal` / `numeric` column of `table`.
+fn decimal_digits_sql(table: TableName<'_>) -> String {
+    format!(
+        "SELECT c.name, c.precision, c.scale \
+         FROM sys.columns c \
+         JOIN sys.types t ON t.user_type_id = c.user_type_id \
+         WHERE c.object_id = {} \
+         AND t.name IN ('decimal', 'numeric')",
+        object_id(table)
+    )
+}
+
+/// The digits in the rows of [`decimal_digits_sql`], by column.
+fn decimals_of(rows: &[tiberius::Row]) -> tiberius::Result<HashMap<String, (u8, i8)>> {
+    let mut told = HashMap::new();
+    for row in rows {
+        let cells = (
+            row.try_get::<&str, _>(0)?,
+            row.try_get::<u8, _>(1)?,
+            row.try_get::<u8, _>(2)?,
+        );
+        if let (Some(name), Some(precision), Some(scale)) = cells
+            && let Some(digits) = catalog_decimal_to_params(precision, scale)
+        {
+            told.insert(name.to_string(), digits);
+        }
+    }
+    Ok(told)
+}
+
+/// The columns named in the one CHAR(31)-joined cell of `rows`.
+fn joined_columns<C: FromIterator<String>>(rows: &[tiberius::Row]) -> tiberius::Result<C> {
+    let cell = rows
+        .first()
+        .map(|row| row.try_get::<&str, _>(0))
+        .transpose()?;
+    Ok(cell
+        .flatten()
+        .map(split_char31)
+        .unwrap_or_default()
+        .into_iter()
         .collect())
 }
 
@@ -2512,6 +2559,22 @@ mod key_probe_sql_tests {
 
 #[cfg(test)]
 mod error_code_tests {
+    /// Each setting is recorded under its own name, and one the server hides as null.
+    #[test]
+    fn the_server_settings_are_recorded_by_name_and_a_hidden_one_as_null() {
+        assert_eq!(
+            crate::mssql::settings_told("16.0\u{1f}\u{1f}-1\u{1f}32767\u{1f}Latin1"),
+            serde_json::json!({
+                "engine": "mssql",
+                "version": "16.0",
+                "edition": null,
+                "lock_timeout_ms": "-1",
+                "max_connections": "32767",
+                "collation": "Latin1",
+            })
+        );
+    }
+
     /// Every malformed SQL Server URL: one code, usage, exit 1.
     #[test]
     fn a_malformed_mssql_url_is_refused_by_code() {

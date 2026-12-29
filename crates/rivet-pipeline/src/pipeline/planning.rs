@@ -19,10 +19,10 @@ use crate::plan::validate::Diagnostic;
 use crate::source::Source;
 use crate::state::StateStore;
 
-use crate::pipeline::job::{
-    log_plan_diagnostics, plan_open_columns, settle_columns_are_temporal,
-    unexpanded_partition_error, unsettled_cursor_warning,
-};
+use crate::pipeline::job::execute::unexpanded_partition_error;
+use crate::pipeline::job::open_columns_check::plan_open_columns;
+use crate::pipeline::job::plan_warnings::log_plan_diagnostics;
+use crate::pipeline::job::settle::{settle_columns_are_temporal, unsettled_cursor_warning};
 use crate::pipeline::run_set::RunSet;
 
 /// The run-only switches that change what a plan decides.
@@ -437,7 +437,7 @@ pub fn plan_run(
         if let Some(Err(e)) = state
             .as_ref()
             .filter(|_| seeded!("check-skips-the-state-write", false, true))
-            .map(|s| crate::pipeline::job::refuse_an_unwritable_state(s, &export.name))
+            .map(|s| crate::pipeline::job::ledger::refuse_an_unwritable_state(s, &export.name))
         {
             planned.push((export.name.clone(), Err(e)));
             continue;

@@ -2255,7 +2255,9 @@ pub(crate) mod tests {
         summary.status = status.into();
         state
             .metrics()
-            .record_metric_full(&crate::pipeline::job::build_metric_row(&summary, &plan).unwrap())
+            .record_metric_full(
+                &crate::pipeline::job::metrics::build_metric_row(&summary, &plan).unwrap(),
+            )
             .unwrap();
     }
 

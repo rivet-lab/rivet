@@ -20,6 +20,7 @@ mongodb = "3.9.1"
 rivet-config = { workspace = true }
 rivet-core = { workspace = true }
 rivet-source = { workspace = true }
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 tokio = { version = "1.50.0", features = ["rt-multi-thread", "net", "time"] }
 

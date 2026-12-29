@@ -9,7 +9,11 @@ use crate::pipeline::cdc::{CaptureMeta, CdcCapture, run_capture};
 use crate::pipeline::cdc_admission;
 use crate::pipeline::finalize;
 use crate::pipeline::finalize::finalize_run_report;
-use crate::pipeline::job;
+use crate::pipeline::job::error_class::connect_class;
+use crate::pipeline::job::harm::{HarmBracket, run_diagnosis};
+use crate::pipeline::job::ledger::ledger_begin_run;
+use crate::pipeline::job::metrics::peak_rss_mb;
+use crate::pipeline::job::status::report_an_unmarked_delivery_failed;
 use crate::pipeline::manifest_writer;
 use crate::pipeline::manifest_writer::is_unmarked;
 use crate::pipeline::run;
@@ -141,7 +145,7 @@ fn failed_to_begin(
         elapsed_ms(started),
         Some(crate::redact::coded_line(e)),
     );
-    summary.connect_class = job::connect_class(e);
+    summary.connect_class = connect_class(e);
     summary
 }
 
@@ -164,7 +168,7 @@ pub(super) fn run_cdc_export(
     let export = &expanded_export;
 
     let begun = marked.and_then(|()| {
-        job::ledger_begin_run(
+        ledger_begin_run(
             state,
             &export.name,
             &config.source.state_key(),
@@ -185,7 +189,7 @@ pub(super) fn run_cdc_export(
     let rss_sampler = crate::resource::RssPeakSampler::start(rss_before, 100);
     let mut meta = meta.or_else(|| engines.create_source(&config.source).ok());
     let server_context = meta.as_mut().and_then(|s| s.server_context());
-    let harm = job::HarmBracket::open_on(meta.as_deref_mut());
+    let harm = HarmBracket::open_on(meta.as_deref_mut());
     let result = run_cdc_inner(
         engines,
         config,
@@ -199,7 +203,7 @@ pub(super) fn run_cdc_export(
         admitted,
     );
     let duration_ms = elapsed_ms(started);
-    let peak_rss_mb = job::peak_rss_mb(
+    let peak_rss_mb = peak_rss_mb(
         rss_sampler.stop(),
         crate::resource::get_rss_mb(),
         rss_before,
@@ -231,11 +235,11 @@ pub(super) fn run_cdc_export(
             false => crate::redact::coded_line(e),
         }),
     );
-    summary.connect_class = outcome.as_ref().err().and_then(job::connect_class);
+    summary.connect_class = outcome.as_ref().err().and_then(connect_class);
     summary.peak_rss_mb = peak_rss_mb;
     summary.server_context_json = server_context;
     let harm_deltas = harm.close_on(meta.as_deref_mut(), state, &mut summary);
-    if let Some(line) = job::run_diagnosis(&summary, &harm_deltas, run::multi_export_concurrent()) {
+    if let Some(line) = run_diagnosis(&summary, &harm_deltas, run::multi_export_concurrent()) {
         log::warn!("{line}");
     }
 
@@ -283,7 +287,7 @@ fn publish_run(
     }
 
     record_metric(state, config, export, summary);
-    job::report_an_unmarked_delivery_failed(summary, unmarked);
+    report_an_unmarked_delivery_failed(summary, unmarked);
     finalize_run_report(config_path, summary, "cdc");
     crate::notify::maybe_send(config.notifications.as_ref(), summary);
 }
@@ -302,7 +306,7 @@ pub(super) fn refused_run(
     } = stream;
     let run_id = summary::fresh_run_id(&export.name);
     let export = &expanded(export);
-    if let Err(e) = job::ledger_begin_run(
+    if let Err(e) = ledger_begin_run(
         state,
         &export.name,
         &config.source.state_key(),
@@ -313,7 +317,7 @@ pub(super) fn refused_run(
     }
     let why = Some(crate::redact::coded_line(stopped));
     let mut summary = cdc_summary(&run_id, export, "failed", 0, 0, 0, 0, 0, why);
-    summary.connect_class = job::connect_class(stopped);
+    summary.connect_class = connect_class(stopped);
     publish_run(config_path, config, export, state, &mut summary, false);
     summary
 }
@@ -690,8 +694,8 @@ fn apply_backfill_recipe(
     label: &str,
 ) -> Result<()> {
     leg.mode = recipe.mode;
-    leg.chunk_column = recipe.chunk_column.clone();
-    leg.chunk_by_key = recipe.chunk_by_key.clone();
+    leg.chunk_column.clone_from(&recipe.chunk_column);
+    leg.chunk_by_key.clone_from(&recipe.chunk_by_key);
     leg.chunk_size = recipe.chunk_size;
     leg.chunk_size_memory_mb = recipe.chunk_size_memory_mb;
     leg.chunk_count = recipe.chunk_count;
@@ -700,7 +704,7 @@ fn apply_backfill_recipe(
     leg.chunk_max_attempts = recipe.chunk_max_attempts;
     leg.parallel = recipe.parallel;
     if recipe.tuning.is_some() {
-        leg.tuning = recipe.tuning.clone();
+        leg.tuning.clone_from(&recipe.tuning);
     }
     let mut columns = crate::types::overrides_for_unit(&recipe.columns, Some(label));
     columns.extend(crate::types::overrides_for_unit(

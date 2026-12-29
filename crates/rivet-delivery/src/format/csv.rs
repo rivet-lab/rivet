@@ -79,7 +79,10 @@ impl crate::format::FormatWriter for CsvFormatWriter {
         Ok(())
     }
 
-    fn finish(self: Box<Self>) -> Result<()> {
+    fn finish(mut self: Box<Self>) -> Result<()> {
+        if !seeded!("csv-last-bytes-not-flushed", true, false) {
+            self.writer.flush().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+        }
         Ok(())
     }
 
@@ -515,6 +518,31 @@ mod tests {
         let mut buf = Vec::new();
         write_csv_value(&mut buf, arr.as_ref(), 0).unwrap();
         String::from_utf8(buf).unwrap()
+    }
+
+    /// The last buffered rows of a part meet a full disk in `finish`, which refuses the part.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_part_whose_last_bytes_do_not_fit_is_refused() {
+        use crate::format::Format as _;
+        let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int32, false)]));
+        let full = std::fs::File::options()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let mut writer = CsvFormat
+            .create_writer(&schema, Box::new(std::io::BufWriter::new(full)))
+            .unwrap();
+        let ids: ArrayRef = Arc::new(Int32Array::from(vec![1, 2, 3]));
+        writer
+            .write_batch(&RecordBatch::try_new(schema, vec![ids]).unwrap())
+            .unwrap();
+        let refused = writer.finish().unwrap_err();
+        assert_eq!(
+            crate::error::error_code(&refused),
+            Some(codes::RUN_PART_NOT_WRITTEN.id),
+            "{refused:#}"
+        );
     }
 
     /// A nanosecond time of day (SQL Server `time(7)`) keeps its 100ns tick in CSV.
