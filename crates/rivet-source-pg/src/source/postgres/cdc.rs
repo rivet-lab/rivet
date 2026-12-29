@@ -463,9 +463,10 @@ impl PgChangeStream {
             Some(held) => held,
             None => self.peek_text()?,
         };
-        loop {
+        while !peek.is_over() {
             if peek.portion.is_empty() {
-                peek.portion = peek.next_rows(|_, data| wire_text(data))?.into();
+                let rows = peek.next_rows(|_, data| wire_text(data))?;
+                peek.refill(rows)?;
             }
             while let Some((lsn, data)) = peek.portion.pop_front() {
                 match self.take_line(&mut peek, &mut tx, lsn, &data)? {
@@ -474,17 +475,15 @@ impl PgChangeStream {
                     Step::Stop => return Ok(()),
                 }
             }
-            if peek.is_over() {
-                if !peek.full || self.window.frontier == peek.before {
-                    self.window.exhausted = !self.window.moved;
-                }
-                return Ok(());
-            }
-            if !self.held.is_empty() {
+            if !self.held.is_empty() && !peek.is_over() {
                 self.peek = Some((peek, tx));
                 return Ok(());
             }
         }
+        if !peek.full || self.window.frontier == peek.before {
+            self.window.exhausted = !self.window.moved;
+        }
+        Ok(())
     }
 
     /// Take one line of a text slot: a commit yields its transaction, a barrier or a commit past the bound ends the drain.
@@ -980,10 +979,12 @@ mod live_types;
 
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+pub(super) use test_support::{peek_of, stream_on};
 
 #[cfg(test)]
 mod tests {
-    use crate::source::cdc::tx_buffer::{Committed, TxBuffer};
+    use crate::source::cdc::tx_buffer::TxBuffer;
     use crate::source::cdc::value::RivetValue;
     use crate::source::cdc::{
         ChangeEvent, ChangeOp, ChangeStream, DrainMode, PeekBound, Position, PriorRun,
@@ -994,13 +995,12 @@ mod tests {
     use crate::source::postgres::cdc::peek::Step;
     use crate::source::postgres::cdc::routing::truncate_targets;
     use crate::source::postgres::cdc::slot::{SlotPlugin, slot_plugin_on};
-    use crate::source::postgres::cdc::test_support::{CONN, column, tokenized};
+    use crate::source::postgres::cdc::test_support::{CONN, column, peek_of, stream_on, tokenized};
     use crate::source::postgres::cdc::types::{Domains, FIRST_USER_OID, read_column_types};
     use crate::source::postgres::cdc::window::Window;
     use crate::source::postgres::cdc::{
-        PG_CDC_HINT, PgChangeStream, Scope, SlotReads, TX_TERMS, TextCells, server_refusal,
+        PG_CDC_HINT, PgChangeStream, Scope, TX_TERMS, server_refusal,
     };
-    use crate::source::postgres::pgoutput_stream::Wire;
     use crate::source::postgres::table_names::TableNames;
     use crate::source::postgres::{cdc, column_grants, publication};
     use postgres::{Client, NoTls};
@@ -1259,26 +1259,6 @@ mod tests {
         );
     }
 
-    /// A stream over `client` on a slot it never opened.
-    fn stream_on(client: Client) -> PgChangeStream {
-        PgChangeStream {
-            client,
-            wire: Some(Wire::TestDecoding),
-            slot: SlotReads {
-                name: "s".into(),
-                checkpoint: None,
-                batch_limit: 10,
-            },
-            scope: Scope::default(),
-            window: Window::default(),
-            cells: TextCells::default(),
-            spill_dir: None,
-            peek: None,
-            held: Committed::default(),
-            truncated: None,
-        }
-    }
-
     #[test]
     fn the_open_sends_no_statement_before_its_first_read() {
         use crate::connect::postgres::wire_recorder::{recording_server, sent};
@@ -1381,6 +1361,70 @@ mod tests {
                 (ended, 0x10, frontier == 0x10),
                 "limit {limit}, frontier {frontier}"
             );
+        }
+    }
+
+    /// The `first` lines, then more than a portion of lines that end in an empty commit at 0/20.
+    fn two_portions(first: &[(&str, &str)]) -> Vec<(String, Vec<u8>)> {
+        let line = |(lsn, text): &(&str, &str)| (lsn.to_string(), text.as_bytes().to_vec());
+        let filler = [("0/20", "BEGIN 8")].into_iter().cycle();
+        let mut rows: Vec<_> = first.iter().map(line).collect();
+        rows.extend(filler.take(crate::source::cdc::PORTION.0).map(|r| line(&r)));
+        rows.push(line(&("0/20", "COMMIT 8")));
+        rows
+    }
+
+    /// Changes in hand are handed out before the next portion of the peek is read, and the peek goes on where it stood.
+    #[test]
+    fn a_peek_is_read_on_only_after_its_changes_were_handed_out() {
+        let insert = "table public.t: INSERT: id[integer]:1";
+        let (mut stream, _queries) = one_row_stream(10);
+        let first = [("0/10", "BEGIN 7"), ("0/10", insert), ("0/10", "COMMIT 7")];
+        let peek = peek_of(two_portions(&first), 10, 0);
+        stream.peek = Some((peek, TxBuffer::new(&TX_TERMS, None)));
+        stream.fill().unwrap();
+        assert_eq!(
+            (stream.window.frontier, stream.peek.is_some()),
+            (0x10, true)
+        );
+        assert!(
+            stream
+                .next_held()
+                .expect("a held change")
+                .unwrap()
+                .committed
+        );
+        stream.fill().unwrap();
+        assert_eq!(
+            (stream.window.frontier, stream.peek.is_none()),
+            (0x20, true)
+        );
+    }
+
+    /// A TRUNCATE with nothing before it refuses at once; behind a commit it waits until that commit is handed out.
+    #[test]
+    fn a_truncate_waits_only_for_the_commits_before_it() {
+        for (frontier, waits) in [(0x10, false), (0, true)] {
+            let (mut stream, _queries) = one_row_stream(10);
+            stream.scope.tables = vec!["public.t".into()];
+            let rows = [
+                ("0/10", "BEGIN 7"),
+                ("0/10", "COMMIT 7"),
+                ("0/18", "BEGIN 8"),
+                ("0/18", "table public.t: TRUNCATE: (no-flags)"),
+                ("0/20", "COMMIT 8"),
+            ];
+            let rows = rows.map(|(lsn, text)| (lsn.to_string(), text.as_bytes().to_vec()));
+            let peek = peek_of(rows.to_vec(), 10, frontier);
+            stream.window.frontier = frontier;
+            stream.peek = Some((peek, TxBuffer::new(&TX_TERMS, None)));
+            let filled = stream.fill();
+            assert_eq!(filled.is_ok(), waits, "after {frontier:#x}");
+            let why = match filled {
+                Ok(()) => stream.fill().unwrap_err(),
+                Err(why) => why,
+            };
+            assert!(format!("{why:#}").contains("0/20"), "{why:#}");
         }
     }
 

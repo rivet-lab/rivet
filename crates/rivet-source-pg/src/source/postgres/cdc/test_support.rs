@@ -1,8 +1,16 @@
 //! Lines, types and a server the tests of the change stream share.
 
+use crate::source::cdc::row_log::RowLog;
+use crate::source::cdc::tx_buffer::Committed;
 use crate::source::cdc::value::RivetValue;
+use crate::source::postgres::cdc::peek::Peek;
+use crate::source::postgres::cdc::spill::encode_wire_row;
 use crate::source::postgres::cdc::types::{ColumnNow, ReachedType, TypeKnowledge, absorb_types};
+use crate::source::postgres::cdc::window::Window;
+use crate::source::postgres::cdc::{PgChangeStream, Scope, SlotReads, TX_TERMS, TextCells};
+use crate::source::postgres::pgoutput_stream::Wire;
 use crate::source::postgres::td_line;
+use postgres::Client;
 
 pub(super) const CONN: &str = "postgresql://rivet:rivet@127.0.0.1:5434/rivet";
 
@@ -51,4 +59,37 @@ pub(super) fn text_list(items: &[&str]) -> RivetValue {
             .map(|i| RivetValue::Bytes(i.as_bytes().to_vec()))
             .collect(),
     )
+}
+
+/// A stream over `client` on a slot it never opened.
+pub(in crate::source::postgres) fn stream_on(client: Client) -> PgChangeStream {
+    PgChangeStream {
+        client,
+        wire: Some(Wire::TestDecoding),
+        slot: SlotReads {
+            name: "s".into(),
+            checkpoint: None,
+            batch_limit: 10,
+        },
+        scope: Scope::default(),
+        window: Window::default(),
+        cells: TextCells::default(),
+        spill_dir: None,
+        peek: None,
+        held: Committed::default(),
+        truncated: None,
+    }
+}
+
+/// The peek that gave `rows` when asked for `limit` of them after the commit `before`.
+pub(in crate::source::postgres) fn peek_of<T>(
+    rows: Vec<(String, Vec<u8>)>,
+    limit: i32,
+    before: u64,
+) -> Peek<T> {
+    let mut log = RowLog::new(&TX_TERMS, None);
+    for (lsn, payload) in rows {
+        log.push(encode_wire_row(&lsn, &payload)).unwrap();
+    }
+    Peek::of(log.close().unwrap(), limit, before)
 }

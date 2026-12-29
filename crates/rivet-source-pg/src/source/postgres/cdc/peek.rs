@@ -57,6 +57,18 @@ impl<T> Peek<T> {
             .collect()
     }
 
+    /// Take the next `rows` in hand; a peek that is not over has some.
+    pub(in crate::source::postgres) fn refill(&mut self, rows: Vec<(String, T)>) -> Result<()> {
+        if rows.is_empty() {
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+                "pg cdc: a peek with rows left gave none"
+            );
+        }
+        self.portion = rows.into();
+        Ok(())
+    }
+
     /// Whether every row was looked at.
     pub(in crate::source::postgres) fn is_over(&self) -> bool {
         self.portion.is_empty() && self.rows.is_empty()
@@ -96,4 +108,58 @@ pub(in crate::source::postgres) fn take_rows(
         }
     }
     Ok(log.close())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::source::cdc::PORTION;
+    use crate::source::postgres::cdc::peek::Peek;
+    use crate::source::postgres::cdc::peek_of;
+    use crate::source::postgres::cdc::spill::wire_text;
+
+    /// A peek of `n` rows at `0/1`, `0/2` and so on, whose payloads are the positions.
+    fn peek(n: usize) -> Peek<String> {
+        let row = |i: usize| (format!("0/{i:X}"), format!("0/{i:X}").into_bytes());
+        peek_of((1..=n).map(row).collect(), 10, 7)
+    }
+
+    /// Put the next portion of `peek` in hand.
+    fn refill(peek: &mut Peek<String>) {
+        let rows = peek.next_rows(|_, data| wire_text(data)).unwrap();
+        peek.refill(rows).unwrap();
+    }
+
+    /// A peek is over when neither its file nor its hand holds a row, and one that gives nothing before that is refused.
+    #[test]
+    fn a_peek_is_over_after_its_last_row_and_not_before() {
+        assert!(peek(0).is_over());
+        let mut two = peek(2);
+        assert!(!two.is_over(), "rows wait in the log");
+        assert!(two.refill(Vec::new()).is_err());
+        refill(&mut two);
+        assert_eq!(two.portion.pop_front(), Some(("0/1".into(), "0/1".into())));
+        assert!(!two.is_over(), "a row waits in hand");
+        two.portion.clear();
+        assert!(two.is_over());
+    }
+
+    /// A peek that gave as many rows as it was asked for may have left some.
+    #[test]
+    fn a_peek_is_full_from_the_rows_asked_for() {
+        assert_eq!([9, 10, 11].map(|n| peek(n).full), [false, true, true]);
+        assert_eq!(peek(1).before, 7);
+    }
+
+    /// The commit ahead is found in hand and past the portion in hand, and none is reported when none is left.
+    #[test]
+    fn the_commit_ahead_is_found_in_hand_and_past_it() {
+        let last = PORTION.0 + 3;
+        for (at, found) in [(2, true), (last, true), (last + 1, false)] {
+            let mut peek = peek(last);
+            refill(&mut peek);
+            let commit = format!("0/{at:X}");
+            let ahead = peek.commit_ahead(wire_text, |row| *row == commit).unwrap();
+            assert_eq!(ahead, found.then_some(commit));
+        }
+    }
 }

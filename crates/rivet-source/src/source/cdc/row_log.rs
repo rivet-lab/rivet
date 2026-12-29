@@ -191,7 +191,7 @@ mod tests {
             }
             let mut rows = log.close().unwrap();
             let portions = std::iter::from_fn(|| Some(rows.portion().unwrap().len()));
-            portions.take_while(|n| *n > 0).collect::<Vec<_>>()
+            portions.take(9).take_while(|n| *n > 0).collect::<Vec<_>>()
         };
         assert_eq!(sizes(PORTION.0 + 2, 1), [PORTION.0, 2]);
         assert_eq!(sizes(5, PORTION.1 / 2), [2, 2, 1]);
