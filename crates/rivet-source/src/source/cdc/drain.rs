@@ -285,6 +285,10 @@ mod tests {
         fn engine(&self) -> SourceType {
             SourceType::Postgres
         }
+
+        fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+            None
+        }
     }
 
     /// The position `n`.

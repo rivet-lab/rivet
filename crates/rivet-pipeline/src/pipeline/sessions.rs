@@ -1,13 +1,13 @@
 //! The source connections a run hands from one export to the next, and the server settings it asked for once.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::config::SourceConfig;
 use crate::error::Result;
 use crate::source::Source;
-use crate::source::engine_interface::Engines;
+use crate::source::engine_interface::{Engines, KeptConnections};
 
 /// How long a kept connection may lie unused before it has to answer again.
 const TRUSTED_FOR: Duration = Duration::from_secs(1);
@@ -96,12 +96,38 @@ impl RunSessions {
 
     /// A kept connection that still answers, or a new one.
     pub(crate) fn open(&self, cfg: &SourceConfig) -> Result<Box<dyn Source>> {
+        match self.take() {
+            Some(src) => Ok(src),
+            None => self.engines.create_source(cfg),
+        }
+    }
+
+    /// The connections as a change stream asks over them: kept for it until it has asked everything.
+    pub(crate) fn asked_by_a_stream(&self) -> StreamSessions<'_> {
+        self.expect(1);
+        StreamSessions {
+            run: self,
+            asking: AtomicBool::new(true),
+        }
+    }
+
+    /// A kept connection that still answers.
+    fn take(&self) -> Option<Box<dyn Source>> {
         while let Some(mut kept) = self.last_kept() {
             if !has_to_answer(kept.since.elapsed()) || kept.src.renew(true) {
-                return Ok(kept.src);
+                return Some(kept.src);
             }
         }
-        self.engines.create_source(cfg)
+        None
+    }
+
+    /// Close every kept connection but the last one after `baselines` of one stream, several of which are read at once.
+    pub(crate) fn close_surplus_of(&self, baselines: usize) {
+        if baselines > 1 {
+            let last = self.last_kept();
+            self.close_kept();
+            locked(&self.kept).extend(last);
+        }
     }
 
     /// The connection handed back last, no longer kept.
@@ -139,6 +165,36 @@ impl RunSessions {
     }
 }
 
+/// The connections of the run while one of its change streams asks over them.
+pub(crate) struct StreamSessions<'a> {
+    run: &'a RunSessions,
+    /// Whether the stream may still ask its source something.
+    asking: AtomicBool,
+}
+
+impl KeptConnections for StreamSessions<'_> {
+    fn take(&self) -> Option<Box<dyn Source>> {
+        self.run.take()
+    }
+
+    fn give(&self, src: Box<dyn Source>) {
+        self.run.keep(src);
+    }
+
+    fn asked_all(&self) {
+        if self.asking.swap(false, Ordering::SeqCst) {
+            self.run.wait_no_more(1);
+            self.run.close_unwanted();
+        }
+    }
+}
+
+impl Drop for StreamSessions<'_> {
+    fn drop(&mut self) {
+        self.asked_all();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -148,6 +204,7 @@ mod tests {
     use crate::config::SourceConfig;
     use crate::pipeline::sessions::{Kept, RunSessions, TRUSTED_FOR, has_to_answer};
     use crate::source::catalog::scripted::ScriptedSource;
+    use crate::source::engine_interface::KeptConnections as _;
 
     /// A source nothing listens at, so only a kept connection opens.
     fn unreachable_source() -> SourceConfig {
@@ -250,6 +307,50 @@ mod tests {
         assert_eq!(unused(&sessions), 0);
         sessions.keep(Box::new(ScriptedSource::default()));
         assert_eq!(unused(&sessions), 0, "no export can take it");
+    }
+
+    /// A stream asks over the connections of its run, which stay kept until it has asked everything, and are closed then unless an export waits.
+    #[test]
+    fn a_stream_keeps_the_connections_until_it_has_asked_everything() {
+        for (exports, left) in [(1, 0), (2, 1)] {
+            let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, exports);
+            sessions.wait_no_more(1);
+            let stream = sessions.asked_by_a_stream();
+            assert!(stream.take().is_none());
+            stream.give(Box::new(ScriptedSource::default()));
+            assert_eq!(unused(&sessions), 1, "the stream may ask again");
+            assert!(stream.take().is_some());
+            stream.give(Box::new(ScriptedSource::default()));
+            stream.asked_all();
+            assert_eq!(unused(&sessions), left, "{exports} exports");
+            drop(stream);
+            sessions.keep(Box::new(ScriptedSource::default()));
+            assert_eq!(unused(&sessions), 2 * left, "{exports} exports");
+        }
+    }
+
+    /// A stream refused before it opened leaves no connection behind.
+    #[test]
+    fn a_stream_that_never_opened_stops_asking_too() {
+        let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 0);
+        let stream = sessions.asked_by_a_stream();
+        stream.give(Box::new(ScriptedSource::default()));
+        assert_eq!(unused(&sessions), 1);
+        drop(stream);
+        assert_eq!(unused(&sessions), 0);
+    }
+
+    /// Several baselines read at once leave one connection for the stream after them; a single one leaves all as they are.
+    #[test]
+    fn baselines_read_at_once_leave_one_connection() {
+        for (baselines, left) in [(0, 3), (1, 3), (2, 1)] {
+            let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 1);
+            for _ in 0..3 {
+                sessions.keep(Box::new(ScriptedSource::default()));
+            }
+            sessions.close_surplus_of(baselines);
+            assert_eq!(unused(&sessions), left, "{baselines} baselines");
+        }
     }
 
     /// The baselines of a change stream wait like exports, and one too many that begins changes nothing.

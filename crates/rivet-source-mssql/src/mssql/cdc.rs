@@ -9,7 +9,6 @@ use tiberius::{ColumnData, Row};
 
 use crate::config::TlsConfig;
 use crate::error::Result;
-use crate::mssql::MssqlClient;
 use crate::mssql::arrow_convert;
 use crate::mssql::arrow_convert::{
     cell_text, has_no_delete_image, numeric_to_decimal_string, renders_as_text, utf8_is_rendered,
@@ -20,14 +19,14 @@ use crate::mssql::instance_catalog::{all_rows, captured_names, first_rows, liter
 use crate::mssql::partition_switch::{
     RecordedDdl, first_switch, history_sql, is_denied, refusal, unread_warning,
 };
+use crate::mssql::{MssqlClient, MssqlSource};
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
 use crate::source::cdc::tx_buffer::Committed;
 use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, with_setup_hint,
 };
-use crate::source::engine_interface::UnresolvedCapture;
-use crate::source::require_tls_or_loopback;
+use crate::source::engine_interface::{SourceLink, UnresolvedCapture};
 use crate::types::hex_bytes;
 
 /// What a SQL Server change stream asks of the server and the login, put before a start-up error rivet did not raise itself.
@@ -220,7 +219,7 @@ fn unless_denied<T>(
 }
 
 /// Refuse computed columns the login may not ask the server for; a login that may not read the capture catalog has none.
-fn refuse_uncomputable(session: &mut Session, relation: &Relation) -> Result<()> {
+fn refuse_uncomputable(session: &mut MssqlSource, relation: &Relation) -> Result<()> {
     let ci = &relation.capture_instance;
     let Some(sets) = unless_denied(session.sets(&types_sql(ci)), tiberius::error::Error::code)?
     else {
@@ -237,7 +236,7 @@ fn refuse_uncomputable(session: &mut Session, relation: &Relation) -> Result<()>
 }
 
 /// Refuse a table with computed columns when the login may not read which columns are captured.
-fn refuse_unlisted_computed(session: &mut Session, relation: &Relation) -> Result<()> {
+fn refuse_unlisted_computed(session: &mut MssqlSource, relation: &Relation) -> Result<()> {
     let Relation { schema, table, .. } = relation;
     let computed = session.first_column(&computed_columns::of_table_sql(schema, table))?;
     if computed.is_empty() {
@@ -247,20 +246,14 @@ fn refuse_unlisted_computed(session: &mut Session, relation: &Relation) -> Resul
     Err(computed_columns::hidden_refusal(schema, table, &names))
 }
 
-/// Refuse a capture instance the run's open refuses: an absent one, one of another table, one with a partial image or with computed columns the server will not compute for this login; asked on its own connection before any baseline is written.
+/// Refuse a capture instance the run's open refuses: an absent one, one of another table, one with a partial image or with computed columns the server will not compute for this login; asked before any baseline is written.
 pub(crate) fn refuse_unmet_prerequisites(
-    url: &str,
+    source: SourceLink<'_>,
     capture_instance: &str,
     tables: &[String],
-    tls: Option<&TlsConfig>,
     columns_from_grants: bool,
 ) -> Result<()> {
-    let fresh = Resume {
-        from_lsn: None,
-        identity: None,
-    };
-    let cfg = MssqlCdcConfig::of(url, capture_instance, fresh, tls)?;
-    let mut session = Session::open(&cfg, tls)?;
+    let mut session = MssqlSource::lent(source)?;
     let relation = captured_relation(&mut session, capture_instance, tables)?;
     refuse_an_absent_table(&mut session, tables)?;
     refuse_partial_with(
@@ -273,7 +266,9 @@ pub(crate) fn refuse_unmet_prerequisites(
         Ok(()),
         refuse_an_unreadable_log(&mut session, capture_instance)
     )?;
-    refuse_uncomputable(&mut session, &relation)
+    refuse_uncomputable(&mut session, &relation)?;
+    session.leave(source);
+    Ok(())
 }
 
 /// T-SQL: whether the login passes the gate of the capture instance `@P1`; it reads the two tables of the cdc schema a stream cannot do without.
@@ -284,7 +279,8 @@ const GATE_PASSED_SQL: &str = "SELECT CASE \
     WHERE ct.capture_instance = @P1 AND NOT EXISTS (SELECT TOP 0 1 FROM cdc.lsn_time_mapping)";
 
 /// Refuse a login the server answers nothing about capture instance `ci`: without SELECT on the cdc schema, or outside the gating role.
-fn refuse_an_unreadable_log(Session { rt, client }: &mut Session, ci: &str) -> Result<()> {
+fn refuse_an_unreadable_log(session: &mut MssqlSource, ci: &str) -> Result<()> {
+    let (rt, client) = session.session()?;
     let refused =
         |said: &str| crate::source::cdc::log_unreadable("sqlserver", said, MSSQL_CDC_HINT);
     let asked = rt.block_on(async {
@@ -394,7 +390,7 @@ fn formula_at_fault(
 
 /// The rows of the read `sql_of` gives for a select list, with the computed columns of `captured` in it; when only that list fails, the formulas are refused with the server's words.
 fn read_computed(
-    session: &mut Session,
+    session: &mut MssqlSource,
     relation: &Relation,
     captured: &Captured,
     sql_of: impl Fn(&str) -> String,
@@ -576,11 +572,6 @@ pub(crate) fn resume_from_checkpoint(
 }
 
 pub(crate) struct MssqlCdcConfig {
-    pub host: String,
-    pub port: u16,
-    pub database: String,
-    pub user: String,
-    pub password: crate::secret::Secret,
     /// CDC capture instance, e.g.
     pub capture_instance: String,
     /// Resume LSN — the hex of the last durably-written `__$start_lsn`.
@@ -589,15 +580,25 @@ pub(crate) struct MssqlCdcConfig {
     pub checkpoint_identity: Option<DbIdentity>,
 }
 
+impl MssqlCdcConfig {
+    /// The parameters of a stream of `capture_instance` from `resume`.
+    fn of(capture_instance: &str, resume: Resume) -> Self {
+        Self {
+            capture_instance: capture_instance.to_string(),
+            from_lsn: resume.from_lsn,
+            checkpoint_identity: resume.identity,
+        }
+    }
+}
+
 /// The relation every table of `export` reads at its baseline: the source object of `capture_instance`, refused when it names another table.
 pub(crate) fn capture_instance_reads(
-    url: &str,
-    tls: Option<&TlsConfig>,
+    source: SourceLink<'_>,
     export: &str,
     tables: &[String],
     ci: &str,
 ) -> Result<std::collections::HashMap<String, String>> {
-    let Some((schema, table)) = source_object_of_capture_instance(url, ci, tls)? else {
+    let Some((schema, table)) = source_object_of(source, ci)? else {
         crate::rivet_bail!(
             crate::error::codes::SOURCE_CDC_PREREQUISITE,
             "sqlserver cdc: export '{}' names capture instance '{ci}', which \
@@ -699,31 +700,22 @@ fn capture_instance_mismatch(
     )
 }
 
-/// Polls a CDC change table and yields canonical changes.
+/// The table `capture_instance` captures on the server of `url`, asked outside a run.
 pub fn source_object_of_capture_instance(
     url: &str,
     capture_instance: &str,
     tls: Option<&TlsConfig>,
 ) -> Result<Option<(String, String)>> {
-    require_tls_or_loopback(url, tls)?;
-    let p = crate::mssql::parse_mssql_url(url)?;
-    let cfg = &MssqlCdcConfig {
-        host: p.host,
-        port: p.port,
-        database: p.database,
-        user: p.user,
-        password: p.password,
-        capture_instance: capture_instance.to_string(),
-        from_lsn: None,
-        checkpoint_identity: None,
-    };
-    let rt = crate::source::driver_runtime(
-        "mssql cdc",
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build(),
-    )?;
-    let mut client = rt.block_on(connect(cfg, tls))?;
+    source_object_of(SourceLink::alone(url, tls), capture_instance)
+}
+
+/// The table `capture_instance` captures; `None` when the database has no such instance.
+fn source_object_of(
+    source: SourceLink<'_>,
+    capture_instance: &str,
+) -> Result<Option<(String, String)>> {
+    let mut asked = MssqlSource::lent(source)?;
+    let (rt, client) = asked.session()?;
 
     let rows = rt
         .block_on(async {
@@ -732,7 +724,7 @@ pub fn source_object_of_capture_instance(
                     "SELECT OBJECT_SCHEMA_NAME(source_object_id), \
                             OBJECT_NAME(source_object_id) \
                      FROM cdc.change_tables WHERE capture_instance = @P1",
-                    &[&cfg.capture_instance.as_str()],
+                    &[&capture_instance],
                 )
                 .await
         })
@@ -763,6 +755,7 @@ pub fn source_object_of_capture_instance(
         let t: Option<&str> = row.get(1);
         (s.map(str::to_string), t.map(str::to_string))
     });
+    asked.leave(source);
     classify_source_object(capture_instance, named)
 }
 
@@ -815,7 +808,7 @@ pub(super) fn emitted_relation(
 }
 
 pub(crate) struct MssqlChangeStream {
-    session: Session,
+    session: MssqlSource,
     relation: Relation,
     window: Window,
     /// The database's identity at open, recorded into every checkpoint.
@@ -835,34 +828,24 @@ pub(crate) struct MssqlChangeStream {
     declared_text: crate::source::cdc::DeclaredText,
 }
 
-/// The stream's connection and the runtime that drives it.
-struct Session {
-    rt: tokio::runtime::Runtime,
-    client: MssqlClient,
-}
-
-impl Session {
-    /// Connect to the server of `cfg`.
-    fn open(cfg: &MssqlCdcConfig, tls: Option<&TlsConfig>) -> Result<Self> {
-        let rt = crate::source::driver_runtime(
-            "mssql cdc",
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build(),
-        )?;
-        let client = rt.block_on(connect(cfg, tls))?;
-        Ok(Self { rt, client })
+impl MssqlSource {
+    /// The runtime and the open connection, its loss told as the driver tells one.
+    fn wire(&mut self) -> tiberius::Result<(&tokio::runtime::Runtime, &mut MssqlClient)> {
+        self.session().map_err(|e| tiberius::error::Error::Io {
+            kind: std::io::ErrorKind::NotConnected,
+            message: format!("{e:#}"),
+        })
     }
 
     /// The rows of `sql`.
     fn rows(&mut self, sql: &str) -> std::result::Result<Vec<Row>, tiberius::error::Error> {
-        let Self { rt, client } = self;
+        let (rt, client) = self.wire()?;
         first_rows(rt, client, sql)
     }
 
     /// The rows of every answer of the batch `sql`.
     fn sets(&mut self, sql: &str) -> std::result::Result<Vec<Vec<Row>>, tiberius::error::Error> {
-        let Self { rt, client } = self;
+        let (rt, client) = self.wire()?;
         all_rows(rt, client, sql)
     }
 
@@ -991,34 +974,11 @@ fn reads_as_text(
     declared || renders_as_text(ct)
 }
 
-impl MssqlCdcConfig {
-    /// The parameters of a stream of `capture_instance` from `resume`, on the server of `url`.
-    fn of(
-        url: &str,
-        capture_instance: &str,
-        resume: Resume,
-        tls: Option<&TlsConfig>,
-    ) -> Result<Self> {
-        require_tls_or_loopback(url, tls)?;
-        let p = crate::mssql::parse_mssql_url(url)?;
-        Ok(Self {
-            host: p.host,
-            port: p.port,
-            database: p.database,
-            user: p.user,
-            password: p.password,
-            capture_instance: capture_instance.to_string(),
-            from_lsn: resume.from_lsn,
-            checkpoint_identity: resume.identity,
-        })
-    }
-}
-
 /// Connect for a stream from the position of `cfg`, refusing a malformed one and one of another database's log; with the connected database's identity.
 fn connect_to_resume(
+    source: SourceLink<'_>,
     cfg: &MssqlCdcConfig,
-    tls: Option<&TlsConfig>,
-) -> Result<(Session, Option<DbIdentity>)> {
+) -> Result<(MssqlSource, Option<DbIdentity>)> {
     if !cfg
         .capture_instance
         .bytes()
@@ -1037,8 +997,9 @@ fn connect_to_resume(
             format!("mssql cdc: malformed resume LSN {lsn:?}"),
         ));
     }
-    let mut session = Session::open(cfg, tls)?;
-    let identity = session.rt.block_on(db_identity(&mut session.client))?;
+    let mut session = MssqlSource::lent(source)?;
+    let (rt, client) = session.session()?;
+    let identity = rt.block_on(db_identity(client))?;
     if cfg.from_lsn.is_some() {
         identity_verdict(cfg.checkpoint_identity.as_ref(), identity.as_ref()).enforce()?;
     }
@@ -1047,24 +1008,23 @@ fn connect_to_resume(
 
 /// Refuse a checkpoint whose position the capture instance no longer holds, asked as the first poll asks it.
 pub(crate) fn refuse_a_lost_position(
-    url: &str,
+    source: SourceLink<'_>,
     capture_instance: &str,
     resume: Resume,
-    tls: Option<&TlsConfig>,
 ) -> Result<()> {
     let Some(lsn) = resume.from_lsn.clone() else {
         return Ok(());
     };
-    let cfg = MssqlCdcConfig::of(url, capture_instance, resume, tls)?;
-    let (Session { rt, mut client }, _) = connect_to_resume(&cfg, tls)?;
+    let cfg = MssqlCdcConfig::of(capture_instance, resume);
+    let (mut session, _) = connect_to_resume(source, &cfg)?;
     let ask = format!(
         "{} {}",
         poll_floor(capture_instance, &after(&lsn)),
         refuse_below_floor()
     );
-    all_rows(&rt, &mut client, &ask)
-        .map(drop)
-        .map_err(poll_failure)
+    session.sets(&ask).map_err(poll_failure)?;
+    session.leave(source);
+    Ok(())
 }
 
 /// The error of a read the server failed for a reason of its own, with what change data capture needs set up.
@@ -1076,7 +1036,7 @@ fn read_failed(e: tiberius::error::Error) -> anyhow::Error {
 }
 
 /// Refuse the first of `tables` that the server does not hold; only a name the login sees no object behind is read, because a refused read is an error line in the log.
-fn refuse_an_absent_table(session: &mut Session, tables: &[String]) -> Result<()> {
+fn refuse_an_absent_table(session: &mut MssqlSource, tables: &[String]) -> Result<()> {
     for table in tables {
         crate::source::cdc::validate_table_ident(table)?;
         let named = literal(table);
@@ -1105,8 +1065,8 @@ fn refuse_an_absent_table(session: &mut Session, tables: &[String]) -> Result<()
 }
 
 /// The relation capture instance `ci` emits changes for, refused when the database has no such instance or it follows none of `tables`.
-fn captured_relation(session: &mut Session, ci: &str, tables: &[String]) -> Result<Relation> {
-    let Session { rt, client } = &mut *session;
+fn captured_relation(session: &mut MssqlSource, ci: &str, tables: &[String]) -> Result<Relation> {
+    let (rt, client) = session.session()?;
     let row = rt.block_on(async {
         client
             .query(
@@ -1152,7 +1112,8 @@ fn captured_relation(session: &mut Session, ci: &str, tables: &[String]) -> Resu
 }
 
 /// The log end now (bare hex): what a bounded run, or one poll of an unbounded one, reads up to.
-fn log_end(Session { rt, client }: &mut Session) -> Result<Option<String>> {
+fn log_end(session: &mut MssqlSource) -> Result<Option<String>> {
+    let (rt, client) = session.session()?;
     let max: Option<String> = rt.block_on(async {
         Ok::<_, anyhow::Error>(
             client
@@ -1213,13 +1174,13 @@ impl ImageColumns {
 impl MssqlChangeStream {
     /// Connect and bind to a capture instance.
     pub(crate) fn open(
+        source: SourceLink<'_>,
         cfg: &MssqlCdcConfig,
-        tls: Option<&TlsConfig>,
         peek: crate::source::cdc::PeekBound,
         mode: DrainMode,
         configured_tables: &[String],
     ) -> Result<Self> {
-        let (mut session, identity) = connect_to_resume(cfg, tls)?;
+        let (mut session, identity) = connect_to_resume(source, cfg)?;
         let relation = captured_relation(&mut session, &cfg.capture_instance, configured_tables)?;
         refuse_an_unreadable_log(&mut session, &cfg.capture_instance)?;
         let bound = match mode.is_bounded() {
@@ -1247,13 +1208,12 @@ impl MssqlChangeStream {
         })
     }
 
-    /// Open from a `sqlserver://user:pass@host:port/db` URL + a capture instance (the factory path).
+    /// The stream of `capture_instance` on `source` (the factory path).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_url(
-        url: &str,
+        source: SourceLink<'_>,
         capture_instance: &str,
         resume: Resume,
-        tls: Option<&TlsConfig>,
         peek: crate::source::cdc::PeekBound,
         mode: DrainMode,
         configured_tables: &[String],
@@ -1263,8 +1223,8 @@ impl MssqlChangeStream {
         >,
     ) -> Result<Self> {
         Self::open(
-            &MssqlCdcConfig::of(url, capture_instance, resume, tls)?,
-            tls,
+            source,
+            &MssqlCdcConfig::of(capture_instance, resume),
             peek,
             mode,
             configured_tables,
@@ -1295,7 +1255,7 @@ impl MssqlChangeStream {
         };
         let mut configured: Vec<String> = resolved.keys().cloned().collect();
         configured.sort();
-        let Session { rt, client } = &mut self.session;
+        let (rt, client) = self.session.session()?;
         let now = crate::mssql::column_grants::readable_now(rt, client, &configured)?;
         match crate::source::column_grants::first_grants_change(&configured, &resolved, &now) {
             Some(why) => Err(crate::error::coded(
@@ -1540,6 +1500,10 @@ impl ChangeStream for MssqlChangeStream {
         crate::config::SourceType::Mssql
     }
 
+    fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+        Some(Box::new(self.session))
+    }
+
     fn readable_columns(&self, configured: &str) -> Option<crate::source::cdc::ReadableColumns> {
         self.readable.as_ref()?.get(configured).cloned()
     }
@@ -1760,26 +1724,13 @@ fn cell_fallthrough(data: &ColumnData<'_>) -> Result<RivetValue> {
     )
 }
 
-async fn connect(cfg: &MssqlCdcConfig, tls: Option<&TlsConfig>) -> Result<MssqlClient> {
-    let config = crate::mssql::tiberius_config(
-        &cfg.host,
-        cfg.port,
-        &cfg.database,
-        &cfg.user,
-        &cfg.password,
-        tls,
-    );
-    crate::mssql::dial(config, &format!("mssql://{}:{}", cfg.host, cfg.port)).await
-}
-
 /// Persist the anchor for `cdc.initial: snapshot` to `ckpt`, BEFORE the snapshot read.
 pub(crate) fn pin_checkpoint_at_max_lsn(
-    url: &str,
+    source: SourceLink<'_>,
     capture_instance: &str,
     ckpt: &std::path::Path,
-    tls: Option<&TlsConfig>,
 ) -> Result<()> {
-    let mut src = crate::mssql::MssqlSource::connect_with_tls(url, tls)?;
+    let mut src = MssqlSource::lent(source)?;
     let probe = src.cdc_health(None)?;
     if probe_max_lsn(&probe).is_none() {
         crate::rivet_bail!(
@@ -1788,26 +1739,9 @@ pub(crate) fn pin_checkpoint_at_max_lsn(
              (EXEC sys.sp_cdc_enable_db) so the anchor exists before the snapshot"
         );
     }
-    let p = crate::mssql::parse_mssql_url(url)?;
-    let cfg = MssqlCdcConfig {
-        host: p.host,
-        port: p.port,
-        database: p.database,
-        user: p.user,
-        password: p.password,
-        capture_instance: capture_instance.to_string(),
-        from_lsn: None,
-        checkpoint_identity: None,
-    };
-    let rt = crate::source::driver_runtime(
-        "mssql cdc",
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build(),
-    )?;
+    let (rt, client) = src.session()?;
     let (identity, anchor) = rt.block_on(async {
-        let mut client = connect(&cfg, tls).await?;
-        let identity = db_identity(&mut client).await?;
+        let identity = db_identity(client).await?;
         let anchor = client
             .query(
                 "DECLARE @max binary(10) = sys.fn_cdc_get_max_lsn(); \
@@ -1824,6 +1758,7 @@ pub(crate) fn pin_checkpoint_at_max_lsn(
             .and_then(|r| r.get::<&str, _>(0).map(bare_lsn));
         Ok::<_, anyhow::Error>((identity, anchor))
     })?;
+    src.leave(source);
     let anchor = anchor.ok_or_else(|| {
         crate::error::coded(
             crate::error::codes::INTERNAL_SOURCE_INVARIANT,
@@ -2268,9 +2203,9 @@ mod tests {
                 from_lsn: Some(lsn.to_string()),
                 identity: None,
             };
-            let url = "sqlserver://u:p@127.0.0.1:1/db";
-            let cfg = MssqlCdcConfig::of(url, "dbo_t", resume, None).unwrap();
-            connect_to_resume(&cfg, None).err().unwrap()
+            let source = SourceLink::alone("sqlserver://u:p@127.0.0.1:1/db", None);
+            let cfg = MssqlCdcConfig::of("dbo_t", resume);
+            connect_to_resume(source, &cfg).err().unwrap()
         };
         for lsn in ["", "0A1", "0A1G", "0x0A"] {
             crate::error::assert_coded(&resumed(lsn), "RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
@@ -2353,13 +2288,10 @@ mod tests {
         );
     }
 
+    const CDC_URL: &str = "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1434/rivet";
+
     fn cfg(capture_instance: &str) -> MssqlCdcConfig {
         MssqlCdcConfig {
-            host: "127.0.0.1".into(),
-            port: 1434,
-            database: "rivet".into(),
-            user: "sa".into(),
-            password: "Rivet_Passw0rd!".into(),
             capture_instance: capture_instance.into(),
             from_lsn: None,
             checkpoint_identity: None,
@@ -2373,7 +2305,16 @@ mod tests {
             .build()
             .unwrap();
         rt.block_on(async {
-            let mut c = connect(&cfg("dbo_cdc_unit"), None).await.unwrap();
+            let p = crate::mssql::parse_mssql_url(CDC_URL).unwrap();
+            let config = crate::mssql::tiberius_config(
+                &p.host,
+                p.port,
+                &p.database,
+                &p.user,
+                &p.password,
+                None,
+            );
+            let mut c = crate::mssql::dial(config, CDC_URL).await.unwrap();
             for batch in sql.split(";\n") {
                 if !batch.trim().is_empty() {
                     c.simple_query(batch)
@@ -2406,8 +2347,8 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_secs(8));
 
         let mut s = MssqlChangeStream::open(
+            SourceLink::alone(CDC_URL, None),
             &cfg("dbo_cdc_unit"),
-            None,
             crate::source::cdc::PeekBound::Sized(10_000),
             DrainMode::Continuous,
             &[],
@@ -2880,10 +2821,12 @@ mod engine_interface_tests {
     #[test]
     fn mssql_cdc_open_names_the_refused_port() {
         let open = cdc::MssqlChangeStream::from_url(
-            "sqlserver://u:p@127.0.0.1:1/db",
+            crate::source::engine_interface::SourceLink::alone(
+                "sqlserver://u:p@127.0.0.1:1/db",
+                None,
+            ),
             "dbo_t",
             cdc::resume_from_checkpoint(None, "").unwrap(),
-            None,
             PeekBound::Unbounded,
             DrainMode::Continuous,
             &[],
@@ -2896,10 +2839,12 @@ mod engine_interface_tests {
     #[test]
     fn the_partial_image_refusal_reaches_the_server_it_asks() {
         let asked = cdc::refuse_unmet_prerequisites(
-            "sqlserver://u:p@127.0.0.1:1/db",
+            crate::source::engine_interface::SourceLink::alone(
+                "sqlserver://u:p@127.0.0.1:1/db",
+                None,
+            ),
             "ci",
             &[],
-            None,
             false,
         );
         assert_names_refused_port(asked, MSSQL_CDC_HINT);
@@ -2921,7 +2866,12 @@ mod engine_interface_tests {
             tls: None,
             opts: CdcOpts::of(crate::config::SourceType::Mssql, Vec::new()),
         };
-        let err = match create_change_stream(&MssqlEngine, &cfg, PeekBound::Unbounded) {
+        let err = match create_change_stream(
+            &MssqlEngine,
+            &cfg,
+            &crate::source::engine_interface::NothingKept,
+            PeekBound::Unbounded,
+        ) {
             Ok(_) => panic!("no capture instance must error"),
             Err(e) => format!("{e:#}"),
         };

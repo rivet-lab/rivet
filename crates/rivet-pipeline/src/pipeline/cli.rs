@@ -632,12 +632,7 @@ fn accept_captured_tables(
         cdc_tables::CapturedNumbers::read(engines, config, export, &state, None, &[])?;
     let replaced = tables.accept(engines, &was, config, export, &state, config_path)?;
     let added = crate::pipeline::cdc_added::accept(
-        crate::pipeline::cdc_admission::Stream {
-            engines,
-            config,
-            export,
-            config_path,
-        },
+        crate::pipeline::cdc_admission::Stream::alone(engines, config, export, config_path),
         &state,
     )?;
     let kept: Vec<String> = replaced.into_iter().chain(added).collect();

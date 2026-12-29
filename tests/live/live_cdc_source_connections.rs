@@ -328,6 +328,50 @@ fn exports_in_turn_open_no_connection_of_their_own(kind: SourceType) {
     );
 }
 
+/// Three SQL Server streams that run in turn, their first run with baselines and the run after it, open two connections: the metadata one and the one that asks and reads.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn sql_server_streams_in_turn_open_two_connections() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
+    let held = ["turn_a", "turn_b", "turn_c"].map(|name| {
+        let table = unique_name(name);
+        let ci = format!("dbo_{table}");
+        mssql_cdc_exec(&format!(
+            "CREATE TABLE dbo.{table}(id INT PRIMARY KEY, v INT); INSERT INTO dbo.{table} VALUES (1, 10), (2, 20)"
+        ));
+        enable_cdc(&table, &ci);
+        MssqlCdcTable { table, ci }
+    });
+    let (rig, forward) = held[1..]
+        .iter()
+        .fold(
+            Rig::mssql_cdc(&held[0].table, &held[0].ci).cdc_line("initial: snapshot"),
+            |rig, t| {
+                let instance = format!("capture_instance: {}", t.ci);
+                rig.also_cdc_export(&t.table, &t.table, &["initial: snapshot", &instance])
+            },
+        )
+        .no_oracle("each export is read back on its own below")
+        .behind_a_forward();
+    rig.run_ok();
+    assert_eq!(forward.accepted(), 2, "the first run with its baselines");
+    for t in &held {
+        mssql_cdc_exec(&format!("INSERT INTO dbo.{} VALUES (3, 30)", t.table));
+        wait_for_capture(&t.ci, 1);
+    }
+    rig.run_ok();
+    assert_eq!(forward.accepted(), 4, "the run after it");
+    for (t, dir) in held.iter().zip([
+        rig.out_dir(),
+        rig.out_dir_for(&held[1].table),
+        rig.out_dir_for(&held[2].table),
+    ]) {
+        let baseline = duckdb_dir_parquet_id_set(&dir.join("snapshot"));
+        assert_eq!(baseline.into_iter().collect::<Vec<i64>>(), [1, 2]);
+        assert_eq!(cdc_id_ops(&dir), [(3, "insert".to_string())], "{}", t.table);
+    }
+}
+
 /// The first run of a change stream over three tables opens the eight connections a run over one opens: the baselines share theirs.
 #[test]
 #[ignore = "live: requires docker compose stand"]

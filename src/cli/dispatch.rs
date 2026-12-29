@@ -285,6 +285,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
         let mut stream = crate::source::cdc::create_change_stream(
             crate::engines::of(cdc_cfg.opts.engine),
             &cdc_cfg,
+            &crate::source::engine_interface::NothingKept,
             crate::source::cdc::PeekBound::Unbounded,
         )?;
         return crate::source::cdc::run(stream.as_mut(), ckpt, a.table, a.max_events);
@@ -317,6 +318,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
         crate::pipeline::cdc::CdcCapture {
             export_name: a.table.join("+"),
             cdc_cfg,
+            kept: &crate::source::engine_interface::NothingKept,
             outputs: vec![crate::pipeline::cdc::CaptureOutput {
                 table: tbl,
                 dest: dest.as_ref(),

@@ -368,7 +368,7 @@ impl<'a> ExportRequest<'a> {
 /// The harm-counter key PostgreSQL reports `pg_stat_database.temp_bytes` under.
 pub const PG_TEMP_BYTES_KEY: &str = "pg_temp_bytes";
 
-pub trait Source: Send {
+pub trait Source: Send + std::any::Any {
     /// What this source's engine knows about its column types, as the override table asks it.
     fn types(&self) -> &'static dyn crate::types::EngineTypes;
 

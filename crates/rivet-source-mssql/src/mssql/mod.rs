@@ -38,6 +38,7 @@ use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
+use crate::source::engine_interface::SourceLink;
 use crate::source::query::{BuiltQuery, build_export_query};
 use crate::source::{BatchSink, ExportRequest, Source, TableIntrospection};
 use crate::sql::TableName;
@@ -319,6 +320,25 @@ impl MssqlSource {
         warn_proxy_kind(kind);
         src.proxy_kind = kind;
         Ok(src)
+    }
+
+    /// The connection the run keeps to `source`, or a new one.
+    pub(crate) fn lent(source: SourceLink<'_>) -> Result<Self> {
+        let kept: Option<Box<dyn std::any::Any>> = seeded!(
+            "cdc-question-on-a-connection-of-its-own",
+            None,
+            source.kept.take()
+        )
+        .map(|src| src as _);
+        match kept.and_then(|src| src.downcast::<Self>().ok()) {
+            Some(src) => Ok(*src),
+            None => Self::connect_with_tls(source.url, source.tls),
+        }
+    }
+
+    /// Leave this connection, which answered all it was asked, to the run that reads `source`.
+    pub(crate) fn leave(self, source: SourceLink<'_>) {
+        source.kept.give(Box::new(self));
     }
 
     /// The runtime and the open connection, opened again when a cancelled read closed it.

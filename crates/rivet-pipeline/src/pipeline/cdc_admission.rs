@@ -12,7 +12,9 @@ use crate::pipeline::cdc_tables::{CapturedNumbers, refuse_replaced_tables};
 use crate::pipeline::finalize;
 use crate::pipeline::planning;
 use crate::source::cdc::PriorRun;
-use crate::source::engine_interface::{CdcAnchor, EngineInterface, Engines};
+use crate::source::engine_interface::{
+    CdcAnchor, EngineInterface, Engines, KeptConnections, NothingKept,
+};
 use crate::state::{ProgressKey, StateStore};
 
 /// One CDC export and what its admission is asked against.
@@ -22,6 +24,26 @@ pub struct Stream<'a> {
     pub config: &'a Config,
     pub export: &'a ExportConfig,
     pub config_path: &'a str,
+    /// The connections its questions are asked over.
+    pub kept: &'a dyn KeptConnections,
+}
+
+impl<'a> Stream<'a> {
+    /// The stream of `export`, asked about outside a run.
+    pub fn alone(
+        engines: Engines,
+        config: &'a Config,
+        export: &'a ExportConfig,
+        config_path: &'a str,
+    ) -> Self {
+        Self {
+            engines,
+            config,
+            export,
+            config_path,
+            kept: &NothingKept,
+        }
+    }
 }
 
 /// Who asks the admission of a stream.
@@ -68,6 +90,7 @@ impl<'a> AdmittedStream<'a> {
             config,
             export,
             config_path,
+            ..
         } = stream;
         let mut admitted = Self::surveyed(stream, state)?;
         let legs = admitted.legs(None)?;
@@ -94,16 +117,10 @@ impl<'a> AdmittedStream<'a> {
 
     /// Refuse a source the capture open would refuse, then a position it could not go on from.
     fn refuse_what_the_open_refuses(&self) -> Result<()> {
-        let Stream {
-            engines,
-            config,
-            export,
-            ..
-        } = self.stream;
         seeded!(
             "doctor-green-where-the-run-refuses",
             Ok(()),
-            refuse_unmet_prerequisites(engines, config, export)
+            refuse_unmet_prerequisites(self.stream)
         )?;
         self.at_its_anchor(|engine, at| engine.refuse_a_lost_cdc_position(at))
     }
@@ -119,17 +136,17 @@ impl<'a> AdmittedStream<'a> {
     /// `stream` with what its last run left, refused when another export holds its checkpoint or a table rejoins over its baseline.
     fn surveyed(stream: Stream<'a>, state: Option<&StateStore>) -> Result<Self> {
         let Stream {
-            engines,
             config,
             export,
             config_path,
+            ..
         } = stream;
         let checkpoint = checkpoint_of(config_path, export);
         if let Some((ckpt, me)) = &checkpoint {
             crate::source::cdc::checkpoint_identity::refuse_a_shared_checkpoint(ckpt, me)?;
         }
-        let grants = resolve_grants(engines, config, export)?;
-        let baselines = Baselines::read(engines, config, export, state)?;
+        let grants = resolve_grants(stream)?;
+        let baselines = Baselines::read(stream, state)?;
         if let Some(state) = state {
             baselines.refuse_a_rejoined_table(config, export, state)?;
         }
@@ -193,6 +210,11 @@ impl<'a> AdmittedStream<'a> {
         if let Some(captured) = &self.captured {
             captured.keep(state, outcome);
         }
+    }
+
+    /// The connections the run keeps to the source.
+    pub(super) fn kept(&self) -> &'a dyn KeptConnections {
+        self.stream.kept
     }
 
     /// The grants every part of the run takes.
@@ -259,18 +281,14 @@ struct Baselines {
 
 impl Baselines {
     /// The baselines of `export` as `state` and the destination record them; none for a stream that captures changes only.
-    fn read(
-        engines: Engines,
-        config: &Config,
-        export: &ExportConfig,
-        state: Option<&StateStore>,
-    ) -> Result<Self> {
+    fn read(stream: Stream<'_>, state: Option<&StateStore>) -> Result<Self> {
+        let export = stream.export;
         let cdc = export.cdc.clone().unwrap_or_default();
         if cdc.captures_changes_only() {
             return Ok(Self::default());
         }
         let (tables, multi) = cdc_tables(export)?;
-        let targets = snapshot_targets(engines, config, export, &tables, multi)?;
+        let targets = snapshot_targets(stream, &tables, multi)?;
         Self::of(targets, export, state)
     }
 
