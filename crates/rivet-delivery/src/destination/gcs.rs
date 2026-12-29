@@ -66,6 +66,9 @@ fn load_budget() -> opendal::layers::ConcurrentLimitLayer {
         .clone()
 }
 
+/// Bytes a streamed object is read by.
+const STREAM_CHUNK: usize = 4 << 20;
+
 impl GcsStore {
     /// Build a blocking GCS store for `config`'s bucket.
     pub fn new(config: &DestinationConfig) -> Result<Self> {
@@ -124,6 +127,23 @@ impl GcsStore {
             .read(path)
             .or_code(&codes::DEST_REQUEST_FAILED)?
             .to_vec())
+    }
+
+    /// The object at the bucket-relative `path` as a stream, and its size.
+    pub fn stream(&self, path: &str) -> Result<(impl std::io::Read + Send + 'static, u64)> {
+        let size = self.stat_size(path)?;
+        let options = opendal::options::ReaderOptions {
+            chunk: Some(STREAM_CHUNK),
+            ..Default::default()
+        };
+        let reader = self
+            .op
+            .reader_options(path, options)
+            .or_code(&codes::DEST_REQUEST_FAILED)?;
+        let body = reader
+            .into_std_read(0..size)
+            .or_code(&codes::DEST_REQUEST_FAILED)?;
+        Ok((body, size))
     }
 
     /// `parse(path, body)` over each object in `paths`, in order, 16 in flight.
