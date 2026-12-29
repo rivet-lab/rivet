@@ -156,7 +156,6 @@ exclude_re = [
     "replace mysql_run_export -> Result<usize> with Ok\\(1\\)",
     # 2026-12-11: the mssql first batch feeds the cap rule; both stubs run by hand on the live stand, RED in a_memory_budget_logs_the_cap_line_over_the_probe_rows_mssql (Ok(None) delivers 0 of 1200 rows; `<` emits no first batch so no `memory cap:` line, left: 0 right: 1); closes with an offline SQL Server fake.
     "^crates/rivet-source-mssql/src/mssql/mod\\.rs:\\d+:\\d+: replace emit_mssql_batch -> Result<Option<FirstBatch>> with Ok\\(None\\)$",
-    "^crates/rivet-source-mssql/src/mssql/mod\\.rs:\\d+:\\d+: replace >= with < in <impl Source for MssqlSource>::export$",
     # run_plan_command (pipeline/plan_cmd.rs) is the whole `rivet plan` command:
     # it builds a StateStore, opens a real source per export, runs preflight and
     # the cost model, and emits artifacts — unkillable OFFLINE. It entered the
