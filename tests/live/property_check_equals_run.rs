@@ -3023,6 +3023,8 @@ fn value_for(flag: &str) -> &'static str {
     match flag {
         "--export" => "pm_check_equals_run",
         "--run-id" => "1",
+        "--from" => "http://warehouse-a:8123",
+        "--to" => "http://warehouse-b:8123",
         other => panic!("required flag {other}: give it a value in value_for"),
     }
 }
