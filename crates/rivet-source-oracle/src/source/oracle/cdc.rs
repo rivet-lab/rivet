@@ -567,6 +567,9 @@ fn row_values(
     Ok((before, after, same))
 }
 
+/// Rows of the contents query a request brings.
+const MINED_ROWS: u32 = 1_000;
+
 /// Start LogMiner over `[from.low_water, frontier]` and open the contents query.
 fn start_mining(
     conn: &Connection,
@@ -577,10 +580,17 @@ fn start_mining(
 ) -> Result<(Cursor, Vec<LogFile>)> {
     let reusable = register_logs(conn, identity, from, frontier)?;
     let cursor = conn
-        .query(
-            &contents_sql(tables, &identity.con_name, from.commit_scn, ask),
-            &[],
-        )
+        .statement(&contents_sql(
+            tables,
+            &identity.con_name,
+            from.commit_scn,
+            ask,
+        ))
+        .ora()?
+        .fetch_array_size(MINED_ROWS)
+        .build()
+        .ora()?
+        .query(&[])
         .ora()?;
     Ok((cursor, reusable))
 }
