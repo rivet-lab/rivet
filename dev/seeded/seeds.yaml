@@ -12859,7 +12859,7 @@ seeds:
     switch: types-asked-before-a-read-that-tells-them
     engines:
       postgres:
-        cells: [an_incremental_postgres_export_describes_its_table_once]
+        cells: [an_incremental_export_describes_its_table_once]
       mysql:
         na: "one shared question decides it for every engine (crates/rivet-pipeline/src/pipeline/open_columns.rs), graded by the lib cell"
       mssql:
@@ -12869,7 +12869,7 @@ seeds:
       mongo:
         na: "one shared question decides it for every engine (crates/rivet-pipeline/src/pipeline/open_columns.rs), graded by the lib cell"
       lib:
-        cells: ["lib:only_a_read_of_the_own_statement_tells_its_types", "lib:a_window_over_one_cursor_column_tells_its_types_on_postgres"]
+        cells: ["lib:only_a_read_of_the_own_statement_tells_its_types", "lib:a_window_over_one_cursor_column_tells_its_types_where_the_server_does"]
 
   - name: mssql-columns-judged-inside-the-runtime
     class: "a source tells its columns while its own runtime waits, so a listener that waits on a runtime of its own panics"

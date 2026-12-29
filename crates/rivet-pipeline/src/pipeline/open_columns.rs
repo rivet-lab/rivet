@@ -277,7 +277,7 @@ mod tests {
 
     /// A window over one cursor column tells the types where the server describes it as the statement itself; an added column, a clock bound or another engine does not.
     #[test]
-    fn a_window_over_one_cursor_column_tells_its_types_on_postgres() {
+    fn a_window_over_one_cursor_column_tells_its_types_where_the_server_does() {
         let mut plan = test_plan();
         let cursor = |mode, settle| {
             ExtractionStrategy::Incremental(IncrementalCursorPlan {

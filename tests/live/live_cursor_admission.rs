@@ -660,16 +660,17 @@ fn a_stored_cursor_on_another_destination_is_refused_oracle() {
 /// A PostgreSQL export with a cursor describes its table once a run, before its cursor is admitted, and delivers a row added later with its NUMERIC digits.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn an_incremental_postgres_export_describes_its_table_once() {
+fn an_incremental_export_describes_its_table_once() {
     let engine = sql(SourceType::Postgres);
     engine.alive();
     let (table, _guard) = engine.create("described_once", "id INT PRIMARY KEY, n NUMERIC(9,3)");
-    engine.exec(&format!("INSERT INTO {table} VALUES (1, 1.125)"));
+    engine.insert_rows(&table, "id, n", 1..=1, |i| format!("({i}, 1.125)"));
     let (rig, forward) = incremental(engine, &table, &["cursor_column: id"]).behind_a_forward();
     for run in 1..=2 {
         rig.run_ok();
         assert_eq!(forward.sent_count("_rivet_type_probe"), run, "run {run}");
-        engine.exec(&format!("INSERT INTO {table} VALUES ({}, 2.5)", run + 1));
+        let next = i64::try_from(run + 1).unwrap();
+        engine.insert_rows(&table, "id, n", next..=next, |i| format!("({i}, 2.5)"));
     }
     assert_eq!(forward.sent_count("information_schema.columns"), 0);
     assert_eq!(delivered_ids(&rig.out_dir()), [1, 2]);
