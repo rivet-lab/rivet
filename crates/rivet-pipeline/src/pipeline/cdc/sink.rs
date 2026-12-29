@@ -1686,6 +1686,24 @@ mod partition_budget_tests {
         assert_eq!(format!("{other:#}"), "invalid digit found in string");
     }
 
+    /// Small slices of changes share one row group: the part's writer lets go only past its memory limit.
+    #[test]
+    fn small_slices_of_changes_stay_in_one_row_group() {
+        use arrow::array::{ArrayRef, Int64Array};
+        let ids: ArrayRef = std::sync::Arc::new(Int64Array::from(vec![1, 2, 3]));
+        let rows = arrow::record_batch::RecordBatch::try_from_iter([("id", ids)]).unwrap();
+        let mut part =
+            sink::OpenPart::create(&rows.schema(), crate::config::FormatType::Parquet).unwrap();
+        for _ in 0..3 {
+            part.write(&rows, &[]).unwrap();
+        }
+        let file = part.close(None).unwrap().tmp.reopen().unwrap();
+        let read =
+            parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file).unwrap();
+        let groups = read.metadata().row_groups().iter();
+        assert_eq!(groups.map(|g| g.num_rows()).collect::<Vec<_>>(), [9]);
+    }
+
     #[test]
     fn each_part_checksum_is_read_from_its_own_source_column_past_the_meta_columns() {
         use crate::source::value_checksum::array_checksum;

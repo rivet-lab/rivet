@@ -135,7 +135,7 @@ impl ParquetConfig {
             RowGroupStrategy::Auto | RowGroupStrategy::FixedMemory => Some(
                 self.target_row_group_mb
                     .filter(|mb| {
-                        *mb > Self::DEFAULT_TARGET_ROW_GROUP_MB || *mb < Self::OPEN_GROUP_MB
+                        !(Self::OPEN_GROUP_MB..=Self::DEFAULT_TARGET_ROW_GROUP_MB).contains(mb)
                     })
                     .unwrap_or(Self::OPEN_GROUP_MB),
             ),
