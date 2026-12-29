@@ -326,6 +326,9 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
         SourceMethod::QueryScalar => answers_scalars(s, engine, table),
         SourceMethod::QueryScalarWithin => {
             crate::live_keyset_parallel::assert_scalar_within_obeys_on(engine, s);
+            if matches!(engine, SqlEngine::Pg) {
+                names_the_error_of_a_probe_of_a_user_type(s, engine);
+            }
         }
         SourceMethod::LimitStatements => stops_at_the_lock_limit(s, engine),
         SourceMethod::Renew => renews_without_the_last_limits(s, engine),
@@ -846,6 +849,21 @@ impl Drop for PgType {
         let drop = format!("DROP TYPE IF EXISTS {} CASCADE", self.0);
         let _ = pg_connect().batch_execute(&drop);
     }
+}
+
+/// A bounded probe of an enum that fails as it runs says why, not that it ran out of time.
+fn names_the_error_of_a_probe_of_a_user_type(s: &mut Noted, engine: SqlEngine) {
+    let mood = PgType(unique_name("conf_probed"));
+    engine.exec(&format!("CREATE TYPE {} AS ENUM ('a', 'b')", mood.0));
+    let probe = format!(
+        "SELECT 'a'::{} FROM generate_series(1, 2) g WHERE 1 / (g - 1) = 1",
+        mood.0
+    );
+    let refused = s
+        .query_scalar_within(&probe, 30)
+        .expect_err("it divides by zero");
+    let said = format!("{refused:#}");
+    assert!(said.contains("division by zero"), "{said}");
 }
 
 /// What the catalog answers of `of` when each question is asked alone.

@@ -267,7 +267,8 @@ impl PostgresSource {
             ..self.limits
         };
         let rows = read_pinned_within(&mut self.client, limits, |client| {
-            client.query_typed(sql, &[])
+            let probe = prepare_fresh(client, sql)?;
+            client.query(&probe, &[])
         })
         .map_err(|e| {
             timed_out(
