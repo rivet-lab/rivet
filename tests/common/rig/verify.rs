@@ -128,7 +128,7 @@ impl Rig {
                 }
             }),
             key: self.census_key.as_deref(),
-            documents_change: self.documents_change,
+            documents_were: self.documents_were.as_deref(),
             leaves: &self.failed_run_leaves,
             release: self.bin.as_deref(),
         };

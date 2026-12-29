@@ -123,8 +123,8 @@ pub struct Rig {
     dest_stdout: bool,
     /// Key column for the census DISTINCT legs (see `Rig::census_key`).
     census_key: Option<String>,
-    /// The documents change while a run reads them (see `Rig::documents_change_under_the_run`).
-    documents_change: bool,
+    /// The collection that holds the documents as they were (see `Rig::documents_were`).
+    documents_were: Option<String>,
     /// Why this rig opted out of the default oracle (see `Rig::no_oracle`).
     /// The binary this rig's invocations run instead of this tree's build.
     bin: Option<PathBuf>,
@@ -219,7 +219,7 @@ impl Rig {
             ckpt_override: None,
             dest_stdout: false,
             census_key: None,
-            documents_change: false,
+            documents_were: None,
             bin: None,
             open_files: None,
             under: Vec::new(),

@@ -632,8 +632,8 @@ def mongo_table(ids: list, documents: list[str]):
     return pa.table({"_id": shown, "document": pa.array(documents, pa.string())})
 
 
-def mongo_source(ora, url: str, database: str, collection: str, grants: bool = False) -> str:
-    """Every document of `collection` (with `grants`, as the only view over it shows it), read by pymongo, as a relation of `_id` and `document` (`mongo_table`); an absent collection is an error."""
+def mongo_source(ora, url: str, database: str, collection: str, grants: bool = False, name: str = "mongo_source_rows") -> str:
+    """Every document of `collection` (with `grants`, as the only view over it shows it), read by pymongo, as the relation `name` of `_id` and `document` (`mongo_table`); an absent collection is an error."""
     import pymongo
 
     with pymongo.MongoClient(url, serverSelectionTimeoutMS=5000, tz_aware=True, datetime_conversion="DATETIME_AUTO") as client:
@@ -643,8 +643,15 @@ def mongo_source(ora, url: str, database: str, collection: str, grants: bool = F
         rows = [(d["_id"], mongo_form(d)) for d in client[database][collection].find({})]
         if not rows and collection not in client[database].list_collection_names():
             raise LookupError(f"collection {database}.{collection} does not exist")
-    ora.db.register("mongo_source_rows", mongo_table([i for i, _ in rows], [d for _, d in rows]))
-    return "mongo_source_rows"
+    ora.db.register(name, mongo_table([i for i, _ in rows], [d for _, d in rows]))
+    return name
+
+
+def mongo_either(source: str, were: str, delivered: str) -> str:
+    """`source` where a document delivered as `were` holds it is owed as it was: documents changed while the run read them, each is owed in one of its two states."""
+    return (f'(SELECT s."_id", CASE WHEN d."document" IS NOT NULL THEN d."document" ELSE s."document" END AS "document" FROM {source} s '
+            f'LEFT JOIN (SELECT DISTINCT g."_id", g."document" FROM {delivered} g JOIN {were} w ON CAST(w."_id" AS VARCHAR) = CAST(g."_id" AS VARCHAR) '
+            f'AND w."document" = g."document") d ON d."_id" = s."_id")')
 
 
 def mongo_delivered(ora, source: str, dest: str) -> str:

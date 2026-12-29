@@ -1578,16 +1578,14 @@ MONGO_VERBATIM = (frozenset(), frozenset({"document"}))
 
 def _value_findings(
     ora, engine: str, fmt: str, native: dict, rows: dict, src: str, dst: str | None, key: list[str], partial: list[str],
-    overrides: dict | None = None, ids_only: bool = False,
+    overrides: dict | None = None, were: str | None = None,
 ) -> tuple[dict, dict, frozenset]:
-    """The value leg every graded delivery shares (`ids_only`: a MongoDB `document` is left out): (`compare`'s findings of `src` against `dst`, the type-ledger row per column, the columns a known defect collapses to BOOLEAN); what it could not cover is appended to `partial`."""
-    from .value_diff import mongo_delivered
+    """The value leg every graded delivery shares (`were`: the MongoDB documents as they were before they changed under the run): (`compare`'s findings of `src` against `dst`, the type-ledger row per column, the columns a known defect collapses to BOOLEAN); what it could not cover is appended to `partial`."""
+    from .value_diff import mongo_delivered, mongo_either
 
     if engine == "mongo" and dst:
         dst = mongo_delivered(ora, src, dst)
-    if ids_only:
-        src = f"(SELECT * EXCLUDE (document) FROM {src})"
-        partial.append("Mongo: the documents changed while the run read them, so only `_id` is graded")
+        src = mongo_either(src, were, dst) if were else src
     bits = frozenset(c for c, n in native.items() if n.startswith("BIT")) if engine == "mysql" else frozenset()
     numbers = frozenset(
         c for c, n in native.items() if (n.startswith(ORACLE_NUMERIC) if engine == "oracle" else catalog_duck(n))
@@ -1655,6 +1653,7 @@ def grade_stdout(spec: dict) -> dict:
 def grade(spec: dict) -> dict:
     """Grade one run: `{failures, notes, facts}` (plus `partial`: what a PASS did not cover)."""
     from .duck import Oracle
+    from .value_diff import mongo_source
 
     notes: list[str] = []
     extra: list[str] = []
@@ -1796,7 +1795,8 @@ def grade(spec: dict) -> dict:
             on = " AND ".join(f"CAST(s.{_qi(k)} AS VARCHAR) = CAST(e.{_qi(k)} AS VARCHAR)" for k in key)
             src = f"(SELECT s.* FROM {src} s SEMI JOIN (SELECT DISTINCT {kl} FROM got) e ON {on})"
             partial.append("a sealed plan replays the chunk ranges it was planned with: the delivered rows are graded, completeness against the live source is not")
-        f, row_of, collapse = _value_findings(ora, engine, fmt, native, rows, src, dst, key, partial, spec.get("overrides"), bool(spec.get("documents_change")))
+        were = mongo_source(ora, spec["url"], spec["database"], spec["documents_were"], name="mongo_rows_were") if spec.get("documents_were") else None
+        f, row_of, collapse = _value_findings(ora, engine, fmt, native, rows, src, dst, key, partial, spec.get("overrides"), were)
         if spec.get("nothing_new") and not cumulative:
             if f["src_count"] == 0:
                 raise Unreachable("the run wrote no new Success manifest, and the source holds no row")
@@ -1887,6 +1887,13 @@ def absent_table(target: str, fq: str, n_src: int, notes: list[str], detail: str
     return {"skip": f"`{fq}` does not exist and the source holds no row: nothing to compare", "notes": notes}
 
 
+def recipe_load(n: int) -> dict:
+    """The verdict on the load of a `cdc.backfill` recipe: its CDC export's stream carries its rows into the table they share, so the invocation records one load of that table at most."""
+    if n > 1:
+        return {"failures": [f"WAREHOUSE: the invocation recorded {n} loads of one table: the backfill recipe was loaded beside its stream"], "notes": []}
+    return {"failures": [], "notes": ["a `cdc.backfill` recipe is no load target: only its stream's load is recorded"]}
+
+
 def load_run_filter(spec: dict) -> str:
     """This export's `load_run` rows: rivet keys them by the table it loads (the source table, else the export
     name, a schema dot folded to `_`) and by `<dataset>.<table>`, never by the export name."""
@@ -1966,6 +1973,11 @@ def grade_load(spec: dict) -> dict:
             raise
         ora.db.sql("SET TimeZone = 'UTC'")
         mine = load_run_filter(spec)
+        if spec.get("recipe"):
+            return recipe_load(ora.scalar(
+                f"SELECT count(*) FROM {_state_table(ora, spec, 'load_run')} WHERE {mine} "
+                f"AND CAST(finished_at AS TIMESTAMPTZ) >= CAST({_lit(spec['since'])} AS TIMESTAMPTZ)"
+            ))
         loaded = ora.rows(
             f"SELECT target_table FROM {_state_table(ora, spec, 'load_run')} "
             f"WHERE {mine} AND status = 'success' ORDER BY finished_at DESC LIMIT 1"
@@ -2699,6 +2711,7 @@ def _absent_table_self_test() -> None:
         raise AssertionError("a BigQuery view must reach its read, which the stand-in cannot serve")
     unfinished = absent_table("clickhouse", "d.t", 40, [], "", True)
     assert not unfinished["failures"] and "none" in unfinished["notes"][0], "a prefix that holds manifests and no Success one owes no table"
+    assert not recipe_load(1)["failures"] and recipe_load(2)["failures"], "a recipe loaded beside its stream is a FAIL"
 
 
 def _mssql_query_projection_self_test() -> None:
@@ -2989,7 +3002,7 @@ def _mongo_document_self_test() -> None:
     from bson.datetime_ms import DatetimeMS
     from bson.int64 import Int64
 
-    from .value_diff import mongo_delivered, mongo_form, mongo_id_text, mongo_table
+    from .value_diff import mongo_delivered, mongo_either, mongo_form, mongo_id_text, mongo_table
 
     oid = ObjectId("65f000000000000000000001")
     whole = {"z": 1, "a": Int64(2**40), "d": 1.0, "nan": float("nan"), "dec": Decimal128("1.10"), "b": Binary(b"\x00\xff", 5), "n": None,
@@ -3020,6 +3033,14 @@ def _mongo_document_self_test() -> None:
         assert row != good[-1], f"no `{was}` in {good[-1]}"
         assert diff(good[:-1] + [row]) == (1, 1), f"`{was}` delivered as `{now}` is a difference"
     assert diff(good[:2] + [("zzy", good[2][1])] + good[3:]) == (1, 1), "an `_id` column that does not show the document's `_id`"
+    with _Mem() as ora:
+        for name, v in (("now", "b"), ("were", "a")):
+            ora.db.register(name, mongo_table([1, 2, 3], [mongo_form({"_id": i, "v": v}) for i in (1, 2, 3)]))
+        for third, differ in (("b", 0), ("c", 1)):
+            shown = ", ".join(f"({i}, '{{\"_id\": {i}, \"v\": \"{v}\"}}')" for i, v in ((1, "a"), (2, "b"), (3, third)))
+            got = mongo_delivered(ora, "now", f'(SELECT * FROM (VALUES {shown}) v("_id", "document"))')
+            f = compare(ora, mongo_either("now", "were", got), got, key=["_id"], verbatim=MONGO_VERBATIM[True])
+            assert (f["only_src"], f["only_dst"]) == (differ, differ), f"a document as it was or as it is, no third state: {f}"
 
 
 def _range_window_self_test() -> None:

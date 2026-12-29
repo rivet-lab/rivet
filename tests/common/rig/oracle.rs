@@ -289,9 +289,9 @@ impl Rig {
         )
     }
 
-    /// MongoDB documents change while this handle's run reads them, so no one state of the source is owed: their `_id`s alone are graded, a named partial.
-    pub fn documents_change_under_the_run(mut self) -> Self {
-        self.documents_change = true;
+    /// The documents change while a run reads them, and `collection` holds them as they were: each is owed as it was or as it is.
+    pub fn documents_were(mut self, collection: &str) -> Self {
+        self.documents_were = Some(collection.to_string());
         self
     }
 

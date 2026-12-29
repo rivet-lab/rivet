@@ -57,8 +57,8 @@ pub(crate) struct KnownDefect<'a> {
 pub(crate) struct Opts<'a> {
     pub xfail: Option<KnownDefect<'a>>,
     pub key: Option<&'a str>,
-    /// The MongoDB documents changed while the run read them.
-    pub documents_change: bool,
+    /// The collection that holds the documents as they were before they changed under the run.
+    pub documents_were: Option<&'a str>,
     /// What the caller declared a failed run may leave (refusal.rs).
     pub leaves: &'a [Leftover],
     /// The pinned release binary this invocation ran, when it is not this tree's build.
@@ -951,11 +951,6 @@ impl Case {
         envs: &[(&str, &str)],
         opts: &Opts<'_>,
     ) -> Result<(serde_json::Value, &'static str), String> {
-        if self.is_backfill_recipe(e) {
-            return Err(
-                "load: a `cdc.backfill` recipe is a read recipe, never a load target".into(),
-            );
-        }
         if e.get("tables").is_some() {
             return Err(
                 "load: a multi-table capture loads one table per source table, not graded yet"
@@ -984,6 +979,8 @@ impl Case {
                 "anchor_keys": with_ext(&self.image(e, "anchor-keys"), "parquet"),
                 "released_by": self.released_by(e, opts.release),
                 "unfinished": self.unfinished(e),
+                "recipe": self.is_backfill_recipe(e),
+                "since": self.began,
             })
             .as_object()
             .expect("an object")
@@ -1079,7 +1076,7 @@ impl Case {
             "table": s(e, "table"),
             "query": query,
             "mode": if s(e, "mode") == Some("cdc") { "cdc" } else { "batch" },
-            "documents_change": opts.documents_change,
+            "documents_were": opts.documents_were,
             "key": opts.key.into_iter().collect::<Vec<_>>(),
             "overrides": overrides,
             "cursor_expr": cursor_expr,
