@@ -12849,7 +12849,7 @@ seeds:
     switch: mongo-dollar-keys-read-as-types
     engines:
       mongo:
-        cells: ["lib:a_sub_document_of_dollar_keys_is_read_as_the_sub_document_it_is", mongo_batch_and_cdc_deliver_a_sub_document_of_dollar_keys_as_stored]
+        cells: ["lib:a_sub_document_of_dollar_keys_is_read_as_the_sub_document_it_is", mongo_cdc_delivers_values_as_batch_does]
       postgres:
         na: "extended JSON keys and the driver's reading of them are MongoDB's; the engine delivers typed columns"
       mysql:

@@ -621,19 +621,26 @@ fn mongo_cdc_delivers_values_as_batch_does() {
     let db = unique_name("cdc_types");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.create_empty_collection("t");
+    m.create_empty_collection("unrelated");
 
     let rig = cdc(&db, "t");
     rig.run_ok();
 
-    m.insert_many(
-        "t",
-        vec![doc! {
-            "_id": 1_i64,
-            "i64_big": 9_007_199_254_740_993_i64,
-            "dec": Bson::Decimal128("123456789.987654321012345".parse().unwrap()),
-            "nested": doc! { "k": "v-\u{00e9}\u{4e2d}", "arr": [1_i32, 2_i32, 3_i32] },
-        }],
-    );
+    let typed = doc! {
+        "_id": 1_i64,
+        "i64_big": 9_007_199_254_740_993_i64,
+        "dec": Bson::Decimal128("123456789.987654321012345".parse().unwrap()),
+        "nested": doc! { "k": "v-\u{00e9}\u{4e2d}", "arr": [1_i32, 2_i32, 3_i32] },
+    };
+    let dollar_keys = doc! {
+        "_id": 2_i64,
+        "beside": { "$numberLong": "5", "extra": "kept" },
+        "broken": { "$date": "no" },
+        "listed": [{ "$oid": "zz" }],
+    };
+    for collection in ["unrelated", "t"] {
+        m.insert_many(collection, vec![typed.clone(), dollar_keys.clone()]);
+    }
     m.upsert_set("t", 1, "note", "changed");
     rig.run_ok();
 
@@ -672,45 +679,19 @@ fn mongo_cdc_delivers_values_as_batch_does() {
             ch.document
         );
     }
-}
 
-/// A sub-document of `$` keys is delivered as stored, and one in a collection nobody captures stops no run.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn mongo_batch_and_cdc_deliver_a_sub_document_of_dollar_keys_as_stored() {
-    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
-    use mongodb::bson::doc;
-    let db = unique_name("dollar");
-    let m = MongoTest::connect(mongo_rs_port(), &db);
-    if m.server_major() < 5 {
-        skip_live(
-            "ping: a stored field name may start with `$` from MongoDB 5.0 on (server is 4.x)",
-        );
-        return;
-    }
-    m.create_empty_collection("t");
-    m.create_empty_collection("unrelated");
-    let rig = cdc(&db, "t");
-    rig.run_ok();
-
-    let broken = doc! { "$date": "no" };
-    m.upsert_fields("unrelated", 1, doc! { "v": broken.clone() });
-    let stored = doc! {
-        "beside": { "$numberLong": "5", "extra": "kept" },
-        "broken": broken,
-        "listed": [{ "$oid": "zz" }],
-    };
-    m.upsert_fields("t", 1, stored);
-    rig.run_ok();
+    let as_stored = r#"{"_id":2,"beside":{"$numberLong":"5","extra":"kept"},"broken":{"$date":"no"},"listed":[{"$oid":"zz"}]}"#;
+    let second = |c: &&MongoCdcChange| c.document.starts_with(r#"{"_id":2,"#);
+    let changed: Vec<&str> = changes
+        .iter()
+        .filter(second)
+        .map(|c| c.document.as_str())
+        .collect();
+    assert_eq!(changed, [as_stored]);
     let batch = Rig::mongo_batch("t").source_url(&MongoTest::url(mongo_rs_port(), &db));
     batch.run_ok();
-
-    let text = r#"{"_id":1,"beside":{"$numberLong":"5","extra":"kept"},"broken":{"$date":"no"},"listed":[{"$oid":"zz"}]}"#;
-    let changes = read_mongo_cdc_changes(&rig.out_dir());
-    let changed: Vec<&str> = changes.iter().map(|c| c.document.as_str()).collect();
-    assert_eq!(changed, [text]);
     let read = dir_parquet_display(&batch.out_dir(), "document");
-    assert_eq!(read, [Some(text.to_string())]);
+    assert_eq!(read.last(), Some(&Some(as_stored.to_string())));
 }
 
 /// Per-FIELD presence profile against MONGODB ITSELF.
