@@ -1063,7 +1063,7 @@ impl Catalog for MysqlSource {
     fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>> {
         let tables = [table.as_written().to_string()];
         let mut conn = self.conn()?;
-        cdc::MysqlChangeStream::readable_for_batch(conn.as_mut(), &tables)
+        cdc::account_grants::readable_for_batch(conn.as_mut(), &tables)
             .map(|mut readable| readable.remove(table.as_written()))
     }
 

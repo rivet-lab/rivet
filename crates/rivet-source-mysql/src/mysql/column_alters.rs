@@ -6,10 +6,13 @@ use mysql::prelude::Queryable as _;
 use mysql::{BinlogDumpFlags, BinlogRequest};
 
 use crate::error::{Result, codes};
-use crate::mysql::cdc::{
-    MysqlChangeStream, binlog_read_error, client_collation, connect_conn, event_mode,
-    is_schema_change_copy, look_id, significant, table_name_at, word_is,
+use crate::mysql::cdc::MysqlChangeStream;
+use crate::mysql::cdc::ddl::{
+    event_mode, is_schema_change_copy, significant, table_name_at, word_is,
 };
+use crate::mysql::cdc::place::look_id;
+use crate::mysql::cdc::query_refusal::client_collation;
+use crate::mysql::cdc::session::{binlog_read_error, connect_conn};
 use crate::mysql::cdc_names::own_db_on;
 use crate::mysql::cdc_server::folds_names_on;
 use crate::mysql::cell_fix::parse_enum_labels;
