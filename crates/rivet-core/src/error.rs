@@ -1308,7 +1308,7 @@ pub(crate) mod codes {
         );
         pub const LOAD_TARGET_NOT_RIVETS: Code = refusal(
             "RIVET_LOAD_TARGET_NOT_RIVETS",
-            "the warehouse object exists and this state DB has no record of a successful rivet load: drop it, or rename it when it is a table, or load into another table",
+            "the warehouse object exists and this state DB has no record of a successful rivet load into it: run `rivet state move-target` when its server has a new address, else drop it, or rename it when it is a table, or load into another table",
         );
         /// A table, column or key name the loader splices into SQL is not a plain identifier.
         pub const LOAD_IDENTIFIER_UNSAFE: Code = usage(

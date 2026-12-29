@@ -445,7 +445,7 @@ const NO_LOAD_BLOCK: &str = "config has no top-level `load:` block — add `load
                              to load into a warehouse";
 
 /// The config's top-level `load:` block, or `RIVET_LOAD_BLOCK_MISSING` (exit 1) when it has none.
-fn load_block(cfg: &crate::config::Config) -> Result<crate::config::load::LoadSection> {
+pub(crate) fn load_block(cfg: &crate::config::Config) -> Result<crate::config::load::LoadSection> {
     match cfg.load.clone() {
         Some(load) => Ok(load),
         None => Err(seeded!(

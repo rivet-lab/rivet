@@ -1547,6 +1547,54 @@ seeds:
           - "lib:a_stale_buffer_over_rivets_own_base_is_journaled_as_a_refusal_on_every_cycle"
           - "lib:a_load_killed_while_asking_about_a_foreign_table_leaves_it_foreign"
           - "lib:a_failed_closing_write_after_a_foreign_refusal_leaves_the_table_foreign"
+  - name: load-ledger-forgets-the-server
+    class: "the load ledger names a warehouse table without the server it is on, so the runs loaded into one ClickHouse server count as loaded into another that holds a table of the same name: that server never gets them, exit 0"
+    history: "2026-12-26 - rows lost at exit 0 on main and on 0.34.0: an incremental or CDC load into a server that held an older copy served 40 of 60 rows, and one state feeding two servers left the second at 20 of 40"
+    scope: source
+    switch: load-ledger-forgets-the-server
+    engines:
+      postgres:
+        cells: [an_incremental_load_into_two_servers_postgres, an_incremental_load_over_an_older_copy_on_another_server_postgres]
+      mysql:
+        na: "the load driver never reads the source engine: one code path, graded by the lib cells and the postgres cell"
+      mssql:
+        na: "the load driver never reads the source engine: one code path, graded by the lib cells and the postgres cell"
+      oracle:
+        na: "the load driver never reads the source engine: one code path, graded by the lib cells and the postgres cell"
+      mongo:
+        na: "the load driver never reads the source engine: one code path, graded by the lib cells and the postgres cell"
+      lib:
+        cells: ["lib:a_second_server_gets_every_staged_run_and_a_third_keeps_its_own_table"]
+  - name: unnamed-loads-never-adopted
+    class: "the loads a release up to 0.34.0 recorded name no server, and the first load after the upgrade does not write its own into them: every other server then reads them as its own and misses their runs, exit 0"
+    history: "2026-12-29 - planted with the schema v42 migration of the load ledger"
+    scope: state
+    switch: unnamed-loads-never-adopted
+    engines:
+      postgres-state:
+        cells: ["lib:postgres_state_keeps_the_loads_of_two_servers_apart"]
+      sqlite-state:
+        cells: ["lib:sqlite_state_keeps_the_loads_of_two_servers_apart"]
+  - name: unnamed-loads-taken-by-two-servers
+    class: "while the loads of a table name no server, loads into two servers run beside each other and both take those loads for their own"
+    history: "2026-12-29 - planted with the schema v42 migration of the load ledger"
+    scope: state
+    switch: unnamed-loads-taken-by-two-servers
+    engines:
+      postgres-state:
+        na: "one code path over both backends, graded on SQLite; the statement it stands on is graded on both by postgres_state_keeps_the_loads_of_two_servers_apart"
+      sqlite-state:
+        cells: ["lib:loads_that_name_no_server_are_leased_to_one_server_at_a_time"]
+  - name: move-target-merges-two-servers
+    class: "`rivet state move-target` onto a server the ledger already has loads of the table on puts both histories together, so runs only the old server got count as loaded on the new one"
+    history: "2026-12-29 - planted with the command"
+    scope: state
+    switch: move-target-merges-two-servers
+    engines:
+      postgres-state:
+        na: "one code path over both backends, graded on SQLite; the statement it stands on is graded on both by postgres_state_keeps_the_loads_of_two_servers_apart"
+      sqlite-state:
+        cells: ["lib:the_tables_of_a_server_move_unless_the_new_address_has_its_own"]
   - name: empty-staging-empties-the-table
     class: "a full load that finds no staged run goes on to its replace with no files, so a cleaned bucket empties the target table"
     history: "2026-12-22 - never seen in the product; planted because only a lib cell graded the empty selection and no cell loaded over an emptied bucket"

@@ -920,6 +920,25 @@ rivet state loads --config <PATH> [--target <proj.ds.table>] [--last <N>]
 
 `--target` (`-t`) shows only loads into that fully-qualified target; `--last` (`-l`, default 50) bounds the rows.
 
+The `server` column names the warehouse server the load went to: the host and port of a ClickHouse `load.url` (a port of 80, 443, 8123 or 8443 is left out), or the Snowflake account. `-` stands for a BigQuery load, whose table name already holds the project, and for a load that rivet 0.34.0 or older recorded.
+
+### `rivet state move-target`
+
+Tell the load ledger that a warehouse server has a new address, so that `rivet load` goes on from the loads recorded under the old one.
+
+```bash
+rivet state move-target --config <PATH> --from <ADDRESS> --to <ADDRESS>
+```
+
+`--from` and `--to` take what `load.url` takes for ClickHouse, or the account for Snowflake; a login in the address is ignored. The command changes the state database only: it reads and writes nothing in the warehouse.
+
+Use it when the server was renamed, or when its data was moved to another server. The ledger decides which runs a load leaves out, so the new server must hold **every row** the old one was given. If the copy is older than the last load, copy the table again first, or drop it on the new server: `rivet load` then delivers every run whose files are still staged.
+
+- Every table the ledger knows on `--from` is moved, those of other configs that share the state database included.
+- A table the ledger already has loads of on `--to` is not moved, and the command says so.
+- An address no load is recorded on is refused with `RIVET_CLI_VALUE_INVALID` (exit 1), naming the servers the ledger knows.
+- While a `rivet load` or `rivet compact` holds one of the tables the command stops with `RIVET_LOAD_TABLE_BUSY` (exit 2, retryable); run it again, and it goes on with the tables that are left.
+
 ### `rivet state files`
 
 List files produced by exports.

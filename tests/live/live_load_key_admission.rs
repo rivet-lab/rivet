@@ -37,12 +37,9 @@ fn oracle_number_cursor_is_refused(kind: WarehouseKind) {
         "id NUMBER(10) PRIMARY KEY, ver NUMBER NOT NULL, v VARCHAR2(10)",
     );
     w.adopt(&table);
-    e.exec(&format!(
-        "INSERT INTO {table} (id, ver, v) VALUES (1, 9, 'old1')"
-    ));
-    e.exec(&format!(
-        "INSERT INTO {table} (id, ver, v) VALUES (2, 99, 'old2')"
-    ));
+    for row in ["1, 9, 'old1'", "2, 99, 'old2'"] {
+        e.exec(&format!("INSERT INTO {table} (id, ver, v) VALUES ({row})"));
+    }
     let mut rig = incremental(e, &w, &table, "ver", "ID");
     rig.run_ok();
     let before = w.fingerprint(&rig, &table);

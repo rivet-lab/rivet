@@ -741,6 +741,70 @@ scenarios:
     oracle: { test: a_stream_load_whose_later_ledger_row_was_lost_oracle }
     mongo: { test: a_stream_load_whose_later_ledger_row_was_lost_mongo }
 
+  - id: load_into_two_servers__full
+    what: "one state loads a full export into two ClickHouse servers, the second one from the second round on: each load delivers what that server has not got, and both serve the source after every round"
+    postgres: { test: a_full_load_into_two_servers_postgres }
+    mysql: { test: a_full_load_into_two_servers_mysql }
+    mssql: { test: a_full_load_into_two_servers_mssql }
+    oracle: { test: a_full_load_into_two_servers_oracle }
+    mongo: { test: a_full_load_into_two_servers_mongo }
+
+  - id: load_into_two_servers__incremental
+    what: "one state loads an incremental export into two ClickHouse servers, the second one from the second round on: each load delivers what that server has not got, and both serve the source after every round"
+    needs: [mode_incremental]
+    postgres: { test: an_incremental_load_into_two_servers_postgres }
+    mysql: { test: an_incremental_load_into_two_servers_mysql }
+    mssql: { test: an_incremental_load_into_two_servers_mssql }
+    oracle: { test: an_incremental_load_into_two_servers_oracle }
+
+  - id: load_into_two_servers__resume
+    what: "one state loads a MongoDB `resume: true` export into two ClickHouse servers, the second one from the second round on: each load delivers what that server has not got, and both serve the source after every round"
+    varies: none
+    cell: { test: a_resume_load_into_two_servers }
+
+  - id: load_into_two_servers__cdc
+    what: "one state loads a change stream into two ClickHouse servers, the second one from the second round on: each load delivers what that server has not got, and both serve the source after every round"
+    needs: [mode_cdc, cdc_load_clickhouse]
+    postgres: { test: a_stream_load_into_two_servers_postgres }
+    mysql: { test: a_stream_load_into_two_servers_mysql }
+    mssql: { test: a_stream_load_into_two_servers_mssql }
+    oracle: { test: a_stream_load_into_two_servers_oracle }
+    mongo: { test: a_stream_load_into_two_servers_mongo }
+
+  - id: older_copy_on_another_server__full
+    what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: `load.url` of a full export is changed to a server that holds the table as of an earlier round; two loads are refused, exit 5, naming both servers, another run leaves the refusal, and the table copied again, `rivet state move-target`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_NOT_RIVETS]
+    postgres: { test: a_full_load_over_an_older_copy_on_another_server_postgres }
+    mysql: { test: a_full_load_over_an_older_copy_on_another_server_mysql }
+    mssql: { test: a_full_load_over_an_older_copy_on_another_server_mssql }
+    oracle: { test: a_full_load_over_an_older_copy_on_another_server_oracle }
+    mongo: { test: a_full_load_over_an_older_copy_on_another_server_mongo }
+
+  - id: older_copy_on_another_server__incremental
+    what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: `load.url` of an incremental export is changed to a server that holds the table as of an earlier round; two loads are refused, exit 5, naming both servers, another run leaves the refusal, and the table copied again, `rivet state move-target`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_NOT_RIVETS]
+    needs: [mode_incremental]
+    postgres: { test: an_incremental_load_over_an_older_copy_on_another_server_postgres }
+    mysql: { test: an_incremental_load_over_an_older_copy_on_another_server_mysql }
+    mssql: { test: an_incremental_load_over_an_older_copy_on_another_server_mssql }
+    oracle: { test: an_incremental_load_over_an_older_copy_on_another_server_oracle }
+
+  - id: older_copy_on_another_server__resume
+    what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: `load.url` of a MongoDB `resume: true` export is changed to a server that holds the table as of an earlier round; two loads are refused, exit 5, naming both servers, another run leaves the refusal, and the table copied again, `rivet state move-target`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_NOT_RIVETS]
+    varies: none
+    cell: { test: a_resume_load_over_an_older_copy_on_another_server }
+
+  - id: older_copy_on_another_server__cdc
+    what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: `load.url` of a change stream is changed to a server that holds the table as of an earlier round; two loads are refused, exit 5, naming both servers, another run leaves the refusal, and the table copied again, `rivet state move-target`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_NOT_RIVETS]
+    needs: [mode_cdc, cdc_load_clickhouse]
+    postgres: { test: a_stream_load_over_an_older_copy_on_another_server_postgres }
+    mysql: { test: a_stream_load_over_an_older_copy_on_another_server_mysql }
+    mssql: { test: a_stream_load_over_an_older_copy_on_another_server_mssql }
+    oracle: { test: a_stream_load_over_an_older_copy_on_another_server_oracle }
+    mongo: { test: a_stream_load_over_an_older_copy_on_another_server_mongo }
+
   - id: refusal_load_target_not_rivets
     what: "RIVET_LOAD_TARGET_NOT_RIVETS: a warehouse object this state database has no record of loading"
     code: [RIVET_LOAD_TARGET_NOT_RIVETS]

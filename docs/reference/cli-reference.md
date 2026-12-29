@@ -16,6 +16,7 @@ This document contains the help content for the `rivet` command-line program.
 * [`rivet state reset`↴](#rivet-state-reset)
 * [`rivet state accept`↴](#rivet-state-accept)
 * [`rivet state move-slot`↴](#rivet-state-move-slot)
+* [`rivet state move-target`↴](#rivet-state-move-target)
 * [`rivet state files`↴](#rivet-state-files)
 * [`rivet state reset-chunks`↴](#rivet-state-reset-chunks)
 * [`rivet state chunks`↴](#rivet-state-chunks)
@@ -224,6 +225,7 @@ Manage export state
 * `reset` — Reset state for an export
 * `accept` — Keep the stored progress of an export whose query or source was edited on purpose
 * `move-slot` — Move the replication slot of a PostgreSQL `mode: cdc` export from the `test_decoding` plugin to `pgoutput`, at the position it holds: no re-baseline
+* `move-target` — Tell the load ledger that a warehouse server has a new address, so its tables stay rivet's own
 * `files` — Show file manifest (files produced by exports)
 * `reset-chunks` — Clear persisted chunk checkpoint rows (`chunk_run` / `chunk_task`)
 * `chunks` — Show chunk checkpoint status for an export
@@ -286,6 +288,20 @@ Move the replication slot of a PostgreSQL `mode: cdc` export from the `test_deco
 
 * `-c`, `--config <CONFIG>`
 * `-e`, `--export <EXPORT>` — Export whose slot is moved
+
+
+
+## `rivet state move-target`
+
+Tell the load ledger that a warehouse server has a new address, so its tables stay rivet's own
+
+**Usage:** `rivet state move-target --config <CONFIG> --from <SERVER> --to <SERVER>`
+
+###### **Options:**
+
+* `-c`, `--config <CONFIG>`
+* `--from <SERVER>` — The address the ledger records the loads for, as `rivet state loads` shows it
+* `--to <SERVER>` — The address the config's `load:` block names now
 
 
 

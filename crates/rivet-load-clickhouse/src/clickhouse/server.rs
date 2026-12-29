@@ -69,6 +69,11 @@ impl Server {
         }
     }
 
+    /// The server's address as the load ledger names it.
+    pub(super) fn key(&self) -> String {
+        crate::config::load::LoadTargetKind::Clickhouse.server_key(self.url.server())
+    }
+
     fn client(&self) -> Result<&reqwest::blocking::Client> {
         if let Some(c) = self.client.get() {
             return Ok(c);

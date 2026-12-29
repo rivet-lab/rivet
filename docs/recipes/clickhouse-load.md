@@ -48,6 +48,27 @@ their runs as loaded. When that record cannot be written, the load warns and kee
 the next load delivers those runs again. If it was the first load, the next one stops with
 `RIVET_LOAD_TARGET_NOT_RIVETS` and names what to drop first.
 
+## Another server, or a server with a new address
+
+The state database records each load with the server it went to: the host and port of
+`load.url`. A run loaded into one server is still new to another.
+
+- **`url` names a server without the table.** The load creates it and delivers every run whose
+  files are still staged. If files of earlier runs were removed (`cleanup_source: true`) the load
+  of an `incremental` or CDC export stops with `RIVET_LOAD_TARGET_MISSING` and says how to deliver
+  the whole table again.
+- **`url` names a server that holds the table, and no load into it is on record.** The load stops
+  with `RIVET_LOAD_TARGET_NOT_RIVETS` (exit 5) and changes nothing. If it is the same server under a
+  new address, or it holds every row the old one was given, run
+  `rivet state move-target -c rivet.yaml --from <old url> --to <new url>` and load again. If its
+  copy is older, drop the table there and load.
+- **One state database feeds two servers.** Load into each with its own config. Keep
+  `cleanup_source` off in both: the first load would delete the files the second one still needs,
+  and that load reports `up to date`.
+
+`localhost` and `127.0.0.1` are two addresses to rivet. Two servers behind one host and port,
+told apart by the path of the URL only, are one.
+
 ## One cycle is `run` + `load` — no compact step
 
 ```bash

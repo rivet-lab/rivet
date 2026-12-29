@@ -187,7 +187,8 @@ table load_run
   column rows_loaded INTEGER notnull=1 default=None pk=0
   column status TEXT notnull=1 default=None pk=0
   column finished_at TEXT notnull=1 default=None pk=0
-  sql CREATE TABLE load_run ( load_id TEXT PRIMARY KEY, export_name TEXT NOT NULL, target_table TEXT NOT NULL, warehouse TEXT NOT NULL, mode TEXT NOT NULL, source_run_ids TEXT NOT NULL, rows_loaded INTEGER NOT NULL, status TEXT NOT NULL, finished_at TEXT NOT NULL )
+  column target_server TEXT notnull=1 default='' pk=0
+  sql CREATE TABLE load_run ( load_id TEXT PRIMARY KEY, export_name TEXT NOT NULL, target_table TEXT NOT NULL, warehouse TEXT NOT NULL, mode TEXT NOT NULL, source_run_ids TEXT NOT NULL, rows_loaded INTEGER NOT NULL, status TEXT NOT NULL, finished_at TEXT NOT NULL , target_server TEXT NOT NULL DEFAULT '')
   index idx_load_run_target unique=0 partial=0 on (target_table,finished_at) sql CREATE INDEX idx_load_run_target ON load_run(target_table, finished_at DESC)
   index <auto pk> unique=1 partial=0 on (load_id) sql -
 table load_spec_version
@@ -200,13 +201,14 @@ table load_spec_version
   sql CREATE TABLE load_spec_version ( spec_id INTEGER PRIMARY KEY AUTOINCREMENT, export_name TEXT NOT NULL, unit TEXT NOT NULL DEFAULT '', columns_json TEXT NOT NULL, primary_key_json TEXT, captured_at TEXT NOT NULL )
   index idx_load_spec_version_unit unique=0 partial=0 on (export_name,unit) sql CREATE INDEX idx_load_spec_version_unit ON load_spec_version(export_name, unit)
 table loaded_source_run
-  column target_table TEXT notnull=1 default=None pk=1
-  column source_run_id TEXT notnull=1 default=None pk=2
+  column target_server TEXT notnull=1 default='' pk=1
+  column target_table TEXT notnull=1 default=None pk=2
+  column source_run_id TEXT notnull=1 default=None pk=3
   column load_id TEXT notnull=1 default=None pk=0
   column loaded_at TEXT notnull=1 default=None pk=0
   column source_ident TEXT notnull=0 default=None pk=0
-  sql CREATE TABLE loaded_source_run ( target_table TEXT NOT NULL, source_run_id TEXT NOT NULL, load_id TEXT NOT NULL, loaded_at TEXT NOT NULL, source_ident TEXT, PRIMARY KEY (target_table, source_run_id) )
-  index <auto pk> unique=1 partial=0 on (target_table,source_run_id) sql -
+  sql CREATE TABLE loaded_source_run ( target_server TEXT NOT NULL DEFAULT '', target_table TEXT NOT NULL, source_run_id TEXT NOT NULL, load_id TEXT NOT NULL, loaded_at TEXT NOT NULL, source_ident TEXT, PRIMARY KEY (target_server, target_table, source_run_id) )
+  index <auto pk> unique=1 partial=0 on (target_server,target_table,source_run_id) sql -
 table run_aggregate
   column run_aggregate_id TEXT notnull=0 default=None pk=1
   column started_at TEXT notnull=1 default=None pk=0
@@ -282,4 +284,4 @@ table strategy_snapshot
   column probe_w INTEGER notnull=0 default=None pk=0
   sql CREATE TABLE strategy_snapshot ( id INTEGER PRIMARY KEY AUTOINCREMENT, export_name TEXT NOT NULL, source_schema TEXT, source_table TEXT NOT NULL, row_estimate BIGINT, total_bytes BIGINT, avg_row_bytes BIGINT, chosen_mode TEXT NOT NULL, strategy_kind TEXT, key_column TEXT, chunk_size BIGINT, rivet_version TEXT NOT NULL, captured_at TEXT NOT NULL , catalog_rows INTEGER, density REAL, estimate_method TEXT, probe_k INTEGER, probe_w INTEGER)
   index idx_strategy_snapshot_export unique=0 partial=0 on (export_name,id) sql CREATE INDEX idx_strategy_snapshot_export ON strategy_snapshot(export_name, id DESC)
-schema_version 41
+schema_version 42
