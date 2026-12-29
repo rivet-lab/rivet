@@ -1,6 +1,8 @@
 //! **Layer: Coordinator entrypoint** — the `rivet run` orchestrator.
 
+use crate::scalar::to_f64;
 use std::path::Path;
+use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 use crate::config::{Config, ExportConfig};
@@ -10,6 +12,7 @@ use crate::pipeline::split;
 use crate::state::StateStore;
 
 use crate::pipeline::run_set::RunSet;
+use crate::pipeline::sessions::RunSessions;
 use crate::pipeline::summary::RunSummary;
 use crate::pipeline::{aggregate, finalize, ipc, job, parallel_children, parent_ui};
 
@@ -30,6 +33,21 @@ pub struct RunOptions<'a> {
     pub engines: crate::source::engine_interface::Engines,
     /// The quality measurements the units of a split export share.
     pub(crate) split_quality: Option<&'a crate::pipeline::quality_readback::SplitQuality>,
+    /// The source connections the exports of the run share; `None` gives each export its own.
+    pub(crate) sessions: Option<&'a crate::pipeline::sessions::RunSessions>,
+}
+
+impl<'a> RunOptions<'a> {
+    /// These options with the connections of `sessions` shared by the exports of the run.
+    fn sharing<'s>(self, sessions: &'s RunSessions) -> RunOptions<'s>
+    where
+        'a: 's,
+    {
+        RunOptions {
+            sessions: Some(sessions),
+            ..self
+        }
+    }
 }
 
 impl RunOptions<'_> {
@@ -49,6 +67,7 @@ impl RunOptions<'_> {
             strict: false,
             engines,
             split_quality: None,
+            sessions: None,
         }
     }
 }
@@ -70,19 +89,23 @@ pub(crate) fn multi_export_concurrent() -> bool {
             .is_some()
 }
 
+/// What decides how a `rivet run` fans out.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FanOut {
+    pub(crate) flag: bool,
+    pub(crate) config_flag: bool,
+    pub(crate) one_export_named: bool,
+    pub(crate) exports: usize,
+    pub(crate) sibling_child: bool,
+}
+
 /// How a `rivet run` fans out: `(exports_in_parallel, snapshot_legs_may_fan_out)`.
-pub(crate) fn run_concurrency(
-    flag: bool,
-    config_flag: bool,
-    one_export_named: bool,
-    exports: usize,
-    sibling_child: bool,
-) -> (bool, bool) {
-    let requested = flag || config_flag;
-    let exports_parallel = requested && !one_export_named && exports > 1;
+pub(crate) fn run_concurrency(asked: FanOut) -> (bool, bool) {
+    let requested = asked.flag || asked.config_flag;
+    let exports_parallel = requested && !asked.one_export_named && asked.exports > 1;
     (
         exports_parallel,
-        requested && !exports_parallel && !sibling_child,
+        requested && !exports_parallel && !asked.sibling_child,
     )
 }
 
@@ -115,7 +138,7 @@ pub(crate) fn run_export_pool(
                     export.name
                 ),
             );
-            let summary = job::synthetic_failed_summary(&export.name, &err);
+            let summary = job::status::synthetic_failed_summary(&export.name, &err);
             Box::new((Err(err), summary))
         },
     );
@@ -366,23 +389,144 @@ fn longest_name(exports: &[&ExportConfig]) -> usize {
     lengths.max().unwrap_or(0)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn run(
+/// Run each export in a process of its own, then report them as one run.
+fn run_in_children(
+    children_ok: crate::pipeline::run_set::ChildProcessesOk,
+    config_path: &str,
+    source: &crate::config::SourceConfig,
+    config_dir: &Path,
+    exports: &[&ExportConfig],
+    opts: &RunOptions<'_>,
+    (summary_output, json_output): (Option<&Path>, bool),
+) -> Result<()> {
+    if let Err(e) = StateStore::open(config_path) {
+        return Err(e.context("state: failed to initialize state DB before spawning children"));
+    }
+
+    let (run_harm, started_at) = RunHarmBracket::open(opts.engines, source);
+    let (result, child_failures, stderr_dump, child_reports) =
+        parallel_children::run_exports_as_child_processes(
+            children_ok,
+            config_path,
+            exports,
+            parallel_children::ChildFlags {
+                validate: opts.validate,
+                reconcile: opts.reconcile,
+                resume: opts.resume,
+                force: opts.force,
+                strict: opts.strict,
+                params: opts.params,
+            },
+            longest_name(exports),
+        );
+    let finished_at = chrono::Utc::now();
+    run_harm.close_and_warn(HarmWindow::Parallel {
+        exports: parallel_children::at_once(exports),
+    });
+    match StateStore::open(config_path) {
+        Ok(state) => {
+            let entries =
+                aggregate::collect_child_entries(&state, exports, &child_failures, &child_reports);
+            let agg = aggregate::build(
+                entries,
+                started_at,
+                finished_at,
+                Some(config_path),
+                run_mode_label(exports.len(), true),
+            );
+            aggregate::print(&agg);
+            self_check_throughput(
+                &state,
+                &agg.per_export,
+                &RunModes::uniform(&agg.parallel_mode),
+            );
+            aggregate::persist(&state, &agg, summary_output);
+            if json_output {
+                print_json_summary(&agg);
+            }
+        }
+        Err(e) => log::warn!(
+            "aggregate: cannot open state DB to record run aggregate: {:#}",
+            e
+        ),
+    }
+    emit_child_stderr(&stderr_dump, config_dir);
+    result
+}
+
+/// What the exports of a run came to, when it began and ended, and how many ran at once.
+struct Done {
+    outcomes: Vec<ExportOutcome>,
+    started_at: chrono::DateTime<chrono::Utc>,
+    finished_at: chrono::DateTime<chrono::Utc>,
+    workers: usize,
+}
+
+/// Run the exports on the shared worker pool.
+fn run_on_threads(
+    config_path: &str,
     engines: crate::source::engine_interface::Engines,
+    source: &crate::config::SourceConfig,
+    exports: &[&ExportConfig],
+    run_one: impl Fn(&ExportConfig, &StateStore) -> ExportOutcome + Sync,
+) -> Result<Done> {
+    log::info!(
+        "running {} exports on up to {} worker threads (one state DB connection per worker)",
+        exports.len(),
+        crate::workers::effective_pool(None, exports.len())
+    );
+    if let Err(e) = StateStore::open(config_path) {
+        return Err(
+            e.context("state: failed to initialize state DB before spawning export threads")
+        );
+    }
+    let card_ui = CardUi::start(longest_name(exports), exports.len());
+    let (run_harm, started_at) = RunHarmBracket::open(engines, source);
+    let (outcomes, workers) = run_export_pool(config_path, exports, run_one);
+    drop(card_ui);
+    let finished_at = chrono::Utc::now();
+    run_harm.close_and_warn(HarmWindow::Parallel { exports: workers });
+    Ok(Done {
+        outcomes,
+        started_at,
+        finished_at,
+        workers: workers.max(1),
+    })
+}
+
+/// Run the exports one after another.
+fn run_in_turn(
+    config_path: &str,
+    exports: &[&ExportConfig],
+    started_at: chrono::DateTime<chrono::Utc>,
+    run_one: impl Fn(&ExportConfig, &StateStore) -> ExportOutcome,
+) -> Result<Done> {
+    let state = StateStore::open(config_path)?;
+    let card_ui = CardUi::start(longest_name(exports), exports.len());
+    let outcomes: Vec<ExportOutcome> = exports.iter().map(|e| run_one(e, &state)).collect();
+    drop(card_ui);
+    if let [(_, summary)] = outcomes.as_slice() {
+        summary.print_stderr_block();
+    }
+    Ok(Done {
+        outcomes,
+        started_at,
+        finished_at: chrono::Utc::now(),
+        workers: 1,
+    })
+}
+
+/// `rivet run`: every export of the config, or the one named; `parallel` holds `--parallel-exports` and `--parallel-export-processes`, `output` the summary file and `--json`.
+pub fn run(
     config_path: &str,
     export_name: Option<&str>,
-    validate: bool,
-    reconcile: bool,
-    resume: bool,
-    force: bool,
-    params: Option<&std::collections::BTreeMap<String, String>>,
-    parallel_exports_cli: bool,
-    parallel_export_processes_cli: bool,
-    summary_output: Option<&Path>,
-    json_output: bool,
-    strict: bool,
+    asked: RunOptions<'_>,
+    parallel: (bool, bool),
+    output: (Option<&Path>, bool),
 ) -> Result<()> {
-    warn_force_without_resume(force, resume);
+    let (engines, params) = (asked.engines, asked.params);
+    let (parallel_exports_cli, parallel_export_processes_cli) = parallel;
+    warn_force_without_resume(asked.force, asked.resume);
     let config = Config::load_with_params(config_path, params)?;
 
     let config_dir = Path::new(config_path)
@@ -394,26 +538,20 @@ pub fn run(
     let expanded = run_set.in_process(engines, &config.source, &config_dir, params)?;
     let exports: Vec<&ExportConfig> = expanded.iter().collect();
 
-    let (run_parallel, parallel_snapshots) = run_concurrency(
-        parallel_exports_cli,
-        config.parallel_exports,
-        export_name.is_some(),
-        exports.len(),
-        multi_export_concurrent(),
-    );
+    let (run_parallel, parallel_snapshots) = run_concurrency(FanOut {
+        flag: parallel_exports_cli,
+        config_flag: config.parallel_exports,
+        one_export_named: export_name.is_some(),
+        exports: exports.len(),
+        sibling_child: multi_export_concurrent(),
+    });
+    let sessions = RunSessions::of_run(engines, exports.len());
     let opts = RunOptions {
-        validate,
-        reconcile,
-        resume,
-        force,
-        params,
         parallel_snapshots,
-        strict,
-        engines,
-        split_quality: None,
-    };
+        ..asked
+    }
+    .sharing(&sessions);
 
-    let name_floor = longest_name(&exports);
     let children_ok = run_set
         .run_child_processes(parallel_export_processes_cli)
         .unwrap_or_else(|why| {
@@ -421,181 +559,166 @@ pub fn run(
             None
         });
 
-    let mut started_at = chrono::Utc::now();
+    let started_at = chrono::Utc::now();
 
     if let Some(children_ok) = children_ok {
-        if let Err(e) = StateStore::open(config_path) {
-            return Err(e.context("state: failed to initialize state DB before spawning children"));
-        }
-
-        let (run_harm, window_start) = RunHarmBracket::open(engines, &config.source);
-        started_at = window_start;
-        let (result, child_failures, stderr_dump, child_reports) =
-            parallel_children::run_exports_as_child_processes(
-                children_ok,
-                config_path,
-                &exports,
-                validate,
-                reconcile,
-                resume,
-                force,
-                params,
-                strict,
-                name_floor,
-            );
-        let finished_at = chrono::Utc::now();
-        run_harm.close_and_warn(HarmWindow::Parallel {
-            exports: exports.len(),
-        });
-        match StateStore::open(config_path) {
-            Ok(state) => {
-                let entries = aggregate::collect_child_entries(
-                    &state,
-                    &exports,
-                    &child_failures,
-                    &child_reports,
-                );
-                let agg = aggregate::build(
-                    entries,
-                    started_at,
-                    finished_at,
-                    Some(config_path),
-                    run_mode_label(exports.len(), true),
-                );
-                aggregate::print(&agg);
-                self_check_throughput(
-                    &state,
-                    &agg.per_export,
-                    &RunModes::uniform(&agg.parallel_mode),
-                );
-                aggregate::persist(&state, &agg, summary_output);
-                if json_output {
-                    print_json_summary(&agg);
-                }
-            }
-            Err(e) => log::warn!(
-                "aggregate: cannot open state DB to record run aggregate: {:#}",
-                e
-            ),
-        }
-        emit_child_stderr(&stderr_dump, &config_dir);
-        return result;
+        let source = &config.source;
+        return run_in_children(
+            children_ok,
+            config_path,
+            source,
+            &config_dir,
+            &exports,
+            &opts,
+            output,
+        );
     }
 
     let multi_export = compact_cards(export_name.is_some(), exports.len(), false);
     let _render_flags = RenderFlags::set(multi_export, Some(run_parallel));
 
-    let mut summaries: Vec<RunSummary> = Vec::with_capacity(exports.len());
-    let mut failures: Vec<anyhow::Error> = Vec::new();
-    let mut window_end: Option<chrono::DateTime<chrono::Utc>> = None;
-    let mut peak_concurrency = 1usize;
-
-    if run_parallel {
-        log::info!(
-            "running {} exports on up to {} worker threads (one state DB connection per worker)",
-            exports.len(),
-            crate::workers::effective_pool(None, exports.len())
-        );
-
-        if let Err(e) = StateStore::open(config_path) {
-            return Err(
-                e.context("state: failed to initialize state DB before spawning export threads")
-            );
-        }
-        let n_cards = exports.len();
-        let card_ui = CardUi::start(name_floor, n_cards);
-
-        let (run_harm, window_start) = RunHarmBracket::open(engines, &config.source);
-        started_at = window_start;
-        let (collected, workers) = run_export_pool(config_path, &exports, |export, state| {
-            job::run_export_job(config_path, &config, export, state, &config_dir, &opts)
-        });
-        peak_concurrency = peak_concurrency.max(workers);
-
-        drop(card_ui);
-        window_end = Some(chrono::Utc::now());
-        run_harm.close_and_warn(HarmWindow::Parallel { exports: workers });
-
-        for (res, summary) in collected {
-            if let Err(e) = res {
-                failures.push(e);
-            }
-            summaries.push(summary);
-        }
+    let run_one = |export: &ExportConfig, state: &StateStore| {
+        job::run_export_job(config_path, &config, export, state, &config_dir, &opts)
+    };
+    let done = if run_parallel {
+        run_on_threads(config_path, engines, &config.source, &exports, run_one)?
     } else {
-        let state = StateStore::open(config_path)?;
-
-        let n_cards = exports.len();
-        let card_ui = CardUi::start(name_floor, n_cards);
-
-        for export in &exports {
-            let (res, summary) =
-                job::run_export_job(config_path, &config, export, &state, &config_dir, &opts);
-            if let Err(e) = res {
-                failures.push(e);
-            }
-            summaries.push(summary);
-        }
-
-        drop(card_ui);
-        if exports.len() == 1
-            && let Some(summary) = summaries.last()
-        {
-            summary.print_stderr_block();
-        }
+        run_in_turn(config_path, &exports, started_at, run_one)?
+    };
+    let (mut summaries, mut failures) = (Vec::with_capacity(exports.len()), Vec::new());
+    for (res, summary) in done.outcomes {
+        failures.extend(res.err());
+        summaries.push(summary);
     }
 
-    let finished_at = window_end.unwrap_or_else(chrono::Utc::now);
-    let parallel_mode = run_mode_label(peak_concurrency, false);
-    let entries: Vec<_> = summaries
-        .iter()
-        .map(aggregate::entry_from_summary)
-        .collect();
-    let agg = aggregate::build(
-        entries,
-        started_at,
-        finished_at,
-        Some(config_path),
-        parallel_mode,
-    );
-    let plan = tail_plan(
-        &agg,
-        machine_document_requested(summary_output, json_output),
-    );
-    if plan.aggregate {
-        aggregate::print(&agg);
-    }
-    match StateStore::open(config_path) {
-        Ok(state) => {
-            self_check_throughput(
-                &state,
-                &agg.per_export,
-                &RunModes::uniform(&agg.parallel_mode),
+    let entries = summaries.iter().map(aggregate::entry_from_summary);
+    let mode_label = run_mode_label(done.workers, false);
+    let state = StateStore::open(config_path);
+    finish_run_tail(
+        state.as_ref(),
+        config_path,
+        Ended {
+            entries: entries.collect(),
+            started_at: done.started_at,
+            finished_at: done.finished_at,
+            modes: RunModes::uniform(mode_label),
+        },
+        None,
+        (failures, ""),
+        output,
+    )
+}
+
+/// What the waves of an `apply` have come to so far.
+#[derive(Default)]
+struct WaveTally<'a> {
+    summaries: Vec<RunSummary>,
+    failures: Vec<anyhow::Error>,
+    /// The exports that ran in processes of their own, why each failed one did, and what they reported.
+    children: Vec<&'a ExportConfig>,
+    why: std::collections::BTreeMap<String, String>,
+    reports: aggregate::ChildReports,
+    stderr: String,
+    /// The most exports that ran at once.
+    peak: usize,
+    modes: std::collections::HashMap<String, &'static str>,
+    warned_of_no_gain: bool,
+}
+
+impl<'a> WaveTally<'a> {
+    /// The aggregate entry of every export of the run, read back from the state when child processes ran them.
+    fn entries(
+        &self,
+        state: &StateStore,
+        in_children: bool,
+    ) -> Vec<crate::state::RunAggregateEntry> {
+        if in_children {
+            return aggregate::collect_child_entries(
+                state,
+                &self.children,
+                &self.why,
+                &self.reports,
             );
-            if plan.aggregate {
-                aggregate::persist(&state, &agg, summary_output);
-            }
         }
-        Err(e) => log::warn!(
-            "aggregate: cannot open state DB to record run aggregate: {:#}",
-            e
-        ),
-    }
-    if plan.machine_output
-        && let Some(out) = summary_output
-        && let Err(e) = aggregate::write_json(out, &agg)
-    {
-        log::warn!(
-            "aggregate: failed to write summary JSON to {}: {:#}",
-            out.display(),
-            e
-        );
-    }
-    if json_output {
-        print_json_summary(&agg);
+        self.summaries
+            .iter()
+            .map(aggregate::entry_from_summary)
+            .collect()
     }
 
-    fold_failures(failures, "")
+    /// Run one wave in this process, one export after another.
+    fn wave_in_turn(
+        &mut self,
+        config_path: &str,
+        config: &Config,
+        state: &StateStore,
+        config_dir: &Path,
+        opts: &RunOptions<'_>,
+        (label, pending): (&str, Vec<&ExportConfig>),
+    ) {
+        log::info!(
+            "apply: wave {} — {} export(s), sequential",
+            label,
+            pending.len()
+        );
+        for export in &pending {
+            let (res, summary) =
+                job::run_export_job(config_path, config, export, state, config_dir, opts);
+            self.failures.extend(res.err());
+            self.summaries.push(summary);
+        }
+    }
+
+    /// Run one wave in processes of its own, a batch at a time.
+    fn wave_in_children(
+        &mut self,
+        children_ok: crate::pipeline::run_set::ChildProcessesOk,
+        config_path: &str,
+        (resume, force): (bool, bool),
+        label: &str,
+        pending: Vec<&'a ExportConfig>,
+    ) {
+        let safe_n = pending.iter().filter(|e| is_parallel_safe(e)).count();
+        log::info!(
+            "apply: wave {} — {} parallel-safe export(s) in parallel, {} run alone",
+            label,
+            safe_n,
+            pending.len() - safe_n
+        );
+        let batches = cost_gate_batches(&pending);
+        let sizes: Vec<usize> = batches.iter().map(Vec::len).collect();
+        if !self.warned_of_no_gain
+            && let Some(line) = degenerate_parallel_warning(label, &sizes)
+        {
+            log::warn!("{line}");
+            self.warned_of_no_gain = true;
+        }
+        self.peak = self.peak.max(peak_of(&batches));
+        self.modes.extend(wave_batch_modes(&batches));
+        let name_floor = longest_name(&pending);
+        for batch in &batches {
+            let (result, why, stderr, reports) = parallel_children::run_exports_as_child_processes(
+                children_ok,
+                config_path,
+                batch,
+                parallel_children::ChildFlags::of_apply(resume, force),
+                name_floor,
+            );
+            self.why.extend(why);
+            self.reports.extend(reports);
+            self.stderr.push_str(&stderr);
+            self.failures.extend(result.err());
+        }
+        self.children.extend(pending);
+    }
+}
+
+/// How a wave is named; the exports without one come last.
+fn wave_label(wave: u32) -> String {
+    match wave {
+        u32::MAX => "unscheduled".to_string(),
+        wave => wave.to_string(),
+    }
 }
 
 /// `rivet apply -c config.yaml` (plan→apply cycle).
@@ -634,6 +757,8 @@ pub(crate) fn run_waves(
         log::warn!("apply: config '{config_path}' defines no exports");
         return Ok(());
     }
+    let sessions = RunSessions::of_run(engines, runnable.len());
+    let opts = opts.sharing(&sessions);
 
     let _render_flags = RenderFlags::set(compact_cards(false, total, parallel), None);
 
@@ -643,29 +768,16 @@ pub(crate) fn run_waves(
             Some((bracket, window_start)) => (Some(bracket), window_start),
             None => (None, chrono::Utc::now()),
         };
-    let mut summaries: Vec<RunSummary> = Vec::with_capacity(total);
-    let mut failures: Vec<anyhow::Error> = Vec::new();
-    let mut all_exports: Vec<&ExportConfig> = Vec::with_capacity(total);
-    let mut child_failures: std::collections::BTreeMap<String, String> =
-        std::collections::BTreeMap::new();
-    let mut child_reports = aggregate::ChildReports::new();
-    let mut combined_stderr = String::new();
-    let mut peak_concurrency = 0usize;
-    let mut export_modes: std::collections::HashMap<String, &'static str> =
-        std::collections::HashMap::new();
-    let mut degenerate_parallel_warned = false;
+    let mut tally = WaveTally::default();
 
     for (wave, exports) in &by_wave {
-        let label = if *wave == u32::MAX {
-            "unscheduled".to_string()
-        } else {
-            wave.to_string()
-        };
+        let label = wave_label(*wave);
         let pending: Vec<&ExportConfig> = exports
             .iter()
             .copied()
             .filter(|e| finalize::needs_run(&config, e, resume, "apply", &state))
             .collect();
+        sessions.wait_no_more(exports.len().abs_diff(pending.len()));
         if pending.is_empty() {
             continue;
         }
@@ -673,110 +785,48 @@ pub(crate) fn run_waves(
             eprintln!("{header}");
         }
         if let Some(children_ok) = children_ok {
-            let safe_n = pending.iter().filter(|e| is_parallel_safe(e)).count();
-            log::info!(
-                "apply: wave {} — {} parallel-safe export(s) in parallel, {} run alone",
-                label,
-                safe_n,
-                pending.len() - safe_n
-            );
-            let batches = cost_gate_batches(&pending);
-            if !degenerate_parallel_warned
-                && let Some(line) = degenerate_parallel_warning(
-                    &label,
-                    &batches.iter().map(Vec::len).collect::<Vec<_>>(),
-                )
-            {
-                log::warn!("{line}");
-                degenerate_parallel_warned = true;
-            }
-            peak_concurrency =
-                peak_concurrency.max(batches.iter().map(Vec::len).max().unwrap_or(0));
-            export_modes.extend(wave_batch_modes(&batches));
-            let wave_name_floor = pending
-                .iter()
-                .map(|e| e.name.chars().count())
-                .max()
-                .unwrap_or(0);
-            for batch in &batches {
-                let (result, cf, stderr_dump, reports) =
-                    parallel_children::run_exports_as_child_processes(
-                        children_ok,
-                        config_path,
-                        batch,
-                        false,
-                        false,
-                        resume,
-                        force,
-                        None,
-                        false,
-                        wave_name_floor,
-                    );
-                child_failures.extend(cf);
-                child_reports.extend(reports);
-                combined_stderr.push_str(&stderr_dump);
-                if let Err(e) = result {
-                    failures.push(e);
-                }
-            }
-            all_exports.extend_from_slice(&pending);
+            tally.wave_in_children(children_ok, config_path, (resume, force), &label, pending);
         } else {
-            log::info!(
-                "apply: wave {} — {} export(s), sequential",
-                label,
-                pending.len()
+            tally.wave_in_turn(
+                config_path,
+                &config,
+                &state,
+                &config_dir,
+                &opts,
+                (&label, pending),
             );
-            for export in &pending {
-                let (res, summary) =
-                    job::run_export_job(config_path, &config, export, &state, &config_dir, &opts);
-                if let Err(e) = res {
-                    failures.push(e);
-                }
-                summaries.push(summary);
-            }
         }
     }
 
     let finished_at = chrono::Utc::now();
     if let Some(bracket) = run_harm
-        && let Some(window) = wave_harm_window(peak_concurrency, all_exports.len())
+        && let Some(window) = wave_harm_window(tally.peak, tally.children.len())
     {
         bracket.close_and_warn(window);
     }
 
-    let entries = if parallel {
-        aggregate::collect_child_entries(&state, &all_exports, &child_failures, &child_reports)
-    } else {
-        summaries
-            .iter()
-            .map(aggregate::entry_from_summary)
-            .collect()
-    };
-    let mode_label = wave_mode_label(peak_concurrency);
-    let modes = RunModes::per_export(mode_label, export_modes);
+    let entries = tally.entries(&state, parallel);
+    let mode_label = wave_mode_label(tally.peak);
     finish_run_tail(
-        &state,
-        entries,
-        started_at,
-        finished_at,
+        Ok(&state),
         config_path,
-        mode_label,
-        &modes,
-        Some((&combined_stderr, &config_dir)),
-        failures,
-        " across waves",
-        summary_output,
-        json_output,
+        Ended {
+            entries,
+            started_at,
+            finished_at,
+            modes: RunModes::per_export(mode_label, tally.modes),
+        },
+        Some((&tally.stderr, &config_dir)),
+        (tally.failures, " across waves"),
+        (summary_output, json_output),
     )
 }
 
 /// Arch-roast follow-up (2026-08-21): the representative-failure fold, written once.
 fn fold_failures(mut failures: Vec<anyhow::Error>, context: &str) -> crate::error::Result<()> {
-    if failures.is_empty() {
+    let Some(primary_idx) = representative_failure_idx(&failures) else {
         return Ok(());
-    }
-    #[expect(clippy::unwrap_used)]
-    let primary_idx = representative_failure_idx(&failures).unwrap();
+    };
     let primary = failures.remove(primary_idx);
     if failures.is_empty() {
         return Err(primary);
@@ -796,28 +846,30 @@ fn fold_failures(mut failures: Vec<anyhow::Error>, context: &str) -> crate::erro
         )))
 }
 
-/// The waves/pool run tail, written once: ONE aggregate, then the shared routing.
-#[allow(clippy::too_many_arguments)]
-fn finish_run_tail(
-    state: &StateStore,
+/// A run of several exports that ended: what each came to, when it ran and under which modes.
+struct Ended<'a> {
     entries: Vec<crate::state::RunAggregateEntry>,
     started_at: chrono::DateTime<chrono::Utc>,
     finished_at: chrono::DateTime<chrono::Utc>,
+    modes: RunModes<'a>,
+}
+
+/// The waves/pool run tail, written once: ONE aggregate, then the shared routing.
+fn finish_run_tail(
+    state: std::result::Result<&StateStore, &anyhow::Error>,
     config_path: &str,
-    mode_label: &str,
-    modes: &RunModes<'_>,
+    ended: Ended<'_>,
     stderr_artifact: Option<(&str, &Path)>,
-    failures: Vec<anyhow::Error>,
-    failure_context: &str,
-    summary_output: Option<&Path>,
-    json_output: bool,
+    (failures, failure_context): (Vec<anyhow::Error>, &str),
+    (summary_output, json_output): (Option<&Path>, bool),
 ) -> crate::error::Result<()> {
+    let modes = &ended.modes;
     let agg = aggregate::build(
-        entries,
-        started_at,
-        finished_at,
+        ended.entries,
+        ended.started_at,
+        ended.finished_at,
         Some(config_path),
-        mode_label,
+        modes.run,
     );
     let plan = tail_plan(
         &agg,
@@ -826,9 +878,17 @@ fn finish_run_tail(
     if plan.aggregate {
         aggregate::print(&agg);
     }
-    self_check_throughput(state, &agg.per_export, modes);
-    if plan.aggregate {
-        aggregate::persist(state, &agg, summary_output);
+    match state {
+        Ok(state) => {
+            self_check_throughput(state, &agg.per_export, modes);
+            if plan.aggregate {
+                aggregate::persist(state, &agg, summary_output);
+            }
+        }
+        Err(e) => log::warn!(
+            "aggregate: cannot open state DB to record run aggregate: {:#}",
+            e
+        ),
     }
     emit_machine_document(
         &agg,
@@ -850,7 +910,7 @@ fn finish_run_tail(
 pub(crate) enum HarmWindow {
     /// `--pool m`: `exports` exports drained through `slots` slots.
     Pool { exports: usize, slots: usize },
-    /// `--parallel-exports` (at most 16 at once, also CDC snapshot legs) / `--parallel-export-processes` (no cap) / `apply --parallel`.
+    /// `--parallel-exports` (at most 16 at once, also CDC snapshot legs) / `--parallel-export-processes` (the same 16) / `apply --parallel`.
     Parallel { exports: usize },
     /// A run that ASKED for parallelism and got none.
     Serial { exports: usize },
@@ -916,6 +976,12 @@ fn cost_gate_batches<'a>(pending: &[&'a ExportConfig]) -> Vec<Vec<&'a ExportConf
         batches.push(safe);
     }
     batches
+}
+
+/// The most exports of one of `batches` that run at once.
+fn peak_of(batches: &[Vec<&ExportConfig>]) -> usize {
+    let held = batches.iter().map(|b| parallel_children::at_once(b));
+    held.max().unwrap_or(0)
 }
 
 /// Each export's OWN concurrency label, derived from the batch it ran in.
@@ -990,9 +1056,8 @@ pub(super) fn run_mode_label(peak: usize, processes: bool) -> &'static str {
 }
 
 /// Does this export DOMINATE the pool floor (more than its fair share of the predicted total across `m` slots) while being heavy (not `parallel_safe`)?
-#[expect(clippy::as_conversions)]
 fn dominates_as_heavy(predicted_secs: f64, total: f64, m: usize, parallel_safe: bool) -> bool {
-    predicted_secs > total / (m.max(1) as f64) && !parallel_safe
+    predicted_secs > total / to_f64(m.max(1)) && !parallel_safe
 }
 
 /// Signed error of the actual makespan against the prediction, in percent (0 when there was no prediction).
@@ -1002,8 +1067,7 @@ fn wave_header(label: &str, total: usize, pending: usize) -> Option<String> {
 
 /// The pool's closing line: the actual makespan (`actual_ms`) against the predicted one, in minutes.
 fn makespan_graded(actual_ms: i64, predicted_secs: f64) -> String {
-    #[expect(clippy::as_conversions)]
-    let actual_secs = actual_ms as f64 / 1000.0;
+    let actual_secs = to_f64(actual_ms) / 1000.0;
     format!(
         "  Pool: actual makespan {:.1} min vs predicted {:.1} min ({:+.0}%) — the model grades itself every run",
         actual_secs / 60.0,
@@ -1035,13 +1099,13 @@ fn nothing_to_run_message(split_noticed: bool) -> String {
     }
 }
 
-/// The run-window harm verdict, pure so the threshold and wording are unit-tested (its per-export sibling in `job::run_diagnosis` always was.
+/// The run-window harm verdict, pure so the threshold and wording are unit-tested (its per-export sibling in `job::harm::run_diagnosis` always was.
 fn run_harm_verdict(deltas: &[(String, i64)], window: HarmWindow) -> Option<String> {
-    let job::Spill {
+    let job::harm::Spill {
         total: spills,
         unit,
-    } = job::spill_total(deltas);
-    if spills < job::SPILL_FLAG_MIN {
+    } = job::harm::spill_total(deltas);
+    if spills < job::harm::SPILL_FLAG_MIN {
         return None;
     }
     let (scope, frame, lever) = match window {
@@ -1054,7 +1118,7 @@ fn run_harm_verdict(deltas: &[(String, i64)], window: HarmWindow) -> Option<Stri
             "parallel run",
             format!("the run window ({exports} concurrent exports)"),
             Some(
-                "the export concurrency (`--pool N` bounds it; `--parallel-exports` is capped at 16)",
+                "the export concurrency (`--pool N` bounds it; `--parallel-exports` and `--parallel-export-processes` run at most 16)",
             ),
         ),
         HarmWindow::Serial { exports } => (
@@ -1093,7 +1157,8 @@ impl<'a> RunHarmBracket<'a> {
         engines: crate::source::engine_interface::Engines,
         source: &'a crate::config::SourceConfig,
     ) -> (Self, chrono::DateTime<chrono::Utc>) {
-        let (before, window_start) = snapshot_then_stamp(|| job::harm_snapshot(engines, source));
+        let (before, window_start) =
+            snapshot_then_stamp(|| job::harm::harm_snapshot(engines, source));
         (
             Self {
                 engines,
@@ -1106,9 +1171,10 @@ impl<'a> RunHarmBracket<'a> {
 
     /// Take the `after` snapshot and WARN the verdict if the window crossed the shared threshold.
     pub(crate) fn close_and_warn(self, window: HarmWindow) {
-        if let (Some(before), Some(after)) =
-            (&self.before, job::harm_snapshot(self.engines, self.source))
-            && let Some(line) = run_harm_verdict(&job::harm_deltas(before, &after), window)
+        if let (Some(before), Some(after)) = (
+            &self.before,
+            job::harm::harm_snapshot(self.engines, self.source),
+        ) && let Some(line) = run_harm_verdict(&job::harm::harm_deltas(before, &after), window)
         {
             log::warn!("{line}");
         }
@@ -1232,16 +1298,14 @@ fn pool_worker(w: &PoolWorker<'_>) {
     } = *w;
     loop {
         let export = {
-            #[expect(clippy::unwrap_used)]
-            let mut q = queue.lock().unwrap();
+            let mut q = queue.lock().unwrap_or_else(PoisonError::into_inner);
             if q.is_empty() {
                 break;
             }
             let flags: Vec<bool> = q.iter().map(|e| is_parallel_safe(e)).collect();
-            match next_eligible(&flags, heavy_running.load(AtomicOrdering::SeqCst)) {
-                Some(i) => {
-                    #[expect(clippy::unwrap_used)]
-                    let e = q.remove(i).unwrap();
+            let next = next_eligible(&flags, heavy_running.load(AtomicOrdering::SeqCst));
+            match next.and_then(|i| q.remove(i)) {
+                Some(e) => {
                     if !is_parallel_safe(e) {
                         heavy_running.store(true, AtomicOrdering::SeqCst);
                     }
@@ -1281,7 +1345,7 @@ fn pool_worker(w: &PoolWorker<'_>) {
                         export.name, e
                     ),
                 );
-                let summary = job::synthetic_failed_summary(&export.name, &err);
+                let summary = job::status::synthetic_failed_summary(&export.name, &err);
                 (Err(err), summary)
             }
         };
@@ -1290,8 +1354,10 @@ fn pool_worker(w: &PoolWorker<'_>) {
             (chrono::Utc::now() - started_at).num_milliseconds(),
         );
         let (res, summary) = pair;
-        #[expect(clippy::unwrap_used)]
-        collected.lock().unwrap().push((res, summary, window));
+        collected
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((res, summary, window));
     }
 }
 
@@ -1304,7 +1370,10 @@ struct PoolTally {
 
 impl PoolTally {
     /// Split the pool's collected outcomes into summaries, failures, per-export windows and ok flags, in arrival order.
-    fn from_outcomes(outcomes: Vec<PoolOutcome>) -> Self {
+    fn from_outcomes(collected: std::sync::Mutex<Vec<PoolOutcome>>) -> Self {
+        let outcomes = collected
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut tally = PoolTally {
             summaries: Vec::new(),
             failures: Vec::new(),
@@ -1412,6 +1481,24 @@ fn pool_queue<'a>(
     )
 }
 
+/// Predict each export's time and, under `--split`, split the one that dominates the pool.
+fn split_the_giant(
+    engines: crate::source::engine_interface::Engines,
+    effective: &mut Vec<ExportConfig>,
+    ctx: PoolSplitCtx<'_>,
+) -> Result<Option<split::Realized>> {
+    let predicted: Vec<(pool::PoolItem, pool::PredictedFrom)> = pool::predict_items(
+        ctx.state,
+        &ctx.config.source.state_key(),
+        effective
+            .iter()
+            .map(|e| (e.name.as_str(), is_parallel_safe(e))),
+        &std::collections::BTreeMap::new(),
+    );
+    let items: Vec<pool::PoolItem> = predicted.iter().map(|(i, _)| i.clone()).collect();
+    advise_or_realize_split(engines, &items, &predicted, effective, ctx)
+}
+
 /// `rivet apply <config.yaml> --pool N` (#166).
 pub(crate) fn run_pool(
     config_path: &str,
@@ -1436,30 +1523,15 @@ pub(crate) fn run_pool(
         return Ok(());
     };
 
-    let predicted_pre: Vec<(pool::PoolItem, pool::PredictedFrom)> = pool::predict_items(
-        &state,
-        &config.source.state_key(),
-        effective
-            .iter()
-            .map(|e| (e.name.as_str(), is_parallel_safe(e))),
-        &std::collections::BTreeMap::new(),
-    );
-    let items: Vec<pool::PoolItem> = predicted_pre.iter().map(|(i, _)| i.clone()).collect();
-
-    let realized = advise_or_realize_split(
-        engines,
-        &items,
-        &predicted_pre,
-        &mut effective,
-        PoolSplitCtx {
-            m,
-            split,
-            resume,
-            config: &config,
-            config_dir: &config_dir,
-            state: &state,
-        },
-    )?;
+    let split_ctx = PoolSplitCtx {
+        m,
+        split,
+        resume,
+        config: &config,
+        config_dir: &config_dir,
+        state: &state,
+    };
+    let realized = split_the_giant(engines, &mut effective, split_ctx)?;
 
     let mut done_units = Vec::new();
     if per_unit_skip_applies(split, resume) {
@@ -1480,33 +1552,26 @@ pub(crate) fn run_pool(
         predict_and_announce_pool(&state, &source, &effective, realized.as_ref(), m);
 
     let pending: Vec<&ExportConfig> = effective.iter().collect();
-    {
-        let (safe_n, heavy_n) = pool_safe_heavy_split(&pending);
-        if let Some(line) = degenerate_pool_warning(safe_n, heavy_n, m) {
-            log::warn!("{line}");
-        }
+    let (safe_pending, heavy_pending) = pool_safe_heavy_split(&pending);
+    if let Some(line) = degenerate_pool_warning(safe_pending, heavy_pending, m) {
+        log::warn!("{line}");
     }
     let queue = pool_queue(&pending, &order);
     let heavy_running = std::sync::atomic::AtomicBool::new(false);
 
-    let name_floor = pending
-        .iter()
-        .map(|e| e.name.chars().count())
-        .max()
-        .unwrap_or(0);
-    let (safe_pending, heavy_pending) = pool_safe_heavy_split(&pending);
     let really_concurrent = pool_is_concurrent(m, safe_pending, heavy_pending);
     let _render_flags = RenderFlags::set(false, Some(really_concurrent));
-    let card_ui = CardUi::start(name_floor, pending.len());
+    let card_ui = CardUi::start(longest_name(&pending), pending.len());
 
     let (run_harm, started_at) = RunHarmBracket::open(engines, &config.source);
     let collected: std::sync::Mutex<Vec<PoolOutcome>> =
         std::sync::Mutex::new(Vec::with_capacity(pending.len()));
+    let sessions = RunSessions::of_run(engines, effective.len());
     let worker = PoolWorker {
         config_path,
         config: &config,
         config_dir: &config_dir,
-        opts,
+        opts: opts.sharing(&sessions),
         split_quality: split_quality.as_ref(),
         resume,
         started_at,
@@ -1533,40 +1598,67 @@ pub(crate) fn run_pool(
         )
     );
 
-    #[expect(clippy::unwrap_used)]
-    let PoolTally {
-        mut summaries,
-        mut failures,
-        pool_windows,
-        oks,
-    } = PoolTally::from_outcomes(collected.into_inner().unwrap());
-    if let (Some(r), Some(quality)) = (&realized, &split_quality) {
-        let settled = split::settle(r, quality, &mut summaries, &oks, &state);
-        failures.extend(settled.err());
+    let run = PoolRun {
+        state: &state,
+        realized: realized.as_ref(),
+        split_quality: split_quality.as_ref(),
+        concurrent: really_concurrent,
+        window: (started_at, finished_at),
+    };
+    run.finish(collected, config_path, summary_output, json_output)
+}
+
+/// A pool whose workers are done.
+struct PoolRun<'r> {
+    state: &'r StateStore,
+    realized: Option<&'r split::Realized>,
+    split_quality: Option<&'r crate::pipeline::quality_readback::SplitQuality>,
+    concurrent: bool,
+    window: (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>),
+}
+
+impl PoolRun<'_> {
+    /// Settle the split export, then report every export the workers ran.
+    fn finish(
+        &self,
+        collected: std::sync::Mutex<Vec<PoolOutcome>>,
+        config_path: &str,
+        summary_output: Option<&Path>,
+        json_output: bool,
+    ) -> Result<()> {
+        let PoolTally {
+            mut summaries,
+            mut failures,
+            pool_windows,
+            oks,
+        } = PoolTally::from_outcomes(collected);
+        if let (Some(r), Some(quality)) = (self.realized, self.split_quality) {
+            let settled = split::settle(r, quality, &mut summaries, &oks, self.state);
+            failures.extend(settled.err());
+        }
+        let entries = summaries
+            .iter()
+            .map(aggregate::entry_from_summary)
+            .collect();
+        let mode_label = pool_mode_label(self.concurrent);
+        let modes = RunModes::per_export(
+            mode_label,
+            pool_export_modes(&pool_windows).into_iter().collect(),
+        );
+        finish_run_tail(
+            Ok(self.state),
+            config_path,
+            Ended {
+                entries,
+                started_at: self.window.0,
+                finished_at: self.window.1,
+                modes,
+            },
+            None,
+            (failures, " in the pool"),
+            (summary_output, json_output),
+        )
     }
-    let entries = summaries
-        .iter()
-        .map(aggregate::entry_from_summary)
-        .collect();
-    let mode_label = pool_mode_label(really_concurrent);
-    let modes = RunModes::per_export(
-        mode_label,
-        pool_export_modes(&pool_windows).into_iter().collect(),
-    );
-    finish_run_tail(
-        &state,
-        entries,
-        started_at,
-        finished_at,
-        config_path,
-        mode_label,
-        &modes,
-        None,
-        failures,
-        " in the pool",
-        summary_output,
-        json_output,
-    )
 }
 
 /// Group exports by `wave:` in ascending order; an export with no `wave:` runs last (sorted as `u32::MAX`).
@@ -1611,6 +1703,58 @@ mod concurrent_siblings_tests {
         crate::host_env::set(name, "1");
         assert!(run::multi_export_concurrent());
         crate::host_env::remove(name);
+    }
+}
+
+#[cfg(test)]
+mod wave_tally_tests {
+    use crate::pipeline::run::WaveTally;
+    use crate::pipeline::summary::RunSummary;
+    use crate::state::StateStore;
+
+    /// Exports run in turn are told by their summaries, those of child processes by what the state and the children said.
+    #[test]
+    fn the_entries_come_from_where_the_exports_ran() {
+        let state = StateStore::open_in_memory().unwrap();
+        let export = crate::config::sample_export("in_a_child");
+        let tally = WaveTally {
+            summaries: vec![RunSummary::stub_for_testing("run-1", "in_turn")],
+            children: vec![&export],
+            why: [("in_a_child".to_string(), "it fell".to_string())].into(),
+            ..WaveTally::default()
+        };
+        let told = |in_children| {
+            let entries = tally.entries(&state, in_children).into_iter();
+            entries
+                .map(|e| (e.export_name, e.error_message))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(told(false), [("in_turn".to_string(), None)]);
+        assert_eq!(
+            told(true),
+            [("in_a_child".to_string(), Some("it fell".to_string()))]
+        );
+    }
+}
+
+#[cfg(test)]
+mod sharing_tests {
+    use crate::pipeline::run::RunOptions;
+    use crate::pipeline::sessions::RunSessions;
+
+    /// The options of a wave or of a pool carry the connections of their run and stay as they were otherwise.
+    #[test]
+    fn shared_options_carry_the_connections_of_the_run() {
+        let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 2);
+        let alone = RunOptions::apply(crate::pipeline::TEST_ENGINES, true, true);
+        assert!(alone.sessions.is_none());
+        let shared = alone.sharing(&sessions);
+        assert!(
+            shared
+                .sessions
+                .is_some_and(|s| std::ptr::eq(s, &raw const sessions))
+        );
+        assert!(shared.force && shared.resume && !shared.strict);
     }
 }
 
@@ -1711,7 +1855,7 @@ mod render_guard_tests {
 
 #[cfg(test)]
 mod run_concurrency_tests {
-    use crate::pipeline::run::{RunSummary, run_concurrency, run_export_pool};
+    use crate::pipeline::run::{FanOut, RunSummary, run_concurrency, run_export_pool};
 
     /// Every export gets its own outcome, in input order, on a pool no wider than the work.
     #[test]
@@ -1765,12 +1909,15 @@ mod run_concurrency_tests {
             ((true, false, false, 1, true), (false, false)),
             ((false, false, false, 1, false), (false, false)),
         ];
-        for ((f, c, named, n, sib), want) in rows {
-            assert_eq!(
-                run_concurrency(f, c, named, n, sib),
-                want,
-                "flag={f} config={c} named={named} exports={n} sibling={sib}"
-            );
+        for ((flag, config_flag, one_export_named, exports, sibling_child), want) in rows {
+            let asked = FanOut {
+                flag,
+                config_flag,
+                one_export_named,
+                exports,
+                sibling_child,
+            };
+            assert_eq!(run_concurrency(asked), want, "{asked:?}");
         }
     }
 }
@@ -1926,10 +2073,11 @@ mod pool_harm_tests {
         let src = &whole[..whole
             .find("\n#[cfg(test)]")
             .expect("run.rs has test modules")];
-        let open = concat!("RunHarmBracket::", "open(engines, &config.source)");
+        let open = concat!("RunHarmBracket::", "open(");
         let close = concat!(".close_and", "_warn(");
         let anchors = [
-            ("run", "\npub fn run("),
+            ("run_in_children", "\nfn run_in_children("),
+            ("run_on_threads", "\nfn run_on_threads("),
             ("run_waves", "\npub(crate) fn run_waves("),
             ("run_pool", "\npub(crate) fn run_pool("),
         ];
@@ -2098,7 +2246,8 @@ mod pool_harm_tests {
             "the cost gate emits one single-child batch per heavy export plus \
              one concurrent batch for the parallel_safe ones"
         );
-        let peak = batches.iter().map(Vec::len).max().unwrap();
+        let peak = crate::pipeline::run::peak_of(&batches);
+        assert_eq!((peak, crate::pipeline::run::peak_of(&[])), (3, 0));
         assert_eq!(wave_mode_label(peak), "wave-parallel-processes");
 
         let modes: std::collections::HashMap<String, &'static str> =
@@ -2298,11 +2447,11 @@ mod pool_harm_tests {
             .collect::<Vec<_>>()
             .join("\n");
         let waves = &code[code
-            .find("\npub(crate) fn run_waves(")
-            .expect("run_waves' signature moved — update the anchor")..];
+            .find("    fn wave_in_children(")
+            .expect("wave_in_children's signature moved — update the anchor")..];
         let at = waves
             .find("degenerate_parallel_warning(")
-            .expect("run_waves must call the diagnostic");
+            .expect("wave_in_children must call the diagnostic");
         let statement = &waves[at.max(200) - 200..waves.len().min(at + 400)];
         assert!(
             statement.contains("log::warn!"),
@@ -2312,7 +2461,7 @@ mod pool_harm_tests {
         );
         let run_batches = waves
             .find("for batch in &batches {")
-            .expect("run_waves runs its batches in a loop");
+            .expect("wave_in_children runs its batches in a loop");
         assert!(
             at < run_batches,
             "the warning must print BEFORE the wave's batches execute — a \
@@ -2402,12 +2551,12 @@ mod pool_harm_tests {
             );
         }
         for call in [
-            "wave_mode_label(peak_concurrency)",
-            "pool_mode_label(really_concurrent)",
+            "wave_mode_label(tally.peak)",
+            "pool_mode_label(self.concurrent)",
             "pool_harm_window(m, safe_pending, heavy_pending)",
             "pool_is_concurrent(m, safe_pending, heavy_pending)",
             "run_mode_label(exports.len(), true)",
-            "run_mode_label(peak_concurrency, false)",
+            "run_mode_label(done.workers, false)",
         ] {
             assert!(
                 code.contains(call),
@@ -2656,6 +2805,7 @@ pub(crate) mod run_tail_tests {
         let export = "run_tail_selfcheck_probe_export";
         let state = crate::state::StateStore::open_in_memory().expect("in-memory state");
         state
+            .metrics()
             .record_metric_full(&crate::state::MetricRow {
                 export_name: export.to_string(),
                 run_id: "baseline-run".to_string(),
@@ -2727,6 +2877,7 @@ pub(crate) mod run_tail_tests {
         let mut entries = Vec::new();
         for name in [lone, batched] {
             state
+                .metrics()
                 .record_metric_full(&crate::state::MetricRow {
                     export_name: name.to_string(),
                     run_id: "baseline-run".to_string(),
@@ -2796,6 +2947,7 @@ pub(crate) mod run_tail_tests {
         let mut entries = Vec::new();
         for name in [solo, overlapped] {
             state
+                .metrics()
                 .record_metric_full(&crate::state::MetricRow {
                     export_name: name.to_string(),
                     run_id: "baseline-run".to_string(),
@@ -2953,11 +3105,11 @@ pub(crate) mod run_tail_tests {
             sites += 1;
         }
         assert!(
-            sites >= 3,
-            "expected the gate inside `tail_plan` plus `run`'s and \
+            sites >= 2,
+            "expected the gate inside `tail_plan` plus \
              `finish_run_tail`'s routing through it — found {sites}"
         );
-        for tail_fn in ["fn run_waves", "fn run_pool"] {
+        for tail_fn in ["fn run(", "fn run_waves(", "fn run_pool("] {
             let at = code.find(tail_fn).expect("orchestrator tail exists");
             let body = &code[at..code[at..]
                 .find("\npub")

@@ -10,7 +10,7 @@
 //! whose mutant is now excluded too, and no unit test is asked for it.
 //!
 //! Measured this session, and the reason this gate exists: five decisions were
-//! pulled out of `execute_resolved_plan` (`crates/rivet-pipeline/src/pipeline/job.rs`) BY HAND —
+//! pulled out of `execute_resolved_plan` (`crates/rivet-pipeline/src/pipeline/job/execute.rs`) BY HAND —
 //! `should_reconcile`, `plan_rejection_error`, `resume_success_gate_applies`,
 //! `rerun_warning_applies`, `dispatches_to_cdc_runner` — each time only because
 //! the mutation gate pointed at that exact operator and someone had to argue it
@@ -111,59 +111,13 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // identifier, so every qualified whole-function exclusion was skipped and
     // these bodies were never counted. Entered at their counts that day.
     (
-        "crates/rivet-load-bigquery/src/bigquery/mod.rs::append_changelog",
-        0,
-        0,
-        1,
-        0,
-    ),
-    (
         "crates/rivet-load-bigquery/src/bigquery/mod.rs::compact",
         0,
         0,
         0,
         1,
     ),
-    (
-        "crates/rivet-load-bigquery/src/bigquery/mod.rs::rebuild_changelog",
-        0,
-        0,
-        0,
-        1,
-    ),
-    (
-        "crates/rivet-source-mysql/src/mysql/cdc.rs::fill",
-        0,
-        0,
-        2,
-        0,
-    ),
-    (
-        "crates/rivet-source-pg/src/source/postgres/cdc.rs::fill",
-        1,
-        1,
-        2,
-        1,
-    ),
     // ── the export RUNNERS ───────────────────────────────────────────────
-    // The three big-table runners each own their execution loop, and each loop
-    // is dense with pagination/plan arithmetic. These are the ceilings most
-    // worth spending: the runner-bypass class in the process rules is precisely a
-    // per-runner decision that no offline test grades.
-    (
-        "crates/rivet-pipeline/src/pipeline/keyset.rs::run_keyset",
-        3,
-        0,
-        1,
-        0,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/keyset.rs::run_keyset_parallel",
-        3,
-        0,
-        1,
-        2,
-    ),
     // Excluded 2026-09-27 at their existing decisions (catalog-row parsing, the
     // statement-timeout arm), not grown by the exclusion; shrink as they are extracted.
     // 2026-11-04: the CHAR(31) list parse extracted into `split_char31` (fix/seam-keyset-key-type); 2 -> 1.
@@ -179,13 +133,13 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         1,
         0,
         1,
-        1,
+        0,
     ),
     // Excluded 2026-10-06 (its Ok(vec![]) stub only) at its existing per-column refusals; shrink as they are extracted.
     // 2026-10-15: the three LogMiner-capability refusals extracted into `mineable` (a pure predicate).
     // 2026-10-20: the per-column refusals too, into `unmineable`, the predicate `rivet init` shares.
     (
-        "crates/rivet-source-oracle/src/source/oracle/cdc.rs::resolve_tables",
+        "crates/rivet-source-oracle/src/source/oracle/cdc/tables.rs::resolve_tables",
         0,
         0,
         0,
@@ -194,22 +148,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // Excluded 2026-10-01 (its Ok(()) stub only) at its existing decisions; shrink as they are extracted.
     (
         "crates/rivet-source-mssql/src/mssql/mod.rs::export",
-        2,
         1,
-        1,
-        3,
-    ),
-    // The Postgres release of a state lease (heartbeat stop + row delete): glue.
-    (
-        "crates/rivet-state/src/state/load_lease.rs::drop",
-        0,
-        0,
-        0,
-        0,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/mongo_parallel.rs::run_mongo_parallel",
-        0,
         0,
         0,
         0,
@@ -280,24 +219,9 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // 2026-08-29 after its stub proved CAUGHT by the offline battery. Its
     // inline decisions are graded per-diff by cargo-mutants now — a stronger
     // contract than this ceiling, which existed because they could not be.
-    (
-        "crates/rivet-source-pg/src/source/postgres/mod.rs::pg_run_export",
-        0,
-        0,
-        1,
-        0,
-    ),
     // 2026-11-11: mysql_run_export entered the in-diff scope with the zero-date count; its Ok(0) stub is live-guarded, its inline decisions are pre-existing; closes when they move to named predicates.
     (
         "crates/rivet-source-mysql/src/mysql/mod.rs::mysql_run_export",
-        0,
-        0,
-        1,
-        1,
-    ),
-    // 2026-12-16: a test helper that was `#[cfg(test)]` (never mutated) and is now behind the rivet-state `testkit` feature; its skip check is test code (ADR-0044 step 2).
-    (
-        "crates/rivet-state/src/state/run_status_store.rs::postgres_for_test",
         0,
         0,
         1,
@@ -408,18 +332,16 @@ const ANCHORED_UNGRADED_CEILING: usize = 56; // ratchet-pin: live-only-anchored-
 /// The verdict on the ungraded anchored exclusions against their pin: growth fails, a shrink asks to lower the pin.
 fn anchored_ungraded_problem(found: &[String]) -> Option<String> {
     let n = found.len();
-    if n > ANCHORED_UNGRADED_CEILING {
-        Some(format!(
+    match n.cmp(&ANCHORED_UNGRADED_CEILING) {
+        std::cmp::Ordering::Greater => Some(format!(
             "{n} anchored whole-function exclusions this gate cannot grade, pin ANCHORED_UNGRADED_CEILING = {ANCHORED_UNGRADED_CEILING}: \
              write the entry as `^<path>:\\d+:\\d+: replace <fn> with \\(\\)$` or teach this gate to grade it:\n{}",
             found.join("\n")
-        ))
-    } else if n < ANCHORED_UNGRADED_CEILING {
-        Some(format!(
+        )),
+        std::cmp::Ordering::Less => Some(format!(
             "{n} anchored whole-function exclusions this gate cannot grade, pin ANCHORED_UNGRADED_CEILING = {ANCHORED_UNGRADED_CEILING}: lower the pin to {n}"
-        ))
-    } else {
-        None
+        )),
+        std::cmp::Ordering::Equal => None,
     }
 }
 
@@ -797,7 +719,7 @@ fn comparisons_in_conditions(b: &[char]) -> usize {
         let mut k = 0usize;
         while k < cond.len() {
             let two = (cond[k], cond.get(k + 1).copied().unwrap_or(' '));
-            if matches!(two, ('=', '=') | ('!', '=') | ('<', '=') | ('>', '=')) {
+            if matches!(two, ('=' | '!' | '<' | '>', '=')) {
                 n += 1;
                 k += 2;
                 continue;
@@ -1102,9 +1024,7 @@ fn only_whole_function_exclusions_are_read_as_live_only_claims() {
         "run_pool",
         "mysql_run_export",
         "density_probe",
-        "pg_run_export",
-        "append_renamed",
-        "materialize",
+        "create_current_view",
     ] {
         assert!(
             names.contains(&expect),

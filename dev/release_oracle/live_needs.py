@@ -16,6 +16,8 @@ from .core import ROOT
 NEED_ENUM = re.compile(r"pub enum Need \{(.*?)\n\}", re.S)
 NEED_USE = re.compile(r"\bNeed::([A-Z][A-Za-z]*)\b")
 VARIANT_USE = re.compile(r"\b([A-Z][A-Za-z0-9_]*)::([A-Z][A-Za-z0-9_]*)\b")
+#: A variant a value is tested against: the pattern of an arm, of `let` or of `matches!`, and an operand of `==` or `!=`.
+VARIANT_TEST = re.compile(r"(?:(?<=[{},;])|(?<=\|))[^{},;=]*=>|\blet\s+[^=;{]*?=(?!=)|\bmatches!\s*\((?:[^();]|\([^()]*\))*\)|[=!]=\s*(?:[a-z_]+::)*[A-Z]\w*::[A-Z]\w*|\b[A-Z]\w*::[A-Z]\w*\s*[=!]=")
 FN_HEAD = re.compile(r"\bfn\s+([a-z_][a-z0-9_]*)")
 IMPL_HEAD = re.compile(r"\bimpl\b(?:\s*<[^{>]*>)?\s+(?:[^{;]*?\bfor\s+)?&?([A-Z][A-Za-z0-9_]*)[^{;]*\{")
 CALL = re.compile(r"(?:(?P<pre>\.|::)\s*)?\b(?P<name>[a-z_][a-z0-9_]*)\s*(?:::\s*<[^>()]*>)?\s*\(")
@@ -108,8 +110,8 @@ class Fn:
 
     @functools.cached_property
     def variants(self) -> frozenset[tuple[str, str]]:
-        """The `Enum::Variant` pairs the body names."""
-        return frozenset(VARIANT_USE.findall(self.body))
+        """The `Enum::Variant` pairs the body names as values; one it only tests a value against is not named."""
+        return frozenset(VARIANT_USE.findall(VARIANT_TEST.sub(" ", self.body)))
 
     @functools.cached_property
     def need_uses(self) -> frozenset[str]:
@@ -196,9 +198,11 @@ class Graph:
                         self.imports[f][name] = f"live/{mod}"
         self._edges: dict[Fn, list[tuple[Fn, tuple]]] = {}
 
-    def resolve(self, caller: Fn, name: str, method: bool, qual: str | None) -> list[Fn]:
-        """The functions a call to `name` can mean from `caller`: `Type::name` means that type's `impl`, `.name` a method, a bare name a free function; the caller's file shadows an import, an import shadows tests/common."""
+    def resolve(self, caller: Fn, name: str, method: bool, qual: str | None, bare: bool = False) -> list[Fn]:
+        """The functions a call to `name` can mean from `caller`: `Type::name` means that type's `impl`, `.name` a method, a `bare` name a free function and never one of an `impl`; the caller's file shadows an import, an import shadows tests/common."""
         cands = self.by_name.get(name, [])
+        if bare:
+            cands = [c for c in cands if c.owner is None]
         if qual is not None:
             typed = [c for c in cands if c.owner == (caller.owner if qual == "Self" else qual)]
             if typed:
@@ -228,19 +232,19 @@ class Graph:
                 q = _trailing_ident(fn.body, m.start())
                 qual = q if q[:1].isupper() else None
             guards = tuple(a for s, e, a in spans if s <= m.start() < e and a)
-            out += [(c, guards) for c in self.resolve(fn, name, m["pre"] == ".", qual) if c is not fn]
+            out += [(c, guards) for c in self.resolve(fn, name, m["pre"] == ".", qual, not m["pre"]) if c is not fn]
         self._edges[fn] = out
         return out
 
     def needs(self, root: Fn) -> frozenset[str]:
         """The needs `root` carries over the calls its own naming of enum variants leaves reachable.
 
-        A match arm whose pattern names `Enum::Variant` is skipped when `root`, or a function of its own file that it calls, names some other variant of that enum and not this one; a reachable conversion adds the variants it yields from the named ones.
+        A match arm whose pattern names `Enum::Variant` is skipped when `root`, or a function of tests/live that it calls, names some other variant of that enum and not this one; a reachable conversion adds the variants it yields from the named ones.
         """
         local, stack = {root}, [root]
         while stack:
             for callee, _ in self.edges(stack.pop()):
-                if callee.file == root.file and callee not in local:
+                if callee.file.startswith("live/") and callee not in local:
                     local.add(callee)
                     stack.append(callee)
         mentioned = frozenset().union(*(f.variants for f in local))
@@ -305,6 +309,7 @@ pub enum Need { Credential, MacOs }
 pub fn skip_needs(_: Need, _why: &str) {}
 pub struct Vol;
 impl Vol {
+    pub fn pick(_: Kind) { token(); }
     pub fn mounted() -> Option<Self> { skip_needs(Need::MacOs, "hdiutil"); None }
 }
 pub fn token() { skip_needs(Need::Credential, "gcloud"); }
@@ -327,7 +332,7 @@ impl From<Tag> for Kind {
 pub fn run(x: u8) { if x > 0 { run(x - 1) } }
 """
     live = """
-use crate::live_b::helper;
+use crate::live_b::{helper, plain_elsewhere};
 #[test] fn direct() { Vol::mounted(); }
 #[test] fn via_import() { helper(); }
 #[test] fn via_own_helper() { own(); }
@@ -341,10 +346,16 @@ fn own() { token(); }
 #[test] fn unnamed_tag() { of(Kind::from(tag())); }
 #[test] fn comment_and_string_only() { quiet(); run(3); }
 #[test] fn shadowed_method() { Thing.of(1); }
+#[test] fn closure_named_like_a_method() { let pick = |k| k; pick(Kind::Plain); }
+#[test] fn associated_by_type() { Vol::pick(Kind::Plain); }
+#[test] fn plain_beside_a_comparison() { of(Kind::Plain); assert!(pick() != Kind::Cloud); }
+#[test] fn plain_beside_a_match() { of(Kind::Plain); if matches!(pick(), Kind::Cloud) { return; } match pick() { Kind::Cloud | Kind::Plain => {} } }
+#[test] fn cloud_beside_a_comparison() { of(Kind::Cloud); assert!(pick() != Kind::Plain); }
+#[test] fn named_in_another_live_file() { plain_elsewhere(); }
 struct Thing;
 impl Thing { fn of(&self, _n: u8) {} }
 """
-    other = "pub fn helper() { token(); }\n"
+    other = "pub fn helper() { token(); }\npub fn plain_elsewhere() { of(Kind::Plain); }\n"
     got = test_needs(sources={"common/mod.rs": common, "live/live_a": live, "live/live_b": other})
     want = {
         "direct": {"MacOs"},
@@ -357,8 +368,14 @@ impl Thing { fn of(&self, _n: u8) {} }
         "plain_tag": set(),
         "cloud_tag": {"Credential"},
         "unnamed_tag": {"Credential"},
+        "plain_beside_a_comparison": set(),
+        "plain_beside_a_match": set(),
+        "cloud_beside_a_comparison": {"Credential"},
+        "named_in_another_live_file": set(),
         "comment_and_string_only": set(),
         "shadowed_method": set(),
+        "closure_named_like_a_method": set(),
+        "associated_by_type": {"Credential"},
     }
     for name, needs in want.items():
         assert got[("live_a", name)] == needs, f"{name}: the scanner reads {sorted(got[('live_a', name)])}, expected {sorted(needs)}"

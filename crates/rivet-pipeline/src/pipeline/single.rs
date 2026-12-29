@@ -9,8 +9,10 @@ use crate::pipeline::RunSummary;
 use crate::pipeline::chunked;
 use crate::pipeline::chunked::{run_chunked_sequential, run_chunked_sequential_checkpoint};
 use crate::pipeline::finalize;
+use crate::pipeline::job::meta_conn::MetaConn;
 use crate::pipeline::keyset;
 use crate::pipeline::mongo_parallel;
+use crate::pipeline::open_columns::TypesFrom;
 use crate::pipeline::retry;
 use crate::pipeline::retry::{RetryClass, classify_error};
 use crate::pipeline::run_store;
@@ -20,15 +22,55 @@ use crate::plan::ResolvedRunPlan;
 use crate::source::{self, Source};
 use crate::state::StateStore;
 
+/// Say why the export is read again, then wait as long as its last error asks.
+fn wait_before_retry(
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+    attempt: u32,
+    last_err: Option<&anyhow::Error>,
+) {
+    let class = last_err
+        .map(classify_error)
+        .unwrap_or(RetryClass::Permanent);
+    if class.needs_reconnect() {
+        summary.reconnects += 1;
+    }
+    let backoff = retry::retry_backoff_ms(retry::RETRY_BACKOFF_MS, attempt, class.extra_delay_ms());
+    log::warn!(
+        "export '{}': retry {}/{} in {}ms{}({})",
+        plan.export_name,
+        attempt,
+        plan.tuning.max_retries,
+        backoff,
+        if class.needs_reconnect() {
+            " [reconnecting] "
+        } else {
+            " "
+        },
+        last_err
+            .map(crate::redact::redact_error)
+            .unwrap_or_default(),
+    );
+    summary.journal.record(RunEvent::RetryAttempted {
+        attempt,
+        reason: last_err
+            .map(crate::redact::redact_error)
+            .unwrap_or_default(),
+        backoff_ms: backoff,
+    });
+    std::thread::sleep(Duration::from_millis(backoff));
+}
+
 pub(crate) fn run_with_reconnect(
-    engines: crate::source::engine_interface::Engines,
-    state: &StateStore,
+    meta: &mut MetaConn<'_>,
+    (state, types): (&StateStore, TypesFrom<'_>),
     progress: &crate::state::ProgressClaim<'_>,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     config_path: &str,
     chunk_source: chunked::ChunkSource,
 ) -> Result<()> {
+    let engines = meta.engines();
     let mut last_err: Option<anyhow::Error> = None;
     let before_first_attempt = summary.clone();
 
@@ -37,43 +79,14 @@ pub(crate) fn run_with_reconnect(
         if attempt > 0 {
             reset_for_retry(summary, &before_first_attempt);
             summary.retries = attempt;
-            let class = last_err
-                .as_ref()
-                .map(classify_error)
-                .unwrap_or(RetryClass::Permanent);
-            if class.needs_reconnect() {
-                summary.reconnects += 1;
-            }
-            let backoff =
-                retry::retry_backoff_ms(retry::RETRY_BACKOFF_MS, attempt, class.extra_delay_ms());
-            log::warn!(
-                "export '{}': retry {}/{} in {}ms{}({})",
-                plan.export_name,
-                attempt,
-                plan.tuning.max_retries,
-                backoff,
-                if class.needs_reconnect() {
-                    " [reconnecting] "
-                } else {
-                    " "
-                },
-                last_err
-                    .as_ref()
-                    .map(crate::redact::redact_error)
-                    .unwrap_or_default(),
-            );
-            summary.journal.record(RunEvent::RetryAttempted {
-                attempt,
-                reason: last_err
-                    .as_ref()
-                    .map(crate::redact::redact_error)
-                    .unwrap_or_default(),
-                backoff_ms: backoff,
-            });
-            std::thread::sleep(Duration::from_millis(backoff));
+            wait_before_retry(plan, summary, attempt, last_err.as_ref());
         }
 
-        let mut src = match engines.create_source(&plan.source) {
+        let opened = match attempt {
+            0 => meta.lend_to_read(),
+            _ => engines.create_source(&plan.source),
+        };
+        let mut src = match opened {
             Ok(mut s) => {
                 if let (Some(collection), Some(incarnation)) = (
                     crate::sql::strip_select_star_from(&plan.base_query),
@@ -108,6 +121,7 @@ pub(crate) fn run_with_reconnect(
             Reader {
                 engines,
                 src: &mut *src,
+                types,
             },
             state,
             progress,
@@ -116,7 +130,10 @@ pub(crate) fn run_with_reconnect(
             config_path,
             chunk_source.clone(),
         ) {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                meta.take_back(src);
+                return Ok(());
+            }
             Err(e) => match decide_export_retry(
                 attempt,
                 plan.tuning.max_retries,
@@ -124,10 +141,7 @@ pub(crate) fn run_with_reconnect(
                 &plan.export_name,
                 &e,
             ) {
-                ExportRetry::Retry => {
-                    last_err = Some(e);
-                    continue;
-                }
+                ExportRetry::Retry => last_err = Some(e),
                 ExportRetry::BailDuplicateGuard(err) => return Err(err),
                 ExportRetry::BailOriginal => return Err(e),
             },
@@ -202,10 +216,31 @@ fn decide_export_retry(
 pub(crate) struct Reader<'a> {
     pub(crate) engines: crate::source::engine_interface::Engines,
     pub(crate) src: &'a mut dyn Source,
+    pub(crate) types: TypesFrom<'a>,
+}
+
+/// The one query a non-chunked `plan` reads, refused for a source that has none.
+fn single_query(plan: &ResolvedRunPlan) -> Result<String> {
+    plan.strategy
+        .resolve_query(&plan.base_query, plan.source.source_type)
+        .ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_RUN_INVARIANT,
+                format!(
+                    "export '{}': a {} source has no single query for this mode",
+                    plan.export_name,
+                    plan.source.source_type.label()
+                ),
+            )
+        })
 }
 
 pub(crate) fn run_export(
-    Reader { engines, src }: Reader<'_>,
+    Reader {
+        engines,
+        src,
+        types,
+    }: Reader<'_>,
     state: &StateStore,
     progress: &crate::state::ProgressClaim<'_>,
     plan: &ResolvedRunPlan,
@@ -218,7 +253,11 @@ pub(crate) fn run_export(
     match runner_of(plan) {
         BatchRunner::ChunkedSequentialCheckpoint | BatchRunner::ChunkedParallelCheckpoint => {
             return run_chunked_sequential_checkpoint(
-                Reader { engines, src },
+                Reader {
+                    engines,
+                    src,
+                    types,
+                },
                 state,
                 plan,
                 summary,
@@ -247,18 +286,14 @@ pub(crate) fn run_export(
     } else {
         None
     };
-    #[expect(clippy::expect_used)]
-    let query = plan
-        .strategy
-        .resolve_query(&plan.base_query, plan.source.source_type)
-        .expect("non-chunked strategy must return a resolved query");
+    let query = single_query(plan)?;
 
     run_single_export(
         src,
         &query,
         cursor_state.as_ref(),
         plan,
-        Some(state),
+        (Some(state), types),
         summary,
     )
 }
@@ -323,7 +358,7 @@ pub(super) fn run_single_export(
     query: &str,
     cursor: Option<&crate::types::CursorState>,
     plan: &ResolvedRunPlan,
-    state: Option<&StateStore>,
+    (state, types): (Option<&StateStore>, TypesFrom<'_>),
     summary: &mut RunSummary,
 ) -> Result<()> {
     let request = source::ExportRequest::wrapped(
@@ -344,12 +379,14 @@ pub(super) fn run_single_export(
         cursor
     ));
 
-    let Some(sealed) = unit_driver::drive_unit(src, plan, summary, state, &request)? else {
+    let Some(sealed) = unit_driver::drive_unit(src, plan, summary, (state, types), &request)?
+    else {
         return Ok(());
     };
 
     if let (Some(last_val), Some(st)) = (&sealed.last_cursor_value, state) {
         let prior_low = st
+            .cursors()
             .get(&plan.export_name, &plan.source.state_key())
             .ok()
             .and_then(|e| e.last_cursor_value.clone());
@@ -401,6 +438,21 @@ mod tests {
 
     use crate::config::SourceConfig;
 
+    /// A time window over a source without SQL is refused by code, not a panic.
+    #[test]
+    fn a_time_window_over_a_source_without_sql_is_refused_by_code() {
+        let mut plan = test_plan();
+        plan.strategy = crate::plan::ExtractionStrategy::TimeWindow {
+            column: "at".into(),
+            column_type: crate::config::TimeColumnType::Timestamp,
+            days_window: 7,
+        };
+        assert!(single_query(&plan).unwrap().contains("at"));
+        plan.source.source_type = crate::config::SourceType::Mongo;
+        let err = single_query(&plan).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_RUN_INVARIANT", 6);
+    }
+
     /// Source that emits no schema and no batches → sink sees 0 rows.
     fn empty_source() -> crate::source::catalog::scripted::ScriptedSource {
         crate::source::catalog::scripted::ScriptedSource::default().exports_nothing()
@@ -437,7 +489,14 @@ mod tests {
         plan: &ResolvedRunPlan,
     ) -> (crate::error::Result<()>, RunSummary) {
         let mut summary = RunSummary::new(plan);
-        let result = run_single_export(src, "SELECT 1", None, plan, None, &mut summary);
+        let result = run_single_export(
+            src,
+            "SELECT 1",
+            None,
+            plan,
+            (None, TypesFrom::Question),
+            &mut summary,
+        );
         (result, summary)
     }
 
@@ -798,9 +857,11 @@ mod tests {
         let verdict = |stored: Option<&str>| {
             let s = crate::state::StateStore::open_in_memory().unwrap();
             if let Some(v) = stored {
-                s.update_with_column(&plan.progress_key(), v).unwrap();
+                s.cursors()
+                    .update_with_column(&plan.progress_key(), v)
+                    .unwrap();
             }
-            let progress = s.claim(plan.progress_key()).unwrap();
+            let progress = s.progress().claim(plan.progress_key()).unwrap();
             refuse_a_cursor_past_the_manifest(&plan, &progress)
                 .err()
                 .map(|e| {

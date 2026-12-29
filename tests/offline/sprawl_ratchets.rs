@@ -35,10 +35,6 @@ const CORPUS_EXTENSIONS: &[&str] = &[
     "py", "rs", "toml", "yaml", "yml", "md", "sh", "json", "txt", "cfg", "mk", "html", "js",
 ];
 
-/// Blanket module-level `#![allow(dead_code)]` in src/.
-// 0 -> 8 (2026-10-31): first measurement on main ff0a4f2c; the plan/ and CDC reader modules, each closes when its dead items are deleted.
-const SRC_BLANKET_ALLOW_CEILING: usize = 8; // ratchet-pin: src-blanket-dead-code-allows (review 2027-02-01)
-
 /// Blanket module-level `#![allow(dead_code)]` in tests/common.
 // 0 -> 17 (2026-10-31): first measurement on main ff0a4f2c; the helper modules are shared across test binaries that each use a subset.
 const COMMON_BLANKET_ALLOW_CEILING: usize = 17; // ratchet-pin: tests-common-blanket-dead-code-allows (review 2027-02-01)
@@ -47,89 +43,11 @@ const COMMON_BLANKET_ALLOW_CEILING: usize = 17; // ratchet-pin: tests-common-bla
 // 0 -> 1 (2026-10-31): first measurement on main ff0a4f2c; pipeline/mod.rs::clamp_line and pipeline/summary.rs::clamp_chars, closes when one calls the other.
 const DUPLICATE_BODY_CEILING: usize = 1; // ratchet-pin: duplicate-fn-bodies (review 2027-02-01)
 
-/// Lines a product function may span before it is ledgered in `LONG_FUNCTIONS`.
-const LONG_FUNCTION_LINES: usize = 150;
+/// Lines a product function may span.
+const LONG_FUNCTION_LINES: usize = 100;
 
-/// Product functions over `LONG_FUNCTION_LINES`, as (`file::fn#occurrence`, ceiling). Every row: 2026-11-13, first measurement; closes when the function is split and the row is deleted.
-const LONG_FUNCTIONS: &[(&str, usize)] = &[
-    // ratchet-pin: long-function-line-sum (review 2027-02-01) sum
-    // ratchet-pin: long-function-count (review 2027-02-01) strings
-    // 2026-12-14: sum 6527 and count 32 first measured on main 2e48728, ADR-0042 amendment item 5.
-    ("src/cli/dispatch.rs::dispatch#1", 192),
-    ("src/init/yaml_scaffold.rs::export_block_lines#1", 242),
-    (
-        "crates/rivet-pipeline/src/pipeline/apply_cmd.rs::run_apply_command#1",
-        238,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint#1",
-        248,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/chunked/resume_m8.rs::apply_m8_resume_decisions#1",
-        228,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/chunked/sequential_checkpoint.rs::run_chunked_sequential_checkpoint#1",
-        155,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/cli.rs::show_journal#1",
-        156,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/job.rs::execute_resolved_plan#1",
-        174,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/job.rs::run_export_job_inner#1",
-        154,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/keyset.rs::run_keyset#1",
-        165,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/keyset.rs::run_keyset_parallel#1",
-        286,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/parallel_children.rs::run_exports_as_child_processes#1",
-        294,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/report.rs::render_markdown#1",
-        169,
-    ),
-    ("crates/rivet-pipeline/src/pipeline/run.rs::run#1", 216),
-    (
-        "crates/rivet-pipeline/src/pipeline/run.rs::run_waves#1",
-        164,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/validate_manifest.rs::verify_unredacted#1",
-        186,
-    ),
-    (
-        "crates/rivet-plan/src/plan/build.rs::chunked_strategy_from_introspection#1",
-        154,
-    ),
-    // 2026-11-17: 257 -> 238, the run-plan and named-check emitters left doctor (see #1041).
-    ("src/preflight/doctor.rs::doctor#1", 223),
-    ("src/preflight/mod.rs::check#1", 180),
-    (
-        "crates/rivet-source-mssql/src/mssql/arrow_convert.rs::build_array#1",
-        216,
-    ),
-    (
-        "crates/rivet-source-mysql/src/mysql/arrow_convert.rs::build_array#1",
-        290,
-    ),
-    (
-        "crates/rivet-source-oracle/src/source/oracle/arrow_convert.rs::build_column#1",
-        155,
-    ),
-]; // ratchet-pin: end
+/// Methods a type may hold in its own `impl` blocks, summed over its crate; a trait's methods are not counted.
+const OWN_METHODS: usize = 30;
 
 /// Every text file under `dir` that may hold a reference, as (repo-relative path, text).
 fn corpus(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
@@ -316,6 +234,60 @@ fn long_functions(files: &[Product], min: usize) -> Vec<(String, usize)> {
     out
 }
 
+/// The type an `impl` token at `at` opens a body for, and that body's braces; `None` for `impl Trait for T` and for `impl Trait` in a signature.
+fn own_impl(t: &Toks, at: usize) -> Option<(String, usize, usize)> {
+    let item = at == 0
+        || matches!(
+            t.get(at - 1).map(|x| &x.0),
+            Some(Tok::Punct('}' | '{' | ';' | ']'))
+        );
+    if !item {
+        return None;
+    }
+    let (mut depth, mut name) = (0_i32, None);
+    for i in at + 1..t.len() {
+        match &t[i].0 {
+            Tok::Punct('<') => depth += 1,
+            Tok::Punct('>') if t[i - 1].0 != Tok::Punct('-') => depth -= 1,
+            Tok::Punct('{') => return Some((name?, i, closer_of(t, i))),
+            Tok::Ident(w) if depth == 0 && w == "for" => return None,
+            Tok::Ident(w) if depth == 0 && w == "where" => {
+                let open = (i..t.len()).find(|&j| t[j].0 == Tok::Punct('{'))?;
+                return Some((name?, open, closer_of(t, open)));
+            }
+            Tok::Ident(w) if depth == 0 => name = Some(w.clone()),
+            Tok::Ident(_) | Tok::Raw(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => {}
+        }
+    }
+    None
+}
+
+/// (`crate::Type`, methods) of every type whose own `impl` blocks, summed over the files of its crate, hold more than `max` functions.
+fn wide_types(files: &[Product], max: usize) -> Vec<(String, usize)> {
+    let mut sums: BTreeMap<String, usize> = BTreeMap::new();
+    for f in files {
+        let home = f.rel.split("/src/").next().filter(|h| *h != f.rel);
+        let bodies = fn_spans(&f.toks);
+        for at in (0..f.toks.len()).filter(|&i| f.toks[i].0 == Tok::Ident("impl".into())) {
+            let Some((name, open, close)) = own_impl(&f.toks, at) else {
+                continue;
+            };
+            let inside: Vec<_> = bodies
+                .iter()
+                .filter(|(_, o, c)| open < *o && *c < close)
+                .collect();
+            let own = inside
+                .iter()
+                .filter(|(_, o, c)| !inside.iter().any(|(_, a, b)| a < o && c < b))
+                .count();
+            *sums
+                .entry(format!("{}::{name}", home.unwrap_or("rivet")))
+                .or_default() += own;
+        }
+    }
+    sums.into_iter().filter(|(_, n)| *n > max).collect()
+}
+
 /// `text` without its one-line `#[expect(clippy::...)]` attribute lines, which are lint bookkeeping and not function size.
 fn without_clippy_expects(text: &str) -> String {
     text.lines()
@@ -366,15 +338,14 @@ fn no_python_module_is_an_orphan() {
 }
 
 #[test]
-fn blanket_dead_code_allows_in_src_never_grow() {
+fn src_has_no_blanket_dead_code_allow() {
     let raw = src_files();
     crate::nonvacuity::require_enumerated(raw.len(), 100, "src files", "src/ moved");
     let found = blanket_dead_code_allows(&raw);
-    assert!(
-        found.len() <= SRC_BLANKET_ALLOW_CEILING,
-        "{} blanket #![allow(dead_code)] in src/, ceiling {SRC_BLANKET_ALLOW_CEILING}: delete the dead item instead:\n{}",
-        found.len(),
-        found.join("\n")
+    assert_eq!(
+        found,
+        Vec::<String>::new(),
+        "blanket #![allow(dead_code)] in src/: delete the dead item instead"
     );
 }
 
@@ -411,42 +382,61 @@ fn duplicate_function_bodies_in_src_never_grow() {
 }
 
 #[test]
-fn long_functions_in_src_never_grow_and_new_ones_stay_short() {
+fn no_product_function_is_longer_than_the_limit() {
     let files = src_products();
     crate::nonvacuity::require_enumerated(files.len(), 100, "src product files", "src/ moved");
-    let found = long_functions(&files, LONG_FUNCTION_LINES);
-    if std::env::var_os("RIVET_PRINT_LONG_FUNCTIONS").is_some() {
-        for (k, n) in &found {
-            println!("    (\"{k}\", {n}),");
-        }
-    }
-    let ledger: BTreeMap<&str, usize> = LONG_FUNCTIONS.iter().copied().collect();
-    let mut problems = Vec::new();
-    for (key, lines) in &found {
-        match ledger.get(key.as_str()) {
-            None => problems.push(format!(
-                "{key}: {lines} lines, over {LONG_FUNCTION_LINES} and not ledgered: split it"
-            )),
-            Some(cap) if lines > cap => problems.push(format!(
-                "{key}: {lines} lines, ledger ceiling {cap}: split it, do not grow it"
-            )),
-            Some(cap) if lines < cap => problems.push(format!(
-                "{key}: {lines} lines, ledger ceiling {cap}: lower the row to {lines}"
-            )),
-            Some(_) => {}
-        }
-    }
-    for key in ledger.keys() {
-        if !found.iter().any(|(k, _)| k == key) {
-            problems.push(format!(
-                "{key}: no longer over {LONG_FUNCTION_LINES} lines or gone: delete the row"
-            ));
-        }
-    }
     assert_eq!(
-        problems,
-        Vec::<String>::new(),
-        "long-function ledger: split, lower or delete the rows"
+        long_functions(&files, LONG_FUNCTION_LINES),
+        vec![],
+        "product functions over {LONG_FUNCTION_LINES} lines: split them"
+    );
+}
+
+#[test]
+fn a_type_holds_at_most_thirty_methods_of_its_own() {
+    let files = src_products();
+    crate::nonvacuity::require_enumerated(files.len(), 100, "src product files", "src/ moved");
+    crate::nonvacuity::require_enumerated(
+        wide_types(&files, 15).len(),
+        5,
+        "types with more than 15 methods",
+        "the reader no longer sees impl blocks",
+    );
+    assert_eq!(
+        wide_types(&files, OWN_METHODS),
+        Vec::<(String, usize)>::new(),
+        "a type over {OWN_METHODS} own methods does several jobs: split it by what it keeps"
+    );
+}
+
+#[test]
+fn methods_are_summed_over_the_impl_blocks_of_a_crate_and_a_trait_impl_is_not_counted() {
+    let file = |rel: &str, text: &str| (rel.to_string(), text.to_string());
+    let found = |max| {
+        wide_types(
+            &product_files(&[
+                file(
+                    "crates/a/src/x.rs",
+                    "struct T; impl T { fn a() {} fn b() { fn inner() {} } }",
+                ),
+                file(
+                    "crates/a/src/y.rs",
+                    "impl<'a, F: Fn() -> u8> T<'a, F> where F: Copy { pub fn c(self) -> impl Copy { 1 } }\n\
+                     impl Clone for T { fn clone(&self) -> T { T } }\n\
+                     #[cfg(test)] impl T { fn only_in_tests() {} }",
+                ),
+                file("crates/b/src/x.rs", "impl m::T { fn a() {} }"),
+            ]),
+            max,
+        )
+    };
+    assert_eq!(found(2), vec![("crates/a::T".to_string(), 3)]);
+    assert_eq!(
+        found(0),
+        vec![
+            ("crates/a::T".to_string(), 3),
+            ("crates/b::T".to_string(), 1)
+        ]
     );
 }
 

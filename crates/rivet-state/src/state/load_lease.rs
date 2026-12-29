@@ -45,7 +45,7 @@ impl Drop for LoadLease<'_> {
             keeper.shared.rows().remove(&id);
             crate::error::best_effort(
                 "giving a lease back",
-                self.store.execute(
+                self.store.db.execute(
                     "DELETE FROM state_lease WHERE lease_key = ?1 AND holder = ?2",
                     &[self.key.as_str().into(), self.holder.as_str().into()],
                 ),
@@ -568,34 +568,39 @@ pub(super) fn note_due(noted: Option<Instant>, every: Duration) -> bool {
 /// The longest pause between two attempts of a waiting take.
 pub(super) const WAIT_POLL: Duration = Duration::from_secs(1);
 
-impl StateStore {
+/// The leases two loads of one table wait on.
+pub struct Leases<'a> {
+    pub(super) store: &'a StateStore,
+}
+
+impl<'a> Leases<'a> {
     /// Take `key`, trying again while another live process holds it for up to `--lock-wait`.
     pub fn take_lease_waiting(
         &self,
         key: &str,
         what: &dyn Fn() -> String,
-    ) -> Result<Option<LoadLease<'_>>> {
+    ) -> Result<Option<LoadLease<'a>>> {
         self.take_lease_waiting_saying(key, NOTHING_DONE, what)
     }
 
-    /// [`StateStore::take_lease_waiting`] whose timeout says `outcome` of what the command did before it, where the plain take says nothing was done.
+    /// [`Leases::take_lease_waiting`] whose timeout says `outcome` of what the command did before it, where the plain take says nothing was done.
     pub fn take_lease_waiting_saying(
         &self,
         key: &str,
         outcome: &str,
         what: &dyn Fn() -> String,
-    ) -> Result<Option<LoadLease<'_>>> {
+    ) -> Result<Option<LoadLease<'a>>> {
         self.take_lease_waiting_for(key, Duration::from_secs(lock_wait_s()), outcome, what)
     }
 
-    /// [`StateStore::take_lease_waiting`] for up to `wait`.
+    /// [`Leases::take_lease_waiting`] for up to `wait`.
     fn take_lease_waiting_for(
         &self,
         key: &str,
         wait: Duration,
         outcome: &str,
         what: &dyn Fn() -> String,
-    ) -> Result<Option<LoadLease<'_>>> {
+    ) -> Result<Option<LoadLease<'a>>> {
         let started = Instant::now();
         let mut noted: Option<Instant> = None;
         loop {
@@ -606,7 +611,7 @@ impl StateStore {
                 return Ok(None);
             }
             let waited = started.elapsed();
-            if waited >= wait {
+            let Some(left) = wait.checked_sub(waited).filter(|left| !left.is_zero()) else {
                 crate::rivet_bail!(
                     crate::error::codes::STATE_LOCK_TIMEOUT,
                     "{}, held by {}, was still held after {} s (`--lock-wait {}`); {}. Retry \
@@ -617,7 +622,7 @@ impl StateStore {
                     wait.as_secs(),
                     outcome
                 );
-            }
+            };
             if note_due(noted, WAIT_NOTE_EVERY) {
                 log::warn!(target: "rivet::state::load_lease",
                     "{} is held by {}: waiting up to {} s for it (`--lock-wait`)",
@@ -627,16 +632,16 @@ impl StateStore {
                 );
                 noted = Some(Instant::now());
             }
-            std::thread::sleep(WAIT_POLL.min(wait - waited));
+            std::thread::sleep(WAIT_POLL.min(left));
         }
     }
 
     /// Who holds `key`, as far as the state records: a PostgreSQL holder names its host and pid.
     fn lease_holder(&self, key: &str) -> Result<String> {
-        if let StateRef::Sqlite(_) = &self.state_ref {
+        if let StateRef::Sqlite(_) = &self.store.db.state_ref {
             return Ok(lease_holder_on_sqlite());
         }
-        let holder = self.query_opt(
+        let holder = self.store.db.query_opt(
             "SELECT holder FROM state_lease WHERE lease_key = ?1",
             &[key.into()],
             |r| r.text(0),
@@ -645,8 +650,8 @@ impl StateStore {
     }
 
     /// Try to take the load lease for `key` (the target table); `None` when another process holds it.
-    pub fn try_load_lease(&self, key: &str) -> Result<Option<LoadLease<'_>>> {
-        match &self.state_ref {
+    pub fn try_load_lease(&self, key: &str) -> Result<Option<LoadLease<'a>>> {
+        match &self.store.db.state_ref {
             StateRef::Postgres(url) => {
                 let ttl = lease_ttl_s();
                 let here = Place::here();
@@ -661,7 +666,7 @@ impl StateStore {
                     std::process::id(),
                     chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default(),
                 );
-                let mut got = self.query_opt(
+                let mut got = self.store.db.query_opt(
                     "INSERT INTO state_lease (lease_key, holder, expires_at) \
                      VALUES (?1, ?2, now() + CAST(CAST(?3 AS TEXT) AS INTERVAL)) \
                      ON CONFLICT (lease_key) DO UPDATE SET holder = EXCLUDED.holder, \
@@ -675,13 +680,13 @@ impl StateStore {
                     |r| r.i64(0),
                 )?;
                 if got.is_none() {
-                    let current = self.query_opt(
+                    let current = self.store.db.query_opt(
                         "SELECT holder FROM state_lease WHERE lease_key = ?1",
                         &[key.into()],
                         |r| r.text(0),
                     )?;
                     if let Some(dead) = current.filter(|h| holder_is_dead_here(h, &here)) {
-                        got = self.query_opt(
+                        got = self.store.db.query_opt(
                             "UPDATE state_lease SET holder = ?1, \
                              expires_at = now() + CAST(CAST(?2 AS TEXT) AS INTERVAL) \
                              WHERE lease_key = ?3 AND holder = ?4 RETURNING CAST(1 AS BIGINT)",
@@ -703,7 +708,7 @@ impl StateStore {
                     (k, id)
                 });
                 Ok(Some(LoadLease {
-                    store: self,
+                    store: self.store,
                     key: key.to_string(),
                     holder,
                     _file: None,
@@ -734,7 +739,7 @@ impl StateStore {
                     None => None,
                 };
                 Ok(Some(LoadLease {
-                    store: self,
+                    store: self.store,
                     key: key.to_string(),
                     holder: String::new(),
                     _file: Some(file),
@@ -867,8 +872,16 @@ mod tests {
     fn a_lease_not_renewed_within_its_ttl_is_not_held() {
         let s = shared(30);
         let now = Instant::now();
-        let fresh = s.keep("p.d.a", "h:1:1", now - Duration::from_secs(29));
-        let stale = s.keep("p.d.b", "h:1:2", now - Duration::from_secs(30));
+        let fresh = s.keep(
+            "p.d.a",
+            "h:1:1",
+            now.checked_sub(Duration::from_secs(29)).unwrap(),
+        );
+        let stale = s.keep(
+            "p.d.b",
+            "h:1:2",
+            now.checked_sub(Duration::from_secs(30)).unwrap(),
+        );
         assert!(s.holds(fresh));
         assert!(!s.holds(stale));
     }
@@ -883,7 +896,7 @@ mod tests {
             lost,
         };
         let ttl = Duration::from_secs(30);
-        assert!(kept(false).fresh(ttl - Duration::from_nanos(1), 30));
+        assert!(kept(false).fresh(ttl.checked_sub(Duration::from_nanos(1)).unwrap(), 30));
         assert!(!kept(false).fresh(ttl, 30), "exactly one TTL old");
         assert!(!kept(true).fresh(Duration::ZERO, 30), "a lost row");
     }
@@ -937,7 +950,7 @@ mod tests {
     #[test]
     fn one_renewal_settles_every_kept_row() {
         let s = shared(30);
-        let granted = Instant::now() - Duration::from_secs(20);
+        let granted = Instant::now().checked_sub(Duration::from_secs(20)).unwrap();
         let a = s.keep("p.d.a", "h:1:1", granted);
         let b = s.keep("p.d.b", "h:1:2", granted);
         let c = s.keep("p.d.c", "h:1:3", granted);
@@ -1010,16 +1023,26 @@ mod tests {
         let a = StateStore::open_in_memory().unwrap();
         let b = StateStore::open_in_memory().unwrap();
         let key = format!("p.d.orders_{}", std::process::id());
-        let held = a.try_load_lease(&key).unwrap().expect("first holder");
+        let held = a
+            .leases()
+            .try_load_lease(&key)
+            .unwrap()
+            .expect("first holder");
         assert!(held.is_held(), "an flock is held until it is dropped");
-        assert!(b.try_load_lease(&key).unwrap().is_none(), "busy while held");
         assert!(
-            b.try_load_lease(&format!("{key}_other")).unwrap().is_some(),
+            b.leases().try_load_lease(&key).unwrap().is_none(),
+            "busy while held"
+        );
+        assert!(
+            b.leases()
+                .try_load_lease(&format!("{key}_other"))
+                .unwrap()
+                .is_some(),
             "another table is independent"
         );
         drop(held);
         assert!(
-            b.try_load_lease(&key).unwrap().is_some(),
+            b.leases().try_load_lease(&key).unwrap().is_some(),
             "free once released"
         );
     }
@@ -1029,7 +1052,11 @@ mod tests {
     fn a_released_lease_is_free_while_a_child_still_holds_a_copy_of_its_descriptor() {
         let a = StateStore::open_in_memory().unwrap();
         let key = format!("p.d.copied_{}", std::process::id());
-        let held = a.try_load_lease(&key).unwrap().expect("first holder");
+        let held = a
+            .leases()
+            .try_load_lease(&key)
+            .unwrap()
+            .expect("first holder");
         let copy = held
             ._file
             .as_ref()
@@ -1042,7 +1069,7 @@ mod tests {
             .spawn()
             .unwrap();
         drop(held);
-        let again = a.try_load_lease(&key).unwrap().is_some();
+        let again = a.leases().try_load_lease(&key).unwrap().is_some();
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(again, "the lease must be free once its holder drops it");
@@ -1115,12 +1142,19 @@ mod lease_file_tests {
         let dir = tempfile::tempdir().unwrap();
         let store = StateStore::open(dir.path().join("rivet.yaml").to_str().unwrap()).unwrap();
         for (a, b) in pairs {
-            let held = store.try_load_lease(a).unwrap().expect("the first key");
+            let held = store
+                .leases()
+                .try_load_lease(a)
+                .unwrap()
+                .expect("the first key");
             assert!(
-                store.try_load_lease(b).unwrap().is_some(),
+                store.leases().try_load_lease(b).unwrap().is_some(),
                 "a key that reads alike is another lease: {a} / {b}"
             );
-            assert!(store.try_load_lease(a).unwrap().is_none(), "{a} is held");
+            assert!(
+                store.leases().try_load_lease(a).unwrap().is_none(),
+                "{a} is held"
+            );
             drop(held);
         }
     }
@@ -1130,7 +1164,7 @@ mod lease_file_tests {
     fn a_holder_of_the_old_lease_name_and_this_release_exclude_each_other() {
         let dir = tempfile::tempdir().unwrap();
         let store = StateStore::open(dir.path().join("rivet.yaml").to_str().unwrap()).unwrap();
-        let StateRef::Sqlite(db) = store.state_ref.clone() else {
+        let StateRef::Sqlite(db) = store.db.state_ref.clone() else {
             panic!("a SQLite state");
         };
         let old = legacy_lease_path(&db, "orders x").unwrap();
@@ -1138,16 +1172,17 @@ mod lease_file_tests {
             .unwrap()
             .expect("the old holder");
         assert!(
-            store.try_load_lease("orders x").unwrap().is_none(),
+            store.leases().try_load_lease("orders x").unwrap().is_none(),
             "a 0.32.1 holder excludes"
         );
         assert!(
-            store.try_load_lease("orders x").unwrap().is_none(),
+            store.leases().try_load_lease("orders x").unwrap().is_none(),
             "and keeps excluding"
         );
         held_by_0_32_1.unlock().unwrap();
         drop(held_by_0_32_1);
         let mine = store
+            .leases()
             .try_load_lease("orders x")
             .unwrap()
             .expect("free again");
@@ -1155,7 +1190,7 @@ mod lease_file_tests {
             flocked(&old, libc::LOCK_EX).unwrap().is_none(),
             "this release holding the key excludes a 0.32.1 run of it"
         );
-        let alike = store.try_load_lease("orders-x").unwrap();
+        let alike = store.leases().try_load_lease("orders-x").unwrap();
         assert!(
             alike.is_some(),
             "a key that reads alike is still another lease"
@@ -1177,11 +1212,16 @@ mod lock_wait_tests {
     fn a_timeout_says_what_the_command_did_before_it() {
         let dir = tempfile::tempdir().unwrap();
         let store = StateStore::open(dir.path().join("rivet.yaml").to_str().unwrap()).unwrap();
-        let _held = store.try_load_lease("t").unwrap().expect("the first take");
+        let _held = store
+            .leases()
+            .try_load_lease("t")
+            .unwrap()
+            .expect("the first take");
         let said = |outcome: &str| {
             format!(
                 "{:#}",
                 store
+                    .leases()
                     .take_lease_waiting_for("t", Duration::from_millis(10), outcome, &|| "lease t"
                         .into())
                     .map(|_| ())
@@ -1202,9 +1242,14 @@ mod lock_wait_tests {
     fn a_waiting_take_times_out_by_code_when_the_wait_runs_out() {
         let dir = tempfile::tempdir().unwrap();
         let store = StateStore::open(dir.path().join("rivet.yaml").to_str().unwrap()).unwrap();
-        let held = store.try_load_lease("t").unwrap().expect("the first take");
+        let held = store
+            .leases()
+            .try_load_lease("t")
+            .unwrap()
+            .expect("the first take");
         let started = Instant::now();
         let err = store
+            .leases()
             .take_lease_waiting_for("t", Duration::from_millis(1200), NOTHING_DONE, &|| {
                 "lease t".into()
             })
@@ -1224,6 +1269,7 @@ mod lock_wait_tests {
         drop(held);
         assert!(
             store
+                .leases()
                 .take_lease_waiting_for("t", Duration::from_secs(5), NOTHING_DONE, &|| "lease t"
                     .into())
                 .unwrap()
@@ -1236,7 +1282,7 @@ mod lock_wait_tests {
         let every = Duration::from_secs(60);
         assert!(note_due(None, every));
         assert!(!note_due(Some(Instant::now()), every));
-        let long_ago = Instant::now() - Duration::from_secs(61);
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(61)).unwrap();
         assert!(note_due(Some(long_ago), every));
     }
 }

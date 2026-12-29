@@ -56,13 +56,6 @@ clap = { version = "4", features = ["derive", "env"] }
 clap-markdown = "0.1"
 env_logger = "0.11"
 log = "0.4"
-# `native-tls` feature wires the same OpenSSL-backed TLS stack the rest of
-# the workspace already vendors (see `native-tls = { ... features = ["vendored"] }`
-# above) so MySQL configs with `tls.mode: require | verify-ca | verify-full`
-# work the same way they do on Postgres. Without this feature, the mysql
-# crate panics at connect time with "Client had asked for TLS connection
-# but TLS support is disabled" — operator-facing panic, no recoverable error.
-mysql = { version = "28.0.4", default-features = false, features = ["minimal", "native-tls", "binlog"] }
 # `arrow_canonical_extension_types` enables parquet-rs to emit native Parquet
 # `LogicalType::Uuid` / `LogicalType::Json` whenever an Arrow field carries the
 # corresponding `arrow.uuid` / `arrow.json` extension type metadata. Without
@@ -87,10 +80,52 @@ members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delive
 default-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-env", "crates/rivet-error", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-pipeline", "crates/rivet-plan", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-mysql", "crates/rivet-source-oracle", "crates/rivet-source-pg", "crates/rivet-source-mongo", "crates/rivet-state", "tests/scenarios"]
 
 [workspace.lints.rust]
+elided_lifetimes_in_paths = "deny"
+non_ascii_idents = "deny"
+redundant_lifetimes = "deny"
+single_use_lifetimes = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
+trivial_numeric_casts = "deny"
 unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unused_import_braces = "deny"
+unused_lifetimes = "deny"
 
 [workspace.lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+assert_is_empty = "allow"
+case_sensitive_file_extension_comparisons = "allow"
+cast_lossless = "deny"
+cast_precision_loss = "allow"
+default_trait_access = "allow"
+doc_markdown = "allow"
+format_collect = "allow"
+format_push_string = "allow"
+implicit_hasher = "allow"
+items_after_statements = "allow"
+many_single_char_names = "allow"
+map_unwrap_or = "allow"
+match_bool = "allow"
+match_same_arms = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+needless_pass_by_value = "allow"
+needless_raw_string_hashes = "allow"
+option_option = "allow"
+redundant_closure_for_method_calls = "allow"
+ref_option = "allow"
+return_self_not_must_use = "allow"
+semicolon_if_nothing_returned = "allow"
+similar_names = "allow"
+single_match_else = "allow"
+struct_excessive_bools = "allow"
+struct_field_names = "allow"
+too_many_lines = "allow"
+uninlined_format_args = "allow"
+unnecessary_wraps = "allow"
+unreadable_literal = "allow"
+used_underscore_binding = "allow"
 unwrap_used = "deny"
 expect_used = "deny"
 as_conversions = "deny"
@@ -101,6 +136,15 @@ unimplemented = "deny"
 undocumented_unsafe_blocks = "deny"
 map_err_ignore = "deny"
 iter_over_hash_type = "deny"
+empty_drop = "deny"
+error_impl_error = "deny"
+infinite_loop = "deny"
+mem_forget = "deny"
+mutex_atomic = "deny"
+rc_buffer = "deny"
+rc_mutex = "deny"
+suspicious_xor_used_as_pow = "deny"
+verbose_file_reads = "deny"
 
 [workspace.package]
 version = "0.34.0"
@@ -144,12 +188,28 @@ rivet-cli-pipeline = ["rivet-cli-env", "rivet-cli-error", "rivet-cli-core", "riv
 rivet-cli = ["*"]
 rivet-scenarios = ["rivet-cli"]
 
+# The crates that speak to one database, and who may depend on each, in its tests too: the engine's own crate, `rivet-cli` (its tests
+# seed the databases), and for PostgreSQL the state database in `rivet-config` and `rivet-state` (ADR-0044). The same command writes the rows.
+[workspace.metadata.drivers]
+postgres = ["rivet-cli", "rivet-cli-config", "rivet-cli-state", "rivet-cli-source-pg"]
+postgres-native-tls = ["rivet-cli-config"]
+postgres-types = ["rivet-cli-source-pg", "tokio-postgres"]
+postgres-protocol = ["postgres-types", "tokio-postgres"]
+tokio-postgres = ["postgres", "postgres-native-tls"]
+mysql = ["rivet-cli", "rivet-cli-source-mysql"]
+mysql_common = ["rivet-cli-source-mysql", "mysql"]
+tiberius = ["rivet-cli", "rivet-cli-source-mssql"]
+mongodb = ["rivet-cli", "rivet-cli-source-mongo"]
+bson = ["mongodb"]
+oracledb = ["rivet-cli", "rivet-cli-source-oracle"]
+
 [dev-dependencies]
 arrow-schema = { version = "=59.0.0", features = ["canonical_extension_types"] }
 uuid = "1"
 rusqlite = { version = "0.41", features = ["bundled"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls"] }
 oracledb = "=26.0.0-beta.7"
+mysql = { version = "28.0.4", default-features = false, features = ["minimal", "native-tls", "binlog"] }
 simdutf8 = "0.1"
 atoi = "3"
 rivet-config = { workspace = true, features = ["testkit"] }
@@ -201,7 +261,7 @@ mysql_common = { git = "https://github.com/rivet-lab/rust_mysql_common", rev = "
 mysql = { git = "https://github.com/rivet-lab/rust-mysql-simple", rev = "fa791fe955a645cf111257aa7eca07ceadea6efe" }
 tiberius = { git = "https://github.com/rivet-lab/tiberius", rev = "3630ffbc9e5b06379f8dda3f5db72b01fdfaebea" }
 opentls = { git = "https://github.com/rivet-lab/opentls", rev = "b7c9d874d51a37f5d0fc8757db3a59dcf374375a" }
-oracledb = { git = "https://github.com/rivet-lab/rust-oracledb", rev = "e8b3d042a5f1ae1af6f77969cf28b0c574989b3e" }
+oracledb = { git = "https://github.com/rivet-lab/rust-oracledb", rev = "bf8c04a5607663b01b97a7c8e5c9d277be71c203" }
 
 [[bench]]
 name = "hot_paths"

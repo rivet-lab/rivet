@@ -85,7 +85,12 @@ impl LoadSpec {
     }
 }
 
-impl StateStore {
+/// What a run recorded for its load.
+pub struct LoadSpecs<'a> {
+    pub(super) store: &'a StateStore,
+}
+
+impl LoadSpecs<'_> {
     /// Upsert the columns and primary key a successful run captured for one unit.
     pub fn record_load_spec(
         &self,
@@ -104,8 +109,8 @@ impl StateStore {
             .or_code(&codes::INTERNAL_STATE_INVARIANT)?;
         let key_origin = primary_key_json.as_ref().map(|_| "run".to_string());
         let now = chrono::Utc::now().to_rfc3339();
-        self.transaction(|| {
-            self.execute(
+        self.store.db.transaction(|| {
+            self.store.db.execute(
                 "INSERT INTO export_load_spec
                      (export_name, unit, columns_json, primary_key_json, key_origin,
                       run_id, origin, captured_at, source)
@@ -136,7 +141,7 @@ impl StateStore {
             )?;
             let spec_match = "export_name = ?1 AND unit = ?2 AND columns_json = ?3
                      AND COALESCE(primary_key_json, '') = COALESCE(?4, '')";
-            self.execute(
+            self.store.db.execute(
                 &format!(
                     "INSERT INTO load_spec_version
                          (export_name, unit, columns_json, primary_key_json, captured_at)
@@ -151,7 +156,7 @@ impl StateStore {
                     now.clone().into(),
                 ],
             )?;
-            self.execute(
+            self.store.db.execute(
                 &format!(
                     "INSERT INTO export_load_spec_run (export_name, unit, run_id, spec_id, captured_at)
                      VALUES (?1, ?2, ?6, (SELECT MAX(spec_id) FROM load_spec_version WHERE {spec_match}), ?5)
@@ -179,7 +184,7 @@ impl StateStore {
         unit: Option<&str>,
         run_id: &str,
     ) -> Result<Option<LoadSpec>> {
-        let row = self.query_opt(
+        let row = self.store.db.query_opt(
             "SELECT v.columns_json, v.primary_key_json, r.captured_at
              FROM export_load_spec_run r JOIN load_spec_version v ON v.spec_id = r.spec_id
              WHERE r.export_name = ?1 AND r.unit = ?2 AND r.run_id = ?3",
@@ -236,7 +241,7 @@ impl StateStore {
         unit: Option<&str>,
         source: &str,
     ) -> Result<Option<Vec<String>>> {
-        let init_key = self.query_opt(
+        let init_key = self.store.db.query_opt(
             "SELECT primary_key_json FROM export_load_spec
              WHERE export_name = ?1 AND unit = ?2 AND key_origin = 'init' AND source IN (?3, '')
              ORDER BY CASE WHEN source = ?3 THEN 0 ELSE 1 END LIMIT 1",
@@ -264,7 +269,7 @@ impl StateStore {
         primary_key: &[String],
     ) -> Result<()> {
         let now = chrono::Utc::now().to_rfc3339();
-        self.execute(
+        self.store.db.execute(
             "INSERT INTO export_load_spec
                  (export_name, unit, columns_json, primary_key_json, key_origin,
                   run_id, origin, captured_at, source)
@@ -304,7 +309,7 @@ impl StateStore {
         ) {
             return Ok(source);
         }
-        let mut sources = self.query(
+        let mut sources = self.store.db.query(
             "SELECT DISTINCT source FROM export_load_spec \
              WHERE export_name = ?1 AND unit = ?2 AND source <> '' ORDER BY source",
             &[export_name.into(), unit.unwrap_or("").into()],
@@ -331,7 +336,7 @@ impl StateStore {
         unit: Option<&str>,
         source: &str,
     ) -> Result<Option<LoadSpec>> {
-        let row = self.query_opt(
+        let row = self.store.db.query_opt(
             "SELECT columns_json, primary_key_json, run_id, origin, captured_at
              FROM export_load_spec WHERE export_name = ?1 AND unit = ?2 AND source IN (?3, '')
              ORDER BY CASE WHEN source = ?3 THEN 0 ELSE 1 END LIMIT 1",
@@ -398,13 +403,17 @@ mod tests {
     fn the_spec_source_is_the_configured_one_else_the_only_one_recorded() {
         let s = StateStore::open_in_memory().unwrap();
         let cols = [col("id", RivetType::Int64)];
-        let pick =
-            |configured: Option<&str>| s.spec_source(configured.map(str::to_string), "t", None);
+        let pick = |configured: Option<&str>| {
+            s.load_specs()
+                .spec_source(configured.map(str::to_string), "t", None)
+        };
         assert_eq!(pick(None).unwrap(), "", "nothing recorded: the legacy row");
-        s.record_load_spec("t", None, "", &cols, None, "r0")
+        s.load_specs()
+            .record_load_spec("t", None, "", &cols, None, "r0")
             .unwrap();
         assert_eq!(pick(None).unwrap(), "", "only the legacy row");
-        s.record_load_spec("t", None, "pg://a", &cols, None, "r1")
+        s.load_specs()
+            .record_load_spec("t", None, "pg://a", &cols, None, "r1")
             .unwrap();
         assert_eq!(pick(None).unwrap(), "pg://a");
         assert_eq!(
@@ -412,7 +421,8 @@ mod tests {
             "pg://z",
             "a resolved source is used as is"
         );
-        s.record_load_spec("t", None, "pg://b", &cols, None, "r2")
+        s.load_specs()
+            .record_load_spec("t", None, "pg://b", &cols, None, "r2")
             .unwrap();
         let err = pick(None).unwrap_err();
         assert_eq!(
@@ -433,16 +443,22 @@ mod tests {
             "CREATE TRIGGER fail_run_row BEFORE INSERT ON export_load_spec_run \
              BEGIN SELECT RAISE(ABORT, 'injected'); END;",
         );
-        s.record_load_spec(
-            "orders",
-            None,
-            "",
-            &[col("id", RivetType::Int64)],
-            None,
-            "run_1",
-        )
-        .unwrap_err();
-        assert!(s.load_spec("orders", None, "").unwrap().is_none());
+        s.load_specs()
+            .record_load_spec(
+                "orders",
+                None,
+                "",
+                &[col("id", RivetType::Int64)],
+                None,
+                "run_1",
+            )
+            .unwrap_err();
+        assert!(
+            s.load_specs()
+                .load_spec("orders", None, "")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -475,10 +491,15 @@ mod tests {
             ),
         ];
         let pk = vec!["tenant".to_string(), "id".to_string()];
-        s.record_load_spec("orders", None, "", &columns, Some(&pk), "run_1")
+        s.load_specs()
+            .record_load_spec("orders", None, "", &columns, Some(&pk), "run_1")
             .unwrap();
 
-        let spec = s.load_spec("orders", None, "").unwrap().unwrap();
+        let spec = s
+            .load_specs()
+            .load_spec("orders", None, "")
+            .unwrap()
+            .unwrap();
         assert_eq!(spec.columns, columns);
         assert_eq!(spec.primary_key, Some(pk));
         assert_eq!(spec.run_id.as_deref(), Some("run_1"));
@@ -492,24 +513,35 @@ mod tests {
         let cols = vec![col("id", RivetType::Int64)];
         let key = ["id".to_string()];
         let versions = || {
-            s.query_opt("SELECT COUNT(*) FROM load_spec_version", &[], |r| r.i64(0))
+            s.db.query_opt("SELECT COUNT(*) FROM load_spec_version", &[], |r| r.i64(0))
                 .unwrap()
                 .unwrap()
         };
         for run in ["r1", "r2", "r3"] {
-            s.record_load_spec("t", None, "", &cols, Some(&key), run)
+            s.load_specs()
+                .record_load_spec("t", None, "", &cols, Some(&key), run)
                 .unwrap();
         }
         assert_eq!(versions(), 1, "an unchanged spec is stored once");
-        s.record_load_spec("t", None, "", &cols, None, "r4")
+        s.load_specs()
+            .record_load_spec("t", None, "", &cols, None, "r4")
             .unwrap();
         assert_eq!(versions(), 2, "a keyless spec is a new version");
-        s.record_load_spec("t", None, "", &cols, Some(&key), "r5")
+        s.load_specs()
+            .record_load_spec("t", None, "", &cols, Some(&key), "r5")
             .unwrap();
         assert_eq!(versions(), 2, "a returning spec reuses its version");
-        let r4 = s.load_spec_of_run("t", None, "r4").unwrap().unwrap();
+        let r4 = s
+            .load_specs()
+            .load_spec_of_run("t", None, "r4")
+            .unwrap()
+            .unwrap();
         assert_eq!((r4.columns, r4.primary_key), (cols.clone(), None));
-        let r1 = s.load_spec_of_run("t", None, "r1").unwrap().unwrap();
+        let r1 = s
+            .load_specs()
+            .load_spec_of_run("t", None, "r1")
+            .unwrap()
+            .unwrap();
         assert_eq!(r1.primary_key, Some(key.to_vec()));
     }
 
@@ -518,56 +550,68 @@ mod tests {
         let s = StateStore::open_in_memory().unwrap();
         let mine = vec![col("id", RivetType::Int64), col("v", RivetType::Int64)];
         let theirs = vec![col("_id", RivetType::Int32)];
-        s.record_load_spec(
-            "users",
-            None,
-            "",
-            &mine,
-            Some(&["id".to_string()]),
-            "run_mine",
-        )
-        .unwrap();
-        s.record_load_spec(
-            "users",
-            None,
-            "",
-            &theirs,
-            Some(&["_id".to_string()]),
-            "run_theirs",
-        )
-        .unwrap();
+        s.load_specs()
+            .record_load_spec(
+                "users",
+                None,
+                "",
+                &mine,
+                Some(&["id".to_string()]),
+                "run_mine",
+            )
+            .unwrap();
+        s.load_specs()
+            .record_load_spec(
+                "users",
+                None,
+                "",
+                &theirs,
+                Some(&["_id".to_string()]),
+                "run_theirs",
+            )
+            .unwrap();
 
-        let by_name = s.load_spec("users", None, "").unwrap().unwrap();
+        let by_name = s
+            .load_specs()
+            .load_spec("users", None, "")
+            .unwrap()
+            .unwrap();
         assert_eq!(by_name.run_id.as_deref(), Some("run_theirs"), "last writer");
 
         let own = s
+            .load_specs()
             .load_spec_of_run("users", None, "run_mine")
             .unwrap()
             .unwrap();
         assert_eq!(own.columns, mine);
         assert_eq!(own.primary_key, Some(vec!["id".to_string()]));
         let other = s
+            .load_specs()
             .load_spec_of_run("users", None, "run_theirs")
             .unwrap()
             .unwrap();
         assert_eq!(other.columns, theirs);
         assert!(
-            s.load_spec_of_run("users", None, "run_never")
+            s.load_specs()
+                .load_spec_of_run("users", None, "run_never")
                 .unwrap()
                 .is_none(),
             "a run that recorded nothing pins nothing"
         );
-        s.record_load_spec("users", None, "", &mine, None, "run_mine")
+        s.load_specs()
+            .record_load_spec("users", None, "", &mine, None, "run_mine")
             .unwrap();
         assert_eq!(
-            s.load_spec_of_run("users", None, "run_mine")
+            s.load_specs()
+                .load_spec_of_run("users", None, "run_mine")
                 .unwrap()
                 .unwrap()
                 .primary_key,
             None
         );
         assert_eq!(
-            s.load_spec_of_run("users", None, "run_theirs")
+            s.load_specs()
+                .load_spec_of_run("users", None, "run_theirs")
                 .unwrap()
                 .unwrap()
                 .primary_key,
@@ -580,12 +624,15 @@ mod tests {
     fn the_run_spec_borrows_an_init_recorded_key_but_never_another_runs() {
         let s = StateStore::open_in_memory().unwrap();
         let cols = vec![col("id", RivetType::Int64), col("v", RivetType::Int64)];
-        s.record_primary_key("q", None, "", &["id".to_string()])
+        s.load_specs()
+            .record_primary_key("q", None, "", &["id".to_string()])
             .unwrap();
-        s.record_load_spec("q", None, "", &cols, None, "run_1")
+        s.load_specs()
+            .record_load_spec("q", None, "", &cols, None, "run_1")
             .unwrap();
         assert_eq!(
-            s.load_spec_of_run("q", None, "run_1")
+            s.load_specs()
+                .load_spec_of_run("q", None, "run_1")
                 .unwrap()
                 .unwrap()
                 .primary_key,
@@ -593,6 +640,7 @@ mod tests {
             "the run itself recorded none"
         );
         let pinned = s
+            .load_specs()
             .load_spec_of_run_with_init_key("q", None, "", "run_1")
             .unwrap()
             .unwrap();
@@ -603,31 +651,37 @@ mod tests {
         );
         assert_eq!(pinned.columns, cols, "the run's columns stay the run's");
 
-        s.record_load_spec(
-            "t",
-            None,
-            "",
-            &cols,
-            Some(&["_id".to_string()]),
-            "other_run",
-        )
-        .unwrap();
-        s.record_load_spec("t", None, "", &cols, None, "mine")
+        s.load_specs()
+            .record_load_spec(
+                "t",
+                None,
+                "",
+                &cols,
+                Some(&["_id".to_string()]),
+                "other_run",
+            )
+            .unwrap();
+        s.load_specs()
+            .record_load_spec("t", None, "", &cols, None, "mine")
             .unwrap();
         assert_eq!(
-            s.load_spec_of_run_with_init_key("t", None, "", "mine")
+            s.load_specs()
+                .load_spec_of_run_with_init_key("t", None, "", "mine")
                 .unwrap()
                 .unwrap()
                 .primary_key,
             None,
             "a run-recorded by-name key is the last-writer race, never borrowed"
         );
-        s.record_load_spec("u", None, "", &cols, None, "mine")
+        s.load_specs()
+            .record_load_spec("u", None, "", &cols, None, "mine")
             .unwrap();
-        s.record_load_spec("u", None, "", &cols, Some(&["_id".to_string()]), "theirs")
+        s.load_specs()
+            .record_load_spec("u", None, "", &cols, Some(&["_id".to_string()]), "theirs")
             .unwrap();
         assert_eq!(
-            s.load_spec_of_run_with_init_key("u", None, "", "mine")
+            s.load_specs()
+                .load_spec_of_run_with_init_key("u", None, "", "mine")
                 .unwrap()
                 .unwrap()
                 .primary_key,
@@ -641,26 +695,28 @@ mod tests {
     fn a_capture_without_a_key_clears_the_key_a_run_recorded_before_it() {
         let s = StateStore::open_in_memory().unwrap();
         let pk = vec!["id".to_string()];
-        s.record_load_spec(
-            "q",
-            None,
-            "",
-            &[col("id", RivetType::Int64)],
-            Some(&pk),
-            "run_1",
-        )
-        .unwrap();
-        s.record_load_spec(
-            "q",
-            None,
-            "",
-            &[col("id", RivetType::Int64), col("v", RivetType::String)],
-            None,
-            "run_2",
-        )
-        .unwrap();
+        s.load_specs()
+            .record_load_spec(
+                "q",
+                None,
+                "",
+                &[col("id", RivetType::Int64)],
+                Some(&pk),
+                "run_1",
+            )
+            .unwrap();
+        s.load_specs()
+            .record_load_spec(
+                "q",
+                None,
+                "",
+                &[col("id", RivetType::Int64), col("v", RivetType::String)],
+                None,
+                "run_2",
+            )
+            .unwrap();
 
-        let spec = s.load_spec("q", None, "").unwrap().unwrap();
+        let spec = s.load_specs().load_spec("q", None, "").unwrap().unwrap();
         assert_eq!(
             spec.primary_key, None,
             "the key belonged to a relation no longer read"
@@ -673,48 +729,73 @@ mod tests {
     fn a_key_init_recorded_survives_the_run_that_records_the_columns() {
         let s = StateStore::open_in_memory().unwrap();
         let pk = vec!["b".to_string(), "a".to_string()];
-        s.record_primary_key("q", None, "", &pk).unwrap();
-        let init_only = s.load_spec("q", None, "").unwrap().unwrap();
+        s.load_specs()
+            .record_primary_key("q", None, "", &pk)
+            .unwrap();
+        let init_only = s.load_specs().load_spec("q", None, "").unwrap().unwrap();
         assert!(init_only.columns.is_empty());
         assert_eq!(init_only.origin, "init");
 
-        s.record_load_spec("q", None, "", &[col("a", RivetType::Int32)], None, "run_1")
+        s.load_specs()
+            .record_load_spec("q", None, "", &[col("a", RivetType::Int32)], None, "run_1")
             .unwrap();
-        let spec = s.load_spec("q", None, "").unwrap().unwrap();
+        let spec = s.load_specs().load_spec("q", None, "").unwrap().unwrap();
         assert_eq!(spec.primary_key, Some(pk.clone()));
         assert_eq!(spec.columns.len(), 1);
-        s.record_load_spec("q", None, "", &[col("a", RivetType::Int32)], None, "run_2")
+        s.load_specs()
+            .record_load_spec("q", None, "", &[col("a", RivetType::Int32)], None, "run_2")
             .unwrap();
         assert_eq!(
-            s.load_spec("q", None, "").unwrap().unwrap().primary_key,
+            s.load_specs()
+                .load_spec("q", None, "")
+                .unwrap()
+                .unwrap()
+                .primary_key,
             Some(pk.clone()),
             "init's key outlives every keyless capture"
         );
 
-        s.record_primary_key("q", None, "", &pk).unwrap();
+        s.load_specs()
+            .record_primary_key("q", None, "", &pk)
+            .unwrap();
         assert_eq!(
-            s.load_spec("q", None, "").unwrap().unwrap().columns.len(),
+            s.load_specs()
+                .load_spec("q", None, "")
+                .unwrap()
+                .unwrap()
+                .columns
+                .len(),
             1
         );
 
         let seen = vec!["a".to_string()];
-        s.record_load_spec(
-            "q",
-            None,
-            "",
-            &[col("a", RivetType::Int32)],
-            Some(&seen),
-            "run_3",
-        )
-        .unwrap();
-        assert_eq!(
-            s.load_spec("q", None, "").unwrap().unwrap().primary_key,
-            Some(seen)
-        );
-        s.record_load_spec("q", None, "", &[col("a", RivetType::Int32)], None, "run_4")
+        s.load_specs()
+            .record_load_spec(
+                "q",
+                None,
+                "",
+                &[col("a", RivetType::Int32)],
+                Some(&seen),
+                "run_3",
+            )
             .unwrap();
         assert_eq!(
-            s.load_spec("q", None, "").unwrap().unwrap().primary_key,
+            s.load_specs()
+                .load_spec("q", None, "")
+                .unwrap()
+                .unwrap()
+                .primary_key,
+            Some(seen)
+        );
+        s.load_specs()
+            .record_load_spec("q", None, "", &[col("a", RivetType::Int32)], None, "run_4")
+            .unwrap();
+        assert_eq!(
+            s.load_specs()
+                .load_spec("q", None, "")
+                .unwrap()
+                .unwrap()
+                .primary_key,
             None
         );
     }
@@ -722,35 +803,52 @@ mod tests {
     #[test]
     fn units_of_one_export_are_recorded_apart() {
         let s = StateStore::open_in_memory().unwrap();
-        s.record_load_spec(
-            "cdc",
-            Some("a"),
-            "",
-            &[col("x", RivetType::Int32)],
-            None,
-            "r",
-        )
-        .unwrap();
-        s.record_load_spec(
-            "cdc",
-            Some("b"),
-            "",
-            &[col("y", RivetType::Bool)],
-            None,
-            "r",
-        )
-        .unwrap();
+        s.load_specs()
+            .record_load_spec(
+                "cdc",
+                Some("a"),
+                "",
+                &[col("x", RivetType::Int32)],
+                None,
+                "r",
+            )
+            .unwrap();
+        s.load_specs()
+            .record_load_spec(
+                "cdc",
+                Some("b"),
+                "",
+                &[col("y", RivetType::Bool)],
+                None,
+                "r",
+            )
+            .unwrap();
 
         assert_eq!(
-            s.load_spec("cdc", Some("a"), "").unwrap().unwrap().columns[0].name,
+            s.load_specs()
+                .load_spec("cdc", Some("a"), "")
+                .unwrap()
+                .unwrap()
+                .columns[0]
+                .name,
             "x"
         );
         assert_eq!(
-            s.load_spec("cdc", Some("b"), "").unwrap().unwrap().columns[0].name,
+            s.load_specs()
+                .load_spec("cdc", Some("b"), "")
+                .unwrap()
+                .unwrap()
+                .columns[0]
+                .name,
             "y"
         );
-        assert!(s.load_spec("cdc", None, "").unwrap().is_none());
-        assert!(s.load_spec("other", Some("a"), "").unwrap().is_none());
+        assert!(s.load_specs().load_spec("cdc", None, "").unwrap().is_none());
+        assert!(
+            s.load_specs()
+                .load_spec("other", Some("a"), "")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -789,36 +887,41 @@ mod tests {
     fn two_sources_of_one_export_name_keep_a_spec_each() {
         let s = StateStore::open_in_memory().unwrap();
         let cols = vec![col("id", RivetType::Int64)];
-        s.record_load_spec(
-            "orders",
-            None,
-            "mysql://h:3306/a",
-            &cols,
-            Some(&["code".to_string()]),
-            "r_a",
-        )
-        .unwrap();
-        s.record_load_spec(
-            "orders",
-            None,
-            "postgres://h:5432/b",
-            &cols,
-            Some(&["no".to_string()]),
-            "r_b",
-        )
-        .unwrap();
+        s.load_specs()
+            .record_load_spec(
+                "orders",
+                None,
+                "mysql://h:3306/a",
+                &cols,
+                Some(&["code".to_string()]),
+                "r_a",
+            )
+            .unwrap();
+        s.load_specs()
+            .record_load_spec(
+                "orders",
+                None,
+                "postgres://h:5432/b",
+                &cols,
+                Some(&["no".to_string()]),
+                "r_b",
+            )
+            .unwrap();
         let key = |src: &str| {
-            s.load_spec("orders", None, src)
+            s.load_specs()
+                .load_spec("orders", None, src)
                 .unwrap()
                 .and_then(|l| l.primary_key)
         };
         assert_eq!(key("mysql://h:3306/a"), Some(vec!["code".to_string()]));
         assert_eq!(key("postgres://h:5432/b"), Some(vec!["no".to_string()]));
         assert_eq!(key("mssql://h:1433/c"), None);
-        s.record_primary_key("orders", None, "", &["legacy_id".to_string()])
+        s.load_specs()
+            .record_primary_key("orders", None, "", &["legacy_id".to_string()])
             .unwrap();
         assert_eq!(key("mssql://h:1433/c"), Some(vec!["legacy_id".to_string()]));
-        s.record_primary_key("orders", None, "mssql://h:1433/c", &["c_id".to_string()])
+        s.load_specs()
+            .record_primary_key("orders", None, "mssql://h:1433/c", &["c_id".to_string()])
             .unwrap();
         assert_eq!(key("mssql://h:1433/c"), Some(vec!["c_id".to_string()]));
         assert_eq!(key("mysql://h:3306/a"), Some(vec!["code".to_string()]));
@@ -828,21 +931,26 @@ mod tests {
     #[test]
     fn two_inits_of_one_export_name_keep_a_key_each() {
         let s = StateStore::open_in_memory().unwrap();
-        s.record_primary_key("q", None, "mysql://h:3306/a", &["a_id".to_string()])
+        s.load_specs()
+            .record_primary_key("q", None, "mysql://h:3306/a", &["a_id".to_string()])
             .unwrap();
-        s.record_primary_key("q", None, "mssql://h:1433/b", &["b_id".to_string()])
+        s.load_specs()
+            .record_primary_key("q", None, "mssql://h:1433/b", &["b_id".to_string()])
             .unwrap();
         let cols = vec![col("x", RivetType::Int64)];
         for (src, run) in [("mysql://h:3306/a", "ra"), ("mssql://h:1433/b", "rb")] {
-            s.record_load_spec("q", None, src, &cols, None, run)
+            s.load_specs()
+                .record_load_spec("q", None, src, &cols, None, run)
                 .unwrap();
         }
         let key = |src: &str, run: &str| {
             let by_name = s
+                .load_specs()
                 .load_spec("q", None, src)
                 .unwrap()
                 .and_then(|l| l.primary_key);
             let of_run = s
+                .load_specs()
                 .load_spec_of_run_with_init_key("q", None, src, run)
                 .unwrap()
                 .and_then(|l| l.primary_key);

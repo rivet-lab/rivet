@@ -143,7 +143,10 @@ fn stored_values(
         .into_iter()
         .filter_map(|(column, value)| match value {
             None => Some((column, StoredValue::Null)),
-            Some(hex) => Some((column, StoredValue::Bytes(bytes_of_hex(&hex)?))),
+            Some(hex) => Some((
+                column,
+                StoredValue::Bytes(crate::source::cdc::value::decode_hex(&hex)?),
+            )),
         })
         .collect())
 }
@@ -155,14 +158,6 @@ fn file_name(name: &str) -> Option<String> {
             '0'..='9' | 'A'..='Z' | 'a'..='z' | '_' => Some(c.to_string()),
             c => c.is_ascii().then(|| format!("@{:04x}", u32::from(c))),
         })
-        .collect()
-}
-
-/// The bytes of a hex text.
-fn bytes_of_hex(hex: &str) -> Option<Vec<u8>> {
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(hex.get(i..i.checked_add(2)?)?, 16).ok())
         .collect()
 }
 
@@ -202,7 +197,18 @@ fn as_logged(kind: ColumnType, meta: &[u8], raw: &[u8]) -> Option<RivetValue> {
     use mysql_common::io::ParseBuf;
     let mut buf = ParseBuf(raw);
     let read: BinlogValue<'_> = buf.parse((kind, meta, false, false)).ok()?;
-    crate::mysql::cdc::binlog_value_to_rivet(&read)
+    crate::mysql::cdc::cells::binlog_value_to_rivet(&read)
+}
+
+/// How many of the two TIME storage forms read `data` as a value: its first byte is the column's fractional digits, the rest the cell; for the fuzz target.
+pub fn read_any_time(data: &[u8]) -> usize {
+    let Some((digits, cell)) = data.split_at_checked(1) else {
+        return 0;
+    };
+    [ColumnType::MYSQL_TYPE_TIME, ColumnType::MYSQL_TYPE_TIME2]
+        .into_iter()
+        .filter(|kind| as_logged(*kind, digits, cell).is_some())
+        .count()
 }
 
 impl Declared {
@@ -274,7 +280,9 @@ impl Declared {
             "datetime" => as_logged(MYSQL_TYPE_DATETIME2, &[self.fraction], raw),
             "timestamp" => as_logged(MYSQL_TYPE_TIMESTAMP2, &[self.fraction], raw),
             "time" => as_logged(MYSQL_TYPE_TIME2, &[self.fraction], raw),
-            "date" => Some(RivetValue::from_mysql(&date_of(sign_flipped(raw)?)?)),
+            "date" => Some(crate::mysql::cell_fix::cell_of(&date_of(sign_flipped(
+                raw,
+            )?)?)),
             "year" => {
                 let year = 1900_u64.checked_add(big_endian(raw)?)?;
                 Some(RivetValue::Bytes(year.to_string().into_bytes()))
@@ -305,6 +313,17 @@ fn default_was_dropped(conn: &mut mysql::Conn, table: TableName<'_>, column: &st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_cell_is_read_in_the_storage_forms_it_is_long_enough_for() {
+        assert_eq!(read_any_time(&[0, 0x80, 0, 0]), 2);
+        assert_eq!(
+            read_any_time(&[6, 0x80, 0, 0]),
+            1,
+            "TIME(6) takes six bytes"
+        );
+        assert_eq!(read_any_time(&[]), 0);
+    }
 
     fn column(kind: &str, unsigned: bool, precision: u8, scale: u8, fraction: u8) -> Declared {
         Declared {
@@ -411,7 +430,7 @@ mod tests {
             (column("json", false, 0, 0, 0), "", None),
             (column("tinyint", false, 3, 0, 0), "", None),
         ] {
-            let raw = bytes_of_hex(hex).unwrap_or_default();
+            let raw = crate::source::cdc::value::decode_hex(hex).unwrap_or_default();
             assert_eq!(col.plain_cell(&raw), want, "{} {hex}", col.kind);
         }
     }

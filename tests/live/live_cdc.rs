@@ -705,7 +705,7 @@ fn cdc_csv_rendering_matches_batch_csv() {
     const DATA_COLS: usize = 6;
     for (cl, bl) in cdc_lines.iter().zip(batch_lines.iter()) {
         let cdc_tail: Vec<&str> = cl.rsplitn(DATA_COLS + 1, ',').collect();
-        let cdc_data: Vec<&str> = cdc_tail[..DATA_COLS].iter().rev().cloned().collect();
+        let cdc_data: Vec<&str> = cdc_tail[..DATA_COLS].iter().rev().copied().collect();
         let batch_data: Vec<&str> = bl.split(',').collect();
         assert_eq!(
             cdc_data, batch_data,
@@ -3580,7 +3580,7 @@ fn pg_cdc_column_types_match_batch_export() {
     let _slot = Slot::new(slot.clone());
     let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id int, amount numeric(10,2), \
+        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id int PRIMARY KEY, amount numeric(10,2), \
          meta jsonb, label text, ts timestamp, tstz timestamptz, u uuid)"
     ))
     .unwrap();
@@ -4064,8 +4064,10 @@ fn roast_pg_cdc_refuses_a_partitioned_parent_before_acking_the_slot() {
          now and the guard bought nothing"
     );
 
-    let right = Rig::pg_cdc(&format!("public.{part}"), &slot).source_url(cdc_db.url());
-    run_rivet_ok(&right.config_path());
+    let right = Rig::pg_cdc(&format!("public.{part}"), &slot)
+        .source_url(cdc_db.url())
+        .census_key("id");
+    right.run_ok();
     let captured: usize = right
         .read_declared_parts()
         .iter()
@@ -4335,7 +4337,7 @@ fn pg_cdc_a_relation_named_with_a_dot_is_refused_by_a_remedy_that_can_be_followe
     let rig = Rig::pg_cdc("d_s.t", &slot).source_url(cdc_db.url());
     let batches = rig.run_and_read();
     let mut ids = ids_of(&batches);
-    ids.sort();
+    ids.sort_unstable();
     assert_eq!(
         ids,
         vec![1, 2],
@@ -4376,7 +4378,9 @@ fn a_first_stream_postgres_cannot_start_is_refused_by_every_command() {
         sql(then.to_string());
         let slot = slot();
         let _slot = Slot::new(slot.clone());
-        let rig = Rig::pg_cdc(name, &slot).source_url(db.url());
+        let rig = Rig::pg_cdc(name, &slot)
+            .source_url(db.url())
+            .census_key("id");
         refused_until(name, &rig, || {
             sql(format!("ALTER TABLE {name} REPLICA IDENTITY FULL"))
         });
@@ -4656,7 +4660,7 @@ fn roast_mysql_cdc_refuses_a_truncate_instead_of_silently_diverging() {
     let ck = d.path().join("tr.ckpt");
     let rig = || {
         Rig::mysql_cdc(&tbl)
-            .checkpoint_path(ck.to_path_buf())
+            .checkpoint_path(ck.clone())
             .dest_path(d.path().join("out"))
     };
     rig().run_ok();
@@ -4680,7 +4684,7 @@ fn roast_mysql_cdc_refuses_a_truncate_instead_of_silently_diverging() {
     let other_ck = d.path().join("tr_other.ckpt");
     let other_rig = || {
         Rig::mysql_cdc(&other)
-            .checkpoint_path(other_ck.to_path_buf())
+            .checkpoint_path(other_ck.clone())
             .dest_path(d.path().join("out_other"))
     };
     other_rig().run_ok();
@@ -5298,12 +5302,11 @@ fn pg_cdc_streams_changes_from_a_standby_in_continuous_mode() {
     let _published = publish_for_the_standby(&slot, &tbl);
     let rig = Rig::pg_cdc_standby(&tbl, &slot).continuous();
     let first = rig.run_nudged(&[]);
-    if !first.status.success() {
-        panic!(
-            "a continuous run must stream from a PostgreSQL 16 standby:\n{}",
-            String::from_utf8_lossy(&first.stderr)
-        );
-    }
+    assert!(
+        first.status.success(),
+        "a continuous run must stream from a PostgreSQL 16 standby:\n{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
 
     p.batch_execute(&format!("INSERT INTO {tbl} VALUES (1, 10), (2, 20)"))
         .unwrap();
@@ -6260,7 +6263,7 @@ fn mysql_cdc_refuses_a_partial_json_binlog_instead_of_dropping_the_update() {
     let ck = d.path().join("pj.ckpt");
     let rig = || {
         Rig::mysql_cdc(&tbl)
-            .checkpoint_path(ck.to_path_buf())
+            .checkpoint_path(ck.clone())
             .dest_path(d.path().join("out"))
     };
     rig().run_ok();
@@ -6300,7 +6303,7 @@ fn mysql_cdc_refuses_a_partial_json_binlog_instead_of_dropping_the_update() {
     let other_ck = d.path().join("other.ckpt");
     let other_rig = || {
         Rig::mysql_cdc(&other)
-            .checkpoint_path(other_ck.to_path_buf())
+            .checkpoint_path(other_ck.clone())
             .dest_path(d.path().join("out_other"))
     };
     other_rig().run_ok();
@@ -7253,8 +7256,10 @@ fn pg_cdc_classification_asks_about_the_resolved_relation_not_the_search_path_on
     )
     .unwrap();
 
-    let rig = Rig::pg_cdc(&name, &slot).source_url(cdc_db.url());
-    let out = run_rivet(&["run", "--config", rig.config_path().to_str().unwrap()]);
+    let rig = Rig::pg_cdc(&name, &slot)
+        .source_url(cdc_db.url())
+        .census_key("id");
+    let out = rig.run_args(&[]);
     let said = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -7306,8 +7311,10 @@ fn pg_cdc_matview_is_a_loud_partial_not_a_refusal() {
     ))
     .unwrap();
 
-    let rig = Rig::pg_cdc(&format!("public.{mv}"), &slot).source_url(cdc_db.url());
-    let out = run_rivet(&["run", "--config", rig.config_path().to_str().unwrap()]);
+    let rig = Rig::pg_cdc(&format!("public.{mv}"), &slot)
+        .source_url(cdc_db.url())
+        .census_key("id");
+    let out = rig.run_args(&[]);
     let said = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),

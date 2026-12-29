@@ -17,7 +17,6 @@ impl RssPeakSampler {
         let stop = Arc::new(AtomicBool::new(false));
         let peak_c = Arc::clone(&peak);
         let stop_c = Arc::clone(&stop);
-        #[expect(clippy::expect_used)]
         let handle = std::thread::Builder::new()
             .name("rivet-rss-peak".into())
             .spawn(move || {
@@ -29,12 +28,11 @@ impl RssPeakSampler {
                 let r = get_rss_mb();
                 peak_c.fetch_max(r, Ordering::Relaxed);
             })
-            .expect("spawn rss peak sampler");
-        Self {
-            peak,
-            stop,
-            handle: Some(handle),
-        }
+            .map_err(|e| {
+                log::warn!("the memory sampler did not start ({e}): the reported peak misses the highs inside the run");
+            })
+            .ok();
+        Self { peak, stop, handle }
     }
 
     /// Stops sampling and returns the highest RSS (MB) seen, including a final read.
@@ -73,20 +71,17 @@ fn macos_rss_mb() -> usize {
     // return code before reading the result.  No aliasing or lifetime issues.
     unsafe {
         let mut info: libc::mach_task_basic_info_data_t = mem::zeroed();
-        #[expect(clippy::as_conversions)]
-        let mut count = (mem::size_of::<libc::mach_task_basic_info_data_t>()
-            / mem::size_of::<libc::natural_t>())
-            as libc::mach_msg_type_number_t;
-        #[expect(clippy::as_conversions)]
+        let mut count: libc::mach_msg_type_number_t = crate::scalar::to_u32(
+            mem::size_of::<libc::mach_task_basic_info_data_t>() / mem::size_of::<libc::natural_t>(),
+        );
         let kr = libc::task_info(
             mach2::traps::mach_task_self(),
             libc::MACH_TASK_BASIC_INFO,
-            &mut info as *mut _ as libc::task_info_t,
-            &mut count,
+            (&raw mut info).cast(),
+            &raw mut count,
         );
-        #[expect(clippy::as_conversions)]
         if kr == libc::KERN_SUCCESS {
-            (info.resident_size as usize) / (1024 * 1024)
+            crate::scalar::to_usize(info.resident_size) / (1024 * 1024)
         } else {
             0
         }
@@ -177,12 +172,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rss_peak_sampler_stop_returns_value() {
-        let sampler = RssPeakSampler::start(0, 50);
-        let _peak = sampler.stop();
-    }
-
-    #[test]
     fn rss_peak_sampler_seed_is_lower_bound() {
         let high_seed = 9999;
         let sampler = RssPeakSampler::start(high_seed, 50);
@@ -196,6 +185,7 @@ mod tests {
         sem.acquire();
         sem.acquire();
         sem.acquire();
+        assert_eq!(sem.state.lock().unwrap().count, 3);
         sem.release();
         sem.release();
         sem.release();

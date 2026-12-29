@@ -120,10 +120,7 @@ SEAMS = (
     ("crates/rivet-core/src/types/", "a type converter"),
     ("crates/rivet-delivery/src/destination/", "a destination or an output sink"),
     ("crates/rivet-delivery/src/format/", "an output sink"),
-    ("crates/rivet-load/src/", "a write leg"),
-    ("crates/rivet-load-bigquery/src/", "a write leg"),
-    ("crates/rivet-load-clickhouse/src/", "a write leg"),
-    ("crates/rivet-load-snowflake/src/", "a write leg"),
+    *((f"{p.relative_to(ROOT).as_posix()}/", "a write leg") for p in sorted(ROOT.glob("crates/rivet-load*/src"))),
 )
 
 
@@ -1166,7 +1163,7 @@ def run_local(args: argparse.Namespace) -> int:
         ("offline suite", lambda: offline_suite(out)),
         ("clippy default", lambda: clippy(out, "default", [])),
         ("clippy jemalloc", lambda: clippy(out, "jemalloc", ["--no-default-features", "--features", "jemalloc"])),
-        ("clippy seeded", lambda: clippy(out, "seeded", ["--workspace", "--features", "seeded"])),
+        ("clippy seeded", lambda: clippy(out, "seeded", ["--workspace", "--features", "seeded,fuzzing"])),
         ("ast-grep rules", lint_ast),
     ):
         print(f"pr-ready: {name} ...", file=sys.stderr, flush=True)

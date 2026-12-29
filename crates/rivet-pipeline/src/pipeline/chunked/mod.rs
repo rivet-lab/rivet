@@ -163,7 +163,10 @@ fn replan_resumed_run(
     run_id: &str,
     ranges: &[(i64, i64)],
 ) -> Result<()> {
-    let (replace, planned) = replan(&state.list_chunk_tasks_for_run(run_id)?, ranges)?;
+    let (replace, planned) = replan(
+        &state.chunk_tasks().list_chunk_tasks_for_run(run_id)?,
+        ranges,
+    )?;
     if seeded!(
         "resumed-chunk-run-keeps-its-stale-plan",
         !planned.is_empty(),
@@ -171,7 +174,9 @@ fn replan_resumed_run(
     ) {
         return Ok(());
     }
-    state.replan_chunk_tasks(run_id, replace, &planned)?;
+    state
+        .chunk_tasks()
+        .replan_chunk_tasks(run_id, replace, &planned)?;
     if replace {
         log::info!(
             "export '{export}': run '{run_id}' committed no part before it stopped — planned \
@@ -236,10 +241,12 @@ impl IdleSources {
 
 /// Extract the `ChunkedPlan` from a `ResolvedRunPlan`.
 pub(super) fn chunked_plan(plan: &ResolvedRunPlan) -> Result<&ChunkedPlan> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match &plan.strategy {
         ExtractionStrategy::Chunked(cp) => Ok(cp),
-        _ => crate::rivet_bail!(
+        ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Incremental(_)
+        | ExtractionStrategy::Keyset(_)
+        | ExtractionStrategy::TimeWindow { .. } => crate::rivet_bail!(
             crate::error::codes::INTERNAL_RUN_INVARIANT,
             "export '{}': the chunked runner was given a {} plan",
             plan.export_name,
@@ -319,15 +326,17 @@ fn try_run_lease_saying<'s>(
     source: &str,
     outcome: &str,
 ) -> Result<Option<crate::state::LoadLease<'s>>> {
-    state.take_lease_waiting_saying(&run_lease_key(export, source), outcome, &|| {
-        let run = live_run_label(state, export, source).unwrap_or_else(|_| "a run".to_string());
-        format!("the run lease of export '{export}' ({run})")
-    })
+    state
+        .leases()
+        .take_lease_waiting_saying(&run_lease_key(export, source), outcome, &|| {
+            let run = live_run_label(state, export, source).unwrap_or_else(|_| "a run".to_string());
+            format!("the run lease of export '{export}' ({run})")
+        })
 }
 
 /// How a refusal names the live run of `export` on `source`: by its run-status id, whose last field is the pid.
 pub(crate) fn live_run_label(state: &StateStore, export: &str, source: &str) -> Result<String> {
-    Ok(match state.newest_running_run(export, source)? {
+    Ok(match state.runs().newest_running_run(export, source)? {
         Some(run_id) => format!("run '{run_id}'"),
         None => "a run".to_string(),
     })
@@ -387,7 +396,7 @@ pub(crate) fn claim_run<'s>(
         false
     ) {
         let own = format!("{}:{}", run_lease_key(export, &source), std::process::id());
-        if let Some(lease) = state.try_load_lease(&own)? {
+        if let Some(lease) = state.leases().try_load_lease(&own)? {
             return Ok(lease);
         }
     }
@@ -396,7 +405,7 @@ pub(crate) fn claim_run<'s>(
     }
     let refusal = live_run_refusal(
         export,
-        state.newest_running_run(export, &source)?.as_deref(),
+        state.runs().newest_running_run(export, &source)?.as_deref(),
         plan.strategy.is_resumable(),
     );
     Err(seeded!(
@@ -493,7 +502,7 @@ pub(super) fn settle_after_reclaims(
     planned: usize,
     failures: UnitFailures,
 ) -> Result<(i64, Vec<crate::state::ChunkTaskInfo>, UnitFailures)> {
-    let (pending, tasks) = state.settle_chunk_run(run_id, planned)?;
+    let (pending, tasks) = state.chunk_runs().settle_chunk_run(run_id, planned)?;
     let failures = without_completed_chunks(failures, &tasks);
     Ok((pending, tasks, failures))
 }
@@ -590,7 +599,9 @@ pub(crate) fn refuse_changed_chunk_plan(
             plan.export_name
         );
     }
-    state.refuse_changed_run_shape(&plan.progress_key(), run_id)
+    state
+        .progress()
+        .refuse_changed_run_shape(&plan.progress_key(), run_id)
 }
 
 /// Refuse to resume the interrupted chunk run `(id, plan hash)` when `plan` is not the plan it ran or its stored windows are not ones rivet writes.
@@ -602,7 +613,7 @@ pub(super) fn refuse_unresumable_run(
     config_path: &str,
 ) -> Result<()> {
     refuse_changed_chunk_plan(state, plan, rid, cp, stored_hash, "resume", config_path)?;
-    let Err(why) = stored_windows(&state.list_chunk_tasks_for_run(rid)?) else {
+    let Err(why) = stored_windows(&state.chunk_tasks().list_chunk_tasks_for_run(rid)?) else {
         return Ok(());
     };
     crate::rivet_bail!(
@@ -638,9 +649,9 @@ pub(super) fn ensure_chunk_checkpoint_plan(
             Some((rid, stored_hash)) => {
                 refuse_unresumable_run(state, plan, cp, (&rid, &stored_hash), config_path)?;
                 replan_resumed_run(state, &plan.export_name, &rid, chunks)?;
-                summary.run_id = rid.clone();
-                state.set_resume_run_id(progress.key(), &rid)?;
-                let n = state.reset_stale_running_chunk_tasks(&rid)?;
+                summary.run_id.clone_from(&rid);
+                state.cursors().set_resume_run_id(progress.key(), &rid)?;
+                let n = state.chunk_tasks().reset_stale_running_chunk_tasks(&rid)?;
                 if n > 0 {
                     log::warn!(
                         "export '{}': reset {} stale 'running' chunk task(s) after resume",
@@ -648,7 +659,9 @@ pub(super) fn ensure_chunk_checkpoint_plan(
                         n
                     );
                 }
-                let f = state.reset_failed_chunk_tasks_for_resume(&rid)?;
+                let f = state
+                    .chunk_tasks()
+                    .reset_failed_chunk_tasks_for_resume(&rid)?;
                 if f > 0 {
                     log::warn!(
                         "export '{}': re-queued {} failed chunk task(s) for retry after resume",
@@ -678,9 +691,13 @@ pub(super) fn ensure_chunk_checkpoint_plan(
         ));
     }
 
-    if let Err(e) =
-        state.open_chunk_run(progress.key(), &summary.run_id, &plan_hash, max_att, chunks)
-    {
+    if let Err(e) = state.chunk_runs().open_chunk_run(
+        progress.key(),
+        &summary.run_id,
+        &plan_hash,
+        max_att,
+        chunks,
+    ) {
         if let Ok(Some((rid, _))) = progress.chunk_run() {
             return Err(chunk_run_unfinished(
                 &plan.export_name,
@@ -702,7 +719,7 @@ pub(super) fn ensure_chunk_checkpoint_plan(
 
 /// Epic G: record the highest completed `chunk_index` for this run as the new committed boundary.
 pub(crate) fn record_chunked_commit(state: &StateStore, export_name: &str, run_id: &str) {
-    let tasks = match state.list_chunk_tasks_for_run(run_id) {
+    let tasks = match state.chunk_tasks().list_chunk_tasks_for_run(run_id) {
         Ok(t) => t,
         Err(e) => {
             log::warn!(
@@ -719,7 +736,9 @@ pub(crate) fn record_chunked_commit(state: &StateStore, export_name: &str, run_i
         .map(|t| t.chunk_index)
         .max();
     if let Some(idx) = highest
-        && let Err(e) = state.record_committed_chunked(export_name, idx, run_id)
+        && let Err(e) = state
+            .progression()
+            .record_committed_chunked(export_name, idx, run_id)
     {
         log::warn!(
             "export '{}': committed boundary update failed: {:#}",
@@ -737,6 +756,17 @@ mod tests {
     fn only_precomputed_ranges_that_read_rows_need_the_drift_gate() {
         assert!(!chunked::precomputed_ranges_need_the_drift_gate(&[]));
         assert!(chunked::precomputed_ranges_need_the_drift_gate(&[(1, 10)]));
+    }
+
+    /// The armed fault is raised for one chunk write and then never again.
+    #[test]
+    fn an_armed_chunk_write_fault_is_raised_once() {
+        crate::host_env::set("RIVET_TEST_TRANSIENT_ONCE", "chunk_write");
+        let raised = (0..3)
+            .filter(|_| chunked::arm_chunk_write_fault().is_err())
+            .count();
+        crate::host_env::remove("RIVET_TEST_TRANSIENT_ONCE");
+        assert_eq!(raised, 1);
     }
 
     #[test]
@@ -758,8 +788,12 @@ mod tests {
         let mut plan = make_plan("orders");
         plan.resume = true;
         let claim = |force| {
-            recover_checkpoint_run(&plan, &state.claim(plan.progress_key()).unwrap(), force)
-                .unwrap()
+            recover_checkpoint_run(
+                &plan,
+                &state.progress().claim(plan.progress_key()).unwrap(),
+                force,
+            )
+            .unwrap()
         };
         assert!(claim(false).is_none());
         let fresh = claim(true).expect("the forced resume becomes a fresh run");
@@ -881,12 +915,12 @@ mod tests {
             &mut summary,
             &chunks,
             "rivet.yaml",
-            &state.claim(plan.progress_key()).unwrap(),
+            &state.progress().claim(plan.progress_key()).unwrap(),
         )
         .expect("fresh run must succeed");
         assert_eq!(rid, "run-fresh");
 
-        let total = state.count_chunk_tasks_total(&rid).unwrap();
+        let total = state.chunk_tasks().count_chunk_tasks_total(&rid).unwrap();
         assert_eq!(total, 3, "all 3 chunk tasks must be persisted");
     }
 
@@ -912,7 +946,7 @@ mod tests {
             &mut summary,
             &[],
             "rivet.yaml",
-            &state.claim(plan.progress_key()).unwrap(),
+            &state.progress().claim(plan.progress_key()).unwrap(),
         )
         .expect_err("resume without prior run must error");
         let msg = format!("{:#}", err);
@@ -932,6 +966,7 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         let plan = make_plan("orders");
         state
+            .chunk_runs()
             .create_chunk_run("run-old", "orders", "DIFFERENT_HASH", 3)
             .unwrap();
 
@@ -953,7 +988,7 @@ mod tests {
             &mut summary,
             &[],
             "rivet.yaml",
-            &state.claim(plan_resume.progress_key()).unwrap(),
+            &state.progress().claim(plan_resume.progress_key()).unwrap(),
         )
         .expect_err("hash mismatch must error");
         let msg = format!("{:#}", err);
@@ -981,6 +1016,7 @@ mod tests {
             cp.by_days,
         );
         state
+            .chunk_runs()
             .create_chunk_run("run-prior", "orders", &expected_hash, 3)
             .unwrap();
 
@@ -995,7 +1031,7 @@ mod tests {
             &mut summary,
             &[],
             "rivet.yaml",
-            &state.claim(plan_resume.progress_key()).unwrap(),
+            &state.progress().claim(plan_resume.progress_key()).unwrap(),
         )
         .expect("matching resume must succeed");
         assert_eq!(
@@ -1151,18 +1187,19 @@ mod tests {
         let mut plan = make_plan("orders");
         let cp = chunked_plan(&plan).unwrap().clone();
         let mut summary = make_summary(&plan, "run-1");
-        let claim = state.claim(plan.progress_key()).unwrap();
+        let claim = state.progress().claim(plan.progress_key()).unwrap();
         let mut ensure = |plan: &ResolvedRunPlan, chunks: &[(i64, i64)]| {
             ensure_chunk_checkpoint_plan(&state, plan, &cp, &mut summary, chunks, "c.yaml", &claim)
                 .unwrap()
         };
         let rid = ensure(&plan, &[(1, 10), (11, 20)]);
         state
+            .chunk_tasks()
             .complete_chunk_task(&rid, 0, 10, Some("p0.parquet"))
             .unwrap();
         plan.resume = true;
         let spans = |state: &StateStore| -> Vec<(String, String, String)> {
-            let tasks = state.list_chunk_tasks_for_run(&rid).unwrap();
+            let tasks = state.chunk_tasks().list_chunk_tasks_for_run(&rid).unwrap();
             tasks
                 .into_iter()
                 .map(|t| (t.start_key, t.end_key, t.status))
@@ -1189,6 +1226,7 @@ mod tests {
     fn ensure_chunk_checkpoint_existing_run_without_resume_bails() {
         let state = StateStore::open_in_memory().unwrap();
         state
+            .chunk_runs()
             .create_chunk_run("run-stuck", "orders", "ANY_HASH", 3)
             .unwrap();
 
@@ -1209,7 +1247,7 @@ mod tests {
             &mut summary,
             &[],
             "rivet.yaml",
-            &state.claim(plan.progress_key()).unwrap(),
+            &state.progress().claim(plan.progress_key()).unwrap(),
         )
         .expect_err("existing run without resume must error");
         let msg = format!("{:#}", err);
@@ -1229,7 +1267,7 @@ mod tests {
             let mut plan = make_plan(export);
             let cp = chunked_plan(&plan).unwrap().clone();
             let mut summary = make_summary(&plan, "run-1");
-            let claim = state.claim(plan.progress_key()).unwrap();
+            let claim = state.progress().claim(plan.progress_key()).unwrap();
             let mut ensure = |plan: &ResolvedRunPlan| {
                 ensure_chunk_checkpoint_plan(
                     &state,
@@ -1243,12 +1281,21 @@ mod tests {
                 .unwrap()
             };
             let rid = ensure(&plan);
-            let claim_next = || state.claim_next_chunk_task(&rid).unwrap().unwrap().0;
+            let claim_next = || {
+                state
+                    .chunk_tasks()
+                    .claim_next_chunk_task(&rid)
+                    .unwrap()
+                    .unwrap()
+                    .0
+            };
             state
+                .chunk_tasks()
                 .complete_chunk_task(&rid, claim_next(), 10, Some("p0.parquet"))
                 .unwrap();
             if crashed_mid_chunk {
                 state
+                    .chunk_tasks()
                     .fail_chunk_task(&rid, claim_next(), "boom", false)
                     .unwrap();
                 claim_next();
@@ -1257,6 +1304,7 @@ mod tests {
             plan.resume = true;
             assert_eq!(ensure(&plan), rid);
             let statuses: Vec<String> = state
+                .chunk_tasks()
                 .list_chunk_tasks_for_run(&rid)
                 .unwrap()
                 .into_iter()
@@ -1294,7 +1342,7 @@ mod tests {
         let plan = make_plan("orders");
         let cp = chunked_plan(&plan).unwrap().clone();
         let mut summary = make_summary(&plan, "run-1");
-        let progress = state.claim(plan.progress_key()).unwrap();
+        let progress = state.progress().claim(plan.progress_key()).unwrap();
         ensure_chunk_checkpoint_plan(
             &state,
             &plan,
@@ -1347,20 +1395,24 @@ mod tests {
             &mut summary,
             &[(1, 100), (101, 200)],
             "rivet.yaml",
-            &state.claim(plan.progress_key()).unwrap(),
+            &state.progress().claim(plan.progress_key()).unwrap(),
         )
         .expect_err("the task insert fails");
         state.exec_for_test("DROP TRIGGER fail_task;");
 
-        let resumed =
-            recover_checkpoint_run(&plan, &state.claim(plan.progress_key()).unwrap(), false)
-                .unwrap();
+        let resumed = recover_checkpoint_run(
+            &plan,
+            &state.progress().claim(plan.progress_key()).unwrap(),
+            false,
+        )
+        .unwrap();
         assert!(
             resumed.is_none(),
             "a plain run must start fresh, not resume a chunk run that has no tasks"
         );
         assert!(
             state
+                .chunk_runs()
                 .find_in_progress_chunk_run("orders")
                 .unwrap()
                 .is_none()
@@ -1387,14 +1439,16 @@ mod tests {
             unnamed.to_string().contains(": a run is in progress"),
             "{unnamed:#}"
         );
-        run.begin_run(
-            "orders_20260101T000000.000_4242",
-            "orders",
-            "file:///out",
-            "2026-01-01T00:00:00Z",
-        )
-        .unwrap();
-        run.record_run_source("orders_20260101T000000.000_4242", &source)
+        run.runs()
+            .begin_run(
+                "orders_20260101T000000.000_4242",
+                "orders",
+                "file:///out",
+                "2026-01-01T00:00:00Z",
+            )
+            .unwrap();
+        run.runs()
+            .record_run_source("orders_20260101T000000.000_4242", &source)
             .unwrap();
         let err = claim_export_progress(&cmd, "orders", &source, "reset its state")
             .err()
@@ -1436,20 +1490,26 @@ mod tests {
     #[test]
     fn record_chunked_commit_picks_highest_completed_chunk() {
         let state = StateStore::open_in_memory().unwrap();
-        state.create_chunk_run("run-a", "orders", "h", 3).unwrap();
         state
+            .chunk_runs()
+            .create_chunk_run("run-a", "orders", "h", 3)
+            .unwrap();
+        state
+            .chunk_tasks()
             .insert_chunk_tasks("run-a", &[(1, 10), (11, 20), (21, 30)])
             .unwrap();
         state
+            .chunk_tasks()
             .complete_chunk_task("run-a", 0, 10, Some("c0.parquet"))
             .unwrap();
         state
+            .chunk_tasks()
             .complete_chunk_task("run-a", 2, 30, Some("c2.parquet"))
             .unwrap();
 
         record_chunked_commit(&state, "orders", "run-a");
 
-        let p = state.get_progression("orders").unwrap();
+        let p = state.progression().get_progression("orders").unwrap();
         let boundary = p.committed.expect("must have committed boundary");
         assert_eq!(boundary.strategy, "chunked");
         assert_eq!(
@@ -1463,14 +1523,18 @@ mod tests {
     #[test]
     fn record_chunked_commit_with_no_completed_tasks_is_noop() {
         let state = StateStore::open_in_memory().unwrap();
-        state.create_chunk_run("run-b", "orders", "h", 3).unwrap();
         state
+            .chunk_runs()
+            .create_chunk_run("run-b", "orders", "h", 3)
+            .unwrap();
+        state
+            .chunk_tasks()
             .insert_chunk_tasks("run-b", &[(1, 10), (11, 20)])
             .unwrap();
 
         record_chunked_commit(&state, "orders", "run-b");
 
-        let p = state.get_progression("orders").unwrap();
+        let p = state.progression().get_progression("orders").unwrap();
         assert!(
             p.committed.is_none(),
             "no completed tasks → no committed boundary"
@@ -1539,13 +1603,19 @@ mod incomplete_run_tests {
     #[test]
     fn settling_after_a_reclaim_drops_only_the_failure_it_made_good() {
         let s = crate::state::StateStore::open_in_memory().unwrap();
-        s.create_chunk_run("run_1", "orders", "h", 3).unwrap();
-        s.insert_chunk_tasks("run_1", &[(0, 9), (10, 19)]).unwrap();
-        s.claim_next_chunk_task("run_1").unwrap();
-        s.fail_chunk_task("run_1", 0, "connection closed", true)
+        s.chunk_runs()
+            .create_chunk_run("run_1", "orders", "h", 3)
             .unwrap();
-        s.claim_next_chunk_task("run_1").unwrap();
-        s.complete_chunk_task("run_1", 0, 10, Some("f.parquet"))
+        s.chunk_tasks()
+            .insert_chunk_tasks("run_1", &[(0, 9), (10, 19)])
+            .unwrap();
+        s.chunk_tasks().claim_next_chunk_task("run_1").unwrap();
+        s.chunk_tasks()
+            .fail_chunk_task("run_1", 0, "connection closed", true)
+            .unwrap();
+        s.chunk_tasks().claim_next_chunk_task("run_1").unwrap();
+        s.chunk_tasks()
+            .complete_chunk_task("run_1", 0, 10, Some("f.parquet"))
             .unwrap();
         let failures = vec![
             ("chunk 0".to_string(), test_anyhow!("connection closed")),

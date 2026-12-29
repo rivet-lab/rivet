@@ -150,7 +150,7 @@ fn mssql_table() -> (String, MssqlTable) {
 fn a_mssql_batch_time_override_is_graded_by_the_result_column_it_lands_on() {
     let _mssql = needs::<Mssql>();
     let (t, _guard) = mssql_table();
-    let cases: &[BatchCase] = &[
+    let cases: &[BatchCase<'_>] = &[
         (
             "table d7",
             None,

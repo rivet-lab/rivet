@@ -131,7 +131,7 @@ exports:
       throttle_ms: 6
 "#;
     let cfg = Config::from_yaml(yaml).unwrap();
-    let merged = cfg.tuning_of(&cfg.exports[0]).expect("merged");
+    let merged = cfg.source.tuning_of(&cfg.exports[0]).expect("merged");
     assert_eq!(merged.throttle_ms, Some(6));
     assert_eq!(merged.batch_size, Some(5000));
 }
@@ -600,16 +600,16 @@ exports:
     )
     .unwrap();
     let read = |i: usize| {
-        let t = cfg.tuning_of(&cfg.exports[i]).unwrap();
+        let t = cfg.source.tuning_of(&cfg.exports[i]).unwrap();
         (t.batch_size_memory_mb, t.statement_timeout_s, t.max_retries)
     };
     assert_eq!(read(0), (Some(16), Some(0), Some(1)));
     assert_eq!(read(1), (None, None, None));
     assert_eq!(
-        cfg.tuning_of(&cfg.exports[1]).unwrap().batch_size,
+        cfg.source.tuning_of(&cfg.exports[1]).unwrap().batch_size,
         Some(2000)
     );
-    let lines = cfg.older_settings();
+    let lines = older_settings(&cfg);
     let named: Vec<&str> = lines.iter().map(|l| l.split('`').nth(1).unwrap()).collect();
     assert_eq!(
         named,
@@ -623,9 +623,24 @@ exports:
     );
 }
 
-/// Reading a config of an older rivet warns about each removed key, and reading one of today warns about nothing.
+/// Reading a config of an older rivet warns about each removed key, and reading one of today warns about nothing (read in a child of this test, because a process warns once).
 #[test]
 fn a_removed_tuning_key_is_warned_about_when_the_config_is_read() {
+    const MARK: &str = "rivet_older_setting_child_marker";
+    if !std::env::args().any(|a| a == MARK) {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "config::tests::a_removed_tuning_key_is_warned_about_when_the_config_is_read",
+                "--skip",
+                MARK,
+            ])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        return;
+    }
     rivet_core::facade::test_stub::warn_log::install_warn_capture();
     for (tuning, told) in [("batch_size: 10", 0), ("profile: fast", 1)] {
         Config::from_yaml(&format!(
@@ -654,7 +669,7 @@ fn an_older_batch_limit_sizes_the_batches_of_mongodb_alone() {
              {{name: a, table: s.t, format: csv, destination: {{type: local, path: ./a}}}}\n"
         ))
         .unwrap();
-        let read = cfg.tuning_of(&cfg.exports[0]).unwrap();
+        let read = cfg.source.tuning_of(&cfg.exports[0]).unwrap();
         assert_eq!(read.batch_size_memory_mb, budget, "{source}");
     }
 }

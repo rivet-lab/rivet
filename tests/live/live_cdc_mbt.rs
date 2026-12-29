@@ -1881,7 +1881,7 @@ fn pg_cdc_warns_about_a_table_whose_changes_carry_no_old_image() {
         text_slot(&mut c, &slot);
         c.batch_execute(&format!("INSERT INTO {tbl} VALUES (1, 'a')"))
             .unwrap();
-        let rig = pg_mbt_cfg(tbl, &slot);
+        let rig = pg_mbt_cfg(tbl, &slot).census_key("id");
         let out = rig.run_ok_capture();
         let rows: usize = read_all_parts(&rig.out_dir())
             .iter()

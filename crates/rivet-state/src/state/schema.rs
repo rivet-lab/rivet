@@ -83,7 +83,7 @@ impl PendingBaselines {
     pub fn effective(&self, state: &StateStore, key: &str) -> Result<Option<Vec<SchemaColumn>>> {
         match self.0.get(key) {
             Some(cols) => Ok(Some(cols.clone())),
-            None => state.get_stored_schema(key),
+            None => state.schemas().get_stored_schema(key),
         }
     }
 
@@ -100,7 +100,7 @@ impl PendingBaselines {
     /// Store every held baseline, a failure logged and not raised, then forget them.
     pub fn commit(&mut self, state: &StateStore) {
         for (key, columns) in std::mem::take(&mut self.0) {
-            if let Err(e) = state.store_schema(&key, &columns) {
+            if let Err(e) = state.schemas().store_schema(&key, &columns) {
                 log::warn!(target: "rivet::state::schema", "export '{key}': schema store update failed: {e:#}");
             }
         }
@@ -111,10 +111,14 @@ impl PendingBaselines {
     }
 }
 
-/// Schema history store — reads and writes `export_schema`.
-impl StateStore {
+/// The schema and the value shape an export had last, in `export_schema`.
+pub struct Schemas<'a> {
+    pub(super) store: &'a StateStore,
+}
+
+impl Schemas<'_> {
     pub fn get_stored_schema(&self, export_name: &str) -> Result<Option<Vec<SchemaColumn>>> {
-        let json = self.query_opt(
+        let json = self.store.db.query_opt(
             "SELECT columns_json FROM export_schema WHERE export_name = ?1",
             &[export_name.into()],
             |r| r.text(0),
@@ -128,7 +132,7 @@ impl StateStore {
     pub fn store_schema(&self, export_name: &str, columns: &[SchemaColumn]) -> Result<()> {
         let json = serde_json::to_string(columns).or_code(&codes::INTERNAL_STATE_INVARIANT)?;
         let now = chrono::Utc::now().to_rfc3339();
-        self.execute(
+        self.store.db.execute(
             "INSERT INTO export_schema (export_name, columns_json, updated_at)
              VALUES (?1, ?2, ?3)
              ON CONFLICT(export_name) DO UPDATE SET
@@ -141,7 +145,7 @@ impl StateStore {
 
     /// Forget the stored schema of `export_name`.
     pub fn forget_schema(&self, export_name: &str) -> Result<()> {
-        self.execute(
+        self.store.db.execute(
             "DELETE FROM export_schema WHERE export_name = ?1",
             &[export_name.into()],
         )?;
@@ -167,12 +171,9 @@ impl StateStore {
         export_name: &str,
         current: &[SchemaColumn],
     ) -> Result<Option<SchemaChange>> {
-        let stored = match self.get_stored_schema(export_name)? {
-            Some(s) => s,
-            None => {
-                self.store_schema(export_name, current)?;
-                return Ok(None);
-            }
+        let Some(stored) = self.get_stored_schema(export_name)? else {
+            self.store_schema(export_name, current)?;
+            return Ok(None);
         };
 
         Ok(schema_change_between(&stored, current))
@@ -209,10 +210,10 @@ pub fn schema_change_between(
         .iter()
         .filter_map(|c| {
             stored_map.get(c.name.as_str()).and_then(|old_type| {
-                if *old_type != c.data_type.as_str() {
-                    Some((c.name.clone(), old_type.to_string(), c.data_type.clone()))
-                } else {
+                if *old_type == c.data_type.as_str() {
                     None
+                } else {
+                    Some((c.name.clone(), old_type.to_string(), c.data_type.clone()))
                 }
             })
         })
@@ -247,7 +248,7 @@ mod tests {
         };
         let mut pending = PendingBaselines::default();
         assert_eq!(pending.in_force(&st, "k"), None, "nothing held or stored");
-        st.store_schema("k", &col("Int64")).unwrap();
+        st.schemas().store_schema("k", &col("Int64")).unwrap();
         assert_eq!(pending.in_force(&st, "k"), Some(col("Int64")));
         pending.set("k", col("Utf8"));
         assert_eq!(pending.in_force(&st, "k"), Some(col("Utf8")));
@@ -271,9 +272,9 @@ mod tests {
                 mark: None,
             },
         ];
-        let change = s.detect_schema_change("orders", &cols).unwrap();
+        let change = s.schemas().detect_schema_change("orders", &cols).unwrap();
         assert!(change.is_none(), "first run should detect no change");
-        assert!(s.get_stored_schema("orders").unwrap().is_some());
+        assert!(s.schemas().get_stored_schema("orders").unwrap().is_some());
     }
 
     #[test]
@@ -285,8 +286,8 @@ mod tests {
             fill: None,
             mark: None,
         }];
-        s.detect_schema_change("t", &cols).unwrap();
-        let change = s.detect_schema_change("t", &cols).unwrap();
+        s.schemas().detect_schema_change("t", &cols).unwrap();
+        let change = s.schemas().detect_schema_change("t", &cols).unwrap();
         assert!(change.is_none());
     }
 
@@ -314,14 +315,14 @@ mod tests {
             },
         ];
         assert!(
-            s.store_schema_if_absent("t", &v1).unwrap(),
+            s.schemas().store_schema_if_absent("t", &v1).unwrap(),
             "first open: baseline absent → stored",
         );
         assert!(
-            !s.store_schema_if_absent("t", &v2).unwrap(),
+            !s.schemas().store_schema_if_absent("t", &v2).unwrap(),
             "baseline present → open-forensics must preserve it, not overwrite",
         );
-        let change = s.detect_schema_change("t", &v2).unwrap();
+        let change = s.schemas().detect_schema_change("t", &v2).unwrap();
         assert!(
             change.is_some(),
             "an added column must be detected — a store-at-open must not clobber the baseline",
@@ -337,7 +338,7 @@ mod tests {
             fill: None,
             mark: None,
         }];
-        s.detect_schema_change("t", &v1).unwrap();
+        s.schemas().detect_schema_change("t", &v1).unwrap();
 
         let v2 = vec![
             SchemaColumn {
@@ -353,7 +354,7 @@ mod tests {
                 mark: None,
             },
         ];
-        let change = s.detect_schema_change("t", &v2).unwrap().unwrap();
+        let change = s.schemas().detect_schema_change("t", &v2).unwrap().unwrap();
         assert_eq!(change.added.len(), 1);
         assert!(change.added[0].contains("email"));
     }
@@ -375,7 +376,7 @@ mod tests {
                 mark: None,
             },
         ];
-        s.detect_schema_change("t", &v1).unwrap();
+        s.schemas().detect_schema_change("t", &v1).unwrap();
 
         let v2 = vec![SchemaColumn {
             name: "id".into(),
@@ -383,7 +384,7 @@ mod tests {
             fill: None,
             mark: None,
         }];
-        let change = s.detect_schema_change("t", &v2).unwrap().unwrap();
+        let change = s.schemas().detect_schema_change("t", &v2).unwrap().unwrap();
         assert_eq!(change.removed, vec!["old_field"]);
     }
 
@@ -396,7 +397,7 @@ mod tests {
             fill: None,
             mark: None,
         }];
-        s.detect_schema_change("t", &v1).unwrap();
+        s.schemas().detect_schema_change("t", &v1).unwrap();
 
         let v2 = vec![SchemaColumn {
             name: "price".into(),
@@ -404,7 +405,7 @@ mod tests {
             fill: None,
             mark: None,
         }];
-        let change = s.detect_schema_change("t", &v2).unwrap().unwrap();
+        let change = s.schemas().detect_schema_change("t", &v2).unwrap().unwrap();
         assert_eq!(change.type_changed.len(), 1);
         assert_eq!(
             change.type_changed[0],
@@ -421,7 +422,7 @@ mod tests {
             fill: None,
             mark: None,
         }];
-        s.detect_schema_change("t", &v1).unwrap();
+        s.schemas().detect_schema_change("t", &v1).unwrap();
 
         let v2 = vec![
             SchemaColumn {
@@ -437,14 +438,14 @@ mod tests {
                 mark: None,
             },
         ];
-        let change = s.detect_schema_change("t", &v2).unwrap().unwrap();
+        let change = s.schemas().detect_schema_change("t", &v2).unwrap().unwrap();
         assert_eq!(change.added.len(), 1);
 
-        let stored = s.get_stored_schema("t").unwrap().unwrap();
+        let stored = s.schemas().get_stored_schema("t").unwrap().unwrap();
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].name, "id");
 
-        let change2 = s.detect_schema_change("t", &v2).unwrap().unwrap();
+        let change2 = s.schemas().detect_schema_change("t", &v2).unwrap().unwrap();
         assert_eq!(
             change2.added.len(),
             1,
@@ -461,7 +462,7 @@ mod tests {
             fill: None,
             mark: None,
         }];
-        s.detect_schema_change("t", &v1).unwrap();
+        s.schemas().detect_schema_change("t", &v1).unwrap();
 
         let v2 = vec![
             SchemaColumn {
@@ -477,12 +478,12 @@ mod tests {
                 mark: None,
             },
         ];
-        let change = s.detect_schema_change("t", &v2).unwrap().unwrap();
+        let change = s.schemas().detect_schema_change("t", &v2).unwrap().unwrap();
         assert_eq!(change.added.len(), 1);
 
-        s.store_schema("t", &v2).unwrap();
+        s.schemas().store_schema("t", &v2).unwrap();
 
-        let no_change = s.detect_schema_change("t", &v2).unwrap();
+        let no_change = s.schemas().detect_schema_change("t", &v2).unwrap();
         assert!(
             no_change.is_none(),
             "after store, same schema must produce no change"

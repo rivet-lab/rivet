@@ -11,10 +11,11 @@
 
 use crate::common::need::{Azurite, FakeGcs, Minio, Mongo, Postgres, PostgresState, needs};
 use crate::common::*;
+use crate::live_cdc_column_grants_mongo::ViewAccount;
 use rivet::config::SourceType;
 
 pub(crate) const N: i64 = 40;
-const MONGO_PORT: u16 = 27017;
+pub(crate) const MONGO_PORT: u16 = 27017;
 /// The mode of a loaded export, the YAML lines that go with it, and whether it reads a column list instead of the whole table.
 type Logged = (&'static str, &'static [&'static str], bool);
 /// An `incremental` export by `id`: its change log is the table its first load made, sorted by the key.
@@ -30,7 +31,7 @@ const BY_KEY_PAGES: Logged = (
     ],
     false,
 );
-const WIDENED: Refused = Refused::by_code("RIVET_LOAD_TARGET_OBJECT_CONFLICT", 5);
+const WIDENED: Refused<'_> = Refused::by_code("RIVET_LOAD_TARGET_OBJECT_CONFLICT", 5);
 
 const RANGE_CHECKPOINT: &[&str] = &[
     "chunk_column: id",
@@ -88,7 +89,7 @@ fn ok(out: std::process::Output) {
 }
 
 /// `rivet state <verb> --export <this rig's export>`, which must succeed.
-fn state(rig: &Rig, verb: &str, export: &str) {
+pub(crate) fn state(rig: &Rig, verb: &str, export: &str) {
     ok(rig.cli(&["state", verb, "--export", export]));
 }
 
@@ -234,7 +235,7 @@ fn cursor_stream_mismatch(engine: SqlEngine) {
 }
 
 /// A range-chunked, checkpointed run of a fresh `N`-row table that crashed after its third chunk.
-fn interrupted(engine: SqlEngine, tag: &str) -> (String, Rig, Box<dyn std::any::Any>) {
+pub(crate) fn interrupted(engine: SqlEngine, tag: &str) -> (String, Rig, Box<dyn std::any::Any>) {
     interrupted_with(engine, tag, &[])
 }
 
@@ -395,6 +396,49 @@ fn interrupted_run_owner_mismatch(engine: SqlEngine) {
                 },
             ),
         ],
+    );
+}
+
+/// RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH on MongoDB: a `resume: true` run stopped after its first page, and the export now runs without `resume`.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_mongo_resume_run_without_resume_is_refused_and_walked_out() {
+    const RESUMED: &str = "page_size: 20, resume: true";
+    let refused = Refused::by_code("RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH", 5);
+    let (rig, _guard) = mongo_rig("sab_munfinished");
+    let rig = stopped_mid_run(rig.mongo(RESUMED), &[]);
+    let crashed = rig.run_with_env("RIVET_TEST_PANIC_AT", "after_keyset_page:0");
+    assert!(!crashed.status.success(), "fixture: the run stops mid-way");
+    let export = rig.export_name().to_string();
+    let said = rig.mongo("page_size: 20").refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        refused,
+        vec![
+            Remedy::new(
+                "restore the checkpoint setting",
+                Then::DeliversTheSource,
+                |r| r.rebuilt(|r| r.mongo(RESUMED)),
+            ),
+            Remedy::new(
+                "abandons it and the next run starts with a full pass",
+                Then::DeliversTheSource,
+                |r| state(r, "reset", &export),
+            ),
+            Remedy::wrong(
+                "empties the destination and runs again",
+                Then::Refuses(refused),
+                |r| {
+                    std::fs::remove_dir_all(r.out_dir()).expect("empty the destination");
+                    std::fs::create_dir_all(r.out_dir()).expect("the destination directory");
+                },
+            ),
+        ],
+    );
+    assert!(
+        said.contains("runs without the checkpoint that run was opened with"),
+        "{}",
+        &*said
     );
 }
 
@@ -618,15 +662,15 @@ fn harm(rig: &Rig, how: Harm) {
     let manifest = rig.out_dir().join("manifest.json");
     let part = |n: usize| rig.manifest_parts()[n].clone();
     match how {
-        Harm::ManifestTruncated => rig.damage(&manifest, Damage::Truncated),
-        Harm::ManifestNotJson => rig.damage(&manifest, Damage::NotJson),
-        Harm::ManifestDropsAPart => rig.damage(
+        Harm::ManifestTruncated => Rig::damage(&manifest, Damage::Truncated),
+        Harm::ManifestNotJson => Rig::damage(&manifest, Damage::NotJson),
+        Harm::ManifestDropsAPart => Rig::damage(
             &manifest,
             Damage::Json(&|m| {
                 m["parts"].as_array_mut().expect("parts").pop();
             }),
         ),
-        Harm::ManifestNamesAGhostPart => rig.damage(
+        Harm::ManifestNamesAGhostPart => Rig::damage(
             &manifest,
             Damage::Json(&|m| {
                 let parts = m["parts"].as_array_mut().expect("parts");
@@ -635,18 +679,18 @@ fn harm(rig: &Rig, how: Harm) {
                 parts.push(ghost);
             }),
         ),
-        Harm::ManifestRemoved => rig.damage(&manifest, Damage::Removed),
-        Harm::PartTruncated => rig.damage(&part(0), Damage::Truncated),
+        Harm::ManifestRemoved => Rig::damage(&manifest, Damage::Removed),
+        Harm::PartTruncated => Rig::damage(&part(0), Damage::Truncated),
         Harm::PartReplacedByItsSibling => {
-            rig.damage(&part(0), Damage::ReplacedBy(&sibling_of_another_size(rig)));
+            Rig::damage(&part(0), Damage::ReplacedBy(&sibling_of_another_size(rig)));
         }
-        Harm::PartRemoved => rig.damage(&part(0), Damage::Removed),
+        Harm::PartRemoved => Rig::damage(&part(0), Damage::Removed),
         Harm::PrefixRemoved => {
             for gone in rig.manifest_parts() {
-                rig.damage(&gone, Damage::Removed);
+                Rig::damage(&gone, Damage::Removed);
             }
-            rig.damage(&manifest, Damage::Removed);
-            rig.damage(&rig.out_dir().join("_SUCCESS"), Damage::Removed);
+            Rig::damage(&manifest, Damage::Removed);
+            Rig::damage(&rig.out_dir().join("_SUCCESS"), Damage::Removed);
         }
     }
 }
@@ -713,7 +757,7 @@ fn validate_sees_mongo_parts(how: Harm) {
 /// The complete export of `rig` loses its marker: the next run delivers the source and writes the marker again.
 fn marker_removed(rig: &Rig) {
     let marker = rig.out_dir().join("_SUCCESS");
-    rig.damage(&marker, Damage::Removed);
+    Rig::damage(&marker, Damage::Removed);
     rig.run_ok();
     assert!(marker.is_file(), "the run wrote `_SUCCESS` again");
     ok(rig.cli(&["validate"]));
@@ -782,7 +826,7 @@ fn declared_keys(rig: &Rig, key: &str) -> Vec<i64> {
             col.values().to_vec()
         })
         .collect();
-    ids.sort();
+    ids.sort_unstable();
     ids
 }
 
@@ -874,14 +918,14 @@ fn committed_parts(rig: &Rig) -> Vec<std::path::PathBuf> {
 /// A part the unfinished run committed, truncated before the resume.
 fn committed_part_truncated(engine: SqlEngine, argv: &[&str]) {
     continued_after(engine, argv, |rig| {
-        rig.damage(&committed_parts(rig)[0], Damage::Truncated)
+        Rig::damage(&committed_parts(rig)[0], Damage::Truncated)
     });
 }
 
 /// A part the unfinished run committed, deleted before the resume.
 fn committed_part_removed(engine: SqlEngine) {
     resume_after(engine, |rig| {
-        rig.damage(&committed_parts(rig)[0], Damage::Removed)
+        Rig::damage(&committed_parts(rig)[0], Damage::Removed)
     });
 }
 
@@ -951,7 +995,7 @@ fn committed_part_replaced(engine: SqlEngine, argv: &[&str]) {
             size(&parts[1]),
             "premise: the sibling has another size; the same size is the `verify: content` cell"
         );
-        rig.damage(&parts[0], Damage::ReplacedBy(&parts[1]))
+        Rig::damage(&parts[0], Damage::ReplacedBy(&parts[1]))
     });
 }
 
@@ -960,7 +1004,7 @@ fn committed_part_replaced_at_its_size(engine: SqlEngine) {
     continued_after_with(engine, &["verify: content"], RESUME, |rig| {
         let parts = committed_parts(rig);
         let before = std::fs::metadata(&parts[0]).unwrap().len();
-        rig.damage(&parts[0], Damage::ReplacedAtItsSize(&parts[1]));
+        Rig::damage(&parts[0], Damage::ReplacedAtItsSize(&parts[1]));
         assert_eq!(
             std::fs::metadata(&parts[0]).unwrap().len(),
             before,
@@ -1101,7 +1145,7 @@ impl Shape {
 }
 
 /// A rig whose run a cell stops mid-export: what that run may leave for the next one, and what `also` (a keyset-checkpoint run's page high-water, its resume anchor in `export_state`; the schema a run observed before its state store filled up).
-fn stopped_mid_run(rig: Rig, also: &[Leftover]) -> Rig {
+pub(crate) fn stopped_mid_run(rig: Rig, also: &[Leftover]) -> Rig {
     let mut leaves = vec![
         Leftover::OrphanPart,
         Leftover::FileLog,
@@ -1183,7 +1227,7 @@ fn taken_away<G>(
     give_back: impl FnOnce(G),
 ) {
     let met = rig.beside_a_live_run(envs, ready, take);
-    rig.delivered_or_failed_loudly("the run a resource was taken from", &met.run);
+    Rig::delivered_or_failed_loudly("the run a resource was taken from", &met.run);
     for _ in 0..2 {
         rig.delivers_or_fails_loudly(&["run"], envs);
     }
@@ -1197,7 +1241,7 @@ fn source_session_killed(engine: SqlEngine, shape: Shape) {
     let reader = engine.reader(&table);
     let rig = rig.source_url(reader.url());
     let met = rig.beside_a_live_run(&[], |r| shape.mid_run(r), |_| reader.kill_sessions());
-    rig.delivered_or_failed_loudly("the run whose source session was killed", &met.run);
+    Rig::delivered_or_failed_loudly("the run whose source session was killed", &met.run);
     recovers(&rig, &[]);
 }
 
@@ -1211,7 +1255,7 @@ fn source_session_killed_mongo() {
             "sabotage: no cursor on the collection appeared to kill"
         );
     });
-    rig.delivered_or_failed_loudly("the run whose cursor was killed", &met.run);
+    Rig::delivered_or_failed_loudly("the run whose cursor was killed", &met.run);
     recovers(&rig, &[]);
 }
 
@@ -1222,7 +1266,7 @@ fn destination_read_only(rig: Rig) {
         &[],
         Rig::has_a_part,
         |r| r.read_only(Local::Destination),
-        ReadOnly::restore,
+        drop,
     );
 }
 
@@ -1251,13 +1295,7 @@ fn not_sqlite_state(what: &str) -> bool {
 fn state_read_only(rig: Rig, mid_run: impl Fn(&Rig) -> bool) {
     let opened =
         |r: &Rig| mid_run(r) && r.config_path().with_file_name(".rivet_state.db").is_file();
-    taken_away(
-        &rig,
-        &[],
-        opened,
-        |r| r.read_only(Local::State),
-        ReadOnly::restore,
-    );
+    taken_away(&rig, &[], opened, |r| r.read_only(Local::State), drop);
 }
 
 fn state_read_only_sql(engine: SqlEngine, shape: Shape) {
@@ -1276,13 +1314,10 @@ fn state_read_only_mongo() {
     state_read_only(rig, Rig::has_a_part);
 }
 
-/// The reader's SELECT on the table revoked once the live run has committed a part.
-fn select_revoked(engine: SqlEngine, shape: Shape) {
-    let (table, rig, _guard) = live(engine, "sab_revoke", shape);
-    let reader = engine.reader(&table);
-    let rig = rig.source_url(reader.url());
-    let met = rig.beside_a_live_run(&[], Rig::has_a_part, |_| reader.revoke());
-    rig.delivered_or_failed_loudly("the run whose SELECT was revoked", &met.run);
+/// The SELECT of the login `rig` reads as taken by `revoke` once the live run has committed a part, and given back by `grant` in the end.
+fn select_revoked(rig: Rig, revoke: impl FnOnce(), grant: impl FnOnce()) {
+    let met = rig.beside_a_live_run(&[], Rig::has_a_part, |_| revoke());
+    Rig::delivered_or_failed_loudly("the run whose SELECT was revoked", &met.run);
     for _ in 0..2 {
         let again = rig.delivers_or_fails_loudly(&["run"], &[]);
         assert!(
@@ -1290,13 +1325,26 @@ fn select_revoked(engine: SqlEngine, shape: Shape) {
             "a run with no SELECT on its table exited 0"
         );
     }
-    if !matches!(engine, SqlEngine::Mysql) {
-        let want = Refused::by_code("RIVET_SOURCE_QUERY_FAILED", 1);
-        let full = engine.rig(&table).source_url(reader.url());
-        full.refused_by_every_command(&[], want);
-    }
-    reader.grant();
+    grant();
     recovers(&rig, &[]);
+}
+
+/// [`select_revoked`] of a role of its own on the MongoDB with access control.
+fn find_revoked_from_a_role() {
+    let account = ViewAccount::new(&unique_name("sab_revoke"), "t");
+    account.admin.seed_int_id("t", MONGO_LIVE);
+    let list = account.privilege("", &["listCollections"]);
+    let reads = vec![account.privilege("t", &["find"]), list.clone()];
+    account.grant(reads.clone());
+    let may = |privileges: Vec<mongodb::bson::Document>| {
+        account.on_admin(
+            mongodb::bson::doc! { "updateRole": &account.role, "privileges": privileges },
+        );
+    };
+    let rig = Rig::mongo_batch("t")
+        .source_url(&account.url())
+        .mongo("page_size: 20000, resume: true");
+    select_revoked(stopped_mid_run(rig, &[]), || may(vec![list]), || may(reads));
 }
 
 /// The object stores a bucket is removed from under a live run.
@@ -1492,6 +1540,7 @@ fn lock_wait_times_out(live_rig: impl Fn() -> (String, Rig, Box<dyn std::any::An
         }
         .expect("the rig's state");
         let _lease = state
+            .leases()
             .try_load_lease(&key)
             .expect("take the lease")
             .expect("the cell holds the export's run lease");
@@ -1571,11 +1620,11 @@ fn lease_file_removed(live_rig: impl FnOnce() -> (String, Rig, Box<dyn std::any:
         r.delete_lease_files();
         r.cli(&["state", "reset", "--export", &table])
     });
-    rig.delivered_or_refused(
+    Rig::delivered_or_refused(
         "`rivet state reset` after the lease file was deleted",
         &met.acted,
     );
-    rig.delivered_or_refused("the live run whose lease file was deleted", &met.run);
+    Rig::delivered_or_refused("the live run whose lease file was deleted", &met.run);
     recovers(&rig, &[]);
 }
 
@@ -1591,8 +1640,8 @@ fn second_run_beside(engine: SqlEngine, shape: Shape) {
         },
         |second| second.status.success(),
     );
-    rig.delivered_or_refused("the second run beside a live one", &met.acted);
-    rig.delivered_or_refused("the live run a second one met", &met.run);
+    Rig::delivered_or_refused("the second run beside a live one", &met.acted);
+    Rig::delivered_or_refused("the live run a second one met", &met.run);
     recovers(&rig, &[]);
 }
 
@@ -1606,7 +1655,7 @@ fn runs_at_one_instant(engine: SqlEngine, shape: Shape) {
     for round in 0..ROUNDS {
         let rig = shape.staged(engine, engine.rig(&table));
         for out in rig.runs_at_once(AT_ONCE) {
-            rig.delivered_or_refused("a run started beside others", &out);
+            Rig::delivered_or_refused("a run started beside others", &out);
         }
         let (twice, odd) = (
             rig.parts_declared_twice(),
@@ -1662,9 +1711,9 @@ fn state_reset_beside(engine: SqlEngine) {
         |acted| acted.iter().any(|out| out.status.success()),
     );
     for out in &met.acted {
-        rig.delivered_or_refused("a state command beside a live incremental run", out);
+        Rig::delivered_or_refused("a state command beside a live incremental run", out);
     }
-    rig.delivered_or_refused("the live run a state command met", &met.run);
+    Rig::delivered_or_refused("the live run a state command met", &met.run);
     recovers(&rig, &[]);
 }
 
@@ -1721,16 +1770,22 @@ fn a_run_refused_while_the_action_beside_it_holds_the_lease_is_left_ungraded_pos
 
 /// One command beside a live checkpointed run that continues a complete export: it delivers, refuses by code or fails verification; the run delivers or refuses by code; a run then delivers the source.
 fn command_beside(engine: SqlEngine, tag: &str, command: &[&str]) {
-    let (table, rig, _guard) = live(engine, tag, Shape::RangeCheckpoint);
+    let (_table, rig, _guard) = live(engine, tag, Shape::RangeCheckpoint);
+    command_beside_run(&rig, command);
+}
+
+/// [`command_beside`] a live run of `rig`.
+fn command_beside_run(rig: &Rig, command: &[&str]) {
+    let export = rig.export_name().to_string();
     let argv: Vec<&str> = command
         .iter()
-        .map(|a| if *a == "{export}" { table.as_str() } else { *a })
+        .map(|a| if *a == "{export}" { &export } else { *a })
         .collect();
     let met = rig.beside_a_live_run(&[], Rig::has_a_part, |r| r.cli(&argv));
     let what = format!("`rivet {}` beside a live run", command.join(" "));
-    rig.delivered_or_failed_loudly(&what, &met.acted);
-    rig.delivered_or_refused("the live run a command met", &met.run);
-    recovers(&rig, &[]);
+    Rig::delivered_or_failed_loudly(&what, &met.acted);
+    Rig::delivered_or_refused("the live run a command met", &met.run);
+    recovers(rig, &[]);
 }
 
 /// `rivet repair --execute` beside a live checkpointed run held mid-export: refused by the run's lease; the run delivers or refuses by code; a run then delivers the source.
@@ -1739,14 +1794,14 @@ fn repair_beside_a_live_run(engine: SqlEngine) {
     let argv = ["repair", "--export", table.as_str(), "--execute"];
     let met = rig.beside_a_held_run(Rig::has_a_part, |r| r.cli(&argv));
     let what = "`rivet repair --execute` beside a live run";
-    rig.delivered_or_failed_loudly(what, &met.acted);
+    Rig::delivered_or_failed_loudly(what, &met.acted);
     let said = String::from_utf8_lossy(&met.acted.stderr);
     assert!(
         said.contains("RIVET_STATE_RUN_IN_PROGRESS"),
         "{what} was not refused by the run's lease (exit {:?})\n{said}",
         met.acted.status.code()
     );
-    rig.delivered_or_refused("the live run a command met", &met.run);
+    Rig::delivered_or_refused("the live run a command met", &met.run);
     recovers(&rig, &[]);
 }
 
@@ -2472,6 +2527,36 @@ fn an_incremental_export_reached_under_another_host_spelling_is_refused_and_walk
     walks_out_of_a_respelled_source(&mut rig);
 }
 
+/// RIVET_STATE_CURSOR_SOURCE_RESPELLED: a checkpointed run of the source `kind` (range chunks and keyset; MongoDB: `resume: true`) killed against `127.0.0.1`, then the same server reached through a forwarder on another loopback port.
+fn an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out(
+    kind: SourceType,
+) {
+    const AFTER_A_PAGE: &str = "after_keyset_page:1";
+    let killed: Vec<(Rig, String, Box<dyn std::any::Any>)> = match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => [
+            (Shape::RangeCheckpoint, "after_chunk_complete:1"),
+            (Shape::KeysetCheckpoint, AFTER_A_PAGE),
+        ]
+        .into_iter()
+        .map(|(shape, at)| {
+            let (_, rig, guard) = shaped(engine, "sab_respell_run", shape);
+            rig.run_with_env("RIVET_TEST_PANIC_AT", at);
+            (rig, engine.url().to_string(), guard)
+        })
+        .collect(),
+        LiveSource::Mongo => {
+            let source = continuing(kind, "sab_respell_run");
+            source.rig.run_with_env("RIVET_TEST_PANIC_AT", AFTER_A_PAGE);
+            vec![(source.rig, source.url, source._guard)]
+        }
+    };
+    for (rig, url, _guard) in killed {
+        assert!(rig.has_a_part(), "fixture: the killed run left a part");
+        let (_forward, url) = respelled_source(&url);
+        walks_out_of_a_respelled_source(&mut rig.source_url(&url));
+    }
+}
+
 /// Refuse `rig`'s run twice with RIVET_STATE_EXPORT_RENAMED, then walk out: `state accept` continues from the moved progress, the old name `old` put back continues, `state accept` then `state reset` over an emptied destination and a destination of its own deliver the source whole, and neither `state reset` nor `state reset-chunks` lifts the refusal.
 fn walks_out_of_a_rename(rig: &mut Rig, old: &str) {
     let export = rig.export_name().to_string();
@@ -2916,11 +3001,11 @@ fn new_beside_a_live_old_run(rig: Rig) {
             new.run_with_envs(&envs)
         },
     );
-    new.delivered_or_refused(
+    Rig::delivered_or_refused(
         "this build beside a live run of the previous release",
         &met.acted,
     );
-    old.delivered_or_refused("the live run of the previous release", &met.run);
+    Rig::delivered_or_refused("the live run of the previous release", &met.run);
     recovers(&new, &envs);
 }
 
@@ -3110,7 +3195,7 @@ fn destination_fills_up(rig: Rig, mid_run: impl Fn(&Rig) -> bool) {
     };
     let rig = rig.dest_path(volume.path().join("out"));
     let met = rig.beside_a_live_run(&[], mid_run, |_| volume.fill());
-    rig.delivered_or_failed_loudly("the run whose destination filled up", &met.run);
+    Rig::delivered_or_failed_loudly("the run whose destination filled up", &met.run);
     fails_loudly_twice(&rig, "a run into a destination with no space left");
     volume.free();
     recovers(&rig, &[]);
@@ -3193,6 +3278,38 @@ fn out_of_file_descriptors(rig: Rig) {
     recovers(&rig, &[]);
 }
 
+/// Rows of eight megabytes in the table a capped run cannot hold.
+const HUGE_ROWS: i64 = 12;
+
+/// Runs of `big` under an address-space cap the export `small` delivers under both end by a failed allocation, with no `_SUCCESS`, and without the cap a run delivers the source.
+fn out_of_memory(small: Rig, big: Rig) {
+    if !cfg!(target_os = "linux") {
+        skip_live("a run under a memory cap: only Linux takes a lower RLIMIT_AS");
+        return;
+    }
+    let small = stopped_mid_run(small, &[]);
+    let cap = (1..=10)
+        .map(|step| step * 125_000)
+        .find(|kib| small.twin().memory_cap_kib(*kib).run().status.success())
+        .expect("fixture: the small export delivers under a cap");
+    let big = stopped_mid_run(big, &[]);
+    let capped = big.twin().memory_cap_kib(cap);
+    for _ in 0..2 {
+        let out = capped.run();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && said.contains("memory allocation of"),
+            "a run capped at {cap} KiB ended with {:?}, not by a failed allocation:\n{said}",
+            out.status
+        );
+        assert!(
+            !big.out_dir().join("_SUCCESS").exists(),
+            "a run out of memory left `_SUCCESS`"
+        );
+    }
+    recovers(&big, &[]);
+}
+
 // ddl_*: the source table changed under a live run
 
 /// One change of the table a live run reads.
@@ -3235,7 +3352,7 @@ fn table_changed_under_it(engine: SqlEngine, ddl: Ddl) {
         engine.exec(&ddl.sql(engine, &table))
     });
     let (run, ()) = met.answered_while_alive();
-    rig.delivered_or_failed_loudly("the run whose table changed under it", &run);
+    Rig::delivered_or_failed_loudly("the run whose table changed under it", &run);
     if ddl == Ddl::DropTable {
         fails_loudly_twice(&rig, "a run of a dropped table");
         engine.range_table_again(&table);
@@ -3275,6 +3392,12 @@ fn refused_over_a_new_table_until_its_run_is_abandoned(mut rig: Rig) {
 /// `update` on every document of the collection of a live MongoDB export, held once it has committed a part until the update is done: the run delivers or fails loudly, and then a run delivers the documents as they are now.
 fn documents_changed_under_it(update: mongodb::bson::Document) {
     let (rig, m, guard) = mongo_live("sab_ddl");
+    m.run_command_on(
+        &guard.db,
+        mongodb::bson::doc! { "aggregate": "t", "pipeline": [{ "$out": "t_was" }], "cursor": {} },
+    )
+    .expect("the documents are kept as they were");
+    let rig = rig.documents_were("t_was");
     let met = rig.beside_a_held_run(Rig::has_a_part, |_| {
         let said = m
             .run_command_on(
@@ -3289,7 +3412,7 @@ fn documents_changed_under_it(update: mongodb::bson::Document) {
         );
     });
     let (run, ()) = met.answered_while_alive();
-    rig.delivered_or_failed_loudly("the run whose documents changed under it", &run);
+    Rig::delivered_or_failed_loudly("the run whose documents changed under it", &run);
     recovers(&rig, &[]);
 }
 
@@ -3326,7 +3449,7 @@ fn collection_dropped_under_it() {
         |_, ()| m.seed_int_id("t", MONGO_LIVE),
     );
     let (run, ()) = met.answered_while_alive();
-    rig.delivered_or_failed_loudly("the run whose collection was dropped under it", &run);
+    Rig::delivered_or_failed_loudly("the run whose collection was dropped under it", &run);
     m.seed_int_id("t", MONGO_LIVE);
     refused_as_another_stream_then_reset_recovers(&rig);
 }
@@ -3554,7 +3677,7 @@ fn collection_dropped_after_the_run_ended() {
         restored.get(),
         "fixture: the run did not exit 0 before the collection was dropped"
     );
-    rig.delivered_or_failed_loudly(
+    Rig::delivered_or_failed_loudly(
         "the run that ended before its collection was dropped",
         &met.run,
     );
@@ -3603,6 +3726,28 @@ fn clock_back_unfinished(engine: SqlEngine) {
     delivers_and_validates_or_refuses(&rig);
 }
 
+/// A run, then one under a wall clock a day behind it over `grow`n rows, then one under the host's clock again: each delivers the source, or the stepped one refuses by code, and a delivered export validates.
+fn clock_stepped_back_under_the_run(rig: &Rig, grow: impl Fn(i64)) {
+    if !cfg!(target_os = "linux") {
+        skip_live("a run under its own clock: the preloaded clock is built for Linux");
+        return;
+    }
+    rig.run_ok();
+    grow(1);
+    let behind = rig.twin().clock_back(86_400);
+    delivers_and_validates_or_refuses(&behind);
+    let today = chrono::Utc::now().format("_%Y%m%dT").to_string();
+    let dated_today = rig.state_count(&format!(
+        "SELECT COUNT(*) FROM run_status WHERE export_name = '{{export}}' AND run_id LIKE '%{today}%'"
+    ));
+    assert_eq!(
+        dated_today, 1,
+        "fixture: one of the two runs ran under the other clock"
+    );
+    grow(2);
+    recovers(rig, &[]);
+}
+
 // hostile_*: values a naive reader mangles
 
 /// How one run of a hostile value ended, and that the next run of it ends the same way: both deliver (the default oracle compares the value with the source, and the export validates) or both fail loudly.
@@ -3640,6 +3785,12 @@ fn hostile(engine: SqlEngine, values: &[(&str, &str)]) {
     }
 }
 
+/// The document `{ _id: id, v: value }` added to the collection `t` of `db`.
+fn one_document(db: &str, id: i64, value: mongodb::bson::Bson) {
+    MongoTest::connect(MONGO_PORT, db)
+        .insert_many("t", vec![mongodb::bson::doc! { "_id": id, "v": value }]);
+}
+
 /// Each value alone in a collection of its own, exported whole twice: delivered as the source holds it, or a loud failure both times.
 fn hostile_mongo(values: Vec<(&str, mongodb::bson::Bson)>) {
     let _mongo = needs::<Mongo>();
@@ -3649,8 +3800,7 @@ fn hostile_mongo(values: Vec<(&str, mongodb::bson::Bson)>) {
             port: MONGO_PORT,
             db: db.clone(),
         };
-        MongoTest::connect(MONGO_PORT, &db)
-            .insert_many("t", vec![mongodb::bson::doc! { "_id": 1_i64, "v": value }]);
+        one_document(&db, 1, value);
         let rig = Rig::mongo_batch("t").source_url(&MongoTest::url(MONGO_PORT, &db));
         delivered_or_failed_loudly_twice(&rig, what);
     }
@@ -3736,9 +3886,7 @@ fn hostile_huge(engine: SqlEngine) -> Vec<(&'static str, &'static str)> {
             "REPLICATE(CAST('x' AS VARCHAR(MAX)), 8388608)",
         )],
         #[cfg(feature = "oracle")]
-        SqlEngine::Oracle => {
-            unreachable!("a CLOB past 4000 bytes takes a PL/SQL block, not one statement")
-        }
+        SqlEngine::Oracle => vec![("CLOB", "RPAD(TO_CLOB('x'), 8388608, 'x')")],
     }
 }
 
@@ -4241,10 +4389,29 @@ fn a_run_whose_postgres_state_is_cut_off_delivers_or_fails_loudly_postgres() {
     postgres_state_cut_off();
 }
 
-/// The sabotage row `takeaway_select_revoked` on the source `kind`.
+/// The sabotage row `takeaway_select_revoked` on the source `kind`; Oracle answers a login without SELECT that the table does not exist.
 fn a_run_whose_select_is_revoked_fails_loudly_and_recovers(kind: SourceType) {
-    let engine = sql(kind);
-    select_revoked(engine, Shape::RangeCheckpoint);
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (table, rig, _guard) = live(engine, "sab_revoke", Shape::RangeCheckpoint);
+            let reader = engine.second_login(&table);
+            let rig = rig.source_url(reader.url());
+            let refused_then_granted = || {
+                if !matches!(engine, SqlEngine::Mysql) {
+                    let code = match engine.folds_upper() {
+                        true => "RIVET_SOURCE_TABLE_NOT_FOUND",
+                        false => "RIVET_SOURCE_QUERY_FAILED",
+                    };
+                    let want = Refused::by_code(code, 1);
+                    let full = engine.rig(&table).source_url(reader.url());
+                    full.refused_by_every_command(&[], want);
+                }
+                reader.grant();
+            };
+            select_revoked(rig, || reader.revoke(), refused_then_granted);
+        }
+        LiveSource::Mongo => find_revoked_from_a_role(),
+    }
 }
 
 /// The sabotage row `refusal_state_chunk_checkpoint_gone` on the source `kind`.
@@ -4315,8 +4482,13 @@ fn a_deleted_lease_file_beside_a_live_run_delivers_or_refuses(kind: SourceType) 
 
 /// The sabotage row `beside_validate` on the source `kind`.
 fn validate_beside_a_live_run_delivers_or_fails_loudly(kind: SourceType) {
-    let engine = sql(kind);
-    command_beside(engine, "sab_validate", &["validate"]);
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => command_beside(engine, "sab_validate", &["validate"]),
+        LiveSource::Mongo => {
+            let (rig, _m, _guard) = mongo_live("sab_validate");
+            command_beside_run(&rig, &["validate"]);
+        }
+    }
 }
 
 /// The sabotage row `beside_reconcile` on the source `kind`.
@@ -4853,6 +5025,52 @@ fn a_run_out_of_file_descriptors_fails_loudly_and_the_next_delivers(kind: Source
         LiveSource::Mongo => {
             let (rig, _guard) = mongo_rig("sab_fds");
             out_of_file_descriptors(rig);
+        }
+    }
+}
+
+/// The sabotage row `exhaust_memory_cap` on the source `kind`.
+fn a_run_out_of_memory_leaves_no_success_and_the_next_delivers(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (small, _guard) = seeded(engine, "sab_mem_small");
+            let (column, value) = hostile_huge(engine)[0];
+            let columns = format!("id {} PRIMARY KEY, v {column}", engine.int64());
+            let (big, _big_guard) = engine.create("sab_mem_big", &columns);
+            for id in 1..=HUGE_ROWS {
+                engine.insert_rows(&big, "id, v", id..=id, |id| format!("({id}, {value})"));
+            }
+            out_of_memory(engine.rig(&small), engine.rig(&big));
+        }
+        LiveSource::Mongo => {
+            let (small, _guard) = mongo_rig("sab_mem_small");
+            let db = unique_name("sab_mem_big");
+            let _big_guard = MongoDbGuard {
+                port: MONGO_PORT,
+                db: db.clone(),
+            };
+            for id in 1..=HUGE_ROWS {
+                one_document(&db, id, "x".repeat(8_388_608).into());
+            }
+            let url = MongoTest::url(MONGO_PORT, &db);
+            out_of_memory(small, Rig::mongo_batch("t").source_url(&url));
+        }
+    }
+}
+
+/// The sabotage row `clock_process_under_a_stepped_clock` on the source `kind`.
+fn a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (rig, grow, _guard) = growing(engine, "sab_stepped");
+            clock_stepped_back_under_the_run(&rig, grow);
+        }
+        LiveSource::Mongo => {
+            let (rig, _guard) = mongo_rig("sab_stepped");
+            let db = rig.export_name().to_string();
+            clock_stepped_back_under_the_run(&rig, |step| {
+                one_document(&db, 1000 + step, step.into());
+            });
         }
     }
 }
@@ -5570,6 +5788,52 @@ fn an_incremental_export_reached_under_another_host_spelling_is_refused_and_walk
 fn an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out(
+        SourceType::Mongo,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out(
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out(
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out(
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out(
+        SourceType::Oracle,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out(
         SourceType::Mongo,
     )
 }
@@ -6904,6 +7168,21 @@ fn a_run_whose_select_is_revoked_fails_loudly_and_recovers_mssql() {
     a_run_whose_select_is_revoked_fails_loudly_and_recovers(SourceType::Mssql)
 }
 
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_whose_select_is_revoked_fails_loudly_and_recovers_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_whose_select_is_revoked_fails_loudly_and_recovers(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_whose_select_is_revoked_fails_loudly_and_recovers_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_whose_select_is_revoked_fails_loudly_and_recovers(SourceType::Mongo)
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_state_reset_beside_a_live_run_is_refused_and_walked_out_postgres() {
@@ -7026,6 +7305,14 @@ fn a_second_range_run_beside_a_live_one_delivers_or_refuses_mssql() {
     a_second_range_run_beside_a_live_one_delivers_or_refuses(SourceType::Mssql)
 }
 
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_second_range_run_beside_a_live_one_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_second_range_run_beside_a_live_one_delivers_or_refuses(SourceType::Oracle)
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_second_keyset_run_beside_a_live_one_delivers_or_refuses_postgres() {
@@ -7047,6 +7334,14 @@ fn a_second_keyset_run_beside_a_live_one_delivers_or_refuses_mssql() {
     a_second_keyset_run_beside_a_live_one_delivers_or_refuses(SourceType::Mssql)
 }
 
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_second_keyset_run_beside_a_live_one_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_second_keyset_run_beside_a_live_one_delivers_or_refuses(SourceType::Oracle)
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses_postgres() {
@@ -7066,6 +7361,14 @@ fn a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses_mysql() 
 fn a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses(SourceType::Oracle)
 }
 
 #[test]
@@ -7193,6 +7496,13 @@ fn validate_beside_a_live_run_delivers_or_fails_loudly_oracle() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn validate_beside_a_live_run_delivers_or_fails_loudly_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    validate_beside_a_live_run_delivers_or_fails_loudly(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn reconcile_beside_a_live_run_delivers_or_fails_loudly_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     reconcile_beside_a_live_run_delivers_or_fails_loudly(SourceType::Postgres)
@@ -7239,6 +7549,14 @@ fn repair_beside_a_live_run_delivers_or_fails_loudly_mysql() {
 fn repair_beside_a_live_run_delivers_or_fails_loudly_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     repair_beside_a_live_run_delivers_or_fails_loudly(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn repair_beside_a_live_run_delivers_or_fails_loudly_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    repair_beside_a_live_run_delivers_or_fails_loudly(SourceType::Oracle)
 }
 
 #[test]
@@ -8667,6 +8985,42 @@ fn a_run_out_of_file_descriptors_fails_loudly_and_the_next_delivers_mongo() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn a_run_out_of_memory_leaves_no_success_and_the_next_delivers_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_out_of_memory_leaves_no_success_and_the_next_delivers(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_out_of_memory_leaves_no_success_and_the_next_delivers_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_out_of_memory_leaves_no_success_and_the_next_delivers(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_out_of_memory_leaves_no_success_and_the_next_delivers_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_out_of_memory_leaves_no_success_and_the_next_delivers(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_out_of_memory_leaves_no_success_and_the_next_delivers_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_out_of_memory_leaves_no_success_and_the_next_delivers(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_out_of_memory_leaves_no_success_and_the_next_delivers_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_out_of_memory_leaves_no_success_and_the_next_delivers(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn a_column_dropped_under_a_live_run_delivers_or_fails_loudly_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_column_dropped_under_a_live_run_delivers_or_fails_loudly(SourceType::Postgres)
@@ -8866,6 +9220,14 @@ fn a_huge_cell_is_delivered_or_fails_loudly_mssql() {
     a_huge_cell_is_delivered_or_fails_loudly(SourceType::Mssql)
 }
 
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_huge_cell_is_delivered_or_fails_loudly_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_huge_cell_is_delivered_or_fails_loudly(SourceType::Oracle)
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_huge_cell_is_delivered_or_fails_loudly_mongo() {
@@ -9001,6 +9363,42 @@ fn an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses_mssql() {
 fn an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_under_a_clock_set_before_the_last_run_delivers_or_refuses(SourceType::Mongo)
 }
 
 // @generated end

@@ -9,19 +9,23 @@ pub mod source {
     pub use crate::error::StatementDurationTimeout;
     pub use crate::source::server_rows::ServerRows;
     pub use crate::source::{
-        BatchSink, CursorEdge, ExportRequest, PG_TEMP_BYTES_KEY, Source, TableIntrospection,
-        code_a_missing_relation, code_read_failure, keyset_keys_primary_first,
-        missing_relation_refusal, names_a_missing_relation, non_empty_keys, oracle_feature_missing,
-        read_export, refuse_decimal_overflow, refuse_non_json, refuse_override_wire_mismatch,
+        BatchSink, CursorEdge, Described, ExportRequest, Finer, Judge, PG_TEMP_BYTES_KEY, Source,
+        TableIntrospection, TypedBy, code_a_missing_relation, code_read_failure,
+        keyset_keys_primary_first, missing_relation_refusal, names_a_missing_relation,
+        non_empty_keys, oracle_feature_missing, primitive_column, read_export,
+        refuse_decimal_overflow, refuse_non_json, refuse_override_wire_mismatch,
         refuse_unbuildable_override, split_key_list, unheld_decimal, unsafe_mapping_refusal,
         value_within_ceiling, verify_wire_columns, warn_if_tls_disabled,
     };
     pub mod batch_controller {
-        pub use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
+        pub use crate::source::batch_controller::{
+            AdaptiveBatchController, CapRule, FirstBatch, Held,
+        };
     }
     pub mod catalog {
         pub use crate::source::catalog::{
-            Catalog, ColumnAlter, ColumnMark, Filled, primary_key_of, primary_key_or_empty,
+            CapturedFacts, CapturedTable, Catalog, ColumnAlter, ColumnMark, Filled, primary_key_of,
+            primary_key_or_empty,
         };
         #[cfg(any(test, feature = "testkit"))]
         pub mod scripted {
@@ -58,9 +62,6 @@ pub mod source {
                 table_matches,
             };
         }
-        pub mod mysql_retype {
-            pub use crate::source::cdc::mysql_retype::{LOCAL_ZONE, Retyped, retyped};
-        }
         pub mod partition_guard {
             pub use crate::source::cdc::partition_guard::{
                 GuardUnit, MovedIn, PartitionGuard, split_move,
@@ -76,9 +77,9 @@ pub mod source {
         }
         pub mod value {
             pub use crate::source::cdc::value::{
-                CellRefusal, CellRules, MysqlCellFix, RivetValue, WireLabels, ZERO_DATE,
-                build_column, cells_checksum, is_buildable, iso_nanos_zone, mysql_cell_fix,
-                parse_enum_labels, prints_stamp_text, stamp_iso_nanos, stamp_text, utf8_cell,
+                CellFix, CellRefusal, CellRules, FixOf, FixRefusal, RivetValue, WireLabels,
+                build_column, cells_checksum, decode_hex, flag_bool, is_buildable, is_text,
+                iso_nanos_zone, prints_stamp_text, stamp_iso_nanos, stamp_text, utf8_cell,
             };
         }
         pub mod sink {
@@ -134,12 +135,6 @@ pub mod source {
         pub mod samples {
             pub use crate::source::keyset_key::samples::{mapping_of, rivet_type_samples};
         }
-    }
-    pub mod mysql_wire {
-        pub use crate::source::mysql_wire::{
-            flag_bool, is_spatial_native, time_outside_day, wkb_hex_of_internal, zero_date_counts,
-            zero_date_warning,
-        };
     }
     pub mod partition_bucket {
         pub use crate::source::partition_bucket::{bucket_of, range_index};

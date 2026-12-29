@@ -1,5 +1,6 @@
 //! First-run density probe (#148): sample the chunk key instead of believing the catalog's row estimate.
 
+use crate::scalar::{to_f64, to_u64, whole_i64};
 /// How a snapshot's row figure was obtained.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EstimateMethod {
@@ -174,16 +175,14 @@ fn stratified_offsets(min: i64, max: i64, k: usize, w: i64) -> Vec<i64> {
     if span <= 0 || k == 0 || w <= 0 {
         return Vec::new();
     }
-    #[expect(clippy::as_conversions)]
-    if span <= i128::from(w) * k as i128 {
+    if span <= i128::from(w) * i128::from(to_u64(k)) {
         let last = i128::from(max);
         return (i128::from(min)..=last)
             .step_by(usize::try_from(w).unwrap_or(usize::MAX))
             .filter_map(|at| i64::try_from(at).ok())
             .collect();
     }
-    #[expect(clippy::as_conversions)]
-    let gaps = (k as i128 - 1).max(1);
+    let gaps = (i128::from(to_u64(k)) - 1).max(1);
     let room = span - i128::from(w);
     (0..=gaps)
         .take(k)
@@ -193,24 +192,20 @@ fn stratified_offsets(min: i64, max: i64, k: usize, w: i64) -> Vec<i64> {
 }
 
 /// #148 sparse-key guard (roast 2026-08-09): the stratified grid can only estimate a key it actually SAMPLES.
-#[expect(clippy::as_conversions)]
 fn probe_trustworthy(sampled_rows: i64, k: usize) -> bool {
-    k > 0 && sampled_rows >= k as i64
+    k > 0 && sampled_rows >= crate::scalar::to_i64(k)
 }
 
 /// `rows ≈ span × Σcount/(sampled key-units)`; density = mean rows per key-unit.
-#[expect(clippy::as_conversions)]
 fn estimate_from_windows(min: i64, max: i64, counts: &[i64], w: i64) -> (i64, f64) {
     let span = key_span(min, max);
     if counts.is_empty() || w <= 0 || span <= 0 {
         return (0, 0.0);
     }
-    #[expect(clippy::as_conversions)]
-    let sampled_units = (counts.len() as i128 * i128::from(w)).min(span);
+    let sampled_units = (i128::from(to_u64(counts.len())) * i128::from(w)).min(span);
     let total: i64 = counts.iter().sum();
-    #[expect(clippy::as_conversions)]
-    let density = total as f64 / sampled_units as f64;
-    ((span as f64 * density).round() as i64, density)
+    let density = to_f64(total) / to_f64(sampled_units);
+    (whole_i64((to_f64(span) * density).round()), density)
 }
 
 #[cfg(test)]
@@ -267,7 +262,7 @@ mod tests {
     fn stratified_offsets_clamp_on_a_tiny_span() {
         let offs = stratified_offsets(10, 109, 50, 25);
         assert_eq!(offs, vec![10, 35, 60, 85], "contiguous cover, no widening");
-        assert!(stratified_offsets(5, 5, 3, 10).len() == 1);
+        assert_eq!(stratified_offsets(5, 5, 3, 10).len(), 1);
         assert!(stratified_offsets(9, 5, 3, 10).is_empty(), "inverted span");
     }
 

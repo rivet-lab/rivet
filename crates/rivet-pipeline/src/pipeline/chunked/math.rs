@@ -1,5 +1,6 @@
 //! Pure chunk math — no I/O, no database access.
 
+use crate::scalar::to_u64;
 pub(crate) use crate::sql::strip_simple_projection_from;
 
 /// Hard ceiling on range-window count.
@@ -10,8 +11,7 @@ pub(crate) fn expected_chunk_count(min: i64, max: i64, window: u128) -> u128 {
     if max < min || window == 0 {
         return 0;
     }
-    #[expect(clippy::as_conversions)]
-    let span = (i128::from(max) - i128::from(min)) as u128;
+    let span = (i128::from(max) - i128::from(min)).unsigned_abs();
     span / window + 1
 }
 
@@ -38,13 +38,11 @@ pub(crate) fn generate_windows(min: i64, max: i64, window: u128) -> Vec<(i64, i6
     if max < min || window == 0 {
         return vec![];
     }
-    #[expect(clippy::as_conversions)]
-    let reach = (window - 1).min(u128::from(u64::MAX)) as i128;
+    let reach = i128::from(u64::try_from(window - 1).unwrap_or(u64::MAX));
     let mut chunks = Vec::new();
     let mut start = min;
     loop {
-        #[expect(clippy::as_conversions)]
-        let end = (i128::from(start) + reach).min(i128::from(max)) as i64;
+        let end = i64::try_from(i128::from(start) + reach).map_or(max, |end| end.min(max));
         chunks.push((start, end));
         if end == max {
             break;
@@ -59,8 +57,7 @@ pub fn generate_chunks(min: i64, max: i64, chunk_size: i64) -> Vec<(i64, i64)> {
     if chunk_size <= 0 {
         return vec![];
     }
-    #[expect(clippy::as_conversions)]
-    generate_windows(min, max, chunk_size as u128)
+    generate_windows(min, max, u128::from(chunk_size.unsigned_abs()))
 }
 
 /// The pieces of the inclusive `ranges` that no window of `windows` covers, in order.
@@ -96,17 +93,15 @@ pub(crate) fn chunk_plan_fingerprint(
     chunk_by_days: Option<u32>,
 ) -> String {
     use xxhash_rust::xxh3::xxh3_64;
-    let kind = match chunk_by_days {
-        Some(d) => format!("date_{d}d"),
-        #[expect(clippy::unwrap_used)]
-        None if chunk_count.is_some() => format!("count_{}", chunk_count.unwrap()),
-        None => format!("range_{chunk_size}"),
+    let kind = match (chunk_by_days, chunk_count) {
+        (Some(d), _) => format!("date_{d}d"),
+        (None, Some(n)) => format!("count_{n}"),
+        (None, None) => format!("range_{chunk_size}"),
     };
     let mut buf: Vec<u8> =
         Vec::with_capacity(base_query.len() + chunk_column.len() + kind.len() + 24);
     for part in [base_query, chunk_column, kind.as_str()] {
-        #[expect(clippy::as_conversions)]
-        buf.extend_from_slice(&(part.len() as u64).to_le_bytes());
+        buf.extend_from_slice(&to_u64(part.len()).to_le_bytes());
         buf.extend_from_slice(part.as_bytes());
     }
     format!("{:016x}", xxh3_64(&buf))

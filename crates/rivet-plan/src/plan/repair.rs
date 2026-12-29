@@ -1,5 +1,4 @@
 //! Targeted repair types (Epic H).
-#![allow(dead_code)]
 
 use crate::error::codes;
 use anyhow::OrCode as _;
@@ -182,9 +181,9 @@ mod tests {
 
     #[test]
     fn identifier_parsing_rejects_noncanonical() {
-        assert!(RepairAction::from_identifier("chunk 3 [alpha..omega]", "".into()).is_some());
-        assert!(RepairAction::from_identifier("day 2024-01-01", "".into()).is_none());
-        assert!(RepairAction::from_identifier("chunk 3", "".into()).is_none());
+        assert!(RepairAction::from_identifier("chunk 3 [alpha..omega]", String::new()).is_some());
+        assert!(RepairAction::from_identifier("day 2024-01-01", String::new()).is_none());
+        assert!(RepairAction::from_identifier("chunk 3", String::new()).is_none());
     }
 
     #[test]

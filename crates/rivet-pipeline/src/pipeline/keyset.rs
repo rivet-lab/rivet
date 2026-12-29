@@ -29,6 +29,7 @@ use crate::pipeline::summary;
 use crate::pipeline::unit_driver::{PageSpec, commit_page_debris, drive_page};
 use crate::pipeline::{RunSummary, key_space::Axis};
 use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, KeysetPlan, ResolvedRunPlan};
+use crate::scalar::{count_usize, to_f64, to_i64, whole_i128};
 use crate::source::Source;
 use crate::sql::{first_rows, row_at};
 use crate::state::StateStore;
@@ -149,9 +150,8 @@ fn sampler_scalar(
 }
 
 /// The 0-indexed ROW offset of the i-th of `parts` percentile boundaries over `total` rows (i in 1..parts).
-#[expect(clippy::as_conversions)]
 fn percentile_offset(total: i64, i: usize, parts: usize) -> i64 {
-    total * i as i64 / parts as i64
+    total * to_i64(i) / to_i64(parts)
 }
 
 /// N−1 ROW-percentile boundaries of the keyset key: the key values at row offsets `total*i/N`, by one count and N−1 offset reads.
@@ -250,9 +250,8 @@ struct Span {
 
 impl Span {
     /// Estimated rows in the range: its density times its key width.
-    #[expect(clippy::as_conversions)]
     fn rows(&self) -> f64 {
-        self.density * (self.end - self.start).max(1) as f64
+        self.density * to_f64((self.end - self.start).max(1))
     }
 }
 
@@ -266,8 +265,7 @@ fn refine_span(
     out: &mut Vec<Span>,
 ) -> Result<()> {
     let mid = span.start + (span.end - span.start) / 2;
-    #[expect(clippy::as_conversions)]
-    if mid <= span.start || span.rows() < PROBE_ROWS as f64 {
+    if mid <= span.start || span.rows() < to_f64(PROBE_ROWS) {
         out.push(span);
         return Ok(());
     }
@@ -285,6 +283,11 @@ fn refine_span(
     };
     refine_span(src, plan, key, fence, left, out)?;
     refine_span(src, plan, key, fence, right, out)
+}
+
+/// The estimated rows above which one of `parts` ranges is heavy: [`BALANCE_FACTOR`] times their mean.
+fn heavy_rows(spans: &[Span], parts: usize) -> f64 {
+    spans.iter().map(Span::rows).sum::<f64>() / to_f64(parts) * BALANCE_FACTOR
 }
 
 /// How the density check left the parallel key-space cuts.
@@ -331,6 +334,37 @@ pub(crate) fn sample_key_boundaries(
         return Ok(Vec::new());
     }
     Ok(bounds)
+}
+
+/// Say how the ranges of a parallel read were cut.
+fn say_recut(export_name: &str, recut: &Recut, ranges: usize) {
+    match recut {
+        Recut::Even => {
+            log::info!(
+                "export '{}': parallel keyset path: seek (key-space cuts, densities within {DENSITY_RATIO}x)",
+                export_name
+            );
+        }
+        Recut::Held { ratio } => {
+            log::info!(
+                "export '{}': parallel keyset path: seek (key-space cuts; probed densities differ over {DENSITY_RATIO}x, estimated heaviest range {ratio:.1}x the mean)",
+                export_name
+            );
+        }
+        Recut::Rounds(rounds) => {
+            log::info!(
+                "export '{}': parallel keyset path: seek+recut ({rounds} round(s), {} range(s))",
+                export_name,
+                ranges
+            );
+        }
+        Recut::Unbalanced { rounds, ratio } => {
+            log::warn!(
+                "export '{}': parallel keyset path: seek+recut ({rounds} round(s), not balanced: estimated heaviest range {ratio:.1}x the mean); data is complete, with uneven workers.",
+                export_name
+            );
+        }
+    }
 }
 
 /// The boundaries the sampler read, before the year-1 guard.
@@ -410,33 +444,8 @@ fn read_key_boundaries(
     };
     let seek_cut = bounds.clone();
     match balance_by_density(src, plan, (&k, axis), &fence, (lo, hi), bounds) {
-        Ok((bounds, Recut::Even)) => {
-            log::info!(
-                "export '{}': parallel keyset path: seek (key-space cuts, densities within {DENSITY_RATIO}x)",
-                plan.export_name
-            );
-            Ok(bounds)
-        }
-        Ok((bounds, Recut::Held { ratio })) => {
-            log::info!(
-                "export '{}': parallel keyset path: seek (key-space cuts; probed densities differ over {DENSITY_RATIO}x, estimated heaviest range {ratio:.1}x the mean)",
-                plan.export_name
-            );
-            Ok(bounds)
-        }
-        Ok((bounds, Recut::Rounds(rounds))) => {
-            log::info!(
-                "export '{}': parallel keyset path: seek+recut ({rounds} round(s), {} range(s))",
-                plan.export_name,
-                bounds.len() + 1
-            );
-            Ok(bounds)
-        }
-        Ok((bounds, Recut::Unbalanced { rounds, ratio })) => {
-            log::warn!(
-                "export '{}': parallel keyset path: seek+recut ({rounds} round(s), not balanced: estimated heaviest range {ratio:.1}x the mean); data is complete, with uneven workers.",
-                plan.export_name
-            );
+        Ok((bounds, recut)) => {
+            say_recut(&plan.export_name, &recut, bounds.len() + 1);
             Ok(bounds)
         }
         Err(e) => {
@@ -533,11 +542,9 @@ fn probe_density(
 ) -> Result<f64> {
     let landed = probe_at(src, plan, key, fence, (start, end), PROBE_ROWS)?;
     Ok(match landed.and_then(|v| key.1.ord(&v)) {
-        #[expect(clippy::as_conversions)]
-        Some(at) => PROBE_ROWS as f64 / (at - start).max(1) as f64,
-        #[expect(clippy::as_conversions)]
+        Some(at) => to_f64(PROBE_ROWS) / to_f64((at - start).max(1)),
         None => {
-            window_rows(src, plan, key, fence, (start, end))? as f64 / (end - start).max(1) as f64
+            to_f64(window_rows(src, plan, key, fence, (start, end))?) / to_f64((end - start).max(1))
         }
     })
 }
@@ -557,17 +564,19 @@ fn spans_from(lo: i128, hi: i128, cuts: &[i128]) -> Vec<Span> {
 
 /// The integer cuts that split the spans' estimated rows into `parts` equal shares, interpolated inside each span.
 fn equal_row_cuts(spans: &[Span], parts: usize) -> Vec<i128> {
-    #[expect(clippy::as_conversions)]
-    let share = spans.iter().map(Span::rows).sum::<f64>() / parts as f64;
+    let share = spans.iter().map(Span::rows).sum::<f64>() / to_f64(parts);
     let mut cuts: Vec<i128> = Vec::with_capacity(parts);
     let mut next = share;
     for _ in 1..parts {
         let mut seen = 0.0;
         for s in spans {
             if next <= seen + s.rows() {
-                #[expect(clippy::as_conversions)]
-                let at = s.start + ((next - seen) / s.density).round() as i128;
-                if at > s.start && at < s.end && cuts.last().is_none_or(|c| *c < at) {
+                let into = whole_i128(((next - seen) / s.density).round());
+                if let Some(at) = into.and_then(|keys| s.start.checked_add(keys))
+                    && at > s.start
+                    && at < s.end
+                    && cuts.last().is_none_or(|c| *c < at)
+                {
                     cuts.push(at);
                 }
                 break;
@@ -720,13 +729,12 @@ fn balance_by_density(
                 .for_each(|(s, d)| s.density = d),
             None => {
                 spans = spans_from(lo, hi, &cuts);
-                for s in spans.iter_mut() {
+                for s in &mut spans {
                     s.density = probe_density(src, plan, key, fence, s.start, s.end)?;
                 }
             }
         }
-        #[expect(clippy::as_conversions)]
-        let heavy = spans.iter().map(Span::rows).sum::<f64>() / m as f64 * BALANCE_FACTOR;
+        let heavy = heavy_rows(&spans, m);
         let mut refined = Vec::with_capacity(spans.len());
         for s in spans.drain(..) {
             if s.rows() > heavy {
@@ -736,8 +744,7 @@ fn balance_by_density(
             }
         }
         spans = refined;
-        #[expect(clippy::as_conversions)]
-        let mean = spans.iter().map(Span::rows).sum::<f64>() / m as f64;
+        let mean = spans.iter().map(Span::rows).sum::<f64>() / to_f64(m);
         let ratio = spans.iter().map(Span::rows).fold(0f64, f64::max) / mean;
         if ratio <= BALANCE_FACTOR {
             let recut = if rounds == 0 {
@@ -754,8 +761,7 @@ fn balance_by_density(
             worse += 1;
         }
         if worse == seeded!("keyset-recut-quits-early", 2, 3) || rounds == RECUT_ROUNDS {
-            #[expect(clippy::unwrap_used)]
-            let (ratio, cuts, rounds) = best.take().unwrap();
+            let (ratio, cuts, rounds) = best.unwrap_or((ratio, cuts, rounds));
             return Ok((render(&cuts), Recut::Unbalanced { rounds, ratio }));
         }
         let (next, _) = snap_cuts(
@@ -891,10 +897,11 @@ pub(super) fn refuse_an_unreadable_ceiling(
         return Ok(());
     }
     let (resumes, anchor) = state.map_or(Ok((false, None)), |s| {
-        s.rehearse_a_claim(plan.progress_key(), |progress| {
-            let resumes = kp.checkpoint && progress.resume_run_id()?.is_some();
-            Ok((resumes, progress.cursor()?.last_cursor_value))
-        })
+        s.progress()
+            .rehearse_a_claim(plan.progress_key(), |progress| {
+                let resumes = kp.checkpoint && progress.resume_run_id()?.is_some();
+                Ok((resumes, progress.cursor()?.last_cursor_value))
+            })
     })?;
     if resumes {
         return Ok(());
@@ -1008,6 +1015,7 @@ fn range_of_part(file_name: &str) -> Option<i64> {
 /// The ranges of `run_id` that logged a part.
 fn ranges_with_parts(st: &StateStore, run_id: &str) -> Result<std::collections::BTreeSet<i64>> {
     Ok(st
+        .parts()
         .list_files_for_run(run_id)?
         .iter()
         .filter_map(|f| range_of_part(&f.file_name))
@@ -1025,7 +1033,8 @@ fn reopen_ranges_without_parts(
     for range in ranges {
         let unlogged = range.done && !with_parts.contains(&range.range_index);
         if seeded!("resumed-keyset-trusts-its-done-marks", false, unlogged) {
-            st.reopen_keyset_range(export_name, run_id, range.range_index)?;
+            st.keyset_ranges()
+                .reopen_keyset_range(export_name, run_id, range.range_index)?;
             range.done = false;
         }
     }
@@ -1046,9 +1055,15 @@ fn plan_unread_tail(
     };
     match tail {
         UnreadTail::Past(top) => {
-            #[expect(clippy::as_conversions)]
-            let range_index = ranges.len() as i64;
-            st.append_keyset_range(export_name, scope, run_id, key, range_index, &top)?;
+            let range_index = to_i64(ranges.len());
+            st.keyset_ranges().append_keyset_range(
+                export_name,
+                scope,
+                run_id,
+                key,
+                range_index,
+                &top,
+            )?;
             ranges.push(crate::state::KeysetRangeRow {
                 range_index,
                 lo: Some(top),
@@ -1066,13 +1081,15 @@ fn plan_unread_tail(
             })?;
             let index = range.range_index;
             let parts: Vec<String> = st
+                .parts()
                 .list_files_for_run(run_id)?
                 .into_iter()
                 .map(|f| f.file_name)
                 .filter(|name| range_of_part(name) == Some(index))
                 .collect();
-            st.forget_parts(run_id, &parts)?;
-            st.reopen_keyset_range(export_name, run_id, index)?;
+            st.parts().forget_parts(run_id, &parts)?;
+            st.keyset_ranges()
+                .reopen_keyset_range(export_name, run_id, index)?;
             range.done = false;
         }
     }
@@ -1091,7 +1108,9 @@ fn ranges_to_resume(
     run_id: &str,
     key: &str,
 ) -> Result<Vec<crate::state::KeysetRangeRow>> {
-    let mut stored = st.load_keyset_ranges(export_name, run_id, key)?;
+    let mut stored = st
+        .keyset_ranges()
+        .load_keyset_ranges(export_name, run_id, key)?;
     reopen_ranges_without_parts(st, export_name, run_id, &mut stored)?;
     plan_unread_tail(st, export_name, scope, run_id, key, &mut stored)?;
     Ok(stored)
@@ -1135,16 +1154,17 @@ fn commit_range_checkpoint(
             e,
         ))
     })?;
-    st.commit_keyset_range(
-        run_id,
-        &plan.export_name,
-        (range_index, max_key),
-        parts,
-        plan.format.label(),
-        Some(plan.compression.label()),
-    )
-    .map_err(state_err)?;
-    if let Err(e) = st.project_running_aggregate(
+    st.keyset_ranges()
+        .commit_keyset_range(
+            run_id,
+            &plan.export_name,
+            (range_index, max_key),
+            parts,
+            plan.format.label(),
+            Some(plan.compression.label()),
+        )
+        .map_err(state_err)?;
+    if let Err(e) = st.metrics().project_running_aggregate(
         run_id,
         &plan.export_name,
         plan.strategy.mode_label(),
@@ -1159,29 +1179,180 @@ fn commit_range_checkpoint(
     Ok(())
 }
 
-pub(crate) fn run_keyset_parallel(
-    engines: crate::source::engine_interface::Engines,
+/// The exclusive low and inclusive high key of a range, `None` for an open end.
+type KeyBounds = (Option<String>, Option<String>);
+
+/// A stored range: its index, its low and high key and whether it is done.
+type StoredRange = (usize, Option<String>, Option<String>, bool);
+
+/// The key range an incremental parallel run reads: past `anchor` up to the highest key now, or `None` when no row is past it.
+fn rows_past(
     src: &mut dyn Source,
     plan: &ResolvedRunPlan,
+    kp: &KeysetPlan,
+    anchor: Option<String>,
+) -> Result<Option<KeyBounds>> {
+    let cur_max = ceiling_past(src, plan, &kp.key_column, anchor.as_deref())?;
+    if cur_max.is_none() {
+        log::info!(
+            "export '{}': parallel keyset incremental — no new rows past the anchor, nothing to export",
+            plan.export_name
+        );
+        return Ok(None);
+    }
+    Ok(Some((anchor, cur_max)))
+}
+
+/// The stored ranges of the run to resume, and the highest key each has committed.
+fn stored_ranges(
+    stored: Vec<crate::state::KeysetRangeRow>,
+) -> (Vec<StoredRange>, Vec<(usize, Option<String>)>) {
+    let index = |r: &crate::state::KeysetRangeRow| count_usize(r.range_index);
+    let committed = stored.iter().map(|r| (index(r), r.max_key.clone()));
+    let committed = committed.collect();
+    let ranges = stored.into_iter().map(|r| (index(&r), r.lo, r.hi, r.done));
+    (ranges.collect(), committed)
+}
+
+/// How every worker of a parallel run reads a page and names its parts.
+struct Pages<'a> {
+    plan: &'a ResolvedRunPlan,
+    key_plan: &'a IncrementalCursorPlan,
+    key: &'a str,
+    size: usize,
+    dest: &'a dyn crate::destination::Destination,
+    ext: &'a str,
+    run_tag: &'a str,
+}
+
+/// One thread that reads one key range page by page.
+struct RangeWorker<'a> {
+    pages: Pages<'a>,
+    /// Where a finished range is recorded, and the run it belongs to.
+    checkpoint: Option<(&'a crate::state::StateRef, &'a str)>,
+    fan: &'a fan_in::FanIn,
+    first_key: &'a std::sync::Mutex<Option<String>>,
+    max_keys: &'a std::sync::Mutex<Vec<Option<String>>>,
+    idle: &'a chunked::IdleSources,
+    permits: &'a crate::resource::Semaphore,
+    slots: &'a crate::resource::Semaphore,
+}
+
+impl RangeWorker<'_> {
+    /// Read range `ridx` between its bounds, then record it as done.
+    fn read(&self, ridx: usize, (lo, hi): KeyBounds) -> Result<()> {
+        let nth = to_i64(ridx);
+        let Pages {
+            plan, key, size, ..
+        } = self.pages;
+        let _slot = crate::pipeline::governor::TaskPermit::acquire(self.slots);
+        let mut src = range_source(self.idle, plan)?;
+        let mut cursor = lo;
+        let mut pages = 0usize;
+        let mut max_key: Option<String> = None;
+        let mut range_parts: Vec<crate::state::KeysetRangePart> = Vec::new();
+        let mut checksums: Vec<commit::UnitChecksums> = Vec::new();
+        loop {
+            let _permit = crate::pipeline::governor::TaskPermit::acquire(self.permits);
+            crate::test_hook::maybe_error_at_index("keyset_parallel_worker", nth)?;
+            if pages > 0 {
+                crate::test_hook::maybe_error_at_index("keyset_parallel_worker_midrange", nth)?;
+            }
+            let bounds = (cursor.as_deref(), hi.as_deref());
+            let page = self.page(&mut *src, (ridx, nth, pages), bounds, &mut range_parts)?;
+            let Some(page) = page else { break };
+            self.fan.observe(page.observed);
+            max_key = page.next_cursor.clone().or(max_key);
+            if ridx == 0 {
+                let mut first = self.first_key.lock().unwrap_or_else(|e| e.into_inner());
+                if first.is_none() {
+                    first.clone_from(&page.first_cursor);
+                }
+            }
+            checksums.push(page.checksums);
+            let next = next_seek(
+                cursor.as_deref(),
+                page.rows,
+                size,
+                page.next_cursor,
+                key,
+                pages,
+                &format!("export '{}'", plan.export_name),
+            )?;
+            pages += 1;
+            match next {
+                Some(n) => cursor = Some(n),
+                None => break,
+            }
+        }
+        if seeded!("keyset-connection-per-range", false, true) {
+            self.idle.give(src);
+        }
+        if let Some((state_ref, run_id)) = self.checkpoint {
+            let max_key = max_key.as_deref();
+            commit_range_checkpoint(state_ref, run_id, plan, ridx, max_key, &range_parts)?;
+        }
+        crate::test_hook::maybe_exit_at_index("keyset_parallel_range_committed", nth);
+        record_range_max(self.max_keys, ridx, max_key)?;
+        for c in checksums {
+            self.fan.contribute(commit::UnitId::Range(nth), c);
+        }
+        Ok(())
+    }
+
+    /// Read one page of the range and hand its parts on, also those of a page that failed.
+    fn page(
+        &self,
+        src: &mut dyn Source,
+        (ridx, nth, page): (usize, i64, usize),
+        (cursor, upper): (Option<&str>, Option<&str>),
+        range_parts: &mut Vec<crate::state::KeysetRangePart>,
+    ) -> Result<Option<crate::pipeline::unit_driver::KeysetPage>> {
+        let p = &self.pages;
+        let base = format!(
+            "{}_{}_pk_w{ridx}_{page}.{}",
+            p.plan.export_name, p.run_tag, p.ext
+        );
+        let spec = PageSpec {
+            key_plan: p.key_plan,
+            size: p.size,
+            cursor,
+            upper,
+        };
+        let (parts, read) = drive_page(src, p.plan, spec, p.dest, &base);
+        for part in parts {
+            range_parts.push(part.range_part());
+            self.fan.part(commit::UnitId::Range(nth), part);
+        }
+        read.map_err(|e| {
+            crate::error::recoded(
+                &e,
+                crate::error::codes::RUN_UNITS_FAILED,
+                format!("page {page}: {e:#}"),
+            )
+        })
+    }
+}
+
+/// The ranges of a parallel run as planned or stored: the bounds of each, and what is already read.
+struct Planned {
+    ranges: Vec<(usize, Option<String>, Option<String>, bool)>,
+    /// The highest key each range has committed.
+    committed: Vec<(usize, Option<String>)>,
+    resumed: bool,
+}
+
+/// The ranges this run reads: those of the interrupted run, or fresh ones; `None` when an incremental run finds no new row.
+fn planned_ranges(
+    src: &mut dyn Source,
+    plan: &ResolvedRunPlan,
+    kp: &KeysetPlan,
     summary: &mut RunSummary,
     state: Option<&StateStore>,
     progress: &crate::state::ProgressClaim<'_>,
-) -> Result<()> {
-    use std::sync::Mutex;
-
-    let kp = keyset_plan(plan)?;
-    let key_plan = key_plan_of(kp);
-    let parallel = kp.parallel;
-    let scope = plan.source.state_key();
-    let key = kp.cursor_identity();
-    let page_size = kp.chunk_size;
-    let checkpoint = kp.checkpoint;
-    let sample = |src: &mut dyn Source, floor, ceil| {
-        sample_parallel_ranges(src, plan, &kp.key_column, parallel, floor, ceil)
-            .map(|ranges| lead_bounds(ranges, &kp.key_rest))
-    };
-
-    let resume_run_id: Option<String> = if checkpoint {
+) -> Result<Option<Planned>> {
+    let (scope, key) = (plan.source.state_key(), kp.cursor_identity());
+    let resume_run_id: Option<String> = if kp.checkpoint {
         progress.resume_run_id().ok().flatten()
     } else {
         None
@@ -1197,100 +1368,69 @@ pub(crate) fn run_keyset_parallel(
         &|st, run_id| crate::pipeline::dead_parts::remove_abandoned_parts(st, plan, run_id),
     )?;
 
-    let incremental = kp.incremental;
-    let (floor, ceil): (Option<String>, Option<String>) = if incremental && resume_run_id.is_none()
-    {
-        let anchor = cursor;
-        let cur_max = ceiling_past(src, plan, &kp.key_column, anchor.as_deref())?;
-        if cur_max.is_none() {
-            log::info!(
-                "export '{}': parallel keyset incremental — no new rows past the anchor, nothing to export",
-                plan.export_name
-            );
-            return Ok(());
+    let window = if kp.incremental && resume_run_id.is_none() {
+        match rows_past(src, plan, kp, cursor)? {
+            Some(window) => window,
+            None => return Ok(None),
         }
-        (anchor, cur_max)
     } else {
         (None, None)
     };
-    let (floor_r, ceil_r) = (floor.as_deref(), ceil.as_deref());
 
-    let mut committed_max: Vec<(usize, Option<String>)> = Vec::new();
-    let ranges: Vec<(usize, Option<String>, Option<String>, bool)> = match (&resume_run_id, state) {
+    let stored = kp.checkpoint.then_some(state).flatten();
+    let (ranges, committed_max) = match (&resume_run_id, state) {
         (Some(rid), Some(st)) => {
-            summary.run_id = rid.clone();
+            summary.run_id.clone_from(rid);
             summary.resumed = true;
-            let stored = ranges_to_resume(st, &plan.export_name, &scope, rid, &key)?;
-            #[expect(clippy::as_conversions)]
-            stored
-                .into_iter()
-                .map(|r| {
-                    #[expect(clippy::as_conversions)]
-                    committed_max.push((r.range_index as usize, r.max_key));
-                    (r.range_index as usize, r.lo, r.hi, r.done)
-                })
-                .collect()
+            stored_ranges(ranges_to_resume(st, &plan.export_name, &scope, rid, &key)?)
         }
-        (None, Some(st)) if checkpoint => {
-            let fresh = sample(src, floor_r, ceil_r)?;
-            st.persist_keyset_ranges(
-                &plan.export_name,
-                &scope,
-                &summary.run_id,
-                &key,
-                &lo_hi_pairs(&fresh),
-            )?;
-            st.set_resume_run_id(progress.key(), &summary.run_id)?;
-            fresh
+        _ => {
+            let (floor, ceil) = (window.0.as_deref(), window.1.as_deref());
+            let fresh = sample_parallel_ranges(src, plan, &kp.key_column, kp.parallel, floor, ceil)
+                .map(|ranges| lead_bounds(ranges, &kp.key_rest))?;
+            if let Some(st) = stored {
+                let (name, bounds) = (&plan.export_name, lo_hi_pairs(&fresh));
+                st.keyset_ranges().persist_keyset_ranges(
+                    name,
+                    &scope,
+                    &summary.run_id,
+                    &key,
+                    &bounds,
+                )?;
+                st.cursors()
+                    .set_resume_run_id(progress.key(), &summary.run_id)?;
+            }
+            (fresh, Vec::new())
         }
-        _ => sample(src, floor_r, ceil_r)?,
     };
+    Ok(Some(Planned {
+        ranges,
+        committed: committed_max,
+        resumed: resume_run_id.is_some(),
+    }))
+}
 
-    let anchor_ceiling: Option<String> = ranges.last().and_then(|(_, _, hi, _)| hi.clone());
-    let anchor_floor: Option<String> = ranges.first().and_then(|(_, lo, _, _)| lo.clone());
-    summary.from_first_key = Some(reads_from_first_key(incremental, anchor_floor.as_deref()));
-    let total_ranges = ranges.len();
-    let pending: Vec<(usize, Option<String>, Option<String>)> = ranges
-        .into_iter()
-        .filter(|(_, _, _, done)| !done)
-        .map(|(idx, lo, hi, _)| (idx, lo, hi))
-        .collect();
-
-    if fan_out_collapsed(parallel, total_ranges) {
-        log::warn!(
-            "export '{}': parallel keyset requested {} workers but sampled 0 boundaries — \
-             running as a SINGLE worker. The key may hold one value, be skewed, or be a type the \
-             boundary probe cannot read; data is complete but the parallel speed-up is absent.",
-            plan.export_name,
-            parallel
-        );
-    }
-
-    log::info!(
-        "export '{}': parallel keyset — {} range(s), {} to run{}, page size {}",
-        plan.export_name,
-        total_ranges,
-        pending.len(),
-        if resume_run_id.is_some() {
-            " (resume)"
-        } else {
-            ""
-        },
-        page_size
-    );
+/// Read the `pending` ranges on `kp.parallel` workers into `summary`; `max_keys` holds what each range had committed before.
+fn read_ranges(
+    engines: crate::source::engine_interface::Engines,
+    plan: &ResolvedRunPlan,
+    kp: &KeysetPlan,
+    summary: &mut RunSummary,
+    state: Option<&StateStore>,
+    pending: Vec<(usize, Option<String>, Option<String>)>,
+    max_keys: Vec<Option<String>>,
+) -> Result<()> {
+    use std::sync::Mutex;
 
     let (dest, ext) = frame::RunnerFrame::open_shared(plan)?;
     let run_tag = summary::run_scoped_tag(&summary.run_id, &plan.export_name);
     let run_id = summary.run_id.clone();
-    let state_ref = if checkpoint {
-        state.map(|s| s.state_ref().clone())
-    } else {
-        None
-    };
+    let (key, key_plan) = (kp.cursor_identity(), key_plan_of(kp));
+    let parallel = kp.parallel;
+    let stored = kp.checkpoint.then_some(state).flatten();
 
     let fan = fan_in::FanIn::default();
-    let range_max: Mutex<Vec<Option<String>>> =
-        Mutex::new(seeded_range_max(total_ranges, committed_max));
+    let range_max: Mutex<Vec<Option<String>>> = Mutex::new(max_keys);
     let range_first: Mutex<Option<String>> = Mutex::new(None);
 
     let semaphore = crate::resource::Semaphore::new(parallel.max(1));
@@ -1307,118 +1447,38 @@ pub(crate) fn run_keyset_parallel(
             &plan.export_name,
         );
 
-        for (ridx, lo, hi) in pending.iter().cloned() {
-            let dest = std::sync::Arc::clone(&dest);
-            let (plan_r, key_plan_r, ext_r, tag_r, key_r) =
-                (plan, &key_plan, &ext, run_tag.as_str(), key.as_str());
-            let (fan_r, rfirst_r, rmax_r, idle_r) = (&fan, &range_first, &range_max, &idle);
-            let (sref_r, rid_r, sem_r, slots_r) = (&state_ref, run_id.as_str(), &semaphore, &slots);
-            #[expect(clippy::as_conversions)]
-            let nth = ridx as i64;
-            let unit = commit::UnitId::Range(nth);
-            fan.spawn(scope, format!("range {ridx}"), move || {
-                let _slot = crate::pipeline::governor::TaskPermit::acquire(slots_r);
-                let mut wsrc = range_source(idle_r, plan_r)?;
-                let mut cursor = lo;
-                let mut pages = 0usize;
-                let mut rmax: Option<String> = None;
-                let mut range_parts: Vec<crate::state::KeysetRangePart> = Vec::new();
-                let mut local_checks: Vec<commit::UnitChecksums> = Vec::new();
-                loop {
-                    let _permit = crate::pipeline::governor::TaskPermit::acquire(sem_r);
-                    #[expect(clippy::as_conversions)]
-                    crate::test_hook::maybe_error_at_index("keyset_parallel_worker", ridx as i64)?;
-                    if pages > 0 {
-                        #[expect(clippy::as_conversions)]
-                        crate::test_hook::maybe_error_at_index(
-                            "keyset_parallel_worker_midrange",
-                            ridx as i64,
-                        )?;
-                    }
-                    let base = format!(
-                        "{}_{}_pk_w{}_{}.{}",
-                        plan_r.export_name, tag_r, ridx, pages, ext_r
-                    );
-                    let (parts, page) = drive_page(
-                        &mut *wsrc,
-                        plan_r,
-                        PageSpec {
-                            key_plan: key_plan_r,
-                            size: page_size,
-                            cursor: cursor.as_deref(),
-                            upper: hi.as_deref(),
-                        },
-                        &**dest,
-                        &base,
-                    );
-                    for p in parts {
-                        range_parts.push(p.range_part());
-                        fan_r.part(unit, p);
-                    }
-                    let page = page.map_err(|e| {
-                        crate::error::recoded(
-                            &e,
-                            crate::error::codes::RUN_UNITS_FAILED,
-                            format!("page {pages}: {e:#}"),
-                        )
-                    })?;
-                    let Some(page) = page else { break };
-                    fan_r.observe(page.observed);
-                    rmax = page.next_cursor.clone().or(rmax);
-                    if ridx == 0 {
-                        let mut first = rfirst_r.lock().unwrap_or_else(|e| e.into_inner());
-                        if first.is_none() {
-                            *first = page.first_cursor.clone();
-                        }
-                    }
-                    local_checks.push(page.checksums);
-                    let next = next_seek(
-                        cursor.as_deref(),
-                        page.rows,
-                        page_size,
-                        page.next_cursor,
-                        key_r,
-                        pages,
-                        &format!("export '{}'", plan_r.export_name),
-                    )?;
-                    pages += 1;
-                    match next {
-                        Some(n) => cursor = Some(n),
-                        None => break,
-                    }
-                }
-                if seeded!("keyset-connection-per-range", false, true) {
-                    idle_r.give(wsrc);
-                }
-                if let Some(sref) = sref_r {
-                    commit_range_checkpoint(
-                        sref,
-                        rid_r,
-                        plan_r,
-                        ridx,
-                        rmax.as_deref(),
-                        &range_parts,
-                    )?;
-                }
-                crate::test_hook::maybe_exit_at_index("keyset_parallel_range_committed", nth);
-                record_range_max(rmax_r, ridx, rmax)?;
-                for c in local_checks {
-                    fan_r.contribute(unit, c);
-                }
-                Ok(())
-            });
+        for (ridx, lo, hi) in pending {
+            let worker = RangeWorker {
+                pages: Pages {
+                    plan,
+                    key_plan: &key_plan,
+                    key: &key,
+                    size: kp.chunk_size,
+                    dest: &**dest,
+                    ext: &ext,
+                    run_tag: &run_tag,
+                },
+                checkpoint: stored.map(|st| (st.state_ref(), run_id.as_str())),
+                fan: &fan,
+                first_key: &range_first,
+                max_keys: &range_max,
+                idle: &idle,
+                permits: &semaphore,
+                slots: &slots,
+            };
+            let label = format!("range {ridx}");
+            fan.spawn(scope, label, move || worker.read(ridx, (lo, hi)));
         }
     });
 
-    let file_log_state = if checkpoint { None } else { state };
-    #[expect(clippy::as_conversions)]
+    let file_log_state = if kp.checkpoint { None } else { state };
     fan.finish(
         plan,
         summary,
         file_log_state,
         Some(governor),
         |idx, _| commit::PartKind::Page {
-            page_index: idx as i64,
+            page_index: to_i64(idx),
             cursor_high: None,
         },
         |errs| {
@@ -1438,11 +1498,64 @@ pub(crate) fn run_keyset_parallel(
         highest_range_max(range_max.into_inner().unwrap_or_else(|e| e.into_inner()));
     summary.cursor_low = range_first.into_inner().unwrap_or_else(|e| e.into_inner());
 
-    if let Some(st) = state
-        && checkpoint
-    {
+    if let Some(st) = stored {
         rehydrate_keyset_pages_probed(st, &run_id, plan, summary)?;
     }
+    Ok(())
+}
+
+/// Read a table in key ranges on several workers.
+pub(crate) fn run_keyset_parallel(
+    engines: crate::source::engine_interface::Engines,
+    src: &mut dyn Source,
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+    state: Option<&StateStore>,
+    progress: &crate::state::ProgressClaim<'_>,
+) -> Result<()> {
+    let kp = keyset_plan(plan)?;
+    let Some(planned) = planned_ranges(src, plan, kp, summary, state, progress)? else {
+        return Ok(());
+    };
+    let Planned {
+        ranges,
+        committed,
+        resumed,
+    } = planned;
+    let anchor_ceiling: Option<String> = ranges.last().and_then(|(_, _, hi, _)| hi.clone());
+    let anchor_floor: Option<String> = ranges.first().and_then(|(_, lo, _, _)| lo.clone());
+    summary.from_first_key = Some(reads_from_first_key(
+        kp.incremental,
+        anchor_floor.as_deref(),
+    ));
+    let total_ranges = ranges.len();
+    let pending: Vec<(usize, Option<String>, Option<String>)> = ranges
+        .into_iter()
+        .filter(|(_, _, _, done)| !done)
+        .map(|(idx, lo, hi, _)| (idx, lo, hi))
+        .collect();
+
+    if fan_out_collapsed(kp.parallel, total_ranges) {
+        log::warn!(
+            "export '{}': parallel keyset requested {} workers but sampled 0 boundaries — \
+             running as a SINGLE worker. The key may hold one value, be skewed, or be a type the \
+             boundary probe cannot read; data is complete but the parallel speed-up is absent.",
+            plan.export_name,
+            kp.parallel
+        );
+    }
+
+    log::info!(
+        "export '{}': parallel keyset — {} range(s), {} to run{}, page size {}",
+        plan.export_name,
+        total_ranges,
+        pending.len(),
+        if resumed { " (resume)" } else { "" },
+        kp.chunk_size
+    );
+
+    let max_keys = seeded_range_max(total_ranges, committed);
+    read_ranges(engines, plan, kp, summary, state, pending, max_keys)?;
 
     log::info!(
         "export '{}': parallel keyset complete — {} range(s), {} parts, {} rows",
@@ -1452,9 +1565,11 @@ pub(crate) fn run_keyset_parallel(
         summary.total_rows
     );
 
-    if incremental && let Some(hi) = &anchor_ceiling {
+    if kp.incremental
+        && let Some(hi) = &anchor_ceiling
+    {
         summary.cursor_high = Some(hi.clone());
-        summary.cursor_low = anchor_floor.clone();
+        summary.cursor_low.clone_from(&anchor_floor);
     }
     Ok(())
 }
@@ -1525,7 +1640,10 @@ fn anchor_is_own(parallel_runner: bool, anchor_has_ranges: bool) -> bool {
 
 /// Refuse to read in parallel over the interrupted run `rid` of a sequential `keyset_incremental` export, whose cursor moved past pages no manifest names.
 fn refuse_a_sequential_anchor(st: &StateStore, export_name: &str, rid: &str) -> Result<()> {
-    if st.has_keyset_ranges(export_name, rid, None)? {
+    if st
+        .keyset_ranges()
+        .has_keyset_ranges(export_name, rid, None)?
+    {
         return Ok(());
     }
     crate::rivet_bail!(
@@ -1608,10 +1726,14 @@ fn resume_anchor(
         return Ok(rid);
     };
     let on_key = parallel_runner.then_some(key);
-    let anchor_has_ranges = st.has_keyset_ranges(export_name, &rid, on_key)?;
+    let anchor_has_ranges = st
+        .keyset_ranges()
+        .has_keyset_ranges(export_name, &rid, on_key)?;
     let own = anchor_is_own(parallel_runner, anchor_has_ranges);
     let whole = !parallel_runner || {
-        let ranges = st.load_keyset_ranges(export_name, &rid, key)?;
+        let ranges = st
+            .keyset_ranges()
+            .load_keyset_ranges(export_name, &rid, key)?;
         let cursor_moved =
             incremental && floor.is_some() && ranges.last().and_then(|r| r.hi.as_deref()) == floor;
         cursor_moved
@@ -1639,7 +1761,7 @@ fn resume_anchor(
          removes the parts that run left"
     );
     remove_parts(st, &rid)?;
-    st.clear_resume_run_id(export_name, scope)?;
+    st.cursors().clear_resume_run_id(export_name, scope)?;
     Ok(None)
 }
 
@@ -1672,6 +1794,125 @@ fn lo_hi_pairs(
         .collect()
 }
 
+/// The interrupted sequential run to go on with, when the export keeps checkpoints.
+fn sequential_anchor(
+    state: Option<&StateStore>,
+    plan: &ResolvedRunPlan,
+    kp: &KeysetPlan,
+    progress: &crate::state::ProgressClaim<'_>,
+) -> Result<Option<String>> {
+    if !kp.checkpoint || state.is_none() {
+        return Ok(None);
+    }
+    resume_anchor(
+        state,
+        (&plan.export_name, &plan.source.state_key()),
+        progress.resume_run_id()?,
+        false,
+        &kp.key_column,
+        (kp.incremental, None),
+        &|st, run_id| crate::pipeline::dead_parts::remove_abandoned_parts(st, plan, run_id),
+    )
+}
+
+/// Go on with the interrupted run `rid`, or anchor a fresh one; the last key the interrupted run committed.
+fn take_up(
+    st: &StateStore,
+    plan: &ResolvedRunPlan,
+    kp: &KeysetPlan,
+    summary: &mut RunSummary,
+    progress: &crate::state::ProgressClaim<'_>,
+    rid: Option<String>,
+) -> Result<Option<String>> {
+    let Some(rid) = rid else {
+        if !kp.incremental {
+            st.cursors()
+                .clear_cursor_value(&plan.export_name, &plan.source.state_key())?;
+        }
+        st.cursors()
+            .set_resume_run_id(progress.key(), &summary.run_id)?;
+        return Ok(None);
+    };
+    summary.run_id.clone_from(&rid);
+    let forgotten = st.parts().forget_unfinished_page_parts(&rid)?;
+    log::debug!("keyset resume: {forgotten} part(s) of an unfinished page re-read");
+    rehydrate_keyset_pages_probed(st, &rid, plan, summary)?;
+    let high = st.parts().last_committed_cursor_high(&rid)?;
+    if high.is_some() {
+        summary.cursor_low.clone_from(&high);
+    }
+    Ok(high)
+}
+
+/// Where to read after `page`; a key that cannot be sought past leaves the last one in the summary.
+fn seek_after(
+    plan: &ResolvedRunPlan,
+    kp: &KeysetPlan,
+    summary: &mut RunSummary,
+    last: Option<&str>,
+    page: &crate::pipeline::unit_driver::KeysetPage,
+    pages: usize,
+) -> Result<Option<String>> {
+    next_seek(
+        last,
+        page.rows,
+        kp.chunk_size,
+        page.next_cursor.clone(),
+        &kp.key_column,
+        pages,
+        &format!("export '{}'", plan.export_name),
+    )
+    .inspect_err(|_| {
+        if page.next_cursor.is_none() {
+            summary.offending_value = last.map(str::to_string);
+            summary.cursor_high = last.map(str::to_string);
+        }
+    })
+}
+
+/// Forget the resume anchor of a run that has read every page, where that is the moment to.
+fn release_anchor(
+    state: Option<&StateStore>,
+    plan: &ResolvedRunPlan,
+    kp: &KeysetPlan,
+) -> Result<()> {
+    let Some(st) = state else { return Ok(()) };
+    if releases_anchor_at_data_complete(kp.checkpoint, kp.incremental) {
+        st.cursors()
+            .clear_resume_run_id(&plan.export_name, &plan.source.state_key())?;
+    }
+    Ok(())
+}
+
+/// The key a sequential read starts after: the stored cursor, or where a crashed run stopped.
+fn first_seek(
+    plan: &ResolvedRunPlan,
+    kp: &KeysetPlan,
+    summary: &mut RunSummary,
+    state: Option<&StateStore>,
+    progress: &crate::state::ProgressClaim<'_>,
+) -> Result<Option<String>> {
+    let resume_run_id = sequential_anchor(state, plan, kp, progress)?;
+    let recovering_crash = resume_run_id.is_some();
+    summary.resumed = recovering_crash;
+
+    let mut last = if seeks_from_persisted_cursor(kp.checkpoint, recovering_crash, kp.incremental) {
+        progress.cursor()?.last_cursor_value
+    } else {
+        None
+    };
+    summary.keyset_starts_after(kp.incremental, last.clone());
+
+    if kp.checkpoint
+        && let Some(st) = state
+        && let Some(high) = take_up(st, plan, kp, summary, progress, resume_run_id)?
+    {
+        last = Some(high);
+    }
+    Ok(last)
+}
+
+/// Read a table one key page after another.
 pub(crate) fn run_keyset(
     src: &mut dyn Source,
     plan: &ResolvedRunPlan,
@@ -1680,7 +1921,6 @@ pub(crate) fn run_keyset(
     progress: &crate::state::ProgressClaim<'_>,
 ) -> Result<()> {
     let kp = keyset_plan(plan)?;
-    let scope = plan.source.state_key();
     let key_plan = key_plan_of(kp);
 
     log::info!(
@@ -1690,55 +1930,7 @@ pub(crate) fn run_keyset(
         kp.chunk_size
     );
 
-    let resume_run_id: Option<String> = if kp.checkpoint {
-        match state {
-            Some(st) => resume_anchor(
-                Some(st),
-                (&plan.export_name, &scope),
-                progress.resume_run_id()?,
-                false,
-                &kp.key_column,
-                (kp.incremental, None),
-                &|st, run_id| crate::pipeline::dead_parts::remove_abandoned_parts(st, plan, run_id),
-            )?,
-            None => None,
-        }
-    } else {
-        None
-    };
-    let recovering_crash = resume_run_id.is_some();
-    summary.resumed = recovering_crash;
-
-    let mut last: Option<String> =
-        if seeks_from_persisted_cursor(kp.checkpoint, recovering_crash, kp.incremental) {
-            progress.cursor()?.last_cursor_value
-        } else {
-            None
-        };
-    summary.keyset_starts_after(kp.incremental, last.clone());
-
-    if kp.checkpoint
-        && let Some(st) = state
-    {
-        match &resume_run_id {
-            Some(rid) => {
-                summary.run_id = rid.clone();
-                let forgotten = st.forget_unfinished_page_parts(rid)?;
-                log::debug!("keyset resume: {forgotten} part(s) of an unfinished page re-read");
-                rehydrate_keyset_pages_probed(st, rid, plan, summary)?;
-                if let Some(hw) = st.last_committed_cursor_high(rid)? {
-                    last = Some(hw);
-                    summary.cursor_low = last.clone();
-                }
-            }
-            None => {
-                if !kp.incremental {
-                    st.clear_cursor_value(&plan.export_name, &scope)?;
-                }
-                st.set_resume_run_id(progress.key(), &summary.run_id)?;
-            }
-        }
-    }
+    let mut last = first_seek(plan, kp, summary, state, progress)?;
 
     crate::test_hook::maybe_panic_at("keyset_after_open_before_first_page");
 
@@ -1768,14 +1960,13 @@ pub(crate) fn run_keyset(
             dest.as_ref(),
             &base,
         );
-        #[expect(clippy::as_conversions)]
-        let index = pages as i64;
+        let index = to_i64(pages);
         let page = match page {
             Ok(page) => page,
             Err(e) => return commit_page_debris(plan, summary, state, index, parts, e),
         };
         let Some(mut page) = page else {
-            summary.cursor_high = last.clone();
+            summary.cursor_high.clone_from(&last);
             break;
         };
 
@@ -1788,7 +1979,7 @@ pub(crate) fn run_keyset(
             if advances_cursor_per_page(kp.checkpoint, kp.incremental)
                 && let (Some(st), Some(v)) = (state, to_store.as_ref())
             {
-                st.update_with_column(progress.key(), v)?;
+                st.cursors().update_with_column(progress.key(), v)?;
             }
             Ok(())
         })?;
@@ -1800,38 +1991,18 @@ pub(crate) fn run_keyset(
             page.rows
         );
 
-        let high = page.next_cursor.clone().or_else(|| last.clone());
-        let unreadable = page.next_cursor.is_none().then(|| last.clone());
-        let next = next_seek(
-            last.as_deref(),
-            page.rows,
-            kp.chunk_size,
-            page.next_cursor,
-            &kp.key_column,
-            pages,
-            &format!("export '{}'", plan.export_name),
-        )
-        .inspect_err(|_| {
-            if let Some(l) = unreadable {
-                summary.offending_value = l.clone();
-                summary.cursor_high = l;
-            }
-        })?;
+        let next = seek_after(plan, kp, summary, last.as_deref(), &page, pages)?;
         pages += 1;
         match next.filter(|_| seeded!("keyset-export-stops-after-first-page", pages < 1, true)) {
             Some(v) => last = Some(v),
             None => {
-                summary.cursor_high = high;
+                summary.cursor_high = page.next_cursor.or(last);
                 break;
             }
         }
     }
 
-    if releases_anchor_at_data_complete(kp.checkpoint, kp.incremental)
-        && let Some(st) = state
-    {
-        st.clear_resume_run_id(&plan.export_name, &plan.source.state_key())?;
-    }
+    release_anchor(state, plan, kp)?;
 
     crate::test_hook::maybe_panic_at("keyset_after_data_complete");
 
@@ -1877,19 +2048,20 @@ mod tests {
         let st =
             crate::state::StateStore::open_at_path(&state_dir.path().join("state.db")).unwrap();
         let (run_id, name) = ("r_pages", "orders_page_00001.parquet");
-        st.record_file(crate::state::FilePart {
-            run_id,
-            export_name: "orders",
-            file_name: name,
-            rows: 3,
-            bytes: 5,
-            format: "parquet",
-            compression: None,
-            cursor_high: Some("3"),
-            content_fingerprint: "",
-            content_md5: "",
-        })
-        .unwrap();
+        st.parts()
+            .record_file(crate::state::FilePart {
+                run_id,
+                export_name: "orders",
+                file_name: name,
+                rows: 3,
+                bytes: 5,
+                format: "parquet",
+                compression: None,
+                cursor_high: Some("3"),
+                content_fingerprint: "",
+                content_md5: "",
+            })
+            .unwrap();
         let plan = crate::pipeline::chunked::m8_plan(dir.path());
         let summary = || {
             crate::pipeline::summary::RunSummary::stub_for_testing(run_id, String::from("orders"))
@@ -1915,7 +2087,8 @@ mod tests {
         let st =
             crate::state::StateStore::open_at_path(&state_dir.path().join("state.db")).unwrap();
         let plan = crate::pipeline::chunked::m8_plan(dir.path());
-        st.persist_keyset_ranges(&plan.export_name, "src", "r1", "id", &[(None, None)])
+        st.keyset_ranges()
+            .persist_keyset_ranges(&plan.export_name, "src", "r1", "id", &[(None, None)])
             .unwrap();
         let part = crate::state::KeysetRangePart {
             file_name: "p0.parquet".into(),
@@ -1926,11 +2099,12 @@ mod tests {
         };
         commit_range_checkpoint(st.state_ref(), "r1", &plan, 0, Some("9"), &[part]).unwrap();
         let ranges = st
+            .keyset_ranges()
             .load_keyset_ranges(&plan.export_name, "r1", "id")
             .unwrap();
         assert!(ranges[0].done, "the committed range is done");
         assert_eq!(ranges[0].max_key.as_deref(), Some("9"));
-        let logged = st.list_files_for_run("r1").unwrap();
+        let logged = st.parts().list_files_for_run("r1").unwrap();
         assert_eq!(logged.len(), 1, "the range's part is logged");
         assert_eq!(logged[0].file_name, "p0.parquet");
         assert_eq!(logged[0].row_count, 3);
@@ -1983,7 +2157,7 @@ mod tests {
         let removed = std::cell::RefCell::new(Vec::new());
         let remove = |st: &StateStore, run: &str| {
             assert_eq!(
-                st.get_resume_run_id("e", "p").unwrap().as_deref(),
+                st.cursors().get_resume_run_id("e", "p").unwrap().as_deref(),
                 Some(run)
             );
             removed.borrow_mut().push(run.to_string());
@@ -2010,7 +2184,9 @@ mod tests {
     #[test]
     fn a_parallel_incremental_run_refuses_a_sequential_anchor_whose_cursor_ran_ahead() {
         let st = StateStore::open_in_memory().unwrap();
-        st.set_resume_run_id(&anchor_key(), "seq").unwrap();
+        st.cursors()
+            .set_resume_run_id(&anchor_key(), "seq")
+            .unwrap();
         let err = anchor_for(&st, "seq", true, true).unwrap_err();
         assert!(
             err.to_string()
@@ -2018,7 +2194,7 @@ mod tests {
             "{err}"
         );
         assert_eq!(
-            st.get_resume_run_id("e", "p").unwrap(),
+            st.cursors().get_resume_run_id("e", "p").unwrap(),
             Some("seq".into()),
             "the anchor keeps the crashed run's pages reachable"
         );
@@ -2108,8 +2284,9 @@ mod tests {
                 (Some("1".to_string()), Some("5".to_string())),
                 (Some("7".to_string()), hi.map(str::to_string)),
             ];
-            st.set_resume_run_id(&anchor_key(), rid).unwrap();
-            st.persist_keyset_ranges("e", "p", rid, "id", &ranges)
+            st.cursors().set_resume_run_id(&anchor_key(), rid).unwrap();
+            st.keyset_ranges()
+                .persist_keyset_ranges("e", "p", rid, "id", &ranges)
                 .unwrap();
         };
         let resume = |rid: &str, floor| {
@@ -2126,7 +2303,7 @@ mod tests {
         };
         open("holed", Some("9"));
         assert_eq!(resume("holed", Some("1")), None);
-        assert_eq!(st.get_resume_run_id("e", "p").unwrap(), None);
+        assert_eq!(st.cursors().get_resume_run_id("e", "p").unwrap(), None);
         open("finished", Some("9"));
         assert_eq!(resume("finished", Some("9")), Some("finished".into()));
     }
@@ -2136,7 +2313,8 @@ mod tests {
         let st = StateStore::open_in_memory().unwrap();
         let key = |k: &str| Some(k.to_string());
         let pairs = [(None, key("5")), (key("5"), key("9")), (key("9"), None)];
-        st.persist_keyset_ranges("e", "p", "run", "id", &pairs)
+        st.keyset_ranges()
+            .persist_keyset_ranges("e", "p", "run", "id", &pairs)
             .unwrap();
         let part = |index: i64| crate::state::KeysetRangePart {
             file_name: format!("e_x_pk_w{index}_0.parquet"),
@@ -2145,16 +2323,22 @@ mod tests {
             content_fingerprint: String::new(),
             content_md5: String::new(),
         };
-        st.commit_keyset_range("run", "e", (0, Some("4")), &[part(0)], "parquet", None)
+        st.keyset_ranges()
+            .commit_keyset_range("run", "e", (0, Some("4")), &[part(0)], "parquet", None)
             .unwrap();
-        st.commit_keyset_range("run", "e", (1, Some("8")), &[], "parquet", None)
+        st.keyset_ranges()
+            .commit_keyset_range("run", "e", (1, Some("8")), &[], "parquet", None)
             .unwrap();
         let ranges = ranges_to_resume(&st, "e", "p", "run", "id").unwrap();
         let done =
             |rows: &[crate::state::KeysetRangeRow]| rows.iter().map(|r| r.done).collect::<Vec<_>>();
         assert_eq!(done(&ranges), [true, false, false]);
         assert_eq!(
-            done(&st.load_keyset_ranges("e", "run", "id").unwrap()),
+            done(
+                &st.keyset_ranges()
+                    .load_keyset_ranges("e", "run", "id")
+                    .unwrap()
+            ),
             [true, false, false]
         );
     }
@@ -2164,9 +2348,10 @@ mod tests {
         let st = StateStore::open_in_memory().unwrap();
         let ranges = [(None, Some("5".to_string())), (Some("5".to_string()), None)];
         let anchored = |rid: &str, ranged_on: Option<&str>| {
-            st.set_resume_run_id(&anchor_key(), rid).unwrap();
+            st.cursors().set_resume_run_id(&anchor_key(), rid).unwrap();
             if let Some(key) = ranged_on {
-                st.persist_keyset_ranges("e", "p", rid, key, &ranges)
+                st.keyset_ranges()
+                    .persist_keyset_ranges("e", "p", rid, key, &ranges)
                     .unwrap();
             }
         };
@@ -2176,13 +2361,13 @@ mod tests {
             Some("par".into())
         );
         assert_eq!(
-            st.get_resume_run_id("e", "p").unwrap(),
+            st.cursors().get_resume_run_id("e", "p").unwrap(),
             Some("par".into()),
             "kept"
         );
         assert_eq!(anchor_for(&st, "par", false, false).unwrap(), None);
         assert_eq!(
-            st.get_resume_run_id("e", "p").unwrap(),
+            st.cursors().get_resume_run_id("e", "p").unwrap(),
             None,
             "a sequential run clears a parallel anchor"
         );
@@ -2194,7 +2379,7 @@ mod tests {
         );
         assert_eq!(anchor_for(&st, "seq", true, false).unwrap(), None);
         assert_eq!(
-            st.get_resume_run_id("e", "p").unwrap(),
+            st.cursors().get_resume_run_id("e", "p").unwrap(),
             None,
             "a parallel run clears a sequential anchor"
         );
@@ -2272,7 +2457,7 @@ mod tests {
     fn an_unreadable_key_error_is_classified_and_names_the_last_readable_key() {
         let msg = seek(Some("7"), None).unwrap_err().to_string();
         assert_eq!(
-            crate::pipeline::job::classify_error_message(&msg),
+            crate::pipeline::job::error_class::classify_error_message(&msg),
             Some("keyset_unreadable_key"),
             "{msg}"
         );
@@ -2392,27 +2577,36 @@ mod tests {
         };
         let opened = |top: Option<&str>| {
             let st = StateStore::open_in_memory().unwrap();
-            st.persist_keyset_ranges("e", "p", "run", "id", &pairs)
+            st.keyset_ranges()
+                .persist_keyset_ranges("e", "p", "run", "id", &pairs)
                 .unwrap();
             let low = [part("e_run_pk_w0_0.parquet")];
-            st.commit_keyset_range("run", "e", (0, Some("100")), &low, "parquet", None)
+            st.keyset_ranges()
+                .commit_keyset_range("run", "e", (0, Some("100")), &low, "parquet", None)
                 .unwrap();
             let high = [part("e_run_pk_w1_0.parquet"), part("e_run_pk_w1_1.parquet")];
-            st.commit_keyset_range("run", "e", (1, top), &high, "parquet", None)
+            st.keyset_ranges()
+                .commit_keyset_range("run", "e", (1, top), &high, "parquet", None)
                 .unwrap();
             st
         };
         let plan = |st: &StateStore| {
-            let mut ranges = st.load_keyset_ranges("e", "run", "id").unwrap();
+            let mut ranges = st
+                .keyset_ranges()
+                .load_keyset_ranges("e", "run", "id")
+                .unwrap();
             keyset::plan_unread_tail(st, "e", "p", "run", "id", &mut ranges).unwrap();
-            let stored = st.load_keyset_ranges("e", "run", "id").unwrap();
+            let stored = st
+                .keyset_ranges()
+                .load_keyset_ranges("e", "run", "id")
+                .unwrap();
             let shape = |r: &crate::state::KeysetRangeRow| (r.range_index, r.lo.clone(), r.done);
             assert_eq!(
                 ranges.iter().map(shape).collect::<Vec<_>>(),
                 stored.iter().map(shape).collect::<Vec<_>>(),
                 "the run reads what the state holds"
             );
-            let logged = st.list_files_for_run("run").unwrap();
+            let logged = st.parts().list_files_for_run("run").unwrap();
             let logged: Vec<String> = logged.into_iter().map(|f| f.file_name).collect();
             (stored.iter().map(shape).collect::<Vec<_>>(), logged)
         };
@@ -3336,6 +3530,37 @@ mod tests {
         assert_eq!(probe(keys(1..=1000), 500, 1000), 200.0 / 201.0);
     }
 
+    /// A span of as many estimated rows as one probe skips is probed and split; one row fewer is kept whole.
+    #[test]
+    fn a_span_of_one_probes_rows_is_split_where_its_density_changes() {
+        let plan = crate::plan::test_support::test_plan();
+        let k = crate::sql::quote_ident(SqlEngine::Postgres, "k");
+        let refined = |end: i128| {
+            let mut src = Indexed::postgres(keys(1..=200), true);
+            let span = Span {
+                start: 0,
+                end,
+                density: 0.5,
+            };
+            let mut out = Vec::new();
+            refine_span(&mut src, &plan, (&k, Axis::Int), &[], span, &mut out).unwrap();
+            out.iter().map(|s| (s.start, s.end)).collect::<Vec<_>>()
+        };
+        assert_eq!(refined(400), [(0, 200), (200, 400)]);
+        assert_eq!(refined(398), [(0, 398)]);
+    }
+
+    /// A range is heavy above twice the mean of the estimated rows.
+    #[test]
+    fn a_heavy_range_holds_more_than_twice_the_mean() {
+        let span = |start, end| Span {
+            start,
+            end,
+            density: 1.0,
+        };
+        assert_eq!(heavy_rows(&[span(0, 30), span(30, 80)], 4), 40.0);
+    }
+
     /// Spans without an estimated row give no cut and never loop.
     #[test]
     fn spans_without_estimated_rows_give_no_equal_row_cuts() {
@@ -3445,7 +3670,7 @@ mod tests {
         }
         verdict(true, 1, None).unwrap();
         let key = verdict(false, 2, None).unwrap();
-        state.set_resume_run_id(&key, "r1").unwrap();
+        state.cursors().set_resume_run_id(&key, "r1").unwrap();
         verdict(true, 2, Some(&state)).unwrap();
     }
 

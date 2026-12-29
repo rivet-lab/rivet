@@ -47,7 +47,6 @@ tokio = { version = "1.50.0", features = ["rt-multi-thread", "net", "time"] }
 xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 
 [dev-dependencies]
-mysql = { version = "28.0.4", default-features = false, features = ["minimal", "native-tls", "binlog"] }
 proptest = "1"
 rivet-core = { workspace = true, features = ["testkit"] }
 rivet-env = { workspace = true, features = ["testkit"] }

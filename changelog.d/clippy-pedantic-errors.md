@@ -1,0 +1,1 @@
+- **`rivet apply` read a config with an upper-case extension as a plan.** `rivet apply RIVET.YAML` failed because the file is not a plan artifact, while `rivet.yaml` was read as a config. **Now** `.yaml` and `.yml` name a config in any letter case. **What to do:** nothing.

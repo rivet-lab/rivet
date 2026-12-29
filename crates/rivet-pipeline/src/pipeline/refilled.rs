@@ -238,7 +238,7 @@ pub(super) fn refuse_progress_past_the_source(
         return Ok(());
     }
     let key = plan.progress_key();
-    let stored = state.get(&key.export_name, &key.source)?;
+    let stored = state.cursors().get(&key.export_name, &key.source)?;
     let compared = plan
         .strategy
         .needs_cursor_state()
@@ -275,14 +275,14 @@ fn accepted_newest_row(
     key: &ProgressKey,
     src: &mut dyn Source,
 ) -> Result<Option<String>> {
-    let stored = state.get(&key.export_name, &key.source)?;
+    let stored = state.cursors().get(&key.export_name, &key.source)?;
     let Some(was) = behind(src, plan, &stored)? else {
         return Ok(None);
     };
     let Some(newest) = &was.newest else {
         return Err(past_source_error(plan, &was));
     };
-    state.update_with_column(key, newest)?;
+    state.cursors().update_with_column(key, newest)?;
     Ok(Some(format!(
         "cursor `{}`, past every row the source holds, is moved back to its newest row `{newest}` \
          by `rivet state accept`; the rows up to it are not delivered",
@@ -464,7 +464,7 @@ mod tests {
         let ask = |ids| refuse_progress_past_the_source(&state, &plan, &mut source(ids, None));
         assert!(ask(&[6]).is_ok(), "no progress yet");
         let key = plan.progress_key();
-        state.update_with_column(&key, "10").unwrap();
+        state.cursors().update_with_column(&key, "10").unwrap();
         assert!(ask(&[10]).is_ok());
         assert!(ask(&[6]).is_err());
     }
@@ -474,9 +474,10 @@ mod tests {
     fn accept_moves_the_cursor_back_to_the_newest_row() {
         let (state, plan) = (StateStore::open_in_memory().unwrap(), plan(TABLE));
         let key = plan.progress_key();
-        state.update_with_column(&key, "10").unwrap();
+        state.cursors().update_with_column(&key, "10").unwrap();
         let at = || {
             state
+                .cursors()
                 .get(&key.export_name, &key.source)
                 .unwrap()
                 .last_cursor_value

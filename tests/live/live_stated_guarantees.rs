@@ -470,7 +470,7 @@ fn pipe(
 ) {
     use std::io::{Read, Write};
     std::thread::spawn(move || {
-        let mut buf = [0u8; 65536];
+        let mut buf = vec![0u8; 65536];
         while let Ok(n) = from.read(&mut buf) {
             if n == 0 {
                 break;
@@ -984,4 +984,181 @@ fn at_port_replaces_only_the_host_and_port() {
         at_port("postgresql://u:p@db.internal:5432/x", 9),
         "postgresql://u:p@127.0.0.1:9/x"
     );
+}
+
+/// Every file a capture run delivers, and its checkpoint, is on the disk before its final name is, and the name before the run goes on: what a power loss leaves whole. Fix cell of #1935.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn every_delivered_file_is_synced_before_and_after_its_rename() {
+    let (_mysql, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
+    if !std::path::Path::new("/usr/bin/strace").exists() {
+        return skip_live("no /usr/bin/strace: the syncs of a run cannot be read here");
+    }
+    let traced = tempfile::tempdir().expect("a trace dir");
+    let log = traced.path().join("trace");
+    let mut s = CdcScenario::mysql("synced", "id BIGINT PRIMARY KEY, v BIGINT");
+    s.insert(1);
+    let calls = "trace=fsync,fdatasync,rename,renameat,renameat2";
+    let strace = ["/usr/bin/strace", "-f", "-y", "-e", calls, "-o"];
+    s.rig
+        .twin()
+        .under(&[&strace[..], &[log.to_str().unwrap()]].concat())
+        .run_ok();
+    let trace = std::fs::read_to_string(&log).expect("the trace");
+    let calls: Vec<&str> = trace.lines().filter(|l| !l.contains("resumed>")).collect();
+    let synced = |calls: &[&str], path: &std::path::Path| {
+        let at = format!("<{}>", path.display());
+        calls.iter().any(|c| c.contains("sync(") && c.contains(&at))
+    };
+    let mut published = Vec::new();
+    for (i, call) in calls
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.contains("rename"))
+    {
+        let names: Vec<&std::path::Path> = call
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .map(std::path::Path::new)
+            .collect();
+        let [staged, name] = names[..] else {
+            panic!("a rename names two files: {call}");
+        };
+        assert!(
+            synced(&calls[..i], staged),
+            "{call}: renamed before its sync"
+        );
+        let dir = name.parent().expect("a directory");
+        assert!(synced(&calls[i..], dir), "{call}: its name is never synced");
+        published.push(name.display().to_string());
+    }
+    for kind in [".parquet", "manifest.json", "_SUCCESS", "ckpt"] {
+        assert!(
+            published.iter().any(|name| name.contains(kind)),
+            "no {kind} among {published:?}"
+        );
+    }
+}
+
+/// An export whose one part is over 2 MB, sent to a store through `forward`, is cut after 1 MB: the run fails and `listed` shows no part; through a healed connection the next run delivers every row.
+fn an_upload_cut_mid_part_leaves_no_object(
+    table: &str,
+    rig: Rig,
+    forward: &TcpForward,
+    env: &[(&str, &str)],
+    listed: impl Fn() -> Vec<String>,
+) {
+    let engine = SqlEngine::Pg;
+    engine.insert_rows(table, "id, body", 1..=3000, |id| {
+        let word = |w: u8| xxhash_rust::xxh3::xxh3_64_with_seed(&[w], id.unsigned_abs());
+        let body: String = (0..64).map(|w| format!("{:016x}", word(w))).collect();
+        format!("({id}, '{body}')")
+    });
+    let rig = rig.query(&format!("SELECT id, body FROM {table}"));
+    let cut = forward.sent_bytes() + (1 << 20);
+    forward.cut_requests_after(cut);
+    let stopped = rig.run_args_env(&[], env);
+    assert_eq!(
+        (stopped.status.code(), forward.sent_bytes()),
+        (Some(1), cut),
+        "the cut inside the part fails the run:\n{}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    let parts = || {
+        let mut names = listed();
+        names.retain(|n| n.ends_with(".parquet"));
+        names
+    };
+    assert_eq!(
+        parts(),
+        Vec::<String>::new(),
+        "a part whose upload was cut must not be at the destination"
+    );
+    forward.heal();
+    let healed = rig.run_args_env(&[], env);
+    assert!(
+        healed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&healed.stderr)
+    );
+    assert_eq!(parts().len(), 1, "the next run delivers the part whole");
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_upload_cut_mid_part_leaves_no_object_s3() {
+    let (_pg, minio, _duckdb) = needs::<(Postgres, Minio, DuckDb)>();
+    let bucket = "rivet-qa-cut";
+    ensure_minio_bucket(bucket);
+    let (table, _guard) = SqlEngine::Pg.create("cut_s3", "id BIGINT PRIMARY KEY, body TEXT");
+    let (forward, through) = respelled_source(&minio.url());
+    let rig = SqlEngine::Pg.rig(&table).dest_s3(bucket, &table, &through);
+    let env = [
+        ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
+        ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY),
+        ("AWS_EC2_METADATA_DISABLED", "true"),
+    ];
+    an_upload_cut_mid_part_leaves_no_object(&table, rig, &forward, &env, || {
+        minio_object_names(bucket, &table)
+    });
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_upload_cut_mid_part_leaves_no_object_azure() {
+    let (_pg, _azurite, _duckdb) = needs::<(Postgres, Azurite, DuckDb)>();
+    let (table, _guard) = SqlEngine::Pg.create("cut_az", "id BIGINT PRIMARY KEY, body TEXT");
+    let container = table.replace('_', "-");
+    ensure_azure_container(&container);
+    let (forward, through) = respelled_source(AZURITE_ENDPOINT);
+    let rig = SqlEngine::Pg
+        .rig(&table)
+        .dest_azure_at(&container, &table, &through);
+    let env = [("RIVET_TEST_AZURITE_KEY", AZURITE_KEY)];
+    an_upload_cut_mid_part_leaves_no_object(&table, rig, &forward, &env, || {
+        azure_blob_names(&container, &table)
+    });
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_part_damaged_before_a_resume_is_moved_to_quarantine_and_never_deleted() {
+    let _stand = needs::<(Postgres, DuckDb)>();
+    let (table, _guard) = SqlEngine::Pg.numeric_table(150);
+    let rig = SqlEngine::Pg.staged(
+        SqlEngine::Pg.rig(&table),
+        "chunked",
+        &[
+            "chunk_column: id",
+            "chunk_size: 50",
+            "chunk_checkpoint: true",
+        ],
+    );
+    let stopped = rig.run_with_env("RIVET_TEST_PANIC_AT", "after_chunk_complete:0");
+    assert!(!stopped.status.success(), "fixture: stopped after chunk 0");
+    let out = rig.out_dir();
+    let parquet = |n: &str| n.ends_with(".parquet");
+    let [part] = &files_under(&out, &parquet)[..] else {
+        panic!("fixture: one part after chunk 0");
+    };
+    std::fs::write(part, b"half a part").unwrap();
+
+    let resumed = rig.run_args(&["--resume"]);
+    assert!(
+        resumed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    let moved = files_under(&out.join("_quarantine"), &parquet);
+    let moved: Vec<_> = moved
+        .iter()
+        .map(|p| (p.file_name(), std::fs::read(p).unwrap()))
+        .collect();
+    assert_eq!(
+        moved,
+        [(part.file_name(), b"half a part".to_vec())],
+        "the damaged part must be moved under _quarantine/ with its bytes"
+    );
+    assert!(!part.exists(), "and be gone from the prefix");
 }

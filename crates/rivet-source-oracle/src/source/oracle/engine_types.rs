@@ -24,7 +24,7 @@ impl EngineTypes for OracleEngine {
     }
 
     fn cdc_common_kinds(&self) -> Vec<CommonKind> {
-        cdc::common_kinds()
+        cdc::cell::common_kinds()
     }
 
     fn reads(&self, native: &str, src: Kind, tgt: Kind) -> bool {
@@ -88,7 +88,10 @@ fn is_number(native: &str) -> bool {
 
 /// The kinds an Oracle column of kind `src` is read as.
 fn oracle_reads(native: &str, src: Kind, tgt: Kind) -> bool {
-    use Kind::*;
+    use Kind::{
+        Binary, Bool, Date, Dec, Enum, F32, F64, I16, I32, I64, Interval, Json, List, Naive,
+        NaiveNs, Text, Time, U64, Unsupported, Utc, UtcNs, Uuid,
+    };
     if is_number(native) {
         return matches!(tgt, I16 | I32 | I64 | F64 | Dec | Text | Json);
     }

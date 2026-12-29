@@ -187,7 +187,7 @@ pub(super) fn recall_windowed_probe(
     if plan.catalog_query.is_none() || seeded!("windowed-probe-not-recalled", true, false) {
         return;
     }
-    let stored = match state.get_stored_schema(&plan.export_name) {
+    let stored = match state.schemas().get_stored_schema(&plan.export_name) {
         Ok(Some(stored)) if stored != delivered_columns(mappings) => stored,
         _ => return,
     };
@@ -214,7 +214,7 @@ pub(super) fn recall_windowed_probe(
 fn last_delivered(state: &StateStore, plan: &ResolvedRunPlan, stored: &[SchemaColumn]) -> bool {
     let source = plan.source.state_key();
     let scope = crate::state::RunScope::new(&plan.export_name, &source);
-    let delivered = state.last_delivered_schema(scope).ok().flatten();
+    let delivered = state.metrics().last_delivered_schema(scope).ok().flatten();
     delivered == Some(crate::state::schema_fingerprint(stored))
 }
 
@@ -251,7 +251,6 @@ pub(super) fn is_upgrade_label_migration(
     if already_labelled && seeded!("schema-drift-label-migration-repeats", false, true) {
         return false;
     }
-    #[expect(clippy::wildcard_enum_match_arm)]
     match new.delivery {
         Delivery::Text(TextForm::ServerText) => {
             old.map(|c| c.data_type.clone())
@@ -262,7 +261,7 @@ pub(super) fn is_upgrade_label_migration(
             || seeded!("cdc-spatial-new-column-adopted", true, false),
             |c| c.data_type == REFUSED_SPATIAL_BASELINE,
         ),
-        _ => false,
+        Delivery::Native | Delivery::Text(_) => false,
     }
 }
 
@@ -315,7 +314,7 @@ fn migrate_upgrade_labels(
             m.source_native_type,
             match m.delivery {
                 crate::types::Delivery::Text(form) => form.label(),
-                _ => "native",
+                crate::types::Delivery::Native => "native",
             }
         );
         match held {
@@ -418,18 +417,18 @@ fn hold_or_refuse(
         SchemaDriftPolicy::Continue => pending.set(key, columns.to_vec()),
         SchemaDriftPolicy::Warn => {
             log::warn!("export '{export_name}': schema changed!");
-            drift_lines(&change)
-                .iter()
-                .for_each(|line| log::warn!("{line}"));
+            for line in drift_lines(&change) {
+                log::warn!("{line}");
+            }
             pending.set(key, columns.to_vec());
         }
         SchemaDriftPolicy::Fail => {
             log::error!(
                 "export '{export_name}': schema drift detected — aborting (on_schema_drift: fail)"
             );
-            drift_lines(&change)
-                .iter()
-                .for_each(|line| log::error!("{line}"));
+            for line in drift_lines(&change) {
+                log::error!("{line}");
+            }
             return Err(crate::error::coded(
                 crate::error::codes::RUN_SCHEMA_DRIFT,
                 format!(
@@ -494,7 +493,9 @@ mod tests {
     #[test]
     fn an_unread_baseline_is_refused_under_fail_alone() {
         let st = StateStore::open_in_memory().unwrap();
-        st.store_schema("k", &[col("id", "Int64")]).unwrap();
+        st.schemas()
+            .store_schema("k", &[col("id", "Int64")])
+            .unwrap();
         st.exec_for_test("UPDATE export_schema SET columns_json = '{broken'");
         let ask = |policy| {
             let pending = &mut PendingBaselines::default();
@@ -520,7 +521,8 @@ mod tests {
     fn the_open_check_refuses_a_changed_table_under_fail_alone() {
         let st = StateStore::open_in_memory().unwrap();
         let mut plan = crate::plan::test_support::test_plan();
-        st.store_schema(&plan.export_name, &[col("id", "Int64")])
+        st.schemas()
+            .store_schema(&plan.export_name, &[col("id", "Int64")])
             .unwrap();
         let same = [mapping("id", "bigint", crate::types::RivetType::Int64)];
         let added = [
@@ -538,7 +540,11 @@ mod tests {
         let (said, changed) = ask(SchemaDriftPolicy::Fail, &added);
         crate::error::assert_coded(&said.unwrap_err(), "RIVET_RUN_SCHEMA_DRIFT", 4);
         assert_eq!(changed, Some(true));
-        let stored = st.get_stored_schema(&plan.export_name).unwrap().unwrap();
+        let stored = st
+            .schemas()
+            .get_stored_schema(&plan.export_name)
+            .unwrap()
+            .unwrap();
         assert_eq!(stored, vec![col("id", "Int64")]);
     }
 
@@ -578,17 +584,20 @@ mod tests {
         plan.base_query = "wrapped".into();
         let judged = |plan: &ResolvedRunPlan, stored: &str, delivered: Option<&str>| {
             let st = StateStore::open_in_memory().unwrap();
-            st.store_schema("orders", &[col("c", stored)]).unwrap();
-            st.record_metric_full(&crate::state::MetricRow {
-                export_name: "orders".into(),
-                run_id: "r0".into(),
-                status: delivered.map_or("failed", |_| "success").into(),
-                total_rows: 1,
-                schema_fingerprint: delivered
-                    .map(|t| crate::state::schema_fingerprint(&[col("c", t)])),
-                ..Default::default()
-            })
-            .unwrap();
+            st.schemas()
+                .store_schema("orders", &[col("c", stored)])
+                .unwrap();
+            st.metrics()
+                .record_metric_full(&crate::state::MetricRow {
+                    export_name: "orders".into(),
+                    run_id: "r0".into(),
+                    status: delivered.map_or("failed", |_| "success").into(),
+                    total_rows: 1,
+                    schema_fingerprint: delivered
+                        .map(|t| crate::state::schema_fingerprint(&[col("c", t)])),
+                    ..Default::default()
+                })
+                .unwrap();
             let guess = move |query: &str, _: &crate::types::ColumnOverrides| {
                 assert_eq!(query, "wrapped");
                 let mut guessed = mapping("c", "numeric", RivetType::String);
@@ -617,16 +626,17 @@ mod tests {
     #[test]
     fn a_baseline_a_refused_run_left_is_migrated_for_every_batch_mode_too() {
         let st = StateStore::open_in_memory().unwrap();
-        st.store_schema(
-            "k",
-            &[
-                col("id", "Int64"),
-                col("n", "numeric"),
-                col("a", "_numeric"),
-                col("v", "Decimal128(10, 2)"),
-            ],
-        )
-        .unwrap();
+        st.schemas()
+            .store_schema(
+                "k",
+                &[
+                    col("id", "Int64"),
+                    col("n", "numeric"),
+                    col("a", "_numeric"),
+                    col("v", "Decimal128(10, 2)"),
+                ],
+            )
+            .unwrap();
         let cols = vec![
             mapping("id", "bigint", crate::types::RivetType::Int64),
             server_text("n", "numeric", bare_numeric()),
@@ -643,12 +653,12 @@ mod tests {
         let mut pending = PendingBaselines::default();
         migrate_baseline(&st, &mut pending, "k", &cols, BaselineOf::Written);
         assert_eq!(
-            st.get_stored_schema("k").unwrap().unwrap().len(),
+            st.schemas().get_stored_schema("k").unwrap().unwrap().len(),
             4,
             "the migration is held, not stored"
         );
         pending.commit(&st);
-        let stored = st.get_stored_schema("k").unwrap().unwrap();
+        let stored = st.schemas().get_stored_schema("k").unwrap().unwrap();
         assert_eq!(
             stored,
             vec![
@@ -658,11 +668,15 @@ mod tests {
                 col("v", "Decimal128(10, 2)")
             ]
         );
-        let again = st.get_stored_schema("k").unwrap();
+        let again = st.schemas().get_stored_schema("k").unwrap();
         let mut second = PendingBaselines::default();
         migrate_baseline(&st, &mut second, "k", &cols, BaselineOf::Written);
         second.commit(&st);
-        assert_eq!(st.get_stored_schema("k").unwrap(), again, "idempotent");
+        assert_eq!(
+            st.schemas().get_stored_schema("k").unwrap(),
+            again,
+            "idempotent"
+        );
     }
 
     /// A column the batch baseline never recorded is drift, not a label migration; a CDC baseline adopts only a server-text one.
@@ -690,21 +704,26 @@ mod tests {
             .with_text(crate::types::TextForm::HexWkb),
         ];
         let batch = StateStore::open_in_memory().unwrap();
-        batch.store_schema("k", &[col("id", "Int64")]).unwrap();
+        batch
+            .schemas()
+            .store_schema("k", &[col("id", "Int64")])
+            .unwrap();
         let mut held = PendingBaselines::default();
         migrate_baseline(&batch, &mut held, "k", &cols, BaselineOf::Written);
         held.commit(&batch);
         assert_eq!(
-            batch.get_stored_schema("k").unwrap().unwrap(),
+            batch.schemas().get_stored_schema("k").unwrap().unwrap(),
             vec![col("id", "Int64")]
         );
         let cdc = StateStore::open_in_memory().unwrap();
-        cdc.store_schema("k", &[col("id", "Int64")]).unwrap();
+        cdc.schemas()
+            .store_schema("k", &[col("id", "Int64")])
+            .unwrap();
         let mut held = PendingBaselines::default();
         migrate_baseline(&cdc, &mut held, "k", &cols, BaselineOf::Stream);
         held.commit(&cdc);
         assert_eq!(
-            cdc.get_stored_schema("k").unwrap().unwrap(),
+            cdc.schemas().get_stored_schema("k").unwrap().unwrap(),
             vec![col("id", "Int64"), col("x", "Utf8"), col("n", "Utf8")],
             "a spatial column absent from a CDC baseline is a new column, left to the drift check"
         );
@@ -809,7 +828,8 @@ mod tests {
         assert!(!is_upgrade_label_migration(Some(&col("g", "Int64")), &g));
 
         let st = StateStore::open_in_memory().unwrap();
-        st.store_schema("k", &[col("id", "Int32"), col("g", "unknown")])
+        st.schemas()
+            .store_schema("k", &[col("id", "Int32"), col("g", "unknown")])
             .unwrap();
         let both = [mapping("id", "int", crate::types::RivetType::Int32), g];
         let mut pending = PendingBaselines::default();
@@ -823,7 +843,7 @@ mod tests {
         )
         .expect("the refused baseline is not drift");
         pending.commit(&st);
-        let stored = st.get_stored_schema("k").unwrap().unwrap();
+        let stored = st.schemas().get_stored_schema("k").unwrap().unwrap();
         assert_eq!(stored[1].data_type, "Utf8");
         let mut pending = PendingBaselines::default();
         check_from_cdc_mappings(
@@ -838,7 +858,10 @@ mod tests {
         pending.commit(&st);
 
         let fresh = StateStore::open_in_memory().unwrap();
-        fresh.store_schema("k", &[col("id", "Int32")]).unwrap();
+        fresh
+            .schemas()
+            .store_schema("k", &[col("id", "Int32")])
+            .unwrap();
         let err = check_from_cdc_mappings(
             &fresh,
             ("k", "e/t"),
@@ -856,7 +879,9 @@ mod tests {
     fn a_value_found_for_a_known_column_is_stored_with_it() {
         let st = StateStore::open_in_memory().unwrap();
         let id = [mapping("id", "int", crate::types::RivetType::Int32)];
-        st.store_schema("k", &delivered_columns(&id)).unwrap();
+        st.schemas()
+            .store_schema("k", &delivered_columns(&id))
+            .unwrap();
         let mut filled = delivered_columns(&id);
         filled[0].fill = Some(serde_json::json!({"Int": 7}));
         for stores in [true, false] {
@@ -872,7 +897,10 @@ mod tests {
             .unwrap();
             assert_eq!(!pending.is_empty(), stores);
             pending.commit(&st);
-            assert_eq!(st.get_stored_schema("k").unwrap().unwrap(), filled);
+            assert_eq!(
+                st.schemas().get_stored_schema("k").unwrap().unwrap(),
+                filled
+            );
         }
     }
 
@@ -884,7 +912,8 @@ mod tests {
             "{:?}",
             crate::types::rivet_type_to_arrow(&date_list()).unwrap()
         );
-        st.store_schema("k", &[col("id", "Int64"), col("d", &old_list)])
+        st.schemas()
+            .store_schema("k", &[col("id", "Int64"), col("d", &old_list)])
             .unwrap();
         let mut cols = vec![
             mapping("id", "bigint", crate::types::RivetType::Int64),
@@ -902,7 +931,7 @@ mod tests {
         )
         .unwrap();
         pending.commit(&st);
-        let stored = st.get_stored_schema("k").unwrap().unwrap();
+        let stored = st.schemas().get_stored_schema("k").unwrap().unwrap();
         assert!(stored.contains(&col("n", "Utf8")), "{stored:?}");
         assert!(stored.contains(&col("d", "Utf8")), "{stored:?}");
 
@@ -965,12 +994,15 @@ mod tests {
         assert_eq!(s.schema_changed, Some(false));
         assert!(!s.pending_baselines.is_empty(), "the baseline is held");
         assert_eq!(
-            st.get_stored_schema("orders").unwrap(),
+            st.schemas().get_stored_schema("orders").unwrap(),
             None,
             "a first baseline is held until the run ends clean"
         );
         ends_clean(&st, &mut s);
-        assert_eq!(st.get_stored_schema("orders").unwrap(), Some(cols));
+        assert_eq!(
+            st.schemas().get_stored_schema("orders").unwrap(),
+            Some(cols)
+        );
     }
 
     #[test]
@@ -1016,11 +1048,14 @@ mod tests {
         let v2 = vec![col("id", "Int64"), col("v", "Int64"), col("w", "Int64")];
         for policy in [SchemaDriftPolicy::Warn, SchemaDriftPolicy::Continue] {
             let st = StateStore::open_in_memory().unwrap();
-            st.store_schema("orders", &v1).unwrap();
+            st.schemas().store_schema("orders", &v1).unwrap();
             let mut s = summary();
             check_and_persist(&st, "orders", &v2, policy, &mut s).unwrap();
             assert_eq!(s.schema_changed, Some(true));
-            assert_eq!(st.get_stored_schema("orders").unwrap().unwrap(), v1);
+            assert_eq!(
+                st.schemas().get_stored_schema("orders").unwrap().unwrap(),
+                v1
+            );
             let mut retry = summary();
             check_and_persist(&st, "orders", &v2, policy, &mut retry).unwrap();
             assert_eq!(
@@ -1035,7 +1070,9 @@ mod tests {
     #[test]
     fn a_second_check_in_the_run_judges_against_the_baseline_the_first_held() {
         let st = StateStore::open_in_memory().unwrap();
-        st.store_schema("k", &[col("id", "Int64")]).unwrap();
+        st.schemas()
+            .store_schema("k", &[col("id", "Int64")])
+            .unwrap();
         let v2 = vec![col("id", "Int64"), col("w", "Int64")];
         let mut s = summary();
         check_and_persist(&st, "k", &v2, SchemaDriftPolicy::Warn, &mut s).unwrap();
@@ -1074,7 +1111,10 @@ mod tests {
             "an empty schema is the absence of evidence, not drift"
         );
         assert_eq!(
-            st.get_stored_schema("orders").unwrap().map(|c| c.len()),
+            st.schemas()
+                .get_stored_schema("orders")
+                .unwrap()
+                .map(|c| c.len()),
             Some(2),
             "the zero-row run must not overwrite the baseline with []"
         );
@@ -1112,7 +1152,9 @@ mod tests {
         let mut plan = crate::plan::test_support::test_plan();
         plan.schema_drift_policy = SchemaDriftPolicy::Fail;
         let st = StateStore::open_in_memory().unwrap();
-        st.store_schema("orders", &[col("id", "Int64")]).unwrap();
+        st.schemas()
+            .store_schema("orders", &[col("id", "Int64")])
+            .unwrap();
 
         let retyped = vec![mapping("id", "text", crate::types::RivetType::String)];
         let mut src = ScriptedSource::over(ScriptedCatalog::default().mapping(retyped));

@@ -71,21 +71,15 @@ a smaller `chunk_size` and fewer `parallel` workers, not `adaptive`.
 > If that matters more than read-consistency, enable RCSI on the database.
 > Lock-light read options inside rivet are roadmap.
 
-## Gentle to the worker — `batch_size` bounds RSS, not `chunk_size`
+## Gentle to the worker — `chunk_size` does not cost memory
 
 The SQL Server engine **streams** the result set: it consumes rows from the
-server incrementally and emits an Arrow batch every `tuning.batch_size` rows,
-never holding more than one batch in memory (the SQL Server analogue of the
-PostgreSQL cursor's `FETCH N`). So:
+server incrementally and writes them out every 1 MB of rows, never holding more
+than that. Peak RSS is therefore independent of `chunk_size` and of the row width.
 
-> **peak RSS ≈ `batch_size` × avg_row_bytes** — *independent of `chunk_size`*.
-
-That splits the two knobs cleanly:
-
-- **`batch_size`** is the **memory** lever.
-- **`chunk_size`** is now only the **file-count** lever (one part file per
-  chunk). A large `chunk_size` — or `mode: full` — gives **few large files** and
-  still runs at low RSS.
+**`chunk_size`** is only the **file-count** lever (one part file per chunk). A
+large `chunk_size`, or `mode: full`, gives **few large files** and still runs at
+low RSS.
 
 Measured live against SQL Server 2022, exporting `content_items`
 (2 000 000 rows × ~5 KB heavy text):
@@ -100,30 +94,21 @@ buffered the whole table (~10 GB → OOM) and the only way to bound memory was a
 tiny `chunk_size` → hundreds of tiny files. Now you pick `chunk_size` purely for
 the downstream file layout; memory stays put.
 
-### Sizing the two knobs
+### Sizing `chunk_size`
 
-- **`batch_size`** (RAM): peak RSS ≈ `batch_size` × avg_row_bytes. Lower it for
-  wide rows.
-
-  | Row shape | avg row | `batch_size` for ~100 MB/worker |
-  |---|---:|---:|
-  | narrow (ints/dates) | ~0.1 KB | leave the profile default |
-  | typical (mixed cols) | ~1 KB | ~50 000 |
-  | wide / heavy text | ~5 KB | ~10 000 |
-
-- **`chunk_size`** (files): ≈ rows ÷ desired file count. Bigger = fewer, larger
-  files; memory is unaffected. `mode: full` = one file.
+`chunk_size` ≈ rows ÷ desired file count. Bigger = fewer, larger files; memory is
+unaffected. `mode: full` = one file.
 
 > Skip `chunk_size_memory_mb` on SQL Server: introspection returns no
 > `avg_row_bytes`, so it can't size by bytes (it falls back to ~500 k-row
-> chunks). With streaming that no longer blows up memory, but `chunk_size`
-> (files) + `batch_size` (RAM) are the honest levers.
+> chunks). With streaming that no longer blows up memory; set `chunk_size` for the
+> file count you want.
 
 ## Verify it
 
 - **Worker:** run under `/usr/bin/time -v` (or `gtime -v`) and watch
-  *Maximum resident set size* — it should track `batch_size × row_bytes`, flat
-  across `chunk_size` and table size.
+  *Maximum resident set size* — it should stay flat across `chunk_size`, row
+  width and table size.
 - **Source:** run the harness (`smoke.py --engine mssql`) — its harm matrix
   reports longest open txn, lock count, and worker-time delta during a live
   export.
@@ -131,8 +116,7 @@ the downstream file layout; memory stays put.
 ## Roadmap
 
 - ✅ **Streaming export** — the engine now consumes the result set incrementally
-  and emits one `batch_size` batch at a time, so RSS is bounded by `batch_size`,
-  not `chunk_size`. (Was: `into_first_result` materialised the whole chunk.)
+  and writes it out every 1 MB of rows, so RSS does not grow with `chunk_size`. (Was: `into_first_result` materialised the whole chunk.)
 - ◻ **`avg_row_bytes` from MSSQL introspection** so `chunk_size_memory_mb` can
   size by bytes (add a row-size probe to `introspect_mssql_table_for_chunking`).
   Lower priority now that streaming bounds memory regardless.

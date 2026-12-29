@@ -170,7 +170,10 @@ pub mod runner {
     pub use crate::runner::{BatchRunner, UnitPhase};
 }
 pub mod scalar {
-    pub use crate::scalar::{parse_date_flexible, parse_scalar_i64};
+    pub use crate::scalar::{
+        count_u64, count_usize, parse_date_flexible, parse_scalar_i64, to_f32, to_f64, to_i64,
+        to_u32, to_u64, to_usize, whole_i64, whole_i128, whole_u64,
+    };
 }
 pub mod secret {
     pub use crate::secret::{REDACTED, Secret, SecretBytes};

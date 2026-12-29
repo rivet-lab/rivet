@@ -54,7 +54,7 @@ rivet run --config <PATH> [OPTIONS]
 | `--resume` | | bool | Resume an in-progress range-chunked export with `chunk_checkpoint: true`. Such an export with no in-progress checkpoint exits non-zero with an actionable message — run without `--resume` to start fresh, or `rivet state reset-chunks` to clear a stuck run. A `mode: chunked` export without `chunk_checkpoint` (range or keyset) is refused with `RIVET_CLI_OPTION_UNSUPPORTED` (exit 1): it has nothing to continue. Over a prefix a finished run left, what `--resume` does follows the prefix verdict (ADR-0041), which reads the run history of this export on this source only, so another source's run under the same export name does not count: a cursor export (`incremental`, `keyset_incremental`, Mongo `resume: true`) delivers its delta; a finished export whose last delivered manifest names a part that is gone, or whose delivery the state records but the prefix no longer holds, is refused with `RIVET_DEST_COMMITTED_PART_GONE`; a prefix holding another export's manifest is refused with `RIVET_DEST_PREFIX_FOREIGN_EXPORT`; a prefix that cannot be read is refused with `RIVET_DEST_PREFIX_UNLISTABLE` |
 | `--force` | | bool | Override safety gates that would otherwise refuse the run. Today: with `--resume`, goes past the refusal to resume into a destination prefix whose `_SUCCESS` marker is already present (`RIVET_DEST_ALREADY_COMPLETE`, exit 5, ADR-0012 M8): the run continues an interrupted run of the export if one is recorded, else it runs as a plain run does. New parts land beside the old ones, nothing is overwritten, and `manifest.json` then describes only the new run. `--force` never goes past a gone part, a lost delivery, another export's prefix or an unreadable prefix |
 | `--parallel-exports` | | bool | Run the config's exports concurrently, at most 16 at once; a CDC export run alone also takes its pending baseline snapshots at most 16 at once |
-| `--parallel-export-processes` | | bool | Run each export as a separate child process |
+| `--parallel-export-processes` | | bool | Run each export as a separate child process, at most 16 at once; the next starts when one ends |
 | `--summary-output` | | PATH | Write run aggregate to this file as JSON |
 | `--json` | | bool | Print run aggregate to stdout as JSON after the run |
 | `--param` | `-p` | KEY=VALUE | Query parameter (repeatable). Substitutes `${key}` in queries |
@@ -94,7 +94,10 @@ as that export's failure while the others finish (release builds unwind; the
 `release-min` profile aborts instead).
 
 `--parallel-export-processes` instead spawns one `rivet` *child process* per
-export — full memory and connection isolation, no shared allocator. The parent
+export — full memory and connection isolation, no shared allocator. At most 16
+run at once, and the next one starts when any of them ends, so a large table
+does not hold the small ones back. A CDC export with `until_current: false` does
+not count towards the 16: it may run until it is stopped. The parent
 process owns the screen and renders one **card** per export with a live
 progress bar, ETA, row count, and elapsed time. When a child finishes, the
 progress bar is replaced *in place* with the export's final metrics, so the
@@ -194,9 +197,7 @@ rivet plan -c rivet.yaml -e orders --format json -o orders_plan.json
   Warnings :
     • sparse id range: ~12% fill
   Resources:
-    Batch size   :  10,000 rows
-    Batch memory : ~2 MB (narrow) – ~95 MB (wide)
-    RSS guard    : 4,096 MB
+    Batch size   : sized from the first rows (32 MB)
     Throttle     : 50 ms between batches
   Output   : local → ./out
   Format   : parquet + zstd
@@ -206,35 +207,11 @@ The **Resources** section shows:
 
 | Line | Meaning |
 |---|---|
-| `Batch size` | Rows fetched per query. `adaptive` if `batch_size_memory_mb` is set. |
-| `Batch memory` | Estimated range: narrow (~200 B/row) to wide (~10 KB/row) tables. |
-| `RSS guard` | Process-level RSS threshold. Fetching pauses if exceeded (0 = disabled). |
-| `Throttle` | Delay between batches to reduce source load (omitted when 0). |
-| `⚠ Wide tables may use…` | Shown when the upper bound exceeds 128 MB/batch — consider `batch_size_memory_mb` or a lower `batch_size`. |
+| `Batch size` | The most rows of one batch, or the budget it is sized from (`batch_size_memory_mb`). A batch also ends at 1 MB of rows, so neither decides memory. |
+| `Throttle` | Pause between chunks or pages to reduce source load (omitted when 0). |
 
-### Memory estimate methodology — advisory only
-
-> **The memory estimate in `rivet plan` is a heuristic, not a guarantee.** Treat it as a planning signal, not a hard prediction.
-
-`rivet plan` does not sample the table. It computes the batch memory range using two fixed assumptions:
-
-- **Narrow bound** — 200 B per row (all INTEGER / BIGINT / TIMESTAMPTZ columns)
-- **Wide bound** — 10 KB per row (all TEXT / JSONB / BYTEA columns)
-
-For most real tables the actual per-row size falls between these two bounds. The narrow bound is a reliable floor for numeric-heavy schemas; the wide bound is a reliable ceiling for text-heavy schemas.
-
-**What the estimate does not capture:**
-
-| Factor | Effect on actual RSS |
-|--------|---------------------|
-| Highly variable TEXT/BLOB values | Actual batches can be 2–10× the wide estimate |
-| Sparse nullable columns | Actual batches will be below the narrow estimate |
-| Compression buffers in the Parquet writer | Adds 50–200 MB on top of the Arrow batch size |
-| Tokio runtime, connection pool, jemalloc | Adds 50–150 MB baseline overhead |
-
-**How to get a precise number:** run `rivet run` once with `RUST_LOG=info` against a representative sample, then check the `peak_rss` in the logged summary or in `rivet metrics`. That measured value from your actual data is more reliable than any pre-run estimate.
-
-**Planned enhancement:** a future row-sampling flag of `rivet plan` will query up to a given number of rows to compute a data-driven row-width estimate. This will narrow the uncertainty for variable-width schemas without a full table scan.
+`rivet plan` does not predict memory. Run `rivet run` once against a representative sample and read `RSS` in its summary
+or in `rivet metrics`; what it is made of: [Peak RSS formula](tuning.md#peak-rss-formula).
 
 ### Plan artifact structure
 
@@ -370,7 +347,7 @@ rivet apply plan.json --force
 
 `rivet apply <config>.yaml` runs every export in the config **wave by wave**, lowest `wave:` first, with a barrier between waves — every export in wave 1 finishes before wave 2 starts. Exports with no `wave:` run last. `rivet plan --annotate-waves` writes the `wave:` and `parallel_safe:` fields onto each export (you can hand-edit them; apply respects your order). Plain `rivet plan` is read-only and leaves the config untouched.
 
-**Within-wave parallelism.** With `parallel_export_processes: true` in the config (or `rivet apply --parallel-export-processes`), the **cheap** exports within a wave — those `rivet plan` marked `parallel_safe: true` (cost class `Low`, < ~100K rows) — run concurrently as separate processes. A heavier export already chunk-parallelizes its own ranges internally, so it runs **alone** in its wave; two large tables at once would multiply load on the source. Each child still self-throttles via the adaptive governor. Without the flag, every export runs sequentially. `parallel_safe` also respects the campaign's `isolate_on_source` — a cheap export on a contended shared source still runs alone.
+**Within-wave parallelism.** With `parallel_export_processes: true` in the config (or `rivet apply --parallel-export-processes`), the **cheap** exports within a wave — those `rivet plan` marked `parallel_safe: true` (cost class `Low`, < ~100K rows) — run concurrently as separate processes, at most 16 at once. A heavier export already chunk-parallelizes its own ranges internally, so it runs **alone** in its wave; two large tables at once would multiply load on the source. Each child still self-throttles via the adaptive governor. Without the flag, every export runs sequentially. `parallel_safe` also respects the campaign's `isolate_on_source` — a cheap export on a contended shared source still runs alone.
 
 ```bash
 # plan assigns waves → you review/edit → apply executes them, lowest wave first
@@ -545,6 +522,8 @@ For a `mode: cdc` export whose baseline is still pending (`initial: snapshot` or
 `check`, `doctor` and `plan` refuse, with the code and the exit of `rivet run`, a setting the source cannot carry: a `chunk_column` that holds a NULL, is too sparse for the window size or is no date under `chunk_by_days`, a `time_column` the table does not have, a `quality` or `row_hash` rule on a missing column, and a source column named like one rivet adds. For a `mode: chunked` export they send the queries the run sends before its first row: `min` and `max` of the chunk column and a search for one NULL, which reads the whole table when the column is nullable and has no index. For a `mode: cdc` export `check` and `doctor` compare the columns of each captured table with `row_hash` and with the reserved names.
 
 For each batch export that reads a stored cursor, `check` (with or without `--strict`), `doctor` and `plan` read the progress stored beside the config the way `rivet run` claims it, in a transaction that is rolled back so nothing is written, and stop with the refusal the run would meet: `RIVET_STATE_CURSOR_OWNER_MISMATCH` for a cursor written for another `cursor_column` or export, `RIVET_STATE_CURSOR_DESTINATION_MISMATCH` for one delivered to another destination (both exit 5; `rivet state reset -c <config> --export <name>` starts the new cursor over). A config with no state file reads nothing; a `mode: full` export skips only the cursor read, and its stored progress is still claimed as `run` claims it. An existing state is opened as `rivet run` opens it, so one written by an older rivet is migrated first. A lost CDC checkpoint is not read by `check` or `doctor`.
+
+For a config with a `load:` block, `check` plans the load from the columns the source delivers now, as `rivet load` plans it after the run, and stops with the code and the reason `rivet load` would stop with: a `partition` or `cluster_by` the warehouse does not take on that column's type, a `partition`, `cluster_by` or `pk` column the export does not deliver, a column name the load refuses, a destination the target cannot read, or a prefix the load cannot find again. It asks the warehouse nothing for this. Each such export is read once more for its column types.
 
 For a config with a `load:` block, `check` asks the warehouse whether the place the load writes into exists and admits the load's credential, as the load's first statement does, and stops with the code `rivet load` stops with. BigQuery: `datasets.get`, once per distinct destination credential of the checked exports; a missing `load.dataset` ends `RIVET_LOAD_WAREHOUSE_REJECTED` (exit 1), create it with `bq mk -d <project>:<dataset>`; a dataset that exists and answers `accessDenied` ends `RIVET_LOAD_WAREHOUSE_ACCESS_DENIED` (exit 1), the code of the 403 `rivet load`'s first request gets, with a grant remedy (`roles/bigquery.dataEditor` on the dataset, `roles/bigquery.jobUser` on the project), never `bq mk`; any other 403 reason (a quota or rate limit) is a warning. ClickHouse: `SELECT count() FROM system.databases WHERE name = '<database>'` with the load's user, and when the user cannot see the database, `SHOW TABLES FROM <database>` and `EXISTS DATABASE <database>`, told apart by the server's own exception code (`X-ClickHouse-Exception-Code`), not by its text: `UNKNOWN_DATABASE` (81) ends `RIVET_LOAD_WAREHOUSE_OBJECT_NOT_FOUND` (exit 1), create it (`CREATE DATABASE <database>`) and grant the user access; `ACCESS_DENIED` (497) means the database exists and the user holds no grant on it, and ends with the code the load's own statement gets for that answer (`RIVET_LOAD_WAREHOUSE_REJECTED`, exit 1, on a server that answers HTTP 500; `RIVET_LOAD_WAREHOUSE_ACCESS_DENIED` on one that answers 403) with a grant remedy, never `CREATE DATABASE`. Snowflake: `SHOW DATABASES` and `SHOW SCHEMAS` with the load's login, which needs no warehouse and no privilege beyond seeing the object; a database or schema the login cannot see ends `RIVET_LOAD_WAREHOUSE_REJECTED` (exit 1), and since Snowflake shows only what the role may see, a missing and a refused place answer alike: the message offers both remedies (create it, `CREATE DATABASE <database>`, `CREATE SCHEMA <database>.<schema>`, or grant the role usage on it). rivet creates none of these. An answer that cannot say (no credential, 401, a 403 that is not a refusal of the credential, a transport failure) is a warning on stderr with exit 0 and no code, not a refusal, and `rivet load` asks the warehouse with the same credential. All the questions of one `check` share one budget of 30 seconds: a question that finds the budget spent is not asked and says so in a warning, so a warehouse that never answers costs `check` 30 seconds in all, not 30 seconds per question. A config with no `load:` block, or whose exports write to a destination the target cannot read, asks nothing.
 
@@ -862,13 +841,13 @@ rivet state accept --config <PATH> --export <NAME> [--param KEY=VALUE ...]
 
 A run refuses stored progress that was written reading another table, another schema or other rows (`RIVET_STATE_CURSOR_STREAM_MISMATCH`). `state accept` is the answer "the edit is meant, go on from where the export was": it records the stored progress of that one export as belonging to what the config reads now, and leaves the cursor value, its column and an interrupted run's anchor as they are. The next run continues from the cursor under the new query, so rows of the new query below the cursor are not delivered; `rivet state reset` is the command that delivers them.
 
-`state accept` also answers `RIVET_STATE_CURSOR_SOURCE_RESPELLED`: when the export holds no progress on the source the config names, and holds a cursor on another source that delivers to the same destination, or an interrupted run under the key an earlier release read from the same URL or from its password unencoded, it moves that progress (with its checkpoint rows) onto the source the config names, and the next run continues from it. With several such sources it takes the one that ran last. The move is recorded as a `run_journal` row with status `accepted`. To start the export over instead, follow it with `rivet state reset`.
+`state accept` also answers `RIVET_STATE_CURSOR_SOURCE_RESPELLED`: when the export holds no progress on the source the config names, and holds a cursor or an interrupted run on another source that delivers to the same destination, it moves that progress (with its checkpoint rows) onto the source the config names, and the next run continues from it. With several such sources it takes the one that ran last. The unfinished units of an `apply --pool --split` run are not moved: finish them under the address they were started with, as the refusal says. While a run on that source is still alive it changes nothing (`RIVET_STATE_RUN_IN_PROGRESS`, exit 2). The move is recorded as a `run_journal` row with status `accepted`. To start the export over instead, follow it with `rivet state reset`.
 
 `state accept` also answers `RIVET_STATE_EXPORT_RENAMED`: when the export holds no progress, and a name the config no longer declares holds a cursor for the same rows delivered to the same destination, it moves that cursor (with its checkpoint rows and boundary) to the export's name. It refuses with the same code for a `query:` export of a config with a `load:` block, whose warehouse table is named after the export: put the old name back, or give the export a destination of its own.
 
 `state accept` also answers `RIVET_STATE_PROGRESS_LOST`: when the state database has no record of the export and a manifest of its successful run at the destination names a cursor, it stores that cursor, and the next run continues from it. It refuses with the same code in a config with a `load:` block, and with `RIVET_STATE_CURSOR_OWNER_MISMATCH` when that run progressed on another column.
 
-- A `partition_by` export, or one of its partitions, is refused with `RIVET_STATE_ACCEPT_PARTITIONED` (exit 1) and nothing changes: its progress is held per partition, and `rivet state reset --export <export>` starts every partition over with a full pass. An export with `partition_by` and `mode: full` keeps no progress and is not refused.
+- A `partition_by` export, or one of its partitions, moves the progress held on another source (`RIVET_STATE_CURSOR_SOURCE_RESPELLED`): the export moves every partition, a partition only itself. Any other acceptance of it is refused with `RIVET_STATE_ACCEPT_PARTITIONED` (exit 1) and nothing changes: its progress is held per partition, and `rivet state reset --export <export>` starts every partition over with a full pass. An export with `partition_by` and `mode: full` keeps no progress and is not refused.
 `state accept` also answers `RIVET_STATE_CURSOR_PAST_SOURCE`: when the source holds no row at or past the stored cursor, it moves the cursor back to the newest row there is, and the next run delivers what comes after it. The rows up to that one are not delivered, so use it when only the newest rows were deleted; after a refill, `state reset` delivers the new rows. It refuses with the same code when the source holds no row.
 
 `state accept` also answers a source table that was dropped and created again (`RIVET_STATE_CURSOR_STREAM_MISMATCH` naming the table and its two numbers in the source's catalog): it records the new table as the export's, and the next run continues from the cursor. Rows of the new table below the cursor are not delivered; when no row of it reaches the cursor, the same command moves the cursor back to its newest row. The next `DROP` and `CREATE` is refused again. See [a source table that is rebuilt](../modes/incremental.md#a-source-table-that-is-rebuilt).

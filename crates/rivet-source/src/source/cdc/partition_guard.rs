@@ -4,13 +4,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::Result;
+use arrow::datatypes::DataType;
 
 use crate::config::capability::{Answer, EngineCapabilities as _};
 use crate::config::load::{Granularity, PartitionForm};
 use crate::source::cdc;
 use crate::source::cdc::value::{CellRules, RivetValue};
 use crate::source::cdc::{ChangeEvent, ChangeOp, SourceType};
-use crate::types::TypeMapping;
+use crate::types::{RivetType, SourceColumn, TimeUnit, TypeMapping};
 
 /// The partition key of a base-and-buffer table, as the stream checks it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -342,8 +343,9 @@ fn partition_moves(
         .iter()
         .find(|m| m.column_name == *col)
         .map_or("", |m| m.source_native_type.as_str());
-    let fixed = |v: RivetValue| match cells.fix_at(ev, col, native) {
-        Some(fix) => fix.apply(&v).ok(),
+    let read_as = instant(native, col);
+    let fixed = |v: RivetValue| match (cells.fix)(ev, &read_as, &INSTANT) {
+        Some(fix) => fix.apply_cell(0, &v, None, table).ok(),
         None => Some(v),
     };
     let (Some(before), Some(after)) = (fixed(before), fixed(after)) else {
@@ -363,14 +365,31 @@ fn partition_moves(
     Ok(true)
 }
 
+/// The type a partition value is read as, whatever type its column is built as.
+const INSTANT: DataType = DataType::Timestamp(arrow::datatypes::TimeUnit::Microsecond, None);
+
+/// The partition column `col` of the source type `native`, read as [`INSTANT`].
+fn instant(native: &str, col: &str) -> TypeMapping {
+    let rivet = RivetType::Timestamp {
+        unit: TimeUnit::Microsecond,
+        timezone: None,
+    };
+    TypeMapping::from_source(&SourceColumn::simple(col, native, true), rivet)
+}
+
 /// A partition value as the warning names it.
 fn shown(v: &RivetValue, zoned: bool) -> String {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::DateTime(dt) => crate::types::iso_timestamp_nanos(*dt, zoned),
         RivetValue::Int(i) => i.to_string(),
         RivetValue::UInt(u) => u.to_string(),
-        other => format!("{other:?}"),
+        other @ (RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Float(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_)) => format!("{other:?}"),
     }
 }
 
@@ -379,9 +398,19 @@ mod tests {
     use crate::source::cdc;
 
     use super::*;
+    use crate::source::cdc::value::{CellFix, CellRefusal, WireLabels};
 
     fn at(s: &str) -> RivetValue {
         RivetValue::DateTime(chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").unwrap())
+    }
+
+    #[test]
+    fn a_partition_value_is_shown_as_a_reader_writes_it() {
+        assert_eq!(shown(&RivetValue::Int(-7), false), "-7");
+        assert_eq!(shown(&RivetValue::UInt(7), false), "7");
+        assert_eq!(shown(&RivetValue::Bool(true), false), "Bool(true)");
+        let day = shown(&at("2026-01-02 03:04:05"), false);
+        assert!(day.starts_with("2026-01-02T03:04:05"), "{day}");
     }
 
     #[test]
@@ -510,9 +539,37 @@ mod tests {
         }
     }
 
-    /// The rules that apply the MySQL wire fixes.
+    /// A fix that reads the text of epoch seconds as the instant it names.
+    struct EpochText;
+
+    impl CellFix for EpochText {
+        fn apply_cell(
+            &self,
+            row: usize,
+            v: &RivetValue,
+            _: Option<&WireLabels>,
+            _: &str,
+        ) -> std::result::Result<RivetValue, CellRefusal> {
+            let RivetValue::Bytes(text) = v else {
+                return Err(CellRefusal::refused(row, v, "is no text".into()));
+            };
+            let secs = std::str::from_utf8(text).unwrap().parse().unwrap();
+            let at = chrono::DateTime::from_timestamp(secs, 0).unwrap();
+            Ok(RivetValue::DateTime(at.naive_utc()))
+        }
+
+        fn nulled_a_date(&self, _: &RivetValue, _: &RivetValue) -> bool {
+            false
+        }
+    }
+
+    /// The rules of an engine that hands a `timestamp` over as epoch text.
     const FIXED: CellRules = CellRules {
-        fix: crate::source::cdc::value::mysql_cell_fix,
+        fix: |_, m, dt| {
+            let epoch = m.source_native_type == "timestamp" && *dt == INSTANT;
+            let fix: Box<dyn CellFix> = Box::new(EpochText);
+            epoch.then_some(fix)
+        },
         ..CellRules::AS_READ
     };
 
@@ -957,7 +1014,7 @@ mod tests {
             .into_iter()
             .filter_map(|(id, (_, v))| v.map(|v| (id, v)))
             .collect();
-        live.sort();
+        live.sort_unstable();
         live
     }
 

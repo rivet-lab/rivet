@@ -431,6 +431,123 @@ pub fn backfill_recipe_for<'a>(
     pairs.iter().find(|(t, _)| t == table).map(|(_, r)| *r)
 }
 
+/// Pair each captured table with the one export that reads it.
+fn auto_pairs<'a>(
+    cdc: &ExportConfig,
+    all: &'a [ExportConfig],
+    tables: &[String],
+) -> std::result::Result<Vec<(String, &'a ExportConfig)>, String> {
+    let candidate = |e: &ExportConfig| -> bool {
+        e.name != cdc.name && e.mode != ExportMode::Cdc && e.table.is_some()
+    };
+    let mut pairs: Vec<(String, &ExportConfig)> = Vec::with_capacity(tables.len());
+    for t in tables {
+        let matches: Vec<&ExportConfig> = all
+            .iter()
+            .filter(|e| candidate(e) && e.table.as_deref().is_some_and(|et| same_relation(et, t)))
+            .collect();
+        match matches.as_slice() {
+            [one] => pairs.push((t.clone(), *one)),
+            [] => {
+                return Err(format!(
+                    "export '{}': `cdc.backfill: auto` found no export reading table \
+                     '{t}' — add one (the batch export that already describes how to \
+                     read it), or name the exports explicitly with \
+                     `backfill: [<name>, …]`.\n  Without a baseline this table would \
+                     capture changes over history nobody loaded, and the run would \
+                     still report success.",
+                    cdc.name
+                ));
+            }
+            many => {
+                let names: Vec<&str> = many.iter().map(|e| e.name.as_str()).collect();
+                return Err(format!(
+                    "export '{}': `cdc.backfill: auto` found {} exports reading table \
+                     '{t}' ({}) — the pairing is ambiguous. Name the one you mean with \
+                     `backfill: [<name>, …]`.",
+                    cdc.name,
+                    many.len(),
+                    names.join(", ")
+                ));
+            }
+        }
+    }
+    Ok(pairs)
+}
+
+/// Pair the captured tables with the exports named for them, one each.
+fn named_pairs<'a>(
+    cdc: &ExportConfig,
+    all: &'a [ExportConfig],
+    names: &[String],
+    tables: &[String],
+) -> std::result::Result<Vec<(String, &'a ExportConfig)>, String> {
+    let mut pairs: Vec<(String, &ExportConfig)> = Vec::with_capacity(tables.len());
+    for n in names {
+        let Some(e) = all.iter().find(|e| e.name == *n) else {
+            return Err(format!(
+                "export '{}': `cdc.backfill` names export '{n}', which this config does \
+                 not define",
+                cdc.name
+            ));
+        };
+        if e.name == cdc.name {
+            return Err(format!(
+                "export '{}': `cdc.backfill` names the CDC export itself — the baseline \
+                 is read by a BATCH export, not by the stream",
+                cdc.name
+            ));
+        }
+        if e.mode == ExportMode::Cdc {
+            return Err(format!(
+                "export '{}': `cdc.backfill` names export '{n}', which is `mode: cdc` — \
+                 a baseline reads the TABLE, not another change stream",
+                cdc.name
+            ));
+        }
+        let Some(t) = e.table.as_deref() else {
+            return Err(format!(
+                "export '{}': `cdc.backfill` names export '{n}', which has no `table:` \
+                 (a `query:` export describes rows, not a relation, so it cannot be a \
+                 captured table's baseline)",
+                cdc.name
+            ));
+        };
+        let Some(captured) = tables.iter().find(|c| same_relation(c, t)) else {
+            return Err(format!(
+                "export '{}': `cdc.backfill` names export '{n}', which reads '{t}' — a \
+                 table this stream does not capture. Capture it, or drop the reference.",
+                cdc.name
+            ));
+        };
+        if pairs.iter().any(|(c, _)| c == captured) {
+            return Err(format!(
+                "export '{}': `cdc.backfill` names two exports for table '{captured}' — \
+                 one baseline per table",
+                cdc.name
+            ));
+        }
+        pairs.push((captured.clone(), e));
+    }
+    let missing: Vec<&str> = tables
+        .iter()
+        .filter(|t| !pairs.iter().any(|(c, _)| c == *t))
+        .map(String::as_str)
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "export '{}': `cdc.backfill` covers {} of {} captured tables — no baseline \
+             for {}. List every table's export, or remove the ones you do not want \
+             captured from `tables:`.",
+            cdc.name,
+            pairs.len(),
+            tables.len(),
+            missing.join(", ")
+        ));
+    }
+    Ok(pairs)
+}
+
 /// Pair every captured table with the export that supplies its baseline read.
 pub fn resolve_backfill<'a>(
     cdc: &ExportConfig,
@@ -448,112 +565,10 @@ pub fn resolve_backfill<'a>(
         ));
     }
 
-    let candidate = |e: &ExportConfig| -> bool {
-        e.name != cdc.name && e.mode != ExportMode::Cdc && e.table.is_some()
+    let pairs = match spec {
+        CdcBackfill::Auto(_) => auto_pairs(cdc, all, &tables)?,
+        CdcBackfill::Exports(names) => named_pairs(cdc, all, names, &tables)?,
     };
-
-    let mut pairs: Vec<(String, &ExportConfig)> = Vec::with_capacity(tables.len());
-    match spec {
-        CdcBackfill::Auto(_) => {
-            for t in &tables {
-                let matches: Vec<&ExportConfig> = all
-                    .iter()
-                    .filter(|e| {
-                        candidate(e) && e.table.as_deref().is_some_and(|et| same_relation(et, t))
-                    })
-                    .collect();
-                match matches.as_slice() {
-                    [one] => pairs.push((t.clone(), *one)),
-                    [] => {
-                        return Err(format!(
-                            "export '{}': `cdc.backfill: auto` found no export reading table \
-                             '{t}' — add one (the batch export that already describes how to \
-                             read it), or name the exports explicitly with \
-                             `backfill: [<name>, …]`.\n  Without a baseline this table would \
-                             capture changes over history nobody loaded, and the run would \
-                             still report success.",
-                            cdc.name
-                        ));
-                    }
-                    many => {
-                        let names: Vec<&str> = many.iter().map(|e| e.name.as_str()).collect();
-                        return Err(format!(
-                            "export '{}': `cdc.backfill: auto` found {} exports reading table \
-                             '{t}' ({}) — the pairing is ambiguous. Name the one you mean with \
-                             `backfill: [<name>, …]`.",
-                            cdc.name,
-                            many.len(),
-                            names.join(", ")
-                        ));
-                    }
-                }
-            }
-        }
-        CdcBackfill::Exports(names) => {
-            for n in names {
-                let Some(e) = all.iter().find(|e| e.name == *n) else {
-                    return Err(format!(
-                        "export '{}': `cdc.backfill` names export '{n}', which this config does \
-                         not define",
-                        cdc.name
-                    ));
-                };
-                if e.name == cdc.name {
-                    return Err(format!(
-                        "export '{}': `cdc.backfill` names the CDC export itself — the baseline \
-                         is read by a BATCH export, not by the stream",
-                        cdc.name
-                    ));
-                }
-                if e.mode == ExportMode::Cdc {
-                    return Err(format!(
-                        "export '{}': `cdc.backfill` names export '{n}', which is `mode: cdc` — \
-                         a baseline reads the TABLE, not another change stream",
-                        cdc.name
-                    ));
-                }
-                let Some(t) = e.table.as_deref() else {
-                    return Err(format!(
-                        "export '{}': `cdc.backfill` names export '{n}', which has no `table:` \
-                         (a `query:` export describes rows, not a relation, so it cannot be a \
-                         captured table's baseline)",
-                        cdc.name
-                    ));
-                };
-                let Some(captured) = tables.iter().find(|c| same_relation(c, t)) else {
-                    return Err(format!(
-                        "export '{}': `cdc.backfill` names export '{n}', which reads '{t}' — a \
-                         table this stream does not capture. Capture it, or drop the reference.",
-                        cdc.name
-                    ));
-                };
-                if pairs.iter().any(|(c, _)| c == captured) {
-                    return Err(format!(
-                        "export '{}': `cdc.backfill` names two exports for table '{captured}' — \
-                         one baseline per table",
-                        cdc.name
-                    ));
-                }
-                pairs.push((captured.clone(), e));
-            }
-            let missing: Vec<&str> = tables
-                .iter()
-                .filter(|t| !pairs.iter().any(|(c, _)| c == *t))
-                .map(String::as_str)
-                .collect();
-            if !missing.is_empty() {
-                return Err(format!(
-                    "export '{}': `cdc.backfill` covers {} of {} captured tables — no baseline \
-                     for {}. List every table's export, or remove the ones you do not want \
-                     captured from `tables:`.",
-                    cdc.name,
-                    pairs.len(),
-                    tables.len(),
-                    missing.join(", ")
-                ));
-            }
-        }
-    }
     for (t, e) in &pairs {
         if !matches!(e.mode, ExportMode::Full | ExportMode::Chunked) {
             return Err(format!(
@@ -583,6 +598,40 @@ impl Default for CdcExportConfig {
             backfill: None,
         }
     }
+}
+
+/// A `cdc:` block is refused outside `mode: cdc`.
+pub(super) fn validate_cdc_block_needs_cdc_mode(export: &ExportConfig) -> crate::error::Result<()> {
+    if export.cdc.is_some() && export.mode != ExportMode::Cdc {
+        crate::config_bail!(
+            crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+            "export '{}': a `cdc:` block is only valid with `mode: cdc`",
+            export.name
+        );
+    }
+    Ok(())
+}
+
+/// `cdc.publication` is PostgreSQL's, one to 63 bytes with no NUL.
+pub(super) fn validate_cdc_publication(
+    source: crate::config::SourceType,
+    export: &ExportConfig,
+) -> crate::error::Result<()> {
+    if let Some(name) = export.cdc.as_ref().and_then(|c| c.publication.as_deref()) {
+        if let Some(r) = source.refusal(Capability::CdcPublication) {
+            return Err(r.raise_in_export(&export.name));
+        }
+        if name.is_empty() || name.len() > 63 || name.contains('\0') {
+            crate::config_bail!(
+                crate::error::codes::CONFIG_CDC_SHAPE_INVALID,
+                "export '{}': `cdc.publication` must be 1 to 63 bytes with no NUL, as a \
+                 PostgreSQL identifier is (got {} bytes) — set a name of that length",
+                export.name,
+                name.len()
+            );
+        }
+    }
+    Ok(())
 }
 
 impl Config {
@@ -737,39 +786,46 @@ impl Config {
         Ok(())
     }
 
-    /// A `cdc:` block is refused outside `mode: cdc`.
-    pub(super) fn validate_cdc_block_needs_cdc_mode(
-        &self,
-        export: &ExportConfig,
-    ) -> crate::error::Result<()> {
-        if export.cdc.is_some() && export.mode != ExportMode::Cdc {
-            crate::config_bail!(
-                crate::error::codes::CONFIG_MODE_SETTING_INVALID,
-                "export '{}': a `cdc:` block is only valid with `mode: cdc`",
+    /// Each recipe of `cdc.backfill` against the table it is the baseline of.
+    fn validate_backfill(&self, export: &ExportConfig) -> crate::error::Result<()> {
+        let pairs = resolve_backfill(export, &self.exports).map_err(|why| {
+            crate::error::coded(crate::error::codes::CONFIG_CDC_SHAPE_INVALID, why)
+        })?;
+        let names = table_names(self.source.source_type);
+        if names == TableNames::Literal {
+            for (captured, recipe) in &pairs {
+                if recipe.table.as_deref() != Some(captured.as_str()) {
+                    crate::config::rule::rule_bail!(
+                        crate::config::ConfigRule::CdcBackfillMongoRecipeLiteralName,
+                        "export '{}': `cdc.backfill` paired collection '{captured}' with export \
+                         '{}', which reads '{}' — a MongoDB collection name is literal (a dot \
+                         is part of the name, not a schema), so the recipe must read exactly \
+                         `table: {captured}`",
+                        export.name,
+                        recipe.name,
+                        recipe.table.as_deref().unwrap_or("")
+                    );
+                }
+            }
+        }
+        for (table, recipe) in &pairs {
+            if names == TableNames::Qualified
+                && let Some(t) = recipe.table.as_deref()
+            {
+                export::validate_table_shortcut_ident(&recipe.name, t)?;
+            }
+            crate::types::parse_column_overrides(&recipe.columns, &recipe.name)?;
+            refuse_backfill_type_conflict(export, table, recipe)?;
+        }
+        if let Some((a, b)) = same_leaf_typed_pair(&pairs) {
+            crate::config::rule::rule_bail!(
+                crate::config::ConfigRule::CdcBackfillSameLeafTypedRecipes,
+                "export '{}': captured tables '{a}' and '{b}' share the leaf name and a \
+                 recipe declares `columns:` — per-table column types are keyed \
+                 `table.column` by the bare name, so one declaration would type both. \
+                 Capture them in two `mode: cdc` exports, or drop the recipe's `columns:`.",
                 export.name
             );
-        }
-        Ok(())
-    }
-
-    /// `cdc.publication` is PostgreSQL's, one to 63 bytes with no NUL.
-    pub(super) fn validate_cdc_publication(
-        &self,
-        export: &ExportConfig,
-    ) -> crate::error::Result<()> {
-        if let Some(name) = export.cdc.as_ref().and_then(|c| c.publication.as_deref()) {
-            if let Some(r) = self.source.source_type.refusal(Capability::CdcPublication) {
-                return Err(r.raise_in_export(&export.name));
-            }
-            if name.is_empty() || name.len() > 63 || name.contains('\0') {
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_CDC_SHAPE_INVALID,
-                    "export '{}': `cdc.publication` must be 1 to 63 bytes with no NUL, as a \
-                     PostgreSQL identifier is (got {} bytes) — set a name of that length",
-                    export.name,
-                    name.len()
-                );
-            }
         }
         Ok(())
     }
@@ -818,48 +874,8 @@ impl Config {
             );
         }
 
-        if let Some(cdc) = &export.cdc
-            && cdc.backfill.is_some()
-        {
-            let pairs = resolve_backfill(export, &self.exports).map_err(|why| {
-                crate::error::coded(crate::error::codes::CONFIG_CDC_SHAPE_INVALID, why)
-            })?;
-            let names = table_names(self.source.source_type);
-            if names == TableNames::Literal {
-                for (captured, recipe) in &pairs {
-                    if recipe.table.as_deref() != Some(captured.as_str()) {
-                        crate::config::rule::rule_bail!(
-                            crate::config::ConfigRule::CdcBackfillMongoRecipeLiteralName,
-                            "export '{}': `cdc.backfill` paired collection '{captured}' with export \
-                             '{}', which reads '{}' — a MongoDB collection name is literal (a dot \
-                             is part of the name, not a schema), so the recipe must read exactly \
-                             `table: {captured}`",
-                            export.name,
-                            recipe.name,
-                            recipe.table.as_deref().unwrap_or("")
-                        );
-                    }
-                }
-            }
-            for (table, recipe) in &pairs {
-                if names == TableNames::Qualified
-                    && let Some(t) = recipe.table.as_deref()
-                {
-                    export::validate_table_shortcut_ident(&recipe.name, t)?;
-                }
-                crate::types::parse_column_overrides(&recipe.columns, &recipe.name)?;
-                refuse_backfill_type_conflict(export, table, recipe)?;
-            }
-            if let Some((a, b)) = same_leaf_typed_pair(&pairs) {
-                crate::config::rule::rule_bail!(
-                    crate::config::ConfigRule::CdcBackfillSameLeafTypedRecipes,
-                    "export '{}': captured tables '{a}' and '{b}' share the leaf name and a \
-                     recipe declares `columns:` — per-table column types are keyed \
-                     `table.column` by the bare name, so one declaration would type both. \
-                     Capture them in two `mode: cdc` exports, or drop the recipe's `columns:`.",
-                    export.name
-                );
-            }
+        if export.cdc.as_ref().is_some_and(|c| c.backfill.is_some()) {
+            self.validate_backfill(export)?;
         }
 
         if export.mode == ExportMode::Cdc

@@ -1,5 +1,6 @@
 //! Aggregate summary for a `rivet run` invocation.
 
+use crate::scalar::{count_u64, to_f64, to_i64};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -70,7 +71,6 @@ pub(super) fn metrics_to_json(metrics: &[ExportMetric]) -> Result<String> {
 
 /// Convert a per-export summary into an aggregate row, the snapshot legs it ran included.
 pub(super) fn entry_from_summary(s: &RunSummary) -> RunAggregateEntry {
-    #[expect(clippy::as_conversions)]
     with_snapshot_legs(
         RunAggregateEntry {
             snapshot_rows: 0,
@@ -79,7 +79,7 @@ pub(super) fn entry_from_summary(s: &RunSummary) -> RunAggregateEntry {
             run_id: s.run_id.clone(),
             answered_by_run: None,
             rows: s.total_rows,
-            files: s.files_produced as i64,
+            files: to_i64(s.files_produced),
             bytes: s.bytes_written,
             bytes_read: s.bytes_read,
             duration_ms: s.duration_ms,
@@ -147,7 +147,6 @@ pub(super) fn snapshot_leg_entry(
     else {
         return None;
     };
-    #[expect(clippy::as_conversions)]
     legs.contains(export_name).then(|| RunAggregateEntry {
         snapshot_rows: 0,
         export_name: export_name.clone(),
@@ -155,7 +154,7 @@ pub(super) fn snapshot_leg_entry(
         run_id: run_id.clone(),
         answered_by_run: None,
         rows: *total_rows,
-        files: *files_produced as i64,
+        files: to_i64(*files_produced),
         bytes: *bytes_written,
         bytes_read: *bytes_read,
         duration_ms: *duration_ms,
@@ -279,10 +278,8 @@ pub(super) fn throughput_regressions(pairs: &[ThroughputPair], run_mode: &str) -
             );
             continue;
         }
-        #[expect(clippy::as_conversions)]
-        let cur_tp = p.cur_rows as f64 * 1000.0 / p.cur_ms as f64;
-        #[expect(clippy::as_conversions)]
-        let prev_tp = p.prev_rows as f64 * 1000.0 / p.prev_ms as f64;
+        let cur_tp = to_f64(p.cur_rows) * 1000.0 / to_f64(p.cur_ms);
+        let prev_tp = to_f64(p.prev_rows) * 1000.0 / to_f64(p.prev_ms);
         if prev_tp > 0.0 && prev_tp / cur_tp >= REGRESSION_RATIO {
             let tail = if mode_shares_the_source(run_mode) {
                 format!(
@@ -314,7 +311,10 @@ pub(super) fn warn_throughput_regressions(
 ) {
     let mut pairs = Vec::new();
     for e in entries.iter().filter(|e| e.status == "success") {
-        let Ok(Some(prev)) = state.last_success_beside(&e.export_name, &e.run_id) else {
+        let Ok(Some(prev)) = state
+            .metrics()
+            .last_success_beside(&e.export_name, &e.run_id)
+        else {
             continue;
         };
         pairs.push(throughput_pair(e, &prev));
@@ -370,8 +370,7 @@ pub(super) fn print(agg: &RunAggregate) {
         eprintln!("  dest retries: {v}");
     }
     if agg.duration_ms > 0 && agg.total_rows > 0 {
-        #[expect(clippy::as_conversions)]
-        let rps = agg.total_rows as f64 * 1000.0 / agg.duration_ms as f64;
+        let rps = to_f64(agg.total_rows) * 1000.0 / to_f64(agg.duration_ms);
         eprintln!("  throughput:  {} rows/s", format_rate(rps));
     }
     eprintln!("  mode:        {}", agg.parallel_mode);
@@ -429,13 +428,12 @@ fn format_duration(ms: i64) -> String {
     let h = total_secs / 3600;
     let m = (total_secs % 3600) / 60;
     let s = total_secs % 60;
-    #[expect(clippy::as_conversions)]
     if h > 0 {
         format!("{}h {}m {}s", h, m, s)
     } else if m > 0 {
         format!("{}m {}s", m, s)
     } else {
-        format!("{:.1}s", ms as f64 / 1000.0)
+        format!("{:.1}s", to_f64(ms) / 1000.0)
     }
 }
 
@@ -462,7 +460,7 @@ fn truncate(s: &str, max_chars: usize) -> String {
 
 /// Persist to state DB and optionally write JSON.
 pub(super) fn persist(state: &StateStore, agg: &RunAggregate, summary_output: Option<&Path>) {
-    if let Err(e) = state.record_run_aggregate(agg) {
+    if let Err(e) = state.metrics().record_run_aggregate(agg) {
         log::warn!(
             "aggregate: failed to record run_aggregate (observational, ignored): {:#}",
             e
@@ -528,7 +526,6 @@ impl ChildReport {
         legs: &std::collections::HashSet<String>,
         ev: &ipc::ChildEvent,
     ) {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match ev {
             ipc::ChildEvent::Finished {
                 export_name,
@@ -536,7 +533,10 @@ impl ChildReport {
                 mode,
                 ..
             } if export_name == export => self.run = Some((run_id.clone(), mode.clone())),
-            _ => self.legs.extend(snapshot_leg_entry(ev, legs)),
+            ipc::ChildEvent::Started { .. }
+            | ipc::ChildEvent::ProgressInit { .. }
+            | ipc::ChildEvent::Progress { .. }
+            | ipc::ChildEvent::Finished { .. } => self.legs.extend(snapshot_leg_entry(ev, legs)),
         }
     }
 }
@@ -559,10 +559,11 @@ pub(super) fn collect_child_entries(
             "child-entry-by-name-on-shared-state",
             Some(
                 state
+                    .metrics()
                     .get_metrics(None, 1000)
                     .map(|rows| rows.into_iter().find(|m| m.export_name == export.name))
             ),
-            own.map(|(run_id, _)| state.get_metric_by_run_id(run_id))
+            own.map(|(run_id, _)| state.metrics().get_metric_by_run_id(run_id))
         ) {
             Some(Ok(row)) => {
                 if let Some(m) = row
@@ -577,10 +578,8 @@ pub(super) fn collect_child_entries(
                         answered_by_run: None,
                         rows: m.total_rows,
                         files: m.files_produced,
-                        #[expect(clippy::as_conversions)]
-                        bytes: m.bytes_written.max(0) as u64,
-                        #[expect(clippy::as_conversions)]
-                        bytes_read: m.bytes_read.max(0) as u64,
+                        bytes: count_u64(m.bytes_written),
+                        bytes_read: count_u64(m.bytes_read),
                         duration_ms: m.duration_ms,
                         mode: m.mode.unwrap_or_default(),
                         error_message: m.error_message,
@@ -627,8 +626,8 @@ pub(super) fn collect_child_entries(
             if let Some((run_id, mode)) = report.and_then(|r| r.run.as_ref())
                 && entry.run_id.is_empty()
             {
-                entry.run_id = run_id.clone();
-                entry.mode = mode.clone();
+                entry.run_id.clone_from(run_id);
+                entry.mode.clone_from(mode);
             }
             with_snapshot_legs(entry, report.map_or(&[][..], |r| r.legs.as_slice()))
         })
@@ -663,6 +662,7 @@ mod tests {
 
         for i in 0..3 {
             state
+                .parts()
                 .record_file(crate::state::FilePart {
                     run_id: "r_crashed",
                     export_name: "orders",
@@ -678,6 +678,7 @@ mod tests {
                 .unwrap();
         }
         state
+            .parts()
             .record_durable_part(crate::state::DurablePart {
                 run_id: "r_crashed",
                 export_name: "orders",
@@ -694,6 +695,7 @@ mod tests {
             .unwrap();
 
         let latest = state
+            .metrics()
             .get_metrics(Some(crate::state::RunScope::new("orders", "pg://a/db")), 1)
             .unwrap();
         assert_eq!(latest.len(), 1, "the projection must have written a row");
@@ -727,6 +729,7 @@ mod tests {
     /// One finished `export_metrics` row, as a run of `name` writes it.
     fn finished_metric(state: &crate::state::StateStore, name: &str, rows: i64, files: i64) {
         state
+            .metrics()
             .record_metric_full(&crate::state::MetricRow {
                 export_name: name.into(),
                 run_id: format!("{name}_run"),
@@ -904,8 +907,14 @@ mod tests {
             mode: Some("cdc".into()),
             ..Default::default()
         };
-        state.record_metric_full(&row("mine", "failed")).unwrap();
-        state.record_metric_full(&row("theirs", "success")).unwrap();
+        state
+            .metrics()
+            .record_metric_full(&row("mine", "failed"))
+            .unwrap();
+        state
+            .metrics()
+            .record_metric_full(&row("theirs", "success"))
+            .unwrap();
         let export = cdc_export("cdc: { initial: snapshot }\n");
         let mut ev = finished("pg_cdc", 0);
         if let ipc::ChildEvent::Finished { run_id, .. } = &mut ev {
@@ -1526,7 +1535,7 @@ mod tests {
 
         persist(&s, &agg, Some(&out));
 
-        let rows = s.get_recent_run_aggregates(1).unwrap();
+        let rows = s.metrics().get_recent_run_aggregates(1).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].run_aggregate_id, agg.run_aggregate_id);
         assert_eq!(rows[0].total_rows, 10);

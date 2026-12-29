@@ -27,7 +27,7 @@ pub(crate) use explain::explain_strategy;
 pub(crate) use prioritization::{
     CampaignRecommendation, CostClass, CursorQuality, ExportRecommendation, PrioritizationInputs,
     PrioritizationStrategyKind, PriorityClass, RecommendationReason, RecommendationReasonKind,
-    RecommendedWave, RiskClass, SourceFreshnessHint, SourceGroupInfo,
+    RecommendedWave, RiskClass, SourceFreshnessHint,
 };
 #[allow(unused_imports)]
 pub(crate) use reconcile::{

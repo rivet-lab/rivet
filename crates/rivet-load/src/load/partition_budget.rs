@@ -4,6 +4,7 @@ use crate::destination::gcs::GcsStore;
 use crate::error::codes;
 use crate::load;
 use crate::load::plan::{Granularity, PartitionKey, TablePartition};
+use crate::scalar::to_u64;
 use crate::types::target::{TemporalKind, ValueRange};
 use anyhow::{Context, OrCode as _, Result};
 use chrono::{DateTime, Datelike};
@@ -166,8 +167,7 @@ pub fn read_footer(store: &GcsStore, key: &str) -> Result<ParquetMetaData> {
 /// [`read_footer`] with the size of its first read given.
 fn read_footer_guessing(store: &GcsStore, key: &str, guess: u64) -> Result<ParquetMetaData> {
     let size = store.stat_size(key)?;
-    #[expect(clippy::as_conversions)]
-    let tail_len = FOOTER_SIZE as u64;
+    let tail_len = to_u64(FOOTER_SIZE);
     if size < tail_len {
         crate::rivet_bail!(
             crate::error::codes::LOAD_STAGING_OBJECT_UNSAFE,
@@ -182,10 +182,11 @@ fn read_footer_guessing(store: &GcsStore, key: &str, guess: u64) -> Result<Parqu
             "the Parquet footer tail is not 8 bytes",
         )
     })?;
-    #[expect(clippy::as_conversions)]
-    let len = FooterTail::try_new(tail)
-        .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?
-        .metadata_length() as u64;
+    let len = to_u64(
+        FooterTail::try_new(tail)
+            .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?
+            .metadata_length(),
+    );
     if size < tail_len + len {
         crate::rivet_bail!(
             crate::error::codes::LOAD_STAGING_OBJECT_UNSAFE,
@@ -319,11 +320,10 @@ pub(crate) fn temporal_outside(
 
 /// A value past a range end: a date as `2300-01-01`, a timestamp as `2300-01-01 00:00`.
 fn render_end(v: i64, unit: Unit) -> String {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match unit {
         Unit::Days => DateTime::from_timestamp(to_seconds(v, unit), 0)
             .map_or_else(|| v.to_string(), |t| t.format("%Y-%m-%d").to_string()),
-        unit => render(v, unit),
+        unit @ (Unit::Millis | Unit::Micros | Unit::Nanos | Unit::Plain) => render(v, unit),
     }
 }
 
@@ -336,8 +336,7 @@ fn stored_unit(logical: Option<&LogicalType>, physical: PhysicalType) -> Option<
             TimeUnit::MICROS => Unit::Micros,
             TimeUnit::NANOS => Unit::Nanos,
         }),
-        (None, PhysicalType::INT64 | PhysicalType::INT32)
-        | (Some(LogicalType::Integer { .. }), PhysicalType::INT64 | PhysicalType::INT32) => {
+        (None | Some(LogicalType::Integer { .. }), PhysicalType::INT64 | PhysicalType::INT32) => {
             Some(Unit::Plain)
         }
         _ => None,
@@ -415,11 +414,12 @@ fn months_since_epoch(secs: i64) -> i64 {
 
 /// `2026-09-01 10:00` for a time value, the plain number for a range one.
 fn render(v: i64, unit: Unit) -> String {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match unit {
         Unit::Plain => v.to_string(),
-        unit => DateTime::from_timestamp(to_seconds(v, unit), 0)
-            .map_or_else(|| v.to_string(), |t| t.format("%Y-%m-%d %H:%M").to_string()),
+        unit @ (Unit::Days | Unit::Millis | Unit::Micros | Unit::Nanos) => {
+            DateTime::from_timestamp(to_seconds(v, unit), 0)
+                .map_or_else(|| v.to_string(), |t| t.format("%Y-%m-%d %H:%M").to_string())
+        }
     }
 }
 

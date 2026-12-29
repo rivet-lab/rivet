@@ -9,8 +9,8 @@ use arrow::array::AsArray;
 use arrow::datatypes::{DataType, Decimal128Type, Int32Type, Int64Type};
 use rivet::config::SourceType;
 
-const NULLABLE: Refused = Refused::by_code("RIVET_PLAN_CURSOR_NULLABLE", 5);
-const UNSUPPORTED: Refused = Refused::by_code("RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED", 5);
+const NULLABLE: Refused<'_> = Refused::by_code("RIVET_PLAN_CURSOR_NULLABLE", 5);
+const UNSUPPORTED: Refused<'_> = Refused::by_code("RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED", 5);
 const COMMANDS: [&str; 4] = ["check", "doctor", "plan", "run"];
 
 /// The cursor column and the fallback column, spelt as the engine folds them.
@@ -135,7 +135,7 @@ fn delivered_ids(dir: &std::path::Path) -> Vec<i64> {
             }
         }
     }
-    ids.sort();
+    ids.sort_unstable();
     ids.dedup();
     ids
 }
@@ -158,7 +158,7 @@ fn assert_doctor_passes(rig: &Rig) {
 }
 
 /// Every command refuses by `want`, and the run writes no part.
-fn refused_on_every_command(rig: &Rig, want: Refused, what: &str) {
+fn refused_on_every_command(rig: &Rig, want: Refused<'_>, what: &str) {
     let parts_before = files_with_extension(&rig.out_dir(), "parquet").len();
     let mut gaps = Vec::new();
     for command in COMMANDS {
@@ -191,7 +191,7 @@ fn refused_on_every_command(rig: &Rig, want: Refused, what: &str) {
 }
 
 /// The refusal repeats, an unchanged re-run stays refused, and the sentence of its remedy leads out.
-fn refusal_walks_out(mut rig: Rig, want: Refused, sentence: &str, fixed: Vec<String>) {
+fn refusal_walks_out(mut rig: Rig, want: Refused<'_>, sentence: &str, fixed: Vec<String>) {
     rig.refuses_twice_and_walks_out(
         &["run"],
         &[],

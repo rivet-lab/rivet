@@ -203,7 +203,7 @@ fn chunked_nonsimple_query_resolves_numeric_via_base_catalog_hint() {
         .export_line("chunk_column: id")
         .export_line("chunk_size: 25")
         .export_line("chunk_checkpoint: true")
-        .dest_path(tmp.path().join("o").to_path_buf());
+        .dest_path(tmp.path().join("o").clone());
     let out = rig.run_args(&["--export", tbl.name()]);
     assert!(
         out.status.success(),
@@ -231,7 +231,7 @@ fn time_window_resolves_numeric_via_base_catalog_hint() {
         .mode("time_window")
         .export_line("time_column: created_at")
         .export_line("days_window: 1")
-        .dest_path(tmp.path().join("o").to_path_buf());
+        .dest_path(tmp.path().join("o").clone());
     let out = rig.run_args(&["--export", tbl.name()]);
     assert!(
         out.status.success(),

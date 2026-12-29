@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::error::Result;
 
-use crate::state::StateStore;
+use crate::state::cursor::Progress;
 
 /// What the shape field of a table's number in the source's catalog is named with, before the table.
 const SOURCE_TABLE: &str = "source table ";
@@ -50,8 +50,9 @@ impl RunShape {
     }
 
     fn to_json(&self) -> String {
-        #[expect(clippy::expect_used)]
-        serde_json::to_string(&self.0).expect("a map of strings serializes")
+        let digests = self.0.iter();
+        serde_json::Value::from_iter(digests.map(|(name, digest)| (name.as_str(), digest.as_str())))
+            .to_string()
     }
 
     fn from_json(json: &str) -> Option<Self> {
@@ -59,13 +60,13 @@ impl RunShape {
     }
 }
 
-impl StateStore {
+impl Progress<'_> {
     /// Record `shape` for `run_id` unless the run already has one: a resume keeps the shape the run was opened with.
     pub(super) fn record_run_shape(&self, run_id: &str, shape: &RunShape) -> Result<()> {
         if shape.is_empty() {
             return Ok(());
         }
-        self.execute(
+        self.store.db.execute(
             "INSERT INTO run_shape (run_id, shape_json, recorded_at) VALUES (?1, ?2, ?3) \
              ON CONFLICT(run_id) DO NOTHING",
             &[
@@ -80,6 +81,8 @@ impl StateStore {
     /// The shape `run_id` was opened with; `None` for a run opened before shapes were recorded.
     pub(super) fn stored_run_shape(&self, run_id: &str) -> Result<Option<RunShape>> {
         Ok(self
+            .store
+            .db
             .query_opt(
                 "SELECT shape_json FROM run_shape WHERE run_id = ?1",
                 &[run_id.into()],
@@ -90,7 +93,9 @@ impl StateStore {
 
     /// Forget the shape of `run_id`, as its run is abandoned or leaves nothing to resume.
     pub fn forget_run_shape(&self, run_id: &str) -> Result<()> {
-        self.execute("DELETE FROM run_shape WHERE run_id = ?1", &[run_id.into()])?;
+        self.store
+            .db
+            .execute("DELETE FROM run_shape WHERE run_id = ?1", &[run_id.into()])?;
         Ok(())
     }
 
@@ -125,6 +130,7 @@ impl StateStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::StateStore;
 
     fn shape(fields: &[(&str, &str)]) -> RunShape {
         RunShape::new(
@@ -138,23 +144,26 @@ mod tests {
     #[test]
     fn an_empty_shape_is_never_recorded_so_the_run_still_adopts_its_first_real_shape() {
         let s = StateStore::open_in_memory().expect("in-memory state");
-        s.record_run_shape("r1", &RunShape::default()).unwrap();
-        assert_eq!(s.stored_run_shape("r1").unwrap(), None);
+        s.progress()
+            .record_run_shape("r1", &RunShape::default())
+            .unwrap();
+        assert_eq!(s.progress().stored_run_shape("r1").unwrap(), None);
         let (a, b) = (
             shape(&[("compression", "a")]),
             shape(&[("compression", "b")]),
         );
         assert_eq!(
-            s.run_shape_changes("e", "r1", &RunShape::default())
+            s.progress()
+                .run_shape_changes("e", "r1", &RunShape::default())
                 .unwrap(),
             Vec::<String>::new()
         );
         assert_eq!(
-            s.run_shape_changes("e", "r1", &a).unwrap(),
+            s.progress().run_shape_changes("e", "r1", &a).unwrap(),
             Vec::<String>::new()
         );
         assert_eq!(
-            s.run_shape_changes("e", "r1", &b).unwrap(),
+            s.progress().run_shape_changes("e", "r1", &b).unwrap(),
             vec!["compression"]
         );
     }
@@ -191,25 +200,43 @@ mod tests {
             shape(&[("compression", "a")]),
             shape(&[("compression", "b")]),
         );
-        assert!(s.run_shape_changes("e", "r1", &a).unwrap().is_empty());
-        s.record_run_shape("r1", &b).unwrap();
-        assert_eq!(s.stored_run_shape("r1").unwrap(), Some(a.clone()));
+        assert!(
+            s.progress()
+                .run_shape_changes("e", "r1", &a)
+                .unwrap()
+                .is_empty()
+        );
+        s.progress().record_run_shape("r1", &b).unwrap();
         assert_eq!(
-            s.run_shape_changes("e", "r1", &b).unwrap(),
+            s.progress().stored_run_shape("r1").unwrap(),
+            Some(a.clone())
+        );
+        assert_eq!(
+            s.progress().run_shape_changes("e", "r1", &b).unwrap(),
             vec!["compression"]
         );
-        assert!(s.run_shape_changes("e", "r1", &a).unwrap().is_empty());
-        s.forget_run_shape("r1").unwrap();
-        assert_eq!(s.stored_run_shape("r1").unwrap(), None);
+        assert!(
+            s.progress()
+                .run_shape_changes("e", "r1", &a)
+                .unwrap()
+                .is_empty()
+        );
+        s.progress().forget_run_shape("r1").unwrap();
+        assert_eq!(s.progress().stored_run_shape("r1").unwrap(), None);
     }
 
     #[test]
     fn a_run_with_no_recorded_shape_adopts_the_first_one_it_meets() {
         let s = StateStore::open_in_memory().expect("in-memory state");
         let (a, b) = (shape(&[("columns", "a")]), shape(&[("columns", "b")]));
-        assert!(s.run_shape_changes("e", "legacy", &a).unwrap().is_empty());
+        assert!(
+            s.progress()
+                .run_shape_changes("e", "legacy", &a)
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
-            s.run_shape_changes("e", "legacy", &b).unwrap(),
+            s.progress().run_shape_changes("e", "legacy", &b).unwrap(),
             vec!["columns"]
         );
     }

@@ -663,15 +663,13 @@ pub(crate) fn validate_table_shortcut_ident(
         );
     }
     for part in &parts {
-        if part.is_empty() {
+        let mut chars = part.chars();
+        let Some(first) = chars.next() else {
             crate::config_bail!(
                 crate::error::codes::CONFIG_EXPORT_SOURCE_INVALID,
                 "export '{export_name}': 'table' has an empty segment in '{raw}'"
             );
-        }
-        let mut chars = part.chars();
-        #[expect(clippy::unwrap_used)]
-        let first = chars.next().unwrap();
+        };
         if !(first.is_ascii_alphabetic() || first == '_') {
             crate::config_bail!(
                 crate::error::codes::CONFIG_EXPORT_SOURCE_INVALID,
@@ -829,8 +827,7 @@ pub(crate) fn parse_settle_after(raw: &str) -> crate::error::Result<u64> {
             "settle.after `{raw}` is zero — a settle window needs a positive age"
         );
     }
-    #[expect(clippy::as_conversions)]
-    if secs > i32::MAX as u64 {
+    if secs > u64::from(i32::MAX.unsigned_abs()) {
         crate::config_bail!(
             crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
             "settle.after `{raw}` exceeds {} seconds (~68 years), the largest age every source \

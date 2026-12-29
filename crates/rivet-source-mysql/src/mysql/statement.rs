@@ -13,7 +13,7 @@ pub(super) enum Tok<'a> {
     Punct(char),
 }
 
-impl<'a> Tok<'a> {
+impl Tok<'_> {
     /// The text the piece renders as.
     #[cfg(test)]
     fn raw(&self, out: &mut String) {
@@ -26,7 +26,6 @@ impl<'a> Tok<'a> {
 
     /// The name a quoted identifier holds (backtick, or double quote under `ANSI_QUOTES`), with its doubled quotes undone.
     pub(super) fn identifier(&self) -> Option<String> {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             Tok::Quoted {
                 quote: quote @ ('`' | '"'),
@@ -41,7 +40,7 @@ impl<'a> Tok<'a> {
                 let inner = raw.strip_prefix(*quote)?.strip_suffix(*quote)?;
                 Some(inner.replace(&format!("{quote}{quote}"), &quote.to_string()))
             }
-            _ => None,
+            Tok::Blank(_) | Tok::Word(_) | Tok::Quoted { .. } | Tok::Punct(_) => None,
         }
     }
 }
@@ -87,14 +86,17 @@ fn char_at(sql: &str, i: usize) -> Option<char> {
 
 /// Where the quote opened at `start` ends (one past its closer, or the end of the text) and whether it was closed.
 fn quote_end(sql: &str, start: usize, quote: char, mode: SqlMode) -> (usize, bool) {
-    #[expect(clippy::as_conversions)]
-    let (b, q, escapes) = (sql.as_bytes(), quote as u8, mode.escapes_in(quote));
+    let (b, q, escapes) = (
+        sql.as_bytes(),
+        u8::try_from(quote).ok(),
+        mode.escapes_in(quote),
+    );
     let mut j = start + 1;
     while let Some(&byte) = b.get(j) {
         match byte {
             b'\\' if escapes => j += 2,
-            c if c == q && b.get(j + 1) == Some(&q) => j += 2,
-            c if c == q => return (j + 1, true),
+            c if Some(c) == q && b.get(j + 1) == Some(&c) => j += 2,
+            c if Some(c) == q => return (j + 1, true),
             _ => j += char_at(sql, j).map_or(1, char::len_utf8),
         }
     }
@@ -179,7 +181,9 @@ pub(super) fn tokens(sql: &str, mode: SqlMode) -> Vec<Tok<'_>> {
 #[cfg(test)]
 pub(super) fn executable_text(sql: &str, mode: SqlMode) -> String {
     let mut out = String::with_capacity(sql.len());
-    tokens(sql, mode).iter().for_each(|t| t.raw(&mut out));
+    for t in tokens(sql, mode) {
+        t.raw(&mut out);
+    }
     out
 }
 

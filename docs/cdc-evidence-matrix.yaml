@@ -56,22 +56,14 @@ shapes:
         RANGE-partitioned `mpart` captured both inserted rows through a config
         naming the parent, on the rivet-mysql-cdc-1 stand."
     mongo:
-      sound: "mongo_cdc_warns_when_a_configured_collection_does_not_exist
-        (live_cdc_mongo.rs) — RED against this shape's mutant, MEASURED 2026-08-26:
-        with the open-time cross-check disabled (`if false &&`), a config naming a
-        collection the database does not hold ran to `status: success, rows: 0` with
-        no warning of any kind, and the test failed on the missing name.
-        The cell was `na` until 2026-08-25 on a reason that answered a narrower
-        question — Mongo has no SECOND identity (a change stream's `ns` is the
-        collection the write addressed, no parent/child relation surfaces events
-        under another name), so the cross-check compares against the catalog's
-        PRESENCE rather than against a rival name. That is the same failure this
-        shape grades: a configured table no event can name, shipped green.
-        Loud here means a WARNING, not a bail, and the asymmetry is structural: a
-        Mongo collection is created by its first write, so refusing an absent name
-        would break the legitimate start-the-stream-then-write setup. The SQL
-        engines bail because their unroutable relation EXISTS and can never emit
-        under the configured name — a permanent error, not a pending one."
+      sound: "mongo_cdc_refuses_a_configured_collection_that_does_not_exist
+        (live_cdc_mongo.rs): a config naming a collection the database does not hold is
+        refused RIVET_SOURCE_COLLECTION_NOT_FOUND by run, check and doctor, in an empty
+        database, beside other collections and over a stored checkpoint. RED against
+        this shape's mutant, the seed `mongo-cdc-absent-collection-passes`.
+        Until 2026-12-27 the run only warned, because a collection is created by its
+        first write and a stream may be started before it. The owner chose the refusal:
+        a misspelled name reported success over zero rows on every run."
     oracle: { sound: "oracle_cdc_refuses_a_table_it_cannot_resolve_before_the_first_ack (live_cdc_oracledb.rs) — a real table beside a misspelled one. RED-proven 2026-09-28 by making resolve_tables skip an unresolvable name: the run still failed, but on the schema probe's ORA-00942 instead of the adapter's named refusal, so the test's message assertion went RED. Two guards stand here; the test pins the specific one." }
 
   - id: readback_is_manifest_scoped
@@ -209,7 +201,7 @@ shapes:
       arm passes today because nothing observes the degradation.
     postgres:
       sound: "TRUNCATE — the one that mattered — now bails: truncate_targets +
-        truncate_is_ours + truncate_refusal_message (crates/rivet-source-pg/src/source/postgres/cdc.rs),
+        routes + truncate_refusal_message (crates/rivet-source-pg/src/source/postgres/cdc/routing.rs),
         graded offline by a_truncate_is_recognised_across_a_relation_list_and_refused_only_for_ours
         and live by roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging.
         RED against two mutants on different asserts: the guard removed (back to the
@@ -220,8 +212,8 @@ shapes:
     mysql:
       sound: "the Xid-less group is closed by is_commit_statement (COMMIT / XA COMMIT,
         #ebc9d87), and the OTHER silent QUERY-event drop — TRUNCATE — now bails:
-        truncate_target + truncate_refusal_message (crates/rivet-source-mysql/src/mysql/cdc.rs), graded by
-        a_mysql_truncate_statement_resolves_the_table_it_names (crates/rivet-source-mysql/src/mysql/cdc.rs) offline and
+        truncate_target (crates/rivet-source-mysql/src/mysql/cdc/ddl.rs) + truncate_refusal_message (crates/rivet-source-mysql/src/mysql/cdc/query_refusal.rs), graded by
+        a_mysql_truncate_statement_resolves_the_table_it_names (crates/rivet-source-mysql/src/mysql/cdc/ddl.rs) offline and
         roast_mysql_cdc_refuses_a_truncate_instead_of_silently_diverging live. RED
         against two mutants on different asserts: the guard disabled (back to the
         measured `status: success, rows: 2` over an EMPTY source) and the addressing
@@ -255,7 +247,7 @@ shapes:
         roast_until_current_terminates_under_sustained_writes_and_keeps_backlog, which
         HANGS at its 30s ceiling when the bound is disabled — the exact state a silent
         None used to reach by accident."
-    oracle: { sound: "two boundaries in crates/rivet-source-oracle/src/source/oracle/cdc.rs, both RED-proven 2026-09-28 by unit tests there: a checkpoint that parses but lacks an SCN is refused (a_checkpoint_round_trips_its_scns_and_identity_and_a_hollow_one_is_refused went RED when it was accepted as 0), and a column absent from the image its op carries is refused rather than written NULL (a_column_missing_from_the_image_its_op_carries_is_refused_not_nulled went RED when image_sides returned no side)" }
+    oracle: { sound: "two boundaries in crates/rivet-source-oracle/src/source/oracle/cdc/position.rs and crates/rivet-source-oracle/src/source/oracle/cdc/statement.rs, both RED-proven 2026-09-28 by unit tests there: a checkpoint that parses but lacks an SCN is refused (a_checkpoint_round_trips_its_scns_and_identity_and_a_hollow_one_is_refused went RED when it was accepted as 0), and a column absent from the image its op carries is refused rather than written NULL (a_column_missing_from_the_image_its_op_carries_is_refused_not_nulled went RED when image_sides returned no side)" }
 
   - id: fault_hook_has_a_crash_test
     what: >
@@ -571,7 +563,7 @@ shapes:
 
   - id: a_typed_column_lands_as_the_warehouse_type_it_is
     what: "a CDC column whose Arrow carrier is not the warehouse's own type (a uuid rides as FixedSizeBinary(16)) must land in the ClickHouse `__changes` table as the native type (`Nullable(UUID)`), each inserted, updated and deleted key read back by a second client as the text the source renders; a column landed as the carrier's raw bytes passes every row count and fails only a read of the value and the catalog type"
-    mutant: "dev/seeded/seeds.yaml `clickhouse-uuid-lands-as-bytes` (seeded! sites in crates/rivet-load-clickhouse/src/clickhouse.rs: landed_type answers FixedString(16) and PartRead::of builds no conversion), also the unfixed binary of 2026-11-21"
+    mutant: "dev/seeded/seeds.yaml `clickhouse-uuid-lands-as-bytes` (seeded! sites in crates/rivet-load-clickhouse/src/clickhouse/types.rs and crates/rivet-load-clickhouse/src/clickhouse/parts.rs: landed_type answers FixedString(16) and PartRead::of builds no conversion), also the unfixed binary of 2026-11-21"
     postgres: { sound: "a_postgres_cdc_uuid_column_loads_into_clickhouse_as_native_uuid (live_clickhouse_load.rs): the catalog type and the live view against the source's uuid text. RED 2026-11-22 on the unfixed binary: the rig oracle read the table as Nullable(FixedString(16)) where the ledger loads Nullable(UUID)" }
     mysql:    { na: "MySQL has no uuid column type: a CHAR(36) uuid rides a string column and lands as a ClickHouse String, so no raw-bytes carrier exists to convert and the value read-back is the type-fidelity cell for it" }
     mssql:    { sound: "a_sql_server_cdc_uniqueidentifier_column_loads_into_clickhouse_as_native_uuid (live_clickhouse_load.rs): inserted, updated and deleted keys. RED 2026-11-22 on the unfixed binary: the rig oracle read the table as Nullable(FixedString(16)) where the ledger loads Nullable(UUID); GREEN on the branch" }

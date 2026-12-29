@@ -2,16 +2,18 @@ name: Live stack
 description: Rust toolchain, the docker stand of nightly-live started, waited for and seeded.
 inputs:
   stack:
-    description: a stack of the stand's entries (full, lean or core; each entry names its stacks in docker-compose.yaml) or none (the toolchain and the Python environment, no service).
+    description: a stack of the stand's entries (full, lean, core, replicas, replica-seeds, engines or offline; each entry names its stacks in docker-compose.yaml) or none (the toolchain and the Python environment, no service).
     default: full
 runs:
   using: composite
   steps:
     - uses: ./.github/actions/free-disk
+      with:
+        want-gib: ${{ inputs.stack == 'replicas' && '100' || '50' }}
 
     - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
       with:
-        toolchain: "1.100"
+        toolchain: "1.101"
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
     - uses: taiki-e/install-action@5488ac5a951645ce95062214902ac4b6bc1a1037 # v2.87.32
       with:
@@ -28,6 +30,11 @@ runs:
         uv run --frozen python -m dev.release_oracle.stand_stacks up "$STACK"
         sudo chmod -R 0777 tests/.live-tmp
 
+    - name: Build the SQL Server availability group, which no healthcheck passes without
+      if: ${{ inputs.stack == 'replicas' }}
+      shell: bash
+      run: dev/mssql-ag/setup.sh
+
     - name: Wait for services
       if: ${{ inputs.stack != 'none' }}
       shell: bash
@@ -43,14 +50,18 @@ runs:
     - name: Seed heavy fixture (content_items)
       if: ${{ inputs.stack != 'none' }}
       shell: bash
+      env:
+        TIER: ${{ inputs.stack == 'replicas' && 'release' || 'standard' }}
       run: |
-        uv run --frozen python -m dev.pytools.seed_fixture --source postgres --tier standard --yes
+        uv run --frozen python -m dev.pytools.seed_fixture --source postgres --tier "$TIER" --yes
         PGPASSWORD=rivet psql -h localhost -U rivet -d rivet -c ANALYZE
 
     - name: Independent row-hash oracle deps
       if: ${{ inputs.stack != 'none' }}
       shell: bash
-      run: python3 -m pip install --break-system-packages xxhash
+      env:
+        PIP_BREAK_SYSTEM_PACKAGES: "1"
+      run: python3 -m pip install xxhash
 
     - name: Python environment
       shell: bash

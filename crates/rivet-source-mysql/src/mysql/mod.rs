@@ -1,8 +1,11 @@
 //! MySQL `Source` implementation.
 
-mod added_columns;
+pub(crate) mod added_columns;
 mod arrow_convert;
 pub(crate) mod cdc;
+mod cdc_names;
+mod cdc_server;
+mod cell_fix;
 mod column_alters;
 mod column_charset;
 mod column_grants;
@@ -15,17 +18,20 @@ mod interface;
 mod preflight;
 use crate::error::codes;
 use crate::mysql::errors::{MYSQL, My as _};
+use crate::scalar::to_f64;
 pub use interface::MysqlEngine;
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) mod fake_server;
 mod folded_name;
 mod harmless_ddl;
 mod proxy;
+mod retyped;
 pub(crate) mod server_stats;
 mod statement;
 #[cfg(test)]
 mod statement_truth;
 mod table_map_labels;
+mod wire;
 
 use std::sync::Arc;
 
@@ -35,13 +41,12 @@ use mysql::{Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
 
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
-use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
 use crate::sql::TableName;
 use crate::sql::dialect::SqlEngine;
-use crate::tuning::SourceTuning;
 use crate::types::ColumnOverrides;
 
 #[cfg(test)]
@@ -66,9 +71,8 @@ pub struct MysqlSource {
 
 /// Pool options that prevent eager pre-connection.
 fn lean_pool_opts() -> PoolOpts {
-    #[expect(clippy::expect_used)]
     PoolOpts::default()
-        .with_constraints(PoolConstraints::new(1, 100).expect("valid pool constraints"))
+        .with_constraints(PoolConstraints::new_const::<1, 100>())
         .with_reset_connection(false)
 }
 
@@ -135,7 +139,6 @@ impl MysqlSource {
     }
 
     /// Connect with no transport security (legacy path).
-    #[allow(dead_code)]
     pub fn connect(url: &str) -> Result<Self> {
         Self::connect_own(url, None)
     }
@@ -146,7 +149,6 @@ impl MysqlSource {
     }
 
     /// Expose the proxy classification for diagnostic tools (preflight, integration tests).
-    #[allow(dead_code)]
     pub fn proxy_kind(&self) -> MysqlProxyKind {
         self.proxy_kind
     }
@@ -332,6 +334,57 @@ pub(crate) fn current_database(conn: &mut mysql::PooledConn) -> mysql::Result<Op
         .flatten())
 }
 
+/// The primary key's column when the key is one integer column.
+fn single_int_key(
+    conn: &mut mysql::PooledConn,
+    schema: &str,
+    table: &str,
+) -> Result<Option<String>> {
+    let pk_first: Option<(String,)> = conn
+        .exec_first(
+            "SELECT COLUMN_NAME \
+         FROM information_schema.STATISTICS \
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' AND SEQ_IN_INDEX = 1",
+            (schema, table),
+        )
+        .my()?;
+
+    let Some((col,)) = pk_first else {
+        return Ok(None);
+    };
+    let composite: Option<(String,)> = conn
+        .exec_first(
+            "SELECT COLUMN_NAME FROM information_schema.STATISTICS \
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' AND SEQ_IN_INDEX = 2 \
+         LIMIT 1",
+            (schema, table),
+        )
+        .my()?;
+    if composite.is_some() {
+        log::debug!(target: "rivet::source::mysql",
+            "introspect_mysql_table: composite PK on {schema}.{table} — skipping auto-resolve"
+        );
+        return Ok(None);
+    }
+    let type_row: Option<(String,)> = conn
+        .exec_first(
+            "SELECT DATA_TYPE FROM information_schema.COLUMNS \
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?",
+            (schema, table, &col),
+        )
+        .my()?;
+    Ok(match type_row.map(|(t,)| t.to_ascii_lowercase()) {
+        Some(t) if is_mysql_integer_type(&t) => Some(col),
+        Some(t) => {
+            log::debug!(target: "rivet::source::mysql",
+                "introspect_mysql_table: PK '{col}' on {schema}.{table} has non-int type '{t}' — skipping auto-resolve"
+            );
+            None
+        }
+        None => None,
+    })
+}
+
 /// Probe `information_schema` for stats chunked-mode planning needs.
 fn introspect_mysql_on(
     conn: &mut mysql::PooledConn,
@@ -366,48 +419,7 @@ fn introspect_mysql_on(
         None => (0, None),
     };
 
-    let pk_first: Option<(String,)> = conn
-        .exec_first(
-            "SELECT COLUMN_NAME \
-         FROM information_schema.STATISTICS \
-         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' AND SEQ_IN_INDEX = 1",
-            (&schema, &table),
-        )
-        .my()?;
-    let single_int_pk = if let Some((col,)) = pk_first {
-        let composite: Option<(String,)> = conn.exec_first(
-            "SELECT COLUMN_NAME FROM information_schema.STATISTICS \
-             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' AND SEQ_IN_INDEX = 2 \
-             LIMIT 1",
-            (&schema, &table),
-        ).my()?;
-        if composite.is_some() {
-            log::debug!(target: "rivet::source::mysql",
-                "introspect_mysql_table: composite PK on {schema}.{table} — skipping auto-resolve"
-            );
-            None
-        } else {
-            let type_row: Option<(String,)> = conn
-                .exec_first(
-                    "SELECT DATA_TYPE FROM information_schema.COLUMNS \
-                 WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?",
-                    (&schema, &table, &col),
-                )
-                .my()?;
-            match type_row.map(|(t,)| t.to_ascii_lowercase()) {
-                Some(t) if is_mysql_integer_type(&t) => Some(col),
-                Some(t) => {
-                    log::debug!(target: "rivet::source::mysql",
-                        "introspect_mysql_table: PK '{col}' on {schema}.{table} has non-int type '{t}' — skipping auto-resolve"
-                    );
-                    None
-                }
-                None => None,
-            }
-        }
-    } else {
-        None
-    };
+    let single_int_pk = single_int_key(conn, &schema, table)?;
 
     let keyset_rows: Vec<(String, String, String)> = conn
         .exec(
@@ -510,8 +522,7 @@ fn refuse_a_session_off_utc(zone: &str, offset_s: i64) -> Result<()> {
     if offset_s == 0 || seeded!("mysql-session-off-utc-read", !zone.is_empty(), false) {
         return Ok(());
     }
-    #[expect(clippy::as_conversions)]
-    let hours = offset_s as f64 / 3600.0;
+    let hours = to_f64(offset_s) / 3600.0;
     crate::rivet_bail!(
         crate::error::codes::SOURCE_SESSION_TIME_ZONE_NOT_APPLIED,
         "mysql: after `SET time_zone = '+00:00'` the session that reads is at `{zone}`, \
@@ -914,10 +925,10 @@ fn mysql_run_export(
     sample_pool: Option<Pool>,
     sql: &str,
     cursor_param: Option<&str>,
-    tuning: &SourceTuning,
-    column_overrides: &ColumnOverrides,
+    request: &crate::ExportRequest<'_>,
     sink: &mut dyn crate::BatchSink,
 ) -> Result<usize> {
+    let (tuning, column_overrides) = (request.tuning, request.column_overrides);
     let wrap_timeout = |e: mysql::Error| {
         timed_out(
             anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e),
@@ -925,10 +936,16 @@ fn mysql_run_export(
         )
     };
 
+    let statement = conn.prep(sql).map_err(wrap_timeout)?;
+    request.tell(
+        &|declared| mappings_of(&statement.columns(), declared),
+        Some(crate::source::Finer::default()),
+    )?;
     let mut result = match cursor_param {
-        Some(val) => conn.exec_iter(sql, (val,)).map_err(&wrap_timeout)?,
-        None => conn.exec_iter(sql, ()).map_err(&wrap_timeout)?,
-    };
+        Some(val) => conn.exec_iter(&statement, (val,)),
+        None => conn.exec_iter(&statement, ()),
+    }
+    .map_err(wrap_timeout)?;
     let columns = result.columns().as_ref().to_vec();
 
     let (schema, arrow_types) = mysql_schema_and_arrow_types(&columns, column_overrides)?;
@@ -951,57 +968,56 @@ fn mysql_run_export(
             "no result set".to_string(),
         ))
     })?;
-    let mut row_buf: Vec<mysql::Row> = Vec::with_capacity(ctl.target());
+    let mut held = Held::default();
     let mut total_rows: usize = 0;
     let max_value_bytes = tuning.max_value_bytes();
 
     for row_result in row_set {
-        let row = row_result.map_err(&wrap_timeout)?;
-        row_buf.push(row);
-
-        if row_buf.len() >= ctl.target() {
-            total_rows += row_buf.len();
+        let row = row_result.map_err(wrap_timeout)?;
+        let bytes = arrow_convert::row_bytes(&row);
+        if held.takes(row, bytes, ctl.target()) {
+            total_rows += held.rows().len();
             let batch =
-                rows_to_record_batch_typed(&schema, &arrow_types, &row_buf, max_value_bytes)?;
-            for (column, n) in nulled_dates(&schema, &arrow_types, &row_buf) {
+                rows_to_record_batch_typed(&schema, &arrow_types, held.rows(), max_value_bytes)?;
+            for (column, n) in nulled_dates(&schema, &arrow_types, held.rows()) {
                 sink.note_nulled(&column, n);
             }
-            row_buf.clear();
+            held.clear();
 
-            if let Some(new) = ctl.cap_from_first_batch(
+            ctl.cap_from_first_batch(
                 FirstBatch::of(&batch),
                 &CapRule::for_engine(SqlEngine::Mysql, tuning.batch_size_memory_mb),
-            ) {
-                row_buf.reserve(new);
-            }
+            );
 
             sink.on_batch(&batch)?;
-
-            if let Some((new, under_pressure)) = ctl.after_batch(|| {
-                sample_pool
-                    .as_ref()
-                    .and_then(mysql_sample_extraction_pressure)
-            }) {
-                log::info!(target: "rivet::source::mysql",
-                    "adaptive batch size → {} ({})",
-                    new,
-                    if under_pressure {
-                        "pressure"
-                    } else {
-                        "recovery"
-                    }
-                );
-            }
-
-            log::info!(target: "rivet::source::mysql", "fetched {} rows so far...", total_rows);
             ctl.throttle(batch.num_rows());
+            if ctl.completes_portion(batch.num_rows()) {
+                if let Some((new, under_pressure)) = ctl.after_batch(|| {
+                    sample_pool
+                        .as_ref()
+                        .and_then(mysql_sample_extraction_pressure)
+                }) {
+                    log::info!(target: "rivet::source::mysql",
+                        "adaptive batch size → {} ({})",
+                        new,
+                        if under_pressure {
+                            "pressure"
+                        } else {
+                            "recovery"
+                        }
+                    );
+                }
+
+                log::info!(target: "rivet::source::mysql", "fetched {} rows so far...", total_rows);
+            }
         }
     }
 
-    if !row_buf.is_empty() {
-        total_rows += row_buf.len();
-        let batch = rows_to_record_batch_typed(&schema, &arrow_types, &row_buf, max_value_bytes)?;
-        for (column, n) in nulled_dates(&schema, &arrow_types, &row_buf) {
+    if !held.rows().is_empty() {
+        total_rows += held.rows().len();
+        let batch =
+            rows_to_record_batch_typed(&schema, &arrow_types, held.rows(), max_value_bytes)?;
+        for (column, n) in nulled_dates(&schema, &arrow_types, held.rows()) {
             sink.note_nulled(&column, n);
         }
         sink.on_batch(&batch)?;
@@ -1052,7 +1068,7 @@ impl Catalog for MysqlSource {
     fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>> {
         let tables = [table.as_written().to_string()];
         let mut conn = self.conn()?;
-        cdc::MysqlChangeStream::readable_for_batch(conn.as_mut(), &tables)
+        cdc::account_grants::readable_for_batch(conn.as_mut(), &tables)
             .map(|mut readable| readable.remove(table.as_written()))
     }
 
@@ -1125,6 +1141,13 @@ impl Catalog for MysqlSource {
     ) -> Result<Vec<Option<crate::sql::FoundRelation>>> {
         Ok(Vec::new())
     }
+
+    fn captured_facts(
+        &mut self,
+        _tables: &[crate::source::catalog::CapturedTable],
+    ) -> Result<Vec<Option<crate::source::catalog::CapturedFacts>>> {
+        Ok(Vec::new())
+    }
 }
 
 impl crate::Source for MysqlSource {
@@ -1138,6 +1161,11 @@ impl crate::Source for MysqlSource {
     }
 
     fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
+
+    fn renew(&mut self, _ask: bool) -> bool {
+        self.limit_statements(crate::tuning::StatementLimits::default())
+            .is_ok()
+    }
 
     fn replication_slot_exists(&mut self, _slot: &str) -> Result<bool> {
         crate::rivet_bail!(
@@ -1192,8 +1220,7 @@ impl crate::Source for MysqlSource {
             sample_pool,
             &built.sql,
             built.cursor_param.as_deref(),
-            request.tuning,
-            request.column_overrides,
+            request,
             sink,
         );
 

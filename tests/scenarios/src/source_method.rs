@@ -26,6 +26,8 @@ macro_rules! source_methods {
                     => fn query_scalar_within(&mut self, sql: &str, statement_timeout_s: u64) -> Result<Option<String>>;
                 LimitStatements: "limit_statements makes the read of a locked table's columns stop at the lock limit, and changes nothing for a table no session holds (Oracle and MongoDB: accepted and without effect, their column reads wait for no lock)"
                     => fn limit_statements(&mut self, limits: StatementLimits) -> Result<()>;
+                Renew: "renew tells that the connection can be used again, asked or not, and leaves none of the limits of the export before (MongoDB: a pinned collection incarnation is forgotten)"
+                    => fn renew(&mut self, ask: bool) -> bool;
                 ReplicationSlotExists: "replication_slot_exists tells a slot of the server from a name that is none (every engine but PostgreSQL: refused with RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED)"
                     => fn replication_slot_exists(&mut self, slot: &str) -> Result<bool>;
                 IntrospectForChunking: "introspect_for_chunking names the single integer key, the keyset keys with the primary key first, the integer columns and the row count; a keyless table has none of the keys (MongoDB: refused, it has no chunked mode)"
@@ -66,6 +68,8 @@ macro_rules! source_methods {
                     => fn captured_relations(&mut self, captured: &[String]) -> Result<Vec<Option<Vec<NamePart>>>>;
                 SchemasOf: "the catalog's schemas_of answers the schema a bare name is found in and the server's own number of the table, and none for a name that finds nothing (MySQL and MongoDB: an empty list)"
                     => fn schemas_of(&mut self, relations: &[Vec<NamePart>]) -> Result<Vec<Option<FoundRelation>>>;
+                CapturedFacts: "the catalog's captured_facts answers of each table what type_mappings, column_marks and primary_key answer of it alone, none for a name that finds nothing, and waits for no lock on a table (MySQL, SQL Server, Oracle and MongoDB: an empty list)"
+                    => fn captured_facts(&mut self, tables: &[CapturedTable]) -> Result<Vec<Option<CapturedFacts>>>;
             }
         }
     };

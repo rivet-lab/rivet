@@ -6,17 +6,22 @@ use mysql::prelude::Queryable as _;
 use mysql::{BinlogDumpFlags, BinlogRequest};
 
 use crate::error::{Result, codes};
-use crate::mysql::cdc::{
-    MysqlChangeStream, binlog_read_error, client_collation, connect_conn, event_mode,
-    is_schema_change_copy, look_id, significant, table_name_at, word_is,
+use crate::mysql::cdc::MysqlChangeStream;
+use crate::mysql::cdc::ddl::{
+    event_mode, is_schema_change_copy, significant, table_name_at, word_is,
 };
+use crate::mysql::cdc::place::look_id;
+use crate::mysql::cdc::query_refusal::client_collation;
+use crate::mysql::cdc::session::{binlog_read_error, connect_conn};
+use crate::mysql::cdc_names::own_db_on;
+use crate::mysql::cdc_server::folds_names_on;
+use crate::mysql::cell_fix::parse_enum_labels;
 use crate::mysql::errors::My as _;
 use crate::mysql::folded_name::{Spelling, lossless_text};
 use crate::mysql::harmless_ddl::specs;
 use crate::mysql::statement::{SqlMode, Tok};
 use crate::source::catalog::{ColumnAlter, ColumnMark};
 use crate::source::cdc::Position;
-use crate::source::cdc::value::parse_enum_labels;
 use crate::source::engine_interface::CdcAnchor;
 use crate::sql::TableName;
 use anyhow::OrCode as _;
@@ -123,7 +128,7 @@ impl Gathered {
             return;
         }
         let Some(((table, at), alter)) = altered_table(&toks)
-            .and_then(&named)
+            .and_then(named)
             .and_then(|(table, at)| Some(((table, at), alter_of(toks.get(at..)?))))
         else {
             return;
@@ -408,10 +413,10 @@ pub(super) fn logged(at: &CdcAnchor<'_>, table: TableName<'_>) -> Result<Vec<Col
     let mut gathered = Gathered::new(Watched {
         schema: match schema {
             Some(schema) => schema.to_string(),
-            None => MysqlChangeStream::own_db_on(&mut conn)?,
+            None => own_db_on(&mut conn)?,
         },
         table: name.to_string(),
-        folds: MysqlChangeStream::folds_names_on(&mut conn)?,
+        folds: folds_names_on(&mut conn)?,
     });
     let request = BinlogRequest::new(look_id())
         .with_filename(file.clone().into_bytes())

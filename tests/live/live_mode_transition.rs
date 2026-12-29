@@ -971,7 +971,7 @@ fn incremental_table_dropped_and_created_again(e: SqlEngine) {
     rig.run_ok();
 }
 
-/// An interrupted range-chunk run over a table dropped and created again: refused twice and abandoned by `state reset-chunks`. On MySQL the resume finishes the run.
+/// An interrupted range-chunk run over a table dropped and created again: refused twice and abandoned by `state reset-chunks`. On MySQL the resume finishes the run. Fix cell of #1831 (postgres, mssql, oracle).
 fn an_interrupted_run_table_created_again(e: SqlEngine) {
     e.alive();
     let (table, _guard) = e.range_table("mode_transition");
@@ -1254,7 +1254,7 @@ fn same_table_in_another_schema(walk: bool) {
 }
 
 const STREAM_CODE: &str = "RIVET_STATE_CURSOR_STREAM_MISMATCH";
-const STREAM_REFUSED: Refused = Refused::by_code(STREAM_CODE, 5);
+const STREAM_REFUSED: Refused<'_> = Refused::by_code(STREAM_CODE, 5);
 /// The stream refusal's remedy for two exports that share a name.
 const OWN_NAMES: &str = "two exports sharing a name in one state database need their own names";
 
@@ -1316,7 +1316,7 @@ pub(crate) fn delivered_ids(engine: SqlEngine, out: &Path) -> Vec<i64> {
         let ids = ids.as_any().downcast_ref::<Int64Array>().unwrap();
         v.extend((0..ids.len()).map(|i| ids.value(i)));
     }
-    v.sort();
+    v.sort_unstable();
     v
 }
 
@@ -1644,7 +1644,7 @@ fn delivered_spent(engine: SqlEngine, out: &Path) -> Vec<(i64, i64)> {
         };
         rows.extend(ints("id").into_iter().zip(ints("time_spent")));
     }
-    rows.sort();
+    rows.sort_unstable();
     rows
 }
 

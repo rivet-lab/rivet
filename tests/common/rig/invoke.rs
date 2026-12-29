@@ -19,13 +19,15 @@ impl Rig {
         v
     }
 
-    /// argv for a non-`run` subcommand: `<args…> --config <cfg>` (clap
-    /// accepts the flag in any position).
+    /// argv for a non-`run` subcommand: `<args…> --config <cfg>` (clap accepts the flag in any position); `apply` takes a plan and `init` writes a config, so neither gets one, nor does an argv that names its own.
     pub(super) fn cli_argv(&self, args: &[&str]) -> Vec<String> {
         let cfg = self.config_path();
         let mut v: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        v.push("--config".to_string());
-        v.push(cfg.display().to_string());
+        let own = matches!(args.first(), Some(&("apply" | "init"))) || args.contains(&"--config");
+        if !own {
+            v.push("--config".to_string());
+            v.push(cfg.display().to_string());
+        }
         v
     }
 
@@ -40,8 +42,22 @@ impl Rig {
             Some(bin) => crate::common::runner::rivet_command_as(bin, argv, envs),
             None => crate::common::runner::rivet_command(argv, envs),
         };
-        match self.open_files {
-            Some(most) => crate::common::child_process::with_open_file_cap(&cmd, most),
+        let mut cmd = match self.open_files {
+            Some(most) => crate::common::child_process::with_cap(&cmd, "-n", most),
+            None => cmd,
+        };
+        if let Some(back) = self.clock_back_s {
+            crate::common::rig::clock::set_clock_back(&mut cmd, back);
+        }
+        let cmd = match self.memory_kib {
+            Some(most) => crate::common::child_process::with_cap(&cmd, "-v", most),
+            None => cmd,
+        };
+        match self.under.split_first() {
+            Some((program, lead)) => {
+                let lead: Vec<&str> = lead.iter().map(String::as_str).collect();
+                crate::common::child_process::wrapped(&cmd, program, &lead)
+            }
             None => cmd,
         }
     }
@@ -56,7 +72,11 @@ impl Rig {
     }
 
     /// The command for a run the test signals, kills or reads the pid of; refuses a rig that measures.
-    fn signalable_command(&self, argv: &[String], envs: &[(&str, &str)]) -> std::process::Command {
+    pub(super) fn signalable_command(
+        &self,
+        argv: &[String],
+        envs: &[(&str, &str)],
+    ) -> std::process::Command {
         crate::common::child_process::with_rivet_pid(
             self.rivet_command(argv, envs),
             self.peak_memory.as_deref(),

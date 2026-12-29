@@ -2,8 +2,8 @@
 
 use arrow::array::Array;
 use arrow::array::{
-    Date32Array, FixedSizeBinaryArray, Float32Array, Float64Array, Int16Array, Int32Array,
-    Int64Array, StringArray, TimestampMicrosecondArray, TimestampNanosecondArray, UInt64Array,
+    Date32Array, FixedSizeBinaryArray, Float32Array, StringArray, TimestampMicrosecondArray,
+    TimestampNanosecondArray,
 };
 use arrow::datatypes::{DataType, SchemaRef, TimeUnit};
 use arrow::record_batch::RecordBatch;
@@ -32,7 +32,13 @@ pub(crate) fn extract_first_cursor_value(
     seeded!(
         "first-cursor-value-is-a-constant",
         {
-            let _ = extract_cursor_value_at(batch, cursor_column, schema, false, source);
+            drop(extract_cursor_value_at(
+                batch,
+                cursor_column,
+                schema,
+                false,
+                source,
+            ));
             Some("xyzzy".into())
         },
         extract_cursor_value_at(batch, cursor_column, schema, false, source)
@@ -110,6 +116,18 @@ fn instant_text(source: SourceType, dt: chrono::NaiveDateTime, fraction_digits: 
     .unwrap_or_else(|| format!("{}T{clock}", dt.date()))
 }
 
+/// The number at `row` of an array of `T`, as its type prints it.
+fn number_text<T: arrow::array::ArrowPrimitiveType>(
+    array: &arrow::array::ArrayRef,
+    row: usize,
+) -> Option<String>
+where
+    T::Native: std::fmt::Display,
+{
+    use arrow::array::AsArray as _;
+    Some(array.as_primitive_opt::<T>()?.value(row).to_string())
+}
+
 /// The value at `last_row` of a cursor-typed array as a normalized string in the form `source` reads back; `None` for an unsupported type.
 fn render_cursor_value(
     array: &arrow::array::ArrayRef,
@@ -118,34 +136,10 @@ fn render_cursor_value(
 ) -> Option<String> {
     #[expect(clippy::wildcard_enum_match_arm)]
     match array.data_type() {
-        DataType::Int16 => Some(
-            array
-                .as_any()
-                .downcast_ref::<Int16Array>()?
-                .value(last_row)
-                .to_string(),
-        ),
-        DataType::Int32 => Some(
-            array
-                .as_any()
-                .downcast_ref::<Int32Array>()?
-                .value(last_row)
-                .to_string(),
-        ),
-        DataType::Int64 => Some(
-            array
-                .as_any()
-                .downcast_ref::<Int64Array>()?
-                .value(last_row)
-                .to_string(),
-        ),
-        DataType::UInt64 => Some(
-            array
-                .as_any()
-                .downcast_ref::<UInt64Array>()?
-                .value(last_row)
-                .to_string(),
-        ),
+        DataType::Int16 => number_text::<arrow::datatypes::Int16Type>(array, last_row),
+        DataType::Int32 => number_text::<arrow::datatypes::Int32Type>(array, last_row),
+        DataType::Int64 => number_text::<arrow::datatypes::Int64Type>(array, last_row),
+        DataType::UInt64 => number_text::<arrow::datatypes::UInt64Type>(array, last_row),
         DataType::Float32 => Some(
             array
                 .as_any()
@@ -153,13 +147,7 @@ fn render_cursor_value(
                 .map(|a| f64::from(a.value(last_row)))?
                 .to_string(),
         ),
-        DataType::Float64 => Some(
-            array
-                .as_any()
-                .downcast_ref::<Float64Array>()?
-                .value(last_row)
-                .to_string(),
-        ),
+        DataType::Float64 => number_text::<arrow::datatypes::Float64Type>(array, last_row),
         DataType::Decimal128(_, _) => Some(
             array
                 .as_any()
@@ -190,8 +178,7 @@ fn render_cursor_value(
                 .downcast_ref::<TimestampMicrosecondArray>()?
                 .value(last_row);
             let secs = micros.div_euclid(1_000_000);
-            #[expect(clippy::as_conversions)]
-            let nsecs = (micros.rem_euclid(1_000_000) * 1_000) as u32;
+            let nsecs = u32::try_from(micros.rem_euclid(1_000_000) * 1_000).ok()?;
             let dt = chrono::DateTime::from_timestamp(secs, nsecs)?;
             Some(instant_text(source, dt.naive_utc(), 6))
         }
@@ -201,8 +188,7 @@ fn render_cursor_value(
                 .downcast_ref::<TimestampNanosecondArray>()?
                 .value(last_row);
             let secs = nanos.div_euclid(1_000_000_000);
-            #[expect(clippy::as_conversions)]
-            let nsecs = nanos.rem_euclid(1_000_000_000) as u32;
+            let nsecs = u32::try_from(nanos.rem_euclid(1_000_000_000)).ok()?;
             let dt = chrono::DateTime::from_timestamp(secs, nsecs)?;
             Some(instant_text(source, dt.naive_utc(), 9))
         }
@@ -211,9 +197,8 @@ fn render_cursor_value(
                 .as_any()
                 .downcast_ref::<Date32Array>()?
                 .value(last_row);
-            #[expect(clippy::as_conversions)]
-            let date =
-                chrono::NaiveDate::from_ymd_opt(1970, 1, 1)? + chrono::Duration::days(days as i64);
+            let date = chrono::NaiveDate::from_ymd_opt(1970, 1, 1)?
+                + chrono::Duration::days(i64::from(days));
             Some(
                 seeded!(
                     "keyset-far-year-seek-literal",

@@ -31,7 +31,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::error::codes;
@@ -85,7 +85,7 @@ const SA_ASSERTION_TTL_SECS: u64 = 3600;
 /// Remaining validity below which a cached access token is treated as stale
 /// and the refresh_token grant is re-run. Wide enough that a multi-minute
 /// part upload signed just before the check cannot outlive its token.
-const REFRESH_THRESHOLD: Duration = Duration::from_secs(5 * 60);
+const REFRESH_THRESHOLD: Duration = Duration::from_mins(5);
 
 #[derive(Deserialize)]
 struct AdcFile {
@@ -435,13 +435,12 @@ struct Stopped {
 }
 
 /// How long an exhausted-transient stop is replayed; a refused grant is replayed for the life of the process.
-const TRANSIENT_STOP_MEMORY: Duration = Duration::from_secs(5 * 60);
+const TRANSIENT_STOP_MEMORY: Duration = Duration::from_mins(5);
 
 impl SharedToken {
     /// The remembered stop to hand back instead of asking the endpoint again, if one is still in force at `now`.
     fn replay_stop(&self, now: Instant) -> Option<anyhow::Error> {
-        #[expect(clippy::expect_used)]
-        let stopped = self.stopped.lock().expect("ADC stop memory poisoned");
+        let stopped = self.stopped.lock().unwrap_or_else(PoisonError::into_inner);
         let stop = stopped.as_ref()?;
         let in_force = stop.code.id == crate::error::codes::DEST_CREDENTIALS_INVALID.id
             || now.checked_duration_since(stop.at).unwrap_or_default() < TRANSIENT_STOP_MEMORY;
@@ -454,7 +453,6 @@ impl SharedToken {
     }
 
     /// Remember `err` when it is a refused grant or an endpoint that kept failing; any other error is not a verdict on the credential.
-    #[expect(clippy::expect_used)]
     fn remember_stop(&self, err: &anyhow::Error, now: Instant) {
         let Some(code) = crate::error::code_of(err).filter(|c| {
             c.id == crate::error::codes::DEST_CREDENTIALS_INVALID.id
@@ -462,7 +460,7 @@ impl SharedToken {
         }) else {
             return;
         };
-        *self.stopped.lock().expect("ADC stop memory poisoned") = Some(Stopped {
+        *self.stopped.lock().unwrap_or_else(PoisonError::into_inner) = Some(Stopped {
             at: now,
             code,
             message: err.to_string(),
@@ -470,9 +468,8 @@ impl SharedToken {
     }
 
     /// Forget the remembered stop after a mint succeeded.
-    #[expect(clippy::expect_used)]
     fn forget_stop(&self) {
-        *self.stopped.lock().expect("ADC stop memory poisoned") = None;
+        *self.stopped.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 
@@ -509,8 +506,11 @@ impl AdcUserTokenLoader {
     }
 
     fn cached_token(&self, now: Instant) -> Option<MintedToken> {
-        #[expect(clippy::expect_used)]
-        let cache = self.minted.token.lock().expect("ADC token cache poisoned");
+        let cache = self
+            .minted
+            .token
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         cache
             .as_ref()
             .filter(|c| token_still_fresh(c.minted_at, c.expires_in_secs, now))
@@ -753,7 +753,7 @@ fn loader_for(creds: AdcCredentials) -> AdcUserTokenLoader {
 
 /// A loader for these credentials on the given token cache.
 fn loader_on(minted: Arc<SharedToken>, creds: AdcCredentials) -> AdcUserTokenLoader {
-    AdcUserTokenLoader { minted, creds }
+    AdcUserTokenLoader { creds, minted }
 }
 
 /// A loader for these credentials on its own token cache, so no other test's minted token reaches it.
@@ -771,11 +771,10 @@ fn per_identity<V>(
     key: String,
     make: impl FnOnce() -> V,
 ) -> Arc<V> {
-    #[expect(clippy::expect_used)]
     let mut map = registry
         .get_or_init(Default::default)
         .lock()
-        .expect("per-identity registry poisoned");
+        .unwrap_or_else(PoisonError::into_inner);
     Arc::clone(map.entry(key).or_insert_with(|| Arc::new(make())))
 }
 
@@ -837,9 +836,8 @@ pub fn load_adc_credentials() -> Result<Option<AdcCredentials>> {
 fn urlenc(s: &str) -> String {
     s.bytes()
         .flat_map(|b| match b {
-            #[expect(clippy::as_conversions)]
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                vec![b as char]
+                vec![char::from(b)]
             }
             _ => format!("%{:02X}", b).chars().collect(),
         })
@@ -940,7 +938,7 @@ fn parse_service_account(adc: AdcFile) -> Result<AdcCredentials> {
     // precisely so a broken credential is reported before the first job is
     // enqueued, and an unusable `private_key` is exactly that. Costs one RSA
     // key parse per process.
-    let _ = key.encoding_key()?;
+    drop(key.encoding_key()?);
     Ok(AdcCredentials::ServiceAccount(key))
 }
 
@@ -1020,8 +1018,7 @@ impl BlockingAdcTokenSource {
     /// [`REFRESH_THRESHOLD`] of life left, otherwise a fresh refresh_token grant.
     /// A fresh token, minted at most once however many threads ask concurrently.
     pub fn access_token(&self) -> Result<Secret> {
-        #[expect(clippy::expect_used)]
-        let mut cache = self.minted.lock().expect("ADC token cache poisoned");
+        let mut cache = self.minted.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(fresh) = cache
             .as_ref()
             .filter(|c| token_still_fresh(c.minted_at, c.expires_in_secs, Instant::now()))
@@ -1259,14 +1256,14 @@ mod tests {
         assert!(!token_still_fresh(
             minted,
             3600,
-            minted + Duration::from_secs(56 * 60)
+            minted + Duration::from_mins(56)
         ));
         // Way past expiry (the old pinned-token failure mode): must re-grant,
         // and the saturating math must not panic.
         assert!(!token_still_fresh(
             minted,
             3600,
-            minted + Duration::from_secs(3 * 3600)
+            minted + Duration::from_hours(3)
         ));
     }
 
@@ -1275,7 +1272,7 @@ mod tests {
         let minted = Instant::now();
         // Exactly REFRESH_THRESHOLD of life left → stale (strict `>`):
         // refreshing one call early is cheap; trusting a boundary token is not.
-        let at_threshold = minted + Duration::from_secs(3600 - 5 * 60);
+        let at_threshold = minted + Duration::from_mins(55);
         assert!(!token_still_fresh(minted, 3600, at_threshold));
         // One second more life → still fresh.
         let just_inside = minted + Duration::from_secs(3600 - 5 * 60 - 1);
@@ -1985,7 +1982,7 @@ mod token_endpoint_tests {
             given.unwrap().unwrap().token.unwrap().expires_at.unwrap()
         });
         let now = reqsign::time::Timestamp::now();
-        assert!(ends > now + Duration::from_secs(3000), "{ends:?}");
+        assert!(ends > now + Duration::from_mins(50), "{ends:?}");
         assert!(ends <= now + Duration::from_secs(3600), "{ends:?}");
     }
 
@@ -2137,7 +2134,7 @@ mod token_endpoint_tests {
     #[test]
     fn a_remembered_stop_is_replayed_for_the_life_of_a_refusal_and_a_window_of_an_outage() {
         let t0 = Instant::now();
-        let day = Duration::from_secs(24 * 3600);
+        let day = Duration::from_hours(24);
         let shared = SharedToken::default();
         assert!(shared.replay_stop(t0).is_none());
         shared.remember_stop(&test_anyhow!("a reset"), t0);

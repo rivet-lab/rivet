@@ -2,14 +2,16 @@
 
 pub mod state {
     pub use crate::state::{
-        Accepted, Boundary, CatalogMark, ChunkTaskInfo, DeliveredRun, DurablePart, ExportMetric,
-        ExportProgression, FilePart, FileRecord, FinishOutcome, FoundTable, KeysetRangePart,
-        KeysetRangeRow, Landing, LoadLease, LoadRecord, LoadSpec, LoadSpecColumn, LoadStatus,
-        MetricRow, NOTHING_DONE, OnLeaseLoss, PendingBaselines, ProgressClaim, ProgressKey,
-        RecordedRun, RunAggregate, RunAggregateEntry, RunScope, RunShape, SchemaChange,
-        SchemaColumn, StateRef, StateStore, StrategySnapshot, arrow_schema_to_columns, file_token,
-        incarnation_of_tables, joins_capture, lock_wait_s, population_of, schema_change_between,
-        schema_fingerprint, set_lock_wait, shown_source, source_table_field,
+        Accepted, BaselineLog, Boundary, CatalogMark, ChunkRuns, ChunkTaskInfo, ChunkTasks,
+        Cursors, DeliveredRun, DurablePart, ExportMetric, ExportProgression, FilePart, FileRecord,
+        FinishOutcome, FoundTable, Journals, KeysetRangePart, KeysetRangeRow, KeysetRanges,
+        Landing, Leases, LoadLease, LoadRecord, LoadSpec, LoadSpecColumn, LoadSpecs, LoadStatus,
+        Loads, MetricRow, Metrics, NOTHING_DONE, OnLeaseLoss, PartLog, PendingBaselines, Progress,
+        ProgressClaim, ProgressKey, Progression, RecordedRun, RunAggregate, RunAggregateEntry,
+        RunScope, RunShape, Runs, SchemaChange, SchemaColumn, Schemas, StateRef, StateStore,
+        StrategySnapshot, arrow_schema_to_columns, file_token, incarnation_of_tables,
+        joins_capture, lock_wait_s, population_of, schema_change_between, schema_fingerprint,
+        set_lock_wait, shown_source, source_table_field, split_giant,
     };
     pub mod copy {
         pub use crate::state::copy::{copy_sqlite_to_postgres, done_note, endpoints};

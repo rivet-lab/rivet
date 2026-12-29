@@ -8,7 +8,7 @@ use mysql::consts::ColumnType;
 
 use crate::mysql::column_charset::{BINARY_COLLATION, Charset};
 use crate::mysql::folded_name::Spelling;
-use crate::source::cdc::mysql_retype::LOCAL_ZONE;
+use crate::mysql::retyped::LOCAL_ZONE;
 use crate::source::cdc::value::WireLabels;
 
 /// One ENUM or SET column as its table map describes it.

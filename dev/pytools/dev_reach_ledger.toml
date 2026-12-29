@@ -43,24 +43,10 @@ runner = "owner, by hand when the certs expire: python3 dev/clickhouse/tls_certs
 review = "2027-03-07"
 
 [[row]]
-path = "dev/correctness/verify_export.py"
-kind = "manual"
-reason = "2026-12-07: user-facing recipe docs/recipes/verify-your-export.md"
-runner = "a user, by hand: python3 dev/correctness/verify_export.py --source-type ..."
-review = "2027-03-07"
-
-[[row]]
 path = "dev/pytools/dev_scripts.py"
 kind = "manual"
 reason = "2026-12-07: UAT smoke and scenario commands of dev/USER_TEST_PLAN.md"
 runner = "owner, by hand: python3 -m dev.pytools.dev_scripts COMMAND"
-review = "2027-03-07"
-
-[[row]]
-path = "dev/pytools/extraction_sweep.py"
-kind = "manual"
-reason = "2026-12-07: no entry point and no file names it, its only namer state_concurrency.py having been deleted in #1432; owner decision: keep or delete"
-runner = "owner, by hand: python3 -m dev.pytools.extraction_sweep"
 review = "2027-03-07"
 
 [[row]]
@@ -132,12 +118,3 @@ kind = "manual"
 reason = "2026-12-07: source of the daily com.andrii.wt-sweep launchd job; the deployed ~/.claude/tools copy has drifted from it"
 runner = "launchd on the Mac 12:30 and devbox 07:30 runs the ~/.claude/tools copy with --apply"
 review = "2027-03-07"
-
-[[row]]
-path = "dev/pytools/shell.py"
-name = "http_up"
-kind = "dead"
-reason = "2026-12-07: shell.http_up is named only in the docstrings of three modules, no caller; owner decision: keep or delete"
-runner = "nobody"
-review = "2027-03-07"
-

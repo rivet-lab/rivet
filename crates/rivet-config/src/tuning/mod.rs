@@ -12,7 +12,5 @@ pub use adaptive::{
 };
 pub use memory::estimate_row_bytes;
 pub(crate) use older::in_todays_settings;
-pub(crate) use profile::merge_tuning_config;
-pub use profile::{
-    OlderEnvironment, SourceTuning, StatementLimits, TuningConfig, retry_backoff_ms,
-};
+pub(crate) use profile::{OlderEnvironment, merge_tuning_config};
+pub use profile::{SourceTuning, StatementLimits, TuningConfig, retry_backoff_ms};

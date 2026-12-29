@@ -117,7 +117,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: "1.100"
+          toolchain: "1.101"
           components: rustfmt
       # `cargo fmt --check` only needs the source tree, but we share a
       # cache key with the other jobs so a cold runner doesn't pay the
@@ -140,14 +140,14 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: "1.100"
+          toolchain: "1.101"
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --all-targets -- -D warnings
       - name: Clippy without the optional oracle driver
         run: cargo clippy --all-targets --no-default-features --features jemalloc -- -D warnings
-      - name: Clippy on the seeded-recall build (every seed switch, as the nightly recall builds it)
-        run: cargo clippy --workspace --all-targets --features seeded -- -D warnings
+      - name: Clippy on the seeded-recall build (every seed switch, as the nightly recall builds it) and on the fuzz entry points
+        run: cargo clippy --workspace --all-targets --features seeded,fuzzing -- -D warnings
       - name: The ast-grep rules with the pinned ast-grep (make lint-ast)
         run: |
           python3 dev/pytools/lint_tools.py install "$RUNNER_TEMP/ast-grep" ast-grep
@@ -163,7 +163,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: "1.100"
+          toolchain: "1.101"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: check-macos
@@ -198,7 +198,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         if: steps.find.outputs.run != ''
         with:
-          toolchain: "1.100"
+          toolchain: "1.101"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         id: cache
         if: steps.find.outputs.run != ''
@@ -225,7 +225,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: "1.100"
+          toolchain: "1.101"
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: uv
@@ -283,6 +283,7 @@ jobs:
         run: |
           uv run --frozen python -m dev.release_oracle.value_diff
           uv run --frozen python -m dev.release_oracle.rig_oracle
+          uv run --frozen python -m dev.release_oracle.parquet_content
       - name: The type matrix graders self-test with pymongo, none skipped
         run: |
           set -o pipefail
@@ -326,7 +327,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: "1.100"
+          toolchain: "1.101"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: ./.github/actions/free-disk
         with:
@@ -360,7 +361,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: "1.100"
+          toolchain: "1.101"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: test
@@ -396,7 +397,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: "1.100"
+          toolchain: "1.101"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: test
@@ -507,7 +508,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: "1.100"
+          toolchain: "1.101"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release
 

@@ -338,7 +338,7 @@ release-oracle-compat: release-oracle-prev-bin  ## The measured stages (previous
 release-oracle-seeded-recall:  ## The island's seeded recall alone (the rows that declare a platform), the share the compat part leaves out.
 	$(LIVE_ALL) env $(GATE_ENV) $(PY) -m dev.release_oracle --island --island-share seeded-recall --without-prev-release-comparison --no-cloud --hosted $(ARGS)
 
-release-oracle-hosted-half: release-oracle-prev-bin sweep-test-db  ## The hosted half of the release gate (dev/release_oracle/halves.py) on a hosted runner: seeded recall on, no cloud sweep; ARGS picks the slice with --live-shard i/n.
+release-oracle-hosted-half: release-oracle-prev-bin sweep-test-db  ## The hosted half of the release gate (dev/release_oracle/halves.py) on a hosted runner: seeded recall on, no cloud sweep; ARGS picks the slice with --live-shard i/n; the runner must hold the stand stack of the slice (`python3 -m dev.release_oracle.live_modules plan n`).
 	@prev='$(PREV_RELEASE_BIN)'; \
 	 echo "  previous release: $${prev:-<none>}"; \
 	 $(LIVE_ALL) env $(GATE_ENV) RIVET_PREV_RELEASE_BIN="$$prev" $(PY) -m dev.release_oracle --with-seeded-recall --half hosted --hosted $(ARGS)
@@ -362,7 +362,7 @@ release-oracle-full: release-oracle-prev-bin sweep-test-db sweep-test-cloud-gate
 	@# the next run, and no test output stays billed in storage.
 	@$(MAKE) --no-print-directory sweep-test-db sweep-test-cloud-gate
 
-release-oracle-island: release-oracle-prev-bin sweep-test-db  ## The measuring island alone (release regression, perf, source harm, previous-release differential, field symptom replay, scale memory, flat RSS) on the whole machine. Its green record for the tag's sha is what dev/pytools/release.py requires beside release-oracle-full; run it nightly on main.
+release-oracle-island: release-oracle-prev-bin sweep-test-db  ## The measuring island alone (release regression, perf, source harm, previous-release differential, field symptom replay, scale memory) on the whole machine. Its green record for the tag's sha is what dev/pytools/release.py requires beside release-oracle-full; run it nightly on main.
 	@rm -rf target/package
 	@prev='$(PREV_RELEASE_BIN)'; \
 	 echo "  previous release: $${prev:-<none: the regression / differential / field-replay legs will FAIL; re-run release-oracle-prev-bin>}"; \

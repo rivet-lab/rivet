@@ -1,6 +1,7 @@
 //! The `pgoutput` logical-decoding message format — PURE bytes-in, message-out.
 
 use crate::error::Result;
+use crate::scalar::to_usize;
 use crate::source::cdc::tx_buffer::{SpooledTail, TxBuffer};
 use crate::source::postgres::arrow_convert;
 use crate::source::postgres::cdc::TX_TERMS;
@@ -101,30 +102,30 @@ impl<'a> Reader<'a> {
         self.i = end;
         Ok(s)
     }
-    fn u8(&mut self) -> Result<u8> {
-        let [byte] = self.take(1)? else {
-            crate::rivet_bail!(
+    /// The next `N` bytes.
+    fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
+        self.take(N)?.try_into().map_err(|_other_length| {
+            crate::error::coded(
                 crate::error::codes::INTERNAL_SOURCE_INVARIANT,
-                "pgoutput: a read of one byte returned another length"
-            );
-        };
-        Ok(*byte)
+                format!("pgoutput: a read of {N} bytes returned another length"),
+            )
+        })
+    }
+    fn u8(&mut self) -> Result<u8> {
+        let [byte] = self.array()?;
+        Ok(byte)
     }
     fn u16(&mut self) -> Result<u16> {
-        #[expect(clippy::expect_used)]
-        Ok(u16::from_be_bytes(self.take(2)?.try_into().expect("2")))
+        Ok(u16::from_be_bytes(self.array()?))
     }
     fn u32(&mut self) -> Result<u32> {
-        #[expect(clippy::expect_used)]
-        Ok(u32::from_be_bytes(self.take(4)?.try_into().expect("4")))
+        Ok(u32::from_be_bytes(self.array()?))
     }
     fn i32(&mut self) -> Result<i32> {
-        #[expect(clippy::expect_used)]
-        Ok(i32::from_be_bytes(self.take(4)?.try_into().expect("4")))
+        Ok(i32::from_be_bytes(self.array()?))
     }
     fn u64(&mut self) -> Result<u64> {
-        #[expect(clippy::expect_used)]
-        Ok(u64::from_be_bytes(self.take(8)?.try_into().expect("8")))
+        Ok(u64::from_be_bytes(self.array()?))
     }
     /// A NUL-terminated string.
     fn cstr(&mut self) -> Result<String> {
@@ -167,25 +168,49 @@ impl<'a> Reader<'a> {
                             "pgoutput: negative value length {len}"
                         );
                     }
-                    #[expect(clippy::as_conversions)]
-                    let raw = self.take(len as usize)?.to_vec();
+                    let raw = self.take(to_usize(len))?.to_vec();
                     if tag == b'b' {
                         Cell::Binary(raw)
                     } else {
                         Cell::Text(raw)
                     }
                 }
-                #[expect(clippy::as_conversions)]
                 other => crate::rivet_bail!(
                     crate::error::codes::INTERNAL_SOURCE_INVARIANT,
                     "pgoutput: unknown tuple cell tag {:?} — the protocol version \
                      may be newer than this decoder",
-                    other as char
+                    char::from(other)
                 ),
             });
         }
         Ok(out)
     }
+}
+
+/// The columns a relation message declares for the rows that follow it.
+fn decode_relation(r: &mut Reader<'_>) -> Result<Message> {
+    let relation_id = r.u32()?;
+    let namespace = r.cstr()?;
+    let name = r.cstr()?;
+    let _replica_identity = r.u8()?;
+    let n = r.u16()?;
+    let n = r.claimed(n.into(), 10, "column(s)")?;
+    let mut columns = Vec::with_capacity(n);
+    for _ in 0..n {
+        let flags = r.u8()?;
+        columns.push(Column {
+            name: r.cstr()?,
+            type_oid: r.u32()?,
+            type_modifier: r.i32()?,
+            is_key: flags & 1 == 1,
+        });
+    }
+    Ok(Message::Relation {
+        relation_id,
+        namespace,
+        name,
+        columns,
+    })
 }
 
 /// Decode ONE `pgoutput` message.
@@ -209,30 +234,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
                 end_lsn,
             }
         }
-        b'R' => {
-            let relation_id = r.u32()?;
-            let namespace = r.cstr()?;
-            let name = r.cstr()?;
-            let _replica_identity = r.u8()?;
-            let n = r.u16()?;
-            let n = r.claimed(n.into(), 10, "column(s)")?;
-            let mut columns = Vec::with_capacity(n);
-            for _ in 0..n {
-                let flags = r.u8()?;
-                columns.push(Column {
-                    name: r.cstr()?,
-                    type_oid: r.u32()?,
-                    type_modifier: r.i32()?,
-                    is_key: flags & 1 == 1,
-                });
-            }
-            Message::Relation {
-                relation_id,
-                namespace,
-                name,
-                columns,
-            }
-        }
+        b'R' => decode_relation(&mut r)?,
         b'I' => {
             let relation_id = r.u32()?;
             expect_tag(&mut r, b'N')?;
@@ -249,12 +251,11 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
                 before = Some(r.tuple()?);
                 tag = r.u8()?;
             }
-            #[expect(clippy::as_conversions)]
             if tag != b'N' {
                 crate::rivet_bail!(
                     crate::error::codes::INTERNAL_SOURCE_INVARIANT,
                     "pgoutput: UPDATE without a new tuple (tag {:?})",
-                    tag as char
+                    char::from(tag)
                 );
             }
             Message::Update {
@@ -266,12 +267,11 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
         b'D' => {
             let relation_id = r.u32()?;
             let tag = r.u8()?;
-            #[expect(clippy::as_conversions)]
             if tag != b'K' && tag != b'O' {
                 crate::rivet_bail!(
                     crate::error::codes::INTERNAL_SOURCE_INVARIANT,
                     "pgoutput: DELETE without an old tuple (tag {:?})",
-                    tag as char
+                    char::from(tag)
                 );
             }
             Message::Delete {
@@ -293,28 +293,25 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
             let transactional = r.u8()? != 0;
             let _lsn = r.u64()?;
             let prefix = r.cstr()?;
-            #[expect(clippy::as_conversions)]
-            let len = r.u32()? as usize;
+            let len = to_usize(r.u32()?);
             Message::Logical {
                 transactional,
                 prefix,
                 content: r.take(len)?.to_vec(),
             }
         }
-        #[expect(clippy::as_conversions)]
-        other => Message::Other(other as char),
+        other => Message::Other(char::from(other)),
     })
 }
 
 fn expect_tag(r: &mut Reader<'_>, want: u8) -> Result<()> {
     let got = r.u8()?;
-    #[expect(clippy::as_conversions)]
     if got != want {
         crate::rivet_bail!(
             crate::error::codes::INTERNAL_SOURCE_INVARIANT,
             "pgoutput: expected tuple tag {:?}, got {:?}",
-            want as char,
-            got as char
+            char::from(want),
+            char::from(got)
         );
     }
     Ok(())
@@ -367,33 +364,27 @@ pub(crate) fn value_from_binary(
     Ok(match oid {
         16 => V::Bool(de::<bool>(&ty, raw, "bool")?),
         20 => V::Int(de::<i64>(&ty, raw, "int8")?),
-        #[expect(clippy::as_conversions)]
-        21 => V::Int(de::<i16>(&ty, raw, "int2")? as i64),
-        #[expect(clippy::as_conversions)]
-        23 => V::Int(de::<i32>(&ty, raw, "int4")? as i64),
+        21 => V::Int(i64::from(de::<i16>(&ty, raw, "int2")?)),
+        23 => V::Int(i64::from(de::<i32>(&ty, raw, "int4")?)),
         700 => V::Float(float4_shortest(de::<f32>(&ty, raw, "float4")?)),
         701 => V::Float(de::<f64>(&ty, raw, "float8")?),
         1184 => {
             V::DateTime(de::<chrono::DateTime<chrono::Utc>>(&ty, raw, "timestamptz")?.naive_utc())
         }
         1114 => V::DateTime(de::<chrono::NaiveDateTime>(&ty, raw, "timestamp")?),
-        #[expect(clippy::expect_used)]
-        1082 => V::DateTime(
-            de::<chrono::NaiveDate>(&ty, raw, "date")?
-                .and_hms_opt(0, 0, 0)
-                .expect("midnight is a valid time"),
-        ),
+        1082 => {
+            V::DateTime(de::<chrono::NaiveDate>(&ty, raw, "date")?.and_time(chrono::NaiveTime::MIN))
+        }
         2950 => V::Bytes(de::<uuid::Uuid>(&ty, raw, "uuid")?.as_bytes().to_vec()),
         17 => V::Bytes(de::<Vec<u8>>(&ty, raw, "bytea")?),
         114 | 3802 => V::Bytes(
-            de::<arrow_convert::PgJsonRawText>(&ty, raw, "json")?
+            de::<arrow_convert::PgJsonRawText<'_>>(&ty, raw, "json")?
                 .0
                 .as_bytes()
                 .to_vec(),
         ),
         19 | 25 | 1042 | 1043 => V::Bytes(de::<String>(&ty, raw, "text")?.into_bytes()),
-        #[expect(clippy::as_conversions)]
-        26 => V::Int(de::<u32>(&ty, raw, "oid")? as i64),
+        26 => V::Int(i64::from(de::<u32>(&ty, raw, "oid")?)),
         1700 => V::Bytes(numeric_text(raw)?.into_bytes()),
         1083 => V::TimeMicros(time_micros(de::<i64>(&Type::INT8, raw, "time")?)?),
         1186 => {
@@ -678,6 +669,50 @@ impl Assembler {
         out
     }
 
+    /// Keep what a relation message says of its columns, for the rows that follow it.
+    fn learn_relation(
+        &mut self,
+        relation_id: u32,
+        namespace: String,
+        name: String,
+        columns: Vec<Column>,
+    ) {
+        let keep = self.keep.as_ref().and_then(|of| of(&namespace, &name));
+        let hidden: Vec<bool> = columns
+            .iter()
+            .map(|c| keep.as_ref().is_some_and(|k| !k.contains(&c.name)))
+            .collect();
+        let names: std::sync::Arc<[String]> = columns
+            .iter()
+            .zip(&hidden)
+            .filter(|(_, hidden)| !**hidden)
+            .map(|(c, _)| c.name.clone())
+            .collect();
+        let types = self.says_types.then(|| {
+            columns
+                .iter()
+                .zip(&hidden)
+                .filter(|(_, hidden)| !**hidden)
+                .map(|(c, _)| written_type(c))
+                .collect()
+        });
+        let as_text = self.types.declared_text_of(&name, &columns);
+        let foreign = self.foreign.as_ref().is_some_and(|f| f(&namespace, &name));
+        self.relations.insert(
+            relation_id,
+            RelationInfo {
+                schema: namespace,
+                table: name,
+                columns,
+                names,
+                types,
+                hidden,
+                as_text,
+                foreign,
+            },
+        );
+    }
+
     fn push_inner(&mut self, msg: Message) -> Result<Option<Closed>> {
         use crate::source::cdc::ChangeOp;
         match msg {
@@ -700,40 +735,7 @@ impl Assembler {
                 name,
                 columns,
             } => {
-                let keep = self.keep.as_ref().and_then(|of| of(&namespace, &name));
-                let hidden: Vec<bool> = columns
-                    .iter()
-                    .map(|c| keep.as_ref().is_some_and(|k| !k.contains(&c.name)))
-                    .collect();
-                let names: std::sync::Arc<[String]> = columns
-                    .iter()
-                    .zip(&hidden)
-                    .filter(|(_, hidden)| !**hidden)
-                    .map(|(c, _)| c.name.clone())
-                    .collect();
-                let types = self.says_types.then(|| {
-                    columns
-                        .iter()
-                        .zip(&hidden)
-                        .filter(|(_, hidden)| !**hidden)
-                        .map(|(c, _)| written_type(c))
-                        .collect()
-                });
-                let as_text = self.types.declared_text_of(&name, &columns);
-                let foreign = self.foreign.as_ref().is_some_and(|f| f(&namespace, &name));
-                self.relations.insert(
-                    relation_id,
-                    RelationInfo {
-                        schema: namespace,
-                        table: name,
-                        columns,
-                        names,
-                        types,
-                        hidden,
-                        as_text,
-                        foreign,
-                    },
-                );
+                self.learn_relation(relation_id, namespace, name, columns);
                 Ok(None)
             }
             Message::Insert { relation_id, after } => {
@@ -1223,6 +1225,20 @@ mod tests {
         );
     }
 
+    /// A DELETE names its old tuple by key (`K`) or whole (`O`); any other tag is refused.
+    #[test]
+    fn a_delete_reads_a_key_or_a_whole_old_tuple() {
+        let read = |tag: u8| decode(&[b'D', 0, 0, 0, 7, tag, 0, 1, b'n']);
+        let deleted = Message::Delete {
+            relation_id: 7,
+            before: vec![Cell::Null],
+        };
+        assert_eq!(read(b'K').unwrap(), deleted);
+        assert_eq!(read(b'O').unwrap(), deleted);
+        let refused = read(b'N').unwrap_err().to_string();
+        assert!(refused.contains("(tag 'N')"), "{refused}");
+    }
+
     /// A DELETE carries its values in the pre-image, and nothing after.
     #[test]
     fn a_delete_carries_only_a_before_image() {
@@ -1427,6 +1443,10 @@ mod tests {
             | V::Array(_)) => panic!("oid {oid}: expected Bytes, got {other:?}"),
         };
 
+        assert_eq!(
+            value_from_binary(21, &(-7i16).to_be_bytes()).unwrap(),
+            V::Int(-7)
+        );
         assert_eq!(
             bytes(1700, &[0, 1, 0xFF, 0xFF, 0, 0, 0, 1, 0x13, 0x88]),
             "0.5"

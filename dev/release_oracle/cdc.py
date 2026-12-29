@@ -348,8 +348,9 @@ def _cdc_mysql_cleanup(url: str, work: Path) -> None:
     _mysql(url, "DROP TABLE IF EXISTS orc_cdc_probe;")
 
 
+MSSQL_ENABLE_DB = "IF (SELECT is_cdc_enabled FROM sys.databases WHERE name = DB_NAME()) = 0 EXEC sys.sp_cdc_enable_db"
 MSSQL_PROBE_SQL = (
-    "IF (SELECT is_cdc_enabled FROM sys.databases WHERE name = DB_NAME()) = 0 EXEC sys.sp_cdc_enable_db;\n"
+    f"{MSSQL_ENABLE_DB};\n"
     "IF EXISTS (SELECT 1 FROM cdc.change_tables WHERE capture_instance = 'dbo_orc_cdc_probe')\n"
     "  EXEC sys.sp_cdc_disable_table @source_schema='dbo', @source_name='orc_cdc_probe', @capture_instance='dbo_orc_cdc_probe';\n"
     "IF OBJECT_ID('dbo.orc_cdc_probe') IS NOT NULL DROP TABLE dbo.orc_cdc_probe;\n"
@@ -460,7 +461,7 @@ class _Engine:
 
 # Insertion order IS the gate's engine order (the bash `for eng in …` loop).
 #: The engines the differential compares with Debezium.
-DIFFERENTIAL_ENGINES = ("postgres", "mysql", "mssql", "mongo")
+DIFFERENTIAL_ENGINES = ("postgres", "mysql", "mssql", "mongo", "oracle")
 _ENGINES: dict[str, _Engine] = {
     "postgres": _Engine(
         "postgres", "id", _cdc_postgres, _cdc_postgres_changes, _cdc_postgres_crashdelta, _cdc_postgres_cleanup
@@ -1397,6 +1398,8 @@ def _pg_state(surl: str) -> Callable[[str], str]:
 # insert(new), as Debezium does.
 _DIFFERENTIAL_SCENARIOS = ("crud", "wide-txn", "mid-stream-table", "key-update")
 _DIFFERENTIAL_NA = {("mongo", "key-update")}
+#: The scenarios `run.py` takes for one engine alone: the shapes only Oracle's redo has.
+_DIFFERENTIAL_OWN = {"oracle": ("trailing-null", "long-row", "log-switch", "rollback")}
 
 
 def verify_cdc_differential(led: "Ledger") -> None:
@@ -1434,7 +1437,7 @@ def verify_cdc_differential(led: "Ledger") -> None:
 def _differential_engine(led: "Ledger", eng: str, runner: Path) -> None:
     """Every differential scenario for one engine, in order, graded into `led`."""
     with led.span(f"differential {eng}"):
-        for scen in _DIFFERENTIAL_SCENARIOS:
+        for scen in (*_DIFFERENTIAL_SCENARIOS, *_DIFFERENTIAL_OWN.get(eng, ())):
             if (eng, scen) in _DIFFERENTIAL_NA:
                 continue
             # The timeout is a GRADED outcome, never an uncaught exception: a hung

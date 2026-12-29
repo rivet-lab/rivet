@@ -75,6 +75,17 @@ impl SourceType {
         }
     }
 
+    /// The engine's product name, as a message to the operator writes it.
+    pub const fn product_name(self) -> &'static str {
+        match self {
+            SourceType::Postgres => "PostgreSQL",
+            SourceType::Mysql => "MySQL",
+            SourceType::Mssql => "SQL Server",
+            SourceType::Oracle => "Oracle",
+            SourceType::Mongo => "MongoDB",
+        }
+    }
+
     /// The engine a persisted source key names, or `None` for a name no engine has.
     pub fn from_key_name(name: &str) -> Option<SourceType> {
         Self::ALL.into_iter().find(|e| e.key_name() == name)
@@ -84,6 +95,14 @@ impl SourceType {
 #[cfg(test)]
 mod tests {
     use crate::engine::SourceType;
+
+    #[test]
+    fn an_engine_is_named_to_the_operator_by_its_product_name() {
+        assert_eq!(
+            SourceType::ALL.map(SourceType::product_name),
+            ["PostgreSQL", "MySQL", "SQL Server", "Oracle", "MongoDB"]
+        );
+    }
 
     #[test]
     fn an_engine_is_named_in_a_persisted_key_by_its_fixed_spelling() {

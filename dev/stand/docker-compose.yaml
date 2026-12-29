@@ -7,7 +7,8 @@ x-stand:
       engine: postgres
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
       gate: pg18-batch
-      half: devbox
+      stacks: [replicas]
+      half: hosted
     pg14-batch:
       role: batch
       seed: {files: [seeds/postgres.sql], read_back: rows}

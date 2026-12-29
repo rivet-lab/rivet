@@ -4,6 +4,7 @@ use crate::error::Result;
 use crate::source::cdc::identity::{CapturedTable, CatalogMatch, resolve_captured_table};
 use postgres::Client;
 use postgres::error::SqlState;
+use postgres::types::Type;
 use std::collections::HashMap;
 
 /// What the catalog says one configured name means.
@@ -97,14 +98,14 @@ fn found_for(
     #[cfg(test)]
     LOOKUPS.set((LOOKUPS.get().0 + names.len(), LOOKUPS.get().1 + 1));
     let bare: Vec<&str> = names.iter().map(|n| schema_and_table(n).1).collect();
-    let rows = client.query(
+    let rows = client.query_typed(
         "SELECT t.cfg, (SELECT nspname::pg_catalog.text FROM pg_namespace WHERE oid = c.relnamespace), \
                 c.relname::pg_catalog.text, c.relkind::pg_catalog.text, c.relpersistence::pg_catalog.text, \
                 coalesce(c.oid = to_regclass(t.cfg), false) AS on_search_path \
            FROM unnest($1::pg_catalog.text[], $2::pg_catalog.text[]) AS t(cfg, bare) \
            CROSS JOIN LATERAL (SELECT oid, relname, relnamespace, relkind, relpersistence FROM pg_class \
                                 WHERE oid = to_regclass(t.cfg) OR relname = t.bare OFFSET 0) c",
-        &[&names, &bare],
+        &[(&names, Type::TEXT_ARRAY), (&bare, Type::TEXT_ARRAY)],
     )?;
     let found = |r: &postgres::Row| {
         let (cfg, schema, kind): (String, String, String) = (r.get(0), r.get(1), r.get(3));
@@ -170,7 +171,7 @@ fn named(cfg: &str, found: Vec<Found>, say_note: bool) -> Result<NamedTable> {
     for f in found {
         if f.on_search_path
             && f.relation.capturable
-            && !crate::source::postgres::cdc::names_its_schema(cfg)
+            && !crate::source::postgres::cdc::routing::names_its_schema(cfg)
         {
             search_path_schema = Some(f.relation.schema.clone());
         }

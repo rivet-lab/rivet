@@ -131,7 +131,7 @@ fn batch_writers_obtain_destinations_only_through_the_frame() {
 ///
 /// `run_pool` prints "actual makespan X vs predicted Y" and uses the same
 /// window for the run aggregate. Closing the run-level harm bracket
-/// (`RunHarmBracket::close_and_warn` → `job::harm_snapshot`) OPENS a source
+/// (`RunHarmBracket::close_and_warn` → `job::harm::harm_snapshot`) OPENS a source
 /// connection and queries the server's counters, so stamping `finished_at`
 /// after it charges that round-trip to the schedule the model is grading
 /// (bughunt 2026-08-13). The stamp belongs immediately after the export loop
@@ -359,7 +359,7 @@ fn the_cdc_drain_brackets_the_source_harm_window_and_captures_open_forensics() {
 /// — `governor.drain_into` (`ParallelismAdjusted`, one per adaptive shed),
 /// `commit.rs`'s `ChunkCompleted`/`FileWritten`, `schema_drift`'s
 /// `SchemaChanged` — and the journal reaches `rivet journal` only through
-/// `state.store_journal`. `run_export_job` recorded the terminal `RunCompleted`
+/// `state.journals().store_journal`. `run_export_job` recorded the terminal `RunCompleted`
 /// and stored; `run_export_job_with_chunk_source` (the `rivet apply` path) did
 /// NEITHER for the whole 0.24.x series, so an apply run's structured history was
 /// built in memory and dropped — `rivet journal -e X` said "No journal entries
@@ -380,7 +380,7 @@ fn both_job_entry_points_persist_the_run_journal() {
             ("records the terminal event", "RunEvent::RunCompleted {"),
             (
                 "persists the journal",
-                "state.store_journal(&summary.journal)",
+                "state.journals().store_journal(&summary.journal)",
             ),
         ],
         "a job entry point fills a run journal and never stores it, so `rivet journal` \
@@ -405,7 +405,7 @@ fn body_of(text: &str, from: usize) -> &str {
             '}' => {
                 depth -= 1;
                 if depth == 0 {
-                    return &text[from..open + i + 1];
+                    return &text[from..=open + i];
                 }
             }
             _ => {}
@@ -416,10 +416,11 @@ fn body_of(text: &str, from: usize) -> &str {
 
 /// Assert each `(what, needle)` appears in the body of BOTH job entry points.
 fn assert_both_job_entry_points_do(needles: &[(&str, &str)], harm: &str) {
-    let job_rs =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rivet-pipeline/src/pipeline/job.rs");
-    let text =
-        std::fs::read_to_string(&job_rs).expect("read crates/rivet-pipeline/src/pipeline/job.rs");
+    let pipeline = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rivet-pipeline/src/pipeline");
+    let read = |file: &str| {
+        std::fs::read_to_string(pipeline.join(file)).unwrap_or_else(|e| panic!("read {file}: {e}"))
+    };
+    let (text, script) = (read("job.rs"), read("job/execute.rs"));
 
     let mut offenders = Vec::new();
     // Since the post-plan script was unified (arch-roast 2026-08-21), an entry
@@ -440,10 +441,15 @@ fn assert_both_job_entry_points_do(needles: &[(&str, &str)], harm: &str) {
         "pub(crate) fn run_export_job_with_chunk_source(",
         script_entry,
     ] {
+        let text = if entry == script_entry {
+            &script
+        } else {
+            &text
+        };
         let start = text
             .find(entry)
             .unwrap_or_else(|| panic!("entry point moved or was renamed: {entry}"));
-        let body = body_of(&text, start);
+        let body = body_of(text, start);
         // Guard the guard: a body that swallowed the test module would make every
         // assertion below vacuous, which is exactly how the first draft failed.
         assert!(
@@ -475,7 +481,7 @@ fn assert_both_job_entry_points_do(needles: &[(&str, &str)], harm: &str) {
     );
 }
 
-/// Every part closes through `ExportSink::finish_writer`, the one path that writes the footer note.
+/// Every part closes through `PartWriter::finish_writer`, the one path that writes the footer note.
 #[test]
 fn no_runner_closes_a_part_behind_finish_writers_back() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rivet-pipeline/src/pipeline");
@@ -512,6 +518,6 @@ fn no_runner_closes_a_part_behind_finish_writers_back() {
     assert!(
         offenders.is_empty(),
         "a runner closes a part with a bare `writer.take()` — that part ships without the \
-         `rivet.partition_buckets` note the loader bounds it by. Call `sink.finish_writer()?`: {offenders:?}"
+         `rivet.partition_buckets` note the loader bounds it by. Call `sink.parts.finish_writer()?`: {offenders:?}"
     );
 }

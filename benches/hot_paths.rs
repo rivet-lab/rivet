@@ -13,8 +13,8 @@
 use std::io::Write as IoWrite;
 use std::sync::Arc;
 
-use arrow::array::*;
-use arrow::datatypes::*;
+use arrow::array::{Array, Float64Array, Int64Array, StringArray, StringBuilder};
+use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use xxhash_rust::xxh3::{xxh3_64, xxh3_128};
@@ -242,7 +242,8 @@ fn hash_before(batch: &RecordBatch) -> Vec<i64> {
 /// New: ArrayFormatter created once per column, single buffer reused across rows.
 fn hash_after(batch: &RecordBatch) -> Vec<i64> {
     let options = arrow::util::display::FormatOptions::default();
-    let formatters: Vec<Option<arrow::util::display::ArrayFormatter>> = (0..batch.num_columns())
+    let formatters: Vec<Option<arrow::util::display::ArrayFormatter<'_>>> = (0..batch
+        .num_columns())
         .map(|i| {
             arrow::util::display::ArrayFormatter::try_new(batch.column(i).as_ref(), &options).ok()
         })

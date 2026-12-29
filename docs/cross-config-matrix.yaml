@@ -119,6 +119,31 @@ scenarios:
     oracle: { test: stand_older_tuning_oracle }
     mongo: { test: stand_older_tuning_mongo }
 
+  - id: setting_past_its_bound
+    what: "a size in megabytes past what rivet can compute with, and more than 64 parallel workers, are refused by code before the source is opened; 0.34.0 took each of them"
+    code: [RIVET_CONFIG_VALUE_OUT_OF_RANGE]
+    postgres: { test: stand_setting_past_its_bound_postgres }
+    mysql: { test: stand_setting_past_its_bound_mysql }
+    mssql: { test: stand_setting_past_its_bound_mssql }
+    oracle: { test: stand_setting_past_its_bound_oracle }
+    mongo: { test: stand_setting_past_its_bound_mongo }
+
+  - id: low_memory_threshold
+    what: "a parallel range export whose config names a memory threshold no process fits in ends and delivers every row; 0.34.0 waited without end"
+    needs: [mode_chunked]
+    postgres: { test: stand_low_memory_threshold_postgres }
+    mysql: { test: stand_low_memory_threshold_mysql }
+    mssql: { test: stand_low_memory_threshold_mssql }
+    oracle: { test: stand_low_memory_threshold_oracle }
+
+  - id: wide_rows_after_narrow_ones
+    what: "a table of 600 short rows and then 32,000 rows of 4,000 bytes, no tuning set: every row arrives and the run's peak memory stays under 140 MB"
+    postgres: { test: wide_rows_after_narrow_ones_postgres }
+    mysql: { test: wide_rows_after_narrow_ones_mysql }
+    mssql: { test: wide_rows_after_narrow_ones_mssql }
+    oracle: { test: wide_rows_after_narrow_ones_oracle }
+    mongo: { test: wide_rows_after_narrow_ones_mongo }
+
   - id: cross_db_parity
     what: "one seed exports to the same rows from every SQL engine, in `mode: full` and `mode: chunked`; an empty table writes no part."
     needs: [mode_chunked]
@@ -186,3 +211,19 @@ scenarios:
     what: "`query_file:` is read from beside the config and its `${VAR}` are replaced"
     varies: none
     cell: { test: resolve_query_file_with_params_substitutes }
+
+  - id: exports_in_turn_share_connections
+    what: "three exports of one config that run in turn open no more source connections than one export does, and deliver every source row"
+    postgres: { test: exports_in_turn_open_no_connection_of_their_own_postgres }
+    mysql: { test: exports_in_turn_open_no_connection_of_their_own_mysql }
+    mssql: { test: exports_in_turn_open_no_connection_of_their_own_mssql }
+    oracle: { test: exports_in_turn_open_no_connection_of_their_own_oracle }
+    mongo: { test: exports_in_turn_open_no_connection_of_their_own_mongo }
+
+  - id: plain_export_on_a_postgres_state
+    what: "a plain export whose state is on a PostgreSQL server judges its columns against the recorded ones, on the first run and on the next, and delivers every source row"
+    postgres: { test: a_plain_export_judges_its_columns_on_a_postgres_state_postgres }
+    mysql: { test: a_plain_export_judges_its_columns_on_a_postgres_state_mysql }
+    mssql: { test: a_plain_export_judges_its_columns_on_a_postgres_state_mssql }
+    oracle: { test: a_plain_export_judges_its_columns_on_a_postgres_state_oracle }
+    mongo: { test: a_plain_export_judges_its_columns_on_a_postgres_state_mongo }

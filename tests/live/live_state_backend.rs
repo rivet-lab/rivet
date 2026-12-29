@@ -6,6 +6,7 @@
 
 use crate::common::need::{Alone, DuckDb, Postgres, PostgresState, Toxiproxy, needs};
 use crate::common::*;
+use rivet::config::SourceType;
 
 const ROWS: i64 = 20_000;
 
@@ -380,3 +381,96 @@ fn a_run_on_a_hundred_thousand_run_ledger_is_not_slowed_by_the_history() {
         &format!("a run on a 100k-run ledger against {empty:?} on an empty one"),
     );
 }
+
+/// The shell line that runs a command which can write no more than 4 KB into any one file, as on a disk that fills there.
+const NO_ROOM: &str = r#"trap '' XFSZ && ulimit -f 8 && exec "$0" "$@""#;
+
+/// A CSV part whose last bytes find no room is refused by code and not delivered; once there is room, the same export delivers every row. Fix cell of #2054.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_csv_part_whose_last_bytes_find_no_room_is_refused_and_not_delivered() {
+    let _stand = needs::<OnTheStateServer>();
+    let db = ScratchDb::new("st_csv");
+    let table = seed_pg_wide_table(60, 90);
+    let rig = SqlEngine::Pg
+        .rig(table.name())
+        .query(&format!("SELECT id, payload FROM {}", table.name()))
+        .with_format("csv")
+        .dest_stdout()
+        .on_state(db.url());
+    let full = rig.twin().under(&["/bin/sh", "-c", NO_ROOM]).run();
+    assert_refused(&full, Refused::by_code("RIVET_RUN_PART_NOT_WRITTEN", 1));
+    assert_eq!(String::from_utf8_lossy(&full.stdout), "");
+    let whole = rig.run();
+    let lines = String::from_utf8_lossy(&whole.stdout).lines().count();
+    assert_eq!(lines, 61, "the header and every row");
+}
+
+/// A state upgrade that meets a disk with no room is a failed write and never another rivet process; once there is room, the same state upgrades. Fix cell of #1957.
+#[test]
+#[ignore = "live: requires docker compose stand + RIVET_MIGRATION_CARRIER_BIN"]
+fn a_full_disk_at_a_state_upgrade_is_not_another_process() {
+    let (_source, _duckdb) = needs::<(Postgres, DuckDb)>();
+    let (table, _guard) = SqlEngine::Pg.table("disk_up");
+    let rig = SqlEngine::Pg.rig(&table).on_state(String::new());
+    let Some(older) = rig.as_migration_carrier() else {
+        return;
+    };
+    older.run_ok();
+    let full = rig.twin().under(&["/bin/sh", "-c", NO_ROOM]);
+    assert_refused(
+        &full.run(),
+        Refused::by_code("RIVET_STATE_BACKEND_FAILED", 1),
+    );
+    rig.run_ok();
+}
+
+/// Two runs of a plain export on a Postgres state: the first records the columns, the second is judged against them, and each delivers what the source holds.
+fn a_plain_export_judges_its_columns_on_a_postgres_state(kind: SourceType) {
+    let state = StateCell::new(StateBackend::Postgres);
+    state.needs_source::<DuckDb>(kind);
+    let source = seeded_full(kind, 300);
+    let rig = state.rig(source.rig);
+    rig.run_ok();
+    rig.run_ok();
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_plain_export_judges_its_columns_on_a_postgres_state_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_plain_export_judges_its_columns_on_a_postgres_state(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_plain_export_judges_its_columns_on_a_postgres_state_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_plain_export_judges_its_columns_on_a_postgres_state(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_plain_export_judges_its_columns_on_a_postgres_state_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_plain_export_judges_its_columns_on_a_postgres_state(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_plain_export_judges_its_columns_on_a_postgres_state_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_plain_export_judges_its_columns_on_a_postgres_state(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_plain_export_judges_its_columns_on_a_postgres_state_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_plain_export_judges_its_columns_on_a_postgres_state(SourceType::Mongo)
+}
+
+// @generated end

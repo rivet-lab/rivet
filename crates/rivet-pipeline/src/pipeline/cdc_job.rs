@@ -1,6 +1,7 @@
 //! CDC export runner — the `mode: cdc` arm of `rivet run`.
 
 use crate::config::capability::EngineCapabilities as _;
+use crate::config::quantity::DEFAULT_COUNT;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::pipeline::cdc;
@@ -8,12 +9,17 @@ use crate::pipeline::cdc::{CaptureMeta, CdcCapture, run_capture};
 use crate::pipeline::cdc_admission;
 use crate::pipeline::finalize;
 use crate::pipeline::finalize::finalize_run_report;
-use crate::pipeline::job;
+use crate::pipeline::job::error_class::connect_class;
+use crate::pipeline::job::harm::{HarmBracket, run_diagnosis};
+use crate::pipeline::job::ledger::ledger_begin_run;
+use crate::pipeline::job::metrics::peak_rss_mb;
+use crate::pipeline::job::status::report_an_unmarked_delivery_failed;
 use crate::pipeline::manifest_writer;
 use crate::pipeline::manifest_writer::is_unmarked;
 use crate::pipeline::run;
 use crate::pipeline::summary;
 use crate::pipeline::summary::RunSummary;
+use crate::scalar::{to_i64, to_usize};
 use crate::source::cdc::{CdcConfig, CdcOpts, DrainMode};
 use crate::state::StateStore;
 
@@ -91,6 +97,58 @@ pub(super) fn cdc_ignored_run_flags_warning(
     (!said.is_empty()).then(|| format!("export '{export}': {}.", said.join(". ")))
 }
 
+/// Warn of each setting of the export a change stream does not read.
+fn warn_of_ignored_settings(export: &ExportConfig) {
+    let ignored = [
+        cdc_ignored_meta_warning(export),
+        cdc_ignored_knobs_warning(export),
+    ];
+    for msg in ignored.into_iter().flatten() {
+        log::warn!("{msg}");
+    }
+}
+
+/// The milliseconds since `started`.
+fn elapsed_ms(started: std::time::Instant) -> i64 {
+    to_i64(started.elapsed().as_millis())
+}
+
+/// Journal every file the manifests name.
+fn journal_the_files(summary: &mut RunSummary, manifests: &[crate::manifest::RunManifest]) {
+    for (i, part) in manifests.iter().flat_map(|m| &m.parts).enumerate() {
+        summary
+            .journal
+            .record(crate::journal::RunEvent::FileWritten {
+                file_name: part.path.clone(),
+                rows: part.rows,
+                bytes: part.size_bytes,
+                part_index: i,
+            });
+    }
+}
+
+/// The record of a run whose ledger row could not be opened.
+fn failed_to_begin(
+    run_id: &str,
+    export: &ExportConfig,
+    started: std::time::Instant,
+    e: &anyhow::Error,
+) -> RunSummary {
+    let mut summary = cdc_summary(
+        run_id,
+        export,
+        "failed",
+        0,
+        0,
+        0,
+        0,
+        elapsed_ms(started),
+        Some(crate::redact::coded_line(e)),
+    );
+    summary.connect_class = connect_class(e);
+    summary
+}
+
 pub(super) fn run_cdc_export(
     config_path: &str,
     config: &Config,
@@ -101,15 +159,7 @@ pub(super) fn run_cdc_export(
     meta: Option<Box<dyn crate::source::Source>>,
 ) -> (Result<()>, RunSummary) {
     let (engines, strict) = (opts.engines, opts.strict);
-    for msg in [
-        cdc_ignored_meta_warning(export),
-        cdc_ignored_knobs_warning(export),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        log::warn!("{msg}");
-    }
+    warn_of_ignored_settings(export);
     let started = std::time::Instant::now();
     let run_id = summary::fresh_run_id(&export.name);
 
@@ -118,7 +168,7 @@ pub(super) fn run_cdc_export(
     let export = &expanded_export;
 
     let begun = marked.and_then(|()| {
-        job::ledger_begin_run(
+        ledger_begin_run(
             state,
             &export.name,
             &config.source.state_key(),
@@ -128,19 +178,7 @@ pub(super) fn run_cdc_export(
     });
     if let Err(e) = begun {
         if seeded!("cdc-run-without-ledger-row", false, true) {
-            #[expect(clippy::as_conversions)]
-            let mut summary = cdc_summary(
-                &run_id,
-                export,
-                "failed",
-                0,
-                0,
-                0,
-                0,
-                started.elapsed().as_millis() as i64,
-                Some(crate::redact::coded_line(&e)),
-            );
-            summary.connect_class = job::connect_class(&e);
+            let summary = failed_to_begin(&run_id, export, started, &e);
             return (Err(e), summary);
         }
         log::warn!("{e:#}");
@@ -151,7 +189,7 @@ pub(super) fn run_cdc_export(
     let rss_sampler = crate::resource::RssPeakSampler::start(rss_before, 100);
     let mut meta = meta.or_else(|| engines.create_source(&config.source).ok());
     let server_context = meta.as_mut().and_then(|s| s.server_context());
-    let harm = job::HarmBracket::open_on(meta.as_deref_mut());
+    let harm = HarmBracket::open_on(meta.as_deref_mut());
     let result = run_cdc_inner(
         engines,
         config,
@@ -164,9 +202,8 @@ pub(super) fn run_cdc_export(
         strict,
         admitted,
     );
-    #[expect(clippy::as_conversions)]
-    let duration_ms = started.elapsed().as_millis() as i64;
-    let peak_rss_mb = job::peak_rss_mb(
+    let duration_ms = elapsed_ms(started);
+    let peak_rss_mb = peak_rss_mb(
         rss_sampler.stop(),
         crate::resource::get_rss_mb(),
         rss_before,
@@ -184,13 +221,12 @@ pub(super) fn run_cdc_export(
         .flat_map(|m| &m.parts)
         .map(|p| p.size_bytes)
         .sum();
-    #[expect(clippy::as_conversions)]
     let mut summary = cdc_summary(
         &run_id,
         export,
         if delivered { "success" } else { "failed" },
         manifests.iter().map(|m| m.row_count).sum(),
-        manifests.iter().map(|m| m.part_count as usize).sum(),
+        manifests.iter().map(|m| to_usize(m.part_count)).sum(),
         bytes,
         bytes_read,
         duration_ms,
@@ -199,24 +235,15 @@ pub(super) fn run_cdc_export(
             false => crate::redact::coded_line(e),
         }),
     );
-    summary.connect_class = outcome.as_ref().err().and_then(job::connect_class);
+    summary.connect_class = outcome.as_ref().err().and_then(connect_class);
     summary.peak_rss_mb = peak_rss_mb;
     summary.server_context_json = server_context;
     let harm_deltas = harm.close_on(meta.as_deref_mut(), state, &mut summary);
-    if let Some(line) = job::run_diagnosis(&summary, &harm_deltas, run::multi_export_concurrent()) {
+    if let Some(line) = run_diagnosis(&summary, &harm_deltas, run::multi_export_concurrent()) {
         log::warn!("{line}");
     }
 
-    for (i, part) in manifests.iter().flat_map(|m| &m.parts).enumerate() {
-        summary
-            .journal
-            .record(crate::journal::RunEvent::FileWritten {
-                file_name: part.path.clone(),
-                rows: part.rows,
-                bytes: part.size_bytes,
-                part_index: i,
-            });
-    }
+    journal_the_files(&mut summary, &manifests);
     publish_run(
         config_path,
         config,
@@ -237,7 +264,7 @@ fn publish_run(
     summary: &mut RunSummary,
     unmarked: bool,
 ) {
-    if let Err(e) = state.finish_run(
+    if let Err(e) = state.runs().finish_run(
         &summary.run_id,
         &summary.status,
         &chrono::Utc::now().to_rfc3339(),
@@ -251,7 +278,7 @@ fn publish_run(
             error_message: summary.error_message.clone(),
             duration_ms: summary.duration_ms,
         });
-    if let Err(e) = state.store_journal(&summary.journal) {
+    if let Err(e) = state.journals().store_journal(&summary.journal) {
         log::warn!(
             "cdc: journal persist failed for export '{}': {:#}",
             export.name,
@@ -260,7 +287,7 @@ fn publish_run(
     }
 
     record_metric(state, config, export, summary);
-    job::report_an_unmarked_delivery_failed(summary, unmarked);
+    report_an_unmarked_delivery_failed(summary, unmarked);
     finalize_run_report(config_path, summary, "cdc");
     crate::notify::maybe_send(config.notifications.as_ref(), summary);
 }
@@ -279,7 +306,7 @@ pub(super) fn refused_run(
     } = stream;
     let run_id = summary::fresh_run_id(&export.name);
     let export = &expanded(export);
-    if let Err(e) = job::ledger_begin_run(
+    if let Err(e) = ledger_begin_run(
         state,
         &export.name,
         &config.source.state_key(),
@@ -290,7 +317,7 @@ pub(super) fn refused_run(
     }
     let why = Some(crate::redact::coded_line(stopped));
     let mut summary = cdc_summary(&run_id, export, "failed", 0, 0, 0, 0, 0, why);
-    summary.connect_class = job::connect_class(stopped);
+    summary.connect_class = connect_class(stopped);
     publish_run(config_path, config, export, state, &mut summary, false);
     summary
 }
@@ -397,7 +424,7 @@ pub(super) fn refuse_lost_file_anchor(
     match crate::source::cdc::Position::load(&ckpt) {
         Ok(None)
             if seeded!("cdc-lost-file-anchor-reanchors", false, true)
-                && state.captured_tables(&key, &dest)?.is_some() =>
+                && state.baselines().captured_tables(&key, &dest)?.is_some() =>
         {
             Err(crate::source::cdc::checkpoint_identity::lost_file_anchor(
                 config.source.source_type.label(),
@@ -424,7 +451,7 @@ pub(super) fn record_file_anchor(
         return;
     };
     if matches!(crate::source::cdc::Position::load(&ckpt), Ok(Some(_)))
-        && let Err(e) = state.record_captured_tables(&key, &dest)
+        && let Err(e) = state.baselines().record_captured_tables(&key, &dest)
     {
         log::warn!(
             "cdc: could not record the anchor of export '{}' in the state DB: {e:#}",
@@ -667,8 +694,8 @@ fn apply_backfill_recipe(
     label: &str,
 ) -> Result<()> {
     leg.mode = recipe.mode;
-    leg.chunk_column = recipe.chunk_column.clone();
-    leg.chunk_by_key = recipe.chunk_by_key.clone();
+    leg.chunk_column.clone_from(&recipe.chunk_column);
+    leg.chunk_by_key.clone_from(&recipe.chunk_by_key);
     leg.chunk_size = recipe.chunk_size;
     leg.chunk_size_memory_mb = recipe.chunk_size_memory_mb;
     leg.chunk_count = recipe.chunk_count;
@@ -677,7 +704,7 @@ fn apply_backfill_recipe(
     leg.chunk_max_attempts = recipe.chunk_max_attempts;
     leg.parallel = recipe.parallel;
     if recipe.tuning.is_some() {
-        leg.tuning = recipe.tuning.clone();
+        leg.tuning.clone_from(&recipe.tuning);
     }
     let mut columns = crate::types::overrides_for_unit(&recipe.columns, Some(label));
     columns.extend(crate::types::overrides_for_unit(
@@ -796,6 +823,80 @@ fn cdc_opts(
     }
 }
 
+/// One captured table, where its files go and how that place is written down.
+struct WiredTable {
+    table: String,
+    dest: Box<dyn crate::destination::Destination>,
+    uri: String,
+}
+
+/// The destination of each captured table, opened and free of another mode's manifests.
+fn wired_tables(export: &ExportConfig) -> Result<Vec<WiredTable>> {
+    let mut wired: Vec<WiredTable> = Vec::new();
+    for (table, dcfg) in table_destinations(export)? {
+        let dest = crate::destination::create_destination(&dcfg)?;
+        let uri = dcfg
+            .path
+            .clone()
+            .or_else(|| dcfg.prefix.clone())
+            .unwrap_or_default();
+        wired.push(WiredTable { table, dest, uri });
+    }
+    crate::workers::run_each(&wired, |w| {
+        crate::manifest::guard_manifest_mode(w.dest.as_ref(), "cdc")
+    })
+    .into_iter()
+    .collect::<Result<()>>()?;
+    Ok(wired)
+}
+
+/// How each captured table is typed, partitioned and written.
+fn capture_outputs<'w>(
+    config: &Config,
+    export: &ExportConfig,
+    wired: &'w [WiredTable],
+    all_overrides: &crate::types::ColumnOverrides,
+) -> Vec<cdc::CaptureOutput<'w>> {
+    wired
+        .iter()
+        .map(
+            |WiredTable {
+                 table: t,
+                 dest,
+                 uri,
+             }| cdc::CaptureOutput {
+                table: t.clone(),
+                dest: dest.as_ref(),
+                dest_uri: uri.clone(),
+                overrides: crate::types::overrides_for_unit(all_overrides, Some(t)),
+                row_hash: export.meta_columns.row_hash.clone(),
+                partition: crate::plan::build::cdc_partition_rollover(config, export, t),
+                partition_guard: crate::load::plan::resolved_layout(config, export, Some(t))
+                    .log_is_disposable()
+                    .then(|| crate::load::plan::resolved_partition(config, export, Some(t)))
+                    .flatten()
+                    .and_then(|s| crate::source::cdc::partition_guard::PartitionGuard::of(&s.form)),
+                key: crate::config::load::effective_load(config, export, Some(t))
+                    .and_then(|l| l.pk.declared()),
+            },
+        )
+        .collect()
+}
+
+/// Say what a stream that runs until stopped means on the engine of `config`.
+fn warn_of_the_continuous_model(config: &Config) {
+    let shape = config.source.source_type.continuous_shape();
+    log::warn!(
+        concat!(
+            "cdc: `until_current: false` opts into the continuous model, which on {:?} {}. ",
+            "For the scheduler model, omit it or set `until_current: true` (the default) ",
+            "to drain to the log end and exit.",
+        ),
+        config.source.source_type,
+        shape
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_cdc_inner(
     engines: crate::source::engine_interface::Engines,
@@ -815,70 +916,21 @@ fn run_cdc_inner(
         Err(e) => return (Vec::new(), Err(e)),
     };
     let cdc = export.cdc.clone().unwrap_or_default();
-    let destinations = match table_destinations(export) {
-        Ok(destinations) => destinations,
+    let wired = match wired_tables(export) {
+        Ok(wired) => wired,
         Err(e) => return (Vec::new(), Err(e)),
     };
-    let tables: Vec<String> = destinations.iter().map(|(t, _)| t.clone()).collect();
-    let mut wired: Vec<(String, Box<dyn crate::destination::Destination>, String)> =
-        Vec::with_capacity(tables.len());
-    for (t, dcfg) in destinations {
-        let dest = match crate::destination::create_destination(&dcfg) {
-            Ok(d) => d,
-            Err(e) => return (Vec::new(), Err(e)),
-        };
-        let uri = dcfg
-            .path
-            .clone()
-            .or_else(|| dcfg.prefix.clone())
-            .unwrap_or_default();
-        wired.push((t, dest, uri));
-    }
-    if let Err(e) = crate::workers::run_each(&wired, |(_, dest, _)| {
-        crate::manifest::guard_manifest_mode(dest.as_ref(), "cdc")
-    })
-    .into_iter()
-    .collect::<Result<()>>()
-    {
-        return (Vec::new(), Err(e));
-    }
     let columns = crate::config::effective_columns(export, &config.exports);
     let all_overrides = match crate::plan::build::parse_column_overrides_pub(&columns, &export.name)
     {
         Ok(v) => v,
         Err(e) => return (Vec::new(), Err(e)),
     };
-    let outputs = wired
-        .iter()
-        .map(|(t, d, u)| cdc::CaptureOutput {
-            table: t.clone(),
-            dest: d.as_ref(),
-            dest_uri: u.clone(),
-            overrides: crate::types::overrides_for_unit(&all_overrides, Some(t)),
-            row_hash: export.meta_columns.row_hash.clone(),
-            partition: crate::plan::build::cdc_partition_rollover(config, export, t),
-            partition_guard: crate::load::plan::resolved_layout(config, export, Some(t))
-                .log_is_disposable()
-                .then(|| crate::load::plan::resolved_partition(config, export, Some(t)))
-                .flatten()
-                .and_then(|s| crate::source::cdc::partition_guard::PartitionGuard::of(&s.form)),
-            key: crate::config::load::effective_load(config, export, Some(t))
-                .and_then(|l| l.pk.declared()),
-        })
-        .collect();
+    let outputs = capture_outputs(config, export, &wired, &all_overrides);
     let now = chrono::Utc::now().to_rfc3339();
 
     if cdc.runs_until_stopped() {
-        let shape = config.source.source_type.continuous_shape();
-        log::warn!(
-            concat!(
-                "cdc: `until_current: false` opts into the continuous model, which on {:?} {}. ",
-                "For the scheduler model, omit it or set `until_current: true` (the default) ",
-                "to drain to the log end and exit.",
-            ),
-            config.source.source_type,
-            shape
-        );
+        warn_of_the_continuous_model(config);
     }
 
     let pending = std::sync::Mutex::new(crate::state::PendingBaselines::default());
@@ -891,6 +943,7 @@ fn run_cdc_inner(
     let schema_gate = |table: &str,
                        relation: &str,
                        cols: &[crate::types::TypeMapping],
+                       marks: Option<Vec<crate::source::catalog::ColumnMark>>,
                        catalog: &mut dyn crate::source::catalog::Catalog| {
         let at = crate::pipeline::cdc_added::Records::of(export, table);
         let mut held = pending.lock().unwrap_or_else(|p| p.into_inner());
@@ -900,6 +953,7 @@ fn run_cdc_inner(
             overrides: &crate::types::overrides_for_unit(&all_overrides, Some(table)),
             alters: &|| crate::pipeline::cdc_added::logged_alters(stream, relation),
             types: (engines.of)(config.source.source_type).types(),
+            marks,
         };
         asked
             .judge((state, &mut held), (export, table, &at), cols, catalog)
@@ -923,7 +977,7 @@ fn run_cdc_inner(
                     config,
                     export,
                     &cdc,
-                    wired.iter().map(|(t, _, _)| t.clone()).collect(),
+                    wired.iter().map(|w| w.table.clone()).collect(),
                     admitted.grants(),
                     &all_overrides,
                 )
@@ -932,9 +986,7 @@ fn run_cdc_inner(
             outputs,
             format: export.format,
             max_events: cdc.max_events,
-            rollover: cdc
-                .rollover
-                .unwrap_or(crate::config::quantity::DEFAULT_COUNT),
+            rollover: cdc.rollover.unwrap_or(DEFAULT_COUNT),
             rollover_memory_bytes: cdc_rollover_memory_bytes(cdc.rollover_memory_mb),
             run_id: run_id.to_string(),
             started_at: now,
@@ -1011,14 +1063,10 @@ fn cdc_metric_row(
         tuning_profile: Some("cdc".to_string()),
         format: Some(summary.format.clone()),
         mode: Some(MODE_LABEL.to_string()),
-        #[expect(clippy::as_conversions)]
-        files_produced: summary.files_produced as i64,
-        #[expect(clippy::as_conversions)]
-        bytes_written: summary.bytes_written as i64,
-        #[expect(clippy::as_conversions)]
-        bytes_read: summary.bytes_read as i64,
-        #[expect(clippy::as_conversions)]
-        files_committed: summary.files_committed as i64,
+        files_produced: to_i64(summary.files_produced),
+        bytes_written: to_i64(summary.bytes_written),
+        bytes_read: to_i64(summary.bytes_read),
+        files_committed: to_i64(summary.files_committed),
         source_type,
         destination_type,
         rivet_version: Some(env!("CARGO_PKG_VERSION").to_string()),
@@ -1033,7 +1081,7 @@ fn record_metric(state: &StateStore, config: &Config, export: &ExportConfig, sum
     let source_type = Some(config.source.source_type.ledger_label());
     let dest_type = Some(export.destination.destination_type.label().to_string());
     let row = cdc_metric_row(summary, source_type, dest_type);
-    if let Err(e) = state.record_metric_full(&row) {
+    if let Err(e) = state.metrics().record_metric_full(&row) {
         log::warn!(
             "cdc: failed to record metric for export '{}': {:#}",
             export.name,
@@ -1074,7 +1122,7 @@ mod tests {
             let mut resolved = export.destination.clone();
             resolved.path = Some(prefix.display().to_string());
             let uri = crate::pipeline::finalize::destination_uri_for_manifest(&resolved);
-            state.begin_run("r1", "leg", &uri, started).unwrap();
+            state.runs().begin_run("r1", "leg", &uri, started).unwrap();
             let row = crate::state::MetricRow {
                 export_name: "leg".into(),
                 run_id: "r1".into(),
@@ -1082,8 +1130,9 @@ mod tests {
                 error_message: Some(crate::pipeline::manifest_writer::unmarked_record("denied")),
                 ..Default::default()
             };
-            state.record_metric_full(&row).unwrap();
+            state.metrics().record_metric_full(&row).unwrap();
             state
+                .baselines()
                 .mark_snapshot_done(&export.name, "orders", &key, "r1")
                 .unwrap();
             std::fs::create_dir_all(&prefix).unwrap();
@@ -1094,6 +1143,7 @@ mod tests {
             std::fs::remove_file(prefix.join("_SUCCESS")).expect(started);
             assert_eq!(
                 state
+                    .metrics()
                     .get_metric_by_run_id("r1")
                     .unwrap()
                     .unwrap()
@@ -1114,6 +1164,7 @@ mod tests {
         assert!(!taken(&state, &export, &dcfg));
         let uri = crate::pipeline::finalize::destination_uri_for_manifest(&dcfg);
         state
+            .runs()
             .begin_run("r1", "leg", &uri, "2026-03-05T09:00:00+00:00")
             .unwrap();
         let row = crate::state::MetricRow {
@@ -1123,8 +1174,9 @@ mod tests {
             error_message: Some(crate::pipeline::manifest_writer::unmarked_record("denied")),
             ..Default::default()
         };
-        state.record_metric_full(&row).unwrap();
+        state.metrics().record_metric_full(&row).unwrap();
         state
+            .baselines()
             .mark_snapshot_done(&export.name, "orders", &dcfg.state_key(), "r1")
             .unwrap();
         let snap = dir.path().join("snap");
@@ -1209,7 +1261,10 @@ mod tests {
                 "{text}"
             );
         }
-        state.reset("o", &config.source.state_key()).unwrap();
+        state
+            .cursors()
+            .reset("o", &config.source.state_key())
+            .unwrap();
         cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
     }
 
@@ -1259,6 +1314,42 @@ mod tests {
         assert!(refused(&export, run).contains(of_the_server));
     }
 
+    /// A stream whose source does not open returns the error beside a failed summary that names it.
+    #[test]
+    fn a_stream_that_does_not_open_returns_its_error_and_a_failed_summary() {
+        use crate::pipeline::cdc_admission::{AdmittedStream, Asker, Stream};
+        let dir = tempfile::tempdir().unwrap();
+        let (path, config, export) = anchored(dir.path(), "mysql", "./out");
+        let state = StateStore::open_in_memory().unwrap();
+        write_checkpoint(dir.path());
+        let opts = crate::pipeline::RunOptions {
+            validate: false,
+            reconcile: false,
+            resume: false,
+            force: false,
+            params: None,
+            parallel_snapshots: false,
+            strict: false,
+            engines: crate::pipeline::TEST_ENGINES,
+            split_quality: None,
+            sessions: None,
+        };
+        let stream = Stream {
+            engines: crate::pipeline::TEST_ENGINES,
+            config: &config,
+            export: &export,
+            config_path: &path,
+        };
+        let run = Asker::Run { validated: false };
+        let admitted = AdmittedStream::of(stream, Some(&state), None, run).unwrap();
+        let (outcome, summary) =
+            cdc_job::run_cdc_export(&path, &config, &export, &state, &opts, &admitted, None);
+        let reason = format!("{:#}", outcome.unwrap_err());
+        assert!(reason.contains("the test engine reads nothing"), "{reason}");
+        assert_eq!((summary.status.as_str(), summary.total_rows), ("failed", 0));
+        assert!(summary.error_message.unwrap().contains(&reason));
+    }
+
     /// A stream refused before it began leaves one failed run with its reason and no row.
     #[test]
     fn a_refused_stream_is_recorded_as_a_failed_run() {
@@ -1274,7 +1365,10 @@ mod tests {
         };
         let summary = cdc_job::refused_run(stream, &state, &stopped);
         assert_eq!((summary.status.as_str(), summary.total_rows), ("failed", 0));
-        let recorded = state.get_metric_by_run_id(&summary.run_id).unwrap();
+        let recorded = state
+            .metrics()
+            .get_metric_by_run_id(&summary.run_id)
+            .unwrap();
         let recorded = recorded.expect("the run has its metric row");
         assert_eq!(
             (recorded.status.as_str(), recorded.total_rows),
@@ -1457,6 +1551,7 @@ mod tests {
         let summary = cdc_job::cdc_summary("r_m1", &export, "success", 7, 1, 100, 10, 50, None);
         cdc_job::record_metric(&store, &config, &export, &summary);
         let got = store
+            .metrics()
             .get_metrics(Some(crate::state::RunScope::new("cdc_t", "pg://a/db")), 10)
             .unwrap();
         assert_eq!(got.len(), 1);
@@ -1531,6 +1626,7 @@ mod tests {
             "read leg must reach the export_metrics row"
         );
         assert_eq!(row.bytes_written, 5_000);
+        assert_eq!((row.files_produced, row.files_committed), (2, 2));
         assert_eq!(
             row.source_type.as_deref(),
             Some("mysql"),

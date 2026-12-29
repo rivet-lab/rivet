@@ -1,11 +1,12 @@
 //! **Layer: Execution** — MongoDB source engine (document store).
 
 use crate::error::codes;
+use crate::scalar::{to_i64, whole_i64};
 use crate::source::mongo::errors::{MONGO, Mongo as _};
 use anyhow::OrCode as _;
 use std::sync::Arc;
 
-use arrow::array::{ArrayRef, StringBuilder};
+use arrow::array::{ArrayRef, StringArray};
 use arrow::datatypes::{Schema, SchemaRef};
 use arrow::record_batch::RecordBatch;
 use futures_util::TryStreamExt;
@@ -17,6 +18,7 @@ use tokio::runtime::Runtime;
 
 use crate::config::{MongoConfig, MongoJsonMode, MongoReadConcern, SourceType, TlsConfig};
 use crate::error::{ConnectCause, Result, Said};
+use crate::source::batch_controller::Held;
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::{BatchSink, CursorEdge, ExportRequest, Source};
@@ -34,16 +36,6 @@ mod interface;
 mod preflight;
 pub use interface::MongoEngine;
 pub(crate) mod id_types;
-
-/// The byte budget at which a document batch flushes.
-fn mongo_batch_byte_cap(batch_size_memory_mb: Option<usize>) -> usize {
-    const DEFAULT: usize = 256 * 1024 * 1024;
-    const MAX: usize = 1024 * 1024 * 1024;
-    batch_size_memory_mb
-        .map(|mb| mb.min(MAX / (1024 * 1024)) * 1024 * 1024)
-        .filter(|&b| b > 0)
-        .unwrap_or(DEFAULT)
-}
 
 /// Map rivet's [`TlsConfig`] onto the mongodb driver's `Tls`, mirroring the SQL engines' posture.
 fn tls_to_mongo(cfg: &TlsConfig) -> mongodb::options::Tls {
@@ -115,6 +107,26 @@ impl MongoSession {
     /// Drive a future to completion on the owned runtime.
     pub fn block_on<T>(&self, fut: impl std::future::Future<Output = T>) -> T {
         self.rt.block_on(fut)
+    }
+}
+
+/// How long a dropped session waits for the server to close its cursors.
+const CLOSE_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl Drop for MongoSession {
+    /// Let the driver close its cursors before the runtime its tasks run on ends; every cursor must be dropped by now.
+    fn drop(&mut self) {
+        if seeded!("mongo-session-ends-before-its-cursors-close", true, false) {
+            return;
+        }
+        let closed = self.client.clone().shutdown();
+        let waited = self
+            .rt
+            .block_on(async { tokio::time::timeout(CLOSE_WITHIN, closed).await });
+        if waited.is_err() {
+            log::debug!(target: "rivet::source::mongo",
+                "mongodb: the server did not close the session within {CLOSE_WITHIN:?}");
+        }
     }
 }
 
@@ -259,16 +271,6 @@ fn uuid_of_listing(listed: &Document) -> Vec<u8> {
     }
 }
 
-/// The bytes `text` spells in hex; `None` for anything else.
-fn bytes_of_hex(text: &str) -> Option<Vec<u8>> {
-    let digits = text.as_bytes();
-    digits.len().is_multiple_of(2).then_some(())?;
-    digits
-        .chunks(2)
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
-        .collect()
-}
-
 /// Refuse a collection the database does not list, or lists under another UUID than the run `started` on.
 fn refuse_a_missing_collection(
     db: &str,
@@ -405,7 +407,7 @@ impl MongoSource {
 
     /// Read `collection` only as the incarnation (UUID in hex) a stored cursor was written against.
     pub(crate) fn pin_incarnation(&mut self, collection: &str, incarnation: &str) {
-        if let Some(uuid) = bytes_of_hex(incarnation) {
+        if let Some(uuid) = crate::source::cdc::value::decode_hex(incarnation) {
             self.started_as
                 .entry(collection.to_string())
                 .or_insert(uuid);
@@ -499,10 +501,9 @@ impl MongoSource {
             .database(self.session.db())
             .collection::<Document>(collection);
         let ids: Vec<Bson> = self.session.block_on(async move {
-            #[expect(clippy::as_conversions)]
             let mut cursor = coll
                 .aggregate(vec![
-                    doc! { "$sample": { "size": sample_size as i64 } },
+                    doc! { "$sample": { "size": to_i64(sample_size) } },
                     doc! { "$sort": { "_id": 1 } },
                     doc! { "$project": { "_id": 1 } },
                 ])
@@ -562,16 +563,19 @@ fn blob_mappings(overrides: &ColumnOverrides) -> Result<Vec<TypeMapping>> {
 }
 
 /// Arrow schema for the JSON-blob model (`_id: Utf8`, `document: Utf8 + json`) of `mappings`.
-fn blob_schema(mappings: &[TypeMapping]) -> SchemaRef {
+fn blob_schema(mappings: &[TypeMapping]) -> Result<SchemaRef> {
     let fields = mappings
         .iter()
         .map(|m| {
-            #[expect(clippy::expect_used)]
-            crate::types::build_arrow_field(m)
-                .expect("blob columns (String/Json) always have an Arrow mapping")
+            crate::types::build_arrow_field(m).ok_or_else(|| {
+                crate::error::coded(
+                    codes::INTERNAL_TYPE_BUILDER,
+                    format!("mongo: column `{}` has no Arrow type", m.column_name),
+                )
+            })
         })
-        .collect::<Vec<_>>();
-    Arc::new(Schema::new(fields))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Arc::new(Schema::new(fields)))
 }
 
 /// Stringify a document `_id` for the `_id` column.
@@ -662,13 +666,13 @@ pub(super) fn hetero_id_guidance() -> &'static str {
      `mode: full` — a whole-table pass runs no MERGE at all"
 }
 
-fn encode_id_cursor(id: &Bson) -> String {
+/// The document `_id` as the stored cursor token.
+fn encode_id_cursor(id: &Bson) -> Result<String> {
     let mut buf = Vec::new();
-    #[expect(clippy::expect_used)]
     doc! { "_id": id.clone() }
         .to_writer(&mut buf)
-        .expect("a one-field BSON document always serializes");
-    bytes_to_hex(&buf)
+        .or_code(&codes::INTERNAL_SOURCE_INVARIANT)?;
+    Ok(bytes_to_hex(&buf))
 }
 
 /// Lower-case hex of raw bytes — the string half of the BSON-token round-trip (paired with [`hex_to_bytes`]), used to carry a lossless BSON value across a string-typed seam (the keyset cursor and the CDC resume token).
@@ -733,18 +737,43 @@ fn document_to_json(doc: &Document, canonical: bool) -> Result<String> {
     serde_json::to_string(&value).or_code(&codes::INTERNAL_SOURCE_INVARIANT)
 }
 
-/// Finish the accumulated builders into a `RecordBatch` and hand it to the sink.
-fn flush(
-    schema: &SchemaRef,
-    ids: &mut StringBuilder,
-    docs: &mut StringBuilder,
-    sink: &mut dyn BatchSink,
-) -> Result<()> {
-    let columns: Vec<ArrayRef> = vec![Arc::new(ids.finish()), Arc::new(docs.finish())];
-    let batch =
-        RecordBatch::try_new(schema.clone(), columns).or_code(&codes::INTERNAL_TYPE_BUILDER)?;
-    sink.on_batch(&batch)?;
-    Ok(())
+/// Where the documents of a read go: a batch as soon as those held are one.
+struct Documents<'a> {
+    schema: SchemaRef,
+    most: usize,
+    held: Held<(String, String)>,
+    total: usize,
+    sink: &'a mut dyn BatchSink,
+}
+
+impl Documents<'_> {
+    /// Takes in one document by its id and text, and hands a batch on when it is full.
+    fn take(&mut self, id: String, json: String) -> Result<()> {
+        self.total += 1;
+        let bytes = id.len() + json.len();
+        if self.held.takes((id, json), bytes, self.most) {
+            self.emit()?;
+        }
+        Ok(())
+    }
+
+    /// Hands the documents held to the sink as one batch; none held are no batch.
+    fn emit(&mut self) -> Result<()> {
+        if self.held.rows().is_empty() {
+            return Ok(());
+        }
+        let (ids, docs): (Vec<_>, Vec<_>) = (self.held.rows().iter())
+            .map(|(id, json)| (id.as_str(), json.as_str()))
+            .unzip();
+        let columns: Vec<ArrayRef> = vec![
+            Arc::new(StringArray::from(ids)),
+            Arc::new(StringArray::from(docs)),
+        ];
+        let batch = RecordBatch::try_new(self.schema.clone(), columns)
+            .or_code(&codes::INTERNAL_TYPE_BUILDER)?;
+        self.held.clear();
+        self.sink.on_batch(&batch)
+    }
 }
 
 /// The collection a read names, or the refusal of a `query` that is not a whole collection.
@@ -844,6 +873,31 @@ impl Catalog for MongoSource {
     ) -> Result<Vec<Option<crate::sql::FoundRelation>>> {
         Ok(Vec::new())
     }
+
+    fn captured_facts(
+        &mut self,
+        _tables: &[crate::source::catalog::CapturedTable],
+    ) -> Result<Vec<Option<crate::source::catalog::CapturedFacts>>> {
+        Ok(Vec::new())
+    }
+}
+
+/// The documents past `after`, or from the start of the range, up to the range's end.
+fn id_filter(past: &str, after: Option<&Bson>, range: Option<&(Bson, Bson)>) -> Document {
+    let mut cond = Document::new();
+    if let Some(id) = after {
+        cond.insert(past, id.clone());
+    } else if let Some((lo, _)) = range {
+        cond.insert("$gte", lo.clone());
+    }
+    if let Some((_, hi)) = range {
+        cond.insert("$lt", hi.clone());
+    }
+    if cond.is_empty() {
+        doc! {}
+    } else {
+        doc! { "_id": cond }
+    }
 }
 
 /// How a read pages by `_id`: its row limit, the operator its cursor is compared by and the sort order; an edge read takes one document.
@@ -870,6 +924,13 @@ impl Source for MongoSource {
         _statement_timeout_s: u64,
     ) -> Result<Option<String>> {
         self.query_scalar(sql)
+    }
+
+    fn renew(&mut self, _ask: bool) -> bool {
+        self.started_as.clear();
+        self.confirmed.clear();
+        self.id_guard_checked.clear();
+        true
     }
 
     fn replication_slot_exists(&mut self, _slot: &str) -> Result<bool> {
@@ -927,7 +988,11 @@ impl Source for MongoSource {
         let db = self.session.client().database(self.session.db());
         self.confirm_before_read(coll_name)?;
         let mappings = self.flat_mappings(Some(coll_name), request.column_overrides)?;
-        let schema = blob_schema(&mappings);
+        request.tell(
+            &|_| Ok(mappings.clone()),
+            Some(crate::source::Finer::default()),
+        )?;
+        let schema = blob_schema(&mappings)?;
         sink.on_schema(schema.clone())?;
 
         let coll = if self.snapshot {
@@ -945,7 +1010,6 @@ impl Source for MongoSource {
             sets_no_cursor_timeout(self.no_cursor_timeout, self.started_as.get(coll_name));
         let id_range = self.id_range.clone();
         let batch_rows = request.tuning.effective_batch_size(Some(&schema)).max(1);
-        let batch_byte_cap = mongo_batch_byte_cap(request.tuning.batch_size_memory_mb);
 
         let (page_limit, past, order) = paged_as(request.page_limit, request.edge);
         let after_id: Option<Bson> =
@@ -965,66 +1029,36 @@ impl Source for MongoSource {
         }
 
         let total = self.session.block_on(async {
-            let filter = {
-                let mut cond = Document::new();
-                match &after_id {
-                    Some(id) => {
-                        cond.insert(past, id.clone());
-                    }
-                    None => {
-                        if let Some((lo, _)) = &id_range {
-                            cond.insert("$gte", lo.clone());
-                        }
-                    }
-                }
-                if let Some((_, hi)) = &id_range {
-                    cond.insert("$lt", hi.clone());
-                }
-                if cond.is_empty() {
-                    doc! {}
-                } else {
-                    doc! { "_id": cond }
-                }
-            };
+            let filter = id_filter(past, after_id.as_ref(), id_range.as_ref());
             let mut find = coll.find(filter);
-            #[expect(clippy::as_conversions)]
             if let Some(page) = page_limit {
-                find = find.sort(doc! { "_id": order }).limit(page as i64);
+                find = find.sort(doc! { "_id": order }).limit(to_i64(page));
             }
             if no_cursor_timeout {
                 find = find.no_cursor_timeout(true);
             }
             let mut cursor = find.await.mongo()?;
-            let mut ids = StringBuilder::new();
-            let mut docs = StringBuilder::new();
-            let mut in_batch = 0usize;
-            let mut batch_bytes = 0usize;
-            let mut total = 0usize;
+            let mut out = Documents {
+                schema,
+                most: batch_rows,
+                held: Held::default(),
+                total: 0,
+                sink,
+            };
             let mut max_id: Option<Bson> = None;
             while let Some(d) = cursor.try_next().await.mongo()? {
                 let id = id_to_string(d.get("_id"));
                 let json = document_to_json(&d, canonical)?;
-                batch_bytes += id.len() + json.len();
-                ids.append_value(&id);
-                docs.append_value(&json);
                 if page_limit.is_some() {
                     max_id = d.get("_id").cloned();
                 }
-                in_batch += 1;
-                total += 1;
-                if in_batch >= batch_rows || batch_bytes >= batch_byte_cap {
-                    flush(&schema, &mut ids, &mut docs, sink)?;
-                    in_batch = 0;
-                    batch_bytes = 0;
-                }
+                out.take(id, json)?;
             }
-            if in_batch > 0 {
-                flush(&schema, &mut ids, &mut docs, sink)?;
-            }
+            out.emit()?;
             if let Some(id) = &max_id {
-                sink.set_source_cursor(encode_id_cursor(id));
+                out.sink.set_source_cursor(encode_id_cursor(id)?);
             }
-            Ok::<usize, anyhow::Error>(total)
+            Ok::<usize, anyhow::Error>(out.total)
         })?;
 
         seeded!(
@@ -1109,10 +1143,8 @@ fn nested_i64(doc: &Document, path: &[&str]) -> Option<i64> {
     }
     match cur.get(leaf) {
         Some(Bson::Int64(v)) => Some(*v),
-        #[expect(clippy::as_conversions)]
-        Some(Bson::Int32(v)) => Some(*v as i64),
-        #[expect(clippy::as_conversions)]
-        Some(Bson::Double(v)) => Some(*v as i64),
+        Some(Bson::Int32(v)) => Some(i64::from(*v)),
+        Some(Bson::Double(v)) => Some(whole_i64(*v)),
         _ => None,
     }
 }
@@ -1153,11 +1185,10 @@ pub fn max_connections(url: &str, tls: Option<&TlsConfig>) -> Option<u32> {
             .await
             .ok()?;
         let conns = status.get_document("connections").ok()?;
-        #[expect(clippy::as_conversions)]
         let avail = conns
             .get_i32("available")
             .ok()
-            .map(|v| v as i64)
+            .map(i64::from)
             .or_else(|| conns.get_i64("available").ok())?;
         u32::try_from(avail).ok()
     })
@@ -1183,6 +1214,15 @@ mod fake_server;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server counter is read from every number type, a double by its whole part.
+    #[test]
+    fn a_status_counter_is_read_from_every_number_type() {
+        let status =
+            mongodb::bson::doc! { "c": { "long": 5_i64, "int": 4, "double": 3.9, "text": "2" } };
+        let read = ["long", "int", "double", "text"].map(|k| nested_i64(&status, &["c", k]));
+        assert_eq!(read, [Some(5), Some(4), Some(3), None]);
+    }
 
     /// A connection closed before its first answer is a failed handshake under TLS alone and no answer without it; a refused one is told by its kind.
     #[test]
@@ -1276,15 +1316,15 @@ mod tests {
         assert_eq!(newest, (Some(1), "$gte", -1));
     }
 
+    /// The driver, which parses the URL itself, reads a portless bracketed host and a percent-encoded database.
     #[test]
-    fn bytes_of_hex_reads_hex_pairs_and_nothing_else() {
-        assert_eq!(bytes_of_hex("ab01"), Some(vec![0xab, 0x01]));
-        assert_eq!(bytes_of_hex("AB"), Some(vec![0xab]));
-        assert_eq!(bytes_of_hex(""), Some(Vec::new()));
-        assert_eq!(bytes_of_hex("abc"), None);
-        assert_eq!(bytes_of_hex("zz"), None);
-        assert_eq!(bytes_of_hex("a\u{e9}b"), None);
-        assert_eq!(bytes_of_hex("\u{e9}12"), None);
+    fn the_driver_reads_a_portless_bracketed_host_and_an_encoded_database() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let read = rt
+            .block_on(async { ClientOptions::parse("mongodb://u:p@[::1]/sales%5Fdb").await })
+            .unwrap();
+        assert_eq!(read.default_database.as_deref(), Some("sales_db"));
+        assert_eq!(read.hosts[0].to_string(), "::1:27017");
     }
 
     #[test]
@@ -1384,28 +1424,7 @@ mod tests {
             "a view has no UUID and is the same view"
         );
     }
-    use crate::source::mongo;
     use mongodb::bson::oid::ObjectId;
-
-    #[test]
-    fn batch_byte_cap_is_exact_mib() {
-        assert_eq!(mongo::mongo_batch_byte_cap(Some(10)), 10 * 1024 * 1024);
-        assert_eq!(mongo::mongo_batch_byte_cap(None), 256 * 1024 * 1024);
-        assert_eq!(mongo::mongo_batch_byte_cap(Some(0)), 256 * 1024 * 1024);
-    }
-
-    #[test]
-    fn batch_byte_cap_is_clamped_below_the_i32_offset_ceiling() {
-        let ceiling = usize::try_from(i32::MAX).unwrap();
-        for mb in [2048usize, 4096, 65_536, usize::MAX / (1024 * 1024)] {
-            let cap = mongo::mongo_batch_byte_cap(Some(mb));
-            assert!(
-                cap < ceiling,
-                "batch_size_memory_mb={mb} yields cap {cap} >= i32::MAX ({ceiling}) — would overflow the Utf8 offset builder"
-            );
-        }
-        assert_eq!(mongo::mongo_batch_byte_cap(Some(256)), 256 * 1024 * 1024);
-    }
 
     #[test]
     fn nan_id_detected_for_double_and_decimal128() {
@@ -1534,17 +1553,6 @@ mod tests {
     }
 
     #[test]
-    fn roast_default_batch_byte_cap_is_bounded_not_unlimited() {
-        let cap = mongo_batch_byte_cap(None);
-        assert!(
-            cap > 0 && cap < usize::try_from(i32::MAX).unwrap(),
-            "cap must be finite + sub-2GiB"
-        );
-        assert_eq!(mongo_batch_byte_cap(Some(64)), 64 * 1024 * 1024);
-        assert_eq!(mongo_batch_byte_cap(Some(0)), mongo_batch_byte_cap(None));
-    }
-
-    #[test]
     fn roast_non_ascii_cursor_token_is_a_clean_error_not_a_panic() {
         assert!(decode_id_cursor("€€").is_err());
     }
@@ -1559,7 +1567,7 @@ mod tests {
             Bson::String("1001".to_string()),
             Bson::String("sku-00042".to_string()),
         ] {
-            let token = encode_id_cursor(&id);
+            let token = encode_id_cursor(&id).unwrap();
             assert_eq!(
                 decode_id_cursor(&token).unwrap(),
                 id,
@@ -1567,8 +1575,8 @@ mod tests {
             );
         }
         assert_ne!(
-            encode_id_cursor(&Bson::Int32(1001)),
-            encode_id_cursor(&Bson::String("1001".to_string()))
+            encode_id_cursor(&Bson::Int32(1001)).unwrap(),
+            encode_id_cursor(&Bson::String("1001".to_string())).unwrap()
         );
         assert_eq!(decode_id_cursor("64b8f0000000000000000000").unwrap(), oid);
     }
@@ -1601,7 +1609,7 @@ mod tests {
 
     #[test]
     fn blob_schema_is_two_columns_id_and_document_json() {
-        let schema = blob_schema(&blob_mappings(&ColumnOverrides::default()).unwrap());
+        let schema = blob_schema(&blob_mappings(&ColumnOverrides::default()).unwrap()).unwrap();
         let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
         assert_eq!(names, vec!["_id", "document"]);
         let doc_field = schema.field_with_name("document").unwrap();
@@ -1623,7 +1631,8 @@ mod tests {
                 "{c}"
             );
         }
-        let doc = blob_schema(&blob_mappings(&one("document", RivetType::String)).unwrap());
+        let doc =
+            blob_schema(&blob_mappings(&one("document", RivetType::String)).unwrap()).unwrap();
         assert!(
             doc.field_with_name("document")
                 .unwrap()
@@ -1716,6 +1725,7 @@ mod collection_identity_tests {
     use super::*;
     use crate::source::mongo::fake_server::FakeMongo;
     use crate::tuning::SourceTuning;
+    use arrow::datatypes::{DataType, Field};
 
     const FIRST: [u8; 16] = [1; 16];
     const SECOND: [u8; 16] = [2; 16];
@@ -1723,6 +1733,7 @@ mod collection_identity_tests {
     #[derive(Default)]
     struct Rows {
         rows: usize,
+        batches: Vec<usize>,
     }
 
     impl BatchSink for Rows {
@@ -1735,8 +1746,38 @@ mod collection_identity_tests {
         }
         fn on_batch(&mut self, batch: &RecordBatch) -> Result<()> {
             self.rows += batch.num_rows();
+            self.batches.push(batch.num_rows());
             Ok(())
         }
+    }
+
+    /// The batches made of documents whose texts are `lens` bytes, at most `most` in one, and the documents counted.
+    fn batches_of(most: usize, lens: &[usize]) -> (Vec<usize>, usize) {
+        let field = |name| Field::new(name, DataType::Utf8, false);
+        let mut rows = Rows::default();
+        let mut out = Documents {
+            schema: Arc::new(Schema::new(vec![field("_id"), field("document")])),
+            most,
+            held: Held::default(),
+            total: 0,
+            sink: &mut rows,
+        };
+        for len in lens {
+            out.take("i".into(), "x".repeat(*len)).unwrap();
+        }
+        out.emit().unwrap();
+        let total = out.total;
+        (rows.batches, total)
+    }
+
+    #[test]
+    fn documents_are_a_batch_at_the_row_count_or_at_one_megabyte() {
+        const MB: usize = 1024 * 1024;
+        assert_eq!(batches_of(2, &[1, 1, 1, 1, 1]), (vec![2, 2, 1], 5));
+        assert_eq!(batches_of(2, &[1, 1]), (vec![2], 2), "no empty last batch");
+        assert_eq!(batches_of(9, &[MB - 2, 0, 1]), (vec![2, 1], 3), "ids count");
+        assert_eq!(batches_of(9, &[MB, MB, 1]), (vec![1, 1, 1], 3));
+        assert_eq!(batches_of(9, &[]), (vec![], 0));
     }
 
     fn documents(n: i32) -> Vec<Document> {
@@ -2006,6 +2047,21 @@ mod collection_identity_tests {
             crate::error::error_code(&session.require_collection("t").expect_err("missing")),
             Some("RIVET_SOURCE_COLLECTION_NOT_FOUND")
         );
+    }
+
+    /// The driver closes an open cursor in a task of the session's runtime.
+    #[test]
+    fn a_dropped_session_closes_every_cursor_it_opened() {
+        let fake = FakeMongo::serving(&FIRST, Vec::new());
+        fake.shelf.lock().unwrap().stream_cursor = 7;
+        for _ in 0..40 {
+            let session = MongoSession::connect(&fake.url("shop"), None).expect("connect");
+            session
+                .block_on(async { session.client().database("shop").watch().await })
+                .map(drop)
+                .expect("a stream opens on the fake server");
+        }
+        assert_eq!(fake.shelf.lock().unwrap().cursors_killed, 40);
     }
 
     #[test]

@@ -71,6 +71,8 @@ mod gremlin_cdc;
 mod journal_manifest_gap;
 #[path = "live/journeys.rs"]
 mod journeys;
+#[path = "live/live_apply_pool_stops.rs"]
+mod live_apply_pool_stops;
 #[path = "live/live_audit_suspects.rs"]
 mod live_audit_suspects;
 #[path = "live/live_azure_multipart.rs"]
@@ -110,6 +112,8 @@ mod live_cdc_full_cycle;
 mod live_cdc_golden;
 #[path = "live/live_cdc_harm.rs"]
 mod live_cdc_harm;
+#[path = "live/live_cdc_held.rs"]
+mod live_cdc_held;
 #[path = "live/live_cdc_mbt.rs"]
 mod live_cdc_mbt;
 #[path = "live/live_cdc_mongo.rs"]
@@ -196,6 +200,8 @@ mod live_init;
 mod live_init_delta;
 #[path = "live/live_init_extended.rs"]
 mod live_init_extended;
+#[path = "live/live_init_refusals.rs"]
+mod live_init_refusals;
 #[path = "live/live_int_to_bool_override.rs"]
 mod live_int_to_bool_override;
 #[path = "live/live_int_to_float_override.rs"]
@@ -228,6 +234,8 @@ mod live_load_missing_part;
 mod live_load_missing_table;
 #[path = "live/live_load_partition_batches.rs"]
 mod live_load_partition_batches;
+#[path = "live/live_load_refusals.rs"]
+mod live_load_refusals;
 #[path = "live/live_load_replicated_database.rs"]
 mod live_load_replicated_database;
 #[path = "live/live_load_spec.rs"]
@@ -365,6 +373,8 @@ mod live_snowflake_load;
 mod live_source_conformance;
 #[path = "live/live_source_parity_sweep.rs"]
 mod live_source_parity_sweep;
+#[path = "live/live_source_refusals.rs"]
+mod live_source_refusals;
 #[path = "live/live_state_backend_parity.rs"]
 mod live_state_backend_parity;
 #[path = "live/live_temp_spill.rs"]

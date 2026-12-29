@@ -312,9 +312,9 @@ def _flags_for(cell_ix: int, pipeline: str, lifecycle: str, store: str) -> dict[
 # files owned one table.
 CHAIN = {
     "batch": ["init", "doctor", "check", "plan", "apply", "artifacts", "state", "oracle",
-              "validate", "reconcile", "load", "load:cleanup"],
+              "validate", "reconcile"],
     "cdc":   ["init", "doctor", "check", "run", "artifacts", "state", "oracle",
-              "validate", "load"],
+              "validate"],
 }
 
 
@@ -1087,12 +1087,30 @@ def _run_chain(led: Ledger, cell: Cell, url: str, state_url: str, work: Path,
             _unreached(led, cell, tag, "reconcile")
             return
 
-    # ── load ─────────────────────────────────────────────────────────────────
-    _load_leg(led, cell, tag, work, env, url, state_url, mark)
+
+def load_cells(engine: str) -> list[Cell]:
+    """The cells of `engine` the warehouse leg runs on: one fresh batch export to GCS."""
+    return [c for c in cross_product([engine])
+            if c.na_reason() is None and (c.pipeline, c.lifecycle, c.store) == ("batch", "clean", "gcs")]
+
+
+def sc_blessed_flow_load(led: Ledger, engine: str, tag: str, url: str, state_url: str) -> None:
+    """The warehouse leg of every `load_cells` cell of one engine×version."""
+    led.phase(f"blessed flow load · {engine} {tag} — real GCS, `rivet load`, BigQuery")
+    for cell in load_cells(engine):
+        if not state_url:
+            led.skipped(engine, tag, "flow:load", cell.store,
+                        f"{engine} {cell.label} — postgres ledger needs --state-url", cause=SkipCause.ENV)
+            continue
+        _STEP_MARK[(engine, cell.label, tag)] = time.perf_counter()
+        work = scenarios.Scope(engine, tag).dir("flow_load", cell.lifecycle, cell.table)
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir(parents=True, exist_ok=True)
+        _load_leg(led, cell, tag, work, {**scenarios._store_env(url), "RIVET_STATE_URL": state_url}, url, state_url)
 
 
 def _load_leg(led: Ledger, cell: Cell, tag: str, work: Path, env: dict, url: str,
-              state_url: str, mark: int) -> None:
+              state_url: str) -> None:
     """Export to REAL GCS, load into BigQuery, verify, clean up — then assert the
     LEDGER recorded it.
 
@@ -1124,18 +1142,6 @@ def _load_leg(led: Ledger, cell: Cell, tag: str, work: Path, env: dict, url: str
     _cell_slug = f"{cell.lifecycle}_{cell.store}_{cell.state}"
     dset = ((os.environ.get("BQ_ORACLE_DATASET") or registry.bq_tmp("gate"))
             + "_" + scenarios.Scope(cell.engine, tag).name("flow", _cell_slug))
-    if cell.store != "gcs" or cell.pipeline != "batch":
-        led.skipped(cell.engine, tag, "flow:load", cell.store,
-                    f"{cell.engine} {cell.label} · load — the warehouse leg runs on the "
-                    "batch/gcs cells; a change stream has no batch load and the other "
-                    "stores are covered by their own readback", cause=SkipCause.DESIGN)
-        return
-    if cell.lifecycle != "clean":
-        led.skipped(cell.engine, tag, "flow:load", cell.store,
-                    f"{cell.engine} {cell.label} · load — graded on the clean cell: this leg "
-                    "exports and loads one fresh run, so a repeat/resume copy would grade the "
-                    "same thing again (loading a two-run or resumed prefix is not covered)", cause=SkipCause.DESIGN)
-        return
     if not have("gcloud") or not proj:
         led.skipped(cell.engine, tag, "flow:load", cell.store,
                     f"{cell.engine} {cell.label} · load — no `gcloud` (the REST token) or no project "
@@ -1550,7 +1556,7 @@ FLAG_EXCUSED = {
     "--clickhouse-user": "the ClickHouse `load:` scaffold's user — see --clickhouse-url.",
     "--snowflake-account": "scaffolds a Snowflake `load:` section, which the blessed chain never "
                            "loads and the local stand cannot (Snowflake is cloud-only). The "
-                           "scaffold is pinned offline: yaml_scaffold::load_block_tests::"
+                           "scaffold is pinned offline: yaml_scaffold::load_block::tests::"
                            "a_snowflake_load_block_carries_its_key_pair_login_and_parses_into_the_"
                            "target parses the generated file into the Snowflake target, and "
                            "args::tests::init_clap_ties_the_snowflake_flags_together_and_to_a_"

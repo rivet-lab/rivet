@@ -1,6 +1,6 @@
 //! Historical refinement for prioritization scoring (Epic I).
-#![allow(dead_code)]
 
+use crate::scalar::{to_f64, to_i64};
 use serde::{Deserialize, Serialize};
 
 use crate::state::ExportMetric;
@@ -35,19 +35,17 @@ impl HistorySnapshot {
             .filter(|m| matches!(m.status.as_str(), "completed" | "skipped"))
             .count();
         let total_retries: i64 = metrics.iter().map(|m| m.retries).sum();
-        #[expect(clippy::as_conversions)]
-        let avg_duration_ms = metrics.iter().map(|m| m.duration_ms).sum::<i64>() / n as i64;
+        let avg_duration_ms = metrics.iter().map(|m| m.duration_ms).sum::<i64>() / to_i64(n);
         let last_status = match newest.status.as_str() {
             "completed" => Some(LastStatus::Succeeded),
             "skipped" => Some(LastStatus::Skipped),
             "failed" | "error" => Some(LastStatus::Failed),
             _ => None,
         };
-        #[expect(clippy::as_conversions)]
         Self {
             sample_size: n,
-            success_rate: successes as f64 / n as f64,
-            retry_rate: total_retries as f64 / n as f64,
+            success_rate: to_f64(successes) / to_f64(n),
+            retry_rate: to_f64(total_retries) / to_f64(n),
             avg_duration_ms,
             last_status,
         }
@@ -128,7 +126,9 @@ mod tests {
         ];
         let h = HistorySnapshot::summarize(&ms);
         assert_eq!(h.sample_size, 3);
+        assert_eq!(h.avg_duration_ms, 2033);
         assert!((h.success_rate - 2.0 / 3.0).abs() < 1e-9);
+        assert!((h.retry_rate - 1.0).abs() < 1e-9);
         assert_eq!(h.last_status, Some(LastStatus::Succeeded));
     }
 

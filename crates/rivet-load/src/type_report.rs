@@ -172,154 +172,223 @@ pub fn print_table(report: &ExportTypeReport, target: Option<ExportTarget>) {
     print!("{}", render_table(report, target));
 }
 
+/// Append one formatted line to a report.
+macro_rules! ln {
+    ($out:ident, $($arg:tt)*) => {{
+        $out.push_str(&format!($($arg)*));
+        $out.push('\n');
+    }};
+}
+
+/// The widths of a type report's columns.
+struct Widths {
+    col: usize,
+    src: usize,
+    rivet: usize,
+    arrow: usize,
+    fidelity: usize,
+}
+
+impl Widths {
+    /// Wide enough for every row of `report` and for the headings.
+    fn of(report: &ExportTypeReport) -> Self {
+        let rows = &report.columns;
+        Self {
+            col: col_width(rows, |r| r.column.len()),
+            src: col_width(rows, |r| r.source_type.len()).max("Source type".len()),
+            rivet: col_width(rows, |r| r.rivet_type.len()).max("Rivet type".len()),
+            arrow: col_width(rows, |r| r.arrow_type.len()).max("Arrow type".len()),
+            fidelity: "logical_string".len(),
+        }
+    }
+}
+
+/// The rows of a report with the target's types and verdicts.
+fn render_target_rows(out: &mut String, report: &ExportTypeReport) {
+    let Widths {
+        col: col_w,
+        src: src_w,
+        rivet: rv_w,
+        arrow: arr_w,
+        fidelity: fid_w,
+    } = Widths::of(report);
+    let tgt_w = col_width(&report.columns, |r| {
+        r.target_type
+            .as_ref()
+            .map_or_else(|| "-".to_string(), ToString::to_string)
+            .len()
+    })
+    .max("Target type".len());
+    let sta_w = "Status".len();
+
+    ln!(
+        out,
+        "  {:<col_w$}  {:<src_w$}  {:<rv_w$}  {:<arr_w$}  {:<fid_w$}  {:<tgt_w$}  {:<sta_w$}",
+        "Column",
+        "Source type",
+        "Rivet type",
+        "Arrow type",
+        "Fidelity",
+        "Target type",
+        "Status"
+    );
+    ln!(
+        out,
+        "  {:-<col_w$}  {:-<src_w$}  {:-<rv_w$}  {:-<arr_w$}  {:-<fid_w$}  {:-<tgt_w$}  {:-<sta_w$}",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        ""
+    );
+    for row in &report.columns {
+        let status_label = row.target_status.as_ref().map(|s| s.label()).unwrap_or("-");
+        let tgt_type = row
+            .target_type
+            .as_ref()
+            .map_or_else(|| "-".to_string(), ToString::to_string);
+        let status_marker = match &row.target_status {
+            Some(TargetStatus::Fail) => " ✗",
+            Some(TargetStatus::Warn) => " ~",
+            _ => "",
+        };
+        ln!(
+            out,
+            "  {:<col_w$}  {:<src_w$}  {:<rv_w$}  {:<arr_w$}  {}{:<rest$}  {:<tgt_w$}  {}{}",
+            row.column,
+            row.source_type,
+            row.rivet_type,
+            row.arrow_type,
+            row.fidelity.label(),
+            "",
+            tgt_type,
+            status_label,
+            status_marker,
+            rest = fid_w - row.fidelity.label().len(),
+        );
+        render_row_notes(out, row, col_w);
+    }
+}
+
+/// The lines under one row: what a bare autoload makes of it, the target's note, the recovery cast and the warnings.
+fn render_row_notes(out: &mut String, row: &TypeReportRow, col_w: usize) {
+    if let Some(autoload) = &row.autoload_type {
+        ln!(out, "  {:<col_w$}    autoload: {}", "", autoload);
+    }
+    if let Some(note) = &row.target_note {
+        ln!(out, "  {:<col_w$}    note: {}", "", note);
+    }
+    if let Some(cast) = &row.cast_sql {
+        ln!(out, "  {:<col_w$}    recover: {}", "", cast);
+    }
+    for w in &row.warnings {
+        ln!(out, "  {:<col_w$}    warning: {}", "", w);
+    }
+}
+
+/// The rows of a report with no target.
+fn render_source_rows(out: &mut String, report: &ExportTypeReport) {
+    let Widths {
+        col: col_w,
+        src: src_w,
+        rivet: rv_w,
+        arrow: arr_w,
+        fidelity: fid_w,
+    } = Widths::of(report);
+    ln!(
+        out,
+        "  {:<col_w$}  {:<src_w$}  {:<rv_w$}  {:<arr_w$}  {:<fid_w$}",
+        "Column",
+        "Source type",
+        "Rivet type",
+        "Arrow type",
+        "Fidelity"
+    );
+    ln!(
+        out,
+        "  {:-<col_w$}  {:-<src_w$}  {:-<rv_w$}  {:-<arr_w$}  {:-<fid_w$}",
+        "",
+        "",
+        "",
+        "",
+        ""
+    );
+    for row in &report.columns {
+        ln!(
+            out,
+            "  {:<col_w$}  {:<src_w$}  {:<rv_w$}  {:<arr_w$}  {}{}",
+            row.column,
+            row.source_type,
+            row.rivet_type,
+            row.arrow_type,
+            row.fidelity.label(),
+            fidelity_marker(row.fidelity),
+        );
+        for w in &row.warnings {
+            ln!(out, "  {:<col_w$}    warning: {}", "", w);
+        }
+    }
+}
+
+/// How to give back the types a bare Parquet load loses.
+fn render_recovery(out: &mut String, report: &ExportTypeReport, target: Option<ExportTarget>) {
+    if let Some(sql) = &report.recovery_sql {
+        ln!(out, "");
+        let label = target.map(|t| t.label()).unwrap_or("target");
+        if target == Some(ExportTarget::BigQuery) {
+            ln!(
+                out,
+                "  {label} type recovery — bare autoload degrades JSON/UUID→BYTES, naive"
+            );
+            ln!(
+                out,
+                "  timestamp→TIMESTAMP, array→RECORD; load with --autodetect then run:"
+            );
+        } else {
+            ln!(
+                out,
+                "  {label} type recovery for Parquet loaded without `rivet load` (which declares"
+            );
+            ln!(out, "  these types itself):");
+        }
+        for line in sql.lines() {
+            ln!(out, "    {line}");
+        }
+    }
+}
+
 /// The report as the human-readable table [`print_table`] prints.
 fn render_table(report: &ExportTypeReport, target: Option<ExportTarget>) -> String {
     let mut out = String::new();
-    macro_rules! ln {
-        ($($arg:tt)*) => {{
-            out.push_str(&format!($($arg)*));
-            out.push('\n');
-        }};
-    }
-    let col_w = col_width(&report.columns, |r| r.column.len());
-    let src_w = col_width(&report.columns, |r| r.source_type.len()).max("Source type".len());
-    let rv_w = col_width(&report.columns, |r| r.rivet_type.len()).max("Rivet type".len());
-    let arr_w = col_width(&report.columns, |r| r.arrow_type.len()).max("Arrow type".len());
-    let fid_w = "logical_string".len();
-
-    ln!("");
+    ln!(out, "");
     if let Some(tgt) = target {
         ln!(
+            out,
             "Export: {}  [target: {}]",
             report.display_name(),
             tgt.label()
         );
     } else {
-        ln!("Export: {}", report.display_name());
+        ln!(out, "Export: {}", report.display_name());
     }
 
     if target.is_some() {
-        let tgt_w = col_width(&report.columns, |r| {
-            r.target_type
-                .as_ref()
-                .map_or_else(|| "-".to_string(), ToString::to_string)
-                .len()
-        })
-        .max("Target type".len());
-        let sta_w = "Status".len();
-
-        ln!(
-            "  {:<col_w$}  {:<src_w$}  {:<rv_w$}  {:<arr_w$}  {:<fid_w$}  {:<tgt_w$}  {:<sta_w$}",
-            "Column",
-            "Source type",
-            "Rivet type",
-            "Arrow type",
-            "Fidelity",
-            "Target type",
-            "Status"
-        );
-        ln!(
-            "  {:-<col_w$}  {:-<src_w$}  {:-<rv_w$}  {:-<arr_w$}  {:-<fid_w$}  {:-<tgt_w$}  {:-<sta_w$}",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            ""
-        );
-        for row in &report.columns {
-            let status_label = row.target_status.as_ref().map(|s| s.label()).unwrap_or("-");
-            let tgt_type = row
-                .target_type
-                .as_ref()
-                .map_or_else(|| "-".to_string(), ToString::to_string);
-            let status_marker = match &row.target_status {
-                Some(TargetStatus::Fail) => " ✗",
-                Some(TargetStatus::Warn) => " ~",
-                _ => "",
-            };
-            ln!(
-                "  {:<col_w$}  {:<src_w$}  {:<rv_w$}  {:<arr_w$}  {}{:<rest$}  {:<tgt_w$}  {}{}",
-                row.column,
-                row.source_type,
-                row.rivet_type,
-                row.arrow_type,
-                row.fidelity.label(),
-                "",
-                tgt_type,
-                status_label,
-                status_marker,
-                rest = fid_w - row.fidelity.label().len(),
-            );
-            if let Some(autoload) = &row.autoload_type {
-                ln!("  {:<col_w$}    autoload: {}", "", autoload);
-            }
-            if let Some(note) = &row.target_note {
-                ln!("  {:<col_w$}    note: {}", "", note);
-            }
-            if let Some(cast) = &row.cast_sql {
-                ln!("  {:<col_w$}    recover: {}", "", cast);
-            }
-            for w in &row.warnings {
-                ln!("  {:<col_w$}    warning: {}", "", w);
-            }
-        }
+        render_target_rows(&mut out, report);
     } else {
-        ln!(
-            "  {:<col_w$}  {:<src_w$}  {:<rv_w$}  {:<arr_w$}  {:<fid_w$}",
-            "Column",
-            "Source type",
-            "Rivet type",
-            "Arrow type",
-            "Fidelity"
-        );
-        ln!(
-            "  {:-<col_w$}  {:-<src_w$}  {:-<rv_w$}  {:-<arr_w$}  {:-<fid_w$}",
-            "",
-            "",
-            "",
-            "",
-            ""
-        );
-        for row in &report.columns {
-            ln!(
-                "  {:<col_w$}  {:<src_w$}  {:<rv_w$}  {:<arr_w$}  {}{}",
-                row.column,
-                row.source_type,
-                row.rivet_type,
-                row.arrow_type,
-                row.fidelity.label(),
-                fidelity_marker(row.fidelity),
-            );
-            for w in &row.warnings {
-                ln!("  {:<col_w$}    warning: {}", "", w);
-            }
-        }
+        render_source_rows(&mut out, report);
     }
 
     if !report.violations.is_empty() {
-        ln!("");
+        ln!(out, "");
         for v in &report.violations {
             let prefix = if v.fatal { "  FAIL" } else { "  WARN" };
-            ln!("{}: {}", prefix, v.message);
+            ln!(out, "{}: {}", prefix, v.message);
         }
     }
 
-    if let Some(sql) = &report.recovery_sql {
-        ln!("");
-        let label = target.map(|t| t.label()).unwrap_or("target");
-        if target == Some(ExportTarget::BigQuery) {
-            ln!("  {label} type recovery — bare autoload degrades JSON/UUID→BYTES, naive");
-            ln!("  timestamp→TIMESTAMP, array→RECORD; load with --autodetect then run:");
-        } else {
-            ln!("  {label} type recovery for Parquet loaded without `rivet load` (which declares");
-            ln!("  these types itself):");
-        }
-        for line in sql.lines() {
-            ln!("    {line}");
-        }
-    }
+    render_recovery(&mut out, report, target);
     out
 }
 
@@ -336,7 +405,10 @@ fn fidelity_marker(f: TypeFidelity) -> &'static str {
 }
 
 fn rivet_type_label(t: &crate::types::RivetType) -> String {
-    use crate::types::RivetType::*;
+    use crate::types::RivetType::{
+        Binary, Bool, Date, Decimal, Enum, Float32, Float64, Int16, Int32, Int64, Interval, Json,
+        List, String, Text, Time, Timestamp, UInt64, Unsupported, Uuid,
+    };
     match t {
         Bool => "bool".into(),
         Int16 => "int2".into(),
@@ -382,12 +454,15 @@ pub fn load_type_reports(
             None => vec![None],
         };
         for unit in units.into_iter().filter(|u| keep(export, u.as_deref())) {
-            let source = state.spec_source(
+            let source = state.load_specs().spec_source(
                 config.source.try_state_key().ok(),
                 &export.name,
                 unit.as_deref(),
             )?;
-            match state.load_spec(&export.name, unit.as_deref(), &source) {
+            match state
+                .load_specs()
+                .load_spec(&export.name, unit.as_deref(), &source)
+            {
                 Ok(Some(spec)) if !spec.columns.is_empty() => {
                     let mappings = spec.columns.iter().map(|c| c.to_mapping()).collect();
                     let finer = spec.finer_than_microsecond_columns();

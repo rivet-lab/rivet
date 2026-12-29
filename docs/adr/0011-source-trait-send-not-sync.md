@@ -86,6 +86,18 @@ This is what we do. Each chunked worker calls `source::create_source(&plan.sourc
 
 ---
 
+## Amendment 2026-12-27: the exports of a run share connections in turn
+
+Each export of a run opened two connections of its own, one for its questions and one for its rows, and closed both. 150 small tables in turn opened 300 connections (900 on MongoDB, whose driver opens three a client).
+
+- `RunSessions` (`crates/rivet-pipeline/src/pipeline/sessions.rs`) holds what the exports of one run hand back. One export at a time owns a connection, so `Send` without `Sync` stays enough.
+- `Source::renew` leaves a connection as a new one would be: no limits, pins or facts of the last export, its counters told to the server. `false` closes it. A connection that lay unused for more than a second has to answer before it is taken.
+- A connection is kept only while an export of the run has yet to begin. The number of open connections at the end of a run is what the running exports need.
+- A retry after a failure, the parallel chunk workers and the change stream still open connections of their own.
+- On PostgreSQL below 15 a connection is not kept: the server has no function that takes a session's counters on request, and the harm of an export would be counted for the next one.
+
+---
+
 ## When to revisit
 
 Open a follow-up ADR if:
@@ -94,3 +106,12 @@ Open a follow-up ADR if:
 - Profiling shows connect handshakes dominating end-to-end latency on a real workload — currently far from the case (200K-row content_items chunked export: connect <50ms, query+stream 8s).
 
 [RefCell]: https://doc.rust-lang.org/std/cell/struct.RefCell.html
+
+## Amendment 2026-12-27, second part: an export needs one connection
+
+An export read over a second connection while the one that asked its questions lay idle.
+
+- `MetaConn::lend_to_read` gives the connection of the questions to the first attempt of a read, `MetaConn::take_back` has it back when the read delivered. An export whose read is one statement holds one connection from its first question to its last, a run of many such exports in turn opens one (three on MongoDB, whose driver opens three a client).
+- A read that failed keeps nothing: its connection is closed and the retry opens its own.
+- On PostgreSQL below 15 the connection is closed after the read, as before, and the counters are read over a new one. The two are never open together.
+- The parallel chunk workers and the change stream still open connections of their own.

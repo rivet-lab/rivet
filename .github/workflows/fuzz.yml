@@ -36,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [config_from_yaml, pg_test_decoding, mongo_resume_token, spill_frame_decode, sql_query_text, redact_text, pg_pgoutput, oracle_mine_value]
+        target: [config_from_yaml, pg_test_decoding, mongo_resume_token, spill_frame_decode, sql_query_text, redact_text, pg_pgoutput, oracle_mine_value, mysql_binlog_time]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,6 +45,8 @@ jobs:
         run: |
           rustup toolchain install "$FUZZ_NIGHTLY" --profile minimal
           cargo install cargo-fuzz --locked
+      - name: Fuzz the driver forks rivet ships, not the crates.io ones
+        run: sed -n '/^\[patch.crates-io\]/,/^$/p' Cargo.toml >> fuzz/Cargo.toml
       - name: Seed the corpus
         run: |
           mkdir -p "fuzz/corpus/${TARGET}"

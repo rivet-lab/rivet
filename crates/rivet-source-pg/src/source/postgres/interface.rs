@@ -117,7 +117,13 @@ impl EngineInterface for PostgresEngine {
     }
 
     fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
-        cdc::refuse_a_lost_position(at.url, at.tls, slot_of(at), at.prior, at.checkpoint)
+        cdc::checkpoint::refuse_a_lost_position(
+            at.url,
+            at.tls,
+            slot_of(at),
+            at.prior,
+            at.checkpoint,
+        )
     }
 
     fn logged_alters(
@@ -129,11 +135,11 @@ impl EngineInterface for PostgresEngine {
     }
 
     fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()> {
-        cdc::refuse_an_unpublished_table(at.url, at.tls, slot_of(at))
+        cdc::slot::refuse_an_unpublished_table(at.url, at.tls, slot_of(at))
     }
 
     fn cdc_cell_rules(&self) -> &'static CellRules {
-        &cdc::CELL_RULES
+        &cdc::cell::CELL_RULES
     }
 
     fn open_change_stream(

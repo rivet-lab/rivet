@@ -29,6 +29,7 @@
       "default": false
     },
     "parallel_export_processes": {
+      "description": "Same as `rivet run --parallel-export-processes`: every export is a `rivet` process of its own, at most 16 at once (a CDC export with `until_current: false` is not counted); the next one starts when one ends.",
       "type": "boolean",
       "default": false
     },
@@ -216,7 +217,7 @@
           "minimum": 0
         },
         "batch_size_memory_mb": {
-          "description": "Target memory per batch in MB. Mutually exclusive with batch_size.",
+          "description": "Size batch_size from the width of the first rows: that many rows take about this many MB. Peak memory does not grow with it. Mutually exclusive with batch_size.",
           "type": [
             "integer",
             "null"

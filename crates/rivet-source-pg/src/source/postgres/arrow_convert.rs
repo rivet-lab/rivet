@@ -13,7 +13,10 @@ use arrow::array::{
     Int64Builder, ListBuilder, StringBuilder, Time64MicrosecondBuilder,
     TimestampMicrosecondBuilder,
 };
-use arrow::datatypes::{DataType, Schema, SchemaRef};
+use arrow::datatypes::{
+    ArrowPrimitiveType, DataType, Date32Type, Float32Type, Float64Type, Int16Type, Int32Type,
+    Int64Type, Schema, SchemaRef, Time64MicrosecondType, TimestampMicrosecondType,
+};
 use arrow::record_batch::RecordBatch;
 use chrono::Timelike as _;
 use postgres::Row;
@@ -22,19 +25,19 @@ use postgres::types::{FromSql as PgFromSql, Kind, Type};
 use crate::error::Result;
 use crate::source::pg_numeric_wire::{
     PgNumericWire, numeric_wire_plain_at_display_scale, numeric_wire_special_text,
+    numeric_wire_to_scaled_i128,
 };
 use crate::source::schema_build::SchemaBuild;
 use crate::types::kind::CommonKind;
 use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 
 use crate::source::interval_iso::pg_interval_to_iso8601;
-use crate::source::{unheld_decimal, value_within_ceiling};
+use crate::source::{primitive_column, unheld_decimal, value_within_ceiling};
 
-/// PostgreSQL `uuid` rows materialised as their canonical 16-byte form.
-#[derive(Clone)]
-struct PgUuidBytes([u8; 16]);
+/// A PostgreSQL `uuid` as its canonical 16 bytes, borrowed from the row.
+struct PgUuidBytes<'a>(Cow<'a, [u8; 16]>);
 
-impl<'a> PgFromSql<'a> for PgUuidBytes {
+impl<'a> PgFromSql<'a> for PgUuidBytes<'a> {
     fn accepts(ty: &Type) -> bool {
         ty == &Type::UUID
     }
@@ -43,13 +46,11 @@ impl<'a> PgFromSql<'a> for PgUuidBytes {
         _ty: &Type,
         raw: &'a [u8],
     ) -> std::result::Result<Self, Box<dyn std::error::Error + Sync + Send>> {
-        if raw.len() == 16 {
-            let mut bytes = [0u8; 16];
-            bytes.copy_from_slice(raw);
-            return Ok(Self(bytes));
+        if let Ok(bytes) = raw.try_into() {
+            return Ok(Self(Cow::Borrowed(bytes)));
         }
         let text = simdutf8::basic::from_utf8(raw)?.trim();
-        Ok(Self(*uuid::Uuid::parse_str(text)?.as_bytes()))
+        Ok(Self(Cow::Owned(uuid::Uuid::parse_str(text)?.into_bytes())))
     }
 }
 
@@ -174,7 +175,12 @@ fn side_a<T>(cell: Result<Option<T>>) -> Option<T> {
 }
 
 /// Narrow a widened integer to the declared width, refusing a value that does not fit.
-fn narrow_int<T: TryFrom<i64>>(v: i64, col: &str, wire: &str, declared: &str) -> Result<T> {
+fn narrow_int<T: TryFrom<i64>>(
+    v: i64,
+    col: &str,
+    wire: impl std::fmt::Display,
+    declared: &str,
+) -> Result<T> {
     T::try_from(v).map_err(|_too_large| {
         anyhow::Error::new(crate::error::CodedError::new(
             crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
@@ -206,7 +212,7 @@ fn pg_int_cell<T: TryFrom<i64>>(row: &Row, col_idx: usize, declared: &str) -> Re
         None => Ok(None),
         Some(PgInt(v)) => {
             let c = pg_column(row, col_idx)?;
-            narrow_int(v, c.name(), &c.type_().to_string(), declared).map(Some)
+            narrow_int(v, c.name(), c.type_(), declared).map(Some)
         }
     }
 }
@@ -376,21 +382,6 @@ fn pg_column_rivet_type(
     pg_type_to_rivet(t)
 }
 
-/// Apply per-column overrides + numeric catalog hints on top of the wire-type derived RivetType.
-pub(super) fn rivet_type_for_pg_column(
-    col: &postgres::Column,
-    column_overrides: &ColumnOverrides,
-    numeric_hints: Option<&HashMap<String, (u8, i8)>>,
-) -> crate::error::Result<RivetType> {
-    crate::types::resolve_column(
-        &crate::source::postgres::PostgresEngine,
-        column_overrides,
-        col.name(),
-        col.type_().name(),
-        || pg_column_rivet_type(col.type_(), col.name(), numeric_hints),
-    )
-}
-
 /// Whether `r` has no Arrow mapping, alone or as the element of a list.
 fn unmapped(r: &RivetType) -> bool {
     match r {
@@ -527,9 +518,25 @@ pub(super) fn pg_column_mapping(
     column_overrides: &ColumnOverrides,
     numeric_hints: Option<&HashMap<String, (u8, i8)>>,
 ) -> crate::error::Result<TypeMapping> {
-    let rivet = rivet_type_for_pg_column(col, column_overrides, numeric_hints)?;
-    let source = SourceColumn::simple(col.name(), col.type_().name(), true);
-    let overridden = column_overrides.contains_key(col.name());
+    pg_type_mapping(col.name(), col.type_(), column_overrides, numeric_hints)
+}
+
+/// [`pg_column_mapping`] of a column named `name` of wire type `t`.
+pub(super) fn pg_type_mapping(
+    name: &str,
+    t: &Type,
+    column_overrides: &ColumnOverrides,
+    numeric_hints: Option<&HashMap<String, (u8, i8)>>,
+) -> crate::error::Result<TypeMapping> {
+    let rivet = crate::types::resolve_column(
+        &crate::source::postgres::PostgresEngine,
+        column_overrides,
+        name,
+        t.name(),
+        || pg_column_rivet_type(t, name, numeric_hints),
+    )?;
+    let source = SourceColumn::simple(name, t.name(), true);
+    let overridden = column_overrides.contains_key(name);
     Ok(pg_delivery(
         TypeMapping::from_source(&source, rivet),
         overridden,
@@ -602,15 +609,30 @@ impl<'a> postgres_types::FromSql<'a> for PgInterval {
     }
 }
 
-/// Generic wrapper that reads any Postgres binary value as a UTF-8 string.
+/// Any PostgreSQL value read as the UTF-8 text its bytes hold, borrowed from the row.
+struct AnyAsStr<'a>(&'a str);
+
+impl<'a> PgFromSql<'a> for AnyAsStr<'a> {
+    fn from_sql(
+        _ty: &Type,
+        raw: &'a [u8],
+    ) -> std::result::Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        Ok(Self(simdutf8::basic::from_utf8(raw)?))
+    }
+    fn accepts(_ty: &Type) -> bool {
+        true
+    }
+}
+
+/// [`AnyAsStr`] owned, for the elements of an array.
 pub(super) struct AnyAsString(String);
 
 impl<'a> postgres_types::FromSql<'a> for AnyAsString {
     fn from_sql(
-        _ty: &postgres_types::Type,
+        ty: &postgres_types::Type,
         raw: &'a [u8],
     ) -> std::result::Result<Self, Box<dyn std::error::Error + Sync + Send>> {
-        Ok(AnyAsString(simdutf8::basic::from_utf8(raw)?.to_string()))
+        Ok(Self(AnyAsStr::from_sql(ty, raw)?.0.to_string()))
     }
     fn accepts(_ty: &postgres_types::Type) -> bool {
         true
@@ -704,8 +726,7 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
         };
         let wire = wire?;
         let bd = crate::source::pg_numeric_wire::wire_to_big_decimal(wire.0)?;
-        #[expect(clippy::as_conversions)]
-        let scaled = bd.with_scale_round(scale as i64, bigdecimal::RoundingMode::Down);
+        let scaled = bd.with_scale_round(i64::from(scale), bigdecimal::RoundingMode::Down);
         bigdecimal::num_traits::ToPrimitive::to_i128(&scaled.into_bigint_and_exponent().0)
     }
     fn date32(&self, col: usize, row: usize) -> Option<i32> {
@@ -714,10 +735,7 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
             .try_get::<_, Option<chrono::NaiveDate>>(col)
             .ok()
             .flatten()?;
-        #[expect(clippy::expect_used)]
-        let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch valid");
-        #[expect(clippy::as_conversions)]
-        Some((d - epoch).num_days() as i32)
+        Some(d.to_epoch_days())
     }
     fn ts_micros(&self, col: usize, row: usize) -> Option<i64> {
         if *self.column_type(col)? == Type::TIMESTAMPTZ {
@@ -738,7 +756,7 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
         side_a(pg_cell(self.row(row)?, col, "bool"))
     }
     fn binary(&self, col: usize, row: usize) -> Option<Cow<'_, [u8]>> {
-        side_a(pg_cell::<Vec<u8>>(self.row(row)?, col, "bytes")).map(Cow::Owned)
+        side_a(pg_cell::<&[u8]>(self.row(row)?, col, "bytes")).map(Cow::Borrowed)
     }
     fn utf8(&self, col: usize, row: usize) -> Option<Cow<'_, [u8]>> {
         let r = self.row(row)?;
@@ -754,9 +772,9 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
                 Ok(Some(t)) => Some(Cow::Owned(t.into_bytes())),
                 _ => None,
             },
-            Type::UUID => match r.try_get::<_, Option<PgUuidBytes>>(col) {
+            Type::UUID => match r.try_get::<_, Option<PgUuidBytes<'_>>>(col) {
                 Ok(Some(PgUuidBytes(b))) => Some(Cow::Owned(
-                    uuid::Uuid::from_bytes(b).to_string().into_bytes(),
+                    uuid::Uuid::from_bytes(*b).to_string().into_bytes(),
                 )),
                 _ => None,
             },
@@ -764,8 +782,8 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
                 Cow::Owned(pg_interval_to_iso8601(iv.months, iv.days, iv.microseconds).into_bytes())
             }),
             ref t if matches!(t.kind(), Kind::Enum(_)) => {
-                side_a(pg_cell::<AnyAsString>(r, col, "string"))
-                    .map(|s| Cow::Owned(s.0.into_bytes()))
+                side_a(pg_cell::<AnyAsStr<'_>>(r, col, "string"))
+                    .map(|s| Cow::Borrowed(s.0.as_bytes()))
             }
             _ => None,
         }
@@ -778,8 +796,9 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
             .map(naive_time_to_micros)
     }
     fn fixed_binary(&self, col: usize, row: usize) -> Option<Cow<'_, [u8]>> {
-        match self.row(row)?.try_get::<_, Option<PgUuidBytes>>(col) {
-            Ok(Some(PgUuidBytes(b))) => Some(Cow::Owned(b.to_vec())),
+        match self.row(row)?.try_get::<_, Option<PgUuidBytes<'_>>>(col) {
+            Ok(Some(PgUuidBytes(Cow::Borrowed(b)))) => Some(Cow::Borrowed(b)),
+            Ok(Some(PgUuidBytes(Cow::Owned(b)))) => Some(Cow::Owned(b.to_vec())),
             _ => None,
         }
     }
@@ -835,11 +854,11 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
 }
 
 /// Microseconds since midnight, truncating sub-microsecond nanos.
-#[expect(clippy::as_conversions)]
 fn naive_time_to_micros(t: chrono::NaiveTime) -> i64 {
-    t.num_seconds_from_midnight() as i64 * 1_000_000 + t.nanosecond() as i64 / 1_000
+    i64::from(t.num_seconds_from_midnight()) * 1_000_000 + i64::from(t.nanosecond()) / 1_000
 }
 
+/// Column `col_idx` of `rows` as an array of `target_type`.
 fn build_array(
     pg_type: &Type,
     target_type: &DataType,
@@ -858,129 +877,39 @@ fn build_array(
             Ok(Arc::new(b.finish()))
         }
         DataType::Int16 => {
-            let mut b = Int16Builder::with_capacity(rows.len());
-            for row in rows {
-                b.append_option(pg_int_cell::<i16>(row, col_idx, "int2")?);
-            }
-            Ok(Arc::new(b.finish()))
+            primitive::<Int16Type>(rows, |row| pg_int_cell::<i16>(row, col_idx, "int2"))
         }
         DataType::Int32 => {
-            let mut b = Int32Builder::with_capacity(rows.len());
-            for row in rows {
-                b.append_option(pg_int_cell::<i32>(row, col_idx, "int4")?);
-            }
-            Ok(Arc::new(b.finish()))
+            primitive::<Int32Type>(rows, |row| pg_int_cell::<i32>(row, col_idx, "int4"))
         }
         DataType::Int64 => {
-            let mut b = Int64Builder::with_capacity(rows.len());
-            for row in rows {
-                b.append_option(pg_int_cell::<i64>(row, col_idx, "int8")?);
-            }
-            Ok(Arc::new(b.finish()))
+            primitive::<Int64Type>(rows, |row| pg_int_cell::<i64>(row, col_idx, "int8"))
         }
         DataType::Float32 => {
-            let mut b = Float32Builder::with_capacity(rows.len());
-            for row in rows {
-                b.append_option(pg_cell::<f32>(row, col_idx, "float4")?);
-            }
-            Ok(Arc::new(b.finish()))
+            primitive::<Float32Type>(rows, |row| pg_cell::<f32>(row, col_idx, "float4"))
         }
         DataType::Float64 => {
-            let mut b = Float64Builder::with_capacity(rows.len());
-            for row in rows {
-                b.append_option(pg_cell::<f64>(row, col_idx, "float8")?);
-            }
-            Ok(Arc::new(b.finish()))
+            primitive::<Float64Type>(rows, |row| pg_cell::<f64>(row, col_idx, "float8"))
         }
         DataType::Decimal128(p, s) => pg_numeric_to_decimal128(*p, *s, col_idx, rows),
         DataType::Decimal256(p, s) => pg_numeric_to_decimal256(*p, *s, col_idx, rows),
-        DataType::Binary => {
-            let mut b = BinaryBuilder::with_capacity(rows.len(), rows.len() * 64);
-            for row in rows {
-                match pg_cell::<Vec<u8>>(row, col_idx, "bytes")? {
-                    Some(v) => {
-                        value_within_ceiling(column, v.len(), max_value_bytes)?;
-                        b.append_value(&v);
-                    }
-                    None => b.append_null(),
-                }
-            }
-            Ok(Arc::new(b.finish()))
-        }
-        DataType::Date32 => {
-            let mut b = Date32Builder::with_capacity(rows.len());
-            for row in rows {
-                match row
-                    .try_get::<_, Option<chrono::NaiveDate>>(col_idx)
-                    .map_err(|e| unrepresentable_temporal(column, "DATE", e))?
-                {
-                    Some(d) => {
-                        #[expect(clippy::expect_used)]
-                        let epoch =
-                            chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
-                        #[expect(clippy::as_conversions)]
-                        b.append_value((d - epoch).num_days() as i32);
-                    }
-                    None => b.append_null(),
-                }
-            }
-            Ok(Arc::new(b.finish()))
-        }
-        DataType::Time64(_) => {
-            let mut b = Time64MicrosecondBuilder::with_capacity(rows.len());
-            for row in rows {
-                match row
-                    .try_get::<_, Option<PgTimeMicros>>(col_idx)
-                    .map_err(|e| unrepresentable_temporal(column, "TIME", e))?
-                {
-                    Some(PgTimeMicros(us)) => b.append_value(us),
-                    None => b.append_null(),
-                }
-            }
-            Ok(Arc::new(b.finish()))
-        }
+        DataType::Binary => build_pg_bytes_array(col_idx, rows, column, max_value_bytes),
+        DataType::Date32 => primitive::<Date32Type>(rows, |row| {
+            let day: Option<chrono::NaiveDate> = temporal_cell(row, col_idx, column, "DATE")?;
+            Ok(day.map(Date32Type::from_naive_date))
+        }),
+        DataType::Time64(_) => primitive::<Time64MicrosecondType>(rows, |row| {
+            let time: Option<PgTimeMicros> = temporal_cell(row, col_idx, column, "TIME")?;
+            Ok(time.map(|PgTimeMicros(us)| us))
+        }),
         DataType::Timestamp(_, tz) => {
-            let mut b = TimestampMicrosecondBuilder::with_capacity(rows.len());
-            if *pg_type == Type::TIMESTAMPTZ {
-                for row in rows {
-                    match row
-                        .try_get::<_, Option<chrono::DateTime<chrono::Utc>>>(col_idx)
-                        .map_err(|e| unrepresentable_temporal(column, "TIMESTAMPTZ", e))?
-                    {
-                        Some(ts) => b.append_value(ts.timestamp_micros()),
-                        None => b.append_null(),
-                    }
-                }
-            } else {
-                for row in rows {
-                    match row
-                        .try_get::<_, Option<chrono::NaiveDateTime>>(col_idx)
-                        .map_err(|e| unrepresentable_temporal(column, "TIMESTAMP", e))?
-                    {
-                        Some(ts) => b.append_value(ts.and_utc().timestamp_micros()),
-                        None => b.append_null(),
-                    }
-                }
-            }
-            let arr = b.finish();
-            Ok(match tz {
-                Some(tz) => Arc::new(arr.with_timezone(tz.as_ref())),
-                None => Arc::new(arr),
-            })
+            let zoned = *pg_type == Type::TIMESTAMPTZ;
+            let at = primitive_column::<TimestampMicrosecondType, _>(rows, |row| {
+                timestamp_micros_cell(row, col_idx, column, zoned)
+            })?;
+            Ok(Arc::new(at.with_timezone_opt(tz.clone())))
         }
-        DataType::FixedSizeBinary(16) => {
-            let mut b = FixedSizeBinaryBuilder::with_capacity(rows.len(), 16);
-            for row in rows {
-                match row.try_get::<_, Option<PgUuidBytes>>(col_idx).pg()? {
-                    None => b.append_null(),
-                    #[expect(clippy::expect_used)]
-                    Some(PgUuidBytes(bytes)) => b
-                        .append_value(bytes)
-                        .expect("16 bytes always matches FixedSizeBinary(16)"),
-                }
-            }
-            Ok(Arc::new(b.finish()))
-        }
+        DataType::FixedSizeBinary(16) => build_pg_uuid_array(col_idx, rows),
         DataType::Utf8 => build_pg_text_array(pg_type, col_idx, rows, column, max_value_bytes),
         DataType::List(_) => build_pg_list_array(pg_type, target_type, col_idx, rows),
         other => crate::rivet_bail!(
@@ -989,6 +918,75 @@ fn build_array(
              (wire type {pg_type:?}, column index {col_idx})"
         ),
     }
+}
+
+/// [`primitive_column`] as a shared array.
+fn primitive<T: ArrowPrimitiveType>(
+    rows: &[Row],
+    read: impl Fn(&Row) -> Result<Option<T::Native>>,
+) -> Result<Arc<dyn Array>> {
+    Ok(Arc::new(primitive_column::<T, _>(rows, read)?))
+}
+
+/// A date or time cell, a value the driver cannot hold refused as a `sql` value.
+fn temporal_cell<'r, T: PgFromSql<'r>>(
+    row: &'r Row,
+    col_idx: usize,
+    column: &str,
+    sql: &str,
+) -> Result<Option<T>> {
+    row.try_get(col_idx)
+        .map_err(|e| unrepresentable_temporal(column, sql, e))
+}
+
+/// A timestamp cell in microseconds, a zoned one in UTC.
+fn timestamp_micros_cell(
+    row: &Row,
+    col_idx: usize,
+    column: &str,
+    zoned: bool,
+) -> Result<Option<i64>> {
+    if zoned {
+        let at: Option<chrono::DateTime<chrono::Utc>> =
+            temporal_cell(row, col_idx, column, "TIMESTAMPTZ")?;
+        return Ok(at.map(|ts| ts.timestamp_micros()));
+    }
+    let at: Option<chrono::NaiveDateTime> = temporal_cell(row, col_idx, column, "TIMESTAMP")?;
+    Ok(at.map(|ts| ts.and_utc().timestamp_micros()))
+}
+
+/// A `bytea` column.
+fn build_pg_bytes_array(
+    col_idx: usize,
+    rows: &[Row],
+    column: &str,
+    max_value_bytes: Option<usize>,
+) -> Result<Arc<dyn Array>> {
+    let mut b = BinaryBuilder::with_capacity(rows.len(), rows.len() * 64);
+    for row in rows {
+        match pg_cell::<&[u8]>(row, col_idx, "bytes")? {
+            Some(v) => {
+                value_within_ceiling(column, v.len(), max_value_bytes)?;
+                b.append_value(v);
+            }
+            None => b.append_null(),
+        }
+    }
+    Ok(Arc::new(b.finish()))
+}
+
+/// A `uuid` column.
+fn build_pg_uuid_array(col_idx: usize, rows: &[Row]) -> Result<Arc<dyn Array>> {
+    let mut b = FixedSizeBinaryBuilder::with_capacity(rows.len(), 16);
+    for row in rows {
+        match row.try_get::<_, Option<PgUuidBytes<'_>>>(col_idx).pg()? {
+            None => b.append_null(),
+            Some(PgUuidBytes(bytes)) => b
+                .append_value(*bytes)
+                .or_code(&codes::INTERNAL_TYPE_BUILDER)?,
+        }
+    }
+    Ok(Arc::new(b.finish()))
 }
 
 /// Build a `Utf8` array from whichever PostgreSQL wire type the schema resolved to text.
@@ -1031,10 +1029,12 @@ fn build_pg_text_array(
         }
         Type::UUID => {
             for row in rows {
-                match row.try_get::<_, Option<PgUuidBytes>>(col_idx).pg()? {
+                match row.try_get::<_, Option<PgUuidBytes<'_>>>(col_idx).pg()? {
                     None => b.append_null(),
                     Some(PgUuidBytes(bytes)) => {
-                        b.append_value(uuid::Uuid::from_bytes(bytes).to_string())
+                        let mut text = uuid::Uuid::encode_buffer();
+                        let id = uuid::Uuid::from_bytes(*bytes).hyphenated();
+                        b.append_value(id.encode_lower(&mut text));
                     }
                 }
             }
@@ -1051,8 +1051,8 @@ fn build_pg_text_array(
         }
         _ if matches!(pg_type.kind(), Kind::Enum(_)) => {
             for row in rows {
-                match pg_cell::<AnyAsString>(row, col_idx, "string")? {
-                    Some(s) => b.append_value(&s.0),
+                match pg_cell::<AnyAsStr<'_>>(row, col_idx, "string")? {
+                    Some(s) => b.append_value(s.0),
                     None => b.append_null(),
                 }
             }
@@ -1190,6 +1190,46 @@ fn build_pg_utf8_list(pg_type: &Type, col_idx: usize, rows: &[Row]) -> Result<Ar
     Ok(Arc::new(lb.finish()))
 }
 
+/// One list per row of a PostgreSQL array column, each element handed to `push`.
+fn list_rows<T, B>(
+    rows: &[Row],
+    col_idx: usize,
+    mut lists: ListBuilder<B>,
+    mut push: impl FnMut(&mut B, Option<T>) -> Result<()>,
+) -> Result<Arc<dyn Array>>
+where
+    T: for<'r> PgFromSql<'r>,
+    B: arrow::array::ArrayBuilder,
+{
+    for row in rows {
+        let cell = row
+            .try_get::<_, Option<Vec<Option<T>>>>(col_idx)
+            .map_err(|e| pg_array_decode_error(rows, col_idx, &e))?;
+        let present = cell.is_some();
+        for elem in cell.into_iter().flatten() {
+            push(lists.values(), elem)?;
+        }
+        lists.append(present);
+    }
+    Ok(Arc::new(lists.finish()))
+}
+
+/// The refusal of an array column whose elements have no list builder.
+fn undecodable_elements(rows: &[Row], col_idx: usize, other: &DataType) -> anyhow::Error {
+    let col = rows
+        .first()
+        .and_then(|r| r.columns().get(col_idx))
+        .map_or("?", |c| c.name());
+    crate::error::coded(
+        crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
+        format!(
+            "column '{col}': PG array column has element type {other:?} which the list \
+     builder cannot decode — it would export as 100% NULL. Cast the column to \
+     text[] in the source query, or exclude it."
+        ),
+    )
+}
+
 /// Build an Arrow `ListArray` from a PostgreSQL array column.
 fn build_pg_list_array(
     pg_type: &Type,
@@ -1207,50 +1247,34 @@ fn build_pg_list_array(
     };
 
     macro_rules! list_of {
-        ($T:ty, $Builder:ty) => {{
-            let mut lb = ListBuilder::new(<$Builder>::new());
-            for row in rows {
-                match row.try_get::<_, Option<Vec<Option<$T>>>>(col_idx) {
-                    Ok(Some(v)) => {
-                        for x in &v {
-                            match x {
-                                Some(val) => lb.values().append_value(*val),
-                                None => lb.values().append_null(),
-                            }
-                        }
-                        lb.append(true);
-                    }
-                    Ok(None) => lb.append(false),
-                    Err(e) => return Err(pg_array_decode_error(rows, col_idx, &e)),
-                }
-            }
-            Ok(Arc::new(lb.finish()))
-        }};
+        ($T:ty, $Builder:ty) => {
+            list_rows::<$T, _>(
+                rows,
+                col_idx,
+                ListBuilder::new(<$Builder>::new()),
+                |b, v| {
+                    b.append_option(v);
+                    Ok(())
+                },
+            )
+        };
     }
 
     macro_rules! list_mapped {
-        ($T:ty, $builder:expr, $b:ident, $x:ident => $push:expr) => {{
-            let mut lb = ListBuilder::new($builder).with_field(field_ref.clone());
-            for row in rows {
-                match row.try_get::<_, Option<Vec<Option<$T>>>>(col_idx) {
-                    Ok(Some(v)) => {
-                        for elem in v {
-                            match elem {
-                                Some($x) => {
-                                    let $b = lb.values();
-                                    $push;
-                                }
-                                None => lb.values().append_null(),
-                            }
-                        }
-                        lb.append(true);
+        ($T:ty, $builder:expr, $b:ident, $x:ident => $push:expr) => {
+            list_rows::<$T, _>(
+                rows,
+                col_idx,
+                ListBuilder::new($builder).with_field(field_ref.clone()),
+                |$b, elem| {
+                    match elem {
+                        Some($x) => $push,
+                        None => $b.append_null(),
                     }
-                    Ok(None) => lb.append(false),
-                    Err(e) => return Err(pg_array_decode_error(rows, col_idx, &e)),
-                }
-            }
-            Ok(Arc::new(lb.finish()))
-        }};
+                    Ok(())
+                },
+            )
+        };
     }
 
     #[expect(clippy::wildcard_enum_match_arm)]
@@ -1265,17 +1289,12 @@ fn build_pg_list_array(
         DataType::Float32 => list_of!(f32, Float32Builder),
         DataType::Float64 => list_of!(f64, Float64Builder),
         DataType::Utf8 => build_pg_utf8_list(pg_type, col_idx, rows),
-        #[expect(clippy::as_conversions)]
-        #[expect(clippy::expect_used)]
         DataType::Date32 if seeded!("pg-temporal-uuid-bytea-array-refused", false, true) => {
             list_mapped!(
                 chrono::NaiveDate,
                 Date32Builder::new(),
                 b,
-                d => {
-                    let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
-                    b.append_value((d - epoch).num_days() as i32)
-                }
+                d => b.append_value(d.to_epoch_days())
             )
         }
         DataType::Time64(_) if seeded!("pg-temporal-uuid-bytea-array-refused", false, true) => {
@@ -1301,32 +1320,20 @@ fn build_pg_list_array(
                 ts => b.append_value(ts.and_utc().timestamp_micros())
             )
         }
-        #[expect(clippy::expect_used)]
         DataType::FixedSizeBinary(16)
             if seeded!("pg-temporal-uuid-bytea-array-refused", false, true) =>
         {
             list_mapped!(
-                PgUuidBytes,
+                uuid::Uuid,
                 FixedSizeBinaryBuilder::new(16),
                 b,
-                u => b.append_value(u.0).expect("a uuid is 16 bytes")
+                u => b.append_value(u.as_bytes()).or_code(&codes::INTERNAL_TYPE_BUILDER)?
             )
         }
         DataType::Binary if seeded!("pg-temporal-uuid-bytea-array-refused", false, true) => {
             list_mapped!(Vec<u8>, BinaryBuilder::new(), b, v => b.append_value(v))
         }
-        other => {
-            let col = rows
-                .first()
-                .and_then(|r| r.columns().get(col_idx))
-                .map_or("?", |c| c.name());
-            crate::rivet_bail!(
-                crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
-                "column '{col}': PG array column has element type {other:?} which the list \
-                 builder cannot decode — it would export as 100% NULL. Cast the column to \
-                 text[] in the source query, or exclude it."
-            )
-        }
+        other => Err(undecodable_elements(rows, col_idx, other)),
     }
 }
 
@@ -1334,7 +1341,7 @@ fn build_pg_list_array(
 fn pg_numeric_optional_plain(row: &Row, col_idx: usize) -> Result<Option<String>> {
     match row.try_get::<_, Option<PgNumericWire<'_>>>(col_idx) {
         Ok(Some(wire)) => match numeric_wire_plain_at_display_scale(wire.0) {
-            Some(plain) => Ok(non_empty_text(plain.trim().to_string())),
+            Some(plain) => Ok(non_empty_text(plain)),
             None => Err(crate::error::coded(
                 crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
                 format!(
@@ -1396,6 +1403,11 @@ fn pg_numeric_optional_scaled_i128(
     precision: u8,
     scale: i8,
 ) -> Result<Option<i128>> {
+    if let Ok(Some(PgNumericWire(wire))) = row.try_get(col_idx)
+        && let Some(v) = numeric_wire_to_scaled_i128(wire, scale)
+    {
+        return Ok(Some(v));
+    }
     let Some(text) = pg_numeric_optional_plain(row, col_idx)? else {
         return Ok(None);
     };
@@ -2407,6 +2419,30 @@ mod numeric_cell_tests {
         assert_eq!(wide, [Some(125), None, Some(-300)]);
     }
 
+    /// A cell reads as its value, NULL as none, an integer at the declared width, and what the declared type cannot hold is refused naming the column.
+    #[test]
+    fn a_cell_reads_as_its_value_and_a_misfit_is_refused_naming_its_column() {
+        use crate::source::postgres::arrow_convert::{pg_cell, pg_int_cell};
+        let int4 = |n: i32| Some(n.to_be_bytes().to_vec());
+        let rows = rows_typed(23, vec![int4(7), None, int4(70_000)]);
+        assert_eq!(pg_cell::<i32>(&rows[0], 0, "int4").unwrap(), Some(7));
+        assert_eq!(pg_cell::<i32>(&rows[1], 0, "int4").unwrap(), None);
+        assert_eq!(pg_int_cell::<i16>(&rows[0], 0, "int2").unwrap(), Some(7));
+        assert_eq!(pg_int_cell::<i16>(&rows[1], 0, "int2").unwrap(), None);
+        let (mismatch, misfit) = (
+            "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH",
+            "RIVET_SOURCE_VALUE_UNREPRESENTABLE",
+        );
+        for (refused, code, exit) in [
+            (pg_cell::<bool>(&rows[0], 0, "bool").map(drop), mismatch, 1),
+            (pg_int_cell::<i16>(&rows[2], 0, "int2").map(drop), misfit, 5),
+        ] {
+            let err = refused.unwrap_err();
+            crate::error::assert_coded(&err, code, exit);
+            assert!(err.to_string().contains("column `c`"), "{err}");
+        }
+    }
+
     /// A JSON, `numeric` or UUID cell read as text is the server's own spelling, and NULL stays NULL.
     #[test]
     fn a_cell_read_as_text_keeps_its_spelling_and_null_as_null() {
@@ -2446,5 +2482,55 @@ mod numeric_cell_tests {
                 assert!(err.to_string().contains(said), "{err}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod borrowed_cell_tests {
+    use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server};
+    use crate::source::postgres::arrow_convert::{AnyAsStr, PgCellSource};
+    use crate::source::value_checksum::CellSource as _;
+    use postgres::types::{FromSql as _, Kind, Type};
+
+    /// The checksum side reads a uuid sent as 16 bytes, as text or as NULL.
+    #[test]
+    fn the_checksum_side_reads_the_bytes_of_a_uuid() {
+        let id = uuid::Uuid::from_u128(0x0011_2233_4455_6677_8899_aabb_ccdd_eeff);
+        let (url, queries) = answering_server(Answer::Scripted(vec![Script {
+            statement: "SELECT u FROM t",
+            params: vec![],
+            columns: vec![Type::UUID.oid()],
+            rows: vec![
+                vec![Some(id.as_bytes().to_vec())],
+                vec![Some(id.to_string().into_bytes())],
+                vec![None],
+            ],
+        }]));
+        let mut client = crate::source::postgres::connect_client(&url, None).unwrap();
+        let rows = client.query("SELECT u FROM t", &[]).unwrap();
+        drop(client);
+        drop(queries);
+        let columns = [("u".to_string(), Type::UUID)];
+        let side = PgCellSource {
+            columns: &columns,
+            rows: &rows,
+        };
+        for row in 0..2 {
+            assert_eq!(
+                side.fixed_binary(0, row).as_deref(),
+                Some(&id.as_bytes()[..])
+            );
+        }
+        assert_eq!(side.fixed_binary(0, 2), None);
+    }
+
+    /// An enum of the user's own is read as the text its bytes hold, and bytes that are no text are refused.
+    #[test]
+    fn an_enum_cell_is_read_as_its_text() {
+        let labels = Kind::Enum(vec!["calm".to_string()]);
+        let mood = Type::new("mood".to_string(), 70_000, labels, "public".to_string());
+        assert!(AnyAsStr::accepts(&mood));
+        assert_eq!(AnyAsStr::from_sql(&mood, b"calm").unwrap().0, "calm");
+        assert!(AnyAsStr::from_sql(&mood, &[0xff]).is_err());
     }
 }

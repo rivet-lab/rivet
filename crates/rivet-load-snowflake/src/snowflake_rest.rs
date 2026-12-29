@@ -25,7 +25,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_TRANSIENT_RETRIES: u32 = 5;
 
 /// How long the poll loop waits for ONE statement before giving up on it.
-const STATEMENT_POLL_DEADLINE: Duration = Duration::from_secs(4 * 60 * 60);
+const STATEMENT_POLL_DEADLINE: Duration = Duration::from_hours(4);
 
 /// How long a token lives.
 const JWT_LIFETIME_SECS: u64 = 55 * 60;
@@ -425,7 +425,6 @@ pub(crate) fn statement_body(sql: &str, context: &Context) -> Value {
 }
 
 /// A random version-4 UUID, the `requestId` that makes a resent statement the same statement.
-#[expect(clippy::as_conversions)]
 pub(crate) fn new_request_id() -> String {
     use rand::RngExt;
     let mut n: u128 = rand::rng().random();
@@ -433,10 +432,10 @@ pub(crate) fn new_request_id() -> String {
     n = (n & !(0x3 << 62)) | (2 << 62);
     format!(
         "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
-        (n >> 96) as u32,
-        (n >> 80) as u16,
-        (n >> 64) as u16,
-        (n >> 48) as u16,
+        n >> 96,
+        (n >> 80) & 0xffff,
+        (n >> 64) & 0xffff,
+        (n >> 48) & 0xffff,
         n & 0xffff_ffff_ffff
     )
 }
@@ -851,7 +850,7 @@ mod tests {
         );
         assert_eq!(
             crate::snowflake_rest::STATEMENT_POLL_DEADLINE,
-            std::time::Duration::from_secs(4 * 3600)
+            std::time::Duration::from_hours(4)
         );
     }
 

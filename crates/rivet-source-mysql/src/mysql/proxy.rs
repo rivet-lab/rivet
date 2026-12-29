@@ -18,7 +18,6 @@ pub enum MysqlProxyKind {
 
 impl MysqlProxyKind {
     /// True for any non-direct connection (`is_proxy() == false` only for [`MysqlProxyKind::Direct`]).
-    #[allow(dead_code)]
     pub fn is_proxy(self) -> bool {
         !matches!(self, MysqlProxyKind::Direct)
     }
@@ -88,9 +87,8 @@ fn classify_mysql_proxy(
 
 /// I/O wrapper around [`classify_mysql_proxy`].
 pub(super) fn detect_mysql_proxy_kind(pool: &Pool) -> MysqlProxyKind {
-    let mut conn = match pool.get_conn() {
-        Ok(c) => c,
-        Err(_) => return MysqlProxyKind::Direct,
+    let Ok(mut conn) = pool.get_conn() else {
+        return MysqlProxyKind::Direct;
     };
     detect_proxy_on_conn(&mut conn)
 }

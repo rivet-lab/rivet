@@ -63,7 +63,7 @@ fn rivet(cfg: &Path, args: &[&str], open_files: Option<u64>) -> Output {
     let mut cmd = Command::new(RIVET_BIN);
     cmd.args(args).arg("-c").arg(cfg);
     if let Some(most) = open_files {
-        cmd = child_process::with_open_file_cap(&cmd, most);
+        cmd = child_process::with_cap(&cmd, "-n", most);
     }
     cmd.output().expect("spawn rivet")
 }
@@ -122,7 +122,11 @@ fn state_reset_family_a_live_run_of_a_child_refuses_the_reset_and_touches_nothin
     let cfg = config(dir.path());
     let db = seeded(&cfg, &source_of(&cfg), 12);
     let (state, key) = child_lease(&cfg);
-    let _held = state.try_load_lease(&key).unwrap().expect("a live run");
+    let _held = state
+        .leases()
+        .try_load_lease(&key)
+        .unwrap()
+        .expect("a live run");
     let out = rivet(
         &cfg,
         &["--lock-wait", "0", "state", "reset", "--export", "ev"],
@@ -142,7 +146,11 @@ fn state_reset_family_a_wait_that_runs_out_on_a_child_is_refused_by_code_and_tou
     let cfg = config(dir.path());
     let db = seeded(&cfg, &source_of(&cfg), 12);
     let (state, key) = child_lease(&cfg);
-    let _held = state.try_load_lease(&key).unwrap().expect("a live run");
+    let _held = state
+        .leases()
+        .try_load_lease(&key)
+        .unwrap()
+        .expect("a live run");
     let out = rivet(
         &cfg,
         &["--lock-wait", "2", "state", "reset", "--export", "ev"],
@@ -169,7 +177,11 @@ fn state_reset_family_a_wait_on_a_child_ends_with_the_run_and_the_reset_clears_t
     let at = cfg.clone();
     let ends = std::thread::spawn(move || {
         let (state, key) = child_lease(&at);
-        let run = state.try_load_lease(&key).unwrap().expect("a live run");
+        let run = state
+            .leases()
+            .try_load_lease(&key)
+            .unwrap()
+            .expect("a live run");
         taken.send(()).unwrap();
         std::thread::sleep(std::time::Duration::from_secs(2));
         drop(run);
@@ -346,4 +358,32 @@ fn state_reset_family_a_partition_stored_under_another_granularity_is_shown_and_
     assert!(text.contains("and its 4 partition(s)"), "{text}");
     assert_eq!(held(&db, "export_state"), 0, "{text}");
     assert_eq!(held(&db, "export_progression"), 0, "{text}");
+}
+
+/// `rivet state vacuum` prints the size the state file had and the size it has.
+#[test]
+fn state_vacuum_prints_both_sizes() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config(dir.path());
+    let db = seeded(&cfg, "p", 0);
+    db.execute_batch(
+        "CREATE TABLE junk (b BLOB);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+         INSERT INTO junk SELECT randomblob(1000) FROM n;
+         DELETE FROM junk;",
+    )
+    .unwrap();
+    let megabytes = || {
+        let size =
+            "SELECT page_count * page_size / 1e6 FROM pragma_page_count(), pragma_page_size()";
+        db.query_row(size, [], |r| r.get::<_, f64>(0)).unwrap()
+    };
+    let before = megabytes();
+    let out = rivet(&cfg, &["state", "vacuum"], None);
+    let after = megabytes();
+    assert!(before > 2.0 && after < 1.0, "{before} -> {after}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        format!("state DB vacuumed: {before:.1} MB -> {after:.1} MB")
+    );
 }

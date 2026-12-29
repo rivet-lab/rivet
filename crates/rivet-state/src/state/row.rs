@@ -3,10 +3,11 @@
 use crate::config::dial::postgres::Pg as _;
 use crate::error::Result;
 use crate::error::codes;
+use crate::scalar::to_usize;
 use crate::state::write_turn;
 use anyhow::OrCode as _;
 
-use crate::state::{StateConn, StateStore, pg_sql};
+use crate::state::{Db, StateConn, pg_sql};
 
 /// A bound parameter, dispatched to whichever backend runs the statement.
 #[derive(Debug)]
@@ -220,7 +221,7 @@ fn pg_int(row: &postgres::Row, i: usize) -> Result<Option<i64>> {
     })
 }
 
-impl StateStore {
+impl Db {
     /// Run a SELECT on the active backend and map every row through `map`.
     pub(super) fn query<T>(
         &self,
@@ -272,9 +273,10 @@ impl StateStore {
             }
             StateConn::Postgres(client) => {
                 let mut c = client.borrow_mut();
-                #[expect(clippy::as_conversions)]
-                Ok(c.execute(&pg_sql(sql), &pg_params(params))
-                    .pg_as(&codes::STATE_BACKEND_FAILED)? as usize)
+                let rows = c
+                    .execute(&pg_sql(sql), &pg_params(params))
+                    .pg_as(&codes::STATE_BACKEND_FAILED)?;
+                Ok(to_usize(rows))
             }
         }
     }
@@ -337,7 +339,7 @@ impl StateStore {
 }
 
 /// An open unit of work; dropping it before `COMMIT` succeeded rolls the transaction back.
-struct OpenTx<'a>(&'a StateStore);
+struct OpenTx<'a>(&'a Db);
 
 impl Drop for OpenTx<'_> {
     /// Roll back when the unit of work did not commit.
@@ -351,6 +353,7 @@ impl Drop for OpenTx<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::StateStore;
 
     /// A unit of work that reads before it writes holds the write lock from its start.
     #[test]
@@ -362,10 +365,10 @@ mod tests {
         let other = rusqlite::Connection::open(dir.path().join(".rivet_state.db")).unwrap();
         let row = "INSERT INTO export_state (export_name, last_cursor_value, last_run_at) \
                    VALUES (?1, '1', 'now')";
-        let done = s.transaction(|| {
-            s.query_opt("SELECT COUNT(*) FROM export_state", &[], |r| r.i64(0))?;
+        let done = s.db.transaction(|| {
+            s.db.query_opt("SELECT COUNT(*) FROM export_state", &[], |r| r.i64(0))?;
             let other_is_held = other.execute(row, ["theirs"]).is_err();
-            s.execute(row, &["ours".into()])?;
+            s.db.execute(row, &["ours".into()])?;
             Ok(other_is_held)
         });
         assert!(
@@ -377,8 +380,8 @@ mod tests {
     #[test]
     fn query_execute_round_trip_over_the_seam() {
         let s = StateStore::open_in_memory().unwrap();
-        let n = s
-            .execute(
+        let n =
+            s.db.execute(
                 "INSERT INTO export_state (export_name, last_cursor_value, last_run_at) \
                  VALUES (?1, ?2, ?3)",
                 &[
@@ -390,8 +393,8 @@ mod tests {
             .unwrap();
         assert_eq!(n, 1);
 
-        let got: Option<(String, Option<String>)> = s
-            .query_opt(
+        let got: Option<(String, Option<String>)> =
+            s.db.query_opt(
                 "SELECT export_name, last_cursor_value FROM export_state WHERE export_name = ?1",
                 &["orders".into()],
                 |r| (r.text(0), r.opt_text(1)),
@@ -399,8 +402,8 @@ mod tests {
             .unwrap();
         assert_eq!(got, Some(("orders".to_string(), Some("100".to_string()))));
 
-        let none: Option<i64> = s
-            .query_opt(
+        let none: Option<i64> =
+            s.db.query_opt(
                 "SELECT 1 FROM export_state WHERE export_name = ?1",
                 &["nope".into()],
                 |r| r.i64(0),
@@ -448,7 +451,9 @@ mod tests {
     #[test]
     fn a_state_column_of_another_type_is_refused_by_name() {
         let s = StateStore::open_in_memory().unwrap();
-        let read = |sql: &str| s.query(sql, &[], |r| (r.text(0), r.i64(1), r.opt_bool(2)));
+        let read = |sql: &str| {
+            s.db.query(sql, &[], |r| (r.text(0), r.i64(1), r.opt_bool(2)))
+        };
         assert_eq!(
             read("SELECT 'a', 1, NULL").unwrap(),
             [("a".to_string(), 1, None)]
@@ -478,6 +483,7 @@ mod tests {
     /// Rows in `export_state`, as `store` sees them.
     fn count(store: &StateStore) -> i64 {
         store
+            .db
             .query_opt("SELECT COUNT(*) FROM export_state", &[], |r| r.i64(0))
             .unwrap()
             .unwrap()
@@ -488,9 +494,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         let a = StateStore::open_at_path(&path).unwrap();
-        a.transaction(|| {
-            a.execute(INSERT, &["x".into()])?;
-            a.execute(INSERT, &["y".into()])?;
+        a.db.transaction(|| {
+            a.db.execute(INSERT, &["x".into()])?;
+            a.db.execute(INSERT, &["y".into()])?;
             Ok(())
         })
         .unwrap();
@@ -500,13 +506,13 @@ mod tests {
     #[test]
     fn a_failed_unit_of_work_rolls_back_its_earlier_statements() {
         let s = StateStore::open_in_memory().unwrap();
-        let r = s.transaction(|| -> Result<()> {
-            s.execute(INSERT, &["a".into()])?;
+        let r = s.db.transaction(|| -> Result<()> {
+            s.db.execute(INSERT, &["a".into()])?;
             Err(test_anyhow!("the second statement failed"))
         });
         assert!(r.is_err());
         assert_eq!(count(&s), 0, "the first statement must not survive");
-        s.transaction(|| s.execute(INSERT, &["b".into()]).map(drop))
+        s.db.transaction(|| s.db.execute(INSERT, &["b".into()]).map(drop))
             .unwrap();
         assert_eq!(count(&s), 1, "the store opens a fresh unit afterwards");
     }
@@ -514,8 +520,8 @@ mod tests {
     #[test]
     fn a_nested_unit_of_work_joins_the_outer_one() {
         let s = StateStore::open_in_memory().unwrap();
-        let r = s.transaction(|| -> Result<()> {
-            s.transaction(|| s.execute(INSERT, &["inner".into()]).map(drop))?;
+        let r = s.db.transaction(|| -> Result<()> {
+            s.db.transaction(|| s.db.execute(INSERT, &["inner".into()]).map(drop))?;
             Err(test_anyhow!(
                 "the outer unit fails after the inner one returned"
             ))
@@ -532,8 +538,8 @@ mod tests {
     fn a_panicking_unit_of_work_rolls_back_and_the_store_stays_usable() {
         let s = StateStore::open_in_memory().unwrap();
         let unit = || {
-            let _ = s.transaction(|| -> Result<()> {
-                s.execute(INSERT, &["p".into()])?;
+            let _ = s.db.transaction(|| -> Result<()> {
+                s.db.execute(INSERT, &["p".into()])?;
                 panic!("worker panicked mid-unit")
             });
         };
@@ -544,7 +550,7 @@ mod tests {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(unit));
         assert!(r.is_err());
         assert_eq!(count(&s), 0);
-        s.transaction(|| s.execute(INSERT, &["after".into()]).map(drop))
+        s.db.transaction(|| s.db.execute(INSERT, &["after".into()]).map(drop))
             .unwrap();
         assert_eq!(count(&s), 1);
     }

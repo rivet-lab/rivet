@@ -1,6 +1,7 @@
 //! Spilling a buffered transaction to disk — the frame, shared by both encodings.
 
 use crate::error::codes;
+use crate::scalar::{to_u64, to_usize};
 use anyhow::OrCode as _;
 use std::io::{BufReader, BufWriter, Read, Seek, Write};
 use std::path::PathBuf;
@@ -24,10 +25,9 @@ pub(crate) struct SpillFile {
 fn process_token() -> &'static str {
     static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     TOKEN.get_or_init(|| {
-        #[expect(clippy::as_conversions)]
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos() as u64 ^ (d.as_secs() << 20))
+            .map(|d| u64::from(d.subsec_nanos()) ^ (d.as_secs() << 20))
             .unwrap_or(0);
         format!("{}-{nanos:x}", std::process::id())
     })
@@ -109,12 +109,12 @@ fn spill_is_held(path: &std::path::Path, is_alive: &impl Fn(u32) -> bool, pid: u
 fn pid_is_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
         #[expect(unsafe_code, reason = "kill with signal 0 is the pid liveness probe")]
         // SAFETY: signal 0 only probes the pid and takes no pointer.
-        let rc = unsafe {
-            #[expect(clippy::as_conversions)]
-            libc::kill(pid as libc::pid_t, 0)
-        };
+        let rc = unsafe { libc::kill(pid, 0) };
         rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
     #[cfg(not(unix))]
@@ -325,11 +325,9 @@ impl SpillReader {
                     ),
                 ))
             })?;
-        #[expect(clippy::as_conversions)]
-        let len = u32::from_be_bytes(len) as usize;
+        let len = to_usize(u32::from_be_bytes(len));
         let mut buf = Vec::with_capacity(len.min(1 << 20));
-        #[expect(clippy::as_conversions)]
-        let got = std::io::Read::take(&mut self.reader, len as u64)
+        let got = std::io::Read::take(&mut self.reader, to_u64(len))
             .read_to_end(&mut buf)
             .map_err(|e| {
                 anyhow::Error::new(crate::error::CodedError::new(
@@ -1103,8 +1101,7 @@ mod tag {
 }
 
 fn put_len(out: &mut Vec<u8>, n: usize) {
-    #[expect(clippy::as_conversions)]
-    out.extend_from_slice(&(n as u64).to_be_bytes());
+    out.extend_from_slice(&to_u64(n).to_be_bytes());
 }
 
 fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {
@@ -1142,19 +1139,23 @@ impl<'a> Cur<'a> {
         Ok(out)
     }
 
-    fn u8(&mut self) -> Result<u8> {
-        let [byte] = self.take(1)? else {
-            crate::rivet_bail!(
+    /// The next `N` bytes.
+    fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
+        self.take(N)?.try_into().map_err(|_other_length| {
+            anyhow::Error::new(crate::error::CodedError::new(
                 crate::error::codes::INTERNAL_SPILL,
-                "cdc spill: a read of one byte returned another length"
-            );
-        };
-        Ok(*byte)
+                format!("cdc spill: a read of {N} bytes returned another length"),
+            ))
+        })
+    }
+
+    fn u8(&mut self) -> Result<u8> {
+        let [byte] = self.array()?;
+        Ok(byte)
     }
 
     fn len(&mut self) -> Result<usize> {
-        #[expect(clippy::expect_used)]
-        let raw = u64::from_be_bytes(self.take(8)?.try_into().expect("8 bytes"));
+        let raw = u64::from_be_bytes(self.array()?);
         usize::try_from(raw).map_err(|_too_large| {
             anyhow::Error::new(crate::error::CodedError::new(
                 crate::error::codes::INTERNAL_SPILL,
@@ -1243,17 +1244,12 @@ fn get_value_at(c: &mut Cur<'_>, depth: u32) -> Result<RivetValue> {
     Ok(match t {
         tag::NULL => RivetValue::Null,
         tag::BOOL => RivetValue::Bool(c.u8()? != 0),
-        #[expect(clippy::expect_used)]
-        tag::INT => RivetValue::Int(i64::from_be_bytes(c.take(8)?.try_into().expect("8"))),
-        #[expect(clippy::expect_used)]
-        tag::UINT => RivetValue::UInt(u64::from_be_bytes(c.take(8)?.try_into().expect("8"))),
-        #[expect(clippy::expect_used)]
-        tag::FLOAT => RivetValue::Float(f64::from_be_bytes(c.take(8)?.try_into().expect("8"))),
+        tag::INT => RivetValue::Int(i64::from_be_bytes(c.array()?)),
+        tag::UINT => RivetValue::UInt(u64::from_be_bytes(c.array()?)),
+        tag::FLOAT => RivetValue::Float(f64::from_be_bytes(c.array()?)),
         tag::DATETIME => {
-            #[expect(clippy::expect_used)]
-            let secs = i64::from_be_bytes(c.take(8)?.try_into().expect("8"));
-            #[expect(clippy::expect_used)]
-            let nanos = u32::from_be_bytes(c.take(4)?.try_into().expect("4"));
+            let secs = i64::from_be_bytes(c.array()?);
+            let nanos = u32::from_be_bytes(c.array()?);
             RivetValue::DateTime(
                 chrono::DateTime::from_timestamp(secs, nanos)
                     .ok_or_else(|| {
@@ -1265,16 +1261,8 @@ fn get_value_at(c: &mut Cur<'_>, depth: u32) -> Result<RivetValue> {
                     .naive_utc(),
             )
         }
-        tag::TIME_MICROS =>
-        {
-            #[expect(clippy::expect_used)]
-            RivetValue::TimeMicros(i64::from_be_bytes(c.take(8)?.try_into().expect("8")))
-        }
-        tag::TIME_NANOS =>
-        {
-            #[expect(clippy::expect_used)]
-            RivetValue::TimeNanos(i64::from_be_bytes(c.take(8)?.try_into().expect("8")))
-        }
+        tag::TIME_MICROS => RivetValue::TimeMicros(i64::from_be_bytes(c.array()?)),
+        tag::TIME_NANOS => RivetValue::TimeNanos(i64::from_be_bytes(c.array()?)),
         tag::BYTES => RivetValue::Bytes(c.bytes()?),
         tag::ARRAY => {
             let n = c.len()?;
@@ -1433,8 +1421,7 @@ pub fn decode_event(rec: &[u8]) -> Result<ChangeEvent> {
         ))
     })?);
     let committed = c.u8()? != 0;
-    #[expect(clippy::expect_used)]
-    let seq = u64::from_be_bytes(c.take(8)?.try_into().expect("8"));
+    let seq = u64::from_be_bytes(c.array()?);
     let poison = if c.u8()? == 0 {
         None
     } else {

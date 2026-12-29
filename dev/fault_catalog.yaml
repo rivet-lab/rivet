@@ -59,7 +59,7 @@
 
 - id: pg-cdc-until-current-unbounded
   class: "PG bounded drain ignores its open-time bound -> until_current chases the log under sustained writes"
-  file: crates/rivet-source-pg/src/source/postgres/cdc.rs
+  file: crates/rivet-source-pg/src/source/postgres/cdc/window.rs
   old: |2-
         if bound.is_some_and(|b| commit_lsn > b) {
   new: |2-
@@ -295,9 +295,9 @@
   class: "PG CDC TRUNCATE of a captured table passes silently -> destination keeps rows the source no longer has"
   file: crates/rivet-source-pg/src/source/postgres/cdc.rs
   old: |2-
-                    .find(|(sc, tb)| truncate_is_ours(sc, tb, &self.configured_tables))
+                    .find(|(sc, tb)| self.scope.routes(sc, tb))
   new: |2-
-                    .find(|(sc, tb)| false && truncate_is_ours(sc, tb, &self.configured_tables))
+                    .find(|(sc, tb)| false && self.scope.routes(sc, tb))
   detectors:
     - test: roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging
       suite: live_suite

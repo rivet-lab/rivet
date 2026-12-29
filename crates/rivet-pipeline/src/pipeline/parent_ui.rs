@@ -1,5 +1,6 @@
 //! **Layer: Observability** — parent-side renderer of `rivet run --parallel-export-processes`: one live stderr line per export.
 
+use crate::scalar::{to_f64, to_i64, whole_i64};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -42,8 +43,7 @@ pub(crate) fn run_ui(rx: Receiver<UiMessage>, name_floor: usize, n_cards: usize)
     let width = pick_width();
     let term = console::Term::stderr();
     let (rows, _) = term.size();
-    #[expect(clippy::as_conversions)]
-    if should_render_interactive(term.features().is_attended(), rows as usize, n_cards) {
+    if should_render_interactive(term.features().is_attended(), usize::from(rows), n_cards) {
         run_ui_interactive(rx, width, name_floor);
     } else {
         run_ui_linear(rx, width, name_floor);
@@ -387,19 +387,16 @@ impl CardState {
 
     /// Body used while the export is still running.
     fn running_body(&self) -> String {
-        #[expect(clippy::as_conversions)]
-        let elapsed_ms = self.started_at.elapsed().as_millis() as i64;
+        let elapsed_ms = to_i64(self.started_at.elapsed().as_millis());
         let chunks_label = if self.total_chunks > 0 {
             format!("{}/{} chunks", self.chunks_done, self.total_chunks)
         } else {
             "preparing…".to_string()
         };
         let eta_label = if self.chunks_done > 0 && self.total_chunks > self.chunks_done {
-            #[expect(clippy::as_conversions)]
             let total_ms_est =
-                elapsed_ms as f64 * (self.total_chunks as f64 / self.chunks_done as f64);
-            #[expect(clippy::as_conversions)]
-            let remaining = (total_ms_est - elapsed_ms as f64).max(0.0) as i64;
+                to_f64(elapsed_ms) * (to_f64(self.total_chunks) / to_f64(self.chunks_done));
+            let remaining = whole_i64((total_ms_est - to_f64(elapsed_ms)).max(0.0));
             fmt_duration_ms(remaining)
         } else if self.total_chunks > 0 && self.chunks_done >= self.total_chunks {
             "0s".to_string()
@@ -407,8 +404,7 @@ impl CardState {
             "—".to_string()
         };
         let rate_label = if elapsed_ms >= 500 && self.rows > 0 {
-            #[expect(clippy::as_conversions)]
-            let rps = self.rows as f64 * 1000.0 / elapsed_ms as f64;
+            let rps = to_f64(self.rows) * 1000.0 / to_f64(elapsed_ms);
             format!("  {}", fmt_rate(rps))
         } else {
             String::new()
@@ -441,8 +437,7 @@ fn render_final_line(
     } else {
         String::new()
     };
-    #[expect(clippy::as_conversions)]
-    let files = files_produced as i64;
+    let files = to_i64(files_produced);
     format!(
         "{:>11} rows  {:>3} files  {:>9}  {:>8}{}",
         fmt_thousands(total_rows),
@@ -466,16 +461,14 @@ fn log_frame(last_drawn_lines: usize, line: &str) -> String {
 
 fn pick_width() -> usize {
     let (_, cols) = console::Term::stderr().size();
-    #[expect(clippy::as_conversions)]
-    (cols as usize).clamp(60, 100)
+    usize::from(cols).clamp(60, 100)
 }
 
 fn fmt_rows(rows: i64) -> String {
-    #[expect(clippy::as_conversions)]
     if rows >= 1_000_000 {
-        format!("{:.1}M rows", rows as f64 / 1_000_000.0)
+        format!("{:.1}M rows", to_f64(rows) / 1_000_000.0)
     } else if rows >= 1_000 {
-        format!("{:.0}K rows", rows as f64 / 1_000.0)
+        format!("{:.0}K rows", to_f64(rows) / 1_000.0)
     } else {
         format!("{rows} rows")
     }
@@ -509,18 +502,15 @@ fn fmt_duration_ms(ms: i64) -> String {
     if ms < 0 {
         return "0s".into();
     }
-    #[expect(clippy::as_conversions)]
-    let total_secs_f = ms as f64 / 1000.0;
+    let total_secs_f = to_f64(ms) / 1000.0;
     if ms < 60_000 {
         return format!("{:.1}s", total_secs_f);
     }
-    #[expect(clippy::as_conversions)]
-    let mut secs = total_secs_f as i64;
+    let mut secs = whole_i64(total_secs_f);
     let hours = secs / 3600;
     secs %= 3600;
     let mins = secs / 60;
-    #[expect(clippy::as_conversions)]
-    let rem_secs = total_secs_f - (hours as f64 * 3600.0) - (mins as f64 * 60.0);
+    let rem_secs = total_secs_f - (to_f64(hours) * 3600.0) - (to_f64(mins) * 60.0);
     if hours > 0 {
         format!("{}h {:02}m {:04.1}s", hours, mins, rem_secs)
     } else {

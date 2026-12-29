@@ -1102,10 +1102,12 @@ fn wait_while_a_lease_is_held(
     let started = std::time::Instant::now();
     let mut noted: Option<std::time::Instant> = None;
     while let Some((lease, holder)) = held()? {
-        let waited = started.elapsed();
-        if waited >= wait {
+        let Some(left) = wait
+            .checked_sub(started.elapsed())
+            .filter(|left| !left.is_zero())
+        else {
             break;
-        }
+        };
         if note_due(noted, WAIT_NOTE_EVERY) {
             log::warn!(target: "rivet::state::migrations",
                 "state: its lease `{lease}` is held by {holder}: waiting up to {} s for it before \
@@ -1114,7 +1116,7 @@ fn wait_while_a_lease_is_held(
             );
             noted = Some(std::time::Instant::now());
         }
-        std::thread::sleep(WAIT_POLL.min(wait - waited));
+        std::thread::sleep(WAIT_POLL.min(left));
     }
     Ok(())
 }
@@ -1617,8 +1619,7 @@ fn migrate_locked(conn: &Connection, copied: &mut Option<(i64, std::path::PathBu
 }
 
 /// The advisory-lock key for state migrations.
-#[expect(clippy::as_conversions)]
-const PG_MIGRATION_LOCK: i64 = 0x7269_7665_745f_6d69_u64 as i64;
+const PG_MIGRATION_LOCK: i64 = 0x7269_7665_745f_6d69;
 
 pub(super) fn migrate_pg(client: &mut postgres::Client) -> Result<()> {
     let unlocked = client
@@ -1743,7 +1744,6 @@ mod golden;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::load_lease;
     use crate::state::{StateConn, StateStore, connect_pg, open_connection};
 
     /// The live Postgres state URL from `RIVET_TEST_STATE_URL`, or why a live cell skips.
@@ -1830,7 +1830,7 @@ mod tests {
     #[test]
     fn fresh_db_reaches_latest_version() {
         let s = StateStore::open_in_memory().unwrap();
-        let ver = match &s.conn {
+        let ver = match &s.db.conn {
             StateConn::Sqlite(c) => get_current_version(c),
             StateConn::Postgres(_) => unreachable!(),
         };
@@ -1841,7 +1841,7 @@ mod tests {
     #[test]
     fn a_state_db_from_a_newer_rivet_is_refused_by_name() {
         let s = StateStore::open_in_memory().unwrap();
-        match &s.conn {
+        match &s.db.conn {
             StateConn::Sqlite(c) => {
                 migrate(c).unwrap();
                 c.execute(
@@ -1967,6 +1967,7 @@ mod tests {
         }
         let store = StateStore::open_at_path(&file).unwrap();
         let claim = store
+            .progress()
             .claim(crate::state::ProgressKey::chunked("orders", "pg/a"))
             .unwrap();
         for cycle in 1..=2 {
@@ -1980,6 +1981,7 @@ mod tests {
         }
         assert_eq!(
             store
+                .db
                 .query(
                     "SELECT status || ':' || COALESCE(source, 'none') FROM chunk_run",
                     &[],
@@ -2296,7 +2298,7 @@ mod tests {
         assert_eq!(
             row,
             (
-                "".into(),
+                String::new(),
                 "2026-01-01".into(),
                 "r1".into(),
                 "updated_at".into()
@@ -2353,7 +2355,7 @@ mod tests {
     #[test]
     fn migration_is_idempotent() {
         let s = StateStore::open_in_memory().unwrap();
-        match &s.conn {
+        match &s.db.conn {
             StateConn::Sqlite(c) => {
                 migrate(c).unwrap();
                 migrate(c).unwrap();
@@ -2652,7 +2654,7 @@ mod tests {
     #[test]
     fn v8_renames_file_manifest_to_file_log() {
         let s = StateStore::open_in_memory().unwrap();
-        let conn = match &s.conn {
+        let conn = match &s.db.conn {
             StateConn::Sqlite(c) => c,
             StateConn::Postgres(_) => unreachable!(),
         };
@@ -2701,7 +2703,7 @@ mod tests {
     #[test]
     fn run_aggregate_table_exists_after_migration() {
         let s = StateStore::open_in_memory().unwrap();
-        let conn = match &s.conn {
+        let conn = match &s.db.conn {
             StateConn::Sqlite(c) => c,
             StateConn::Postgres(_) => unreachable!(),
         };
@@ -2718,7 +2720,7 @@ mod tests {
     #[test]
     fn v13_creates_the_load_ledger_tables() {
         let s = StateStore::open_in_memory().unwrap();
-        let conn = match &s.conn {
+        let conn = match &s.db.conn {
             StateConn::Sqlite(c) => c,
             StateConn::Postgres(_) => unreachable!(),
         };
@@ -2737,7 +2739,7 @@ mod tests {
     #[test]
     fn v14_creates_the_cdc_snapshot_table() {
         let s = StateStore::open_in_memory().unwrap();
-        let conn = match &s.conn {
+        let conn = match &s.db.conn {
             StateConn::Sqlite(c) => c,
             StateConn::Postgres(_) => unreachable!(),
         };

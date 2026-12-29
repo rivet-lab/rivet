@@ -1,5 +1,6 @@
 //! **Layer: Trust contract** — the public JSON manifest written next to every run's output (`docs/adr/0012-cloud-manifest-contract.md`).
 
+use crate::scalar::to_usize;
 use serde::{Deserialize, Serialize};
 
 use crate::config::DestinationConfig;
@@ -28,7 +29,8 @@ pub use crate::state::file_token;
 
 /// True if `name` (a final path segment) is a [`run_unique_manifest_name`] copy, not the canonical `manifest.json`.
 pub fn is_run_unique_manifest_name(name: &str) -> bool {
-    name.starts_with("manifest-") && name.ends_with(".json")
+    name.strip_prefix("manifest-")
+        .is_some_and(|rest| rest.strip_suffix(".json").is_some())
 }
 
 /// The keys at the root of `dest` that hold a run's manifest: the pointer and the per-run copies.
@@ -369,8 +371,7 @@ impl RunManifest {
             });
         }
         let actual_parts = self.committed_part_count();
-        #[expect(clippy::as_conversions)]
-        if actual_parts != self.part_count as usize {
+        if actual_parts != to_usize(self.part_count) {
             return Err(ManifestInconsistency::PartCountMismatch {
                 declared: self.part_count,
                 actual: actual_parts,

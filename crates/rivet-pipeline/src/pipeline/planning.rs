@@ -19,10 +19,10 @@ use crate::plan::validate::Diagnostic;
 use crate::source::Source;
 use crate::state::StateStore;
 
-use crate::pipeline::job::{
-    log_plan_diagnostics, plan_open_columns, settle_columns_are_temporal,
-    unexpanded_partition_error, unsettled_cursor_warning,
-};
+use crate::pipeline::job::execute::unexpanded_partition_error;
+use crate::pipeline::job::open_columns_check::plan_open_columns;
+use crate::pipeline::job::plan_warnings::log_plan_diagnostics;
+use crate::pipeline::job::settle::{settle_columns_are_temporal, unsettled_cursor_warning};
 use crate::pipeline::run_set::RunSet;
 
 /// The run-only switches that change what a plan decides.
@@ -166,7 +166,7 @@ fn refuse_unreadable_statement(
     plan: &ResolvedRunPlan,
     columns: &[String],
 ) -> Result<()> {
-    if let Some(query) = described_statement(plan) {
+    if let Some(query) = described_statement(plan)? {
         src.catalog()
             .type_mappings(&query, &crate::types::ColumnOverrides::new())
             .map_err(|e| {
@@ -187,24 +187,23 @@ fn refuse_unreadable_statement(
 }
 
 /// The statement of a `time_window` or incremental `plan` in a form the source describes without reading, `None` for a read over the base query itself.
-fn described_statement(plan: &ResolvedRunPlan) -> Option<String> {
+fn described_statement(plan: &ResolvedRunPlan) -> Result<Option<String>> {
     let source = plan.source.source_type;
     if let crate::plan::ExtractionStrategy::TimeWindow { .. } = plan.strategy {
-        return plan
+        return Ok(plan
             .strategy
             .resolve_query(&plan.base_query, source)
-            .filter(|_| seeded!("check-skips-the-time-window", false, true));
+            .filter(|_| seeded!("check-skips-the-time-window", false, true)));
     }
     let cursor = plan
         .strategy
         .incremental_plan()
-        .filter(|_| seeded!("check-skips-the-incremental-read", false, true))?;
-    let engine = crate::sql::dialect::SqlEngine::try_from(source).ok()?;
-    Some(crate::source::query::incremental_rows_query(
-        &plan.base_query,
-        cursor,
-        engine,
-    ))
+        .filter(|_| seeded!("check-skips-the-incremental-read", false, true));
+    let engine = crate::sql::dialect::SqlEngine::try_from(source).ok();
+    let (Some(cursor), Some(engine)) = (cursor, engine) else {
+        return Ok(None);
+    };
+    crate::source::query::incremental_rows_query(&plan.base_query, cursor, engine).map(Some)
 }
 
 /// The refusal a chunked run of `plan` meets when it cuts its windows.
@@ -236,6 +235,14 @@ pub struct Probe<'a> {
     pub cut_chunks: bool,
 }
 
+/// The shared source connection, `None` when it failed.
+fn connected(src: &mut Result<Box<dyn Source>>) -> Option<&mut dyn Source> {
+    match src {
+        Ok(s) => Some(s.as_mut()),
+        Err(_) => None,
+    }
+}
+
 /// One batch export, or one baseline leg of a CDC export, planned and then admitted against the shared source connection.
 pub fn plan_and_admit(
     Probe {
@@ -251,10 +258,9 @@ pub fn plan_and_admit(
     params: Option<&BTreeMap<String, String>>,
 ) -> Result<AdmittedExport> {
     let config_dir = crate::pipeline::cdc_job::dir_of(config_path);
-    #[expect(clippy::as_conversions)]
     plan_batch_export(
         engines,
-        src.as_deref_mut().ok().map(|s| s as &mut dyn Source),
+        connected(src),
         config,
         export,
         config_dir,
@@ -265,7 +271,7 @@ pub fn plan_and_admit(
         if export.partition_by.is_none() && seeded!("check-skips-the-partition-token", false, true) {
             refuse_to_seal(&p.plan)?;
         }
-        let src = src.as_deref_mut().ok().map(|s| s as &mut dyn Source);
+        let src = connected(src);
         stored_progress::Rehearsed::of(state, config, &p.plan, src, config_path).map(|r| AdmittedExport {
             planned: p,
             _rehearsed: r,
@@ -431,7 +437,7 @@ pub fn plan_run(
         if let Some(Err(e)) = state
             .as_ref()
             .filter(|_| seeded!("check-skips-the-state-write", false, true))
-            .map(|s| crate::pipeline::job::refuse_an_unwritable_state(s, &export.name))
+            .map(|s| crate::pipeline::job::ledger::refuse_an_unwritable_state(s, &export.name))
         {
             planned.push((export.name.clone(), Err(e)));
             continue;
@@ -595,6 +601,15 @@ mod tests {
 
     use super::*;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+
+    /// A connected source is handed to the plan, a failed connection is not.
+    #[test]
+    fn a_plan_is_given_the_connection_it_has() {
+        let mut up: Result<Box<dyn Source>> = Ok(Box::new(ScriptedSource::default()));
+        assert!(connected(&mut up).is_some());
+        let mut down: Result<Box<dyn Source>> = Err(test_anyhow!("refused"));
+        assert!(connected(&mut down).is_none());
+    }
 
     /// A source that answers the column probe with one Lossy column.
     fn lossy_source() -> ScriptedSource {
@@ -847,7 +862,7 @@ mod tests {
     fn an_incremental_read_is_described_with_its_columns_and_refused_by_its_case() {
         let mut plan = crate::plan::test_support::test_plan();
         plan.strategy = incremental_on("ID");
-        let query = described_statement(&plan).unwrap();
+        let query = described_statement(&plan).unwrap().unwrap();
         assert!(query.contains("\"ID\" IS NOT NULL"), "{query}");
         assert!(query.contains("\"nope\" <"), "{query}");
         let ask = |columns: &[&str]| {
@@ -1101,7 +1116,7 @@ mod tests {
         )
         .unwrap()
         .progress_key();
-        state.update_with_column(&key, "10").unwrap();
+        state.cursors().update_with_column(&key, "10").unwrap();
         let before = stored_rows(dir);
         assert_eq!(before.len(), 1, "{before:?}");
 
@@ -1129,7 +1144,7 @@ mod tests {
         let (dir, config_path) = (dir.path(), dir.path().join("rivet.yaml"));
         let config = incremental_config(dir, "updated_at", "out");
         let state = StateStore::open(config_path.to_str().unwrap()).unwrap();
-        state.update_legacy("orders", "10").unwrap();
+        state.cursors().update_legacy("orders", "10").unwrap();
         let before = stored_rows(dir);
         assert!(
             verdict_of_orders(&config, dir).is_ok(),
@@ -1149,7 +1164,7 @@ mod tests {
         )
         .unwrap()
         .progress_key();
-        state.claim(key).unwrap();
+        state.progress().claim(key).unwrap();
         assert_ne!(stored_rows(dir), before, "run's claim does complete it");
 
         let full = std::fs::read_to_string(dir.join("rivet.yaml"))

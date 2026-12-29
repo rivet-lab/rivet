@@ -1,0 +1,16 @@
+id: function-takes-ten-arguments
+language: rust
+severity: error
+message: "a function with more than ten arguments: pass the ones that belong together as one type"
+files:
+  - "crates/**"
+  - "src/**"
+rule:
+  kind: parameters
+  has:
+    nthChild:
+      position: 11
+      ofRule:
+        any:
+          - kind: parameter
+          - kind: self_parameter

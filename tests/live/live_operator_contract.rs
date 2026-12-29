@@ -1706,7 +1706,7 @@ fn validate_calls_a_delivery_lost_only_for_its_own_source(kind: SourceType) {
 
 // (c) refusal -> remedy
 
-const ALREADY_COMPLETE: Refused = Refused::by_code("RIVET_DEST_ALREADY_COMPLETE", 5);
+const ALREADY_COMPLETE: Refused<'_> = Refused::by_code("RIVET_DEST_ALREADY_COMPLETE", 5);
 
 /// RESULTS 12: `--resume` over a complete prefix is refused by code; `--resume --force` then runs as a plain run does, as the refusal says (what it leaves beside the complete export is [`forced_resume_beside`]), and `state reset-chunks` leaves the refusal.
 fn resume_force(engine: SqlEngine) {
@@ -1735,14 +1735,14 @@ fn resume_force_on(mut rig: Rig) {
     );
 }
 
-const CHECKPOINT_INVALID: Refused = Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
-const TRUNCATED: Refused = Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5);
+const CHECKPOINT_INVALID: Refused<'_> = Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
+const TRUNCATED: Refused<'_> = Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5);
 
 /// A change carries a column the table no longer has, and another stands in its place.
-const COLUMN_REPLACED: Refused = Refused::by_code("RIVET_SOURCE_CDC_UNDECODABLE", 5);
+const COLUMN_REPLACED: Refused<'_> = Refused::by_code("RIVET_SOURCE_CDC_UNDECODABLE", 5);
 
 /// A capture instance without a column its table has.
-const INSTANCE_LACKS_A_COLUMN: Refused = Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1);
+const INSTANCE_LACKS_A_COLUMN: Refused<'_> = Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1);
 
 /// What the refusal says of `--resume --force` over a complete prefix: it runs as a plain run does (`rerun_rows` rows: the table again, or the delta past a continued key), the old parts stay byte for byte, and manifest.json names only the new ones.
 fn forced_resume_beside(rig: Rig, rerun_rows: i64) {
@@ -1801,7 +1801,7 @@ fn rebaseline<'a>(has_baseline: bool) -> Remedy<'a> {
 }
 
 /// What an operator does first: the checkpoint file goes, and nothing else.
-fn deletes_only_the_checkpoint<'a>(then: Then<'a>) -> Remedy<'a> {
+fn deletes_only_the_checkpoint(then: Then<'_>) -> Remedy<'_> {
     Remedy::wrong("deletes the checkpoint file and nothing else", then, |r| {
         let _ = std::fs::remove_file(r.checkpoint());
     })
@@ -2049,7 +2049,7 @@ fn rows_gone_unlogged_are_refused_by_code(
 }
 
 /// Both reports, RESULTS 13: a corrupt checkpoint is refused as `RIVET_SOURCE_CDC_CHECKPOINT_INVALID` (exit 5), every cycle; restoring the file or the re-baseline delivers the source, and deleting the file alone ends as `delete_alone`.
-fn corrupt_checkpoint_is_refused_by_code(s: CdcScenario, delete_alone: Then) {
+fn corrupt_checkpoint_is_refused_by_code(s: CdcScenario, delete_alone: Then<'_>) {
     let (mut s, good) = with_a_corrupt_checkpoint(s);
     s.rig.refuses_twice_and_walks_out(
         &["run"],
@@ -2066,7 +2066,7 @@ fn corrupt_checkpoint_is_refused_by_code(s: CdcScenario, delete_alone: Then) {
 }
 
 /// `rivet check`, `doctor`, `plan` (a batch export has one) and `run` each refuse the config of `rig` as `want`.
-fn every_command_refuses(rig: &Rig, batch: bool, want: Refused) {
+fn every_command_refuses(rig: &Rig, batch: bool, want: Refused<'_>) {
     rig.refused_before_the_run(batch, &[], want);
     assert_refused(&rig.run(), want);
 }
@@ -2271,7 +2271,7 @@ fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command(kind: SourceTy
 }
 
 /// What `on_schema_drift: fail` says of a table changed since the last run.
-const DRIFTED: Refused = Refused::by_code("RIVET_RUN_SCHEMA_DRIFT", 4);
+const DRIFTED: Refused<'_> = Refused::by_code("RIVET_RUN_SCHEMA_DRIFT", 4);
 
 /// The export of `rig`, whose last run left an unreadable column list: check, doctor, plan (a batch export) and run give one refusal under `fail`; under `warn` a batch `run` passes, and a stream, which could not tell a column added since, is refused again.
 fn an_unreadable_column_list_is_refused(rig: &mut Rig, batch: bool) {
@@ -2507,7 +2507,7 @@ fn a_stream_into_a_missing_bucket_is_refused(kind: SourceType, store: &str) {
     run_into_a_missing_bucket(&rig, &bucket, false, MINIO_ENV);
 }
 
-/// A change stream whose login lacks a right to read the log: check, doctor and run give one refusal, and pass once it is granted.
+/// A change stream whose login lacks a right to read the log: check, doctor and run give one refusal, and pass once it is granted. Fix cell of #1943.
 fn a_stream_its_login_may_not_read_is_refused_by_every_command(kind: SourceType) {
     each_missing_log_right(kind, &mut |right, rig, grant| {
         unreadable_until(right, rig, grant)
@@ -2853,9 +2853,9 @@ impl Drop for PgCdcTable {
 
 // (e) advice parity
 
-const PLAN_UNREADABLE: Refused = Refused::by_code("RIVET_PLAN_SOURCE_UNREADABLE", 1);
-const TABLE_NOT_FOUND: Refused = Refused::by_code("RIVET_SOURCE_TABLE_NOT_FOUND", 1);
-const COLLECTION_NOT_FOUND: Refused = Refused::by_code("RIVET_SOURCE_COLLECTION_NOT_FOUND", 1);
+const PLAN_UNREADABLE: Refused<'_> = Refused::by_code("RIVET_PLAN_SOURCE_UNREADABLE", 1);
+const TABLE_NOT_FOUND: Refused<'_> = Refused::by_code("RIVET_SOURCE_TABLE_NOT_FOUND", 1);
+const COLLECTION_NOT_FOUND: Refused<'_> = Refused::by_code("RIVET_SOURCE_COLLECTION_NOT_FOUND", 1);
 
 /// RESULTS 10: `plan` over a table that does not exist is refused as `RIVET_SOURCE_TABLE_NOT_FOUND` by the planning `run` executes, and seals no artifact.
 fn plan_on_a_missing_table(engine: SqlEngine) {
@@ -2879,7 +2879,7 @@ fn with_password(url: &str, password: &str) -> String {
 }
 
 /// `plan` over a source it cannot read ends as the refusal `want` and writes no plan file.
-fn plan_refused_and_unsealed(rig: Rig, want: Refused) {
+fn plan_refused_and_unsealed(rig: Rig, want: Refused<'_>) {
     let dir = tempfile::tempdir().unwrap();
     let plan = dir.path().join("plan.json");
     let out = rig.plan_json_env(&plan, &[], &[]);
@@ -3251,22 +3251,21 @@ fn a_continuous_run_ends_over_a_silent_table(open: &Rig, mut elsewhere: impl FnM
     at()
 }
 
-/// A reader that resumes at `position` prints the one change after it.
-fn resumes_with_one_change_at(position: &str, reader: Rig) {
-    std::fs::write(reader.checkpoint(), position).unwrap();
+/// A reader pinned where a continuous run ended prints the one change written after it.
+fn resumes_with_one_change(reader: Rig) {
+    let position = std::fs::read_to_string(reader.checkpoint()).unwrap();
     assert_eq!(reader.cli_cdc_ndjson(true).len(), 1, "after {position}");
 }
 
 /// `rig` with a baseline first, reading a replica set the cell starts itself.
 fn on_a_replica_set_of_its_own(rig: Rig) -> Rig {
     rig.cdc("initial: snapshot")
-        .no_oracle("the rig oracle has no reader for a replica set the cell starts itself")
 }
 
 /// MongoDB: the oplog rolled past the resume token is refused as a log gap; rolled past an older token, with a run in between, it is not. Server-wide, hence on a replica set of the cell's own.
 fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
     let rs = ThrowawayReplicaSet::start();
-    let mut s = CdcScenario::mongo_on(rs.port, "oc_gap", |r, _| on_a_replica_set_of_its_own(r));
+    let mut s = CdcScenario::mongo_on(rs.port, "oc_gap", |r, _| r.cdc("initial: snapshot"));
     s.insert(1);
     s.rig.run_ok();
     if after_a_changes_run {
@@ -3279,7 +3278,6 @@ fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
         both_outputs_drain(&s.rig, &printed, 0);
         s.insert(2);
         both_outputs_drain(&s.rig, &printed, 1);
-        let moved_to = std::cell::OnceCell::new();
         let next = std::cell::RefCell::new(&mut s);
         rs.roll_the_oplog(&|| {
             both_outputs_drain(&next.borrow().rig, &printed, 0);
@@ -3290,28 +3288,28 @@ fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
                 tick += 1;
                 other.append_int_id("oc_busy", tick, 1);
             });
+            resumed.pin_checkpoint_here(&at);
             next.borrow_mut().insert(4);
-            moved_to.set(at).unwrap();
         });
-        resumes_with_one_change_at(moved_to.get().unwrap(), resumed);
+        resumes_with_one_change(resumed);
         both_outputs_drain(&s.rig, &printed, 1);
     }
     s.update(1);
     s.insert(3);
     rs.roll_the_oplog(&|| ());
-    let said = s.rig.refuses_twice_then(
+    let said = s.rig.refuses_twice_and_walks_out(
         &["run"],
         &[],
         Refused::by_code(LOG_GAP, 5),
-        vec![deletes_only_the_checkpoint(Then::Refuses(
-            CHECKPOINT_INVALID,
-        ))],
+        vec![
+            deletes_only_the_checkpoint(Then::Refuses(CHECKPOINT_INVALID)),
+            rebaseline(true),
+        ],
     );
     assert!(
         said.contains(REBASELINE_REMEDY) && !said.contains("change streams require a replica set"),
         "the refusal names the re-baseline and not a setup cause:\n{said}"
     );
-    follow_rebaseline_remedy(&mut s.rig, true);
     assert_eq!(
         parquet_rows(&s.rig.out_dir().join("snapshot")),
         if after_a_changes_run { 4 } else { 2 },
@@ -3394,21 +3392,21 @@ fn mysql_binlogs_purged_past_the_checkpoint(after_a_changes_run: bool) {
         drain(0);
         write(&mut p, &mut r, 2);
         drain(1);
-        let mut moved_to = String::new();
+        let resumed = Rig::mysql_cdc(&table).source_url(REPLICA_RIVET);
         purge(&mut r, &mut |r| {
             drain(0);
             let mut other = mysql::Conn::new(REPLICA_PRIMARY).unwrap();
             let mut tick = 0;
-            moved_to = a_continuous_run_ends_over_a_silent_table(&open, || {
+            let at = a_continuous_run_ends_over_a_silent_table(&open, || {
                 tick += 1;
                 other
                     .query_drop(format!("REPLACE INTO {} VALUES (1, {tick})", tables[1].0))
                     .unwrap();
             });
+            resumed.pin_checkpoint_here(&at);
             write(&mut p, r, 4);
         });
-        let resumed = Rig::mysql_cdc(&table).source_url(REPLICA_RIVET);
-        resumes_with_one_change_at(&moved_to, resumed);
+        resumes_with_one_change(resumed);
         drain(1);
     }
     write(&mut p, &mut r, 3);
@@ -4108,6 +4106,55 @@ fn a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded(kind: SourceTyp
     }
 }
 
+/// A chunk whose source rows went away: `reconcile` exits non-zero and names it, and `repair --execute` writes a new part beside the delivered one, whose bytes stay.
+fn a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part(kind: SourceType) {
+    let e = sql(kind);
+    let (table, _guard) = range_table(e, "oc_drift", 100);
+    let rig = e.rig(&table).restage(
+        "chunked",
+        &[
+            "chunk_column: id",
+            "chunk_size: 50",
+            "chunk_checkpoint: true",
+        ],
+    );
+    rig.run_ok();
+    let parts = || {
+        let mut parts = files_with_extension(&rig.out_dir(), "parquet");
+        parts.sort();
+        parts
+            .into_iter()
+            .map(|p| (std::fs::read(&p).unwrap(), p))
+            .collect::<Vec<_>>()
+    };
+    let delivered = parts();
+    assert_eq!(delivered.len(), 2, "fixture: one part per chunk");
+
+    e.exec(&format!("DELETE FROM {table} WHERE {} <= 20", e.col("id")));
+    let audit = rig.cli(&["reconcile", "--export", &table]);
+    let said = String::from_utf8_lossy(&audit.stderr);
+    assert_eq!(
+        audit.status.code(),
+        Some(3),
+        "a mismatch exits non-zero:\n{said}"
+    );
+    assert!(said.contains("disagree with the source"), "{said}");
+
+    let repair = rig.cli(&["repair", "--export", &table, "--execute"]);
+    assert!(
+        repair.status.success(),
+        "{}",
+        String::from_utf8_lossy(&repair.stderr)
+    );
+    let after = parts();
+    let kept = after.iter().filter(|p| delivered.contains(p)).count();
+    assert_eq!(
+        (kept, after.len()),
+        (2, 3),
+        "repair must keep both delivered parts byte for byte and add one"
+    );
+}
+
 /// `repair --execute` that brings a chunked export to the count its failed `run --reconcile` took makes that run a success: `_SUCCESS` is back and the parts list every source row once.
 fn repair_settles_a_failed_run_reconcile(kind: SourceType) {
     let e = sql(kind);
@@ -4317,7 +4364,7 @@ fn a_split_export_is_graded_as_one(kind: SourceType) {
 /// The export line that makes a run log its first batch at debug level.
 const LOGS_ITS_FIRST_BATCH: &str = "parquet: {row_group_strategy: auto}";
 
-/// Run `--reconcile`, doing `act` once the first rows are read (or `hold` holds a command) and before the source can be counted.
+/// Run `--reconcile`, doing `act` while the run stands still: stopped once its first rows are read, or at the command `hold` holds, and before the source can be counted.
 fn reconcile_run_beside(
     rig: &Rig,
     hold: Option<&WireHold>,
@@ -4339,7 +4386,9 @@ fn reconcile_run_beside(
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+    let still = hold.is_none().then(|| crate::common::Held::stop(run.id()));
     act();
+    drop(still);
     if let Some(h) = hold {
         h.release();
     }
@@ -4371,7 +4420,10 @@ fn a_cdc_baseline_under_reconcile_is_not_counted(kind: SourceType) {
         }
     };
     let rig = std::mem::replace(&mut s.rig, spare);
-    let first = reconcile_run_beside(&rig, hold.as_ref(), || s.delete(1));
+    let first = reconcile_run_beside(&rig, hold.as_ref(), || {
+        s.delete(1);
+        s.settle();
+    });
     s.rig = rig;
     assert_eq!(
         (
@@ -4562,16 +4614,33 @@ fn a_finished_run_is_not_continued(rig: &Rig, grow: impl FnOnce()) {
     assert_ne!(state.latest_run_id(rig.export_name()), finished);
 }
 
-/// The operator-contract row `cursor_write_fails` on the source `kind`.
+/// The operator-contract row `cursor_write_fails` on the source `kind`. Fix cell of #1972.
 fn a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0(kind: SourceType) {
     let engine = sql(kind);
     cursor_write_fails(engine);
     anchor_not_released(engine);
-    let (table, _guard) = id_v_table(engine, "oc_finished", ROWS);
-    let rig = KEYSET_INCREMENTAL
-        .iter()
-        .fold(engine.rig(&table).mode("chunked"), |r, l| r.export_line(l));
-    a_finished_run_is_not_continued(&rig, || insert_ids(engine, &table, ROWS + 1..=ROWS + 3));
+}
+
+/// The operator-contract row `finished_run_is_not_continued` on the source `kind`. Fix cell of #1971.
+fn a_run_recorded_as_a_success_is_not_continued(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (table, _guard) = id_v_table(engine, "oc_finished", ROWS);
+            let rig = KEYSET_INCREMENTAL
+                .iter()
+                .fold(engine.rig(&table).mode("chunked"), |r, l| r.export_line(l));
+            let more = || insert_ids(engine, &table, ROWS + 1..=ROWS + 3);
+            a_finished_run_is_not_continued(&rig, more);
+        }
+        LiveSource::Mongo => {
+            let (url, m, _guard) = mongo_db("oc_finished", 1);
+            m.seed_objectid("t", ROWS);
+            let rig = Rig::mongo_batch("t")
+                .source_url(&url)
+                .mongo("page_size: 10, resume: true");
+            a_finished_run_is_not_continued(&rig, || m.append_objectid("t", 5));
+        }
+    }
 }
 
 /// The operator-contract row `cursor_column_case_code` on the source `kind`.
@@ -4905,7 +4974,7 @@ fn a_replaced_cdc_table_is_refused_by_code(kind: SourceType) {
 }
 
 /// The wrong remedy that moves the destination's files out and nothing else: the refusal `still` stands.
-fn moves_the_files_only<'a>(still: Refused<'a>) -> Remedy<'a> {
+fn moves_the_files_only(still: Refused<'_>) -> Remedy<'_> {
     Remedy::wrong(
         "moves the destination's files out and nothing else",
         Then::Refuses(still),
@@ -5043,7 +5112,7 @@ fn a_cdc_column_replaced_after_the_write_never_takes_its_value(kind: SourceType)
                 port: mongo_rs_port(),
                 db: db.clone(),
             };
-            m.drop_collection("t");
+            m.create_empty_collection("t");
             let rig = Rig::mongo_cdc("t").source_url(&MongoTest::url(mongo_rs_port(), &db));
             rig.run_ok();
             m.upsert_set("t", 1, "b", "007");
@@ -7186,8 +7255,8 @@ fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused(kind: SourceTyp
     }
 }
 
-const PART_GONE: Refused = Refused::by_code("RIVET_DEST_COMMITTED_PART_GONE", 5);
-const FOREIGN_EXPORT: Refused = Refused::by_code("RIVET_DEST_PREFIX_FOREIGN_EXPORT", 5);
+const PART_GONE: Refused<'_> = Refused::by_code("RIVET_DEST_COMMITTED_PART_GONE", 5);
+const FOREIGN_EXPORT: Refused<'_> = Refused::by_code("RIVET_DEST_PREFIX_FOREIGN_EXPORT", 5);
 
 /// An incremental rig and a `keyset_incremental` rig over `table`.
 fn cursor_rigs(engine: SqlEngine, table: &str) -> [Rig; 2] {
@@ -7398,7 +7467,29 @@ fn resume_refuses_a_foreign_export(owner: Rig, intruder: Rig) {
     );
 }
 
-const NO_CHECKPOINT: Refused = Refused::by_code("RIVET_CLI_OPTION_UNSUPPORTED", 1);
+const NO_CHECKPOINT: Refused<'_> = Refused::by_code("RIVET_CLI_OPTION_UNSUPPORTED", 1);
+
+/// `--resume` of a range-chunked export with `chunk_checkpoint: true` and no run in progress is refused and names the plain run, which then delivers every row.
+fn resume_with_nothing_in_progress_is_refused(kind: SourceType) {
+    let engine = sql(kind);
+    let (table, _guard) = range_table(engine, "oc_vnorun", ROWS);
+    let rig = engine.rig(&table).restage(
+        "chunked",
+        &[
+            "chunk_column: id",
+            "chunk_size: 10",
+            "chunk_checkpoint: true",
+        ],
+    );
+    let refused = rig.run_args(&["--resume"]);
+    assert_refused(&refused, NO_CHECKPOINT);
+    let said = text(&refused);
+    assert!(
+        said.contains("no in-progress chunk checkpoint") && said.contains("run without --resume"),
+        "{said}"
+    );
+    rig.run_ok();
+}
 
 /// R1 (owner decision 1): `--resume` of a keyset export that keeps no checkpoint is refused under `run` and `apply`, before and after a finished run.
 fn resume_without_a_checkpoint_is_refused(engine: SqlEngine) {
@@ -7566,7 +7657,6 @@ fn resume_mongo_cursor_delivers_the_delta() {
         };
         assert!(out.status.success(), "{entry} --resume: {}", text(&out));
     }
-    a_finished_run_is_not_continued(&rig, || m.append_objectid("t", 5));
 }
 
 /// A later run killed before it writes lifts nothing: a gone part of the delivered manifest stays refused under `run --resume` and `apply --resume`, twice.
@@ -9021,6 +9111,64 @@ fn repair_settles_a_failed_run_reconcile_oracle() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn resume_with_nothing_in_progress_is_refused_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    resume_with_nothing_in_progress_is_refused(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn resume_with_nothing_in_progress_is_refused_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    resume_with_nothing_in_progress_is_refused(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn resume_with_nothing_in_progress_is_refused_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    resume_with_nothing_in_progress_is_refused(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn resume_with_nothing_in_progress_is_refused_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    resume_with_nothing_in_progress_is_refused(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn a_repair_the_manifest_does_not_name_is_still_owed_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_repair_the_manifest_does_not_name_is_still_owed(SourceType::Postgres)
@@ -9479,6 +9627,42 @@ fn a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mssql() {
 fn a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_recorded_as_a_success_is_not_continued_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_recorded_as_a_success_is_not_continued(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_recorded_as_a_success_is_not_continued_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_recorded_as_a_success_is_not_continued(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_recorded_as_a_success_is_not_continued_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_recorded_as_a_success_is_not_continued(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_recorded_as_a_success_is_not_continued_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_recorded_as_a_success_is_not_continued(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_recorded_as_a_success_is_not_continued_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_recorded_as_a_success_is_not_continued(SourceType::Mongo)
 }
 
 #[test]

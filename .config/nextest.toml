@@ -18,6 +18,10 @@ filter = 'test(/^property_no_debris_after_stop_stops::/) or test(/^property_no_d
 slow-timeout = { period = "300s", terminate-after = 4 }
 
 [[profile.default.overrides]]
+filter = 'test(/^retry_pause_cell::/)'
+slow-timeout = { period = "300s", terminate-after = 4 }
+
+[[profile.default.overrides]]
 filter = 'test(/^seek_order_matrix::/)'
 slow-timeout = { period = "300s", terminate-after = 12 }
 
@@ -54,6 +58,7 @@ max-threads = 1
 
 [[profile.default.overrides]]
 filter = '''
+test(=batch_memory_policy::mssql_cdc_a_poll_holds_no_row_it_converted) or
 test(=check_override_wire_cdc::a_column_added_after_another_was_dropped_is_refused_by_check_doctor_and_run_mssql) or
 test(=check_override_wire_cdc::a_column_dropped_after_the_instance_was_created_is_accepted_by_check_and_doctor_mssql) or
 test(=check_override_wire_cdc::a_done_baseline_is_not_admitted_again_mssql) or
@@ -103,6 +108,10 @@ test(=live_cdc_column_grants_mssql::the_policy_says_what_it_does_not_guarantee_a
 test(=live_cdc_compact::base_and_buffer_cycle_keeps_deletes_as_flags_mssql) or
 test(=live_cdc_full_cycle::full_cdc_cycle_mssql) or
 test(=live_cdc_harm::a_mssql_cdc_drain_reads_the_change_table_not_the_source_table) or
+test(=live_cdc_held::a_cdc_run_whose_source_session_is_killed_delivers_or_fails_loudly_mssql) or
+test(=live_cdc_held::a_graceful_stop_of_a_cdc_run_is_no_worse_than_a_kill_mssql) or
+test(=live_cdc_held::a_killed_cdc_run_is_taken_over_by_the_next_one_mssql) or
+test(=live_cdc_held::a_second_cdc_run_beside_a_live_one_delivers_or_refuses_mssql) or
 test(=live_cdc_mbt::cdc_scenario_smoke_mssql) or
 test(=live_cdc_mbt::roast_mssql_cdc_oversized_transaction_bails_loud_not_oom) or
 test(=live_cdc_mssql::gremlin_mssql_capture_job_stall_loses_nothing) or
@@ -172,6 +181,7 @@ test(=live_cdc_schema_drift::mssql_cdc_retyped_column_refuses_under_fail_and_def
 test(=live_cdc_source_connections::a_sql_server_cdc_run_opens_at_most_two_source_connections) or
 test(=live_cdc_type_parity::mssql_cdc_delivers_values_as_batch_does) or
 test(=live_cdc_value_parity::mssql_batch_and_cdc_deliver_float_extremes_alike_and_the_engine_stores_no_infinity) or
+test(=live_check_warehouse_target::check_refuses_the_load_shapes_the_load_refuses_mssql) or
 test(=live_clickhouse_load::a_full_load_under_a_nested_cdc_prefix_takes_only_its_own_manifests_mssql) or
 test(=live_clickhouse_load::a_sql_server_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source) or
 test(=live_clickhouse_load::a_sql_server_cdc_uniqueidentifier_column_loads_into_clickhouse_as_native_uuid) or
@@ -372,14 +382,20 @@ test(=live_cdc_column_grants_oracle::a_table_the_account_may_not_read_is_refused
 test(=live_cdc_column_grants_oracle::a_table_the_account_may_read_whole_is_delivered_whole_under_the_policy_oracle) or
 test(=live_cdc_column_grants_oracle::an_invisible_column_is_never_read_in_every_batch_mode_oracle) or
 test(=live_cdc_column_grants_oracle::an_unreadable_key_is_refused_by_code_before_the_anchor_oracle) or
+test(=live_cdc_column_grants_oracle::an_update_of_an_invisible_column_only_delivers_the_readable_row) or
 test(=live_cdc_column_grants_oracle::the_policy_says_what_it_does_not_guarantee_at_check_and_at_the_start_of_a_run_oracle) or
 test(=live_cdc_full_cycle::an_oracle_stream_row_reaches_bigquery_as_the_snapshot_row_does) or
 test(=live_cdc_full_cycle::the_order_of_oracle_changes_decides_the_live_row_after_a_load) or
+test(=live_cdc_held::a_cdc_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle) or
+test(=live_cdc_held::a_graceful_stop_of_a_cdc_run_is_no_worse_than_a_kill_oracle) or
+test(=live_cdc_held::a_killed_cdc_run_is_taken_over_by_the_next_one_oracle) or
+test(=live_cdc_held::a_second_cdc_run_beside_a_live_one_delivers_or_refuses_oracle) or
 test(=live_cdc_oracledb::an_oracle_julian_date_declared_text_is_delivered_by_the_stream_as_batch_delivers_it) or
 test(=live_cdc_oracledb::oracle_cdc_a_0_30_low_water_zero_checkpoint_is_refused_precisely_not_as_lost) or
 test(=live_cdc_oracledb::oracle_cdc_a_change_older_than_an_alter_is_refused_by_code) or
 test(=live_cdc_oracledb::oracle_cdc_a_date_override_refuses_a_time_of_day_not_drops_it) or
 test(=live_cdc_oracledb::oracle_cdc_a_direct_path_insert_is_delivered) or
+test(=live_cdc_oracledb::oracle_cdc_a_garbled_number_stops_the_run_with_a_code) or
 test(=live_cdc_oracledb::oracle_cdc_a_key_move_of_a_row_wider_than_255_columns_is_captured_not_refused) or
 test(=live_cdc_oracledb::oracle_cdc_a_lob_column_is_refused_by_name) or
 test(=live_cdc_oracledb::oracle_cdc_a_number_infinity_is_refused_by_code) or
@@ -410,6 +426,7 @@ test(=live_cdc_oracledb::oracle_cdc_lost_checkpoint_is_refused_not_reanchored) o
 test(=live_cdc_oracledb::oracle_cdc_mixed_transaction_ending_on_uncaptured_table) or
 test(=live_cdc_oracledb::oracle_cdc_non_utc_session_matches_batch) or
 test(=live_cdc_oracledb::oracle_cdc_orders_the_changes_of_one_transaction) or
+test(=live_cdc_oracledb::oracle_cdc_reads_the_key_of_a_table_without_its_name_in_the_statement) or
 test(=live_cdc_oracledb::oracle_cdc_rebaseline_remedy_recovers_the_lost_rows) or
 test(=live_cdc_oracledb::oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes) or
 test(=live_cdc_oracledb::oracle_cdc_refuses_a_table_it_cannot_resolve_before_the_first_ack) or
@@ -437,6 +454,7 @@ test(=live_cdc_schema_drift::a_value_written_before_a_type_change_lands_as_writt
 test(=live_cdc_schema_drift::an_added_column_the_server_fills_reaches_the_earlier_rows_oracle) or
 test(=live_cdc_type_parity::oracle_cdc_delivers_values_as_batch_does) or
 test(=live_cdc_value_parity::oracle_batch_and_cdc_deliver_number_and_float_specials_alike) or
+test(=live_check_warehouse_target::check_refuses_the_load_shapes_the_load_refuses_oracle) or
 test(=live_clickhouse_load::a_batch_load_leaves_an_oracle_stream_nested_in_its_prefix_alone) or
 test(=live_clickhouse_load::a_column_added_to_an_oracle_stream_reaches_the_loaded_view) or
 test(=live_clickhouse_load::an_oracle_cdc_config_init_writes_loads_as_written) or

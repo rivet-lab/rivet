@@ -56,11 +56,13 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+from unittest import mock
 
 from ..pytools import registry
 from . import readiness, stand_health
 from .core import ROOT, Ledger, SkipCause, Proc, checked_exports, isolate_state_db, rivet_bin, run, run_lanes, server_of, strategy_lines
-from .upgrade_matrix import UNIT_ENGINES, UNIT_REMEDY, settle_unit
+from .red_axes import SourceEngine
+from .upgrade_matrix import UNIT_REMEDY, settle_unit, unit_recorded
 
 __all__ = ["verify_upgrade_from_field_state", "COMPATIBILITY_FLOOR", "ACCEPTED_DIFFERENCES"]
 
@@ -69,20 +71,30 @@ SCEN = "upgrade_from_field_state"
 COMPATIBILITY_FLOOR = "0.27.0"
 REPO = "rivet-lab/rivet"
 GCS = "http://127.0.0.1:4443"
+#: Why a stream cell off the cloud grades no config row.
+CONFIG_IN_CLOUD = "the config names BigQuery, so the stage `upgrade from a field state cloud` grades it"
 BUCKET = "rivet-field-state"
 ROWS, STEP = 2000, 150
-KILL_ROWS, PAGE = 60_000, 2000
+KILL_ROWS, PAGE = 60_000, 500
 SEED, STREAM_TABLES, BIG = 40, 4, 40_000
+KILL_TRIES = 3
 #: The verdict of a line a cron wrapper reads from `run`, `load` and `compact`.
 VERDICT = re.compile(r"^\s*(?:(status:)\s*(\w+)|((?:CDC )?LOAD|COMPACT) (OK|SKIP|FAILED|REFUSED)\b|(\d+ of \d+) .*(failed)|(Error):(?: \[(RIVET_\w+)\])?)")
 #: A wrapper-visible difference between an old release and this build that is intended, with its reason:
 #: `<situation> · <step>: <was> -> <is>`.
 ACCEPTED_DIFFERENCES: dict[str, str] = {  # ratchet-pin: field-state-accepted-differences (review 2027-02-01) strings
-    "a warehouse table dropped · compact: exit 1; 1x COMPACT FAILED; 1x COMPACT OK; 1x Error -> exit 5; 1x COMPACT FAILED; "
-    "1x COMPACT OK; 1x Error RIVET_LOAD_COMPACT_BASE_MISSING":
-        "the exit follows the code class: a compact over a dropped base table is the refusal "
-        "RIVET_LOAD_COMPACT_BASE_MISSING, exit 5, where 0.31.0 and earlier exited 1 (0ba4c93ba, #586; "
-        "changelog.d/fix-load-errors-carry-codes.md)",
+    "a warehouse table dropped · load: exit 0; 2x CDC LOAD OK -> "
+    "exit 5; 1x CDC LOAD OK; 1x Error RIVET_LOAD_TARGET_MISSING; 1x LOAD FAILED":
+        "a load of changes alone over a table that is gone is refused RIVET_LOAD_TARGET_MISSING, exit 5, and the other tables load; "
+        "earlier releases built a table of the newest changes only and exited 0 (#1772; owner 2026-12-29)",
+    "a warehouse table dropped · compact: exit 1; 1x COMPACT FAILED; 1x COMPACT OK; 1x Error -> "
+    "exit 0; 1x COMPACT OK; 1x COMPACT SKIP":
+        "the refused load left no buffer, so compact has nothing to merge and skips the table; the load carries the error "
+        "(#1772; owner 2026-12-29)",
+    "a warehouse table dropped · compact: exit 5; 1x COMPACT FAILED; 1x COMPACT OK; 1x Error RIVET_LOAD_COMPACT_BASE_MISSING -> "
+    "exit 0; 1x COMPACT OK; 1x COMPACT SKIP":
+        "the refused load left no buffer, so compact has nothing to merge and skips the table; the load carries the error "
+        "(#1772; owner 2026-12-29)",
 }  # ratchet-pin: end
 #: A step that died on the road to the warehouse or its token service said nothing about rivet's contract.
 TRANSPORT = re.compile(r"ADC token request failed|HTTP 5\d\d|Timeout was reached|timed out|connection reset|Connection refused", re.I)
@@ -389,8 +401,8 @@ def edited(text: str, edits: tuple[tuple[str, str], ...]) -> str | None:
 
 
 def with_endpoint(text: str) -> str | None:
-    """init's GCS destinations pointed at the stand's emulator; None when it wrote none."""
-    return edited(text, ((r"(?m)^(\s*)bucket: \S+.*$", rf"\g<0>\n\g<1>endpoint: {GCS}"),))
+    """init's GCS destinations pointed at the stand's emulator, which takes no login; None when it wrote none."""
+    return edited(text, ((r"(?m)^(\s*)bucket: \S+.*$", rf"\g<0>\n\g<1>endpoint: {GCS}\n\g<1>allow_anonymous: true"),))
 
 
 def as_snapshot_streams(text: str) -> str:
@@ -810,9 +822,24 @@ def _stream_state(o, src, engine: str, parts: list[str]) -> tuple[str, int]:
     return _join(live), int(dup)
 
 
+def until_in_time(attempt: Callable[[bool], bool | None], tries: int = KILL_TRIES) -> None:
+    """Run `attempt` until its kill landed in time (no True), `tries` times at most; the last one is told to grade whatever it met."""
+    for left in reversed(range(tries)):
+        if not attempt(left == 0):
+            return
+
+
 def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: str, url: str, baseline: str,
-                how: str, state_url: str) -> None:
-    """The client's CDC shape with one run killed, then this build twice; `how`: "" (the bucket as run), "cleaned" (emptied as a `cleanup_source` load leaves it) or "killed-baseline"."""
+                how: str, state_url: str, cloud: bool = False) -> None:
+    """One stream cell, begun again on fresh tables when the kill came after the old run had declared its parts: at-least-once then delivers them twice, which says nothing about this build."""
+    until_in_time(lambda last: _stream_attempt(led, olds, root, engine, url, baseline, how, state_url, cloud, last))
+
+
+def _stream_attempt(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: str, url: str, baseline: str,
+                    how: str, state_url: str, cloud: bool, last: bool) -> bool | None:
+    """The client's CDC shape with one run killed, then this build twice; `how`: "" (the bucket as run), "cleaned" (emptied as a `cleanup_source` load leaves it) or "killed-baseline".
+
+    `cloud` grades the config row alone, whose `check` asks BigQuery for the dataset; without it that row is left to the cloud stage. True: the kill came too late and nothing was graded, unless this is the `last` attempt or a cloud cell."""
     from .duck import Oracle as Duck
     from .scenarios import _manifest_declared_parts, pull_prefix, store_up
     from .upgrade import _Env
@@ -832,7 +859,7 @@ def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: s
     src = CDC_LOAD_ENGINES[engine][0](url, None, tag)
     tables = [src.name(k) for k in range(STREAM_TABLES)]
     big, pfx = tables[-1], f"field/{tag}"
-    down, place = _warehouse_down("bigquery")[0], None
+    down, place = _warehouse_down("bigquery")[0] if cloud else CONFIG_IN_CLOUD, None
 
     def fail(kind: str, why: str) -> None:
         led.failed(*row, f"{name}: {kind} — {why}", kind)
@@ -845,7 +872,7 @@ def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: s
             if kill == "baseline" and not src.sql(["SET SESSION cte_max_recursion_depth = 1000000"] * (engine == "mysql")
                                                   + [BULK[engine].format(t=big, lo=1001, hi=1000 + BIG)]):
                 return fail("setup", f"could not fill {big}")
-            place = _bq_place(tag, BUCKET)
+            place = _bq_place(tag, BUCKET, create=not down)
             e = _Env(olds[0][1], root, engine, src.rivet_url, tag, "cdc", state_url, select=("--include", *tables),
                      extra=(*src.init_args, *place[2]), env=src.env)
             cfg = e.dir / "c.yaml"
@@ -862,6 +889,19 @@ def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: s
             cfg.write_text(text)
             state = state_url or str(e.dir / ".rivet_state.db")
             live, cycle, pulls = list(tables), 0, 0
+            unit = UNIT_REMEDY["stream"] if unit_recorded(engine, _key(olds[0][0])) else None
+            remedied: dict[str, str] = {}
+
+            def settled(binary: Path, ver: str | None, verb: str) -> Proc:
+                """`verb` by the release `ver` or by this build (None), declaring the unit a build that delivers nanoseconds asks for."""
+                asks = ver is None or not unit_recorded(engine, _key(ver))
+                p, got = settle_unit(lambda: e.rivet(binary, verb, "-c", "c.yaml"), cfg, unit if asks else None)
+                remedied.update(got)
+                return p
+
+            def this(verb: str) -> Proc:
+                return settled(rivet_bin(), None, verb)
+
 
             def change() -> bool:
                 nonlocal cycle
@@ -897,7 +937,7 @@ def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: s
                 for ver, b in olds:
                     if not change():
                         return fail("setup", "the source change failed")
-                    p = e.rivet(b, "run", "-c", "c.yaml")
+                    p = settled(b, ver, "run")
                     if not p.ok:
                         return fail("setup", f"v{ver} failed its own change run: {p.why}")
                 live.remove(tables[1])
@@ -916,17 +956,19 @@ def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: s
                     if p.returncode != -9 or watch.running() <= held:
                         return fail("setup", f"the kill missed: v{olds[-1][0]} ended with exit {p.returncode}: {p.why}")
                 owed = _touched(cycle)
+                _settled(pfx)
+                if not (last or cloud) and _manifests(pulled()) - seen:
+                    led.ok(f"{name}: the kill came after v{olds[-1][0]} had declared its parts; the cell begins again")
+                    return True
             ver0, wrote = state_facts(state)
             ckpt = sorted(str(f.relative_to(e.dir)) for f in e.dir.rglob("*.ckpt"))
-            unit = UNIT_REMEDY["stream"] if engine in UNIT_ENGINES else None
-            remedied: dict[str, str] = {}
-
-            def this(verb: str) -> Proc:
-                p, got = settle_unit(lambda: e.rivet(rivet_bin(), verb, "-c", "c.yaml"), cfg, unit)
-                remedied.update(got)
-                return p
-
-            config_row(led, row, name, e, *olds[-1], unasked=down if re.search(r"(?m)^load:", cfg.read_text()) else "", this=this)
+            loads = re.search(r"(?m)^load:", cfg.read_text()) is not None
+            if cloud or not loads:
+                config_row(led, row, name, e, *olds[-1], unasked=down if loads else "", this=this)
+            else:
+                led.skipped(*row, f"{name} config: {CONFIG_IN_CLOUD}", "cloud stage", cause=SkipCause.DESIGN)
+            if cloud:
+                return
             said: list[str] = []
             for n in (1, 2):
                 if n == 2:
@@ -988,13 +1030,13 @@ def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: s
             gcp.bq_delete_dataset(*place[:2])
 
 
-def _bq_place(tag: str, bucket: str) -> tuple[str, str, tuple[str, ...]]:
-    """(project, dataset, `init` flags) of a cell's own BigQuery dataset, created whenever the warehouse is reachable: `rivet check` asks for the one a config names."""
+def _bq_place(tag: str, bucket: str, create: bool = True) -> tuple[str, str, tuple[str, ...]]:
+    """(project, dataset, `init` flags) of a cell's own BigQuery dataset, made by `create` whenever the warehouse is reachable: `rivet check` asks for the one a config names."""
     from ..pytools.registry import bq_tmp
     from . import gcp
 
     proj, db = os.environ.get("BQ_ORACLE_PROJECT") or "unprovisioned", bq_tmp(f"fs_{tag}")
-    if not _warehouse_down("bigquery")[0]:
+    if create and not _warehouse_down("bigquery")[0]:
         gcp.bq_ensure_dataset(proj, db)
     return proj, db, ("--gcs-bucket", bucket, "--bigquery-project", proj, "--bigquery-dataset", db)
 
@@ -1288,8 +1330,8 @@ def _delta_families() -> list[tuple[str, str, str]]:
     return [f for f in rows() if f[2] == "Incremental" and OPT_IN.get((f[0], f[1]), "") is not None]
 
 
-def cells(releases: list[tuple[str, Path]], root: Path, states: list[str]) -> list[tuple[object, str, Callable[[Ledger], None]]]:
-    """Every cell as (lane, name, fn): the lane is the source server the cell changes."""
+def cells(releases: list[tuple[str, Path]], root: Path, states: list[str], cloud: bool = False) -> list[tuple[object, str, Callable[[Ledger], None]]]:
+    """Every cell as (lane, name, fn), of the cells that reach BigQuery or real GCS or of the rest: the lane is the source server the cell changes."""
     from .upgrade import ENGINES
     from .upgrade_cdc_load import CDC_LOAD_ENGINES
     from .upgrade_matrix import matrix_lane_cells
@@ -1305,7 +1347,7 @@ def cells(releases: list[tuple[str, Path]], root: Path, states: list[str]) -> li
                                                          f"releases can build it (ABSENT) — no ladder to climb", "no ladder", cause=SkipCause.DESIGN)))
         return [[r] for r in releases] + ([ladder] if len(ladder) > 1 else [])
 
-    for engine in ENGINES:
+    for engine in () if cloud else ENGINES:
         var = f"RIVET_ORACLE_{engine.upper()}_URL"
         url = os.environ.get(var, "")
         if not url:
@@ -1336,9 +1378,9 @@ def cells(releases: list[tuple[str, Path]], root: Path, states: list[str]) -> li
                     label = f"stream-{baseline}{'/' + how if how else ''}"
                     out.append((server_of(url), f"field[{_who(olds)}][{engine}/{label}/{'pg-state' if st else 'sqlite'}]",
                                 lambda led, o=olds, e=engine, u=url, b=baseline, h=how, st=st: stream_cell(
-                                    led, o, root, e, u, b, h, st)))
+                                    led, o, root, e, u, b, h, st, cloud)))
     mysql_cdc = os.environ.get("RIVET_CDC_MYSQL_URL", "")
-    for target in ("clickhouse", "bigquery"):
+    for target in ("bigquery",) if cloud else ("clickhouse",):
         for what, cell in (("contract", contract_cell), ("empty-at-baseline", empty_table_cell)):
             name = f"field[{what}/mysql/{target}]"
             if not mysql_cdc:
@@ -1346,15 +1388,15 @@ def cells(releases: list[tuple[str, Path]], root: Path, states: list[str]) -> li
                     "mysql", "-", SCEN, f"{w.split('-')[0]}-{t}", f"{n}: no RIVET_CDC_MYSQL_URL", "no url", cause=SkipCause.ENV)))
                 continue
             out.append((server_of(mysql_cdc), name, lambda led, c=cell, t=target: c(led, releases, root, mysql_cdc, t)))
-    for ver, old in releases[:-1]:
+    for ver, old in releases[:-1] if cloud else ():
         label = f"field[v{ver}]"
         out += [(lane, f"{label}[load]", fn) for lane, fn in matrix_lane_cells(
             old, root / f"load-{ver}", families=_delta_families(), scen=SCEN, label=label, own_refusal_skips=True)]
     return out
 
 
-def verify_upgrade_from_field_state(led: Ledger, only: list[str] | None = None) -> None:
-    """Each release a client still runs writes its state by real runs; this build carries it on."""
+def verify_upgrade_from_field_state(led: Ledger, only: list[str] | None = None, cloud: bool = False) -> None:
+    """Each release a client still runs writes its state by real runs; this build carries it on: the cells that need the cloud, or the rest."""
     led.phase("Upgrade from a field state — an old release's own config, state and checkpoint, carried on")
     releases = old_releases(led)
     if not releases:
@@ -1375,7 +1417,7 @@ def verify_upgrade_from_field_state(led: Ledger, only: list[str] | None = None) 
                 sub.failed("all", "-", SCEN, "-", f"{name}: harness error — {type(err).__name__}: {str(err).splitlines()[0][:300] if str(err) else ''}", "harness error")
         return cell
 
-    todo = [(lane, guarded(name, fn)) for lane, name, fn in cells(releases, root, states) if not only or any(o in name for o in only)]
+    todo = [(lane, guarded(name, fn)) for lane, name, fn in cells(releases, root, states, cloud) if not only or any(o in name for o in only)]
     run_lanes(led, todo)
     led.ok(f"upgrade from a field state: {len(todo)} cells in {time.monotonic() - t0:.0f}s")
 
@@ -1551,6 +1593,10 @@ def _self_test() -> None:
     assert finding(src, old + new[:1], new[:1], new)[0] == "loss"
     assert finding(src, src + src[:1])[0] == "duplicate" and finding(src, old)[0] == "loss"
     assert finding(src, [*old, (9, 9), (10, -10)])[0] == "loss"
+    for late, want in ((0, [False]), (1, [False, False]), (9, [False, False, True])):
+        told: list[bool] = []
+        until_in_time(lambda last: told.append(last) or len(told) <= late)
+        assert told == want, f"{late} late kill(s): {told}"
     before = {"p/cdc/a/snapshot/x.parquet": "1", "p/cdc/a/snapshot/_SUCCESS": "2", "p/cdc/a/cdc-1.parquet": "3"}
     assert rebaselined(before, {**before, "p/cdc/a/cdc-2.parquet": "9"}, ["a"]) == []
     assert rebaselined(before, {**before, "p/cdc/a/snapshot/y.parquet": "9"}, ["a"]) == ["p/cdc/a/snapshot/y.parquet"]
@@ -1584,7 +1630,7 @@ def _self_test() -> None:
         assert got is not None and (got != init or not shape.edits), shape
     assert "chunk_column: id" in edited(init, SHAPES[3].edits) and "    keyset_incremental: true" in edited(init, SHAPES[0].edits)
     assert edited("mode: full\n", SHAPES[0].edits) is None and with_endpoint("mode: full\n") is None
-    assert f"      bucket: b\n      endpoint: {GCS}\n" in with_endpoint(init)
+    assert f"      bucket: b\n      endpoint: {GCS}\n      allow_anonymous: true\n" in with_endpoint(init)
     import yaml
 
     cut = yaml.safe_load(without_table(init, "b"))
@@ -1660,8 +1706,14 @@ def _self_test() -> None:
     for a in ABSENT.values():
         assert _key(a.since) > _key(COMPATIBILITY_FLOOR), f"an ABSENT entry no field release predates: {a}"
     assert binary_in(Path("c"), "1.2.3").parts[-2].startswith("rivet-v1.2.3-") and field_cache(Path("c/rivet-v9/rivet")) == Path("c/field")
-    names = [n for _, n, _ in cells([("0.1.0", Path("a")), ("0.2.0", Path("b"))], Path(tempfile.gettempdir()), [""])]
-    assert len(names) == len([n for n in names if n.startswith("field[")]) > 0
+    urls = {f"RIVET_{kind}_{e}_URL": "x://h:1/d" for kind in ("ORACLE", "CDC", "UPG") for e in (*(s.value.upper() for s in SourceEngine), "ORACLE_CDC")}
+    with mock.patch.dict(os.environ, urls):
+        here, there = ([n for _, n, _ in cells([("0.1.0", Path("a")), ("0.2.0", Path("b"))], Path(tempfile.gettempdir()), [""], cloud)] for cloud in (False, True))
+    assert all(n.startswith("field[") for n in here + there)
+    streams = {n for n in here if "/stream-" in n}
+    both = {n for n in set(here) & set(there) if not n.startswith("field[ladder]")}
+    assert streams and both == streams, "only a stream cell runs in both stages, its config row in the cloud one"
+    assert not [n for n in here if "bigquery" in n or n.endswith("[load]")] and {n for n in there if "bigquery" in n} and {n for n in there if n.endswith("[load]")}, "a cell that needs the cloud is in the hosted stage"
     _fetch_self_test()
     _pinned_self_test()
     print("self-test ok: a re-baseline, a restart, a duplicate, a loss and a config that no longer loads each fail their row")

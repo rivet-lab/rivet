@@ -54,6 +54,7 @@ impl<'a> RunStore<'a> {
     pub(crate) fn commit(self) -> Result<()> {
         if let Some(cursor_val) = self.cursor.as_deref() {
             self.state
+                .cursors()
                 .update_with_column(&self.plan.progress_key(), cursor_val)?;
 
             crate::pipeline::UnitPhase::CursorCommit.reach();
@@ -68,7 +69,7 @@ impl<'a> RunStore<'a> {
         if let Some(p) = self.progression {
             match p {
                 Progression::Incremental { last_value } => {
-                    if let Err(e) = self.state.record_committed_incremental(
+                    if let Err(e) = self.state.progression().record_committed_incremental(
                         &self.plan.export_name,
                         &last_value,
                         &self.summary.run_id,
@@ -175,7 +176,10 @@ mod tests {
             .commit()
             .unwrap();
 
-        let cursor = state.get("orders", &plan.source.state_key()).unwrap();
+        let cursor = state
+            .cursors()
+            .get("orders", &plan.source.state_key())
+            .unwrap();
         assert_eq!(
             cursor.last_cursor_value.as_deref(),
             Some("2026-05-30T12:00:00Z"),
@@ -191,12 +195,13 @@ mod tests {
             ..plan.progress_key()
         };
         let said = state
+            .progress()
             .claim(elsewhere)
             .err()
             .expect("MT8: the cursor write recorded the relation the plan reads")
             .to_string();
         assert!(said.contains("reading `shop.orders_src`"), "{said}");
-        assert!(state.claim(plan.progress_key()).is_ok());
+        assert!(state.progress().claim(plan.progress_key()).is_ok());
     }
 
     #[test]
@@ -212,6 +217,7 @@ mod tests {
         assert!(err.contains("no cursor identity"), "{err}");
         assert_eq!(
             state
+                .cursors()
                 .get("orders", &plan.source.state_key())
                 .unwrap()
                 .last_cursor_value,
@@ -232,7 +238,7 @@ mod tests {
             .commit()
             .unwrap();
 
-        let prog = state.get_progression("orders").unwrap();
+        let prog = state.progression().get_progression("orders").unwrap();
         let boundary = prog.committed.expect("committed boundary written");
         assert_eq!(boundary.strategy, "incremental");
         assert_eq!(boundary.cursor.as_deref(), Some("42"));
@@ -245,14 +251,20 @@ mod tests {
         let plan = test_plan();
         let summary = test_summary(&plan, "run-3");
 
-        state.create_chunk_run("run-3", "orders", "h", 3).unwrap();
         state
+            .chunk_runs()
+            .create_chunk_run("run-3", "orders", "h", 3)
+            .unwrap();
+        state
+            .chunk_tasks()
             .insert_chunk_tasks("run-3", &[(1, 10), (11, 20), (21, 30)])
             .unwrap();
         state
+            .chunk_tasks()
             .complete_chunk_task("run-3", 0, 10, Some("c0.parquet"))
             .unwrap();
         state
+            .chunk_tasks()
             .complete_chunk_task("run-3", 2, 30, Some("c2.parquet"))
             .unwrap();
 
@@ -261,7 +273,7 @@ mod tests {
             .commit()
             .unwrap();
 
-        let prog = state.get_progression("orders").unwrap();
+        let prog = state.progression().get_progression("orders").unwrap();
         let boundary = prog.committed.expect("committed boundary written");
         assert_eq!(boundary.strategy, "chunked");
         assert_eq!(
@@ -288,13 +300,14 @@ mod tests {
 
         assert_eq!(
             state
+                .cursors()
                 .get("orders", &plan.source.state_key())
                 .unwrap()
                 .last_cursor_value
                 .as_deref(),
             Some("99")
         );
-        let prog = state.get_progression("orders").unwrap();
+        let prog = state.progression().get_progression("orders").unwrap();
         let boundary = prog.committed.expect("committed boundary written");
         assert_eq!(boundary.cursor.as_deref(), Some("99"));
     }
@@ -306,9 +319,11 @@ mod tests {
         let summary = test_summary(&plan, "run-empty");
 
         state
+            .chunk_runs()
             .create_chunk_run("run-empty", "orders", "h", 3)
             .unwrap();
         state
+            .chunk_tasks()
             .insert_chunk_tasks("run-empty", &[(1, 10), (11, 20)])
             .unwrap();
 
@@ -317,7 +332,7 @@ mod tests {
             .commit()
             .unwrap();
 
-        let prog = state.get_progression("orders").unwrap();
+        let prog = state.progression().get_progression("orders").unwrap();
         assert!(
             prog.committed.is_none(),
             "empty chunk_task → no committed boundary"

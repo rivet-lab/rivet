@@ -76,15 +76,6 @@ NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-
     "crates/rivet-delivery/src/format/parquet.rs::write_batch_and_finish_returns_ok": "must not error",
     "src/init/mod.rs::validate_accepts_neither_or_one_bucket": "must not error",
     "src/load_tests/orchestrate.rs::record_is_a_noop_without_a_state_store": "unchecked",
-    "crates/rivet-pipeline/src/notify.rs::degraded_triggers_degraded_event": "unchecked",
-    "crates/rivet-pipeline/src/notify.rs::error_message_included_in_stub": "unchecked",
-    "crates/rivet-pipeline/src/notify.rs::multiple_triggers_any_match_fires": "unchecked",
-    "crates/rivet-pipeline/src/notify.rs::no_config_does_nothing": "unchecked",
-    "crates/rivet-pipeline/src/notify.rs::no_slack_does_nothing": "unchecked",
-    "crates/rivet-pipeline/src/notify.rs::no_webhook_url_and_no_env_skips": "unchecked",
-    "crates/rivet-pipeline/src/notify.rs::schema_change_false_does_not_trigger": "unchecked",
-    "crates/rivet-pipeline/src/notify.rs::schema_change_triggers_schema_change_event": "unchecked",
-    "crates/rivet-pipeline/src/notify.rs::success_does_not_trigger_failure": "unchecked",
     "crates/rivet-pipeline/src/pipeline/cdc/sink.rs::poison_on_an_uncaptured_table_is_dropped_never_bails_the_run": "must not error",
     "crates/rivet-pipeline/src/pipeline/chunked/math.rs::generate_chunks_does_not_panic_on_extreme_boundaries": "totality",
     "crates/rivet-pipeline/src/pipeline/commit.rs::transit_check_passes_on_match_and_when_store_is_silent": "must not error",
@@ -100,16 +91,14 @@ NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-
     "crates/rivet-pipeline/src/pipeline/validate.rs::csv_trailing_newline_does_not_count_as_row": "must not error",
     "crates/rivet-plan/src/plan/artifact.rs::integrity_checksum_is_not_tamper_protection": "must not error",
     "crates/rivet-plan/src/plan/artifact.rs::integrity_seal_legacy_empty_is_accepted_with_warning": "must not error",
-    "crates/rivet-core/src/resource.rs::rss_peak_sampler_stop_returns_value": "unchecked",
-    "crates/rivet-core/src/resource.rs::semaphore_admits_up_to_max_without_blocking": "unchecked",
     "crates/rivet-source/src/source/cdc/mod.rs::max_events_zero_is_a_true_no_op_never_polls_the_stream": "must not error",
     "crates/rivet-source/src/source/cdc/mod.rs::ndjson_run_drops_poison_for_an_uncaptured_table": "must not error",
     "crates/rivet-source/src/source/cdc/spill.rs::how_much_disk_does_a_spilled_row_take": "unchecked",
     "crates/rivet-source/src/source/cdc/value.rs::build_column_is_total_over_arbitrary_cells": "totality",
-    "crates/rivet-source/src/source/cdc/value.rs::cell_fixes_are_total_over_arbitrary_wire_values": "totality",
+    "crates/rivet-source-mysql/src/mysql/cell_fix.rs::cell_fixes_are_total_over_arbitrary_wire_values": "totality",
     "crates/rivet-source-mongo/src/source/mongo/cdc.rs::decode_resume_token_does_not_panic_on_wellformed_bson_of_the_wrong_shape": "totality",
-    "crates/rivet-source-pg/src/source/postgres/cdc.rs::map_pg_value_never_panics": "totality",
-    "crates/rivet-source-pg/src/source/postgres/cdc.rs::parse_test_decoding_never_panics": "totality",
+    "crates/rivet-source-pg/src/source/postgres/cdc/decode.rs::map_pg_value_never_panics": "totality",
+    "crates/rivet-source-pg/src/source/postgres/cdc/decode.rs::parse_test_decoding_never_panics": "totality",
     "crates/rivet-state/src/state/migrations.rs::migrating_a_current_database_does_not_wait_for_the_write_lock": "must not error",
     "crates/rivet-config/tests/config_fuzz.rs::pathological_yaml_does_not_panic": "totality",
     "crates/rivet-delivery/tests/format_fuzz.rs::csv_and_parquet_writers_accept_zero_row_batch": "totality",
@@ -125,7 +114,7 @@ NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-
     "crates/rivet-state/tests/state_compat.rs::random_bytes_as_state_db_produces_error_not_panic": "totality",
 }  # ratchet-pin: end
 
-WEAK_ONLY_CEILING = 166  # ratchet-pin: tests-with-only-weak-assertions (review 2027-02-01)
+WEAK_ONLY_CEILING = 163  # ratchet-pin: tests-with-only-weak-assertions (review 2027-02-01)
 
 #: Fewer tests than this means the scan stopped matching, not that the tree shrank.
 TESTS_FLOOR = 6000  # ratchet-pin: test-checks-scan-sees-the-tree (review 2027-02-01) min

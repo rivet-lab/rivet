@@ -14,7 +14,14 @@
 )]
 #![cfg_attr(
     not(test),
-    deny(clippy::let_underscore_must_use, clippy::unused_result_ok)
+    deny(
+        clippy::case_sensitive_file_extension_comparisons,
+        clippy::float_cmp,
+        clippy::let_underscore_must_use,
+        clippy::unchecked_time_subtraction,
+        clippy::unused_result_ok,
+        let_underscore_drop
+    )
 )]
 
 #[macro_use]
@@ -42,6 +49,7 @@ pub(crate) use rivet_config::facade::tuning;
 pub(crate) use rivet_core::facade::error;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::object_name;
+pub(crate) use rivet_core::facade::scalar;
 pub(crate) use rivet_core::facade::sql;
 pub(crate) use rivet_core::facade::test_hook;
 #[cfg(any(test, feature = "testkit"))]

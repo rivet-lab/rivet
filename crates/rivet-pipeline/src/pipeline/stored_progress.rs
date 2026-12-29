@@ -103,12 +103,12 @@ fn rehearse(
     config_path: &str,
 ) -> Result<()> {
     if seeded!("check-skips-the-state-write", false, true) {
-        crate::pipeline::job::refuse_an_unwritable_state(state, &plan.export_name)?;
+        crate::pipeline::job::ledger::refuse_an_unwritable_state(state, &plan.export_name)?;
     }
     let key = plan.progress_key();
-    state.rehearse_a_claim(key.clone(), |_| Ok(()))?;
+    state.progress().rehearse_a_claim(key.clone(), |_| Ok(()))?;
     admit(state, Some(config), plan, &key)?;
-    let stored = state.rehearse_a_claim(key.clone(), |progress| {
+    let stored = state.progress().rehearse_a_claim(key.clone(), |progress| {
         if plan.strategy.needs_cursor_state() {
             progress.cursor()?;
         }
@@ -120,7 +120,7 @@ fn rehearse(
     if seeded!("check-skips-the-interrupted-run", true, false) {
         return Ok(());
     }
-    state.rehearse_a_claim(key, |progress| {
+    state.progress().rehearse_a_claim(key, |progress| {
         refuse_unresumable(state, plan, progress, config_path)
     })
 }
@@ -177,12 +177,15 @@ mod tests {
             let state = StateStore::open_in_memory().unwrap();
             if interrupted {
                 state
+                    .chunk_runs()
                     .create_chunk_run("run_1", &plan.export_name, "another plan", 3)
                     .unwrap();
             }
-            state.rehearse_a_claim(plan.progress_key(), |progress| {
-                refuse_unresumable(&state, &plan, progress, "rivet.yaml")
-            })
+            state
+                .progress()
+                .rehearse_a_claim(plan.progress_key(), |progress| {
+                    refuse_unresumable(&state, &plan, progress, "rivet.yaml")
+                })
         };
         let err = verdict(true).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_STATE_CHUNK_PLAN_CHANGED", 5);

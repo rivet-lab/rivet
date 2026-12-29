@@ -1,27 +1,29 @@
 //! **Layer: Execution**
 
 mod cursor;
+mod evidence;
+mod mark;
 mod pipelined;
+mod value_ceiling;
 use crate::error::codes;
+use crate::scalar::{to_i64, to_u64};
 use anyhow::OrCode as _;
 pub(crate) use cursor::{extract_first_cursor_value, extract_key_tuple, extract_last_cursor_value};
+pub(in crate::pipeline) use evidence::ColumnEvidence;
+pub(in crate::pipeline) use mark::CursorMark;
 pub(crate) use pipelined::PipelinedSink;
 
 use std::io::BufWriter;
 use std::sync::Arc;
 
-use arrow::datatypes::{Schema, SchemaRef};
+use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 
-use crate::config::IncrementalCursorMode;
 use crate::enrich;
 use crate::error::Result;
 use crate::format::{self, FormatWriter};
 use crate::plan::rollover::PartitionUnit;
-use crate::plan::{
-    CompressionType, ExtractionStrategy, FormatType, IncrementalCursorPlan, MetaColumns,
-    ResolvedRunPlan,
-};
+use crate::plan::{CompressionType, FormatType, MetaColumns, ResolvedRunPlan};
 use crate::quality::QualityTracker;
 use crate::source::BatchSink;
 use crate::types::refuse_override_case_miss;
@@ -31,77 +33,69 @@ pub(crate) struct CompletedPart {
     pub(in crate::pipeline) rows: usize,
 }
 
+/// Writes the batches of one read into sealed parts and records what the run needs to know of them.
 pub(crate) struct ExportSink {
-    pub(in crate::pipeline) writer: Option<Box<dyn FormatWriter + Send>>,
-    pub(in crate::pipeline) format_type: FormatType,
-    pub(in crate::pipeline) compression: CompressionType,
-    pub(in crate::pipeline) compression_level: Option<u32>,
-    tmp: tempfile::NamedTempFile,
-    pub(in crate::pipeline) total_rows: usize,
-    /// The RUN-wide bytes-read counter, shared from `plan.bytes_read` (every sink this run creates.
-    pub(in crate::pipeline) bytes_read: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    /// The RUN-wide count of parts at the destination, shared from `plan.parts_landed`.
-    pub(in crate::pipeline) parts_landed: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    nulled_cells: std::sync::Arc<crate::plan::NulledCells>,
-    part_rows: usize,
-    /// Cursor column name (with internal columns), set from plan at construction.
-    pub(in crate::pipeline) cursor_column: Option<String>,
-    /// The composite key's columns after `cursor_column`; when non-empty the cursor is a JSON tuple.
-    pub(in crate::pipeline) cursor_rest: Vec<String>,
-    /// The engine the run reads: the cursor's date and timestamp text is the form it parses back.
-    source_type: crate::config::SourceType,
-    /// The `columns:` override keys, checked against the result's spelling at `on_schema`.
-    override_columns: Vec<String>,
-    /// Columns the settle window compares; must be date/timestamp.
-    pub(in crate::pipeline) settle_columns: Vec<String>,
-    /// Last extracted cursor value — set by `on_batch`, consumed by `run_single_export`.
-    pub(in crate::pipeline) last_cursor_value: Option<String>,
-    /// First observed cursor value of the RUN (first non-null of the first batch carrying one).
-    pub(in crate::pipeline) first_cursor_value: Option<String>,
-    /// A lossless keyset token the SOURCE reported via `set_source_cursor` (MongoDB's BSON `_id`), overriding the type-ambiguous string extracted from the output column.
-    pub(in crate::pipeline) source_cursor: Option<String>,
-    /// Schema WITH internal columns — used in `on_batch` for inline cursor extraction.
-    pub(in crate::pipeline) schema: Option<SchemaRef>,
-    /// Destination-facing schema (stripped of internal columns).
-    pub(in crate::pipeline) dest_schema: Option<SchemaRef>,
-    pub(in crate::pipeline) meta: MetaColumns,
-    pub(in crate::pipeline) enriched_schema: Option<SchemaRef>,
-    pub(in crate::pipeline) exported_at_us: i64,
+    /// The part being written and the parts already closed.
+    pub(in crate::pipeline) parts: PartWriter,
+    /// The key read off the batches.
+    pub(in crate::pipeline) cursor: CursorMark,
+    /// The columns the destination gets.
+    pub(in crate::pipeline) shape: DestShape,
+    /// Hard ceiling on a single cell in bytes (`max_value_mb * 1024²`).
+    pub(in crate::pipeline) max_value_bytes: Option<usize>,
+    /// What the written columns held.
+    pub(in crate::pipeline) evidence: ColumnEvidence,
+    /// The counters the whole run shares.
+    pub(in crate::pipeline) shared: RunCounters,
     /// The declared quality rules and everything accumulated against them.
     pub(in crate::pipeline) quality: QualityTracker,
-    pub(in crate::pipeline) max_file_size: Option<u64>,
-    completed_parts: Vec<CompletedPart>,
-    /// When set, this column is removed from Arrow batches before enrichment and write (the coalesce cursor).
-    pub(in crate::pipeline) strip_internal_column: Option<String>,
-    /// Running per-column max byte length for string/binary columns (Epic 8).
-    pub(in crate::pipeline) column_max_bytes: std::collections::BTreeMap<String, u64>,
-    /// Hard ceiling on a single cell/value in bytes (`max_value_mb * 1024²`).
-    pub(in crate::pipeline) max_value_bytes: Option<usize>,
-    /// Parquet row group config from plan.
-    pub(in crate::pipeline) parquet_config: Option<crate::config::ParquetConfig>,
-    /// Resolved rows-per-row-group, computed from schema in `on_schema`.
-    pub(in crate::pipeline) parquet_row_group_rows: Option<usize>,
-    /// Form B value-checksum accumulator: per-column xxh3 (keyed to the cursor column when present.
-    pub(in crate::pipeline) column_checksums: std::collections::BTreeMap<String, u64>,
-    /// Index of the cursor/key column in the dest batch (the pk for the keyed checksum), resolved in `on_schema`.
-    pub(in crate::pipeline) checksum_key_col: Option<usize>,
-    /// Per-batch row-progress feed (chunked exports).
-    pub(in crate::pipeline) row_progress: Option<RowProgress>,
-    /// The warehouse partition budget the CURRENT part is kept inside, and what it has spent — see [`PartBudget`].
-    pub(in crate::pipeline) partition: PartBudget,
+    pub(in crate::pipeline) total_rows: usize,
 }
 
-/// Digits a value of this field takes per source byte: 2 for hex WKB text, so the ceiling reads the bytes the source held, 1 otherwise.
-fn hex_digits_per_byte(field: &arrow::datatypes::Field) -> usize {
-    match field.metadata().get(crate::types::META_TEXT_FORM) {
-        Some(form)
-            if form == crate::types::TextForm::HexWkb.label()
-                && seeded!("mysql-spatial-ceiling-on-hex", false, true) =>
-        {
-            2
-        }
-        _ => 1,
-    }
+/// The columns the destination gets, resolved from the first schema.
+pub(in crate::pipeline) struct DestShape {
+    /// Destination-facing schema (stripped of internal columns).
+    pub(in crate::pipeline) schema: Option<SchemaRef>,
+    /// The same schema with the meta columns.
+    pub(super) enriched: Option<SchemaRef>,
+    pub(super) meta: MetaColumns,
+    pub(super) exported_at_us: i64,
+    /// The `columns:` override keys, checked against the result's spelling at `on_schema`.
+    pub(super) override_columns: Vec<String>,
+}
+
+/// The counters every sink of one run adds to, shared from its plan.
+pub(in crate::pipeline) struct RunCounters {
+    /// The RUN-wide bytes-read counter.
+    pub(super) bytes_read: Arc<std::sync::atomic::AtomicU64>,
+    /// The RUN-wide count of parts at the destination.
+    pub(in crate::pipeline) parts_landed: Arc<std::sync::atomic::AtomicU64>,
+    pub(super) nulled_cells: Arc<crate::plan::NulledCells>,
+    /// Per-batch row-progress feed (chunked exports).
+    pub(super) row_progress: Option<RowProgress>,
+}
+
+/// The file format of a part.
+pub(super) struct PartFormat {
+    pub(super) format: FormatType,
+    pub(super) compression: CompressionType,
+    pub(super) level: Option<u32>,
+    /// Parquet row group config from plan.
+    pub(super) parquet: Option<crate::config::ParquetConfig>,
+    /// Resolved rows-per-row-group, computed from schema in `on_schema`.
+    pub(super) group_rows: Option<usize>,
+}
+
+/// The open part, the closed ones, and when one ends.
+pub(in crate::pipeline) struct PartWriter {
+    pub(super) writer: Option<Box<dyn FormatWriter + Send>>,
+    pub(super) format: PartFormat,
+    pub(super) tmp: tempfile::NamedTempFile,
+    pub(super) rows: usize,
+    pub(super) max_file_size: Option<u64>,
+    /// The warehouse partition budget the CURRENT part is kept inside, and what it has spent.
+    pub(super) budget: PartBudget,
+    pub(super) completed: Vec<CompletedPart>,
 }
 
 /// Whether the byte cap closes the current part.
@@ -339,14 +333,145 @@ pub(in crate::pipeline) struct RowProgress {
     pub(in crate::pipeline) last_tick: std::time::Instant,
 }
 
+impl PartFormat {
+    /// The row-group size of `schema`, small enough for `max_file_size` to rotate a part.
+    fn resolve(&mut self, schema: &SchemaRef, max_file_size: Option<u64>) {
+        if let Some(pc) = &self.parquet {
+            self.group_rows = pc.effective_row_group_rows(schema);
+            if let Some(rows) = self.group_rows {
+                log::debug!(
+                    "parquet row_group_rows={} (strategy={:?})",
+                    rows,
+                    pc.row_group_strategy.unwrap_or_default()
+                );
+            }
+        }
+        if self.format == FormatType::Parquet {
+            self.group_rows = row_group_rows_for_cap(
+                self.group_rows,
+                max_file_size,
+                crate::tuning::estimate_row_bytes(schema),
+            );
+            if let Some(w) = self
+                .parquet
+                .as_ref()
+                .and_then(ignored_row_group_rows_warning)
+            {
+                static WARN_ONCE: std::sync::Once = std::sync::Once::new();
+                WARN_ONCE.call_once(|| log::warn!("{w}"));
+            }
+        }
+    }
+
+    /// A writer of `schema` in this format over `file`.
+    fn writer(
+        &self,
+        schema: &SchemaRef,
+        file: BufWriter<std::fs::File>,
+    ) -> Result<Box<dyn FormatWriter + Send>> {
+        format::create_format(self.format, self.compression, self.level, self.group_rows)
+            .create_writer(schema, Box::new(file))
+    }
+}
+
+impl PartWriter {
+    /// The first part of `plan`, still without a schema.
+    fn of(plan: &ResolvedRunPlan) -> Result<Self> {
+        Ok(Self {
+            writer: None,
+            format: PartFormat {
+                format: plan.format,
+                compression: plan.compression,
+                level: plan.compression_level,
+                parquet: plan.parquet.clone(),
+                group_rows: None,
+            },
+            tmp: tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?,
+            rows: 0,
+            max_file_size: plan.max_file_size_bytes,
+            budget: PartBudget::new(plan.partition_rollover.clone()),
+            completed: Vec::new(),
+        })
+    }
+
+    /// Split when the byte cap is reached.
+    fn maybe_split(&mut self, enriched: Option<&SchemaRef>) -> Result<()> {
+        let written = self.writer.as_ref().map(|w| w.bytes_written()).unwrap_or(0);
+        if seeded!(
+            "max-file-size-never-checked",
+            false,
+            should_split(written, self.max_file_size, self.rows)
+        ) {
+            self.split_now(enriched)?;
+        }
+        Ok(())
+    }
+
+    /// Close the open file, with the partitions it holds in its footer.
+    pub(in crate::pipeline) fn finish_writer(&mut self) -> Result<()> {
+        if let Some(mut w) = self.writer.take() {
+            if let Some(note) = self.budget.footer_note() {
+                w.note(crate::plan::rollover::PARTITION_BUCKETS_KEY, &note);
+            }
+            w.finish()?;
+        }
+        Ok(())
+    }
+
+    /// Close the writer, seal the partial tail as the last part, and hand over every part.
+    fn seal(&mut self) -> Result<Vec<CompletedPart>> {
+        self.finish_writer()?;
+        if self.rows > 0 {
+            self.completed.push(CompletedPart {
+                tmp: std::mem::replace(
+                    &mut self.tmp,
+                    tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?,
+                ),
+                rows: self.rows,
+            });
+            self.rows = 0;
+        }
+        Ok(std::mem::take(&mut self.completed))
+    }
+
+    /// Close the current part and open the next one, whatever asked for it — the byte cap or the partition budget.
+    fn split_now(&mut self, enriched: Option<&SchemaRef>) -> Result<()> {
+        self.finish_writer()?;
+
+        let old_tmp = std::mem::replace(
+            &mut self.tmp,
+            tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?,
+        );
+        self.completed.push(CompletedPart {
+            tmp: old_tmp,
+            rows: self.rows,
+        });
+        self.rows = 0;
+        self.budget.reset();
+
+        if let Some(schema) = enriched {
+            let file = self
+                .tmp
+                .as_file()
+                .try_clone()
+                .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+            let file = BufWriter::with_capacity(256 * 1024, file);
+            self.writer = Some(self.format.writer(schema, file)?);
+        }
+
+        log::info!("file split: started part {}", self.completed.len() + 1);
+        Ok(())
+    }
+}
+
 impl ExportSink {
     /// ADR-0029 — what this sink SAW: its dest schema and per-column max bytes.
     pub(in crate::pipeline) fn take_observations(
         &mut self,
     ) -> crate::pipeline::commit::Observations {
         crate::pipeline::commit::Observations {
-            drift_schema: self.dest_schema.as_deref().cloned(),
-            column_max_bytes: std::mem::take(&mut self.column_max_bytes),
+            drift_schema: self.shape.schema.as_deref().cloned(),
+            column_max_bytes: std::mem::take(&mut self.evidence.max_bytes),
             quality: std::mem::take(&mut self.quality),
         }
     }
@@ -355,7 +480,7 @@ impl ExportSink {
     pub(in crate::pipeline) fn take_shape(&mut self) -> crate::pipeline::commit::Observations {
         crate::pipeline::commit::Observations {
             drift_schema: None,
-            column_max_bytes: std::mem::take(&mut self.column_max_bytes),
+            column_max_bytes: std::mem::take(&mut self.evidence.max_bytes),
             quality: std::mem::take(&mut self.quality),
         }
     }
@@ -364,7 +489,7 @@ impl ExportSink {
     pub(in crate::pipeline) fn take_checksums(&mut self) -> crate::pipeline::commit::UnitChecksums {
         crate::pipeline::commit::UnitChecksums {
             key: self.checksum_key(),
-            sums: std::mem::take(&mut self.column_checksums),
+            sums: std::mem::take(&mut self.evidence.checksums),
         }
     }
 
@@ -378,63 +503,32 @@ impl ExportSink {
 
     /// The column this sink's Form-B checksums are keyed to, or `None` when they are un-keyed.
     pub(in crate::pipeline) fn checksum_key(&self) -> Option<String> {
-        self.checksum_key_col.and(self.cursor_column.clone())
+        self.evidence.key.and(self.cursor.column.clone())
     }
 
     pub(crate) fn new(plan: &ResolvedRunPlan) -> Result<Self> {
-        let tmp = tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-        let exported_at_us = chrono::Utc::now().timestamp_micros();
-        #[expect(clippy::wildcard_enum_match_arm)]
-        let strip_internal_column = match &plan.strategy {
-            ExtractionStrategy::Incremental(p) if p.mode == IncrementalCursorMode::Coalesce => {
-                Some(IncrementalCursorPlan::RIVET_COALESCE_CURSOR_COL.to_string())
-            }
-            _ => None,
-        };
-        #[expect(clippy::wildcard_enum_match_arm)]
-        Ok(Self {
-            writer: None,
-            format_type: plan.format,
-            compression: plan.compression,
-            compression_level: plan.compression_level,
-            tmp,
-            total_rows: 0,
-            bytes_read: std::sync::Arc::clone(&plan.bytes_read),
-            parts_landed: std::sync::Arc::clone(&plan.parts_landed),
-            nulled_cells: std::sync::Arc::clone(&plan.nulled_cells),
-            part_rows: 0,
-            cursor_column: plan.strategy.cursor_extract_column().map(str::to_string),
-            cursor_rest: match &plan.strategy {
-                ExtractionStrategy::Keyset(k) => k.key_rest.clone(),
-                _ => Vec::new(),
-            },
-            source_type: plan.source.source_type,
-            override_columns: plan.column_overrides.keys().cloned().collect(),
-            settle_columns: plan
-                .strategy
-                .incremental_plan()
-                .map(|p| p.settle_columns())
-                .unwrap_or_default(),
-            last_cursor_value: None,
-            first_cursor_value: None,
-            source_cursor: None,
+        let shape = DestShape {
             schema: None,
-            dest_schema: None,
+            enriched: None,
             meta: plan.meta_columns.clone(),
-            enriched_schema: None,
-            exported_at_us,
-            quality: QualityTracker::new(plan.quality.clone()),
-            max_file_size: plan.max_file_size_bytes,
-            completed_parts: Vec::new(),
-            strip_internal_column,
-            column_max_bytes: std::collections::BTreeMap::new(),
-            max_value_bytes: plan.tuning.max_value_bytes(),
-            parquet_config: plan.parquet.clone(),
-            parquet_row_group_rows: None,
-            column_checksums: std::collections::BTreeMap::new(),
-            checksum_key_col: None,
+            exported_at_us: chrono::Utc::now().timestamp_micros(),
+            override_columns: plan.column_overrides.keys().cloned().collect(),
+        };
+        let shared = RunCounters {
+            bytes_read: Arc::clone(&plan.bytes_read),
+            parts_landed: Arc::clone(&plan.parts_landed),
+            nulled_cells: Arc::clone(&plan.nulled_cells),
             row_progress: None,
-            partition: PartBudget::new(plan.partition_rollover.clone()),
+        };
+        Ok(Self {
+            parts: PartWriter::of(plan)?,
+            cursor: CursorMark::of(plan),
+            shape,
+            max_value_bytes: plan.tuning.max_value_bytes(),
+            evidence: ColumnEvidence::default(),
+            shared,
+            quality: QualityTracker::new(plan.quality.clone()),
+            total_rows: 0,
         })
     }
 
@@ -444,7 +538,7 @@ impl ExportSink {
         handle: crate::pipeline::progress::ChunkProgressHandle,
         streamed: Arc<std::sync::atomic::AtomicI64>,
     ) -> Self {
-        self.row_progress = Some(RowProgress {
+        self.shared.row_progress = Some(RowProgress {
             handle,
             streamed,
             last_tick: std::time::Instant::now(),
@@ -452,231 +546,13 @@ impl ExportSink {
         self
     }
 
-    fn schema_without_internal(schema: &Schema, name: &str) -> Result<SchemaRef> {
-        let idx = schema
-            .index_of(name)
-            .or_code(&codes::INTERNAL_TYPE_BUILDER)?;
-        let fields: Vec<_> = schema
-            .fields()
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != idx)
-            .map(|(_, f)| f.as_ref().clone())
-            .collect();
-        Ok(Arc::new(Schema::new(fields)))
-    }
-
-    fn record_batch_without_internal(batch: &RecordBatch, name: &str) -> Result<RecordBatch> {
-        let schema = batch.schema();
-        let idx = schema
-            .index_of(name)
-            .or_code(&codes::INTERNAL_TYPE_BUILDER)?;
-        let indices: Vec<usize> = (0..schema.fields().len()).filter(|&i| i != idx).collect();
-        batch.project(&indices).map_err(|e| {
-            crate::error::coded(
-                crate::error::codes::INTERNAL_RUN_INVARIANT,
-                format!("project batch without {}: {}", name, e),
-            )
-        })
-    }
-
-    pub(crate) fn maybe_split(&mut self) -> Result<()> {
-        let written = self.writer.as_ref().map(|w| w.bytes_written()).unwrap_or(0);
-        if seeded!(
-            "max-file-size-never-checked",
-            false,
-            should_split(written, self.max_file_size, self.part_rows)
-        ) {
-            self.split_now()?;
-        }
-        Ok(())
-    }
-
-    /// Close the current part and open the next one, whatever asked for it — the byte cap or the partition budget.
-    pub(in crate::pipeline) fn finish_writer(&mut self) -> Result<()> {
-        if let Some(mut w) = self.writer.take() {
-            if let Some(note) = self.partition.footer_note() {
-                w.note(crate::plan::rollover::PARTITION_BUCKETS_KEY, &note);
-            }
-            w.finish()?;
-        }
-        Ok(())
-    }
-
     /// Close the writer, seal the partial tail as the last part, and hand over every part.
     pub(in crate::pipeline) fn seal_parts(&mut self) -> Result<Vec<CompletedPart>> {
-        self.finish_writer()?;
-        if self.part_rows > 0 {
-            self.completed_parts.push(CompletedPart {
-                tmp: std::mem::replace(
-                    &mut self.tmp,
-                    tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?,
-                ),
-                rows: self.part_rows,
-            });
-            self.part_rows = 0;
-        }
-        Ok(std::mem::take(&mut self.completed_parts))
-    }
-
-    pub(in crate::pipeline) fn split_now(&mut self) -> Result<()> {
-        self.finish_writer()?;
-
-        let old_tmp = std::mem::replace(
-            &mut self.tmp,
-            tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?,
-        );
-        self.completed_parts.push(CompletedPart {
-            tmp: old_tmp,
-            rows: self.part_rows,
-        });
-        self.part_rows = 0;
-        self.partition.reset();
-
-        if let Some(schema) = &self.enriched_schema {
-            let fmt = format::create_format(
-                self.format_type,
-                self.compression,
-                self.compression_level,
-                self.parquet_row_group_rows,
-            );
-            let file = self
-                .tmp
-                .as_file()
-                .try_clone()
-                .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-            let buf_writer = BufWriter::with_capacity(256 * 1024, file);
-            self.writer = Some(fmt.create_writer(schema, Box::new(buf_writer))?);
-        }
-
-        log::info!(
-            "file split: started part {}",
-            self.completed_parts.len() + 1
-        );
-        Ok(())
+        self.parts.seal()
     }
 
     pub(crate) fn track_quality(&mut self, batch: &RecordBatch) -> Result<()> {
         self.quality.track(batch)
-    }
-
-    /// Hard per-value guard (OPT-1): abort with `RIVET_SOURCE_VALUE_TOO_LARGE` when a single variable-length cell exceeds `max_value_bytes`.
-    fn check_value_ceiling(&self, batch: &RecordBatch) -> Result<()> {
-        use arrow::array::{BinaryArray, LargeBinaryArray, LargeStringArray, StringArray};
-        use arrow::datatypes::DataType;
-
-        let Some(limit) = self.max_value_bytes else {
-            return Ok(());
-        };
-        let schema = batch.schema();
-        for (idx, field) in schema.fields().iter().enumerate() {
-            let col = batch.column(idx);
-            let per_byte = hex_digits_per_byte(field);
-            #[expect(clippy::wildcard_enum_match_arm)]
-            let over: Option<usize> = match field.data_type() {
-                DataType::Utf8 => col.as_any().downcast_ref::<StringArray>().and_then(|a| {
-                    a.iter()
-                        .flatten()
-                        .map(|s| s.len() / per_byte)
-                        .find(|&n| n > limit)
-                }),
-                DataType::LargeUtf8 => {
-                    col.as_any()
-                        .downcast_ref::<LargeStringArray>()
-                        .and_then(|a| {
-                            a.iter()
-                                .flatten()
-                                .map(|s| s.len() / per_byte)
-                                .find(|&n| n > limit)
-                        })
-                }
-                DataType::Binary => col
-                    .as_any()
-                    .downcast_ref::<BinaryArray>()
-                    .and_then(|a| a.iter().flatten().map(|b| b.len()).find(|&n| n > limit)),
-                DataType::LargeBinary => col
-                    .as_any()
-                    .downcast_ref::<LargeBinaryArray>()
-                    .and_then(|a| a.iter().flatten().map(|b| b.len()).find(|&n| n > limit)),
-                _ => None,
-            };
-            #[expect(clippy::as_conversions)]
-            if let Some(value_bytes) = over {
-                crate::rivet_bail!(
-                    crate::error::codes::SOURCE_VALUE_TOO_LARGE,
-                    "column '{}' has a single value of {:.1} MB, exceeding the \
-                     per-value ceiling of {} MB. One oversized cell can OOM the process regardless of \
-                     batch size. Raise `tuning.max_value_mb` (or set it to 0 to disable the guard) if \
-                     this value is expected.",
-                    field.name(),
-                    value_bytes as f64 / (1024.0 * 1024.0),
-                    limit / (1024 * 1024),
-                );
-            }
-        }
-        Ok(())
-    }
-
-    /// Update the running per-column max byte length for string/binary columns.
-    pub(crate) fn track_checksum(&mut self, batch: &RecordBatch) {
-        use crate::source::value_checksum::{arrow_batch_checksums, arrow_batch_checksums_keyed};
-        if self.format_type != FormatType::Parquet {
-            return;
-        }
-        let sums = match self.checksum_key_col {
-            Some(k) => arrow_batch_checksums_keyed(batch, k),
-            None => arrow_batch_checksums(batch),
-        };
-        for (field, sum) in batch.schema().fields().iter().zip(sums) {
-            let e = self
-                .column_checksums
-                .entry(field.name().clone())
-                .or_insert(0);
-            *e = e.wrapping_add(sum);
-        }
-    }
-
-    pub(crate) fn track_shape(&mut self, batch: &RecordBatch) {
-        use arrow::array::{BinaryArray, LargeBinaryArray, LargeStringArray, StringArray};
-        use arrow::datatypes::DataType;
-
-        let schema = batch.schema();
-        for (idx, field) in schema.fields().iter().enumerate() {
-            let col = batch.column(idx);
-            #[expect(clippy::wildcard_enum_match_arm)]
-            let batch_max: Option<u64> = match field.data_type() {
-                #[expect(clippy::as_conversions)]
-                DataType::Utf8 => col
-                    .as_any()
-                    .downcast_ref::<StringArray>()
-                    .and_then(|a| a.iter().flatten().map(|s| s.len() as u64).max()),
-                #[expect(clippy::as_conversions)]
-                DataType::LargeUtf8 => col
-                    .as_any()
-                    .downcast_ref::<LargeStringArray>()
-                    .and_then(|a| a.iter().flatten().map(|s| s.len() as u64).max()),
-                #[expect(clippy::as_conversions)]
-                DataType::Binary => col
-                    .as_any()
-                    .downcast_ref::<BinaryArray>()
-                    .and_then(|a| a.iter().flatten().map(|b| b.len() as u64).max()),
-                #[expect(clippy::as_conversions)]
-                DataType::LargeBinary => col
-                    .as_any()
-                    .downcast_ref::<LargeBinaryArray>()
-                    .and_then(|a| a.iter().flatten().map(|b| b.len() as u64).max()),
-                _ => None,
-            };
-            if let Some(m) = batch_max {
-                let entry = self
-                    .column_max_bytes
-                    .entry(field.name().clone())
-                    .or_insert(0);
-                if m > *entry {
-                    *entry = m;
-                }
-            }
-        }
     }
 
     /// This sink's own verdict; the product grades the run-wide merge at the finalize seam.
@@ -688,7 +564,7 @@ impl ExportSink {
     /// Core batch processing: keep the part inside the load's partition budget, then track quality/shape, enrich and write.
     fn on_batch_inner(&mut self, dest_batch: &RecordBatch) -> Result<()> {
         let n = dest_batch.num_rows();
-        let step = cap_piece_rows(self.max_file_size, self.parquet_row_group_rows, n);
+        let step = cap_piece_rows(self.parts.max_file_size, self.parts.format.group_rows, n);
         for (offset, len) in piece_ranges(n, step) {
             self.on_piece(&dest_batch.slice(offset, len))?;
         }
@@ -700,7 +576,7 @@ impl ExportSink {
 
     /// Write one piece of a batch within the part's partition budget.
     fn on_piece(&mut self, dest_batch: &RecordBatch) -> Result<()> {
-        let Some((buckets, cap)) = self.partition.buckets_for(dest_batch) else {
+        let Some((buckets, cap)) = self.parts.budget.buckets_for(dest_batch) else {
             return self.write_batch_part(dest_batch);
         };
         if buckets.is_empty() {
@@ -708,9 +584,9 @@ impl ExportSink {
         }
         let mut offset = 0;
         while let Some(left) = buckets.get(offset..).filter(|left| !left.is_empty()) {
-            let fit = crate::plan::rollover::rows_that_fit(self.partition.held(), left, cap);
+            let fit = crate::plan::rollover::rows_that_fit(self.parts.budget.held(), left, cap);
             if fit == 0 {
-                self.split_now()?;
+                self.parts.split_now(self.shape.enriched.as_ref())?;
                 continue;
             }
             let piece = left.get(..fit).ok_or_else(|| {
@@ -719,7 +595,7 @@ impl ExportSink {
                     format!("a piece of {fit} rows was cut from {}", left.len()),
                 )
             })?;
-            self.partition.spend(piece);
+            self.parts.budget.spend(piece);
             self.write_batch_part(&dest_batch.slice(offset, fit))?;
             offset += fit;
         }
@@ -732,7 +608,7 @@ impl ExportSink {
         let rotated;
         let dest_batch = if seeded!(
             "row-lost-at-rotation",
-            self.part_rows == 0 && self.total_rows > 0 && rows > 1,
+            self.parts.rows == 0 && self.total_rows > 0 && rows > 1,
             false
         ) {
             rotated = dest_batch.slice(1, rows - 1);
@@ -741,9 +617,8 @@ impl ExportSink {
             dest_batch
         };
         self.total_rows += dest_batch.num_rows();
-        if let Some(rp) = self.row_progress.as_mut() {
-            #[expect(clippy::as_conversions)]
-            let n = dest_batch.num_rows() as i64;
+        if let Some(rp) = self.shared.row_progress.as_mut() {
+            let n = to_i64(dest_batch.num_rows());
             let total = rp
                 .streamed
                 .fetch_add(n, std::sync::atomic::Ordering::Relaxed)
@@ -753,105 +628,55 @@ impl ExportSink {
                 rp.last_tick = std::time::Instant::now();
             }
         }
-        self.part_rows += dest_batch.num_rows();
+        self.parts.rows += dest_batch.num_rows();
         self.track_quality(dest_batch)?;
-        self.track_shape(dest_batch);
-        self.track_checksum(dest_batch);
+        self.evidence.track_shape(dest_batch);
+        self.evidence
+            .track_checksum(dest_batch, self.parts.format.format);
 
-        let output = if let Some(es) = &self.enriched_schema {
-            enrich::enrich_batch(dest_batch, &self.meta, es, self.exported_at_us)?
+        let output = if let Some(es) = &self.shape.enriched {
+            enrich::enrich_batch(dest_batch, &self.shape.meta, es, self.shape.exported_at_us)?
         } else {
             dest_batch.clone()
         };
 
-        if let Some(w) = self.writer.as_mut() {
+        if let Some(w) = self.parts.writer.as_mut() {
             w.write_batch(&output)?;
         }
-        self.maybe_split()?;
-        Ok(())
+        self.parts.maybe_split(self.shape.enriched.as_ref())
     }
 }
 
 impl BatchSink for ExportSink {
     fn note_nulled(&mut self, column: &str, n: u64) {
-        self.nulled_cells.add(column, n);
+        self.shared.nulled_cells.add(column, n);
     }
 
     fn on_schema(&mut self, schema: SchemaRef) -> Result<()> {
-        let dest_schema = match &self.strip_internal_column {
-            Some(strip) if schema.index_of(strip).is_ok() => {
-                Self::schema_without_internal(schema.as_ref(), strip)?
-            }
-            _ => schema.clone(),
-        };
+        let dest_schema = self.cursor.delivered_schema(&schema)?;
         let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
-        for c in self.cursor_column.iter().chain(&self.cursor_rest) {
-            crate::types::refuse_cursor_case_miss(c, &names)?;
-        }
-        refuse_override_case_miss(&self.override_columns, &names)?;
-        for name in &self.settle_columns {
-            if let Ok(field) = schema.field_with_name(name)
-                && !matches!(
-                    field.data_type(),
-                    arrow::datatypes::DataType::Date32
-                        | arrow::datatypes::DataType::Date64
-                        | arrow::datatypes::DataType::Timestamp(_, _)
-                )
-            {
-                crate::rivet_bail!(
-                    crate::error::codes::CONFIG_SETTLE_COLUMN_NOT_TEMPORAL,
-                    "settle column `{name}` is {}, not a date/timestamp — the settle window \
-                     compares it against the source clock. Point `settle.column` at the row's \
-                     insert/update time (the cursor is used when `settle.column` is omitted).",
-                    field.data_type()
-                );
-            }
-        }
-        let enriched = enrich::enrich_schema(&dest_schema, &self.meta)?;
-        if let Some(pc) = &self.parquet_config {
-            self.parquet_row_group_rows = pc.effective_row_group_rows(&dest_schema);
-            if let Some(rows) = self.parquet_row_group_rows {
-                log::debug!(
-                    "parquet row_group_rows={} (strategy={:?})",
-                    rows,
-                    pc.row_group_strategy.unwrap_or_default()
-                );
-            }
-        }
-        if self.format_type == FormatType::Parquet {
-            self.parquet_row_group_rows = row_group_rows_for_cap(
-                self.parquet_row_group_rows,
-                self.max_file_size,
-                crate::tuning::estimate_row_bytes(&dest_schema),
-            );
-            if let Some(w) = self
-                .parquet_config
-                .as_ref()
-                .and_then(ignored_row_group_rows_warning)
-            {
-                static WARN_ONCE: std::sync::Once = std::sync::Once::new();
-                WARN_ONCE.call_once(|| log::warn!("{w}"));
-            }
-        }
-        let fmt = format::create_format(
-            self.format_type,
-            self.compression,
-            self.compression_level,
-            self.parquet_row_group_rows,
+        self.cursor.refuse_case_miss(&names)?;
+        refuse_override_case_miss(&self.shape.override_columns, &names)?;
+        self.cursor.refuse_untimed_settle(&schema)?;
+        let enriched = enrich::enrich_schema(&dest_schema, &self.shape.meta)?;
+        self.parts
+            .format
+            .resolve(&dest_schema, self.parts.max_file_size);
+        let file = BufWriter::new(
+            self.parts
+                .tmp
+                .as_file()
+                .try_clone()
+                .or_code(&codes::RUN_PART_NOT_WRITTEN)?,
         );
-        let file = self
-            .tmp
-            .as_file()
-            .try_clone()
-            .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-        let buf_writer = BufWriter::new(file);
-        self.writer = Some(fmt.create_writer(&enriched, Box::new(buf_writer))?);
+        self.parts.writer = Some(self.parts.format.writer(&enriched, file)?);
         self.quality.resolve_columns(&dest_schema)?;
-        self.checksum_key_col = self
-            .cursor_column
+        self.evidence.key = self
+            .cursor
+            .column
             .as_ref()
             .and_then(|c| dest_schema.index_of(c).ok());
-        self.partition.resolve(&dest_schema);
+        self.parts.budget.resolve(&dest_schema);
         let skips = crate::source::value_checksum::coverage_skips(&dest_schema);
         if !skips.is_empty() {
             log::warn!(
@@ -865,61 +690,34 @@ impl BatchSink for ExportSink {
                     .join(", ")
             );
         }
-        self.schema = Some(schema);
-        self.dest_schema = Some(dest_schema);
-        self.enriched_schema = Some(enriched);
+        self.cursor.schema = Some(schema);
+        self.shape.schema = Some(dest_schema);
+        self.shape.enriched = Some(enriched);
         Ok(())
     }
 
     fn on_batch(&mut self, batch: &RecordBatch) -> Result<()> {
-        #[expect(clippy::as_conversions)]
-        self.bytes_read.fetch_add(
-            batch.get_array_memory_size() as u64,
+        self.shared.bytes_read.fetch_add(
+            to_u64(batch.get_array_memory_size()),
             std::sync::atomic::Ordering::Relaxed,
         );
-        let stripped: Option<RecordBatch> = match &self.strip_internal_column {
-            Some(strip) if batch.schema().index_of(strip).is_ok() => {
-                Some(Self::record_batch_without_internal(batch, strip)?)
-            }
-            _ => None,
-        };
+        let stripped = self.cursor.delivered_batch(batch)?;
         let dest_batch: &RecordBatch = stripped.as_ref().unwrap_or(batch);
 
-        self.check_value_ceiling(dest_batch)?;
+        value_ceiling::check_value_ceiling(dest_batch, self.max_value_bytes)?;
         crate::source::refuse_decimal_overflow(dest_batch)?;
         crate::source::refuse_non_json(dest_batch, |c| {
-            self.override_columns.iter().any(|o| o == c)
+            self.shape.override_columns.iter().any(|o| o == c)
         })?;
 
         self.on_batch_inner(dest_batch)?;
 
-        if let (Some(col), Some(schema)) = (&self.cursor_column, &self.schema)
-            && !self.cursor_rest.is_empty()
-        {
-            let columns: Vec<&str> = std::iter::once(col.as_str())
-                .chain(self.cursor_rest.iter().map(String::as_str))
-                .collect();
-            if self.first_cursor_value.is_none() {
-                self.first_cursor_value =
-                    extract_key_tuple(batch, &columns, schema, false, self.source_type);
-            }
-            if let Some(v) = extract_key_tuple(batch, &columns, schema, true, self.source_type) {
-                self.last_cursor_value = Some(v);
-            }
-        } else if let (Some(col), Some(schema)) = (&self.cursor_column, &self.schema) {
-            if self.first_cursor_value.is_none() {
-                self.first_cursor_value =
-                    extract_first_cursor_value(batch, col, schema, self.source_type);
-            }
-            if let Some(v) = extract_last_cursor_value(batch, col, schema, self.source_type) {
-                self.last_cursor_value = Some(v);
-            }
-        }
+        self.cursor.observe(batch);
         Ok(())
     }
 
     fn set_source_cursor(&mut self, token: String) {
-        self.source_cursor = Some(token);
+        self.cursor.source = Some(token);
     }
 }
 
@@ -934,9 +732,10 @@ impl ExportSink {
         seeded!(
             "keyset-high-water-forgotten",
             None,
-            self.source_cursor
+            self.cursor
+                .source
                 .clone()
-                .or_else(|| self.last_cursor_value.clone())
+                .or_else(|| self.cursor.last.clone())
         )
     }
 }

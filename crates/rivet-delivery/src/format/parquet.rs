@@ -1,4 +1,5 @@
 use crate::error::codes;
+use crate::scalar::to_u64;
 use anyhow::OrCode as _;
 use std::io::Write;
 
@@ -34,9 +35,9 @@ impl ParquetFormat {
     fn build_compression(&self) -> Compression {
         match self.compression {
             CompressionType::Zstd => {
-                #[expect(clippy::as_conversions)]
-                let level = self.compression_level.unwrap_or(3) as i32;
-                Compression::ZSTD(ZstdLevel::try_new(level).unwrap_or_default())
+                let level = i32::try_from(self.compression_level.unwrap_or(3)).ok();
+                let level = level.and_then(|level| ZstdLevel::try_new(level).ok());
+                Compression::ZSTD(level.unwrap_or_default())
             }
             CompressionType::Snappy => Compression::SNAPPY,
             CompressionType::Gzip => {
@@ -95,7 +96,7 @@ impl crate::format::Format for ParquetFormat {
         Ok(Box::new(ParquetFormatWriter { inner }))
     }
 
-    fn file_extension(&self) -> &str {
+    fn file_extension(&self) -> &'static str {
         "parquet"
     }
 }
@@ -121,12 +122,11 @@ impl crate::format::FormatWriter for ParquetFormatWriter {
             ));
     }
 
-    #[expect(clippy::as_conversions)]
     fn bytes_written(&self) -> u64 {
         seeded!(
             "parquet-writer-reports-no-bytes",
             0,
-            self.inner.bytes_written() as u64
+            to_u64(self.inner.bytes_written())
         )
     }
 
@@ -166,6 +166,12 @@ mod tests {
         ParquetFormat::new(compression, level, None)
             .create_writer(&schema, Box::new(Vec::<u8>::new()))
             .expect("create_writer should succeed")
+    }
+
+    /// The writer counts the bytes it has put out, the four of the file's magic first.
+    #[test]
+    fn the_writer_reports_the_bytes_it_wrote() {
+        assert_eq!(make_writer(CompressionType::None, None).bytes_written(), 4);
     }
 
     #[test]

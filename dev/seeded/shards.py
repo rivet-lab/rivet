@@ -9,7 +9,7 @@ import sys
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 
-from dev.release_oracle.core import DEVBOX, HOSTED, read_yaml
+from dev.release_oracle.core import DEVBOX, HOSTED, REPLICAS, read_yaml
 from dev.seeded.patch_seeds import PATCH_SEEDS
 from dev.seeded import recall_seconds
 from dev.seeded.recall_seconds import Seconds
@@ -21,7 +21,9 @@ SEED_MIN, CELL_MIN = 0.2, 0.085
 CONTROL_WIDTH = 3.9
 #: Minutes a shard spends on its checkout, build download and docker stack before its first cell (hosted run 43615816196: 12-15).
 STATE_ENGINE = "postgres-state"
-SETUP_MIN = {"lean": 14.0, "none": 3.0}
+SETUP_MIN = {"lean": 14.0, "replica-seeds": 14.0, "none": 3.0}
+#: Minutes one build of the test binaries takes in a shard that grades patches: the unpatched tree and each patch (an estimate until a hosted run measures it).
+PATCH_BUILD_MIN = 15.0
 #: Work minutes one shard is dealt (setup is on top).
 SHARD_TARGET_MIN = 35.0
 #: The same when the work is priced by measured seconds, which count no cell twice.
@@ -29,14 +31,12 @@ MEASURED_TARGET_MIN = 25.0
 
 
 def homes(rows: Sequence[Row], devbox_tests: Collection[str]) -> dict[str, tuple[str, str]]:
-    """Seed -> (half, why): a patch-form row, a macOS row or a cell only the devbox stand holds puts the seed on the devbox; every other seed is hosted."""
+    """Seed -> (half, why): a macOS row or a cell only the devbox stand holds puts the seed on the devbox; every other seed is hosted."""
     out: dict[str, tuple[str, str]] = {}
     for seed in sorted({r.seed for r in rows}):
         live = [r for r in rows if r.seed == seed and not r.na]
         why = ""
-        if any(r.patch for r in live):
-            why = "a patch-form row (one build per patch)"
-        elif any(r.platform == "macos" for r in live):
+        if any(r.platform == "macos" for r in live):
             why = "a macOS-only row"
         else:
             held = sorted({c for r in live for c in r.cells if c.removeprefix(LIB) in devbox_tests})
@@ -51,9 +51,11 @@ def cells_of(rows: Sequence[Row], seed: str) -> set[str]:
     return {c for r in rows if r.seed == seed and not r.na for c in r.cells}
 
 
-def stack_of(rows: Sequence[Row], seed: str, live_names: Collection[str]) -> str:
-    """The docker stack a seed's cells need: `lean` when one is a live test or a row grades the state store, else `none`."""
+def stack_of(rows: Sequence[Row], seed: str, live_names: Collection[str], replica_tests: Collection[str] = ()) -> str:
+    """The docker stack a seed's cells need: `replica-seeds` when one names a replica topology, `lean` when one is a live test or a row grades the state store, else `none`."""
     graded = [r for r in rows if r.seed == seed and not r.na]
+    if any(c.removeprefix(LIB) in replica_tests for r in graded for c in r.cells):
+        return "replica-seeds"
     live = any(c.removeprefix(LIB) in live_names for r in graded for c in r.cells)
     return "lean" if live or any(r.engine == STATE_ENGINE for r in graded) else "none"
 
@@ -93,8 +95,9 @@ def deal(rows: Sequence[Row], seeds: Sequence[str], secs: Seconds | None, n: int
     return list(zip(names, work))
 
 
-def plan(rows: Sequence[Row], devbox_tests: Collection[str], live_names: Collection[str], only: Sequence[str] = (), secs: Seconds | None = None) -> list[dict]:
-    """The hosted shards `[{index, seeds, stack, minutes}]`: lib-only seeds and live seeds are separate pools, each cut by the target minutes of work, priced by `secs` when there are any; `only` narrows to named hosted seeds and a name that is not one is an error."""
+def plan(rows: Sequence[Row], devbox_tests: Collection[str], live_names: Collection[str], only: Sequence[str] = (), secs: Seconds | None = None,
+         replica_tests: Collection[str] = ()) -> list[dict]:
+    """The hosted shards `[{index, seeds, stack, minutes}]`: the seeds of each stack are a pool of their own, cut by the target minutes of work, priced by `secs` when there are any, and a patch-form seed is a shard of its own because it builds the tests itself; `only` narrows to named hosted seeds and a name that is not one is an error."""
     placed = homes(rows, devbox_tests)
     mine = sorted(s for s, (half, _) in placed.items() if half == HOSTED)
     if only:
@@ -102,7 +105,9 @@ def plan(rows: Sequence[Row], devbox_tests: Collection[str], live_names: Collect
         if bad:
             raise SystemExit("not hosted seeds: " + "; ".join(f"{s} ({placed[s][1] if s in placed else 'not in the ledger'})" for s in bad))
         mine = sorted(set(only))
-    pools = {st: [s for s in mine if stack_of(rows, s, live_names) == st] for st in ("lean", "none")}
+    patches = {s: len({r.patch for r in rows if r.seed == s and r.patch and not r.na}) for s in mine}
+    stacks = {s: stack_of(rows, s, live_names, replica_tests) for s in mine}
+    pools = {st: [s for s in mine if stacks[s] == st and not patches[s]] for st in SETUP_MIN}
     out: list[dict] = []
     for stack, seeds in pools.items():
         if not seeds:
@@ -110,6 +115,8 @@ def plan(rows: Sequence[Row], devbox_tests: Collection[str], live_names: Collect
         for names, work in deal(rows, seeds, secs):
             if names:
                 out.append({"index": len(out), "stack": stack, "seeds": ",".join(names), "minutes": round(work + SETUP_MIN[stack])})
+    for s in (s for s in mine if patches[s]):
+        out.append({"index": len(out), "stack": stacks[s], "seeds": s, "minutes": round(cost(rows, s) + PATCH_BUILD_MIN * (patches[s] + 1) + SETUP_MIN[stacks[s]])})
     return out
 
 
@@ -122,11 +129,17 @@ def coverage_problems(shards: Sequence[dict], expected: Sequence[str]) -> list[s
 
 
 def load() -> tuple[list[Row], set[str], set[str]]:
-    """The ledger's rows, the devbox-only live test names, and every live test name (a generated cell also as module::cell and a `state_cells!` test also by its body, as the ledger names them)."""
+    """The ledger's rows, the live test names that run on the devbox only, and every live test name (a generated cell also as module::cell and a `state_cells!` test also by its body, as the ledger names them)."""
     from dev.release_oracle import live_modules
     table = live_modules.live_test_table()
     live = {name for _, name, _ in table} | {f"{m}::{name}" for m, name, _ in table if "::" in name} | live_modules.state_bodies() | live_modules.lib_live_tests()
     return parse_manifest(read_yaml(MANIFEST)), live_modules.part_tests(DEVBOX, table), live
+
+
+def replica_live_tests() -> set[str]:
+    """The live test names that name a replica topology."""
+    from dev.release_oracle import live_modules
+    return live_modules.part_tests(REPLICAS, live_modules.live_test_table())
 
 
 def expected(rows: Sequence[Row], devbox_tests: Collection[str], only: Sequence[str] = ()) -> list[str]:
@@ -146,18 +159,22 @@ def self_test() -> int:
         Row("f", "postgres", switch="sf", cells=("t_live", f"{LIB}t_lib")),
         Row("g", "postgres", na="y" * 40),
         Row("h", "postgres-state", switch="sh", cells=(f"{LIB}t_lib",)),
+        Row("i", "postgres", switch="si", cells=("t_live", "t_standby")),
+        Row("j", "postgres", patch="j/x.patch", cells=("t_snow",)),
     ]
-    devbox_tests, live_names = {"t_snow"}, {"t_live", "t_snow"}
+    devbox_tests, live_names, standby = {"t_snow"}, {"t_live", "t_snow", "t_standby"}, {"t_standby"}
     placed = homes(rows, devbox_tests)
-    assert {s: h for s, (h, _) in placed.items()} == {"a": HOSTED, "b": HOSTED, "c": DEVBOX, "d": DEVBOX, "e": DEVBOX, "f": HOSTED, "g": HOSTED, "h": HOSTED}, placed
-    assert all(placed[s][1] for s in "cde"), "a devbox seed names why"
-    shards = plan(rows, devbox_tests, live_names)
+    assert {s: h for s, (h, _) in placed.items()} == {"a": HOSTED, "b": HOSTED, "c": HOSTED, "d": DEVBOX, "e": DEVBOX, "f": HOSTED, "g": HOSTED, "h": HOSTED, "i": HOSTED, "j": DEVBOX}, placed
+    assert all(placed[s][1] for s in "dej"), "a devbox seed names why"
+    shards = plan(rows, devbox_tests, live_names, replica_tests=standby)
     assert not coverage_problems(shards, expected(rows, devbox_tests)), coverage_problems(shards, expected(rows, devbox_tests))
-    assert {sh["stack"] for sh in shards} == {"lean", "none"} and [sh["index"] for sh in shards] == list(range(len(shards)))
+    assert {sh["stack"] for sh in shards} == {"lean", "none", "replica-seeds"} and [sh["index"] for sh in shards] == list(range(len(shards)))
     assert [sh["seeds"] for sh in shards if sh["stack"] == "none"] == ["b,g"], "lib-only and all-N/A seeds share the stackless shard"
+    assert [sh["seeds"] for sh in shards if sh["stack"] == "replica-seeds"] == ["i"], "a seed that names a standby needs the replica servers"
+    assert [sh["seeds"] for sh in shards if "c" in sh["seeds"].split(",")] == ["c"], "a patch-form seed shares its shard"
     assert any("h" in sh["seeds"].split(",") for sh in shards if sh["stack"] == "lean"), "a seed that grades the state store needs the stack's Postgres"
     assert plan(rows, devbox_tests, live_names, ["a"])[0]["seeds"] == "a"
-    for bad in ("c", "nope"):
+    for bad in ("d", "nope"):
         try:
             plan(rows, devbox_tests, live_names, [bad])
         except SystemExit:
@@ -178,13 +195,14 @@ def self_test() -> int:
     placed = homes(real, devbox)
     hosted = [s for s, (h, _) in placed.items() if h == HOSTED]
     assert hosted and set(placed) == {r.seed for r in real}, "every ledger seed has a home"
-    real_plan = plan(real, devbox, live)
-    for made in (real_plan, plan(real, devbox, live, secs=priced)):
+    replicas = replica_live_tests()
+    real_plan = plan(real, devbox, live, replica_tests=replicas)
+    for made in (real_plan, plan(real, devbox, live, secs=priced, replica_tests=replicas)):
         assert not coverage_problems(made, expected(real, devbox)), "the real plan drops or doubles a seed"
     from dev.release_oracle import live_modules
     lib_live = live_modules.lib_live_tests()
     needing = {s for s in hosted if any(c.startswith(LIB) and c.removeprefix(LIB) in lib_live for c in cells_of(real, s))}
-    lean = {s for sh in real_plan if sh["stack"] == "lean" for s in sh["seeds"].split(",")}
+    lean = {s for sh in real_plan if sh["stack"] != "none" for s in sh["seeds"].split(",")}
     per_backend = {s for s in hosted if cells_of(real, s) & live_modules.state_bodies()}
     assert needing, "no hosted seed grades a live test under src/: the lib live names are not read"
     assert per_backend and per_backend <= lean, f"a seed whose cell is a state_cells! body runs without the stack: {sorted(per_backend - lean)}"
@@ -218,7 +236,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     secs = recall_seconds.load(ns.seconds) if ns.seconds else None
     print(f"dealt by {'measured seconds' if secs else 'cell counts'}", file=sys.stderr)
-    shards = plan(rows, devbox, live, only, secs)
+    shards = plan(rows, devbox, live, only, secs, replica_live_tests())
     print("shards=" + json.dumps(shards, separators=(",", ":")))
     print("expected=" + ",".join(expected(rows, devbox, only)))
     return 0

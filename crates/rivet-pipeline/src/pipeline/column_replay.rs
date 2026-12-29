@@ -128,7 +128,7 @@ fn after(living: Vec<Living>, alter: &ColumnAlter, fresh: &mut dyn FnMut() -> i6
         .collect();
     for (at, to) in found {
         if let Some(column) = left.get_mut(at) {
-            column.name = to.clone();
+            column.name.clone_from(to);
         }
     }
     for name in &alter.added {

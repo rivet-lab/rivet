@@ -1,5 +1,4 @@
 //! SQL Server CDC adapter — `cdc.*` change-table poll → canonical [`cdc::ChangeEvent`].
-#![allow(dead_code)]
 
 use crate::error::codes;
 use crate::mssql::errors::{MSSQL, Ms as _};
@@ -1191,6 +1190,26 @@ fn bound_of(max: Option<String>) -> Result<Option<String>> {
     Ok(max)
 }
 
+/// The names and types of the captured columns of one poll, shared by all its changes.
+#[derive(Default)]
+struct ImageColumns {
+    names: std::sync::Arc<[String]>,
+    types: std::sync::Arc<[String]>,
+}
+
+impl ImageColumns {
+    /// Those of change-table row `r`, without the server's own `__$` columns.
+    fn of(r: &Row) -> Self {
+        let captured = || r.columns().iter().filter(|c| !c.name().starts_with("__$"));
+        Self {
+            names: captured().map(|c| c.name().to_string()).collect(),
+            types: captured()
+                .map(|c| format!("{:?}", c.column_type()))
+                .collect(),
+        }
+    }
+}
+
 impl MssqlChangeStream {
     /// Connect and bind to a capture instance.
     pub(crate) fn open(
@@ -1395,12 +1414,20 @@ impl MssqlChangeStream {
         let mut max_lsn: Option<String> = None;
         let mut batch =
             crate::source::cdc::tx_buffer::TxBuffer::new(&TX_TERMS, self.spill_dir.clone());
-        for r in &rows {
-            let (lsn, change) = self.change_of(r)?;
+        let image = rows.first().map(ImageColumns::of).unwrap_or_default();
+        for r in rows {
+            let (lsn, change) = self.change_of(&r, &image)?;
             if let Some(ev) = change {
                 batch.push(ev, crate::source::cdc::spill::encode_event, &lsn)?;
             }
             max_lsn = last_position(max_lsn, lsn);
+            seeded!(
+                "mssql-cdc-converted-rows-held",
+                {
+                    let _held = Box::leak(Box::new(r));
+                },
+                drop(r)
+            );
         }
         let (evs, spooled) = batch.close_groups(
             crate::source::cdc::spill::decode_event,
@@ -1421,16 +1448,14 @@ impl MssqlChangeStream {
         Ok(())
     }
 
-    /// The LSN of change-table row `r` and the change it holds; no change for an update's old image.
-    fn change_of(&self, r: &Row) -> Result<(String, Option<ChangeEvent>)> {
+    /// The LSN of change-table row `r`, whose captured columns are `image`, and the change it holds; no change for an update's old image.
+    fn change_of(&self, r: &Row, image: &ImageColumns) -> Result<(String, Option<ChangeEvent>)> {
         let Relation { schema, table, .. } = &self.relation;
         let declared_text = self.declared_text.columns(table);
         let typed = self.window.bound.is_none();
         let mut op_code = 0i32;
         let mut lsn = String::new();
         let mut values: Vec<RivetValue> = Vec::new();
-        let mut names: Vec<String> = Vec::new();
-        let mut types: Vec<String> = Vec::new();
         for (idx, (col, data)) in r.cells().enumerate() {
             match col.name() {
                 "__$operation" => {
@@ -1445,12 +1470,7 @@ impl MssqlChangeStream {
                 }
                 n if n.starts_with("__$") => {}
                 n => {
-                    names.push(n.to_string());
-                    let ct = col.column_type();
-                    if typed {
-                        types.push(format!("{ct:?}"));
-                    }
-                    values.push(if reads_as_text(ct, n, declared_text) {
+                    values.push(if reads_as_text(col.column_type(), n, declared_text) {
                         match cell_text(data) {
                             Some(t) => RivetValue::Bytes(t.into_bytes()),
                             None => cell_fallthrough(data)?,
@@ -1478,8 +1498,8 @@ impl MssqlChangeStream {
             after,
             position: Position::new(json!({ "lsn": lsn })),
             committed: false,
-            image_types: typed.then(|| std::sync::Arc::from(types)),
-            image_names: Some(std::sync::Arc::from(names)),
+            image_types: typed.then(|| image.types.clone()),
+            image_names: Some(image.names.clone()),
             seq: 0,
             poison: None,
             row_id: None,
@@ -1657,15 +1677,11 @@ fn cell_from_data(data: &ColumnData<'_>) -> Option<RivetValue> {
     #[expect(clippy::wildcard_enum_match_arm)]
     Some(match data {
         ColumnData::Bit(Some(b)) => RivetValue::Bool(*b),
-        #[expect(clippy::as_conversions)]
-        ColumnData::U8(Some(v)) => RivetValue::Int(*v as i64),
-        #[expect(clippy::as_conversions)]
-        ColumnData::I16(Some(v)) => RivetValue::Int(*v as i64),
-        #[expect(clippy::as_conversions)]
-        ColumnData::I32(Some(v)) => RivetValue::Int(*v as i64),
+        ColumnData::U8(Some(v)) => RivetValue::Int(i64::from(*v)),
+        ColumnData::I16(Some(v)) => RivetValue::Int(i64::from(*v)),
+        ColumnData::I32(Some(v)) => RivetValue::Int(i64::from(*v)),
         ColumnData::I64(Some(v)) => RivetValue::Int(*v),
-        #[expect(clippy::as_conversions)]
-        ColumnData::F32(Some(v)) => RivetValue::Float(*v as f64),
+        ColumnData::F32(Some(v)) => RivetValue::Float(f64::from(*v)),
         ColumnData::F64(Some(v)) => RivetValue::Float(*v),
         ColumnData::String(Some(s)) => RivetValue::Bytes(s.as_bytes().to_vec()),
         ColumnData::Guid(Some(g)) => RivetValue::Bytes(g.as_bytes().to_vec()),
@@ -1684,9 +1700,8 @@ fn cell_from_data(data: &ColumnData<'_>) -> Option<RivetValue> {
 
 /// Microseconds since midnight, truncating sub-microsecond nanos.
 /// Nanoseconds since midnight: a `time(7)` keeps its 100ns tick, and the column's builder decides the unit.
-#[expect(clippy::as_conversions)]
 fn naive_time_to_nanos(t: NaiveTime) -> i64 {
-    t.num_seconds_from_midnight() as i64 * 1_000_000_000 + t.nanosecond() as i64
+    i64::from(t.num_seconds_from_midnight()) * 1_000_000_000 + i64::from(t.nanosecond())
 }
 
 fn cell_to_rivet(row: &Row, idx: usize, data: &ColumnData<'_>) -> Result<RivetValue> {

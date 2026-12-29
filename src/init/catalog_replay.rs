@@ -27,7 +27,7 @@ pub(crate) fn scaffold_full(info: &TableInfo, engine: crate::config::SourceType)
                 Some(pk) => format!("keyset({pk}, size={size}, parallel=1, checkpoint)"),
                 None => {
                     let col = info.best_chunk_column().unwrap_or("id");
-                    let p = yaml_scaffold::suggest_parallel(
+                    let p = yaml_scaffold::parallel::suggest_parallel(
                         info.row_estimate,
                         info.avg_row_bytes(),
                         engine,
@@ -298,7 +298,6 @@ mod tests {
     struct FixtureRow {
         expect: String,
         /// Free-text note (why this shape matters / known-gap marker).
-        #[allow(dead_code)]
         note: String,
         table: TableInfo,
     }

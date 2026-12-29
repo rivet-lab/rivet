@@ -63,6 +63,8 @@ TREE_MOVED = "TREE-MOVED"
 #: The two machines one gate sha is graded on (`--half`); each writes its own record kind, `half_gate(half)`.
 HOSTED, DEVBOX = "hosted", "devbox"
 HALVES = (HOSTED, DEVBOX)
+#: The place of a live test the hosted half runs on the runner that holds the replica topologies instead of the lean stand.
+REPLICAS = "replicas"
 
 
 def half_gate(half: str) -> str:
@@ -75,6 +77,10 @@ HOSTED_SHARD_GATE = f"{FULL_GATE}-{HOSTED}-shard"
 
 #: The gate kinds a tag rests on: an env skip no `skip_allow` entry excuses is ungraded in each, at the gate and at the tag.
 TAG_GATES = (FULL_GATE, ISLAND_GATE, *map(half_gate, HALVES), HOSTED_SHARD_GATE)
+
+
+class OracleUnavailable(Exception):
+    """The oracle's own transport failed on every try: the cell graded nothing, which is not a product verdict."""
 
 
 class Status(str, Enum):

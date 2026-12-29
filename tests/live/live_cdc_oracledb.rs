@@ -273,7 +273,7 @@ fn oracle_cdc_transaction_open_across_a_run_keeps_its_early_rows() {
     );
 }
 
-/// A steady-state Oracle CDC run opens at most two source connections.
+/// A steady-state Oracle CDC run opens at most two source connections, and never lists the rights of a login that holds them all.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_steady_state_run_opens_no_extra_source_connection() {
@@ -285,6 +285,32 @@ fn oracle_cdc_steady_state_run_opens_no_extra_source_connection() {
         (1..=2).contains(&opened),
         "a steady-state Oracle CDC run opens at most two source connections, got {opened}"
     );
+    let asked = forward.sent_count("SELECT 1 INTO n FROM session_privs");
+    assert!(asked > 0, "a run asks for its rights by the probe");
+    let listed = forward.sent_count("SELECT object_name FROM all_objects");
+    assert_eq!(listed, 0, "the rights were listed");
+}
+
+/// The key of a captured table is read by a statement that binds its name, which the server parses once for every table. Fix cell of #1884.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_reads_the_key_of_a_table_without_its_name_in_the_statement() {
+    let _oracle = needs::<InTurn<Oracle>>();
+    let (forward, via) = respelled_source(oracle_cdc_url());
+    let mut scn = CdcScenario::oracle_with("bound_or", |r, _| r.source_url(&via));
+    scn.rig.run_ok();
+    scn.insert(1);
+    scn.settle();
+    scn.rig.run_ok();
+    assert_eq!(cdc_id_ops(&scn.rig.out_dir()), ops(&[(1, "insert")]));
+    let asked = forward.sent_count("all_constraints");
+    assert!(asked > 0, "a run reads the key");
+    let named = format!(
+        "c.constraint_type = 'P' AND c.table_name = '{}'",
+        scn.table.to_uppercase()
+    );
+    let named = forward.sent_count(&named);
+    assert_eq!(named, 0, "the statement holds the table's name");
 }
 
 #[test]
@@ -1299,10 +1325,11 @@ fn oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes() {
             ));
         }
         let ckpt = d.path().join("cdc.ckpt");
-        rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
+        let keyed = |t: &OracleTable, out: &Path| rig(t, &ckpt, out).census_key("ID");
+        keyed(&t, &d.path().join("anchor")).run_ok();
         put(&name, 1, 1);
         let out1 = d.path().join("out1");
-        let before = rig(&t, &ckpt, &out1).duckdb_oracle();
+        let before = keyed(&t, &out1).duckdb_oracle();
         run_and_assert_complete(&before, 1, what);
         let _guard = if ddl.is_empty() {
             drop(t);
@@ -1316,7 +1343,7 @@ fn oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes() {
         let t = OracleTable::adopt(name.clone());
         for run in ["run 2", "run 3"] {
             let out = d.path().join(run);
-            let r = rig(&t, &ckpt, &out).run_args(&[]);
+            let r = keyed(&t, &out).run_args(&[]);
             let err = String::from_utf8_lossy(&r.stderr);
             assert_eq!(r.status.code(), Some(5), "{what}, {run}: {err}");
             assert!(
@@ -2213,4 +2240,32 @@ fn oracle_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
         "ID",
         &mut |t, op| ora_exec(&op.sql(t)),
     );
+}
+
+/// A mined number of a size no NUMBER has stops the run with a code, not the process. Fix cell of #1899.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_garbled_number_stops_the_run_with_a_code() {
+    let _oracle = needs::<InTurn<Oracle>>();
+    let t = cdc_table("ora_garble", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    let (forward, via) = respelled_source(oracle_cdc_url());
+    let rig = Rig::oracle_cdc(t.name()).source_url(&via);
+    rig.run_ok();
+    put(t.name(), 1, 10);
+    forward.reword(
+        "SYS.DBMS_LOGMNR.MINE_VALUE(REDO_VALUE, ",
+        "COALESCE('1E9223372036854775807', ",
+    );
+    let out = rig.run();
+    assert_refused(
+        &out,
+        Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5),
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("1E9223372036854775807"),
+        "fixture: the refused value is the garbled one"
+    );
+    forward.stop_rewording();
+    rig.run_ok();
+    assert_eq!(cdc_id_ops(&rig.out_dir()), ops(&[(1, "insert")]));
 }

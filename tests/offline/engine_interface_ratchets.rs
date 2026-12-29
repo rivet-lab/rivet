@@ -110,10 +110,8 @@ fn cfg_is_test(m: &Meta) -> bool {
             };
             if l.path.is_ident("all") {
                 kids.iter().any(cfg_is_test)
-            } else if l.path.is_ident("any") {
-                !kids.is_empty() && kids.iter().all(cfg_is_test)
             } else {
-                false
+                l.path.is_ident("any") && !kids.is_empty() && kids.iter().all(cfg_is_test)
             }
         }
         Meta::NameValue(nv) => {
@@ -169,7 +167,7 @@ impl VisitMut for StripTests {
 }
 
 /// The items of a file as `syn::File` parses them, a top-level test-only inline `mod` skipped unparsed.
-fn parse_items_skipping_test_mods(input: syn::parse::ParseStream) -> syn::Result<syn::File> {
+fn parse_items_skipping_test_mods(input: syn::parse::ParseStream<'_>) -> syn::Result<syn::File> {
     let attrs = input.call(Attribute::parse_inner)?;
     let mut items = Vec::new();
     while !input.is_empty() {
@@ -516,7 +514,7 @@ impl<'ast> Visit<'ast> for PatHits<'_, '_> {
 }
 
 /// The `(expr, pattern, guard)` of a `matches!` body.
-fn matches_args(input: syn::parse::ParseStream) -> syn::Result<(Expr, Pat, Option<Expr>)> {
+fn matches_args(input: syn::parse::ParseStream<'_>) -> syn::Result<(Expr, Pat, Option<Expr>)> {
     let e: Expr = input.parse()?;
     input.parse::<Token![,]>()?;
     let p = Pat::parse_multi_with_leading_vert(input)?;
@@ -1325,7 +1323,9 @@ fn enum_drift(files: &[(String, syn::File)], enums: &[EngineEnum]) -> Vec<String
         engines,
         engine_like: Vec::new(),
     };
-    files.iter().for_each(|(_, ast)| d.visit_file(ast));
+    for (_, ast) in files {
+        d.visit_file(ast);
+    }
     let mut drift: Vec<String> = ENGINE_ENUMS
         .iter()
         .filter(|(n, _)| d.names.get(*n) != Some(&1))

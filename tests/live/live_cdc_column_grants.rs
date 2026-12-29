@@ -418,11 +418,11 @@ pub(crate) fn run_parked_at(
 }
 
 /// As [`run_parked_at`] for a run that parks at `point` once per closure.
-fn run_parked_through<'a>(
+fn run_parked_through(
     rig: &Rig,
     point: &str,
     ms: u64,
-    during: Vec<Box<dyn FnOnce() + 'a>>,
+    during: Vec<Box<dyn FnOnce() + '_>>,
 ) -> std::process::Output {
     let marker = rig.out_dir().join("..").join(format!("{point}.paused"));
     let marker_env = marker.display().to_string();
@@ -512,11 +512,11 @@ fn an_open_run_as<'a>(
 type Act<'a> = Box<dyn FnOnce(&str, &GrantUser) + 'a>;
 
 /// An open continuous run of `account(table)`: `acts[i]` writes to the source during its i-th park.
-fn an_open_run_through<'a>(
+fn an_open_run_through(
     label: &str,
     max_events: u32,
     account: impl FnOnce(&str) -> GrantUser,
-    acts: Vec<Act<'a>>,
+    acts: Vec<Act<'_>>,
 ) -> OpenRun {
     let (table, _table) = seeded(label);
     let user = account(&table);
@@ -1219,7 +1219,7 @@ fn a_refused_backlog_is_got_past_by_the_remedy(
 fn a_stopped_backlog_is_got_past_by_the_remedy(
     rig: Rig,
     steps: Vec<String>,
-    refused: Refused,
+    refused: Refused<'_>,
     said_parts: &[String],
     mend: impl FnOnce(),
     reads: impl FnOnce(&Rig),

@@ -4,7 +4,8 @@ use percent_encoding::utf8_percent_encode;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::config::capability::{EngineCapabilities as _, url_form};
+use crate::config::ExportConfig;
+use crate::config::capability::{EngineCapabilities as _, older_limit_sized_batches, url_form};
 use crate::config::gcp_secret;
 use crate::config::resolve::resolve_env_vars;
 use crate::secret::Secret;
@@ -261,6 +262,23 @@ fn bracket_ipv6(host: &str) -> std::borrow::Cow<'_, str> {
 }
 
 impl SourceConfig {
+    /// The tuning `export` runs under: its own over the source's, an older key read as today's settings.
+    pub fn tuning_of(&self, export: &ExportConfig) -> Option<TuningConfig> {
+        let named = export.tuning.is_some() || self.tuning.is_some();
+        (named || self.environment.is_some()).then(|| self.read_tuning(export).0)
+    }
+
+    /// The tuning of `export` in today's settings, and what to write in place of each older key.
+    pub(super) fn read_tuning(&self, export: &ExportConfig) -> (TuningConfig, Vec<String>) {
+        let named =
+            crate::tuning::merge_tuning_config(self.tuning.as_ref(), export.tuning.as_ref());
+        crate::tuning::in_todays_settings(
+            named.unwrap_or_default(),
+            self.environment,
+            older_limit_sized_batches(self.source_type),
+        )
+    }
+
     /// `columns_from: grants` — only the columns the account may read are read and delivered.
     pub fn columns_from_grants(&self) -> bool {
         self.columns_from == Some(ColumnsFrom::Grants)
@@ -459,15 +477,8 @@ impl SourceConfig {
             return self.build_url_from_fields();
         }
 
-        #[allow(dead_code)]
-        enum UrlSource<'a> {
-            InlineYaml,
-            EnvVar(&'a str),
-            File(&'a str),
-            Secret(&'a str),
-        }
-        let (raw, source) = match (&self.url, &self.url_env, &self.url_file, &self.url_secret) {
-            (Some(_), None, None, None) => (self.inline_url_text(), UrlSource::InlineYaml),
+        let (raw, inline) = match (&self.url, &self.url_env, &self.url_file, &self.url_secret) {
+            (Some(_), None, None, None) => (self.inline_url_text(), true),
             (None, Some(env), None, None) => (
                 crate::host_env::operator_var(env).map_err(|e| {
                     crate::error::coded(
@@ -479,7 +490,7 @@ impl SourceConfig {
                         ),
                     )
                 })?,
-                UrlSource::EnvVar(env),
+                false,
             ),
             (None, None, Some(file), None) => (
                 std::fs::read_to_string(file)
@@ -494,11 +505,11 @@ impl SourceConfig {
                     })?
                     .trim()
                     .to_string(),
-                UrlSource::File(file),
+                false,
             ),
             (None, None, None, Some(secret)) => (
                 gcp_secret::gcp_secret(secret)?.expose().trim().to_string(),
-                UrlSource::Secret(secret),
+                false,
             ),
             _ => crate::config_bail!(crate::error::codes::CONFIG_SOURCE_CONNECTION_INVALID,
                 "source: configure exactly one connection method:\n  url_env: DATABASE_URL                          (URL from env var — recommended)\n  url: 'postgresql://user:pass@host:5432/db'      (inline — not recommended for committed configs)\n  url_file: /etc/rivet/source.url                 (URL from file — rotation-friendly)\n  url_secret: projects/<p>/secrets/<s>            (URL from Google Secret Manager)\n  host/user/database/...                          (structured fields under `source:`)"
@@ -510,20 +521,16 @@ impl SourceConfig {
         if let Some(userinfo) = crate::url_text::authority(&resolved).and_then(|a| a.userinfo)
             && userinfo.contains(':')
             && !userinfo.ends_with(':')
+            && inline
         {
-            match source {
-                UrlSource::InlineYaml => {
-                    static WARNED: std::sync::Once = std::sync::Once::new();
-                    WARNED.call_once(|| {
-                        log::warn!(target: "rivet::config::source",
-                            "source: inline `url:` in YAML contains a plaintext password — \
-                             move it to `url_env: DATABASE_URL` (or `url_file:`) to keep \
-                             credentials out of committed configs"
-                        );
-                    });
-                }
-                UrlSource::EnvVar(_) | UrlSource::File(_) | UrlSource::Secret(_) => {}
-            }
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                log::warn!(target: "rivet::config::source",
+                    "source: inline `url:` in YAML contains a plaintext password — \
+                     move it to `url_env: DATABASE_URL` (or `url_file:`) to keep \
+                     credentials out of committed configs"
+                );
+            });
         }
 
         self.require_url_scheme_matches_type(&resolved)?;

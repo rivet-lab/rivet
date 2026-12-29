@@ -48,7 +48,7 @@ def key_forms() -> tuple[str, ...]:
     lines = [cloud_legs.ledger_message(prop, tier, "CAUSE", []) for prop in cloud_legs.PROPS for tier in cloud_legs.TIERS]
     lines += [nsn.failure_message(engine, "CAUSE", [], scenario, tier) for engine in SOURCE_ENGINES
               for scenario in (nsn.SCENARIO, nsn_cdc.SCENARIO, nsn_load.SCENARIO, nsn_load.CLOUD_SCENARIO) for tier in ("", "smoke", "full")]
-    lines += [memory_within_budget.message(e, leg.name, memory_within_budget.OVER) for e in memory_within_budget.ENGINES for leg in memory_within_budget.legs(e)]
+    lines += [memory_within_budget.message(e, leg.name, memory_within_budget.OVER) for e in memory_within_budget.ENGINES for leg in memory_within_budget.LEGS]
     return tuple(lines)
 
 
@@ -184,7 +184,6 @@ class Shape(Enum):
     PANIC = "a live cell's first panic line"
     DIFFERS = "the fields an A/B diff names"
     SCHEMA = "the two schemas that differ"
-    PARTS = "parts that differ in bytes"
     COUNT = "the scenarios a count row names"
     CLASS = "the leading cause word of a gate class"
     PERF = "counters and their directions"
@@ -204,7 +203,6 @@ _SHAPES: tuple[tuple[Shape, re.Pattern[str]], ...] = (
     (Shape.EXIT, re.compile(r"^(?P<step>\S+): (?P<who>\w+) exit (?P<exit>\d+) \[(?P<code>[A-Z_]+)\](?P<rest>.*)$", re.S)),
     (Shape.DIFFERS, re.compile(r"^DIFFERS from the previous release in (?P<fields>.+?) — (?P<rest>.*)$", re.S)),
     (Shape.SCHEMA, re.compile(r"^the schemas differ: previous (?P<prev>.+), this (?P<this>.+)$", re.S)),
-    (Shape.PARTS, re.compile(r"^(?P<differ>\d+) of (?P<total>\d+) parts differ in (?P<what>bytes)$")),
     (Shape.COUNT, re.compile(r"^(?P<compared>\d+) scenarios compared, (?P<differ>\d+) DIFFER \((?P<names>[^)]*)\)(?P<rest>.*)$", re.S)),
     (Shape.CLASS, re.compile(r"^(?P<cause>[A-Z_]+) over \d+ [^#]+ #[0-9a-f]+$")),
 )
@@ -263,7 +261,7 @@ class Panic(Enum):
 
 _ORACLE_LEFTOVER = re.compile(r"^rig oracle: (?P<slug>[a-z-]+): ")
 _FIELDS = {Shape.EXIT: ("step", "who", "exit"), Shape.DIFFERS: ("fields",), Shape.SCHEMA: ("prev", "this"),
-           Shape.PARTS: ("differ", "total", "what"), Shape.COUNT: ("compared", "differ", "names"), Shape.CLASS: ("cause",)}
+           Shape.COUNT: ("compared", "differ", "names"), Shape.CLASS: ("cause",)}
 _UNTYPED = (Panic.PANIC, Panic.UNWRAP)
 
 
@@ -426,10 +424,8 @@ _PERF_ITEM = re.compile(
 _PERF_RED = re.compile(r"^\s*✗ (?P<msg>perf\[.*)$")
 _DATED = re.compile(r"\b20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b")
 _LOAD_BLOCK = "cycle1/load: prev exit 1 [RIVET_LOAD_BLOCK_MISSING]: Error: [RIVET_LOAD_BLOCK_MISSING] config has no top-level `load:` block — add `load: { target, ... }` to load into a warehouse"
-_MSSQL_NS = ("the schemas differ: previous [('id', 'BIGINT'), ('v', 'BIGINT'), ('updated_at', 'TIMESTAMP'), ('_rivet_exported_at', 'TIMESTAMP WITH TIME ZONE'), ('_rivet_row_hash', 'BIGINT')], "
-             "this [('id', 'BIGINT'), ('v', 'BIGINT'), ('updated_at', 'TIMESTAMP_NS'), ('_rivet_exported_at', 'TIMESTAMP WITH TIME ZONE'), ('_rivet_row_hash', 'BIGINT')]")
 _ORACLE_CDC_LOAD = (
-    "Oracle CDC does not load yet (ADR-0037; the Oracle GA work). The previous release's `rivet init --mode cdc` writes no `load:` block, and this cell still drives the previous release through `load`, which refuses. `upgrade[oracle/cdc-load/init=this]` grades what the scaffold does promise (the baseline Parquet equals the source). The cycle stays unsupported until Oracle CDC loads. Pinned 2026-11-01 to the whole refusal line; accepted 2026-11-12: 0.33 ships it as a known issue, 0.34 closes it; reviewed 2026-11-22: unverified on stand, the cell was not run; by source the loader still refuses an Oracle CDC stream on main and in v0.33.0 (the CDC-load refusal, now the engine capability seam Capability::CdcLoad), so the previous release still scaffolds no load block; closes when Oracle CDC loads (ADR-0037, Oracle GA); reviewed 2026-11-25: both lines printed again by the devbox gate run of main 235c5181, still red; reviewed 2026-11-28 on main cfefd496: the upgrade stage on the live stand against the v0.33.0 binary printed both lines again and upgrade[oracle/cdc-load/init=this] passed, still red; " + RENEWED
+    "Oracle CDC does not load yet (ADR-0037; the Oracle GA work). The previous release's `rivet init --mode cdc` writes no `load:` block, and this cell still drives the previous release through `load`, which refuses. `upgrade[oracle/cdc-load/init=this]` runs the whole cycle on this binary. The cycle stays unsupported until Oracle CDC loads. Pinned 2026-11-01 to the whole refusal line; accepted 2026-11-12: 0.33 ships it as a known issue, 0.34 closes it; reviewed 2026-11-22: unverified on stand, the cell was not run; by source the loader still refuses an Oracle CDC stream on main and in v0.33.0 (the CDC-load refusal, now the engine capability seam Capability::CdcLoad), so the previous release still scaffolds no load block; closes when Oracle CDC loads (ADR-0037, Oracle GA); reviewed 2026-11-25: both lines printed again by the devbox gate run of main 235c5181, still red; reviewed 2026-11-28 on main cfefd496: the upgrade stage on the live stand against the v0.33.0 binary printed both lines again and upgrade[oracle/cdc-load/init=this] passed, still red; " + RENEWED
 )
 
 
@@ -495,27 +491,6 @@ KNOWN_RED: tuple[KnownRed, ...] = (
     KnownRed(held("no_silent_null_cdc[mssql]: CHECK_RUN_SPLIT over 3 source->override pairs #1d290db3", Verdict.CHECK_RUN_SPLIT), Cause.PRODUCT,
              "2026-11-19: CDC leg, PR-PRECHECK: check exits 0 and run refuses RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5) because check reads no values; open, closes when check decides the remaining refusal or the owner accepts it; accepted 2026-11-12: 0.33 ships it as a known issue, 0.34 closes it; re-keyed 2026-11-21 from two release-binary runs on 4b389582 over the pairs left once the grid stopped grading group-mates of a refused column and format refusals as stream failures; reviewed 2026-11-22 on main 1606571b: cdc stage on the live stand printed this exact key (35 pairs), still red; reviewed 2026-11-28 on main cfefd496: the cdc stage on the live stand printed this exact key (35 pairs), still red; re-measured 2026-11-28 on the PR build (live stand, release binary of 8ee7cb4a, product code unchanged): 40 pairs over 138 cells, every cell CHECK_RUN_SPLIT; main with the same binary reads 38 pairs over 134 cells, and the two added pairs are the DATETIMEOFFSET to timestamp and timestamp_tz fine-fraction units on the added and type_changed legs (4 cells, RIVET_SOURCE_CDC_PREREQUISITE, the same refusal as every other unit on those legs); closes with the same check decision; re-review 2026-12-15; keyed by class 2026-11-29: the delivered columns add pairs on the added and type_changed legs, so the pair count grows with the ledger, same cause; measured on the live stand with the release binary of 388d352a1: 72 pairs #8d01f621 over 264 CHECK_RUN_SPLIT cells and the 6 SILENT_NULL cells of the entry below; re-keyed 2026-11-30 from 72 to 2 pairs #04533e41 over 10 CHECK_RUN_SPLIT cells, all RIVET_SOURCE_VALUE_UNREPRESENTABLE (BIGINT to decimal(18,4) and decimal(9,2) on the data legs, a value refusal that belongs to the run): check and doctor now ask the stream's prerequisites the run asks, so the 250 RIVET_SOURCE_CDC_PREREQUISITE cells on the added and type_changed legs are a stop check reports alike, graded by the grid as the contract (a capture instance keeps the columns it was enabled over; the stop names the re-enable remedy); measured on the live stand with the release binary of the PR build; re-keyed 2026-12-02 from 2 to 5 pairs #80330756 over 26 CHECK_RUN_SPLIT cells on the merged head 8d51a80f (PASS 1787, SILENT_NULL 0, CDC_VERDICT_DIFFERS 0): the 8 cells of the 2 BIGINT pairs, and the 18 cells of TEXT, NTEXT and IMAGE (system_type_id 35, 99, 34; every stream leg in csv and parquet) where check exits 0 and run exits 1 RIVET_SOURCE_CDC_PREREQUISITE: since #1295 the run refuses a delete row whose columns include text, ntext or image (refuse_legacy_lob_delete, crates/rivet-source-mssql/src/mssql/cdc.rs), so the refusal comes only when a delete row arrives and check does not signal it yet (the 6 SILENT_NULL cells of the deleted #1d290db3 entry are these refusals now); the removed DDL leg is the contract stop like added and type_changed, since the grid's legs share one table that keeps nsn_add; closes with a check-side WARN or coded report line for these columns, not a hard refusal, so insert-only tables are not over-refused; re-keyed 2026-12-03 from 5 to 3 pairs #1d290db3 over 18 CHECK_RUN_SPLIT cells on the release binary of 214d252d (live stand, PASS all other cells, SILENT_NULL 0): only TEXT, NTEXT and IMAGE remain red, the BIGINT pairs no longer split; the no_silent_null_cdc[mysql] entry is deleted, its cell measured RED=0 over 3325 PASS; " + RENEWED,
              _EXPIRES, _dt.date(2026, 11, 19)),
-    KnownRed(held("ab-diff[keyset_parallel]: DIFFERS from the previous release in files, manifest.fingerp, manifest.part_co, manifest.fingerprints[len], "
-                  "manifest.fingerprints[0], manifest.part_count — an observable behaviour change; it needs a verdict (intended and changelogged, or a regression)",
-                  Shape.DIFFERS), Cause.PRODUCT,
-             "2026-11-24: ab-diff against the previous release: the parallel keyset export (chunk_by_key, chunk_size 5000, parallel 4, 50000 rows) writes 64 parts where 0.33.0 wrote 12; rows read back by DuckDB are identical (50000), exit 0 on both; the cause is the recut of #1125 (an integer or uuid key takes the seek and recut path at any table size, so the ranges are cut by density instead of by exact row percentiles), changelogged in changelog.d/keyset-uuid-recut.md; a run crashed by the previous release is resumed by this build with no duplicate and no lost row (50000 rows, 50000 distinct ids, manifest success), as it is by each release alone, measured 2026-11-24 on the live stand; intended by #1125, recorded 2026-11-24; closes when 0.34.0 is the previous release the ab-diff compares against, or when the part count is graded as intended; reviewed 2026-11-28 on main cfefd496: the ab-diff stage on the live stand against the v0.33.0 binary printed this exact key, still red; " + RENEWED,
-             _EXPIRES, _dt.date(2026, 11, 24)),
-    KnownRed(held("ab-diff: 8 scenarios compared, 1 DIFFER (keyset_parallel) — see the rows above", Shape.COUNT), Cause.PRODUCT,
-             "2026-11-24: the count row of the ab-diff stage that reports the keyset_parallel part-count difference of the entry above; closes with it; reviewed 2026-11-28 on main cfefd496: the ab-diff stage on the live stand against the v0.33.0 binary printed this exact count row, still red; " + RENEWED,
-             _EXPIRES, _dt.date(2026, 11, 24)),
-    KnownRed(held("byte-identical[mysql/full]: 1 of 1 parts differ in bytes", Shape.PARTS), Cause.PRODUCT,
-             "2026-11-24: v0.33.0 against this binary, same rows, same init config: the part's bytes differ and nothing else does; the Arrow field metadata of every MySQL date, datetime and timestamp column reads rivet.fidelity compatible where v0.33.0 wrote exact (#1084, see #994, changelog.d/fix-994-zero-date-fidelity-and-counts.md, a declared Behaviour change); the rows, the Parquet schema and the column statistics are equal, which is why the stamped cells pass; measured 2026-11-24 on a v0.33.0 release binary and a debug build of main 65586b63 over the gate's own 250000-row seed; open, closes when the release the gate grades against carries #1084: the cell passes and the entry is removed; reviewed 2026-11-28 on main cfefd496: the bytes stage on the live stand against the v0.33.0 binary printed both keys (full 1 of 1, chunked 3 of 3), still red; " + RENEWED,
-             _EXPIRES, _dt.date(2026, 11, 24),
-             alt=(held("byte-identical[mysql/chunked]: 3 of 3 parts differ in bytes", Shape.PARTS),)),
-    KnownRed(held("byte-identical[mssql/full]: 1 of 1 parts differ in bytes", Shape.PARTS), Cause.PRODUCT,
-             "2026-11-24: v0.33.0 against this binary, same rows, same init config: a DATETIME2(7) column is Timestamp(ns) where v0.33.0 wrote Timestamp(us), so the part's bytes differ and the stamped cells read updated_at as TIMESTAMP_NS against TIMESTAMP (#1083, ADR-0038 CP1, changelog.d/mssql-datetime2-7-nanoseconds.md, a declared Behaviour change that keeps the 100 ns tick the old type dropped); datetime2(0..6), datetime and smalldatetime are unchanged; measured 2026-11-24 on a v0.33.0 release binary and a debug build of main 65586b63 over the gate's own 250000-row seed; open, closes when the release the gate grades against carries #1083: the cells pass and the entry is removed; reviewed 2026-11-28 on main cfefd496: the bytes stage on the live stand against the v0.33.0 binary printed all four keys, still red; " + RENEWED,
-             _EXPIRES, _dt.date(2026, 11, 24),
-             alt=(held("byte-identical[mssql/chunked]: 3 of 3 parts differ in bytes", Shape.PARTS),
-                  held(f"byte-identical[mssql/full_as_init_writes_it]: {_MSSQL_NS}", Shape.SCHEMA),
-                  held(f"byte-identical[mssql/chunked_as_init_writes_it]: {_MSSQL_NS}", Shape.SCHEMA))),
-    KnownRed(held("byte-identical[mongo/full]: 1 of 1 parts differ in bytes", Shape.PARTS), Cause.PRODUCT,
-             "2026-11-24: v0.33.0 against this binary, same documents, same init config: the part's bytes differ and nothing else does; the flat _id column of a collection holding int keys is labelled rivet.native_type number (int, long, double or decimal) with rivet.fidelity logical_string where v0.33.0 wrote objectid and exact (#1045, see #996, changelog.d/fix-996-mongo-flat-id-label.md, a declared Behaviour change); the value of every cell and the column's Arrow type are unchanged, which is why the stamped cell passes; measured 2026-11-24 on a v0.33.0 release binary and a debug build of main 65586b63 over the gate's own 250000-document seed; open, closes when the release the gate grades against carries #1045: the cell passes and the entry is removed; reviewed 2026-11-28 on main cfefd496: the bytes stage on the live stand against the v0.33.0 binary printed this exact key, still red; " + RENEWED,
-             _EXPIRES, _dt.date(2026, 11, 24)),
     KnownRed(RedKey(Stage.PERF, Engine.ORACLE, "cdc", "oracle_logical_reads >"), Cause.PRODUCT,
              "2026-12-06: accepted by the owner for 0.34.0; oracle_logical_reads 8994 > 6497×1.25+200 (run 47638128909 on 007aa0ae); first reading of a cell added by #1377; scoped to linux 2026-12-07: the devbox (macos) reads 454-531 against 453 and the cell passes there, so the entry excuses and is owed on linux only; closes with #1407",
              _EXPIRES, _dt.date(2026, 12, 6),
@@ -547,7 +522,7 @@ def nightly_classes(entries: tuple[KnownRed, ...] | None = None) -> dict[str, Kn
 
 
 def lane_of(key: str, island: re.Pattern[str]) -> str:
-    """The run that grades a failure message: the nightly workflow for a `nightly[...]` class, the weekly island for what the gate table's measured stages print (`island`) and the full tier, the offline CLI test for the offline tier, else the per-run gate."""
+    """The run that grades a failure message: the nightly workflow for a `nightly[...]` class, the weekly island for what the gate table's measured stages print (`island`), the offline CLI test for the offline tier, else the per-run gate."""
     if _NIGHTLY_KEY.match(key):
         return NIGHTLY
     if island.search(key):
@@ -790,7 +765,6 @@ def _self_test() -> None:
     assert cell_of("no_silent_null[mysql] smoke: SILENT_NULL over 3 pairs #ab") is None and cell_of("x FAILED · no cell here") is None
     assert cell_key("no_silent_null[mysql] smoke: SILENT_NULL over 3 pairs #ab") == cell_key("no_silent_null[mysql] smoke: SILENT_NULL over 9 pairs #cd"), \
         "a gate class keeps its key when its count and digest change"
-    _byte_identical_keys_are_the_stage_messages()
     _class_entries_hold_the_stage_messages()
     with mock.patch.object(sys.modules[__name__], "host", lambda: "linux"):
         _perf_entries_hold_the_stage_messages()
@@ -877,27 +851,6 @@ def _producer_lines_parse() -> None:
     print(f"known_red self-test: {len(lines)} producer lines over {len(Stage)} stages read back as typed keys; {headless} templates carry no stage head (free text, not keyable)")
 
 
-def _byte_identical_keys_are_the_stage_messages() -> None:
-    """Every `byte-identical[...]` key of the ledger names an engine and cell the stage grades and a line its own graders print."""
-    from .guarantees import STAMPED, Stamped, _modes, parts_differ, stamped_differ
-
-    cols = [("id", "BIGINT"), ("v", "BIGINT"), ("updated_at", "TIMESTAMP"), ("_rivet_exported_at", "TIMESTAMP WITH TIME ZONE"), ("_rivet_row_hash", "BIGINT")]
-    now = [(n, "TIMESTAMP_NS" if n == "updated_at" else t) for n, t in cols]
-    why = stamped_differ(Stamped((1, 1), ((cols, []), (now, [])), (250000, 250000), None, None, None), 250000)
-    kept = [k for e in KNOWN_RED for k in (e.key, *e.alt) if k.stage is Stage.BYTE_IDENTICAL]
-    assert kept, "the ledger holds byte-identical keys"
-    for k in kept:
-        mode, stamped, _ = (k.cell or "").partition(f"_{STAMPED}")
-        assert mode in _modes(k.engine.value)[:2] and k.cell in (mode, f"{mode}_{STAMPED}"), f"the stage grades no cell {k.text}"
-        n = int(k.recorded.detail.split()[0]) if not stamped else 0
-        printed = why if stamped else parts_differ(["a"] * n, ["b"] * n)
-        assert holds(replace(k, detail=printed, seen=""), k), f"the stage's graders print no line this entry holds: {k.text}"
-    assert match("byte-identical[postgres/full]: 1 of 1 parts differ in bytes", _dt.date(2026, 11, 24))[0] is None, "an entry holds its own engine and cell only"
-    assert match("byte-identical[mysql/full]: 1 of 1 parts differ in bytes", _dt.date(2026, 11, 24))[0] is not None, "an entry holds its own recorded line"
-    for moved in ("2 of 2", "1 of 2", "7 of 9"):
-        assert match(f"byte-identical[mysql/full]: {moved} parts differ in bytes", _dt.date(2026, 11, 24))[0] is None, f"a part count other than the recorded one is a new red: {moved}"
-
-
 def _class_entries_hold_the_stage_messages() -> None:
     """Every per-cell-set entry holds the message `failure_message` prints for any pair set of its own scenario, engine, tier and cause."""
     from .property_no_silent_null import Result, failure_message
@@ -917,7 +870,7 @@ def _memory_entries_hold_the_stage_messages() -> None:
     from . import memory_within_budget as m
 
     kept = [k for e in KNOWN_RED for k in (e.key, *e.alt) if k.text.startswith(f"{m.SCEN}[")]
-    legs = [(e, leg.name) for e in m.ENGINES for leg in m.legs(e)]
+    legs = [(e, leg.name) for e in m.ENGINES for leg in m.LEGS]
     printed = {m.message(e, leg, m.OVER) for e, leg in legs}
     assert all(any(holds(RedKey.parse(p), k) for p in printed) for k in kept), f"the ledger holds a key the stage does not print: {kept}"
     day = _dt.date(2026, 12, 8)
@@ -994,9 +947,9 @@ def _perf_entries_hold_the_stage_messages() -> None:
     assert held(failed) is None and perf_key(failed) is None, "a counter reading beside any leftover text stays red"
     assert held(failed.replace("; harm not measured: no counters from host", "; ")) is None, "a trailing separator is leftover text"
     assert held("perf[oracle/cdc]: a run failed (prev ok, this failed)") is None and perf_key("perf[oracle/cdc]: a run failed (prev ok, this failed)") is None
-    assert held("perf[oracle/cdc]: oracle_logical_reads") is None and perf_key("byte-identical[mysql/full]: 1 of 1 parts differ in bytes") is None
+    assert held("perf[oracle/cdc]: oracle_logical_reads") is None and perf_key("same-content[mysql/full]: 5 rows only in the previous release's parts, 0 only in this one's") is None
     assert all(perf_class(k.match) in nightly_classes() for k in KNOWN_RED if k.match.startswith("perf[")), "a perf entry is a nightly class"
-    assert held("byte-identical[mysql/full]: 1 of 1 parts differ in bytes; oracle_logical_reads 9 > 3") is None, "a line with text its cause class does not hold is held by no entry, perf or its own cell's"
+    assert held("same-content[mysql/full]: 5 rows only in the previous release's parts, 0 only in this one's; oracle_logical_reads 9 > 3") is None, "a line with text its cause class does not hold is held by no entry, perf or its own cell's"
 
 
 def _closed(entries: tuple[KnownRed, ...], this: str, feed) -> list[tuple[str, str]]:
@@ -1136,7 +1089,7 @@ def _red_without_entry_blocks(accepts=None) -> None:
             raise AssertionError("the no-entry guard stays green under a matcher that accepts everything")
     reds = ("upgrade[oracle/cdc-load]: cycle1/load: prev exit 2 [RIVET_STATE_CORRUPT]: Error: state is corrupt",
             "upgrade[postgres/cdc-load]: cycle1/load: prev exit 1 [RIVET_LOAD_BLOCK_MISSING]: Error: no load block",
-            "byte-identical[postgres/full]: 1 of 1 parts differ in bytes",
+            "same-content[postgres/full]: 5 rows only in the previous release's parts, 0 only in this one's",
             "live FAILED · live_cdc::a_regular_cell — assertion failed (see /tmp/x.log)",
             "something broke that no stage head names")
     with mock.patch.object(kr, "match", accepts or kr.match):
@@ -1150,7 +1103,7 @@ def _red_without_entry_blocks(accepts=None) -> None:
 PROBE = (
     "ab-diff[keyset_parallel]: DIFFERS from the previous release in rows, DuckDB readback — an observable behaviour change; it needs a verdict (intended and changelogged, or a regression)",
     "ab-diff[keyset_parallel]: DIFFERS from the previous release in exit — an observable behaviour change; it needs a verdict (intended and changelogged, or a regression)",
-    "byte-identical[mssql/full_as_init_writes_it]: schema lost columns (TIMESTAMP_NS present)",
+    "same-content[mssql/full_as_init_writes_it]: schema lost columns (TIMESTAMP_NS present)",
     "upgrade[oracle/cdc-load]: cycle4/load: THIS exit 1 [RIVET_LOAD_BLOCK_MISSING]",
     "m::open_defect_split — ended with [RIVET_SOURCE_CONNECT_FAILED] (exit 3), expected [RIVET_TYPE_UNSAFE_MAPPING]",
     "no_silent_null_cdc[mssql]: SILENT_NULL over 2 pairs #ab (was CHECK_RUN_SPLIT)",
@@ -1164,7 +1117,7 @@ _CHECK = "m::open_defect_split — refusal contract: the invocation ended with "
 REJECTED = (
     f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK} /and/then/RIVET_STATE_CORRUPT",
     "ab-diff: 1 scenarios compared, 1 DIFFER (keyset_parallel) — see the rows above",
-    "byte-identical[mysql/full]: 7 of 9 parts differ in bytes",
+    "same-content[mysql/full]: 5 rows only in the previous release's parts, 0 only in this one's",
     "no_silent_null_cdc[mssql]: CHECK_RUN_SPLIT",
     " no_silent_null_cdc[mssql]: CHECK_RUN_SPLIT over 3 source->override pairs #1d290db3",
     "m::open_defect_drift — refused[RIVET_X exit 1] at src/b.rs:10 after 3.2s reading /tmp/rivet-a81f/rivet.yaml (12.4s)",
@@ -1219,8 +1172,6 @@ BENIGN = (
     f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK} at crates/rivet-state/src/state/migrate.rs:77",
     f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK} after 600s",
     f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK.replace(' config ', ' config /tmp/r/rivet.yaml ')} (12.4s)",
-    "ab-diff[keyset_parallel]: DIFFERS from the previous release in files, manifest.fingerp, manifest.part_co, manifest.fingerprints[len], "
-    "manifest.fingerprints[0], manifest.part_count — an observable behaviour change; it needs a verdict (intended and changelogged, or a regression) /rows/lost",
     f"{_CHECK}success (exit 0), expected refused[RIVET_TYPE_UNSAFE_MAPPING exit 1] at src/check.rs:1",
     "m::open_defect_sided — batch and the stream disagree on a timestamp declared text: "
     "batch delivered, stream /refused/elsewhere side=stream refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]",

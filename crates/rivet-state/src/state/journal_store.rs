@@ -1,16 +1,22 @@
 use crate::error::Result;
 use crate::error::codes;
 use crate::journal::RunJournal;
+use crate::scalar::to_i64;
 use anyhow::OrCode as _;
 
 use crate::state::StateStore;
 
-impl StateStore {
+/// The journals of the runs.
+pub struct Journals<'a> {
+    pub(super) store: &'a StateStore,
+}
+
+impl Journals<'_> {
     /// Persist a completed `RunJournal` to the state DB.
     pub fn store_journal(&self, journal: &RunJournal) -> Result<()> {
         let json = serde_json::to_string(journal).or_code(&codes::INTERNAL_STATE_INVARIANT)?;
         let now = chrono::Utc::now().to_rfc3339();
-        self.execute(
+        self.store.db.execute(
             "INSERT INTO run_journal (run_id, export_name, finished_at, journal_json)
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (run_id) DO UPDATE SET
@@ -28,9 +34,8 @@ impl StateStore {
     }
 
     /// Load a journal by `run_id`.
-    #[allow(dead_code)]
     pub fn load_journal(&self, run_id: &str) -> Result<Option<RunJournal>> {
-        let json = self.query_opt(
+        let json = self.store.db.query_opt(
             "SELECT journal_json FROM run_journal WHERE run_id = ?1",
             &[run_id.into()],
             |r| r.text(0),
@@ -42,15 +47,13 @@ impl StateStore {
     }
 
     /// Return the most recent `limit` journal entries for an export, newest first.
-    #[allow(dead_code)]
     pub fn recent_journals(&self, export_name: &str, limit: usize) -> Result<Vec<RunJournal>> {
-        #[expect(clippy::as_conversions)]
-        let jsons = self.query(
+        let jsons = self.store.db.query(
             "SELECT journal_json FROM run_journal
              WHERE export_name = ?1
              ORDER BY finished_at DESC
              LIMIT ?2",
-            &[export_name.into(), (limit as i64).into()],
+            &[export_name.into(), to_i64(limit).into()],
             |r| r.text(0),
         )?;
         jsons
@@ -85,9 +88,13 @@ mod tests {
     fn store_and_load_roundtrip() {
         let store = StateStore::open_in_memory().unwrap();
         let j = make_journal("run_abc_001", "orders");
-        store.store_journal(&j).unwrap();
+        store.journals().store_journal(&j).unwrap();
 
-        let loaded = store.load_journal("run_abc_001").unwrap().unwrap();
+        let loaded = store
+            .journals()
+            .load_journal("run_abc_001")
+            .unwrap()
+            .unwrap();
         assert_eq!(loaded.run_id, "run_abc_001");
         assert_eq!(loaded.export_name, "orders");
         assert_eq!(loaded.entries.len(), 2);
@@ -104,17 +111,23 @@ mod tests {
     #[test]
     fn load_missing_returns_none() {
         let store = StateStore::open_in_memory().unwrap();
-        assert!(store.load_journal("nonexistent").unwrap().is_none());
+        assert!(
+            store
+                .journals()
+                .load_journal("nonexistent")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
     fn store_is_idempotent_on_same_run_id() {
         let store = StateStore::open_in_memory().unwrap();
         let j = make_journal("run_idem", "payments");
-        store.store_journal(&j).unwrap();
-        store.store_journal(&j).unwrap();
+        store.journals().store_journal(&j).unwrap();
+        store.journals().store_journal(&j).unwrap();
 
-        let loaded = store.load_journal("run_idem").unwrap().unwrap();
+        let loaded = store.journals().load_journal("run_idem").unwrap().unwrap();
         assert_eq!(loaded.entries.len(), 2);
     }
 
@@ -124,11 +137,12 @@ mod tests {
         for i in 1..=3_u32 {
             std::thread::sleep(std::time::Duration::from_millis(2));
             store
+                .journals()
                 .store_journal(&make_journal(&format!("run_{i:03}"), "events"))
                 .unwrap();
         }
 
-        let recent = store.recent_journals("events", 2).unwrap();
+        let recent = store.journals().recent_journals("events", 2).unwrap();
         assert_eq!(recent.len(), 2);
         assert_eq!(recent[0].run_id, "run_003");
         assert_eq!(recent[1].run_id, "run_002");

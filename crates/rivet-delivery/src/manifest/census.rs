@@ -246,25 +246,16 @@ pub fn dedupe_by_run_id(keyed: Vec<(String, RunManifest)>) -> Vec<(String, RunMa
 
 /// Refuse a Full selection that is not one plain snapshot or one split generation whose windows tile the key space.
 pub fn ensure_single_generation(selected: &[&CensusRun<'_>]) -> Result<()> {
-    let split: Vec<&RunManifest> = selected
+    let split: Vec<_> = selected
         .iter()
-        .map(|r| r.manifest)
-        .filter(|m| m.split_window.is_some())
+        .filter_map(|r| r.manifest.split_window.as_ref())
         .collect();
     if split.is_empty() {
         return Ok(());
     }
     let plain = selected.len() - split.len();
-    #[expect(clippy::unwrap_used)]
-    let bottoms = split
-        .iter()
-        .filter(|m| m.split_window.as_ref().unwrap().lo.is_none())
-        .count();
-    #[expect(clippy::unwrap_used)]
-    let tops = split
-        .iter()
-        .filter(|m| m.split_window.as_ref().unwrap().hi.is_none())
-        .count();
+    let bottoms = split.iter().filter(|w| w.lo.is_none()).count();
+    let tops = split.iter().filter(|w| w.hi.is_none()).count();
     if plain > 0 || bottoms > 1 || tops > 1 {
         crate::rivet_bail!(
             crate::error::codes::LOAD_SPLIT_GENERATIONS_MIXED,
@@ -282,16 +273,8 @@ pub fn ensure_single_generation(selected: &[&CensusRun<'_>]) -> Result<()> {
             }
         );
     }
-    #[expect(clippy::unwrap_used)]
-    let mut los: Vec<&String> = split
-        .iter()
-        .filter_map(|m| m.split_window.as_ref().unwrap().lo.as_ref())
-        .collect();
-    #[expect(clippy::unwrap_used)]
-    let mut his: Vec<&String> = split
-        .iter()
-        .filter_map(|m| m.split_window.as_ref().unwrap().hi.as_ref())
-        .collect();
+    let mut los: Vec<&String> = split.iter().filter_map(|w| w.lo.as_ref()).collect();
+    let mut his: Vec<&String> = split.iter().filter_map(|w| w.hi.as_ref()).collect();
     los.sort();
     his.sort();
     if los != his {
@@ -490,7 +473,7 @@ mod tests {
             keyed("r4", m("r4", "other", "other")),
         ];
         let census = ManifestCensus::new(&keyed);
-        let ids = |runs: Vec<&CensusRun>| -> Vec<String> {
+        let ids = |runs: Vec<&CensusRun<'_>>| -> Vec<String> {
             runs.iter().map(|r| r.manifest.run_id.clone()).collect()
         };
         assert_eq!(ids(census.completed("orders")), vec!["r1"]);

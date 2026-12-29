@@ -80,7 +80,7 @@ Regenerate with `rivet plan` or pass --force to skip this check.
 
 **Cursor policy**: How the snapshot string is produced (single column vs `COALESCE` progression) is defined in [ADR-0007](0007-cursor-policy-contracts.md); PA4 compares opaque strings regardless of mode.
 
-**Current implementation**: `apply_cmd::run_apply_command` calls `PlanArtifact::cursor_matches(current)`, then `StateStore::cursor_last_moved_by_plan`. `cursor_matches` returns `true` when `cursor_snapshot` is `None` (all non-incremental strategies, and an incremental plan made before any cursor was stored).
+**Current implementation**: `apply_cmd::run_apply_command` calls `PlanArtifact::cursor_matches(current)`, then `Runs::cursor_last_moved_by_plan`. `cursor_matches` returns `true` when `cursor_snapshot` is `None` (all non-incremental strategies, and an incremental plan made before any cursor was stored).
 
 **Test coverage**: `test cursor_matches_none_snapshot`, `test cursor_matches_incremental` in `plan/artifact.rs`.
 
@@ -174,7 +174,7 @@ A **reusable** (incremental) artifact is never answered: each apply, a scheduler
 
 **Rationale**: a scheduler retries a task whose process died after `rivet apply` exited 0, with the same sealed artifact. Before PA11 that retry extracted the whole table again (`mode: full`, chunked, keyset). A plan whose run failed, was interrupted, or died before exit 0 recorded nothing and replays as before.
 
-**Current implementation**: `StateStore::record_applied_plan` (after an exit-0 run) and `StateStore::run_that_applied_plan` (before staleness and PA4, asked only when `!PlanArtifact::is_reusable`), both called from `apply_cmd::run_apply_command`.
+**Current implementation**: `Runs::record_applied_plan` (after an exit-0 run) and `Runs::run_that_applied_plan` (before staleness and PA4, asked only when `!PlanArtifact::is_reusable`), both called from `apply_cmd::run_apply_command`.
 
 ---
 

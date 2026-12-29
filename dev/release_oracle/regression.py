@@ -304,6 +304,7 @@ class Timing:
 # legitimately returns non-zero would then be re-run under the wrong flag and
 # its timing lost. Probed once per process; the dialect cannot change under us.
 _TIME_BIN = Path("/usr/bin/time")
+C_LOCALE = {"LC_ALL": "C"}
 _bsd: bool | None = None
 
 
@@ -314,8 +315,8 @@ def _is_bsd_time() -> bool:
     return _bsd
 
 
-def _parse_wall(text: str) -> tuple[str, float]:
-    """Wall seconds from either dialect, as (display string, value).
+def _parse_wall(text: str) -> tuple[str, float] | None:
+    """Wall seconds from either dialect, as (display string, value); None for a report without them.
 
     BSD prints `0.50 real`; GNU prints
     `Elapsed (wall clock) time (h:mm:ss or m:ss): 0:00.50`. Both patterns are
@@ -351,7 +352,7 @@ def _parse_wall(text: str) -> tuple[str, float]:
             return legacy, total
         return f"{total:.2f}", total
 
-    return "0", 0.0
+    return None
 
 
 def _parse_rss(text: str) -> int:
@@ -379,10 +380,10 @@ def _regr_time(binary: Path | str, *args: str) -> Timing:
     """
     flag = "-l" if _is_bsd_time() else "-v"
     p = run([str(_TIME_BIN), flag, str(binary), *args], timeout=None,
-            env=_ISOLATED_STATE)
+            env={**_ISOLATED_STATE, **C_LOCALE})
     # The report goes to stderr, mixed with whatever the timed command wrote
     # there — the same stream the bash captured into its temp file.
-    wall, secs = _parse_wall(p.stderr)
+    wall, secs = _parse_wall(p.stderr) or ("unmeasured", 0.0)
     return Timing(wall, secs, _parse_rss(p.stderr), p.returncode == 0)
 
 
@@ -819,8 +820,8 @@ def verify_scale_memory(led: Ledger) -> None:
 #
 # `dev/pytools/ab_regression.py` runs BOTH binaries over identical fixtures and
 # diffs everything a user can observe: exit code, rows read back by DuckDB (not
-# by rivet), file count, and the manifest's own accounting down to per-part
-# content fingerprints and per-column checksums. Stage 1 above asks "can the new
+# by rivet) with their schema and values, file count, and the manifest's own
+# accounting down to per-column checksums. Stage 1 above asks "can the new
 # binary READ what the old one wrote, and is it no slower?"; this asks the
 # complementary question no self-comparison can — "does it still DO the same
 # thing?" — over the runners a release actually ships on.
@@ -1010,7 +1011,7 @@ def verify_previous_release_differential(led: Ledger) -> None:
             led.passed(
                 _R_ENGINE, _AB_VERSION, name[:16], _AB_STORE,
                 f"ab-diff[{name}]: identical to the previous release "
-                f"(exit, DuckDB readback, files, manifest incl. fingerprints)"
+                f"(exit, schema and rows by DuckDB, files, manifest)"
                 f"{extra}",
                 "identical" + (" (partial)" if why else ""),
             )

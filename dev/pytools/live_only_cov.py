@@ -67,10 +67,7 @@ ADJUDICATED: dict[str, tuple[str, int]] = {  # ratchet-pin: live-only-adjudicate
     # not answer counts as the whole body. With the exclusion lifted under `--lib --bins` the
     # `true` mutant is CAUGHT and the `false` one MISSED: only a standby answers `true`.
     "pg_in_recovery": ("a one-expression fn; offline reaches the unanswered probe, the answer needs a standby", 100),
-    "run_compacts": ("2026-11-04: Ok(()) stub MISSED under --lib --bins; offline reaches plan_loads' refusal only, the merge is graded by live_cdc_compact", 5),
-    "run_capture": ("2026-11-04: its viable stub is MISSED under --lib --bins; offline reaches the unreachable-source open error only, the capture is graded by the live CDC cells", 10),
     "run_cdc_inner": ("2026-11-04: its viable stub is MISSED under --lib --bins; the offline executions are binary-spawning CLI tests against an unreachable source, outside the mutation scope", 85),
-    "run_cdc_export": ("2026-11-04: stub MISSED under --lib --bins; the offline executions are binary-spawning CLI tests against an unreachable source, outside the mutation scope", 90),
     "timestamp_micros_column": ("2026-11-25: offline reaches the empty-rows probe of build_column only; the row loop reads a live oracle::Row, graded by the live ltz cells (#1183), measured 2 exec, 79% of body", 79),
     "date_column": ("2026-11-25: offline reaches the empty-rows probe of build_column only; the row loop reads a live oracle::Row, graded by the live ltz cells (#1183), measured 1 exec, 62% of body", 62),
 }  # ratchet-pin: end
@@ -84,8 +81,15 @@ def live_only_functions() -> list[tuple[str | None, str, str | None, str | None]
     return got["claim"]
 
 
+def module_chain(rel: str) -> str:
+    """The v0 module chain of a source file, counted from its own crate's `src` (`crates/a/src/x/mod.rs` -> `1x`)."""
+    parts = Path(rel).with_suffix("").parts
+    mods = [m for m in parts[parts.index("src") + 1:] if m not in ("mod", "lib", "main")]
+    return "".join(f"{len(m)}{m}" for m in mods)
+
+
 def defining_files(name: str) -> set[str]:
-    """src/ files holding `fn <name>(` — grep is the same authority the purity
+    """src/ and crates/ files holding `fn <name>(` — grep is the same authority the purity
     gate uses to resolve bodies."""
     try:
         # `fn name(` MISSES A GENERIC (`fn execute_load<R>(`) — and a miss made
@@ -154,6 +158,11 @@ def body_span(path: Path, name: str) -> tuple[int, int] | None:
     return None
 
 
+def seeded_only(path: Path, name: str) -> bool:
+    """Whether `fn name` is compiled only with feature `seeded`, which the measured build leaves off."""
+    return re.search(rf'#\[cfg\(feature = "seeded"\)\]\n[^\n]*\bfn {re.escape(name)}\s*[(<]', path.read_text()) is not None
+
+
 def body_coverage_pct(lines: dict[int, int], span: tuple[int, int]) -> int:
     """Percent of INSTRUMENTED body lines that executed. The entry COUNT says
     nothing about depth — a critic measured two adjudications false by exactly
@@ -170,7 +179,7 @@ def main(argv: list[str]) -> int:
     if not lcov.is_file():
         print(
             f"live-only-cov: no lcov at {lcov} — run "
-            f"`cargo llvm-cov nextest --lcov --output-path {lcov}` first"
+            f"`cargo llvm-cov nextest --workspace --lcov --output-path {lcov}` first"
         )
         return 2
     per_file, per_file_lines = parse_lcov(lcov)
@@ -211,14 +220,16 @@ def main(argv: list[str]) -> int:
             # foreign executions. Expected chain for src/preflight/mod.rs is
             # `9preflight5check`; for .../cdc_health.rs it is
             # `9preflight10cdc_health5check` — neither contains the other.
-            mods = [m for m in Path(rel).with_suffix("").parts[1:] if m != "mod"]
-            chain = "".join(f"{len(m)}{m}" for m in mods)
+            chain = module_chain(rel)
             via = f".*{len(owner)}{owner}.*" if owner else ""
             token = re.compile(re.escape(chain) + via + re.escape(f"{len(name)}{name}") + r"(?![a-z0-9_])")
             for f, records in per_file.items():
                 if not (f.endswith(rel) or rel.endswith(f) or f == rel):
                     continue
-                total = sum(c for sym, c in records if token.search(sym))
+                counts = [c for sym, c in records if token.search(sym)]
+                if not counts:
+                    continue
+                total = sum(counts)
                 span = body_span(Path(df), name)
                 pct = body_coverage_pct(per_file_lines.get(f, {}), span) if span else 0
                 cand = (total, f"{module}: {total} exec, {pct}% of body", pct)
@@ -227,7 +238,8 @@ def main(argv: list[str]) -> int:
                 if best is None or cand[0] > best[0]:
                     best = cand
         if best is None:
-            unresolved.append(label)
+            seeded = files and all(seeded_only(Path(f), name) for f in files)
+            (confirmed if seeded else unresolved).append(label)
             continue
         total, detail, pct = best
         if total == 0:
@@ -247,13 +259,13 @@ def main(argv: list[str]) -> int:
     print(f"  confirmed zero-coverage : {len(confirmed)}")
     print(f"  adjudicated (see tool)  : {len(adjudicated)}"
           + (" — " + ", ".join(adjudicated) if adjudicated else ""))
-    print(f"  UNRESOLVED (no fn in src): {len(unresolved)}"
+    print(f"  UNRESOLVED (no measured fn): {len(unresolved)}"
           + (" — " + ", ".join(unresolved) if unresolved else ""))
     print(f"  CONTRADICTED            : {len(contradicted)}")
     for row in contradicted:
         print(f"    {row}")
     if unresolved:
-        print("    an exclusion whose fn is not found in src/ is an ungradable "
+        print("    an exclusion whose fn has no source or no lcov record is an ungradable "
               "claim: fix the signature match or drop the mutants.toml entry")
     return 1 if (contradicted or unresolved) else 0
 

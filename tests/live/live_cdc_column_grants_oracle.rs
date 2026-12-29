@@ -235,6 +235,35 @@ fn a_cdc_run_under_column_grants_delivers_no_hidden_value_oracle() {
     );
 }
 
+/// Under the policy an update that changes only an invisible column delivers the readable columns as they are and no hidden value: rivet does not ask LogMiner for it, so the two kinds of update look alike.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_update_of_an_invisible_column_only_delivers_the_readable_row() {
+    let _oracle = needs::<InTurn<Oracle>>();
+    let t = invisible_table("ogr_hid", HIDDEN_PASS);
+    let rig = Rig::oracle_cdc(t.name()).source_line("columns_from: grants");
+    rig.run_ok();
+    for set in [format!("pass = '{SECRET}h'"), "name = 'ann2'".to_string()] {
+        ora_exec(&format!("UPDATE {} SET {set} WHERE id = 1", t.name()));
+    }
+    rig.run_ok();
+    let parts = parts_under(&rig.out_dir());
+    assert_no_hidden(&parts, "cdc");
+    assert_eq!(
+        changes(&parts),
+        vec![
+            ("update".into(), 1, "ann".into()),
+            ("update".into(), 1, "ann2".into()),
+        ],
+        "both updates, by the readable columns"
+    );
+    assert_eq!(
+        duckdb_dir_parquet_distinct_strings(&rig.out_dir(), "NAME"),
+        ["ann", "ann2"].map(String::from).into(),
+        "DuckDB reads the same names"
+    );
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_invisible_column_is_never_read_in_every_batch_mode_oracle() {

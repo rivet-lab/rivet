@@ -42,10 +42,10 @@ scenarios:
     varies: none
     cell: { test: mssql_cdc_capture_instance_name_must_not_decide_the_table }
 
-  - id: cdc_unroutable_configured_table_loud__mongo_cdc_warns_when_a_configured_collection_does_not_exist
+  - id: cdc_unroutable_configured_table_loud__mongo_cdc_refuses_a_configured_collection_that_does_not_exist
     what: "the condition of row `cdc_unroutable_configured_table_loud`, graded by this body."
     varies: none
-    cell: { test: mongo_cdc_warns_when_a_configured_collection_does_not_exist }
+    cell: { test: mongo_cdc_refuses_a_configured_collection_that_does_not_exist }
 
   - id: cdc_unroutable_configured_table_loud__oracle_cdc_refuses_a_view_before_the_first_ack
     what: "the condition of row `cdc_unroutable_configured_table_loud`, graded by this body."
@@ -570,12 +570,6 @@ scenarios:
     code: [RIVET_SOURCE_ID_TYPES_MIXED]
     varies: none
     cell: { test: a_default_pk_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resumes }
-
-  - id: refusal_init_cdc_name_taken
-    what: "RIVET_INIT_CDC_NAME_TAKEN: `rivet init -o` for a CDC table whose checkpoint already exists (the config that wrote it moved aside) or whose checkpoint or destination another config in the directory names; refused twice writing nothing, `-o <other>.yaml` writes a scaffold that runs"
-    code: [RIVET_INIT_CDC_NAME_TAKEN]
-    varies: none
-    cell: { test: init_over_a_taken_cdc_checkpoint_is_refused_twice_and_another_name_runs_mysql }
 
   - id: refusal_init_cdc_name_taken__a_scaffold_naming_another_streams_checkpoint_or_destination_is_refused
     what: "the condition of row `refusal_init_cdc_name_taken`, graded by this body."
@@ -1107,6 +1101,15 @@ scenarios:
     oracle: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_oracle }
     mongo: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mongo }
 
+  - id: refusal_state_interrupted_run_respelled
+    what: "RIVET_STATE_CURSOR_SOURCE_RESPELLED: a checkpointed range-chunk run and a keyset run (MongoDB: a `resume: true` export) killed against `127.0.0.1`, then the same server under another address; `state accept` moves the run and the next one finishes it, `state accept` then `state reset` over an emptied destination and a destination of its own deliver the source whole, `state reset` and `state reset-chunks` leave the refusal"
+    code: [RIVET_STATE_CURSOR_SOURCE_RESPELLED]
+    postgres: { test: an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out_postgres }
+    mysql: { test: an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out_mysql }
+    mssql: { test: an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out_mssql }
+    oracle: { test: an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out_oracle }
+    mongo: { test: an_interrupted_run_reached_under_another_host_spelling_is_refused_and_walked_out_mongo }
+
   - id: refusal_state_export_renamed
     what: "RIVET_STATE_EXPORT_RENAMED: an incremental export (MongoDB: a `resume: true` export; SQL engines also `keyset_incremental`) that ran once, then only its `name:` edited and three new source rows; `state accept` moves the progress and the run continues, the old name put back continues, `state accept` then `state reset` over an emptied destination and a destination of its own deliver the source whole, `state reset` and `state reset-chunks` leave the refusal"
     code: [RIVET_STATE_EXPORT_RENAMED]
@@ -1151,6 +1154,12 @@ scenarios:
     mssql: { test: resume_over_a_finished_export_with_a_gone_part_is_refused_mssql }
     oracle: { test: resume_over_a_finished_export_with_a_gone_part_is_refused_oracle }
     mongo: { test: resume_over_a_finished_export_with_a_gone_part_is_refused_mongo }
+
+  - id: refusal_init_cdc_name_taken
+    what: "RIVET_INIT_CDC_NAME_TAKEN: `rivet init -o` for a CDC table whose checkpoint already exists (the config that wrote it moved aside) or whose checkpoint or destination another config in the directory names; refused twice writing nothing, `-o <other>.yaml` writes a scaffold that runs"
+    code: [RIVET_INIT_CDC_NAME_TAKEN]
+    varies: none
+    cell: { test: init_over_a_taken_cdc_checkpoint_is_refused_twice_and_another_name_runs_mysql }
 
   - id: refusal_dest_prefix_foreign_export
     what: "RIVET_DEST_PREFIX_FOREIGN_EXPORT: `--resume` of an export whose destination prefix holds the manifest of another export"

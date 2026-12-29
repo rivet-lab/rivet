@@ -31,7 +31,14 @@
 )]
 #![cfg_attr(
     not(test),
-    deny(clippy::let_underscore_must_use, clippy::unused_result_ok)
+    deny(
+        clippy::case_sensitive_file_extension_comparisons,
+        clippy::float_cmp,
+        clippy::let_underscore_must_use,
+        clippy::unchecked_time_subtraction,
+        clippy::unused_result_ok,
+        let_underscore_drop
+    )
 )]
 
 // Re-exported so a downstream crate implementing `source::BatchSink` uses the
@@ -48,6 +55,7 @@ pub use rivet_core::{config_bail, rivet_bail};
 // Public — accessed by integration tests in tests/*.rs
 pub use rivet_config::facade::config;
 pub use rivet_core::facade::error;
+pub(crate) use rivet_core::facade::scalar;
 pub mod engines;
 pub(crate) use rivet_core::facade::gcp_auth;
 pub use rivet_delivery::facade::format;

@@ -2,6 +2,7 @@
 
 use crate::destination::gcs::GcsStore;
 use crate::error::codes;
+use crate::scalar::to_u64;
 use anyhow::{Context, OrCode as _, Result};
 use arrow::array::{Array, StringArray};
 use arrow::datatypes::DataType;
@@ -26,16 +27,14 @@ pub(super) struct Chunk {
 }
 
 impl Length for Chunk {
-    #[expect(clippy::as_conversions)]
     fn len(&self) -> u64 {
-        self.offset + self.bytes.len() as u64
+        self.offset + to_u64(self.bytes.len())
     }
 }
 
 impl Chunk {
-    #[expect(clippy::as_conversions)]
     fn holds(&self, start: u64) -> bool {
-        start >= self.offset && start - self.offset < self.bytes.len() as u64
+        start >= self.offset && start - self.offset < to_u64(self.bytes.len())
     }
 
     fn slice(&self, start: u64, len: Option<usize>) -> parquet::errors::Result<Bytes> {

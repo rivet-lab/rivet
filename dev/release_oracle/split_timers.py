@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -109,6 +111,7 @@ def _upgrade_self_test() -> None:
         for name in legs:
             st.enter_context(mock.patch.object(upgrade, name, leg(name)))
         upgrade.verify_upgrade_continuity(led)
+        upgrade.verify_upgrade_continuity_cloud(led)
     want = {f"upgrade postgres {store} {name.strip('_')}" for store in ("sqlite", "pg") for name in legs}
     want |= {"upgrade postgres load", "upgrade cdc postgres"}
     assert set(_names(led, "upgrade ")) == want and len(_names(led, "upgrade ")) == len(want), led._splits
@@ -133,6 +136,12 @@ def _engine_self_test() -> None:
     finally:
         core._BLESSING.update(saved)
     assert _names(led, "postgres 16:") == ["postgres 16: bring-up", "postgres 16: seed", "postgres 16: golden"], led._splits
+    cloud = Ledger(colour=False)
+    cloud._buf = []
+    with mock.patch.dict(os.environ, {"RIVET_GATE_STATE_URL": "postgresql://s"}, clear=True), contextlib.redirect_stdout(io.StringIO()), \
+            mock.patch.object(gate, "bring_up", lambda *a, **k: "postgresql://x"), mock.patch.object(gate, "seed_engine", lambda *a, **k: ""):
+        gate._run_one_version(cloud, argparse.Namespace(keep=True), "postgres", "16 img 5432", cloud=True)
+    assert [(c.scenario, c.store) for c in cloud.cells] == [("blessed:bq", "bigquery"), ("flow:load", "gcs")], cloud.cells
 
 
 def _live_modules_self_test() -> None:
@@ -183,6 +192,25 @@ def _coverage_self_test() -> None:
         st.enter_context(mock.patch.object(scenarios, "run", lambda argv, **k: core.Proc(list(argv), 0, "confirmed 1", "")))
         scenarios.verify_live_only_coverage(led)
     assert _names(led) == ["live-only coverage llvm-cov battery", "live-only coverage classify"], led._splits
+    _live_only_verdicts_self_test()
+
+
+def _live_only_verdicts_self_test() -> None:
+    """A crate's function is measured in its own crate's file: executed is contradicted, not executed is confirmed, no record is unresolved."""
+    from dev.pytools import live_only_cov
+
+    redact = core.ROOT / "crates/rivet-core/src/redact.rs"
+    assert [live_only_cov.seeded_only(redact, f) for f in ("mask_spans", "scan_around")] == [True, False]
+    rel, name = "crates/rivet-source-pg/src/source/postgres/mod.rs", "pg_run_export"
+    assert (live_only_cov.module_chain(rel), live_only_cov.module_chain("src/lib.rs")) == ("6source8postgres", "")
+    sym = f"_RNvNtNtCs1_9rivet_x{live_only_cov.module_chain(rel)}{len(name)}{name}"
+    for record, want in ((f"FNDA:3,{sym}", "CONTRADICTED            : 1"), (f"FNDA:0,{sym}", "confirmed zero-coverage : 1"), ("FNDA:3,_RNv3foo", "UNRESOLVED (no measured fn): 1")):
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out), \
+                mock.patch.object(live_only_cov, "live_only_functions", lambda: [(None, name, None, None)]):
+            (Path(tmp) / "x.lcov").write_text(f"SF:{core.ROOT / rel}\n{record}\nend_of_record\n")
+            rc = live_only_cov.main(["", str(Path(tmp) / "x.lcov")])
+        assert want in out.getvalue() and rc == (0 if "confirmed" in want else 1), out.getvalue()
 
 
 def _self_test() -> None:

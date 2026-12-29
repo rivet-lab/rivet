@@ -1,4 +1,5 @@
 use crate::error::codes;
+use crate::scalar::{to_u32, to_u64};
 use anyhow::OrCode as _;
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -8,7 +9,7 @@ use arrow::array::types::{
     Int64Type, Time64MicrosecondType, Time64NanosecondType, TimestampMicrosecondType,
     TimestampNanosecondType, UInt64Type,
 };
-use arrow::array::*;
+use arrow::array::{Array, ArrowPrimitiveType, AsArray, ListArray};
 use arrow::datatypes::{DataType, SchemaRef, TimeUnit};
 use arrow::record_batch::RecordBatch;
 
@@ -44,8 +45,7 @@ impl crate::format::Format for CsvFormat {
             })
             .collect::<Vec<String>>()
             .join(",");
-        #[expect(clippy::as_conversions)]
-        let header_bytes = header.len() as u64 + 1;
+        let header_bytes = to_u64(header.len()) + 1;
         writeln!(writer, "{}", header).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         Ok(Box::new(CsvFormatWriter {
             writer,
@@ -53,7 +53,7 @@ impl crate::format::Format for CsvFormat {
         }))
     }
 
-    fn file_extension(&self) -> &str {
+    fn file_extension(&self) -> &'static str {
         "csv"
     }
 }
@@ -71,8 +71,7 @@ impl crate::format::FormatWriter for CsvFormatWriter {
             }
             buf.push(b'\n');
         }
-        #[expect(clippy::as_conversions)]
-        let written = buf.len() as u64;
+        let written = to_u64(buf.len());
         self.bytes_written += written;
         self.writer
             .write_all(&buf)
@@ -80,7 +79,10 @@ impl crate::format::FormatWriter for CsvFormatWriter {
         Ok(())
     }
 
-    fn finish(self: Box<Self>) -> Result<()> {
+    fn finish(mut self: Box<Self>) -> Result<()> {
+        if !seeded!("csv-last-bytes-not-flushed", true, false) {
+            self.writer.flush().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+        }
         Ok(())
     }
 
@@ -143,10 +145,8 @@ fn scalar_serializable(dt: &DataType) -> bool {
             | DataType::Binary
             | DataType::FixedSizeBinary(16)
             | DataType::Date32
-            | DataType::Time64(TimeUnit::Microsecond)
-            | DataType::Time64(TimeUnit::Nanosecond)
-            | DataType::Timestamp(TimeUnit::Microsecond, _)
-            | DataType::Timestamp(TimeUnit::Nanosecond, _)
+            | DataType::Time64(TimeUnit::Microsecond | TimeUnit::Nanosecond)
+            | DataType::Timestamp(TimeUnit::Microsecond | TimeUnit::Nanosecond, _)
     )
 }
 
@@ -171,7 +171,7 @@ fn write_time64(
     writer: &mut dyn Write,
     array: &dyn Array,
     idx: usize,
-    unit: &TimeUnit,
+    unit: TimeUnit,
 ) -> Result<()> {
     #[expect(clippy::wildcard_enum_match_arm)]
     let (value, per_second, digits) = match unit {
@@ -327,7 +327,7 @@ fn write_scalar_text(writer: &mut dyn Write, array: &dyn Array, idx: usize) -> R
                 .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         }
         DataType::Date32 => write_date32(writer, array.as_primitive::<Date32Type>().value(idx))?,
-        DataType::Time64(unit) => write_time64(writer, array, idx, unit)?,
+        DataType::Time64(unit) => write_time64(writer, array, idx, *unit)?,
         DataType::Timestamp(TimeUnit::Microsecond, tz) => write_timestamp(
             writer,
             array.as_primitive::<TimestampMicrosecondType>().value(idx),
@@ -390,11 +390,7 @@ fn name_column(err: anyhow::Error, column: &str) -> anyhow::Error {
 
 /// A `Date32` cell as `YYYY-MM-DD`, or the coded refusal for a day count chrono cannot hold.
 fn write_date32(writer: &mut dyn Write, days: i32) -> Result<()> {
-    #[expect(clippy::expect_used)]
-    let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
-    #[expect(clippy::as_conversions)]
-    let date = chrono::Duration::try_days(days as i64).and_then(|d| epoch.checked_add_signed(d));
-    let Some(date) = date else {
+    let Some(date) = chrono::NaiveDate::from_epoch_days(days) else {
         if seeded!("csv-temporal-out-of-range-written-empty", true, false) {
             return Ok(());
         }
@@ -415,8 +411,7 @@ fn write_timestamp(
 ) -> Result<()> {
     let per_second = 1_000_000_000 / nanos_per_unit;
     let secs = value.div_euclid(per_second);
-    #[expect(clippy::as_conversions)]
-    let nsecs = (value.rem_euclid(per_second) * nanos_per_unit) as u32;
+    let nsecs = to_u32(value.rem_euclid(per_second) * nanos_per_unit);
     let Some(dt) = chrono::DateTime::from_timestamp(secs, nsecs) else {
         if seeded!("csv-temporal-out-of-range-written-empty", true, false) {
             return Ok(());
@@ -502,6 +497,12 @@ fn count_csv_records(path: &Path) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arrow::array::{
+        ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, Decimal256Array,
+        FixedSizeBinaryArray, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array,
+        StringArray, Time64MicrosecondArray, TimestampMicrosecondArray, TimestampNanosecondArray,
+        UInt64Array,
+    };
     use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
     use std::sync::Arc;
 
@@ -517,6 +518,31 @@ mod tests {
         let mut buf = Vec::new();
         write_csv_value(&mut buf, arr.as_ref(), 0).unwrap();
         String::from_utf8(buf).unwrap()
+    }
+
+    /// The last buffered rows of a part meet a full disk in `finish`, which refuses the part.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_part_whose_last_bytes_do_not_fit_is_refused() {
+        use crate::format::Format as _;
+        let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int32, false)]));
+        let full = std::fs::File::options()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let mut writer = CsvFormat
+            .create_writer(&schema, Box::new(std::io::BufWriter::new(full)))
+            .unwrap();
+        let ids: ArrayRef = Arc::new(Int32Array::from(vec![1, 2, 3]));
+        writer
+            .write_batch(&RecordBatch::try_new(schema, vec![ids]).unwrap())
+            .unwrap();
+        let refused = writer.finish().unwrap_err();
+        assert_eq!(
+            crate::error::error_code(&refused),
+            Some(codes::RUN_PART_NOT_WRITTEN.id),
+            "{refused:#}"
+        );
     }
 
     /// A nanosecond time of day (SQL Server `time(7)`) keeps its 100ns tick in CSV.
@@ -991,6 +1017,11 @@ mod tests {
 mod text_cell_tests {
     use super::*;
     use arrow::array::types::{Int32Type, TimestampNanosecondType};
+    use arrow::array::{
+        BinaryBuilder, Date32Builder, Decimal128Array, Decimal256Array, FixedSizeBinaryBuilder,
+        ListBuilder, PrimitiveBuilder, StringBuilder, Time64MicrosecondBuilder,
+        TimestampMicrosecondArray, TimestampMicrosecondBuilder, TimestampNanosecondArray,
+    };
     use arrow::datatypes::i256;
     use std::sync::Arc;
 
@@ -1271,6 +1302,10 @@ mod error_code_tests {
 #[cfg(test)]
 mod out_of_range_tests {
     use super::*;
+    use arrow::array::{
+        ArrayRef, Date32Array, Date32Builder, ListBuilder, Time64MicrosecondArray,
+        TimestampMicrosecondArray, TimestampMicrosecondBuilder, TimestampNanosecondArray,
+    };
     use arrow::datatypes::{Field, Schema};
     use std::sync::Arc;
 

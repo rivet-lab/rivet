@@ -301,9 +301,9 @@ def check_self_test() -> None:
     assert text.startswith(f"STAND-PROFILE-DOWN: {name}: ") and "docker compose" in text, text
 
 
-def profiles_for(halves: Collection[str]) -> dict[str, dict]:
-    """The gate profiles a run whose stages sit in `halves` starts: those with no `half` in the registry, and those whose `half` is one of `halves`."""
-    return {n: p for n, p in registry.gate_profiles().items() if p.get("half") in (None, *halves)}
+def profiles_for(halves: Collection[str], stack: str | None = None) -> dict[str, dict]:
+    """The gate profiles a run whose stages sit in `halves` starts: those with no `half` in the registry or one of `halves`, and on the runner of one slice only those of its `stack`."""
+    return {n: p for n, p in registry.gate_profiles().items() if p.get("half") in (None, *halves) and (stack is None or stack in p.get("stacks", []))}
 
 
 # ---- probes, deadlines, the state-DB reader, the container verdict and the watchdog (moved from stand_health) ----
@@ -562,9 +562,9 @@ def watchdog(state_url: str, project: str | None = None, needed: Sequence[str] =
 
 
 
-def preflight(halves: Collection[str]) -> str:
-    """The refusal text for gate profiles of `halves` that do not come up ("" = they did); what the run's cells need is asked by `stand_needs`."""
-    profiles = profiles_for(halves)
+def preflight(halves: Collection[str], stack: str | None = None) -> str:
+    """The refusal text for gate profiles of `halves` and `stack` that do not come up ("" = they did); what the run's cells need is asked by `stand_needs`."""
+    profiles = profiles_for(halves, stack)
     return refusal(bring_up(profiles), profiles)
 
 
@@ -863,8 +863,8 @@ def self_test() -> None:
     assert profile_flag("pg18-batch", registry.gate_profiles()["pg18-batch"]) == \
         ["-p", "stand", "-f", "dev/stand/docker-compose.yaml", "--profile", "batch"], "pg18-batch is the `stand` project's service, not the gate's"
     assert {p["half"] for p in registry.gate_profiles().values() if "half" in p} <= set(HALVES), "a gate profile names a half the gate does not have"
-    assert "pg18-batch" not in profiles_for({HOSTED}) and "pg18-batch" in profiles_for({HOSTED, DEVBOX}) and "pg18-batch" in profiles_for({DEVBOX}), \
-        "a profile the registry places in the devbox half is not started by a hosted run"
+    assert "pg18-batch" not in profiles_for({DEVBOX}) and "pg18-batch" in profiles_for({HOSTED, DEVBOX}) and "pg18-batch" in profiles_for({HOSTED}), \
+        "a profile the registry places in the hosted half is not started by a devbox run"
     calls.clear()
     state.update(a=True, b=True, c=True)
     gone = {"c": ["sc: source gone: /deleted/worktree/dev/x.xml"]}

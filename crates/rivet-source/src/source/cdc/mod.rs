@@ -1,15 +1,13 @@
 //! Canonical change-data-capture types + driver, shared across engines.
 
-#![allow(dead_code)]
-
 pub(crate) mod checkpoint_identity;
 mod declared_text;
 pub(crate) mod drain;
 use crate::error::codes;
+use crate::scalar::to_usize;
 use anyhow::OrCode as _;
 pub use declared_text::DeclaredText;
 pub(crate) mod identity;
-pub(crate) mod mysql_retype;
 pub(crate) mod partition_guard;
 /// The routing rule under the name the engines call it by; the file sink is `pipeline::cdc::sink`.
 pub(crate) mod sink {
@@ -20,12 +18,14 @@ pub(crate) mod tx_buffer;
 pub(crate) mod value;
 
 use crate::config::capability::EngineCapabilities as _;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value as Json;
 
 use crate::config::SourceType;
 use crate::error::Result;
+use crate::source::catalog::{CapturedFacts, CapturedTable, ColumnMark};
 use drain::{Drain, Read};
 use value::RivetValue;
 
@@ -752,10 +752,8 @@ impl PeekBound {
     /// Resolve to a positive `upto_nchanges`-style row cap the adapters clamp to their SQL arg width.
     pub fn rows_capped(self) -> usize {
         match self {
-            #[expect(clippy::as_conversions)]
-            PeekBound::Sized(n) => n.clamp(1, i32::MAX as usize),
-            #[expect(clippy::as_conversions)]
-            PeekBound::Unbounded => i32::MAX as usize,
+            PeekBound::Sized(n) => n.clamp(1, to_usize(i32::MAX)),
+            PeekBound::Unbounded => to_usize(i32::MAX),
         }
     }
 }
@@ -996,6 +994,8 @@ pub struct CdcSchemaResolver<'s> {
     engine: &'static dyn crate::source::engine_interface::EngineInterface,
     denials: &'static [&'static dyn crate::source::engine_interface::EngineInterface],
     src: ResolverSource<'s>,
+    /// What one question told of each table; every answer is given once, so a later question is put to the server.
+    told: HashMap<String, CapturedFacts>,
 }
 
 /// The resolver's connection: its own, or the run's metadata connection lent for the run.
@@ -1017,6 +1017,7 @@ impl CdcSchemaResolver<'static> {
             engine,
             denials,
             src: ResolverSource::Own(src),
+            told: HashMap::new(),
         })
     }
 }
@@ -1059,6 +1060,42 @@ impl<'s> CdcSchemaResolver<'s> {
             engine,
             denials,
             src: ResolverSource::Lent(src),
+            told: HashMap::new(),
+        }
+    }
+
+    /// Ask about all of `tables` in one question; when the server refuses it, each is asked about alone and the refusal names the culprit.
+    pub fn ask_together(&mut self, tables: &[CapturedTable]) {
+        self.told.clear();
+        match self.source().catalog().captured_facts(tables) {
+            Ok(facts) => {
+                let named = tables.iter().map(|t| t.relation.clone());
+                self.told = named
+                    .zip(facts)
+                    .filter_map(|(table, facts)| Some((table, facts?)))
+                    .collect();
+            }
+            Err(e) => log::debug!(target: "rivet::source::cdc",
+                "the captured tables are asked about one by one: {e:#}"
+            ),
+        }
+    }
+
+    /// The marks and the primary key told of `table`, once; the inner `None` is a table without a key.
+    pub fn take_told(&mut self, table: &str) -> Option<(Vec<ColumnMark>, Option<Vec<String>>)> {
+        let facts = self.told.remove(table)?;
+        Some((facts.marks, facts.key))
+    }
+
+    /// The mappings of `select` over `table`: those told of it, else the server's answer now.
+    fn detected(&mut self, table: &str, select: &str) -> Result<Vec<crate::types::TypeMapping>> {
+        let told = self.told.get_mut(table).and_then(|f| f.mappings.take());
+        match told {
+            Some(mappings) => Ok(mappings),
+            None => self
+                .source()
+                .catalog()
+                .type_mappings(select, &crate::types::ColumnOverrides::new()),
         }
     }
 
@@ -1081,11 +1118,7 @@ impl<'s> CdcSchemaResolver<'s> {
             || crate::sql::TableName::written(table).select_all(),
             |r| r.select.clone(),
         );
-        let mut mappings = match self
-            .source()
-            .catalog()
-            .type_mappings(&select, &crate::types::ColumnOverrides::new())
-        {
+        let mut mappings = match self.detected(table, &select) {
             Ok(m) => m,
             Err(e) if names_an_absent_table(&e) => {
                 return Err(table_absent(
@@ -1649,6 +1682,77 @@ mod mod_decisions {
         }
         let other = read(None, "Unknown column 'x' in 'ERROR 1049 ('");
         assert_eq!(crate::error::error_code(&other), None);
+    }
+
+    /// A column named `name`, as a catalog maps it.
+    fn mapped(name: &str) -> crate::types::TypeMapping {
+        crate::types::TypeMapping::from_source(
+            &crate::types::SourceColumn::simple(name, "source", true),
+            crate::types::RivetType::Int64,
+        )
+    }
+
+    /// What is resolved of `d.a`, `d.a` again and `d.b` after one question about both over `catalog`, beside the facts told of `d.a` twice.
+    fn resolved_together(src: &mut ScriptedSource) -> (Vec<String>, Vec<bool>) {
+        let engine = crate::source::engine_interface::ReadsNothing(crate::types::UnreadTypes(
+            SourceType::Postgres,
+        ));
+        let mut resolver = CdcSchemaResolver::lent(Box::leak(Box::new(engine)), &[], src);
+        let table = |relation: &str| CapturedTable {
+            relation: relation.into(),
+            readable: None,
+        };
+        resolver.ask_together(&[table("d.a"), table("d.b")]);
+        let mut column = |table: &str| {
+            let none = crate::types::ColumnOverrides::new();
+            let resolved = resolver.resolve(table, &none, None).unwrap();
+            let names: Vec<String> = resolved.into_iter().map(|m| m.column_name).collect();
+            names.join(",")
+        };
+        let columns = vec![column("d.a"), column("d.a"), column("d.b")];
+        let told = [(); 2].map(|()| resolver.take_told("d.a").is_some());
+        (columns, told.to_vec())
+    }
+
+    /// One question tells every captured table once: a table it says nothing of, a second read of a table, and every table when the question fails are asked of the server.
+    #[test]
+    fn what_one_question_tells_is_used_once_and_the_rest_is_asked_of_the_server() {
+        let told = Some(CapturedFacts {
+            mappings: Some(vec![mapped("told")]),
+            marks: Vec::new(),
+            key: None,
+        });
+        let asked = || ScriptedCatalog::default().mapping(vec![mapped("asked")]);
+        let (a, b) = ("SELECT * FROM d.a", "SELECT * FROM d.b");
+        for (catalog, columns, once, queries) in [
+            (
+                asked().facts(vec![told.clone(), told.clone()]),
+                ["told", "asked", "told"],
+                [true, false],
+                vec![a],
+            ),
+            (
+                asked().facts(vec![told, None]),
+                ["told", "asked", "asked"],
+                [true, false],
+                vec![a, b],
+            ),
+            (
+                asked().facts_fail("refused"),
+                ["asked"; 3],
+                [false; 2],
+                vec![a, a, b],
+            ),
+        ] {
+            let mut src = ScriptedSource::over(catalog);
+            let resolved = resolved_together(&mut src);
+            assert_eq!(
+                resolved,
+                (columns.map(String::from).to_vec(), once.to_vec())
+            );
+            assert_eq!(src.catalog.facts_asked, [2]);
+            assert_eq!(src.catalog.seen_queries, queries);
+        }
     }
 
     fn rereads(now: anyhow::Result<Option<Vec<&'static str>>>) -> ScriptedSource {
@@ -2514,6 +2618,14 @@ mod tests {
 
     use super::*;
 
+    /// A peek asks for at least one row and at most what a 32-bit argument holds.
+    #[test]
+    fn a_peek_is_capped_to_a_32_bit_row_count() {
+        let caps = [0, 500, usize::MAX].map(|n| PeekBound::Sized(n).rows_capped());
+        assert_eq!(caps, [1, 500, 2_147_483_647]);
+        assert_eq!(PeekBound::Unbounded.rows_capped(), 2_147_483_647);
+    }
+
     #[test]
     fn ensure_anchor_missing_checkpoint_with_evidence_fails_loudly() {
         let d = tempfile::tempdir().unwrap();
@@ -3169,7 +3281,7 @@ mod tests {
         let shared = names.before_names.clone();
         assert_eq!(
             names.estimated_bytes(),
-            base + (std::mem::size_of::<String>() + "identifier".len()) / 2,
+            base + usize::midpoint(std::mem::size_of::<String>(), "identifier".len()),
             "an Arc held twice charges each holder half"
         );
         drop(shared);

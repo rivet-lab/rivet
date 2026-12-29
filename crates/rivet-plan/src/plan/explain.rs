@@ -3,6 +3,7 @@
 use crate::config::{ExportConfig, ExportMode};
 use crate::plan::ExtractionStrategy;
 use crate::plan::diagnostic::ExportDiagnostic;
+use crate::scalar::{count_usize, to_f64, to_i64, to_usize};
 use crate::tuning::memory::{DEFAULT_MEM_BUDGET_MB, estimate_peak_rss_mb};
 
 /// Tables at or below this row count are a one-shot full copy, not a workload worth a "DEGRADED" warning.
@@ -99,19 +100,16 @@ fn explain_geometry(diag: &ExportDiagnostic, strategy: &ExtractionStrategy) -> O
     let size = cp.chunk_size;
     match diag.row_estimate {
         Some(r) if size > 0 => {
-            #[expect(clippy::as_conversions)]
-            let parts = (r as usize).div_ceil(size).max(1);
-            #[expect(clippy::as_conversions)]
+            let parts = count_usize(r).div_ceil(size).max(1);
             Some(format!(
                 "Geometry: chunk_size {chunk} over {rows} rows yields ~{parts} part file(s).",
-                chunk = fmt_rows(Some(size as i64)),
+                chunk = fmt_rows(Some(to_i64(size))),
                 rows = fmt_rows(Some(r)),
             ))
         }
-        #[expect(clippy::as_conversions)]
         _ => Some(format!(
             "Geometry: chunk_size {chunk}; part count unknown (row estimate unavailable).",
-            chunk = fmt_rows(Some(size as i64)),
+            chunk = fmt_rows(Some(to_i64(size))),
         )),
     }
 }
@@ -136,10 +134,9 @@ fn explain_parallelism(diag: &ExportDiagnostic, strategy: &ExtractionStrategy) -
         }
     };
 
-    #[expect(clippy::as_conversions)]
     if parallel == 1 {
         format!("Parallelism: single worker — {rec_reason}; {mem_note}.")
-    } else if rec_level as usize == parallel {
+    } else if to_usize(rec_level) == parallel {
         format!("Parallelism: {mem_note}; this matches the recommendation ({rec_reason}).")
     } else {
         format!("Parallelism: {mem_note}; preflight recommends {rec_level} ({rec_reason}).")
@@ -183,11 +180,12 @@ fn explain_risk(diag: &ExportDiagnostic, strategy: &ExtractionStrategy) -> Strin
 
 /// Worker count the plan will run: its chunked or keyset `parallel`, else 1.
 fn parallel_workers(strategy: &ExtractionStrategy) -> usize {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match strategy {
         ExtractionStrategy::Chunked(cp) => cp.parallel.max(1),
         ExtractionStrategy::Keyset(kp) => kp.parallel.max(1),
-        _ => 1,
+        ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Incremental(_)
+        | ExtractionStrategy::TimeWindow { .. } => 1,
     }
 }
 
@@ -197,13 +195,11 @@ fn fmt_rows(rows: Option<i64>) -> String {
         None => "row estimate unavailable".to_string(),
         Some(r) if r < 0 => "row estimate unavailable".to_string(),
         Some(r) if r >= 1_000_000 => {
-            #[expect(clippy::as_conversions)]
-            let m = r as f64 / 1_000_000.0;
+            let m = to_f64(r) / 1_000_000.0;
             format!("~{m:.1}M")
         }
         Some(r) if r >= 10_000 => {
-            #[expect(clippy::as_conversions)]
-            let k = r as f64 / 1_000.0;
+            let k = to_f64(r) / 1_000.0;
             format!("~{k:.0}K")
         }
         Some(r) => format!("~{r}"),
@@ -215,6 +211,13 @@ mod tests {
     use super::*;
     use crate::config::{ExportMode, FormatType};
     use crate::plan::diagnostic::{ExportDiagnostic, HealthVerdict};
+
+    /// A row count is shortened from ten thousand on.
+    #[test]
+    fn a_row_count_is_shortened_from_ten_thousand() {
+        let shown = [9_999, 10_000, 2_500_000].map(|r| fmt_rows(Some(r)));
+        assert_eq!(shown, ["~9999", "~10K", "~2.5M"]);
+    }
 
     fn base_export(name: &str) -> ExportConfig {
         crate::config::sample_export(name)
@@ -262,6 +265,14 @@ mod tests {
         assert!(s.contains("~10 part"), "370K / 37K = 10 parts: {s}");
         assert!(!s.contains("`?`") && !s.contains("`key`"), "{s}");
         assert!(!s.contains("~250K"), "never the YAML chunk_size: {s}");
+    }
+
+    #[test]
+    fn a_zero_chunk_size_leaves_the_part_count_unknown() {
+        let mut diag = base_diag("chunked");
+        diag.row_estimate = Some(500);
+        let s = explain_geometry(&diag, &chunked("id", 0, 1)).unwrap();
+        assert!(s.contains("part count unknown"), "{s}");
     }
 
     #[test]

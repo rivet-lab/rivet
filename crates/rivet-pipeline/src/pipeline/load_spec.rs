@@ -83,7 +83,6 @@ fn delivered_at_nanoseconds(
 
 /// Whether a mapped type is a nanosecond type of the same kind (time or timestamp) as the recorded declaration.
 fn nanosecond_kind_matches(rivet_type: &RivetType, declare: &str) -> bool {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match rivet_type {
         RivetType::Time {
             unit: TimeUnit::Nanosecond,
@@ -92,7 +91,26 @@ fn nanosecond_kind_matches(rivet_type: &RivetType, declare: &str) -> bool {
             unit: TimeUnit::Nanosecond,
             ..
         } => declare != "time",
-        _ => false,
+        RivetType::Bool
+        | RivetType::Int16
+        | RivetType::Int32
+        | RivetType::Int64
+        | RivetType::UInt64
+        | RivetType::Float32
+        | RivetType::Float64
+        | RivetType::Decimal { .. }
+        | RivetType::Date
+        | RivetType::Time { .. }
+        | RivetType::Timestamp { .. }
+        | RivetType::String
+        | RivetType::Text
+        | RivetType::Binary
+        | RivetType::Json
+        | RivetType::Uuid
+        | RivetType::Enum
+        | RivetType::Interval
+        | RivetType::List { .. }
+        | RivetType::Unsupported { .. } => false,
     }
 }
 
@@ -120,13 +138,18 @@ fn recorded_microseconds(
     let configured = source_config.try_state_key().ok();
     let mut recorded = Vec::new();
     for unit in units {
-        let source = state.spec_source(configured.clone(), export_name, unit.as_deref())?;
-        let Some(spec) = state.load_spec(export_name, unit.as_deref(), &source)? else {
+        let source =
+            state
+                .load_specs()
+                .spec_source(configured.clone(), export_name, unit.as_deref())?;
+        let Some(spec) = state
+            .load_specs()
+            .load_spec(export_name, unit.as_deref(), &source)?
+        else {
             continue;
         };
         let declared = crate::types::overrides_for_unit(overrides, unit.as_deref());
         recorded.extend(spec.columns.into_iter().filter_map(|c| {
-            #[expect(clippy::wildcard_enum_match_arm)]
             let declare = match c.rivet_type {
                 RivetType::Time {
                     unit: TimeUnit::Microsecond,
@@ -139,7 +162,26 @@ fn recorded_microseconds(
                     unit: TimeUnit::Microsecond,
                     ..
                 } => "timestamp_tz",
-                _ => return None,
+                RivetType::Bool
+                | RivetType::Int16
+                | RivetType::Int32
+                | RivetType::Int64
+                | RivetType::UInt64
+                | RivetType::Float32
+                | RivetType::Float64
+                | RivetType::Decimal { .. }
+                | RivetType::Date
+                | RivetType::Time { .. }
+                | RivetType::Timestamp { .. }
+                | RivetType::String
+                | RivetType::Text
+                | RivetType::Binary
+                | RivetType::Json
+                | RivetType::Uuid
+                | RivetType::Enum
+                | RivetType::Interval
+                | RivetType::List { .. }
+                | RivetType::Unsupported { .. } => return None,
             };
             (!declared.contains_key(&c.name)).then(|| Recorded {
                 table: unit.clone(),
@@ -304,7 +346,7 @@ fn record_from_run(
     seeded!(
         "load-spec-not-recorded-from-the-run",
         Ok(()),
-        state.record_load_spec(
+        state.load_specs().record_load_spec(
             &export.name,
             None,
             config_source_key,
@@ -334,7 +376,7 @@ fn capture_and_record(
             .iter()
             .map(|m| LoadSpecColumn::from_mapping(m).marked_finer(&unit.finer_than_microsecond))
             .collect();
-        state.record_load_spec(
+        state.load_specs().record_load_spec(
             &export.name,
             unit.table.as_deref(),
             &config.source.state_key(),
@@ -387,6 +429,7 @@ pub(crate) mod tests {
         }
         for (source, column) in recorded {
             let spec = state
+                .load_specs()
                 .load_spec("orders", None, &source)
                 .unwrap()
                 .expect("the run recorded a spec under its source");
@@ -471,6 +514,7 @@ pub(crate) mod tests {
         let state = StateStore::open_in_memory().unwrap();
         let key = config.source.state_key();
         state
+            .load_specs()
             .record_load_spec("orders", None, &key, columns, None, "run-1")
             .unwrap();
         state
@@ -686,6 +730,7 @@ pub(crate) mod tests {
             let state = StateStore::open_in_memory().unwrap();
             let columns = [timestamp("at", recorded, false), timestamp("dt", us, false)];
             state
+                .load_specs()
                 .record_load_spec("orders", None, &source.state_key(), &columns, None, "run-1")
                 .unwrap();
             let overrides: ColumnOverrides = declared

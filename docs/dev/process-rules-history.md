@@ -9,7 +9,7 @@ together with its identity (column / key / stream), and every reader refuses a m
 instead of comparing against it. `export_state` was keyed by export name only: a changed
 `cursor_column` inherited the old column's value, and `visit_last_action_time > '3711169'`
 matched nothing on MySQL — exit 0, zero rows, every run (fixed by
-`export_state.cursor_column` + `StateStore::get_owned`). Process rule: the regression test
+`export_state.cursor_column` + `Cursors::get_owned`). Process rule: the regression test
 switches the identity WITHOUT a reset and must fail loudly
 (`docs/mode-transition-matrix.yaml`, e.g. `incremental_cursor_change_mysql`, RED on the
 0.25.0 binary via `RIVET_BIN_OVERRIDE`).
@@ -424,17 +424,16 @@ Process rule: **a seed is graded by the bytes the server holds, compared with th
 same client session that loaded it. A loader's exit code, a row count, or a golden blessed from the loaded data
 never grades a seed, and a golden is checked against the source text before it is blessed.**
 
-## A function does one thing, and the function-length ledger only shrinks
+## A function does one thing, and none is longer than the limit
 
 `src/` accumulated 59 functions over 150 lines (run_chunked_parallel_checkpoint 451, run_pool 448, run_keyset_parallel 428,
 apply_m8_resume_decisions 353, ...) because every behavioural fix added lines and nothing guarded shape; the process
-rules above all guard behaviour. Ratchet (2026-11-13, PR #999): `tests/offline/sprawl_ratchets.rs` holds `LONG_FUNCTIONS`
-(`file::fn#occurrence` -> current length); a long function growing, a new function over 150, or a row that can be lowered
-or deleted fails the test; `RIVET_PRINT_LONG_FUNCTIONS=1` regenerates rows. Process rule: **write a new function at 120
+rules above all guard behaviour. A ledger of them stood in
+`tests/offline/sprawl_ratchets.rs` from 2026-11-13 (PR #999) until every row was split (2026-12-27); since then the test
+holds one limit, `LONG_FUNCTION_LINES`, with no exceptions. Process rule: **write a new function at 100
 lines or fewer, one responsibility each (SOLID: split by reason to change, depend on a narrow trait or struct, not on a
-bundle of handles); never fix a defect by growing a ledgered function, extract the phase you touch first. A split is
-behaviour-preserving: characterization test first, output byte-identical, and the ledger row lowered or deleted in the
-same PR. Refactors go one PR per module, not per function.**
+bundle of handles); never fix a defect by growing a long function, extract the phase you touch first. A split is
+behaviour-preserving: characterization test first, output byte-identical. Refactors go one PR per module, not per function.**
 
 ## A source read the product adds is seen in a statement census against the previous release
 

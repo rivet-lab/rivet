@@ -12,19 +12,21 @@ mod errors;
 mod init;
 mod interface;
 mod preflight;
+use crate::scalar::whole_i64;
 pub use interface::OracleEngine;
 mod kind;
 
 use kind::OraKind;
 
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use arrow::datatypes::SchemaRef;
-use oracledb::{Connection, Metadata, OracleNumber, OracleTimestamp, Row};
+use oracledb::{Connection, Cursor, Metadata, OracleNumber, OracleTimestamp, Row};
 
 use crate::config::{SourceType, TlsConfig};
 use crate::error::{ConnectCause, Result};
-use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
@@ -157,7 +159,7 @@ const SESSION_PIN: &[&str] = &[
     "ALTER SESSION SET NLS_TIMESTAMP_TZ_FORMAT = 'YYYY-MM-DD\"T\"HH24:MI:SS.FF TZH:TZM'",
 ];
 
-/// The run-window harm counters: lock waits (count + ms), disk sorts (the temp spill `job::spill_total` folds via its `temp_files` key), and read volume.
+/// The run-window harm counters: lock waits (count + ms), disk sorts (the temp spill `job::harm::spill_total` folds via its `temp_files` key), and read volume.
 const HARM_COUNTERS_SQL: &str = "\
     SELECT 'oracle_lock_waits', NVL(SUM(total_waits), 0) FROM v$system_event \
       WHERE event LIKE 'enq: TX%' OR event LIKE 'enq: TM%' \
@@ -284,7 +286,11 @@ pub(crate) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> 
     for sql in SESSION_PIN {
         conn.execute(sql, &[]).ora()?;
     }
-    let signed_year: &[&str] = seeded!("oracle-session-signed-year-pin", cdc::SIGNED_YEAR_PIN, &[]);
+    let signed_year: &[&str] = seeded!(
+        "oracle-session-signed-year-pin",
+        cdc::cell::SIGNED_YEAR_PIN,
+        &[]
+    );
     for sql in signed_year {
         conn.execute(sql, &[]).ora()?;
     }
@@ -326,15 +332,11 @@ fn cause_by_number(number: usize) -> ConnectCause {
     }
 }
 
-/// Rows to fetch per round trip and in the first (probe) batch.
-fn probe_rows(has_lob: bool, target: usize) -> usize {
-    const LOB_PROBE_ROWS: usize = 16;
-    if has_lob {
-        target.min(LOB_PROBE_ROWS)
-    } else {
-        target
-    }
-}
+/// Rows that come with the execution of a read, before the rest is streamed.
+const FIRST_ROWS: u32 = 16;
+
+/// Bytes of a response whose rows are handed on while the rest of it arrives.
+const PORTION_BYTES: usize = 1_048_576;
 
 /// A missing view or privilege (ORA-00942 / ORA-01031), as opposed to a failure that says nothing about grants.
 fn privilege_denied(err: &anyhow::Error) -> bool {
@@ -418,13 +420,27 @@ fn native_type(meta: &Metadata) -> String {
 
 /// A column's declared type label from its kind, driver label, precision and scale.
 fn declared_type(kind: OraKind, base: String, precision: u8, scale: i8) -> String {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match kind {
         OraKind::Number if precision > 0 && scale != -127 => format!("number({precision},{scale})"),
         OraKind::Timestamp | OraKind::TimestampTz | OraKind::TimestampLtz => {
             format!("{base}({scale})")
         }
-        _ => base,
+        OraKind::Number
+        | OraKind::BinaryFloat
+        | OraKind::BinaryDouble
+        | OraKind::Boolean
+        | OraKind::Date
+        | OraKind::IntervalDs
+        | OraKind::IntervalYm
+        | OraKind::Text
+        | OraKind::Clob
+        | OraKind::Blob
+        | OraKind::Raw
+        | OraKind::Rowid
+        | OraKind::Json
+        | OraKind::Object
+        | OraKind::Vector
+        | OraKind::Other => base,
     }
 }
 
@@ -474,7 +490,7 @@ fn select_list(cols: &[(&str, OraKind)]) -> SelectList {
             cols.len()
         );
         flags.clear();
-        empty_flags.iter_mut().for_each(|f| *f = None);
+        empty_flags.fill(None);
     }
     exprs.extend(flags);
     SelectList {
@@ -491,14 +507,33 @@ struct Projection {
     native: Vec<String>,
     /// The DATE and TIMESTAMP columns by name.
     date_columns: Vec<String>,
+    /// The columns declared finer than a microsecond by name.
+    finer: Vec<String>,
     /// For a LOB column, the index of its trailing "zero-length" flag column.
     empty_flags: Vec<Option<usize>>,
-    /// Some column is fetched as a LOB, so the row width is unknown until rows arrive.
-    has_lob: bool,
+}
+
+impl Projection {
+    /// The columns whose fraction a file would cut.
+    fn finer(&self) -> crate::source::Finer {
+        crate::source::Finer {
+            timestamps: self.finer.clone(),
+            times: Vec::new(),
+        }
+    }
 }
 
 pub struct OracleSource {
     conn: Connection,
+}
+
+/// The described columns finer than a microsecond by name.
+fn finer_timestamps(metas: &[Metadata]) -> Vec<String> {
+    metas
+        .iter()
+        .filter(|m| is_finer_timestamp(&kind::native_label(m), m.scale()))
+        .map(|m| m.name().to_string())
+        .collect()
 }
 
 /// Whether a described column is a TIMESTAMP whose fraction is finer than a microsecond.
@@ -554,8 +589,7 @@ impl OracleSource {
         for row in cursor {
             let row = row.ok()?;
             let name = cell_text(&row, 0).ok()??;
-            #[expect(clippy::as_conversions)]
-            let value = cell_text(&row, 1).ok()??.parse::<f64>().ok()? as i64;
+            let value = whole_i64(cell_text(&row, 1).ok()??.parse().ok()?);
             out.push((name, value));
         }
         Some(out)
@@ -615,8 +649,8 @@ impl OracleSource {
             sql,
             native,
             date_columns,
+            finer: finer_timestamps(&metas),
             empty_flags,
-            has_lob: metas.iter().any(|m| OraKind::of(m).fetched_as_lob()),
         })
     }
 }
@@ -687,11 +721,10 @@ fn before_year_one(value: &str, key: SeekKey) -> Option<OracleTimestamp> {
                 .ok()
                 .and_then(|d| d.and_hms_opt(0, 0, 0))
         })?;
-    #[expect(clippy::wildcard_enum_match_arm)]
     let year = match key {
         SeekKey::Dated if t.year() <= 0 => t.year() - 1,
         SeekKey::DatedAsText if t.year() < 0 => t.year(),
-        _ => return None,
+        SeekKey::Other | SeekKey::Dated | SeekKey::DatedAsText => return None,
     };
     OracleTimestamp::new_timestamp(
         i16::try_from(year).ok()?,
@@ -710,7 +743,6 @@ fn cell_text(row: &Row, idx: usize) -> Result<Option<String>> {
     let Some(meta) = row.columns().get(idx) else {
         return Ok(None);
     };
-    #[expect(clippy::wildcard_enum_match_arm)]
     Ok(match OraKind::of(meta) {
         OraKind::Number => row
             .get::<Option<OracleNumber>>(idx)
@@ -726,7 +758,19 @@ fn cell_text(row: &Row, idx: usize) -> Result<Option<String>> {
             .transpose()?
             .and_then(chrono::DateTime::from_timestamp_micros)
             .map(|dt| dt.format("%Y-%m-%dT%H:%M:%S%.6f").to_string()),
-        _ => row.get::<Option<String>>(idx).ora()?,
+        OraKind::TimestampTz
+        | OraKind::TimestampLtz
+        | OraKind::IntervalDs
+        | OraKind::IntervalYm
+        | OraKind::Text
+        | OraKind::Clob
+        | OraKind::Blob
+        | OraKind::Raw
+        | OraKind::Rowid
+        | OraKind::Json
+        | OraKind::Object
+        | OraKind::Vector
+        | OraKind::Other => row.get::<Option<String>>(idx).ora()?,
     })
 }
 
@@ -761,13 +805,12 @@ impl OracleSource {
         let max_value_bytes = request.tuning.max_value_bytes();
 
         let started = std::time::Instant::now();
-        let probe_rows = probe_rows(projection.has_lob, ctl.target());
-        let fetch = u32::try_from(probe_rows).unwrap_or(u32::MAX);
+        let fetch = u32::try_from(request.tuning.batch_size.max(1)).unwrap_or(u32::MAX);
         let stmt = self
             .conn
             .statement(&built.sql)
             .ora()?
-            .fetch_array_size(fetch)
+            .fetch_array_size(fetch.min(FIRST_ROWS))
             .prefetch_rows(1)
             .build()
             .ora()?;
@@ -783,26 +826,16 @@ impl OracleSource {
             .cursor_param
             .as_deref()
             .map(|v| seek_bind(v, seek_key));
-        let cursor = match &seek {
+        let mut cursor = match &seek {
             Some(v) => stmt.query(&[v.as_db()]).ora().map_err(timed_out)?,
             None => stmt.query(&[]).ora().map_err(timed_out)?,
         };
-        let Some((row_index, metas)) = result_columns(
-            cursor.columns(),
-            projection.native.len(),
-            &projection.empty_flags,
-        ) else {
-            crate::rivet_bail!(
-                crate::error::codes::SOURCE_COLUMNS_CHANGED_UNDER_READ,
-                "oracle: the query returned {} column(s) where its type probe, a moment earlier, \
-                 described {}: a column left the table between the two. This read wrote nothing.",
-                cursor.columns().len(),
-                projection.native.len()
-            );
-        };
-        let mut native = projection.native.clone();
-        native.extend(metas.iter().skip(projection.native.len()).map(native_type));
+        let (row_index, metas, native) = described(cursor.columns(), &projection)?;
         refuse_sub_micro_cursor(request.incremental, &metas, &native)?;
+        request.tell(
+            &|declared| arrow_convert::oracle_type_mappings(&metas, &native, declared),
+            Some(projection.finer()),
+        )?;
         let empty_flags = projection.empty_flags.clone();
         let schema: SchemaRef = Arc::new(arrow_convert::oracle_schema(
             &metas,
@@ -812,19 +845,19 @@ impl OracleSource {
         ctl.raise_configured_ceiling(request.tuning.effective_batch_size(Some(&schema)));
         sink.on_schema(Arc::clone(&schema))?;
 
-        let mut buf: Vec<Row> = Vec::with_capacity(probe_rows);
-        let mut emitted = false;
-        let mut emit = |buf: &mut Vec<Row>, ctl: &mut AdaptiveBatchController| -> Result<()> {
+        let long_cells = arrow_convert::LongCells::of(cursor.columns());
+        let mut held = Held::default();
+        let mut emit = |held: &mut Held<Row>, ctl: &mut AdaptiveBatchController| -> Result<()> {
             let batch = arrow_convert::rows_to_batch(
-                buf,
+                held.rows(),
                 &schema,
                 max_value_bytes,
                 &empty_flags,
                 &row_index,
                 &native,
             )?;
-            let n = buf.len();
-            buf.clear();
+            let n = held.rows().len();
+            held.clear();
             sink.on_batch(&batch)?;
             ctl.cap_from_first_batch(
                 FirstBatch::of(&batch),
@@ -834,7 +867,7 @@ impl OracleSource {
             ctl.throttle(n);
             Ok(())
         };
-        for row in cursor {
+        let take = |row: Row| -> Result<()> {
             if let Some(budget) = stmt_timeout
                 && budget_spent(started.elapsed(), budget)
             {
@@ -842,18 +875,42 @@ impl OracleSource {
                     crate::source::StatementDurationTimeout::oracle(budget.as_secs()).into(),
                 );
             }
-            buf.push(row.ora().map_err(timed_out)?);
-            let limit = if emitted { ctl.target() } else { probe_rows };
-            if buf.len() >= limit {
-                emit(&mut buf, &mut ctl)?;
-                emitted = true;
+            let bytes = long_cells.row_bytes(&row);
+            if held.takes(row, bytes, ctl.target()) {
+                emit(&mut held, &mut ctl)?;
             }
-        }
-        if !buf.is_empty() {
-            emit(&mut buf, &mut ctl)?;
+            Ok(())
+        };
+        each_row(&mut cursor, fetch, take, timed_out)?;
+        if !held.rows().is_empty() {
+            emit(&mut held, &mut ctl)?;
         }
         Ok(())
     }
+}
+
+/// Hands the rows of `cursor` to `take`, `fetch` a request, while the answer still arrives; `failed` words an error of the read.
+fn each_row(
+    cursor: &mut Cursor,
+    fetch: u32,
+    mut take: impl FnMut(Row) -> Result<()>,
+    failed: impl Fn(anyhow::Error) -> anyhow::Error,
+) -> Result<()> {
+    cursor.set_fetch_array_size(seeded!(
+        "oracle-lob-rows-fetched-sixteen-at-a-time",
+        fetch.min(FIRST_ROWS),
+        fetch
+    ));
+    let mut taken = Ok(());
+    let read = cursor.stream(PORTION_BYTES, &mut |rows| {
+        taken = rows.into_iter().try_for_each(&mut take);
+        match taken {
+            Ok(()) => ControlFlow::Continue(()),
+            Err(_) => ControlFlow::Break(()),
+        }
+    });
+    taken?;
+    read.ora().map_err(failed)
 }
 
 /// Refuse an incremental read whose cursor column the server described as a timestamp finer than a microsecond.
@@ -936,6 +993,27 @@ fn result_columns<M: Clone>(
     (all.len() >= tail).then_some((row_index, metas))
 }
 
+/// The exported columns of a result: their places, their metadata and their declared types.
+fn described(
+    all: &[Metadata],
+    projection: &Projection,
+) -> Result<(Vec<usize>, Vec<Metadata>, Vec<String>)> {
+    let Some((row_index, metas)) =
+        result_columns(all, projection.native.len(), &projection.empty_flags)
+    else {
+        crate::rivet_bail!(
+            crate::error::codes::SOURCE_COLUMNS_CHANGED_UNDER_READ,
+            "oracle: the query returned {} column(s) where its type probe, a moment earlier, \
+             described {}: a column left the table between the two. This read wrote nothing.",
+            all.len(),
+            projection.native.len()
+        );
+    };
+    let mut native = projection.native.clone();
+    native.extend(metas.iter().skip(projection.native.len()).map(native_type));
+    Ok((row_index, metas, native))
+}
+
 /// The name a CDC stream gives a table as `cfg`, each part as the catalog spells it.
 fn captured_relation(cfg: &str) -> Vec<crate::sql::NamePart> {
     let parts = match cfg.rsplit_once('.') {
@@ -974,7 +1052,7 @@ fn text_rows(cursor: oracledb::Cursor) -> Result<TextRows> {
 /// The columns of a table's primary (`P`) and foreign (`R`) keys as `(kind, column)`; one text for every caller, because the server spends most of a second parsing any read of `all_constraints`.
 const KEYS_SQL: &str = "SELECT c.constraint_type, cc.column_name \
      FROM all_constraints c JOIN all_cons_columns cc \
-       ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name \
+       ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name AND cc.table_name = c.table_name \
      WHERE c.constraint_type IN ('P', 'R') AND c.table_name = :tab \
        AND c.owner = NVL(:own, SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')) \
      ORDER BY cc.position";
@@ -1068,12 +1146,7 @@ impl Catalog for OracleSource {
     }
 
     fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Vec<String>> {
-        Ok(self
-            .describe(query)?
-            .iter()
-            .filter(|m| is_finer_timestamp(&kind::native_label(m), m.scale()))
-            .map(|m| m.name().to_string())
-            .collect())
+        Ok(finer_timestamps(&self.describe(query)?))
     }
 
     fn refuse_read(
@@ -1135,6 +1208,13 @@ impl Catalog for OracleSource {
                 Ok(found.and_then(|f| crate::sql::answers_of(&f).pop().flatten()))
             })
             .collect()
+    }
+
+    fn captured_facts(
+        &mut self,
+        _tables: &[crate::source::catalog::CapturedTable],
+    ) -> Result<Vec<Option<crate::source::catalog::CapturedFacts>>> {
+        Ok(Vec::new())
     }
 }
 
@@ -1203,6 +1283,10 @@ impl Source for OracleSource {
     }
 
     fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
+
+    fn renew(&mut self, ask: bool) -> bool {
+        !ask || self.conn.ping().is_ok()
+    }
 
     fn replication_slot_exists(&mut self, _slot: &str) -> Result<bool> {
         crate::rivet_bail!(
@@ -1288,16 +1372,15 @@ impl Source for OracleSource {
     }
 
     fn refuse_unstreamable(&mut self, table: TableName<'_>) -> Result<()> {
-        cdc::refuse_unmineable_by(table.as_written(), |sql| self.query_rows(sql))
+        cdc::tables::refuse_unmineable_by(table.as_written(), |sql| self.query_rows(sql))
     }
 }
 
 /// Whether a catalog column type is a timestamp finer than the microsecond, which the run refuses as a cursor.
 pub fn is_sub_microsecond_type(data_type: &str, scale: Option<i32>) -> bool {
-    #[expect(clippy::as_conversions)]
     arrow_convert::sub_microsecond(
         &data_type.to_lowercase(),
-        scale.map_or(0, |s| s.clamp(0, i8::MAX as i32) as i8),
+        scale.map_or(0, |s| i8::try_from(s.max(0)).unwrap_or(i8::MAX)),
     )
 }
 
@@ -1886,13 +1969,6 @@ mod tests {
         let over = with_lob(MAX_SELECT_COLUMNS);
         assert_eq!(over.cols.len(), MAX_SELECT_COLUMNS);
         assert!(over.empty_flags.iter().all(Option::is_none));
-    }
-
-    #[test]
-    fn a_lob_projection_probes_a_few_rows_first() {
-        assert_eq!(probe_rows(true, 500), 16);
-        assert_eq!(probe_rows(true, 8), 8);
-        assert_eq!(probe_rows(false, 500), 500);
     }
 
     #[test]

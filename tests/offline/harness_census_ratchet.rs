@@ -18,7 +18,7 @@ const CELL_MACRO_CEILING: u64 = 1; // ratchet-pin: harness-cell-macros (review 2
 // 188 -> 187 (2026-12-23): docs/resilience-matrix.yaml is generated from the scenario registry and the product's phases and runners; the typed runner list of its live cells and the MongoDB branch of the two-run keyset row are gone, the engines of one row's gaps are a list.
 // 187 -> 186 (2026-12-24): the CDC differential names the engines of its liveness probe once.
 // 185 -> 183 (2026-12-25): the hand cdc-axis ledger and its sweep script are deleted; the generated cells take the engines from the product.
-const ENGINE_LIST_CEILING: u64 = 181; // ratchet-pin: harness-engine-lists (review 2027-02-01)
+const ENGINE_LIST_CEILING: u64 = 180; // ratchet-pin: harness-engine-lists (review 2027-02-01)
 
 // 0 -> 14 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); H9 PR 3 generates the sibling families from the engine axis.
 // 14 -> 13 (2026-12-21): the per-engine hand tests of nine chunking rows call one body through generated cells.
@@ -35,7 +35,7 @@ const SIBLING_FAMILY_CEILING: u64 = 13; // ratchet-pin: harness-sibling-families
 // 3685 -> 3657 (2026-12-23): docs/operator-contract-matrix.yaml is generated from the scenario registry; its new arms share one rig builder.
 // 3657 -> 3050 (2026-12-23): docs/resilience-matrix.yaml is generated from the scenario registry and the product's phases and runners; six chunked crash twins and three rapid-run twins became shared bodies.
 // 3050 -> 2968 (2026-12-23): docs/cross-config-matrix.yaml is generated from the scenario registry and docs/behaviour-matrix.yaml is gone; the codec, CSV, store, reconcile, meta-column and partition tests are one body each.
-const COPIED_LINE_CEILING: u64 = 2873; // ratchet-pin: harness-copied-lines (review 2027-02-01)
+const COPIED_LINE_CEILING: u64 = 2863; // ratchet-pin: harness-copied-lines (review 2027-02-01)
 
 // 0 -> 1654 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); the crash and resume share of the copied lines, closes with the crash bodies folded.
 // 1654 -> 1946 (2026-12-13): census now counts body-renamed copies (fns clustered by normalised body, engine read from the body); was hidden.
@@ -95,7 +95,8 @@ const HAND_CELL_CEILING: u64 = 140; // ratchet-pin: harness-hand-cells (review 2
 // 1276 -> 1275 (2026-12-24): the PostgreSQL baseline text-check test went with the check.
 // 1275 -> 1270 (2026-12-25): the source conformance cells call one body through generated cells.
 // 1270 -> 1269 (2026-12-25): the CDC sweep script is deleted.
-const ENGINE_NAMED_FN_CEILING: u64 = 1269; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
+// 1269 -> 1268 (2026-12-27): the MySQL cell tests moved into the MySQL crate.
+const ENGINE_NAMED_FN_CEILING: u64 = 1268; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
 
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {

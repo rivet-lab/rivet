@@ -1,6 +1,7 @@
 //! PostgreSQL `Source` implementation.
 
 mod arrow_convert;
+mod captured_facts;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
 mod date_text;
@@ -11,6 +12,7 @@ mod interface;
 mod preflight;
 use crate::config::dial::postgres::{POSTGRES, Pg as _};
 use crate::error::codes;
+use crate::scalar::count_u64;
 pub use interface::PostgresEngine;
 mod from_parse;
 pub(crate) mod pgoutput;
@@ -40,13 +42,12 @@ use crate::connect::postgres::{
     PgTxnGuard, TXN_FORMATS, detect_pg_transaction_pooler, read_pinned_within, set_local_limits,
 };
 use crate::error::Result;
-use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
 use crate::sql::TableName;
 use crate::sql::dialect::SqlEngine;
-use crate::tuning::SourceTuning;
 use crate::tuning::StatementLimits;
 use crate::types::{ColumnOverrides, TypeMapping};
 
@@ -135,7 +136,12 @@ pub struct PostgresSource {
     transaction_pooler: bool,
     /// The URL names no database, so the server opens the one named like the login.
     database_of_login: bool,
+    /// Whether the server hands a session's counters over when asked to, once it was asked.
+    tells_counters: Option<bool>,
 }
+
+/// Hands what this session read to the server's counters now, so the harm of an export is counted in its own window.
+const TELL_COUNTERS: &str = "SELECT pg_catalog.pg_stat_force_next_flush()";
 
 /// Whether `url` leaves the database to the login's name.
 fn names_no_database(url: &str) -> bool {
@@ -226,7 +232,19 @@ impl PostgresSource {
             limits: StatementLimits::default(),
             transaction_pooler,
             database_of_login: names_no_database(url),
+            tells_counters: None,
         })
+    }
+
+    /// Whether the server has [`TELL_COUNTERS`] (PostgreSQL 15); an older one tells what a session read only when it ends or by a timer.
+    fn tells_counters_on_request(&mut self) -> bool {
+        let known = self.tells_counters.or_else(|| {
+            publication::server_version_num(&mut self.client)
+                .ok()
+                .map(|v| v >= 150_000)
+        });
+        self.tells_counters = known;
+        known.unwrap_or(false)
     }
 
     /// Run `read` in a transaction of its own under the limits, or as it is when there are none.
@@ -338,6 +356,11 @@ fn fresh_text(sql: &str, nonce: u64) -> String {
     format!("{sql} /* rivet {nonce:016x} */")
 }
 
+/// The server's version and the settings a run records.
+const SERVER_CONTEXT_SQL: &str = "SELECT version(), current_setting('statement_timeout'), \
+     current_setting('idle_in_transaction_session_timeout'), current_setting('TimeZone'), \
+     current_setting('max_connections')";
+
 const SERVER_TEXT_SESSION: &str = "SET LOCAL datestyle = 'ISO, MDY'; SET LOCAL bytea_output = 'hex'; \
      SET LOCAL intervalstyle = 'postgres'; SET LOCAL extra_float_digits = 3; SET LOCAL TimeZone = 'UTC';";
 
@@ -384,9 +407,18 @@ pub fn type_mappings_on(
     let wrapped = format!("SELECT * FROM ({}) AS _rivet_type_probe LIMIT 0", query);
     let stmt = prepare_fresh(client, &wrapped).pg()?;
     let hints = pg_numeric_catalog_hints_opt(client, query);
-    stmt.columns()
+    mappings_of(stmt.columns(), column_overrides, hints.as_ref())
+}
+
+/// The delivered type of each of the described `columns`.
+fn mappings_of(
+    columns: &[postgres::Column],
+    column_overrides: &ColumnOverrides,
+    hints: Option<&HashMap<String, (u8, i8)>>,
+) -> Result<Vec<TypeMapping>> {
+    columns
         .iter()
-        .map(|col| pg_column_mapping(col, column_overrides, hints.as_ref()))
+        .map(|col| pg_column_mapping(col, column_overrides, hints))
         .collect()
 }
 
@@ -683,14 +715,18 @@ const NO_PARALLEL_PLAN: &str = "; SET LOCAL max_parallel_workers_per_gather = 0"
 fn prepare_read(
     txn: &mut Transaction<'_>,
     built_sql: &str,
-    column_overrides: &ColumnOverrides,
+    request: &crate::source::ExportRequest<'_>,
     numeric_hints: Option<&HashMap<String, (u8, i8)>>,
 ) -> Result<(postgres::Statement, postgres::Statement)> {
     let one = one_statement(built_sql);
     let described = prepare_fresh(txn, &read_in_portions(one)).pg()?;
+    request.tell(
+        &|declared| mappings_of(described.columns(), declared, numeric_hints),
+        Some(crate::source::Finer::default()),
+    )?;
     let columns = pg_text_columns(
         described.columns().iter().map(|c| (c.name(), c.type_())),
-        column_overrides,
+        request.column_overrides,
         numeric_hints,
     );
     let Some(text_sql) = pg_server_text_query(one, &columns) else {
@@ -699,37 +735,6 @@ fn prepare_read(
     txn.batch_execute(SERVER_TEXT_SESSION).pg()?;
     let read = prepare_fresh(txn, &read_in_portions(&text_sql)).pg()?;
     Ok((read, described))
-}
-
-/// The rows received and not handed on yet, and their bytes on the wire.
-struct Held {
-    rows: Vec<postgres::Row>,
-    bytes: usize,
-    max_bytes: usize,
-}
-
-impl Held {
-    fn new(max_bytes: usize) -> Self {
-        Self {
-            rows: Vec::new(),
-            bytes: 0,
-            max_bytes,
-        }
-    }
-
-    /// Takes `row` in and says whether the rows held fill the budget.
-    fn takes(&mut self, row: postgres::Row) -> bool {
-        self.bytes += row.raw_size_bytes();
-        self.rows.push(row);
-        !seeded!("pg-wide-rows-after-narrow-ones-held-whole", true, false)
-            && self.bytes >= self.max_bytes
-    }
-
-    /// The rows held, leaving none.
-    fn empty(&mut self) -> Vec<postgres::Row> {
-        self.bytes = 0;
-        std::mem::take(&mut self.rows)
-    }
 }
 
 /// Where the rows of a read go: decoded under one schema, declared to the sink before the first batch.
@@ -743,9 +748,9 @@ struct Batches<'a> {
 }
 
 impl Batches<'_> {
-    /// Hands `rows` to the sink as one batch and counts it in the portion; no rows are no batch.
-    fn emit(&mut self, rows: Vec<postgres::Row>) -> Result<()> {
-        if rows.is_empty() {
+    /// Hands the rows held to the sink as one batch and counts it in the portion; no rows are no batch.
+    fn emit(&mut self, held: &mut Held<postgres::Row>) -> Result<()> {
+        if held.rows().is_empty() {
             return Ok(());
         }
         let schema = match &self.schema {
@@ -757,8 +762,8 @@ impl Batches<'_> {
             }
         };
         let batch =
-            rows_to_record_batch_typed(&schema, &self.columns, &rows, self.max_value_bytes)?;
-        drop(rows);
+            rows_to_record_batch_typed(&schema, &self.columns, held.rows(), self.max_value_bytes)?;
+        held.clear();
         self.portion = self.portion.and(FirstBatch::of(&batch));
         self.sink.on_batch(&batch)
     }
@@ -768,11 +773,11 @@ impl Batches<'_> {
 fn pg_run_export(
     client: &mut Client,
     built_sql: &str,
-    tuning: &SourceTuning,
-    column_overrides: &ColumnOverrides,
+    request: &crate::source::ExportRequest<'_>,
     sink: &mut dyn crate::source::BatchSink,
     numeric_hints: Option<&HashMap<String, (u8, i8)>>,
 ) -> Result<(usize, bool)> {
+    let (tuning, column_overrides) = (request.tuning, request.column_overrides);
     let mut txn = client.transaction().pg()?;
     txn.batch_execute(&format!(
         "{TXN_FORMATS}{NO_PARALLEL_PLAN}{}",
@@ -782,17 +787,15 @@ fn pg_run_export(
 
     let mut ctl = AdaptiveBatchController::new(tuning, tuning.batch_size);
     ctl.seed_pressure(if tuning.adaptive {
-        #[expect(clippy::as_conversions)]
-        pg_sample_checkpoints_req(&mut txn).map(|v| v as u64)
+        pg_sample_checkpoints_req(&mut txn).map(count_u64)
     } else {
         None
     });
     let mut total_rows: usize = 0;
-    let budget = tuning.batch_budget_mb();
-    let cap = CapRule::for_engine(SqlEngine::Postgres, Some(budget));
-    let max_batch_bytes = budget * 1024 * 1024;
+    let cap = CapRule::for_engine(SqlEngine::Postgres, Some(tuning.batch_budget_mb()));
+    let mut held = Held::default();
 
-    let (read, described) = prepare_read(&mut txn, built_sql, column_overrides, numeric_hints)?;
+    let (read, described) = prepare_read(&mut txn, built_sql, request, numeric_hints)?;
     let mut out = Batches {
         columns: read
             .columns()
@@ -811,13 +814,13 @@ fn pg_run_export(
     let mut first_portion_done = false;
     loop {
         let requested = ctl.target();
-        let mut held = Held::new(max_batch_bytes);
         let mut portion_rows = 0;
         let mut rows = txn.query_portal_raw(&portal, portion(requested)).pg()?;
         while let Some(row) = rows.next().pg()? {
             portion_rows += 1;
-            if held.takes(row) {
-                out.emit(held.empty())?;
+            let bytes = row.raw_size_bytes();
+            if held.takes(row, bytes, usize::MAX) {
+                out.emit(&mut held)?;
             }
         }
         drop(rows);
@@ -825,13 +828,12 @@ fn pg_run_export(
             first_portion_done = true;
             crate::test_hook::maybe_pause_at("pg_after_snapshot_open");
         }
-        out.emit(held.empty())?;
+        out.emit(&mut held)?;
         ctl.refit(std::mem::take(&mut out.portion), &cap);
         total_rows += portion_rows;
 
-        #[expect(clippy::as_conversions)]
         if let Some((new, under_pressure)) =
-            ctl.after_batch(|| pg_sample_checkpoints_req(&mut txn).map(|v| v as u64))
+            ctl.after_batch(|| pg_sample_checkpoints_req(&mut txn).map(count_u64))
         {
             log::info!(target: "rivet::source::postgres",
                 "adaptive batch size → {} ({})",
@@ -926,7 +928,7 @@ impl Catalog for PostgresSource {
         let Some(json) = json else {
             return Ok(Vec::new());
         };
-        Ok(cdc::held_defaults(&json)?
+        Ok(cdc::cell::held_defaults(&json)?
             .into_iter()
             .filter(|f| added.contains(&f.column))
             .collect())
@@ -937,8 +939,7 @@ impl Catalog for PostgresSource {
         table: TableName<'_>,
     ) -> Result<Vec<crate::source::catalog::ColumnMark>> {
         let rows = read_pinned_within(&mut self.client, self.limits, |client| {
-            let asked = prepare_fresh(client, &column_marks_sql(table))?;
-            client.query(&asked, &[])
+            client.query_typed(&column_marks_sql(table), &[])
         })
         .pg()?;
         rows.iter()
@@ -977,6 +978,26 @@ impl Catalog for PostgresSource {
         };
         let found = self.scalar_within(&sql, 0)?.unwrap_or_default();
         Ok(crate::sql::answers_of(&found))
+    }
+
+    fn captured_facts(
+        &mut self,
+        tables: &[crate::source::catalog::CapturedTable],
+    ) -> Result<Vec<Option<crate::source::catalog::CapturedFacts>>> {
+        let read = self.within_limits(|client| captured_facts::read(client, tables))?;
+        let told = tables.iter().zip(read);
+        told.map(|(table, told)| {
+            let Some((mut facts, hints)) = told else {
+                return Ok(None);
+            };
+            if facts.mappings.is_none() {
+                let mappings =
+                    self.within_limits(|client| captured_facts::described(client, table, &hints))?;
+                facts.mappings = Some(mappings);
+            }
+            Ok(Some(facts))
+        })
+        .collect()
     }
 }
 
@@ -1029,8 +1050,7 @@ impl crate::source::Source for PostgresSource {
         let (total_rows, had_schema) = pg_run_export(
             &mut self.client,
             &built.sql,
-            request.tuning,
-            request.column_overrides,
+            request,
             sink,
             numeric_hints.as_ref(),
         )
@@ -1049,8 +1069,13 @@ impl crate::source::Source for PostgresSource {
         Ok(())
     }
 
+    fn renew(&mut self, _ask: bool) -> bool {
+        self.limits = StatementLimits::default();
+        self.tells_counters_on_request() && self.client.simple_query(TELL_COUNTERS).is_ok()
+    }
+
     fn replication_slot_exists(&mut self, slot: &str) -> Result<bool> {
-        cdc::slot_exists_on(&mut self.client, slot)
+        cdc::slot::slot_exists_on(&mut self.client, slot)
     }
 
     fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
@@ -1069,7 +1094,7 @@ impl crate::source::Source for PostgresSource {
     fn harm_counters(&mut self) -> Option<Vec<(String, i64)>> {
         let client = &mut self.client;
         let row = client
-            .query_one(
+            .query_typed_one(
                 "SELECT blks_read::pg_catalog.int8, blks_hit::pg_catalog.int8, tup_returned::pg_catalog.int8, \
              tup_fetched::pg_catalog.int8, temp_files::pg_catalog.int8, deadlocks::pg_catalog.int8, temp_bytes::pg_catalog.int8 \
              FROM pg_stat_database WHERE datname = current_database()",
@@ -1091,7 +1116,7 @@ impl crate::source::Source for PostgresSource {
                 out.push(((*name).to_string(), v));
             }
         }
-        if let Ok(slots) = client.query_one(
+        if let Ok(slots) = client.query_typed_one(
             "SELECT COALESCE(SUM(spill_txns), 0)::pg_catalog.int8, COALESCE(SUM(spill_bytes), 0)::pg_catalog.int8, \
              COALESCE(SUM(total_bytes), 0)::pg_catalog.int8 FROM pg_stat_replication_slots",
             &[],
@@ -1114,36 +1139,27 @@ impl crate::source::Source for PostgresSource {
 
     /// Governor pressure proxy: `checkpoints_req` — WAL volume forcing checkpoints.
     fn sample_governor_pressure(&mut self) -> Option<u64> {
-        #[expect(clippy::as_conversions)]
-        pg_sample_checkpoints_req(&mut self.client).map(|v| v.max(0) as u64)
+        pg_sample_checkpoints_req(&mut self.client).map(count_u64)
     }
 
     fn server_context(&mut self) -> Option<String> {
-        let version = self.query_scalar("SELECT version()").ok().flatten();
-        let stmt_timeout = self
-            .query_scalar("SELECT current_setting('statement_timeout')")
-            .ok()
-            .flatten();
-        let idle_timeout = self
-            .query_scalar("SELECT current_setting('idle_in_transaction_session_timeout')")
-            .ok()
-            .flatten();
-        let time_zone = self
-            .query_scalar("SELECT current_setting('TimeZone')")
-            .ok()
-            .flatten();
-        let max_conns = self
-            .query_scalar("SELECT current_setting('max_connections')")
-            .ok()
-            .flatten();
+        let limits = StatementLimits {
+            statement_timeout_s: 0,
+            ..self.limits
+        };
+        let row = read_pinned_within(&mut self.client, limits, |client| {
+            client.query_typed_one(SERVER_CONTEXT_SQL, &[])
+        })
+        .ok();
+        let cell = |i: usize| -> Option<String> { row.as_ref()?.try_get(i).ok()? };
         Some(
             serde_json::json!({
                 "engine": "postgres",
-                "version": version,
-                "statement_timeout": stmt_timeout,
-                "idle_in_transaction_session_timeout": idle_timeout,
-                "time_zone": time_zone,
-                "max_connections": max_conns,
+                "version": cell(0),
+                "statement_timeout": cell(1),
+                "idle_in_transaction_session_timeout": cell(2),
+                "time_zone": cell(3),
+                "max_connections": cell(4),
             })
             .to_string(),
         )
@@ -1238,21 +1254,10 @@ fn is_pg_numeric_information_type(dt: &str) -> bool {
 
 /// Match Rivet YAML `decimal(p,s)` / Arrow limits (same bound as overrides).
 fn catalog_numeric_to_decimal_params(precision: i32, scale: i32) -> Option<(u8, i8)> {
-    if precision <= 0 || precision > 76 {
+    if !(1..=76).contains(&precision) || scale > precision {
         return None;
     }
-    #[expect(clippy::as_conversions)]
-    let precision_u = precision as u8;
-    if scale < i32::from(i8::MIN) || scale > i32::from(i8::MAX) {
-        return None;
-    }
-    #[expect(clippy::as_conversions)]
-    let scale_i = scale as i8;
-    #[expect(clippy::as_conversions)]
-    if scale_i > precision as i8 {
-        return None;
-    }
-    Some((precision_u, scale_i))
+    Some((u8::try_from(precision).ok()?, i8::try_from(scale).ok()?))
 }
 
 /// A portion of fewer rows than asked for is the last one of its read.
@@ -1283,6 +1288,15 @@ mod tests {
     };
     use crate::source::Source as _;
     use crate::source::postgres;
+
+    /// The driver, which parses the URL itself, reads a portless bracketed host and a percent-encoded database.
+    #[test]
+    fn the_driver_reads_a_portless_bracketed_host_and_an_encoded_database() {
+        let read: ::postgres::Config = "postgresql://u:p@[::1]/Sales%20DB".parse().unwrap();
+        assert_eq!(read.get_dbname(), Some("Sales DB"));
+        assert_eq!(read.get_ports(), &[5432]);
+        assert_eq!(format!("{:?}", read.get_hosts()), "[Tcp(\"::1\")]");
+    }
 
     /// A read is refused ahead by the server's own answer to `EXPLAIN` over the wrapped query, and passes when it plans.
     #[test]
@@ -1372,8 +1386,11 @@ mod tests {
             let e = postgres::pg_run_export(
                 &mut client,
                 "SELECT id FROM t",
-                &crate::tuning::SourceTuning::from_config(Some(&cfg)),
-                &crate::types::ColumnOverrides::new(),
+                &crate::source::ExportRequest::unwrapped(
+                    "SELECT id FROM t",
+                    &crate::tuning::SourceTuning::from_config(Some(&cfg)),
+                    &crate::types::ColumnOverrides::new(),
+                ),
                 &mut Seen::default(),
                 None,
             )
@@ -1396,6 +1413,23 @@ mod tests {
             s.introspect_for_chunking(table)
         });
         assert!(sent.is_empty(), "{sent:?}");
+    }
+
+    /// The recorded `statement_timeout` is the server's own: the context is read under the lock limit of the export and never under its statement limit.
+    #[test]
+    fn the_server_context_is_read_without_the_statement_limit_of_the_export() {
+        use crate::source::Source as _;
+        let (url, queries) = answering_server(Answer::Error("42501"));
+        let mut source = postgres::PostgresSource::connect(&url).unwrap();
+        source.limits = crate::tuning::StatementLimits {
+            statement_timeout_s: 5,
+            lock_timeout_s: 2,
+        };
+        source.server_context();
+        drop(source);
+        let begin = format!("{BEGIN_PINNED}; SET LOCAL lock_timeout = '2s'");
+        let sent = sent(queries);
+        assert!(sent.contains(&begin), "{sent:?}");
     }
 
     /// The primary key is asked of the server under the name as written, and only a lone integer column is taken.
@@ -1503,8 +1537,11 @@ mod tests {
         let read = postgres::pg_run_export(
             &mut client,
             "SELECT id FROM t",
-            &crate::tuning::SourceTuning::from_config(Some(tuning)),
-            &crate::types::ColumnOverrides::new(),
+            &crate::source::ExportRequest::unwrapped(
+                "SELECT id FROM t",
+                &crate::tuning::SourceTuning::from_config(Some(tuning)),
+                &crate::types::ColumnOverrides::new(),
+            ),
             &mut sink,
             None,
         )
@@ -1566,9 +1603,8 @@ mod tests {
         assert_eq!(sink.0, [500, 16_384, 3_116]);
     }
 
-    /// A portion of more bytes than the budget is handed on in batches that hold it, and the next portions are sized by its rows.
-    #[test]
-    fn wide_rows_after_narrow_ones_are_handed_on_as_they_fill_the_budget() {
+    /// The rows of each batch of an export of 1,000 rows of 10 bytes and then 1,000 of 10,000, under a memory budget of `budget_mb`.
+    fn batches_of_wide_rows_after_narrow_ones(budget_mb: Option<usize>) -> Vec<usize> {
         let row = |i: usize| vec![Some(vec![b'x'; if i < 1_000 { 10 } else { 10_000 }])];
         let (url, queries) = answering_server(Answer::Scripted(vec![Script {
             statement: "SELECT t FROM t",
@@ -1577,7 +1613,7 @@ mod tests {
             rows: (0..2_000).map(row).collect(),
         }]));
         let cfg = crate::tuning::TuningConfig {
-            batch_size_memory_mb: Some(1),
+            batch_size_memory_mb: budget_mb,
             throttle_ms: Some(0),
             ..Default::default()
         };
@@ -1586,17 +1622,32 @@ mod tests {
         let read = postgres::pg_run_export(
             &mut client,
             "SELECT t FROM t",
-            &crate::tuning::SourceTuning::from_config(Some(&cfg)),
-            &crate::types::ColumnOverrides::new(),
+            &crate::source::ExportRequest::unwrapped(
+                "SELECT t FROM t",
+                &crate::tuning::SourceTuning::from_config(Some(&cfg)),
+                &crate::types::ColumnOverrides::new(),
+            ),
             &mut sink,
             None,
         );
         assert_eq!(read.unwrap(), (2_000, true));
         drop(client);
         drop(queries);
-        assert_eq!(sink.0[..2], [500, 605]);
-        assert!(sink.0[2..].iter().all(|rows| *rows <= 105), "{:?}", sink.0);
         assert_eq!((sink.0.iter().sum::<usize>(), sink.1), (2_000, 1));
+        sink.0
+    }
+
+    /// A portion is handed on every megabyte of it, under a small memory budget and a large one.
+    #[test]
+    fn a_portion_is_handed_on_every_megabyte_whatever_the_budget() {
+        let batches = batches_of_wide_rows_after_narrow_ones(Some(1));
+        assert_eq!(batches[..2], [500, 605]);
+        assert!(batches[2..].iter().all(|r| *r <= 105), "{batches:?}");
+        for budget in [None, Some(256)] {
+            let batches = batches_of_wide_rows_after_narrow_ones(budget);
+            assert_eq!(batches[..2], [500, 605], "{budget:?}");
+            assert_eq!(batches[2..], [105, 105, 105, 105, 105, 105, 105, 105, 55]);
+        }
     }
 
     #[test]

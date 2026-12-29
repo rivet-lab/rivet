@@ -1,7 +1,7 @@
 //! Bounded work-stealing executor: one ordered result per item, a panic isolated to its item, one ceiling for every pool in rivet.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 /// The hard ceiling on worker threads; each worker opens its own ledger connection.
 pub const MAX_POOL: usize = 16;
@@ -61,14 +61,14 @@ where
                         log::error!("worker item {i} panicked: {}", panic_text(&*payload));
                         Err(on_lost(item))
                     });
-                    #[expect(clippy::unwrap_used)]
-                    done.lock().unwrap().push((i, outcome));
+                    done.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push((i, outcome));
                 }
             });
         }
     });
-    #[expect(clippy::unwrap_used)]
-    let mut out = done.into_inner().unwrap();
+    let mut out = done.into_inner().unwrap_or_else(PoisonError::into_inner);
     let seen: std::collections::HashSet<usize> = out.iter().map(|(i, _)| *i).collect();
     for (i, item) in items.iter().enumerate() {
         if !seen.contains(&i) {
@@ -104,7 +104,7 @@ pub fn run_each<T: Sync, R: Send>(
         items,
         effective_pool(None, items.len()),
         || Some(()),
-        |_, _, item| f(item),
+        |(), _, item| f(item),
         |_| {
             crate::error::coded(
                 crate::error::codes::INTERNAL_RUN_INVARIANT,
@@ -139,7 +139,7 @@ mod tests {
             &items,
             3,
             || (inits.fetch_add(1, Ordering::SeqCst) != 0).then_some(()),
-            |_: &(), _, _| Ok::<(), String>(()),
+            |(): &(), _, _| Ok::<(), String>(()),
             |item| format!("item {item} unanswered"),
         );
         assert_eq!(out.len(), items.len());
@@ -157,7 +157,7 @@ mod tests {
             &items,
             3,
             || panic!("init blew up"),
-            |_: &(), _, _| Ok::<(), String>(()),
+            |(): &(), _, _| Ok::<(), String>(()),
             |item| format!("item {item} unanswered"),
         );
         assert_eq!(
@@ -176,12 +176,13 @@ mod tests {
             &items,
             3,
             || {
-                if inits.fetch_add(1, Ordering::SeqCst) == 0 {
-                    panic!("the first init blew up");
-                }
+                assert!(
+                    inits.fetch_add(1, Ordering::SeqCst) != 0,
+                    "the first init blew up"
+                );
                 Some(())
             },
-            |_: &(), _, _| Ok::<(), String>(()),
+            |(): &(), _, _| Ok::<(), String>(()),
             |item| format!("item {item} unanswered"),
         );
         assert_eq!(
@@ -251,7 +252,7 @@ mod tests {
                 &items,
                 effective_pool(Some(workers), items.len()),
                 || Some(()),
-                |_, i, item| {
+                |(), i, item| {
                     assert_eq!(i, *item, "the index must address its own item");
                     seen.lock().unwrap().push(i);
                     Ok::<(), String>(())
@@ -278,7 +279,7 @@ mod tests {
             &items,
             2,
             || Some(()),
-            |_, i, _| {
+            |(), i, _| {
                 ran.lock().unwrap().push(i);
                 if i % 2 == 0 {
                     Err(format!("item {i} failed"))
@@ -318,7 +319,7 @@ mod tests {
             &items,
             2,
             || Some(()),
-            |_, i, _| {
+            |(), i, _| {
                 if i == 1 {
                     one_is_done.store(true, Ordering::Release);
                 } else {
@@ -343,7 +344,7 @@ mod tests {
             &items,
             effective_pool(Some(1), items.len()),
             || Some(()),
-            |_, i, _| {
+            |(), i, _| {
                 order.lock().unwrap().push(i);
                 Ok::<(), String>(())
             },
@@ -370,7 +371,7 @@ mod tests {
                 inits.fetch_add(1, Ordering::Relaxed);
                 Some(())
             },
-            |_, _, _| Ok::<(), String>(()),
+            |(), _, _| Ok::<(), String>(()),
             |item| format!("item {item} panicked"),
         );
         assert_eq!(
@@ -388,7 +389,7 @@ mod tests {
             &items,
             effective_pool(Some(4), items.len()),
             || Some(()),
-            |_, _, _| Ok::<(), String>(()),
+            |(), _, _| Ok::<(), String>(()),
             |item| format!("item {item} panicked"),
         );
         assert!(out.is_empty());
@@ -406,10 +407,8 @@ mod tests {
             &items,
             2,
             || Some(()),
-            |_, i, _| {
-                if i == 3 {
-                    panic!("boom in item 3");
-                }
+            |(), i, _| {
+                assert!(i != 3, "boom in item 3");
                 ran.lock().unwrap().push(i);
                 Ok::<(), String>(())
             },

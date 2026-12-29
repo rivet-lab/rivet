@@ -12,6 +12,7 @@ warehouse holding the last delta only, which the oracle reports by row.
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import shutil
@@ -53,6 +54,10 @@ INIT_REFUSES = (
 
 #: The `columns:` a SQL Server cell declares after the unit refusal, by the shape of the cell's source table.
 UNIT_ENGINES = ("mssql",)
+#: The first release whose own state records those columns at nanoseconds (#1361): its state owes this build no refusal, an older one does.
+UNIT_SINCE = (0, 34, 0)
+#: The last release whose init picks the partition column by the name of its catalog type.
+PARTITION_BY_TYPE_NAME_UNTIL = (0, 34, 0)
 UNIT_REMEDY = {"batch": {"updated_at": "timestamp"}, "stream": {"created_at": "timestamp_tz"}}
 UNIT_REFUSAL = re.compile(
     r"export '([^']+)': an earlier run recorded(?:(?!an earlier run recorded).)*?declare under the export's `columns:` "
@@ -66,9 +71,14 @@ def unit_remedy(returncode: int, stderr: str) -> dict[str, dict[str, str]]:
     return {name: dict(re.findall(r"`([^`:]+): (\w+)`", entries)) for name, entries in UNIT_REFUSAL.findall(stderr)}
 
 
-def unit_refusal_owed(engine: str, target: str, load_mode: str) -> bool:
-    """Whether this build must refuse an upgraded SQL Server export: its warehouse table keeps the recorded column type (BigQuery always, ClickHouse past a Full load)."""
-    return engine in UNIT_ENGINES and (target == "bigquery" or load_mode != "Full")
+def unit_recorded(engine: str, version: tuple[int, ...]) -> bool:
+    """Whether a state the release `version` wrote holds this engine's columns at the older, microsecond unit."""
+    return engine in UNIT_ENGINES and version < UNIT_SINCE
+
+
+def unit_refusal_owed(engine: str, target: str, load_mode: str, version: tuple[int, ...]) -> bool:
+    """Whether this build must refuse an SQL Server export upgraded from `version`: its warehouse table keeps the recorded column type (BigQuery always, ClickHouse past a Full load)."""
+    return unit_recorded(engine, version) and (target == "bigquery" or load_mode != "Full")
 
 
 def declare_columns(cfg_path: Path, remedy: dict[str, dict[str, str]]) -> bool:
@@ -97,6 +107,32 @@ def settle_unit(step: Callable[[], Proc], cfg_path: Path, expected: dict[str, st
         declared |= expected
         p = step()
     return p, declared
+
+
+def partition_refusal_owed(engine: str, target: str, version: tuple[int, ...]) -> bool:
+    """Whether the release `version` refuses the BigQuery partition its own init wrote on a bare SQL Server DATETIME2."""
+    return engine == "mssql" and target == "bigquery" and version <= PARTITION_BY_TYPE_NAME_UNTIL
+
+
+def drop_partition(cfg_path: Path) -> bool:
+    """Take `load.partition` out of every export of the config, as the operator does; False when none has one."""
+    import yaml
+
+    cfg = yaml.safe_load(cfg_path.read_text())
+    dropped = [x["load"].pop("partition") for x in cfg["exports"] if "partition" in (x.get("load") or {})]
+    for export in cfg["exports"]:
+        if export.get("load") == {}:
+            del export["load"]
+    cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False))
+    return bool(dropped)
+
+
+def settle_partition(step: Callable[[], Proc], cfg_path: Path) -> tuple[Proc, bool]:
+    """`step`, run again without the partition after RIVET_CONFIG_LOAD_PARTITION_UNSUPPORTED; (last result, whether it was dropped)."""
+    p = step()
+    if p.ok or "[RIVET_CONFIG_LOAD_PARTITION_UNSUPPORTED]" not in p.stderr or not drop_partition(cfg_path):
+        return p, False
+    return step(), True
 
 
 def load_mode_arms(src: str) -> list[tuple[str, str, str]]:
@@ -215,7 +251,7 @@ def cell(led: Ledger, prev: Path, root: Path, engine: str, url: str, family: tup
     import yaml
 
     from . import gcp
-    from .rig_oracle import grade_load
+    from .rig_oracle import grade_load, release_version
     from ..pytools.registry import bq_tmp
 
     mode, guard, load_mode = family
@@ -269,7 +305,7 @@ def cell(led: Ledger, prev: Path, root: Path, engine: str, url: str, family: tup
                                    f"no `# {line}` here", "no init line", cause=SkipCause.DESIGN)
             cfg_path.write_text(text)
         declared: dict[str, str] = {}
-        owed = unit_refusal_owed(engine, target, load_mode)
+        owed = unit_refusal_owed(engine, target, load_mode, release_version(str(prev)))
         for binary, step in ((prev, "run"), (prev, "load"), (None, "change"), (rivet_bin(), "run"),
                              (rivet_bin(), "load")):
             if binary is None:
@@ -277,7 +313,12 @@ def cell(led: Ledger, prev: Path, root: Path, engine: str, url: str, family: tup
                     return led.failed(engine, "-", scen, store, f"{name}: the source change failed", "change")
                 continue
             expected = UNIT_REMEDY["batch"] if owed and binary != prev and step == "run" else None
-            p, got = settle_unit(lambda: run([str(binary), step, "-c", "c.yaml"], env=env, cwd=d, timeout=None), cfg_path, expected)
+            unpartitions = binary == prev and step == "load" and partition_refusal_owed(engine, target, release_version(str(prev)))
+            invoke = functools.partial(run, [str(binary), step, "-c", "c.yaml"], env=env, cwd=d, timeout=None)
+            if unpartitions:
+                (p, dropped), got = settle_partition(invoke, cfg_path), {}
+            else:
+                (p, got), dropped = settle_unit(invoke, cfg_path, expected), False
             declared |= got
             if not p.ok and binary == prev and own_refusal_skips and "Error: config file" in p.stderr:
                 return led.skipped(engine, "-", scen, store, f"{name}: the old release refuses the config its own init "
@@ -286,6 +327,9 @@ def cell(led: Ledger, prev: Path, root: Path, engine: str, url: str, family: tup
                 who = "previous" if binary == prev else "this"
                 return led.failed(engine, "-", scen, store, f"{name}: {step} by {who} failed: "
                                   f"{p.why}", step)
+            if unpartitions and not dropped:
+                return led.failed(engine, "-", scen, store, f"{name}: the previous release loaded the partition its init wrote on "
+                                  "DATETIME2: the refusal this cell walks past is gone", "partition")
             if expected and not got:
                 return led.failed(engine, "-", scen, store, f"{name}: run of this build met the recorded {engine} columns without "
                                   "RIVET_LOAD_COLUMN_UNIT_CHANGED: the unit refusal this cell grades is gone", "unit")
@@ -424,10 +468,30 @@ def _self_test() -> None:
         p, got = settle_unit(refuses, c, None)
         assert p.returncode == 5 and got == {}, "a cell that expects no refusal must see it as one"
         assert settle_unit(lambda: Proc([], 0, "", ""), c, st)[1] == {}, "a step that was not refused declares nothing"
-    owed = {(t, m): unit_refusal_owed("mssql", t, m) for t in TARGETS for m in ("Full", "Incremental")}
+    owed = {(t, m): unit_refusal_owed("mssql", t, m, (0, 33, 0)) for t in TARGETS for m in ("Full", "Incremental")}
     assert owed == {("clickhouse", "Full"): False, ("clickhouse", "Incremental"): True,
                     ("bigquery", "Full"): True, ("bigquery", "Incremental"): True}, owed
-    assert not unit_refusal_owed("postgres", "bigquery", "Incremental")
+    assert not unit_refusal_owed("postgres", "bigquery", "Incremental", (0, 33, 0))
+    assert not any(unit_refusal_owed("mssql", t, "Incremental", UNIT_SINCE) for t in TARGETS), "a state that already records nanoseconds owes no refusal"
+    assert [(e, t) for e in ENGINES for t in TARGETS if partition_refusal_owed(e, t, (0, 34, 0))] == [("mssql", "bigquery")]
+    assert not partition_refusal_owed("mssql", "bigquery", (0, 34, 1)), "a later release writes a partition its own load takes"
+    with tempfile.TemporaryDirectory() as tmp:
+        c = Path(tmp) / "c.yaml"
+        by_day = {"column": "updated_at", "granularity": "day"}
+
+        def loads() -> Proc:
+            held = any("partition" in (x.get("load") or {}) for x in yaml.safe_load(c.read_text())["exports"])
+            return Proc([], 2, "", "Error: [RIVET_CONFIG_LOAD_PARTITION_UNSUPPORTED] export 'e'") if held else Proc([], 0, "", "")
+
+        c.write_text(yaml.safe_dump({"exports": [{"name": "e", "load": {"partition": by_day, "cluster_by": ["id"]}},
+                                                 {"name": "f", "load": {"partition": by_day}}]}))
+        p, dropped = settle_partition(loads, c)
+        assert p.ok and dropped, (p, dropped)
+        assert yaml.safe_load(c.read_text())["exports"] == [{"name": "e", "load": {"cluster_by": ["id"]}}, {"name": "f"}]
+        assert settle_partition(loads, c)[1] is False, "a load that was not refused drops nothing"
+        c.write_text(yaml.safe_dump({"exports": [{"name": "e", "load": {"partition": by_day}}]}))
+        p, dropped = settle_partition(lambda: Proc([], 2, "", "Error: [OTHER]"), c)
+        assert not p.ok and not dropped and "partition" in c.read_text(), "another refusal keeps the partition and stays a failure"
     assert verdict_status({"failures": [], "facts": {"n": 1}})[0] == "pass"
     assert verdict_status({"failures": ["COUNT: 1 vs 2"]}) == ("fail", "COUNT: 1 vs 2")
     assert verdict_status({"skip": "no table"}) == ("skip", "no table")

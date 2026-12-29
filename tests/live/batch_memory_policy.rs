@@ -2,6 +2,7 @@
 
 use crate::common::need::*;
 use crate::common::*;
+use rivet::config::SourceType;
 
 const PROBE_ROWS: usize = 500;
 
@@ -85,3 +86,110 @@ fn a_memory_budget_logs_the_cap_line_oracle() {
     let rig = Rig::oracle_batch(&export).query(&format!("SELECT id, name FROM {}", table.name()));
     assert_cap_line(&memory_cap_line(rig, &export), "oracle", None);
 }
+
+/// Rows after which the wide ones follow.
+const NARROW: i64 = 600;
+
+/// An export of `NARROW` short rows and then 32,000 rows of 4,000 bytes, with the guard of its source.
+fn wide_rows_after_narrow_ones(kind: SourceType, export: &str) -> (Rig, Box<dyn std::any::Any>) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(e) => {
+            let columns = format!("id {} PRIMARY KEY, pad VARCHAR(4000) NOT NULL", e.int64());
+            let (table, guard) = e.create("wide_after", &columns);
+            e.insert_rows(&table, "id, pad", 1..=NARROW, |i| format!("({i}, 'n')"));
+            let pad = "w".repeat(4_000);
+            let first = NARROW + 1..=NARROW + 500;
+            e.insert_rows(&table, "id, pad", first, |i| format!("({i}, '{pad}')"));
+            for wide in [500, 1_000, 2_000, 4_000, 8_000, 16_000] {
+                let again = format!("SELECT id + {wide}, pad FROM {table} WHERE id > {NARROW}");
+                e.insert_select(&table, "id, pad", &again);
+            }
+            (e.rig(&table).export_named(export), guard)
+        }
+        LiveSource::Mongo => {
+            let db = unique_name("wide_after");
+            let url = mongo_url(kind, &db);
+            let source = MongoTest::connect_url(&url, &db);
+            source.append_padded("t", 1..=600, 1);
+            source.append_padded("t", 601..=32_600, 4_000);
+            let rig = Rig::mongo_batch("t").source_url(&url).export_named(export);
+            (rig, Box::new(source))
+        }
+    }
+}
+
+/// Wide rows after a table's narrow ones do not pile up: every row arrives, and the run stays under 140 MB.
+fn wide_rows_after_narrow_ones_do_not_pile_up(kind: SourceType) {
+    let _duckdb = needs_source::<DuckDb>(kind);
+    let export = unique_name("wide_after");
+    let (rig, _source) = wide_rows_after_narrow_ones(kind, &export);
+    let out = rig.run_args(&[]);
+    assert!(
+        out.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let state = StateDb::next_to_config(&rig.config_path());
+    let peak = state.metrics_row(&state.latest_run_id(&export)).peak_rss_mb;
+    assert!(peak.is_some_and(|mb| mb < 140), "peak RSS {peak:?} MB");
+}
+
+/// A poll lets each driver row go as its change is made: one transaction of 30,000 rows of 4,000 bytes is delivered in under 280 MB.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_a_poll_holds_no_row_it_converted() {
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
+    const ROWS: usize = 30_000;
+    let columns = "id INT PRIMARY KEY, v INT, pad TEXT";
+    let s = CdcScenario::mssql_with("cdc_poll_ms", columns, |rig, _| rig);
+    mssql_seed_one_transaction_wide(&s.table, 1..=ROWS, 4_000);
+    wait_for_capture(&format!("dbo_{}", s.table), i64::try_from(ROWS).unwrap());
+
+    s.rig.run_ok();
+
+    let state = StateDb::next_to_config(&s.rig.config_path());
+    let run = state.metrics_row(&state.latest_run_id(s.rig.export_name()));
+    assert_eq!(run.total_rows, i64::try_from(ROWS).ok());
+    let peak = run.peak_rss_mb;
+    assert!(peak.is_some_and(|mb| mb < 280), "peak RSS {peak:?} MB");
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn wide_rows_after_narrow_ones_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    wide_rows_after_narrow_ones_do_not_pile_up(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn wide_rows_after_narrow_ones_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    wide_rows_after_narrow_ones_do_not_pile_up(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn wide_rows_after_narrow_ones_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    wide_rows_after_narrow_ones_do_not_pile_up(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn wide_rows_after_narrow_ones_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    wide_rows_after_narrow_ones_do_not_pile_up(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn wide_rows_after_narrow_ones_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    wide_rows_after_narrow_ones_do_not_pile_up(SourceType::Mongo)
+}
+
+// @generated end

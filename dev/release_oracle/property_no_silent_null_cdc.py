@@ -15,9 +15,11 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
+from ..pytools import stand_lock
 from . import cdc, core
 from . import property_no_silent_null as nsn
 from .core import Ledger, SkipCause
@@ -72,11 +74,11 @@ def ddl_kinds() -> list[str]:
 
 def row_images(text: str | None = None) -> list[str]:
     """The `binlog_row_image` values the MySQL CDC doc block names."""
-    text = text if text is not None else (nsn.ROOT / "crates/rivet-source-mysql/src/mysql/cdc.rs").read_text()
+    text = text if text is not None else (nsn.ROOT / "crates/rivet-source-mysql/src/mysql/cdc_server.rs").read_text()
     block = text.split("`binlog_row_image` decides", 1)[-1].split("rivet's change stream", 1)[0]
     out = list(dict.fromkeys(re.findall(r"`([A-Z]{4,})`", block)))
     if "FULL" not in out or len(out) < 2:
-        raise AssertionError(f"mysql/cdc.rs: row images {out}: the image axis cannot be read")
+        raise AssertionError(f"mysql/cdc_server.rs: row images {out}: the image axis cannot be read")
     return out
 
 
@@ -162,7 +164,7 @@ def capture_on(engine: str, url: str, t: str) -> list[str]:
     if engine == "oracle":
         return [f"ALTER TABLE {t} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS", f"GRANT SELECT ON {t} TO c##rivetcdc"]
     if engine == "mssql":
-        return [f"EXEC sys.sp_cdc_enable_table @source_schema='dbo', @source_name='{t}', @role_name=NULL, @capture_instance='dbo_{t}'"]
+        return [cdc.MSSQL_ENABLE_DB, f"EXEC sys.sp_cdc_enable_table @source_schema='dbo', @source_name='{t}', @role_name=NULL, @capture_instance='dbo_{t}'"]
     return []
 
 
@@ -172,10 +174,20 @@ class TextReplError(RuntimeError):
 
 @contextlib.contextmanager
 def text_repl_unlimited(engine: str, url: str) -> Iterator[None]:
-    """SQL Server: lift `max text repl size` for the whole grid, then put the stand's own value back."""
+    """SQL Server: lift `max text repl size` for the whole grid under the server's exclusive stand lock, then put the stand's own value back."""
     if engine != "mssql":
         yield
         return
+    container = cdc._container_for(url)
+    if container is None:
+        raise TextReplError(f"mssql `{TEXT_REPL}` could not be read: no container of this machine publishes the server")
+    with stand_lock.hold(container, alone=True), _text_repl_lifted(engine, url):
+        yield
+
+
+@contextlib.contextmanager
+def _text_repl_lifted(engine: str, url: str) -> Iterator[None]:
+    """`max text repl size` at -1 for the block, then the value it had."""
     p = sql(engine, url, f"SET NOCOUNT ON; SELECT CONVERT(varchar(20), value_in_use) FROM sys.configurations WHERE name = '{TEXT_REPL}'")
     prev = next((x.strip() for x in p.out.splitlines() if re.fullmatch(r"-?\d+", x.strip())), None)
     if prev is None:
@@ -280,10 +292,17 @@ def declared_stop(engine: str, leg: str, tag: str) -> tuple[str, str] | None:
 
 @contextlib.contextmanager
 def row_image_global(engine: str, url: str, image: str) -> Iterator[None]:
-    """MySQL: hold the server's global `binlog_row_image` at `image` for one round, then put the stand's own value back."""
+    """MySQL: hold the server's global `binlog_row_image` at `image` for one round under the server's exclusive stand lock, then put the stand's own value back."""
     if engine != "mysql" or not image:
         yield
         return
+    with stand_lock.hold(cdc._container_for(url), alone=True), _row_image_set(engine, url, image):
+        yield
+
+
+@contextlib.contextmanager
+def _row_image_set(engine: str, url: str, image: str) -> Iterator[None]:
+    """`binlog_row_image` at `image` for the block, then the value it had."""
     p = sql(engine, url, "SELECT @@global.binlog_row_image;")
     prev = next((x.strip() for x in p.out.splitlines() if re.fullmatch(r"[A-Z]+", x.strip())), None)
     if prev is None:
@@ -703,6 +722,7 @@ def mongo_self_test() -> bool:
     return True
 
 
+@mock.patch.object(cdc, "_container_for", lambda _url: "self-test")
 def self_test() -> None:
     """Grade the grader: the axes come from the product and every leg's expectation names the rows the DML wrote."""
     assert set(CDC_STAND) == set(nsn.axes()["engines"]), f"CDC_STAND {sorted(CDC_STAND)} must name every SourceType variant"
@@ -878,7 +898,7 @@ def self_test() -> None:
     assert all(f'"{c}"' in product[0] for c, _ in DDL_STOP.values()), "a declared code is a product code"
     assert DDL_STOP["mssql"][1] in product[1], "the declared remedy is the product's text"
     assert all(f'"{c}"' in product[0] for c, _ in IMAGE_STOP.values()), "a declared image code is a product code"
-    assert all("binlog_row_image" in (nsn.ROOT / "crates/rivet-source-mysql/src/mysql/cdc.rs").read_text() and r in (nsn.ROOT / "crates/rivet-source-mysql/src/mysql/cdc.rs").read_text() for _, r in IMAGE_STOP.values()), "the declared remedy is the product's text"
+    assert all("binlog_row_image" in (nsn.ROOT / "crates/rivet-source-mysql/src/mysql/cdc_server.rs").read_text() and r in (nsn.ROOT / "crates/rivet-source-mysql/src/mysql/cdc_server.rs").read_text() for _, r in IMAGE_STOP.values()), "the declared remedy is the product's text"
     assert [k for k in ddl_kinds() if declared_stop("mssql", k, "")] == ["added", "type_changed", "removed"], "every DDL leg from added on is the contract's stop, whatever order the legs run in"
     assert not any(declared_stop(e, k, "") for e in ("mysql", "postgres", "oracle", "mongo") for k in ddl_kinds()), "no other engine declares a DDL stop"
     rs = grade_unit("mysql", none, [exact_c], 1, {"snapshot": refused}, {"snapshot": nsn._proc(5, "[RIVET_X] no")}, d, "")

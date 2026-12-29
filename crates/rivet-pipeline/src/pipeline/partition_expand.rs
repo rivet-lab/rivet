@@ -139,6 +139,18 @@ fn build_partition_children(
     Ok(children)
 }
 
+/// The child of `parent` that runs under the stored name `name`, without the day bounds of its bucket; `None` when no partition of it bears that name.
+pub(crate) fn child_named(parent: &ExportConfig, name: &str) -> Option<ExportConfig> {
+    let col = parent.partition_by.as_deref()?;
+    let label = name.strip_prefix(&parent.name)?.strip_prefix("__")?;
+    let path_value = match label {
+        partition::NULL_BUCKET_LABEL => HIVE_NULL_PARTITION,
+        value if partition::is_child_label(value) => value,
+        _ => return None,
+    };
+    Some(make_child(parent, col, path_value, label, None))
+}
+
 /// Build one concrete child export for a single bucket.
 fn make_child(
     parent: &ExportConfig,
@@ -207,6 +219,21 @@ mod tests {
             None,
         );
         assert!(r.is_err(), "nothing listens on 127.0.0.1:9999: {r:?}");
+    }
+
+    /// A stored partition name gives back the export that ran under it.
+    #[test]
+    fn a_stored_name_gives_back_the_partition_that_ran_under_it() {
+        let parent = part_export(true);
+        let day = Some((day("2023-01-03"), day("2023-01-03")));
+        for ran in build_partition_children(&parent, "created_at", day, true).unwrap() {
+            let found = child_named(&parent, &ran.name).unwrap();
+            assert_eq!(found.name, ran.name);
+            assert_eq!(found.destination.path, ran.destination.path);
+        }
+        for name in ["events", "events__x", "other__2023-01-03"] {
+            assert!(child_named(&parent, name).is_none(), "{name}");
+        }
     }
 
     #[test]

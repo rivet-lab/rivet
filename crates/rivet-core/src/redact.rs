@@ -220,8 +220,7 @@ type Edit = (usize, usize, &'static str);
 
 /// The edit replacing `part`, a slice of `whole`, by `token`.
 fn edit_of(whole: &str, part: &str, token: &'static str) -> Edit {
-    #[expect(clippy::as_conversions)]
-    let start = part.as_ptr() as usize - whole.as_ptr() as usize;
+    let start = part.as_ptr().addr() - whole.as_ptr().addr();
     (start, start + part.len(), token)
 }
 
@@ -575,13 +574,12 @@ fn query_edits(s: &str) -> Vec<Edit> {
             continue;
         }
         let rest = s.get(q + 1..).unwrap_or_default();
-        #[expect(clippy::as_conversions)]
         let key_end = rest
             .find(|c: char| {
                 seeded!(
                     "query-password-key-by-suffix-family",
                     !(c.is_ascii_alphanumeric() || c == '_' || c == '-'),
-                    !c.is_ascii() || !(is_keyword_byte(c as u8) || c == '%')
+                    !(c == '%' || u8::try_from(c).is_ok_and(is_keyword_byte))
                 )
             })
             .unwrap_or(rest.len());
@@ -626,8 +624,7 @@ pub(crate) fn redact_query_secrets(s: &str) -> String {
 /// never examined in isolation.
 pub fn sanitize_terminal(text: &str) -> String {
     let needs_escape = |c: char| {
-        #[expect(clippy::as_conversions)]
-        let cp = c as u32;
+        let cp = u32::from(c);
         (cp <= 0x1f && c != '\t' && c != '\n') || cp == 0x7f || (0x80..=0x9f).contains(&cp)
     };
     if !text.chars().any(needs_escape) {
@@ -636,8 +633,7 @@ pub fn sanitize_terminal(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if needs_escape(c) {
-            #[expect(clippy::as_conversions)]
-            out.push_str(&format!("\\u{{{:02x}}}", c as u32));
+            out.push_str(&format!("\\u{{{:02x}}}", u32::from(c)));
         } else {
             out.push(c);
         }
@@ -741,11 +737,11 @@ pub fn routed_logger_for_test(inner: env_logger::Logger, route: LogRoute) -> imp
 }
 
 impl log::Log for UiRoutedLogger {
-    fn enabled(&self, metadata: &log::Metadata) -> bool {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
         self.0.enabled(metadata)
     }
 
-    fn log(&self, record: &log::Record) {
+    fn log(&self, record: &log::Record<'_>) {
         if !self.0.matches(record) {
             return;
         }

@@ -31,6 +31,8 @@ mod lost_state;
 mod manifest_reconcile;
 pub(crate) mod manifest_writer;
 mod mongo_parallel;
+mod nulled_dates;
+mod open_columns;
 pub(crate) mod parallel_children;
 pub(crate) mod parent_ui;
 mod partition_expand;
@@ -60,6 +62,7 @@ pub(crate) mod run;
 pub(crate) mod run_set;
 mod run_store;
 mod schema_drift;
+mod sessions;
 mod single;
 mod sink;
 mod slot_cmd;
@@ -106,8 +109,7 @@ pub mod for_tests {
     };
     pub use crate::pipeline::report::{RunReport, report_dir, write_run_report};
     pub use crate::pipeline::resume_decisions::{
-        PartDecision, QuarantineReason, ResumeDecision, ResumePlan, UntrackedDecision,
-        build_resume_plan,
+        PartDecision, QuarantineReason, ResumeDecision, ResumePlan, build_resume_plan,
     };
     pub use crate::pipeline::retry::{RetryClass, classify_error};
     pub use crate::pipeline::validate::validate_output;
@@ -458,7 +460,7 @@ mod tests {
     #[test]
     fn synthetic_failed_summary_carries_error_and_status() {
         let err = test_anyhow!("could not connect to source: timeout");
-        let s = job::synthetic_failed_summary("orders", &err);
+        let s = job::status::synthetic_failed_summary("orders", &err);
         assert_eq!(s.export_name, "orders");
         assert_eq!(s.status, "failed");
         assert_eq!(

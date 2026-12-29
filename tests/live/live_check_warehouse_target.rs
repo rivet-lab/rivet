@@ -5,6 +5,7 @@
 
 use crate::common::need::{ClickHouse, FakeGcs, Postgres, needs};
 use crate::common::*;
+use rivet::config::SourceType;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
@@ -405,3 +406,116 @@ fn check_refuses_a_snowflake_place_the_login_cannot_see_and_passes_the_stand() {
         rig.run_ok();
     }
 }
+
+/// The operator-contract row `check_refuses_what_the_load_plan_refuses` on the source `kind`: `rivet check` before any run and `rivet load` after one refuse the same `load:` shapes of `kind` by one code and one reason, in a full export and in a stream, and both take the shape the warehouse takes.
+fn check_refuses_the_load_shapes_the_load_refuses(kind: SourceType) {
+    WarehouseKind::ClickHouse.needs_stream::<()>(kind);
+    let plain = match LiveSource::of(kind) {
+        LiveSource::Sql(engine) if engine.folds_upper() => "V",
+        LiveSource::Sql(_) => "v",
+        LiveSource::Mongo => "document",
+    };
+    let by = |column: &str| format!("partition: {{ column: {column}, granularity: day }}");
+    let refused = [
+        (by(plain), "RIVET_CONFIG_LOAD_PARTITION_UNSUPPORTED"),
+        (by("nowhere"), "RIVET_LOAD_KEY_COLUMN_INVALID"),
+        (
+            "partition: { ingestion: day }".to_string(),
+            "RIVET_CONFIG_LOAD_PARTITION_UNSUPPORTED",
+        ),
+        (
+            "cluster_by: [nowhere]".to_string(),
+            "RIVET_LOAD_KEY_COLUMN_INVALID",
+        ),
+    ];
+    for mode in ["full", "cdc"] {
+        let w = crate::common::Warehouse::of(WarehouseKind::ClickHouse, "chkshape")
+            .expect("the stand's");
+        let mut scn = CdcScenario::seeded(kind, "chkshape", 2, &|rig, pk| {
+            let rig = w
+                .shape(rig, pk)
+                .export_line("meta_columns: { exported_at: true }")
+                .export_line("load: {}");
+            match mode {
+                "full" => rig.into_full_batch(),
+                _ => rig.cdc("initial: snapshot"),
+            }
+        });
+        let line = |shape: &str| format!("load: {{ {shape} }}");
+        let envs = w.load_envs();
+        let mut said = Vec::new();
+        for (shape, code) in &refused {
+            scn.rig.replace_export_line("load:", &line(shape));
+            let out = scn.rig.cli_env(&["check"], &envs);
+            let err = stderr_of(&out);
+            assert_eq!(out.status.code(), Some(1), "{mode}, {shape}: {err}");
+            assert_eq!(code_of(&err), *code, "{mode}, {shape}: {err}");
+            said.push(reason_of(&err));
+        }
+        let taken = by("_rivet_exported_at");
+        scn.rig.replace_export_line("load:", &line(&taken));
+        let out = scn.rig.cli_env(&["check"], &envs);
+        assert!(out.status.success(), "{mode}: {}", stderr_of(&out));
+        scn.rig.run_ok();
+        for ((shape, code), checked) in refused.iter().zip(&said) {
+            scn.rig.replace_export_line("load:", &line(shape));
+            let out = scn.rig.load_args_env(&[], &envs);
+            let err = stderr_of(&out);
+            assert_eq!(out.status.code(), Some(1), "{mode}, {shape}: {err}");
+            assert_eq!(code_of(&err), *code, "{mode}, {shape}: {err}");
+            assert!(
+                err.contains(checked.as_str()),
+                "{mode}, {shape}: check said {checked}, load said {err}"
+            );
+        }
+        scn.rig.replace_export_line("load:", &line(&taken));
+        w.load(&scn.rig);
+    }
+}
+
+/// The reason the `Error: [code] reason` line of a refusal printed.
+fn reason_of(stderr: &str) -> String {
+    let (_, coded) = stderr.split_once("Error: [").expect("a coded refusal");
+    let (_, reason) = coded.split_once("] ").expect("a reason after the code");
+    reason.lines().next().expect("the reason").to_string()
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn check_refuses_the_load_shapes_the_load_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    check_refuses_the_load_shapes_the_load_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn check_refuses_the_load_shapes_the_load_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    check_refuses_the_load_shapes_the_load_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn check_refuses_the_load_shapes_the_load_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    check_refuses_the_load_shapes_the_load_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn check_refuses_the_load_shapes_the_load_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    check_refuses_the_load_shapes_the_load_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn check_refuses_the_load_shapes_the_load_refuses_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    check_refuses_the_load_shapes_the_load_refuses(SourceType::Mongo)
+}
+
+// @generated end

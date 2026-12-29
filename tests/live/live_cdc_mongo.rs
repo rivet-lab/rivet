@@ -10,13 +10,35 @@ fn cdc(db: &str, table: &str) -> Rig {
         .duckdb_oracle()
 }
 
+/// A change stream's run leaves no cursor open at the server. Fix cell of #1984.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_a_finished_run_leaves_no_cursor_at_the_server() {
+    let _mongo = needs::<MongoRs>();
+    let db = unique_name("cdc_cursor");
+    let m = MongoTest::connect(mongo_rs_port(), &db);
+    m.create_empty_collection("t");
+    let rig = cdc(&db, "t");
+    for id in 1..=3 {
+        m.upsert_set("t", id, "v", "a");
+        rig.run_ok();
+    }
+    assert_eq!(m.idle_cursors(), 0, "cursors left open by three runs");
+    let delivered = mongo_deduped_field(read_mongo_cdc_changes(&rig.out_dir()), "v");
+    assert_eq!(
+        delivered.len(),
+        2,
+        "the writes after the first run's anchor"
+    );
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_resume_captures_only_new_changes() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_cap");
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
 
     let rig = cdc(&db, "t");
     rig.run_ok();
@@ -51,7 +73,7 @@ fn mongo_cdc_crash_before_the_ack_is_reread_on_resume() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_crash");
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
 
     let mut rig = cdc(&db, "t");
     rig.run_ok();
@@ -79,11 +101,37 @@ fn mongo_cdc_crash_before_the_ack_is_reread_on_resume() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn roast_mongo_cdc_large_transaction_is_atomic_across_a_mid_flush_crash() {
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
+    let db = unique_name("cdc_atomic");
+    let m = MongoTest::connect(mongo_rs_port(), &db);
+    m.create_empty_collection("t");
+    let rig = cdc(&db, "t").cdc("rollover: 5");
+    rig.run_ok();
+    let ops: Vec<(i64, &str, &str)> = (1..=12).map(|id| (id, "v", "x")).collect();
+    m.txn_updates("t", &ops);
+
+    let crashed = rig.run_with_env("RIVET_TEST_PANIC_AT", "cdc_after_checkpoint_before_ack");
+    assert!(
+        !crashed.status.success(),
+        "the injected crash must fail run 1"
+    );
+    rig.run_ok();
+    let got: std::collections::BTreeSet<String> = walkdir_parquet_ids(&rig.out_dir(), "");
+    assert_eq!(
+        got,
+        (1..=12).map(|id| id.to_string()).collect(),
+        "the 12-document transaction must survive the mid-flush crash whole"
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_orders_the_changes_of_one_transaction() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_soak");
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.drop_collection("s");
+    m.create_empty_collection("s");
 
     let rig = cdc(&db, "s");
     rig.run_ok();
@@ -115,7 +163,7 @@ fn mongo_cdc_idle_first_run_then_change_is_captured() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_idle");
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
 
     let rig = cdc(&db, "t");
     rig.run_ok();
@@ -138,7 +186,7 @@ fn mongo_cdc_update_and_delete_carry_the_row() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_ud");
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
 
     let rig = cdc(&db, "t");
     rig.run_ok();
@@ -293,8 +341,8 @@ fn mongo_cdc_mixed_transaction_ending_on_uncaptured_table() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_mix");
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.drop_collection("orders");
-    m.drop_collection("audit");
+    m.create_empty_collection("orders");
+    m.create_empty_collection("audit");
 
     let rig = cdc(&db, "orders");
     rig.run_ok();
@@ -342,7 +390,7 @@ fn roast_corrupt_checkpoint_fails_loudly_not_silent_reanchor() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_corrupt");
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
 
     let rig = cdc(&db, "t");
     rig.run_ok();
@@ -395,7 +443,7 @@ fn roast_pos_column_leads_with_data_for_downstream_sort() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_posdata");
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
 
     let rig = cdc(&db, "t");
     rig.run_ok();
@@ -421,7 +469,7 @@ fn roast_until_current_terminates_under_sustained_writes_and_keeps_backlog() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_hbound");
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
 
     let rig = cdc(&db, "t");
     rig.run_ok();
@@ -466,7 +514,7 @@ fn mongo_cdc_until_current_open_bound_two_runs_lose_nothing() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_mongoob");
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
 
     let rig = cdc(&db, "t");
     rig.run_ok();
@@ -519,8 +567,8 @@ fn roast_uncaptured_collection_drop_does_not_wedge_capture() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_ddl");
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.drop_collection("orders");
-    m.drop_collection("scratch");
+    m.create_empty_collection("orders");
+    m.create_empty_collection("scratch");
     m.upsert_set("scratch", 1, "v", "x");
 
     let rig = cdc(&db, "orders");
@@ -544,8 +592,8 @@ fn roast_checkpoint_advances_on_uncaptured_only_traffic() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_kstall");
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.drop_collection("orders");
-    m.drop_collection("audit");
+    m.create_empty_collection("orders");
+    m.create_empty_collection("audit");
 
     let rig = cdc(&db, "orders");
     rig.run_ok();
@@ -572,7 +620,7 @@ fn mongo_cdc_delivers_values_as_batch_does() {
     use mongodb::bson::{Bson, doc};
     let db = unique_name("cdc_types");
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
 
     let rig = cdc(&db, "t");
     rig.run_ok();
@@ -634,7 +682,7 @@ fn mongo_cdc_per_field_presence_matches_the_source() {
     use mongodb::bson::doc;
     let db = unique_name("cdc_fields");
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.drop_collection("f");
+    m.create_empty_collection("f");
 
     let rig = cdc(&db, "f");
     rig.run_ok();
@@ -699,7 +747,7 @@ fn mongo_cdc_delete_carries_the_pre_image_when_the_collection_has_one() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_preimg");
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     m.upsert_set("t", 9, "v", "seed");
     if !m.enable_pre_images("t") {
         skip_live(&format!(
@@ -766,7 +814,7 @@ fn mongo_cdc_crash_after_the_checkpoint_still_delivers_every_change() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_ckcrash");
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
 
     let mut rig = cdc(&db, "t").cdc("rollover: 2");
     rig.run_ok();
@@ -808,41 +856,38 @@ fn mongo_cdc_crash_after_the_checkpoint_still_delivers_every_change() {
     }
 }
 
-/// A configured collection that does not exist must SAY so — today it is silence.
+/// A captured collection the database does not hold is refused by code in an empty database, beside others and over a stored checkpoint; created, it is captured.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn mongo_cdc_warns_when_a_configured_collection_does_not_exist() {
+fn mongo_cdc_refuses_a_configured_collection_that_does_not_exist() {
     let _mongo = needs::<MongoRs>();
     let db = unique_name("cdc_ghost");
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.upsert_set("real", 1, "v", "here");
+    let absent = Refused::by_code("RIVET_SOURCE_COLLECTION_NOT_FOUND", 1);
+    let rig = cdc(&db, "late");
+    for holds in ["", "real"] {
+        if !holds.is_empty() {
+            m.upsert_set(holds, 1, "v", "here");
+        }
+        let out = rig.run();
+        assert_refused(&out, absent);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("late") && said.contains(holds), "{said}");
+        rig.refused_before_the_run(false, &[], absent);
+    }
 
-    let rig = cdc(&db, "no_such_collection");
-    let said = rig.run_ok_capture();
-    assert!(
-        said.contains("no_such_collection"),
-        "the run must name the collection it could not find. Got:\n{said}"
-    );
-    assert!(
-        said.contains("real"),
-        "...and name what the database DOES hold, because the cause is almost always \
-         a typo and the fix is the neighbouring name. Got:\n{said}"
-    );
+    m.upsert_set("late", 1, "v", "before-anchor");
+    rig.run_ok();
+    m.upsert_set("late", 2, "v", "after-anchor");
+    rig.run_ok();
+    assert_eq!(read_mongo_cdc_changes(&rig.out_dir()).len(), 1);
 
-    let quiet = cdc(&db, "real");
-    let out = quiet.run_ok_capture();
-    assert!(
-        !out.contains("could not find"),
-        "an existing collection is the ordinary case and must not warn. Got:\n{out}"
-    );
-    m.upsert_set("real", 2, "v", "after-anchor");
-    quiet.run_ok();
-    let delivered = read_mongo_cdc_changes(&quiet.out_dir()).len();
-    assert_eq!(
-        delivered, 1,
-        "the warning path must not wedge capture — a change written after the anchor \
-         has to arrive, or `warning, not refusal` is an empty claim"
-    );
+    let kept = tempfile::tempdir().unwrap();
+    let stored = kept.path().join("stored.ckpt");
+    std::fs::copy(rig.checkpoint(), &stored).unwrap();
+    let typo = cdc(&db, "typo").checkpoint_path(stored);
+    typo.refused_before_the_run(false, &[], absent);
+    assert_refused(&typo.run(), absent);
 }
 
 /// `rivet cdc --output --format csv` on Mongo.
@@ -853,8 +898,8 @@ fn mongo_cdc_cli_writes_a_faithful_csv_of_the_document_column() {
     use mongodb::bson::doc;
     let db = unique_name("cdc_cli_csv");
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.drop_collection("docs");
-    m.drop_collection("other");
+    m.create_empty_collection("docs");
+    m.create_empty_collection("other");
 
     let d = tempfile::tempdir().expect("tempdir");
     let ckpt = d.path().join("cli.ckpt");
@@ -959,7 +1004,7 @@ fn mongo_cdc_captures_a_dotted_collection_without_swallowing_its_sibling() {
     let dotted = format!("{db}.orders");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.create_empty_collection(&dotted);
-    m.drop_collection("orders");
+    m.create_empty_collection("orders");
 
     let rig = cdc(&db, &dotted).cdc_line("initial: snapshot");
     rig.run_ok();
@@ -1025,7 +1070,7 @@ fn mongo_cdc_streams_changes_from_a_secondary() {
     let db = unique_name("cdc_secondary");
     let primary = MongoTest::connect(27022, &db);
     let secondary = MongoTest::connect(27023, &db);
-    primary.drop_collection("t");
+    primary.create_empty_collection("t");
     let url = format!("{}&readPreference=secondary", MongoTest::url(27023, &db));
     let rig = Rig::mongo_cdc("t").source_url(&url).duckdb_oracle();
     rig.run_ok();
@@ -1075,7 +1120,7 @@ fn mongo_cdc_follows_a_failover_to_another_replica_set_member() {
     let db = unique_name("cdc_failover");
     let primary = MongoTest::connect(27022, &db);
     let secondary = MongoTest::connect(27023, &db);
-    primary.drop_collection("t");
+    primary.create_empty_collection("t");
     let on_secondary = format!("{}&readPreference=secondary", MongoTest::url(27023, &db));
     let on_primary = MongoTest::url(27022, &db);
     let rig = Rig::mongo_cdc("t").source_url_env("RIVET_FAILOVER_URL");
@@ -1127,7 +1172,7 @@ fn null_and_string_null_ids(pre_images: bool) -> Option<(MongoTest, MongoDbGuard
         port: mongo_rs_port(),
         db: db.clone(),
     };
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     m.insert_many(
         "t",
         vec![
@@ -1206,7 +1251,7 @@ fn mongo_cdc_cli_a_capped_run_leaves_its_remainder_to_the_next_run() {
     use mongodb::bson::doc;
     let db = unique_name("cdc_cli_defer");
     let m = MongoTest::connect(mongo_rs_port(), &db);
-    m.drop_collection("docs");
+    m.create_empty_collection("docs");
     let d = tempfile::tempdir().expect("tempdir");
     let ckpt = d.path().join("cli.ckpt").to_str().unwrap().to_string();
     let url = MongoTest::url(mongo_rs_port(), &db);

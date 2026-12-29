@@ -5,6 +5,7 @@ use crate::error::codes;
 use crate::source::postgres::column_grants;
 use crate::source::postgres::retyped;
 use crate::source::postgres::table_names::TableNames;
+use postgres::types::Type;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,9 +16,11 @@ use postgres::error::SqlState;
 use crate::config::TlsConfig;
 use crate::connect::postgres::read_pinned_text;
 use crate::error::Result;
-use crate::source::postgres::cdc::{
-    PgChangeStream, SlotPlugin, TxDisposition, is_a_foreign_twin, later_lsn, parse_lsn,
-    past_the_bound, slot_plugin_refusal, truncate_refusal_message, tx_disposition,
+use crate::source::postgres::cdc::PgChangeStream;
+use crate::source::postgres::cdc::routing::{is_a_foreign_twin, truncate_refusal_message};
+use crate::source::postgres::cdc::slot::{SlotPlugin, slot_plugin_refusal};
+use crate::source::postgres::cdc::window::{
+    TxDisposition, later_lsn, parse_lsn, past_the_bound, tx_disposition,
 };
 use crate::source::postgres::pgoutput::{
     Assembler, ForeignTwin, KeepColumns, Message, decode, is_our_barrier,
@@ -322,7 +325,7 @@ impl PgChangeStream {
     /// Peek one bounded batch of a `pgoutput` slot into `held` without consuming it.
     pub(crate) fn fill_pgoutput(&mut self, reader: &mut PgoutputReader) -> Result<()> {
         let horizon: Option<String> = if self.window.bound.is_none() {
-            self.client.query_one(HORIZON_SQL, &[]).pg()?.get(0)
+            self.client.query_typed_one(HORIZON_SQL, &[]).pg()?.get(0)
         } else {
             None
         };
@@ -373,9 +376,13 @@ impl PgChangeStream {
     fn peek_pgoutput(&mut self, reader: &PgoutputReader) -> Result<Vec<(String, Message)>> {
         reader.skipped.take();
         let rows = read_pinned_text(&mut self.client, |c| {
-            c.query(
+            c.query_typed(
                 PEEK_SQL,
-                &[&self.slot.name, &self.slot.batch_limit, &reader.option],
+                &[
+                    (&self.slot.name, Type::NAME),
+                    (&self.slot.batch_limit, Type::INT4),
+                    (&reader.option, Type::TEXT),
+                ],
             )
         })
         .map_err(|e| {
@@ -1603,7 +1610,8 @@ mod tests {
                 export_args: None,
             };
             LOOKUPS.set((0, 0));
-            crate::source::postgres::cdc::refuse_an_unpublished_table(&p.url, None, at).unwrap();
+            crate::source::postgres::cdc::slot::refuse_an_unpublished_table(&p.url, None, at)
+                .unwrap();
             assert_eq!(LOOKUPS.replace((0, 0)), (2, 1), "{side}: the check");
             drop(
                 open_at(
@@ -1706,7 +1714,7 @@ mod tests {
                 ("b".to_string(), ChangeOp::Delete),
             ]
         );
-        cdc::drop_slot(&p.url, &format!("{}_made", p.db), None).unwrap();
+        cdc::slot::drop_slot(&p.url, &format!("{}_made", p.db), None).unwrap();
         assert_eq!(p.made_objects(), (None, None));
         drop(p.made(&["public.m"]).unwrap());
         assert_eq!(p.made_objects(), (Some("test_decoding".into()), None));
@@ -1972,7 +1980,7 @@ mod tests {
             .unwrap();
         drop(p.made(&["public.a"]).unwrap());
         assert_eq!(p.made_objects().0.as_deref(), Some("pgoutput"));
-        cdc::drop_slot(&p.url, &name, None).unwrap();
+        cdc::slot::drop_slot(&p.url, &name, None).unwrap();
         assert_eq!(
             p.made_objects(),
             (None, Some("a,b".into())),

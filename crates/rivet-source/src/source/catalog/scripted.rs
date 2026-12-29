@@ -1,5 +1,8 @@
 use crate::config::SourceType;
-use crate::source::catalog::*;
+use crate::source::catalog::{
+    CapturedFacts, CapturedTable, Catalog, ColumnMark, ColumnOverrides, Filled, ReadableColumns,
+    Result, TypeMapping,
+};
 use crate::source::{BatchSink, ExportRequest, Source, TableIntrospection};
 use crate::sql::TableName;
 use crate::types::{EngineTypes, UnreadTypes};
@@ -8,26 +11,39 @@ use std::collections::HashMap;
 type KeyFn = Box<dyn FnMut(&str) -> Result<Option<Vec<String>>> + Send>;
 type Mappings = Box<dyn FnMut(&str, &ColumnOverrides) -> Result<Vec<TypeMapping>> + Send>;
 
-/// A catalog that answers from its fields. Unset: `type_mappings` gives no columns; `primary_key`, `readable_columns` and `column_nullable` do not say (`None`); `finer_than_microsecond_columns`, `finer_than_microsecond_in_query`, `native_column_types`, `filled_without_a_change`, `column_marks` and `captured_relations` give an empty list.
+/// What the catalog says, or the text it fails with instead.
+#[derive(Default)]
+struct Scripted<T> {
+    answer: T,
+    error: Option<String>,
+}
+
+/// What the catalog says of the tables a stream captures.
+#[derive(Default)]
+struct Captured {
+    /// Whether every captured name finds a relation.
+    found: bool,
+    marks: Vec<ColumnMark>,
+    facts: Scripted<Vec<Option<CapturedFacts>>>,
+}
+
+/// A catalog that answers from its fields. Unset: `type_mappings` gives no columns; `primary_key`, `readable_columns` and `column_nullable` do not say (`None`); `finer_than_microsecond_columns`, `finer_than_microsecond_in_query`, `native_column_types`, `filled_without_a_change`, `column_marks`, `captured_relations` and `captured_facts` give an empty list.
 pub struct ScriptedCatalog {
     mappings: Mappings,
     key_with: Option<KeyFn>,
-    readable: HashMap<String, ReadableColumns>,
-    readable_error: Option<String>,
-    nullable: Option<bool>,
-    nullable_error: Option<String>,
+    readable: Scripted<HashMap<String, ReadableColumns>>,
+    nullable: Scripted<Option<bool>>,
     finer_columns: Vec<String>,
     filled: Vec<Filled>,
-    marks: Vec<ColumnMark>,
+    captured: Captured,
     /// How many times `filled_without_a_change` was asked.
     pub filled_reads: usize,
-    finer_in_query: Vec<String>,
-    finer_in_query_error: Option<String>,
-    schemas: Vec<Option<crate::sql::FoundRelation>>,
-    schemas_error: Option<String>,
+    finer_in_query: Scripted<Vec<String>>,
+    schemas: Scripted<Vec<Option<crate::sql::FoundRelation>>>,
     /// How many times `finer_than_microsecond_in_query` was asked.
     pub finer_in_query_reads: usize,
-    captures: bool,
+    /// How many tables each `captured_facts` named.
+    pub facts_asked: Vec<usize>,
     /// Every query `type_mappings` was asked, in order.
     pub seen_queries: Vec<String>,
 }
@@ -37,20 +53,16 @@ impl Default for ScriptedCatalog {
         Self {
             mappings: Box::new(|_, _| Ok(Vec::new())),
             key_with: None,
-            readable: HashMap::new(),
-            readable_error: None,
-            nullable: None,
-            nullable_error: None,
+            readable: Scripted::default(),
+            nullable: Scripted::default(),
             finer_columns: Vec::new(),
             filled: Vec::new(),
-            marks: Vec::new(),
+            captured: Captured::default(),
             filled_reads: 0,
-            finer_in_query: Vec::new(),
-            finer_in_query_error: None,
-            schemas: Vec::new(),
-            schemas_error: None,
+            finer_in_query: Scripted::default(),
+            schemas: Scripted::default(),
             finer_in_query_reads: 0,
-            captures: false,
+            facts_asked: Vec::new(),
             seen_queries: Vec::new(),
         }
     }
@@ -59,7 +71,7 @@ impl Default for ScriptedCatalog {
 impl ScriptedCatalog {
     /// Answer `schemas_of` with `schemas` whatever is asked, each as a server joins it with a table's number, an empty one as no relation.
     pub fn schemas(mut self, schemas: &[&str]) -> Self {
-        self.schemas = crate::sql::answers_of(&schemas.join("\u{1f}"));
+        self.schemas.answer = crate::sql::answers_of(&schemas.join("\u{1f}"));
         self
     }
 
@@ -71,13 +83,25 @@ impl ScriptedCatalog {
             definition: definition.into(),
             rows: rows.into(),
         };
-        self.marks = marks.iter().map(mark).collect();
+        self.captured.marks = marks.iter().map(mark).collect();
+        self
+    }
+
+    /// Answer every `captured_facts` with `facts`.
+    pub fn facts(mut self, facts: Vec<Option<CapturedFacts>>) -> Self {
+        self.captured.facts.answer = facts;
+        self
+    }
+
+    /// Fail every `captured_facts` with `text`.
+    pub fn facts_fail(mut self, text: &str) -> Self {
+        self.captured.facts.error = Some(text.into());
         self
     }
 
     /// Fail every `schemas_of` with `text`.
     pub fn schemas_fail(mut self, text: &str) -> Self {
-        self.schemas_error = Some(text.into());
+        self.schemas.error = Some(text.into());
         self
     }
 
@@ -111,26 +135,26 @@ impl ScriptedCatalog {
 
     /// The readable columns of `table`.
     pub fn readable(mut self, table: &str, readable: ReadableColumns) -> Self {
-        self.readable.insert(table.to_string(), readable);
+        self.readable.answer.insert(table.to_string(), readable);
         self
     }
 
     /// Fail every `readable_columns` read with `message`.
     #[cfg(test)]
     pub(crate) fn readable_fails(mut self, message: &str) -> Self {
-        self.readable_error = Some(message.to_string());
+        self.readable.error = Some(message.to_string());
         self
     }
 
     /// Whether the described column may hold NULL.
     pub fn nullable(mut self, nullable: bool) -> Self {
-        self.nullable = Some(nullable);
+        self.nullable.answer = Some(nullable);
         self
     }
 
     /// Fail every `column_nullable` read with `message`.
     pub fn nullable_fails(mut self, message: &str) -> Self {
-        self.nullable_error = Some(message.to_string());
+        self.nullable.error = Some(message.to_string());
         self
     }
 
@@ -155,26 +179,26 @@ impl ScriptedCatalog {
 
     /// The columns the engine describes finer than a microsecond for a statement.
     pub fn finer_in_query(mut self, columns: &[&str]) -> Self {
-        self.finer_in_query = columns.iter().map(ToString::to_string).collect();
+        self.finer_in_query.answer = columns.iter().map(ToString::to_string).collect();
         self
     }
 
     /// Fail every `finer_than_microsecond_in_query` read with `message`.
     pub fn finer_in_query_fails(mut self, message: &str) -> Self {
-        self.finer_in_query_error = Some(message.to_string());
+        self.finer_in_query.error = Some(message.to_string());
         self
     }
 
     /// Captured names that each find a table, with these numbers in order.
     pub fn numbers(mut self, numbers: &[Option<&str>]) -> Self {
-        self.captures = true;
-        let found = |n: &Option<&str>| {
+        self.captured.found = true;
+        let found = |n: Option<&str>| {
             Some(crate::sql::FoundRelation {
                 schema: "s".into(),
                 number: n.map(str::to_string),
             })
         };
-        self.schemas = numbers.iter().map(found).collect();
+        self.schemas.answer = numbers.iter().copied().map(found).collect();
         self
     }
 }
@@ -213,13 +237,13 @@ impl Catalog for ScriptedCatalog {
     }
 
     fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>> {
-        failure(&self.readable_error)?;
-        Ok(self.readable.get(table.as_written()).cloned())
+        failure(&self.readable.error)?;
+        Ok(self.readable.answer.get(table.as_written()).cloned())
     }
 
     fn column_nullable(&mut self, _query: &str, _column: &str) -> Result<Option<bool>> {
-        failure(&self.nullable_error)?;
-        Ok(self.nullable)
+        failure(&self.nullable.error)?;
+        Ok(self.nullable.answer)
     }
 
     fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {
@@ -228,8 +252,8 @@ impl Catalog for ScriptedCatalog {
 
     fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
         self.finer_in_query_reads += 1;
-        failure(&self.finer_in_query_error)?;
-        Ok(self.finer_in_query.clone())
+        failure(&self.finer_in_query.error)?;
+        Ok(self.finer_in_query.answer.clone())
     }
 
     fn refuse_read(
@@ -256,7 +280,7 @@ impl Catalog for ScriptedCatalog {
     }
 
     fn column_marks(&mut self, _table: TableName<'_>) -> Result<Vec<ColumnMark>> {
-        Ok(self.marks.clone())
+        Ok(self.captured.marks.clone())
     }
 
     fn captured_relations(
@@ -269,7 +293,7 @@ impl Catalog for ScriptedCatalog {
                 quoted: true,
             }])
         };
-        Ok(match self.captures {
+        Ok(match self.captured.found {
             true => captured.iter().map(named).collect(),
             false => Vec::new(),
         })
@@ -279,8 +303,14 @@ impl Catalog for ScriptedCatalog {
         &mut self,
         _relations: &[Vec<crate::sql::NamePart>],
     ) -> Result<Vec<Option<crate::sql::FoundRelation>>> {
-        failure(&self.schemas_error)?;
-        Ok(self.schemas.clone())
+        failure(&self.schemas.error)?;
+        Ok(self.schemas.answer.clone())
+    }
+
+    fn captured_facts(&mut self, tables: &[CapturedTable]) -> Result<Vec<Option<CapturedFacts>>> {
+        self.facts_asked.push(tables.len());
+        failure(&self.captured.facts.error)?;
+        Ok(self.captured.facts.answer.clone())
     }
 }
 type ExportFn = Box<dyn FnMut(&ExportRequest<'_>, &mut dyn BatchSink) -> Result<()> + Send>;
@@ -299,6 +329,8 @@ pub struct ScriptedSource {
     scalar: ScalarFn,
     introspect: Option<IntrospectFn>,
     slot: Option<SlotFn>,
+    /// Answers every renewal; told whether the server is to be asked.
+    pub renew: Box<dyn FnMut(bool) -> bool + Send>,
     pressure: Option<PressureFn>,
     harm: Option<HarmFn>,
     unstreamable: Option<RefuseFn>,
@@ -332,6 +364,7 @@ impl Default for ScriptedSource {
             seen_timeouts: Vec::new(),
             seen_limits: None,
             expire_at: None,
+            renew: Box::new(|_| true),
         }
     }
 }
@@ -440,6 +473,15 @@ impl Source for ScriptedSource {
     }
 
     fn export(&mut self, request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()> {
+        let finer = crate::source::Finer {
+            timestamps: self.catalog.finer_in_query.answer.clone(),
+            times: Vec::new(),
+        };
+        let mappings = std::cell::RefCell::new(&mut self.catalog.mappings);
+        request.tell(
+            &|declared| (*mappings.borrow_mut())(request.query, declared),
+            Some(finer),
+        )?;
         (self.export)(request, sink)
     }
 
@@ -467,6 +509,10 @@ impl Source for ScriptedSource {
                 "chunked mode is not supported for this source"
             ),
         }
+    }
+
+    fn renew(&mut self, ask: bool) -> bool {
+        (self.renew)(ask)
     }
 
     fn replication_slot_exists(&mut self, slot: &str) -> Result<bool> {

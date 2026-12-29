@@ -1,6 +1,7 @@
 //! **Layer: Execution**
 
 use crate::error::codes;
+use crate::scalar::count_usize;
 use anyhow::OrCode as _;
 use std::path::Path;
 
@@ -10,13 +11,12 @@ use crate::plan::FormatType;
 
 pub fn validate_output(path: &Path, format: FormatType, expected_rows: usize) -> Result<()> {
     let actual = match format {
-        #[expect(clippy::as_conversions)]
         FormatType::Parquet => {
             let file = std::fs::File::open(path).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
             let builder =
                 parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file)
                     .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-            builder.metadata().file_metadata().num_rows() as usize
+            count_usize(builder.metadata().file_metadata().num_rows())
         }
         FormatType::Csv => csv_data_rows(path)?,
     };

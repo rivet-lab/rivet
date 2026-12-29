@@ -262,7 +262,7 @@ impl PlanArtifact {
             &wave,
             &rec,
             &name,
-            &self.strategy.to_string(),
+            &self.strategy,
             &rows,
             &self.diagnostics.verdict,
             name_width,
@@ -287,6 +287,106 @@ impl PlanArtifact {
         name_width: usize,
     ) -> String {
         format!("  {wave:<5} {rec:<4} {export:<name_width$}  {strategy:<11}  {rows:<12}  {verdict}")
+    }
+
+    /// Print the campaign advice for this export.
+    fn print_priority(&self) {
+        if let Some(ref p) = self.prioritization {
+            println!(
+                "  Priority   : score {} — {:?} (wave {})",
+                p.export_recommendation.priority_score,
+                p.export_recommendation.priority_class,
+                p.export_recommendation.recommended_wave
+            );
+            if p.export_recommendation.isolate_on_source {
+                println!("  Isolate    : yes (shared source advisory)");
+            }
+            if !p.export_recommendation.reasons.is_empty() {
+                println!("  Prioritize :");
+                for r in &p.export_recommendation.reasons {
+                    println!("    • [{}] {}", r.kind.as_str(), r.message);
+                }
+            }
+            if let Some(ref c) = p.campaign {
+                if c.source_group_warnings.is_empty() {
+                    println!(
+                        "  Campaign   : {} export(s) ordered by advisory score",
+                        c.ordered_exports.len()
+                    );
+                } else {
+                    println!("  Campaign   :");
+                    for w in &c.source_group_warnings {
+                        println!("    • {}", w);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Print the batch size and pacing the run will use.
+    fn print_resources(&self) {
+        let tuning = &self.resolved_plan.tuning;
+        println!("  Resources:");
+        if let Some(mem_mb) = tuning.batch_size_memory_mb {
+            println!("    Batch size   : sized from the first rows ({mem_mb} MB)");
+        } else {
+            println!(
+                "    Batch size   : {:>7} rows",
+                format_number(tuning.batch_size)
+            );
+        }
+        if tuning.throttle_ms > 0 {
+            println!(
+                "    Throttle     : {} ms between batches",
+                tuning.throttle_ms
+            );
+        }
+    }
+
+    /// Print where the run writes and in which format.
+    fn print_output(&self) {
+        let dest = &self.resolved_plan.destination;
+        let dest_label = dest.destination_type.label();
+        let dest_location = dest
+            .path
+            .as_deref()
+            .or(dest.bucket.as_deref())
+            .unwrap_or("(default)");
+        println!("  Output   : {} → {}", dest_label, dest_location);
+
+        let fmt = self.resolved_plan.format.label();
+        let comp = self.resolved_plan.compression.label();
+        if let Some(level) = self.resolved_plan.compression_level {
+            println!("  Format   : {} + {} (level {})", fmt, comp, level);
+        } else {
+            println!("  Format   : {} + {}", fmt, comp);
+        }
+        if let (crate::config::FormatType::Parquet, Some(pc)) =
+            (self.resolved_plan.format, &self.resolved_plan.parquet)
+        {
+            let strategy = pc.row_group_strategy.unwrap_or_default();
+            match strategy {
+                crate::config::RowGroupStrategy::FixedRows => {
+                    if let Some(rows) = pc.row_group_rows {
+                        println!("  Row group: fixed {} rows", format_number(rows));
+                    }
+                }
+                crate::config::RowGroupStrategy::Auto
+                | crate::config::RowGroupStrategy::FixedMemory => {
+                    let target_mb = pc
+                        .target_row_group_mb
+                        .unwrap_or(crate::config::ParquetConfig::DEFAULT_TARGET_ROW_GROUP_MB);
+                    println!(
+                        "  Row group: {:?} (target {} MB{})",
+                        strategy,
+                        target_mb,
+                        pc.max_row_group_mb
+                            .map(|m| format!(", max {} MB", m))
+                            .unwrap_or_default(),
+                    );
+                }
+            }
+        }
     }
 
     /// Pretty-print a human-readable plan summary to stdout.
@@ -326,103 +426,9 @@ impl PlanArtifact {
             }
         }
 
-        if let Some(ref p) = self.prioritization {
-            println!(
-                "  Priority   : score {} — {:?} (wave {})",
-                p.export_recommendation.priority_score,
-                p.export_recommendation.priority_class,
-                p.export_recommendation.recommended_wave
-            );
-            if p.export_recommendation.isolate_on_source {
-                println!("  Isolate    : yes (shared source advisory)");
-            }
-            if !p.export_recommendation.reasons.is_empty() {
-                println!("  Prioritize :");
-                for r in &p.export_recommendation.reasons {
-                    println!("    • [{}] {}", r.kind.as_str(), r.message);
-                }
-            }
-            if let Some(ref c) = p.campaign {
-                if c.source_group_warnings.is_empty() {
-                    println!(
-                        "  Campaign   : {} export(s) ordered by advisory score",
-                        c.ordered_exports.len()
-                    );
-                } else {
-                    println!("  Campaign   :");
-                    for w in &c.source_group_warnings {
-                        println!("    • {}", w);
-                    }
-                }
-            }
-        }
-
-        let res = self.resolved_plan.tuning.resource_summary();
-        println!("  Resources:");
-        if let Some(mem_mb) = res.batch_size_memory_mb {
-            println!("    Batch size   : adaptive (target {} MB/batch)", mem_mb);
-        } else {
-            println!(
-                "    Batch size   : {:>7} rows",
-                format_number(res.batch_size)
-            );
-        }
-        println!(
-            "    Batch memory : ~{:.0} MB (narrow) – ~{:.0} MB (wide)",
-            res.batch_narrow_mb, res.batch_wide_mb
-        );
-        if res.throttle_ms > 0 {
-            println!("    Throttle     : {} ms between batches", res.throttle_ms);
-        }
-        if res.wide_table_risk {
-            println!(
-                "    ⚠ Wide tables may use up to {:.0} MB/batch — consider batch_size_memory_mb or a lower batch_size",
-                res.batch_wide_mb
-            );
-        }
-
-        let dest = &self.resolved_plan.destination;
-        let dest_label = dest.destination_type.label();
-        let dest_location = dest
-            .path
-            .as_deref()
-            .or(dest.bucket.as_deref())
-            .unwrap_or("(default)");
-        println!("  Output   : {} → {}", dest_label, dest_location);
-
-        let fmt = self.resolved_plan.format.label();
-        let comp = self.resolved_plan.compression.label();
-        if let Some(level) = self.resolved_plan.compression_level {
-            println!("  Format   : {} + {} (level {})", fmt, comp, level);
-        } else {
-            println!("  Format   : {} + {}", fmt, comp);
-        }
-        if let (crate::config::FormatType::Parquet, Some(pc)) =
-            (self.resolved_plan.format, &self.resolved_plan.parquet)
-        {
-            let strategy = pc.row_group_strategy.unwrap_or_default();
-            #[expect(clippy::wildcard_enum_match_arm)]
-            match strategy {
-                crate::config::RowGroupStrategy::FixedRows => {
-                    if let Some(rows) = pc.row_group_rows {
-                        println!("  Row group: fixed {} rows", format_number(rows));
-                    }
-                }
-                _ => {
-                    let target_mb = pc
-                        .target_row_group_mb
-                        .unwrap_or(crate::config::ParquetConfig::DEFAULT_TARGET_ROW_GROUP_MB);
-                    println!(
-                        "  Row group: {:?} (target {} MB{})",
-                        strategy,
-                        target_mb,
-                        pc.max_row_group_mb
-                            .map(|m| format!(", max {} MB", m))
-                            .unwrap_or_default(),
-                    );
-                }
-            }
-        }
+        self.print_priority();
+        self.print_resources();
+        self.print_output();
         println!();
     }
 }
@@ -493,8 +499,7 @@ fn format_number(n: usize) -> String {
         if i > 0 && (bytes.len() - i).is_multiple_of(3) {
             out.push(',');
         }
-        #[expect(clippy::as_conversions)]
-        out.push(b as char);
+        out.push(char::from(b));
     }
     out
 }
@@ -508,8 +513,7 @@ fn format_rows(n: i64) -> String {
         if i > 0 && (bytes.len() - i).is_multiple_of(3) {
             out.push(',');
         }
-        #[expect(clippy::as_conversions)]
-        out.push(b as char);
+        out.push(char::from(b));
     }
     out
 }
@@ -629,6 +633,19 @@ mod tests {
                 strategy_rationale: String::new(),
             },
         )
+    }
+
+    #[test]
+    fn a_plan_is_one_row_of_the_table() {
+        let mut plan = minimal_artifact();
+        plan.export_name = "orders_archive".into();
+        plan.strategy = "chunked".into();
+        plan.computed.row_estimate = Some(1500);
+        let row = plan.summary_line(8, Some(3));
+        let cells: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(cells[..4], ["3", "—", "orders_…", "chunked"], "{row}");
+        assert!(row.contains(&format!("~{}", format_rows(1500))), "{row}");
+        assert!(row.contains(&plan.diagnostics.verdict), "{row}");
     }
 
     #[test]
@@ -813,6 +830,7 @@ mod tests {
     #[test]
     fn format_rows_basic() {
         assert_eq!(artifact::format_rows(1000), "1,000");
+        assert_eq!(artifact::format_number(1_234_567), "1,234,567");
         assert_eq!(artifact::format_rows(1_000_000), "1,000,000");
         assert_eq!(artifact::format_rows(42), "42");
     }

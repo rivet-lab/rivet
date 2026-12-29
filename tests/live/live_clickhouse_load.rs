@@ -3895,6 +3895,44 @@ fn entries(doc: &serde_json::Value) -> Vec<(String, String, Option<String>, i64)
         .collect()
 }
 
+/// A load whose scratch table is another export's table is refused before any write, and that table keeps its rows. Fix cell of #1847.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_load_keeps_another_exports_table_named_like_its_scratch_table() {
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
+    ensure_gcs_bucket(BUCKET);
+    let (one, _t1, _c1) = pg_batch_seeded("rivet_ch_swap", 5);
+    let two = format!("{one}__rivet_swap");
+    let _t2 = pg_table_on(POSTGRES_URL, &two, "id BIGINT PRIMARY KEY, v BIGINT");
+    SqlEngine::Pg.insert_rows(&two, "id, v", 1..=3, |i| format!("({i}, {i})"));
+    let db = Db::new("rivet_chtest");
+    let rig = batch_into_clickhouse(
+        Rig::pg_batch(&one)
+            .mode("full")
+            .also_batch_export(&two, &two, "full"),
+        &db,
+    );
+    rig.run_ok();
+    let password = [(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())];
+    let theirs = batch_into_clickhouse(Rig::pg_batch(&two).mode("full"), &db);
+    theirs.run_ok();
+    let loaded = theirs.load_args_env(&[], &password);
+    let said = String::from_utf8_lossy(&loaded.stderr);
+    assert!(loaded.status.success(), "{said}");
+    let first = rig.export_name().to_string();
+    let out = rig.load_args_env(&["--export", &first], &password);
+    let kept = ch(&format!(
+        "SELECT count() FROM system.tables WHERE database = '{}' AND name = '{two}' FORMAT TSV",
+        db.0
+    ));
+    assert_eq!(kept, "1", "the other export's table is there");
+    assert_eq!(
+        ch(&format!("SELECT count() FROM {}.{two} FORMAT TSV", db.0)),
+        "3"
+    );
+    assert_refused(&out, Refused::by_code("RIVET_LOAD_TARGET_COLLISION", 1));
+}
+
 /// `--export`, `--table`, `--json` and `--summary-output` of `rivet load` and `rivet compact`: each
 /// table's entry names what the warehouse holds after it, read back over ClickHouse's own HTTP client;
 /// a failed table carries the error object whose exit code is the process's; a name the config does
@@ -4531,7 +4569,7 @@ fn a_mongo_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source() {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_basic");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     for i in 1..=4 {
         m.upsert_set("t", i, "v", &format!("seed{i}"));
     }
@@ -4566,7 +4604,7 @@ fn a_mongo_transaction_cut_mid_tie_loads_in_source_order() {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_tie");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     m.upsert_set("t", 1, "v", "seed");
     let db = Db::new("rivet_chtest");
     let rig = mongo_cdc_into_clickhouse(&mdb, &db).cdc("rollover: 2");
@@ -4608,7 +4646,7 @@ fn a_mongo_run_killed_mid_tie_resumes_in_source_order() {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_kill");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     m.upsert_set("t", 1, "v", "seed");
     let db = Db::new("rivet_chtest");
     let rig = mongo_cdc_into_clickhouse(&mdb, &db).cdc("rollover: 2");
@@ -4648,7 +4686,7 @@ fn a_mongo_run_killed_before_its_checkpoint_replays_the_same_tie_in_source_order
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_replay");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     m.upsert_set("t", 1, "v", "seed");
     let db = Db::new("rivet_chtest");
     let rig = mongo_cdc_into_clickhouse(&mdb, &db).cdc("rollover: 2");
@@ -4687,7 +4725,7 @@ fn a_mongo_update_looked_up_after_a_delete_loads_as_deleted() {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_lookup");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     m.upsert_set("t", 1, "v", "seed");
     m.upsert_set("t", 2, "v", "seed");
     m.upsert_set("t", 3, "v", "seed");
@@ -4715,8 +4753,8 @@ fn a_mongo_transaction_across_collections_loads_the_captured_one_in_source_order
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_multi");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
-    m.drop_collection("u");
+    m.create_empty_collection("t");
+    m.create_empty_collection("u");
     m.upsert_set("t", 1, "v", "seed");
     let db = Db::new("rivet_chtest");
     let rig = mongo_cdc_into_clickhouse(&mdb, &db).cdc("rollover: 2");
@@ -4763,7 +4801,7 @@ fn a_mongo_checkpoint_from_before_the_ordinal_is_adopted_and_loads_in_source_ord
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_old");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     m.upsert_set("t", 1, "v", "seed");
     let db = Db::new("rivet_chtest");
     let rig = mongo_cdc_into_clickhouse(&mdb, &db).cdc("initial: snapshot");
@@ -4795,7 +4833,7 @@ fn a_mongo_stream_staged_by_an_older_rivet_is_refused_before_any_write_and_the_r
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_legacy");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     for id in 1..=3 {
         m.upsert_set("t", id, "v", &format!("seed{id}"));
     }
@@ -4863,7 +4901,7 @@ fn a_mongo_re_snapshot_over_a_log_holding_the_stream_is_refused_until_truncated(
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_resnap");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     for i in 1..=3 {
         m.upsert_set("t", i, "v", "seed");
     }
@@ -4936,7 +4974,7 @@ pub(crate) fn printed_truncate(out: &std::process::Output) -> String {
 
 /// A key deleted while the log was lost: the re-baseline is refused over the old log, and after the printed TRUNCATE the view is the source.
 fn a_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate(
-    src: RebaselineSource,
+    src: RebaselineSource<'_>,
     prefix: &str,
 ) {
     let view = &src.view;
@@ -5520,7 +5558,7 @@ fn a_load_over_https_trusts_a_private_ca_only_through_ca_file() {
 }
 
 const OID_HEX: &str = "65a1b2c3d4e5f60718293a4b";
-const MIXED_IDS: Refused = Refused::by_code("RIVET_SOURCE_ID_TYPES_MIXED", 5);
+const MIXED_IDS: Refused<'_> = Refused::by_code("RIVET_SOURCE_ID_TYPES_MIXED", 5);
 
 /// The `v` of every live document in the ClickHouse view of `t`, sorted.
 fn clickhouse_live_values(db: &Db) -> Vec<String> {
@@ -5577,7 +5615,7 @@ fn mixed_id_snapshot_is_refused_before_any_write(pk_clause: &str) {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_idtype");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     m.insert_many(
         "t",
         vec![
@@ -5600,6 +5638,57 @@ fn mixed_id_snapshot_is_refused_before_any_write(pk_clause: &str) {
     assert_eq!(clickhouse_rows_held(&db), "0", "nothing reached the view");
 }
 
+/// A keyed stream over a collection of two `_id` types is refused, also from a fresh checkpoint; `mode: full` delivers it, and with one type and a fresh snapshot the view serves the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_of_two_id_types_is_refused_and_walked_out() {
+    use mongodb::bson::Bson;
+    require_mongo_cdc_into_clickhouse();
+    for full in [false, true] {
+        let mdb = unique_name("chmcdc_idwalk");
+        let m = MongoTest::connect(mongo_rs_port(), &mdb);
+        m.drop_collection("t");
+        m.append_one("t", 1i32, "int-1");
+        m.append_one("t", 2i32, "int-2");
+        m.append_one("t", "1", "str-1");
+        let db = Db::new("rivet_chtest");
+        let mut rig =
+            mongo_cdc_into_clickhouse_keyed(&mdb, &db, PK_DEFAULT).cdc("initial: snapshot");
+        rig.refuses_twice_and_walks_out(
+            &["run"],
+            &[],
+            MIXED_IDS,
+            vec![
+                Remedy::wrong("deletes the checkpoint alone", Then::Refuses(MIXED_IDS), |r| {
+                    let _ = std::fs::remove_file(r.checkpoint());
+                }),
+                Remedy::new(
+                    match full {
+                        true => "Load the collection with `mode: full`",
+                        false => "make its `_id` values one BSON type, drop the change-log table, delete the CDC checkpoint and re-run for a fresh snapshot",
+                    },
+                    Then::DeliversTheSource,
+                    |r| {
+                        assert_eq!(clickhouse_rows_held(&db), "0", "nothing reached the view");
+                        if full {
+                            return r.rebuilt(Rig::into_full_batch);
+                        }
+                        m.delete_bson_id("t", Bson::String("1".to_string()));
+                        m.append_one("t", 3i32, "str-1");
+                        clickhouse_drop(&format!("{}.t__changes", db.0));
+                        let _ = std::fs::remove_file(r.checkpoint());
+                    },
+                )
+                .in_place(),
+            ],
+        );
+        if !full {
+            load(&rig);
+            assert_eq!(clickhouse_live_values(&db), m.string_values("t", "v"));
+        }
+    }
+}
+
 /// A keyed stream refuses the event that would add a second `_id` type, keeps what it delivered before, and refuses again on the next run.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -5620,7 +5709,7 @@ fn mixed_id_stream_refuses_a_second_type(pk_clause: &str) {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_idstream");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     m.insert_many(
         "t",
         (1..=3i32)
@@ -5633,7 +5722,7 @@ fn mixed_id_stream_refuses_a_second_type(pk_clause: &str) {
     load(&rig);
     assert_eq!(clickhouse_live_values(&db), m.string_values("t", "v"));
 
-    m.insert_many("t", vec![doc! { "_id": "9", "v": "str-9" }]);
+    m.append_one("t", "9", "str-9");
     m.delete_bson_id("t", Bson::String("9".to_string()));
     assert_refused(&rig.run(), MIXED_IDS);
     assert_refused(&rig.run(), MIXED_IDS);
@@ -5657,23 +5746,22 @@ fn a_default_pk_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resum
 
 /// The body of the cell above for a `load:` block spelling its `pk` as `pk_clause`.
 fn mixed_id_checkpoint_records_types(pk_clause: &str) {
-    use mongodb::bson::doc;
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_idckpt");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
-    m.insert_many("t", vec![doc! { "_id": 1i32, "v": "int-1" }]);
+    m.create_empty_collection("t");
+    m.append_one("t", 1i32, "int-1");
     let db = Db::new("rivet_chtest");
     let rig = mongo_cdc_into_clickhouse_keyed(&mdb, &db, pk_clause).cdc("initial: snapshot");
     rig.run_ok();
-    m.insert_many("t", vec![doc! { "_id": 2i32, "v": "int-2" }]);
+    m.append_one("t", 2i32, "int-2");
     rig.run_ok();
     edit_checkpoint(&rig, |v| {
         assert_eq!(v["idt"], serde_json::json!({ "t": [0] }), "{v}");
         v.as_object_mut().expect("object").remove("idt");
     });
 
-    m.insert_many("t", vec![doc! { "_id": 3i32, "v": "int-3" }]);
+    m.append_one("t", 3i32, "int-3");
     rig.run_ok();
     load(&rig);
     assert_eq!(clickhouse_live_values(&db), m.string_values("t", "v"));
@@ -5696,7 +5784,7 @@ fn a_uniform_objectid_mongo_cdc_export_delivers_what_it_delivered_before() {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_idoid");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     let id = |h: &str| ObjectId::parse_str(h).expect("object id");
     m.insert_many(
         "t",
@@ -5736,7 +5824,7 @@ fn an_unkeyed_mongo_cdc_export_of_mixed_id_types_still_runs_with_a_warning() {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_idunkeyed");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.drop_collection("t");
+    m.create_empty_collection("t");
     m.insert_many(
         "t",
         vec![
@@ -6133,8 +6221,7 @@ fn an_oracle_stream_row_loads_as_the_snapshot_row_does() {
 }
 
 /// The scaffold `yaml` with its GCS destinations served by the stand's fake-gcs.
-#[cfg(feature = "oracle")]
-fn on_fake_gcs(yaml: &str) -> String {
+pub(crate) fn on_fake_gcs(yaml: &str) -> String {
     yaml.lines()
         .flat_map(|l| {
             let indent = &l[..l.len() - l.trim_start().len()];

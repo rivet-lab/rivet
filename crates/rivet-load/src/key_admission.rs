@@ -4,7 +4,6 @@ use crate::error::Result;
 use crate::load_settings::LoadMode;
 use crate::source::key_landing::KeyLanding;
 use crate::type_report::TypeReportRow;
-use crate::types::TypeMapping;
 
 /// One column's landing with the source type it came from.
 #[derive(Debug, Clone)]
@@ -25,25 +24,13 @@ pub(crate) fn landings(rows: &[TypeReportRow]) -> Vec<ColumnLanding> {
         .collect()
 }
 
-/// The landing of every mapping, `finer` naming the columns the source declares finer than a microsecond.
-pub fn landings_of_mappings(mappings: &[TypeMapping], finer: &[String]) -> Vec<ColumnLanding> {
-    mappings
-        .iter()
-        .map(|m| ColumnLanding {
-            column: m.column_name.clone(),
-            source_type: m.source_native_type.clone(),
-            landing: KeyLanding::of(m, finer.contains(&m.column_name)),
-        })
-        .collect()
-}
-
 /// Whether a load in `mode` keys its current-state view by the export's pk, so the pk's landing is admitted.
-pub fn admits_keys(mode: LoadMode) -> bool {
+fn admits_keys(mode: LoadMode) -> bool {
     matches!(mode, LoadMode::Incremental | LoadMode::Cdc)
 }
 
 /// Refuses a keyed load whose order column lands as text, or whose pk column lands finer-collapsed.
-pub fn admit_load_keys(
+pub(crate) fn admit_load_keys(
     export: &str,
     mode: LoadMode,
     cursor: Option<&str>,
@@ -103,7 +90,7 @@ pub fn admit_load_keys(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{RivetType, SourceColumn, TextForm, TimeUnit, TypeFidelity};
+    use crate::types::{RivetType, SourceColumn, TextForm, TimeUnit, TypeFidelity, TypeMapping};
 
     fn mapping(native: &str, rivet: RivetType) -> TypeMapping {
         TypeMapping::from_source(&SourceColumn::simple("K", native, false), rivet)
@@ -355,21 +342,5 @@ mod tests {
             crate::error::code_of(&refused).map(|c| c.id),
             Some(crate::error::codes::LOAD_KEY_COLUMN_LANDS_INEXACT.id)
         );
-    }
-    /// Every mapping gets one landing, named by its column and source type, finer only where the source says so.
-    #[test]
-    fn a_mapping_lands_by_its_column_and_the_finer_names_the_source_gave() {
-        let text = mapping("number", RivetType::String);
-        let ts = mapping("datetime2", micros());
-        let all = landings_of_mappings(&[text, ts], &["K".to_string()]);
-        assert_eq!(all.len(), 2);
-        assert_eq!(
-            (all[0].column.as_str(), all[0].source_type.as_str()),
-            ("K", "number")
-        );
-        assert_eq!(all[0].landing, KeyLanding::NumberAsText);
-        assert_eq!(all[1].landing, KeyLanding::FinerThanMicrosecond);
-        let none = landings_of_mappings(&[mapping("datetime2", micros())], &[]);
-        assert_eq!(none[0].landing, KeyLanding::Exact);
     }
 }

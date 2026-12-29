@@ -335,7 +335,7 @@ impl Debris {
                     Err(e) => left.push((key.as_str(), e)),
                 }
             }
-            if let Err(e) = state.forget_parts(run_id, &removed) {
+            if let Err(e) = state.parts().forget_parts(run_id, &removed) {
                 log::warn!(
                     "export '{}': forgetting the removed parts of dead run {run_id}: {e:#}",
                     plan.export_name
@@ -385,9 +385,9 @@ const KEEP_A_DEAD_RUNS_PARTS: [&str; 2] = [
 /// The runs of the plan's export that died and whose parts no run has looked for since: those still recorded as running, and those a run that keeps parts or an operator closed.
 fn dead_runs(state: &StateStore, plan: &ResolvedRunPlan) -> Result<Vec<RecordedRun>> {
     let source = plan.source.state_key();
-    let mut dead = state.dead_runs(&plan.export_name, &source)?;
+    let mut dead = state.runs().dead_runs(&plan.export_name, &source)?;
     if !seeded!("dead-run-closed-by-another-forgotten", true, false) {
-        dead.extend(state.dead_runs_nobody_cleaned_after(
+        dead.extend(state.runs().dead_runs_nobody_cleaned_after(
             RunScope::new(&plan.export_name, &source),
             &crate::manifest::destination_uri_for_manifest(&plan.destination),
             &KEEP_A_DEAD_RUNS_PARTS,
@@ -547,6 +547,7 @@ mod tests {
 
     fn begin(state: &StateStore, plan: &ResolvedRunPlan, run_id: &str) {
         state
+            .runs()
             .begin_run_under_lease(
                 run_id,
                 &plan.export_name,
@@ -559,6 +560,7 @@ mod tests {
 
     fn dead_run(state: &StateStore, plan: &ResolvedRunPlan, run_id: &str) {
         state
+            .runs()
             .begin_run(
                 run_id,
                 &plan.export_name,
@@ -567,16 +569,18 @@ mod tests {
             )
             .unwrap();
         state
+            .runs()
             .record_run_source(run_id, &plan.source.state_key())
             .unwrap();
     }
 
     fn start(state: &StateStore, plan: &ResolvedRunPlan, run_id: &str) -> Result<()> {
-        job::begin_batch_run(state, plan, "orders", run_id, None).map(|_| ())
+        job::ledger::begin_batch_run(state, plan, "orders", run_id, None)
     }
 
     fn dead_ids(state: &StateStore, plan: &ResolvedRunPlan) -> Vec<String> {
         state
+            .runs()
             .dead_runs(&plan.export_name, &plan.source.state_key())
             .unwrap()
             .into_iter()
@@ -625,6 +629,7 @@ mod tests {
         let finished = "orders_20250101T000000.123_4242";
         begin(&state, &plan, finished);
         state
+            .runs()
             .finish_run(finished, "success", "2026-01-01T00:00:01Z")
             .unwrap();
         begin(&state, &plan, dead);
@@ -653,7 +658,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let plan = plan_into(dir.path());
         let (state, older, older_part) = dead_run_with_a_part(dir.path(), &plan);
-        state.forget_lease_stop_mark(&older).unwrap();
+        state.runs().forget_lease_stop_mark(&older).unwrap();
         let current = "orders_20260101T000001.123_4343";
         dead_run(&state, &plan, current);
         let current_part = part_of(current, &plan, "1a2b3c4d5e6f7a8b");
@@ -798,6 +803,7 @@ mod tests {
     fn whole_run(state: &StateStore, plan: &ResolvedRunPlan, run_id: &str, status: &str) {
         start(state, plan, run_id).unwrap();
         state
+            .metrics()
             .project_running_aggregate(
                 run_id,
                 &plan.export_name,
@@ -806,6 +812,7 @@ mod tests {
             )
             .unwrap();
         state
+            .runs()
             .finish_run(run_id, status, "2026-01-01T00:00:01Z")
             .unwrap();
     }
@@ -841,7 +848,7 @@ mod tests {
         let plan = plan_into(dir.path());
         let state = StateStore::open_in_memory().unwrap();
         start(&state, &plan, "orders_dead").unwrap();
-        state.finish_run_checked("orders_dead", "t").unwrap();
+        state.runs().finish_run_checked("orders_dead", "t").unwrap();
         let ids = |state: &StateStore| -> Vec<String> {
             let runs = dead_runs(state, &plan).unwrap();
             runs.into_iter().map(|r| r.run_id).collect()
@@ -899,6 +906,7 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         let dead = "orders_20260101T000000.123_4242";
         state
+            .runs()
             .begin_run_under_lease(
                 dead,
                 &plan.export_name,
@@ -948,6 +956,7 @@ mod tests {
         assert_eq!(dead_ids(&state, &plan), vec![dead.to_string()]);
         assert_eq!(
             state
+                .runs()
                 .newest_running_run(&plan.export_name, &plan.source.state_key())
                 .unwrap()
                 .as_deref(),
@@ -1054,6 +1063,7 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         let legacy = "orders_20260101T000000.123_4242";
         state
+            .runs()
             .begin_run(
                 legacy,
                 &plan.export_name,
@@ -1061,7 +1071,7 @@ mod tests {
                 "2026-01-01T00:00:00Z",
             )
             .unwrap();
-        state.forget_lease_stop_mark(legacy).unwrap();
+        state.runs().forget_lease_stop_mark(legacy).unwrap();
         let part = part_of(legacy, &plan, "1a2b3c4d5e6f7a8b");
         std::fs::write(dir.path().join(&part), b"x").unwrap();
 

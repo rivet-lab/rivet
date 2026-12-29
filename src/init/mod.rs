@@ -3,9 +3,12 @@ mod candidates;
 /// Offline strategy-decision replay harness — test-only (no runtime caller).
 #[cfg(test)]
 mod catalog_replay;
+mod partition;
 mod yaml_scaffold;
 
 use crate::config::capability::EngineCapabilities as _;
+use crate::config::load::{Granularity, LoadTargetKind};
+use crate::scalar::{to_f64, to_i64};
 pub(crate) use artifact::{
     ChunkCandidate, CursorCandidate, CursorCandidateReason, DiscoveryArtifact, TableDiscovery,
 };
@@ -31,8 +34,8 @@ pub(crate) trait TableStrategy {
     /// [`chosen_cursor_column`] RESTRICTED to a timestamp column.
     fn chosen_time_column(&self) -> Option<String>;
 
-    /// Best candidate for the warehouse PARTITION column.
-    fn best_partition_column(&self) -> Option<&str>;
+    /// Best candidate for the warehouse PARTITION column among those `admits` takes.
+    fn best_partition_column(&self, admits: &dyn Fn(&ColumnInfo) -> bool) -> Option<&ColumnInfo>;
 
     /// The cursor column named by the first rule that finds one: updated_at, created_at, any timestamp.
     fn best_cursor_column(&self) -> Option<&str>;
@@ -99,17 +102,18 @@ impl TableStrategy for TableInfo {
             .map(|c| c.column)
     }
 
-    fn best_partition_column(&self) -> Option<&str> {
+    fn best_partition_column(&self, admits: &dyn Fn(&ColumnInfo) -> bool) -> Option<&ColumnInfo> {
         let ts: Vec<&ColumnInfo> = self
             .columns
             .iter()
             .filter(|c| is_timestamp_type(&c.data_type) && !is_tombstone_stamp(&c.name))
+            .filter(|c| admits(c))
             .collect();
         ts.iter()
             .find(|c| is_creation_stamp(&c.name))
             .or_else(|| ts.iter().find(|c| !is_mutation_stamp(&c.name)))
             .or_else(|| ts.first())
-            .map(|c| c.name.as_str())
+            .copied()
     }
 
     fn best_cursor_column(&self) -> Option<&str> {
@@ -267,9 +271,8 @@ fn threshold_phrase(rows: i64) -> &'static str {
 
 /// Render a row estimate as a short human-readable string for inline YAML comments (`"1.0M"`, `"10K"`, `"950"`).
 fn fmt_row_estimate(rows: i64) -> String {
-    #[expect(clippy::as_conversions)]
     if rows >= 1_000_000 {
-        format!("{:.1}M", rows as f64 / 1_000_000.0)
+        format!("{:.1}M", to_f64(rows) / 1_000_000.0)
     } else if rows >= 1_000 {
         format!("{}K", rows / 1_000)
     } else {
@@ -421,26 +424,34 @@ pub(crate) struct InitSnowflakeTarget {
 
 impl InitYamlDestination {
     /// The partition granularity init guesses for the named warehouse and its reason; `None` without one.
-    pub(crate) fn partition_guess(&self) -> Option<(&'static str, &'static str)> {
-        if self.clickhouse_url.is_some() {
-            Some((
-                "month",
+    pub(crate) fn partition_guess(&self) -> Option<partition::PartitionGuess> {
+        let (target, granularity, why) = if self.clickhouse_url.is_some() {
+            (
+                LoadTargetKind::Clickhouse,
+                Granularity::Month,
                 "ClickHouse advises month or coarser; one INSERT block may touch at most 100 partitions",
-            ))
+            )
         } else if self.snowflake.is_some() {
-            Some((
-                "day",
+            (
+                LoadTargetKind::Snowflake,
+                Granularity::Day,
                 "Snowflake has no partitions: this is a leading DATE_TRUNC clustering key, which \
                  turns on billed Automatic Clustering; drop it to cluster by the key alone",
-            ))
+            )
         } else if self.bigquery_project.is_some() {
-            Some((
-                "day",
+            (
+                LoadTargetKind::Bigquery,
+                Granularity::Day,
                 "day holds ~4,000 partitions (11 years); use month for a longer history",
-            ))
+            )
         } else {
-            None
-        }
+            return None;
+        };
+        Some(partition::PartitionGuess {
+            target,
+            granularity,
+            why,
+        })
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
@@ -475,18 +486,25 @@ pub(crate) enum SourceProvenance {
     File(String),
 }
 
+/// The part of the source a scaffold covers: one table, or the tables of a schema a filter keeps.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InitScope<'a> {
+    pub table: Option<&'a str>,
+    pub schema: Option<&'a str>,
+    pub filter: &'a TableFilter,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn init(
     source_url: &str,
     provenance: &SourceProvenance,
-    table: Option<&str>,
-    schema: Option<&str>,
+    scope: InitScope<'_>,
     output: Option<&str>,
     format: InitFormat,
     yaml_destination: InitYamlDestination,
-    filter: &TableFilter,
     mode_override: Option<&str>,
     tls: Option<&crate::config::TlsConfig>,
+    partitions: partition::Partitions,
 ) -> Result<()> {
     yaml_destination.validate()?;
     let engine = crate::config::SourceType::from_url_scheme(source_url);
@@ -496,7 +514,7 @@ pub(crate) fn init(
         yaml_destination.cdc_name_stem = seeded!(
             "init-cdc-stream-names-shared",
             output.and(None),
-            output.and_then(yaml_scaffold::output_stem)
+            output.and_then(yaml_scaffold::cdc_names::output_stem)
         );
     }
     let (scaffold, snapshots) = match format {
@@ -505,11 +523,10 @@ pub(crate) fn init(
             tls,
             source_url,
             provenance,
-            table,
-            schema,
+            scope,
             &yaml_destination,
-            filter,
             mode_override,
+            partitions,
         )?,
         InitFormat::DiscoveryJson => {
             if yaml_destination != InitYamlDestination::default() {
@@ -524,7 +541,7 @@ pub(crate) fn init(
             }
             (
                 yaml_scaffold::Scaffold {
-                    text: init_discovery_json(engine, tls, source_url, table, schema, filter)?,
+                    text: init_discovery_json(engine, tls, source_url, scope)?,
                     decisions: Default::default(),
                 },
                 Vec::new(),
@@ -539,7 +556,7 @@ pub(crate) fn init(
     if matches!(format, InitFormat::Yaml) {
         refuse_nothing_exportable(&decisions, snapshots.len())?;
     }
-    if let Some(notice) = cursor_notice(&decisions, mode_override, table.is_none()) {
+    if let Some(notice) = cursor_notice(&decisions, mode_override, scope.table.is_none()) {
         eprintln!("{notice}");
     }
     let runnable = decisions.needs_cursor.is_empty();
@@ -584,7 +601,10 @@ pub(crate) fn init(
 }
 
 /// Refuse a scaffold that left out every table it found, naming each table with its reason.
-fn refuse_nothing_exportable(d: &yaml_scaffold::ScaffoldDecisions, tables: usize) -> Result<()> {
+fn refuse_nothing_exportable(
+    d: &yaml_scaffold::decisions::ScaffoldDecisions,
+    tables: usize,
+) -> Result<()> {
     if tables == 0 || d.skipped.len() < tables {
         return Ok(());
     }
@@ -598,7 +618,7 @@ fn refuse_nothing_exportable(d: &yaml_scaffold::ScaffoldDecisions, tables: usize
 }
 
 /// The next-steps line for a scaffold that left its `load:` block out because the loader refuses it.
-fn no_load_note(d: &yaml_scaffold::ScaffoldDecisions) -> &'static str {
+fn no_load_note(d: &yaml_scaffold::decisions::ScaffoldDecisions) -> &'static str {
     if d.load_refused {
         "\nNo `load:` block: `rivet load` cannot take this source's CDC stream yet (the reason \
          is in the file). `rivet run` writes its Parquet; load those parts with your own tooling.\n"
@@ -612,9 +632,9 @@ fn next_steps_block(
     path: &str,
     provenance: &SourceProvenance,
     mode: Option<&str>,
-    d: &yaml_scaffold::ScaffoldDecisions,
+    d: &yaml_scaffold::decisions::ScaffoldDecisions,
 ) -> String {
-    let yaml_scaffold::ScaffoldDecisions {
+    let yaml_scaffold::decisions::ScaffoldDecisions {
         has_baseline,
         has_load,
         compacts: has_compact,
@@ -859,12 +879,17 @@ fn init_yaml(
     tls: Option<&crate::config::TlsConfig>,
     source_url: &str,
     provenance: &SourceProvenance,
-    table: Option<&str>,
-    schema: Option<&str>,
+    scope: InitScope<'_>,
     dest: &InitYamlDestination,
-    filter: &TableFilter,
     mode_override: Option<&str>,
+    partitions: partition::Partitions,
 ) -> Result<(yaml_scaffold::Scaffold, Vec<crate::state::StrategySnapshot>)> {
+    let InitScope {
+        table,
+        schema,
+        filter,
+    } = scope;
+    let guess = dest.partition_guess();
     if let Some(t) = table {
         let (st, mut info) = introspect_single_table(
             engine,
@@ -881,6 +906,9 @@ fn init_yaml(
             mode_override,
             |kind| crate::engines::connect(kind, source_url, tls, None),
         );
+        if let Some(guess) = guess {
+            guess.mark(std::slice::from_mut(&mut info), partitions);
+        }
         let snaps = vec![snapshot_of(&info, mode_override, st)];
         let scaffold =
             yaml_scaffold::scaffold_table(&info, st, provenance, dest, mode_override, tls)?;
@@ -901,6 +929,9 @@ fn init_yaml(
     read_source_keys(&mut infos, st, dest, mode_override, |kind| {
         crate::engines::connect(kind, source_url, tls, None)
     });
+    if let Some(guess) = guess {
+        guess.mark(&mut infos, partitions);
+    }
     let label = schema_scope_label(st, source_url, schema, infos.len())?;
     let scaffold =
         yaml_scaffold::scaffold_schema(&infos, st, provenance, &label, dest, mode_override, tls)?;
@@ -913,7 +944,7 @@ fn init_yaml(
 
 /// The stderr line naming every export init could not give a cursor, when there is one.
 fn cursor_notice(
-    d: &yaml_scaffold::ScaffoldDecisions,
+    d: &yaml_scaffold::decisions::ScaffoldDecisions,
     mode: Option<&str>,
     whole_schema: bool,
 ) -> Option<String> {
@@ -922,11 +953,11 @@ fn cursor_notice(
 }
 
 /// The stderr note for a scaffold that wrote the default `decimal(38,18)`, when it did.
-fn decimal_notice(d: &yaml_scaffold::ScaffoldDecisions) -> Option<String> {
+fn decimal_notice(d: &yaml_scaffold::decisions::ScaffoldDecisions) -> Option<String> {
     d.decimal_review.then(|| {
         format!(
             "rivet: note: YAML uses default decimal(38,18) for column(s) with NUMERIC without (p,s) in the DDL — search for `{}` under columns: and fix before production.",
-            yaml_scaffold::INIT_DECIMAL_REVIEW_MARKER
+            yaml_scaffold::decimals::INIT_DECIMAL_REVIEW_MARKER
         )
     })
 }
@@ -951,13 +982,13 @@ fn cursor_missing_message(names: &[String], mode: Option<&str>, whole_schema: bo
          the config will NOT load until you set one for each (search for `{}`){way_out}: {}",
         names.len(),
         mode.unwrap_or("this mode"),
-        yaml_scaffold::INIT_CURSOR_REVIEW_MARKER,
+        yaml_scaffold::export_block::INIT_CURSOR_REVIEW_MARKER,
         names.join(", "),
     )
 }
 
 /// One line per informational decision, naming every export it was made for.
-fn marked_exports_warning(d: &yaml_scaffold::ScaffoldDecisions) -> String {
+fn marked_exports_warning(d: &yaml_scaffold::decisions::ScaffoldDecisions) -> String {
     let mut out = String::new();
     if !d.skipped.is_empty() {
         out.push_str(&format!(
@@ -995,9 +1026,8 @@ fn snapshot_of(
     mode_override: Option<&str>,
     engine: crate::config::SourceType,
 ) -> crate::state::StrategySnapshot {
-    let keyset_form = yaml_scaffold::table_form_ok(info, engine);
-    let d = yaml_scaffold::decided_strategy(info, mode_override, keyset_form);
-    #[expect(clippy::as_conversions)]
+    let keyset_form = yaml_scaffold::recipe::table_form_ok(info, engine);
+    let d = yaml_scaffold::strategy::decided_strategy(info, mode_override, keyset_form);
     crate::state::StrategySnapshot {
         export_name: info.table.clone(),
         source_schema: (!info.schema.is_empty()).then(|| info.schema.clone()),
@@ -1020,7 +1050,7 @@ fn snapshot_of(
             .density
             .as_ref()
             .filter(|p| p.k > 0)
-            .map(|p| p.k as i64),
+            .map(|p| to_i64(p.k)),
         probe_w: info.density.as_ref().filter(|p| p.w > 0).map(|p| p.w),
     }
 }
@@ -1034,10 +1064,13 @@ fn init_discovery_json(
     engine: Option<crate::config::SourceType>,
     tls: Option<&crate::config::TlsConfig>,
     source_url: &str,
-    table: Option<&str>,
-    schema: Option<&str>,
-    filter: &TableFilter,
+    scope: InitScope<'_>,
 ) -> Result<String> {
+    let InitScope {
+        table,
+        schema,
+        filter,
+    } = scope;
     let (st, infos, scope) = if let Some(t) = table {
         let (st, info) = introspect_single_table(engine, tls, source_url, t, schema, false)?;
         let scope = (crate::engines::of(st).init().table_scope)(&info);
@@ -1161,7 +1194,7 @@ fn record_strategy_snapshots(config_path: &str, snapshots: &[crate::state::Strat
         }
     };
     for s in snapshots {
-        if let Err(e) = store.record_strategy_snapshot(s) {
+        if let Err(e) = store.chunk_runs().record_strategy_snapshot(s) {
             log::debug!(
                 "init: strategy snapshot for '{}' not written (informational): {e:#}",
                 s.export_name
@@ -1211,7 +1244,11 @@ fn record_primary_keys(
             .primary_key(crate::sql::TableName::written(&relation))
         {
             Ok(Some(pk)) => {
-                if let Err(e) = store.record_primary_key(&s.export_name, None, &source_key, &pk) {
+                if let Err(e) =
+                    store
+                        .load_specs()
+                        .record_primary_key(&s.export_name, None, &source_key, &pk)
+                {
                     log::debug!(
                         "init: primary key for '{}' not written: {e:#}",
                         s.export_name
@@ -1476,12 +1513,18 @@ mod tests {
     fn a_discovery_of_an_unreachable_source_is_an_error_not_an_empty_artifact() {
         let url = "postgresql://rivet:rivet@127.0.0.1:1/rivet";
         let engine = crate::config::SourceType::from_url_scheme(url);
-        let one = init_discovery_json(engine, None, url, Some("t"), None, &TableFilter::default());
+        let filter = TableFilter::default();
+        let scope = |table| InitScope {
+            table,
+            schema: None,
+            filter: &filter,
+        };
+        let one = init_discovery_json(engine, None, url, scope(Some("t")));
         assert!(one.is_err(), "{one:?}");
-        let all = init_discovery_json(engine, None, url, None, None, &TableFilter::default());
+        let all = init_discovery_json(engine, None, url, scope(None));
         assert!(all.is_err(), "{all:?}");
     }
-    use crate::init::yaml_scaffold::ScaffoldDecisions;
+    use crate::init::yaml_scaffold::decisions::ScaffoldDecisions;
 
     /// Recording primary keys must not re-load and re-VALIDATE the config.
     #[test]
@@ -2222,6 +2265,12 @@ mod tests {
         assert_eq!(info.best_cursor_column(), Some("updated_at"));
     }
 
+    /// The name of the column init partitions by when the warehouse takes every type.
+    fn partition_column(info: &TableInfo) -> Option<&str> {
+        info.best_partition_column(&|_| true)
+            .map(|c| c.name.as_str())
+    }
+
     /// The partition key is the date the rows are ABOUT, so it must skip EVERY mutation stamp, not just the two spelled `updated_at`/`modified_at`.
     #[test]
     fn partition_column_skips_a_mutation_stamp_spelled_otherwise() {
@@ -2232,7 +2281,7 @@ mod tests {
                 col("event_date", "date", false),
             ],
         );
-        assert_eq!(info.best_partition_column(), Some("event_date"));
+        assert_eq!(partition_column(&info), Some("event_date"));
     }
 
     /// SQL Server's house convention is PascalCase: `CreatedDate` / `ModifiedDate`.
@@ -2247,7 +2296,7 @@ mod tests {
             ],
         );
         assert_eq!(info.best_cursor_column(), Some("ModifiedDate"));
-        assert_eq!(info.best_partition_column(), Some("CreatedDate"));
+        assert_eq!(partition_column(&info), Some("CreatedDate"));
         assert!(
             crate::init::is_mutation_stamp("LAST_UPDATED")
                 && crate::init::is_creation_stamp("DateCreated")
@@ -2264,7 +2313,7 @@ mod tests {
                 col("created_at", "timestamp", false),
             ],
         );
-        assert_eq!(info.best_partition_column(), Some("created_at"));
+        assert_eq!(partition_column(&info), Some("created_at"));
     }
 
     #[test]
@@ -2428,7 +2477,7 @@ mod tests {
             ),
         ];
         for (label, info) in cases {
-            let d = yaml_scaffold::decided_strategy(&info, None, true);
+            let d = yaml_scaffold::strategy::decided_strategy(&info, None, true);
             let yaml = yaml_scaffold::generate_config(
                 &info,
                 "postgresql://localhost/db",
@@ -2488,7 +2537,7 @@ mod tests {
                 2_000_000,
                 vec![col("id", "bigint", true), col("name", "text", false)],
             );
-            if !yaml_scaffold::table_form_ok(&info, *kind) {
+            if !yaml_scaffold::recipe::table_form_ok(&info, *kind) {
                 info.table = info.table.to_uppercase();
                 info.columns
                     .iter_mut()
@@ -2716,12 +2765,30 @@ mod tests {
             scaffolded(&info, Some("chunked")).decisions.no_chunk_key,
             vec!["orders".to_string()]
         );
-        let d = yaml_scaffold::decided_strategy(&info, Some("chunked"), true);
+        let d = yaml_scaffold::strategy::decided_strategy(&info, Some("chunked"), true);
         assert_eq!(
             (d.mode.as_str(), d.kind),
             ("full", "full"),
             "snapshot agrees with the YAML"
         );
+    }
+
+    #[test]
+    fn a_snapshot_records_the_window_count_of_a_probe_only() {
+        use crate::source::init::density::{DensityProbe, EstimateMethod};
+        let recorded = |k| {
+            let mut info = make_table(100, vec![col("id", "bigint", true)]);
+            info.density = Some(DensityProbe {
+                rows: 100,
+                density: 1.0,
+                method: EstimateMethod::Probed,
+                catalog_rows: 100,
+                k,
+                w: 10,
+            });
+            snapshot_of(&info, None, crate::config::SourceType::Postgres).probe_k
+        };
+        assert_eq!((recorded(0), recorded(8)), (None, Some(8)));
     }
 
     #[test]
@@ -2764,13 +2831,13 @@ mod tests {
         let only_tombstone = make_table(100, vec![col("email", "text", false), deleted_at.clone()]);
         assert_eq!(only_tombstone.chosen_cursor_column(), None);
         assert_eq!(only_tombstone.best_cursor_column(), None);
-        assert_eq!(only_tombstone.best_partition_column(), None);
+        assert_eq!(partition_column(&only_tombstone), None);
         let with_created = make_table(100, vec![deleted_at, col("created_at", "timestamp", false)]);
         assert_eq!(
             with_created.chosen_cursor_column().as_deref(),
             Some("created_at")
         );
-        assert_eq!(with_created.best_partition_column(), Some("created_at"));
+        assert_eq!(partition_column(&with_created), Some("created_at"));
     }
 
     #[test]
@@ -3072,7 +3139,7 @@ mod tests {
     fn yaml_quoting_is_noop_for_safe_values() {
         for v in ["bucket-1", "my_table", "exports/orders/", "us-east-1"] {
             assert_eq!(
-                yaml_scaffold::yaml_quote_if_needed(v),
+                yaml_scaffold::yaml_text::yaml_quote_if_needed(v),
                 v,
                 "unexpected quoting for {v:?}"
             );
@@ -3081,30 +3148,51 @@ mod tests {
 
     #[test]
     fn yaml_quoting_handles_risky_values() {
-        assert_eq!(yaml_scaffold::yaml_quote_if_needed("true"), "\"true\"");
-        assert_eq!(yaml_scaffold::yaml_quote_if_needed("NO"), "\"NO\"");
-        assert_eq!(yaml_scaffold::yaml_quote_if_needed("null"), "\"null\"");
-        assert_eq!(yaml_scaffold::yaml_quote_if_needed("123"), "\"123\"");
-        assert_eq!(yaml_scaffold::yaml_quote_if_needed("1.5"), "\"1.5\"");
         assert_eq!(
-            yaml_scaffold::yaml_quote_if_needed("-leading-dash"),
+            yaml_scaffold::yaml_text::yaml_quote_if_needed("true"),
+            "\"true\""
+        );
+        assert_eq!(
+            yaml_scaffold::yaml_text::yaml_quote_if_needed("NO"),
+            "\"NO\""
+        );
+        assert_eq!(
+            yaml_scaffold::yaml_text::yaml_quote_if_needed("null"),
+            "\"null\""
+        );
+        assert_eq!(
+            yaml_scaffold::yaml_text::yaml_quote_if_needed("123"),
+            "\"123\""
+        );
+        assert_eq!(
+            yaml_scaffold::yaml_text::yaml_quote_if_needed("1.5"),
+            "\"1.5\""
+        );
+        assert_eq!(
+            yaml_scaffold::yaml_text::yaml_quote_if_needed("-leading-dash"),
             "\"-leading-dash\""
         );
         assert_eq!(
-            yaml_scaffold::yaml_quote_if_needed("foo: bar"),
+            yaml_scaffold::yaml_text::yaml_quote_if_needed("foo: bar"),
             "\"foo: bar\""
         );
         assert_eq!(
-            yaml_scaffold::yaml_quote_if_needed("foo #bar"),
+            yaml_scaffold::yaml_text::yaml_quote_if_needed("foo #bar"),
             "\"foo #bar\""
         );
         assert_eq!(
-            yaml_scaffold::yaml_quote_if_needed(" leading"),
+            yaml_scaffold::yaml_text::yaml_quote_if_needed(" leading"),
             "\" leading\""
         );
-        assert_eq!(yaml_scaffold::yaml_quote_if_needed(""), "\"\"");
-        assert_eq!(yaml_scaffold::yaml_quote_if_needed("a\"b"), "\"a\\\"b\"");
-        assert_eq!(yaml_scaffold::yaml_quote_if_needed("c\\d"), "\"c\\\\d\"");
+        assert_eq!(yaml_scaffold::yaml_text::yaml_quote_if_needed(""), "\"\"");
+        assert_eq!(
+            yaml_scaffold::yaml_text::yaml_quote_if_needed("a\"b"),
+            "\"a\\\"b\""
+        );
+        assert_eq!(
+            yaml_scaffold::yaml_text::yaml_quote_if_needed("c\\d"),
+            "\"c\\\\d\""
+        );
     }
 
     #[test]

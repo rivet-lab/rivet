@@ -169,8 +169,13 @@ impl FirstRun {
             &crate::config::cdc_captured_tables(export),
         );
         let destination = export.destination.state_key();
-        if state.captured_tables(&key, &destination).ok()?.is_some()
+        if state
+            .baselines()
+            .captured_tables(&key, &destination)
+            .ok()?
+            .is_some()
             || state
+                .baselines()
                 .cdc_delivery_recorded(RunScope::new(&export.name, &key.source))
                 .ok()?
         {
@@ -251,11 +256,10 @@ impl FirstRun {
     pub(super) fn release_after(self, config: &Config, state: &StateStore, outcome: &Result<()>) {
         let slot = self.slot.as_ref();
         let server = slot.and_then(|slot| EngineSlots::at(slot.slots, config).ok());
-        #[expect(clippy::as_conversions)]
         self.release(
             state,
             outcome,
-            server.as_ref().map(|s| s as &dyn SlotServer),
+            server.as_ref().map(|s| -> &dyn SlotServer { s }),
         );
     }
 
@@ -272,7 +276,10 @@ impl FirstRun {
         ) {
             return;
         }
-        match state.cdc_delivery_recorded(RunScope::new(&self.export, &self.key.source)) {
+        match state
+            .baselines()
+            .cdc_delivery_recorded(RunScope::new(&self.export, &self.key.source))
+        {
             Ok(false) => {}
             Ok(true) => return,
             Err(e) => {
@@ -308,7 +315,10 @@ impl FirstRun {
                 &delete_file(path),
             );
         }
-        if let Err(e) = state.forget_captured_tables(&self.key, &self.destination) {
+        if let Err(e) = state
+            .baselines()
+            .forget_captured_tables(&self.key, &self.destination)
+        {
             let remedy = format!(
                 "delete the `export_state` row of export '{}' from the state DB",
                 self.export
@@ -474,27 +484,30 @@ mod tests {
         };
         assert!(prove(&|_, _, _, _| {}));
         assert!(!prove(&|_, c, e, s| {
-            s.record_captured_tables(&key_of(c, e), &e.destination.state_key())
+            s.baselines()
+                .record_captured_tables(&key_of(c, e), &e.destination.state_key())
                 .unwrap();
         }));
         assert!(!prove(&|_, _, _, s| {
-            s.mark_snapshot_done("o", "orders", "out/snapshot", "r1")
+            s.baselines()
+                .mark_snapshot_done("o", "orders", "out/snapshot", "r1")
                 .unwrap();
         }));
         assert!(!prove(&|_, _, _, s| {
-            s.record_file(crate::state::FilePart {
-                run_id: "r1",
-                export_name: "o",
-                file_name: "cdc-0",
-                rows: 1,
-                bytes: 1,
-                format: "parquet",
-                compression: None,
-                cursor_high: None,
-                content_fingerprint: "",
-                content_md5: "",
-            })
-            .unwrap();
+            s.parts()
+                .record_file(crate::state::FilePart {
+                    run_id: "r1",
+                    export_name: "o",
+                    file_name: "cdc-0",
+                    rows: 1,
+                    bytes: 1,
+                    format: "parquet",
+                    compression: None,
+                    cursor_high: None,
+                    content_fingerprint: "",
+                    content_md5: "",
+                })
+                .unwrap();
         }));
         assert!(!prove(&|d, _, _, _| write_checkpoint(d)));
     }
@@ -540,13 +553,23 @@ mod tests {
             write_checkpoint(dir.path());
             let key = key_of(&config, &export);
             let dest = export.destination.state_key();
-            state.record_captured_tables(&key, &dest).unwrap();
+            state
+                .baselines()
+                .record_captured_tables(&key, &dest)
+                .unwrap();
             let outcome = if outcome_is_stop { stopped() } else { Ok(()) };
             first.release(&state, &outcome, Some(&slots));
             let kept = !outcome_is_stop;
             assert_eq!(slots.exists("s_o").unwrap(), kept);
             assert_eq!(dir.path().join("cdc/o.ckpt").exists(), kept);
-            assert_eq!(state.captured_tables(&key, &dest).unwrap().is_some(), kept);
+            assert_eq!(
+                state
+                    .baselines()
+                    .captured_tables(&key, &dest)
+                    .unwrap()
+                    .is_some(),
+                kept
+            );
         }
     }
 
@@ -562,6 +585,7 @@ mod tests {
         slots.held.borrow_mut().push("s_o".into());
         write_checkpoint(dir.path());
         state
+            .baselines()
             .mark_snapshot_done("o", "orders", "out/snapshot", "r1")
             .unwrap();
         first.release(&state, &stopped(), Some(&slots));
@@ -577,9 +601,11 @@ mod tests {
         let (path, config, export) = config_in(dir.path());
         let state = StateStore::open_in_memory().unwrap();
         state
+            .runs()
             .begin_run_under_lease("r1", "o", "postgres://other:5432/app", "out", "2026-01-01")
             .unwrap();
         state
+            .baselines()
             .mark_snapshot_done("o", "orders", "out/snapshot", "r1")
             .unwrap();
         let slots = FakeSlots::holding(&[]);
@@ -609,14 +635,23 @@ mod tests {
         write_checkpoint(dir.path());
         let key = key_of(&config, &export);
         let dest = export.destination.state_key();
-        state.record_captured_tables(&key, &dest).unwrap();
+        state
+            .baselines()
+            .record_captured_tables(&key, &dest)
+            .unwrap();
         let broken = FakeSlots {
             broken: true,
             ..FakeSlots::holding(&["s_o"])
         };
         first.release(&state, &stopped(), Some(&broken));
         assert!(!dir.path().join("cdc/o.ckpt").exists());
-        assert!(state.captured_tables(&key, &dest).unwrap().is_none());
+        assert!(
+            state
+                .baselines()
+                .captured_tables(&key, &dest)
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// A leg that wrote a part keeps the anchor whether it failed or not, and a leg that wrote none leaves it to the release.
@@ -764,6 +799,7 @@ mod tests {
         let (path, config, export) = config_in(dir.path());
         let state = StateStore::open_in_memory().unwrap();
         state
+            .baselines()
             .record_captured_tables(&key_of(&config, &export), &export.destination.state_key())
             .unwrap();
         let (mut source, asked) = held(&[], false);
@@ -813,12 +849,22 @@ mod tests {
             write_checkpoint(dir.path());
             let key = key_of(&config, &export);
             let dest = export.destination.state_key();
-            state.record_captured_tables(&key, &dest).unwrap();
+            state
+                .baselines()
+                .record_captured_tables(&key, &dest)
+                .unwrap();
             let outcome = if outcome_is_stop { stopped() } else { Ok(()) };
             first.release_after(&config, &state, &outcome);
             let kept = !outcome_is_stop;
             assert_eq!(dir.path().join("cdc/o.ckpt").exists(), kept);
-            assert_eq!(state.captured_tables(&key, &dest).unwrap().is_some(), kept);
+            assert_eq!(
+                state
+                    .baselines()
+                    .captured_tables(&key, &dest)
+                    .unwrap()
+                    .is_some(),
+                kept
+            );
         }
     }
 
@@ -843,7 +889,10 @@ mod tests {
         write_checkpoint(dir.path());
         let key = key_of(&config, &export);
         let dest = export.destination.state_key();
-        state.record_captured_tables(&key, &dest).unwrap();
+        state
+            .baselines()
+            .record_captured_tables(&key, &dest)
+            .unwrap();
         first.release_after(&config, &state, &stopped());
         let said = captured_warnings_mentioning("export 'anchor_release_warn'");
         assert_eq!(said.len(), 1, "{said:?}");
@@ -857,6 +906,12 @@ mod tests {
         );
         assert!(said[0].contains("DROP SLOT s_o"), "{said:?}");
         assert!(!dir.path().join("cdc/o.ckpt").exists());
-        assert!(state.captured_tables(&key, &dest).unwrap().is_none());
+        assert!(
+            state
+                .baselines()
+                .captured_tables(&key, &dest)
+                .unwrap()
+                .is_none()
+        );
     }
 }

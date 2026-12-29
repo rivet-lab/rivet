@@ -70,7 +70,7 @@ pub enum RecommendationReasonKind {
 
 impl RecommendationReasonKind {
     /// Stable snake_case label (matches JSON `rename_all = "snake_case"`).
-    pub fn as_str(&self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::SmallTable => "small_table",
             Self::LargeTable => "large_table",
@@ -143,14 +143,6 @@ pub struct ExportRecommendation {
 pub struct RecommendedWave {
     pub wave: u32,
     pub exports: Vec<String>,
-}
-
-/// Logical source capacity boundary shared by multiple exports (for future campaign summaries / JSON helpers).
-#[allow(dead_code)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct SourceGroupInfo {
-    pub name: String,
-    pub export_names: Vec<String>,
 }
 
 /// Campaign-level advisory output for a set of exports.

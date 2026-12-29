@@ -1,4 +1,4 @@
-//! A child run under a wrapper process: a lowered open-file limit, or a report of the memory the child peaked at.
+//! A child run under a wrapper process: a lowered limit, or a report of the memory the child peaked at.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -10,7 +10,7 @@ pub fn unread() -> Stdio {
 }
 
 /// `cmd` re-run as `program lead... <cmd>`; its directory and environment edits carry over.
-fn wrapped(cmd: &Command, program: &str, lead: &[&str]) -> Command {
+pub fn wrapped(cmd: &Command, program: &str, lead: &[&str]) -> Command {
     let mut outer = Command::new(program);
     outer.args(lead).arg(cmd.get_program()).args(cmd.get_args());
     if let Some(dir) = cmd.get_current_dir() {
@@ -25,13 +25,10 @@ fn wrapped(cmd: &Command, program: &str, lead: &[&str]) -> Command {
     outer
 }
 
-/// `cmd` re-run as `sh -c 'ulimit -n N && exec ...'`: the limit binds the child alone, and the `exec` keeps its pid.
-pub fn with_open_file_cap(cmd: &Command, most: u64) -> Command {
-    wrapped(
-        cmd,
-        "/bin/sh",
-        &["-c", r#"ulimit -n "$0" && exec "$@""#, &most.to_string()],
-    )
+/// `cmd` re-run as `sh -c 'ulimit <limit> <most> && exec ...'`: the limit binds the child alone, and the `exec` keeps its pid.
+pub fn with_cap(cmd: &Command, limit: &str, most: u64) -> Command {
+    let script = format!(r#"ulimit {limit} "$0" && exec "$@""#);
+    wrapped(cmd, "/bin/sh", &["-c", &script, &most.to_string()])
 }
 
 /// The maximum resident bytes in a `time -l` (BSD, bytes) or `time -v` (GNU, KiB) report; `None` when the report holds no such line.

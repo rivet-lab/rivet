@@ -139,10 +139,8 @@ const GAPS: &[(&str, usize)] = &[
     // Guard stand), recorded rather than left out of the matrix.
     // Lowered 6 -> 2 (2026-10-08): Oracle column-add, two-table and open-bound two-run cells; the two Data Guard rows stay (the stand's v$option reports the Data Guard options FALSE).
     // Raised 2 -> 3 (2026-11-19, #713): the Oracle cell of the hidden-columns-only update row is an honest gap until a live cell grades it; closes when that cell lands.
-    ("docs/cdc-matrix.yaml", 3),
-    // Generated from the scenario registry; a row is a cargo-fuzz target or a parser none feeds yet.
-    // Lowered 2 -> 1 (2026-12-25): the Oracle LogMiner value decoder has a target.
-    ("docs/fuzz-matrix.yaml", 1),
+    // 3 -> 2 (2026-12-27): that cell landed; Oracle delivers the readable row, as LogMiner is not asked for the hidden column.
+    ("docs/cdc-matrix.yaml", 2),
     // Generated from the fields, crash points and promises of tests/scenarios/src/cdc_axis.rs. 2 gaps, moved with the ledger: the empty fingerprint of a CDC manifest and a stream left running for hours.
     ("docs/cdc-axis-matrix.yaml", 2),
     // Operator contract: the 2026-10-07 CLI sweep by hand, one row per finding, each cell
@@ -217,7 +215,11 @@ const GAPS: &[(&str, usize)] = &[
     // 109 -> 108 (2026-12-18): the SQL Server cell of refusal_state_cdc_table_rejoined is absent, derived from `needs: [cdc_multi_table]`, which the capability seam refuses on SQL Server.
     // 107 -> 102 (2026-12-26): the edited `keyset_range` rows are written on the four SQL engines; MongoDB keeps none (absent, derived from `needs: [chunked]`).
     // 102 -> 94 (2026-12-25): the four SQL engines of refusal_state_chunk_run_owner_unknown and refusal_state_chunk_run_superseded are graded on a state the pinned v0.31.0 wrote.
-    ("docs/sabotage-matrix.yaml", 94),
+    // 94 -> 75 (2026-12-26): a CDC run held with a part unacknowledged is killed, stopped, cut off from its source and met by a second run on all five engines (live_cdc_held.rs).
+    // 75 -> 65 (2026-12-26): a parallel run is killed and stopped softly, and a killed run is continued from a copy of its state in another directory, on all five engines (live_sabotage_ops.rs).
+    // 65 -> 26 (2026-12-27): held CDC runs, load, source and `rivet init` refusals walked to their remedies, and the SELECT of an Oracle and a MongoDB login revoked mid-run.
+    // 26 -> 9 (2026-12-27): every crash point can hold a run for a signal, and a run is capped in memory or put under its own clock (live_sabotage.rs, live_sabotage_ops.rs, audit_repair.rs).
+    ("docs/sabotage-matrix.yaml", 9),
 ]; // ratchet-pin: end
 
 #[derive(Deserialize)]
@@ -322,11 +324,7 @@ impl Cell {
 
     /// Whether this is a `test:` cell whose oracle could hide a shared-decode value bug; an un-annotated one is weak.
     fn is_weak_oracle(&self) -> bool {
-        self.test.is_some()
-            && !matches!(
-                self.oracle.as_deref(),
-                Some("independent") | Some("fail_loud")
-            )
+        self.test.is_some() && !matches!(self.oracle.as_deref(), Some("independent" | "fail_loud"))
     }
 }
 

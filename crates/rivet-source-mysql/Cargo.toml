@@ -28,6 +28,7 @@ simdutf8 = "0.1"
 uuid = "1"
 
 [dev-dependencies]
+proptest = "1"
 rivet-config = { workspace = true, features = ["testkit"] }
 rivet-core = { workspace = true, features = ["testkit"] }
 rivet-source = { workspace = true, features = ["testkit"] }

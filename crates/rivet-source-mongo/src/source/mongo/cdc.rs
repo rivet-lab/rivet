@@ -31,8 +31,9 @@ static IMAGE_NAMES: std::sync::LazyLock<std::sync::Arc<[String]>> =
     });
 
 pub(crate) struct MongoChangeStream {
-    session: MongoSession,
+    /// Before `session`: fields drop in order, and the session waits for its cursors.
     stream: DriverStream<ChangeStreamEvent<Document>>,
+    session: MongoSession,
     capture: Capture,
     /// The end of the oplog when the run opened.
     end: OpenBound,
@@ -744,20 +745,11 @@ impl MongoChangeStream {
             .unwrap_or_default();
         let id_types =
             id_types::guard_keyed(known, keyed_tables, |c| id_types::id_span_on(&session, c))?;
-        let resume = loaded.map(|pos| decode_resume_token(&pos.0)).transpose()?;
+        let resume = loaded
+            .as_ref()
+            .map(|pos| decode_resume_token(&pos.0))
+            .transpose()?;
         let is_fresh = resume.is_none();
-        if !configured_tables.is_empty() {
-            let present: Vec<String> = session
-                .block_on(async {
-                    session
-                        .client()
-                        .database(&db_name)
-                        .list_collection_names()
-                        .await
-                })
-                .unwrap_or_default();
-            warn_unfound_collections(configured_tables, &present, &db_name);
-        }
         let cap = probe_capability_on(&session);
         cap.log_tier();
         let stream = session
@@ -776,6 +768,7 @@ impl MongoChangeStream {
                     .await
             })
             .map_err(diagnose_stream_error)?;
+        refuse_absent_collections(&session, (url, tls), configured_tables, loaded.as_ref())?;
         let end = open_bound(&session, &db_name, read_to(&stream), until_current)?;
         let this = Self {
             session,
@@ -940,32 +933,80 @@ pub(crate) fn pin_checkpoint_at_current(
     .map(|_| ())
 }
 
-/// Warn about each of `configured_tables` that the `present` collections of `db_name` do not hold; an empty or unread list warns nothing.
-fn warn_unfound_collections(configured_tables: &[String], present: &[String], db_name: &str) {
-    if present.is_empty() {
-        return;
-    }
-    let missing: Vec<&String> = configured_tables
+/// The `configured` collections `present` does not list, by the rule an event is matched to a table.
+fn absent_collections<'a>(
+    configured: &'a [String],
+    present: &[String],
+    db_name: &str,
+) -> Vec<&'a str> {
+    let engine = crate::config::SourceType::Mongo;
+    configured
         .iter()
         .filter(|c| {
-            !present.iter().any(|p| {
-                crate::source::cdc::sink::table_matches(
-                    crate::config::SourceType::Mongo,
-                    c,
-                    db_name,
-                    p,
-                )
-            })
+            !present
+                .iter()
+                .any(|p| crate::source::cdc::sink::table_matches(engine, c, db_name, p))
         })
-        .collect();
-    if !missing.is_empty() {
-        log::warn!(target: "rivet::source::mongo::cdc",
-            "mongodb cdc: could not find {missing:?} in database `{db_name}` — it \
-             holds {present:?}. A collection is created by its first write, so \
-             this is fine if the app has not written yet; if it is a typo the \
-             capture will report success over zero rows forever."
-        );
+        .map(String::as_str)
+        .collect()
+}
+
+/// The collections the database lists, in order; `None` for a login that may not list them.
+fn listed_collections(session: &MongoSession) -> Result<Option<Vec<String>>> {
+    let db = session.client().database(session.db());
+    match session.block_on(async { db.list_collection_names().await }) {
+        Ok(mut names) => {
+            names.sort();
+            Ok(Some(names))
+        }
+        Err(e) if is_unauthorized(&e) => Ok(None),
+        failed => failed.map(Some).mongo(),
     }
+}
+
+/// Refuse a captured collection the database does not hold, unless the log after `resumed` tells it was removed: then the drain refuses it by that.
+fn refuse_absent_collections(
+    session: &MongoSession,
+    (url, tls): (&str, Option<&TlsConfig>),
+    configured: &[String],
+    resumed: Option<&Position>,
+) -> Result<()> {
+    if configured.is_empty() {
+        return Ok(());
+    }
+    let Some(present) = listed_collections(session)? else {
+        return Ok(());
+    };
+    let db = session.db();
+    let absent = absent_collections(configured, &present, db);
+    let told = |from: &Position| refuse_a_removed_capture(url, tls, from, configured).is_err();
+    if absent.is_empty() || resumed.is_some_and(told) {
+        return Ok(());
+    }
+    seeded!(
+        "mongo-cdc-absent-collection-passes",
+        Ok(()),
+        Err(crate::error::coded(
+            codes::SOURCE_COLLECTION_NOT_FOUND,
+            format!(
+                "mongodb cdc: {absent:?} does not exist in database `{db}`, which holds \
+                 {present:?}, so no change to it can be captured. Fix `table:` or `tables:` in the \
+                 export, or create the collection first (`db.createCollection`, or its first \
+                 write), then re-run."
+            ),
+        ))
+    )
+}
+
+/// Refuse the collections of a stream not opened yet, which resumes at `resumed`, as [`MongoChangeStream::open`] refuses them.
+pub(crate) fn refuse_absent_captures(
+    url: &str,
+    tls: Option<&TlsConfig>,
+    configured: &[String],
+    resumed: Option<&Position>,
+) -> Result<()> {
+    let session = MongoSession::connect(url, tls)?;
+    refuse_absent_collections(&session, (url, tls), configured, resumed)
 }
 
 /// What a MongoDB CDC run actually delivers.
@@ -2098,52 +2139,33 @@ mod vanished_document_tests {
 }
 
 #[cfg(test)]
-mod unfound_and_tier_log_tests {
-    use crate::source::mongo::cdc::{MongoCdcCapability, warn_unfound_collections};
+mod absent_and_tier_log_tests {
+    use crate::source::mongo::cdc::{
+        BOUND_WAIT_CEILING, MongoCdcCapability, OpenBound, absent_collections,
+    };
     use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
 
     fn names(of: &[&str]) -> Vec<String> {
         of.iter().map(ToString::to_string).collect()
     }
 
+    /// Only a configured name the database does not hold is absent; a dotted name is read whole.
     #[test]
-    fn a_configured_collection_the_database_lacks_is_warned_with_what_it_holds() {
-        install_warn_capture();
-        warn_unfound_collections(
-            &names(&["orders", "typo"]),
-            &names(&["orders", "users"]),
-            "shop_lacks",
-        );
-        let lines = captured_warnings_mentioning("in database `shop_lacks`");
-        assert_eq!(lines.len(), 1);
-        assert!(
-            lines[0].contains("could not find [\"typo\"] in database")
-                && lines[0].contains("holds [\"orders\", \"users\"]"),
-            "{lines:?}"
-        );
-    }
-
-    #[test]
-    fn collections_the_database_holds_are_not_warned() {
-        install_warn_capture();
-        warn_unfound_collections(
-            &names(&["orders"]),
-            &names(&["orders", "users"]),
-            "shop_holds",
-        );
+    fn a_configured_collection_the_database_lacks_is_absent() {
+        let present = names(&["orders", "shop.users"]);
+        for (configured, absent) in [
+            (&["orders", "typo"][..], &["typo"][..]),
+            (&["orders", "shop.users"], &[]),
+            (&["users"], &["users"]),
+        ] {
+            assert_eq!(
+                absent_collections(&names(configured), &present, "shop"),
+                absent
+            );
+        }
         assert_eq!(
-            captured_warnings_mentioning("in database `shop_holds`"),
-            Vec::<String>::new()
-        );
-    }
-
-    #[test]
-    fn an_empty_or_unreadable_collection_list_is_not_warned() {
-        install_warn_capture();
-        warn_unfound_collections(&names(&["orders"]), &[], "shop_unlisted");
-        assert_eq!(
-            captured_warnings_mentioning("in database `shop_unlisted`"),
-            Vec::<String>::new()
+            absent_collections(&names(&["orders"]), &[], "shop"),
+            ["orders"]
         );
     }
 
@@ -2163,6 +2185,28 @@ mod unfound_and_tier_log_tests {
                 "{major}"
             );
         }
+    }
+
+    /// A drain short of its bound waits without a word and warns only when it gives up; one at its bound stops without a word.
+    #[test]
+    fn a_drain_warns_of_its_bound_only_when_it_gives_up_on_it() {
+        install_warn_capture();
+        let warned = || captured_warnings_mentioning("did not reach the cluster time").len();
+        let read_to = Some("82000000640000000A");
+        let opened_at = |time| OpenBound {
+            target: Some("81".into()),
+            at: None,
+            floor: Some(mongodb::bson::Timestamp { time, increment: 0 }),
+        };
+        let mut waiting = None;
+        assert!(opened_at(100).ends_at(read_to, &mut waiting));
+        assert_eq!((waiting, warned()), (None, 0));
+        assert!(!opened_at(101).ends_at(read_to, &mut waiting));
+        assert_eq!((waiting.is_some(), warned()), (true, 0));
+        waiting = std::time::Instant::now().checked_sub(BOUND_WAIT_CEILING);
+        assert!(waiting.is_some(), "the clock is younger than the ceiling");
+        assert!(opened_at(101).ends_at(read_to, &mut waiting));
+        assert_eq!(warned(), 1);
     }
 }
 
@@ -2226,7 +2270,9 @@ mod engine_interface_tests {
 #[cfg(test)]
 mod stream_answer_tests {
     use crate::source::cdc::{ChangeStream, DrainMode, RowImage};
-    use crate::source::mongo::cdc::{MongoChangeStream, OpenBound, Reading};
+    use crate::source::mongo::cdc::{
+        MongoChangeStream, OpenBound, Reading, read_to, refuse_absent_captures,
+    };
     use crate::source::mongo::fake_server::FakeMongo;
 
     /// A Mongo stream reads whole rows, answers no retention warning, resolved identity or readable columns, and hands out a frontier only once it drained.
@@ -2255,6 +2301,65 @@ mod stream_answer_tests {
         let end = crate::source::cdc::Position::new(serde_json::json!({"_data": "82"}));
         stream.drained = Some(end.clone());
         assert_eq!(stream.drained_frontier(), Some(end));
+    }
+
+    #[test]
+    fn a_dropped_change_stream_closes_its_cursor() {
+        let fake = FakeMongo::serving(&[1; 16], Vec::new());
+        fake.shelf.lock().unwrap().stream_cursor = 7;
+        for _ in 0..20 {
+            let mode = DrainMode::Continuous;
+            MongoChangeStream::open(&fake.url("shop"), None, None, false, mode, &[], &[], None)
+                .map(drop)
+                .expect("a stream opens on the fake server");
+        }
+        assert_eq!(fake.shelf.lock().unwrap().cursors_killed, 20);
+    }
+
+    /// How far a stream was read is the token of its last batch, an empty one included.
+    #[test]
+    fn an_empty_batch_says_how_far_the_stream_was_read() {
+        let fake = FakeMongo::serving(&[1; 16], Vec::new());
+        fake.shelf.lock().unwrap().stream_cursor = 7;
+        let mode = DrainMode::Continuous;
+        let opened =
+            MongoChangeStream::open(&fake.url("shop"), None, None, false, mode, &[], &[], None)
+                .expect("a stream opens on the fake server");
+        assert_eq!(read_to(&opened.stream).as_deref(), Some("00"));
+    }
+
+    /// A stream over a collection the server does not list is refused by the open and before it; a login that may not list is served.
+    #[test]
+    fn a_stream_over_a_collection_the_server_does_not_list_is_refused() {
+        let fake = FakeMongo::serving(&[1; 16], Vec::new());
+        let tables = ["t".to_string()];
+        let asked = || {
+            let url = fake.url("shop");
+            let opened = MongoChangeStream::open(
+                &url,
+                None,
+                None,
+                false,
+                DrainMode::Continuous,
+                &tables,
+                &[],
+                None,
+            );
+            let before = refuse_absent_captures(&url, None, &tables, None);
+            [opened.map(drop), before]
+        };
+        assert!(asked().iter().all(Result::is_ok));
+        fake.shelf.lock().unwrap().uuid = None;
+        for refused in asked() {
+            let said = refused.unwrap_err();
+            crate::error::assert_coded(&said, "RIVET_SOURCE_COLLECTION_NOT_FOUND", 1);
+        }
+        fake.shelf.lock().unwrap().listing_fails = true;
+        for refused in asked() {
+            crate::error::assert_coded(&refused.unwrap_err(), "RIVET_SOURCE_QUERY_FAILED", 2);
+        }
+        fake.shelf.lock().unwrap().listing_denied = true;
+        assert!(asked().iter().all(Result::is_ok));
     }
 
     /// A stream that reads on pauses before each event but the first, ends where it is told to, and ends with its cursor.

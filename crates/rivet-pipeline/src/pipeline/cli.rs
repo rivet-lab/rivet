@@ -10,9 +10,11 @@ use crate::pipeline::chunked;
 use crate::pipeline::format_bytes;
 use crate::pipeline::incarnation;
 use crate::pipeline::lost_state;
+use crate::pipeline::partition_expand;
 use crate::pipeline::planning;
 use crate::pipeline::refilled;
 use crate::pipeline::renamed;
+use crate::scalar::{count_u64, to_f64};
 use crate::state::StateStore;
 use anyhow::OrCode as _;
 
@@ -102,7 +104,7 @@ fn open_for_export(
         && seeded!(
             "state-inspect-accepts-a-label-the-state-does-not-hold",
             false,
-            !state.holds_export(name)?
+            !state.cursors().holds_export(name)?
         )
     {
         crate::rivet_bail!(
@@ -147,11 +149,17 @@ fn scoped_metrics(
     limit: usize,
 ) -> Result<Vec<crate::state::ExportMetric>> {
     match export_name {
-        Some(name) => state.get_metrics(Some(crate::state::RunScope::new(name, "")), limit),
+        Some(name) => state
+            .metrics()
+            .get_metrics(Some(crate::state::RunScope::new(name, "")), limit),
         None => scoped_union(
             config,
             limit,
-            |n| state.get_metrics(Some(crate::state::RunScope::new(n, "")), limit),
+            |n| {
+                state
+                    .metrics()
+                    .get_metrics(Some(crate::state::RunScope::new(n, "")), limit)
+            },
             |m| &m.run_at,
         ),
     }
@@ -165,7 +173,7 @@ fn is_zero_row_request(limit: usize) -> bool {
 pub fn show_state(config_path: &str, json: bool) -> Result<()> {
     let config = require_config(config_path)?;
     let state = StateStore::open(config_path)?;
-    let states = retain_declared(state.list_all()?, &config, |s| &s.export_name);
+    let states = retain_declared(state.cursors().list_all()?, &config, |s| &s.export_name);
     if json {
         println!(
             "{}",
@@ -176,6 +184,7 @@ pub fn show_state(config_path: &str, json: bool) -> Result<()> {
     if states.is_empty() {
         let any_run = config.exports.iter().any(|e| {
             state
+                .metrics()
                 .get_metrics(Some(crate::state::RunScope::new(&e.name, "")), 1)
                 .map(|m| !m.is_empty())
                 .unwrap_or(false)
@@ -210,7 +219,11 @@ pub fn show_state(config_path: &str, json: bool) -> Result<()> {
 pub fn show_progression(config_path: &str, export_name: Option<&str>) -> Result<()> {
     let config = require_config(config_path)?;
     let state = open_for_export(&config, config_path, export_name)?;
-    let entries = select_progression(&config, state.list_progression()?, export_name);
+    let entries = select_progression(
+        &config,
+        state.progression().list_progression()?,
+        export_name,
+    );
     let has_any = entries
         .iter()
         .any(|p| p.committed.is_some() || p.verified.is_some());
@@ -303,7 +316,7 @@ pub fn reset_state(config_path: &str, export_name: &str) -> Result<()> {
         )
     })?;
     let state = StateStore::open(config_path)?;
-    let stored = state.stored_export_names(&source)?;
+    let stored = state.cursors().stored_export_names(&source)?;
     let mut family = vec![export_name.to_string()];
     match owner {
         Owner::Declared(_) => family.extend(
@@ -342,7 +355,7 @@ pub fn reset_state(config_path: &str, export_name: &str) -> Result<()> {
                 parent.name,
             );
         }
-        _ => {}
+        Owner::PartitionChild(_) => {}
     }
     reset_family(&state, &source, &family, config_path, || {})?;
     println!("{}", reset_report(&family));
@@ -360,8 +373,12 @@ fn reset_family(
     let claim = |n: &String, done: Option<&str>| {
         chunked::claim_export_progress_saying(state, n, source, "reset its state", done)
     };
-    #[expect(clippy::expect_used)]
-    let (export, children) = family.split_first().expect("the family names the export");
+    let Some((export, children)) = family.split_first() else {
+        crate::rivet_bail!(
+            crate::error::codes::INTERNAL_RUN_INVARIANT,
+            "a state reset names no export"
+        );
+    };
     let _export_lease = if seeded!("reset-under-a-live-run", false, true) {
         Some(claim(export, None)?)
     } else {
@@ -391,10 +408,11 @@ fn reset_family(
         } else {
             Vec::new()
         };
-        state.reset_all(batch, source)?;
+        state.cursors().reset_all(batch, source)?;
         cleared += batch.len();
     }
-    state.reset(export, source)
+    crate::test_hook::maybe_panic_at("state_reset_after_partitions");
+    state.cursors().reset(export, source)
 }
 
 /// What `state reset` prints: the export it reset (first in `family`) and, when it holds any, the partition children cleared with it.
@@ -418,10 +436,22 @@ const ACCEPTED: &str = "accepted";
 
 /// What `journal` says `rivet state accept` kept, when it is the journal of an acceptance.
 fn acceptance(journal: &crate::journal::RunJournal) -> Option<&str> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     journal.warnings().into_iter().find_map(|e| match &e.event {
         RunEvent::Warning { context, message } if context == ACCEPTED => Some(message.as_str()),
-        _ => None,
+        RunEvent::PlanResolved(_)
+        | RunEvent::PlanWarning { .. }
+        | RunEvent::FileWritten { .. }
+        | RunEvent::ChunkStarted { .. }
+        | RunEvent::ChunkCompleted { .. }
+        | RunEvent::ChunkFailed { .. }
+        | RunEvent::RetryAttempted { .. }
+        | RunEvent::QualityIssue { .. }
+        | RunEvent::SchemaChanged { .. }
+        | RunEvent::Warning { .. }
+        | RunEvent::ParallelismAdjusted { .. }
+        | RunEvent::ValidationResult { .. }
+        | RunEvent::ReconciliationResult { .. }
+        | RunEvent::RunCompleted { .. } => None,
     })
 }
 
@@ -440,6 +470,9 @@ pub fn accept_state(
         _ => None,
     };
     if let Some(parent) = partitioned.filter(|e| e.mode != crate::config::ExportMode::Full) {
+        if move_partitions(engines, &config, &parent, export_name, config_path, params)? > 0 {
+            return Ok(());
+        }
         crate::rivet_bail!(
             crate::error::codes::STATE_ACCEPT_PARTITIONED,
             "export '{export_name}': `state accept` keeps the progress of one export, and the progress of '{}' is held per partition, so nothing was changed.\n  Hint: `rivet state reset -c {config_path} --export {}` starts every partition over with a full pass.",
@@ -451,17 +484,7 @@ pub fn accept_state(
     if export.mode == crate::config::ExportMode::Cdc {
         return accept_captured_tables(engines, &config, export, config_path);
     }
-    let source = config.source.try_state_key().map_err(|e| {
-        crate::error::recoded(
-            &e,
-            crate::error::codes::CONFIG_SOURCE_CONNECTION_INVALID,
-            format!(
-                "export '{export_name}': `state accept` re-binds the progress this config's source \
-             holds and no other source's, and the source did not resolve — nothing was \
-             changed.\n  {e:#}"
-            ),
-        )
-    })?;
+    let source = source_to_accept_on(&config, export_name)?;
     let config_dir = std::path::Path::new(config_path).parent();
     let config_dir = config_dir.unwrap_or_else(|| std::path::Path::new("."));
     let plan = planning::build_plan_coded(engines, &config, export, config_dir, params)?;
@@ -478,7 +501,12 @@ pub fn accept_state(
     {
         return journal_acceptance(&state, export_name, message);
     }
-    let kept = match state.accept(&key)? {
+    let from = state.progress().source_to_move_from(&key)?;
+    let _held_elsewhere = from
+        .filter(|_| seeded!("accept-moves-a-live-run", false, true))
+        .map(|from| chunked::claim_export_progress(&state, export_name, &from, "move its progress"))
+        .transpose()?;
+    let kept = match state.progress().accept(&key)? {
         crate::state::Accepted::NoProgress => {
             println!(
                 "Export '{export_name}' holds no stored progress on this source that a run would continue from; nothing to accept."
@@ -509,15 +537,84 @@ pub fn accept_state(
             }
             refilled::accept_the_newest_row(&state, &plan, &key, engines)?
         }
-        crate::state::Accepted::Rekeyed { held, from } => Some(format!(
-            "stored progress ({held}) held on source `{}` is moved onto source `{source}` by `rivet state accept`",
-            crate::state::shown_source(&from)
-        )),
+        crate::state::Accepted::Rekeyed { held, from } => Some(moved_onto(&held, &from, &source)),
     };
     match kept {
         Some(message) => journal_acceptance(&state, export_name, message),
         None => Ok(()),
     }
+}
+
+/// The source key `rivet state accept` re-binds progress to, refused when the config's source does not resolve.
+fn source_to_accept_on(config: &Config, export_name: &str) -> Result<String> {
+    config.source.try_state_key().map_err(|e| {
+        crate::error::recoded(
+            &e,
+            crate::error::codes::CONFIG_SOURCE_CONNECTION_INVALID,
+            format!(
+                "export '{export_name}': `state accept` re-binds the progress this config's source \
+             holds and no other source's, and the source did not resolve — nothing was \
+             changed.\n  {e:#}"
+            ),
+        )
+    })
+}
+
+/// Move onto the config's source the progress that the partitions of `parent` (or the one named `export_name`) hold on another spelling of it; how many were moved.
+fn move_partitions(
+    engines: crate::source::engine_interface::Engines,
+    config: &Config,
+    parent: &crate::config::ExportConfig,
+    export_name: &str,
+    config_path: &str,
+    params: Option<&std::collections::BTreeMap<String, String>>,
+) -> Result<usize> {
+    let state = StateStore::open(config_path)?;
+    let source = source_to_accept_on(config, export_name)?;
+    let config_dir = std::path::Path::new(config_path).parent();
+    let config_dir = config_dir.unwrap_or_else(|| std::path::Path::new("."));
+    let held = state.cursors().export_names_held_elsewhere(&source)?;
+    let asked = |name: &&String| export_name == parent.name || name.as_str() == export_name;
+    let children = held
+        .iter()
+        .filter(asked)
+        .filter(|name| belongs_to(config, name, &parent.name))
+        .filter_map(|name| partition_expand::child_named(parent, name));
+    let mut moved = 0;
+    for child in children {
+        let plan = planning::build_plan_coded(engines, config, &child, config_dir, params)?;
+        let key = plan.progress_key();
+        let Some(from) = state.progress().source_to_move_from(&key)? else {
+            continue;
+        };
+        let done = (moved > 0).then(|| {
+            format!("The progress of {moved} partition(s) of '{}' was already moved; this command moves the rest once the run ends.", parent.name)
+        });
+        let claim = |source: &str| {
+            let what = "move its progress";
+            chunked::claim_export_progress_saying(
+                &state,
+                &child.name,
+                source,
+                what,
+                done.as_deref(),
+            )
+        };
+        let _held = (claim(&source)?, claim(&from)?);
+        if let crate::state::Accepted::Rekeyed { held, from } = state.progress().accept(&key)? {
+            journal_acceptance(&state, &child.name, moved_onto(&held, &from, &source))?;
+            moved += 1;
+        }
+    }
+    Ok(moved)
+}
+
+/// What the journal says of progress `held` that `rivet state accept` moved between two sources.
+fn moved_onto(held: &str, from: &str, source: &str) -> String {
+    format!(
+        "stored progress ({held}) held on source `{}` is moved onto source `{source}` by `rivet state accept`",
+        crate::state::shown_source(from)
+    )
 }
 
 /// Keep a CDC stream whose captured name now stands for another table; its log position is not touched.
@@ -570,7 +667,7 @@ fn journal_acceptance(state: &StateStore, export_name: &str, message: String) ->
         error_message: None,
         duration_ms: 0,
     });
-    state.store_journal(&journal)?;
+    state.journals().store_journal(&journal)?;
     println!(
         "Accepted for export '{export_name}': {message}. The next run continues from it; `rivet journal -c <config> --export {export_name}` shows this acceptance."
     );
@@ -586,11 +683,11 @@ pub fn show_files(
     let config = require_config(config_path)?;
     let state = open_for_export(&config, config_path, export_name)?;
     let files = match export_name {
-        Some(name) => state.get_files(Some(name), limit)?,
+        Some(name) => state.parts().get_files(Some(name), limit)?,
         None => scoped_union(
             &config,
             limit,
-            |n| state.get_files(Some(n), limit),
+            |n| state.parts().get_files(Some(n), limit),
             |f| &f.created_at,
         )?,
     };
@@ -609,7 +706,6 @@ pub fn show_files(
     }
     println!("{}", files_header());
     println!("{}", "-".repeat(115));
-    #[expect(clippy::as_conversions)]
     for f in &files {
         println!(
             "{}",
@@ -617,12 +713,21 @@ pub fn show_files(
                 &f.run_id,
                 &f.file_name,
                 f.row_count,
-                &format_bytes(f.bytes as u64),
+                &format_bytes(count_u64(f.bytes)),
                 &f.created_at,
             )
         );
     }
     Ok(())
+}
+
+/// The BYTES column: a run that wrote nothing shows a dash.
+fn bytes_cell(written: i64) -> String {
+    if written > 0 {
+        format_bytes(count_u64(written))
+    } else {
+        "-".into()
+    }
 }
 
 pub fn show_metrics(
@@ -650,9 +755,8 @@ pub fn show_metrics(
     );
     println!("{}", "-".repeat(110));
     for m in &metrics {
-        #[expect(clippy::as_conversions)]
         let duration = if m.duration_ms >= 1000 {
-            format!("{:.1}s", m.duration_ms as f64 / 1000.0)
+            format!("{:.1}s", to_f64(m.duration_ms) / 1000.0)
         } else {
             format!("{}ms", m.duration_ms)
         };
@@ -660,12 +764,7 @@ pub fn show_metrics(
             .peak_rss_mb
             .map(|r| format!("{}MB", r))
             .unwrap_or_else(|| "-".into());
-        let bytes = if m.bytes_written > 0 {
-            #[expect(clippy::as_conversions)]
-            format_bytes(m.bytes_written as u64)
-        } else {
-            "-".into()
-        };
+        let bytes = bytes_cell(m.bytes_written);
         let run_id = m.run_id.as_deref().unwrap_or(&m.run_at);
         println!(
             "{:<20} {:<10} {:>10} {:>10} {:>8} {:>6} {:>10} {}",
@@ -694,10 +793,7 @@ pub fn show_metrics(
 /// Whether `name` is a declared export, or a name rivet synthesizes from one.
 fn export_is_declared(config: &Config, name: &str) -> bool {
     let leg_parent = crate::manifest::snapshot_family(name);
-    let unit_giant = name
-        .rsplit_once('#')
-        .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        .map(|(giant, _)| giant);
+    let unit_giant = crate::state::split_giant(name);
     config
         .exports
         .iter()
@@ -734,8 +830,10 @@ pub fn reset_chunk_checkpoint(config_path: &str, export_name: &str) -> Result<()
     } else {
         None
     };
-    let n = state.reset_chunk_checkpoint(export_name, &source)?;
-    state.delete_progression(export_name)?;
+    let n = state
+        .chunk_runs()
+        .reset_chunk_checkpoint(export_name, &source)?;
+    state.progression().delete_progression(export_name)?;
     println!(
         "Removed {} chunk run record(s) for export '{}'.",
         n, export_name
@@ -762,7 +860,9 @@ pub fn reset_chunk_checkpoints_stuck(config_path: &str) -> Result<()> {
     let cfg = Config::load(config_path)?;
     let source = reset_chunks_source(&cfg, "--stuck-checkpoints")?;
     let state = StateStore::open(config_path)?;
-    let stuck = state.list_export_names_with_in_progress_chunk_runs(&source)?;
+    let stuck = state
+        .chunk_runs()
+        .list_export_names_with_in_progress_chunk_runs(&source)?;
     if stuck.is_empty() {
         println!("No exports have an in-progress chunk checkpoint run for this config's source.");
         println!(
@@ -816,7 +916,7 @@ pub fn reset_chunk_checkpoints_stuck(config_path: &str) -> Result<()> {
             };
             Some(held)
         };
-        let n = state.reset_chunk_checkpoint(&name, &source)?;
+        let n = state.chunk_runs().reset_chunk_checkpoint(&name, &source)?;
         println!("Removed {} chunk run record(s) for export '{}'.", n, name);
     }
     Ok(())
@@ -828,10 +928,11 @@ pub fn show_chunk_checkpoint(config_path: &str, export_name: &str, json: bool) -
     let source = config.source.state_key();
     let scope = crate::state::RunScope::new(export_name, &source);
     if json {
-        let report = match state.get_latest_chunk_run(scope)? {
+        let report = match state.chunk_runs().get_latest_chunk_run(scope)? {
             None => serde_json::Value::Null,
             Some((run_id, plan_hash, status, updated_at)) => {
                 let tasks: Vec<serde_json::Value> = state
+                    .chunk_tasks()
                     .list_chunk_tasks_for_run(&run_id)?
                     .iter()
                     .map(|t| {
@@ -867,7 +968,9 @@ pub fn show_chunk_checkpoint(config_path: &str, export_name: &str, json: bool) -
         "database:   {}",
         StateStore::state_db_path(config_path).display()
     );
-    let Some((run_id, plan_hash, status, updated_at)) = state.get_latest_chunk_run(scope)? else {
+    let Some((run_id, plan_hash, status, updated_at)) =
+        state.chunk_runs().get_latest_chunk_run(scope)?
+    else {
         println!("No chunk checkpoint data for export '{}'.", export_name);
         return Ok(());
     };
@@ -882,7 +985,7 @@ pub fn show_chunk_checkpoint(config_path: &str, export_name: &str, json: bool) -
         "IDX", "STATUS", "START", "END", "ATT", "ROWS"
     );
     println!("{}", "-".repeat(90));
-    for t in state.list_chunk_tasks_for_run(&run_id)? {
+    for t in state.chunk_tasks().list_chunk_tasks_for_run(&run_id)? {
         let file = t.file_name.as_deref().unwrap_or("-");
         let rows = t
             .rows_written
@@ -910,7 +1013,7 @@ pub fn show_journal(
     let state = open_for_export(&config, config_path, Some(export_name))?;
 
     let journals = if let Some(rid) = run_id {
-        match state.load_journal(rid)? {
+        match state.journals().load_journal(rid)? {
             Some(j) if j.export_name != export_name => crate::rivet_bail!(
                 crate::error::codes::CLI_RUN_ID_EXPORT_MISMATCH,
                 "run_id '{}' belongs to export '{}', not '{}' (the -e/--export you passed). \
@@ -927,7 +1030,7 @@ pub fn show_journal(
             }
         }
     } else {
-        state.recent_journals(export_name, limit)?
+        state.journals().recent_journals(export_name, limit)?
     };
 
     if journals.is_empty() {
@@ -952,8 +1055,7 @@ pub fn show_journal(
             }
         });
         let (status_str, duration_str) = match outcome {
-            #[expect(clippy::as_conversions)]
-            Some((s, ms)) if ms >= 1000 => (s, format!("{:.1}s", ms as f64 / 1000.0)),
+            Some((s, ms)) if ms >= 1000 => (s, format!("{:.1}s", to_f64(ms) / 1000.0)),
             Some((s, ms)) => (s, format!("{ms}ms")),
             None => ("(incomplete)", String::new()),
         };
@@ -973,94 +1075,104 @@ pub fn show_journal(
             println!("  accepted: {message}");
         }
 
-        let files = journal.files();
-        if !files.is_empty() {
-            let total_rows: i64 = files
-                .iter()
-                .filter_map(|e| {
-                    if let RunEvent::FileWritten { rows, .. } = &e.event {
-                        Some(*rows)
-                    } else {
-                        None
-                    }
-                })
-                .sum();
-            let total_bytes: u64 = files
-                .iter()
-                .filter_map(|e| {
-                    if let RunEvent::FileWritten { bytes, .. } = &e.event {
-                        Some(*bytes)
-                    } else {
-                        None
-                    }
-                })
-                .sum();
-            println!(
-                "  files:  {}  rows: {}  size: {}",
-                files.len(),
-                total_rows,
-                format_bytes(total_bytes),
-            );
-            for e in &files {
-                if let RunEvent::FileWritten {
-                    file_name,
-                    rows,
-                    bytes,
-                    ..
-                } = &e.event
-                {
-                    println!(
-                        "    - {}  ({} rows, {})",
-                        file_name,
-                        rows,
-                        format_bytes(*bytes),
-                    );
-                }
-            }
-        }
+        print_files(journal);
 
-        let retries = journal.retries();
-        if !retries.is_empty() {
-            println!("  retries: {}", retries.len());
-        }
-
-        for e in journal.quality_issues() {
-            if let RunEvent::QualityIssue { severity, message } = &e.event {
-                println!("  quality [{severity}]: {message}");
-            }
-        }
-
-        for e in journal.schema_changes() {
-            if let RunEvent::SchemaChanged {
-                added,
-                removed,
-                type_changed,
-            } = &e.event
-            {
-                if !added.is_empty() {
-                    println!("  schema: +{}", added.join(", +"));
-                }
-                if !removed.is_empty() {
-                    println!("  schema: -{}", removed.join(", -"));
-                }
-                for (col, old, new) in type_changed {
-                    println!("  schema: {col} {old}→{new}");
-                }
-            }
-        }
-
-        if let Some(e) = journal.final_outcome()
-            && let RunEvent::RunCompleted {
-                error_message: Some(err),
-                ..
-            } = &e.event
-        {
-            let first_line = err.lines().next().unwrap_or(err);
-            println!("  error:  {first_line}");
-        }
+        print_findings(journal);
     }
     println!();
     Ok(())
+}
+
+/// Print the files a run wrote.
+fn print_files(journal: &crate::journal::RunJournal) {
+    let files = journal.files();
+    if !files.is_empty() {
+        let total_rows: i64 = files
+            .iter()
+            .filter_map(|e| {
+                if let RunEvent::FileWritten { rows, .. } = &e.event {
+                    Some(*rows)
+                } else {
+                    None
+                }
+            })
+            .sum();
+        let total_bytes: u64 = files
+            .iter()
+            .filter_map(|e| {
+                if let RunEvent::FileWritten { bytes, .. } = &e.event {
+                    Some(*bytes)
+                } else {
+                    None
+                }
+            })
+            .sum();
+        println!(
+            "  files:  {}  rows: {}  size: {}",
+            files.len(),
+            total_rows,
+            format_bytes(total_bytes),
+        );
+        for e in &files {
+            if let RunEvent::FileWritten {
+                file_name,
+                rows,
+                bytes,
+                ..
+            } = &e.event
+            {
+                println!(
+                    "    - {}  ({} rows, {})",
+                    file_name,
+                    rows,
+                    format_bytes(*bytes),
+                );
+            }
+        }
+    }
+}
+
+/// Print the retries, quality issues, schema changes and error of a run.
+fn print_findings(journal: &crate::journal::RunJournal) {
+    let retries = journal.retries();
+    if !retries.is_empty() {
+        println!("  retries: {}", retries.len());
+    }
+
+    for e in journal.quality_issues() {
+        if let RunEvent::QualityIssue { severity, message } = &e.event {
+            println!("  quality [{severity}]: {message}");
+        }
+    }
+
+    for e in journal.schema_changes() {
+        if let RunEvent::SchemaChanged {
+            added,
+            removed,
+            type_changed,
+        } = &e.event
+        {
+            if !added.is_empty() {
+                println!("  schema: +{}", added.join(", +"));
+            }
+            if !removed.is_empty() {
+                println!("  schema: -{}", removed.join(", -"));
+            }
+            for (col, old, new) in type_changed {
+                println!("  schema: {col} {old}→{new}");
+            }
+        }
+    }
+
+    if let Some(e) = journal.final_outcome()
+        && let RunEvent::RunCompleted {
+            error_message: Some(err),
+            ..
+        } = &e.event
+    {
+        let first_line = err.lines().next().unwrap_or(err);
+        println!("  error:  {first_line}");
+    }
 }
 
 /// The hint printed when the state DB has no runs yet.
@@ -1109,6 +1221,11 @@ mod tests {
 
     use super::*;
     use crate::journal::{RunEvent, RunJournal};
+
+    #[test]
+    fn the_bytes_column_shows_a_dash_for_a_run_that_wrote_nothing() {
+        assert_eq!((bytes_cell(0), bytes_cell(4)), ("-".into(), "4 B".into()));
+    }
 
     fn setup_dir() -> (tempfile::TempDir, String) {
         let dir = tempfile::TempDir::new().unwrap();
@@ -1298,6 +1415,7 @@ exports:
             "unknown -e must be rejected even with --run-id: {err:#}"
         );
         state
+            .journals()
             .store_journal(&make_journal("run_owned_by_orders", "orders"))
             .unwrap();
         drop(state);
@@ -1321,7 +1439,10 @@ exports:
     fn show_state_with_cursor_record_returns_ok() {
         let (dir, config_path) = setup_dir();
         let state = open_state(&dir);
-        state.update_legacy("orders", "2025-01-15").unwrap();
+        state
+            .cursors()
+            .update_legacy("orders", "2025-01-15")
+            .unwrap();
         drop(state);
         assert!(show_state(&config_path, false).is_ok());
     }
@@ -1338,6 +1459,7 @@ exports:
         let (dir, config_path) = setup_dir();
         let state = open_state(&dir);
         state
+            .parts()
             .record_file(FilePart {
                 run_id: "r1",
                 export_name: "orders",
@@ -1388,6 +1510,7 @@ exports:
         let (dir, config_path) = setup_dir();
         let state = open_state(&dir);
         state
+            .metrics()
             .record_metric_full(&crate::state::MetricRow {
                 export_name: "orders".to_string(),
                 run_id: "r1".to_string(),
@@ -1408,6 +1531,7 @@ exports:
             })
             .unwrap();
         state
+            .metrics()
             .record_metric_full(&crate::state::MetricRow {
                 export_name: "orders".to_string(),
                 run_id: "r2".to_string(),
@@ -1436,25 +1560,26 @@ exports:
         let (dir, config_path) = setup_dir();
         let state = open_state(&dir);
         let seed = |s: &StateStore, export: &str, run: &str| {
-            s.record_metric_full(&crate::state::MetricRow {
-                export_name: export.to_string(),
-                run_id: run.to_string(),
-                duration_ms: 100,
-                total_rows: 10,
-                peak_rss_mb: None,
-                status: "success".to_string(),
-                error_message: None,
-                tuning_profile: None,
-                format: Some("parquet".to_string()),
-                mode: Some("full".to_string()),
-                files_produced: 1,
-                bytes_written: 0,
-                retries: 0,
-                validated: None,
-                schema_changed: None,
-                ..Default::default()
-            })
-            .unwrap();
+            s.metrics()
+                .record_metric_full(&crate::state::MetricRow {
+                    export_name: export.to_string(),
+                    run_id: run.to_string(),
+                    duration_ms: 100,
+                    total_rows: 10,
+                    peak_rss_mb: None,
+                    status: "success".to_string(),
+                    error_message: None,
+                    tuning_profile: None,
+                    format: Some("parquet".to_string()),
+                    mode: Some("full".to_string()),
+                    files_produced: 1,
+                    bytes_written: 0,
+                    retries: 0,
+                    validated: None,
+                    schema_changed: None,
+                    ..Default::default()
+                })
+                .unwrap();
         };
         seed(&state, "orders", "r1");
         seed(&state, "beta_foreign", "r2");
@@ -1477,10 +1602,17 @@ exports:
     fn inspect_list_queries_scope_to_config_exports() {
         let (dir, config_path) = setup_dir();
         let state = open_state(&dir);
-        state.update_legacy("orders", "2025-01-01").unwrap();
-        state.update_legacy("beta_foreign", "2025-01-02").unwrap();
+        state
+            .cursors()
+            .update_legacy("orders", "2025-01-01")
+            .unwrap();
+        state
+            .cursors()
+            .update_legacy("beta_foreign", "2025-01-02")
+            .unwrap();
         let f = |run: &str, export: &str, name: &str| {
             state
+                .parts()
                 .record_file(FilePart {
                     run_id: run,
                     export_name: export,
@@ -1499,7 +1631,9 @@ exports:
         f("r2", "beta_foreign", "b.parquet");
         let config = crate::config::Config::load(&config_path).unwrap();
 
-        let cursors = retain_declared(state.list_all().unwrap(), &config, |s| &s.export_name);
+        let cursors = retain_declared(state.cursors().list_all().unwrap(), &config, |s| {
+            &s.export_name
+        });
         assert!(cursors.iter().any(|c| c.export_name == "orders"));
         assert!(
             !cursors.iter().any(|c| c.export_name == "beta_foreign"),
@@ -1509,7 +1643,7 @@ exports:
         let files = scoped_union(
             &config,
             100,
-            |n| state.get_files(Some(n), 100),
+            |n| state.parts().get_files(Some(n), 100),
             |x| &x.created_at,
         )
         .unwrap();
@@ -1539,6 +1673,7 @@ exports:
         let (dir, config_path) = setup_dir();
         let state = open_state(&dir);
         state
+            .journals()
             .store_journal(&make_journal("run_001", "orders"))
             .unwrap();
         drop(state);
@@ -1557,6 +1692,7 @@ exports:
         let (dir, config_path) = setup_dir();
         let state = open_state(&dir);
         state
+            .journals()
             .store_journal(&make_journal("run_xyz", "orders"))
             .unwrap();
         drop(state);
@@ -1568,7 +1704,7 @@ exports:
         let (dir, config_path) = setup_dir();
         write_two_export_config(&config_path);
         let state = open_state(&dir);
-        state.update_legacy("orders", "100").unwrap();
+        state.cursors().update_legacy("orders", "100").unwrap();
         drop(state);
         assert!(reset_state(&config_path, "orders").is_ok());
     }
@@ -1627,8 +1763,9 @@ exports:
         write_partition_config(&config_path);
         let state = open_state(&dir);
         for name in held {
-            state.update_legacy(name, "7").unwrap();
+            state.cursors().update_legacy(name, "7").unwrap();
             state
+                .progression()
                 .record_committed_incremental(name, "7", "run")
                 .unwrap();
         }
@@ -1636,7 +1773,7 @@ exports:
     }
 
     fn held_names(state: &StateStore) -> Vec<String> {
-        state.stored_export_names("").unwrap()
+        state.cursors().stored_export_names("").unwrap()
     }
 
     #[test]
@@ -1690,7 +1827,7 @@ exports:
         let (_dir, config_path, state) = partition_setup(&held);
         reset_state(&config_path, "a").unwrap();
         assert_eq!(held_names(&state), ["a__x", "ab__2026-01-01", "p"]);
-        let progression = state.list_progression().unwrap();
+        let progression = state.progression().list_progression().unwrap();
         let names: Vec<&str> = progression.iter().map(|p| p.export_name.as_str()).collect();
         assert_eq!(names, ["a__x", "ab__2026-01-01", "p"]);
     }
@@ -1701,7 +1838,7 @@ exports:
         let (_dir, config_path, state) = partition_setup(&held);
         reset_state(&config_path, "a__2026-01-02").unwrap();
         assert_eq!(held_names(&state), ["a__2026-01-01", "ab__2026-01-01"]);
-        assert_eq!(state.list_progression().unwrap().len(), 2);
+        assert_eq!(state.progression().list_progression().unwrap().len(), 2);
     }
 
     #[test]
@@ -1791,13 +1928,14 @@ exports:
             .chain(children.iter().cloned())
             .collect();
         for name in &family {
-            state.update_legacy(name, "7").unwrap();
+            state.cursors().update_legacy(name, "7").unwrap();
             state
+                .progression()
                 .record_committed_incremental(name, "7", "run")
                 .unwrap();
         }
         let held = || {
-            let mut names = state.stored_export_names("").unwrap();
+            let mut names = state.cursors().stored_export_names("").unwrap();
             names.retain(|n| n == parent || n.starts_with(&format!("{parent}__")));
             names
         };
@@ -1830,6 +1968,14 @@ exports:
         drop(live);
         reset_family(state, &source, &family, config_path, || {}).unwrap();
         assert_eq!(held(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_reset_that_names_no_export_is_refused_by_code() {
+        let (dir, config_path) = setup_dir();
+        let state = open_state(&dir);
+        let err = reset_family(&state, "src", &[], &config_path, || {}).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_RUN_INVARIANT", 6);
     }
 
     #[test]
@@ -1888,9 +2034,10 @@ exports:
             resumable: true,
             shape: Default::default(),
         };
-        state.update_with_column(&key, "7").unwrap();
+        state.cursors().update_with_column(&key, "7").unwrap();
         if boundary {
             state
+                .progression()
                 .record_committed_incremental(name, "7", "run")
                 .unwrap();
         }
@@ -1930,7 +2077,7 @@ exports:
         put_child(&state, "a__2026-01-01", &source, true);
         put_child(&state, "a__2026-02-01", other, true);
         assert_eq!(
-            state.stored_export_names(&source).unwrap(),
+            state.cursors().stored_export_names(&source).unwrap(),
             ["a", "a__2026-01-01"],
             "the partitions this source holds"
         );
@@ -1940,6 +2087,7 @@ exports:
             [("a__2026-02-01".to_string(), other.to_string())]
         );
         let kept: Vec<String> = state
+            .progression()
             .list_progression()
             .unwrap()
             .into_iter()
@@ -1959,10 +2107,12 @@ exports:
         let config = Config::load(&config_path).unwrap();
         let state = StateStore::open(&config_path).unwrap();
         let shown: Vec<String> =
-            retain_declared(state.list_all().unwrap(), &config, |s| &s.export_name)
-                .into_iter()
-                .map(|s| s.export_name)
-                .collect();
+            retain_declared(state.cursors().list_all().unwrap(), &config, |s| {
+                &s.export_name
+            })
+            .into_iter()
+            .map(|s| s.export_name)
+            .collect();
         assert_eq!(shown, ["a__2026-01-01", "ab__2026-01-02", "p"]);
         assert!(belongs_to(&config, "a__2026-01-01", "a"));
         assert!(belongs_to(&config, "a__2026-01-01", "a__2026-01-01"));
@@ -1983,10 +2133,14 @@ exports:
         let (_dir, config_path, state) = partition_setup(&held);
         let config = Config::load(&config_path).unwrap();
         let shown = |export: Option<&str>| -> Vec<String> {
-            select_progression(&config, state.list_progression().unwrap(), export)
-                .into_iter()
-                .map(|p| p.export_name)
-                .collect()
+            select_progression(
+                &config,
+                state.progression().list_progression().unwrap(),
+                export,
+            )
+            .into_iter()
+            .map(|p| p.export_name)
+            .collect()
         };
         assert_eq!(shown(Some("a__2026-01-02")), ["a__2026-01-02"]);
         assert_eq!(shown(Some("a")), ["a", "a__2026-01-01", "a__2026-01-02"]);
@@ -2046,9 +2200,13 @@ exports:
         let (_dir, config_path, state) = partition_setup(&[]);
         let source = Config::load(&config_path).unwrap().source.state_key();
         let other = "postgres://other.host:5432/db";
-        state.record_committed_chunked("a", 1, "r").unwrap();
+        state
+            .progression()
+            .record_committed_chunked("a", 1, "r")
+            .unwrap();
         for (name, from) in [("a__2026-01-01", source.as_str()), ("a__2026-01-02", other)] {
             state
+                .chunk_runs()
                 .open_chunk_run(
                     &crate::state::ProgressKey::chunked(name, from),
                     &format!("run_{name}"),
@@ -2057,11 +2215,15 @@ exports:
                     &[(1, 10)],
                 )
                 .unwrap();
-            state.reset(name, from).unwrap();
-            state.record_committed_chunked(name, 3, "r").unwrap();
+            state.cursors().reset(name, from).unwrap();
+            state
+                .progression()
+                .record_committed_chunked(name, 3, "r")
+                .unwrap();
         }
         reset_state(&config_path, "a").unwrap();
         let kept: Vec<String> = state
+            .progression()
             .list_progression()
             .unwrap()
             .into_iter()
@@ -2092,6 +2254,67 @@ exports:
             );
         }
         assert_eq!(held_names(&state), ["a__2026-01-01"]);
+    }
+
+    /// Progress the partitions hold under another spelling of the server is moved by accept: all of them for the export, one for a partition, none beside a live run of it.
+    #[test]
+    fn accept_moves_the_partitions_held_under_another_spelling_of_the_server() {
+        const DAY: &str = "a__2026-01-01";
+        const NULL: &str = "a__null";
+        const OTHER: &str = "ab__2026-01-01";
+        const LOOPBACK: &str = "postgres://127.0.0.1:5432/testdb";
+        const LOCALHOST: &str = "postgres://localhost:5432/testdb";
+        for (asked, moved) in [("a", vec![DAY, NULL]), (NULL, vec![NULL])] {
+            let (dir, config_path, state) = partition_setup(&[]);
+            let config = Config::load(&config_path).unwrap();
+            for name in [DAY, NULL, OTHER] {
+                let Some(Owner::PartitionChild(parent)) = owner_of(&config, name) else {
+                    panic!("{name} is a partition");
+                };
+                let child = partition_expand::child_named(&parent, name).unwrap();
+                let engines = crate::pipeline::TEST_ENGINES;
+                let plan =
+                    planning::build_plan_coded(engines, &config, &child, dir.path(), None).unwrap();
+                let key = crate::state::ProgressKey {
+                    source: LOOPBACK.into(),
+                    ..plan.progress_key()
+                };
+                state.cursors().update_with_column(&key, "7").unwrap();
+            }
+            let accept = || accept_state(crate::pipeline::TEST_ENGINES, &config_path, asked, None);
+            let run = state
+                .leases()
+                .try_load_lease(&chunked::run_lease_key(NULL, LOOPBACK))
+                .unwrap()
+                .expect("a live run");
+            let stopped = accept().unwrap_err();
+            assert_eq!(
+                crate::error::error_code(&stopped),
+                Some("RIVET_STATE_RUN_IN_PROGRESS")
+            );
+            let said = format!("{stopped:#}");
+            assert_eq!(said.contains("already moved"), asked == "a", "{said}");
+            assert_eq!(said.contains("1 partition(s) of 'a'"), asked == "a");
+            drop(run);
+            accept().unwrap();
+            for name in [DAY, NULL, OTHER] {
+                let here = state
+                    .cursors()
+                    .get(name, LOCALHOST)
+                    .unwrap()
+                    .last_cursor_value;
+                assert_eq!(here.is_some(), moved.contains(&name), "{asked}: {name}");
+            }
+            let journal = state.journals().recent_journals(NULL, 1).unwrap();
+            let kept = journal.first().and_then(acceptance).unwrap_or_default();
+            let way = format!("held on source `{LOOPBACK}` is moved onto source `{LOCALHOST}`");
+            assert!(kept.contains(&way), "{kept}");
+            let again = accept().unwrap_err();
+            assert_eq!(
+                crate::error::error_code(&again),
+                Some("RIVET_STATE_ACCEPT_PARTITIONED")
+            );
+        }
     }
 
     /// A config with one incremental export `orders` whose filter is `filter`, a cdc export and `source`.
@@ -2130,9 +2353,12 @@ exports:
         let tables = ["orders".to_string()];
         let key = crate::state::ProgressKey::cdc(&stream.name, &config.source.state_key(), &tables);
         let to = stream.destination.state_key();
-        state.record_captured_tables(&key, &to).unwrap();
+        state.baselines().record_captured_tables(&key, &to).unwrap();
         let numbers = [("orders".to_string(), "1".to_string())].into();
-        state.record_captured_numbers(&key, &to, &numbers).unwrap();
+        state
+            .baselines()
+            .record_captured_numbers(&key, &to, &numbers)
+            .unwrap();
         let unasked = accept().unwrap_err();
         assert!(
             format!("{unasked:#}").contains("reads nothing"),
@@ -2142,7 +2368,7 @@ exports:
 
     /// The journals `rivet state accept` left for `orders`, as (run id, status, message).
     fn acceptances(state: &StateStore) -> Vec<(String, String, String)> {
-        let journals = state.recent_journals("orders", 10).unwrap();
+        let journals = state.journals().recent_journals("orders", 10).unwrap();
         let said = |j: &RunJournal| {
             let status = match j.final_outcome().map(|e| &e.event) {
                 Some(RunEvent::RunCompleted { status, .. }) => status.clone(),
@@ -2195,18 +2421,22 @@ exports:
         };
         let state = open_state(&dir);
         let (wrote, edited) = (key("spent = 1", "id"), key("spent = 0", "id"));
-        state.update_with_column(&wrote, "10").unwrap();
+        state.cursors().update_with_column(&wrote, "10").unwrap();
         let row = |state: &StateStore| {
-            let cursor = state.get("orders", &wrote.source).unwrap();
+            let cursor = state.cursors().get("orders", &wrote.source).unwrap();
             (
                 cursor.last_cursor_value.unwrap_or_default(),
-                state.claim(wrote.clone()).is_ok(),
-                state.claim(edited.clone()).is_ok(),
+                state.progress().claim(wrote.clone()).is_ok(),
+                state.progress().claim(edited.clone()).is_ok(),
             )
         };
         let refused = ("10".to_string(), true, false);
         for cycle in 1..=2 {
-            let err = state.claim(edited.clone()).err().expect("refused");
+            let err = state
+                .progress()
+                .claim(edited.clone())
+                .err()
+                .expect("refused");
             assert_eq!(
                 crate::error::error_code(&err),
                 Some("RIVET_STATE_CURSOR_STREAM_MISMATCH"),
@@ -2241,7 +2471,14 @@ exports:
         )
         .expect("a cdc export: no-op");
         assert_eq!(row(&state), refused, "a cdc export has nothing to accept");
-        assert_eq!(state.recent_journals("changes", 10).unwrap().len(), 0);
+        assert_eq!(
+            state
+                .journals()
+                .recent_journals("changes", 10)
+                .unwrap()
+                .len(),
+            0
+        );
         stopped(
             accept_state(
                 crate::pipeline::TEST_ENGINES,
@@ -2416,9 +2653,13 @@ exports:
         write_two_export_config(&config_path);
         let state = open_state(&dir);
         state
+            .chunk_runs()
             .create_chunk_run("r_tx", "transactions", "plan", 3)
             .unwrap();
-        state.create_chunk_run("r_g", "ghost", "plan", 3).unwrap();
+        state
+            .chunk_runs()
+            .create_chunk_run("r_g", "ghost", "plan", 3)
+            .unwrap();
         drop(state);
 
         reset_chunk_checkpoints_stuck(&config_path).unwrap();
@@ -2426,13 +2667,23 @@ exports:
         let state = StateStore::open(&config_path).unwrap();
         assert!(
             state
+                .chunk_runs()
                 .find_in_progress_chunk_run("transactions")
                 .unwrap()
                 .is_none()
         );
-        assert!(state.find_in_progress_chunk_run("ghost").unwrap().is_some());
+        assert!(
+            state
+                .chunk_runs()
+                .find_in_progress_chunk_run("ghost")
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(
-            state.reset_chunk_checkpoint("ghost", "pg/a").unwrap(),
+            state
+                .chunk_runs()
+                .reset_chunk_checkpoint("ghost", "pg/a")
+                .unwrap(),
             1,
             "cleanup ghost row"
         );
@@ -2443,14 +2694,29 @@ exports:
         let (dir, config_path) = setup_dir();
         write_single_export_config(&config_path);
         let state = open_state(&dir);
-        state.create_chunk_run("r_g", "ghost", "plan", 3).unwrap();
+        state
+            .chunk_runs()
+            .create_chunk_run("r_g", "ghost", "plan", 3)
+            .unwrap();
         drop(state);
 
         reset_chunk_checkpoints_stuck(&config_path).unwrap();
 
         let state = StateStore::open(&config_path).unwrap();
-        assert!(state.find_in_progress_chunk_run("ghost").unwrap().is_some());
-        assert_eq!(state.reset_chunk_checkpoint("ghost", "pg/a").unwrap(), 1);
+        assert!(
+            state
+                .chunk_runs()
+                .find_in_progress_chunk_run("ghost")
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            state
+                .chunk_runs()
+                .reset_chunk_checkpoint("ghost", "pg/a")
+                .unwrap(),
+            1
+        );
     }
 
     /// While a live run holds the export's run lease every reset is refused under its code and removes nothing, twice over.
@@ -2458,7 +2724,8 @@ exports:
     fn every_reset_is_refused_while_the_exports_run_lease_is_held() {
         let (dir, config_path) = setup_dir();
         let run = open_state(&dir);
-        run.create_chunk_run("r_tx", "transactions", "plan", 3)
+        run.chunk_runs()
+            .create_chunk_run("r_tx", "transactions", "plan", 3)
             .unwrap();
         let source = crate::config::Config::load(&config_path)
             .unwrap()
@@ -2479,12 +2746,16 @@ exports:
             resumable: true,
             shape: Default::default(),
         };
-        run.update_with_column(&key, "2026-09-01").unwrap();
+        run.cursors()
+            .update_with_column(&key, "2026-09-01")
+            .unwrap();
         let elsewhere = crate::state::ProgressKey {
             source: "postgres://another.host:5432/db".into(),
             ..key.clone()
         };
-        run.update_with_column(&elsewhere, "2026-08-01").unwrap();
+        run.cursors()
+            .update_with_column(&elsewhere, "2026-08-01")
+            .unwrap();
         let held = crate::pipeline::chunked::try_run_lease(&run, "transactions", &key.source)
             .unwrap()
             .expect("the live run's lease");
@@ -2503,13 +2774,14 @@ exports:
             }
             reset_chunk_checkpoints_stuck(&config_path).unwrap();
             assert!(
-                run.find_in_progress_chunk_run("transactions")
+                run.chunk_runs()
+                    .find_in_progress_chunk_run("transactions")
                     .unwrap()
                     .is_some(),
                 "cycle {cycle}: the live run keeps its chunk run"
             );
             assert_eq!(
-                run.list_all().unwrap().len(),
+                run.cursors().list_all().unwrap().len(),
                 2,
                 "cycle {cycle}: the live run keeps its cursor row"
             );
@@ -2518,27 +2790,33 @@ exports:
         drop(held);
         reset_chunk_checkpoints_stuck(&config_path).unwrap();
         assert!(
-            run.find_in_progress_chunk_run("transactions")
+            run.chunk_runs()
+                .find_in_progress_chunk_run("transactions")
                 .unwrap()
                 .is_none(),
             "a chunk run nobody holds is stuck, and is cleared"
         );
         for cycle in 0..2 {
             reset_state(&config_path, "transactions").unwrap();
-            let own = run.get("transactions", &source).unwrap();
+            let own = run.cursors().get("transactions", &source).unwrap();
             assert_eq!(own.last_cursor_value, None, "cycle {cycle}: its own cursor");
-            let other = run.get("transactions", &elsewhere.source).unwrap();
+            let other = run
+                .cursors()
+                .get("transactions", &elsewhere.source)
+                .unwrap();
             assert_eq!(
                 other.last_cursor_value.as_deref(),
                 Some("2026-08-01"),
                 "P-19 cycle {cycle}: a same-named export of another source keeps its cursor"
             );
         }
-        run.create_chunk_run("r_tx2", "transactions", "plan", 3)
+        run.chunk_runs()
+            .create_chunk_run("r_tx2", "transactions", "plan", 3)
             .unwrap();
         reset_chunk_checkpoint(&config_path, "transactions").unwrap();
         assert!(
-            run.find_in_progress_chunk_run("transactions")
+            run.chunk_runs()
+                .find_in_progress_chunk_run("transactions")
                 .unwrap()
                 .is_none()
         );
@@ -2570,6 +2848,7 @@ exports:
     fn open_run(state: &StateStore, run: &str, source: &str) {
         let key = crate::state::ProgressKey::chunked("orders", source);
         state
+            .chunk_runs()
             .open_chunk_run(&key, run, "plan", 3, &[(1, 10)])
             .unwrap();
     }
@@ -2595,11 +2874,17 @@ exports:
         assert_eq!(chunk_rows(&dir, TASKS), ["r_other"]);
         let state = open_state(&dir);
         assert_eq!(
-            state.get_resume_run_id("orders", OTHER_SOURCE).unwrap(),
+            state
+                .cursors()
+                .get_resume_run_id("orders", OTHER_SOURCE)
+                .unwrap(),
             Some("r_other".to_string()),
             "the other source keeps its resume anchor"
         );
-        assert_eq!(state.get_resume_run_id("orders", &own).unwrap(), None);
+        assert_eq!(
+            state.cursors().get_resume_run_id("orders", &own).unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -2646,6 +2931,7 @@ exports:
         let (dir, config_path) = setup_dir();
         let state = open_state(&dir);
         state
+            .chunk_runs()
             .create_chunk_run("r_legacy", "orders", "plan", 3)
             .unwrap();
         open_run(&state, "r_other", OTHER_SOURCE);
@@ -2674,7 +2960,10 @@ exports:
         );
         let own = Config::load(&config_path).unwrap().source.state_key();
         assert_eq!(
-            open_state(&dir).get_resume_run_id("orders", &own).unwrap(),
+            open_state(&dir)
+                .cursors()
+                .get_resume_run_id("orders", &own)
+                .unwrap(),
             None
         );
 
@@ -2702,6 +2991,7 @@ exports:
         let (dir, config_path) = setup_dir();
         let state = open_state(&dir);
         state
+            .progression()
             .record_committed_incremental("orders", "2025-06-01", "run_001")
             .unwrap();
         drop(state);
@@ -2743,8 +3033,12 @@ exports:
         )
         .unwrap();
         let state = open_state(&dir);
-        state.create_chunk_run("r1", "orders#3", "h", 3).unwrap();
         state
+            .chunk_runs()
+            .create_chunk_run("r1", "orders#3", "h", 3)
+            .unwrap();
+        state
+            .chunk_runs()
             .create_chunk_run("r2", "events__2023-01-01", "h", 3)
             .unwrap();
         drop(state);
@@ -2755,12 +3049,14 @@ exports:
         let state = StateStore::open(&config_path).unwrap();
         assert!(
             state
+                .chunk_runs()
                 .find_in_progress_chunk_run("orders#3")
                 .unwrap()
                 .is_none()
         );
         assert!(
             state
+                .chunk_runs()
                 .find_in_progress_chunk_run("events__2023-01-01")
                 .unwrap()
                 .is_none()
@@ -2780,6 +3076,7 @@ exports:
 
         let state = StateStore::open(&config_path).unwrap();
         state
+            .journals()
             .store_journal(&RunJournal::new("orders_r1", "orders"))
             .unwrap();
         let err = show_journal(&config_path, "transactions", 5, Some("orders_r1")).unwrap_err();

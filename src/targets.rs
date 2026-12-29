@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use anyhow::Result;
 
-use crate::config::load::LoadTarget;
+use crate::config::load::{LoadTarget, LoadTargetKind, PartitionSpec};
+use crate::types::target::TargetType;
 
 use crate::load::target::{Targets, Warehouse};
 
@@ -19,7 +20,7 @@ pub(crate) fn targets() -> Arc<dyn Targets> {
 
 impl Targets for Assembly {
     fn warehouse_of(&self, target: &LoadTarget) -> &'static dyn Warehouse {
-        warehouse_of(target)
+        warehouse_of(target.kind())
     }
 
     fn build_loader(
@@ -40,13 +41,30 @@ impl Targets for Assembly {
     }
 }
 
-/// The warehouse `target` names.
-fn warehouse_of(target: &LoadTarget) -> &'static dyn Warehouse {
-    match target {
-        LoadTarget::Bigquery { .. } => &crate::bigquery::BigQuery,
-        LoadTarget::Snowflake { .. } => &crate::snowflake::Snowflake,
-        LoadTarget::Clickhouse { .. } => &crate::clickhouse::ClickHouse,
+/// The warehouse of `kind`.
+fn warehouse_of(kind: LoadTargetKind) -> &'static dyn Warehouse {
+    match kind {
+        LoadTargetKind::Bigquery => &crate::bigquery::BigQuery,
+        LoadTargetKind::Snowflake => &crate::snowflake::Snowflake,
+        LoadTargetKind::Clickhouse => &crate::clickhouse::ClickHouse,
     }
+}
+
+/// The load planner's verdict on the shape a config gives its load, over the columns the source delivers now.
+pub(crate) fn admit_load_shape(
+    config: &crate::config::Config,
+    load: &crate::config::load::LoadSection,
+    reports: Vec<rivet_load::facade::type_report::ExportTypeReport>,
+    keys: &crate::plan::load_settings::RecordedKeys,
+) -> Result<()> {
+    crate::load::plan::admit_load_shape(config, load, reports, keys, &targets())
+}
+
+/// Whether the warehouse of `kind` partitions by `spec` a column that lands there as `landed`.
+pub(crate) fn partitions(kind: LoadTargetKind, spec: &PartitionSpec, landed: &TargetType) -> bool {
+    warehouse_of(kind)
+        .partition_expr("init", spec, &|_| Ok(landed.clone()))
+        .is_ok()
 }
 
 /// The one place a resolved plan's [`LoadTarget`] maps to a concrete [`TargetLoader`](crate::load::TargetLoader) adapter.
@@ -87,10 +105,10 @@ pub(crate) fn build_loader(
                 private_key_path,
                 role.as_deref(),
             );
-            l.warehouse = warehouse.clone();
-            l.database = database.clone();
-            l.schema = schema.clone();
-            l.storage_integration = storage_integration.clone();
+            l.warehouse.clone_from(warehouse);
+            l.database.clone_from(database);
+            l.schema.clone_from(schema);
+            l.storage_integration.clone_from(storage_integration);
             l.cluster_by = plan.clustering.columns().to_vec();
             l.partition_expr = plan.partition.as_ref().map(|p| p.expr.clone());
             l.run_id = Some(run_id.to_string());

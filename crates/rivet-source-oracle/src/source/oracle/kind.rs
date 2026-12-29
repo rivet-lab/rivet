@@ -78,23 +78,26 @@ impl OraKind {
 
     /// The server-side expression a column of this kind is fetched through, or `None` to fetch it as is.
     pub(super) fn projection(self, quoted: &str) -> Option<String> {
-        #[expect(clippy::wildcard_enum_match_arm)]
         Some(match self {
             Self::TimestampTz | Self::TimestampLtz => format!("SYS_EXTRACT_UTC({quoted})"),
             Self::Rowid => format!("ROWIDTOCHAR({quoted})"),
             Self::Json => format!("JSON_SERIALIZE({quoted} RETURNING CLOB)"),
             Self::Object => format!("XMLSERIALIZE(CONTENT {quoted} AS CLOB)"),
             Self::Vector => format!("FROM_VECTOR({quoted} RETURNING CLOB)"),
-            _ => return None,
+            Self::Number
+            | Self::BinaryFloat
+            | Self::BinaryDouble
+            | Self::Boolean
+            | Self::Date
+            | Self::Timestamp
+            | Self::IntervalDs
+            | Self::IntervalYm
+            | Self::Text
+            | Self::Clob
+            | Self::Blob
+            | Self::Raw
+            | Self::Other => return None,
         })
-    }
-
-    /// Fetched as a LOB (natively, or re-projected to CLOB), so a row's width is unknowable up front.
-    pub(super) fn fetched_as_lob(self) -> bool {
-        matches!(
-            self,
-            Self::Clob | Self::Blob | Self::Json | Self::Object | Self::Vector
-        )
     }
 
     /// The driver returns a zero-length LOB as NULL; these kinds carry a server-side flag.
@@ -203,15 +206,5 @@ mod tests {
         }
         assert!(OraKind::Clob.needs_empty_flag() && OraKind::Blob.needs_empty_flag());
         assert!(!OraKind::Raw.needs_empty_flag() && !OraKind::Text.needs_empty_flag());
-        for k in [
-            OraKind::Clob,
-            OraKind::Blob,
-            OraKind::Json,
-            OraKind::Object,
-            OraKind::Vector,
-        ] {
-            assert!(k.fetched_as_lob(), "{k:?}");
-        }
-        assert!(!OraKind::Text.fetched_as_lob() && !OraKind::Raw.fetched_as_lob());
     }
 }

@@ -26,6 +26,7 @@ use crate::common::unique_name;
 /// every backend (two renderers per backend is the drift the rig exists to
 /// prevent).
 mod beside;
+mod clock;
 pub use beside::{Local, Met, ReadOnly, TinyVolume};
 mod consequence;
 pub use consequence::{Consequence, Pairing};
@@ -45,6 +46,7 @@ pub use sabotage::{Damage, Stopped, Survived};
 mod stop;
 pub use stop::{Held, Parked, Stop, StoppedRun, graceful_is_worse};
 mod render;
+mod stream_session;
 mod verify;
 
 #[derive(Clone)]
@@ -121,11 +123,19 @@ pub struct Rig {
     dest_stdout: bool,
     /// Key column for the census DISTINCT legs (see `Rig::census_key`).
     census_key: Option<String>,
+    /// The collection that holds the documents as they were (see `Rig::documents_were`).
+    documents_were: Option<String>,
     /// Why this rig opted out of the default oracle (see `Rig::no_oracle`).
     /// The binary this rig's invocations run instead of this tree's build.
     bin: Option<PathBuf>,
     /// The most files an invocation of this rig may hold open (`RLIMIT_NOFILE`).
     open_files: Option<u64>,
+    /// The program and its arguments every invocation of this rig runs under (see `Rig::under`).
+    under: Vec<String>,
+    /// The most KiB of address space an invocation of this rig may map (`RLIMIT_AS`).
+    memory_kib: Option<u64>,
+    /// How many seconds behind the host's the clock of this rig's invocations runs.
+    clock_back_s: Option<u64>,
     /// The reports of this rig's invocations run under `time` (see `Rig::measure_peak_memory`).
     peak_memory: Option<std::sync::Arc<crate::common::child_process::PeakMemory>>,
     /// The state this rig's invocations use instead of the backend under test (see `Rig::on_state`).
@@ -209,8 +219,12 @@ impl Rig {
             ckpt_override: None,
             dest_stdout: false,
             census_key: None,
+            documents_were: None,
             bin: None,
             open_files: None,
+            under: Vec::new(),
+            memory_kib: None,
+            clock_back_s: None,
             peak_memory: None,
             state: None,
             oracle_off: None,
@@ -569,6 +583,24 @@ impl Rig {
         self
     }
 
+    /// Run each invocation of this rig as the arguments of `program`, which ends as rivet ends.
+    pub fn under(mut self, program: &[&str]) -> Self {
+        self.under = program.iter().map(|word| word.to_string()).collect();
+        self
+    }
+
+    /// Cap the address space of each invocation of this rig at `kib` KiB; Linux only, macOS refuses the limit.
+    pub fn memory_cap_kib(mut self, kib: u64) -> Self {
+        self.memory_kib = Some(kib);
+        self
+    }
+
+    /// Run each invocation of this rig under a wall clock `seconds` behind the host's; Linux only.
+    pub fn clock_back(mut self, seconds: u64) -> Self {
+        self.clock_back_s = Some(seconds);
+        self
+    }
+
     /// Run each invocation of this rig under `time`, so its peak resident memory can be read back.
     pub fn measure_peak_memory(mut self) -> Self {
         self.peak_memory = Some(std::sync::Arc::new(
@@ -813,7 +845,7 @@ impl Rig {
         if self.mode == "cdc" && !self.cdc_lines.iter().any(|l| l == "__CKPT__") {
             self.cdc_lines.push("__CKPT__".to_string());
         }
-        for l in self.cdc_lines.iter_mut() {
+        for l in &mut self.cdc_lines {
             if l == "__CKPT__" {
                 *l = format!("checkpoint: \"{rel}\"");
             }
@@ -1280,7 +1312,7 @@ impl CdcScenario {
         let db = unique_name(label);
         let table = collection.to_string();
         let m = mongo::MongoTest::connect(port, &db);
-        m.drop_collection(&table);
+        m.create_empty_collection(&table);
         let rig = Rig::mongo_cdc(&table).source_url(&mongo::MongoTest::url(port, &db));
         let guard = mongo::MongoDbGuard {
             port,

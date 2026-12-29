@@ -25,7 +25,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(120);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How long the poll loop waits for ONE job before giving up on it.
-const JOB_POLL_DEADLINE: Duration = Duration::from_secs(4 * 60 * 60);
+const JOB_POLL_DEADLINE: Duration = Duration::from_hours(4);
 
 /// A blocking BigQuery JSON-API client scoped to one project.
 pub struct BigQueryApi {
@@ -168,7 +168,7 @@ impl BigQueryApi {
                     )),
                 }
             }
-            _ => self.read_json(resp, "datasets.get").map(Dataset::Found),
+            _ => Self::read_json(resp, "datasets.get").map(Dataset::Found),
         }
     }
 
@@ -234,103 +234,9 @@ impl BigQueryApi {
         kind_of_resource(self.get_json_if_found(&url, "tables.get")?.as_ref())
     }
 
-    /// How many row access policies `dataset.table` has (`rowAccessPolicies.list`).
-    pub(crate) fn row_access_policy_count(&self, dataset: &str, table: &str) -> Result<usize> {
-        let url = format!(
-            "{}/bigquery/v2/projects/{}/datasets/{dataset}/tables/{table}/rowAccessPolicies",
-            self.endpoint, self.project
-        );
-        Ok(self
-            .get_json_if_found(&url, "rowAccessPolicies.list")?
-            .as_ref()
-            .and_then(|v| v.get("rowAccessPolicies"))
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len))
-    }
-
-    /// Every row access policy of `dataset.table` with its grantees, or that this credential may not read them.
-    pub(crate) fn row_access_policies(&self, dataset: &str, table: &str) -> Result<RowPolicies> {
-        let resource = format!(
-            "projects/{}/datasets/{dataset}/tables/{table}/rowAccessPolicies",
-            self.project
-        );
-        let list = format!("{}/bigquery/v2/{resource}", self.endpoint);
-        let mut policies = Vec::new();
-        let mut url = list.clone();
-        loop {
-            let resp = self.get_response(&url, "rowAccessPolicies.list")?;
-            if resp.status().as_u16() == 403 {
-                return self.denied(resp, "rowAccessPolicies.list");
-            }
-            let page = self.read_json(resp, "rowAccessPolicies.list")?;
-            for listed in page
-                .get("rowAccessPolicies")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                let (id, filter) = parse_row_policy(listed)?;
-                let asked = format!("{list}/{id}:getIamPolicy");
-                let resp = self.retried("rowAccessPolicies.getIamPolicy", || {
-                    self.http.post(&asked).json(&json!({}))
-                })?;
-                if resp.status().as_u16() == 403 {
-                    return self.denied(resp, "rowAccessPolicies.getIamPolicy");
-                }
-                let members =
-                    policy_members(&self.read_json(resp, "rowAccessPolicies.getIamPolicy")?);
-                policies.push(RowPolicy {
-                    id,
-                    filter,
-                    members,
-                });
-            }
-            match page.get("nextPageToken").and_then(Value::as_str) {
-                Some(token) => url = format!("{list}?pageToken={token}"),
-                None => return Ok(RowPolicies::Read(policies)),
-            }
-        }
-    }
-
-    /// A 403 of `what` as [`RowPolicies::Denied`] when it refuses the credential; any other 403 (a quota) is an error.
-    fn denied(&self, resp: reqwest::blocking::Response, what: &str) -> Result<RowPolicies> {
-        let body = resp.text().unwrap_or_default();
-        let detail = api_error_detail(403, &body);
-        match api_error_reasons(&body).iter().any(|r| r == "accessDenied") {
-            true => Ok(RowPolicies::Denied(format!("{what}: {detail}"))),
-            false => Err(crate::load::warehouse_http_error(
-                403,
-                format!("BigQuery {what} failed: {detail}"),
-            )),
-        }
-    }
-
-    /// Whether row access policies apply to a table `sql` reads, from a dry run, which costs nothing and needs no right on the policies.
-    pub(crate) fn row_policies_apply(
-        &self,
-        sql: &str,
-        labels: &BTreeMap<String, String>,
-    ) -> Result<bool> {
-        let job_id = new_job_id();
-        let location = self.location.as_deref();
-        let mut body = query_job_body(sql, labels, &self.project, location, &job_id);
-        body.pointer_mut("/configuration")
-            .and_then(Value::as_object_mut)
-            .ok_or_else(|| {
-                crate::error::coded(
-                    crate::error::codes::INTERNAL_LOAD_INVARIANT,
-                    "bigquery: a query job body holds no configuration",
-                )
-            })?
-            .insert("dryRun".into(), json!(true));
-        let job = self.insert_job(&job_id, &body)?;
-        if let JobOutcome::Failed(detail) = job_outcome(&job) {
-            return Err(job_failed(&job_id, &detail, &job));
-        }
-        Ok(job
-            .pointer("/statistics/rowLevelSecurityStatistics/rowLevelSecurityApplied")
-            .and_then(Value::as_bool)
-            .unwrap_or(false))
+    /// The row access policies of this project's tables.
+    pub(crate) fn row_policies(&self) -> RowPolicyReader<'_> {
+        RowPolicyReader { api: self }
     }
 
     /// `tables.patch` on `dataset.table` with `body`.
@@ -351,7 +257,7 @@ impl BigQueryApi {
                 )
             })
             .context("BigQuery tables.patch request failed")?;
-        self.read_json(resp, "tables.patch")
+        Self::read_json(resp, "tables.patch")
     }
 
     /// `numRows` of `dataset.table` from `tables.get`.
@@ -476,7 +382,7 @@ impl BigQueryApi {
             let sent = self.authorized(self.http.post(&url))?.json(body).send();
             match sent {
                 Ok(resp) => match insert_outcome(resp.status().as_u16()) {
-                    InsertOutcome::Answered => return self.read_json(resp, "jobs.insert"),
+                    InsertOutcome::Answered => return Self::read_json(resp, "jobs.insert"),
                     InsertOutcome::AlreadyExists => return self.fetch_inserted(job_id),
                     InsertOutcome::Transient => {
                         last = transient_reply(resp.status().as_u16());
@@ -565,7 +471,7 @@ impl BigQueryApi {
     /// An idempotent GET with transient-failure retries.
     fn get_json(&self, url: &str, what: &str) -> Result<Value> {
         let resp = self.get_response(url, what)?;
-        self.read_json(resp, what)
+        Self::read_json(resp, what)
     }
 
     /// [`BigQueryApi::get_json`] that reads a 404 as `None` — a resource that may not exist.
@@ -574,7 +480,7 @@ impl BigQueryApi {
         if resp.status().as_u16() == 404 {
             return Ok(None);
         }
-        self.read_json(resp, what).map(Some)
+        Self::read_json(resp, what).map(Some)
     }
 
     /// The non-transient response of an idempotent GET, retrying transient failures.
@@ -612,7 +518,7 @@ impl BigQueryApi {
     }
 
     /// Turn a response into JSON, mapping a non-2xx into the API's own message.
-    fn read_json(&self, resp: reqwest::blocking::Response, what: &str) -> Result<Value> {
+    fn read_json(resp: reqwest::blocking::Response, what: &str) -> Result<Value> {
         let status = resp.status().as_u16();
         let body = resp.text().unwrap_or_default();
         if !(200..300).contains(&status) {
@@ -645,20 +551,124 @@ impl BigQueryApi {
     }
 }
 
-/// Which token source wins, given what is available.
-pub(crate) fn choose_token_source(static_token: Option<&str>, has_adc: bool) -> TokenSourceKind {
-    match static_token {
-        Some(t) if !t.trim().is_empty() => TokenSourceKind::Static,
-        _ if has_adc => TokenSourceKind::Adc,
-        _ => TokenSourceKind::GcloudCli,
+/// Reads the row access policies of a project's tables.
+pub(crate) struct RowPolicyReader<'a> {
+    api: &'a BigQueryApi,
+}
+
+impl RowPolicyReader<'_> {
+    /// How many row access policies `dataset.table` has (`rowAccessPolicies.list`).
+    pub(crate) fn count(&self, dataset: &str, table: &str) -> Result<usize> {
+        let url = format!(
+            "{}/bigquery/v2/projects/{}/datasets/{dataset}/tables/{table}/rowAccessPolicies",
+            self.api.endpoint, self.api.project
+        );
+        Ok(self
+            .api
+            .get_json_if_found(&url, "rowAccessPolicies.list")?
+            .as_ref()
+            .and_then(|v| v.get("rowAccessPolicies"))
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len))
+    }
+
+    /// Every row access policy of `dataset.table` with its grantees, or that this credential may not read them.
+    pub(crate) fn read(&self, dataset: &str, table: &str) -> Result<RowPolicies> {
+        let resource = format!(
+            "projects/{}/datasets/{dataset}/tables/{table}/rowAccessPolicies",
+            self.api.project
+        );
+        let list = format!("{}/bigquery/v2/{resource}", self.api.endpoint);
+        let mut policies = Vec::new();
+        let mut url = list.clone();
+        loop {
+            let resp = self.api.get_response(&url, "rowAccessPolicies.list")?;
+            if resp.status().as_u16() == 403 {
+                return denied(resp, "rowAccessPolicies.list");
+            }
+            let page = BigQueryApi::read_json(resp, "rowAccessPolicies.list")?;
+            for listed in page
+                .get("rowAccessPolicies")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let (id, filter) = parse_row_policy(listed)?;
+                let asked = format!("{list}/{id}:getIamPolicy");
+                let resp = self.api.retried("rowAccessPolicies.getIamPolicy", || {
+                    self.api.http.post(&asked).json(&json!({}))
+                })?;
+                if resp.status().as_u16() == 403 {
+                    return denied(resp, "rowAccessPolicies.getIamPolicy");
+                }
+                let members = policy_members(&BigQueryApi::read_json(
+                    resp,
+                    "rowAccessPolicies.getIamPolicy",
+                )?);
+                policies.push(RowPolicy {
+                    id,
+                    filter,
+                    members,
+                });
+            }
+            match page.get("nextPageToken").and_then(Value::as_str) {
+                Some(token) => url = format!("{list}?pageToken={token}"),
+                None => return Ok(RowPolicies::Read(policies)),
+            }
+        }
+    }
+
+    /// Whether row access policies apply to a table `sql` reads, from a dry run, which costs nothing and needs no right on the policies.
+    pub(crate) fn govern(&self, sql: &str, labels: &BTreeMap<String, String>) -> Result<bool> {
+        let job_id = new_job_id();
+        let location = self.api.location.as_deref();
+        let mut body = query_job_body(sql, labels, &self.api.project, location, &job_id);
+        body.pointer_mut("/configuration")
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| {
+                crate::error::coded(
+                    crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                    "bigquery: a query job body holds no configuration",
+                )
+            })?
+            .insert("dryRun".into(), json!(true));
+        let job = self.api.insert_job(&job_id, &body)?;
+        if let JobOutcome::Failed(detail) = job_outcome(&job) {
+            return Err(job_failed(&job_id, &detail, &job));
+        }
+        Ok(job
+            .pointer("/statistics/rowLevelSecurityStatistics/rowLevelSecurityApplied")
+            .and_then(Value::as_bool)
+            .unwrap_or(false))
     }
 }
 
-/// The choice [`choose_token_source`] makes, named so a test can assert it without holding a credential.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum TokenSourceKind {
-    Static,
-    Adc,
+/// A 403 of `what` as [`RowPolicies::Denied`] when it refuses the credential; any other 403 (a quota) is an error.
+fn denied(resp: reqwest::blocking::Response, what: &str) -> Result<RowPolicies> {
+    let body = resp.text().unwrap_or_default();
+    let detail = api_error_detail(403, &body);
+    match api_error_reasons(&body).iter().any(|r| r == "accessDenied") {
+        true => Ok(RowPolicies::Denied(format!("{what}: {detail}"))),
+        false => Err(crate::load::warehouse_http_error(
+            403,
+            format!("BigQuery {what} failed: {detail}"),
+        )),
+    }
+}
+
+/// Which token source wins, given what is available.
+pub(crate) fn choose_token_source<A>(static_token: Option<&str>, adc: Option<A>) -> TokenChoice<A> {
+    match (static_token, adc) {
+        (Some(t), _) if !t.trim().is_empty() => TokenChoice::Static(Secret::new(t.to_string())),
+        (_, Some(adc)) => TokenChoice::Adc(adc),
+        (_, None) => TokenChoice::GcloudCli,
+    }
+}
+
+/// The choice [`choose_token_source`] makes, with what it signs in by.
+pub(crate) enum TokenChoice<A> {
+    Static(Secret),
+    Adc(A),
     GcloudCli,
 }
 
@@ -691,17 +701,10 @@ impl Auth {
             return Ok(Auth::Static(Secret::new(tok.to_string())));
         }
         let adc = gcp_auth::load_adc_credentials()?;
-        match choose_token_source(static_token.as_deref(), adc.is_some()) {
-            #[expect(clippy::expect_used)]
-            TokenSourceKind::Static => Ok(Auth::Static(Secret::new(
-                static_token.expect("a Static choice implies a token"),
-            ))),
-            TokenSourceKind::Adc => {
-                #[expect(clippy::expect_used)]
-                let src = gcp_auth::shared_blocking_source(
-                    adc.expect("an Adc choice implies credentials"),
-                    http,
-                );
+        match choose_token_source(static_token.as_deref(), adc) {
+            TokenChoice::Static(token) => Ok(Auth::Static(token)),
+            TokenChoice::Adc(adc) => {
+                let src = gcp_auth::shared_blocking_source(adc, http);
                 log::info!(
                     target: "rivet::load::bq_rest", "BigQuery: authenticating with ADC {} credentials as {}",
                     src.credential_kind(),
@@ -709,7 +712,7 @@ impl Auth {
                 );
                 Ok(Auth::Adc(src))
             }
-            TokenSourceKind::GcloudCli => Ok(Auth::GcloudCli),
+            TokenChoice::GcloudCli => Ok(Auth::GcloudCli),
         }
     }
 
@@ -1607,14 +1610,21 @@ mod tests {
     /// The full precedence truth table.
     #[test]
     fn an_explicit_token_wins_but_a_blank_one_falls_through_to_adc() {
-        use TokenSourceKind::*;
-        assert_eq!(choose_token_source(Some("ya29.x"), true), Static);
-        assert_eq!(choose_token_source(Some("ya29.x"), false), Static);
-        assert_eq!(choose_token_source(Some(""), true), Adc);
-        assert_eq!(choose_token_source(Some("   "), true), Adc);
-        assert_eq!(choose_token_source(None, true), Adc);
-        assert_eq!(choose_token_source(None, false), GcloudCli);
-        assert_eq!(choose_token_source(Some(""), false), GcloudCli);
+        let pick = |given: Option<&str>, has_adc: bool| match choose_token_source(
+            given,
+            has_adc.then_some("adc"),
+        ) {
+            TokenChoice::Static(token) => token.expose().to_string(),
+            TokenChoice::Adc(adc) => adc.to_string(),
+            TokenChoice::GcloudCli => "gcloud".to_string(),
+        };
+        assert_eq!(pick(Some("ya29.x"), true), "ya29.x");
+        assert_eq!(pick(Some("ya29.x"), false), "ya29.x");
+        assert_eq!(pick(Some(""), true), "adc");
+        assert_eq!(pick(Some("   "), true), "adc");
+        assert_eq!(pick(None, true), "adc");
+        assert_eq!(pick(None, false), "gcloud");
+        assert_eq!(pick(Some(""), false), "gcloud");
     }
 
     /// The first try is immediate; every retry waits.
@@ -1886,9 +1896,9 @@ mod tests {
             Some("europe-west2")
         );
         assert_eq!(api.read_dataset_location("absent").unwrap(), None);
-        assert_eq!(api.row_access_policy_count("d", "t").unwrap(), 2);
-        assert_eq!(api.row_access_policy_count("d", "v").unwrap(), 0);
-        assert_eq!(api.row_access_policy_count("d", "absent").unwrap(), 0);
+        assert_eq!(api.row_policies().count("d", "t").unwrap(), 2);
+        assert_eq!(api.row_policies().count("d", "v").unwrap(), 0);
+        assert_eq!(api.row_policies().count("d", "absent").unwrap(), 0);
         assert!(
             stand
                 .seen()
@@ -1945,15 +1955,15 @@ mod tests {
             members: members.iter().map(|m| m.to_string()).collect(),
         };
         assert_eq!(
-            api.row_access_policies("d", "t").unwrap(),
+            api.row_policies().read("d", "t").unwrap(),
             RowPolicies::Read(vec![policy("a", &["user:u", "group:g"]), policy("b", &[])])
         );
         assert_eq!(
-            api.row_access_policies("d", "none").unwrap(),
+            api.row_policies().read("d", "none").unwrap(),
             RowPolicies::Read(vec![])
         );
         for (table, call) in [("denied", "list"), ("members", "getIamPolicy")] {
-            let RowPolicies::Denied(said) = api.row_access_policies("d", table).unwrap() else {
+            let RowPolicies::Denied(said) = api.row_policies().read("d", table).unwrap() else {
                 panic!("{table} is denied");
             };
             assert!(
@@ -1962,7 +1972,7 @@ mod tests {
             );
         }
         for (table, why) in [("quota", "quotaExceeded"), ("bare", "without its name")] {
-            let said = format!("{:#}", api.row_access_policies("d", table).unwrap_err());
+            let said = format!("{:#}", api.row_policies().read("d", table).unwrap_err());
             assert!(said.contains(why) || said.contains("HTTP 403"), "{said}");
         }
     }

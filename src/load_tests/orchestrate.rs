@@ -204,11 +204,11 @@ mod load_ledger_tests {
     fn record_success_logs_the_load_and_marks_its_runs_loaded() {
         let s = StateStore::open_in_memory().unwrap();
         ctx(&s, "L1").record_success(&["r1".into(), "r2".into()], 5);
-        let loads = s.recent_loads(Some(TARGET), 10).unwrap();
+        let loads = s.loads().recent_loads(Some(TARGET), 10).unwrap();
         assert_eq!(loads.len(), 1);
         assert_eq!(loads[0].status, "success");
         assert_eq!(loads[0].rows_loaded, 5);
-        let loaded = s.loaded_source_run_ids(TARGET).unwrap();
+        let loaded = s.loads().loaded_source_run_ids(TARGET).unwrap();
         assert!(
             loaded.contains("r1") && loaded.contains("r2"),
             "a successful load marks its runs so the next load skips them"
@@ -221,9 +221,9 @@ mod load_ledger_tests {
         let s = StateStore::open_in_memory().unwrap();
         let most = u64::try_from(i64::MAX).unwrap();
         ctx(&s, "L1").record_success(&["r1".into()], most + 1);
-        assert!(s.recent_loads(Some(TARGET), 10).unwrap().is_empty());
+        assert!(s.loads().recent_loads(Some(TARGET), 10).unwrap().is_empty());
         ctx(&s, "L2").record_success(&["r1".into()], most);
-        let loads = s.recent_loads(Some(TARGET), 10).unwrap();
+        let loads = s.loads().recent_loads(Some(TARGET), 10).unwrap();
         assert_eq!(loads[0].rows_loaded, i64::MAX);
     }
 
@@ -231,12 +231,15 @@ mod load_ledger_tests {
     fn record_success_marks_its_run_even_at_zero_rows() {
         let s = StateStore::open_in_memory().unwrap();
         ctx(&s, "L1").record_success(&["r_empty".into()], 0);
-        let loads = s.recent_loads(Some(TARGET), 10).unwrap();
+        let loads = s.loads().recent_loads(Some(TARGET), 10).unwrap();
         assert_eq!(loads.len(), 1);
         assert_eq!(loads[0].status, "success");
         assert_eq!(loads[0].rows_loaded, 0);
         assert!(
-            s.loaded_source_run_ids(TARGET).unwrap().contains("r_empty"),
+            s.loads()
+                .loaded_source_run_ids(TARGET)
+                .unwrap()
+                .contains("r_empty"),
             "a 0-row successful load still marks its run — not re-processed forever"
         );
     }
@@ -245,12 +248,12 @@ mod load_ledger_tests {
     fn record_skip_logs_a_zero_row_success_and_marks_nothing() {
         let s = StateStore::open_in_memory().unwrap();
         ctx(&s, "L1").record_skip();
-        let loads = s.recent_loads(Some(TARGET), 10).unwrap();
+        let loads = s.loads().recent_loads(Some(TARGET), 10).unwrap();
         assert_eq!(loads.len(), 1);
         assert_eq!(loads[0].status, "success");
         assert_eq!(loads[0].rows_loaded, 0);
         assert!(
-            s.loaded_source_run_ids(TARGET).unwrap().is_empty(),
+            s.loads().loaded_source_run_ids(TARGET).unwrap().is_empty(),
             "an up-to-date no-op consumes no runs"
         );
     }
@@ -260,14 +263,14 @@ mod load_ledger_tests {
         for status in ["skip", "refused"] {
             let s = StateStore::open_in_memory().unwrap();
             ctx(&s, "L1").record_success(&["r1".into()], 5);
-            assert!(s.has_landed_load(TARGET).unwrap());
+            assert!(s.loads().has_landed_load(TARGET).unwrap());
             if status == "skip" {
                 ctx(&s, "L1").record_skip();
             } else {
                 ctx(&s, "L1").record(&[], 0, "refused");
             }
             assert!(
-                s.has_landed_load(TARGET).unwrap(),
+                s.loads().has_landed_load(TARGET).unwrap(),
                 "a same-id {status} re-run must not disown the table"
             );
         }
@@ -296,9 +299,11 @@ mod load_ledger_tests {
     /// The closed ledger row every finished run leaves behind.
     fn finished_row(state: &StateStore, run: &str) {
         state
+            .runs()
             .begin_run_under_lease(run, "orders", "src", "gs://b/p/", "2026-08-21T00:00:00Z")
             .unwrap();
         state
+            .runs()
             .finish_run(run, "success", "2026-08-21T00:05:00Z")
             .unwrap();
     }
@@ -357,7 +362,7 @@ mod load_ledger_tests {
             |_, _, _, _: &mut LegLedger<'_>| -> Result<(u64, ())> {
                 panic!("nothing is staged under the prefix — the run closure must not run")
             },
-            |_, _, _| {},
+            |_, (), _| {},
         )
         .expect("an up-to-date load is not an error");
         assert!(out.is_none(), "an up-to-date load reports no work");
@@ -371,12 +376,16 @@ mod load_ledger_tests {
         let plan = cdc_plan(&dir, "orders");
         load_nothing(cdc_job(&dir, &state, &plan));
 
-        let loads = state.recent_loads(Some("db.orders"), 10).unwrap();
+        let loads = state.loads().recent_loads(Some("db.orders"), 10).unwrap();
         assert_eq!(loads.len(), 1, "exactly one audit row per load, always");
         assert_eq!(loads[0].status, "success");
         assert_eq!(loads[0].rows_loaded, 0);
         assert!(
-            state.loaded_source_run_ids("db.orders").unwrap().is_empty(),
+            state
+                .loads()
+                .loaded_source_run_ids("db.orders")
+                .unwrap()
+                .is_empty(),
             "an up-to-date no-op consumes no runs"
         );
     }
@@ -438,12 +447,12 @@ mod load_ledger_tests {
                 |_, _, _, _| -> Result<(u64, ())> {
                     panic!("a mixed generation must stop before the run closure")
                 },
-                |_, _, _| {},
+                |_, (), _| {},
             )
             .err()
             .unwrap_or_else(|| panic!("cycle {cycle}: the mixed generation is refused"));
             crate::error::assert_coded(&err, "RIVET_LOAD_SPLIT_GENERATIONS_MIXED", 5);
-            let loads = state.recent_loads(Some(&fqtn), 10).unwrap();
+            let loads = state.loads().recent_loads(Some(&fqtn), 10).unwrap();
             assert_eq!(
                 loads.iter().map(|l| l.status.as_str()).collect::<Vec<_>>(),
                 vec!["refused"],
@@ -454,7 +463,7 @@ mod load_ledger_tests {
                 "cycle {cycle}: typed as a stop before the write: {err:#}"
             );
             assert!(
-                !state.has_landed_load(&fqtn).unwrap(),
+                !state.loads().has_landed_load(&fqtn).unwrap(),
                 "cycle {cycle}: a refusal is never rivet's own attempt"
             );
         }
@@ -480,12 +489,18 @@ mod load_ledger_tests {
         }
         load_nothing(cdc_job(&dir, &state, &plan));
 
-        let consumed = state.loaded_source_run_ids("db.orders_idle").unwrap();
+        let consumed = state
+            .loads()
+            .loaded_source_run_ids("db.orders_idle")
+            .unwrap();
         assert!(
             consumed.contains("r-idle-1") && consumed.contains("r-idle-2"),
             "both empty runs are recorded consumed: {consumed:?}"
         );
-        let loads = state.recent_loads(Some("db.orders_idle"), 10).unwrap();
+        let loads = state
+            .loads()
+            .recent_loads(Some("db.orders_idle"), 10)
+            .unwrap();
         assert_eq!(loads.len(), 1);
         assert_eq!(
             (loads[0].status.as_str(), loads[0].rows_loaded),
@@ -520,7 +535,7 @@ mod load_ledger_tests {
                 reached.set(true);
                 Ok((0, ()))
             },
-            |_, _, _| {},
+            |_, (), _| {},
         );
         assert!(
             reached.get(),
@@ -588,7 +603,7 @@ mod load_ledger_tests {
                         reached.set(true);
                         Ok((1, ()))
                     },
-                    |_, _, _| {},
+                    |_, (), _| {},
                 );
                 assert_eq!(reached.get(), !refused, "{mode:?} {days}: {out:?}");
                 match (refused, out) {
@@ -614,7 +629,9 @@ mod load_ledger_tests {
             for t in tags {
                 match t {
                     Some(items) => {
-                        items.iter().for_each(|i| b.values().append_option(*i));
+                        for i in items {
+                            b.values().append_option(*i);
+                        }
                         b.append(true);
                     }
                     None => b.append(false),
@@ -697,7 +714,7 @@ mod load_ledger_tests {
                         reached.set(true);
                         Ok((1, ()))
                     },
-                    |_, _, _| {},
+                    |_, (), _| {},
                 );
                 assert_eq!(reached.get(), !refused, "{name} {mode:?}: {out:?}");
                 match (refused, out) {
@@ -740,7 +757,7 @@ mod load_ledger_tests {
                 reached.set(true);
                 Ok((1, ()))
             },
-            |_, _, _| {},
+            |_, (), _| {},
         );
         assert!(
             reached.get(),
@@ -771,11 +788,15 @@ mod load_ledger_tests {
             |_, _, _, _| -> Result<(u64, ())> {
                 test_bail!("the insert into the swap table failed")
             },
-            |_, _, _| {},
+            |_, (), _| {},
         );
         assert!(failed.is_err(), "the first load fails: {failed:?}");
         assert_eq!(
-            state.recent_loads(Some("db.orders_retry"), 10).unwrap()[0].status,
+            state
+                .loads()
+                .recent_loads(Some("db.orders_retry"), 10)
+                .unwrap()[0]
+                .status,
             "failed"
         );
 
@@ -791,7 +812,7 @@ mod load_ledger_tests {
             |_, _, _, _| -> Result<(u64, ())> {
                 panic!("a table rivet never loaded must be refused before the write")
             },
-            |_, _, _| {},
+            |_, (), _| {},
         )
         .expect_err("the foreign table is refused");
         crate::error::assert_coded(&err, "RIVET_LOAD_TARGET_NOT_RIVETS", 5);
@@ -867,7 +888,7 @@ mod load_ledger_tests {
                 );
                 Ok((u64::try_from(inputs.uris.len()).unwrap(), ()))
             },
-            |_, _, _| {},
+            |_, (), _| {},
         )
         .expect("the load cycle succeeds");
         delivered.into_inner()
@@ -887,14 +908,15 @@ mod load_ledger_tests {
         let other = StateStore::open_in_memory().unwrap();
         let plan = cdc_plan(&dir, table);
         let begin = |s: &StateStore| {
-            s.begin_run_under_lease(
-                "r-cdc",
-                "orders",
-                "src",
-                "gs://b/p/",
-                "2026-08-21T00:00:00Z",
-            )
-            .unwrap()
+            s.runs()
+                .begin_run_under_lease(
+                    "r-cdc",
+                    "orders",
+                    "src",
+                    "gs://b/p/",
+                    "2026-08-21T00:00:00Z",
+                )
+                .unwrap()
         };
         match row {
             RowAt::LoadState => begin(&state),
@@ -913,6 +935,7 @@ mod load_ledger_tests {
         seen.extend(delivered_by_cycle(&dir, &state, &plan, "L2"));
         if matches!(row, RowAt::LoadState) {
             state
+                .runs()
                 .finish_run("r-cdc", "success", "2026-08-21T00:05:00Z")
                 .unwrap();
         }
@@ -962,7 +985,10 @@ mod load_ledger_tests {
             first.iter().cloned().collect::<Vec<_>>(),
             ["new-0.parquet", "old-0.parquet"]
         );
-        let loaded = state.loaded_source_run_ids("db.grow_newer").unwrap();
+        let loaded = state
+            .loads()
+            .loaded_source_run_ids("db.grow_newer")
+            .unwrap();
         assert!(
             loaded.contains("r-old"),
             "the superseded run is consumed: {loaded:?}"
@@ -1024,6 +1050,7 @@ mod load_ledger_tests {
         finished_row(&state, "r-new");
         assert!(bucket_writers(Some(&state), &two).is_empty());
         state
+            .runs()
             .begin_run_under_lease(
                 "r-old",
                 "orders",
@@ -1082,6 +1109,7 @@ mod load_ledger_tests {
     /// The statuses the ledger holds for `target`, newest first.
     fn statuses(state: &StateStore, target: &str) -> Vec<String> {
         state
+            .loads()
             .recent_loads(Some(target), 10)
             .unwrap()
             .into_iter()
@@ -1259,6 +1287,7 @@ mod load_ledger_tests {
         earlier.target_fqtn = target;
         earlier.record_empty_runs(&[run.to_string()]);
         state
+            .metrics()
             .record_metric_full(&crate::state::MetricRow {
                 export_name: "orders".into(),
                 run_id: run.into(),
@@ -1297,6 +1326,7 @@ mod load_ledger_tests {
         );
         assert!(
             state
+                .loads()
                 .loaded_source_run_ids("db.empty_base")
                 .unwrap()
                 .contains("r-base")
@@ -1448,6 +1478,7 @@ mod load_ledger_tests {
     fn a_missing_base_that_may_have_held_rows_is_never_built_empty() {
         let merged = |state: &StateStore, target: &str| {
             state
+                .loads()
                 .store_load(&LoadRecord {
                     load_id: "C0".into(),
                     export_name: "orders".into(),
@@ -1642,6 +1673,7 @@ mod load_ledger_tests {
     ) {
         finished_row(state, run);
         state
+            .metrics()
             .record_metric_full(&crate::state::MetricRow {
                 export_name: "orders".into(),
                 run_id: run.into(),
@@ -1935,7 +1967,7 @@ mod load_ledger_tests {
                 };
                 Ok((rows, ()))
             },
-            |_, _, _| {},
+            |_, (), _| {},
         );
         Cycle::observed(out.err(), &writes, state, &target)
     }
@@ -2661,7 +2693,7 @@ mod load_ledger_tests {
     fn record_failed_logs_a_failed_audit_row() {
         let s = StateStore::open_in_memory().unwrap();
         ctx(&s, "L1").record_failed(&["r1".into()]);
-        let loads = s.recent_loads(Some(TARGET), 10).unwrap();
+        let loads = s.loads().recent_loads(Some(TARGET), 10).unwrap();
         assert_eq!(loads.len(), 1);
         assert_eq!(loads[0].status, "failed");
         assert_eq!(loads[0].rows_loaded, 0);
@@ -3007,7 +3039,7 @@ mod load_ledger_tests {
                     "{staged:?} [{lost}]: (refusal, writes, ownership) of the load that follows"
                 );
                 assert_eq!(left_in(&dir.path().join("p")), Vec::<String>::new());
-                let loaded = state.loaded_source_run_ids("db.lost_row").unwrap();
+                let loaded = state.loads().loaded_source_run_ids("db.lost_row").unwrap();
                 assert_eq!(loaded.len(), runs.len(), "{staged:?}: {loaded:?}");
             }
         }
@@ -3099,6 +3131,7 @@ mod load_ledger_tests {
                 let done = staged.load(&dir, &state, &plan, "L1", fake);
                 assert_eq!(done.refusal.is_some(), append_fails, "{staged:?}");
                 let mut held: Vec<String> = state
+                    .loads()
                     .loaded_source_run_ids("db.two_legs")
                     .unwrap()
                     .into_iter()
@@ -3109,7 +3142,7 @@ mod load_ledger_tests {
                     false => (&runs[..], ("success", rows)),
                 };
                 assert_eq!(held, landed, "{staged:?}, append fails: {append_fails}");
-                let last = state.recent_loads(Some("db.two_legs"), 1).unwrap();
+                let last = state.loads().recent_loads(Some("db.two_legs"), 1).unwrap();
                 assert_eq!(
                     (last[0].status.as_str(), last[0].rows_loaded),
                     closing,
@@ -3127,6 +3160,7 @@ mod load_ledger_tests {
         let (plan, _) = Staged::Stream.plan(&dir, &state, "late_run");
         stage_run(&dir, "r-late", "cdc");
         state
+            .runs()
             .begin_run_under_lease(
                 "r-late",
                 "orders",
@@ -3142,11 +3176,12 @@ mod load_ledger_tests {
             job,
             |_| {
                 state
+                    .runs()
                     .finish_run("r-late", "success", "2026-08-21T00:07:00Z")
                     .unwrap()
             },
             |_, _, _, _| Ok((2, ())),
-            |_, _, done| cleaned.set(done),
+            |_, (), done| cleaned.set(done),
         )
         .expect("the load succeeds");
         assert!(cleaned.get());
@@ -3154,7 +3189,7 @@ mod load_ledger_tests {
             left_in(&dir.path().join("p")),
             ["manifest-r-late.json", "part-r-late.parquet"]
         );
-        let loaded = state.loaded_source_run_ids("db.late_run").unwrap();
+        let loaded = state.loads().loaded_source_run_ids("db.late_run").unwrap();
         assert_eq!(loaded, ["r-1".to_string()].into());
     }
 
@@ -3433,20 +3468,20 @@ mod live_only_decisions {
 
         ctx.record_writing().unwrap();
         assert!(
-            !state.has_landed_load(target).unwrap(),
+            !state.loads().has_landed_load(target).unwrap(),
             "a load that never completed consumed no run and owns nothing"
         );
         assert_eq!(
-            state.recent_loads(Some(target), 10).unwrap()[0].status,
+            state.loads().recent_loads(Some(target), 10).unwrap()[0].status,
             "writing",
             "the crash is on the record"
         );
 
         ctx.record(&["r1".to_string()], 7, "success");
-        let loads = state.recent_loads(Some(target), 10).unwrap();
+        let loads = state.loads().recent_loads(Some(target), 10).unwrap();
         assert_eq!(loads.len(), 1, "the marker was replaced");
         assert_eq!(loads[0].status, "success");
-        assert!(state.has_landed_load(target).unwrap());
+        assert!(state.loads().has_landed_load(target).unwrap());
     }
 
     /// Neither a refused nor a failed first load makes a foreign table rivet's own; a success does.
@@ -3503,7 +3538,7 @@ mod live_only_decisions {
             "the second cycle refuses again"
         );
         assert_eq!(
-            state.recent_loads(Some(target), 10).unwrap()[0].status,
+            state.loads().recent_loads(Some(target), 10).unwrap()[0].status,
             "refused",
             "and the stop is on the record"
         );
@@ -3542,7 +3577,7 @@ mod live_only_decisions {
             "success",
         );
 
-        let loaded = state.loaded_source_run_ids(target).unwrap();
+        let loaded = state.loads().loaded_source_run_ids(target).unwrap();
         assert!(
             loaded.contains("run-done"),
             "a terminal run must still be recorded, or every load re-reads it: {loaded:?}"
@@ -4401,9 +4436,11 @@ mod live_only_decisions {
         }
         let state = state_with_active_run(prefix);
         state
+            .runs()
             .begin_run("r-done", "orders", prefix, "2026-08-21T00:00:00Z")
             .unwrap();
         state
+            .runs()
             .finish_run("r-done", "success", "2026-08-21T00:01:00Z")
             .unwrap();
         let plan = plan_at(LoadMode::Cdc, prefix);
@@ -4428,6 +4465,7 @@ mod live_only_decisions {
         assert_eq!(inputs.source_run_ids.len(), 2);
 
         state
+            .runs()
             .finish_run("run-live", "success", "2026-08-21T00:02:00Z")
             .unwrap();
 
@@ -4445,7 +4483,10 @@ mod live_only_decisions {
         };
         ctx.record_success(&inputs.source_run_ids, 2);
 
-        let loaded = state.loaded_source_run_ids("proj.ds.orders").unwrap();
+        let loaded = state
+            .loads()
+            .loaded_source_run_ids("proj.ds.orders")
+            .unwrap();
         assert!(
             loaded.contains("r-done"),
             "positive control: the run terminal at FETCH time is consumed, got {loaded:?}"
@@ -4460,7 +4501,8 @@ mod live_only_decisions {
     /// A state store with `run` recorded `running` on `prefix` — the ledger's "a run is writing here right now".
     fn state_with_active_run(prefix: &str) -> StateStore {
         let s = StateStore::open_in_memory().unwrap();
-        s.begin_run("run-live", "orders", prefix, "2026-08-21T00:00:00Z")
+        s.runs()
+            .begin_run("run-live", "orders", prefix, "2026-08-21T00:00:00Z")
             .unwrap();
         s
     }
@@ -4567,6 +4609,7 @@ mod live_only_decisions {
             let twin_child = format!("gs://b/{tag}_{i}/{twin}/orders");
             let run = format!("{tag}_run_{i}");
             state
+                .runs()
                 .begin_run(&run, "cdc", &base, "2026-08-21T00:00:00Z")
                 .unwrap();
             let dir = tempfile::tempdir().unwrap();
@@ -4613,6 +4656,7 @@ mod live_only_decisions {
                 );
             }
             state
+                .runs()
                 .finish_run(&run, "success", "2026-08-21T00:00:01Z")
                 .unwrap();
         }
@@ -4847,6 +4891,7 @@ mod live_only_decisions {
         );
 
         foreign
+            .runs()
             .begin_run_under_lease(
                 "cdc-rolling",
                 "orders",
@@ -4856,6 +4901,7 @@ mod live_only_decisions {
             )
             .unwrap();
         foreign
+            .runs()
             .finish_run("cdc-rolling", "success", "2026-08-21T00:05:00Z")
             .unwrap();
         assert!(!prefix_has_active_run(
@@ -4934,9 +4980,11 @@ mod live_only_decisions {
         write_at(&dir, key, &serde_json::to_vec(&marker).unwrap());
         let state = StateStore::open_in_memory().unwrap();
         state
+            .runs()
             .begin_run("run-dead", "orders", prefix, "2026-08-21T00:00:00Z")
             .unwrap();
         state
+            .runs()
             .finish_run("run-dead", "failed", "2026-08-21T01:00:00Z")
             .unwrap();
 

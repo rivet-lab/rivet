@@ -12,7 +12,7 @@ use arrow::record_batch::RecordBatch;
 use crate::common::need::{Mongo, needs};
 use crate::common::*;
 use rivet::config::{IncrementalCursorMode, SourceType};
-use rivet::source::catalog::{Catalog, ColumnMark, Filled};
+use rivet::source::catalog::{CapturedFacts, CapturedTable, Catalog, ColumnMark, Filled};
 use rivet::source::cdc::ReadableColumns;
 use rivet::source::cdc::value::RivetValue;
 use rivet::source::cursor_plan::IncrementalCursorPlan;
@@ -144,6 +144,7 @@ fn export(
         key_rest: &[],
         key_range: false,
         edge: None,
+        judge: None,
     };
     source.export(&request, sink)
 }
@@ -326,8 +327,12 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
         SourceMethod::QueryScalar => answers_scalars(s, engine, table),
         SourceMethod::QueryScalarWithin => {
             crate::live_keyset_parallel::assert_scalar_within_obeys_on(engine, s);
+            if matches!(engine, SqlEngine::Pg) {
+                names_the_error_of_a_probe_of_a_user_type(s, engine);
+            }
         }
         SourceMethod::LimitStatements => stops_at_the_lock_limit(s, engine),
+        SourceMethod::Renew => renews_without_the_last_limits(s, engine),
         SourceMethod::ReplicationSlotExists => tells_a_slot(s, engine),
         SourceMethod::IntrospectForChunking => introspects(s, engine, table),
         SourceMethod::RefuseUnstreamable => refuses_what_no_stream_captures(s, engine, table),
@@ -367,6 +372,7 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
         SourceMethod::ColumnMarks => marks_columns(s, engine, table),
         SourceMethod::CapturedRelations => resolves_captured_names(s, engine, table),
         SourceMethod::SchemasOf => finds_schemas(s, way, table),
+        SourceMethod::CapturedFacts => tells_the_captured_tables(s, engine, table),
     }
     noted.asked.into_inner()
 }
@@ -402,6 +408,36 @@ fn stops_at_the_lock_limit(s: &mut Noted, engine: SqlEngine) {
         } else {
             assert!(waited >= 500, "waited {waited} ms");
         }
+    }
+}
+
+/// A renewed source waits for a lock past the limit of the export before, and on PostgreSQL another session is told at once what it had read.
+fn renews_without_the_last_limits(s: &mut Noted, engine: SqlEngine) {
+    let columns = format!(
+        "id {} PRIMARY KEY, payload INT NOT NULL",
+        engine.range_int()
+    );
+    let (table, _guard) = engine.create("conf_renew", &columns);
+    engine.insert_rows(&table, "id, payload", 1..=3, |i| format!("({i}, {i})"));
+    s.limit_statements(LOCK_LIMIT).unwrap();
+    assert_eq!(read(s, &format!("SELECT * FROM {table}"), None).rows, 3);
+    assert!(s.renew(false), "the connection can be used again");
+    assert!(s.renew(true), "the server still answers");
+    if matches!(engine, SqlEngine::Pg) {
+        let told = "SELECT coalesce(sum(seq_tup_read), 0)::bigint FROM pg_stat_user_tables \
+                    WHERE relid = $1::text::regclass";
+        let rows: i64 = pg_connect().query_one(told, &[&table]).unwrap().get(0);
+        assert!(rows >= 3, "the server was told of {rows} rows");
+    }
+    if let Some(held) = crate::live_stop_class::locked_against_readers(engine, &table) {
+        let query = format!("SELECT * FROM {table}");
+        let described = std::thread::scope(|scope| {
+            let asked = scope.spawn(|| s.catalog().type_mappings(&query, &Default::default()));
+            std::thread::sleep(std::time::Duration::from_millis(2_500));
+            drop(held);
+            asked.join().unwrap()
+        });
+        assert_eq!(described.expect("no limit is left").len(), 2);
     }
 }
 
@@ -713,14 +749,24 @@ fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
         .into_iter()
         .filter(|c| adds.iter().any(|a| a.contains(c)))
         .collect();
-    assert_eq!(named(&added, false), filled);
+    let mut answered = named(&added, false);
+    let mut filled = filled.to_vec();
+    if engine.source_type() == SourceType::Oracle {
+        answered.sort();
+        filled.sort_unstable();
+    }
+    assert_eq!(answered, filled);
     let under_grants = match engine {
         SqlEngine::Mysql => vec![],
-        SqlEngine::Pg | SqlEngine::Mssql => filled.to_vec(),
+        SqlEngine::Pg | SqlEngine::Mssql => filled,
         #[cfg(feature = "oracle")]
-        SqlEngine::Oracle => filled.to_vec(),
+        SqlEngine::Oracle => filled,
     };
-    assert_eq!(named(&added, true), under_grants);
+    let mut answered = named(&added, true);
+    if engine.source_type() == SourceType::Oracle {
+        answered.sort();
+    }
+    assert_eq!(answered, under_grants);
     if let SqlEngine::Pg = engine {
         engine.exec(&format!(
             "ALTER TABLE {table} ADD COLUMN num INT GENERATED ALWAYS AS IDENTITY, \
@@ -796,6 +842,108 @@ fn finds_schemas(s: &mut Noted, way: &Ways, table: &str) {
         vec![Some(FoundRelation { schema, number }), None]
     });
     assert_eq!(s.catalog().schemas_of(&asked).unwrap(), want);
+}
+
+/// `table` captured with all its columns.
+fn whole(table: &str) -> CapturedTable {
+    CapturedTable {
+        relation: table.to_string(),
+        readable: None,
+    }
+}
+
+/// A type of the PostgreSQL stand, dropped with its columns when the cell ends.
+struct PgType(String);
+
+impl Drop for PgType {
+    fn drop(&mut self) {
+        let drop = format!("DROP TYPE IF EXISTS {} CASCADE", self.0);
+        let _ = pg_connect().batch_execute(&drop);
+    }
+}
+
+/// A bounded probe of an enum that fails as it runs says why, not that it ran out of time.
+fn names_the_error_of_a_probe_of_a_user_type(s: &mut Noted, engine: SqlEngine) {
+    let mood = PgType(unique_name("conf_probed"));
+    engine.exec(&format!("CREATE TYPE {} AS ENUM ('a', 'b')", mood.0));
+    let probe = format!(
+        "SELECT 'a'::{} FROM generate_series(1, 2) g WHERE 1 / (g - 1) = 1",
+        mood.0
+    );
+    let refused = s
+        .query_scalar_within(&probe, 30)
+        .expect_err("it divides by zero");
+    let said = format!("{refused:#}");
+    assert!(said.contains("division by zero"), "{said}");
+}
+
+/// What the catalog answers of `of` when each question is asked alone.
+fn told_alone(s: &mut Noted, of: &CapturedTable) -> CapturedFacts {
+    let table = TableName::written(&of.relation);
+    let query = match &of.readable {
+        Some(readable) => readable.select.clone(),
+        None => table.select_all(),
+    };
+    let catalog = s.catalog();
+    CapturedFacts {
+        mappings: Some(catalog.type_mappings(&query, &Default::default()).unwrap()),
+        marks: catalog.column_marks(table).unwrap(),
+        key: catalog.primary_key(table).unwrap(),
+    }
+}
+
+/// Every table is told in one question what the single questions tell of it, a name that finds nothing is told nothing, and a table another session holds locked is told without a wait.
+fn tells_the_captured_tables(s: &mut Noted, engine: SqlEngine, table: &str) {
+    if !matches!(engine, SqlEngine::Pg) {
+        let told = s.catalog().captured_facts(&[whole(table)]).unwrap();
+        return assert!(told.is_empty(), "{told:?}");
+    }
+    let mood = PgType(unique_name("conf_mood"));
+    engine.exec(&format!("CREATE TYPE {} AS ENUM ('a', 'b')", mood.0));
+    let (typed, _typed) = engine.create(
+        "conf_facts",
+        &format!(
+            "a INT, b INT, gone INT, n NUMERIC(12, 3), bare NUMERIC, ns NUMERIC(5, 1)[], at TIMESTAMPTZ, \
+             \"Odd name\" VARCHAR(7), m {}, d information_schema.cardinal_number, PRIMARY KEY (b, a)",
+            mood.0
+        ),
+    );
+    engine.exec(&format!("ALTER TABLE {typed} DROP COLUMN gone"));
+    let (keyless, _keyless) = engine.create("conf_facts_nopk", "n NUMERIC(38, 0), t TEXT");
+    let part = CapturedTable {
+        relation: typed.clone(),
+        readable: Some(ReadableColumns {
+            columns: vec!["b".into(), "n".into(), "Odd name".into()],
+            select: format!("SELECT \"b\", \"n\", \"Odd name\" FROM {typed}"),
+            unreadable: vec!["a".into()],
+        }),
+    };
+    let asked = [whole(table), whole(&typed), part, whole(&keyless)];
+    let mut want: Vec<_> = asked.iter().map(|t| Some(told_alone(s, t))).collect();
+    let absent = whole(&unique_name("conf_absent"));
+    want.push(None);
+    let asked: Vec<CapturedTable> = asked.into_iter().chain([absent]).collect();
+    let told = s.catalog().captured_facts(&asked).unwrap();
+    assert_eq!(format!("{told:#?}"), format!("{want:#?}"));
+    assert_eq!(
+        told.iter()
+            .flatten()
+            .map(|f| f.key.clone())
+            .collect::<Vec<_>>(),
+        [
+            Some(columns(engine, &["id"])),
+            Some(columns(engine, &["b", "a"])),
+            Some(columns(engine, &["b", "a"])),
+            None
+        ]
+    );
+    s.limit_statements(LOCK_LIMIT).unwrap();
+    let _held = crate::live_stop_class::locked_against_readers(engine, table);
+    let told = s.catalog().captured_facts(&[whole(table)]).unwrap();
+    assert!(
+        told.iter().flatten().any(|f| f.mappings.is_some()),
+        "{told:?}"
+    );
 }
 
 /// A slot of the server is there and a name that is none is not; an engine without slots refuses by its code.
@@ -917,6 +1065,13 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
             s.limit_statements(LOCK_LIMIT).unwrap();
             assert_eq!(s.query_scalar(count).unwrap().as_deref(), Some("40"));
         }
+        SourceMethod::Renew => {
+            m.create_empty_collection("none");
+            refuses_another_incarnation(s);
+            assert!(s.renew(false), "the connection can be used again");
+            assert!(s.renew(true), "the server still answers");
+            exports_every_document_once(s);
+        }
         SourceMethod::ReplicationSlotExists => refuses_slots(s),
         SourceMethod::IntrospectForChunking => {
             let refused = s
@@ -1006,6 +1161,10 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
             let (name, quoted) = ("t".to_string(), false);
             let asked = [vec![NamePart { name, quoted }]];
             assert_eq!(s.catalog().schemas_of(&asked).unwrap(), vec![]);
+        }
+        SourceMethod::CapturedFacts => {
+            let told = s.catalog().captured_facts(&[whole("t")]).unwrap();
+            assert!(told.is_empty(), "{told:?}");
         }
     }
     noted.asked.into_inner()
@@ -1259,6 +1418,42 @@ fn source_limit_statements_oracle() {
 fn source_limit_statements_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_source_answers(SourceType::Mongo, SourceMethod::LimitStatements)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_renew_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::Renew)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_renew_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::Renew)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_renew_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::Renew)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_renew_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::Renew)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_renew_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::Renew)
 }
 
 #[test]
@@ -1955,6 +2150,42 @@ fn source_schemas_of_oracle() {
 fn source_schemas_of_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_source_answers(SourceType::Mongo, SourceMethod::SchemasOf)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_captured_facts_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::CapturedFacts)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_captured_facts_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::CapturedFacts)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_captured_facts_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::CapturedFacts)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_captured_facts_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::CapturedFacts)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_captured_facts_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::CapturedFacts)
 }
 
 // @generated end

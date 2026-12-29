@@ -1,7 +1,8 @@
 //! Aggregate run summary store — one row per `rivet run` invocation.
 use crate::error::Result;
+use crate::scalar::{count_u64, count_usize, to_i64};
 
-use crate::state::StateStore;
+use crate::state::metrics::Metrics;
 
 /// One aggregated `rivet run`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -54,7 +55,7 @@ pub struct RunAggregateEntry {
     pub snapshot_rows: i64,
 }
 
-impl StateStore {
+impl Metrics<'_> {
     /// Persist an aggregate.
     pub fn record_run_aggregate(&self, agg: &RunAggregate) -> Result<()> {
         let details = serde_json::to_string(&agg.per_export).map_err(|e| {
@@ -69,15 +70,14 @@ impl StateStore {
                 total_exports, success_count, failed_count, skipped_count,
                 total_rows, total_files, total_bytes, details_json
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)";
-        #[expect(clippy::as_conversions)]
         let (total_exports, success_count, failed_count, skipped_count, total_bytes) = (
-            agg.total_exports as i64,
-            agg.success_count as i64,
-            agg.failed_count as i64,
-            agg.skipped_count as i64,
-            agg.total_bytes as i64,
+            to_i64(agg.total_exports),
+            to_i64(agg.success_count),
+            to_i64(agg.failed_count),
+            to_i64(agg.skipped_count),
+            to_i64(agg.total_bytes),
         );
-        self.execute(
+        self.store.db.execute(
             sql,
             &[
                 agg.run_aggregate_id.as_str().into(),
@@ -100,7 +100,6 @@ impl StateStore {
     }
 
     /// Most-recent aggregates first.
-    #[allow(dead_code)]
     pub fn get_recent_run_aggregates(&self, limit: usize) -> Result<Vec<RunAggregate>> {
         let sql = "SELECT run_aggregate_id, started_at, finished_at, duration_ms,
                     config_path, parallel_mode,
@@ -109,9 +108,8 @@ impl StateStore {
              FROM run_aggregate
              ORDER BY finished_at DESC
              LIMIT ?1";
-        #[expect(clippy::as_conversions)]
-        let limit = limit as i64;
-        self.query(sql, &[limit.into()], |r| {
+        let limit = to_i64(limit);
+        self.store.db.query(sql, &[limit.into()], |r| {
             let per_export: Vec<RunAggregateEntry> =
                 serde_json::from_str(&r.text(13)).unwrap_or_default();
             let total_bytes_read = per_export.iter().map(|e| e.bytes_read).sum();
@@ -122,18 +120,13 @@ impl StateStore {
                 duration_ms: r.i64(3),
                 config_path: r.opt_text(4),
                 parallel_mode: r.text(5),
-                #[expect(clippy::as_conversions)]
-                total_exports: r.i64(6) as usize,
-                #[expect(clippy::as_conversions)]
-                success_count: r.i64(7) as usize,
-                #[expect(clippy::as_conversions)]
-                failed_count: r.i64(8) as usize,
-                #[expect(clippy::as_conversions)]
-                skipped_count: r.i64(9) as usize,
+                total_exports: count_usize(r.i64(6)),
+                success_count: count_usize(r.i64(7)),
+                failed_count: count_usize(r.i64(8)),
+                skipped_count: count_usize(r.i64(9)),
                 total_rows: r.i64(10),
                 total_files: r.i64(11),
-                #[expect(clippy::as_conversions)]
-                total_bytes: r.i64(12) as u64,
+                total_bytes: count_u64(r.i64(12)),
                 total_bytes_read,
                 per_export,
             }
@@ -144,6 +137,7 @@ impl StateStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::StateStore;
 
     fn sample(id: &str) -> RunAggregate {
         RunAggregate {
@@ -199,10 +193,14 @@ mod tests {
     #[test]
     fn record_and_query_round_trip() {
         let s = StateStore::open_in_memory().unwrap();
-        s.record_run_aggregate(&sample("agg_001")).unwrap();
-        s.record_run_aggregate(&sample("agg_002")).unwrap();
+        s.metrics()
+            .record_run_aggregate(&sample("agg_001"))
+            .unwrap();
+        s.metrics()
+            .record_run_aggregate(&sample("agg_002"))
+            .unwrap();
 
-        let rows = s.get_recent_run_aggregates(10).unwrap();
+        let rows = s.metrics().get_recent_run_aggregates(10).unwrap();
         assert_eq!(rows.len(), 2);
         let ids: Vec<_> = rows.iter().map(|r| r.run_aggregate_id.as_str()).collect();
         assert!(ids.contains(&"agg_001"));
@@ -230,9 +228,9 @@ mod tests {
         for i in 0..5 {
             let mut a = sample(&format!("agg_{i:03}"));
             a.finished_at = format!("2026-04-27T10:{:02}:00Z", i);
-            s.record_run_aggregate(&a).unwrap();
+            s.metrics().record_run_aggregate(&a).unwrap();
         }
-        let rows = s.get_recent_run_aggregates(3).unwrap();
+        let rows = s.metrics().get_recent_run_aggregates(3).unwrap();
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].run_aggregate_id, "agg_004");
         assert_eq!(rows[1].run_aggregate_id, "agg_003");
@@ -247,9 +245,9 @@ mod tests {
         a.total_exports = 0;
         a.success_count = 0;
         a.failed_count = 0;
-        s.record_run_aggregate(&a).unwrap();
+        s.metrics().record_run_aggregate(&a).unwrap();
 
-        let rows = s.get_recent_run_aggregates(10).unwrap();
+        let rows = s.metrics().get_recent_run_aggregates(10).unwrap();
         assert_eq!(rows.len(), 1);
         assert!(rows[0].per_export.is_empty());
     }

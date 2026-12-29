@@ -57,7 +57,7 @@ fn pg_slot_verdict(
         None if resume_ckpt => DoctorCheck::new(
             name,
             false,
-            Some(cdc::pg_slot_missing_refusal(
+            Some(cdc::slot::pg_slot_missing_refusal(
                 slot,
                 crate::source::cdc::PriorRun {
                     checkpoint: true,
