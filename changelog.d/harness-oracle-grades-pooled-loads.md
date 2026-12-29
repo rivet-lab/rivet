@@ -1,0 +1,1 @@
+- **The rig oracle grades 61 runs of the live suite it used to skip.** They are the pooled loads into ClickHouse and the S3 exports written through a store that withholds an object. Product behaviour does not change. **What to do:** nothing.

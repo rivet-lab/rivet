@@ -1118,7 +1118,8 @@ impl Case {
                         .into(),
                 );
             }
-            Some("s3") if s(dest, "endpoint").is_some_and(|u| u.contains(":9000")) => {}
+            Some("s3")
+                if s(dest, "endpoint").is_some_and(|u| forward::behind(u).contains(":9000")) => {}
             other => {
                 return Err(format!(
                     "{} destination: no whole-prefix pull exists yet",
