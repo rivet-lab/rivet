@@ -719,7 +719,7 @@ fn comparisons_in_conditions(b: &[char]) -> usize {
         let mut k = 0usize;
         while k < cond.len() {
             let two = (cond[k], cond.get(k + 1).copied().unwrap_or(' '));
-            if matches!(two, ('=', '=') | ('!', '=') | ('<', '=') | ('>', '=')) {
+            if matches!(two, ('=' | '!' | '<' | '>', '=')) {
                 n += 1;
                 k += 2;
                 continue;

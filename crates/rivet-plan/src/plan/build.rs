@@ -256,7 +256,7 @@ pub fn build_plan_on(
     let bounded = |q: String| bound_query(config, export, q);
     let query_template = written
         .filter(|w| *w != resolved)
-        .map(&bounded)
+        .map(bounded)
         .transpose()?;
     let catalog_query =
         (export.split.is_some() || export.partition_window.is_some()).then(|| resolved.clone());

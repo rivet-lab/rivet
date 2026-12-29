@@ -243,17 +243,14 @@ where
             None
         };
 
-        let (start, end) = match (t.start_key.parse::<i64>(), t.end_key.parse::<i64>()) {
-            (Ok(s), Ok(e)) => (s, e),
-            _ => {
-                out.push(PartitionResult::classify(
-                    PartitionKind::Chunk,
-                    format!("chunk {} [{}..{}]", t.chunk_index, t.start_key, t.end_key),
-                    None,
-                    exported,
-                ));
-                continue;
-            }
+        let (Ok(start), Ok(end)) = (t.start_key.parse::<i64>(), t.end_key.parse::<i64>()) else {
+            out.push(PartitionResult::classify(
+                PartitionKind::Chunk,
+                format!("chunk {} [{}..{}]", t.chunk_index, t.start_key, t.end_key),
+                None,
+                exported,
+            ));
+            continue;
         };
 
         let chunk_query = build_chunk_query_sql(

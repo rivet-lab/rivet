@@ -440,7 +440,7 @@ impl TargetLoader for BigQueryLoader {
                     fresh.as_deref(),
                     batch,
                 ),
-                (true, _) | (false, _) => {
+                (true | false, _) => {
                     build_load_data_sql(&staging_fqtn, false, &schema, None, &[], None, batch)
                 }
             };

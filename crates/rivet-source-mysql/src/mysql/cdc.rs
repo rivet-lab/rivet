@@ -783,7 +783,7 @@ impl ChangeStream for MysqlChangeStream {
                 return None;
             }
             match self.fill() {
-                Ok(true) => continue,
+                Ok(true) => {}
                 Ok(false) => return None,
                 Err(e) => return Some(Err(e)),
             }
@@ -1601,9 +1601,8 @@ mod tests {
             tls: None,
             opts: CdcOpts::of(crate::config::SourceType::Mysql, Vec::new()),
         };
-        let err = match create_change_stream(&MysqlEngine, &cfg, PeekBound::Unbounded) {
-            Ok(_) => panic!("a corrupt checkpoint must error, not open a stream"),
-            Err(e) => e,
+        let Err(err) = create_change_stream(&MysqlEngine, &cfg, PeekBound::Unbounded) else {
+            panic!("a corrupt checkpoint must error, not open a stream");
         };
         let msg = format!("{err:#}");
         assert!(

@@ -726,7 +726,7 @@ fn balance_by_density(
                 .for_each(|(s, d)| s.density = d),
             None => {
                 spans = spans_from(lo, hi, &cuts);
-                for s in spans.iter_mut() {
+                for s in &mut spans {
                     s.density = probe_density(src, plan, key, fence, s.start, s.end)?;
                 }
             }

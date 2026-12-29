@@ -34,7 +34,7 @@ fn token(refresh: bool) -> Option<String> {
         .unwrap_or_else(|p| p.into_inner());
     if !refresh
         && let Some((tok, at)) = slot.as_ref()
-        && at.elapsed() < Duration::from_secs(4 * 60)
+        && at.elapsed() < Duration::from_mins(4)
     {
         return Some(tok.clone());
     }

@@ -743,4 +743,6 @@ exclude_re = [
     "replace == with != in assert_rows_are_declared$",
     # 2026-12-16: the rivet-config and rivet-state items behind their `testkit` feature were `#[cfg(test)]` (never mutated); they are test helpers, not product code (ADR-0044 step 2).
     "in RunJournal::push_test_chunk_span$",
+    # 2026-12-29: macos_rss_mb is compiled on macOS only and this gate runs on Linux, so no test there can kill its mutants (owner's decision on PR 2038).
+    "^crates/rivet-core/src/resource\\.rs:\\d+:\\d+: replace (macos_rss_mb -> usize with (0|1)|.* in macos_rss_mb)$",
 ]

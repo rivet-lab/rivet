@@ -229,11 +229,11 @@ impl AdaptiveBatchController {
         self.cap_applied = true;
         let target = memory_target.max(1).min(self.configured);
         self.base = target;
-        if target != self.effective {
+        if target == self.effective {
+            None
+        } else {
             self.effective = target;
             Some(target)
-        } else {
-            None
         }
     }
 
@@ -257,11 +257,11 @@ impl AdaptiveBatchController {
         let under_pressure = self.last_pressure.is_some_and(|prev| cur > prev);
         self.last_pressure = Some(cur);
         let next = next_adaptive_batch_size(self.effective, self.base, under_pressure);
-        if next != self.effective {
+        if next == self.effective {
+            None
+        } else {
             self.effective = next;
             Some((next, under_pressure))
-        } else {
-            None
         }
     }
 

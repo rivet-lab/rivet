@@ -85,7 +85,7 @@ const SA_ASSERTION_TTL_SECS: u64 = 3600;
 /// Remaining validity below which a cached access token is treated as stale
 /// and the refresh_token grant is re-run. Wide enough that a multi-minute
 /// part upload signed just before the check cannot outlive its token.
-const REFRESH_THRESHOLD: Duration = Duration::from_secs(5 * 60);
+const REFRESH_THRESHOLD: Duration = Duration::from_mins(5);
 
 #[derive(Deserialize)]
 struct AdcFile {
@@ -435,7 +435,7 @@ struct Stopped {
 }
 
 /// How long an exhausted-transient stop is replayed; a refused grant is replayed for the life of the process.
-const TRANSIENT_STOP_MEMORY: Duration = Duration::from_secs(5 * 60);
+const TRANSIENT_STOP_MEMORY: Duration = Duration::from_mins(5);
 
 impl SharedToken {
     /// The remembered stop to hand back instead of asking the endpoint again, if one is still in force at `now`.
@@ -1256,14 +1256,14 @@ mod tests {
         assert!(!token_still_fresh(
             minted,
             3600,
-            minted + Duration::from_secs(56 * 60)
+            minted + Duration::from_mins(56)
         ));
         // Way past expiry (the old pinned-token failure mode): must re-grant,
         // and the saturating math must not panic.
         assert!(!token_still_fresh(
             minted,
             3600,
-            minted + Duration::from_secs(3 * 3600)
+            minted + Duration::from_hours(3)
         ));
     }
 
@@ -1272,7 +1272,7 @@ mod tests {
         let minted = Instant::now();
         // Exactly REFRESH_THRESHOLD of life left → stale (strict `>`):
         // refreshing one call early is cheap; trusting a boundary token is not.
-        let at_threshold = minted + Duration::from_secs(3600 - 5 * 60);
+        let at_threshold = minted + Duration::from_mins(55);
         assert!(!token_still_fresh(minted, 3600, at_threshold));
         // One second more life → still fresh.
         let just_inside = minted + Duration::from_secs(3600 - 5 * 60 - 1);
@@ -1982,7 +1982,7 @@ mod token_endpoint_tests {
             given.unwrap().unwrap().token.unwrap().expires_at.unwrap()
         });
         let now = reqsign::time::Timestamp::now();
-        assert!(ends > now + Duration::from_secs(3000), "{ends:?}");
+        assert!(ends > now + Duration::from_mins(50), "{ends:?}");
         assert!(ends <= now + Duration::from_secs(3600), "{ends:?}");
     }
 
@@ -2134,7 +2134,7 @@ mod token_endpoint_tests {
     #[test]
     fn a_remembered_stop_is_replayed_for_the_life_of_a_refusal_and_a_window_of_an_outage() {
         let t0 = Instant::now();
-        let day = Duration::from_secs(24 * 3600);
+        let day = Duration::from_hours(24);
         let shared = SharedToken::default();
         assert!(shared.replay_stop(t0).is_none());
         shared.remember_stop(&test_anyhow!("a reset"), t0);
