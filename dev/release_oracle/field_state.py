@@ -77,6 +77,7 @@ BUCKET = "rivet-field-state"
 ROWS, STEP = 2000, 150
 KILL_ROWS, PAGE = 60_000, 500
 SEED, STREAM_TABLES, BIG = 40, 4, 40_000
+KILL_TRIES = 3
 #: The verdict of a line a cron wrapper reads from `run`, `load` and `compact`.
 VERDICT = re.compile(r"^\s*(?:(status:)\s*(\w+)|((?:CDC )?LOAD|COMPACT) (OK|SKIP|FAILED|REFUSED)\b|(\d+ of \d+) .*(failed)|(Error):(?: \[(RIVET_\w+)\])?)")
 #: A wrapper-visible difference between an old release and this build that is intended, with its reason:
@@ -821,16 +822,24 @@ def _stream_state(o, src, engine: str, parts: list[str]) -> tuple[str, int]:
     return _join(live), int(dup)
 
 
-def twice_too_many(twice: int, landed: int) -> bool:
-    """Whether a table holds change events twice that at-least-once does not explain: a killed run's own declared events come again all together (its position was not saved) or not at all."""
-    return twice not in (0, landed)
+def until_in_time(attempt: Callable[[bool], bool | None], tries: int = KILL_TRIES) -> None:
+    """Run `attempt` until its kill landed in time (no True), `tries` times at most; the last one is told to grade whatever it met."""
+    for left in reversed(range(tries)):
+        if not attempt(left == 0):
+            return
 
 
 def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: str, url: str, baseline: str,
                 how: str, state_url: str, cloud: bool = False) -> None:
+    """One stream cell, begun again on fresh tables when the kill came after the old run had declared its parts: at-least-once then delivers them twice, which says nothing about this build."""
+    until_in_time(lambda last: _stream_attempt(led, olds, root, engine, url, baseline, how, state_url, cloud, last))
+
+
+def _stream_attempt(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: str, url: str, baseline: str,
+                    how: str, state_url: str, cloud: bool, last: bool) -> bool | None:
     """The client's CDC shape with one run killed, then this build twice; `how`: "" (the bucket as run), "cleaned" (emptied as a `cleanup_source` load leaves it) or "killed-baseline".
 
-    `cloud` grades the config row alone, whose `check` asks BigQuery for the dataset; without it that row is left to the cloud stage."""
+    `cloud` grades the config row alone, whose `check` asks BigQuery for the dataset; without it that row is left to the cloud stage. True: the kill came too late and nothing was graded, unless this is the `last` attempt or a cloud cell."""
     from .duck import Oracle as Duck
     from .scenarios import _manifest_declared_parts, pull_prefix, store_up
     from .upgrade import _Env
@@ -919,7 +928,6 @@ def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: s
                 seen: set[str] = set()
                 owed: list[int] = []
                 read = None
-                landed: list[str] = []
             else:
                 p = e.rivet(olds[0][1], "run", "-c", "c.yaml")
                 if lacks(led, row, name, olds[0][0], (engine, "stream"), p):
@@ -949,8 +957,9 @@ def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: s
                         return fail("setup", f"the kill missed: v{olds[-1][0]} ended with exit {p.returncode}: {p.why}")
                 owed = _touched(cycle)
                 _settled(pfx)
-                after = pulled()
-                landed = _parts(after, _manifests(after) - seen)
+                if not (last or cloud) and _manifests(pulled()) - seen:
+                    led.ok(f"{name}: the kill came after v{olds[-1][0]} had declared its parts; the cell begins again")
+                    return True
             ver0, wrote = state_facts(state)
             ckpt = sorted(str(f.relative_to(e.dir)) for f in e.dir.rglob("*.ckpt"))
             loads = re.search(r"(?m)^load:", cfg.read_text()) is not None
@@ -994,11 +1003,8 @@ def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: s
                     for t in live:
                         image, twice = _stream_state(o, src, engine, _of(declared, t))
                         truth = src.fp(o, t)
-                        mine = _of(landed, t, False)
-                        already = int(o.scalar(f"SELECT count(*) FROM read_parquet({mine})")) if mine else 0
-                        if twice_too_many(twice, already):
-                            return fail("duplicate", f"after run {n} of this build {twice} change event(s) of {t} are declared twice, "
-                                                     f"the killed run had declared {already}")
+                        if twice:
+                            return fail("duplicate", f"after run {n} of this build {twice} change event(s) of {t} are declared twice")
                         if not truth or image != truth:
                             return fail("loss", f"after run {n} of this build the latest image of {t} differs from the source: "
                                                 f"{len(image.split(','))} live keys against {len(truth.split(','))}")
@@ -1587,8 +1593,10 @@ def _self_test() -> None:
     assert finding(src, old + new[:1], new[:1], new)[0] == "loss"
     assert finding(src, src + src[:1])[0] == "duplicate" and finding(src, old)[0] == "loss"
     assert finding(src, [*old, (9, 9), (10, -10)])[0] == "loss"
-    assert [twice_too_many(*c) for c in ((0, 0), (0, 5), (5, 5))] == [False] * 3, "none, or all that the killed run declared"
-    assert [twice_too_many(*c) for c in ((5, 0), (1, 0), (3, 5), (10, 5))] == [True] * 4, "a second delivery the kill does not explain"
+    for late, want in ((0, [False]), (1, [False, False]), (9, [False, False, True])):
+        told: list[bool] = []
+        until_in_time(lambda last: told.append(last) or len(told) <= late)
+        assert told == want, f"{late} late kill(s): {told}"
     before = {"p/cdc/a/snapshot/x.parquet": "1", "p/cdc/a/snapshot/_SUCCESS": "2", "p/cdc/a/cdc-1.parquet": "3"}
     assert rebaselined(before, {**before, "p/cdc/a/cdc-2.parquet": "9"}, ["a"]) == []
     assert rebaselined(before, {**before, "p/cdc/a/snapshot/y.parquet": "9"}, ["a"]) == ["p/cdc/a/snapshot/y.parquet"]
