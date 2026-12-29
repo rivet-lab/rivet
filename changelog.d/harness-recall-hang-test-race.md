@@ -1,0 +1,1 @@
+- **The self-test of the recall time limit no longer fails on a busy machine.** It looked for a killed process at once, and a loaded runner can show it for some milliseconds more; it now waits up to 10 seconds. Product behaviour does not change. **What to do:** nothing.
