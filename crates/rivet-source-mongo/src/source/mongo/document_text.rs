@@ -6,6 +6,7 @@ use anyhow::OrCode as _;
 use arrow::array::RecordBatch;
 use arrow::datatypes::{DataType, SchemaRef, i256};
 use mongodb::bson::{Bson, Document};
+use serde_json::Value;
 
 use crate::config::{MongoConfig, MongoJsonMode};
 use crate::error::{Result, codes};
@@ -52,10 +53,8 @@ impl DocumentText {
 
     /// Refuses `text` when an extended JSON reader takes another document from it than `doc`.
     fn reads_back(self, doc: &Document, text: &str) -> Result<()> {
-        let read = serde_json::from_str::<serde_json::Value>(text)
-            .ok()
-            .and_then(|json| Bson::try_from(json).ok());
-        let Some(place) = self.first_difference(doc, read.as_ref()) else {
+        let read = serde_json::from_str(text).unwrap_or(Value::Null);
+        let Some(place) = self.first_difference(doc, &read) else {
             return Ok(());
         };
         let id = id_to_string(doc.get("_id"));
@@ -65,9 +64,9 @@ impl DocumentText {
         );
     }
 
-    /// Where `read` differs from `doc`, or `None` when they are the same document.
-    fn first_difference(self, doc: &Document, read: Option<&Bson>) -> Option<String> {
-        let Some(Bson::Document(read)) = read else {
+    /// Where `read` differs from `doc`, or `None` when they are the same document; a stored field named like a type (`$numberLong`) is a field.
+    fn first_difference(self, doc: &Document, read: &Value) -> Option<String> {
+        let Value::Object(read) = read else {
             return Some("the document".to_string());
         };
         let same = |key: &str, value| read.get(key).is_some_and(|r| self.same(value, r));
@@ -77,24 +76,30 @@ impl DocumentText {
         (read.len() != doc.len()).then(|| "the document".to_string())
     }
 
-    /// Whether `read` is the value `source`; the relaxed form does not keep the width of an integer.
-    fn same(self, source: &Bson, read: &Bson) -> bool {
+    /// Whether `read` is the text of `source`.
+    fn same(self, source: &Bson, read: &Value) -> bool {
         match (source, read) {
-            (Bson::Document(a), Bson::Document(_)) => {
-                self.first_difference(a, Some(read)).is_none()
-            }
-            (Bson::Array(a), Bson::Array(b)) => {
+            (Bson::Document(a), b) => self.first_difference(a, b).is_none(),
+            (Bson::Array(a), Value::Array(b)) => {
                 a.len() == b.len() && a.iter().zip(b).all(|(a, b)| self.same(a, b))
             }
+            (Bson::JavaScriptCodeWithScope(a), Value::Object(b)) => {
+                let scope = b.get("$scope").unwrap_or(&Value::Null);
+                b.get("$code").and_then(Value::as_str) == Some(a.code.as_str())
+                    && self.first_difference(&a.scope, scope).is_none()
+            }
+            (a, b) => Bson::try_from(b.clone()).is_ok_and(|b| self.same_scalar(a, &b)),
+        }
+    }
+
+    /// Whether `read` is the value `source`; the relaxed form does not keep the width of an integer.
+    fn same_scalar(self, source: &Bson, read: &Bson) -> bool {
+        match (source, read) {
             (Bson::Double(a), Bson::Double(b)) => {
                 a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
             }
             (Bson::Int64(a), Bson::Int32(b)) => !self.canonical && *a == i64::from(*b),
             (Bson::Decimal128(a), Bson::Decimal128(b)) => a.to_string() == b.to_string(),
-            (Bson::JavaScriptCodeWithScope(a), Bson::JavaScriptCodeWithScope(b)) => {
-                let scope = Bson::Document(b.scope.clone());
-                a.code == b.code && self.first_difference(&a.scope, Some(&scope)).is_none()
-            }
             (Bson::RegularExpression(a), Bson::RegularExpression(b)) => {
                 a.pattern == b.pattern && sorted(&a.options) == sorted(&b.options)
             }
@@ -261,6 +266,24 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_field_named_like_a_type_reads_back_as_a_field() {
+        let doc = doc! {
+            "_id": 1,
+            "long": { "$numberLong": "5" },
+            "beside": { "$numberLong": "5", "extra": "kept" },
+            "broken": { "$date": "no" },
+            "listed": [{ "$oid": "zz" }],
+            "scoped": JavaScriptCodeWithScope { code: "f()".into(), scope: doc! { "$date": "no" } },
+        };
+        for text in [RELAXED, CANONICAL] {
+            assert_eq!(refusal(text.render(&doc)), None, "{text:?}");
+        }
+        let lost = r#"{"_id":1,"beside":{"$numberLong":"5"}}"#;
+        let beside = doc! { "_id": 1, "beside": { "$numberLong": "5", "extra": "kept" } };
+        assert!(RELAXED.reads_back(&beside, lost).is_err());
+    }
+
+    #[test]
     fn doubles_of_every_length_read_back_to_the_last_bit() {
         let mut bits = 0x3ff0_0000_0000_0001_u64;
         for _ in 0..20_000 {
@@ -297,9 +320,9 @@ mod tests {
     #[test]
     fn the_width_of_an_integer_counts_in_the_canonical_form_only() {
         let long = Bson::Int64(5);
-        assert!(RELAXED.same(&long, &Bson::Int32(5)));
-        assert!(!RELAXED.same(&long, &Bson::Int32(6)));
-        assert!(!CANONICAL.same(&long, &Bson::Int32(5)));
+        assert!(RELAXED.same(&long, &Value::from(5)));
+        assert!(!RELAXED.same(&long, &Value::from(6)));
+        assert!(!CANONICAL.same(&long, &Value::from(5)));
     }
 
     #[test]
@@ -324,7 +347,8 @@ mod tests {
             (regex("a", "i"), regex("a", "m")),
             (bson!({ "a": 1 }), bson!({ "b": 1 })),
         ] {
-            assert!(!RELAXED.same(&a, &b), "{a:?} {b:?}");
+            let text = b.clone().into_canonical_extjson();
+            assert!(!RELAXED.same(&a, &text), "{a:?} {b:?}");
         }
     }
 
