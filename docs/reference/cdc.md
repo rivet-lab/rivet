@@ -1166,25 +1166,32 @@ behaviour depends on whether rivet is **running**:
   which **releases** WAL and relieves the pressure) or drop the slot. If PostgreSQL
   is too degraded to answer, rivet's query fails → the run fails → re-read next run.
 
-**Memory on MySQL does not grow with the transaction.** Changes are written to
+**Memory on MySQL and PostgreSQL does not grow with the transaction.** Changes are written to
 the open part as they arrive, in portions of 5,000 rows or 16 MiB per table, and
 the part is uploaded only when it is complete, so a transaction is still one part
-and the position still moves only after its COMMIT. While the MySQL adapter waits
+and the position still moves only after its COMMIT. While the adapter waits
 for that COMMIT it keeps the first portion in memory and the rest in a file under
 `.rivet-spill` beside the checkpoint (`<config dir>/.rivet/spill` without one);
 the file is readable by its owner only and is deleted when the transaction has
 been read back. Every record in it carries a checksum: a record the disk changed
 stops the run (`RIVET_INTERNAL_SPILL`, exit 6) with the position unmoved, and a
-file a killed run left is deleted by the next run, never read. Measured peaks with rows of about 550 bytes: 88 MB for a
-transaction of 600,000 rows and 94 MB for 1,200,000. `RIVET_CDC_SPILL_DIR` names
+file a killed run left is deleted by the next run, never read. `RIVET_CDC_SPILL_DIR` names
 another directory for that file, and `RIVET_CDC_SPILL_DIR=0` keeps the
 transaction in memory. When the directory cannot be used, rivet warns and keeps the transaction
-in memory too.
+in memory too. Measured peaks of one transaction:
 
-**On the other engines memory is O(largest transaction).** Their adapters buffer a
-whole transaction until its COMMIT (SQL Server: a poll batch) unless
-`RIVET_CDC_SPILL_DIR` is set, which sends what passes the caps to disk
-(PostgreSQL and SQL Server; Oracle always refuses at the cap).
+| Rows in the transaction | MySQL, 550-byte rows | PostgreSQL `pgoutput`, 120-byte rows | PostgreSQL `test_decoding` |
+|---|---|---|---|
+| 600,000 | 88 MB | 82 MB | 83 MB |
+| 1,200,000 | 94 MB | 89 MB | 95 MB |
+
+PostgreSQL answers a peek of the slot in one piece, so rivet first takes the whole answer off
+the connection: what passes the first portion waits in a second file of the same directory, also
+when it is many small transactions. Plan free disk for two copies of the largest transaction there.
+
+**On SQL Server and Oracle memory is O(largest transaction).** Their adapters buffer a
+whole transaction until its COMMIT (SQL Server: a poll batch). With `RIVET_CDC_SPILL_DIR` set,
+SQL Server sends what passes the caps to disk; Oracle always refuses at the cap.
 
 A transaction kept in memory that passes the hard caps (5M buffered rows or 2 GiB
 estimated bytes by default; `RIVET_CDC_MAX_TX_ROWS` / `RIVET_CDC_MAX_TX_BYTES`

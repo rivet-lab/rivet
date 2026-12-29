@@ -12540,6 +12540,23 @@ seeds:
       mongo:
         cells:
           - "lib:a_batch_is_one_megabyte_of_rows_or_the_rows_asked_for"
+  - name: pg-peek-held-in-memory
+    class: "the whole answer of a PostgreSQL slot peek is kept in memory before its first change is decoded, so rivet's peak memory grows with the largest transaction"
+    history: "2026-12-24 heap profile: one transaction of 600,000 rows peaked at 1,858 MB through test_decoding, and at 83 MB once the answer waits on disk"
+    scope: source
+    switch: pg-peek-held-in-memory
+    engines:
+      postgres:
+        cells:
+          - pg_cdc_memory_does_not_grow_with_the_transaction
+      mysql:
+        na: "the reader takes the binlog event by event; its open transaction is graded by mysql_cdc_memory_does_not_grow_with_the_transaction"
+      mssql:
+        na: "a poll is held through read_settled, a path of its own; a slot peek is PostgreSQL only"
+      oracle:
+        na: "the reader takes LogMiner rows an array at a time; a slot peek is PostgreSQL only"
+      mongo:
+        na: "the reader takes one change event at a time from the stream's cursor"
   - name: mssql-cdc-converted-rows-held
     class: "a SQL Server poll keeps every driver row until the last one is a change, so a large transaction is in memory twice"
     history: "2026-12-27 allocation profile: 200,000 changes in one transaction peaked at 900 MB, and at 434 MB once each row is freed as its change is made"

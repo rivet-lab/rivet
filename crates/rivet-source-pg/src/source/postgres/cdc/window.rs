@@ -23,6 +23,8 @@ pub(in crate::source::postgres) struct Window {
     pub(super) owed_through: Option<u64>,
     /// The last peek drained everything readable *from the current slot position*; moving the slot opens the drain again.
     pub(in crate::source::postgres) exhausted: bool,
+    /// The slot was advanced since the peek in hand was taken, so it may hold more than that peek showed.
+    pub(in crate::source::postgres) moved: bool,
 }
 
 /// Where one decoded transaction goes, given its COMMIT LSN.
@@ -168,6 +170,7 @@ pub(super) fn opening_window(client: &mut Client, slot: &str, mode: DrainMode) -
         frontier_text: None,
         owed_through: None,
         exhausted: false,
+        moved: false,
     })
 }
 

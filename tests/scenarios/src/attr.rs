@@ -3890,7 +3890,7 @@ define_scenarios! {
     CdcOversizedTransactionBailsLoudPostgres => {
         matrix: Cdc,
         id: "cdc_oversized_transaction_bails_loud_postgres",
-        what: "PostgreSQL: a transaction over the per-transaction cap (RIVET_CDC_MAX_TX_ROWS) fails the run naming the cap and that a transaction is buffered whole, never a silent OOM or partial capture. With RIVET_CDC_SPILL_DIR set the tail spills to disk instead (the *_past_the_memory_cap_* tests).",
+        what: "PostgreSQL: a transaction over the per-transaction cap (RIVET_CDC_MAX_TX_ROWS) fails the run naming the cap and that a transaction is buffered whole, never a silent OOM or partial capture, when spilling is off (RIVET_CDC_SPILL_DIR=0). Otherwise the tail spills to disk (the *_past_the_memory_cap_* tests).",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc.rs",

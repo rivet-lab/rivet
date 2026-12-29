@@ -5211,7 +5211,10 @@ fn roast_pg_cdc_oversized_transaction_bails_loud_not_oom() {
     let out = d.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
     let rig = Rig::pg_cdc(&tbl, &slot).dest_path(out);
-    let output = rig.run_with_env("RIVET_CDC_MAX_TX_ROWS", "10");
+    let output = rig.run_with_envs(&[
+        ("RIVET_CDC_MAX_TX_ROWS", "10"),
+        ("RIVET_CDC_SPILL_DIR", "0"),
+    ]);
     assert!(
         !output.status.success(),
         "an over-cap transaction must FAIL the run, not OOM or silently truncate"
@@ -8474,7 +8477,7 @@ fn pg_cdc_a_failed_final_part_after_a_mid_window_roll_leaves_the_slot_behind_it(
     );
 }
 
-/// A transaction past the memory cap SPILLS to disk and delivers exactly the rows a transaction under the cap delivers.
+/// A PostgreSQL transaction past the memory cap spills with no setting that asks for it and delivers exactly the rows a transaction under the cap delivers.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn pg_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
@@ -8509,10 +8512,7 @@ fn pg_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
 
     let spill_rig = Rig::pg_cdc(&tbl, &slot_spill).census_oracle();
     let out_spill = spill_rig.out_dir();
-    let a = spill_rig.run_with_envs(&[
-        ("RIVET_CDC_MAX_TX_ROWS", &CAP.to_string()),
-        ("RIVET_CDC_SPILL_DIR", "1"),
-    ]);
+    let a = spill_rig.run_with_env("RIVET_CDC_MAX_TX_ROWS", &CAP.to_string());
     assert!(
         a.status.success(),
         "a transaction past the cap must SPILL, not fail the run: {}",
@@ -8689,6 +8689,96 @@ fn mysql_cdc_memory_does_not_grow_with_the_transaction() {
         large < small + 48,
         "the peak grew from {small} MiB at 5,000 rows to {large} MiB at 60,000"
     );
+}
+
+/// A PostgreSQL transaction twelve times larger costs the run next to no more memory, through either plugin, and is delivered whole in one part.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn pg_cdc_memory_does_not_grow_with_the_transaction() {
+    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), postgres::NoTls).unwrap();
+    for make_slot in SLOT_KINDS {
+        let mut peak = |rows: usize| {
+            let (tbl, slot) = (unique_name("cdc_mem_pg"), unique_name("rivet_mem_slot"));
+            let _slot = Slot::new(slot.clone());
+            c.batch_execute(&format!("CREATE TABLE {tbl} {ONE_TRANSACTION_DDL}"))
+                .unwrap();
+            let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
+            make_slot(&mut c, &slot, &[&tbl]);
+            c.batch_execute(&transaction_over_wide(&tbl, 1..=rows, 1000))
+                .unwrap();
+            let rig = Rig::pg_cdc(&tbl, &slot)
+                .census_oracle()
+                .measure_peak_memory();
+            rig.run_ok();
+            assert_whole_by_row_census(&rig, rows);
+            assert_eq!(
+                declared_parquet_parts(&rig.out_dir()).len(),
+                1,
+                "one transaction, one part"
+            );
+            rig.peak_child_rss_bytes() >> 20
+        };
+        let (small, large) = (peak(5_000), peak(60_000));
+        assert!(
+            large < small + 48,
+            "the peak grew from {small} MiB at 5,000 rows to {large} MiB at 60,000"
+        );
+    }
+}
+
+/// Every transaction of two tables read in one peek arrives once when the peek is longer than a portion, and a TRUNCATE at its far end still refuses past the right commit.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn pg_cdc_a_peek_longer_than_a_portion_is_delivered_whole_up_to_a_truncate() {
+    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), postgres::NoTls).unwrap();
+    for make_slot in SLOT_KINDS {
+        let (ta, tb) = (unique_name("cdc_lpa"), unique_name("cdc_lpb"));
+        let slot = unique_name("rivet_lp_slot");
+        let _slot = Slot::new(slot.clone());
+        c.batch_execute(&format!(
+            "CREATE TABLE {ta} {ONE_TRANSACTION_DDL}; CREATE TABLE {tb} {ONE_TRANSACTION_DDL}"
+        ))
+        .unwrap();
+        let _ta = PgTable::adopt_on(&postgres_cdc.url(), ta.clone());
+        let _tb = PgTable::adopt_on(&postgres_cdc.url(), tb.clone());
+        make_slot(&mut c, &slot, &[&ta, &tb]);
+        for ids in [1..=4_990, 4_991..=5_010, 5_011..=17_000, 17_001..=17_020] {
+            c.batch_execute(&format!(
+                "BEGIN; {}; {}; COMMIT",
+                transaction_over(&ta, ids.clone()),
+                transaction_over(&tb, ids)
+            ))
+            .unwrap();
+        }
+        c.batch_execute(&format!(
+            "BEGIN; TRUNCATE {ta}; INSERT INTO {tb} SELECT g, g, '' FROM generate_series(20001, 26000) g; COMMIT"
+        ))
+        .unwrap();
+        let rig = Rig::pg_cdc(&ta, &slot)
+            .a_failed_run_may_leave(
+                &[Leftover::OrphanPart, Leftover::FileLog, Leftover::CdcFlush],
+                "the stream delivers the rows it read before the TRUNCATE it refuses",
+            )
+            .tables(&[&ta, &tb]);
+        let said = rig.run_expect_fail();
+        let past: String = c
+            .query_one(past_the_truncate_sql(&slot, &ta).as_str(), &[])
+            .unwrap()
+            .get(0);
+        assert!(
+            said.contains(&past),
+            "the refusal names the commit of the TRUNCATE, {past}:\n{said}"
+        );
+        for t in [&ta, &tb] {
+            let ids: Vec<i64> = cdc_id_ops(&rig.out_dir().join(t))
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
+            assert_eq!(ids, (1..=17_020).collect::<Vec<i64>>(), "{t}");
+        }
+    }
 }
 
 /// An anchor whose identity query FAILS must refuse to write the checkpoint.
