@@ -420,7 +420,10 @@ pub fn type_mappings_on(
 ) -> Result<Vec<TypeMapping>> {
     let wrapped = format!("SELECT * FROM ({}) AS _rivet_type_probe LIMIT 0", query);
     let stmt = prepare_fresh(client, &wrapped).pg()?;
-    let hints = pg_numeric_catalog_hints_opt(client, query);
+    let hints = match reads_a_whole_relation(query) {
+        true => described_digits(stmt.columns()),
+        false => pg_numeric_catalog_hints_opt(client, query),
+    };
     mappings_of(stmt.columns(), column_overrides, hints.as_ref())
 }
 
@@ -472,36 +475,54 @@ fn nullable_through_views(
     let (Some(table), Some(attnum)) = (col.table_oid(), col.column_id()) else {
         return Ok(None);
     };
-    let Some(row) = client
-        .query_opt(
-            "SELECT a.attnotnull, c.relkind::pg_catalog.text, a.attname::pg_catalog.text, \
-         CASE WHEN c.relkind = 'v' THEN pg_get_viewdef(c.oid) END \
-         FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \
-         WHERE a.attrelid = $1 AND a.attnum = $2",
-            &[&table, &attnum],
-        )
-        .pg()?
+    let sql = format!("{ATTRIBUTE_SQL} a.attrelid = $1 AND a.attnum = $2");
+    let Some(row) = client.query_opt(&sql, &[&table, &attnum]).pg()? else {
+        return Ok(None);
+    };
+    nullable_as_cataloged(client, (0..4).map(|i| row.get(i)).collect(), depth)
+}
+
+/// What the catalog holds of an attribute, as text: whether it is NOT NULL, the kind of its relation, its name, and the definition of a view.
+const ATTRIBUTE_SQL: &str = "SELECT a.attnotnull::pg_catalog.text, c.relkind::pg_catalog.text, \
+     a.attname::pg_catalog.text, CASE WHEN c.relkind = 'v' THEN pg_get_viewdef(c.oid) END \
+     FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE";
+
+/// [`ATTRIBUTE_SQL`] for `column` of the relation the regclass text `relation` names.
+fn attribute_named_sql(relation: &str, column: &str) -> String {
+    let quoted = |text: &str| text.replace('\'', "''");
+    format!(
+        "{ATTRIBUTE_SQL} a.attrelid = '{}'::pg_catalog.regclass AND a.attname = '{}' AND a.attnum > 0",
+        quoted(relation),
+        quoted(column)
+    )
+}
+
+/// Whether the attribute an answer of [`ATTRIBUTE_SQL`] tells of may hold NULL, a view column followed through the view's definition.
+fn nullable_as_cataloged(
+    client: &mut Client,
+    attribute: Vec<Option<String>>,
+    depth: usize,
+) -> Result<Option<bool>> {
+    let Ok([Some(not_null), Some(kind), Some(name), definition]) =
+        <[Option<String>; 4]>::try_from(attribute)
     else {
         return Ok(None);
     };
-    let kind: String = row.get(1);
     if seeded!(
         "cursor-nullability-claimed-without-the-table-catalog",
         true,
         matches!(kind.as_str(), "r" | "p")
     ) {
-        return Ok(Some(column_may_be_null(row.get::<_, bool>(0))));
+        return Ok(Some(column_may_be_null(not_null == "true")));
     }
     let traced = seeded!(
         "cursor-nullability-not-traced-to-its-source-column",
         false,
         true
     );
-    let definition: Option<String> = row.get(3);
     let Some(sql) = view_to_follow(definition, traced, depth) else {
         return Ok(None);
     };
-    let name: String = row.get(2);
     nullable_through_views(
         client,
         sql.trim_end().trim_end_matches(';'),
@@ -911,7 +932,11 @@ impl Catalog for PostgresSource {
     }
 
     fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
-        self.within_limits(|client| column_nullable_on(client, query, column))
+        let Some(relation) = whole_relation(query) else {
+            return self.within_limits(|client| column_nullable_on(client, query, column));
+        };
+        let attribute = self.text_row(&attribute_named_sql(&relation, column))?;
+        nullable_as_cataloged(&mut self.client, attribute, 0)
     }
 
     fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {
@@ -998,7 +1023,12 @@ impl Catalog for PostgresSource {
         let Some(sql) = schemas_of_sql(relations, self.database_of_login) else {
             return Ok(Vec::new());
         };
-        let found = self.scalar_within(&sql, 0)?.unwrap_or_default();
+        let found = self
+            .text_row(&sql)?
+            .into_iter()
+            .next()
+            .flatten()
+            .unwrap_or_default();
         Ok(crate::sql::answers_of(&found))
     }
 
@@ -1162,12 +1192,15 @@ enum Digits {
     Asked(NumericDigits),
 }
 
-/// Whether `query` is `SELECT * FROM <relation>` and nothing more, so its columns are the relation's own.
+/// The relation of a `query` that is `SELECT * FROM <relation>` and nothing more, so its columns are the relation's own.
+fn whole_relation(query: &str) -> Option<String> {
+    let from = query.trim().strip_prefix("SELECT * FROM ")?.trim();
+    try_parse_pg_simple_from_regclass_literal(query).filter(|relation| relation == from)
+}
+
+/// Whether [`whole_relation`] finds one.
 fn reads_a_whole_relation(query: &str) -> bool {
-    let Some(from) = query.trim().strip_prefix("SELECT * FROM ") else {
-        return false;
-    };
-    try_parse_pg_simple_from_regclass_literal(query).is_some_and(|relation| relation == from.trim())
+    whole_relation(query).is_some()
 }
 
 /// The digits a statement's description tells for its NUMERIC columns.
@@ -1794,6 +1827,26 @@ mod tests {
     fn a_base_column_may_be_null_exactly_when_it_is_not_declared_not_null() {
         assert!(!postgres::column_may_be_null(true));
         assert!(postgres::column_may_be_null(false));
+    }
+
+    /// The column of a whole relation is asked for by name, with a quote in either name doubled.
+    #[test]
+    fn a_column_of_a_whole_relation_is_asked_for_by_name() {
+        assert_eq!(
+            postgres::whole_relation(" SELECT * FROM public.t ").as_deref(),
+            Some("public.t")
+        );
+        assert_eq!(
+            postgres::whole_relation("SELECT * FROM t WHERE a = 1"),
+            None
+        );
+        let sql = postgres::attribute_named_sql("s.\"o'k\"", "it's");
+        assert!(
+            sql.ends_with(
+                "a.attrelid = 's.\"o''k\"'::pg_catalog.regclass AND a.attname = 'it''s' AND a.attnum > 0"
+            ),
+            "{sql}"
+        );
     }
 
     /// A view definition is followed only while tracing is on and fewer than VIEW_DEPTH views were crossed.
