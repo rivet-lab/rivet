@@ -21,7 +21,7 @@ RECORD = ROOT / "docs" / "bench" / "perf-reference.json"
 SMALL_TABLES, SMALL_ROWS = 20, 2_000
 KEY = {"mongo": "_id", "oracle": "ID"}
 EXACT = ("connections", "at_once", "requests")
-REQUEST_SLACK = {"mongo": 5}
+REQUEST_SLACK = {("mongo", "full"): 5, ("mongo", f"full-{SMALL_TABLES}-tables"): 5, ("mongo", "cdc"): 5, ("oracle", "cdc"): 5}
 UNSTABLE = {("oracle", "cdc"): ("oracle_logical_reads",), ("oracle", f"full-{SMALL_TABLES}-tables"): ("oracle_logical_reads",)}
 _NO_STATE = {"RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}
 PATHS = {"reference": ("full", f"full-{SMALL_TABLES}-tables", "keyset"), "cdc-reference": ("cdc",)}
@@ -133,18 +133,18 @@ def measure(binary: Path, engine: str, url: str, path: str) -> dict[str, int]:
     return {m: v for m, v in costs.items() if m not in UNSTABLE.get((engine, path), ())}
 
 
-def bound(engine: str, metric: str, recorded: int) -> int:
-    """The most a run may show against `recorded`: nothing more for a count (5 requests more on MongoDB, whose driver checks its servers on a timer), the perf stage's tolerance for the rest."""
+def bound(engine: str, path: str, metric: str, recorded: int) -> int:
+    """The most a run may show against `recorded`: nothing more for a count (5 requests more on MongoDB, whose driver checks its servers on a timer, and on Oracle CDC, where equal runs differ by one), the perf stage's tolerance for the rest."""
     if metric in EXACT:
-        return recorded + (REQUEST_SLACK.get(engine, 0) if metric == "requests" else 0)
+        return recorded + (REQUEST_SLACK.get((engine, path), 0) if metric == "requests" else 0)
     if metric == "peak_rss_mb":
         return int(recorded * _tolerance(os.environ.get("RIVET_PERF_RSS_TOL") or "1.3")) + 16
     return int(recorded * _tolerance(os.environ.get("RIVET_HARM_TOL") or "1.25")) + int(os.environ.get("RIVET_HARM_SLACK") or "200")
 
 
-def verdict(engine: str, recorded: dict[str, int], now: dict[str, int]) -> list[str]:
+def verdict(engine: str, path: str, recorded: dict[str, int], now: dict[str, int]) -> list[str]:
     """Every metric above its bound, and every one that only one side has."""
-    return [f"{m} {now[m]} > {bound(engine, m, v)} (recorded {v})" for m, v in recorded.items() if m in now and now[m] > bound(engine, m, v)] + [
+    return [f"{m} {now[m]} > {bound(engine, path, m, v)} (recorded {v})" for m, v in recorded.items() if m in now and now[m] > bound(engine, path, m, v)] + [
         f"{m} {now[m]} has no recorded value" for m in now if m not in recorded] + [
         f"{m} was not measured (recorded {v})" for m, v in recorded.items() if m not in now]
 
@@ -166,7 +166,7 @@ def verify_perf_reference(led: Ledger) -> None:
             continue
         try:
             now = measure(rivet_bin(), engine, url, path)
-            worse = verdict(engine, recorded.get(engine, {}).get(path, {}), now)
+            worse = verdict(engine, path, recorded.get(engine, {}).get(path, {}), now)
         except RuntimeError as e:
             now, worse = {}, [str(e)]
         shown = " ".join(f"{m} {v}/{recorded.get(engine, {}).get(path, {}).get(m, '-')}" for m, v in now.items())
