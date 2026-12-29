@@ -86,15 +86,26 @@ impl Rest<'_> {
         self.quoted('"').map(drop)
     }
 
-    /// A value: NULL, or one or more literals joined by `||`.
+    /// A value: NULL, or one or more literals joined by `||`; the pieces of `UNISTR` are read as one, because a character can be split between two.
     fn value(&mut self) -> Option<Option<String>> {
         if self.eat("NULL").is_some() {
             return Some(None);
         }
-        let mut out = self.literal()?;
-        while self.eat("||").is_some() {
-            out.push_str(&self.literal()?);
+        let mut out = String::new();
+        let mut escaped = String::new();
+        loop {
+            if self.eat("UNISTR(").is_some() {
+                escaped.push_str(&self.quoted('\'')?);
+                self.eat(")")?;
+            } else {
+                out.push_str(&unistr(&std::mem::take(&mut escaped))?);
+                out.push_str(&self.literal()?);
+            }
+            if self.eat("||").is_none() {
+                break;
+            }
         }
+        out.push_str(&unistr(&escaped)?);
         Some(Some(out))
     }
 
@@ -102,11 +113,6 @@ impl Rest<'_> {
     fn literal(&mut self) -> Option<String> {
         if let Some(text) = self.quoted('\'') {
             return Some(text);
-        }
-        if self.eat("UNISTR(").is_some() {
-            let text = self.quoted('\'')?;
-            self.eat(")")?;
-            return unistr(&text);
         }
         ["TO_DATE(", "TO_TIMESTAMP(", "TO_TIMESTAMP_TZ(", "HEXTORAW("]
             .iter()
@@ -237,7 +243,7 @@ mod tests {
         )
     }
 
-    /// The literals below are LogMiner's own of 26ai under the session settings of the stream.
+    /// The literals below are LogMiner's own of 26ai and 21c under the session settings of the stream.
     #[test]
     fn every_literal_logminer_prints_is_read_as_its_value() {
         for (literal, value) in [
@@ -263,6 +269,10 @@ mod tests {
             (
                 "UNISTR('\\0416\\4E2D') || UNISTR('\\D83D\\DE00 ''')",
                 "[Ж中😀 ']",
+            ),
+            (
+                "UNISTR('\\0416\\D83D') || UNISTR('\\DE00') || 'x' || UNISTR('\\0416')",
+                "[Ж😀xЖ]",
             ),
             ("HEXTORAW('00ff')", "[00ff]"),
             ("NULL", "NULL"),
@@ -308,6 +318,8 @@ mod tests {
             r#"insert into "O"."T"("ID") values ('1"#,
             r#"insert into "O"."T"("ID","V") values ('1');"#,
             r#"insert into "O"."T"("ID") values (EMPTY_CLOB());"#,
+            r#"insert into "O"."T"("ID") values (UNISTR('\D83D'));"#,
+            r#"insert into "O"."T"("ID") values (UNISTR('\D83D') || 'x' || UNISTR('\DE00'));"#,
             r#"insert into "O"."T"("ID") values ('1') returning 1;"#,
             r#"update "O"."T" set "ID" = Unsupported Type where "ID" = '1';"#,
             r#"update "O"."T" set "ID" = '1';"#,
