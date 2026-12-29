@@ -105,14 +105,17 @@ pub struct ParquetConfig {
     pub row_group_strategy: Option<RowGroupStrategy>,
     /// Exact number of rows per group (`fixed_rows` only).
     pub row_group_rows: Option<usize>,
-    /// Target Arrow buffer memory per row group in MB (`auto` and `fixed_memory`). Default: 128.
+    /// Target Arrow buffer memory per row group in MB (`auto` and `fixed_memory`). Default: 128. The group also ends once the file writer holds 64 MB for it, or the target when that is below 64 or above 128.
     pub target_row_group_mb: Option<usize>,
-    /// Hard upper bound on row group memory in MB. When set, further reduces computed row count.
+    /// Hard upper bound on row group memory in MB, for every strategy: it reduces the computed row count, and the group ends once the file writer holds this much.
     pub max_row_group_mb: Option<usize>,
 }
 
 impl ParquetConfig {
     pub const DEFAULT_TARGET_ROW_GROUP_MB: usize = 128;
+
+    /// The memory of the file writer at which an open row group ends when no setting names another.
+    pub const OPEN_GROUP_MB: usize = 64;
 
     /// Refuse a memory setting whose bytes overflow.
     pub(crate) fn check_ceilings(&self, scope: &str) -> crate::error::Result<()> {
@@ -123,6 +126,25 @@ impl ParquetConfig {
             Knob::megabytes(scope, name, mb)?;
         }
         Ok(())
+    }
+
+    /// The writer memory in bytes at which the open row group ends; `None` leaves a fixed row count alone.
+    pub fn open_group_bytes(&self) -> Option<usize> {
+        let target_mb = match self.row_group_strategy.unwrap_or_default() {
+            RowGroupStrategy::FixedRows => None,
+            RowGroupStrategy::Auto | RowGroupStrategy::FixedMemory => Some(
+                self.target_row_group_mb
+                    .filter(|mb| {
+                        !(Self::OPEN_GROUP_MB..=Self::DEFAULT_TARGET_ROW_GROUP_MB).contains(mb)
+                    })
+                    .unwrap_or(Self::OPEN_GROUP_MB),
+            ),
+        };
+        let mb = match (target_mb, self.max_row_group_mb) {
+            (Some(target), Some(max)) => Some(target.min(max)),
+            (target, max) => target.or(max),
+        };
+        mb.map(|mb| mb * 1024 * 1024)
     }
 
     /// Compute the effective rows-per-group from schema column types.
@@ -450,6 +472,36 @@ mod tests {
             rows >= 1_000,
             "must not go below minimum 1 000 rows; got {rows}"
         );
+    }
+
+    /// An open group ends at 64 MB, at a target below 64 or above 128, and never past the bound; fixed rows know the bound alone.
+    #[test]
+    fn an_open_group_ends_at_the_memory_its_settings_name() {
+        use RowGroupStrategy::{Auto, FixedMemory, FixedRows};
+        for (strategy, target, max, want) in [
+            (None, None, None, Some(64)),
+            (Some(Auto), Some(128), None, Some(64)),
+            (Some(Auto), Some(129), None, Some(129)),
+            (Some(Auto), Some(64), None, Some(64)),
+            (Some(FixedMemory), Some(63), None, Some(63)),
+            (Some(Auto), Some(256), Some(200), Some(200)),
+            (Some(Auto), None, Some(256), Some(64)),
+            (Some(Auto), None, Some(8), Some(8)),
+            (Some(FixedRows), Some(16), None, None),
+            (Some(FixedRows), None, Some(32), Some(32)),
+        ] {
+            let pc = ParquetConfig {
+                row_group_strategy: strategy,
+                row_group_rows: None,
+                target_row_group_mb: target,
+                max_row_group_mb: max,
+            };
+            assert_eq!(
+                pc.open_group_bytes(),
+                want.map(|mb: usize| mb << 20),
+                "{strategy:?} target {target:?} max {max:?}"
+            );
+        }
     }
 
     /// Under `max_row_group_mb` a group is the most rows that fit the cap: one more row would pass it.
