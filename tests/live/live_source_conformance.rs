@@ -753,7 +753,7 @@ fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
     let mut filled = filled.to_vec();
     if engine.source_type() == SourceType::Oracle {
         answered.sort();
-        filled.sort();
+        filled.sort_unstable();
     }
     assert_eq!(answered, filled);
     let under_grants = match engine {
