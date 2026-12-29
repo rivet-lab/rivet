@@ -1317,7 +1317,10 @@ mod tests {
         let listed = |port: u16| {
             let url = format!("mongodb://127.0.0.1:{port}/db");
             let clients = CLIENTS.lock().unwrap();
-            clients.iter().filter(|(s, _)| s.url == url).count()
+            clients
+                .iter()
+                .filter(|(s, _)| s.url == url.as_str())
+                .count()
         };
         let first = open(1);
         assert!(Arc::ptr_eq(&first, &open(1)));
