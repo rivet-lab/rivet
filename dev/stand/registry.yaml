@@ -12,6 +12,7 @@ stacks:
   lean: {wait: false}
   full: {wait: false}
   replicas: {wait: false}
+  replica-seeds: {wait: false}
   engines: {wait: false}
   offline: {wait: false}
   mongo: {wait: true}

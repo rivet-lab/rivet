@@ -77,13 +77,13 @@ pub use toxi::*;
 pub(crate) use verify::oracle_python;
 pub use warehouse::*;
 
-/// What a live test needs that a hosted runner does not hold; the gate routes a test needing any of these to the devbox half.
+/// What a live test needs that a machine may not hold; dev/release_oracle/halves.py names the half of the gate that holds it.
 #[derive(Clone, Copy, Debug)]
 pub enum Need {
     Credential,
-    MacOs,
     Stand,
     Timing,
+    Volume,
 }
 
 impl Need {
@@ -91,9 +91,9 @@ impl Need {
     pub fn tag(self) -> &'static str {
         match self {
             Self::Credential => "credential",
-            Self::MacOs => "macos",
             Self::Stand => "stand",
             Self::Timing => "timing",
+            Self::Volume => "volume",
         }
     }
 }

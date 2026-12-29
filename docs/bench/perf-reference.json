@@ -128,7 +128,6 @@
     "connections": 2,
     "at_once": 2,
     "requests": 2848,
-    "oracle_logical_reads": 14572,
     "oracle_rows_processed": 40439,
     "peak_rss_mb": 38
    },

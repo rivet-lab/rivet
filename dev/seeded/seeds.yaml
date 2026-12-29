@@ -2549,15 +2549,15 @@ seeds:
     switch: finished-run-continued
     engines:
       postgres:
-        cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_postgres]
+        cells: [a_run_recorded_as_a_success_is_not_continued_postgres]
       mysql:
-        cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mysql]
+        cells: [a_run_recorded_as_a_success_is_not_continued_mysql]
       mssql:
-        cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mssql]
+        cells: [a_run_recorded_as_a_success_is_not_continued_mssql]
       mongo:
-        cells: [resume_over_a_finished_cursor_export_delivers_the_delta_mongo]
+        cells: [a_run_recorded_as_a_success_is_not_continued_mongo]
       oracle:
-        cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_oracle]
+        cells: [a_run_recorded_as_a_success_is_not_continued_oracle]
       lib:
         cells: ["lib:a_claim_releases_the_anchor_of_a_finished_run_and_of_no_other"]
 
@@ -5343,7 +5343,7 @@ seeds:
       mongo:
         na: 'a bounded run ends at the open-time bound (idle_poll_stops / past_time_bound in crates/rivet-source-mongo/src/source/mongo/cdc.rs) and every later pull stops there too, so a second pass yields nothing; the single-pass defect has no effect'
       oracle:
-        na: '`exhausted` is set once (crates/rivet-source-oracle/src/source/oracle/cdc.rs:1434) and never cleared, and the first pass mines every window to the frontier, so a second pass yields nothing; the single-pass defect has no effect'
+        na: '`exhausted` is set once (crates/rivet-source-oracle/src/source/oracle/cdc.rs) and never cleared, and the first pass mines every window to the frontier, so a second pass yields nothing; the single-pass defect has no effect'
   - name: mysql-cdc-time-remedy-names-the-batch-cast
     class: "a refusal on the CDC path prints the batch path's remedy (a cast in the export's query), which a stream has no seam for, and the check runs by the column's native type, so the override remedy the stream does have is blocked"
     history: "2026-10-15 - found by the first walk of the MySQL TIME-past-a-day cell on a stream: `RIVET_SOURCE_VALUE_UNREPRESENTABLE` named `Cast it in a query, e.g. TIME_TO_SEC(col)` and a `columns: { t: string }` override was still refused, through 0.31.0; fixed by the CDC wording of the TimeOfDay fix and `MysqlCellFix::applies_to`"

@@ -57,7 +57,7 @@ fn oracle_checks(
         let name = format!("CDC checkpoint (export '{}')", e.name);
         let problem = match crate::source::cdc::Position::load(&path) {
             Ok(None) => None,
-            Ok(Some(pos)) => cdc::checkpoint_problem(&pos, &path.display().to_string()),
+            Ok(Some(pos)) => cdc::position::checkpoint_problem(&pos, &path.display().to_string()),
             Err(why) => Some(why.to_string()),
         };
         let ok = problem.is_none();
@@ -72,7 +72,7 @@ fn oracle_checks(
         .iter()
         .flat_map(|e| e.table.iter().chain(e.tables.iter().flatten()).cloned())
         .collect();
-    for (name, verdict) in cdc::prerequisites(url, tls, &tables)? {
+    for (name, verdict) in cdc::open_check::prerequisites(url, tls, &tables)? {
         checks.push(prerequisite_check(name, verdict));
     }
     Ok(())

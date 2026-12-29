@@ -144,8 +144,8 @@ jobs:
           WANT: ${{ needs.plan.outputs.sha }}
         run: test "$(git rev-parse HEAD)" = "$WANT"
 
-      - name: The release tags, which name the older releases an upgrade starts from
-        run: git fetch --quiet --depth=1 --filter=blob:none origin 'refs/tags/v*:refs/tags/v*'
+      - name: The release tags, which name the older releases an upgrade starts from, and the history since them, which names the fix cells
+        run: git fetch --quiet --unshallow --filter=blob:none origin 'refs/tags/v*:refs/tags/v*'
 
       - uses: ./.github/actions/live-stack
         with:

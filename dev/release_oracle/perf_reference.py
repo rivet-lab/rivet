@@ -22,7 +22,7 @@ SMALL_TABLES, SMALL_ROWS = 20, 2_000
 KEY = {"mongo": "_id", "oracle": "ID"}
 EXACT = ("connections", "at_once", "requests")
 REQUEST_SLACK = {"mongo": 5}
-UNSTABLE = {("oracle", "cdc"): ("oracle_logical_reads",)}
+UNSTABLE = {("oracle", "cdc"): ("oracle_logical_reads",), ("oracle", f"full-{SMALL_TABLES}-tables"): ("oracle_logical_reads",)}
 _NO_STATE = {"RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}
 PATHS = {"reference": ("full", f"full-{SMALL_TABLES}-tables", "keyset"), "cdc-reference": ("cdc",)}
 

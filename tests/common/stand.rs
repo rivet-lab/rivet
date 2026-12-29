@@ -107,6 +107,7 @@ labelled_enum! {
         Lean => "lean",
         Full => "full",
         Replicas => "replicas",
+        ReplicaSeeds => "replica-seeds",
         Engines => "engines",
         Offline => "offline",
         Mongo => "mongo",

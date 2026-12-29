@@ -1647,7 +1647,7 @@ scenarios:
     cell: { test: the_previous_release_runs_again_after_this_build_was_refused_beside_it_on_postgres_state_postgres }
 
   - id: exhaust_destination_volume_full
-    what: "the volume under the local destination of a live run filled once the run has committed a part (`TinyVolume`: a 4 MB disk image of the cell's own): the run delivers or fails loudly, every run into the full volume fails loudly, and with the space back a run delivers the source and `validate` passes"
+    what: "the volume under the local destination of a live run filled once the run has committed a part (`TinyVolume`: a 4 MB volume of the cell's own): the run delivers or fails loudly, every run into the full volume fails loudly, and with the space back a run delivers the source and `validate` passes"
     postgres: { test: a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly_postgres }
     mysql: { test: a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly_mysql }
     mssql: { test: a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly_mssql }

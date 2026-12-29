@@ -6,8 +6,8 @@ pub mod source {
             OracleEngine, declared_wider_columns, is_sub_microsecond_type,
         };
         pub mod cdc {
-            pub use crate::source::oracle::cdc::read_any_text;
-            pub use crate::source::oracle::cdc::{
+            pub use crate::source::oracle::cdc::cell::read_any_text;
+            pub use crate::source::oracle::cdc::tables::{
                 CatalogColumn, MAJOR_VERSION_SQL, catalog_column, catalog_columns_sql,
                 refuse_uncapturable_tables, refuse_unmineable, unmineable,
             };

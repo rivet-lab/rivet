@@ -25,7 +25,8 @@
         "smoke-postgres",
         "replicas",
         "engines",
-        "offline"
+        "offline",
+        "replica-seeds"
       ],
       "half": null,
       "seed_sql": null,
@@ -189,7 +190,8 @@
         "core",
         "lean",
         "full",
-        "smoke-mysql"
+        "smoke-mysql",
+        "replica-seeds"
       ],
       "half": null,
       "seed_sql": null,
@@ -230,7 +232,8 @@
         "lean",
         "full",
         "smoke-mssql",
-        "replicas"
+        "replicas",
+        "replica-seeds"
       ],
       "half": null,
       "seed_sql": null,
@@ -271,7 +274,8 @@
         "lean",
         "full",
         "smoke-oracle",
-        "replicas"
+        "replicas",
+        "replica-seeds"
       ],
       "half": null,
       "seed_sql": null,
@@ -311,7 +315,8 @@
         "full",
         "cdc-scout",
         "smoke-postgres",
-        "engines"
+        "engines",
+        "replica-seeds"
       ],
       "half": null,
       "seed_sql": null,
@@ -344,7 +349,8 @@
       "url": "postgresql://rivet:rivet@127.0.0.1:5437/rivet",
       "gate": null,
       "stacks": [
-        "replicas"
+        "replicas",
+        "replica-seeds"
       ],
       "half": null,
       "seed_sql": null,
@@ -377,7 +383,8 @@
       "url": "postgresql://rivet:rivet@127.0.0.1:5436/rivet",
       "gate": null,
       "stacks": [
-        "replicas"
+        "replicas",
+        "replica-seeds"
       ],
       "half": null,
       "seed_sql": null,
@@ -415,7 +422,8 @@
         "cdc-scout",
         "cdc-soak",
         "smoke-mysql",
-        "engines"
+        "engines",
+        "replica-seeds"
       ],
       "half": null,
       "seed_sql": null,
@@ -488,7 +496,8 @@
         "full",
         "smoke-mssql",
         "replicas",
-        "engines"
+        "engines",
+        "replica-seeds"
       ],
       "half": null,
       "seed_sql": null,
@@ -623,7 +632,8 @@
       "url": "oracle://rivet:rivet@127.0.0.1:1531/LATIN1PDB",
       "gate": null,
       "stacks": [
-        "replicas"
+        "replicas",
+        "replica-seeds"
       ],
       "half": null,
       "seed_sql": null,
@@ -923,7 +933,8 @@
         "smoke-oracle",
         "smoke-mongo",
         "replicas",
-        "engines"
+        "engines",
+        "replica-seeds"
       ],
       "half": null,
       "seed_sql": null,
@@ -1370,7 +1381,8 @@
         "mongo",
         "replicas",
         "engines",
-        "offline"
+        "offline",
+        "replica-seeds"
       ],
       "half": null,
       "seed_sql": null,
@@ -1428,7 +1440,8 @@
       "gate": null,
       "stacks": [
         "full",
-        "replicas"
+        "replicas",
+        "replica-seeds"
       ],
       "half": null,
       "seed_sql": null,
@@ -1462,7 +1475,8 @@
       "gate": null,
       "stacks": [
         "full",
-        "replicas"
+        "replicas",
+        "replica-seeds"
       ],
       "half": null,
       "seed_sql": null,
@@ -1496,7 +1510,8 @@
       "gate": null,
       "stacks": [
         "full",
-        "replicas"
+        "replicas",
+        "replica-seeds"
       ],
       "half": null,
       "seed_sql": null,
@@ -1656,8 +1671,10 @@
       "port_env": null,
       "url": "postgresql://rivet:rivet@127.0.0.1:5518/rivet",
       "gate": "pg18-batch",
-      "stacks": [],
-      "half": "devbox",
+      "stacks": [
+        "replicas"
+      ],
+      "half": "hosted",
       "seed_sql": null,
       "seed": {
         "files": [
