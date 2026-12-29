@@ -96,10 +96,7 @@ pub fn pin_plan_to_its_run(
                 pinned = Some((run_id.clone(), spec));
                 break;
             }
-            Ok(None) => {
-                skipped.push(run_id);
-                continue;
-            }
+            Ok(None) => skipped.push(run_id),
             Err(e) => {
                 return unpinned(&format!("run {run_id}'s own spec is unreadable ({e:#})"));
             }

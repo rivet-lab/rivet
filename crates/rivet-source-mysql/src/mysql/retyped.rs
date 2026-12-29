@@ -200,9 +200,8 @@ fn step(from: &Spelled<'_>, to: &Spelled<'_>) -> Option<Step> {
 fn narrower(from: Option<Room>, to: Option<Room>) -> bool {
     match (from, to) {
         (_, None) => false,
-        (Some(Room::Chars(a)), Some(Room::Chars(b)))
-        | (Some(Room::Bytes(a)), Some(Room::Bytes(b)))
-        | (Some(Room::Bytes(a)), Some(Room::Chars(b))) => a > b,
+        (Some(Room::Chars(a) | Room::Bytes(a)), Some(Room::Chars(b)))
+        | (Some(Room::Bytes(a)), Some(Room::Bytes(b))) => a > b,
         (Some(Room::Chars(a)), Some(Room::Bytes(b))) => a * 4 > b,
         (None, Some(_)) => true,
     }

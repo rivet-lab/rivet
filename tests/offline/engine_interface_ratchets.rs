@@ -110,10 +110,8 @@ fn cfg_is_test(m: &Meta) -> bool {
             };
             if l.path.is_ident("all") {
                 kids.iter().any(cfg_is_test)
-            } else if l.path.is_ident("any") {
-                !kids.is_empty() && kids.iter().all(cfg_is_test)
             } else {
-                false
+                l.path.is_ident("any") && !kids.is_empty() && kids.iter().all(cfg_is_test)
             }
         }
         Meta::NameValue(nv) => {
@@ -1325,7 +1323,9 @@ fn enum_drift(files: &[(String, syn::File)], enums: &[EngineEnum]) -> Vec<String
         engines,
         engine_like: Vec::new(),
     };
-    files.iter().for_each(|(_, ast)| d.visit_file(ast));
+    for (_, ast) in files {
+        d.visit_file(ast);
+    }
     let mut drift: Vec<String> = ENGINE_ENUMS
         .iter()
         .filter(|(n, _)| d.names.get(*n) != Some(&1))

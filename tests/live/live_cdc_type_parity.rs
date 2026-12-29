@@ -678,8 +678,10 @@ fn ns_type(schema: &arrow::datatypes::Schema, col: &str) -> Option<arrow::dataty
 fn duck_narrows(schema: &arrow::datatypes::Schema, col: &str) -> bool {
     matches!(
         ns_type(schema, col),
-        Some(arrow::datatypes::DataType::Time64(_))
-            | Some(arrow::datatypes::DataType::Timestamp(_, Some(_)))
+        Some(
+            arrow::datatypes::DataType::Time64(_)
+                | arrow::datatypes::DataType::Timestamp(_, Some(_))
+        )
     )
 }
 
@@ -1940,7 +1942,7 @@ fn duckdb_refused_verdict(
     if !narrowed.is_empty() {
         let a = arrow_cells(&st.cdc.out_dir(), &cols, Some(&["insert"]));
         let canons: Vec<_> = rows.iter().map(|r| r.render.canon.clone()).collect();
-        for (id, row) in got.iter_mut() {
+        for (id, row) in &mut got {
             for &k in &narrowed {
                 row[k] = a[id][k].clone();
             }

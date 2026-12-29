@@ -629,7 +629,9 @@ mod load_ledger_tests {
             for t in tags {
                 match t {
                     Some(items) => {
-                        items.iter().for_each(|i| b.values().append_option(*i));
+                        for i in items {
+                            b.values().append_option(*i);
+                        }
                         b.append(true);
                     }
                     None => b.append(false),

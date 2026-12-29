@@ -170,11 +170,11 @@ fn schemas_moved(was: &[FoundTable], now: &[FoundTable]) -> Option<(String, Stri
             continue;
         }
         for (all, some) in [(&mut then, old), (&mut since, new)] {
-            some.into_iter().for_each(|s| {
+            for s in some {
                 if !all.contains(&s) {
                     all.push(s);
                 }
-            });
+            }
         }
     }
     (!then.is_empty()).then(|| (then.join(", "), since.join(", ")))
