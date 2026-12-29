@@ -1353,7 +1353,21 @@ mod ask_within_tests {
 
 #[cfg(test)]
 mod tests {
-    use crate::load::rows_added;
+    use crate::load::{elsewhere_reason, rows_added};
+
+    /// The one server a table is known on is named in the command to run; of several the operator picks.
+    #[test]
+    fn the_command_names_the_one_server_the_table_is_known_on() {
+        let said = |known: &[&str]| {
+            let known: Vec<String> = known.iter().map(ToString::to_string).collect();
+            elsewhere_reason(&known, "ch-c")
+        };
+        let one = said(&["ch-a"]);
+        assert!(one.contains("--from ch-a --to ch-c`"), "{one}");
+        let two = said(&["ch-a", "ch-b"]);
+        assert!(two.contains("on the server `ch-a`, `ch-b`"), "{two}");
+        assert!(two.contains("--from <the one that moved> --to"), "{two}");
+    }
 
     /// The rows a load added are the difference of the two counts, and a table that shrank is refused, not read as zero rows.
     #[test]

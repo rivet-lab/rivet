@@ -1199,7 +1199,15 @@ mod state_accept_dispatch_tests {
 
 #[cfg(test)]
 mod loads_listing_tests {
-    use crate::cli::dispatch::empty_loads_message;
+    use crate::cli::dispatch::{empty_loads_message, shown_server};
+    use crate::state::TargetTable;
+
+    /// A load whose row names no server is listed with a dash.
+    #[test]
+    fn a_load_without_a_server_is_listed_with_a_dash() {
+        assert_eq!(shown_server(&TargetTable::new("", "d.t")), "-");
+        assert_eq!(shown_server(&TargetTable::new("ch-a", "d.t")), "ch-a");
+    }
 
     #[test]
     fn empty_loads_message_distinguishes_zero_request_and_filter_miss() {

@@ -218,10 +218,10 @@ mod tests {
         let code = |r: Result<Vec<String>>| crate::error::error_code(&r.unwrap_err());
         assert_eq!(code(run("", "a", "b")), Some("RIVET_LOAD_BLOCK_MISSING"));
         for (from, to) in [("http://", "b"), ("a", "http://")] {
-            assert_eq!(
-                code(run(clickhouse, from, to)),
-                Some("RIVET_CLI_VALUE_INVALID")
-            );
+            let err = run(clickhouse, from, to).unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_CLI_VALUE_INVALID", 1);
+            let said = format!("{err:#}");
+            assert!(said.contains("server; nothing was changed"), "{said}");
         }
         let same = run(clickhouse, "http://u:pw@a:8123", "https://A").unwrap();
         assert!(same[0].contains("the same server, `a`"), "{same:?}");
