@@ -1852,7 +1852,7 @@ mod collection_identity_tests {
     fn pages_over_mixed_ids_are_refused_except_in_a_range_of_a_worker() {
         assert_eq!(
             code(read(&mut source(&mixed()), Some(3)).0),
-            Some("RIVET_SOURCE_ID_TYPES_MIXED")
+            Some("RIVET_SOURCE_KEYSET_KEY_UNORDERED")
         );
         let fake = mixed();
         let mut worker = source(&fake).with_id_range(Bson::MinKey, Bson::MaxKey);
