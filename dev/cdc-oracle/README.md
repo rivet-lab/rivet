@@ -124,7 +124,7 @@ is the argument for a per-engine matrix over one representative test.
 `key-update` is **na** on MongoDB: `_id` is immutable, so the scenario cannot be
 expressed. A scenario an engine cannot express is not a passing cell.
 
-## Oracle (2026-12-24, Oracle AI Database 26ai Free, Debezium 3.7.1.Final)
+## Oracle (2026-12-24, Oracle AI Database 26ai Free, Debezium 3.7)
 
 Oracle runs on its own Debezium image: 3.0, which the other engines use, predates 26ai. The
 connector logs in as `SYSTEM`, as the MySQL one does as root. Four more scenarios exist for
