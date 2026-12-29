@@ -99,7 +99,7 @@ pub fn steps_of(work: impl FnOnce()) -> Vec<(&'static str, std::path::PathBuf)> 
 #[cfg(test)]
 mod tests {
     use crate::durable::{
-        create_dir_all, parent_of, publish, steps_of, sync_file, sync_names_in, unless_unsupported,
+        create_dir_all, parent_of, publish, steps_of, sync_names_in, unless_unsupported,
     };
     use std::fs::File;
     use std::io;
@@ -169,7 +169,7 @@ mod tests {
         #[cfg(target_os = "linux")]
         {
             let null = Path::new("/dev/null");
-            let refused = sync_file(&File::open(null).unwrap(), null);
+            let refused = crate::durable::sync_file(&File::open(null).unwrap(), null);
             assert!(refused.is_err(), "fsync of /dev/null answers EINVAL");
             unless_unsupported(refused).unwrap();
         }
