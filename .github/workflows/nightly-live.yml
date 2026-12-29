@@ -767,10 +767,12 @@ jobs:
 
       - name: Run live cargo integration tests
         if: ${{ !cancelled() && steps.stand.outcome == 'success' && matrix.leg != 'pre' }}
+        env:
+          LEG: ${{ matrix.leg }}
         run: |
           cargo nextest run --archive-file "$RUNNER_TEMP/e2e-nextest.tar.zst" \
           --extract-to "$GITHUB_WORKSPACE" --extract-overwrite \
-          --profile pr --run-ignored only --partition "count:${{ matrix.leg }}" \
+          --profile pr --run-ignored only --partition "count:$LEG" \
           -- --skip content_export --skip validates --skip edge_cases \
           --skip via_duckdb --skip mongo --skip warehouse_cell \
           --skip readable_secondary --skip mssql_checkpoint_follows_a_failover \

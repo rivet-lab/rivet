@@ -219,9 +219,10 @@ fn the_e2e_legs_are_pre_plus_every_partition_and_the_verdict_job_needs_them() {
         Some(PARTITION_LEG),
         "every partition leg runs the sweep"
     );
+    assert_eq!(sweep["env"]["LEG"].as_str(), Some("${{ matrix.leg }}"));
     let run = sweep["run"].as_str().unwrap_or_default();
     for flag in [
-        "--partition \"count:${{ matrix.leg }}\"",
+        "--partition \"count:$LEG\"",
         "--run-ignored only ",
         "--profile pr ",
     ] {
