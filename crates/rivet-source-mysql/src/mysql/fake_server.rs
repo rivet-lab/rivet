@@ -210,6 +210,28 @@ pub(crate) fn scripted(script: &'static [(&'static str, Reply)]) -> String {
     format!("mysql://root@127.0.0.1:{port}/db")
 }
 
+/// The URL of a server that closes a connection on its first ping and answers any other command OK, and the count of the connections it greeted.
+#[cfg(test)]
+pub(crate) fn deaf_to_pings() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    let listener = crate::test_stub::bind();
+    let port = listener.local_addr().expect("a loopback port").port();
+    let greeted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = greeted.clone();
+    std::thread::spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            try_greet(&mut s).expect("greet");
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            while let Ok(command) = try_read_packet(&mut s) {
+                if matches!(command.first(), Some(&0x01 | &0x0e)) {
+                    break;
+                }
+                write_packet(&mut s, 1, &OK);
+            }
+        }
+    });
+    (format!("mysql://root@127.0.0.1:{port}/db"), greeted)
+}
+
 /// The URL of a server that prepares any statement as one of `params` parameters and answers its execution with the one text cell `answer`.
 #[cfg(test)]
 pub(crate) fn preparing(params: u8, answer: &'static str) -> String {

@@ -123,6 +123,41 @@ fn read_under<T>(
     Ok(out)
 }
 
+/// The text cells of the first row `sql` answers, asked under [`TXN_FORMATS`] and `limits` in one round trip; none without a row.
+pub(crate) fn text_row_within(
+    client: &mut Client,
+    limits: crate::tuning::StatementLimits,
+    sql: &str,
+) -> std::result::Result<Vec<Option<String>>, postgres::Error> {
+    let asked = client.simple_query(&format!(
+        "BEGIN; {TXN_FORMATS}{}; {sql}; COMMIT",
+        set_local_limits(limits)
+    ));
+    if asked.is_err() {
+        crate::error::best_effort(
+            "postgres: rolling back a refused question",
+            client.batch_execute("ROLLBACK"),
+        );
+    }
+    asked.map(|answer| text_rows(&answer).next().unwrap_or_default())
+}
+
+/// The cells of each row of a simple query's answer.
+pub(crate) fn text_rows(
+    answer: &[postgres::SimpleQueryMessage],
+) -> impl Iterator<Item = Vec<Option<String>>> {
+    answer.iter().filter_map(|message| {
+        let postgres::SimpleQueryMessage::Row(row) = message else {
+            return None;
+        };
+        Some(
+            (0..row.len())
+                .map(|i| row.get(i).map(str::to_string))
+                .collect(),
+        )
+    })
+}
+
 #[cfg(any(test, feature = "testkit"))]
 pub use crate::test_stub::pg_wire as wire_recorder;
 
@@ -208,6 +243,30 @@ mod tests {
                 "COMMIT",
             ]
         );
+    }
+
+    /// A question asked in one exchange carries its transaction, formats and limits; a refused one leaves no transaction open.
+    #[test]
+    fn a_text_row_is_asked_in_one_exchange_and_a_refused_one_rolls_back() {
+        let limits = crate::tuning::StatementLimits {
+            statement_timeout_s: 10,
+            lock_timeout_s: 0,
+        };
+        for (question, refused) in [("SELECT 1", false), ("fail", true)] {
+            let (url, queries) = recording_server();
+            let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+            let row = crate::connect::postgres::text_row_within(&mut client, limits, question);
+            assert_eq!(row.is_err(), refused);
+            drop(client);
+            let asked =
+                format!("{BEGIN_PINNED}; SET LOCAL statement_timeout = '10s'; {question}; COMMIT");
+            let sent = sent(queries);
+            assert_eq!(sent.first(), Some(&asked));
+            assert_eq!(
+                sent.get(1).map(String::as_str),
+                refused.then_some("ROLLBACK")
+            );
+        }
     }
 
     #[test]

@@ -198,11 +198,13 @@ pub(crate) fn id_span_on(
     session.block_on(async {
         let lo = coll
             .find_one(doc! {})
+            .projection(doc! { "_id": 1 })
             .sort(doc! { "_id": 1 })
             .await
             .mongo()?;
         let hi = coll
             .find_one(doc! {})
+            .projection(doc! { "_id": 1 })
             .sort(doc! { "_id": -1 })
             .await
             .mongo()?;

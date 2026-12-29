@@ -144,6 +144,14 @@ scenarios:
     oracle: { test: wide_rows_after_narrow_ones_oracle }
     mongo: { test: wide_rows_after_narrow_ones_mongo }
 
+  - id: row_group_ends_at_the_writer_memory
+    what: "3,000 rows of 4,000 distinct bytes under `target_row_group_mb: 1` are written in row groups of under 3 MB, and every row arrives; a row count alone put 4 MB and more in a group"
+    postgres: { test: row_group_ends_at_the_writer_memory_postgres }
+    mysql: { test: row_group_ends_at_the_writer_memory_mysql }
+    mssql: { test: row_group_ends_at_the_writer_memory_mssql }
+    oracle: { test: row_group_ends_at_the_writer_memory_oracle }
+    mongo: { test: row_group_ends_at_the_writer_memory_mongo }
+
   - id: cross_db_parity
     what: "one seed exports to the same rows from every SQL engine, in `mode: full` and `mode: chunked`; an empty table writes no part."
     needs: [mode_chunked]
