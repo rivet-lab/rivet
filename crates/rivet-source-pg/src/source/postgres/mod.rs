@@ -220,6 +220,21 @@ impl PostgresSource {
         Self::connect_with_tls(url, None)
     }
 
+    /// What `question` reads over the connection kept to `source`, or a new one, which is left for the next question.
+    pub(crate) fn asked<T>(
+        source: SourceLink<'_>,
+        question: impl FnOnce(&mut Client) -> Result<T>,
+    ) -> Result<T> {
+        let mut src = seeded!(
+            "cdc-question-on-a-connection-of-its-own",
+            Self::connect_with_tls(source.url, source.tls),
+            Self::lent(source)
+        )?;
+        let told = question(&mut src.client)?;
+        source.kept.give(Box::new(src));
+        Ok(told)
+    }
+
     /// The connection kept to `source`, or a new one.
     pub(crate) fn lent(source: SourceLink<'_>) -> Result<Self> {
         match source.kept_as() {

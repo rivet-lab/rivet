@@ -20,6 +20,7 @@ use crate::source::cdc::tx_buffer::{Committed, SpooledTail, TxBuffer};
 use crate::source::cdc::{
     ChangeEvent, ChangeStream, DrainMode, Position, PriorRun, ReadableColumns,
 };
+use crate::source::engine_interface::SourceLink;
 use crate::source::postgres::cdc::checkpoint::{
     confirmed_first, is_malformed_lsn, resumed_slot, settle_the_checkpoint,
 };
@@ -243,22 +244,22 @@ impl PgChangeStream {
         unresolved.map_or(Ok(found), Err)
     }
 
-    /// The open's refusals, asked on a connection of their own before any slot or snapshot part is written.
+    /// The open's refusals, asked before any slot or snapshot part is written.
     pub(crate) fn refuse_unmet_prerequisites(
-        conn_str: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         configured_tables: &[String],
         mode: DrainMode,
         columns_from_grants: bool,
     ) -> Result<()> {
-        let mut client = crate::source::postgres::connect_client(conn_str, tls)?;
         let probe = if columns_from_grants {
             Probe::Readable(None)
         } else {
             Probe::Whole
         };
-        let mut names = TableNames::quiet_of(&mut client, configured_tables);
-        Self::refuse_unmet_prerequisites_on(&mut client, configured_tables, mode, &mut names, probe)
+        crate::source::postgres::PostgresSource::asked(source, |client| {
+            let mut names = TableNames::quiet_of(client, configured_tables);
+            Self::refuse_unmet_prerequisites_on(client, configured_tables, mode, &mut names, probe)
+        })
     }
 
     /// Every refusal of the open (routing, an absent table, `wal_level`, a bounded drain on a standby), asked on `client`.
@@ -2197,13 +2198,17 @@ mod tests {
         let (url, tables) = ("postgresql://u:p@127.0.0.1:1/db", ["s.t".to_string()]);
         for asked in [
             cdc::PgChangeStream::refuse_unmet_prerequisites(
-                url,
-                None,
+                crate::source::engine_interface::SourceLink::alone(url, None),
                 &tables,
                 DrainMode::Continuous,
                 false,
             ),
-            column_grants::resolve_grants(url, None, &tables, &Default::default()).map(drop),
+            column_grants::resolve_grants(
+                crate::source::engine_interface::SourceLink::alone(url, None),
+                &tables,
+                &Default::default(),
+            )
+            .map(drop),
         ] {
             assert_names_refused_port(asked, PG_CDC_HINT);
         }

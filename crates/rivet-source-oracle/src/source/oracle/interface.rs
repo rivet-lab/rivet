@@ -60,8 +60,7 @@ impl EngineInterface for OracleEngine {
         declared: &HashMap<String, Vec<String>>,
         _capture_instance: Option<&str>,
     ) -> Result<ColumnGrants> {
-        let SourceLink { url, tls, .. } = source;
-        column_grants::resolve_grants(url, tls, tables, declared)
+        column_grants::resolve_grants(source, tables, declared)
     }
 
     fn column_denied_by_server(&self, _err: &anyhow::Error) -> Option<String> {
@@ -211,10 +210,9 @@ impl EngineInterface for OracleEngine {
         source: SourceLink<'_>,
         tables: &[String],
     ) -> Result<HashMap<String, ReadableColumns>> {
-        let mut src = oracle::OracleSource::lent(source)?;
-        let readable = crate::source::column_grants::readable_through_source(&mut src, tables)?;
-        source.kept.give(Box::new(src));
-        Ok(readable)
+        oracle::OracleSource::asked(source, |src| {
+            crate::source::column_grants::readable_through_source(src, tables)
+        })
     }
 
     fn capture_instance_relation(

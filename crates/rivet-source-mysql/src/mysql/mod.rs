@@ -144,6 +144,21 @@ impl MysqlSource {
         Self::connect_own(url, None)
     }
 
+    /// What `question` reads over the connection kept to `source`, or a new one, which is left for the next question.
+    pub(crate) fn asked<T>(
+        source: SourceLink<'_>,
+        question: impl FnOnce(&mut mysql::Conn) -> Result<T>,
+    ) -> Result<T> {
+        let src = seeded!(
+            "cdc-question-on-a-connection-of-its-own",
+            Self::connect_with_tls(source.url, source.tls),
+            Self::lent(source)
+        )?;
+        let told = src.ask(|conn| question(conn.as_mut()))?;
+        source.kept.give(Box::new(src));
+        Ok(told)
+    }
+
     /// The connection kept to `source`, or a new one.
     pub(crate) fn lent(source: SourceLink<'_>) -> Result<Self> {
         match source.kept_as() {

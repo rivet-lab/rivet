@@ -61,8 +61,7 @@ impl EngineInterface for MysqlEngine {
         declared: &HashMap<String, Vec<String>>,
         _capture_instance: Option<&str>,
     ) -> Result<ColumnGrants> {
-        let SourceLink { url, tls, .. } = source;
-        cdc::account_grants::resolve_grants(url, tls, tables, declared)
+        cdc::account_grants::resolve_grants(source, tables, declared)
     }
 
     fn column_denied_by_server(&self, err: &anyhow::Error) -> Option<String> {
@@ -77,10 +76,8 @@ impl EngineInterface for MysqlEngine {
         _capture_instance: Option<&str>,
         columns_from_grants: bool,
     ) -> Result<()> {
-        let SourceLink { url, tls, .. } = source;
         crate::mysql::cdc_server::refuse_unmet_prerequisites(
-            url,
-            tls,
+            source,
             tables,
             drain,
             columns_from_grants,
@@ -89,26 +86,15 @@ impl EngineInterface for MysqlEngine {
 
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
         ensure_checkpoint_anchor(SourceType::Mysql, anchor.checkpoint, anchor.prior, |ckpt| {
-            cdc::MysqlChangeStream::pin_checkpoint_at_current(
-                anchor.source.url,
-                ckpt,
-                anchor.source.tls,
-            )
+            cdc::MysqlChangeStream::pin_checkpoint_at_current(anchor.source, ckpt)
         })
     }
 
     fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
         at.checkpoint.map_or(Ok(()), |ckpt| {
             match resumes_from(SourceType::Mysql, ckpt, at.prior)? {
-                Some(pos) => cdc::MysqlChangeStream::refuse_a_lost_position(
-                    at.source.url,
-                    at.source.tls,
-                    &pos,
-                    ckpt,
-                ),
-                None => {
-                    crate::mysql::cdc_server::refuse_an_unknown_start(at.source.url, at.source.tls)
-                }
+                Some(pos) => cdc::MysqlChangeStream::refuse_a_lost_position(at.source, &pos, ckpt),
+                None => crate::mysql::cdc_server::refuse_an_unknown_start(at.source),
             }
         })
     }

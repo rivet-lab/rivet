@@ -1,9 +1,9 @@
 //! Whether a stored checkpoint still belongs to the slot it is resumed on.
 
-use crate::config::TlsConfig;
 use crate::config::dial::postgres::Pg;
 use crate::error::Result;
 use crate::source::cdc::{Position, PriorRun};
+use crate::source::engine_interface::SourceLink;
 use crate::source::postgres::cdc::slot::{
     SlotAction, SlotPlugin, refuse_a_foreign_slot_plugin, slot_action, slot_plugin_on,
 };
@@ -53,14 +53,14 @@ pub(super) fn resumed_slot(
 
 /// Refuse a slot the stream cannot go on with; writes nothing on the server or in the checkpoint.
 pub(crate) fn refuse_a_lost_position(
-    url: &str,
-    tls: Option<&TlsConfig>,
+    source: SourceLink<'_>,
     at: SlotRef<'_>,
     prior: PriorRun,
     checkpoint: Option<&std::path::Path>,
 ) -> Result<()> {
-    let mut client = crate::source::postgres::connect_client(url, tls)?;
-    resumed_slot(&mut client, at, prior, checkpoint).map(drop)
+    crate::source::postgres::PostgresSource::asked(source, |client| {
+        resumed_slot(client, at, prior, checkpoint).map(drop)
+    })
 }
 
 /// Refuse a slot another reader advanced past the last position rivet confirmed for this export.

@@ -4,6 +4,7 @@ use crate::config::TlsConfig;
 use crate::config::dial::postgres::Pg;
 use crate::error::Result;
 use crate::source::cdc::PriorRun;
+use crate::source::engine_interface::SourceLink;
 use crate::source::postgres::pgoutput_stream::SlotRef;
 use crate::source::postgres::table_names::TableNames;
 use crate::source::postgres::{pgoutput_stream, publication};
@@ -194,21 +195,23 @@ pub(crate) fn slot_action(slot: &str, exists: bool, prior: PriorRun) -> SlotActi
 }
 
 /// Refuse a slot the first run cannot create or read, and one whose publication cannot carry a captured table; writes nothing on the server.
-pub(crate) fn refuse_an_unpublished_table(
-    url: &str,
-    tls: Option<&TlsConfig>,
-    at: SlotRef<'_>,
-) -> Result<()> {
-    let mut client = crate::source::postgres::connect_client(url, tls)?;
-    let mut names = TableNames::quiet_of(&mut client, at.tables);
-    match slot_plugin_on(&mut client, at.slot)? {
+pub(crate) fn refuse_an_unpublished_table(source: SourceLink<'_>, at: SlotRef<'_>) -> Result<()> {
+    crate::source::postgres::PostgresSource::asked(source, |client| {
+        refuse_an_unpublished_table_on(client, at)
+    })
+}
+
+/// [`refuse_an_unpublished_table`] asked on `client`.
+fn refuse_an_unpublished_table_on(client: &mut postgres::Client, at: SlotRef<'_>) -> Result<()> {
+    let mut names = TableNames::quiet_of(client, at.tables);
+    match slot_plugin_on(client, at.slot)? {
         Some(SlotPlugin::Pgoutput) if !at.tables.is_empty() => {
-            publication::refuse_a_short_publication(&mut client, at, &mut names)
+            publication::refuse_a_short_publication(client, at, &mut names)
         }
         None => seeded!(
             "check-skips-the-first-slot",
             Ok(()),
-            pgoutput_stream::rehearse_slot(&mut client, at, &mut names)
+            pgoutput_stream::rehearse_slot(client, at, &mut names)
         ),
         Some(_) => Ok(()),
     }
@@ -220,8 +223,9 @@ mod tests {
     use crate::source::postgres::cdc;
     use crate::source::postgres::cdc::slot::{
         CatalogRows, DROP_SLOT_RETRIES, SlotPlugin, drop_slot, pg_slot_missing_refusal,
-        refuse_a_foreign_slot_plugin, refuse_an_unpublished_table, retry_drop,
-        slot_created_warning, slot_plugin_from_rows, slot_plugin_on, slot_plugin_refusal,
+        refuse_a_foreign_slot_plugin, refuse_an_unpublished_table, refuse_an_unpublished_table_on,
+        retry_drop, slot_created_warning, slot_plugin_from_rows, slot_plugin_on,
+        slot_plugin_refusal,
     };
     use crate::source::postgres::cdc::test_support::{CONN, row};
     use postgres::{Client, NoTls};
@@ -537,7 +541,13 @@ mod tests {
     #[test]
     fn a_first_slot_nobody_answers_for_is_not_accepted() {
         let at = crate::source::postgres::pgoutput_stream::SlotRef::from("s");
-        let asked = refuse_an_unpublished_table("postgresql://u:p@127.0.0.1:1/db", None, at);
+        let asked = refuse_an_unpublished_table(
+            crate::source::engine_interface::SourceLink::alone(
+                "postgresql://u:p@127.0.0.1:1/db",
+                None,
+            ),
+            at,
+        );
         assert!(asked.is_err(), "no server has answered");
     }
 
@@ -569,7 +579,8 @@ mod tests {
                 tables: &tables,
                 ..crate::source::postgres::pgoutput_stream::SlotRef::from("s")
             };
-            let asked = refuse_an_unpublished_table(&url, None, at);
+            let mut client = crate::source::postgres::connect_client(&url, None).unwrap();
+            let asked = refuse_an_unpublished_table_on(&mut client, at);
             assert_eq!(asked.is_err(), !tables.is_empty(), "{tables:?}: {asked:?}");
         }
     }

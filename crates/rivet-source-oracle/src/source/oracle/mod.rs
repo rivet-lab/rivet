@@ -543,6 +543,17 @@ fn is_finer_timestamp(native: &str, scale: i8) -> bool {
 }
 
 impl OracleSource {
+    /// What `question` reads over the connection kept to `source`, or a new one, which is left for the next question.
+    pub(crate) fn asked<T>(
+        source: SourceLink<'_>,
+        question: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let mut src = Self::lent(source)?;
+        let told = question(&mut src)?;
+        source.kept.give(Box::new(src));
+        Ok(told)
+    }
+
     /// The connection kept to `source`, or a new one.
     pub(crate) fn lent(source: SourceLink<'_>) -> Result<Self> {
         match source.kept_as() {
