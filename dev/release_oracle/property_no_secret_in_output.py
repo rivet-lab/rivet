@@ -1044,7 +1044,7 @@ def fill(arg: Arg, spec: Spec, cfg: dict, env: dict[str, str], root: Path) -> st
         p.write_text("{}")
         return str(p)
     if v == "SERVER":
-        return "http://127.0.0.1:2" if arg.flag == "--from" else cfg.get("load", {}).get("url") or "http://127.0.0.1:1"
+        return "http://moved.invalid" if arg.flag == "--from" else cfg.get("load", {}).get("url") or "http://now.invalid"
     if v in FILL:
         return FILL[v]
     raise KeyError(f"no fill for required argument {v} of `rivet {spec.command.name}`")
