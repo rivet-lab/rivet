@@ -312,17 +312,17 @@ fn catalog_rows(src: &mut dyn Source, plan: &ResolvedRunPlan) -> Option<i64> {
         .filter(|n| *n > 0)
 }
 
-/// Up to N−1 range boundaries of the keyset key: key-space cuts (`int_parts` for an integer key) snapped to existing keys by index seeks and recut by density; a key with no axis under [`ROW_PERCENTILE_ROWS`] catalog rows samples row percentiles.
+/// Up to N−1 range boundaries of the keyset key: `seek_parts` key-space cuts snapped to existing keys by index seeks, an integer or uuid key recut by density; a key with no axis under [`ROW_PERCENTILE_ROWS`] catalog rows samples `parts` row percentiles.
 pub(crate) fn sample_key_boundaries(
     src: &mut dyn Source,
     plan: &ResolvedRunPlan,
     key: &str,
     parts: usize,
-    int_parts: usize,
+    seek_parts: usize,
     floor: Option<&str>,
     ceil: Option<&str>,
 ) -> Result<Vec<String>> {
-    let bounds = read_key_boundaries(src, plan, key, parts, int_parts, floor, ceil)?;
+    let bounds = read_key_boundaries(src, plan, key, parts, seek_parts, floor, ceil)?;
     if bounds
         .iter()
         .any(|b| crate::pipeline::key_space::before_year_one(b))
@@ -373,7 +373,7 @@ fn read_key_boundaries(
     plan: &ResolvedRunPlan,
     key: &str,
     parts: usize,
-    int_parts: usize,
+    seek_parts: usize,
     floor: Option<&str>,
     ceil: Option<&str>,
 ) -> Result<Vec<String>> {
@@ -403,7 +403,7 @@ fn read_key_boundaries(
         ()
     );
     let mut bounds: Vec<String> = Vec::with_capacity(parts);
-    let outcome = seek_bounds(src, plan, &k, &fence, (parts, int_parts), &mut bounds);
+    let outcome = seek_bounds(src, plan, &k, &fence, seek_parts, &mut bounds);
     let ends = match outcome {
         Ok(SeekOutcome::Ends(ends)) => ends,
         Ok(SeekOutcome::Percentile) => {
@@ -781,20 +781,101 @@ fn balance_by_density(
     }
 }
 
+/// The key a sampler seeks, its fence, and whether the key is an integer or a uuid.
+struct KeySpan<'a> {
+    k: &'a str,
+    fence: &'a [String],
+    on_axis: bool,
+}
+
+/// Push onto `bounds` the split points of `lo..hi`, each snapped to the next existing key below `hi`.
+fn cut_span(
+    src: &mut dyn Source,
+    plan: &ResolvedRunPlan,
+    span: &KeySpan<'_>,
+    (lo, hi): (&str, &str),
+    parts: usize,
+    bounds: &mut Vec<String>,
+) -> Result<()> {
+    let st = plan.sql_engine()?;
+    let (k, base) = (span.k, &plan.base_query);
+    let of = crate::source::query::KeyOf { base, expr: k };
+    let mut after = lo.to_string();
+    for cut in crate::pipeline::key_space::split_as_sorted(st, (lo, hi), parts) {
+        if !span.on_axis && crate::pipeline::key_space::passed(st, &cut, &after) {
+            continue;
+        }
+        let mut preds = span.fence.to_vec();
+        for (op, key) in [(">=", &cut), (">", &after)] {
+            let key = crate::source::query::inline_literal(st, key, of);
+            preds.push(format!("{k} {op} {key}"));
+        }
+        match seek_key(src, plan, k, &preds, false)? {
+            Some(b) if b != hi => {
+                bounds.push(b.clone());
+                after = b;
+            }
+            _ => break,
+        }
+    }
+    Ok(())
+}
+
+/// Most times the ranges between far-apart groups of keys are cut again between their own ends.
+const CLUSTER_ROUNDS: usize = 4;
+
+/// Cut each range of `bounds` again between the first and the last key it holds while the cuts fell into the empty space between groups of keys and left fewer than half of `parts` ranges.
+fn cut_clusters(
+    src: &mut dyn Source,
+    plan: &ResolvedRunPlan,
+    span: &KeySpan<'_>,
+    (lo, hi): (&str, &str),
+    parts: usize,
+    bounds: &mut Vec<String>,
+) -> Result<()> {
+    let st = plan.sql_engine()?;
+    let (k, base) = (span.k, &plan.base_query);
+    let of = crate::source::query::KeyOf { base, expr: k };
+    for _ in 0..seeded!("keyset-clusters-stay-whole", 0, CLUSTER_ROUNDS) {
+        let share = parts / (bounds.len() + 1);
+        if share < 2 {
+            break;
+        }
+        let mut finer: Vec<String> = Vec::with_capacity(parts);
+        let mut from = lo.to_string();
+        for end in bounds.iter() {
+            let mut fence = span.fence.to_vec();
+            let below = crate::source::query::inline_literal(st, end, of);
+            fence.push(format!("{k} < {below}"));
+            if let Some(last) = seek_key(src, plan, k, &fence, true)? {
+                let within = KeySpan {
+                    fence: &fence,
+                    ..*span
+                };
+                cut_span(src, plan, &within, (&from, &last), share, &mut finer)?;
+            }
+            finer.push(end.clone());
+            from.clone_from(end);
+        }
+        cut_span(src, plan, span, (&from, hi), share, &mut finer)?;
+        if finer.len() == bounds.len() {
+            break;
+        }
+        *bounds = finer;
+    }
+    Ok(())
+}
+
 /// Push onto `bounds` the key-space split points of the fenced MIN..MAX, each snapped to the next existing key, and return the fenced MIN and MAX; an error leaves the bounds found so far.
 fn seek_bounds(
     src: &mut dyn Source,
     plan: &ResolvedRunPlan,
     k: &str,
     fence: &[String],
-    (parts, int_parts): (usize, usize),
+    parts: usize,
     bounds: &mut Vec<String>,
 ) -> Result<SeekOutcome> {
     let st = plan.sql_engine()?;
-    let of = crate::source::query::KeyOf {
-        base: &plan.base_query,
-        expr: k,
-    };
     let (Some(lo), Some(hi)) = (
         seek_key(src, plan, k, fence, false)?,
         seek_key(src, plan, k, fence, true)?,
@@ -805,22 +886,10 @@ fn seek_bounds(
     if !on_axis && catalog_rows(src, plan).is_some_and(|n| n < ROW_PERCENTILE_ROWS) {
         return Ok(SeekOutcome::Percentile);
     }
-    let parts = if on_axis { int_parts } else { parts };
-    for cut in crate::pipeline::key_space::split(&lo, &hi, parts) {
-        let after = bounds.last().unwrap_or(&lo);
-        let mut preds = fence.to_vec();
-        preds.push(format!(
-            "{k} >= {}",
-            crate::source::query::inline_literal(st, &cut, of)
-        ));
-        preds.push(format!(
-            "{k} > {}",
-            crate::source::query::inline_literal(st, after, of)
-        ));
-        match seek_key(src, plan, k, &preds, false)? {
-            Some(b) if b != hi => bounds.push(b),
-            _ => break,
-        }
+    let span = KeySpan { k, fence, on_axis };
+    cut_span(src, plan, &span, (&lo, &hi), parts, bounds)?;
+    if !on_axis {
+        cut_clusters(src, plan, &span, (&lo, &hi), parts, bounds)?;
     }
     Ok(SeekOutcome::Ends(Some((lo, hi))))
 }
@@ -3178,9 +3247,9 @@ mod tests {
         );
     }
 
-    /// An integer key is cut into `int_parts` key-space ranges; any other key into `parts`.
+    /// An integer key and a text key are both cut into `seek_parts` key-space ranges, and a cut the last boundary passed is not sought.
     #[test]
-    fn an_integer_key_is_cut_into_more_ranges_than_workers() {
+    fn a_key_is_cut_into_more_ranges_than_workers() {
         let plan = crate::plan::test_support::test_plan();
         let mut ints = Indexed::postgres(keys(1..=1000), true);
         let got = sample_key_boundaries(&mut ints, &plan, "k", 4, 16, None, None).unwrap();
@@ -3192,7 +3261,26 @@ mod tests {
         );
         let mut text = Indexed::postgres(keys(["a", "c", "e", "g", "i", "k", "m", "o"]), false);
         let got = sample_key_boundaries(&mut text, &plan, "k", 4, 16, None, None).unwrap();
-        assert_eq!(got.len(), 3, "{got:?}");
+        assert_eq!(got, keys(["c", "e", "g", "i", "k", "m"]));
+    }
+
+    /// Text keys in far-apart groups are cut inside each group, between the first and the last key it holds, in ascending order.
+    #[test]
+    fn groups_of_text_keys_are_cut_between_their_own_ends() {
+        let plan = crate::plan::test_support::test_plan();
+        let group = |g: &'static str| (0..100).map(move |i| format!("{g}-{i:03}"));
+        let rows: Vec<String> = ["ap", "eu", "us"].into_iter().flat_map(group).collect();
+        let mut src = Indexed::postgres(rows.clone(), false);
+        let got = sample_key_boundaries(&mut src, &plan, "k", 4, 16, None, None).unwrap();
+        assert!(got.is_sorted(), "{got:?}");
+        assert!((8..16).contains(&got.len()), "{got:?}");
+        let mut last = 0;
+        for b in &got {
+            let at = rows.iter().position(|r| r == b).unwrap();
+            assert!(at - last <= 40, "{got:?}");
+            last = at;
+        }
+        assert!(src.seen_sql.len() < 40, "{}", src.seen_sql.len());
     }
 
     /// Every dialect's percentile, seek and recut paths read through the run's statement timeout, and a timeout of 0 leaves the boundaries as they were.
@@ -3207,10 +3295,12 @@ mod tests {
             for seconds in [0u64, 10] {
                 plan.tuning.statement_timeout_s = seconds;
                 table.tuning.statement_timeout_s = seconds;
-                for (name, estimate, int_parts) in [("percentile", "9999999", 64), ("seek", "0", 4)]
+                for (name, estimate, seek_parts) in
+                    [("percentile", "9999999", 64), ("seek", "0", 4)]
                 {
                     let mut src = cataloged_on(st, estimate);
-                    sample_key_boundaries(&mut src, &table, "k", 4, int_parts, None, None).unwrap();
+                    sample_key_boundaries(&mut src, &table, "k", 4, seek_parts, None, None)
+                        .unwrap();
                     assert!(
                         src.seen_timeouts.len() >= 3,
                         "{st:?} {name}: {:?}",
@@ -3519,14 +3609,14 @@ mod tests {
             };
             let dense = 1..=6_300i64;
             let sparse = (1..=700i64).map(|i| 1_000_000 + i * 5_368);
-            for (parts, int_parts) in [(2, 32), (4, 64)] {
+            for (parts, seek_parts) in [(2, 32), (4, 64)] {
                 let all = Indexed::sorted(
                     dense.clone().chain(sparse.clone()).map(uuid).collect(),
                     false,
                 );
                 let mut src = Indexed::postgres(all.clone(), false);
                 let bounds =
-                    sample_key_boundaries(&mut src, &plan, "k", parts, int_parts, None, None)
+                    sample_key_boundaries(&mut src, &plan, "k", parts, seek_parts, None, None)
                         .unwrap();
                 let ranges = partition_ranges(&bounds, None, None);
                 let spread: Vec<usize> = ranges
@@ -3571,10 +3661,10 @@ mod tests {
             .flat_map(|&ms| (0..1_200u128).map(move |i| (ms + i / 40, i % 40)))
             .map(|(ms, seq)| uuid(ms, seq))
             .collect();
-        for (parts, int_parts) in [(2, 32), (4, 64)] {
+        for (parts, seek_parts) in [(2, 32), (4, 64)] {
             let mut src = Indexed::postgres(all.clone(), false);
             let bounds =
-                sample_key_boundaries(&mut src, &plan, "k", parts, int_parts, None, None).unwrap();
+                sample_key_boundaries(&mut src, &plan, "k", parts, seek_parts, None, None).unwrap();
             let spread: Vec<usize> = partition_ranges(&bounds, None, None)
                 .iter()
                 .map(|(_, lo, hi, _)| {
@@ -3765,7 +3855,7 @@ mod tests {
             plan.source.source_type = st.source_type();
             for (keys, numeric, want) in [
                 (keys(1..=1000), true, keys([250, 500, 750])),
-                (text(), false, keys(["c", "e'x", "g"])),
+                (text(), false, keys(["c", "e'x", "f"])),
             ] {
                 let mut src = Indexed::on(st, keys, numeric);
                 let got = sample_key_boundaries(&mut src, &plan, "k", 4, 4, None, None).unwrap();

@@ -333,6 +333,7 @@ fn parallel_keyset_varchar_key_postgres() {
          INSERT INTO {table} SELECT 'k' || lpad(g::text, 6, '0'), g FROM generate_series(1, 3000) g;"
     ))
     .unwrap();
+    pg_catalog_says_rows(&mut c, &table, 20_000_000);
     let rig = Rig::pg_batch(&format!("public.{table}"))
         .mode("chunked")
         .export_line("chunk_by_key: k")
@@ -344,6 +345,12 @@ fn parallel_keyset_varchar_key_postgres() {
         3000,
         "varchar-key parallel keyset exports every row"
     );
+    let spread = rows_per_range(&rig.out_dir());
+    assert!(
+        spread.len() >= 32,
+        "a text key on a large table is cut into ranges a worker each can take: {spread:?}"
+    );
+    assert_within_twice_the_mean(&spread);
     assert!(
         worker_fanout(&rig.out_dir()) >= 2,
         "varchar key must fan out, not collapse"
@@ -2233,7 +2240,7 @@ fn uuid_v7_bursts_are_recut_into_balanced_ranges_oracle() {
     assert_within_twice_the_mean(&spread);
 }
 
-/// UUIDv7 bursts on SQL Server (uniqueidentifier) stay on the percentile path: every row once, balanced.
+/// UUIDv7 bursts on SQL Server (uniqueidentifier) stay on the percentile path, and are cut in the server's own order once the catalog says 20M rows: every row once, balanced.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn uuid_v7_bursts_keep_row_percentiles_mssql() {
@@ -2269,6 +2276,19 @@ fn uuid_v7_bursts_keep_row_percentiles_mssql() {
         ),
         "every source uuid once"
     );
+    assert_within_twice_the_mean(&spread);
+    mssql_exec(&format!(
+        "UPDATE STATISTICS {table} WITH ROWCOUNT = 20000000"
+    ));
+    let large = Rig::mssql_batch(&table)
+        .mode("chunked")
+        .export_line("chunk_by_key: k")
+        .export_line("parallel: 4")
+        .export_line("chunk_size: 1000");
+    let (said, spread) = skew_run(&large);
+    assert!(!said.contains("path: percentile"), "{said}");
+    assert_eq!(count_rows(&large.out_dir()), ids.len());
+    assert!(spread.len() >= 32, "cut in the server's order: {spread:?}");
     assert_within_twice_the_mean(&spread);
     mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
 }
@@ -2366,6 +2386,54 @@ fn a_skewed_integer_keyset_is_recut_by_density_mssql() {
     assert_skew_int_delivered(&rig.out_dir());
     assert_within_twice_the_mean(&spread);
     mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
+}
+
+/// Text keys in far-apart groups on a table with no estimate under 10M rows are cut inside each group: every row once, no range over twice the mean.
+fn groups_of_text_keys_are_cut(e: SqlEngine) {
+    let (table, _guard) = e.create("pk_groups", "id VARCHAR(20) NOT NULL PRIMARY KEY, n INT");
+    let key = |i: i64| {
+        format!(
+            "{}-{:04}",
+            ["ap", "eu", "us"][usize::try_from(i % 3).unwrap()],
+            i
+        )
+    };
+    e.insert_rows(&table, "id, n", 0..=2_999, |i| {
+        format!("('{}', {i})", key(i))
+    });
+    if e.source_type() == SourceType::Mysql {
+        SqlEngine::Mysql.exec(&format!(
+            "ALTER TABLE {table} STATS_PERSISTENT=1 STATS_AUTO_RECALC=0"
+        ));
+        SqlEngine::Mysql.exec(&format!("ANALYZE TABLE {table}"));
+        mysql_catalog_says_rows(&table, 20_000_000);
+    }
+    let id = if e.folds_upper() { "ID" } else { "id" };
+    let rig = e
+        .rig(&table)
+        .restage("chunked", &[&format!("chunk_by_key: {id}"), "parallel: 4"]);
+    let (said, spread) = skew_run(&rig);
+    assert!(!said.contains("path: percentile"), "{said}");
+    let got: Vec<String> = dir_parquet_display(&rig.out_dir(), id)
+        .into_iter()
+        .flatten()
+        .collect();
+    let distinct: BTreeSet<String> = got.iter().cloned().collect();
+    assert_eq!(
+        (got.len(), distinct),
+        (3_000, (0..3_000).map(key).collect())
+    );
+    assert!(spread.len() >= 32, "cut inside each group: {spread:?}");
+    assert_within_twice_the_mean(&spread);
+}
+
+/// MySQL and Oracle cut a grouped text key inside its groups.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_text_key_in_groups_is_cut_inside_each_group() {
+    let _held = needs::<(Mysql, Oracle)>();
+    groups_of_text_keys_are_cut(SqlEngine::Mysql);
+    groups_of_text_keys_are_cut(SqlEngine::Oracle);
 }
 
 /// A skewed uniqueidentifier key on SQL Server stays on the percentile path, never the recut: every row once, the nil uuid among them.

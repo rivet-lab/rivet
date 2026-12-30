@@ -418,14 +418,16 @@ that dies resumes only the unfinished ranges.
 >   not recut. **Under 10 M rows by the catalog estimate** the ranges are exact
 >   row percentiles: one `COUNT(*)` and `N − 1` ordered offset reads, so every
 >   worker gets the same number of rows however the key is spread. **At 10 M
->   rows or more, or with no estimate** (a `query:` export, a table never
->   analyzed, MySQL's `TABLE_ROWS` of 0 on a fresh table), rivet splits the span
->   into `N` even steps of the key's own **value** and snaps each cut to the next
->   existing key by an index seek. Those ranges follow the key's value, not its
->   row count: a **skewed** key (most rows packed in one corner of its span, or
->   a few far outliers) still gets uneven ranges. Every row is still read once.
->   For such a key above 10 M rows, run it sequentially or pick a range
->   `chunk_column`.
+>   rows or more, or with no estimate** (a table never analyzed, MySQL's
+>   `TABLE_ROWS` of 0 on a fresh table), rivet splits the span into 16 ranges per
+>   worker (at most 256) by the key's own **value** and snaps each cut to the next
+>   existing key by an index seek. A text key is cut in the characters its first
+>   and last key hold (digits, letters of one case, a shared separator), and a
+>   `uniqueidentifier` in the order SQL Server sorts it. When the cuts fall
+>   between far-apart groups of keys (`eu-…`, `us-…`), each group is cut again
+>   between its own first and last key. Those ranges follow the key's value, not
+>   its row count: a **skewed** key can still get uneven ranges. Every row is
+>   still read once.
 >
 > If the server refuses a cut (a key type whose split point it cannot read
 > back), the keys above the last good cut stay in one range with a warning;
