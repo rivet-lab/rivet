@@ -1,13 +1,13 @@
 //! **Layer: Execution** — the single home for committing one output part.
 
 use crate::scalar::to_i64;
-use std::path::Path;
 
 use crate::destination::Destination;
 use crate::error::Result;
 use crate::journal::RunEvent;
 use crate::manifest::{ManifestInconsistency, part_id_after};
 use crate::pipeline::manifest_writer;
+use crate::pipeline::part_file::PartFile;
 use crate::pipeline::summary::RunSummary;
 use crate::pipeline::unit_driver::ReachPhase as _;
 use crate::plan::ResolvedRunPlan;
@@ -258,7 +258,7 @@ pub(crate) struct PartRecord {
     pub rows: i64,
     pub bytes: u64,
     pub fingerprint: String,
-    /// Base64 MD5 of the part body (GCS `md5Hash` encoding), computed from the local temp file alongside the fingerprint.
+    /// Base64 MD5 of the part body (GCS `md5Hash` encoding), taken with the fingerprint while the part was written.
     pub md5: String,
 }
 
@@ -308,22 +308,15 @@ impl PartKind {
 /// Seam 1 — ADR-0001 I1 + the destination-write boundary.
 pub(crate) fn write_part_file(
     dest: &dyn Destination,
-    tmp_path: &Path,
+    part: &PartFile,
     rows: i64,
     file_name: String,
     landed: &std::sync::atomic::AtomicU64,
 ) -> Result<PartRecord> {
-    let bytes = std::fs::metadata(tmp_path).map(|m| m.len()).unwrap_or(0);
-    let outcome = dest.write(tmp_path, &file_name)?;
+    let bytes = std::fs::metadata(part.path()).map(|m| m.len()).unwrap_or(0);
+    let outcome = dest.write(part.path(), &file_name)?;
     landed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let (fingerprint, md5) =
-        manifest_writer::compute_part_checksums(tmp_path).unwrap_or_else(|e| {
-            log::warn!("part checksums failed for '{file_name}' (not fatal): {e:#}");
-            (
-                crate::manifest::SCHEMA_FINGERPRINT_UNAVAILABLE.to_string(),
-                String::new(),
-            )
-        });
+    let (fingerprint, md5) = part.checksums();
     if let Some(stored) = &outcome.content_md5 {
         use crate::pipeline::manifest_reconcile::md5_digest_bytes;
         if let (Some(local), Some(remote)) = (md5_digest_bytes(&md5), md5_digest_bytes(stored))
@@ -366,7 +359,7 @@ pub(crate) fn write_sink_parts(
             }
             write_part_file(
                 dest,
-                part.tmp.path(),
+                &part.tmp,
                 to_i64(part.rows),
                 name_for(idx, count),
                 &sink.shared.parts_landed,
@@ -692,7 +685,6 @@ pub(crate) mod tests {
     use crate::plan::ResolvedRunPlan;
     use crate::plan::test_support::test_plan;
     use crate::state::StateStore;
-    use std::io::Write;
 
     /// ADR-0028 CommitLedger semantics, each of which a runner relies on.
     #[test]
@@ -839,14 +831,9 @@ pub(crate) mod tests {
 
     #[test]
     fn write_part_file_copies_to_destination_and_returns_real_bytes_and_fingerprint() {
-        let src_dir = tempfile::tempdir().unwrap();
         let dst_dir = tempfile::tempdir().unwrap();
-        let src_path = src_dir.path().join("part.parquet");
         let payload: &[u8] = b"hello rivet";
-        std::fs::File::create(&src_path)
-            .unwrap()
-            .write_all(payload)
-            .unwrap();
+        let src = PartFile::holding(payload);
 
         let dest = LocalDestination::new(&DestinationConfig {
             destination_type: DestinationType::Local,
@@ -856,8 +843,8 @@ pub(crate) mod tests {
         .unwrap();
 
         let landed = std::sync::atomic::AtomicU64::new(0);
-        let rec = write_part_file(&dest, &src_path, 7, "out/part.parquet".into(), &landed)
-            .expect("write ok");
+        let rec =
+            write_part_file(&dest, &src, 7, "out/part.parquet".into(), &landed).expect("write ok");
         assert_eq!(landed.into_inner(), 1, "the part is at the destination");
 
         assert_eq!(rec.file_name, "out/part.parquet");
@@ -950,7 +937,11 @@ pub(crate) mod tests {
     /// A destination that reports a fixed content checksum (no real upload).
     struct ChecksumDest(Option<String>);
     impl crate::destination::Destination for ChecksumDest {
-        fn write(&self, _p: &Path, _k: &str) -> Result<crate::destination::WriteOutcome> {
+        fn write(
+            &self,
+            _p: &std::path::Path,
+            _k: &str,
+        ) -> Result<crate::destination::WriteOutcome> {
             Ok(crate::destination::WriteOutcome {
                 content_md5: self.0.clone(),
             })
@@ -1005,16 +996,9 @@ pub(crate) mod tests {
         }
     }
 
-    fn stage(payload: &[u8]) -> (tempfile::TempDir, std::path::PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("part.parquet");
-        std::fs::write(&p, payload).unwrap();
-        (dir, p)
-    }
-
     #[test]
     fn transit_check_bails_when_store_checksum_differs() {
-        let (_d, src) = stage(b"hello rivet");
+        let src = PartFile::holding(b"hello rivet");
         let dest = ChecksumDest(Some("AAAAAAAAAAAAAAAAAAAAAA==".into()));
         let landed = std::sync::atomic::AtomicU64::new(0);
         match write_part_file(&dest, &src, 1, "part.parquet".into(), &landed) {
@@ -1035,7 +1019,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_write_the_destination_refused_put_no_part_there() {
-        let (_d, src) = stage(b"hello rivet");
+        let src = PartFile::holding(b"hello rivet");
         let landed = std::sync::atomic::AtomicU64::new(0);
         let refused = write_part_file(
             &NthWriteFails::after(0),
@@ -1053,7 +1037,7 @@ pub(crate) mod tests {
         use base64::Engine as _;
         use md5::{Digest, Md5};
         let payload = b"hello rivet";
-        let (_d, src) = stage(payload);
+        let src = PartFile::holding(payload);
         let mut h = Md5::new();
         h.update(payload);
         let real = base64::engine::general_purpose::STANDARD.encode(h.finalize());
