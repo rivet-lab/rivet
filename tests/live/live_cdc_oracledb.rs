@@ -2286,17 +2286,20 @@ fn oracle_cdc_a_change_printed_over_several_rows_is_read_whole() {
     assert_eq!(dir_parquet_i64(&out, "ID"), [1, 2, 3]);
 }
 
-/// A change printed in a shape rivet does not know is asked for column by column, and delivered.
+/// A change printed in a shape rivet does not know is asked for column by column, under the exact spelling of each name, and delivered.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_a_change_printed_in_an_unknown_shape_is_delivered() {
     let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
-    let t = cdc_table("ora_shape", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    let t = cdc_table(
+        "ora_shape",
+        "id NUMBER(18) PRIMARY KEY, v NUMBER(18), \"_x\" NUMBER(18)",
+    );
     let (forward, via) = respelled_source(oracle_cdc_url());
     let rig = Rig::oracle_cdc(t.name()).source_url(&via);
     rig.run_ok();
-    put(t.name(), 1, 10);
-    ora_exec(&format!("UPDATE {} SET v = 20", t.name()));
+    SqlEngine::Oracle.insert_select(t.name(), "id, v, \"_x\"", "SELECT 1, 10, 7 FROM dual");
+    ora_exec(&format!("UPDATE {} SET v = 20, \"_x\" = 8", t.name()));
     forward.reword(
         PRINTED_TEXT,
         "'0','',REPLACE(SQL_REDO,'update','merge into'),ROW_ID,'1','','0'",
@@ -2310,6 +2313,7 @@ fn oracle_cdc_a_change_printed_in_an_unknown_shape_is_delivered() {
         ops(&[(1, "insert"), (1, "update")])
     );
     assert_eq!(dir_parquet_i64(&rig.out_dir(), "V"), [10, 20]);
+    assert_eq!(dir_parquet_i64(&rig.out_dir(), "_x"), [7, 8]);
 }
 
 /// A mined number of a size no NUMBER has stops the run with a code, not the process. Fix cell of #1899.

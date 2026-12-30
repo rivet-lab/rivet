@@ -10061,7 +10061,7 @@ seeds:
         na: "no LogMiner: the reader takes the column by its position or its catalog name"
       oracle:
         cells:
-          - a_stream_over_an_underscored_column_is_delivered_oracle
+          - oracle_cdc_a_change_printed_in_an_unknown_shape_is_delivered
       mongo:
         na: "no LogMiner: the reader takes the column by its position or its catalog name"
 
