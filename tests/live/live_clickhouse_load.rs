@@ -2626,6 +2626,8 @@ struct LossyProxy {
     port: u16,
     inserts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     budget: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// How many INSERTs to come are cut off in the middle of their body.
+    cut: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl LossyProxy {
@@ -2638,7 +2640,8 @@ impl LossyProxy {
         let port = listener.local_addr().expect("proxy addr").port();
         let inserts = Arc::new(AtomicUsize::new(0));
         let budget = Arc::new(AtomicUsize::new(lose));
-        let (counted, lost) = (inserts.clone(), budget.clone());
+        let cut = Arc::new(AtomicUsize::new(0));
+        let (counted, lost, cuts) = (inserts.clone(), budget.clone(), cut.clone());
         let upstream_addr = CLICKHOUSE_HTTP_URL
             .get()
             .trim_start_matches("http://")
@@ -2649,7 +2652,7 @@ impl LossyProxy {
                 let saw_insert = Arc::new(AtomicBool::new(false));
                 let mut c_in = client.try_clone().expect("clone client");
                 let mut u_out = upstream.try_clone().expect("clone upstream");
-                let (saw, counted) = (saw_insert.clone(), counted.clone());
+                let (saw, counted, cuts) = (saw_insert.clone(), counted.clone(), cuts.clone());
                 std::thread::spawn(move || {
                     let mut buf = vec![0u8; 64 * 1024];
                     while let Ok(n) = c_in.read(&mut buf) {
@@ -2659,6 +2662,14 @@ impl LossyProxy {
                         if buf[..n].windows(6).any(|w| w == b"INSERT") {
                             counted.fetch_add(1, SeqCst);
                             saw.store(true, SeqCst);
+                            if cuts
+                                .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                                .is_ok()
+                            {
+                                let _ = u_out.shutdown(Shutdown::Both);
+                                let _ = c_in.shutdown(Shutdown::Both);
+                                break;
+                            }
                         }
                         if u_out.write_all(&buf[..n]).is_err() {
                             break;
@@ -2688,12 +2699,18 @@ impl LossyProxy {
             port,
             inserts,
             budget,
+            cut,
         }
     }
 
     /// Swallow the answers of the next `n` INSERTs.
     fn lose(&self, n: usize) {
         self.budget.store(n, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Cut the next `n` INSERTs off in the middle of their body.
+    fn cut(&self, n: usize) {
+        self.cut.store(n, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn url(&self) -> String {
@@ -2811,6 +2828,33 @@ fn a_full_load_insert_whose_answer_is_lost_is_not_resent() {
         pg_rows(&mut c, &tbl),
         "the next load lands the source"
     );
+}
+
+/// A full load's INSERT whose connection breaks in the middle of the file is sent again whole:
+/// ClickHouse inserts nothing from half a file, so the table is the source, each row once.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_load_insert_cut_in_the_middle_of_its_file_is_sent_again() {
+    let (_clickhouse, gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
+    ensure_gcs_bucket(BUCKET);
+    let (tbl, _t, mut c) = pg_batch_seeded("rivet_ch_cut", 1_000);
+    let db = Db::new("rivet_chtest");
+    let proxy = LossyProxy::start(0);
+    let long =
+        "(SELECT string_agg(md5((id * 1000 + s)::text), '') FROM generate_series(1, 1000) s)";
+    let rig = Rig::pg_batch(&tbl)
+        .query(&format!("SELECT id, v, {long} AS pad FROM {tbl}"))
+        .mode("full")
+        .export_line("compression: none")
+        .dest_gcs(BUCKET, &unique_name("chload"), &gcs.url())
+        .top_line(&load_line(&proxy.url(), &db, ""));
+    rig.run_ok();
+    proxy.cut(2);
+    load(&rig);
+    assert_eq!(proxy.inserts(), 3, "two cut off, the third whole");
+    let table = format!("{}.{}", db.0, rig.export_name());
+    let loaded = clickhouse_rows(&format!("SELECT id, v FROM {table} ORDER BY id FORMAT TSV"));
+    assert_eq!(loaded, pg_rows(&mut c, &tbl));
 }
 
 /// A full load killed at each of its fault points (swap created, first part inserted,
