@@ -19,6 +19,7 @@ mod preflight;
 use crate::error::codes;
 use crate::mysql::errors::{MYSQL, My as _};
 use crate::scalar::to_f64;
+use crate::source::engine_interface::SourceLink;
 pub use interface::MysqlEngine;
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) mod fake_server;
@@ -141,6 +142,14 @@ impl MysqlSource {
     /// Connect with no transport security (legacy path).
     pub fn connect(url: &str) -> Result<Self> {
         Self::connect_own(url, None)
+    }
+
+    /// The connection kept to `source`, or a new one.
+    pub(crate) fn lent(source: SourceLink<'_>) -> Result<Self> {
+        match source.kept_as() {
+            Some(src) => Ok(src),
+            None => Self::connect_with_tls(source.url, source.tls),
+        }
     }
 
     /// Connect honoring the user's [`TlsConfig`].

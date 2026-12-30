@@ -332,11 +332,10 @@ impl MssqlSource {
         let kept = seeded!(
             "cdc-question-on-a-connection-of-its-own",
             None,
-            source.kept.take()
-        )
-        .map(|src: Box<dyn Source>| -> Box<dyn std::any::Any> { src });
-        match kept.and_then(|src| src.downcast::<Self>().ok()) {
-            Some(src) => Ok(*src),
+            source.kept_as()
+        );
+        match kept {
+            Some(src) => Ok(src),
             None => Self::connect_with_tls(source.url, source.tls),
         }
     }

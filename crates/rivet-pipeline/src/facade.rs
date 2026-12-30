@@ -7,8 +7,11 @@ pub mod pipeline {
         pub use crate::pipeline::planning::test_support;
         pub use crate::pipeline::planning::{
             AdmittedExport, PlanFlags, PlannedExport, Probe, missing_relation_of, plan_and_admit,
-            plan_run, stream_verdicts,
+            plan_run, plan_run_over, stream_verdicts,
         };
+    }
+    pub mod sessions {
+        pub use crate::pipeline::sessions::RunSessions;
     }
     pub mod cdc {
         pub use crate::pipeline::cdc::{

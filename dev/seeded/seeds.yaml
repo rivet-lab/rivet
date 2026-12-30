@@ -4506,6 +4506,22 @@ seeds:
         cells: [keyset_parallel_fanout_mongo]
       oracle:
         na: "a SQL engine opens a session per source and its parallel runs hand idle ones on; the client that pools connections is the MongoDB driver's"
+  - name: check-connects-for-each-kind-of-question
+    class: "`rivet check` opens a connection for the plan, another for the diagnosis and one more for every later question it asks its source"
+    history: "2026-12-30 - #1395: a check opened 2 connections on PostgreSQL, MySQL, SQL Server and Oracle and 6 on MongoDB, more with a type report; this seed keeps none between the questions"
+    scope: source
+    switch: check-connects-for-each-kind-of-question
+    engines:
+      postgres:
+        cells: [a_check_opens_no_connection_for_each_export_postgres]
+      mysql:
+        cells: [a_check_opens_no_connection_for_each_export_mysql]
+      mssql:
+        cells: [a_check_opens_no_connection_for_each_export_mssql]
+      mongo:
+        cells: [a_check_opens_no_connection_for_each_export_mongo]
+      oracle:
+        cells: [a_check_opens_no_connection_for_each_export_oracle]
   - name: mongo-check-session-per-export
     class: "`rivet check` of a MongoDB config opens a session for every export it asks about, so a check of many collections opens three connections for each"
     history: "2026-12-30 - #1476: a check of one collection opened 12 connections and of three 30, a session for each question; this seed opens one for each export"

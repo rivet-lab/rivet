@@ -212,8 +212,7 @@ impl EngineInterface for MysqlEngine {
 
     fn refuse_uncapturable_cdc_tables(
         &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
+        _source: SourceLink<'_>,
         _tables: &[String],
     ) -> Result<()> {
         Ok(())
@@ -221,17 +220,15 @@ impl EngineInterface for MysqlEngine {
 
     fn readable_columns(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
     ) -> Result<HashMap<String, ReadableColumns>> {
-        cdc::account_grants::readable_columns_at(url, tls, tables)
+        cdc::account_grants::readable_columns_at(source, tables)
     }
 
     fn capture_instance_relation(
         &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
+        _source: SourceLink<'_>,
         _capture_instance: &str,
     ) -> Option<std::result::Result<String, UnresolvedCapture>> {
         None
@@ -247,12 +244,18 @@ mod load_probe_tests {
     fn the_load_probe_answers_of_this_engine() {
         assert!(
             MysqlEngine
-                .readable_columns("mysql://u:p@127.0.0.1:1/app", None, &["t".to_string()])
+                .readable_columns(
+                    SourceLink::alone("mysql://u:p@127.0.0.1:1/app", None),
+                    &["t".to_string()]
+                )
                 .is_err()
         );
         assert!(
             MysqlEngine
-                .capture_instance_relation("mysql://u:p@127.0.0.1:1/app", None, "ci")
+                .capture_instance_relation(
+                    SourceLink::alone("mysql://u:p@127.0.0.1:1/app", None),
+                    "ci"
+                )
                 .is_none()
         );
     }

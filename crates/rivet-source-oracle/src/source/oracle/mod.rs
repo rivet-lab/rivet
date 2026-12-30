@@ -29,6 +29,7 @@ use crate::error::{ConnectCause, Result};
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
+use crate::source::engine_interface::SourceLink;
 use crate::source::query::{BuiltQuery, build_export_query};
 use crate::source::{BatchSink, ExportRequest, Source};
 use crate::sql::TableName;
@@ -542,6 +543,14 @@ fn is_finer_timestamp(native: &str, scale: i8) -> bool {
 }
 
 impl OracleSource {
+    /// The connection kept to `source`, or a new one.
+    pub(crate) fn lent(source: SourceLink<'_>) -> Result<Self> {
+        match source.kept_as() {
+            Some(src) => Ok(src),
+            None => Self::connect_with_tls(source.url, source.tls),
+        }
+    }
+
     /// Connect to `oracle://user:pass@host:port/service`, honouring the shared TLS config.
     pub fn connect_with_tls(url: &str, tls: Option<&TlsConfig>) -> Result<Self> {
         Ok(Self {

@@ -2,35 +2,34 @@
 
 use crate::config::ExportConfig;
 use crate::error::Result;
-use crate::source::mongo::MongoSession;
+use crate::source::Source;
+use crate::source::mongo::{MongoSession, MongoSource};
 use crate::source::preflight::{ExportProbe, ProbeFacts, ProbedSource, Reading};
 
 /// MongoDB's preflight probe: every export is asked about over one session.
 struct MongoProbe<'a> {
     source: ProbedSource<'a>,
-    session: Option<MongoSession>,
+    src: Option<MongoSource>,
 }
 
 impl MongoProbe<'_> {
     /// The session of this probe, opened by the first question.
     fn session(&mut self) -> Result<&MongoSession> {
         if seeded!("mongo-check-session-per-export", true, false) {
-            self.session = None;
+            self.src = None;
         }
-        let session = match self.session.take() {
-            Some(session) => session,
-            None => MongoSession::connect(self.source.url, self.source.tls)?,
+        let link = self.source.link;
+        let src = match self.src.take().or_else(|| link.kept_as()) {
+            Some(src) => src,
+            None => MongoSource::connect(link.url, link.tls, self.source.mongo)?,
         };
-        Ok(self.session.insert(session))
+        Ok(&self.src.insert(src).session)
     }
 }
 
 /// The probe of `source`, which connects at the first export.
 pub(super) fn open(source: ProbedSource<'_>) -> Box<dyn ExportProbe + '_> {
-    Box::new(MongoProbe {
-        source,
-        session: None,
-    })
+    Box::new(MongoProbe { source, src: None })
 }
 
 /// The collection a batch export reads; `None` for a CDC stream, whose collections its admission asks for.
@@ -65,6 +64,10 @@ impl ExportProbe for MongoProbe<'_> {
             catalog_index: None,
             db_max_connections: session.and_then(MongoSession::available_connections),
         })
+    }
+
+    fn into_source(self: Box<Self>) -> Option<Box<dyn Source>> {
+        self.src.map(|src| -> Box<dyn Source> { Box::new(src) })
     }
 }
 

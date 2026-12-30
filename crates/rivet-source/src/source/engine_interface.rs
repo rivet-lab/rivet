@@ -48,6 +48,28 @@ impl KeptConnections for NothingKept {
     fn asked_all(&self) {}
 }
 
+/// A test's keeper of the last connection handed back.
+#[cfg(any(test, feature = "testkit"))]
+#[derive(Default)]
+pub struct KeepsOne(std::sync::Mutex<Option<Box<dyn Source>>>);
+
+#[cfg(any(test, feature = "testkit"))]
+impl KeptConnections for KeepsOne {
+    fn take(&self) -> Option<Box<dyn Source>> {
+        self.0.lock().ok()?.take()
+    }
+
+    fn give(&self, src: Box<dyn Source>) {
+        if let Ok(mut kept) = self.0.lock() {
+            *kept = Some(src);
+        }
+    }
+
+    fn asked_all(&self) {
+        drop(self.take());
+    }
+}
+
 /// The source a question is asked of: its resolved address and the connections the run keeps to it.
 #[derive(Clone, Copy)]
 pub struct SourceLink<'a> {
@@ -61,6 +83,12 @@ impl<'a> SourceLink<'a> {
     pub fn alone(url: &'a str, tls: Option<&'a TlsConfig>) -> Self {
         let kept = &NothingKept;
         Self { url, tls, kept }
+    }
+
+    /// A connection of the engine source `S` that is kept to this source.
+    pub fn kept_as<S: Source>(&self) -> Option<S> {
+        let kept: Box<dyn std::any::Any> = self.kept.take()?;
+        kept.downcast::<S>().ok().map(|src| *src)
     }
 }
 
@@ -203,24 +231,21 @@ pub trait EngineInterface: Sync {
     /// Refuse, by the code `run` raises, a table of a change stream this engine's log cannot deliver; an engine that finds out at the open answers `Ok`.
     fn refuse_uncapturable_cdc_tables(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
     ) -> Result<()>;
 
     /// The readable columns of each named table, as this engine's own catalog answers them for a type report.
     fn readable_columns(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
     ) -> Result<HashMap<String, ReadableColumns>>;
 
     /// The `schema.table` a change-capture instance emits, or why it is not known; `None` when this engine names no capture instance.
     fn capture_instance_relation(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         capture_instance: &str,
     ) -> Option<std::result::Result<String, UnresolvedCapture>>;
 }
@@ -500,8 +525,7 @@ impl EngineInterface for ReadsNothing {
 
     fn refuse_uncapturable_cdc_tables(
         &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
+        _source: SourceLink<'_>,
         tables: &[String],
     ) -> Result<()> {
         if tables.is_empty() {
@@ -512,8 +536,7 @@ impl EngineInterface for ReadsNothing {
 
     fn readable_columns(
         &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
+        _source: SourceLink<'_>,
         _tables: &[String],
     ) -> Result<HashMap<String, ReadableColumns>> {
         Err(test_anyhow!("the test engine reads nothing"))
@@ -521,8 +544,7 @@ impl EngineInterface for ReadsNothing {
 
     fn capture_instance_relation(
         &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
+        _source: SourceLink<'_>,
         _capture_instance: &str,
     ) -> Option<std::result::Result<String, UnresolvedCapture>> {
         None
@@ -533,18 +555,42 @@ impl EngineInterface for ReadsNothing {
 mod reads_nothing_tests {
     use super::*;
 
+    /// A link lends the connection kept to it as the engine's own source.
+    #[test]
+    fn a_link_lends_its_kept_connection_once() {
+        use crate::source::catalog::scripted::ScriptedSource;
+        let kept = KeepsOne::default();
+        kept.give(Box::new(ScriptedSource::default().context("kept")));
+        let (url, tls) = ("postgresql://u@127.0.0.1:1/app", None);
+        let link = SourceLink {
+            url,
+            tls,
+            kept: &kept,
+        };
+        let lent = link.kept_as::<ScriptedSource>();
+        let told = lent.and_then(|mut src| src.server_context());
+        assert_eq!(told.as_deref(), Some("kept"));
+        assert!(link.kept_as::<ScriptedSource>().is_none());
+    }
+
     /// The test engine refuses a grants read and names no capture-instance relation.
     #[test]
     fn the_test_engine_answers_the_load_probe_with_nothing() {
         let engine = ReadsNothing(crate::types::UnreadTypes(SourceType::Postgres));
         assert!(
             engine
-                .readable_columns("postgresql://u@127.0.0.1:1/app", None, &["t".to_string()])
+                .readable_columns(
+                    SourceLink::alone("postgresql://u@127.0.0.1:1/app", None),
+                    &["t".to_string()]
+                )
                 .is_err()
         );
         assert!(
             engine
-                .capture_instance_relation("postgresql://u@127.0.0.1:1/app", None, "ci")
+                .capture_instance_relation(
+                    SourceLink::alone("postgresql://u@127.0.0.1:1/app", None),
+                    "ci"
+                )
                 .is_none()
         );
     }
