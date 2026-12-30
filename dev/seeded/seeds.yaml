@@ -9250,6 +9250,38 @@ seeds:
       mongo:
         cells:
           - validate_fails_on_a_removed_prefix_of_a_recorded_delivery_mongo
+  - name: validate-passes-an-unfinished-first-run
+    class: "a verifier that takes a prefix with no manifest for a legacy run although the state records a run that began there and did not finish: `rivet validate` after a killed first run exited 0 over a part of the export"
+    history: "ADR-0041 owner decision 5; found again 2026-12-22 by the operator walk (J09 on PostgreSQL, MySQL, SQL Server, Oracle: exit 0 on 0.34.0 and on main); exit 3 by the owner 2026-12-29"
+    scope: source
+    switch: validate-passes-an-unfinished-first-run
+    engines:
+      postgres:
+        cells:
+          - an_unfinished_run_without_a_manifest_exits_3_by_code_at_every_depth
+          - a_split_export_with_an_unfinished_unit_exits_3_until_its_marker_is_there
+          - "lib:a_bare_verdict_of_an_unfinished_run_becomes_a_fatal_failure"
+          - a_killed_full_run_with_first_part_staged_is_taken_over_by_the_next_run_postgres
+          - a_killed_range_run_with_a_part_committed_is_taken_over_by_the_next_run_postgres
+          - a_killed_keyset_run_with_a_part_committed_is_taken_over_by_the_next_run_postgres
+      mysql:
+        cells:
+          - a_killed_full_run_with_first_part_staged_is_taken_over_by_the_next_run_mysql
+          - a_killed_range_run_with_a_part_committed_is_taken_over_by_the_next_run_mysql
+          - a_killed_keyset_run_with_a_part_committed_is_taken_over_by_the_next_run_mysql
+      mssql:
+        cells:
+          - a_killed_full_run_with_first_part_staged_is_taken_over_by_the_next_run_mssql
+          - a_killed_range_run_with_a_part_committed_is_taken_over_by_the_next_run_mssql
+          - a_killed_keyset_run_with_a_part_committed_is_taken_over_by_the_next_run_mssql
+      oracle:
+        cells:
+          - a_killed_full_run_with_first_part_staged_is_taken_over_by_the_next_run_oracle
+          - a_killed_range_run_with_a_part_committed_is_taken_over_by_the_next_run_oracle
+          - a_killed_keyset_run_with_a_part_committed_is_taken_over_by_the_next_run_oracle
+      mongo:
+        cells:
+          - a_killed_full_run_with_first_part_staged_is_taken_over_by_the_next_run_mongo
   - name: mysql-zero-date-count-misses-a-class
     class: "a MySQL zero or partial date (`0000-00-00`, `2026-00-00`) written as NULL is counted for the WARN and the summary row only in part: a partial date in batch, or a zero DATE or DATETIME in CDC, is NULL with no count"
     history: "found 2026-11-10 grading the zero-date sentinels (owner contract: NULL, WARN with a count); RED from this patch: the unit cells see a partial date left uncounted in batch and a zero date left uncounted in CDC; the python oracle (sentinels, property_no_silent_null) grades the wiring"

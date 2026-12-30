@@ -288,6 +288,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_VERIFY_MANIFEST_REQUIRED` | run the export, or drop `--prefix` to validate the destination the config names |
 | `RIVET_VERIFY_PARTITION_NOT_DELIVERED` | run the export: the source holds rows for this partition |
 | `RIVET_VERIFY_DELIVERY_ABSENT` | the files of a recorded run are gone: restore them, or run the export again |
+| `RIVET_VERIFY_DELIVERY_UNFINISHED` | the run that began at the prefix did not finish and left no manifest: run the export again, then validate |
 | `RIVET_VERIFY_MANIFEST_MISSING` | `manifest.json` is gone while `_SUCCESS` stands: restore it, or run the export again |
 | `RIVET_VERIFY_RUN_NOT_SUCCESSFUL` | the run that wrote the prefix did not finish: run the export again, then validate |
 | `RIVET_VERIFY_VALUE_CHECK_NOT_AVAILABLE` | a warning: the values of this format are not compared; use `format: parquet` to have them checked |

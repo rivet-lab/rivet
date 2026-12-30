@@ -327,7 +327,7 @@ fn foreign(ev: &PrefixEvidence, m: &RunManifest) -> Option<Foreign> {
 }
 
 /// The verdict of a prefix with no `manifest.json`.
-fn inspect_without_manifest(
+pub(crate) fn inspect_without_manifest(
     state: &StateView,
     marker: bool,
     listing: &[ObjectMeta],
