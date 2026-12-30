@@ -224,6 +224,12 @@ jobs:
             echo "::error::CHANGELOG.md has no section starting with '## ${VERSION} ' — add one before tagging."
             exit 1
           fi
+          # GitHub cuts a release body at 125,000 characters, so a longer section ends at an entry and links the rest.
+          if [ "$(wc -c < release-notes.md)" -gt 120000 ]; then
+            head -c 120000 release-notes.md | awk '{ line[NR] = $0 } /^$/ { last = NR } END { for (i = 1; i < last; i++) print line[i] }' > cut.md
+            printf '\nThe other entries of this release are in [CHANGELOG.md](https://github.com/%s/blob/%s/CHANGELOG.md).\n' "$GITHUB_REPOSITORY" "$RELEASE_TAG" >> cut.md
+            mv cut.md release-notes.md
+          fi
           echo "Extracted $(wc -l < release-notes.md) lines of notes for ${VERSION}."
 
       - name: Create release

@@ -16,7 +16,7 @@
 <h3 align="center">Production database → your warehouse, without hurting either.</h3>
 
 <p align="center">
-One ~30 MB Rust binary. <b>PostgreSQL · MySQL · SQL Server · MongoDB · Oracle</b> → Parquet/CSV on <b>S3 · GCS · Azure · local</b> → <b>BigQuery · Snowflake · ClickHouse</b>.<br>
+One Rust binary, a 20–25 MB download. <b>PostgreSQL · MySQL · SQL Server · MongoDB · Oracle</b> → Parquet/CSV on <b>S3 · GCS · Azure · local</b> → <b>BigQuery · Snowflake · ClickHouse</b>.<br>
 Batch snapshots or log-based change data capture. Resumable, verifiable, source-safe.
 </p>
 
